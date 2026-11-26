@@ -648,7 +648,7 @@ auto ItemAnalysis::namespace_definition() -> void {
 auto ItemAnalysis::namespace_head_ok() -> bool {
   const pp::Region& r = p_->region();
   const u32 end = it_->brace_begin;
-  u32 t = it_->begin;
+  u32 t = it_->declaration_begin();
   auto k = [&](u32 j) { return j < end ? r.tokens[j].kind : Tk::l_brace; };
   auto fail = [&](u32 j, Diag d) {
     s_.diag(std::min(j, end) - it_->begin, d);

@@ -482,6 +482,8 @@ auto AtItem::introduced_declaration(const sema::MemberDeclRec& f) -> ast::DeclSe
 auto ItemAnalysis::analyse() -> void {
   // A local class its block never defined (an error came first, and said so) declares nothing.
   if (const u32 l = p_->local_class_item(k_); l != items::none && !p_->local_class(l)) return;
+  // Keep token offsets relative to the item's written beginning.
+  ps_.seek(it_->declaration_begin());
   bool member = it_->parent != items::none && p_->items().items[it_->parent].kind == ItemKind::class_def;
   switch (it_->kind) {
   case ItemKind::empty:
