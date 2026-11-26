@@ -962,14 +962,15 @@ auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, 
 auto ItemAnalysis::plain_virtual_signature(const items::Item& source, u32 type_end, u32 name_at, bool check_exception) -> bool {
   const auto& region = p_->region();
   const auto tokens = std::span(region.tokens);
+  const u32 begin = source.declaration_begin();
   const u32 end = source.has_body() ? source.body_begin : source.end;
-  if (type_end <= source.begin || name_at + 1 >= end || tokens[name_at].kind != Tk::identifier ||
+  if (type_end <= begin || name_at + 1 >= end || tokens[name_at].kind != Tk::identifier ||
       tokens[name_at + 1].kind != Tk::l_paren ||
       layout_attribute(region, source.begin, end, LayoutAttributes::any)) return false;
   const auto scalar_specifier = [](Tk kind) {
     return Parser::simple_type_keyword(kind) || kind == Tk::kw_const || kind == Tk::kw_volatile;
   };
-  const auto result = tokens.subspan(source.begin, type_end - source.begin);
+  const auto result = tokens.subspan(begin, type_end - begin);
   if (!std::ranges::all_of(result, [&](const lex::Tok& token) {
         return scalar_specifier(token.kind) || token.kind == Tk::kw_virtual;
       })) return false;
@@ -1007,19 +1008,21 @@ auto ItemAnalysis::native_virtual_definition(EntityId cls, const sema::ClassRec&
   const bool key_function = *slot == 0;
   if (key_function && !derived && !borrowed_key && !sema::native_virtual_table_slots(record)) return false;
   const auto& region = p_->region();
+  const u32 qualifier_at = it_->begin + d.qualifier_at;
+  const u32 name_at = it_->begin + d.name_at;
   if (region.tokens[it_->body_begin].kind != Tk::l_brace ||
-      !plain_virtual_signature(*it_, it_->begin + d.qualifier_at, it_->begin + d.name_at,
-                               /*check_exception=*/true)) return false;
+      !plain_virtual_signature(*it_, qualifier_at, name_at, /*check_exception=*/true)) return false;
   // The automatic derived layout certifies one written int() override. Its out-of-class
   // definition must also use exactly that prototype, without aliases, attributes or suffixes.
-  if (derived && (!key_function || region.tokens[it_->begin].kind != Tk::kw_int || d.qualifier_at != 1 ||
-                  it_->body_begin != it_->begin + d.name_at + 3)) return false;
+  const u32 begin = it_->declaration_begin();
+  if (derived && (!key_function || region.tokens[begin].kind != Tk::kw_int || qualifier_at != begin + 1 ||
+                  it_->body_begin != name_at + 3)) return false;
 
   const auto& entity = s_.world().entities.rec(cls);
   auto defining = p_->class_items_.find(std::to_underlying(cls));
   if (entity.linkage != ast::Linkage::external || defining == p_->class_items_.end()) return false;
   const auto& head = p_->items().items[defining->second];
-  const auto key = region.tokens[head.begin].kind;
+  const auto key = region.tokens[head.declaration_begin()].kind;
   if (key != Tk::kw_struct && key != Tk::kw_class) return false;
   if (key_function) {
     if (region.first_visibility_pragma && *region.first_visibility_pragma < it_->body_begin) return false;
@@ -1037,7 +1040,7 @@ auto ItemAnalysis::native_virtual_definition(EntityId cls, const sema::ClassRec&
   full += s_.ins().names.spelling(entity.name);
   full += "::";
   std::string written;
-  for (u32 at = it_->begin + d.qualifier_at; at < it_->begin + d.name_at; ++at) {
+  for (u32 at = qualifier_at; at < name_at; ++at) {
     const auto token = region.tokens[at];
     if (token.kind == Tk::identifier) written += region.name(token);
     else if (token.kind == Tk::coloncolon) written += "::";

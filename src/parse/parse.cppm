@@ -5902,7 +5902,7 @@ sema::PeerVirtualLayout Program::peer_virtual_layout(u32 item, EntityId cls, con
     return decl_sema(*decl);
   };
   if (derived) {
-    const auto key = r_->tokens[head.begin].kind;
+    const auto key = r_->tokens[head.declaration_begin()].kind;
     if ((key != lex::Tk::kw_struct && key != lex::Tk::kw_class) || entity.linkage != ast::Linkage::external ||
         !rec.friends.empty() || !sema::native_virtual_derived_declarations(rec, classes_, w_->types, written_member))
       return none;
@@ -5984,10 +5984,10 @@ EntityId Program::peer_automatic_primary_base(u32 item, EntityId cls, const sema
 
   const auto class_key = [](lex::Tk k) { return k == kw_struct || k == kw_class; };
   const auto& base_source = items_->items[base_item];
-  const auto base_head = tokens(base_source.begin, base_source.brace_begin);
+  const auto base_head = tokens(base_source.declaration_begin(), base_source.brace_begin);
   if (base_head.size() != 2 || !class_key(base_head[0].kind) || !names(base_head[1], edge.cls)) return EntityId::none;
   const auto& derived_source = items_->items[item];
-  const auto head = tokens(derived_source.begin, derived_source.brace_begin);
+  const auto head = tokens(derived_source.declaration_begin(), derived_source.brace_begin);
   if ((head.size() != 4 && head.size() != 5) || !class_key(head[0].kind) || !names(head[1], cls) ||
       head[2].kind != colon || (head.size() == 5 && head[3].kind != kw_public) || !names(head.back(), edge.cls))
     return EntityId::none;
@@ -6217,7 +6217,7 @@ bool Program::peer_pure_dispatch(EntityId cls) const {
       !is_namespace(owner.scope) || unnamed(namespace_path(owner.scope)) ||
       w_->ins.names.spelling(owner.name).empty() || definition == class_items_.end()) return false;
   const auto& head = items_->items[definition->second];
-  const auto key = r_->tokens[head.begin].kind;
+  const auto key = r_->tokens[head.declaration_begin()].kind;
   if ((key != kw_struct && key != kw_class) || head.template_depth || head.specialization ||
       layout_attribute(*r_, head.brace_end, head.end, LayoutAttributes::any) || !peer_root_vtable_visible(cls)) return false;
 
@@ -6303,7 +6303,7 @@ std::optional<EntityId> Program::peer_root_destructor_key(EntityId cls) const {
       !is_namespace(owner.scope) || unnamed(namespace_path(owner.scope)) ||
       w_->ins.names.spelling(owner.name).empty() || definition == class_items_.end()) return std::nullopt;
   const auto& head = items_->items[definition->second];
-  const auto class_key = r_->tokens[head.begin].kind;
+  const auto class_key = r_->tokens[head.declaration_begin()].kind;
   if ((class_key != kw_struct && class_key != kw_class) || head.template_depth || head.specialization ||
       layout_may_be_packed(*r_, head.begin, head.brace_end) ||
       layout_attribute(*r_, head.brace_end, head.end, LayoutAttributes::any) ||
@@ -6828,7 +6828,7 @@ std::optional<Program::DerivedVirtualDestructor> Program::derived_virtual_destru
         unnamed(namespace_path(entity.scope)) || w_->ins.names.spelling(entity.name).empty() ||
         definition == class_items_.end() || !peer_root_vtable_visible(owner)) return nullptr;
     const auto& head = items_->items[definition->second];
-    const auto key = r_->tokens[head.begin].kind;
+    const auto key = r_->tokens[head.declaration_begin()].kind;
     if ((key != kw_class && key != kw_struct) || head.template_depth || head.specialization ||
         layout_attribute(*r_, head.brace_end, head.end, LayoutAttributes::any) ||
         std::ranges::count_if(head.members, [&](u32 k) {
@@ -6942,7 +6942,8 @@ bool Program::peer_root_destructor_observer(EntityId function, EntityId cls) con
         in_attributed_namespace(item) || decl.hidden_visibility) return false;
     for (u32 parent = source.parent; parent != items::none; parent = items_->items[parent].parent)
       if (items_->items[parent].kind != ItemKind::namespace_def) return false;
-    const auto tokens = std::span(r_->tokens).subspan(source.begin, source.end - source.begin);
+    const u32 begin = source.declaration_begin();
+    const auto tokens = std::span(r_->tokens).subspan(begin, source.end - begin);
     std::size_t at = 0;
     const auto accept = [&](lex::Tk kind) {
       if (at == tokens.size() || tokens[at].kind != kind) return false;
