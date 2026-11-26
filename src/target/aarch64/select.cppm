@@ -387,6 +387,7 @@ class Selector {
       case l2::Op::atomic_rmw:
       case l2::Op::atomic_cmpxchg:
       case l2::Op::fence: atomic(n); return;
+      case l2::Op::compiler_memory_barrier: return;  // its state result already separates load epochs
       default: break;
     }
     std::uint32_t d = nil;
