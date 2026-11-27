@@ -3003,6 +3003,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
   if (p_->world().ins.seqs.size(is.decls) > 0) f = p_->completed_declaration(p_->world().ins.seqs.at(is.decls, 0));
   std::optional<ast::DeclSema> pattern = f;
   const bool function_template = pattern && p_->world().ins.seqs.size(pattern->template_params) > 0;
+  const bool keeps = !inst_ && (function_template || !p_->enclosing_heads(k_).empty());
   if (inst_) f = inst_->decl;
   Ex root;
   if (f && f->entity != EntityId::none && f->kind == ast::DeclKind::function &&
@@ -3062,6 +3063,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       at_->from = p_->namespace_path(scope);
     }
     if (generic_) return generic_body();
+    at_->checking_template_body = keeps;
     p_->running_bodies_.push_back({f->entity, k_, inst_});
     struct Pop {
       Program* p;
@@ -3132,12 +3134,10 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
   std::vector<ast::LocalRec> locals(s_.locals().begin(), s_.locals().end());
   // A template's definition demands nothing; its instantiations do. What it keeps for them is
   // which calls were dependent ([temp.dep.candidate]) and its pack expansions (ast.md §6.4).
-  bool templated = function_template || !p_->enclosing_heads(k_).empty();
   std::vector<sema::Expansion> none;
   std::vector<u32> no_calls;
   if (at_->named_pending_member && !s_.has_error_since(0))
     s_.diag(0, sema::Diag::incomplete_type, s_.types().class_type(s_.current_class));
-  const bool keeps = templated && !inst_;
   // A body with generic lambdas keeps its expansions too: their specializations expand them.
   const bool keep_expansions = keeps || s_.has_generic_lambdas();
   const bool deduced = f && s_.return_deduced() && !keeps;
