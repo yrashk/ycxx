@@ -899,7 +899,7 @@ auto Sema::offset_of(QualType t, NameId name, u32 begin, u32 end, u32 name_at) -
   return literal(size, w_->values.integer(size, layout->offsets[member->index]), ValueCategory::prvalue, begin, end);
 }
 
-auto Sema::place_of(QualType t, bool* overflow) -> std::optional<ast::Placed> {
+auto Sema::place_of(QualType t, bool* overflow, bool ignore_size_limit) -> std::optional<ast::Placed> {
   TypeRec r = types().rec(t);
   switch (r.kind) {
   case TypeKind::builtin:
@@ -911,12 +911,14 @@ auto Sema::place_of(QualType t, bool* overflow) -> std::optional<ast::Placed> {
     ast::BuiltinLayout l = ast::member_pointer_layout(w_->target, types().is_function(r.inner));
     return ast::scalar_placed(l.size, l.align);
   }
-  case TypeKind::enum_: return is_complete(t) && !deferred_enum_layout(t) ? place_of(underlying_of(t), overflow) : std::nullopt;
+  case TypeKind::enum_:
+    return is_complete(t) && !deferred_enum_layout(t) ? place_of(underlying_of(t), overflow, ignore_size_limit) : std::nullopt;
   case TypeKind::array: {
     if (r.bound_value == ConstId::none) return std::nullopt;
-    auto e = place_of(r.inner, overflow);
+    auto e = place_of(r.inner, overflow, ignore_size_limit);
     if (!e) return std::nullopt;
-    ast::Placed p = ast::array_placed(*e, r.bound, max_array_bytes());
+    const u64 limit = ignore_size_limit ? std::numeric_limits<u64>::max() : max_array_bytes();
+    ast::Placed p = ast::array_placed(*e, r.bound, limit);
     if (p.overflow) {
       if (overflow) *overflow = true;
       return std::nullopt;
@@ -924,7 +926,7 @@ auto Sema::place_of(QualType t, bool* overflow) -> std::optional<ast::Placed> {
     return p;
   }
   case TypeKind::class_: {
-    auto l = class_layout(types().class_of(t), overflow);
+    auto l = class_layout(types().class_of(t), overflow, ignore_size_limit);
     if (!l) return std::nullopt;
     return l->placed;
   }
@@ -932,7 +934,7 @@ auto Sema::place_of(QualType t, bool* overflow) -> std::optional<ast::Placed> {
   }
 }
 
-auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow) -> std::optional<ast::RecordLayout> {
+auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow, bool ignore_size_limit) -> std::optional<ast::RecordLayout> {
   if (c.clang_weak_alignment) return std::nullopt;
   if (c.virtual_layout_unsupported && c.peer_virtual_layout == PeerVirtualLayout::none &&
       c.peer_automatic_primary_base == EntityId::none) return std::nullopt;
@@ -941,13 +943,13 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow) -> std:
     if (b.cls == c.peer_automatic_primary_base) {
       bases.push_back(ast::scalar_placed(w_->target.pointer_size, w_->target.pointer_align));
     } else {
-      auto m = place_of(types().class_type(b.cls), overflow);
+      auto m = place_of(types().class_type(b.cls), overflow, ignore_size_limit);
       if (!m) return std::nullopt;
       bases.push_back(*m);
     }
   }
   for (const FieldRec& f : c.fields) {
-    auto m = place_of(f.type, overflow);
+    auto m = place_of(f.type, overflow, ignore_size_limit);
     if (!m) return std::nullopt;
     m->bit_width = f.bit_width;
     m->wide_bit_width = f.wide_bit_width;
@@ -959,8 +961,9 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow) -> std:
   }
   const bool dynamic_root = c.dynamic && !c.dynamic->primary_base;
   const ast::Target* root = c.peer_virtual_layout == PeerVirtualLayout::root || dynamic_root ? &w_->target : nullptr;
+  const u64 limit = ignore_size_limit ? std::numeric_limits<u64>::max() : max_record_bytes();
   ast::RecordLayout layout =
-      ast::record_layout(bases, places, c.union_, c.pod, std::to_underlying(ce), root, c.explicit_alignment, max_record_bytes());
+      ast::record_layout(bases, places, c.union_, c.pod, std::to_underlying(ce), root, c.explicit_alignment, limit);
   if (layout.overflow) {
     if (overflow) *overflow = true;
     return std::nullopt;

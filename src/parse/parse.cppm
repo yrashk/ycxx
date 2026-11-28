@@ -6480,7 +6480,8 @@ void Program::validate_class_alignment(u32 item, EntityId cls, sema::ClassRec& r
   ast::Builder b(w_->ins, &arena_);
   sema::Sema s(*w_, b, q, diags, id(item), 0);
   bool overflow = false;
-  const auto layout = s.record_layout(record, cls, &overflow);
+  auto layout = s.record_layout(record, cls, &overflow);
+  if (!layout && overflow && clang) layout = s.record_layout(record, cls, nullptr, /*ignore_size_limit=*/true);
   if (!layout) {
     if (!overflow && needs_proven_layout) s.diag(alignment.at, Diag::not_supported, Tk::kw_alignas);
     return;

@@ -4777,6 +4777,8 @@ def array_and_record_size_limits(world):
         'BigRecord* f() { return new BigRecord; }\n'
         '#elif defined(DELETE_OBJ)\n'
         'void f(BigRecord* p) { delete p; }\n'
+        '#elif defined(SUBSCRIPT)\n'
+        'BigRecord* f(BigRecord* p) { return &p[1]; }\n'
         '#endif\n'
     )
     new_array_probe = root / 'new-array-limit.cpp'
@@ -4795,6 +4797,21 @@ def array_and_record_size_limits(world):
     align_clang_unused.write_text(
         'using Row = unsigned char[1ULL << 32];\n'
         'struct alignas(16) Big { Row data[1ULL << 28]; };\n'
+    )
+    align_clang_weak_reject = root / 'align-clang-weak-reject.cpp'
+    align_clang_weak_reject.write_text(
+        'struct alignas(4) BigWeak { long long a[1ULL << 57]; };\n'
+    )
+    align_clang_mismatch = root / 'align-clang-mismatch.cpp'
+    align_clang_mismatch.write_text(
+        'struct alignas(4) Mismatch;\n'
+        'struct alignas(16) Mismatch { unsigned char a[1ULL << 60]; };\n'
+    )
+    align_clang_weak_zero = root / 'align-clang-weak-zero.cpp'
+    align_clang_weak_zero.write_text(
+        'struct alignas(0) BigWeak;\n'
+        'struct alignas(4) BigWeak { long long a[1ULL << 57]; };\n'
+        'static_assert(alignof(BigWeak) == 4 && sizeof(BigWeak) == 4);\n'
     )
     weak_align_array = root / 'weak-align-array.cpp'
     weak_align_array.write_text(
@@ -4835,11 +4852,17 @@ def array_and_record_size_limits(world):
             assert r[0] == 0, (target, 'clang unused record', r)
             r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(clang_record_sizeof)], root, runner)
             assert r[0] != 0, (target, 'clang sizeof record', r)
-            for macro in ('PTR_ADD', 'PTR_PLUSEQ', 'PTR_INC', 'NEW_OBJ', 'DELETE_OBJ'):
+            for macro in ('PTR_ADD', 'PTR_PLUSEQ', 'PTR_INC', 'NEW_OBJ', 'DELETE_OBJ', 'SUBSCRIPT'):
                 r = world.cxx([target, '-fcompat=clang', f'-D{macro}', '-fsyntax-only', str(clang_record_ops)], root, runner)
                 assert r[0] != 0, (target, f'clang {macro}', r)
             r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(align_clang_unused)], root, runner)
             assert r[0] == 0, (target, 'clang align unused', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(align_clang_weak_reject)], root, runner)
+            assert r[0] != 0, (target, 'clang align weak reject', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(align_clang_mismatch)], root, runner)
+            assert r[0] != 0, (target, 'clang align mismatch', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(align_clang_weak_zero)], root, runner)
+            assert r[0] == 0, (target, 'clang align weak zero', r)
             r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(weak_align_array)], root, runner)
             assert r[0] != 0, (target, 'clang weak align array', r)
             r = world.cxx([target, '-fcompat=spec', '-fsyntax-only', str(new_array_probe)], root, runner)

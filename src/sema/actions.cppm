@@ -6735,9 +6735,13 @@ public:
   }
   // What a complete object type's layout says of it as a component, once per class
   // (`class_places_`).
-  std::optional<ast::Placed> place_of(QualType t, bool* overflow = nullptr);
+  std::optional<ast::Placed> place_of(QualType t, bool* overflow = nullptr, bool ignore_size_limit = false);
   // A complete class's layout (`ast::record_layout`, the rule the back end lays it out by).
-  std::optional<ast::RecordLayout> class_layout(EntityId ce, bool* overflow = nullptr) {
+  std::optional<ast::RecordLayout> class_layout(EntityId ce, bool* overflow = nullptr, bool ignore_size_limit = false) {
+    if (ignore_size_limit) {
+      const ClassRec* c = is_complete(types().class_type(ce)) ? class_rec(ce) : nullptr;
+      return c ? record_layout(*c, ce, overflow, true) : std::nullopt;
+    }
     if (auto it = class_places_.find(std::to_underlying(ce)); it != class_places_.end()) {
       if (it->second.overflow) {
         if (overflow) *overflow = true;
@@ -6761,7 +6765,8 @@ public:
     return layout;
   }
   // Also used on a class about to be published, before its own alignment has been applied.
-  std::optional<ast::RecordLayout> record_layout(const ClassRec& c, EntityId ce, bool* overflow = nullptr);
+  std::optional<ast::RecordLayout> record_layout(const ClassRec& c, EntityId ce, bool* overflow = nullptr,
+                                                 bool ignore_size_limit = false);
   std::map<u32, ast::RecordLayout> class_places_;  // complete classes' layouts
 
   // ------------------------------------------------------------ placeholder types ([dcl.spec.auto])
@@ -7753,7 +7758,9 @@ public:
       diag(at_, Diag::invalid_operands, base.type(), index.type());
       return {NodeId::none, begin, end};
     }
-    if (!require_supported_virtual_layout(types().pointee(a.type()), at_)) return {NodeId::none, begin, end};
+    if (!require_supported_virtual_layout(types().pointee(a.type()), at_) ||
+        !require_valid_object_layout(types().pointee(a.type()), at_))
+      return {NodeId::none, begin, end};
     ExprInfo info{types().pointee(a.type()), ValueCategory::lvalue, 0};
     return node(ast::Subscript{info, at(a, begin), at(promote(c), begin)}, begin, end, info);
   }
