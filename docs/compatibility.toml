@@ -2012,7 +2012,7 @@ spec = "Reject complete class definitions whose total byte size exceeds the targ
 gcc = "Same as spec (eagerly rejected at class completion even when unused)."
 clang = "Allow unused class definitions up to the array limit in syntax-only mode, and reject when layout is demanded (`sizeof`, `alignof`, `offsetof`, variable definitions, or codegen) if the record size reaches `2^60` bytes."
 gcc_observed = "GCC 16.2.0 accepts `struct S { unsigned char a[1ULL << 60]; }; static_assert(sizeof(S) == (1ULL << 60));` and rejects `struct Over { char a[(1ULL << 63) - 1]; char b; };` even when unused."
-clang_observed = "Clang 23.1.5 accepts unused `struct S { unsigned char a[1ULL << 60]; };` in `-fsyntax-only` and rejects `sizeof(S)` with `record size exceeds 2^60`."
+clang_observed = "Clang 23.1.5 accepts unused `struct S { unsigned char a[1ULL << 60]; };` in `-fsyntax-only` and rejects `sizeof(S)` with `structure 'S' is too large, which exceeds maximum allowed size of 1152921504606846976 bytes`."
 probe = '''
 struct S {
   unsigned char a[1ULL << 60];

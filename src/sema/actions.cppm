@@ -6702,7 +6702,12 @@ public:
     if (types().is_dependent(inner) || !is_complete(inner)) return true;
     auto elem_size = layout_of(inner, false, &record_overflow);
     if (record_overflow) return false;
-    if (!elem_size) return true;
+    if (!elem_size) {
+      if (compatibility() == ast::Compatibility::clang && types().is_class(inner))
+        if (const ClassRec* rec = class_rec(types().class_of(inner)); rec && rec->clang_weak_alignment)
+          return ast::array_size_fits(rec->clang_weak_alignment, count, limit);
+      return true;
+    }
     return ast::array_size_fits(*elem_size, count, limit);
   }
   bool valid_array_extent(QualType elem, u64 bound, u32 at_) {

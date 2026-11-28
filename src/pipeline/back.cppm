@@ -527,6 +527,7 @@ class QueryLayout {
               ast::Compatibility compatibility = ast::Compatibility::spec)
       : cx_(&cx), target_(&target), compatibility_(compatibility), shapes_(&shapes), index_(&index) {}
   bool overflowed() const { return overflowed_; }
+  void clear_overflow() const { overflowed_ = false; }
   ir::TypeLayout type(QualType q) const;
   std::optional<ir::TypeLayout> peer_root_allocation(QualType q) const;
   ir::SubObject step(QualType q, ir::PathStep s) const;
@@ -566,6 +567,7 @@ class QueryLayout {
   const ShapeIndex* index_;
   mutable std::vector<ConstantObjectUse> objects_;
   mutable bool overflowed_ = false;
+  mutable std::set<std::uint32_t> overflowed_classes_;
   // Each class's layout and type layout, once: a member's are needed by every class holding it.
   mutable std::map<std::uint32_t, std::optional<ClassLayout>> class_layouts_;
   mutable std::map<std::uint32_t, ir::TypeLayout> records_;
@@ -1081,7 +1083,10 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
   ast::Interners& in = *universe().in;
   if (!in.types.is<ast::TClass>(c)) return std::nullopt;
   auto key = std::to_underlying(in.types.get<ast::TClass>(c).entity);
-  if (auto done = class_layouts_.find(key); done != class_layouts_.end()) return done->second;
+  if (auto done = class_layouts_.find(key); done != class_layouts_.end()) {
+    if (overflowed_classes_.contains(key)) overflowed_ = true;
+    return done->second;
+  }
   const ClassShape* it = shape_of(EntityId(key));
   if (it && it->clang_weak_alignment) return std::nullopt;
   if (!it || (it->layout_requires_virtual_support &&
@@ -1111,6 +1116,7 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
                                            it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_));
   if (r.overflow) {
     overflowed_ = true;
+    overflowed_classes_.insert(key);
     class_layouts_[key] = std::nullopt;
     return std::nullopt;
   }
@@ -1634,7 +1640,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     bool ordinary = !def.this_type && src.declared && !src.specialization && !layout.is_class(src.scope);
     QualType type = def.body.deduced ? def.body.deduced_type : def.decl.type;
     if (auto error = linux_signature_error(in, layout, type, LinuxSignatureUse::definition, ordinary); !error.empty()) {
-      auto message = std::format("x86-64 System V ABI: {}", error);
+      auto message = layout.overflowed() ? std::string("object size exceeds target limit")
+                                         : std::format("x86-64 System V ABI: {}", error);
       auto located = co_await located_error(cx, k.tu, ast::Loc{def.item, def.body_offset}, std::move(message));
       co_return Lowered{std::nullopt, {}, std::move(located)};
     }
@@ -1681,7 +1688,9 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       if (error.empty()) continue;
       const ir::FunctionDebug& debug = co_await cx.fetch<FunctionDebug>(k);
       auto at = i < debug.loc.size() ? debug.loc[i] : ast::Loc{def.item, def.body_offset};
-      auto located = co_await located_error(cx, k.tu, at, std::format("x86-64 System V ABI: call: {}", error));
+      auto message = layout.overflowed() ? std::string("object size exceeds target limit")
+                                         : std::format("x86-64 System V ABI: call: {}", error);
+      auto located = co_await located_error(cx, k.tu, at, std::move(message));
       co_return Lowered{std::nullopt, {}, std::move(located)};
     }
     config.sysv_amd64 = true;
@@ -1697,18 +1706,18 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
   }
   auto l2 = ir::lower(*f.body, k.fn, layout, config);
+  if (layout.overflowed()) {
+    const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
+    auto error = co_await located_error(cx, k.tu, ast::Loc{src.def.item, src.def.body_offset},
+                                        "object size exceeds target limit");
+    co_return Lowered{std::nullopt, {}, std::move(error)};
+  }
   if (!l2) {
     // Only an error needs positions.
     const ir::FunctionDebug& debug = co_await cx.fetch<FunctionDebug>(k);
     std::optional<ast::Loc> at;
     if (ir::raw(l2.error().node) < debug.loc.size()) at = debug.loc[ir::raw(l2.error().node)];
     auto error = co_await located_error(cx, k.tu, at, "lower: " + l2.error().message);
-    co_return Lowered{std::nullopt, {}, std::move(error)};
-  }
-  if (layout.overflowed()) {
-    const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
-    auto error = co_await located_error(cx, k.tu, ast::Loc{src.def.item, src.def.body_offset},
-                                        "object size exceeds target limit");
     co_return Lowered{std::nullopt, {}, std::move(error)};
   }
   // Both targets' general registers hold 64 bits: an `i128` becomes two of them (#1172).
@@ -2165,10 +2174,13 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
 
 std::expected<Bytes, std::string> initial_bytes(const ast::Interners& in, const QueryLayout& layout, QualType type,
                                                 ConstId init) {
+  layout.clear_overflow();
   ir::TypeLayout l = layout.type(type);
   if (layout.overflowed()) return std::unexpected("an object whose size exceeds the target limit");
   if (l.unusable_class_alignment) return std::unexpected("an object whose class alignment has no usable layout");
   if (l.contains_member_pointer) return std::unexpected("static storage containing pointers to members");
+  constexpr std::uint64_t max_static_object_bytes = std::uint64_t{1} << 28;
+  if (l.size > max_static_object_bytes) return std::unexpected("a static object larger than 256 MiB");
   Bytes out;
   out.bytes.assign(l.size, 0);
   if (init == ConstId::none) return out;

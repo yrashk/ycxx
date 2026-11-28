@@ -480,6 +480,7 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
   if (types().is_class(t) && !require_complete(t, begin)) return fail;
   if (!require_concrete_object(t, begin)) return fail;
   const bool class_type = types().is_class(t);
+  if (class_type && !require_valid_object_layout(t, begin)) return fail;
   if (class_type && !supported_class_allocation(t)) {
     diag(begin, Diag::not_supported, lex::Tk::kw_new);
     return fail;
@@ -577,6 +578,7 @@ auto Sema::delete_object(Ex e, u32 begin, u32 end) -> Ex {
     // A virtual destructor selects the deallocation function of the dynamic type through the
     // deleting destructor (#931, #309).
     const ClassRec* r = class_rec(types().class_of(t));
+    if (!require_valid_object_layout(t, begin)) return fail;
     if (!r || r->virtual_destructor || !supported_class_allocation(t)) {
       diag(begin, Diag::not_supported, lex::Tk::kw_delete);
       return fail;
@@ -1690,7 +1692,8 @@ auto Sema::unary(ast::UnaryOp op, Ex e, u32 begin, u32 end, u32 op_at) -> Ex {
       diag(op_at, Diag::invalid_operand, t);
       return {NodeId::none, begin, end};
     }
-    if (types().is_pointer(t) && !require_supported_virtual_layout(types().pointee(t), op_at))
+    if (types().is_pointer(t) && (!require_supported_virtual_layout(types().pointee(t), op_at) ||
+                                  !require_valid_object_layout(types().pointee(t), op_at)))
       return {NodeId::none, begin, end};
     bool pre = op == pre_inc || op == pre_dec;
     return make(e, pre ? t : Types::unqualified(t), pre ? ValueCategory::lvalue : ValueCategory::prvalue);
@@ -1866,16 +1869,22 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
     // [expr.add]: a pointer to a complete object type and an integer; or, for `-`, two
     // pointers to the same type, giving std::ptrdiff_t (long).
     if (is_object_pointer(ta) && types().is_integral(tc)) {
-      if (!require_supported_virtual_layout(types().pointee(ta), op_at)) return {NodeId::none, begin, end};
+      if (!require_supported_virtual_layout(types().pointee(ta), op_at) ||
+          !require_valid_object_layout(types().pointee(ta), op_at))
+        return {NodeId::none, begin, end};
       return bin(k, a, promote(c), ta);
     }
     if (op == add && types().is_integral(ta) && is_object_pointer(tc)) {
-      if (!require_supported_virtual_layout(types().pointee(tc), op_at)) return {NodeId::none, begin, end};
+      if (!require_supported_virtual_layout(types().pointee(tc), op_at) ||
+          !require_valid_object_layout(types().pointee(tc), op_at))
+        return {NodeId::none, begin, end};
       return bin(k, promote(a), c, tc);
     }
     if (op == sub && is_object_pointer(ta) && is_object_pointer(tc) &&
         Types::unqualified(types().pointee(ta)) == Types::unqualified(types().pointee(tc))) {
-      if (!require_supported_virtual_layout(types().pointee(ta), op_at)) return {NodeId::none, begin, end};
+      if (!require_supported_virtual_layout(types().pointee(ta), op_at) ||
+          !require_valid_object_layout(types().pointee(ta), op_at))
+        return {NodeId::none, begin, end};
       return bin(k, a, c, builtin(Builtin::long_));
     }
     if (types().is_pointer(ta) && types().is_integral(tc)) {
@@ -2240,7 +2249,9 @@ auto Sema::assign(AsgOp op, Ex l, Ex r, u32 op_at) -> Ex {
         c = convert(rv, computation, r.begin);
       }
     } else if ((op == AsgOp::add || op == AsgOp::sub) && is_object_pointer(tl) && types().is_integral(tr)) {
-      if (!require_supported_virtual_layout(types().pointee(tl), op_at)) return {NodeId::none, begin, end};
+      if (!require_supported_virtual_layout(types().pointee(tl), op_at) ||
+          !require_valid_object_layout(types().pointee(tl), op_at))
+        return {NodeId::none, begin, end};
       computation = tl;
       c = promote(rv);
     } else {

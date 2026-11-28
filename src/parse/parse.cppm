@@ -6479,9 +6479,10 @@ void Program::validate_class_alignment(u32 item, EntityId cls, sema::ClassRec& r
   AtItem q(*this, item, false);
   ast::Builder b(w_->ins, &arena_);
   sema::Sema s(*w_, b, q, diags, id(item), 0);
-  const auto layout = s.record_layout(record, cls);
+  bool overflow = false;
+  const auto layout = s.record_layout(record, cls, &overflow);
   if (!layout) {
-    if (needs_proven_layout) s.diag(alignment.at, Diag::not_supported, Tk::kw_alignas);
+    if (!overflow && needs_proven_layout) s.diag(alignment.at, Diag::not_supported, Tk::kw_alignas);
     return;
   }
   if (class_layout_uncertain(cls, record, item)) {
@@ -6573,17 +6574,6 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
     if (can_complete && member_declarations_valid) rec.trivial_copyability = class_trivial_copyability(item, *cls, rec);
     const bool implicit_move = can_complete && special_members(item, *cls, rec, &out.diags);
     pure_final_overriders(rec, *cls);
-    if (can_complete && member_declarations_valid && !rec.unapplied_layout &&
-        compatibility() != ast::Compatibility::clang) {
-      ast::Builder dummy(w_->ins);
-      std::vector<engine::Diagnostic> layout_diags;
-      AtItem q(*this, item, true);
-      sema::Sema layout_sema(*w_, dummy, q, layout_diags, id(item), 0);
-      bool overflow = false;
-      (void)layout_sema.record_layout(rec, *cls, &overflow);
-      if (overflow)
-        out.diags.push_back({engine::Loc{std::to_underlying(id(item)), 0}, sema::diag_id(sema::Diag::record_too_large), {}});
-    }
     if (can_complete && rec.is_abstract() && compatibility() == ast::Compatibility::clang) {
       // A nondefining static declaration can name its own class while the class is incomplete.
       for (const sema::MemberDeclRec& member : rec.members) {
@@ -6602,6 +6592,19 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
     if (can_complete) {
       complete_virtual_members(item, *cls, rec, members, member_declarations_valid);
       validate_class_alignment(item, *cls, rec, out.diags);
+      if (member_declarations_valid && !rec.unapplied_layout && compatibility() != ast::Compatibility::clang) {
+        ast::Builder dummy(w_->ins);
+        std::vector<engine::Diagnostic> layout_diags;
+        AtItem q(*this, item, true);
+        sema::Sema layout_sema(*w_, dummy, q, layout_diags, id(item), 0);
+        bool overflow = false;
+        (void)layout_sema.record_layout(rec, *cls, &overflow);
+        if (overflow) {
+          const auto& source = items_->items[item];
+          const u32 at = source.names.empty() ? 0 : source.names.front().offset;
+          out.diags.push_back({engine::Loc{std::to_underlying(id(item)), at}, sema::diag_id(sema::Diag::record_too_large), {}});
+        }
+      }
     }
     // Keep the written declarations for error recovery in member bodies. An assertion
     // failure still prevents completion and cannot supply layout or class properties.
@@ -9052,8 +9055,11 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
     sema::Sema layout_sema(*w_, dummy, q, layout_diags, id(k), 0);
     bool overflow = false;
     (void)layout_sema.record_layout(built, spec, &overflow);
-    if (overflow)
-      end_diags_.push_back({engine::Loc{std::to_underlying(id(k)), 0}, sema::diag_id(sema::Diag::record_too_large), {}});
+    if (overflow) {
+      const auto& source = items_->items[k];
+      const u32 at = source.names.empty() ? 0 : source.names.front().offset;
+      end_diags_.push_back({engine::Loc{std::to_underlying(id(k)), at}, sema::diag_id(sema::Diag::record_too_large), {}});
+    }
   }
   built.defined = true;
   return &classes_.publish(spec, std::move(built), [&](sema::ClassRec& fresh) { validate_dynamic_constructors(fresh); });
