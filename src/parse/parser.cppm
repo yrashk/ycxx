@@ -1933,8 +1933,15 @@ public:
           l.suffixes.push_back(std::move(s));
           continue;
         }
-        if (!v || s_->world().values.rec(*v).kind != sema::ValueKind::integer || s_->world().values.rec(*v).wide ||
-            i64_of(*v) <= 0) {
+        bool bad_bound = !v || s_->world().values.rec(*v).kind != sema::ValueKind::integer || s_->world().values.rec(*v).wide;
+        if (!bad_bound) {
+          const auto rec = s_->world().values.rec(*v);
+          const auto builtin = s_->types().builtin_of(rec.type);
+          const bool neg = builtin && ast::is_signed(s_->world().target, *builtin) &&
+                           ast::is_negative(ast::int_bits(s_->ins(), *v));
+          bad_bound = neg || rec.bits == 0;
+        }
+        if (bad_bound) {
           if (e.ok()) s_->diag(at + 1, Diag::bound_not_constant);
           ok = false;
         } else {
@@ -2467,6 +2474,7 @@ public:
       } else if (s->dependent_bound) {
         t = s_->types().array_dependent(t, *s->dependent_bound);
       } else {
+        if (!s_->valid_array_extent(t, s->bound, d.begin)) d.ok = false;
         t = s_->types().array(t, s->bound);
       }
     }
@@ -8152,7 +8160,8 @@ public:
           !d.qualified && is(Tk::semi) && d.name_at == dbegin && d.name_at + 1 == pos() &&
           directly_named_peer_object(d.type, begin, dbegin))
         peer_init = s_->peer_default_init(d.type, d.name_at, pos());
-      if (!peer_init.ok() && !s_->require_supported_virtual_layout(d.type, d.name_at)) {
+      if (!peer_init.ok() && (!s_->require_supported_virtual_layout(d.type, d.name_at) ||
+                              !s_->require_valid_object_layout(d.type, d.name_at))) {
         skip_to_semi();
         return {NodeId::none, begin, pos()};
       }
@@ -8163,7 +8172,12 @@ public:
       const sema::Sema::DefaultMemberScope defaults(*s_, replay_defaults);
       // `char s[] = "…"`: the bound from the literal, null included ([dcl.init.string]/1).
       if (d.unknown_bound && is(Tk::equal) && kind(1) == Tk::string_lit) {
-        d.type = s_->types().array(d.type, literal_at(1).units.size() + 1);
+        const u64 n = literal_at(1).units.size() + 1;
+        if (!s_->valid_array_extent(d.type, n, d.name_at)) {
+          skip_to_semi();
+          return {NodeId::none, begin, pos()};
+        }
+        d.type = s_->types().array(d.type, n);
         d.unknown_bound = false;
       }
       // A placeholder type, deduced from the initializer ([dcl.type.auto.deduct]); the name is
@@ -8177,7 +8191,8 @@ public:
           skip_to_semi();
           return {NodeId::none, begin, pos()};
         }
-        if (!s_->require_concrete_object(d.type, d.name_at) || !s_->require_supported_virtual_layout(d.type, d.name_at)) {
+        if (!s_->require_concrete_object(d.type, d.name_at) || !s_->require_supported_virtual_layout(d.type, d.name_at) ||
+            !s_->require_valid_object_layout(d.type, d.name_at)) {
           skip_to_semi();
           return {NodeId::none, begin, pos()};
         }
@@ -8204,6 +8219,10 @@ public:
           u64 n = s_->deduce_bound(d.type, *b);
           if (n == 0) {  // [dcl.init.aggr]/12: an empty list does not give an array a bound
             s_->diag(b->begin, Diag::bound_not_constant);
+            return {NodeId::none, begin, pos()};
+          }
+          if (!s_->valid_array_extent(d.type, n, d.name_at)) {
+            skip_to_semi();
             return {NodeId::none, begin, pos()};
           }
           d.type = s_->types().array(d.type, n);

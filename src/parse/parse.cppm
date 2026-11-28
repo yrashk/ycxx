@@ -879,6 +879,7 @@ public:
   // Template operations at the end of the unit, whose templates' declarations it knows.
   sema::Templates templates() {
     sema::Templates t(*w_, classes_);
+    t.compatibility = compatibility();
     t.defining_enum_is_scoped = [this](EntityId e) -> std::optional<bool> {
       if (const auto* record = defining_enum(e)) return record->scoped;
       return std::nullopt;
@@ -6572,6 +6573,17 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
     if (can_complete && member_declarations_valid) rec.trivial_copyability = class_trivial_copyability(item, *cls, rec);
     const bool implicit_move = can_complete && special_members(item, *cls, rec, &out.diags);
     pure_final_overriders(rec, *cls);
+    if (can_complete && member_declarations_valid && !rec.unapplied_layout &&
+        compatibility() != ast::Compatibility::clang) {
+      ast::Builder dummy(w_->ins);
+      std::vector<engine::Diagnostic> layout_diags;
+      AtItem q(*this, item, true);
+      sema::Sema layout_sema(*w_, dummy, q, layout_diags, id(item), 0);
+      bool overflow = false;
+      (void)layout_sema.record_layout(rec, *cls, &overflow);
+      if (overflow)
+        out.diags.push_back({engine::Loc{std::to_underlying(id(item)), 0}, sema::diag_id(sema::Diag::record_too_large), {}});
+    }
     if (can_complete && rec.is_abstract() && compatibility() == ast::Compatibility::clang) {
       // A nondefining static declaration can name its own class while the class is incomplete.
       for (const sema::MemberDeclRec& member : rec.members) {
@@ -9033,6 +9045,16 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
     if (built.union_ || !std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
   pure_final_overriders(built, spec);
   complete_virtual_members(k, spec, built, c.members, member_declarations_valid);
+  if (member_declarations_valid && !built.unapplied_layout && compatibility() != ast::Compatibility::clang) {
+    ast::Builder dummy(w_->ins);
+    std::vector<engine::Diagnostic> layout_diags;
+    AtItem q(*this, k, true);
+    sema::Sema layout_sema(*w_, dummy, q, layout_diags, id(k), 0);
+    bool overflow = false;
+    (void)layout_sema.record_layout(built, spec, &overflow);
+    if (overflow)
+      end_diags_.push_back({engine::Loc{std::to_underlying(id(k)), 0}, sema::diag_id(sema::Diag::record_too_large), {}});
+  }
   built.defined = true;
   return &classes_.publish(spec, std::move(built), [&](sema::ClassRec& fresh) { validate_dynamic_constructors(fresh); });
 }

@@ -667,9 +667,11 @@ auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const 
   if (!count.ok() || ambiguous_allocation(begin, true)) return fail;
   QualType pointer = types().pointer(t);
   if (dependent(count)) return dependent_node({count}, begin, end, pointer);
-  auto size = layout_of(t, false);
+  bool layout_overflow = false;
+  auto size = layout_of(t, false, &layout_overflow);
   if (!size) {
-    diag(begin, Diag::not_supported, lex::Tk::kw_new);
+    if (layout_overflow) diag(begin, types().is_array(t) ? Diag::array_too_large : Diag::record_too_large);
+    else diag(begin, Diag::not_supported, lex::Tk::kw_new);
     return fail;
   }
   const auto known = !unevaluated && constant_of ? constant_of(bound) : std::nullopt;
@@ -723,9 +725,12 @@ auto Sema::size_of(QualType t, bool align, u32 begin, u32 end) -> Ex {
       u64 reported = record->clang_weak_alignment;
       if (!align) {
         for (TypeRec array = types().rec(t); array.kind == TypeKind::array; array = types().rec(array.inner)) {
-          if (array.bound_value == ConstId::none ||
-              (array.bound && reported > std::numeric_limits<u64>::max() / array.bound)) {
+          if (array.bound_value == ConstId::none) {
             diag(begin, Diag::sizeof_incomplete, t);
+            return {NodeId::none, begin, end};
+          }
+          if (!ast::array_size_fits(reported, array.bound, max_array_bytes())) {
+            diag(begin, Diag::array_too_large);
             return {NodeId::none, begin, end};
           }
           reported *= array.bound;
@@ -735,8 +740,13 @@ auto Sema::size_of(QualType t, bool align, u32 begin, u32 end) -> Ex {
     }
   }
   if (!has_peer_virtual_layout(t) && !require_supported_virtual_layout(t, begin)) return {NodeId::none, begin, end};
-  std::optional<u64> n = layout_of(t, align);
+  bool overflow = false;
+  std::optional<u64> n = layout_of(t, align, &overflow);
   if (!n) {
+    if (overflow) {
+      diag(begin, types().is_array(t) && !align ? Diag::array_too_large : Diag::record_too_large);
+      return {NodeId::none, begin, end};
+    }
     if (type_trait_failed(t)) return {NodeId::none, begin, end};
     if (types().is_function(t) || !is_complete(t)) diag(begin, Diag::sizeof_incomplete, t);
     else diag(begin, Diag::not_supported, align ? lex::Tk::kw_alignof : lex::Tk::kw_sizeof);
@@ -779,6 +789,7 @@ auto Sema::bit_cast_operand(QualType type, u32 at_, bool destination) -> bool {
       return false;
     }
   }
+  if (!require_valid_object_layout(type, at_)) return false;
   return true;
 }
 
@@ -876,15 +887,17 @@ auto Sema::offset_of(QualType t, NameId name, u32 begin, u32 end, u32 name_at) -
              (!types().is_enum(field) || !uncertain.contains(types().enum_of(field)));
     });
   };
-  auto layout = ordinary(cls) ? class_layout(cls) : std::nullopt;
+  bool overflow = false;
+  auto layout = ordinary(cls) ? class_layout(cls, &overflow) : std::nullopt;
   if (!layout) {
-    diag(begin, Diag::offsetof_layout, t);
+    if (overflow) diag(begin, Diag::record_too_large);
+    else diag(begin, Diag::offsetof_layout, t);
     return fail;
   }
   return literal(size, w_->values.integer(size, layout->offsets[member->index]), ValueCategory::prvalue, begin, end);
 }
 
-auto Sema::place_of(QualType t) -> std::optional<ast::Placed> {
+auto Sema::place_of(QualType t, bool* overflow) -> std::optional<ast::Placed> {
   TypeRec r = types().rec(t);
   switch (r.kind) {
   case TypeKind::builtin:
@@ -896,15 +909,20 @@ auto Sema::place_of(QualType t) -> std::optional<ast::Placed> {
     ast::BuiltinLayout l = ast::member_pointer_layout(w_->target, types().is_function(r.inner));
     return ast::scalar_placed(l.size, l.align);
   }
-  case TypeKind::enum_: return is_complete(t) && !deferred_enum_layout(t) ? place_of(underlying_of(t)) : std::nullopt;
+  case TypeKind::enum_: return is_complete(t) && !deferred_enum_layout(t) ? place_of(underlying_of(t), overflow) : std::nullopt;
   case TypeKind::array: {
     if (r.bound_value == ConstId::none) return std::nullopt;
-    auto e = place_of(r.inner);
+    auto e = place_of(r.inner, overflow);
     if (!e) return std::nullopt;
-    return ast::array_placed(*e, r.bound);
+    ast::Placed p = ast::array_placed(*e, r.bound, max_array_bytes());
+    if (p.overflow) {
+      if (overflow) *overflow = true;
+      return std::nullopt;
+    }
+    return p;
   }
   case TypeKind::class_: {
-    auto l = class_layout(types().class_of(t));
+    auto l = class_layout(types().class_of(t), overflow);
     if (!l) return std::nullopt;
     return l->placed;
   }
@@ -912,7 +930,7 @@ auto Sema::place_of(QualType t) -> std::optional<ast::Placed> {
   }
 }
 
-auto Sema::record_layout(const ClassRec& c, EntityId ce) -> std::optional<ast::RecordLayout> {
+auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow) -> std::optional<ast::RecordLayout> {
   if (c.clang_weak_alignment) return std::nullopt;
   if (c.virtual_layout_unsupported && c.peer_virtual_layout == PeerVirtualLayout::none &&
       c.peer_automatic_primary_base == EntityId::none) return std::nullopt;
@@ -921,13 +939,13 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce) -> std::optional<ast::R
     if (b.cls == c.peer_automatic_primary_base) {
       bases.push_back(ast::scalar_placed(w_->target.pointer_size, w_->target.pointer_align));
     } else {
-      auto m = place_of(types().class_type(b.cls));
+      auto m = place_of(types().class_type(b.cls), overflow);
       if (!m) return std::nullopt;
       bases.push_back(*m);
     }
   }
   for (const FieldRec& f : c.fields) {
-    auto m = place_of(f.type);
+    auto m = place_of(f.type, overflow);
     if (!m) return std::nullopt;
     m->bit_width = f.bit_width;
     m->wide_bit_width = f.wide_bit_width;
@@ -939,7 +957,13 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce) -> std::optional<ast::R
   }
   const bool dynamic_root = c.dynamic && !c.dynamic->primary_base;
   const ast::Target* root = c.peer_virtual_layout == PeerVirtualLayout::root || dynamic_root ? &w_->target : nullptr;
-  return ast::record_layout(bases, places, c.union_, c.pod, std::to_underlying(ce), root, c.explicit_alignment);
+  ast::RecordLayout layout =
+      ast::record_layout(bases, places, c.union_, c.pod, std::to_underlying(ce), root, c.explicit_alignment, max_record_bytes());
+  if (layout.overflow) {
+    if (overflow) *overflow = true;
+    return std::nullopt;
+  }
+  return layout;
 }
 
 auto Sema::deduce_placeholder(QualType t, Ex e, u32 at_, QualType* replaced) -> std::optional<QualType> {

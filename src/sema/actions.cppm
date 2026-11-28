@@ -6575,10 +6575,13 @@ public:
   // [expr.delete]: cv-qualifiers are ignored when passing the address to the global deallocator.
   Ex delete_object(Ex e, u32 begin, u32 end);
 
-  // Limit the object size to the largest positive byte distance representable by ptrdiff_t.
+  u64 max_array_bytes() const { return ast::max_array_bytes(w_->target, compatibility()); }
+  u64 max_record_bytes() const { return ast::max_record_bytes(w_->target, compatibility()); }
+  u64 max_new_array_bytes() const { return ast::max_new_array_bytes(w_->target, compatibility()); }
+
+  // Limit the object size to the largest positive byte distance representable by ptrdiff_t (or mode limit).
   u64 max_new_array_count(u64 element_size) const {
-    int size_bits = shape(w_->target, w_->target.ptrdiff_type).bits - 1;
-    return ((u64{1} << size_bits) - 1) / element_size;
+    return element_size ? max_new_array_bytes() / element_size : 0;
   }
 
   // [expr.new]: a potentially evaluated constant bound is checked before unsigned conversion.
@@ -6682,28 +6685,78 @@ public:
   // same target record offsets as code generation and the target's size_t.
   Ex offset_of(QualType t, NameId name, u32 begin, u32 end, u32 name_at);
 
+  // Whether an array of `bound` elements of `elem` fits within the target/mode byte limit.
+  bool array_extent_fits(QualType elem, u64 bound, bool& record_overflow) {
+    record_overflow = false;
+    const u64 limit = max_array_bytes();
+    u64 count = bound;
+    if (count > limit) return false;
+    QualType inner = elem;
+    while (types().is_array(inner)) {
+      const TypeRec r = types().rec(inner);
+      if (r.bound_value == ConstId::none) return true;
+      if (ins().values.is_dependent(r.bound_value)) return true;
+      if (!ast::checked_mul_u64(count, r.bound, count) || count > limit) return false;
+      inner = r.inner;
+    }
+    if (types().is_dependent(inner) || !is_complete(inner)) return true;
+    auto elem_size = layout_of(inner, false, &record_overflow);
+    if (record_overflow) return false;
+    if (!elem_size) return true;
+    return ast::array_size_fits(*elem_size, count, limit);
+  }
+  bool valid_array_extent(QualType elem, u64 bound, u32 at_) {
+    bool record_overflow = false;
+    if (array_extent_fits(elem, bound, record_overflow)) return true;
+    diag(at_, record_overflow ? Diag::record_too_large : Diag::array_too_large);
+    return false;
+  }
+  bool require_valid_object_layout(QualType t, u32 at_) {
+    if (types().is_dependent(t) || !is_complete(t)) return true;
+    bool overflow = false;
+    (void)place_of(t, &overflow);
+    if (!overflow) return true;
+    diag(at_, types().is_array(t) ? Diag::array_too_large : Diag::record_too_large);
+    return false;
+  }
+
   // A complete object type's size or alignment: from the target, and for a class by
   // `ast::record_layout` over its members' (#194), the rule the back end lays it out by.
-  std::optional<u64> layout_of(QualType t, bool align) {
+  std::optional<u64> layout_of(QualType t, bool align, bool* overflow = nullptr) {
     if (align) t = types().innermost_array_element(t);  // [expr.alignof]: an array's element alignment
-    auto p = place_of(t);
+    auto p = place_of(t, overflow);
     if (!p) return std::nullopt;
     return align ? p->align : p->size;
   }
   // What a complete object type's layout says of it as a component, once per class
   // (`class_places_`).
-  std::optional<ast::Placed> place_of(QualType t);
+  std::optional<ast::Placed> place_of(QualType t, bool* overflow = nullptr);
   // A complete class's layout (`ast::record_layout`, the rule the back end lays it out by).
-  std::optional<ast::RecordLayout> class_layout(EntityId ce) {
-    if (auto it = class_places_.find(std::to_underlying(ce)); it != class_places_.end()) return it->second;
+  std::optional<ast::RecordLayout> class_layout(EntityId ce, bool* overflow = nullptr) {
+    if (auto it = class_places_.find(std::to_underlying(ce)); it != class_places_.end()) {
+      if (it->second.overflow) {
+        if (overflow) *overflow = true;
+        return std::nullopt;
+      }
+      return it->second;
+    }
     const ClassRec* c = is_complete(types().class_type(ce)) ? class_rec(ce) : nullptr;
     if (!c) return std::nullopt;
-    auto layout = record_layout(*c, ce);
+    bool local_overflow = false;
+    auto layout = record_layout(*c, ce, &local_overflow);
+    if (local_overflow) {
+      if (overflow) *overflow = true;
+      ast::RecordLayout bad;
+      bad.overflow = true;
+      bad.placed.overflow = true;
+      class_places_.emplace(std::to_underlying(ce), std::move(bad));
+      return std::nullopt;
+    }
     if (layout) class_places_.emplace(std::to_underlying(ce), *layout);
     return layout;
   }
   // Also used on a class about to be published, before its own alignment has been applied.
-  std::optional<ast::RecordLayout> record_layout(const ClassRec& c, EntityId ce);
+  std::optional<ast::RecordLayout> record_layout(const ClassRec& c, EntityId ce, bool* overflow = nullptr);
   std::map<u32, ast::RecordLayout> class_places_;  // complete classes' layouts
 
   // ------------------------------------------------------------ placeholder types ([dcl.spec.auto])

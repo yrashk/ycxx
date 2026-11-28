@@ -4744,6 +4744,49 @@ def abi_call_tests(world, gxx):
     world.same_daemon('compatibility ABI call modes', pid)
 
 
+def array_and_record_size_limits(world):
+    root = world.scope / 'array-record-size-limits'
+    root.mkdir(exist_ok=True)
+    array_probe = root / 'array-limit.cpp'
+    array_probe.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'Row large[(1ULL << 31) - 1];\n'
+    )
+    clang_record_unused = root / 'record-limit-unused.cpp'
+    clang_record_unused.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct BigRecord { Row data[1ULL << 28]; };\n'
+    )
+    clang_record_sizeof = root / 'record-limit-sizeof.cpp'
+    clang_record_sizeof.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct BigRecord { Row data[1ULL << 28]; };\n'
+        'static_assert(sizeof(BigRecord) == (1ULL << 60));\n'
+    )
+    new_array_probe = root / 'new-array-limit.cpp'
+    new_array_probe.write_text(
+        'char* f() { return new char[(1ULL << 63) - 1]; }\n'
+    )
+    for target in (LINUX, DARWIN):
+        for runner in (world.cold, world.daemon):
+            for mode in ('spec', 'gcc'):
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(array_probe)], root, runner)
+                assert r[0] == 0, (target, mode, r)
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(clang_record_sizeof)], root, runner)
+                assert r[0] == 0, (target, mode, r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(array_probe)], root, runner)
+            assert r[0] != 0, (target, 'clang array', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(clang_record_unused)], root, runner)
+            assert r[0] == 0, (target, 'clang unused record', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(clang_record_sizeof)], root, runner)
+            assert r[0] != 0, (target, 'clang sizeof record', r)
+            r = world.cxx([target, '-fcompat=spec', '-fsyntax-only', str(new_array_probe)], root, runner)
+            assert r[0] == 0, (target, 'spec new array', r)
+            for mode in ('gcc', 'clang'):
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(new_array_probe)], root, runner)
+                assert r[0] != 0, (target, f'{mode} new array', r)
+
+
 def abi_layout_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     mixed_class_alignment(world, gxx)
@@ -4753,6 +4796,7 @@ def abi_layout_tests(world, gxx):
     wide_enumerations(world, gxx)
     empty_union(world, gxx)
     mixed_source_location(world, gxx)
+    array_and_record_size_limits(world)
     world.same_daemon('compatibility ABI layout modes', pid)
 
 
