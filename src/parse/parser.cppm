@@ -558,7 +558,7 @@ public:
     angle_ = saved;
     bool closed = expect(Tk::r_paren);
     if (!e.ok() || !closed) return std::nullopt;
-    const bool parenthesized = s_->as<ast::Paren>(e).has_value();
+    const bool parenthesized = s_->is_parenthesized(e);
     if (!written_function_parameters_.empty()) {
       const auto reference = written_atom(e);
       if (s_->ins().values.is<ast::VDepFnParam>(reference)) {
@@ -568,7 +568,14 @@ public:
         written_decltypes_.insert_or_assign(at, spelling);
       }
     }
-    if (s_->dependent(e)) ++deferred_argument_checks_;
+    if (s_->dependent(e)) {
+      ++deferred_argument_checks_;
+    } else {
+      ++s_->unevaluated;
+      e = s_->resolve_decltype_operand(e, at);
+      --s_->unevaluated;
+      if (!e.ok()) return std::nullopt;
+    }
     return s_->decltype_of(e, parenthesized);
   }
 
@@ -4568,6 +4575,7 @@ public:
       } else if (accept(Tk::l_brace)) {  // a compound-requirement
         ++s_->unevaluated;
         Ex e = expression();
+        if (e.ok() && !s_->dependent(e)) e = s_->resolve_decltype_operand(e, e.begin);
         --s_->unevaluated;
         expect(Tk::r_brace);
         bool dep = s_->dependent(e);
@@ -4623,6 +4631,7 @@ public:
       } else {  // a simple-requirement
         ++s_->unevaluated;
         Ex e = expression();
+        if (e.ok() && !s_->dependent(e)) e = s_->resolve_decltype_operand(e, e.begin);
         --s_->unevaluated;
         failed = !e.ok();
         if (captured) written.operand = written_atom(e);

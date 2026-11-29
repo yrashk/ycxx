@@ -211,7 +211,6 @@ draft/expr/expr.pre-1.reject.cpp errors elsewhere: preprocessing directives are 
 draft/expr/expr.prim.fold-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/expr/expr.prim.id.dtor-1.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/expr/expr.prim.id.general-4.accept.cpp 'struct' not supported yet
-draft/expr/expr.prim.id.general-5.reject.cpp errors elsewhere: 'template' not supported yet
 draft/expr/expr.prim.id.qual-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/expr/expr.prim.id.unqual-1.accept.cpp '[' is not supported yet
 draft/expr/expr.prim.id.unqual-2.reject.cpp errors elsewhere: 'struct' not supported yet
