@@ -790,6 +790,24 @@ public:
       if (a->kind != TemplateArgKind::pack) return std::nullopt;
       return w_->values.integer(types().builtin(Builtin::unsigned_long), ins().seqs.size(a->elems));
     }
+    if (ins().values.is<ast::VDepPackIndex>(v)) {
+      // `P...[I]`: the element I of P's argument ([expr.prim.pack.index]); one past its elements,
+      // or at an expansion among them, fails.
+      auto p = ins().values.get<ast::VDepPackIndex>(v);
+      auto i = substitute_value(p.at, b);
+      if (!i) return std::nullopt;
+      auto a = b.at(p.depth, p.index);
+      if (!a) return i == p.at ? v : ins().intern_value(ast::VDepPackIndex{p.depth, p.index, *i});
+      if (a->kind != TemplateArgKind::pack || ins().values.is_dependent(*i) || !ins().values.is<ast::VInt>(*i)) return std::nullopt;
+      const ast::Bits128 n = ast::int_bits(ins(), *i);
+      auto ib = types().builtin_of(ins().values.get<ast::VInt>(*i).type);
+      if (n.hi != 0 || (ib && ast::is_signed(w_->target, *ib) && ast::is_negative(n))) return std::nullopt;
+      const auto es = ins().seqs.elements(a->elems);
+      for (std::size_t k = 0; k < es.size() && k <= n.lo; ++k)
+        if (es[k].kind != TemplateArgKind::value || ins().values.is<ast::VDepExpansion>(es[k].value)) return std::nullopt;
+      if (n.lo >= es.size()) return std::nullopt;
+      return es[n.lo].value;
+    }
     if (ins().values.is<ast::VDepMember>(v))
       return substitute_member_value(v, b).transform([](const TemplateArg& a) { return a.value; });
     if (ins().values.is<ast::VDepField>(v)) return substitute_field_value(v, b);
@@ -1339,6 +1357,8 @@ public:
       for (const TemplateArg& a : ins().seqs.elements(ins().values.get<ast::VDepCall>(v).args)) params_in(a, out, nested);
     else if (ins().values.is<ast::VDepOp>(v))
       for (const TemplateArg& a : ins().seqs.elements(ins().values.get<ast::VDepOp>(v).operands)) params_in(a, out, nested);
+    else if (ins().values.is<ast::VDepPackIndex>(v))  // the pack is used up: only the index's
+      params_in(ins().values.get<ast::VDepPackIndex>(v).at, out, nested);
   }
   void params_in(const TemplateArg& a, std::vector<std::pair<u16, u16>>& out, bool nested = true) {
     if (a.kind == TemplateArgKind::type) params_in(a.type, out, nested);

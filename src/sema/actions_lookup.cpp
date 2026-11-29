@@ -820,6 +820,11 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
   // While dependent, the element's declared type is the pack's with each pack it expands indexed,
   // `Ts...[I]&&` for `Ts&&... ts` ([dcl.type.decltype]/1.2); a parameter is an lvalue. The pack is
   // used up by the index: it is not an unexpanded pack of an enclosing pattern.
+  // A constant index of a pack-index-specifier is converted to std::size_t.
+  const QualType size_type = builtin(Builtin::unsigned_long);
+  const ConstId type_index = ins().values.is<ast::VInt>(index)
+                                 ? w_->values.integer(size_type, ast::int_bits(ins(), index).lo)
+                                 : index;
   const auto element_type = [&](QualType pattern) -> QualType {
     std::vector<std::pair<u16, u16>> refs;
     templates().params_in(pattern, refs, false);
@@ -830,13 +835,20 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
           if (q.depth == depth && q.index == i && q.pack && q.kind == ast::TemplateArgKind::type) {
             if (b.levels.size() <= depth) b.levels.resize(depth + 1);
             if (b.levels[depth].size() <= i) b.levels[depth].resize(i + 1);
-            b.levels[depth][i] = templates().type_arg(types().pack_index(types().canonical(q.type), index, ConstId::none));
+            b.levels[depth][i] = templates().type_arg(types().pack_index(types().canonical(q.type), type_index, ConstId::none));
           }
     auto t = templates().substitute(pattern, b);
     return t ? *t : builtin(Builtin::dependent);
   };
   const auto dependent_element = [&] {
-    if (value_pack) return dependent_node({}, begin, end, element_type(types().canonical(p->type)));
+    if (value_pack) {
+      const QualType t = element_type(types().canonical(p->type));
+      // An unbound pack's element is a value of its own, for a signature (`X<Vs...[I]>`).
+      if (template_args.at(p->depth, p->index)) return dependent_node({}, begin, end, t);
+      ConstId v = ins().intern_value(ast::VDepPackIndex{p->depth, p->index, index});
+      ExprInfo info{t, ValueCategory::prvalue, expr_flag::dependent};
+      return node(ast::Literal{info, v}, begin, end, info);
+    }
     QualType declared = builtin(Builtin::dependent);
     if (definition_pack) declared = element_type(types().rec(*definition_type).inner);
     Ex r = dependent_node({}, begin, end, types().referee(declared), ValueCategory::lvalue);

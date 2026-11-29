@@ -392,6 +392,8 @@ template<bool> struct Box { int n; };
 namespace N { template<class, int = 7> constexpr bool value = true; }
 template<class T> int variable(Box<N::value<T>>) { return 1; }
 template<class... Ts> int index(Ts...[0]) { return 2; }
+template<int... V> struct vx {};
+template<int... V> int value_index(vx<V...[0]>) { return 9; }
 template<class T, T V> int typed() { return V; }
 template<class T, T... V> int empty_values() { return sizeof...(V); }
 template<auto V> int placeholder() { return V; }
@@ -411,7 +413,7 @@ int use() {
   return variable<int>(Box<true>{0}) + index<int>(0) + typed<int, 4>()
        + member<int>(Use<Y<int>::apply>{}) + empty_values<int>() + different_head<Two>()
        + placeholder<4>() + empty_placeholders<>() + pn::scoped<4>() + auto_head<pw>() + int_head<pw>()
-       + pack_head<pp>();
+       + pack_head<pp>() + value_index<1>(vx<1>{});
 }
 int target() noexcept { return 4; }
 using Signature = int (*)();
@@ -427,6 +429,7 @@ int closure(int x) {
 SYMBOLS = {
     'variable': ('_Z8variableIiEi3BoxIXsr1NE5valueIT_EEE', '_Z8variableIiEi3BoxIX5valueIT_Li7EEEE'),
     'index': ('_Z5indexIJiEEiDyT_Lm0E', '_Z5indexIJiEEiDyT_Li0E'),
+    'value-index': ('_Z11value_indexIJLi1EEEi2vxIJXsyT_Lm0EEEE', '_Z11value_indexIJLi1EEEi2vxIJXsyT_Li0EEEE'),
     'typed': ('_Z5typedIiTnT_Li4EEiv', '_Z5typedIiLi4EEiv'),
     'empty-values': ('_Z12empty_valuesIiTpTnT_JEEiv', '_Z12empty_valuesIiJEEiv'),
     'empty-placeholders': ('_Z18empty_placeholdersITpTnDaJEEiv', '_Z18empty_placeholdersIJEEiv'),
@@ -1450,7 +1453,7 @@ def mangling(world):
         assert results[0] == results[1], mode
         names = set(results[0].split(b'\0'))
         for key, alternatives in SYMBOLS.items():
-            use_second = mode == ('clang' if key in ('index', 'member') else 'gcc')
+            use_second = mode == ('clang' if key in ('index', 'value-index', 'member') else 'gcc')
             assert alternatives[use_second].encode() in names, (mode, key, sorted(names)[-45:])
             assert alternatives[not use_second].encode() not in names, (mode, key)
         closure = {'spec': 'UliE_8__invoke', 'gcc': 'UliE_4_FUN', 'clang': '3$_08__invoke'}
