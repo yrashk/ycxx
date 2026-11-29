@@ -2784,9 +2784,8 @@ Ex Sema::subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_) {
   const u32 begin = base.begin;
   if (!base.ok() || !std::ranges::all_of(args, &Ex::ok)) return {NodeId::none, begin, end};
   if (dependent(base) || any_dependent(args)) {
-    std::vector<Ex> operands{base};
-    operands.insert(operands.end(), args.begin(), args.end());
-    return dependent_node(operands, begin, end, std::nullopt, ValueCategory::lvalue);
+    args.insert(args.begin(), base);
+    return dependent_node(args, begin, end, std::nullopt, ValueCategory::lvalue);
   }
   if (types().is_class(base.type())) {
     const EntityId c = types().class_of(base.type());
