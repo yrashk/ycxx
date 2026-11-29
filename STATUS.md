@@ -2741,7 +2741,9 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   pattern.
 - Tests: `tests/own/mem-initializer-packs/` (spec-only author, plus the regression tests and
   the review's): 11 pass. The base-pack cases are XFAIL: `struct D : Bs...` itself is
-  #308. Not yet: `V v(args...)` as a declaration's initializer (#1596), and a template-id
+  #308. `V v(args...)` declaration parenthesized initializer packs (including `auto`, CTAD,
+  lambda init-captures, and variable templates) are now supported (#1596,
+  `tests/own/initializer-packs/`). Not yet: a template-id
   mem-initializer-id such as libycxx's `__tuple_leaf<_Ip, _Ts>(…)...` or a base named by a
   member alias (#1267).
 - `<iostream>` hello (#776): 2,468 errors at `07e6d567` → 2,435. No errors remain at

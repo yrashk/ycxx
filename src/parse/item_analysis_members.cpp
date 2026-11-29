@@ -2412,16 +2412,47 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     } else {
       ps_.bump();
       if (!ps_.is(Tk::r_paren))
-        do args.push_back(ps_.assignment_expression());
-        while (ps_.accept(Tk::comma));
+        do {
+          for (const Ex& x : ps_.expandable([&] { return ps_.assignment_expression(); }))
+            args.push_back(x);
+        } while (ps_.accept(Tk::comma));
       closed = ps_.expect(Tk::r_paren);
     }
-    if (!closed) ps_.skip_to_semi();
-    else if (pattern) {}
-    else if (types.is_class(d.type)) init = s_.construct(d.type, std::move(args), open, ps_.pos());
-    else if (args.size() == 1 && !types.is_array(d.type) && (!reference || ordinary_reference))
+    const bool args_ok = std::ranges::all_of(args, &Ex::ok);
+    if (!closed) {
+      ps_.skip_to_semi();
+    } else if (!args_ok) {
+      // An expansion or operand error was already diagnosed.
+    } else if (s_.compatibility() == ast::Compatibility::gcc && args.size() > 1 &&
+               !types.is_dependent(d.type) && !types.is_class(d.type) && !types.is_array(d.type)) {
+      s_.diag(open, Diag::not_supported, Tk::l_paren);
+    } else if (pattern) {
+    } else if (types.is_dependent(d.type) || s_.any_dependent(args)) {
+      init = s_.construct(d.type, std::move(args), open, ps_.pos());
+    } else if (types.is_class(d.type)) {
+      const bool allow_base_copy = !spec.is_constexpr && !s_.immediate_context;
+      const bool aggregate_fallback = s_.can_parenthesize_aggregate(d.type, args, allow_base_copy);
+      if (args.empty() && !s_.has_user_ctors(d.type) && !s_.has_implicit_constructor(d.type)) {
+        if (s_.require_complete(d.type, open)) {
+          if (s_.default_deleted(d.type)) s_.diag(d.name_at, Diag::deleted_constructor, d.type);
+          else init = s_.value_init(d.type, open, ps_.pos());
+        }
+      } else {
+        const auto form = aggregate_fallback ? sema::Construction::direct_paren_aggregate
+                                             : sema::Construction::direct;
+        init = s_.construct(d.type, std::move(args), open, ps_.pos(), form);
+      }
+    } else if (types.is_array(d.type)) {
+      s_.diag(open, Diag::not_supported, Tk::l_paren);
+    } else if (args.empty()) {
+      if (ordinary_reference) s_.diag(d.name_at, Diag::reference_uninitialized);
+      else if (reference) s_.diag(open, Diag::not_supported, Tk::l_paren);
+      else init = s_.value_init(d.type, open, ps_.pos());
+    } else if (args.size() == 1 && (!reference || ordinary_reference)) {
       init = s_.convert(args[0], d.type, open);
-    else s_.diag(open, Diag::not_supported, Tk::l_paren);  // a list for a scalar or an array
+    } else {
+      s_.diag(open, Diag::not_supported, Tk::l_paren);  // a list for a scalar or an array
+    }
     if (init.ok() && ordinary_reference) {
       evaluate_reference(open);
     } else if (init.ok() && !types.is_class(d.type)) {
