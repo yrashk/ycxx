@@ -2073,3 +2073,23 @@ template <int N> cw<N * 2 + 1> linear() { return {}; }
 int use() { return plus(C{}).value + linear<5>().value; }
 '''
 evidence = ["tests/daemon/compatibility.py", "tests/own/abi/dependent-operator-args.run.cpp", "tests/own/dependent-operators/signature-arguments.run.cpp"]
+
+[[divergence]]
+id = "later-variable-template-definition"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "supported", clang = "pending" }
+reference = "[temp.inst]/7, [temp.point]/5, [expr.const], #1595, #1784"
+prior = "Taking the address of an undefined variable template specialization failed with an internal IR error."
+spec = "A variable template specialization whose definition appears later in the translation unit than an earlier point of instantiation is governed by [temp.inst]/7 and [temp.point]/5."
+gcc = "Accept a later constant read (`*p == 5`) after the variable template's defining redeclaration appears."
+clang = "Reject a later constant read (`*p == 5`), treating the specialization as having an unknown initializer frozen at the earlier point of instantiation."
+gcc_observed = "GCC 16.2.0 accepts `template<class T> extern const int w; constexpr const int* p = &w<int>; template<class T> constexpr int w = 5; static_assert(*p == 5);`."
+clang_observed = "Clang 23.1.5 rejects `static_assert(*p == 5);` with `read of variable whose value is not known`."
+limits = "ycxx currently matches GCC in every mode because `Program::global` evaluates at the demand item (#1784 tracks `-fcompat=clang` point-of-instantiation freezing)."
+probe = '''
+template <class T> extern const int w;
+constexpr const int* p = &w<int>;
+template <class T> constexpr int w = 5;
+static_assert(*p == 5);
+'''
+evidence = ["https://github.com/yrashk/ycxx/issues/1784", "tests/unit/sema/sema_test.cpp", "tests/incremental/templates/undefined-variable-template.incr"]
