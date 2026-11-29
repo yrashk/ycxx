@@ -4494,9 +4494,11 @@ private:
 
   // A member class's definition: in its class (`owner`, [class.nest]), or, with `owner` none,
   // after a qualified class-head-name at namespace scope ([class.pre]/3). The declarators after
-  // its braces are members of `owner`, or namespace-scope declarations.
+  // its braces are members of `owner`, or namespace-scope declarations. `read_bases` reads its
+  // base-clause into `bases` once its name is declared.
   void member_class_definition(Tk key, NameId name, u32 name_at, EntityId entity, EntityId owner, bool is_final,
-                               std::vector<sema::BaseRec>& bases, std::vector<ast::AnnotationSema>& annotations,
+                               std::vector<sema::BaseRec>& bases, std::function_ref<bool()> read_bases,
+                               std::vector<ast::AnnotationSema>& annotations,
                                std::vector<ast::AnnotationSema>& leading_annotations, u32 at, bool td);
 
   // An unnamed nested class or union with a declarator (or an anonymous union) in a class
