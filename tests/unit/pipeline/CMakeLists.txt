@@ -104,6 +104,11 @@ if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" AND NOT CMAKE_CR
   add_test(NAME unit.darwin_weak_visibility
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/darwin_weak_visibility.py
             $<TARGET_FILE:ycxxc> ${YCXXC_CLANGXX} ${YCXXC_NM})
+  # Class template static data members defined outside the class, weak in each unit that uses
+  # them and linked with Clang's (#256); unit.linux_static_member_definitions checks the same on Linux.
+  add_test(NAME unit.darwin_static_member_definitions
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/static_member_definitions.py
+            $<TARGET_FILE:ycxxc> ${YCXXC_CLANGXX} ${YCXXC_NM} darwin)
 endif()
 # PARITY: #647, #649 for the Darwin counterparts of unit.linux_variadic_definitions and
 # unit.linux_array_delete; the rest by design: they run x86-64 ELF executables, which only Linux
@@ -128,6 +133,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_class_new
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_class_new.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${CMAKE_READELF})
+  # The Darwin counterpart is unit.darwin_static_member_definitions (#256).
+  add_test(NAME unit.linux_static_member_definitions
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/static_member_definitions.py
+            $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${CMAKE_NM} linux)
   # The Darwin runs of the same sources are tests/own/classes/nested in the core suite (#306).
   add_test(NAME unit.linux_nested_classes
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/nested_classes.py

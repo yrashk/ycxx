@@ -2047,7 +2047,17 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if (is.tree != ast::NodeId::none && ins.ast.is<ast::DeclGroup>(is.tree))
         for (ast::Child c : ins.ast.children(ins.ast.get<ast::DeclGroup>(is.tree).declarators))
           if (auto dr = ins.ast.get<ast::Declarator>(c.id); dr.decl == i) value = dr.value;
-      if (d.flags & sema::decl_flag::definition) tu.variables.push_back({d.entity, d.type, value, at});
+      if (!(d.flags & sema::decl_flag::definition)) continue;
+      tu.variables.push_back({d.entity, d.type, value, at});
+      // A class template specialization's static data member, or its static data member
+      // template's specialization, has vague linkage: each unit that uses it defines it, weak
+      // (Itanium C++ ABI §5.2.4, [temp.static]).
+      const sema::EntityRec& entity = world.entities.rec(d.entity);
+      if (entity.scope != EntityId::none && world.entities.rec(entity.scope).kind == sema::EntityKind::class_ &&
+          world.entities.rec(entity.scope).templ != EntityId::none && entity.linkage == ast::Linkage::external &&
+          !names_tu_local(program, entity.scope, true) &&
+          std::ranges::none_of(entity.args, [&](const ast::TemplateArg& a) { return names_tu_local(program, a, true); }))
+        tu.variables.back().coalesced = true;
     }
   }
   // The static data members of class template specializations that are defined in the class

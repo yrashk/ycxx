@@ -3557,8 +3557,7 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - Tests: `tests/own/templates/s7-*` (11, agreeing with Clang and GCC),
   `tests/incremental/templates/static-members.incr`; 1 more draft example passes.
   `<cstdio>`: 18 → 16 errors.
-- Not yet: a definition outside the class, `template<class T> int X<T>::n = 5;`, reported as not
-  supported (#256); an array bound or template argument that is a dependent expression other than
+- Not yet: an array bound or template argument that is a dependent expression other than
   a parameter (`int a[sizeof(T)]`, `F<N - 1>`, #209); dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
 
 ## `__GNUC__` and system-header warnings (#229, 2026-11-19)
@@ -4828,14 +4827,14 @@ static argument tracked in #1301 and #209.
   `object.v<args>` and `p->v<args>`. One of the current instantiation is value-dependent. Access and
   constraints are checked.
 - **Defined outside** a non-template class: `template<class T> const int N::w = …;`.
-- **Emitted** with Clang's names (`_ZN1SIiE7counterIcEE`), strong, as other variable template
-  specializations are until #124.
+- **Emitted** with Clang's names (`_ZN1SIiE7counterIcEE`): a class template's weak (#256), a
+  non-template class's strong, as other variable template specializations are until #124.
 - Tests: `tests/own/templates/member-variable-template-*` (24; 17 by the spec-only author, a PEER
   test links Clang's uses, two XFAIL for the gaps below).
   `<iostream>` on macOS arm64: errors 2,468 → 2,423 at `07e6d567`; `basic_string.hpp` 156 → 111.
   Its remaining `__sv_like` errors are `__is_convertible` gaps (#1399, #218).
-- Not yet: partial and explicit specializations (#1594); defining one of a class template outside
-  the class (#256). Found on the way: #1595 (an undefined specialization's constant use reports an
+- Not yet: partial and explicit specializations (#1594). Defining one of a class template outside
+  the class is #256's section. Found on the way: #1595 (an undefined specialization's constant use reports an
   internal error).
 
 ## Conversion function templates (#340, 2026-11-28)
@@ -5855,3 +5854,34 @@ the body. A non-generic lambda body uses its own evaluation context.
   [#1140](https://github.com/yrashk/ycxx/issues/1140).
 - Tests: `tests/own/three-way-comparison/`. Most use `inputs/compare.hpp`, a stand-in for
   `<compare>`, because libycxx's `<compare>` stops at `<type_traits>` gaps (#776).
+
+## Static data members of class templates defined outside the class (#256, 2026-11-29)
+
+- **Defined** outside the class: `template<class T> int X<T>::n = 5;`, with a dependent type or
+  initializer, a partial specialization's (`template<class T> int P<T*>::n`), and a static data
+  member template's after both heads (`template<class C> template<class T> const bool S<C>::v`).
+  The template's analysis checks the definition against the current instantiation's member and
+  records it (`Program::static_member_definitions_`).
+- **Instantiated** per specialization used ([temp.static], [temp.inst]/4, `Program::variable_instance`):
+  the definition item is analysed again with the class's arguments bound, for the member the
+  class's instantiation declared at the same place (`out_of_class_definition`). The rest of the
+  declarator is in the class's scope, so the initializer names members unqualified. A use before
+  the definition is instantiated at the end of the unit; a constant use at its point, so a const
+  integral one is usable in constant expressions. An explicit specialization replaces it.
+  Unused specializations' initializers are not checked.
+- A class-type member default-initialized by a constexpr constructor (`locale::id
+  num_put<C, O>::id;`) is constant-initialized ([basic.start.static]/2).
+- **Emitted** weak in every unit that uses it, with Clang's and GCC's names (`_ZN2NPIciE1iE`,
+  `_ZN1SIiE1mIcEE`); this also makes specializations of a class template's static data member
+  templates weak. Clang folds an unused-address const integral one away; ycxx still emits it.
+- Tests: `tests/own/templates/static-member-outside-*` (9, agreeing with Clang and GCC; a PEER test
+  links Clang's definitions), `member-variable-template-outside-class-template.run.cpp` (no longer
+  XFAIL), `unit.darwin_static_member_definitions` and `unit.linux_static_member_definitions` (two
+  units and the oracle's, `nm`). 2 more draft examples pass ([temp.static]/1, [temp.spec.general]/7);
+  [temp.static]/2 waits on #1773 (an in-class array of unknown bound).
+- `<iostream>` hello on macOS arm64: 494 → 490 errors at `2b453a7d6`. The four facet `id`s it
+  reached (`numpunct`, `collate`, `num_get`, `num_put`) are defined. Eleven sites that reported this
+  issue's diagnostic are member functions of `basic_ostream` and `basic_istream` whose classes fail
+  on their virtual base; they now report `'template' is not supported yet`.
+- Not yet: a member class's (`template<class T> int O<T>::I::k`, #1187); a nonconstant initializer,
+  which needs dynamic initialization (#368); explicit instantiation (#315).

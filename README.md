@@ -178,10 +178,15 @@ Constrained `C auto` and `auto*` or `auto&` parameters are not supported yet.
 Classes and class templates can declare member alias templates, used as `C::M<args>`,
 `typename Q::template M<args>` and as template template arguments. They can also declare static
 data member templates (`template<class T> static constexpr bool v = …;`), used in the class, as
-`C::v<args>` and as `object.v<args>`. They cannot be partially or explicitly specialized yet, and
-a class template's cannot be defined outside the class yet.
+`C::v<args>` and as `object.v<args>`. They cannot be partially or explicitly specialized yet.
 [#340](https://github.com/yrashk/ycxx/issues/340) [#1594](https://github.com/yrashk/ycxx/issues/1594)
-[#256](https://github.com/yrashk/ycxx/issues/256)
+
+A class template's static data members, and its static data member templates, can be defined
+outside the class (`template<class T> int X<T>::n = sizeof(T);`). Each specialization that uses
+one instantiates the definition, which every unit that uses it defines as a weak symbol, as Clang
+and GCC do. A member class's cannot be defined outside the class yet, and a nonconstant initializer
+is not supported yet. [#256](https://github.com/yrashk/ycxx/issues/256)
+[#1187](https://github.com/yrashk/ycxx/issues/1187) [#368](https://github.com/yrashk/ycxx/issues/368)
 
 A class template can grant private access to the class passed as a type argument using
 `friend Authority;`. Each specialization grants access to its own authority.
