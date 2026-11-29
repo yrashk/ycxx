@@ -6854,20 +6854,28 @@ public:
   // each step's class, `b` last; none if `b` is not a base of `d`. `paths` counts the ways `b` is
   // a base: more than one is an ambiguous base ([class.mi]/5, [conv.ptr]/3).
   std::optional<std::vector<EntityId>> base_path(EntityId d, EntityId b, int& paths) {
-    std::optional<std::vector<EntityId>> found;
+    // BOOTSTRAP: -Wmaybe-uninitialized: a value and a flag, not std::optional. At -O3 GCC 16
+    // on macOS arm64 reports the moved vector's pointers as possibly uninitialized when
+    // `return found;` moves the optional (#1752, #748). Without the bug:
+    // `std::optional<std::vector<EntityId>> found;`, `found = ...`, `return found;`.
+    std::vector<EntityId> found;
+    bool has_found = false;
     const ClassRec* r = class_rec(d);
     if (!r) return std::nullopt;
     for (const BaseRec& x : r->bases) {
       if (x.cls == b) {
         ++paths;
         found = std::vector<EntityId>{b};
+        has_found = true;
         continue;
       }
       if (auto p = base_path(x.cls, b, paths)) {
         p->insert(p->begin(), x.cls);
-        found = std::move(p);
+        found = std::move(*p);
+        has_found = true;
       }
     }
+    if (!has_found) return std::nullopt;
     return found;
   }
   // The number of steps from class type `from` to its unambiguous base class type `to`, 0 when
