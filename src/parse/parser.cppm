@@ -4992,6 +4992,28 @@ public:
     return member_alias_type && in_template_value_argument_ && !s_->unevaluated;
   }
 
+  // A default's conditional whose condition is a recorded operator form (`!C<T>`, `N > 2`) and
+  // whose alternatives are integral or same-enumeration constants: a `VDepConditional` (#1779).
+  void record_dependent_conditional(Ex result, Ex cond, Ex t, Ex f) {
+    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result) || !recorded_dependent_value(cond)) return;
+    if (s_->dependent(t) || s_->dependent(f)) return;
+    // The alternatives' type, or their common integral type ([expr.cond]/7).
+    const QualType a = s_->types().canonical(sema::Types::unqualified(t.type()));
+    const QualType b = s_->types().canonical(sema::Types::unqualified(f.type()));
+    QualType type = a;
+    if (a != b) {
+      if (!s_->types().is_integral(a) || !s_->types().is_integral(b)) return;
+      type = s_->types().canonical(s_->integral_common_type(t, f));
+    }
+    if (!s_->types().is_integral(type) && !s_->types().is_enum(type)) return;
+    auto c = recorded_dependent_value(cond);
+    auto x = dependent_operand(t), y = dependent_operand(f);
+    if (!x || !y || !s_->ins().values.is<ast::VInt>(x->value) || !s_->ins().values.is<ast::VInt>(y->value)) return;
+    const std::array operands{*c, *x, *y};
+    dependent_values_.insert_or_assign(
+        result.id, s_->ins().intern_value(ast::VDepConditional{type, s_->ins().intern_seq(std::span<const ast::TemplateArg>(operands))}));
+  }
+
   // [expr.cond]: `logical-or-expression ? expression : assignment-expression`.
   Ex conditional_rest(Ex cond) {
     u32 at = pos();
@@ -5000,6 +5022,7 @@ public:
     expect(Tk::colon);
     Ex f = assignment_expression();
     Ex result = s_->conditional(cond, t, f, at, structural_member_argument(), dependent_default_conditional());
+    if (dependent_default_conditional()) record_dependent_conditional(result, cond, t, f);
     if (writing_constraint_atom_) record_written_operator(result, Tk::question, {written_atom(cond), written_atom(t), written_atom(f)});
     return result;
   }

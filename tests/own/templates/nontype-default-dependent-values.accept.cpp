@@ -46,3 +46,17 @@ template <class T, Kind K = Same_size<T, int> ? Kind::sized : Kind::unsized> con
 static_assert(function<int>() == Kind::sized);
 static_assert(function<char>() == Kind::unsized);
 static_assert(function<char, Kind::sized>() == Kind::sized);
+
+// Conditions that are operator expressions over earlier parameters.
+template <class T, Kind K = !Same_size<T, int> ? Kind::sized : Kind::unsized> struct Negated { static constexpr Kind value = K; };
+static_assert(Negated<char>::value == Kind::sized);
+static_assert(same<Negated<int>, Negated<int, Kind::unsized>>);
+
+template <int M, Kind K = (M > 2) ? Kind::sized : Kind::unsized> struct Compared { static constexpr Kind value = K; };
+static_assert(Compared<4>::value == Kind::sized);
+static_assert(Compared<1>::value == Kind::unsized);
+
+template <class T, long N = (Same_size<T, int> || is_byte<T>) ? 10 : 20u> struct Disjunction { static constexpr long value = N; };
+static_assert(Disjunction<char>::value == 10);
+static_assert(Disjunction<short>::value == 20);
+static_assert(same<Disjunction<int>, Disjunction<int, 10>>);
