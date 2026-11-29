@@ -523,8 +523,11 @@ inline const EnumShape* enum_shape(const Shapes& shapes, const ShapeIndex& index
 // cell above. Records constant objects whose addresses it gave, in order of first use.
 class QueryLayout {
  public:
-  QueryLayout(engine::SyncCtx& cx, const Shapes& shapes, const ShapeIndex& index, const ast::Target& target)
-      : cx_(&cx), target_(&target), shapes_(&shapes), index_(&index) {}
+  QueryLayout(engine::SyncCtx& cx, const Shapes& shapes, const ShapeIndex& index, const ast::Target& target,
+              ast::Compatibility compatibility = ast::Compatibility::spec)
+      : cx_(&cx), target_(&target), compatibility_(compatibility), shapes_(&shapes), index_(&index) {}
+  bool overflowed() const { return overflowed_; }
+  void clear_overflow() const { overflowed_ = false; }
   ir::TypeLayout type(QualType q) const;
   std::optional<ir::TypeLayout> peer_root_allocation(QualType q) const;
   ir::SubObject step(QualType q, ir::PathStep s) const;
@@ -559,9 +562,12 @@ class QueryLayout {
 
   engine::SyncCtx* cx_;
   const ast::Target* target_;
+  ast::Compatibility compatibility_ = ast::Compatibility::spec;
   const Shapes* shapes_;
   const ShapeIndex* index_;
   mutable std::vector<ConstantObjectUse> objects_;
+  mutable bool overflowed_ = false;
+  mutable std::set<std::uint32_t> overflowed_classes_;
   // Each class's layout and type layout, once: a member's are needed by every class holding it.
   mutable std::map<std::uint32_t, std::optional<ClassLayout>> class_layouts_;
   mutable std::map<std::uint32_t, ir::TypeLayout> records_;
@@ -917,7 +923,12 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     auto a = in.types.get<ast::TArray>(c);
     ir::TypeLayout e = type(a.elem);
     std::uint64_t n = a.bound == ConstId::none ? 0 : in.values.get<ast::VInt>(a.bound).bits.lo;
-    return {.kind = array, .size = e.size * n, .align = e.align, .contains_member_pointer = e.contains_member_pointer,
+    std::uint64_t total = 0;
+    if (!ast::checked_mul_u64(e.size, n, total) || total > ast::max_array_bytes(target, compatibility_)) {
+      overflowed_ = true;
+      return {.kind = array, .size = 0, .align = e.align, .unusable_class_alignment = true};
+    }
+    return {.kind = array, .size = total, .align = e.align, .contains_member_pointer = e.contains_member_pointer,
             .layout_uncertain = e.layout_uncertain, .contains_explicit_alignment = e.contains_explicit_alignment,
             .unusable_class_alignment = e.unusable_class_alignment};
   }
@@ -1072,7 +1083,10 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
   ast::Interners& in = *universe().in;
   if (!in.types.is<ast::TClass>(c)) return std::nullopt;
   auto key = std::to_underlying(in.types.get<ast::TClass>(c).entity);
-  if (auto done = class_layouts_.find(key); done != class_layouts_.end()) return done->second;
+  if (auto done = class_layouts_.find(key); done != class_layouts_.end()) {
+    if (overflowed_classes_.contains(key)) overflowed_ = true;
+    return done->second;
+  }
   const ClassShape* it = shape_of(EntityId(key));
   if (it && it->clang_weak_alignment) return std::nullopt;
   if (!it || (it->layout_requires_virtual_support &&
@@ -1099,7 +1113,13 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
   }
   const ast::Target* root = it->peer_virtual_layout == sema::PeerVirtualLayout::root || it->dynamic_root ? target_ : nullptr;
   ast::RecordLayout r = ast::record_layout(bases, places, it->union_, it->pod, key, root,
-                                          it->explicit_alignment);
+                                           it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_));
+  if (r.overflow) {
+    overflowed_ = true;
+    overflowed_classes_.insert(key);
+    class_layouts_[key] = std::nullopt;
+    return std::nullopt;
+  }
   ClassLayout out{r.size, std::uint32_t(r.align), {}, {}, r.placed};
   for (std::size_t i = 0; i < r.offsets.size(); ++i)
     out.fields.push_back({r.offsets[i], in.canonical(it->fields[i]), r.bit_fields[i]});
@@ -1115,9 +1135,16 @@ ast::Placed QueryLayout::placed(QualType t) const {
   if (in.types.is<ast::TArray>(c)) {
     auto a = in.types.get<ast::TArray>(c);
     std::uint64_t n = a.bound == ConstId::none ? 0 : in.values.get<ast::VInt>(a.bound).bits.lo;
-    return ast::array_placed(placed(a.elem), n);
+    ast::Placed p = ast::array_placed(placed(a.elem), n, ast::max_array_bytes(*target_, compatibility_));
+    if (p.overflow) overflowed_ = true;
+    return p;
   }
   if (auto r = class_layout(c)) return r->placed;
+  if (in.types.is<ast::TClass>(c) && overflowed_) {
+    ast::Placed p;
+    p.overflow = true;
+    return p;
+  }
   ir::TypeLayout m = type(c);
   return ast::scalar_placed(m.size, m.align);
 }
@@ -1584,7 +1611,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   const bool target_is_linux = object_target(target) == obj::target::x86_64_linux;
   if (!f.body && !target_is_linux) co_return Lowered{std::nullopt, {}, f.error};
   auto [shapes, shape_index] = co_await cx.par_fetch(engine::q<UnitShapes>{k.tu}, engine::q<UnitShapeIndex>{k.tu});
-  QueryLayout layout(cx, shapes, shape_index, target);
+  QueryLayout layout(cx, shapes, shape_index, target,
+                     source_config ? source_config->compatibility : ast::Compatibility::spec);
   ir::LowerConfig config;
   config.darwin_passes_empty_argument =
       !target_is_linux && source_config && source_config->compatibility == ast::Compatibility::gcc;
@@ -1612,7 +1640,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     bool ordinary = !def.this_type && src.declared && !src.specialization && !layout.is_class(src.scope);
     QualType type = def.body.deduced ? def.body.deduced_type : def.decl.type;
     if (auto error = linux_signature_error(in, layout, type, LinuxSignatureUse::definition, ordinary); !error.empty()) {
-      auto message = std::format("x86-64 System V ABI: {}", error);
+      auto message = layout.overflowed() ? std::string("object size exceeds target limit")
+                                         : std::format("x86-64 System V ABI: {}", error);
       auto located = co_await located_error(cx, k.tu, ast::Loc{def.item, def.body_offset}, std::move(message));
       co_return Lowered{std::nullopt, {}, std::move(located)};
     }
@@ -1659,7 +1688,9 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       if (error.empty()) continue;
       const ir::FunctionDebug& debug = co_await cx.fetch<FunctionDebug>(k);
       auto at = i < debug.loc.size() ? debug.loc[i] : ast::Loc{def.item, def.body_offset};
-      auto located = co_await located_error(cx, k.tu, at, std::format("x86-64 System V ABI: call: {}", error));
+      auto message = layout.overflowed() ? std::string("object size exceeds target limit")
+                                         : std::format("x86-64 System V ABI: call: {}", error);
+      auto located = co_await located_error(cx, k.tu, at, std::move(message));
       co_return Lowered{std::nullopt, {}, std::move(located)};
     }
     config.sysv_amd64 = true;
@@ -1675,6 +1706,12 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
   }
   auto l2 = ir::lower(*f.body, k.fn, layout, config);
+  if (layout.overflowed()) {
+    const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
+    auto error = co_await located_error(cx, k.tu, ast::Loc{src.def.item, src.def.body_offset},
+                                        "object size exceeds target limit");
+    co_return Lowered{std::nullopt, {}, std::move(error)};
+  }
   if (!l2) {
     // Only an error needs positions.
     const ir::FunctionDebug& debug = co_await cx.fetch<FunctionDebug>(k);
@@ -2137,9 +2174,13 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
 
 std::expected<Bytes, std::string> initial_bytes(const ast::Interners& in, const QueryLayout& layout, QualType type,
                                                 ConstId init) {
+  layout.clear_overflow();
   ir::TypeLayout l = layout.type(type);
+  if (layout.overflowed()) return std::unexpected("an object whose size exceeds the target limit");
   if (l.unusable_class_alignment) return std::unexpected("an object whose class alignment has no usable layout");
   if (l.contains_member_pointer) return std::unexpected("static storage containing pointers to members");
+  constexpr std::uint64_t max_static_object_bytes = std::uint64_t{1} << 28;
+  if (l.size > max_static_object_bytes) return std::unexpected("a static object larger than 256 MiB");
   Bytes out;
   out.bytes.assign(l.size, 0);
   if (init == ConstId::none) return out;
@@ -2801,7 +2842,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   std::vector<aarch64::DataDef> data;
   auto [shapes, shape_index] = co_await cx.par_fetch(engine::q<UnitShapes>{id}, engine::q<UnitShapeIndex>{id});
   // One layout for every variable, which keeps its class layouts between them (#938).
-  QueryLayout layout(cx, shapes, shape_index, target);
+  QueryLayout layout(cx, shapes, shape_index, target, compatibility);
   for (const Variable& v : tu.variables) {
     auto b = initial_bytes(in, layout, v.type, v.init);
     if (!b) {

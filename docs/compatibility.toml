@@ -1983,3 +1983,56 @@ struct D : B {
 static_assert(D::f(0) == 1 && sizeof(struct D::f) == 8);
 '''
 evidence = ["tests/own/using-member/tag-and-ordinary-conflicts.accept.cpp"]
+
+[[divergence]]
+id = "array-object-size-limit"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.array], [implimits], #1650"
+prior = "Array byte extents multiplied in 64-bit unsigned arithmetic without overflow checks, allowing 2^64-byte arrays to wrap."
+spec = "Reject arrays whose total byte extent exceeds the target's `ptrdiff_t` maximum (`2^63 - 1` on LP64 targets)."
+gcc = "Same as spec (`2^63 - 1` on LP64 targets)."
+clang = "Reject arrays whose total byte extent is at least `2^61` bytes on LP64 Linux x86-64 and arm64 Darwin."
+gcc_observed = "GCC 16.2.0 accepts `using Row = unsigned char[1ULL << 32]; Row data[(1ULL << 31) - 1];` and rejects `Row data[1ULL << 31];`."
+clang_observed = "Clang 23.1.5 accepts `Row data[(1ULL << 29) - 1];` and rejects `Row data[1ULL << 29];` (`array is too large`) on both Linux x86-64 and arm64 Darwin."
+probe = '''
+using Row = unsigned char[1ULL << 32];
+Row ok[(1ULL << 29) - 1];
+Row large[(1ULL << 31) - 1];
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/decls/array-extent-overflow.reject.cpp", "tests/own/decls/array-extent-in-range.accept.cpp"]
+
+[[divergence]]
+id = "record-object-size-limit"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.mem], [implimits], Itanium C++ ABI §2.4, #1650"
+prior = "Record layout could wrap 64-bit offsets and sizes when member extents exceeded target limits."
+spec = "Reject complete class definitions whose total byte size exceeds the target's `ptrdiff_t` maximum (`2^63 - 1` on LP64 targets), checked at class completion."
+gcc = "Same as spec (eagerly rejected at class completion even when unused)."
+clang = "Allow unused class definitions up to the array limit in syntax-only mode, and reject when layout is demanded (`sizeof`, `alignof`, `offsetof`, variable definitions, or codegen) if the record size reaches `2^60` bytes."
+gcc_observed = "GCC 16.2.0 accepts `struct S { unsigned char a[1ULL << 60]; }; static_assert(sizeof(S) == (1ULL << 60));` and rejects `struct Over { char a[(1ULL << 63) - 1]; char b; };` even when unused."
+clang_observed = "Clang 23.1.5 accepts unused `struct S { unsigned char a[1ULL << 60]; };` in `-fsyntax-only` and rejects `sizeof(S)` with `structure 'S' is too large, which exceeds maximum allowed size of 1152921504606846976 bytes`."
+probe = '''
+struct S {
+  unsigned char a[1ULL << 60];
+};
+static_assert(sizeof(S) == (1ULL << 60));
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/decls/array-extent-in-range.accept.cpp"]
+
+[[divergence]]
+id = "new-array-object-size-limit"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.new]/8, #1650"
+prior = "Constant array `new` bounds used `ptrdiff_t` maximum in every mode."
+spec = "Allow constant array `new` allocations up to `ptrdiff_t` maximum (`2^63 - 1` bytes on LP64 targets)."
+gcc = "Reserve `sizeof(std::size_t) - 1` bytes from `ptrdiff_t` maximum (`2^63 - 8` bytes on LP64 targets)."
+clang = "Limit constant array `new` allocations to `(1ULL << 61) - 1` bytes on LP64 targets."
+gcc_observed = "GCC 16.2.0 accepts `new char[(1ULL << 63) - 8]` and rejects `new char[(1ULL << 63) - 1]`."
+clang_observed = "Clang 23.1.5 accepts `new char[(1ULL << 61) - 1]` and rejects `new char[1ULL << 61]`."
+probe = '''
+char* p = new char[(1ULL << 63) - 1];
+'''
+evidence = ["tests/daemon/compatibility.py"]

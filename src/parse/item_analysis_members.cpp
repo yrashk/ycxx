@@ -1302,6 +1302,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
       // An inline static member defines an object ([class.static.data]).
       if (!s_.require_complete(d.type, d.name_at) || !s_.require_concrete_object(d.type, d.name_at) ||
           !s_.require_supported_virtual_layout(d.type, d.name_at) ||
+          !s_.require_valid_object_layout(d.type, d.name_at) ||
           !s_.check_destructor_access(d.type, d.name_at)) return false;
       flags |= sema::decl_flag::definition;
     }
@@ -1689,7 +1690,9 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   if (d.unknown_bound && ps_.is(Tk::equal) && ps_.kind(1) == Tk::string_lit) {
     // `char s[] = "…"`: the bound from the literal, null included ([dcl.init.string]/1); the
     // initialization below checks the element type.
-    d.type = types.array(d.type, ps_.literal_at(1).units.size() + 1);
+    const u64 n = ps_.literal_at(1).units.size() + 1;
+    if (!s_.valid_array_extent(d.type, n, d.name_at)) return false;
+    d.type = types.array(d.type, n);
   } else if (d.unknown_bound && !(ps_.is(Tk::l_brace) || (ps_.is(Tk::equal) && ps_.kind(1) == Tk::l_brace))) {
     // `extern T a[];`: an incomplete type ([dcl.array]/6); a definition needs a bound.
     d.type = types.array_unknown(d.type);
@@ -1711,6 +1714,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       s_.diag(early->begin, Diag::bound_not_constant);
       return false;
     }
+    if (!s_.valid_array_extent(d.type, n, d.name_at)) return false;
     d.type = types.array(d.type, n);
   }
   if (!fn && spec.is_constexpr) d.type = types.add_cv(d.type, sema::Cv::const_);  // [dcl.constexpr]
@@ -1776,7 +1780,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   if (!fn) {
     if ((definition || s_.compatibility() == ast::Compatibility::clang) && !s_.require_concrete_object(d.type, d.name_at))
       return false;
-    if (definition && !s_.require_supported_virtual_layout(d.type, d.name_at)) return false;
+    if (definition && (!s_.require_supported_virtual_layout(d.type, d.name_at) ||
+                       !s_.require_valid_object_layout(d.type, d.name_at))) return false;
   }
   if (!attach_function_annotations(sem, spec, d, fn && !template_ && !explicit_)) return false;
   if (definition) flags |= sema::decl_flag::definition;

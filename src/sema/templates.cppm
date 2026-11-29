@@ -231,8 +231,10 @@ public:
           return std::nullopt;
         const auto width = ast::width_of(w_->target, w_->target.size_type);
         if (ast::wide::is_zero(bits) || ast::wrap(bits, width, false) != bits) return std::nullopt;
+        if (!check_array_fits(*e, bits.lo)) return std::nullopt;
         return types().array_dependent(*e, a->value);
       }
+      if (!check_array_fits(*e, r.bound)) return std::nullopt;
       return types().array(*e, r.bound);
     }
     case TypeKind::function: {
@@ -2899,8 +2901,28 @@ public:
   std::function<std::optional<interp::GlobalVar>(EntityId)> variable_global;
   std::function<std::optional<QualType>(EntityId)> variable_specialization_type;
   std::function<void(EntityId, QualType)> demand_variable;
+  std::function<bool(QualType, u64)> array_extent_fits;
 
 private:
+  bool check_array_fits(QualType elem, u64 bound) {
+    if (array_extent_fits) return array_extent_fits(elem, bound);
+    const u64 limit = ast::max_array_bytes(w_->target, compatibility);
+    u64 count = bound;
+    if (count > limit) return false;
+    QualType inner = elem;
+    while (types().is_array(inner)) {
+      const TypeRec r = types().rec(inner);
+      if (r.bound_value == ConstId::none || ins().values.is_dependent(r.bound_value)) return true;
+      if (!ast::checked_mul_u64(count, r.bound, count) || count > limit) return false;
+      inner = r.inner;
+    }
+    const TypeRec ir = types().rec(inner);
+    if (ir.kind == TypeKind::builtin && w_->target.has(ir.builtin) && ir.builtin != Builtin::void_)
+      return ast::array_size_fits(w_->target[ir.builtin].size, count, limit);
+    if (ir.kind == TypeKind::pointer || ir.kind == TypeKind::reference)
+      return ast::array_size_fits(w_->target.pointer_size, count, limit);
+    return true;
+  }
   // The template-head whose parameters a deduction deduces, and its packs whose leading elements
   // were specified explicitly ([temp.arg.explicit]/9).
   std::vector<ast::TemplateParamSema> head_;

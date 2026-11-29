@@ -3699,6 +3699,10 @@ Fable decided the representation (ast.md §6.7); the Opus session wrote the code
   the shapes are built. A reference member is laid out as a pointer. Each reader computes a
   class's layout once (`Sema::class_places_`, `QueryLayout::class_layouts_` and `records_`), so
   nested classes cost linear time.
+- Array and record byte-extent computation (`ast::array_placed`, `ast::record_layout`,
+  `Sema::array_extent_fits`, `Templates::substitute`, `QueryLayout`) enforces target/mode object
+  size limits (`2^63 - 1` in `spec`/`gcc`, `2^61 - 1` / `2^60 - 1` in `clang`) without 64-bit
+  wraparound or $O(n)$ empty-subobject expansion ([#1650](https://github.com/yrashk/ycxx/issues/1650)).
 - `offsetof` ([support.types.layout], #248) uses the same record layout for direct non-static
   members in ordinary standard-layout classes and unions, producing a target `size_t`
   constant. `__has_builtin(__builtin_offsetof)` reports availability.
