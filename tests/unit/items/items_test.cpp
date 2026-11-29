@@ -128,6 +128,21 @@ void classes() {
   auto p = split("template<class T> struct V<T*> final : Base<(1 > 2)> { };");
   check(p.top(0).kind == ItemKind::class_def && names(p.top(0)) == v({"V"}) && p.top(0).template_depth == 1,
         "partial specialization");
+  // Pack expansion in base-specifier lists at namespace scope and as a member.
+  auto bp = split("template<class... Bs> struct D : virtual public Bs... { int x; };\n"
+                  "int after_d;\n"
+                  "template<class... Bs> struct Outer { struct Inner : Bs... { int y; }; int next; void f() {} };");
+  check(bp.size() == 3 && bp.top(0).kind == ItemKind::class_def && names(bp.top(0)) == v({"D"}) &&
+            bp.top(0).members.size() == 1 && names(bp[bp.top(0).members[0]]) == v({"x"}),
+        "base-specifier pack expansion at namespace scope");
+  check(bp.top(1).kind == ItemKind::declaration && names(bp.top(1)) == v({"after_d"}),
+        "item following base-specifier pack expansion");
+  const Item& outer = bp.top(2);
+  check(outer.kind == ItemKind::class_def && outer.members.size() == 3 &&
+            bp[outer.members[0]].kind == ItemKind::class_def && names(bp[outer.members[0]]) == v({"Inner"}) &&
+            bp[outer.members[0]].members.size() == 1 && names(bp[bp[outer.members[0]].members[0]]) == v({"y"}) &&
+            names(bp[outer.members[1]]) == v({"next"}) && names(bp[outer.members[2]]) == v({"f"}),
+        "member class with base-specifier pack expansion followed by data and function members");
 }
 
 void braced_specialization_heads() {

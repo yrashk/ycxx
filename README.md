@@ -149,9 +149,10 @@ Constructors and constructor templates, in classes and class templates, can be `
 `explicit(condition)`. A condition that depends on a constructor template's own parameters is
 evaluated after deduction. Constructor templates check their `requires` constraints.
 [#715](https://github.com/yrashk/ycxx/issues/715) [#1398](https://github.com/yrashk/ycxx/issues/1398)
-Mem-initializers can expand packs, as in `value(static_cast<A&&>(args)...)` and `value{args...}`.
-Base-class pack expansions such as `Bs(x)...` wait on base-specifier packs.
-[#1400](https://github.com/yrashk/ycxx/issues/1400) [#308](https://github.com/yrashk/ycxx/issues/308)
+Mem-initializers can expand packs, as in `value(static_cast<A&&>(args)...)`, `value{args...}`,
+and base-class packs such as `Bs(x)...`, alongside pack expansions in class template
+base-specifier lists (`struct Derived : Bases...`).
+[#1400](https://github.com/yrashk/ycxx/issues/1400) [#1645](https://github.com/yrashk/ycxx/issues/1645)
 
 Class templates deduce their arguments from an initializer: `Box b(3)`, `n::pair p(1, 2.0)`,
 `auto x = Box{4}` and `new Box(5)`. Deduction uses the constructors, the copy deduction candidate
@@ -1234,8 +1235,8 @@ and a peer-owned virtual destructor and RTTI. This is the shape of libycxx's fun
   and enumerations with a 128-bit underlying type or initializer ([#1176](https://github.com/yrashk/ycxx/issues/1176)).
 - Lambdas in default member initializers and default arguments
   ([#338](https://github.com/yrashk/ycxx/issues/338)),
-  tuple-like structured bindings and structured bindings to bit-fields or inherited members,
-  inheriting constructors, and base packs in a class template.
+  tuple-like structured bindings, structured bindings to bit-fields or inherited members,
+  and inheriting constructors.
 - Broader native construction, virtual dispatch and table emission, constructing classes with
   virtual bases ([#1780](https://github.com/yrashk/ycxx/issues/1780)),
   `typeid`, other `dynamic_cast` forms, and virtual destruction for other class shapes.

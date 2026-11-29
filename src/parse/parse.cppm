@@ -1458,9 +1458,10 @@ public:
   void set_bases(EntityId cls, std::vector<sema::BaseRec> bases) { class_bases_[std::to_underlying(cls)] = std::move(bases); }
   struct ClassBasePattern {
     ast::BaseSpec base;
-    u32 begin;
-    u32 end;
-    bool replay;
+    u32 begin = 0;
+    u32 end = 0;
+    bool replay = false;
+    std::vector<sema::PackRef> packs;
   };
   std::optional<Dmi> dmi(EntityId field) const {
     auto it = dmis_.find(std::to_underlying(field));
@@ -1737,8 +1738,9 @@ public:
   const sema::ClassRec* instantiate_member_class(EntityId cls, u32 point);
   const sema::ClassRec* replay_class(EntityId spec, u32 item, u32 point,
                                      std::span<const ast::TemplateParamSema> params, const sema::Bindings& args);
-  std::optional<sema::BaseRec> instantiate_base(EntityId spec, const ClassBasePattern& pattern, u32 item, u32 point,
-                                                std::span<const ast::TemplateParamSema> params, const sema::Bindings& args);
+  bool instantiate_base(EntityId spec, const ClassBasePattern& pattern, u32 item, u32 point,
+                        std::span<const ast::TemplateParamSema> params, const sema::Bindings& args,
+                        std::vector<sema::BaseRec>& out);
   // The member of a class template specialization a member function entity is, if it is one:
   // its pattern's item and the specialization.
   struct MemberOf {
@@ -4983,7 +4985,7 @@ private:
     if (inst_ || s_.template_scopes.empty()) return false;
     const auto base = p_->class_base_patterns_.find(it_->parent);
     return base != p_->class_base_patterns_.end() && std::ranges::any_of(base->second, [&](const Program::ClassBasePattern& b) {
-      return s_.types().is_dependent(b.base.type);
+      return b.base.is_pack_expansion != 0 || s_.types().is_dependent(b.base.type);
     });
   }
 
@@ -4994,7 +4996,7 @@ private:
     const auto base = p_->class_base_patterns_.find(it_->parent);
     return base != p_->class_base_patterns_.end() &&
            (dependent_member || std::ranges::any_of(base->second, [&](const Program::ClassBasePattern& b) {
-              return s_.types().is_dependent(b.base.type);
+              return b.base.is_pack_expansion != 0 || s_.types().is_dependent(b.base.type);
             }));
   }
 
@@ -9095,12 +9097,15 @@ std::optional<std::vector<ast::TemplateArg>> Program::substitute_partial_args(
   return back;
 }
 
-std::optional<sema::BaseRec> Program::instantiate_base(EntityId specialization, const ClassBasePattern& pattern, u32 item, u32 point,
-                                                       std::span<const ast::TemplateParamSema> params, const sema::Bindings& args) {
+bool Program::instantiate_base(EntityId specialization, const ClassBasePattern& pattern, u32 item, u32 point,
+                               std::span<const ast::TemplateParamSema> params, const sema::Bindings& args,
+                               std::vector<sema::BaseRec>& out) {
   const QualType type = pattern.base.type;
   const bool dependent = w_->types.is_dependent(type);
-  if (!dependent && !pattern.replay)
-    return sema::BaseRec{w_->types.class_of(type), pattern.base.access, false, bool(pattern.base.is_virtual)};
+  if (!pattern.base.is_pack_expansion && !dependent && !pattern.replay) {
+    out.push_back(sema::BaseRec{w_->types.class_of(type), pattern.base.access, false, bool(pattern.base.is_virtual)});
+    return true;
+  }
 
   std::vector<engine::Diagnostic> sink;
   ast::Builder b(w_->ins, &arena_);
@@ -9114,6 +9119,88 @@ std::optional<sema::BaseRec> Program::instantiate_base(EntityId specialization, 
     q.instantiating = w_->entities.rec(specialization).scope;
     s.current_class = q.instantiating;
   }
+  auto flush = [&](bool failed) {
+    if (q.observed_class_assertion_failure) failed_class_assertions_.insert(specialization);
+    else if (q.observed_type_trait_failure) failed_type_trait_instantiations_.insert(specialization);
+    else if (member_class && failed && s.has_error_since(0)) failed_member_class_instantiations_.insert(specialization);
+    for (engine::Diagnostic& d : sink) {
+      if (sema::is_type_trait_failure(d.id)) failed_type_trait_instantiations_.insert(specialization);
+      if (!std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
+    }
+  };
+  auto restore_scopes = [&] {
+    s.template_scopes.clear();
+    if (auto l = local_instances_.find(std::to_underlying(specialization));
+        l != local_instances_.end() && l->second.block && !l->second.block->template_scopes.empty()) {
+      s.template_scopes = l->second.block->template_scopes;
+    } else {
+      s.template_scopes.emplace_back(params.begin(), params.end());
+    }
+    s.template_args = args;
+  };
+  if (pattern.base.is_pack_expansion) {
+    std::optional<std::size_t> n;
+    std::vector<std::pair<u16, u16>> pack_refs;
+    pack_refs.reserve(pattern.packs.size());
+    for (const sema::PackRef& r : pattern.packs) {
+      pack_refs.emplace_back(r.depth, r.index);
+      auto a = args.at(r.depth, r.index);
+      if (!a || a->kind != ast::TemplateArgKind::pack) {
+        s.diag(pattern.begin, Diag::base_substitution, type);
+        n.reset();
+        break;
+      }
+      const std::size_t m = w_->ins.seqs.size(a->elems);
+      if (n && *n != m) {
+        s.diag(pattern.begin, Diag::pack_length_mismatch);
+        n.reset();
+        break;
+      }
+      n = m;
+    }
+    if (!n) {
+      flush(true);
+      return false;
+    }
+    for (std::size_t i = 0; i < *n; ++i) {
+      const std::size_t diags_before = s.diag_count();
+      std::optional<QualType> substituted;
+      if (pattern.replay) {
+        const items::Item& it = items_->items[item];
+        Parser ps(*r_, it.begin, it.begin + pattern.end, s);
+        ps.set_questions(q);
+        q.type_trait_demand = point;
+        ps.seek(it.begin + pattern.begin);
+        restore_scopes();
+        s.begin_pattern();
+        s.push_frame(pattern.packs, u32(i));
+        try {
+          DeclSpec spec = ps.decl_specifiers();
+          if (spec.ok && spec.has_type && ps.at_end()) substituted = spec.type;
+        } catch (const TooDeep&) {
+          // The parser has already diagnosed the resource limit.
+        }
+        s.pop_frame();
+        s.end_element(pattern.packs);
+      } else {
+        sema::Bindings elem_args = s.templates().element(args, i, pack_refs);
+        substituted = s.templates().substitute(type, elem_args);
+      }
+      if (!substituted && !s.has_error_since(diags_before) && !q.observed_type_trait_failure)
+        s.diag(pattern.begin, Diag::base_substitution, type);
+      std::optional<EntityId> base;
+      if (substituted && !s.has_error_since(diags_before) && !q.observed_type_trait_failure)
+        base = complete_base_class(s, *substituted, pattern.begin);
+      if (!base) {
+        flush(true);
+        return false;
+      }
+      out.push_back(sema::BaseRec{*base, pattern.base.access, true, bool(pattern.base.is_virtual)});
+    }
+    flush(false);
+    return true;
+  }
+
   std::optional<QualType> substituted;
   if (pattern.replay) {
     // An alias can discard an argument whose written type must still substitute ([temp.alias]).
@@ -9122,8 +9209,7 @@ std::optional<sema::BaseRec> Program::instantiate_base(EntityId specialization, 
     ps.set_questions(q);
     q.type_trait_demand = point;
     ps.seek(it.begin + pattern.begin);
-    s.template_scopes.emplace_back(params.begin(), params.end());
-    s.template_args = args;
+    restore_scopes();
     try {
       DeclSpec spec = ps.decl_specifiers();
       if (spec.ok && spec.has_type && ps.at_end()) substituted = spec.type;
@@ -9140,15 +9226,10 @@ std::optional<sema::BaseRec> Program::instantiate_base(EntityId specialization, 
   std::optional<EntityId> base;
   if (substituted && !s.has_error_since(0) && !q.observed_type_trait_failure)
     base = dependent ? complete_base_class(s, *substituted, pattern.begin) : std::optional(w_->types.class_of(type));
-  if (q.observed_class_assertion_failure) failed_class_assertions_.insert(specialization);
-  else if (q.observed_type_trait_failure) failed_type_trait_instantiations_.insert(specialization);
-  else if (member_class && !base && s.has_error_since(0)) failed_member_class_instantiations_.insert(specialization);
-  for (engine::Diagnostic& d : sink) {
-    if (sema::is_type_trait_failure(d.id)) failed_type_trait_instantiations_.insert(specialization);
-    if (!std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
-  }
-  if (!base) return std::nullopt;
-  return sema::BaseRec{*base, pattern.base.access, dependent, bool(pattern.base.is_virtual)};
+  flush(!base);
+  if (!base) return false;
+  out.push_back(sema::BaseRec{*base, pattern.base.access, dependent, bool(pattern.base.is_virtual)});
+  return true;
 }
 
 const sema::ClassRec* Program::instantiate_class(EntityId spec, u32 point) {
@@ -9211,20 +9292,26 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
   if (auto p = class_base_patterns_.find(k); p != class_base_patterns_.end()) {
     bool dependent = false;
     for (const ClassBasePattern& pattern : p->second) {
-      auto base = instantiate_base(spec, pattern, k, point, params, args);
-      // [class.mi]/3: a class is a direct base at most once, which substitution can break.
-      if (base && std::ranges::contains(bases, base->cls, &sema::BaseRec::cls)) {
-        const QualType type = w_->types.class_type(base->cls);
-        end_diags_.push_back({engine::Loc{std::to_underlying(id(k)), pattern.begin}, sema::diag_id(sema::Diag::duplicate_base),
-                              {engine::DiagArg{std::to_underlying(type), w_->types.fp(type)}}});
-        base.reset();
-      }
-      if (!base) {
+      std::vector<sema::BaseRec> expanded;
+      if (!instantiate_base(spec, pattern, k, point, params, args, expanded)) {
         classes_instantiating_.erase(key);
         return nullptr;
       }
-      bases.push_back(*base);
-      dependent |= base->dependent_in_pattern;
+      if (pattern.base.is_pack_expansion) dependent = true;
+      for (const sema::BaseRec& base : expanded) {
+        // [class.mi]/3: a class is a direct base at most once, which substitution can break.
+        if (std::ranges::contains(bases, base.cls, &sema::BaseRec::cls)) {
+          const QualType type = w_->types.class_type(base.cls);
+          const engine::Diagnostic diag{engine::Loc{std::to_underlying(id(k)), pattern.begin},
+                                        sema::diag_id(sema::Diag::duplicate_base),
+                                        {engine::DiagArg{std::to_underlying(type), w_->types.fp(type)}}};
+          if (!std::ranges::contains(end_diags_, diag)) end_diags_.push_back(diag);
+          classes_instantiating_.erase(key);
+          return nullptr;
+        }
+        bases.push_back(base);
+        dependent |= base.dependent_in_pattern;
+      }
     }
     if (!dependent) set_bases(spec, bases);
   }

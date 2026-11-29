@@ -6096,3 +6096,23 @@ the body. A non-generic lambda body uses its own evaluation context.
   - a conditional as a template argument outside a default, as in `subrange`'s deduction guide
     at line 313 (#1781);
   - defaults of a member class template of a class template (#340).
+
+## Pack expansions in class template base-specifier lists (#1645, 2026-11-29)
+
+- `ItemAnalysis::base_clause` records pack-expansion base-specifiers (`Bases...`,
+  `TupleLeaf<Is, Ts>...`, `TTs<int>...`, `decltype(...)...`, `Erase<Ts>...`, `Bs...[Is]...`)
+  together with their referenced parameter packs (`[class.derived.general]`, `[temp.variadic]`),
+  diagnosing packless expansions (`expansion_without_pack`) and unexpanded packs
+  (`unexpanded_pack`).
+- `Program::instantiate_base` expands each pack-expansion base-specifier across `0..N-1` elements
+  during class template and partial specialization instantiation (producing zero bases for empty
+  packs, checking pack-length agreement with `pack_length_mismatch`, replaying dependent patterns
+  such as `decltype(...)`, `Ts::Inner`, `TTs<int>`, and `Bs...[Is]`, and checking each expanded
+  base for completeness, class type, `final`, and duplicate direct bases).
+- `has_dependent_base` and `may_override_dependent_base` treat pack-expansion base-specifiers as
+  dependent bases even when the written pattern is a pack-erasing alias template.
+- Tests: `tests/own/inherit/template-base-pack.{accept,run,reject}.cpp`,
+  `tests/unit/sema/sema_test.cpp`, `tests/unit/items/items_test.cpp`; removed obsolete XFAILs on
+  `tests/own/mem-initializer-packs/{base-pack-empty.run,base-pack-unexpanded.reject,mismatched-lengths.reject}.cpp`
+  and `tests/draft/class/class.base.init-12.accept.cpp` (all agree with GCC 16.2 and Clang 23.1.5).
+

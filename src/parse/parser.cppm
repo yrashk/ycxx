@@ -296,8 +296,24 @@ public:
     return kind(at) == Tk::identifier && kind(at + 1) == Tk::kw_auto;
   }
 
+  // [dcl.type.pack.index]: `T...[I]` starts a pack-index-specifier naming a type
+  // template parameter pack without recording an unexpanded use of `T`.
+  std::optional<u32> pack_index_type_ahead(u32 at = 0) {
+    if (kind(at) != Tk::identifier || kind(at + 1) != Tk::ellipsis || kind(at + 2) != Tk::l_square) return std::nullopt;
+    const auto p = s_->template_param(name_of(tok(at)));
+    if (!p || p->kind != ast::TemplateArgKind::type || !p->pack) return std::nullopt;
+    u32 j = at + 3, depth = 1;
+    for (; i_ + j < end_; ++j) {
+      if (kind(j) == Tk::l_square) ++depth;
+      else if (kind(j) == Tk::r_square && --depth == 0) return j + 1;
+    }
+    return std::nullopt;
+  }
+
   // A trailing return type can start with a keyword or a name denoting a type.
   bool trailing_return_type_ahead(u32 next) {
+    if (kind(next) == Tk::identifier && kind(next + 1) == Tk::ellipsis && kind(next + 2) == Tk::l_square)
+      return pack_index_type_ahead(next).has_value();
     return starts_decl_specifier(kind(next)) || qualified_ahead(next) || transform_trait_ahead(next) ||
            constrained_auto_ahead(next) ||
            (kind(next) == Tk::identifier && s_->class_name(name_of(tok(next))).has_value());
@@ -413,7 +429,11 @@ public:
     }
     u32 next = 1;  // the token after the type's name: after `X<…>` for a class template
     if (is(Tk::identifier) && kind(1) == Tk::less && s_->names_type_template(name_of(tok()))) next = past_template_args(1);
-    else if (!is(Tk::identifier) || kind(1) == Tk::coloncolon ||
+    else if (is(Tk::identifier) && kind(1) == Tk::ellipsis && kind(2) == Tk::l_square) {
+      auto after = pack_index_type_ahead();
+      if (!after) return false;
+      next = *after;
+    } else if (!is(Tk::identifier) || kind(1) == Tk::coloncolon ||
              (!s_->class_name(name_of(tok())) && s_->deducible_template(name_of(tok())) == EntityId::none))
       return false;
     // `T(args).f()` and `T{…}.m` are expressions; `T (x);` declares x ([stmt.ambig]).
@@ -2356,6 +2376,10 @@ public:
           after_type = first + q->second;
         } else if (k == Tk::identifier && next == Tk::less && s_->names_type_template(name_of(tok(first)))) {
           after_type = past_template_args(first + 1);
+        } else if (k == Tk::identifier && next == Tk::ellipsis && kind(first + 2) == Tk::l_square) {
+          auto after = pack_index_type_ahead(first);
+          if (!after) return false;
+          after_type = *after;
         } else if (transform_trait_ahead(first)) {
           return true;
         } else if (k != Tk::identifier || !s_->class_name(name_of(tok(first))).has_value()) {
@@ -3936,6 +3960,12 @@ public:
       if (!template_argument) return true;
       const u32 next = past_template_args(1);
       return kind(next) != Tk::l_paren || function_type_argument_ahead(next, trial);
+    }
+    if (is(Tk::identifier) && kind(1) == Tk::ellipsis && kind(2) == Tk::l_square) {
+      auto after = pack_index_type_ahead();
+      if (!after) return false;
+      if (!template_argument) return true;
+      return kind(*after) != Tk::l_brace && (kind(*after) != Tk::l_paren || function_type_argument_ahead(*after, trial));
     }
     if (!is(Tk::identifier) || kind(1) == Tk::coloncolon || !s_->class_name(name_of(tok()))) return false;
     if (!template_argument) return true;
