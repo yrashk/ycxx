@@ -184,7 +184,7 @@ auto Sema::enclosing_prefix_value(EntityId cls, NameId name, u32 begin, u32 end,
     if (m->kind == ast::DeclKind::enumerator) return enumerator(m->entity, m->type, begin, end);
     if (m->kind == ast::DeclKind::variable) return static_member(cls, m->entity, m->type, begin, end);
     if (m->kind == ast::DeclKind::function) {
-      const auto is_static = [](const ast::DeclSema& d) { return (d.flags & decl_flag::static_) != 0; };
+      const auto is_static = [](const ast::DeclSema& d) { return (d.flags & decl_flag::static_) != 0 && !d.explicit_object; };
       if (!functions.empty() && std::ranges::all_of(functions, is_static))
         return decls_expr(std::move(functions), true, name, begin, end, callee);
       if (std::ranges::any_of(functions, is_static))

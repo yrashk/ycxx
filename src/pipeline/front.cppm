@@ -1516,6 +1516,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const ast::Linkage linkage = symbol_linkage(d);
     tu.entities.push_back({e, std::move(id), d.type, fn, r.lang, linkage, false, at, r.scope, special});
     Entity& emitted = tu.entities.back();
+    emitted.explicit_object = fn && d.explicit_object;
     if (fn) {
       const auto* owner = r.scope == EntityId::none ? nullptr : world.entities.find(r.scope);
       emitted.namespace_static = program.is_namespace(r.scope) &&
@@ -2436,6 +2437,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     tu.entities.push_back({d.entity, std::string(ins.names.spelling(r.name)), d.type, fn, r.lang, r.linkage, false, at, r.scope,
                            special});
     if (fn) tu.entities.back().nonthrowing = world.types.rec(d.type).fn_noexcept;
+    tu.entities.back().explicit_object = fn && d.explicit_object;
   };
   std::ranges::stable_sort(peer_classes, {}, [&](const PeerVirtualClass& cls) {
     return cls.definition ? index.index.at(std::to_underlying(*cls.definition)) : std::numeric_limits<std::uint32_t>::max();

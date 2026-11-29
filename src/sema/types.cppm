@@ -820,6 +820,8 @@ struct MemberDeclRec {
   EntityId entity = EntityId::none;
   QualType type{};
   bool is_function = false;
+  // Static, or with `explicit_object` a member function with an explicit object parameter: one
+  // with no implicit object parameter ([over.match.funcs.general]/2).
   bool is_static = false;
   bool is_ctor = false;
   bool is_dtor = false;
@@ -841,6 +843,9 @@ struct MemberDeclRec {
   bool is_final = false;
   bool is_pure = false;
   bool is_consteval = false;  // an immediate function ([dcl.constexpr])
+  // Its first parameter is its explicit object parameter ([dcl.fct]/6): the call's object
+  // expression is its first argument ([over.match.funcs.general]/4, [expr.call]/7).
+  bool explicit_object = false;
   // A non-template member function's trailing requires-clause in normal form, the specialization's
   // in a class template specialization; none without one ([class.mem.general]). A candidate only
   // while satisfied ([over.match.viable]/3).

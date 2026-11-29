@@ -4878,7 +4878,7 @@ public:
       records.push_back({.name = name, .entity = d.entity, .type = d.type, .is_function = true, .is_static = is_static,
                          .is_deleted = (d.flags & decl_flag::deleted) != 0,
                          .is_template = (d.flags & decl_flag::template_) != 0, .defaults = defaults_of(d),
-                         .is_virtual = d.is_virtual, .is_pure = d.is_pure,
+                         .is_virtual = d.is_virtual, .is_pure = d.is_pure, .explicit_object = d.explicit_object,
                          .constraints = (d.flags & decl_flag::template_) ? ConstId::none : trailing_constraints(d)});
       if (is_static) statics.push_back(d);
     }
@@ -5001,8 +5001,9 @@ public:
     // template is a set to deduce from, as overloads are.
     // A constrained one is a set of one, whose constraints the use checks ([over.match.viable]/3,
     // [over.over]/5).
-    if (!m.is_function || (m.is_static && !m.is_template && m.constraints == ConstId::none && !m.ineligible &&
-                           member_functions(c, name).size() == 1)) {
+    // An explicit object member function is called with its object ([over.call.func]/3).
+    if (!m.is_function || (m.is_static && !m.explicit_object && !m.is_template && m.constraints == ConstId::none &&
+                           !m.ineligible && member_functions(c, name).size() == 1)) {
       if (m.is_function && !check_access(c, m.entity, name, name_at, naming)) return fail;
       if (!m.is_function) return static_member(c, m.entity, m.type, begin, end);
       auto mt = deduced_function(m.entity, m.type, begin);
@@ -5126,6 +5127,9 @@ public:
   // call; a non-static one passes its object, which must be at least as cv-qualified as the
   // function ([class.this]).
   Ex member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation = false);
+  // A call of explicit object member functions ([dcl.fct]/6): the object expression is the first
+  // argument ([over.match.funcs.general]/4, [expr.call]/7), an ordinary call otherwise.
+  Ex explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at);
 
   // ------------------------------------------------------------ overload resolution ([over.match])
 

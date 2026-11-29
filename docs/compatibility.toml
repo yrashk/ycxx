@@ -694,6 +694,19 @@ probe = 'template<class T> requires (sizeof("a\0b\0") >= 1 && sizeof(T) > 0) int
 evidence = ["tests/daemon/compatibility.py", "GCC 16.2 primary ELF and upstream Clang 23.1.6 ELF and Mach-O symbols, including both string padding and nonzero byte controls"]
 
 [[divergence]]
+id = "explicit-object-friend"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.fct]/6, [class.friend], #312"
+prior = "Reject every explicit object parameter as unsupported syntax."
+spec = "Reject an explicit object parameter in a friend function declaration, which declares no member function."
+gcc = "Same as spec, under the shared policy: the declaration violates a diagnosable rule."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts `struct S { friend int f(this S); };` without a diagnostic, also with -pedantic-errors."
+probe = 'struct S { friend int f(this S); };'
+evidence = ["tests/own/explicit-object/reject-friend.reject.cpp"]
+
+[[divergence]]
 id = "alignof-expression-extension"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

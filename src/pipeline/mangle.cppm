@@ -31,6 +31,8 @@ struct TemplateSpec {
   std::vector<std::uint8_t> same_heads{};
   ast::WrittenConstraint head{}, trailing{};
   ast::SeqId<ast::TemplateParamSema> generic_invoker_head{};
+  // The template's first parameter is an explicit object parameter ([dcl.fct]/6).
+  bool explicit_object = false;
 };
 // The declaration data for a function's <encoding> nested inside another name.
 struct LocalFunction {
@@ -43,6 +45,7 @@ struct LocalFunction {
   bool c_name = false;
   // A non-template member's trailing requires-clause, which its <encoding> ends with (`Q`).
   ast::WrittenConstraint trailing{};
+  bool explicit_object = false;  // a member function with an explicit object parameter
 };
 
 // The declaration named by a symbolic function template argument.
@@ -646,9 +649,13 @@ class Mangler {
   // closure's function's <encoding> first (§5.1.6).
   // `trailing`: a non-template member's trailing requires-clause, as Clang and GCC encode it after
   // the parameters.
+  // `explicit_object`: a member function with an explicit object parameter, whose <nested-name>
+  // has `H` where the qualifiers would be, and whose parameters include the object's (§5.1.5.3,
+  // as Clang 23 and GCC 16 mangle it).
   std::expected<std::string, std::string> encoding(std::string_view name, ast::QualType type, ast::EntityId scope,
                                                   bool special, bool internal_name = false,
-                                                  const ast::WrittenConstraint& trailing = {}) {
+                                                  const ast::WrittenConstraint& trailing = {},
+                                                  bool explicit_object = false) {
     ast::QualType c = in_.types.canon(type);
     if (!in_.types.is<ast::TFunction>(c)) return std::unexpected("not a function type");
     auto f = in_.types.get<ast::TFunction>(c);
@@ -656,7 +663,7 @@ class Mangler {
     // `this` counted for a member.
     ClassName sc = scope != ast::EntityId::none && classes_ ? classes_(scope) : ClassName{};
     if (sc.closure && name == "__invoke" && compatibility_ == ast::Compatibility::gcc) name = "_FUN";
-    std::size_t arity = in_.seqs.size(f.params) + (sc.is_class ? 1 : 0);
+    std::size_t arity = in_.seqs.size(f.params) + (sc.is_class && !explicit_object ? 1 : 0);
     bool conversion = name == lex::conversion_function_name;
     std::string unqualified = std::format("{}{}", name.size(), name);
     if (name.starts_with(lex::literal_operator_prefix)) {
@@ -691,7 +698,7 @@ class Mangler {
         if (!target) return target;
         unqualified = "cv" + *target;
       }
-      const std::string cv = member_qualifiers(f);
+      const std::string cv = explicit_object ? "H" : member_qualifiers(f);
       // A <ctor-dtor-name> (`C1`, `D1`) stands as it is; other names are <source-name>s.
       out = local + delimit_name(cv + *p + (special ? std::string(name) : unqualified), scope) + disc;
     }
@@ -779,8 +786,12 @@ class Mangler {
     // A conversion function template's <unqualified-name> is `cv <type>`, its return type in terms
     // of its own parameters, and its <encoding> has no return type (§5.1.3, §5.1.5.1).
     const bool conversion = name == lex::conversion_function_name && in_.types.is<ast::TFunction>(c);
+    // An operator function template's <operator-name> by arity, its object counted (§5.1.5.1).
+    std::optional<std::size_t> arity;
+    if (in_.types.is<ast::TFunction>(c))
+      arity = in_.seqs.size(in_.types.get<ast::TFunction>(c).params) + (nested_name(scope) && !spec.explicit_object ? 1 : 0);
     auto n = conversion ? conversion_template_name(in_.types.get<ast::TFunction>(c), scope)
-                        : template_name(name, scope, special, internal_name);
+                        : template_name(name, scope, special, internal_name, arity);
     if (!n) return n;
     // GCC's primary nested-name encoding uses only the arguments at this position.
     // A trailing requires-clause is still part of the subsequent function signature.
@@ -798,7 +809,8 @@ class Mangler {
     if (!trailing) return trailing;
     *sig += *trailing;
     // In a <nested-name>, a member function template's qualifiers follow the `N`.
-    return delimit_name(member_qualifiers(in_.types.get<ast::TFunction>(c)) + *n + *args, scope) + *sig;
+    const std::string qualifiers = spec.explicit_object ? "H" : member_qualifiers(in_.types.get<ast::TFunction>(c));
+    return delimit_name(qualifiers + *n + *args, scope) + *sig;
   }
   // A member function's <CV-qualifiers> then its <ref-qualifier> in a <nested-name>, in the order
   // V K, then R or O (§5.1.5.3).
@@ -859,7 +871,7 @@ class Mangler {
   std::expected<std::string, std::string> local_encoding(const LocalFunction& f) {
     if (f.c_name) return source_name(f.name);
     if (f.spec) return specialization_encoding(f.name, *f.spec, f.scope, f.special, f.internal_name);
-    return encoding(f.name, f.type, f.scope, f.special, f.internal_name, f.trailing);
+    return encoding(f.name, f.type, f.scope, f.special, f.internal_name, f.trailing, f.explicit_object);
   }
 
   // <bare-function-type>: the return type when `with_return`, then the parameter types, `v` for
@@ -1714,7 +1726,8 @@ class Mangler {
   // namespace a <template-prefix> after the namespace's <prefix>; a substitution candidate either
   // way (§5.1.5.3, §5.1.10).
   std::expected<std::string, std::string> template_name(std::string_view name, ast::EntityId scope,
-                                                       bool special, bool internal_name) {
+                                                       bool special, bool internal_name,
+                                                       std::optional<std::size_t> arity = std::nullopt) {
     std::string r;
     if (scope != ast::EntityId::none) {
       auto p = prefix(scope);
@@ -1724,6 +1737,9 @@ class Mangler {
     if (internal_name) r += "L";
     if (special) r += name;
     else if (name.starts_with(lex::literal_operator_prefix)) r += "li" + source_name(name.substr(lex::literal_operator_prefix.size()));
+    else if (auto code = arity && name.starts_with("operator") && name.size() > 8 ? operator_code(name.substr(8), *arity)
+                                                                                    : std::nullopt)
+      r += *code;
     else r += source_name(name);
     candidates_.push_back((std::uint64_t{2} << 32) | candidates_.size());
     return r;
@@ -1905,9 +1921,10 @@ std::expected<std::string, std::string> mangled_function(const ast::Interners& i
                                                          ast::QualType type, const ClassNames& classes,
                                                          ast::EntityId scope, bool special, const FunctionNames& functions,
                                                          const ObjectNames& objects, ast::Compatibility compatibility,
-                                                         const ast::Target& target, const ast::WrittenConstraint& trailing) {
+                                                         const ast::Target& target, const ast::WrittenConstraint& trailing,
+                                                         bool explicit_object = false) {
   Mangler m(in, classes, functions, objects, compatibility, target);
-  auto e = m.encoding(name, type, scope, special, false, trailing);
+  auto e = m.encoding(name, type, scope, special, false, trailing, explicit_object);
   if (!e) return e;
   return "_Z" + *e;
 }
@@ -1929,7 +1946,7 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
                                                     bool special, const TemplateSpec* spec, bool leading_underscore,
                                                     const FunctionNames& functions, const ObjectNames& objects,
                                                     ast::Compatibility compatibility, const ast::Target& target,
-                                                    const ast::WrittenConstraint& trailing) {
+                                                    const ast::WrittenConstraint& trailing, bool explicit_object = false) {
   const std::string prefix = leading_underscore ? "_" : "";
   if (spec) {
     auto m = mangled_specialization(in, name, *spec, classes, scope, special, functions, objects, compatibility, target);
@@ -1946,7 +1963,8 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
   // [basic.start.main]: only the global namespace's `main` is the program's.
   if (!is_function || (name == "main" && scope == ast::EntityId::none) || lang == ast::LangLinkage::c)
     return prefix + std::string(name);
-  auto m = mangled_function(in, name, type, classes, scope, special, functions, objects, compatibility, target, trailing);
+  auto m = mangled_function(in, name, type, classes, scope, special, functions, objects, compatibility, target, trailing,
+                            explicit_object);
   if (!m) return m;
   return prefix + *m;
 }

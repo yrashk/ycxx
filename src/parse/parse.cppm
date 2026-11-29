@@ -4001,11 +4001,13 @@ private:
   // A member operator function ([over.oper.general]/7–10, [over.unary], [over.binary],
   // [over.assign]): not static except `()` and `[]` ([over.call], [over.sub]), and with the
   // operator's arity less the object.
-  bool member_operator_ok(const parse::Declarator& d, bool is_static) {
+  // An explicit object parameter counts as the object ([over.oper.general]/7).
+  bool member_operator_ok(const parse::Declarator& d, bool is_static, bool explicit_object = false) {
+    const std::size_t written = d.params.size() - (explicit_object ? 1 : 0);
     std::string_view n = p_->world().ins.names.spelling(d.name);
     if (n == lex::conversion_function_name) {
       if (is_static) s_.diag(d.name_at, Diag::conversion_static);
-      else if (!d.params.empty() || d.variadic) s_.diag(d.name_at, Diag::conversion_parameters);
+      else if (written != 0 || d.variadic) s_.diag(d.name_at, Diag::conversion_parameters);
       else return true;
       return false;
     }
@@ -4016,7 +4018,7 @@ private:
       s_.diag(d.name_at, Diag::operator_static, d.name);
       return false;
     }
-    std::size_t count = d.params.size();
+    std::size_t count = written;
     bool ok = op == "->"                                  ? count == 0
               : op == "~" || op == "!"                    ? count == 0
               : op == "+" || op == "-" || op == "*" || op == "&" || op == "++" || op == "--" ? count <= 1
@@ -5389,6 +5391,7 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
         statics.back().is_final = d.is_final;
         statics.back().is_pure = d.is_pure;
         statics.back().is_consteval = (d.flags & sema::decl_flag::consteval_) != 0;
+        statics.back().explicit_object = d.explicit_object;
         if (!(d.flags & sema::decl_flag::template_)) statics.back().constraints = d.constraints;
         statics.back().constrained = d.constraint != NodeId::none || d.constraints != ast::ConstId::none;
         if (auto overridden = overridden_virtuals_.find(d.entity); overridden != overridden_virtuals_.end())

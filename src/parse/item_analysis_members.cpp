@@ -1114,7 +1114,9 @@ auto ItemAnalysis::define_member(const DeclSpec& spec, const parse::Declarator& 
       matched_type = candidate_type;
     }
   }
-  if (!m || (!fn && !m->is_static)) {
+  // An explicit object member function's definition has its `this` too ([basic.scope.scope]/4:
+  // a static member with the same parameters does not correspond to it).
+  if (!m || (!fn && !m->is_static) || (fn && m->explicit_object != d.explicit_object_at.has_value())) {
     s_.diag(d.name_at, Diag::no_member_declared, d.name, *t);
     return false;
   }
@@ -1139,6 +1141,7 @@ auto ItemAnalysis::define_member(const DeclSpec& spec, const parse::Declarator& 
     }
     constexpr u16 kept = sema::decl_flag::member | sema::decl_flag::static_;
     sem.flags = u16((sem.flags & ~kept) | (mem->flags & kept));
+    sem.explicit_object = mem->explicit_object;
     sem.entity = m->entity;
     sem.linkage = mem->linkage;
     sem.storage = mem->storage;
@@ -1211,6 +1214,7 @@ auto ItemAnalysis::define_member(const DeclSpec& spec, const parse::Declarator& 
   constexpr u16 kept = sema::decl_flag::member | sema::decl_flag::static_ | sema::decl_flag::constexpr_ |
                        sema::decl_flag::consteval_;
   sem.flags = u16((sem.flags & ~kept) | (mem->flags & kept));
+  sem.explicit_object = mem->explicit_object;
   sem.entity = m->entity;
   sem.linkage = mem->linkage;
   sem.storage = mem->storage;
@@ -1220,7 +1224,22 @@ auto ItemAnalysis::define_member(const DeclSpec& spec, const parse::Declarator& 
 auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, bool is_virtual, bool is_final, const sema::MemberDeclRec* overridden) -> bool {
   sema::Types& types = s_.types();
   bool fn = types.is_function(d.type);
-  if (fn && !member_operator_ok(d, spec.is_static)) return false;
+  // [dcl.fct]/6: an explicit object member function is neither static nor virtual, and has no
+  // cv- or ref-qualifier. Without an implicit object parameter it is declared as a static one is.
+  const bool explicit_object = fn && d.explicit_object_at.has_value();
+  if (explicit_object) {
+    const auto qualifiers = types.rec(d.type);
+    if (spec.is_static || is_virtual) {
+      s_.diag(*d.explicit_object_at, Diag::explicit_object_specifier, spec.is_static ? Tk::kw_static : Tk::kw_virtual);
+      return false;
+    }
+    if (qualifiers.fn_cv != sema::Cv::none || qualifiers.fn_ref != ast::RefQual::none) {
+      s_.diag(*d.explicit_object_at, Diag::explicit_object_qualifier);
+      return false;
+    }
+  }
+  const bool no_object = spec.is_static || explicit_object;
+  if (fn && !member_operator_ok(d, spec.is_static, explicit_object)) return false;
   if (!defaults_allowed(d.params, fn, d.name)) return false;
   if (!fn && member_template_ && (d.template_args || ps_.is(Tk::less))) {
     s_.diag(d.name_at, Diag::not_supported, Tk::less);  // a partial specialization (#1594)
@@ -1228,7 +1247,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   }
   if (fn) {
     const auto cv = types.rec(d.type).fn_cv;
-    const auto object = spec.is_static ? std::nullopt : std::optional(types.pointer(types.add_cv(c.type, cv)));
+    const auto object = no_object ? std::nullopt : std::optional(types.pointer(types.add_cv(c.type, cv)));
     if (!member_requires_clause(d.params, object, p_->items().items[it_->parent].template_depth != 0)) return false;
   }
   bool is_def = it_->kind == ItemKind::function;
@@ -1240,11 +1259,15 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
                           (s_.ins().names.spelling(d.name) == "operator==" || s_.ins().names.spelling(d.name) == "operator<=>") &&
                           p_->defaulted_body(k_);
   if (comparison) {
-    if (spec.is_static || is_virtual || member_template_ || !s_.template_scopes.empty() || inst_) {
+    if (no_object || is_virtual || member_template_ || !s_.template_scopes.empty() || inst_) {
       s_.diag(d.name_at, Diag::not_supported, Tk::kw_default);
       return false;
     }
     if (!defaulted_comparison_ok(d, c.type, true)) return false;
+  }
+  if ((defaulted || deleted) && explicit_object) {  // an explicit object assignment operator
+    s_.diag(d.name_at, Diag::not_supported, defaulted ? Tk::kw_default : Tk::kw_delete);
+    return false;
   }
   if (defaulted || deleted) {
     using sema::TypeKind;
@@ -1285,13 +1308,14 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   sem.is_virtual = is_virtual;
   sem.is_final = is_final;
   sem.is_explicit = spec.explicit_at.has_value();
+  sem.explicit_object = explicit_object;
   u16 flags = sema::decl_flag::member;
-  if (spec.is_static) flags |= sema::decl_flag::static_;
+  if (no_object) flags |= sema::decl_flag::static_;
   if (spec.is_constexpr || defaulted || (comparison && !spec.is_consteval)) flags |= sema::decl_flag::constexpr_;
   if (spec.is_consteval) flags |= sema::decl_flag::consteval_;
   if (deleted) flags |= sema::decl_flag::deleted;
   if (spec.is_inline || spec.is_constexpr || spec.is_consteval || is_def) flags |= sema::decl_flag::inline_;
-  if (member_declared(d.name, fn ? std::optional(d.type) : std::nullopt, assignment || sem.is_virtual, spec.is_static)) {
+  if (member_declared(d.name, fn ? std::optional(d.type) : std::nullopt, assignment || sem.is_virtual, no_object)) {
     if (fn && s_.ins().names.spelling(d.name) == lex::conversion_function_name)
       s_.diag(d.name_at, Diag::conversion_redeclared, types.rec(d.type).inner);
     else
@@ -1724,6 +1748,12 @@ auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::
 auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkage lang, bool explicit_lang, bool is_function_def, bool ordinary_friend) -> bool {
   sema::Types& types = s_.types();
   const std::string_view name = s_.ins().names.spelling(d.name);
+  // [dcl.fct]/6: an explicit object parameter only in a member function's declaration, which
+  // outside its class is a qualified definition (`define_member`).
+  if (d.explicit_object_at && (!d.qualified || d.scope.ns)) {
+    s_.diag(*d.explicit_object_at, Diag::explicit_object_position);
+    return false;
+  }
   const bool allocation = sema::is_allocation_name(name);
   if (allocation ? !allocation_declaration_ok(spec, d, lang, name)
                  : !defaults_allowed(d.params, types.is_function(d.type) && !spec.is_typedef, d.name))

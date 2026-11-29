@@ -1640,6 +1640,28 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   ([#117](https://github.com/yrashk/ycxx/issues/117)); out-of-class definitions of
   nested-class members of class templates wait for [#1187](https://github.com/yrashk/ycxx/issues/1187).
 
+## Explicit object parameters (#312)
+
+- `this` before the first parameter of a member function declarator ([dcl.fct]/3) makes it an
+  explicit object member function: `Declarator::explicit_object_at`, then
+  `DeclSema::explicit_object` and `MemberDeclRec::explicit_object`. The parameter is parameter 0
+  of an ordinary function type (ast.md §5.4). The declaration also has `decl_flag::static_`, so it
+  has no `this`, and `&C::f` and its address-of paths form a pointer to function. Static, virtual,
+  cv- or ref-qualified ones, constructors, friends, non-members and nested function types are
+  diagnosed ([dcl.fct]/6). An out-of-class definition must repeat `this`.
+- `Sema::explicit_object_call` makes the object expression, `*p` for `p->f`, the first argument.
+  It resolves the set as ordinary candidates, deduces a template's object parameter from it
+  ([temp.deduct.call]) and emits an ordinary `Call`. `obj.f()`, `p->f()`, an unqualified `f()` in
+  an implicit object member function, and member operators (`overloaded`) reach it.
+- Symbols are `_ZNH <prefix> <name> E` with the object's parameter type, as Clang 23 and GCC 16
+  both mangle them, and an operator's code counts the object once (`Entity::explicit_object`,
+  `TemplateSpec::explicit_object`). Member operator templates now mangle their `<operator-name>`
+  rather than `8operator+`. Mixed-object tests check this against Clang.
+- Not done yet ([#1791](https://github.com/yrashk/ycxx/issues/1791)): sets that mix them with
+  implicit object or static members (an explicit object `operator=` included, beside the implicit
+  assignment operators), lambdas, defaulted or deleted ones, and `__cpp_explicit_this_parameter`.
+  Abbreviated ones wait for [#286](https://github.com/yrashk/ycxx/issues/286).
+
 ## Classes, δ step 3: constructors, destructors, references, overloading (#86, 2026-11-18)
 
 - **References** ([dcl.ref], [dcl.init.ref]): `T&` and `T&&` declarators, reference locals,
