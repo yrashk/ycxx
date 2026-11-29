@@ -138,11 +138,11 @@ The unary `noexcept` operator checks whether calls and constructions can throw.
 Member function template specializations preserve bare `noexcept` in their function types.
 [#729](https://github.com/yrashk/ycxx/issues/729)
 Ordinary constructor declarations and definitions check that their concrete exception specifications agree.
-Function templates, member function templates and members of class templates substitute a
-dependent exception specification when it is needed. A function template's condition can use the
-nonthrowing construction and assignment traits for arithmetic types and supported written class
-move operations.
-[#713](https://github.com/yrashk/ycxx/issues/713) [#828](https://github.com/yrashk/ycxx/issues/828) [#218](https://github.com/yrashk/ycxx/issues/218)
+Function templates, member function templates and members of class templates, constructors
+included, substitute a dependent exception specification when it is needed. A function
+template's condition can use the nonthrowing construction and assignment traits for arithmetic
+types and supported written class move operations.
+[#713](https://github.com/yrashk/ycxx/issues/713) [#828](https://github.com/yrashk/ycxx/issues/828) [#1762](https://github.com/yrashk/ycxx/issues/1762) [#218](https://github.com/yrashk/ycxx/issues/218)
 A lambda's noexcept-specifier, including one that depends on an enclosing template's
 parameters, is part of its call operator's type. [#807](https://github.com/yrashk/ycxx/issues/807)
 Constructors and constructor templates, in classes and class templates, can be `explicit` or
@@ -719,7 +719,7 @@ written default member initializer are value-initialized.
   has a usable trivial defaulted constructor. [#1483](https://github.com/yrashk/ycxx/issues/1483)
 - namespace-scope union templates support the same rules for concrete nontrivially destructible
   variants after instantiation. [#203](https://github.com/yrashk/ycxx/issues/203)
-- classes and unions: data and static members, named data members of unnamed union type,
+- classes and unions: data and static members, named data members of unnamed nested class or union type,
   anonymous union members of classes and class templates,
   member functions, constructors including delegation (in class templates too, to a
   constructor template or through `C<T>(…)`, [#1139](https://github.com/yrashk/ycxx/issues/1139)), and destructors
@@ -734,6 +734,11 @@ written default member initializer are value-initialized.
   (`template <class U> friend class X;`), granting access to all its specializations, and a
   class template can befriend classes, including ones that depend on its arguments.
   [#259](https://github.com/yrashk/ycxx/issues/259)
+  A class or class template can befriend a namespace's function template by declaring it,
+  `template <class U> friend R f(…);`, before or after the namespace declares it, granting access
+  to all its specializations; ADL finds it through the class. A class template's deleted friend
+  operators are errors to select.
+  [#1179](https://github.com/yrashk/ycxx/issues/1179), [#1181](https://github.com/yrashk/ycxx/issues/1181)
   A non-template class can default `operator==` and `operator<=>` as a member or a friend, and a
   defaulted `auto operator<=>` returns the common comparison category. `a <=> b` works on
   arithmetic, enumeration and object pointer operands and with a user-declared `operator<=>`.

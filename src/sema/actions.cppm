@@ -4151,7 +4151,8 @@ public:
     const EntityRec* r = w.entities.find(f);
     if (!r || r->scope == EntityId::none) return false;
     const EntityRec* c = w.entities.find(r->scope);
-    return c && c->kind == EntityKind::class_ && !c->local_class && w.ins.names.spelling(c->name).empty();
+    return c && c->kind == EntityKind::class_ && !c->local_class && !c->unnamed_type_ordinal &&
+           w.ins.names.spelling(c->name).empty();
   }
 
   // ------------------------------------------------------------ the function being defined

@@ -355,6 +355,10 @@ enum class Diag : std::uint32_t {
   virtual_member_template [[=message{Severity::error, "a member function template cannot be 'virtual'"}]],
   // [temp.pre]/2, [class.mem.general]: a variable template in a class is a static data member.
   data_member_template [[=message{Severity::error, "non-static data member '{0:n}' cannot be declared as a template"}]],
+  // [class.static.data]/5: an unnamed class cannot have a static data member.
+  unnamed_class_static_data_member [[=message{Severity::error, "static data member '{0:n}' is not allowed in an unnamed class"}]],
+  // [dcl.fct]/12: types cannot be defined in a function's return type.
+  new_type_in_return_type [[=message{Severity::error, "types cannot be defined in a return type"}]],
   // [temp.names]/1: a variable template is named with its template arguments.
   variable_template_without_arguments [[=message{Severity::error, "use of variable template '{0:n}' requires template arguments"}]],
   virtual_union_member [[=message{Severity::error, "a union cannot have a virtual member function"}]],
@@ -399,6 +403,7 @@ enum class Diag : std::uint32_t {
   instantiation_depth [[=message{Severity::error, "template instantiations nest more than {0} deep"}]],
   nested_too_deeply [[=message{Severity::error, "nested too deeply to analyse: half of the stack is in use"}]],
   friend_template_default [[=message{Severity::error, "a friend class template declaration cannot give a default template argument"}]],
+  friend_function_template_default [[=message{Severity::error, "a friend function template declaration that is not a definition cannot give a default template argument"}]],
   friend_template_head_not_supported [[=message{Severity::error, "comparing dependent parameter types in friend class template '{0:n}' is not supported yet"}]],
   default_not_last [[=message{Severity::error, "a template parameter after one with a default argument needs a default argument too"}]],
   default_redefined [[=message{Severity::error, "a template parameter's default argument is given again"}]],

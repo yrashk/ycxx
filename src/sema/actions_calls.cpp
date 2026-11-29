@@ -1360,6 +1360,15 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   }
   // A specialization called is one whose definition the program requires ([temp.inst]/8).
   if (k.pattern) demands.push_back({k.entity, ast::Loc{item_, loc_base_ + begin}});
+  // The selected constructor's exception specification is needed ([except.spec]/13): a
+  // templated one's deferred condition is evaluated for this specialization, and an invalid one
+  // is an error here.
+  if (k.entity != EntityId::none && !in_pattern()) {
+    std::optional<ast::DeclSema> written = k.pattern ? std::optional(*k.pattern) : q_->written_member(k.entity);
+    if (written && q_->deferred_exception(written->entity) &&
+        !q_->replay_member_exception(*this, *written, k.entity, k.type))
+      return fail;
+  }
   TypeRec fr = types().rec(k.type);
   if (!require_concrete_parameters(fr, begin)) return fail;
   const bool implicit_copy = k.entity == EntityId::none && !fr.params.empty() && !types().rec(fr.params[0]).rvalue_ref;
