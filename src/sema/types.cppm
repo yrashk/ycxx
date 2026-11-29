@@ -56,7 +56,7 @@ constexpr std::string_view spelling(Builtin b) {
 
 enum class TypeKind : u8 {
   builtin, pointer, array, function, class_, reference, enum_, template_param, dep_name, pack_expansion, transform,
-  placeholder, dep_spec, builtin_spec, member_pointer, pack_index, deferred_alias, other
+  placeholder, dep_spec, builtin_spec, member_pointer, pack_index, deferred_alias, decltype_, other
 };
 
 // The canonical form of a type, read out by value.
@@ -147,6 +147,7 @@ public:
   QualType transform(u8 trait, QualType arg) { return ins_->intern_type(ast::TTransform{trait, arg}); }
   // `T...[I]` while dependent ([dcl.type.pack.index]): `pack` is the pack's own parameter type;
   // with `elems`, that pack is bound to them and `index` is the dependent part.
+  QualType decltype_of_value(ConstId value) { return ins_->intern_type(ast::TDecltype{value}); }
   QualType pack_index(QualType pack, ConstId index, ConstId written = ConstId::none) {
     return ins_->intern_type(ast::TPackIndex{pack, index, {}, 0, written});
   }
@@ -302,6 +303,9 @@ public:
       r.written_index = x.written;
       r.pack = x.bound != 0;  // the pack is bound to `args`
       r.args = x.elems;
+    } else if (t.is<ast::TDecltype>(c)) {
+      r.kind = TypeKind::decltype_;
+      r.bound_value = t.get<ast::TDecltype>(c).value;
     } else if (t.is<ast::TTemplateParam>(c)) {
       auto p = t.get<ast::TTemplateParam>(c);
       r.kind = TypeKind::template_param;
@@ -324,6 +328,7 @@ public:
     case TypeKind::transform:
     case TypeKind::dep_spec:
     case TypeKind::deferred_alias:
+    case TypeKind::decltype_:
     case TypeKind::builtin_spec: return true;
     case TypeKind::builtin: return r.builtin == Builtin::dependent;
     case TypeKind::array:
@@ -486,6 +491,7 @@ private:
              (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
     case TypeKind::deferred_alias:
       return cvs + (class_name ? class_name(r.entity) : "<alias>") + "<…>" + (inner.empty() ? "" : " " + inner);
+    case TypeKind::decltype_: return cvs + "decltype(…)" + (inner.empty() ? "" : " " + inner);
     case TypeKind::dep_spec:
     case TypeKind::builtin_spec: {
       std::string name = r.kind == TypeKind::builtin_spec ? std::string("__make_integer_seq")

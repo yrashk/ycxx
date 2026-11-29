@@ -2610,6 +2610,7 @@ auto Sema::templates() -> Templates {
   t.call_constant = [this](EntityId templ, std::span<const TemplateArg> args) {
     return evaluate_dependent_call(templ, args, 0);
   };
+  t.operator_constant = [this](ConstId op) { return evaluate_dependent_operator(op, 0); };
   t.alias_type = [this](const ast::DeclSema& alias, std::span<const TemplateArg> args, const Bindings& b,
                         AliasSubstitution use) {
     return substitute_alias(alias, args, b, 0, use);
@@ -2798,6 +2799,74 @@ auto Sema::evaluate_dependent_call(EntityId function, std::span<const TemplateAr
     return std::nullopt;
   }
   return TemplateArg{TemplateArgKind::value, invocation.type(), *evaluation.value};
+}
+
+auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
+  if (a.kind != TemplateArgKind::value) return {NodeId::none, at, at};
+  if (ins().values.is<ast::VDepMember>(a.value)) {
+    const auto member = ins().values.get<ast::VDepMember>(a.value);
+    return scope_expr(Scope{std::nullopt, member.qualifier}, member.name, at, at, at, std::nullopt, true);
+  }
+  if (ins().values.is<ast::VEntity>(a.value)) {
+    const ExprInfo info{a.type, ValueCategory::lvalue, 0};
+    return node(ast::DeclRef{info, ins().values.get<ast::VEntity>(a.value).entity}, at, at, info);
+  }
+  if (!ins().values.is<ast::VDepOp>(a.value) || !ast::is_operator(ins().values.get<ast::VDepOp>(a.value).op))
+    return literal(a.type, a.value, ValueCategory::prvalue, at, at);
+  const auto op = ins().values.get<ast::VDepOp>(a.value);
+  const auto operands = ins().seqs.elements(op.operands);
+  using D = ast::DepOp;
+  // `&Q::name`, formed with its `&`, may name a pointer to member ([expr.unary.op]/3).
+  if (op.op == D::op_address && operands.size() == 1 && ins().values.is<ast::VDepMember>(operands[0].value)) {
+    const auto member = ins().values.get<ast::VDepMember>(operands[0].value);
+    // As the parser reads it: the qualified-id after its `&`, which forms the address itself
+    // only for a pointer to member.
+    Ex named = scope_expr(Scope{std::nullopt, member.qualifier}, member.name, at + 1, at + 1, at + 1, at, true);
+    if (!named.ok() || named.begin == at) return named;
+    return unary(ast::UnaryOp::address_of, named, at, at + 1, at);
+  }
+  std::vector<Ex> xs;
+  for (const TemplateArg& operand : operands) {
+    xs.push_back(formed_dependent_operand(operand, at));
+    if (!xs.back().ok()) return {NodeId::none, at, at};
+  }
+  if (ast::is_unary_operator(op.op)) {
+    if (xs.size() != 1) return {NodeId::none, at, at};
+    constexpr ast::UnaryOp unary_ops[] = {ast::UnaryOp::plus,    ast::UnaryOp::minus,   ast::UnaryOp::not_,
+                                          ast::UnaryOp::compl_,  ast::UnaryOp::deref,   ast::UnaryOp::address_of,
+                                          ast::UnaryOp::pre_inc, ast::UnaryOp::pre_dec, ast::UnaryOp::post_inc,
+                                          ast::UnaryOp::post_dec};
+    return unary(unary_ops[std::size_t(op.op) - std::size_t(D::op_plus)], xs[0], at, at, at);
+  }
+  if (xs.size() != 2) return {NodeId::none, at, at};
+  if (op.op >= D::op_assign) {
+    constexpr AsgOp assign_ops[] = {AsgOp::assign, AsgOp::mul, AsgOp::div,     AsgOp::rem,     AsgOp::add,   AsgOp::sub,
+                                    AsgOp::shl,    AsgOp::shr, AsgOp::bit_and, AsgOp::bit_xor, AsgOp::bit_or};
+    return assign(assign_ops[std::size_t(op.op) - std::size_t(D::op_assign)], xs[0], xs[1], at);
+  }
+  constexpr BinOp binary_ops[] = {BinOp::mul,     BinOp::div,         BinOp::rem,     BinOp::add,     BinOp::sub,
+                                  BinOp::shl,     BinOp::shr,         BinOp::lt,      BinOp::gt,      BinOp::le,
+                                  BinOp::ge,      BinOp::eq,          BinOp::ne,      BinOp::spaceship, BinOp::bit_and,
+                                  BinOp::bit_xor, BinOp::bit_or,      BinOp::logical_and, BinOp::logical_or,
+                                  BinOp::arrow_star};
+  static_assert(std::size(binary_ops) == std::size_t(D::op_assign) - std::size_t(D::op_mul));
+  return binary(binary_ops[std::size_t(op.op) - std::size_t(D::op_mul)], xs[0], xs[1], at);
+}
+
+auto Sema::evaluate_dependent_operator(ConstId op, u32 at) -> std::optional<TemplateArg> {
+  const auto before = diag_count();
+  Ex formed = formed_dependent_operand({TemplateArgKind::value, builtin(Builtin::dependent), op}, at);
+  if (!formed.ok() || has_error_since(before) || dependent(formed)) {
+    drop_failures(before);
+    return std::nullopt;
+  }
+  Ex value = rvalue(formed);
+  auto evaluation = value.ok() ? q_->constant_call(*this, value) : ConstantCallEvaluation{};
+  if (!evaluation.value || has_error_since(before)) {
+    drop_failures(before);
+    return std::nullopt;
+  }
+  return TemplateArg{TemplateArgKind::value, types().canonical(Types::unqualified(value.type())), *evaluation.value};
 }
 
 auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {

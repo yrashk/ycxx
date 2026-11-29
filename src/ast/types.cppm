@@ -207,6 +207,13 @@ struct TDeferredAlias {
   bool type_default = true;
 };
 
+// The type a placeholder non-type parameter deduces from its argument, `decltype(X)`, while that
+// argument is a value-dependent expression whose type is unknown, `value` (#1748): known once
+// substitution forms the expression again ([temp.arg.nontype]/1, [dcl.type.decltype]).
+struct TDecltype {
+  ConstId value;
+};
+
 // ---------------------------------------------------------------- sugar kinds
 
 // A use of a typedef-name or alias-declaration. The alias's template arguments come with alias
@@ -225,7 +232,7 @@ struct SWrittenTransform {
 
 using TypeKinds = closed_list<TBuiltin, TPointer, TLRef, TRRef, TArray, TFunction, TClass, TEnum, STypedef, TTemplateParam,
                               TDepName, TPackExpansion, TTransform, TDepSpec, TBuiltinSpec, TAuto, TMemberPtr, TPackIndex,
-                              TDeferredAlias, SWrittenTransform>;
+                              TDeferredAlias, SWrittenTransform, TDecltype>;
 
 template <class T>
 constexpr bool is_type_kind = TypeKinds::contains<T>;
