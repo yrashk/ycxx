@@ -433,6 +433,19 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> vo
     s_.diag(name_at, Diag::conflicting_declaration, m->name);
     return bad();
   }
+  if (!ctor && !late_defaulted && !specialized_destructor && !m->is_virtual) {
+    ps_.exception_specifier(fs, ok);
+    if (!ok) return bad();
+    std::optional<bool> def_noexcept;
+    if (fs.has_noexcept) def_noexcept = ps_.noexcept_value(fs.noexcept_condition, ok);
+    else if (const auto orig = p_->destructor_declarations_.find(m->entity); orig != p_->destructor_declarations_.end())
+      def_noexcept = orig->second.implicit_nonthrowing;
+    if (!ok) return bad();
+    if (def_noexcept && cr->destructor_noexcept && *cr->destructor_noexcept != *def_noexcept) {
+      s_.diag(name_at, Diag::conflicting_declaration, m->name);
+      return bad();
+    }
+  }
   if ((flags & (sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) && !finish_member_definition_declarator()) return bad();
   if (specialized_destructor && !m->is_virtual) {
     if (!check_destructor_specialization(*cr, *m, fs, name_at, definition)) return bad();
@@ -782,7 +795,7 @@ auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, 
   std::pair<u32, u32> exception_tokens{};
   bool has_exception_tokens = false;
   bool written_noexcept = false;
-  if ((ctor || defaulted_dtor) && !member_template_ && s_.template_scopes.empty() && !inst_ &&
+  if (!member_template_ && s_.template_scopes.empty() && !inst_ &&
       ps_.is(Tk::kw_noexcept) && ps_.kind(1) == Tk::l_paren) {
     const u32 begin = ps_.index();
     ps_.bump();
@@ -1383,7 +1396,9 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
       sem.trailing_constraint = trailing_constraint_;
       sem.entity = s_.world().entities.entity(e);
     }
-    if (d.noexcept_tokens || (member_template_ && d.has_noexcept && !d.noexcept_condition))
+    if (!member_template_ && !inst_ && s_.template_scopes.empty() && d.noexcept_tokens)
+      p_->special_member_exception_tokens_.emplace(sem.entity, *d.noexcept_tokens);
+    else if (d.noexcept_tokens || (member_template_ && d.has_noexcept && !d.noexcept_condition))
       p_->member_exceptions_.emplace(sem.entity, Program::MemberException{k_, d.noexcept_tokens});
     if (overridden) p_->overridden_virtuals_.emplace(sem.entity, overridden->entity);
     remember_member_defaults(sem.entity, d.params);
@@ -1682,8 +1697,9 @@ auto ItemAnalysis::member_declared(NameId n, std::optional<QualType> function, b
           return false;
       } else {
         const bool ref_qualified = previous.fn_ref != ast::RefQual::none || current.fn_ref != ast::RefQual::none;
+        const bool only_noexcept_differs = previous.fn_noexcept != current.fn_noexcept;
         const bool compare_object = !is_static && !(d.flags & sema::decl_flag::static_);
-        if (!(compare_parameters || d.is_virtual || ref_qualified) ||
+        if (!(compare_parameters || d.is_virtual || ref_qualified || only_noexcept_differs) ||
             !same_function_parameters(d.type, *function, false, compare_object))
           return false;
       }
