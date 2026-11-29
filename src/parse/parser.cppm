@@ -1930,9 +1930,13 @@ public:
         sema::Evaluated ev = sema::Evaluator(*s_, questions()).evaluate(e);
         auto v = ev.value;
         if (ev.dependent) {
+          // A member array's specialization replays the declaration with its arguments bound and
+          // evaluates the bound there ([temp.inst]/3), so the pattern keeps any value-dependent
+          // bound: a member constant, `sizeof...`, a conditional, arithmetic ([temp.dep.constexpr]).
+          const bool saved_bound = std::exchange(replayed_member_array_bound_, array_member);
           s.dependent_bound = template_value(e, s_->types().canonical(e.type()));
-          if (s.dependent_bound && s_->ins().values.is<ast::VDepOp>(*s.dependent_bound) &&
-              (!array_member || s_->ins().values.get<ast::VDepOp>(*s.dependent_bound).op != ast::DepOp::sizeof_type)) {
+          replayed_member_array_bound_ = saved_bound;
+          if (s.dependent_bound && !array_member && s_->ins().values.is<ast::VDepOp>(*s.dependent_bound)) {
             s_->diag(e.begin, Diag::not_supported, Tk::l_square);
             s.dependent_bound.reset();
           }
@@ -3458,8 +3462,9 @@ public:
       // dependent value whose expression has no representation can wait until replay,
       // provided it contains no pack that an expansion needs to retain.
       const bool replayed = class_template_base || in_type_requirement_ || namespace_alias_type ||
-                            replayed_member_alias_type;
-      if (replayed && !s_->pattern_names_pack() && !is(Tk::ellipsis)) {
+                            replayed_member_alias_type || replayed_member_array_bound_;
+      // A member array's bound is read outside any template argument's pattern.
+      if (replayed && (replayed_member_array_bound_ || (!s_->pattern_names_pack() && !is(Tk::ellipsis)))) {
         ++deferred_argument_checks_;
         return s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
       }
@@ -8565,6 +8570,7 @@ public:
   bool namespace_alias_type = false;  // the namespace alias instantiation reparses this type-id
   bool member_alias_type = false;  // the class instantiation reparses this type-id
   bool replayed_member_alias_type = false;  // an ordinary member alias in a class template
+  bool replayed_member_array_bound_ = false;  // a member array's bound, evaluated again in each specialization
 private:
   struct TypeRequirementScope {
     Parser& parser;
