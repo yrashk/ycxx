@@ -900,9 +900,38 @@ auto ItemAnalysis::member_using_declarator(EntityId ce) -> bool {
     s_.diag(at, Diag::using_namespace_member, *name);
     return false;
   }
-  if (sc->type && (types.is_dependent(*sc->type) || (conversion && types.is_dependent(*conversion)))) {
+  auto defer_dependent_using = [&]() -> bool {
+    // [namespace.udecl]/8, [basic.scope.scope]/4: a repeated dependent member using-declarator
+    // (same canonical qualifier, name, and non-dependent conversion target) is ill-formed in the
+    // template definition.
+    if (!conversion || !types.is_dependent(*conversion)) {
+      const Program::DependentUsingKey key{
+          types.canonical(*sc->type), *name,
+          conversion ? std::optional(types.canonical(*conversion)) : std::nullopt};
+      auto& seen_here = p_->dependent_member_using_keys_[{k_, std::to_underlying(ce)}];
+      if (std::ranges::contains(seen_here, key)) {
+        s_.diag(at, Diag::redeclared_member, *name);
+        return false;
+      }
+      for (u32 m : p_->items().items[it_->parent].members) {
+        if (m == k_) break;
+        if (p_->items().items[m].kind == ItemKind::access_spec ||
+            p_->region().tokens[p_->items().items[m].begin].kind != Tk::kw_using)
+          continue;
+        if (!p_->class_patterns_.contains(std::to_underlying(ce)) && !p_->running(m)) p_->item_sema(m);
+        const auto earlier = p_->dependent_member_using_keys_.find({m, std::to_underlying(ce)});
+        if (earlier != p_->dependent_member_using_keys_.end() && std::ranges::contains(earlier->second, key)) {
+          s_.diag(at, Diag::redeclared_member, *name);
+          return false;
+        }
+      }
+      seen_here.push_back(key);
+    }
     p_->dependent_member_usings_[std::to_underlying(ce)].insert(*name);
     return true;
+  };
+  if (sc->type && (types.is_dependent(*sc->type) || (conversion && types.is_dependent(*conversion)))) {
+    return defer_dependent_using();
   }
   if (!sc->type || !types.is_class(*sc->type)) {
     s_.diag(at, Diag::using_not_base, sc->type ? *sc->type : s_.builtin(sema::Builtin::void_), types.class_type(ce));
@@ -912,14 +941,21 @@ auto ItemAnalysis::member_using_declarator(EntityId ce) -> bool {
   // A direct base, or a base of one: the class is not complete yet, so its base-clause's.
   std::vector<EntityId> direct;
   for (const sema::BaseRec& x : q_.defining_base_records(ce)) direct.push_back(x.cls);
-  if (const auto own = p_->instantiating_bases_.find(ce); own != p_->instantiating_bases_.end() &&
-                                                           !std::ranges::contains(direct, own->second))
-    direct.push_back(own->second);
+  if (const auto own = p_->instantiating_bases_.find(ce); own != p_->instantiating_bases_.end())
+    for (const sema::BaseRec& x : own->second)
+      if (!std::ranges::contains(direct, x.cls)) direct.push_back(x.cls);
   const bool is_base = std::ranges::any_of(direct, [&](EntityId d) {
     int paths = 0;
     return d == b || s_.base_path(d, b, paths).has_value();
   });
-  if (b == ce || !is_base) {
+  if (b == ce) {
+    s_.diag(at, Diag::using_not_base, *sc->type, types.class_type(ce));
+    return false;
+  }
+  if (!is_base) {
+    // [namespace.udecl]/3, [temp.dep], [temp.inst]: when the class has a dependent base,
+    // whether a concrete class is a base cannot be decided until instantiation.
+    if (has_dependent_base()) return defer_dependent_using();
     s_.diag(at, Diag::using_not_base, *sc->type, types.class_type(ce));
     return false;
   }
@@ -955,8 +991,19 @@ auto ItemAnalysis::member_using_declarator(EntityId ce) -> bool {
   // [namespace.udecl]/14: each declaration it names is accessible here.
   for (const sema::MemberDeclRec* f : functions)
     if (!s_.check_access(found->owner, f->entity, *name, at, b)) return false;
-  // [namespace.udecl]/10, [class.mem.general]/6: a member using-declarator is not repeated.
+  // [namespace.udecl]/8, [basic.scope.scope]/4, [class.mem.general]/5: a member using-declarator
+  // cannot repeat a declaration already named in the same class scope (earlier in the same
+  // using-declarator-list or in a preceding using-declaration).
+  auto already_introduced = [&](const std::vector<sema::MemberDeclRec>& list) {
+    return std::ranges::any_of(functions, [&](const sema::MemberDeclRec* f) {
+      return std::ranges::contains(list, f->entity, &sema::MemberDeclRec::entity);
+    });
+  };
   std::vector<sema::MemberDeclRec>& introduced = p_->member_usings_[{k_, std::to_underlying(ce)}];
+  if (already_introduced(introduced)) {
+    s_.diag(at, Diag::redeclared_member, *name);
+    return false;
+  }
   for (u32 m : p_->items().items[it_->parent].members) {
     if (m == k_) break;
     if (p_->items().items[m].kind == ItemKind::access_spec ||
@@ -966,11 +1013,10 @@ auto ItemAnalysis::member_using_declarator(EntityId ce) -> bool {
     if (!p_->class_patterns_.contains(std::to_underlying(ce)) && !p_->running(m)) p_->item_sema(m);
     const auto earlier = p_->member_usings_.find({m, std::to_underlying(ce)});
     if (earlier == p_->member_usings_.end()) continue;
-    for (const sema::MemberDeclRec* f : functions)
-      if (std::ranges::contains(earlier->second, f->entity, &sema::MemberDeclRec::entity)) {
-        s_.diag(at, Diag::redeclared_member, *name);
-        return false;
-      }
+    if (already_introduced(earlier->second)) {
+      s_.diag(at, Diag::redeclared_member, *name);
+      return false;
+    }
   }
   for (const sema::MemberDeclRec* f : functions)
     if (!std::ranges::contains(introduced, f->entity, &sema::MemberDeclRec::entity)) introduced.push_back(*f);

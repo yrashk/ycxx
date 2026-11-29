@@ -274,13 +274,21 @@ auto Sema::outer_block_here() -> OuterBlock {
   OuterBlock b;
   b.function = local_scope();
   b.cls = current_class;
-  std::set<u32> seen;
+  std::set<u32> seen_value;
+  std::set<u32> seen_type;
   for (std::size_t d = scopes_.size(); d-- > 0;) {
     const u32 ctx = context_of(d);
     for (auto p = scopes_[d].rbegin(); p != scopes_[d].rend(); ++p) {
-      if (p->first == no_name() || (p->second & capture_bit) || !seen.insert(std::to_underlying(p->first)).second) continue;
+      if (p->first == no_name() || !seen_value.insert(std::to_underlying(p->first)).second) continue;
       OuterBlock::Name n;
       n.name = p->first;
+      if (p->second & capture_bit) {
+        const u32 field = p->second & ~capture_bit;
+        if (ctx > 0 && field < lambdas_[ctx - 1].fields.size())
+          n.local = {p->first, lambdas_[ctx - 1].fields[field].type, EntityId::none, NodeId::none, 0};
+        b.names.push_back(std::move(n));
+        continue;
+      }
       n.local = ctx == lambdas_.size() ? locals_[p->second] : lambdas_[ctx].outer_locals[p->second];
       n.local.decl = NodeId::none;
       const auto& values = ctx == lambdas_.size() ? local_values_ : lambdas_[ctx].outer_values;
@@ -288,22 +296,62 @@ auto Sema::outer_block_here() -> OuterBlock {
       b.names.push_back(std::move(n));
     }
     for (auto t = block_types_.rbegin(); t != block_types_.rend(); ++t)
-      if (t->depth == d && seen.insert(std::to_underlying(t->name)).second)
-        b.names.push_back({OuterBlock::Name::Kind::type, t->name, {}, std::nullopt, t->type, {}, EntityId::none});
-    for (const BlockUsing& u : block_usings_)
-      if (u.depth == d && seen.insert(std::to_underlying(u.name)).second) {
-        OuterBlock::Name n;
-        n.kind = OuterBlock::Name::Kind::using_;
-        n.name = u.name;
-        n.decls = u.decls;
-        if (u.type_index) n.type = u.decls[*u.type_index].type;
-        b.names.push_back(std::move(n));
+      if (t->depth == d && !t->is_tag && seen_type.insert(std::to_underlying(t->name)).second) {
+        seen_value.insert(std::to_underlying(t->name));
+        b.names.push_back({OuterBlock::Name::Kind::type, t->name, {}, std::nullopt, t->type, {}, EntityId::none, true, false, false});
+      }
+    std::map<u32, std::size_t> depth_usings;
+    for (const BlockUsing& u : block_usings_) {
+      if (u.depth != d) continue;
+      const u32 key = std::to_underlying(u.name);
+      const bool has_value = std::ranges::any_of(u.decls, [](const ast::DeclSema& decl) { return !is_type(decl.kind); });
+      if (auto it = depth_usings.find(key); it != depth_usings.end()) {
+        OuterBlock::Name& existing = b.names[it->second];
+        existing.decls.insert(existing.decls.end(), u.decls.begin(), u.decls.end());
+        if (u.type_index && !existing.type) {
+          const ast::DeclSema& decl = u.decls[*u.type_index];
+          existing.type = decl.type;
+          existing.type_alias = decl.kind == ast::DeclKind::type_alias;
+          existing.type_template = (decl.flags & decl_flag::template_) != 0;
+        }
+        continue;
+      }
+      const bool keep_type = u.type_index && !seen_type.contains(key);
+      const bool keep_value = (has_value || keep_type) && !seen_value.contains(key);
+      if (!keep_type && !keep_value) continue;
+      OuterBlock::Name n;
+      n.kind = OuterBlock::Name::Kind::using_;
+      n.name = u.name;
+      n.decls = u.decls;
+      if (u.type_index) {
+        const ast::DeclSema& decl = u.decls[*u.type_index];
+        n.type = decl.type;
+        n.type_alias = decl.kind == ast::DeclKind::type_alias;
+        n.type_template = (decl.flags & decl_flag::template_) != 0;
+      }
+      depth_usings.emplace(key, b.names.size());
+      b.names.push_back(std::move(n));
+    }
+    for (const auto& [key, idx] : depth_usings) {
+      if (b.names[idx].type) seen_type.insert(key);
+      seen_value.insert(key);
+    }
+    for (auto u = using_enums_.rbegin(); u != using_enums_.rend(); ++u) {
+      if (u->first != d) continue;
+      b.using_enums.push_back(u->second);
+      if (const EnumRec* er = enum_rec(u->second))
+        for (const EnumeratorRec& en : er->enumerators)
+          if (seen_value.insert(std::to_underlying(en.name)).second)
+            b.names.push_back({OuterBlock::Name::Kind::enumerator, en.name, {}, std::nullopt, std::nullopt, {}, u->second});
+    }
+    for (auto t = block_types_.rbegin(); t != block_types_.rend(); ++t)
+      if (t->depth == d && t->is_tag && seen_type.insert(std::to_underlying(t->name)).second) {
+        seen_value.insert(std::to_underlying(t->name));
+        b.names.push_back({OuterBlock::Name::Kind::type, t->name, {}, std::nullopt, t->type, {}, EntityId::none, false, false, true});
       }
     for (const BlockAlias& a : block_aliases_)
-      if (a.depth == d && seen.insert(std::to_underlying(a.name)).second)
-        b.names.push_back({OuterBlock::Name::Kind::namespace_alias, a.name, {}, std::nullopt, {}, {}, a.ns});
-    for (auto u = using_enums_.rbegin(); u != using_enums_.rend(); ++u)
-      if (u->first == d) b.using_enums.push_back(u->second);
+      if (a.depth == d && seen_value.insert(std::to_underlying(a.name)).second)
+        b.names.push_back({OuterBlock::Name::Kind::namespace_alias, a.name, {}, std::nullopt, std::nullopt, {}, a.ns});
     for (const auto& [depth, ns] : block_directives_)
       if (depth == d) b.directives.push_back(ns);
   }
@@ -326,6 +374,9 @@ auto Sema::outer_block_expr(const OuterBlock& b, NameId name, u32 begin, u32 end
       return Ex{NodeId::none, begin, end};
     case OuterBlock::Name::Kind::using_:
       return decls_expr(std::vector<ast::DeclSema>(n.decls), true, name, begin, end, callee, true);
+    case OuterBlock::Name::Kind::enumerator:
+      if (auto r = find_enumerator(n.ns, name, begin, end)) return *r;
+      continue;
     case OuterBlock::Name::Kind::local: break;
     }
     const ast::LocalRec& l = n.local;
@@ -371,7 +422,9 @@ auto Sema::accessible(EntityId c, ast::Access a, EntityId naming) -> bool {
     int paths = 0;
     if (a == ast::Access::protected_) {
       if (base_path(k, c, paths)) return true;
-      for (const BaseRec& base : k == current_class && !completing_bases.empty() ? completing_bases : class_prefix_bases(k))
+      auto bases = k == current_class && !completing_bases.empty() ? completing_bases : q_->instantiating_base_records(k);
+      if (bases.empty()) bases = class_prefix_bases(k);
+      for (const BaseRec& base : bases)
         if (base.cls == c || base_path(base.cls, c, paths)) return true;
     }
   }
@@ -424,8 +477,15 @@ auto Sema::qualified_class_prefix_value(EntityId cls, NameId name, u32 begin, u3
   };
   for (const OwnDecl& d : own)
     if (d.name == name && static_data(d.sema)) return static_member(cls, d.sema.entity, d.sema.type, begin, end);
-  if (auto declaration = q_->earlier_member(name)) {
+  std::vector<ast::DeclSema> functions;
+  if (auto declaration = q_->earlier_member(name, /*type_only=*/false, &functions)) {
     if (static_data(*declaration)) return static_member(cls, declaration->entity, declaration->type, begin, end);
+    if (declaration->kind == ast::DeclKind::function) {
+      const auto is_static = [](const ast::DeclSema& d) { return (d.flags & decl_flag::static_) != 0; };
+      if (!functions.empty() && std::ranges::all_of(functions, is_static))
+        return decls_expr(std::move(functions), true, name, begin, end, true);
+      if (is_static(*declaration)) return decls_expr({*declaration}, true, name, begin, end, true);
+    }
     if (declaration->kind == ast::DeclKind::enumerator && declaration->entity != EntityId::none) {
       const EntityId enumeration = w_->entities.rec(declaration->entity).scope;
       if (w_->entities.rec(enumeration).scope == cls)
@@ -1032,6 +1092,9 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
   };
   std::vector<Candidate> cands;
   for (const Guide& g : guides) {
+    // Copy-initialization excludes a known explicit guide before deduction and constraints
+    // ([over.match.copy]/1.1, [over.match.class.deduct]/1).
+    if (form == Construction::copy && g.decl.explicit_condition == ConstId::none && g.decl.is_explicit) continue;
     const std::vector<ast::TemplateParamSema> gps = ins().seqs.elements(g.decl.template_params);
     Candidate k{EntityId::none, g.decl.type, true, false, nullptr, g.defaults, g.decl.is_explicit};
     if (!gps.empty()) {
@@ -1050,8 +1113,10 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
         if (!is_explicit) continue;
         k.is_explicit = *is_explicit;
       }
-    } else if (!trailing_constraints_satisfied(g.decl.constraints)) {
-      continue;
+    } else {
+      TypeRec fr = types().rec(g.decl.type);
+      if (args.size() < k.required(fr.params.size()) || (args.size() > fr.params.size() && !fr.variadic)) continue;
+      if (!trailing_constraints_satisfied(g.decl.constraints)) continue;
     }
     // Copy-initialization considers only converting guides ([over.match.copy]/1.1).
     if (form == Construction::copy && k.is_explicit) continue;
@@ -1106,10 +1171,14 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     shapes.push_back(argument_shape(a));
   for (const MemberDeclRec& m : cr->members)
     if (m.is_ctor && m.is_template) {
+      // Copy-initialization excludes a known explicit constructor template before deduction
+      // and associated-constraint satisfaction ([over.match.copy]/1.1, [temp.deduct.general]/5).
+      if (copy_init && m.is_explicit) continue;
       // A constructor template: the specialization deduction gives ([temp.over]/1), never a
       // copy constructor ([class.copy.ctor]/5).
       auto tmpl = q_->template_decl(m.entity);
       if (!tmpl) continue;
+      if (copy_init && tmpl->explicit_condition == ConstId::none && tmpl->is_explicit) continue;
       const ast::DeclSema& td = patterns.emplace_back(*tmpl);
       Templates t = templates();
       auto targs = t.deduce_call(td, shapes, {}, m.defaults);
@@ -1147,12 +1216,15 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       Candidate k{m.entity, m.type, true, m.is_deleted, nullptr, m.defaults, m.is_explicit};
       k.is_consteval = m.is_consteval;
       k.constraints = m.constraints;
+      const std::size_t required = k.required(fr.params.size());
       // A user-declared copy constructor suppresses the implicit one even when it is not a
       // candidate ([class.copy.ctor]/6, [over.match.viable]/3).
-      user_copy = user_copy || is_copy_ctor(fr, ut, k.required(fr.params.size()));
-      if (m.ineligible || !trailing_constraints_satisfied(m.constraints)) continue;
+      user_copy = user_copy || is_copy_ctor(fr, ut, required);
       // Copy-initialization converts with a constructor that takes one argument ([class.conv.ctor]).
-      if (copy_init && (m.is_explicit || fr.params.empty() || k.required(fr.params.size()) > 1)) continue;
+      // Filter candidate eligibility and arity ([over.match.viable]/2) before checking constraints (/3).
+      if (copy_init && (m.is_explicit || fr.params.empty() || required > 1)) continue;
+      if (args.size() < required || (args.size() > fr.params.size() && !fr.variadic)) continue;
+      if (m.ineligible || !trailing_constraints_satisfied(m.constraints)) continue;
       cands.push_back(std::move(k));
     }
   QualType void_ = builtin(Builtin::void_);
@@ -1647,7 +1719,7 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
         }
         return local_ref(p->second, begin, end);
       }
-    if (std::ranges::any_of(block_types_, [&](const BlockType& t) { return t.depth == d && t.name == name; })) {
+    if (std::ranges::any_of(block_types_, [&](const BlockType& t) { return t.depth == d && t.name == name && !t.is_tag; })) {
       diag(begin, Diag::type_as_expression, name);  // [expr.prim.id]: a type is not an expression
       return {NodeId::none, begin, end};
     }
@@ -1655,6 +1727,14 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
     for (const BlockUsing& u : block_usings_)
       if (u.depth == d && u.name == name) used.insert(used.end(), u.decls.begin(), u.decls.end());
     if (!used.empty()) return decls_expr(std::move(used), true, name, begin, end, callee, true);
+    // Enumerators a `using enum` brought into this block scope ([enum.udecl]) coexist with tags.
+    for (auto u = using_enums_.rbegin(); u != using_enums_.rend(); ++u)
+      if (u->first == d)
+        if (auto r = find_enumerator(u->second, name, begin, end)) return *r;
+    if (std::ranges::any_of(block_types_, [&](const BlockType& t) { return t.depth == d && t.name == name; })) {
+      diag(begin, Diag::type_as_expression, name);  // [expr.prim.id]: a type is not an expression
+      return {NodeId::none, begin, end};
+    }
   }
   // A function parameter pack of an instantiation, unless a block declares the name: its element
   // ([temp.variadic]/8).
@@ -1670,19 +1750,19 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
     diag(begin, Diag::unexpanded_pack, name);
     return {NodeId::none, begin, end};
   }
-  // Enumerators a `using enum` brought into a block scope ([enum.udecl]).
-  for (auto u = using_enums_.rbegin(); u != using_enums_.rend(); ++u)
-    if (auto r = find_enumerator(u->second, name, begin, end)) return *r;
   // A non-type template parameter is a prvalue whose value depends on the argument
-  // ([temp.param]/8, [temp.dep.constexpr]).
-  if (const ast::TemplateParamSema* p = template_param(name)) {
+  // ([temp.param]/8, [temp.dep.constexpr]). For a local class, its enclosing blocks sit inside the
+  // template's scope and are checked before the template parameters.
+  auto check_template_param = [&]() -> std::optional<Ex> {
+    const ast::TemplateParamSema* p = template_param(name);
+    if (!p) return std::nullopt;
     if (p->kind == ast::TemplateArgKind::type) {
       diag(begin, Diag::expected_expression);
-      return {NodeId::none, begin, end};
+      return Ex{NodeId::none, begin, end};
     }
     if (p->pack && pattern_packs_.empty() && frames_.empty()) {
       diag(begin, Diag::unexpanded_pack, name);  // [temp.variadic]/5: outside every expansion
-      return {NodeId::none, begin, end};
+      return Ex{NodeId::none, begin, end};
     }
     if (auto a = bound_arg(*p)) {
       if (!ins().values.is<ast::VAggregate>(a->value))
@@ -1705,7 +1785,9 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
     Ex result = node(ast::Literal{info, v}, begin, end, info);
     if (class_parameter) declared_types_[std::to_underlying(result.id)] = declared;
     return result;
-  }
+  };
+  if (!outer())
+    if (auto r = check_template_param()) return *r;
   if (const auto* declaration = earlier_nested_enumerator(name))
     return enumerator_in_list(*declaration, begin, end);
   // The enclosing class's members ([basic.scope.class]).
@@ -1717,6 +1799,7 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
       if (auto r = incomplete_class_member(name, begin, end, begin, /*unqualified=*/true, callee)) return *r;
     // Then the classes it is nested in ([class.nest], [basic.lookup.unqual]/2).
     for (EntityId k = enclosing_class(current_class); k != EntityId::none; k = enclosing_class(k)) {
+      if (q_->dependent_member_using(k, name)) return dependent_node({}, begin, end);
       if (class_rec(k)) {
         if (auto r = class_member(k, name, begin, end, begin, std::nullopt, /*unqualified=*/true)) return *r;
       } else if (auto r = enclosing_prefix_value(k, name, begin, end, begin, /*unqualified=*/true, callee)) {
@@ -1725,6 +1808,8 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
     }
   }
   if (auto r = outer_block_value(name, begin, end, callee)) return *r;
+  if (outer())
+    if (auto r = check_template_param()) return *r;
   if (namespace_lambda && namespace_lambda->name == name)
     return undeduced_namespace_lambda(name, begin, end);
   std::vector<ast::DeclSema> found;

@@ -121,6 +121,63 @@ constexpr BuiltinLayout member_pointer_layout(const Target& t, bool function) {
   return {u8(t.pointer_size + offset.size), std::max(t.pointer_align, offset.align)};
 }
 
+constexpr std::uint64_t ptrdiff_max_bytes(const Target& target) {
+  const int bits = int(target[target.ptrdiff_type].size) * 8 - 1;
+  return (std::uint64_t{1} << bits) - 1;
+}
+
+constexpr std::uint64_t max_array_bytes(const Target& target, Compatibility mode) {
+  const std::uint64_t ptrdiff_max = ptrdiff_max_bytes(target);
+  if (mode == Compatibility::clang) return std::min(ptrdiff_max, (std::uint64_t{1} << 61) - 1);
+  return ptrdiff_max;
+}
+
+constexpr std::uint64_t max_record_bytes(const Target& target, Compatibility mode) {
+  const std::uint64_t ptrdiff_max = ptrdiff_max_bytes(target);
+  if (mode == Compatibility::clang) return std::min(ptrdiff_max, (std::uint64_t{1} << 60) - 1);
+  return ptrdiff_max;
+}
+
+constexpr std::uint64_t max_new_array_bytes(const Target& target, Compatibility mode) {
+  const std::uint64_t ptrdiff_max = ptrdiff_max_bytes(target);
+  if (mode == Compatibility::clang) return std::min(ptrdiff_max, (std::uint64_t{1} << 61) - 1);
+  if (mode == Compatibility::gcc) {
+    const std::uint64_t size_bytes = target[target.size_type].size;
+    return size_bytes > 1 && ptrdiff_max >= size_bytes - 1 ? ptrdiff_max - (size_bytes - 1) : ptrdiff_max;
+  }
+  return ptrdiff_max;
+}
+
+constexpr bool checked_add_u64(std::uint64_t a, std::uint64_t b, std::uint64_t& out) {
+  if (b > std::numeric_limits<std::uint64_t>::max() - a) return false;
+  out = a + b;
+  return true;
+}
+
+constexpr bool checked_mul_u64(std::uint64_t a, std::uint64_t b, std::uint64_t& out) {
+  if (a != 0 && b > std::numeric_limits<std::uint64_t>::max() / a) return false;
+  out = a * b;
+  return true;
+}
+
+constexpr bool checked_align_up_u64(std::uint64_t value, std::uint64_t align, std::uint64_t& out) {
+  if (align <= 1) {
+    out = value;
+    return true;
+  }
+  const std::uint64_t rem = value % align;
+  if (rem == 0) {
+    out = value;
+    return true;
+  }
+  return checked_add_u64(value, align - rem, out);
+}
+
+constexpr bool array_size_fits(std::uint64_t elem_size, std::uint64_t count, std::uint64_t limit) {
+  std::uint64_t total = 0;
+  return checked_mul_u64(elem_size, count, total) && total <= limit;
+}
+
 // A class's layout (Itanium C++ ABI §2.4, [class.mem], [class.derived]). The one rule sema
 // (`sizeof`, #194) and the back end (`layout`) both
 // read, from what each component's own layout says of it (`Placed`):
@@ -134,18 +191,63 @@ constexpr BuiltinLayout member_pointer_layout(const Target& t, bool function) {
 // - in a union, every member at offset 0 ([class.union]/2);
 // - the size rounded up to a non-zero multiple of the alignment.
 // "POD for layout" is determined by the unit's ABI rule (docs/compatibility.toml).
+struct EmptyPlacement {
+  std::uint32_t entity = 0;
+  std::uint64_t base = 0;
+  std::uint64_t max_offset = 0;
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> dims;  // (stride, count), strictly decreasing stride
+
+  constexpr bool contains(std::uint64_t offset) const {
+    if (offset < base || offset > max_offset) return false;
+    std::uint64_t rem = offset - base;
+    for (const auto& [stride, count] : dims) {
+      if (stride == 0) continue;
+      const std::uint64_t q = rem / stride;
+      if (q >= count) return false;
+      rem -= q * stride;
+    }
+    return rem == 0;
+  }
+
+  constexpr bool overlaps(const EmptyPlacement& other, std::uint64_t shift_self) const {
+    if (entity != other.entity) return false;
+    std::uint64_t self_base = 0;
+    std::uint64_t self_max = 0;
+    if (!checked_add_u64(base, shift_self, self_base) || !checked_add_u64(max_offset, shift_self, self_max))
+      return false;
+    if (self_max < other.base || other.max_offset < self_base) return false;
+    if (dims.empty()) return other.contains(self_base);
+    if (other.dims.empty()) return contains(other.base - shift_self);
+    auto visit = [&](this const auto& self_fn, std::size_t idx, std::uint64_t acc) -> bool {
+      if (idx == dims.size()) return other.contains(acc);
+      const auto [stride, count] = dims[idx];
+      std::uint64_t sub_span = 0;
+      for (std::size_t j = idx + 1; j < dims.size(); ++j) sub_span += dims[j].first * (dims[j].second - 1);
+      for (std::uint64_t i = 0; i < count; ++i) {
+        const std::uint64_t cur = acc + i * stride;
+        if (cur > other.max_offset) break;
+        if (cur + sub_span < other.base) continue;
+        if (self_fn(idx + 1, cur)) return true;
+      }
+      return false;
+    };
+    return visit(0, self_base);
+  }
+};
+
 struct Placed {
   std::uint64_t size = 0;   // sizeof
   std::uint64_t align = 1;  // alignof
   std::uint64_t nvsize = 0;  // as a base: without tail padding unless POD for layout
   std::uint64_t nvalign = 1;
   bool empty = false;  // an empty class ([class.prop], Itanium §1.1)
-  // Its subobjects of empty class type, by class entity and offset, itself included.
-  std::vector<std::pair<std::uint32_t, std::uint64_t>> empties;
+  // Its subobjects of empty class type, by class entity and strided offset, itself included.
+  std::vector<EmptyPlacement> empties;
   u8 bit_width = 0;  // bits that represent the field's value
   bool potentially_overlapping = false;
   u8 wide_bit_width = 0;  // storage extent for a field wider than its declared type
   u8 wide_bit_alignment = 0;
+  bool overflow = false;
 };
 
 constexpr u8 over_width_bit_field_alignment(const Target& target, Compatibility mode, u8 width) {
@@ -162,10 +264,37 @@ constexpr u8 over_width_bit_field_alignment(const Target& target, Compatibility 
 }
 // A scalar, pointer or reference member's.
 constexpr Placed scalar_placed(std::uint64_t size, std::uint64_t align) { return {size, align, size, align, false, {}}; }
-constexpr Placed array_placed(const Placed& e, std::uint64_t n) {
-  Placed out{e.size * n, e.align, e.size * n, e.align, false, {}};
-  for (std::uint64_t i = 0; i < n && !e.empties.empty(); ++i)
-    for (auto [t, at] : e.empties) out.empties.push_back({t, at + i * e.size});
+constexpr Placed array_placed(const Placed& e, std::uint64_t n,
+                              std::uint64_t max_bytes = (std::uint64_t{1} << 63) - 1) {
+  Placed out{0, e.align, 0, e.align, false, {}};
+  std::uint64_t total = 0;
+  if (e.overflow || !checked_mul_u64(e.size, n, total) || total > max_bytes) {
+    out.overflow = true;
+    return out;
+  }
+  out.size = out.nvsize = total;
+  if (n == 0 || e.empties.empty()) return out;
+  out.empties.reserve(e.empties.size());
+  for (EmptyPlacement ep : e.empties) {
+    if (n > 1) {
+      const std::uint64_t span = (n - 1) * e.size;
+      if (!checked_add_u64(ep.max_offset, span, ep.max_offset)) {
+        out.overflow = true;
+        out.empties.clear();
+        return out;
+      }
+      std::uint64_t inner_span = 0;
+      if (!ep.dims.empty() && checked_mul_u64(ep.dims.front().first, ep.dims.front().second, inner_span) &&
+          inner_span == e.size) {
+        std::uint64_t merged = 0;
+        if (checked_mul_u64(ep.dims.front().second, n, merged)) ep.dims.front().second = merged;
+        else ep.dims.insert(ep.dims.begin(), {e.size, n});
+      } else {
+        ep.dims.insert(ep.dims.begin(), {e.size, n});
+      }
+    }
+    out.empties.push_back(std::move(ep));
+  }
   return out;
 }
 // A bit-field's storage within the bytes beginning at its member offset (little endian).
@@ -186,68 +315,110 @@ struct RecordLayout {
   std::vector<std::uint64_t> offsets;       // the members', in declaration order
   std::vector<BitField> bit_fields;         // parallel to offsets, empty width for ordinary members
   Placed placed;                            // what it says of the class as a component
+  bool overflow = false;
 };
 constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<const Placed> fields, bool union_, bool pod,
-                                     std::uint32_t self, const Target* polymorphic_root = nullptr, u8 explicit_alignment = 0) {
+                                     std::uint32_t self, const Target* polymorphic_root = nullptr, u8 explicit_alignment = 0,
+                                     std::uint64_t max_bytes = (std::uint64_t{1} << 63) - 1) {
   RecordLayout out;
+  auto fail = [&]() -> RecordLayout {
+    out.overflow = true;
+    out.placed.overflow = true;
+    return out;
+  };
   std::uint64_t size = polymorphic_root ? polymorphic_root->pointer_size : 0;
   std::uint64_t align = polymorphic_root ? polymorphic_root->pointer_align : 1;
   std::uint64_t dsize = size;
   std::uint64_t overlapping_extent = 0;
-  std::vector<std::pair<std::uint32_t, std::uint64_t>> empties;
+  std::vector<EmptyPlacement> empties;
   auto conflicts = [&](const Placed& d, std::uint64_t at) {
-    for (auto [t, x] : d.empties)
-      for (auto [u, y] : empties)
-        if (t == u && at + x == y) return true;
+    for (const EmptyPlacement& ep : d.empties)
+      for (const EmptyPlacement& existing : empties)
+        if (ep.overlaps(existing, at)) return true;
     return false;
   };
-  auto place = [&](const Placed& d, bool base) {
+  auto place = [&](const Placed& d, bool base, std::uint64_t& placed_at) -> bool {
+    if (d.overflow) return false;
     std::uint64_t a = base ? d.nvalign : d.align;
     const bool overlapping = base || d.potentially_overlapping;
     const bool empty = overlapping && d.empty;
-    std::uint64_t at = empty && !conflicts(d, 0) ? 0 : (dsize + a - 1) / a * a;
-    while (conflicts(d, at)) at += a;
-    for (auto [t, x] : d.empties) empties.push_back({t, at + x});
+    std::uint64_t at = 0;
+    if (!empty || conflicts(d, 0)) {
+      if (!checked_align_up_u64(dsize, a, at) || at > max_bytes) return false;
+      while (conflicts(d, at)) {
+        if (!checked_add_u64(at, a, at) || at > max_bytes) return false;
+      }
+    }
+    for (EmptyPlacement ep : d.empties) {
+      if (!checked_add_u64(ep.base, at, ep.base) || !checked_add_u64(ep.max_offset, at, ep.max_offset)) return false;
+      empties.push_back(std::move(ep));
+    }
     align = std::max(align, a);
     if (empty) {
-      size = std::max(size, at + d.size);
+      std::uint64_t end = 0;
+      if (!checked_add_u64(at, d.size, end) || end > max_bytes) return false;
+      size = std::max(size, end);
     } else {
       std::uint64_t n = overlapping ? d.nvsize : d.size;
-      size = std::max(size, at + n);
-      dsize = at + n;
+      std::uint64_t end = 0;
+      if (!checked_add_u64(at, n, end) || end > max_bytes) return false;
+      size = std::max(size, end);
+      dsize = end;
     }
-    if (d.potentially_overlapping) overlapping_extent = std::max(overlapping_extent, at + d.size);
-    return at;
+    if (d.potentially_overlapping) {
+      std::uint64_t end = 0;
+      if (!checked_add_u64(at, d.size, end) || end > max_bytes) return false;
+      overlapping_extent = std::max(overlapping_extent, end);
+    }
+    placed_at = at;
+    return true;
   };
-  for (const Placed& b : bases) out.base_offsets.push_back(place(b, true));
-  std::uint64_t next_bit = dsize * 8;
+  for (const Placed& b : bases) {
+    std::uint64_t at = 0;
+    if (!place(b, true, at)) return fail();
+    out.base_offsets.push_back(at);
+  }
+  std::uint64_t next_byte = dsize;
+  u8 next_rem = 0;
   for (const Placed& f : fields) {
+    if (f.overflow) return fail();
     if (f.bit_width != 0) {
       // Itanium §2.4 and the target C psABI: keep a bit-field in one aligned allocation unit of
       // its declared type. An ordinary member can start at the first whole byte after it.
       const auto field_alignment = f.wide_bit_width ? std::uint64_t(f.wide_bit_alignment) : f.align;
-      const std::uint64_t alignment = field_alignment * 8;
-      if (f.wide_bit_width || next_bit % alignment + f.bit_width > f.size * 8)
-        next_bit = (next_bit + alignment - 1) / alignment * alignment;
-      out.offsets.push_back(next_bit / 8);
-      out.bit_fields.push_back({u8(next_bit % 8), f.bit_width});
-      next_bit += f.wide_bit_width ? f.wide_bit_width : f.bit_width;
-      dsize = (next_bit + 7) / 8;
+      const std::uint64_t unit_bit = (next_byte % field_alignment) * 8 + next_rem;
+      if (f.wide_bit_width || unit_bit + f.bit_width > f.size * 8) {
+        if (next_rem != 0) {
+          if (!checked_add_u64(next_byte, 1, next_byte)) return fail();
+          next_rem = 0;
+        }
+        if (!checked_align_up_u64(next_byte, field_alignment, next_byte) || next_byte > max_bytes) return fail();
+      }
+      out.offsets.push_back(next_byte);
+      out.bit_fields.push_back({next_rem, f.bit_width});
+      const std::uint64_t total_bits = std::uint64_t(next_rem) + (f.wide_bit_width ? f.wide_bit_width : f.bit_width);
+      if (!checked_add_u64(next_byte, total_bits / 8, next_byte)) return fail();
+      next_rem = u8(total_bits % 8);
+      if (!checked_add_u64(next_byte, next_rem ? 1 : 0, dsize) || dsize > max_bytes) return fail();
       size = std::max(size, dsize);
       align = std::max(align, field_alignment);
       continue;
     }
     out.bit_fields.push_back({});
     if (union_) {
+      if (f.size > max_bytes) return fail();
       out.offsets.push_back(0);
-      for (auto [t, x] : f.empties) empties.push_back({t, x});
+      for (const EmptyPlacement& ep : f.empties) empties.push_back(ep);
       size = std::max(size, f.size);
       dsize = std::max(dsize, f.size);
       align = std::max(align, f.align);
       continue;
     }
-    out.offsets.push_back(place(f, false));
-    next_bit = dsize * 8;
+    std::uint64_t at = 0;
+    if (!place(f, false, at)) return fail();
+    out.offsets.push_back(at);
+    next_byte = dsize;
+    next_rem = 0;
   }
   const bool empty = !polymorphic_root && std::ranges::all_of(bases, &Placed::empty) &&
       std::ranges::all_of(fields, [](const Placed& field) { return field.potentially_overlapping && field.empty; });
@@ -256,12 +427,15 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
   size = std::max(size, overlapping_extent);
   align = std::max(align, std::uint64_t(explicit_alignment));
   out.align = align;
-  out.size = size == 0 ? align : (size + align - 1) / align * align;
+  std::uint64_t final_size = align;
+  if (size != 0 && (!checked_align_up_u64(size, align, final_size) || final_size > max_bytes)) return fail();
+  if (final_size > max_bytes) return fail();
+  out.size = final_size;
   out.dsize = pod ? out.size : dsize;
   out.nvsize = pod ? out.size : nvsize;
   if (empty) out.dsize = out.nvsize = 0;  // nothing a copy writes, nothing a member cannot share
   out.placed = {out.size, out.align, out.nvsize, out.align, empty, std::move(empties)};
-  if (empty) out.placed.empties.insert(out.placed.empties.begin(), {self, 0});
+  if (empty) out.placed.empties.insert(out.placed.empties.begin(), EmptyPlacement{self, 0, 0, {}});
   return out;
 }
 

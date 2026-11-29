@@ -1916,3 +1916,123 @@ gcc_observed = "GCC 16.2.0 macro-expands tokens following __has_builtin in both 
 clang_observed = "Clang 23.1.5 reads unexpanded parentheses and operand tokens in both #if conditions and ordinary C++ expressions, so macro-supplied parentheses are rejected, a macro alias yields 0, and a macro-redefined __builtin_strlen still yields 1."
 probe = '#define ALIAS __builtin_memcmp\n#define __builtin_strlen shadowed_strlen\nconstexpr int a = __has_builtin(ALIAS);\nconstexpr int b = __has_builtin(__builtin_strlen);'
 evidence = ["tests/daemon/compatibility.py", "tests/unit/pp/pp_test.cpp", "tests/own/pp/has-builtin-expr.accept.cpp", "tests/own/pp/has-builtin-expr.pp.cpp", "tests/own/pp/has-builtin-malformed.reject.cpp"]
+
+[[divergence]]
+id = "using-enum-type-only-lookup"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[enum.udecl]/1, CWG 2877, [basic.lookup.elab], #1695"
+prior = "Unqualified `using enum` in a block skipped block `using`-declarations and did not model GCC's non-type hiding."
+spec = "Perform type-only lookup for an unqualified `using enum E;` operand, ignoring non-type declarations (such as same-scope or inner-block variables, non-type block `using`-declarations, and namespace aliases) while resolving block-imported enumerations and aliases."
+gcc = "Perform ordinary lookup for `using enum E;`, so a non-type declaration in the same or an enclosing block hides an enumeration of the same name."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 rejects `using Library::Kind; int Kind = 1; using enum Kind;` with `'Kind' is not a type`, while accepting `enum Kind` elaborated-type-specifiers."
+clang_observed = "Clang 23.1.5 accepts `using Library::Kind; int Kind = 1; using enum Kind;` by ignoring the local variable during type-only lookup."
+probe = '''
+namespace Library { enum class Kind { Small = 4 }; }
+constexpr int f() {
+  using Library::Kind;
+  int Kind = 1;
+  (void)Kind;
+  using enum Kind;
+  return static_cast<int>(Small);
+}
+static_assert(f() == 4);
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/using/block-using-enum.accept.cpp", "tests/own/using/block-using-enum.reject.cpp", "tests/draft/dcl/enum.udecl-1.accept.cpp", "tests/draft/DISAGREEMENTS.md"]
+
+[[divergence]]
+id = "using-enum-defining-fixed"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[enum.udecl]/2, [dcl.enum]/6, #1695"
+prior = "`using enum` accepted an enumeration whose definition was still in progress."
+spec = "Reject `using enum E;` while `E` is still being defined (before its closing `}`), even when `E` has a fixed underlying type, because `E` is still incomplete."
+gcc = "Accept `using enum E;` inside `E`'s own enumerator-list when `E` has a fixed underlying type, while rejecting an unfixed enumeration whose underlying type is not yet determined."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 accepts `enum class ScopedSelf : int { A = 1, B = noexcept([] { using enum ScopedSelf; return A; }()) };` and rejects `enum UnscopedSelf { A = 1, B = noexcept([] { using enum UnscopedSelf; return A; }()) };`."
+clang_observed = "Clang 23.1.5 rejects both with `enumeration '...' is incomplete`."
+probe = '''
+enum class ScopedSelf : int {
+  A = 1,
+  B = noexcept([] { using enum ScopedSelf; return A; }())
+};
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/using/block-using-enum.reject.cpp"]
+
+[[divergence]]
+id = "member-using-base-tag-and-fn"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[basic.lookup.general]/3, [namespace.udecl]/1, [basic.scope.scope]/4, #1554"
+prior = "Derived class tags were rejected whenever a member using-declaration named a base function of the same name."
+spec = "When a base class declares both a nested tag `struct f` and a member function `f(...)`, ordinary lookup for `using B::f;` finds only the function (the tag is hidden in `B`), so `using B::f;` may coexist with a derived nested tag `struct f`."
+gcc = "Same as spec."
+clang = "Reject `using B::f;` in `struct D : B { struct f {}; using B::f; };` when `B` also declares `struct f` alongside `f(...)`, diagnosing a conflict with `D::f`."
+gcc_observed = "GCC 16.2.0 accepts `struct B { struct f { char c[1]; }; static constexpr int f(int) { return 1; } }; struct D : B { struct f { char c[8]; }; using B::f; };`."
+clang_observed = "Clang 23.1.5 rejects `using B::f;` with `target of using declaration conflicts with declaration already in scope`."
+probe = '''
+struct B {
+  struct f { char c[1]; };
+  static constexpr int f(int) { return 1; }
+};
+struct D : B {
+  struct f { char c[8]; };
+  using B::f;
+};
+static_assert(D::f(0) == 1 && sizeof(struct D::f) == 8);
+'''
+evidence = ["tests/own/using-member/tag-and-ordinary-conflicts.accept.cpp"]
+
+[[divergence]]
+id = "array-object-size-limit"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.array], [implimits], #1650"
+prior = "Array byte extents multiplied in 64-bit unsigned arithmetic without overflow checks, allowing 2^64-byte arrays to wrap."
+spec = "Reject arrays whose total byte extent exceeds the target's `ptrdiff_t` maximum (`2^63 - 1` on LP64 targets)."
+gcc = "Same as spec (`2^63 - 1` on LP64 targets)."
+clang = "Reject arrays whose total byte extent is at least `2^61` bytes on LP64 Linux x86-64 and arm64 Darwin."
+gcc_observed = "GCC 16.2.0 accepts `using Row = unsigned char[1ULL << 32]; Row data[(1ULL << 31) - 1];` and rejects `Row data[1ULL << 31];`."
+clang_observed = "Clang 23.1.5 accepts `Row data[(1ULL << 29) - 1];` and rejects `Row data[1ULL << 29];` (`array is too large`) on both Linux x86-64 and arm64 Darwin."
+probe = '''
+using Row = unsigned char[1ULL << 32];
+Row ok[(1ULL << 29) - 1];
+Row large[(1ULL << 31) - 1];
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/decls/array-extent-overflow.reject.cpp", "tests/own/decls/array-extent-in-range.accept.cpp"]
+
+[[divergence]]
+id = "record-object-size-limit"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.mem], [implimits], Itanium C++ ABI §2.4, #1650"
+prior = "Record layout could wrap 64-bit offsets and sizes when member extents exceeded target limits."
+spec = "Reject complete class definitions whose total byte size exceeds the target's `ptrdiff_t` maximum (`2^63 - 1` on LP64 targets), checked at class completion."
+gcc = "Same as spec (eagerly rejected at class completion even when unused)."
+clang = "Allow unused class definitions up to the array limit in syntax-only mode, and reject when layout is demanded (`sizeof`, `alignof`, `offsetof`, variable definitions, or codegen) if the record size reaches `2^60` bytes."
+gcc_observed = "GCC 16.2.0 accepts `struct S { unsigned char a[1ULL << 60]; }; static_assert(sizeof(S) == (1ULL << 60));` and rejects `struct Over { char a[(1ULL << 63) - 1]; char b; };` even when unused."
+clang_observed = "Clang 23.1.5 accepts unused `struct S { unsigned char a[1ULL << 60]; };` in `-fsyntax-only` and rejects `sizeof(S)` with `structure 'S' is too large, which exceeds maximum allowed size of 1152921504606846976 bytes`."
+probe = '''
+struct S {
+  unsigned char a[1ULL << 60];
+};
+static_assert(sizeof(S) == (1ULL << 60));
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/decls/array-extent-in-range.accept.cpp"]
+
+[[divergence]]
+id = "new-array-object-size-limit"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.new]/8, #1650"
+prior = "Constant array `new` bounds used `ptrdiff_t` maximum in every mode."
+spec = "Allow constant array `new` allocations up to `ptrdiff_t` maximum (`2^63 - 1` bytes on LP64 targets)."
+gcc = "Reserve `sizeof(std::size_t) - 1` bytes from `ptrdiff_t` maximum (`2^63 - 8` bytes on LP64 targets)."
+clang = "Limit constant array `new` allocations to `(1ULL << 61) - 1` bytes on LP64 targets."
+gcc_observed = "GCC 16.2.0 accepts `new char[(1ULL << 63) - 8]` and rejects `new char[(1ULL << 63) - 1]`."
+clang_observed = "Clang 23.1.5 accepts `new char[(1ULL << 61) - 1]` and rejects `new char[1ULL << 61]`."
+probe = '''
+char* p = new char[(1ULL << 63) - 1];
+'''
+evidence = ["tests/daemon/compatibility.py"]

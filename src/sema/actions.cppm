@@ -60,12 +60,22 @@ struct GenericClosure {
   u16 flags = 0;
   std::vector<ast::LocalRec> consts;
   std::vector<ConstId> const_values;
+  std::vector<std::size_t> const_depths;
   std::vector<Expansion> expansions;  // the pack expansions of its body, which its specializations expand
   // Where it is defined: the template-heads around it and their arguments, and the block-scope
   // type aliases its body can name.
   std::vector<std::vector<ast::TemplateParamSema>> scopes;
   Bindings args;
+  struct CapturedUsing {
+    std::size_t depth = 0;
+    NameId name{};
+    std::vector<ast::DeclSema> decls;
+    std::optional<std::size_t> type_index;
+  };
   std::vector<std::pair<NameId, QualType>> aliases;
+  std::vector<std::size_t> alias_depths;
+  std::vector<u8> alias_is_tag;
+  std::vector<CapturedUsing> usings;
   bool erroneous = false;  // its definition was diagnosed: its specializations say nothing more
   // Set for a lambda outside every function body: the part it is in, which its specializations
   // are analysed in, and the class it is in, if any. `body_begin` is an offset in that part.
@@ -124,14 +134,17 @@ struct PresumedSource {
 // member function of a local class, that class's own enclosing block.
 struct OuterBlock {
   struct Name {
-    enum class Kind : u8 { local, type, using_, namespace_alias };
+    enum class Kind : u8 { local, type, using_, namespace_alias, enumerator };
     Kind kind = Kind::local;
     NameId name{};
     ast::LocalRec local{};
     std::optional<ConstId> value;  // a constant's
-    QualType type{};
+    std::optional<QualType> type;
     std::vector<ast::DeclSema> decls;
     EntityId ns = EntityId::none;
+    bool type_alias = false;
+    bool type_template = false;
+    bool is_tag = false;
   };
   EntityId function = EntityId::none;  // the enclosing function, or lambda's function call operator
   EntityId cls = EntityId::none;       // the class the function is a member of, if any
@@ -285,6 +298,9 @@ public:
   // The direct bases of class `c` while it is being defined (its base-clause), none otherwise.
   virtual std::vector<EntityId> defining_bases(EntityId) { return {}; }
   virtual std::span<const BaseRec> defining_base_records(EntityId) { return {}; }
+  // The direct bases of a specialization whose members are being analysed (including those
+  // dependent in the pattern, for access checks during instantiation).
+  virtual std::span<const BaseRec> instantiating_base_records(EntityId) { return {}; }
   // Whether a using-declaration of class `c` names `name` in a dependent base: in its template
   // definition, a member of an unknown specialization ([namespace.udecl], [temp.dep.type]/7).
   virtual bool dependent_member_using(EntityId, NameId) { return false; }
@@ -719,6 +735,9 @@ public:
   std::optional<QualType> class_name(NameId name, bool elaborated = false, bool aliases = true,
                                     std::optional<u32> type_at = std::nullopt, bool search_locals = true,
                                     std::optional<EntityId>* qualifier_namespace = nullptr);
+  // Operand lookup for an unqualified `using enum E;` ([enum.udecl]/1, CWG 2877): type-only in
+  // spec/clang modes, and ordinary lookup (non-types hide types) in gcc mode.
+  std::optional<QualType> using_enum_type(NameId name);
   static bool is_type(ast::DeclKind k) {
     return k == ast::DeclKind::class_ || k == ast::DeclKind::enum_ || k == ast::DeclKind::type_alias;
   }
@@ -757,7 +776,7 @@ public:
   };
 
   enum class ClassBodyLookup {
-    unqualified, qualified, enum_qualifier, qualified_enum, before_template_parameter, class_prefix
+    unqualified, qualified, qualified_class, enum_qualifier, qualified_enum, before_template_parameter, class_prefix
   };
 
   // [class.pre], [class.member.lookup]: a class's injected name stops the search on
@@ -797,7 +816,7 @@ public:
   }
   bool conflicts_with_imported_alias(std::span<const ast::DeclSema> imported, QualType type) {
     return std::ranges::any_of(imported, [&](const ast::DeclSema& decl) {
-      return decl.kind == ast::DeclKind::type_alias &&
+      return is_type(decl.kind) &&
              ((decl.flags & decl_flag::template_) || types().canonical(decl.type) != types().canonical(type));
     });
   }
@@ -810,15 +829,40 @@ public:
     bool guarded = scopes_.size() >= 2 && !guarded_.empty() && guarded_.back() == scopes_.size() - 2 &&
                    std::ranges::any_of(scopes_[guarded_.back()], [&](const auto& p) { return p.first == name; });
     if (guarded || std::ranges::any_of(scopes_.back(), [&](const auto& p) { return p.first == name; }) ||
+        std::ranges::any_of(block_aliases_, [&](const BlockAlias& a) { return a.depth == depth && a.name == name; }) ||
         std::ranges::any_of(block_types_, [&](const BlockType& t) {
           return t.depth == depth && t.name == name && types().canonical(t.type) != types().canonical(type);
         }) || std::ranges::any_of(block_usings_, [&](const BlockUsing& used) {
-          return used.depth == depth && used.name == name && conflicts_with_imported_alias(used.decls, type);
+          return used.depth == depth && used.name == name &&
+                 (std::ranges::any_of(used.decls, [](const ast::DeclSema& decl) { return !is_type(decl.kind); }) ||
+                  conflicts_with_imported_alias(used.decls, type));
         })) {
       diag(at_, Diag::redeclared_local, name);
       return;
     }
-    block_types_.push_back({depth, name, type});
+    block_types_.push_back({depth, name, type, false});
+  }
+  // A block-scope class tag ([basic.scope.scope]/4, [namespace.udecl]/10): it may coexist in the
+  // same block with a non-type using-declaration, but conflicts with imported types and aliases.
+  void local_class_tag(NameId name, QualType type, u32 at_) {
+    std::size_t depth = scopes_.size() - 1;
+    bool guarded = scopes_.size() >= 2 && !guarded_.empty() && guarded_.back() == scopes_.size() - 2 &&
+                   std::ranges::any_of(scopes_[guarded_.back()], [&](const auto& p) { return p.first == name; });
+    if (guarded || std::ranges::any_of(scopes_.back(), [&](const auto& p) { return p.first == name; }) ||
+        std::ranges::any_of(block_aliases_, [&](const BlockAlias& a) { return a.depth == depth && a.name == name; }) ||
+        std::ranges::any_of(block_types_, [&](const BlockType& t) {
+          return t.depth == depth && t.name == name && types().canonical(t.type) != types().canonical(type);
+        }) || std::ranges::any_of(block_usings_, [&](const BlockUsing& used) {
+          return used.depth == depth && used.name == name && used.type_index.has_value();
+        })) {
+      diag(at_, Diag::redeclared_local, name);
+      return;
+    }
+    if (std::ranges::any_of(block_types_, [&](const BlockType& t) {
+          return t.depth == depth && t.name == name && t.is_tag && types().canonical(t.type) == types().canonical(type);
+        }))
+      return;
+    block_types_.push_back({depth, name, type, true});
   }
 
   // Whether `name` is a member of the class whose member is being analysed, which hides what
@@ -1120,13 +1164,23 @@ public:
   }
 
   // `using enum E;` in a block ([enum.udecl]): E's enumerators are found in this scope.
-  void using_enum(QualType t, u32 at_) {
+  void using_enum(QualType t, u32 at_, std::optional<NameId> name = std::nullopt) {
     if (!types().is_enum(t)) {
-      diag(at_, Diag::not_a_type, no_name());
+      diag(at_, Diag::not_a_type, name.value_or(no_name()));
       return;
     }
     const EntityId enumeration = types().enum_of(t);
-    if (q_->require_enum_definition(enumeration)) using_enums_.push_back({scopes_.size() - 1, enumeration});
+    if (!q_->require_enum_definition(enumeration)) return;
+    const EnumRec* rec = enum_rec(enumeration);
+    const bool defining = q_->defining_enum(enumeration) != nullptr;
+    if (!rec || !rec->defined || (defining && (compatibility() != ast::Compatibility::gcc || !rec->fixed))) {
+      diag(at_, Diag::incomplete_type, t);
+      return;
+    }
+    using_enums_.push_back({scopes_.size() - 1, enumeration});
+  }
+  void replay_block_using(NameId name, std::vector<ast::DeclSema> decls, std::optional<std::size_t> type_index) {
+    block_usings_.push_back({scopes_.size() - 1, name, std::move(decls), type_index});
   }
 
   // ------------------------------------------------------------ concepts ([temp.concept], [temp.constr])
@@ -2122,10 +2176,20 @@ public:
         return d.kind == ast::DeclKind::function || d.kind == ast::DeclKind::variable;
       });
     }
-    if (s.type && types().is_class(*s.type))
-      if (const ClassRec* c = class_rec(types().class_of(*s.type)))
+    if (s.type && types().is_class(*s.type)) {
+      const EntityId cls = types().class_of(*s.type);
+      if (const ClassRec* c = class_rec(cls))
         return std::ranges::any_of(c->members, [&](const MemberDeclRec& m) { return m.name == n; }) ||
                std::ranges::contains(c->introduced, n, &MemberDeclRec::name);
+      if (cls == current_class || encloses_current_class(cls)) {
+        auto m = cls == current_class ? q_->earlier_member(n, /*type_only=*/false)
+                                      : q_->enclosing_earlier_member(cls, n, /*type_only=*/false);
+        if (m)
+          return m->kind == ast::DeclKind::function || m->kind == ast::DeclKind::variable ||
+                 m->kind == ast::DeclKind::data_member || m->kind == ast::DeclKind::enumerator;
+        if (q_->dependent_member_using(cls, n)) return true;
+      }
+    }
     return false;
   }
   // The ordinary lookup result can hide an inherited type from a template argument.
@@ -2204,6 +2268,56 @@ public:
     }
     const ClassRec incomplete;
     return class_body_type(naming, cls ? *cls : incomplete, name, at, ClassBodyLookup::qualified, type_only);
+  }
+
+  // [basic.lookup.elab], [dcl.type.elab]/2: look past non-types in a class scope, reject typedefs
+  // and class templates without arguments, and resolve nested or injected class tags.
+  std::optional<QualType> qualified_elaborated_class(const Scope& scope, NameId name, std::optional<u32> at) {
+    if (!scope.type || !types().is_class(*scope.type)) return std::nullopt;
+    const EntityId naming = types().class_of(*scope.type);
+    const EntityRec& entity = w_->entities.rec(naming);
+    if (entity.kind != EntityKind::class_) return std::nullopt;
+    const bool enclosing = encloses_current_class(naming);
+    if (types().is_dependent(*scope.type)) {
+      if (naming != current_class && !enclosing) return std::nullopt;
+      auto member = naming == current_class ? q_->earlier_member(name, /*type_only=*/true)
+                                            : q_->enclosing_earlier_member(naming, name, /*type_only=*/true);
+      if (member) {
+        if (member->kind == ast::DeclKind::type_alias && !(member->flags & decl_flag::template_)) {
+          if (at) diag(*at, Diag::elaborated_typedef, name);
+          return std::nullopt;
+        }
+        if (member->flags & decl_flag::template_) return std::nullopt;
+        return member->type;
+      }
+      if (entity.name == name) return types().class_type(naming);
+      const ClassRec incomplete;
+      return class_body_type(naming, incomplete, name, at, ClassBodyLookup::qualified_class, /*type_only=*/true).type;
+    }
+    const ClassRec* cls = class_rec(naming);
+    if (!cls && naming != current_class && !enclosing) return std::nullopt;
+    if (naming == current_class && (!cls || !cls->defined)) {
+      if (auto member = q_->earlier_member(name, /*type_only=*/true)) {
+        if (member->kind == ast::DeclKind::type_alias && !(member->flags & decl_flag::template_)) {
+          if (at) diag(*at, Diag::elaborated_typedef, name);
+          return std::nullopt;
+        }
+        if (member->flags & decl_flag::template_) return std::nullopt;
+        return member->type;
+      }
+    }
+    if (enclosing && (!cls || !cls->defined)) {
+      if (auto member = q_->enclosing_earlier_member(naming, name, /*type_only=*/true)) {
+        if (member->kind == ast::DeclKind::type_alias && !(member->flags & decl_flag::template_)) {
+          if (at) diag(*at, Diag::elaborated_typedef, name);
+          return std::nullopt;
+        }
+        if (member->flags & decl_flag::template_) return std::nullopt;
+        return member->type;
+      }
+    }
+    const ClassRec incomplete;
+    return class_body_type(naming, cls ? *cls : incomplete, name, at, ClassBodyLookup::qualified_class, /*type_only=*/true).type;
   }
 
   // Qualified namespace lookup for an elaborated type specifier skips non-types.
@@ -2285,8 +2399,22 @@ public:
   std::optional<QualType> scope_type(const Scope& s, NameId n, bool assume_dependent_type = true) {
     auto m = scope_member(s, n, assume_dependent_type);
     if (!m || !m->type) return std::nullopt;
-    if (s.type && types().is_class(*s.type) && unscoped_member_enumerator(types().class_of(*s.type), n))
-      return std::nullopt;
+    if (s.type && types().is_class(*s.type)) {
+      const EntityId cls = types().class_of(*s.type);
+      if (unscoped_member_enumerator(cls, n)) return std::nullopt;
+      const ClassRec* cr = !types().is_dependent(*s.type) ? class_rec(cls) : nullptr;
+      if (cr && cr->defined) {
+        if (auto found = find_member(cls, n); found && !found->ambiguous &&
+            (found->nested_type == EntityId::none || found->enumerator != EntityId::none))
+          return std::nullopt;
+      } else if (cls == current_class || encloses_current_class(cls)) {
+        auto earlier = cls == current_class ? q_->earlier_member(n, /*type_only=*/false)
+                                            : q_->enclosing_earlier_member(cls, n, /*type_only=*/false);
+        if (earlier && (!is_type(earlier->kind) || (earlier->flags & decl_flag::template_)))
+          return std::nullopt;
+        if (q_->dependent_member_using(cls, n)) return std::nullopt;
+      }
+    }
     return m->type;
   }
   // Ordinary qualified lookup still applies to a typename-specifier ([temp.res.general]).
@@ -3032,11 +3160,11 @@ public:
     const ast::TemplateParamSema* p = declared_template_param(name);
     return p && p->depth < enclosing_class_heads() && class_scope_declares(name) ? nullptr : p;
   }
-  // How many template-heads enclose the class whose scope this is, its own included: the depths of
-  // the parameters its scope is inside. An explicit specialization has none of its own.
-  u16 enclosing_class_heads() {
+  // How many template-heads enclose class `c`, its own included: the depths of the parameters
+  // its scope is inside. An explicit specialization has none of its own.
+  u16 class_heads(EntityId c) {
     u16 n = 0;
-    for (EntityId c = current_class; c != EntityId::none;) {
+    for (; c != EntityId::none;) {
       const EntityRec& r = w_->entities.rec(c);
       if (r.kind != EntityKind::class_) break;
       if (r.templ != EntityId::none && !q_->explicit_specialization(c)) ++n;
@@ -3044,6 +3172,7 @@ public:
     }
     return n;
   }
+  u16 enclosing_class_heads() { return class_heads(current_class); }
   // Whether a class scope before the template parameter scope declares `name`, including
   // each enclosing class's nondependent bases ([temp.local]/7).
   bool class_scope_declares(NameId name) {
@@ -4343,10 +4472,14 @@ public:
   // The function a local class defined here is local to: the enclosing function, or the innermost
   // lambda's function call operator ([class.local], docs/design/closures.md decision 3).
   EntityId local_scope() const { return lambdas_.empty() ? current_function : lambdas_.back().call; }
+  std::optional<std::pair<QualType, bool>> innermost_block_type_binding(NameId name) const {
+    for (auto t = block_types_.rbegin(); t != block_types_.rend(); ++t)
+      if (t->depth + 1 == scopes_.size() && t->name == name) return std::pair{t->type, t->is_tag};
+    return std::nullopt;
+  }
   // The type a block-scope declaration of `name` in the innermost block gives it, if any.
   std::optional<QualType> innermost_block_type(NameId name) const {
-    for (const BlockType& t : block_types_)
-      if (t.depth + 1 == scopes_.size() && t.name == name) return t.type;
+    if (auto b = innermost_block_type_binding(name)) return b->first;
     return std::nullopt;
   }
   OuterBlock outer_block_here();
@@ -4373,18 +4506,28 @@ public:
         } else if (auto r = enclosing_prefix_value(k, name, begin, end, begin, /*unqualified=*/true, callee)) {
           return *r;  // a class being defined: its members declared so far
         }
+        if (q_->dependent_member_using(k, name)) return dependent_node({}, begin, end);
       }
     }
     return std::nullopt;
   }
-  std::optional<QualType> outer_block_class_name(NameId name, bool elaborated, bool& hidden) {
+  std::optional<QualType> outer_block_class_name(NameId name, bool elaborated, bool aliases, bool& hidden) {
     EntityId last = outermost_class(current_class);
     for (const OuterBlock* b = outer(); b && is_local_class(last); b = b->outer.get()) {
-      if (auto t = outer_block_type(*b, name, elaborated, hidden)) return t;
+      if (auto t = outer_block_type(*b, name, elaborated, aliases, hidden)) return t;
       if (hidden) return std::nullopt;
       last = EntityId::none;
       for (EntityId k = b->cls; k != EntityId::none; k = enclosing_class(k)) {
         last = k;
+        if (!is_local_class(k))
+          if (const ast::TemplateParamSema* p = declared_template_param(name); p && p->depth >= class_heads(k)) {
+            if (elaborated || p->kind != ast::TemplateArgKind::type) {
+              hidden = true;
+              return std::nullopt;
+            }
+            if (auto a = bound_arg(*p)) return a->type;
+            return p->type;
+          }
         if (w_->entities.rec(k).name == name) return types().class_type(k);  // its injected-class-name
         if (const ClassRec* cr = class_rec(k); cr && cr->defined) {
           if (auto r = nested_member(k, name, true)) return r->first.type;
@@ -4398,12 +4541,39 @@ public:
     return std::nullopt;
   }
   // The same for a type-name: the type, or none after `hidden` when a non-type hides it.
-  std::optional<QualType> outer_block_type(const OuterBlock& b, NameId name, bool elaborated, bool& hidden) const {
+  std::optional<QualType> outer_block_type(const OuterBlock& b, NameId name, bool elaborated, bool aliases,
+                                           bool& hidden) const {
     for (const OuterBlock::Name& n : b.names) {
       if (n.name != name) continue;
-      if (n.kind == OuterBlock::Name::Kind::type) return n.type;
-      if (n.kind == OuterBlock::Name::Kind::using_ && n.type != QualType{}) return n.type;
-      if (!elaborated) hidden = true;
+      if (n.kind == OuterBlock::Name::Kind::type) {
+        if (!aliases && !n.is_tag) {
+          hidden = true;
+          return std::nullopt;
+        }
+        return n.type;
+      }
+      if (n.kind == OuterBlock::Name::Kind::using_) {
+        if (!elaborated && std::ranges::any_of(n.decls, [](const ast::DeclSema& d) { return !is_type(d.kind); })) {
+          hidden = true;
+          return std::nullopt;
+        }
+        if (n.type_template) {
+          hidden = true;
+          return std::nullopt;
+        }
+        if (n.type) {
+          if (n.type_alias && !aliases) {
+            hidden = true;
+            return std::nullopt;
+          }
+          return n.type;
+        }
+        if (elaborated) continue;
+        hidden = true;
+        return std::nullopt;
+      }
+      if (elaborated) continue;
+      hidden = true;
       return std::nullopt;
     }
     return std::nullopt;
@@ -4484,7 +4654,8 @@ public:
     auto path = [&](this auto&& next, EntityId from) -> bool {
       if (from == owner) return true;
       const ClassRec* rec = class_rec(from);
-      const auto bases = rec ? std::span<const BaseRec>(rec->bases) : class_prefix_bases(from);
+      const auto bases = rec ? std::span<const BaseRec>(rec->bases)
+                             : (from == current_class ? q_->defining_base_records(from) : class_prefix_bases(from));
       return std::ranges::any_of(bases, [&](const BaseRec& base) {
         return accessible(from, base.access) && next(base.cls);
       });
@@ -5052,8 +5223,10 @@ public:
       if (!member.is_ctor || (form == Construction::copy && member.is_explicit)) continue;
       const TypeRec fn = types().rec(member.type);
       const Candidate c{member.entity, member.type, true, member.is_deleted, nullptr, member.defaults};
-      if (args.size() < c.required(fn.params.size()) || (args.size() > fn.params.size() && !fn.variadic)) continue;
-      if (form == Construction::copy && fn.params.empty()) continue;
+      const std::size_t required = c.required(fn.params.size());
+      if (args.size() < required || (args.size() > fn.params.size() && !fn.variadic)) continue;
+      if (form == Construction::copy && (fn.params.empty() || required > 1)) continue;
+      if (member.ineligible || !trailing_constraints_satisfied(member.constraints)) continue;
       bool viable = true;
       for (std::size_t i = 0; i < std::min(args.size(), fn.params.size()) && viable; ++i)
         viable = ics(args[i], fn.params[i]).viable;
@@ -6402,10 +6575,13 @@ public:
   // [expr.delete]: cv-qualifiers are ignored when passing the address to the global deallocator.
   Ex delete_object(Ex e, u32 begin, u32 end);
 
-  // Limit the object size to the largest positive byte distance representable by ptrdiff_t.
+  u64 max_array_bytes() const { return ast::max_array_bytes(w_->target, compatibility()); }
+  u64 max_record_bytes() const { return ast::max_record_bytes(w_->target, compatibility()); }
+  u64 max_new_array_bytes() const { return ast::max_new_array_bytes(w_->target, compatibility()); }
+
+  // Limit the object size to the largest positive byte distance representable by ptrdiff_t (or mode limit).
   u64 max_new_array_count(u64 element_size) const {
-    int size_bits = shape(w_->target, w_->target.ptrdiff_type).bits - 1;
-    return ((u64{1} << size_bits) - 1) / element_size;
+    return element_size ? max_new_array_bytes() / element_size : 0;
   }
 
   // [expr.new]: a potentially evaluated constant bound is checked before unsigned conversion.
@@ -6509,28 +6685,88 @@ public:
   // same target record offsets as code generation and the target's size_t.
   Ex offset_of(QualType t, NameId name, u32 begin, u32 end, u32 name_at);
 
+  // Whether an array of `bound` elements of `elem` fits within the target/mode byte limit.
+  bool array_extent_fits(QualType elem, u64 bound, bool& record_overflow) {
+    record_overflow = false;
+    const u64 limit = max_array_bytes();
+    u64 count = bound;
+    if (count > limit) return false;
+    QualType inner = elem;
+    while (types().is_array(inner)) {
+      const TypeRec r = types().rec(inner);
+      if (r.bound_value == ConstId::none) return true;
+      if (ins().values.is_dependent(r.bound_value)) return true;
+      if (!ast::checked_mul_u64(count, r.bound, count) || count > limit) return false;
+      inner = r.inner;
+    }
+    if (types().is_dependent(inner) || !is_complete(inner)) return true;
+    auto elem_size = layout_of(inner, false, &record_overflow);
+    if (record_overflow) return false;
+    if (!elem_size) {
+      if (compatibility() == ast::Compatibility::clang && types().is_class(inner))
+        if (const ClassRec* rec = class_rec(types().class_of(inner)); rec && rec->clang_weak_alignment)
+          return ast::array_size_fits(rec->clang_weak_alignment, count, limit);
+      return true;
+    }
+    return ast::array_size_fits(*elem_size, count, limit);
+  }
+  bool valid_array_extent(QualType elem, u64 bound, u32 at_) {
+    bool record_overflow = false;
+    if (array_extent_fits(elem, bound, record_overflow)) return true;
+    diag(at_, record_overflow ? Diag::record_too_large : Diag::array_too_large);
+    return false;
+  }
+  bool require_valid_object_layout(QualType t, u32 at_) {
+    if (types().is_dependent(t) || !is_complete(t)) return true;
+    bool overflow = false;
+    (void)place_of(t, &overflow);
+    if (!overflow) return true;
+    diag(at_, types().is_array(t) ? Diag::array_too_large : Diag::record_too_large);
+    return false;
+  }
+
   // A complete object type's size or alignment: from the target, and for a class by
   // `ast::record_layout` over its members' (#194), the rule the back end lays it out by.
-  std::optional<u64> layout_of(QualType t, bool align) {
+  std::optional<u64> layout_of(QualType t, bool align, bool* overflow = nullptr) {
     if (align) t = types().innermost_array_element(t);  // [expr.alignof]: an array's element alignment
-    auto p = place_of(t);
+    auto p = place_of(t, overflow);
     if (!p) return std::nullopt;
     return align ? p->align : p->size;
   }
   // What a complete object type's layout says of it as a component, once per class
   // (`class_places_`).
-  std::optional<ast::Placed> place_of(QualType t);
+  std::optional<ast::Placed> place_of(QualType t, bool* overflow = nullptr, bool ignore_size_limit = false);
   // A complete class's layout (`ast::record_layout`, the rule the back end lays it out by).
-  std::optional<ast::RecordLayout> class_layout(EntityId ce) {
-    if (auto it = class_places_.find(std::to_underlying(ce)); it != class_places_.end()) return it->second;
+  std::optional<ast::RecordLayout> class_layout(EntityId ce, bool* overflow = nullptr, bool ignore_size_limit = false) {
+    if (ignore_size_limit) {
+      const ClassRec* c = is_complete(types().class_type(ce)) ? class_rec(ce) : nullptr;
+      return c ? record_layout(*c, ce, overflow, true) : std::nullopt;
+    }
+    if (auto it = class_places_.find(std::to_underlying(ce)); it != class_places_.end()) {
+      if (it->second.overflow) {
+        if (overflow) *overflow = true;
+        return std::nullopt;
+      }
+      return it->second;
+    }
     const ClassRec* c = is_complete(types().class_type(ce)) ? class_rec(ce) : nullptr;
     if (!c) return std::nullopt;
-    auto layout = record_layout(*c, ce);
+    bool local_overflow = false;
+    auto layout = record_layout(*c, ce, &local_overflow);
+    if (local_overflow) {
+      if (overflow) *overflow = true;
+      ast::RecordLayout bad;
+      bad.overflow = true;
+      bad.placed.overflow = true;
+      class_places_.emplace(std::to_underlying(ce), std::move(bad));
+      return std::nullopt;
+    }
     if (layout) class_places_.emplace(std::to_underlying(ce), *layout);
     return layout;
   }
   // Also used on a class about to be published, before its own alignment has been applied.
-  std::optional<ast::RecordLayout> record_layout(const ClassRec& c, EntityId ce);
+  std::optional<ast::RecordLayout> record_layout(const ClassRec& c, EntityId ce, bool* overflow = nullptr,
+                                                 bool ignore_size_limit = false);
   std::map<u32, ast::RecordLayout> class_places_;  // complete classes' layouts
 
   // ------------------------------------------------------------ placeholder types ([dcl.spec.auto])
@@ -7522,7 +7758,9 @@ public:
       diag(at_, Diag::invalid_operands, base.type(), index.type());
       return {NodeId::none, begin, end};
     }
-    if (!require_supported_virtual_layout(types().pointee(a.type()), at_)) return {NodeId::none, begin, end};
+    if (!require_supported_virtual_layout(types().pointee(a.type()), at_) ||
+        !require_valid_object_layout(types().pointee(a.type()), at_))
+      return {NodeId::none, begin, end};
     ExprInfo info{types().pointee(a.type()), ValueCategory::lvalue, 0};
     return node(ast::Subscript{info, at(a, begin), at(promote(c), begin)}, begin, end, info);
   }
@@ -7621,6 +7859,7 @@ private:
     std::size_t depth;
     NameId name;
     QualType type;
+    bool is_tag = false;
   };
   std::vector<BlockType> block_types_;
   mutable bool outer_asked_ = false;  // `outer` asked the questions for the block around a local class

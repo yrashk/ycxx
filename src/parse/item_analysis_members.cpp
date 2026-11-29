@@ -1302,6 +1302,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
       // An inline static member defines an object ([class.static.data]).
       if (!s_.require_complete(d.type, d.name_at) || !s_.require_concrete_object(d.type, d.name_at) ||
           !s_.require_supported_virtual_layout(d.type, d.name_at) ||
+          !s_.require_valid_object_layout(d.type, d.name_at) ||
           !s_.check_destructor_access(d.type, d.name_at)) return false;
       flags |= sema::decl_flag::definition;
     }
@@ -1689,7 +1690,9 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   if (d.unknown_bound && ps_.is(Tk::equal) && ps_.kind(1) == Tk::string_lit) {
     // `char s[] = "…"`: the bound from the literal, null included ([dcl.init.string]/1); the
     // initialization below checks the element type.
-    d.type = types.array(d.type, ps_.literal_at(1).units.size() + 1);
+    const u64 n = ps_.literal_at(1).units.size() + 1;
+    if (!s_.valid_array_extent(d.type, n, d.name_at)) return false;
+    d.type = types.array(d.type, n);
   } else if (d.unknown_bound && !(ps_.is(Tk::l_brace) || (ps_.is(Tk::equal) && ps_.kind(1) == Tk::l_brace))) {
     // `extern T a[];`: an incomplete type ([dcl.array]/6); a definition needs a bound.
     d.type = types.array_unknown(d.type);
@@ -1711,6 +1714,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       s_.diag(early->begin, Diag::bound_not_constant);
       return false;
     }
+    if (!s_.valid_array_extent(d.type, n, d.name_at)) return false;
     d.type = types.array(d.type, n);
   }
   if (!fn && spec.is_constexpr) d.type = types.add_cv(d.type, sema::Cv::const_);  // [dcl.constexpr]
@@ -1776,7 +1780,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   if (!fn) {
     if ((definition || s_.compatibility() == ast::Compatibility::clang) && !s_.require_concrete_object(d.type, d.name_at))
       return false;
-    if (definition && !s_.require_supported_virtual_layout(d.type, d.name_at)) return false;
+    if (definition && (!s_.require_supported_virtual_layout(d.type, d.name_at) ||
+                       !s_.require_valid_object_layout(d.type, d.name_at))) return false;
   }
   if (!attach_function_annotations(sem, spec, d, fn && !template_ && !explicit_)) return false;
   if (definition) flags |= sema::decl_flag::definition;
@@ -2842,19 +2847,34 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
     Program* p;
     ~Pop() { p->running_bodies_.pop_back(); }
   } pop{p_};
-  s_.push_scope();
-  for (const auto& [n, t] : gi.g.aliases) s_.local_type_alias(n, t, 0);
-  // Innermost first: the first of a name is the one its definition saw.
-  for (std::size_t i = std::min(gi.g.consts.size(), gi.g.const_values.size()); i-- > 0;) {
-    u32 l = s_.declare_local(gi.g.consts[i].name, gi.g.consts[i].type, 0, 0, false);
-    if (gi.g.const_values[i] != ast::ConstId::none) s_.set_local_value(l, gi.g.const_values[i]);
+  std::set<std::size_t> depths{0};
+  for (std::size_t d : gi.g.const_depths) depths.insert(d);
+  for (std::size_t d : gi.g.alias_depths) depths.insert(d);
+  for (const auto& u : gi.g.usings) depths.insert(u.depth);
+  const std::size_t const_count = std::min(gi.g.consts.size(), gi.g.const_values.size());
+  for (std::size_t d : depths) {
+    s_.push_scope();
+    for (std::size_t i = 0; i < gi.g.aliases.size(); ++i)
+      if ((i < gi.g.alias_depths.size() ? gi.g.alias_depths[i] : 0) == d) {
+        if (i < gi.g.alias_is_tag.size() && gi.g.alias_is_tag[i])
+          s_.local_class_tag(gi.g.aliases[i].first, gi.g.aliases[i].second, 0);
+        else s_.local_type_alias(gi.g.aliases[i].first, gi.g.aliases[i].second, 0);
+      }
+    for (const auto& u : gi.g.usings)
+      if (u.depth == d) s_.replay_block_using(u.name, u.decls, u.type_index);
+    // Innermost first in `consts`: reverse keeps declaration order at the same depth.
+    for (std::size_t i = const_count; i-- > 0;)
+      if ((i < gi.g.const_depths.size() ? gi.g.const_depths[i] : 0) == d) {
+        u32 l = s_.declare_local(gi.g.consts[i].name, gi.g.consts[i].type, 0, 0, false);
+        if (gi.g.const_values[i] != ast::ConstId::none) s_.set_local_value(l, gi.g.const_values[i]);
+      }
   }
   if (!gi.g.expansions.empty() || gi.g.part) s_.expansions_override = &gi.g.expansions;
   s_.open_generic(gi.g, gi.spec, gi.spec_type, gi.args);
   ps_.seek(it_->begin + begin() + gi.g.body_begin);
   Ex body = ps_.compound_statement();
   auto r = s_.close_generic(body, ps_.pos());
-  s_.pop_scope();
+  for (std::size_t i = 0; i < depths.size(); ++i) s_.pop_scope();
   Ex root;
   if (r && body.ok()) root = s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(body, 0)})}, 0, body.end);
   std::vector<ast::LocalRec> locals = r ? r->locals : std::vector<ast::LocalRec>{};

@@ -4598,6 +4598,64 @@ static_assert(__has_builtin EMPTY (__builtin_memcmp) == 1);
             assert cold == warm and warm[0] == (0 if mode == 'gcc' else 1), (mode, target, cold, warm)
 
 
+def using_enum_lookup(world):
+    scope = world.scope / 'using-enum-lookup'
+    scope.mkdir(exist_ok=True)
+    (scope / 'using-enum-hiding.cpp').write_text('''\
+namespace Library { enum class Kind { Small = 4 }; }
+enum class Kind { Other = 7 };
+constexpr int direct() {
+  using Library::Kind;
+  int Kind = 1;
+  (void)Kind;
+  using enum Kind;
+  return static_cast<int>(Small);
+}
+static_assert(direct() == 4);
+constexpr int local_cls() {
+  using Library::Kind;
+  int Kind = 1;
+  (void)Kind;
+  struct Local {
+    static constexpr int get() {
+      using enum Kind;
+      return static_cast<int>(Small);
+    }
+  };
+  return Local::get();
+}
+static_assert(local_cls() == 4);
+''')
+    (scope / 'using-enum-val-using.cpp').write_text('''\
+namespace Library { enum class Kind { Small = 4 }; }
+namespace Val { constexpr int Kind = 9; }
+constexpr int via_val_using() {
+  using Library::Kind;
+  using Val::Kind;
+  (void)Kind;
+  using enum Kind;
+  return static_cast<int>(Small);
+}
+static_assert(via_val_using() == 4);
+''')
+    (scope / 'using-enum-self-fixed.cpp').write_text('''\
+enum class ScopedSelf : int {
+  A = 1,
+  B = noexcept([] { using enum ScopedSelf; return A; }())
+};
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            for unit, gcc_ok in (('using-enum-hiding.cpp', False),
+                                 ('using-enum-val-using.cpp', False),
+                                 ('using-enum-self-fixed.cpp', True)):
+                expected = 0 if (mode == 'gcc') == gcc_ok else 1
+                cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
+
+
 def general_core_tests(world, _gxx):
     pid = preprocess_and_syntax(world)
     mangling(world)
@@ -4634,6 +4692,7 @@ def general_syntax_tests(world, gxx):
     historical_syntax_modes(world, gxx)
     skipped_quote_diagnostics(world)
     has_builtin_expressions(world)
+    using_enum_lookup(world)
     world.same_daemon('compatibility general syntax modes', pid)
 
 
@@ -4657,6 +4716,7 @@ def general_mode_tests(world, gxx):
     historical_syntax_modes(world, gxx)
     skipped_quote_diagnostics(world)
     has_builtin_expressions(world)
+    using_enum_lookup(world)
     compile_database(world)
     world.same_daemon('compatibility modes', pid)
 
@@ -4684,6 +4744,143 @@ def abi_call_tests(world, gxx):
     world.same_daemon('compatibility ABI call modes', pid)
 
 
+def array_and_record_size_limits(world):
+    root = world.scope / 'array-record-size-limits'
+    root.mkdir(exist_ok=True)
+    array_probe = root / 'array-limit.cpp'
+    array_probe.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'Row large[(1ULL << 31) - 1];\n'
+    )
+    clang_record_unused = root / 'record-limit-unused.cpp'
+    clang_record_unused.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct BigRecord { Row data[1ULL << 28]; };\n'
+    )
+    clang_record_sizeof = root / 'record-limit-sizeof.cpp'
+    clang_record_sizeof.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct BigRecord { Row data[1ULL << 28]; };\n'
+        'static_assert(sizeof(BigRecord) == (1ULL << 60));\n'
+    )
+    clang_record_ops = root / 'record-limit-ops.cpp'
+    clang_record_ops.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct BigRecord { Row data[1ULL << 28]; };\n'
+        '#if defined(PTR_ADD)\n'
+        'BigRecord* f(BigRecord* p) { return p + 1; }\n'
+        '#elif defined(PTR_PLUSEQ)\n'
+        'void f(BigRecord* p) { p += 1; }\n'
+        '#elif defined(PTR_INC)\n'
+        'void f(BigRecord* p) { ++p; }\n'
+        '#elif defined(NEW_OBJ)\n'
+        'BigRecord* f() { return new BigRecord; }\n'
+        '#elif defined(DELETE_OBJ)\n'
+        'void f(BigRecord* p) { delete p; }\n'
+        '#elif defined(SUBSCRIPT)\n'
+        'BigRecord* f(BigRecord* p) { return &p[1]; }\n'
+        '#endif\n'
+    )
+    new_array_probe = root / 'new-array-limit.cpp'
+    new_array_probe.write_text(
+        'char* f() { return new char[(1ULL << 63) - 1]; }\n'
+    )
+    align_spec_overflow = root / 'align-spec-overflow.cpp'
+    align_spec_overflow.write_text(
+        'struct alignas(16) Over { unsigned char a[(1ULL << 63) - 8]; };\n'
+    )
+    record_spec_overflow = root / 'record-spec-overflow.cpp'
+    record_spec_overflow.write_text(
+        'struct RecordOverflow { unsigned char a[1ULL << 62]; unsigned char b[1ULL << 62]; };\n'
+    )
+    align_clang_unused = root / 'align-clang-unused.cpp'
+    align_clang_unused.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct alignas(16) Big { Row data[1ULL << 28]; };\n'
+    )
+    align_clang_weak_reject = root / 'align-clang-weak-reject.cpp'
+    align_clang_weak_reject.write_text(
+        'struct alignas(4) BigWeak { long long a[1ULL << 57]; };\n'
+    )
+    align_clang_mismatch = root / 'align-clang-mismatch.cpp'
+    align_clang_mismatch.write_text(
+        'struct alignas(4) Mismatch;\n'
+        'struct alignas(16) Mismatch { unsigned char a[1ULL << 60]; };\n'
+    )
+    align_clang_weak_zero = root / 'align-clang-weak-zero.cpp'
+    align_clang_weak_zero.write_text(
+        'struct alignas(0) BigWeak;\n'
+        'struct alignas(4) BigWeak { long long a[1ULL << 57]; };\n'
+        'static_assert(alignof(BigWeak) == 4 && sizeof(BigWeak) == 4);\n'
+    )
+    weak_align_array = root / 'weak-align-array.cpp'
+    weak_align_array.write_text(
+        'struct alignas(2) Weak { int x; };\n'
+        'Weak arr[1ULL << 60];\n'
+    )
+    clang_sticky = root / 'clang-sticky.cpp'
+    clang_sticky.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct BigRecord { Row data[1ULL << 28]; };\n'
+        'BigRecord* take(BigRecord* p) { return p; }\n'
+        'int x = 1;\n'
+    )
+    clang_bf = root / 'clang-bf.cpp'
+    clang_bf.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct BigBF { Row data[1ULL << 28]; unsigned b : 3; };\n'
+        'unsigned read_bf(BigBF* p) { return p->b; }\n'
+    )
+    huge_static = root / 'huge-static.cpp'
+    huge_static.write_text(
+        'unsigned char huge[1ULL << 30];\n'
+    )
+    for target in (LINUX, DARWIN):
+        for runner in (world.cold, world.daemon):
+            for mode in ('spec', 'gcc'):
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(array_probe)], root, runner)
+                assert r[0] == 0, (target, mode, r)
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(clang_record_sizeof)], root, runner)
+                assert r[0] == 0, (target, mode, r)
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(align_spec_overflow)], root, runner)
+                assert r[0] != 0, (target, f'{mode} align overflow', r)
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(record_spec_overflow)], root, runner)
+                assert r[0] != 0, (target, f'{mode} record overflow', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(array_probe)], root, runner)
+            assert r[0] != 0, (target, 'clang array', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(clang_record_unused)], root, runner)
+            assert r[0] == 0, (target, 'clang unused record', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(clang_record_sizeof)], root, runner)
+            assert r[0] != 0, (target, 'clang sizeof record', r)
+            for macro in ('PTR_ADD', 'PTR_PLUSEQ', 'PTR_INC', 'NEW_OBJ', 'DELETE_OBJ', 'SUBSCRIPT'):
+                r = world.cxx([target, '-fcompat=clang', f'-D{macro}', '-fsyntax-only', str(clang_record_ops)], root, runner)
+                assert r[0] != 0, (target, f'clang {macro}', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(align_clang_unused)], root, runner)
+            assert r[0] == 0, (target, 'clang align unused', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(align_clang_weak_reject)], root, runner)
+            assert r[0] != 0, (target, 'clang align weak reject', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(align_clang_mismatch)], root, runner)
+            assert r[0] != 0, (target, 'clang align mismatch', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(align_clang_weak_zero)], root, runner)
+            assert r[0] == 0, (target, 'clang align weak zero', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(weak_align_array)], root, runner)
+            assert r[0] != 0, (target, 'clang weak align array', r)
+            r = world.cxx([target, '-fcompat=spec', '-fsyntax-only', str(new_array_probe)], root, runner)
+            assert r[0] == 0, (target, 'spec new array', r)
+            for mode in ('gcc', 'clang'):
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(new_array_probe)], root, runner)
+                assert r[0] != 0, (target, f'{mode} new array', r)
+    # Codegen checks: no sticky overflow poisoning, clean bit-field overflow diagnostic, no OOM on huge static data.
+    for runner in (world.cold, world.daemon):
+        obj = root / 'out.o'
+        r = world.cxx([LINUX, '-fcompat=clang', '-c', str(clang_sticky), '-o', str(obj)], root, runner)
+        assert r[0] == 0, ('clang sticky -c', r)
+        r = world.cxx([LINUX, '-fcompat=clang', '-c', str(clang_bf), '-o', str(obj)], root, runner)
+        assert r[0] != 0 and b'object size exceeds target limit' in r[2], ('clang bf -c', r)
+        r = world.cxx([LINUX, '-fcompat=spec', '-c', str(huge_static), '-o', str(obj)], root, runner)
+        assert r[0] != 0 and b'a static object larger than 256 MiB is not supported yet' in r[2], ('huge static -c', r)
+
+
 def abi_layout_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     mixed_class_alignment(world, gxx)
@@ -4693,6 +4890,7 @@ def abi_layout_tests(world, gxx):
     wide_enumerations(world, gxx)
     empty_union(world, gxx)
     mixed_source_location(world, gxx)
+    array_and_record_size_limits(world)
     world.same_daemon('compatibility ABI layout modes', pid)
 
 

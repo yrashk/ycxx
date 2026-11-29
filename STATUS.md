@@ -1816,7 +1816,9 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   owner's, so same-shaped classes of different functions stay distinct.
 - Members see the block as of the class-head (`sema::OuterBlock`): its types, using-declarations
   and using-directives, namespace aliases, `using enum`s, static locals, and constants for their
-  values. An automatic variable is usable
+  values. Non-type block using-declarations coexist with same-name local class tags in the block,
+  local classes, and generic lambdas while elaborated references resolve to the tag
+  ([#1696](https://github.com/yrashk/ycxx/issues/1696)). An automatic variable is usable
   only unevaluated ([basic.def.odr]). Lookup reaches the block after the local class and before
   the function's class ([basic.lookup.unqual]), including a class still being defined around a
   lambda in a static member's initializer. Access is the function's ([class.local]/1).
@@ -1868,7 +1870,9 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Unscoped and scoped enumerations (`enum class`, `enum struct`), fixed underlying types,
   enumerator values from constant expressions (narrowing into a fixed type diagnosed), unscoped
   enumerators in the enclosing scope and clashes with other declarations, `E::e`, enumerations
-  nested in classes (`C::E`, `C::e`), `using enum` in a block, `enum E` elaborated specifiers.
+  nested in classes (`C::E`, `C::e`), `using enum` in a block (including unqualified operands
+  imported by block `using`-declarations, local-class and generic-lambda block capture, incomplete
+  opaque enum rejection, and `-fcompat=gcc` non-type hiding; #1695), `enum E` elaborated specifiers.
   Without a fixed type the underlying type is the Itanium compilers' (#220): `unsigned int` or
   `unsigned long` when no enumerator is negative, else `int` or `long`, the narrower that holds
   every value (`tests/own/classes/s4-enum-*`, symbols checked against Clang's). It promotes to
@@ -2674,7 +2678,7 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - The splitter reads `S s(&i)` as declaring `s`, not `i`: a `(` after a declarator-id that follows
   a type is never a grouping parenthesis. A template-head's requires-clause ends after a possibly
   qualified concept-id, so `requires C<T> T f(T)` and `requires C<T> W(T) -> W<T>` keep their names.
-- Tests: `tests/own/deduction-guides` (12), `tests/unit/items` (`deduction_guides`).
+- Tests: `tests/own/deduction-guides` (14), `tests/unit/items` (`deduction_guides`).
 - Not yet: member deduction-guides are accepted and ignored, and deduction through a member
   class template's qualified name (#1706); aggregate deduction candidates and alias
   template deduction (C++20, #1707); the initializer-list phase of [over.match.list] for
@@ -3697,6 +3701,10 @@ Fable decided the representation (ast.md §6.7); the Opus session wrote the code
   the shapes are built. A reference member is laid out as a pointer. Each reader computes a
   class's layout once (`Sema::class_places_`, `QueryLayout::class_layouts_` and `records_`), so
   nested classes cost linear time.
+- Array and record byte-extent computation (`ast::array_placed`, `ast::record_layout`,
+  `Sema::array_extent_fits`, `Templates::substitute`, `QueryLayout`) enforces target/mode object
+  size limits (`2^63 - 1` in `spec`/`gcc`, `2^61 - 1` / `2^60 - 1` in `clang`) without 64-bit
+  wraparound or $O(n)$ empty-subobject expansion ([#1650](https://github.com/yrashk/ycxx/issues/1650)).
 - `offsetof` ([support.types.layout], #248) uses the same record layout for direct non-static
   members in ordinary standard-layout classes and unions, producing a target `size_t`
   constant. `__has_builtin(__builtin_offsetof)` reports availability.
@@ -5351,8 +5359,9 @@ for calls and for selection against a static function-pointer target.
 - `using B::f;`, `using B::operator();` and `using B::operator T;` in a class's
   member-specification ([namespace.udecl]) name member functions of a base class, direct or
   indirect, of an ordinary class, a class template or a partial specialization
-  (`member_using_declarator` in parse.cppm). A dependent base (`using Fn::operator();`) is named
-  again by each specialization's analysis of the member item. What lookup in the base finds is
+  (`member_using_declarator` in item_analysis_decls.cpp). A dependent base (`using Fn::operator();`)
+  or a concrete base nominated while the derived class has a dependent base (`template<class T> struct D : T { using B::f; };`, #1553)
+  is checked again by each specialization's analysis of the member item. What lookup in the base finds is
   kept in `Program::member_usings_` by (member item, class entity).
 - `Program::introduce_members` puts them in `ClassRec::introduced` once the class's own members are
   known. It leaves out those that one of the class's own member functions hides or overrides: the
@@ -5360,7 +5369,10 @@ for calls and for selection against a static function-pointer target.
   compares its conversion type. A member function template also compares its template-head's
   parameter kinds and depths (a class template's member template never hides an ordinary base's:
   #1437). A constrained declaration hides nothing. The using-declaration's access goes in
-  `ClassRec::access` (/16). A data member or member type of the same name conflicts with it.
+  `ClassRec::access` (/16). Data members (including static data members and member variable
+  templates), member aliases, member alias/class templates, and unscoped enumerators conflict with
+  it, while nested class/union/enum tags may share its name and remain reachable via qualified
+  elaborated lookup (`struct D::f`, #1554).
 - In a template definition, a name taken from a dependent base (`using Fn::name;`) is
   type-dependent ([temp.dep.expr]/3; `Program::dependent_member_usings_`), so unqualified calls of
   it are resolved in each specialization. In an incomplete class (a static member's initializer, a
