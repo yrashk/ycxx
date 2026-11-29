@@ -41,7 +41,24 @@ struct S {
 using G = decltype(S::m<char>);  //! error
 using H = decltype(&S::m<char>);  //! error
 
-// Deleted selected specialization.
+// Deleted selected specialization and deleted non-template function.
 template <class T>
 long del(T) = delete;
 using I = decltype(del<char>);  //! error
+
+void plain_del() = delete;
+using J = decltype(plain_del);  //! error
+using K = decltype(&plain_del);  //! error
+
+// Ambiguous template-id inside comma and conditional expressions.
+using L = decltype(0, f<char>);  //! error
+using M = decltype(f<char>, 0);  //! error
+using N = decltype(true ? f<char> : f<char>);  //! error
+
+// Unsatisfied constrained single static member.
+template <bool B>
+struct CS {
+  static void sf()
+    requires B;
+};
+using O = decltype(CS<false>::sf);  //! error

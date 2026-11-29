@@ -61,20 +61,78 @@ void nothrow_fn(T) noexcept(sizeof(T) == 1);
 static_assert(__is_same(decltype(nothrow_fn<char>), void(char) noexcept));
 static_assert(__is_same(decltype(nothrow_fn<int>), void(int)));
 
-// Requires expressions: ambiguous template-id fails satisfaction; unique one succeeds.
+// Constrained single static member function.
+template <bool B>
+struct CS {
+  static void sf()
+    requires B;
+};
+static_assert(__is_same(decltype(CS<true>::sf), void()));
+static_assert(__is_same(decltype(&CS<true>::sf), void (*)()));
+
+// Comma expression with resolved template-id.
+static_assert(__is_same(decltype(0, single<char>), long (&)(char)));
+static_assert(__is_same(decltype(0, S::sm<char>), long (&)(char)));
+
+// Placeholder deduction for static member function template-id.
+auto static_ptr = &S::sm<char>;
+static_assert(__is_same(decltype(static_ptr), long (*)(char)));
+
+// Requires expressions: ambiguous, constraint-failing, and deleted template-ids fail satisfaction
+// in simple requirements, compound requirements without `->`, and compound requirements with `->`.
 template <class T>
 long ambig(T);
 template <class T>
 int ambig(T);
 
 template <class T>
+  requires(sizeof(T) > 1)
+long only_gated(T);
+
+template <class T>
+void del_tmpl(T) = delete;
+
+template <class T>
+concept Any = true;
+
+template <class T>
 concept CanNameAmbig = requires { ambig<T>; };
+template <class T>
+concept CanCompoundAmbig = requires {
+  { ambig<T> };
+};
+template <class T>
+concept CanCompoundNoexceptAmbig = requires {
+  { ambig<T> } noexcept;
+};
+template <class T>
+concept CanCompoundGated = requires {
+  { only_gated<T> };
+};
+template <class T>
+concept CanCompoundDel = requires {
+  { del_tmpl<T> };
+};
 template <class T>
 concept CanNameSingle = requires { single<T>; };
 template <class T>
-concept CanNameGated = requires {
-  { gated<T> };
+concept CanCompoundSingle = requires {
+  { single<T> };
 };
+template <class T>
+concept CanCompoundCommaStatic = requires {
+  { 0, S::sm<T> } -> Any;
+};
+template <class T>
+concept CanSimpleCommaAmbig = requires { 0, ambig<T>; };
+
 static_assert(!CanNameAmbig<char>);
+static_assert(!CanCompoundAmbig<char>);
+static_assert(!CanCompoundNoexceptAmbig<char>);
+static_assert(!CanCompoundGated<char>);
+static_assert(CanCompoundGated<int>);
+static_assert(!CanCompoundDel<char>);
 static_assert(CanNameSingle<char>);
-static_assert(CanNameGated<char>);
+static_assert(CanCompoundSingle<char>);
+static_assert(CanCompoundCommaStatic<char>);
+static_assert(!CanSimpleCommaAmbig<char>);

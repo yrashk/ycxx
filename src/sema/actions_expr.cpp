@@ -992,8 +992,12 @@ auto Sema::deduce_placeholder(QualType t, Ex e, u32 at_, QualType* replaced) -> 
   const bool was_parenthesized = is_parenthesized(e);
   // An explicit template-id can select a single specialization without a target type
   // ([over.over], [temp.deduct.funcaddr]). Keep other overload sets for the diagnostic below.
-  if (auto set = address_set(e); set && !is_bound_member(set->name) && explicit_args_.contains(std::to_underlying(set->name.id))) {
-    e = resolve_address(e, *set, std::nullopt, at_);
+  if (auto set = address_set(e); set && explicit_args_.contains(std::to_underlying(set->name.id))) {
+    if (is_bound_member(set->name)) {
+      e = resolve_decltype_operand(e, at_);
+    } else {
+      e = resolve_address(e, *set, std::nullopt, at_);
+    }
     if (!e.ok()) return std::nullopt;
   }
   // An overload set of functions, none a template: trial deduction from each member whose
@@ -1821,6 +1825,14 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
   }
   case comma:
     // [expr.comma]: the left operand is discarded. Only the right produces the result.
+    if (address_set(l) || is_bound_member(l)) {
+      l = resolve_decltype_operand(l, l.begin);
+      if (!l.ok()) return {NodeId::none, begin, end};
+    }
+    if (address_set(r) || is_bound_member(r)) {
+      r = resolve_decltype_operand(r, r.begin);
+      if (!r.ok()) return {NodeId::none, begin, end};
+    }
     if (!l.glvalue() && (!require_concrete_call_result(l.type(), l.begin) || !check_destructor_access(l.type(), l.begin)))
       return {NodeId::none, begin, end};
     return ordered(ast::OrderedOp::comma, discard_gcc_reinterpretation(l), r, r.info);
@@ -2471,6 +2483,9 @@ auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_paramete
   }
   Ex c = to_bool(cond, cond.begin);
   if (!c.ok()) return {NodeId::none, begin, end};
+  if (address_set(t) || is_bound_member(t)) t = resolve_decltype_operand(t, q_at);
+  if (address_set(f) || is_bound_member(f)) f = resolve_decltype_operand(f, q_at);
+  if (!t.ok() || !f.ok()) return {NodeId::none, begin, end};
   ExprInfo info;
   // [expr.cond]/4.1: glvalues of one category, of a class and its base class: the derived one
   // converted to the base, as reference binding does.

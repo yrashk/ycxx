@@ -2710,7 +2710,9 @@ auto Sema::resolve_decltype_operand(Ex e, u32 at_) -> Ex {
   if (!e.ok() || dependent(e)) return e;
   if (auto set = address_set(e)) {
     const bool explicit_id = explicit_args_.contains(std::to_underlying(set->name.id));
-    if (!explicit_id) {
+    const bool single_nontemplate =
+        !explicit_id && set->decls->size() == 1 && !(set->decls->front().flags & decl_flag::template_);
+    if (!explicit_id && !single_nontemplate) {
       NameId name = no_name();
       if (!set->decls->empty()) name = w_->entities.rec(set->decls->front().entity).name;
       else if (auto it = bound_.find(std::to_underlying(set->name.id)); it != bound_.end() && !it->second.cands.empty())
@@ -2720,9 +2722,21 @@ auto Sema::resolve_decltype_operand(Ex e, u32 at_) -> Ex {
     }
     if (auto it = bound_.find(std::to_underlying(set->name.id)); it != bound_.end()) {
       std::vector<ast::DeclSema> non_statics;
-      for (const MemberDeclRec* member : it->second.cands)
-        if (member->is_template && !member->is_static)
-          if (auto d = q_->template_decl(member->entity)) non_statics.push_back(*d);
+      for (const MemberDeclRec* member : it->second.cands) {
+        if (member->is_static) continue;
+        if (member->is_template) {
+          if (explicit_id)
+            if (auto d = q_->template_decl(member->entity)) non_statics.push_back(*d);
+        } else if (!explicit_id) {
+          ast::DeclSema d{};
+          d.entity = member->entity;
+          d.type = member->type;
+          d.kind = ast::DeclKind::function;
+          d.flags = member->is_deleted ? decl_flag::deleted : 0;
+          d.constraints = member->ineligible ? unsatisfiable_constraint() : member->constraints;
+          non_statics.push_back(d);
+        }
+      }
       if (!non_statics.empty()) {
         AddressSet ns_set{set->name, set->address, &non_statics};
         auto ns_matches = address_matches(ns_set, std::nullopt, /*tie_break=*/false);
@@ -2742,7 +2756,19 @@ auto Sema::resolve_decltype_operand(Ex e, u32 at_) -> Ex {
     return resolve_address(e, *set, std::nullopt, at_, /*tie_break=*/false);
   }
   if (is_bound_member(e)) {
-    diag(at_, Diag::bound_member_not_called, w_->entities.rec(as<ast::Member>(e)->member).name);
+    const NameId name = as<ast::Member>(e) ? w_->entities.rec(as<ast::Member>(e)->member).name : no_name();
+    diag(at_, Diag::bound_member_not_called, name);
+    return {NodeId::none, e.begin, e.end};
+  }
+  // [dcl.fct.def.delete]/2: naming a deleted non-template function in decltype / requires is ill-formed.
+  Ex probe = e;
+  while (auto p = as<ast::Paren>(probe)) probe = {p->operand.id, probe.begin + p->operand.at, probe.end, p->info};
+  if (auto u = as<ast::Unary>(probe); u && u->op == ast::UnaryOp::address_of) {
+    probe = {u->operand.id, probe.begin + u->operand.at, probe.end, probe.info};
+    while (auto p = as<ast::Paren>(probe)) probe = {p->operand.id, probe.begin + p->operand.at, probe.end, p->info};
+  }
+  if (auto ref = as<ast::DeclRef>(probe); ref && deleted_.contains(std::to_underlying(ref->entity))) {
+    diag(probe.begin, Diag::deleted_function, w_->entities.rec(ref->entity).name);
     return {NodeId::none, e.begin, e.end};
   }
   return e;

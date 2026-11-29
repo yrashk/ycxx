@@ -4454,6 +4454,7 @@ public:
       } else if (accept(Tk::l_brace)) {  // a compound-requirement
         ++s_->unevaluated;
         Ex e = expression();
+        if (e.ok() && !s_->dependent(e)) e = s_->resolve_decltype_operand(e, e.begin);
         --s_->unevaluated;
         expect(Tk::r_brace);
         bool dep = s_->dependent(e);
@@ -4488,18 +4489,11 @@ public:
               if (captured) written.result_constraint = written_concept(*c, result_args);
             }
             if (!dep && e.ok()) {
-              ++s_->unevaluated;
-              e = s_->resolve_decltype_operand(e, at);
-              --s_->unevaluated;
-              if (!e.ok()) {
-                failed = true;
-              } else {
-                args.insert(args.begin(), s_->templates().type_arg(s_->decltype_of(e, true)));
-                auto nf = s_->concept_constraint(*c, args, at);
-                auto sat = nf ? s_->questions().satisfied(*nf) : std::optional<bool>(false);
-                if (!sat) dependent = true;
-                else if (!*sat) failed = true;
-              }
+              args.insert(args.begin(), s_->templates().type_arg(s_->decltype_of(e, true)));
+              auto nf = s_->concept_constraint(*c, args, at);
+              auto sat = nf ? s_->questions().satisfied(*nf) : std::optional<bool>(false);
+              if (!sat) dependent = true;
+              else if (!*sat) failed = true;
             }
           } else {
             s_->diag(at, Diag::not_a_concept, is(Tk::identifier) ? name_of(tok()) : s_->no_name());
