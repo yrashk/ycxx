@@ -359,6 +359,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **`until ! pgrep -f 'tools/build …'` never ends.** The loop's own shell has the pattern in its
+  command line, so `pgrep` always finds it. Three such waits ran on after the build had finished.
+  - Do: wait for a line the command writes, such as `echo rc=$? >> log` after it and
+    `until grep -q '^rc=' log`, or run the command itself in the background and wait for its
+    notification.
+  - Learned on #1280.
+
 - **GCC's stock contract runtime needs the link driver flag.** Compile and link with
   `-fcontracts` in the system standard-library configuration. The driver adds
   `libstdc++exp`, which contains the default contract handler and its reporter.

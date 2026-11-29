@@ -774,6 +774,8 @@ written default member initializer are value-initialized.
   own overload set with a using-declaration, including from a dependent base
   (`template<class Fn> struct D : Fn { using Fn::operator(); };`). Its own functions with the same
   parameters hide the base's. [#1150](https://github.com/yrashk/ycxx/issues/1150)
+  A base-clause can name the class being defined (CRTP: `struct X : B<X>`, also in class
+  templates). [#1280](https://github.com/yrashk/ycxx/issues/1280)
 - virtual base classes, in classes and class templates with several bases: the Itanium layout,
   lookup and conversions through the shared subobject, so code can use objects of such classes
   that GCC or Clang constructed, such as libycxx's `std::cout`. Constructing them natively is not

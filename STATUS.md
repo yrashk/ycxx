@@ -4457,6 +4457,11 @@ What the process allocates, attributed to the engine's cells, in the trace and t
   A base can be a decltype-specifier, or a type named through one (`decltype(e)::type`). A dependent
   one is parsed again for each specialization (`instantiate_base`). A class type's own
   cv-qualifiers are ignored; written ones are rejected ([class.derived.general]/2) (#1243).
+  A base-clause can name the class being defined, incomplete there (CRTP: `struct X : B<X>`,
+  `template <class I> struct R : B<R<I>>`), in a namespace, class or block ([basic.scope.pdecl]/7).
+  `class_definition` puts the name in the item's scope, reads the clause (`read_bases`), and only
+  then declares the class to the program, so a completeness query from the base's instantiation
+  sees it incomplete (#1280).
 - **`decltype(e)::`** as a nested-name-specifier ([expr.prim.id.qual]): `decltype_qualifier_ahead`
   and `qualified_type_ahead` in the parser. It names a type after `typename`, as a type-specifier,
   a parameter, a template argument or a base; in a statement, a member of a dependent one is a type

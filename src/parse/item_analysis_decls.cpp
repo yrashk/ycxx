@@ -1762,23 +1762,36 @@ auto ItemAnalysis::class_definition() -> void {
   }
   std::vector<sema::BaseRec> bases;
   std::vector<Program::ClassBasePattern> base_pattern;
+  // The class-name is declared at the end of its class-head-name ([basic.scope.pdecl]/7), so its
+  // base-clause can name it as an incomplete class (`struct X : B<X>`). `read_bases` reads the
+  // clause once the name is in this item's scope, and before the class is declared to the program,
+  // whose completeness queries would otherwise define it with its bases unread.
+  std::optional<u32> base_clause_at;
   if (ps_.is(Tk::colon)) {
     if (key == Tk::kw_union) {
       s_.diag(ps_.pos(), Diag::union_with_base);  // [class.union.general]/1
       return bad();
     }
-    if (inst_) {
-      // Instantiating the owner declares the member class. Its bases are part of its definition.
-      ps_.seek(it_->brace_begin);
-    } else if (!base_clause(key, name, bases, base_pattern, member_class ? entity_of() : EntityId::none,
-                            nested && !s_.template_scopes.empty())) {
-      return bad();
-    }
+    // Instantiating the owner declares the member class. Its bases are part of its definition.
+    if (!inst_) base_clause_at = ps_.index();
+    ps_.seek(it_->brace_begin);
   }
   if (!ps_.is(Tk::l_brace)) {
     s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
     return bad();
   }
+  const auto read_bases = [&] {
+    if (!base_clause_at) return true;
+    ps_.seek(*base_clause_at);
+    if (!base_clause(key, name, bases, base_pattern, member_class ? entity_of() : EntityId::none,
+                     nested && !s_.template_scopes.empty()))
+      return false;
+    if (!ps_.is(Tk::l_brace)) {
+      s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+      return false;
+    }
+    return true;
+  };
   if (local) {
     // Its entity is the one its block's analysis gave it; its declarators are that block's.
     const auto* lc = p_->local_class(k_);
@@ -1787,16 +1800,20 @@ auto ItemAnalysis::class_definition() -> void {
     sem.linkage = s_.world().entities.rec(lc->entity).linkage;
     sem.is_final = is_final;
     sem.annotations = b_.seq(std::span<const ast::AnnotationSema>(annotations));
-    if (!class_declared(sem, key, name_at)) return bad();
     s_.own.push_back({name, sem});
+    if (!read_bases() || !class_declared(sem, key, name_at)) return bad();
     if (!bases.empty()) p_->set_bases(lc->entity, std::move(bases));
     if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
     return;
   }
   if (member_class) {
-    if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
-    return member_class_definition(key, name, name_at, entity_of(), owner, is_final, bases, annotations,
-                                   leading_annotations, at, td);
+    const auto read_member_bases = [&] {
+      if (!read_bases()) return false;
+      if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
+      return true;
+    };
+    return member_class_definition(key, name, name_at, entity_of(), owner, is_final, bases, read_member_bases,
+                                   annotations, leading_annotations, at, td);
   }
   for (DeclId p : q_.visible_decls(name))
     if (auto ds = p_->decl_sema(p); ds && ds->entity != EntityId::none && same_scope(*ds)) {
@@ -1818,12 +1835,12 @@ auto ItemAnalysis::class_definition() -> void {
   ast::DeclSema sem = template_ ? class_template_decl(name) : class_decl(class_entity(name), true);
   sem.is_final = is_final;
   if (!template_) sem.annotations = b_.seq(std::span<const ast::AnnotationSema>(annotations));
-  if (!class_declared(sem, key, name_at)) return bad();
+  s_.own.push_back({name, sem});
+  if (!read_bases() || !class_declared(sem, key, name_at)) return bad();
   if (alignment) {
     for (u32 at : alignment->zeros) s_.diag(at, Diag::class_alignment_zero);
     p_->class_alignments_.emplace(k_, std::move(*alignment));
   }
-  s_.own.push_back({name, sem});
   if (!bases.empty()) p_->set_bases(s_.types().class_of(sem.type), std::move(bases));
   if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
   if (template_) p_->current_instantiation(s_.types().class_of(sem.type), k_, sem);
@@ -1906,7 +1923,7 @@ auto ItemAnalysis::member_class_qualifier(NameId& name, u32& name_at) -> EntityI
   return owner;
 }
 
-auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, EntityId entity, EntityId owner, bool is_final, std::vector<sema::BaseRec>& bases, std::vector<ast::AnnotationSema>& annotations, std::vector<ast::AnnotationSema>& leading_annotations, u32 at, bool td) -> void {
+auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, EntityId entity, EntityId owner, bool is_final, std::vector<sema::BaseRec>& bases, std::function_ref<bool()> read_bases, std::vector<ast::AnnotationSema>& annotations, std::vector<ast::AnnotationSema>& leading_annotations, u32 at, bool td) -> void {
   if (s_.declared_template_param(name)) {
     s_.diag(name_at, Diag::redeclared_local, name);
     return bad();
@@ -1927,8 +1944,8 @@ auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, Ent
   }
   sem.is_final = is_final;
   sem.annotations = b_.seq(std::span<const ast::AnnotationSema>(annotations));
-  if (!class_declared(sem, key, name_at)) return bad();
   if (owner != EntityId::none) s_.own.push_back({name, sem});
+  if (!read_bases() || !class_declared(sem, key, name_at)) return bad();
   if (!bases.empty()) p_->set_bases(entity, std::move(bases));
   // The declarators after the closing brace, where the class is complete.
   ps_.seek(it_->brace_end);
