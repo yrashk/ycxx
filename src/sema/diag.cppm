@@ -87,7 +87,6 @@ enum class Diag : std::uint32_t {
   float_literal_out_of_range [[=message{Severity::warning, "floating-point literal is out of the range of its type; it is infinity"}]],
   float_literal_underflow_gcc [[=message{Severity::warning, "floating constant truncated to zero", lex::Warning::overflow}]],
   float_literal_underflow_clang [[=message{Severity::warning, "floating-point literal is too small for type '{0:t}' and rounds to zero", lex::Warning::literal_range}]],
-  static_member_definition_not_supported [[=message{Severity::error, "defining a static data member of a class template outside the class is not supported yet"}]],
   extraneous_template_head [[=message{Severity::error, "extraneous template parameter list: only a member template of a class template is declared after two"}]],
   // [dcl.spec], [dcl.type]
   duplicate_specifier [[=message{Severity::error, "duplicate '{0:k}'"}]],

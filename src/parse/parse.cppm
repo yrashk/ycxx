@@ -1596,6 +1596,9 @@ public:
     sema::Bindings args;
     u32 point;  // the item whose demand instantiates it ([temp.point])
     std::optional<ast::DeclSema> primary;  // the current item's written declaration, if it is the primary
+    // A static data member of a class template specialization defined outside the class: the
+    // declaration the class's instantiation made (`variable_instance`, [temp.static]).
+    std::optional<ast::DeclSema> member = std::nullopt;
   };
   // `instantiate_var(spec)` ([temp.inst]/7): the declaration of a variable template specialization,
   // its initializer analysed and evaluated with the arguments bound; none if `v` is no such
@@ -1703,7 +1706,13 @@ public:
   // (`friend_function_template`) argument-dependent lookup reads, by entity: the first's.
   std::map<u32, MemberOf> befriended_templates_;
   std::map<EntityId, std::vector<sema::BaseRec>> instantiating_bases_;  // the direct bases of each specialization whose members are being analysed
-  std::optional<u32> out_of_class_definition(EntityId spec, MemberOf of);
+  // `definitions`: the definitions by member entity of the current instantiation, its member
+  // functions' or (`static_member_definitions_`) its static data members'.
+  std::optional<u32> out_of_class_definition(EntityId spec, MemberOf of, const std::map<u32, u32>* definitions = nullptr);
+  // `template<class T> int X<T>::n = 5;` ([temp.static]): by the current instantiation's static
+  // data member entity, its definition outside the class, analysed for each specialization that
+  // uses the member (`variable_instance`).
+  std::map<u32, u32> static_member_definitions_;
   // A class template specialization's record of its member item `m`, analysed already.
   const ast::ItemSema& class_member_sema(u32 m, EntityId spec) {
     return class_member_cells_.at(std::pair(m, std::to_underlying(spec))).value;
@@ -9114,15 +9123,16 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
 
 // The item that defines, outside its class, the member of a class template specialization that
 // `spec` is: the definition of the current instantiation's member declared at the same place.
-std::optional<u32> Program::out_of_class_definition(EntityId spec, MemberOf of) {
+std::optional<u32> Program::out_of_class_definition(EntityId spec, MemberOf of, const std::map<u32, u32>* definitions) {
+  if (!definitions) definitions = &definitions_;
   const Result<ast::ItemSema>& cell = class_member_cells_.at(std::pair(of.item, std::to_underlying(of.spec)));
   std::vector<ast::DeclSema> inst = w_->ins.seqs.elements(cell.value.decls);
   std::vector<ast::DeclSema> pattern = w_->ins.seqs.elements(item_sema(of.item).value.decls);
   for (std::size_t i = 0; i < inst.size() && i < pattern.size(); ++i) {
     if (inst[i].entity != spec) continue;
     ensure_declared(pattern[i].entity, end());
-    auto def = definitions_.find(std::to_underlying(pattern[i].entity));
-    if (def != definitions_.end()) return def->second;
+    auto def = definitions->find(std::to_underlying(pattern[i].entity));
+    if (def != definitions->end()) return def->second;
   }
   return std::nullopt;
 }
@@ -9148,6 +9158,42 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
     if (potential_constant_type && !qualifies(w_->ins.seqs.at(item_sema(cached.item).value.decls, 0))) return nullptr;
     return &cached;
   }
+  // The instance's record, once its item is analysed.
+  auto record = [&](u32 k, ItemAnalysis& analysis, Result<ast::ItemSema> cell) -> const VarInstance* {
+    var_instantiating_.erase(key);
+    // What the definition diagnosed it says once, there.
+    const auto& pattern_diags = item_sema(k).diags;
+    if (!pattern_diags.empty()) cell.diags.clear();
+    const bool diagnosed_failure = analysis.variable_instantiation_failure() ||
+                                    !valid_member_declarations(cell.diags) || !valid_member_declarations(pattern_diags);
+    if (analysis.type_trait_failure() || std::ranges::any_of(cell.diags, [](const auto& d) {
+          return sema::is_type_trait_failure(d.id);
+        })) failed_type_trait_instantiations_.insert(v);
+    var_index_.emplace(key, var_instances_.size());
+    var_instances_.push_back({v, k, std::move(cell), diagnosed_failure});
+    return &var_instances_.back();
+  };
+  if (rec.kind == sema::EntityKind::variable && rec.templ == EntityId::none) {
+    // A static data member of a class template specialization, defined outside the class
+    // ([temp.static]): the definition of the current instantiation's member declared at the same
+    // place, analysed with the class's arguments bound when the member is used ([temp.inst]/4).
+    auto member = member_patterns_.find(key);
+    if (member == member_patterns_.end() || is_lazy_member(v) || var_instantiating_.contains(key) ||
+        explicitly_specialized(v, point))
+      return nullptr;
+    const auto k = out_of_class_definition(v, member->second, &static_member_definitions_);
+    auto outer = class_args_.find(std::to_underlying(member->second.spec));
+    if (!k || *k >= point || outer == class_args_.end() || too_deep(var_instantiating_.size(), *k)) return nullptr;
+    const Result<ast::ItemSema>& in_class = class_member_cells_.at(std::pair(member->second.item, std::to_underlying(member->second.spec)));
+    std::optional<ast::DeclSema> decl;
+    for (const ast::DeclSema& d : w_->ins.seqs.elements(in_class.value.decls))
+      if (d.entity == v) decl = d;
+    if (!decl || !in_class.diags.empty()) return nullptr;
+    var_instantiating_.insert(key);
+    ItemAnalysis analysis(*this, *k, VarInstantiation{v, outer->second, point, std::nullopt, decl});
+    Result<ast::ItemSema> cell = analysis.run();
+    return record(*k, analysis, std::move(cell));
+  }
   if (rec.kind != sema::EntityKind::variable || rec.templ == EntityId::none || var_instantiating_.contains(key) || partial_matching_.contains(key) ||
       explicitly_specialized(v, point))
     return nullptr;
@@ -9160,9 +9206,16 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
   }
   ensure_declared(rec.templ, point);
   auto t = var_templates_.find(std::to_underlying(rec.templ));
-  if (!partial && (t == var_templates_.end() || t->second >= point)) return nullptr;
+  // A static data member template of a class template specialization defined outside the class
+  // ([temp.mem]/1): the definition of the current instantiation's member template.
+  std::optional<u32> outside;
+  if (!partial && t == var_templates_.end())
+    if (auto mt = member_patterns_.find(std::to_underlying(rec.templ)); mt != member_patterns_.end())
+      outside = out_of_class_definition(rec.templ, mt->second, &var_templates_);
+  if (!partial && !outside && (t == var_templates_.end() || t->second >= point)) return nullptr;
+  if (outside && *outside >= point) return nullptr;
   if (potential_constant_type && partial && !partial->defined) return nullptr;
-  const u32 k = partial ? partial->item : t->second;
+  const u32 k = partial ? partial->item : outside ? *outside : t->second;
   // [temp.inst]/16: nested instantiations are limited, as functions' are.
   if (too_deep(var_instantiating_.size(), k)) return nullptr;
   ast::DeclSema tmpl = w_->ins.seqs.at(item_sema(k).value.decls, 0);
@@ -9189,18 +9242,7 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
   else analysing.emplace(*this, k, std::move(var));
   ItemAnalysis& analysis = *analysing;
   Result<ast::ItemSema> cell = analysis.run();
-  var_instantiating_.erase(key);
-  // What the definition diagnosed it says once, there.
-  const auto& pattern_diags = item_sema(k).diags;
-  if (!pattern_diags.empty()) cell.diags.clear();
-  const bool diagnosed_failure = analysis.variable_instantiation_failure() ||
-                                  !valid_member_declarations(cell.diags) || !valid_member_declarations(pattern_diags);
-  if (analysis.type_trait_failure() || std::ranges::any_of(cell.diags, [](const auto& d) {
-        return sema::is_type_trait_failure(d.id);
-      })) failed_type_trait_instantiations_.insert(v);
-  var_index_.emplace(key, var_instances_.size());
-  var_instances_.push_back({v, k, std::move(cell), diagnosed_failure});
-  return &var_instances_.back();
+  return record(k, analysis, std::move(cell));
 }
 
 const Program::Instance* Program::instance(EntityId spec, u32 point) {

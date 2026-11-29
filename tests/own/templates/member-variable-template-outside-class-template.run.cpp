@@ -1,6 +1,5 @@
 // #340: a static data member template of a class template defined outside the class, after both
 // template-heads ([temp.mem]/1, [class.static.data]/3).
-// XFAIL: ycxx static data members of class templates defined outside the class (#256)
 // EXIT: 0
 template <class C> struct S {
   template <class T> static const bool v;

@@ -1899,12 +1899,24 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     return false;
   }
 
+  // `template<class T> int X<T>::n = 5;`: the definition of a class template's static data member.
+  bool static_member_definition = false;
   if (var_) {
     // A variable template specialization's instantiation: its own entity, whose template the
     // definition declared and checked ([temp.inst]/7).
     sem.entity = var_->spec;
     sem.flags = flags;
     sem.params = b_.seq(std::span<const ast::ParamSema>{});
+    if (var_->member) {
+      // A class template specialization's static data member: the class's instantiation declared
+      // it; the rest of the declarator is in the class's scope ([basic.scope.class]).
+      constexpr u16 kept = sema::decl_flag::member | sema::decl_flag::static_ | sema::decl_flag::constexpr_;
+      sem.flags = u16((sem.flags & ~kept) | (var_->member->flags & kept));
+      sem.linkage = var_->member->linkage;
+      sem.storage = var_->member->storage;
+      s_.current_class = s_.world().entities.rec(sem.entity).scope;
+      s_.settle_type_access(sem.entity);
+    }
   } else if (explicit_) {
     if (!explicit_declaration(spec, d, sem, flags, fn, definition, has_init)) return false;
   } else if (template_ && d.template_args) {
@@ -2015,10 +2027,9 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
           s_.diag(d.qualifier_at, Diag::template_args_mismatch, c.name);
           return false;
         }
-        if (!fn) {  // its instantiation is #256
-          s_.diag(d.qualifier_at, Diag::static_member_definition_not_supported);
-          return false;
-        }
+        // A static data member's definition is instantiated for each specialization that uses
+        // it (`Program::variable_instance`, [temp.static]).
+        static_member_definition = !fn;
       }
       class_member = true;
     }
@@ -2236,6 +2247,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   if (!var_ && !(sem.flags & (sema::decl_flag::specialization | sema::decl_flag::partial | sema::decl_flag::friend_)))
     s_.own.push_back({d.name, sem});
   p_->declared(sem, k_);
+  if (static_member_definition && (sem.flags & sema::decl_flag::definition))
+    p_->static_member_definitions_.try_emplace(std::to_underlying(sem.entity), k_);
   const AtItem::RestoreInitializerTemplate restore_initializer{q_};
   if (has_init && !d.qualified) {
     const ast::DeclSema* primary = nullptr;
@@ -2426,6 +2439,10 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       } else if (tag) {
         value = *tag;
         if (spec.is_constexpr) p_->set_constant(sem.entity, value, k_);
+      } else if (const auto constant = var_ ? constant_initializer(init) : std::nullopt) {
+        // A specialization has no dynamic initialization yet (#368); a constexpr constructor
+        // initializes it constantly ([basic.start.static]/2).
+        value = *constant;
       } else {
         dynamic_ok(d.name_at, sema::reason_unsupported);
       }
