@@ -5625,7 +5625,7 @@ Each is removed once ycxx compiles itself.
   - `-Wmaybe-uninitialized` on a `std::optional`'s payload read after a check: a value and a flag
     in `link::elf::read_shared_object` (`dynamic`, and `symbol_count` from `parsed`),
     `obj::archive::read` (`index`), `parse.cppm` (`named`, `mem`, `exception_tokens`, `lit`)
-    and `Sema::class_name` (`found`).
+    and `Sema::class_name` (`found`); on macOS arm64 also `Sema::base_path` (`found`, #1752).
   - `-Warray-bounds` through libycxx's in-place `vector` insert: reserved appends in
     `Sema::member_call` (`parameters`), `Sema::call` (`all`) and
     `Sema::check_placeholder_constraint` (`args`).
