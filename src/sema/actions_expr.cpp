@@ -97,7 +97,7 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
   // The conversion function's implicit object is the operand itself, not a copy of it: one
   // that cannot bind it is no candidate on a copy either.
   if (types().is_class(e.type())) {
-    if (auto choice = select_conversion(e, target, at_)) return call_conversion(e, *choice, to, at_);
+    if (auto choice = select_conversion(e, target, at_, /*direct=*/true)) return call_conversion(e, *choice, to, at_);
     const ClassRec* source = class_rec(types().class_of(e.type()));
     if (source && !source->closure) return convert(e, to, at_);
   }

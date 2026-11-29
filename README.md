@@ -537,15 +537,16 @@ from a nonthrowing built-in conditional, including a checked copy from a same-cl
 In-class conversion functions can name a class type alias as their conversion target,
 including a dependent alias in a class template. A named `static_cast` can call a
 conversion function for an exact non-class value type, including ordinary `&`- and
-`&&`-qualified conversion functions. Ordinary in-class conversion functions accept bare
-`explicit` in either order with `constexpr`.
+`&&`-qualified conversion functions. In-class conversion functions of classes and class
+templates accept bare `explicit`; conditions, `!`, `&&`, `||`, `?:` and `static_assert` call an
+`explicit operator bool`, and copy-initialization does not.
 Copy-initialization (`B b = a;`, `int i = s;`, a call argument) calls the source class's
 non-explicit conversion functions and conversion function templates, including constrained
 and `&`/`&&`-qualified member templates of class templates, deducing the template's arguments
 from the target. Conversion functions inherited from a base class, references bound directly to
 a conversion function's result and explicit conversion function templates are not supported yet.
 [#339](https://github.com/yrashk/ycxx/issues/339) [#1468](https://github.com/yrashk/ycxx/issues/1468)
-[#340](https://github.com/yrashk/ycxx/issues/340) [#1723](https://github.com/yrashk/ycxx/issues/1723)
+[#1761](https://github.com/yrashk/ycxx/issues/1761) [#340](https://github.com/yrashk/ycxx/issues/340) [#1723](https://github.com/yrashk/ycxx/issues/1723)
 [#1724](https://github.com/yrashk/ycxx/issues/1724)
 
 Both targets accept leading `[[…]]` attributes on ordinary data and function member declarations.
