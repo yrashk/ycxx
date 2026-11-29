@@ -2889,8 +2889,18 @@ private:
   }
 
   bool is_complete_at_item(EntityId c) {
-    return (completing_class != EntityId::none && completing_class == c) ||
-           p_->is_complete(c, item_, self_, own_class_complete);
+    if (completing_class != EntityId::none) {
+      if (completing_class == c) return true;
+      for (EntityId s = p_->world().entities.rec(c).scope; s != EntityId::none && !p_->is_namespace(s);
+           s = p_->world().entities.rec(s).scope) {
+        if (s == completing_class) {
+          if (const auto def = p_->class_items_.find(std::to_underlying(completing_class)); def != p_->class_items_.end())
+            return p_->is_complete(c, p_->last_member(def->second), true, true);
+          break;
+        }
+      }
+    }
+    return p_->is_complete(c, item_, self_, own_class_complete);
   }
   u32 value_point(EntityId v) const {
     if (completing_class == EntityId::none || v == EntityId::none) return point();
@@ -4936,7 +4946,7 @@ private:
       s_.diag(d.name_at, Diag::virtual_override_return);
       return false;
     }
-    if (base.fn_noexcept && !derived.fn_noexcept) {
+    if (!d.noexcept_tokens && base.fn_noexcept && !derived.fn_noexcept) {
       s_.diag(d.name_at, Diag::virtual_override_noexcept);
       return false;
     }
@@ -6865,7 +6875,7 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
       // that uses itself or a later one is diagnosed (`resolve_member_default`).
       bind_destructor_and_defaults(*cls, fresh, out);
       for (const auto& member : fresh.members)
-        if (member.is_ctor) bind_special_member_exception(*cls, fresh, out, member.entity);
+        if (member.is_ctor || member.is_function) bind_special_member_exception(*cls, fresh, out, member.entity);
       check_member_exception_patterns(*cls, fresh, out);
       if (member_declarations_valid && implicit_move) prepare_move_constructor(item, *cls, fresh);
       if (member_declarations_valid) check_default_member_initializers(fresh, out);
@@ -6962,7 +6972,7 @@ void Program::bind_special_member_exception(EntityId cls, sema::ClassRec& rec, R
   s.current_class = cls;
   const bool destructor = (d.flags & sema::decl_flag::destructor) != 0;
   if (destructor) s.current_function = entity;
-  s.this_type = w_->types.pointer(w_->types.class_type(cls));
+  s.this_type = this_type(d);
   s.push_scope();
   for (const auto& param : w_->ins.seqs.elements(d.params))
     if (param.name != s.no_name())
@@ -6982,9 +6992,33 @@ void Program::bind_special_member_exception(EntityId cls, sema::ClassRec& rec, R
     return;
   }
   if (!ok || q.failed_class_completion_dependency || (destructor && s.has_error_since(before))) return;
+  if (!nonthrowing) {
+    if (auto ov = overridden_virtuals_.find(entity); ov != overridden_virtuals_.end()) {
+      if (const auto base_decl = member_decl(ov->second)) {
+        if (const auto bd = decl_sema(*base_decl); bd && w_->types.rec(bd->type).fn_noexcept) {
+          s.diag(begin - it.begin, Diag::virtual_override_noexcept);
+          return;
+        }
+      }
+    }
+    if (destructor && rec.virtual_destructor) {
+      for (const sema::BaseRec& edge : rec.bases) {
+        const sema::ClassRec* base = classes_.find(edge.cls);
+        if (base && base->virtual_destructor && base->destructor_noexcept == true) {
+          s.diag(begin - it.begin, Diag::virtual_override_noexcept);
+          return;
+        }
+      }
+    }
+  }
   const auto signature = w_->types.rec(d.type);
-  slot->second = w_->types.function(signature.inner, signature.params, signature.variadic,
-                                    signature.linkage, signature.fn_cv, signature.fn_ref, nonthrowing);
+  const QualType resolved = w_->types.function(signature.inner, signature.params, signature.variadic,
+                                               signature.linkage, signature.fn_cv, signature.fn_ref, nonthrowing);
+  slot->second = resolved;
+  for (auto& member : rec.members)
+    if (member.entity == entity) member.type = resolved;
+  if (auto dc = defaulted_constructors_.find(entity); dc != defaulted_constructors_.end())
+    dc->second.definition.decl.type = resolved;
   if (destructor) rec.destructor_noexcept = nonthrowing;
   out.demands.insert(out.demands.end(), s.demands.begin(), s.demands.end());
 }
@@ -8218,7 +8252,8 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
   rec.destructor_dependent = dependent_destructor && rec.destructor_usable;
   rec.destructor_usable &= !dependent_destructor;
   // [class.mem.general]: the parenthesized specification is evaluated in the complete class.
-  if (!defaulted_destructor || !special_member_exception_tokens_.contains(user_dtor->entity))
+  const bool deferred_dtor_exception = user_dtor && special_member_exception_tokens_.contains(user_dtor->entity);
+  if (!deferred_dtor_exception)
     rec.destructor_noexcept = declaration != destructor_declarations_.end() && declaration->second.nonthrowing
                                 ? declaration->second.nonthrowing : implicit_noexcept;
   if (declaration != destructor_declarations_.end()) declaration->second.implicit_nonthrowing = implicit_noexcept;
@@ -8227,8 +8262,8 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     const sema::ClassRec* base = classes_.find(edge.cls);
     if (!base || !base->virtual_destructor || !class_diags || types.is_dependent(ct)) continue;
     const bool unusable = !rec.destructor_usable || !base->destructor_usable;
-    const bool unknown = !base->destructor_noexcept || !rec.destructor_noexcept;
-    if (unusable || unknown || (*base->destructor_noexcept && !*rec.destructor_noexcept)) {
+    const bool unknown = !base->destructor_noexcept || (!deferred_dtor_exception && !rec.destructor_noexcept);
+    if (unusable || unknown || (!deferred_dtor_exception && *base->destructor_noexcept && !*rec.destructor_noexcept)) {
       auto at = engine::Loc{std::to_underlying(id(item)), 0};
       if (declaration != destructor_declarations_.end())
         if (const auto member = member_decl(user_dtor->entity))

@@ -1677,7 +1677,7 @@ spec = "Reject a member default that calls a later member of the same class temp
 gcc = "Accept the tested static member function and member template defaults that take a later member's default. ycxx rejects them, as in spec mode."
 clang = "Reject them, as spec mode does. Accept a later member template's default."
 probe = 'template<class U> struct S { static constexpr int f(int x = g()) { return x; } static constexpr int g(int y = sizeof(U)) { return y; } }; static_assert(S<long>::f() == 8);'
-limits = "Ordinary classes reject the same uses in every mode. An ordinary class's member template default cannot name a later member yet (#1607)."
+limits = "Ordinary classes reject the same non-template later-default uses in every mode; member templates of ordinary classes now use complete-class lookup (#1607)."
 evidence = ["GCC 16.2 and upstream Clang 23.1.5 later-default probes from the #356 review"]
 
 [[divergence]]

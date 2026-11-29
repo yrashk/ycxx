@@ -6116,3 +6116,24 @@ the body. A non-generic lambda body uses its own evaluation context.
   `tests/own/mem-initializer-packs/{base-pack-empty.run,base-pack-unexpanded.reject,mismatched-lengths.reject}.cpp`
   and `tests/draft/class/class.base.init-12.accept.cpp` (all agree with GCC 16.2 and Clang 23.1.5).
 
+## Complete-class contexts for ordinary-class member templates and exception specifications (#1607, 2026-11-29)
+
+- `ItemAnalysis::member_declaration` now defers member template default arguments of ordinary
+  (non-templated) classes to complete-class finalization (`[class.mem.general]`, `[dcl.fct.default]`,
+  `[temp.mem]`).
+- `Parser::declarator` (`NamedExceptionSpec::deferred_class_member`), `ItemAnalysis::special_member`,
+  and `ItemAnalysis::member_function_or_static` defer parenthesized `noexcept(...)` specifiers on
+  ordinary class member functions, conversion operators, virtual functions, and destructors to
+  `Program::bind_special_member_exception`, which evaluates them after member defaults are bound,
+  updates `ClassRec::members` and `defaulted_constructors_`, and validates virtual override and
+  virtual destructor `noexcept` compatibility (`[except.spec]`, `[class.virtual]`).
+- `Sema::member_call` no longer wraps unqualified or class-qualified calls to static member
+  functions (including `static consteval` / `static constexpr` member templates such as libycxx's
+  range-access CPO `noexcept(nothrow<T>())`) in a synthetic `(void)this` comma expression when there
+  is no explicit `.` or `->` receiver.
+- Tests: `tests/own/default-args/member-template-complete-class.accept.cpp`,
+  `tests/own/named-noexcept/member-complete-class.{accept,reject}.cpp`, and un-XFAILed
+  `tests/own/default-args/member-template-later-member.run.cpp` (all agree with GCC 16.2 and
+  Clang 23.1.5).
+
+

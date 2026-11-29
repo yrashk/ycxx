@@ -2836,14 +2836,11 @@ auto ItemAnalysis::member_declaration() -> void {
   if (!member_template_ && Parser::is_class_key(ps_.kind()) &&
       ps_.kind(ps_.past_attributes(1)) == Tk::identifier && ps_.kind(ps_.past_attributes(1) + 1) == Tk::semi)
     return member_class_declaration(ce);
-  // Defaults wait for the complete class ([class.mem.general]): an ordinary class's, and a class
-  // template's, in its definition and in each specialization, which instantiates them when a
-  // call uses them ([temp.inst]/12). A templated class's member templates' too, whose
-  // exception specifications also wait; an ordinary class's member templates' bind at once,
-  // as the exception specifications that may use them are (#1607). A local class's in a
-  // templated function bind at once.
-  if ((!member_template_ || inst_ || !p_->enclosing_heads(k_).empty()) &&
-      (s_.template_scopes.empty() ? !inst_ : p_->local_class_item(k_) == items::none))
+  // Defaults wait for the complete class ([class.mem.general]): an ordinary class's (including its
+  // member templates', #1607), and a class template's, in its definition and in each specialization,
+  // which instantiates them when a call uses them ([temp.inst]/12). A local class's in a templated
+  // function bind at once.
+  if (s_.template_scopes.empty() ? !inst_ : p_->local_class_item(k_) == items::none)
     ps_.member_template_name = [this](NameId name) -> std::optional<bool> {
       std::string_view spelling = p_->world().ins.names.spelling(name);
       bool found = false;
@@ -3022,6 +3019,7 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
     auto exception = class_member;
     if (p_->defaulted_body(k_)) exception = defaulted_assignment;
     else if (member_template_) exception = member_template;
+    else if (!inst_ && s_.template_scopes.empty()) exception = deferred_class_member;
     auto array_bounds = Parser::MemberArrayBounds::none;
     if (!spec.is_static && !member_template_ && !conversion && s_.templated())
       array_bounds = p_->named_nested_class(it_->parent) ? Parser::MemberArrayBounds::nested_layout
@@ -3094,9 +3092,10 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       }
       if (d.has_noexcept) {
         const auto f = types.rec(d.type);
-        // In a class template, each specialization decides it, to compare with what it overrides.
+        // In a class template, each specialization decides it; in an ordinary class, complete-class
+        // finalization (`bind_special_member_exception`) decides a deferred `noexcept(...)`.
         const bool pattern = !inst_ && !s_.template_scopes.empty();
-        bool dependent = pattern && d.noexcept_tokens;
+        bool dependent = !inst_ && d.noexcept_tokens.has_value();
         if (inst_ && d.noexcept_tokens) read_deferred_noexcept(d);
         const bool nonthrowing = !dependent &&
                                  ps_.noexcept_value(d.noexcept_condition, d.ok, pattern ? &dependent : nullptr);
