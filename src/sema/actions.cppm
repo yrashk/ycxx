@@ -4972,9 +4972,16 @@ public:
       if (!check_access(f->owner, f->nested_type, name, name_at, c, check_all_bases)) return fail;
       return enumerator(f->enumerator, types().enum_type(f->nested_type), begin, end);
     }
-    // `this` names the member when the class is the current class or one of its bases.
-    bool has_this = this_type && current_class != EntityId::none &&
-                    (current_class == f->owner || base_depth(types().class_type(current_class), types().class_type(f->owner)));
+    // `this` names the member when the class is the current class or one of its bases. A class
+    // template's non-dependent base is a base of the current instantiation, whose dependent type
+    // `base_depth` does not take ([temp.dep.type], [class.mfct.non.static]/2).
+    const auto current_base = [&] {
+      const QualType derived = types().class_type(current_class);
+      if (!types().is_dependent(derived)) return base_depth(derived, types().class_type(f->owner)) != 0;
+      int paths = 0;
+      return base_path(current_class, f->owner, paths) && paths == 1;
+    };
+    bool has_this = this_type && current_class != EntityId::none && (current_class == f->owner || current_base());
     // The current object as the class that declares the member.
     auto self_of = [&]() {
       Ex self = this_expr(begin, begin);

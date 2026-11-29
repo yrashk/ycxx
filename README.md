@@ -269,7 +269,9 @@ value category, and members defined outside the class keep their qualifier.
 [#311](https://github.com/yrashk/ycxx/issues/311)
 
 In a class template, and in a member defined outside it, a member of a nondependent base hides a
-template parameter of the same name. [#800](https://github.com/yrashk/ycxx/issues/800)
+template parameter of the same name. [#800](https://github.com/yrashk/ycxx/issues/800) An
+unqualified name of such a member, as in `load()` or `ex = 1`, uses the current object.
+[#1793](https://github.com/yrashk/ycxx/issues/1793)
 
 Inside a class template, its own name with template arguments names that specialization, as in
 the converting constructor `template <class U> A(const A<U>&)`, in parameter and return types and
