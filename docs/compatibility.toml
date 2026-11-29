@@ -2203,3 +2203,26 @@ constexpr int f(A... args) {
 static_assert(f() == 1);
 '''
 evidence = ["https://github.com/yrashk/ycxx/issues/1807"]
+
+[[divergence]]
+id = "base-pack-erased-alias-dependence"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[temp.dep.type], [temp.res.general], #1645, #1811"
+prior = "Pack expansions in class template base-specifier lists were rejected in every mode."
+spec = "Treat a base-specifier pack expansion using a pack-erasing alias (`Erase<Ts>...`) as a dependent base: reject unqualified base member lookup in the template definition and accept an empty-pack instantiation even if the aliased class has a `final` virtual function."
+gcc = "Same as spec."
+clang = "Treat `Erase<Ts>...` as a non-dependent base in the template definition."
+gcc_observed = "GCC 16.2.0 rejects unqualified `a` in `template<class... Ts> struct Top : Erase<Ts>... { int f() { return a; } };` and accepts `D<>` when `EraseVF` aliases a class with `virtual int g() final`."
+clang_observed = "Clang 23.1.5 accepts unqualified `a` in `Top::f()` and rejects `D<>` as overriding `final` `VFinal::g()`."
+limits = "ycxx currently matches spec and GCC in every mode (#1811 tracks `-fcompat=clang` non-dependent treatment)."
+probe = '''
+struct Base { int a = 1; };
+template <class X> using Erase = Base;
+template <class... Ts>
+struct Top : Erase<Ts>... {
+  int f() { return a; }
+};
+'''
+evidence = ["https://github.com/yrashk/ycxx/issues/1811", "tests/own/inherit/template-base-pack.accept.cpp"]
+

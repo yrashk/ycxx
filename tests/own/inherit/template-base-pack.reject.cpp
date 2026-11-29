@@ -59,3 +59,11 @@ template <unsigned long... Is> struct IndexSeq {};
 template <unsigned long I, class T> struct Leaf {};
 template <class Seq, class... Ts> struct Mismatch;
 template <unsigned long... Is, class... Ts> struct Mismatch<IndexSeq<Is...>, Ts...> : Leaf<Is, Ts>... {}; Mismatch<IndexSeq<0>, int, long> mismatch_inst;  //! error
+
+// 7. Pack-index-specifier inside template argument consumes its pack, leaving nothing for `...`.
+template <class T> struct Box { T v; };
+template <class... Ts> struct BoxPackIndexNoPack : Box<Ts...[0]>... {};  //! error
+
+// 8. Local class inside a function template diagnoses duplicate expanded direct bases.
+template <class... Bs> int fn_local_dup() { struct Local : EraseA<Bs>... {}; return sizeof(Local); } int local_dup_call = fn_local_dup<int, double>();  //! error
+

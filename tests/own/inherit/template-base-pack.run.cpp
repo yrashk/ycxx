@@ -98,6 +98,34 @@ static_assert(sizeof(Pick<IndexSeq<>, A, B>) == 1);
 static_assert(__is_base_of(B, Pick<IndexSeq<1, 0>, A, B>));
 static_assert(__is_base_of(A, Pick<IndexSeq<1, 0>, A, B>));
 
+// Whole-pack uses alongside outer expansion and local class in function template.
+template <class T, unsigned long N>
+struct TagSz {
+  unsigned long n = N;
+};
+template <class T, class U>
+struct Pair {
+  int x = 1;
+};
+template <class... Ts>
+struct Pack {
+  static constexpr int size = sizeof...(Ts);
+};
+template <class... Ts>
+struct S_sizeof : TagSz<Ts, sizeof...(Ts)>... {};
+template <class... Ts>
+struct S_nested : Pair<Ts, Pack<Ts...>>... {};
+template <class... Ts>
+struct S_index : Pair<Ts...[0], Ts>... {};
+
+template <class... Bs>
+int fn_local_erase() {
+  struct Local : Erase<Bs>... {
+    int x = 2;
+  };
+  return sizeof(Local);
+}
+
 int main() {
   // Exact issue #1645 reproducer.
   Derived<A, B> object{};
@@ -125,6 +153,13 @@ int main() {
   in.a = 4;
   in.b = 5;
   if (in.a + in.b != 9) return 5;
+
+  S_sizeof<A, B> s1{};
+  S_nested<A, B> s2{};
+  S_index<A, B> s3{};
+  if (static_cast<TagSz<A, 2>&>(s1).n != 2 || static_cast<TagSz<B, 2>&>(s1).n != 2) return 6;
+  if (static_cast<Pair<A, Pack<A, B>>&>(s2).x != 1 || static_cast<Pair<A, B>&>(s3).x != 1) return 7;
+  if (fn_local_erase<>() != sizeof(int) || fn_local_erase<int>() != 2 * sizeof(int)) return 8;
 
   return 0;
 }

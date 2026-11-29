@@ -9162,7 +9162,12 @@ bool Program::instantiate_base(EntityId specialization, const ClassBasePattern& 
         q.type_trait_demand = point;
         ps.seek(it.begin + pattern.begin);
         s.template_scopes.clear();
-        s.template_scopes.emplace_back(params.begin(), params.end());
+        if (auto l = local_instances_.find(std::to_underlying(specialization));
+            l != local_instances_.end() && l->second.block && !l->second.block->template_scopes.empty()) {
+          s.template_scopes = l->second.block->template_scopes;
+        } else {
+          s.template_scopes.emplace_back(params.begin(), params.end());
+        }
         s.template_args = args;
         s.begin_pattern();
         s.push_frame(pattern.packs, u32(i));

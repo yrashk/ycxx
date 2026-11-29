@@ -2102,8 +2102,8 @@ std = 'C++11'
 ftm = '__cpp_variadic_templates'
 detect = '\b(?:typename|class)\s*\.\.\.|\bsizeof\s*\.\.\.'
 status = 'done'
-issues = [210, 1400, 1596]
-note = 'Pack expansions in mem-initializers, declaration parenthesized initializers (`V v(xs...)`, #1596), and nested expansions such as `h(g(xs...))` (#1400). Base-specifier packs and their `Bs(x)...` initializers (#308) remain.'
+issues = [210, 1400, 1596, 1645]
+note = 'Pack expansions in class template base-specifier lists (`struct D : Bs...`, #1645), mem-initializers (`Bs(x)...`, #1400), declaration parenthesized initializers (`V v(xs...)`, #1596), and nested expansions such as `h(g(xs...))` (#1400).'
 probe = '''
 template<class... T> int count(T...) { return sizeof...(T); }
 int main() { return count(1, 'a', 2L) - 3; }

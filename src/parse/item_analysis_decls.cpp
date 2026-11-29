@@ -1784,7 +1784,7 @@ auto ItemAnalysis::class_definition() -> void {
     if (!base_clause_at) return true;
     ps_.seek(*base_clause_at);
     if (!base_clause(key, name, bases, base_pattern, member_class ? entity_of() : EntityId::none,
-                     nested && !s_.template_scopes.empty()))
+                     (nested || local) && !s_.template_scopes.empty()))
       return false;
     if (!ps_.is(Tk::l_brace)) {
       s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
@@ -2254,7 +2254,7 @@ auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& 
     }
     u32 at = ps_.pos();
     if (template_pattern && !ps_.is(Tk::identifier) && !ps_.is(Tk::coloncolon) && !ps_.is(Tk::kw_decltype)) {
-      s_.diag(at, Diag::not_supported, ps_.kind());  // pack-index-specifiers and other base forms (#308)
+      s_.diag(at, Diag::not_supported, ps_.kind());  // other base forms (#308)
       return false;
     }
     u32 deferred = ps_.deferred_argument_checks();
@@ -2295,7 +2295,7 @@ auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& 
       pattern.push_back({{spec.type, access, u8(virtual_base), u8(is_expansion)},
                          at,
                          pattern_end,
-                         deferred != ps_.deferred_argument_checks(),
+                         is_expansion || deferred != ps_.deferred_argument_checks(),
                          std::move(packs)});
       // A dependent or pack-expanded base is checked when it is substituted (`Program::instantiate_base`).
       if (is_expansion || types.is_dependent(spec.type)) continue;

@@ -122,3 +122,63 @@ struct Pick<IndexSeq<Is...>, Bs...> : Bs...[Is]... {};
 static_assert(sizeof(Pick<IndexSeq<>, A, B>) == 1);
 static_assert(__is_base_of(B, Pick<IndexSeq<1, 0>, A, B>));
 static_assert(__is_base_of(A, Pick<IndexSeq<1, 0>, A, B>));
+
+// Whole-pack uses (sizeof..., nested expansion, pack-index) alongside outer pack expansion.
+template <class T, unsigned long N>
+struct TagSz {
+  unsigned long n = N;
+};
+template <class T, class U>
+struct Pair {
+  int x = 1;
+};
+template <class... Ts>
+struct Pack {
+  static constexpr int size = sizeof...(Ts);
+};
+template <class... Ts>
+struct S_sizeof : TagSz<Ts, sizeof...(Ts)>... {};
+template <class... Ts>
+struct S_nested : Pair<Ts, Pack<Ts...>>... {};
+template <class... Ts>
+struct S_index : Pair<Ts...[0], Ts>... {};
+static_assert(__is_base_of(TagSz<A, 2>, S_sizeof<A, B>));
+static_assert(__is_base_of(TagSz<B, 2>, S_sizeof<A, B>));
+static_assert(__is_base_of(Pair<A, Pack<A, B>>, S_nested<A, B>));
+static_assert(__is_base_of(Pair<B, Pack<A, B>>, S_nested<A, B>));
+static_assert(__is_base_of(Pair<A, A>, S_index<A, B>));
+static_assert(__is_base_of(Pair<A, B>, S_index<A, B>));
+
+// Pack-index-specifier inside template-argument list consumes its pack ([dcl.type.pack.index], [temp.variadic]/5).
+template <class T>
+struct Box {
+  T v{};
+};
+template <class... Ts>
+struct BaseIndex : Box<Ts...[0]> {};
+static_assert(__is_base_of(Box<A>, BaseIndex<A, B>));
+
+template <class Seq, class... Ts>
+struct PickBox;
+template <unsigned long... Is, class... Ts>
+struct PickBox<IndexSeq<Is...>, Ts...> : Box<Ts...[Is]>... {};
+static_assert(__is_base_of(Box<A>, PickBox<IndexSeq<0>, A, B>));
+static_assert(!__is_base_of(Box<B>, PickBox<IndexSeq<0>, A, B>));
+
+// Local classes inside function templates with pack-expansion bases.
+template <class... Bs>
+int fn_local_pack() {
+  struct Local : Bs... {
+    int x = 1;
+  };
+  return sizeof(Local);
+}
+template <class... Bs>
+int fn_local_erase() {
+  struct Local : Erase<Bs>... {
+    int x = 2;
+  };
+  return sizeof(Local);
+}
+int test_local_pack() { return fn_local_pack<>() + fn_local_pack<A, B>() + fn_local_erase<>() + fn_local_erase<int>(); }
+
