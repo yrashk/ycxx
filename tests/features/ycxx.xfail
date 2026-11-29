@@ -304,7 +304,6 @@ draft/temp/temp.deduct.general-13.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.general-14.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-10.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-11.accept.cpp 'template' not supported yet
-draft/temp/temp.deduct.type-12.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.deduct.type-13.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.deduct.type-17.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-4.accept.cpp 'template' not supported yet

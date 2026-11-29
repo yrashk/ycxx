@@ -3503,6 +3503,7 @@ public:
     t.call_constant = [this, at](EntityId templ, std::span<const TemplateArg> args) {
       return evaluate_dependent_call(templ, args, at);
     };
+    t.operator_constant = [this, at](ConstId op) { return evaluate_dependent_operator(op, at); };
     t.alias_type = [this, at](const ast::DeclSema& alias, std::span<const TemplateArg> args, const Bindings& b,
                             AliasSubstitution use) {
       return substitute_alias(alias, args, b, at, use);
@@ -3629,6 +3630,13 @@ public:
 
   std::optional<TemplateArg> evaluate_dependent_call(EntityId function, std::span<const TemplateArg> args, u32 at,
                                                       bool diagnose = false);
+
+  // An operator `VDepOp` whose operands no longer depend on a template parameter (#1748): the
+  // value and type of the expression it forms at `at`, evaluated as a template argument. None,
+  // without a diagnostic, when the expression is invalid or not a constant, since substitution
+  // fails ([temp.deduct.general]/8).
+  std::optional<TemplateArg> evaluate_dependent_operator(ConstId op, u32 at);
+  Ex formed_dependent_operand(const TemplateArg& a, u32 at);
 
   std::optional<TemplateArg> evaluate_immediate_template_default(EntityId function, std::span<const TemplateArg> args,
                                                                  QualType target, u32 at) {
