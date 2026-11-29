@@ -1751,8 +1751,8 @@ clauses = ['class.union', 'class.union.general', 'class.union.anon']
 std = 'C++98'
 detect = '\bunion\b'
 status = 'partial'
-issues = [203]
-note = 'Named data members can have an unnamed union type. Named ordinary unions and instantiated namespace-scope union templates with written destructors can contain nontrivially destructible variants with trivial or deleted copy constructors. Anonymous unions and further variants are tracked in #203'
+issues = [203, 1755, 1756]
+note = 'Named data members can have an unnamed union type. Named ordinary unions and instantiated namespace-scope union templates with written destructors can contain nontrivially destructible variants with trivial or deleted copy constructors. Classes and class templates can have anonymous union members (#1747); block- and namespace-scope anonymous unions are #1755, and further variants are tracked in #203 and #1756'
 probe = '''
 union U { int i; char c; };
 struct S { union { int a; float f; }; };
