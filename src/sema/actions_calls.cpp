@@ -759,7 +759,11 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     // set. Selecting a static member evaluates a receiver only when the call has one.
     if (!object || (m.arrow && !bound.explicit_receiver && ordinary_immediate_member(fe, fr.inner)))
       return call;
-    Ex receiver = types().is_class(fr.inner) && ordinary_immediate_member(fe, fr.inner) ? discarded(*object) : *object;
+    // A prvalue object is materialized ([expr.ref]/2, [class.temporary]/2), as `S{}[i]` for a
+    // static `operator[]` has it.
+    const bool materialized = !object->glvalue() && types().is_class(object->type());
+    Ex receiver = materialized || (types().is_class(fr.inner) && ordinary_immediate_member(fe, fr.inner))
+                      ? discarded(*object) : *object;
     if (!receiver.ok()) return fail;
     Ex effects = convert_node(receiver, ast::ConversionKind::to_void, builtin(Builtin::void_));
     return node(ast::OrderedBinary{info, ast::OrderedOp::comma, at(effects, begin), at(call, begin)}, begin, end, info);

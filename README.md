@@ -662,6 +662,9 @@ written default member initializer are value-initialized.
   assignments can find hidden friends by argument-dependent lookup.
   Nonmember operators can be called explicitly by name, including with namespace qualification.
   [#219](https://github.com/yrashk/ycxx/issues/219)
+  A class's `operator[]` takes a C++23 subscript list (`m[i, j]`, `m[]`, `m[args...]`), and
+  static `operator[]` and `operator()` work, also on temporaries.
+  [#296](https://github.com/yrashk/ycxx/issues/296)
   Overloaded free functions can take braced arguments for arithmetic parameters
   and ordinary aggregates with arithmetic fields. A braced argument to a known function can
   initialize a class temporary for a reference parameter, including `const std::initializer_list<int>&`

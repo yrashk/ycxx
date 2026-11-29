@@ -828,7 +828,8 @@ clauses = ['expr.sub', 'over.sub']
 std = 'C++23'
 ftm = '__cpp_multidimensional_subscript'
 detect = '\boperator\s*\[\s*\]\s*\([^()]*,'
-status = 'missing'
+status = 'done'
+note = "A class object's `operator[]` takes the expression-list, with pack expansions, in templates, `noexcept` and `decltype` (#296). The built-in operator takes one index; `-fcompat=gcc` reads a top-level comma as a comma expression with a warning. Braced arguments of member calls are #1786; packs in constraint symbols are #1789."
 probe = '''
 struct M { int operator[](int i, int j) const { return i * 10 + j; } };
 int main() { M m; return m[1, 2] == 12 ? 0 : 1; }
@@ -980,7 +981,7 @@ std = 'C++23'
 ftm = '__cpp_static_call_operator'
 detect = '\bstatic\s+[\w:<>&* ]*operator\s*\(\s*\)\s*\(|\]\s*(?:\([^)]*\))?\s*static\b'
 status = 'partial'
-note = 'Supports captureless static lambda call operators and function-pointer conversions. The class operator probe still needs support for its temporary object.'
+note = "Supports captureless static lambda call operators and function-pointer conversions. A class's static `operator()` called on a temporary works since #296."
 issues = [350]
 probe = '''
 struct F { static int operator()(int x) { return x; } };
@@ -1936,7 +1937,8 @@ clauses = ['over.call', 'over.sub']
 std = 'C++23'
 ftm = '__cpp_static_call_operator'
 detect = '\bstatic\s+[\w:<>&* ]*operator\s*(?:\(\s*\)|\[\s*\])'
-status = 'missing'
+status = 'done'
+note = 'Static class call and subscript operators, called on an object expression that is evaluated and, for a prvalue, materialized (#296). Naming one as `S::operator[]` in an expression is #1787.'
 probe = '''
 struct F { static int operator[](int i) { return i; } };
 int main() { F f; return f[0]; }

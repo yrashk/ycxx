@@ -2275,6 +2275,52 @@ def operator_constraints(world, gxx):
             subprocess.run([scope / 'operator-link'], cwd=scope, check=True, timeout=20)
 
 
+SUBSCRIPT_CONSTRAINTS = (
+    ('template<class T> int pair(T t) requires requires { t[1, 2]; }', 'pair(M{})',
+     {'gcc': '_Z4pairI1MEiT_QrqXixfL0p_clonixLi1ELi2EEE', 'clang': '_Z4pairI1MEiT_QrqXixfp_Li1ELi2EE'}),
+    ('template<class T> int none(T t) requires requires { t[]; }', 'none(M{})',
+     {'gcc': '_Z4noneI1MEiT_QrqXixfL0p_clonixEE', 'clang': '_Z4noneI1MEiT_QrqXixfp_E'}),
+    ('template<class T> int one(T t) requires requires { t[1]; }', 'one(M{})',
+     {'gcc': '_Z3oneI1MEiT_QrqXixfL0p_Li1EE', 'clang': '_Z3oneI1MEiT_QrqXixfp_Li1EE'}),
+)
+
+
+def subscript_constraint_symbols(world, gxx):
+    # A written subscript with other than one index has no published encoding: spec follows
+    # Clang, and GCC spells the indices as a call of operator[] (#296).
+    scope = world.scope
+    preamble = 'struct M { int operator[](int, int) const { return 2; } int operator[]() const { return 0; } ' \
+               'int operator[](int) const { return 1; } };\n'
+    definitions = '\n'.join(fn + ' { return 1; }' for fn, _, _ in SUBSCRIPT_CONSTRAINTS)
+    declarations = '\n'.join(fn + ';' for fn, _, _ in SUBSCRIPT_CONSTRAINTS)
+    calls = ' + '.join(call for _, call, _ in SUBSCRIPT_CONSTRAINTS)
+    (scope / 'subscript-constraints.cpp').write_text(preamble + definitions + f'\nint instantiate() {{ return {calls}; }}\n')
+    (scope / 'subscript-consumer.cpp').write_text(
+        preamble.replace(' { return 2; }', ';').replace(' { return 0; }', ';').replace(' { return 1; }', ';') +
+        declarations + f'\nint main() {{ return {calls} - {len(SUBSCRIPT_CONSTRAINTS)}; }}\n')
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    for mode in MODES:
+        symbols = [spelled['gcc' if mode == 'gcc' else 'clang'].encode() for _, _, spelled in SUBSCRIPT_CONSTRAINTS]
+        args = ['-fcompat=' + mode, '-c', 'subscript-constraints.cpp', '-o', 'subscript-constraints.o']
+        for target in (LINUX, DARWIN):
+            prefix = b'_' if target == DARWIN else b''
+            for env in (world.cold, world.daemon):
+                result = world.cxx([target, *args], scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                names = (scope / 'subscript-constraints.o').read_bytes().split(b'\0')
+                for symbol in symbols:
+                    assert prefix + symbol in names, (mode, target, symbol, [n for n in names if b'_Z' in n][-40:])
+        peer = gxx if mode == 'gcc' else clang
+        if peer:
+            result = world.cxx(args, scope, world.daemon, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            subprocess.run([peer, '-std=c++26', '-c', 'subscript-consumer.cpp', '-o', 'subscript-consumer.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            subprocess.run([gxx, 'subscript-constraints.o', 'subscript-consumer.o', '-o', 'subscript-link'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            subprocess.run([scope / 'subscript-link'], cwd=scope, check=True, timeout=20)
+
+
 def requires_expression_symbols(world, gxx):
     scope = world.scope
     preamble = '''\
@@ -4708,6 +4754,34 @@ enum class ScopedSelf : int {
                 assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
 
 
+def subscript_expression_lists(world):
+    # [expr.sub]/2: the built-in subscript takes one initializer-clause. GCC reads a top-level
+    # comma as a comma expression and warns; a class's operator[] takes the list in every mode (#296).
+    scope = world.scope / 'subscript-expression-lists'
+    scope.mkdir(exist_ok=True)
+    (scope / 'builtin-comma.cpp').write_text('''\
+int a[4] = {1, 2, 3, 4};
+template <class... I> int pack(I... i) { return a[i...]; }
+int main() { return a[0, 2] + pack(0, 1) - 5; }
+''')
+    (scope / 'builtin-empty.cpp').write_text('int a[4]; int f() { return a[]; }\n')
+    (scope / 'class-list.cpp').write_text('''\
+struct M { constexpr int operator[](int i, int j) const { return i * 10 + j; } };
+template <class... I> constexpr int at(I... i) { return M{}[i...]; }
+static_assert(M{}[1, 2] == 12 && at(3, 4) == 34);
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            for unit, accepted in (('builtin-comma.cpp', mode == 'gcc'), ('builtin-empty.cpp', False),
+                                   ('class-list.cpp', True)):
+                cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == (0 if accepted else 1), (mode, target, unit, cold, warm)
+                if unit == 'builtin-comma.cpp' and accepted:
+                    assert warm[2].count(b'warning:') == 2, (mode, target, warm)
+
+
 def anonymous_union_nested_types(world):
     # [class.union.anon]/1: no type is declared within an anonymous union. GCC and Clang accept an
     # unnamed union there as an extension and reject a named one (#1747).
@@ -4768,6 +4842,7 @@ def general_syntax_tests(world, gxx):
     skipped_quote_diagnostics(world)
     has_builtin_expressions(world)
     using_enum_lookup(world)
+    subscript_expression_lists(world)
     anonymous_union_nested_types(world)
     world.same_daemon('compatibility general syntax modes', pid)
 
@@ -4794,6 +4869,7 @@ def general_mode_tests(world, gxx):
     skipped_quote_diagnostics(world)
     has_builtin_expressions(world)
     using_enum_lookup(world)
+    subscript_expression_lists(world)
     compile_database(world)
     world.same_daemon('compatibility modes', pid)
 
@@ -5003,6 +5079,7 @@ def constraint_lambda_tests(world, gxx):
     remaining_constraint_symbols(world, gxx)
     mixed_constraints(world, gxx)
     operator_constraints(world, gxx)
+    subscript_constraint_symbols(world, gxx)
     world.same_daemon('compatibility constraint lambda modes', pid)
 
 
@@ -5038,6 +5115,7 @@ def constraint_mode_tests(world, gxx):
     remaining_constraint_symbols(world, gxx)
     mixed_constraints(world, gxx)
     operator_constraints(world, gxx)
+    subscript_constraint_symbols(world, gxx)
     requires_expression_symbols(world, gxx)
     fold_constraint_symbols(world, gxx)
     fold_constraint_ordering(world)

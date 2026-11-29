@@ -2775,4 +2775,57 @@ auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at,
   return std::nullopt;
 }
 
+// [expr.sub]/1, [over.sub]/1: for a class object E1, `E1[E2...]` is `E1.operator[](E2...)`,
+// whose candidates are found by class member lookup, static ones included. Otherwise the
+// built-in operator takes exactly one initializer-clause that is not a braced-init-list
+// ([expr.sub]/2). GCC reads further operands of the built-in operator as a comma expression.
+// Built-in candidates for a class with a conversion to a pointer are not considered yet.
+Ex Sema::subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_) {
+  const u32 begin = base.begin;
+  if (!base.ok() || !std::ranges::all_of(args, &Ex::ok)) return {NodeId::none, begin, end};
+  if (dependent(base) || any_dependent(args)) {
+    std::vector<Ex> operands{base};
+    operands.insert(operands.end(), args.begin(), args.end());
+    return dependent_node(operands, begin, end, std::nullopt, ValueCategory::lvalue);
+  }
+  if (types().is_class(base.type())) {
+    const EntityId c = types().class_of(base.type());
+    if (!require_complete(base.type(), at_)) return {NodeId::none, begin, end};
+    const NameId op = ins().names.intern("operator[]");
+    if (const auto found = find_member(c, op); found && found->member && found->member->is_function) {
+      if (found->ambiguous) {
+        diag(at_, Diag::ambiguous_member, op, Types::unqualified(base.type()));
+        return {NodeId::none, begin, end};
+      }
+      Ex object = base;
+      // As for `operator()`: a base's non-static operator is called on that base subobject.
+      if (found->owner != c && !std::ranges::all_of(member_functions(found->owner, op), &MemberDeclRec::is_static)) {
+        if (!object.glvalue()) object = materialize(object, object.type(), false);
+        object = to_base(object, found->owner, at_);
+        if (!object.ok()) return {NodeId::none, begin, end};
+      }
+      Ex bound = bound_member(found->owner, op, object, false, begin, base.end, at_, c);
+      return member_call(bound, std::move(args), end, at_);
+    }
+  }
+  if (std::ranges::any_of(args, [&](const Ex& a) { return is_braced(a); })) {
+    diag(at_, Diag::braced_subscript);
+    return {NodeId::none, begin, end};
+  }
+  if (args.size() > 1 && compatibility() == ast::Compatibility::gcc) {
+    diag(args[1].begin - 1, Diag::comma_subscript);
+    Ex index = args.front();
+    for (const Ex& next : std::span(args).subspan(1)) {
+      index = binary(BinOp::comma, index, next, next.begin - 1);  // the comma before `next`
+      if (!index.ok()) return {NodeId::none, begin, end};
+    }
+    args.assign(1, index);
+  }
+  if (args.size() != 1) {
+    diag(at_, Diag::subscript_arguments, base.type(), u64(args.size()));
+    return {NodeId::none, begin, end};
+  }
+  return subscript(base, args.front(), end, at_);
+}
+
 }  // namespace ycxx::sema

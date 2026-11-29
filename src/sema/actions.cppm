@@ -7861,7 +7861,11 @@ public:
     return e;
   }
 
-  // [expr.sub]: `E1[E2]` is `*(E1 + E2)`. The α subset takes the pointer on the left only.
+  // [expr.sub], [over.sub]: `E1[E2...]` as written. A class object's `operator[]` takes the
+  // expression-list as its arguments; the built-in operator takes one initializer-clause.
+  Ex subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_);
+
+  // [expr.sub]: the built-in `E1[E2]` is `*(E1 + E2)`. The α subset takes the pointer on the left only.
   Ex subscript(Ex base, Ex index, u32 end, u32 at_) {
     u32 begin = base.begin;
     if (!base.ok() || !index.ok()) return {NodeId::none, begin, end};
