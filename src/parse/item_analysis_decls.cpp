@@ -3152,6 +3152,18 @@ auto ItemAnalysis::friend_declaration() -> void {
   }
   parse::Declarator d = ps_.declarator(spec.type, false);
   if (!d.ok || !d.named) return bad();
+  // A friend function definition's trailing requires-clause ([dcl.decl.general]/4), with its
+  // parameters in scope. A friend function template's is part of its associated constraints
+  // ([temp.constr.decl]/3); a non-template friend's, in a class template, is read as a member's
+  // is, so each specialization's has its arguments substituted ([temp.friend]/9). A friend that
+  // is not templated cannot have one ([dcl.decl.general]/4).
+  if (definition && types.is_function(d.type) && ps_.is(Tk::kw_requires)) {
+    if (friend_template) {
+      trailing_requires_clause(d.params);
+    } else if (!member_requires_clause(d.params, std::nullopt, p_->items().items[it_->parent].template_depth != 0)) {
+      return bad();
+    }
+  }
   // [dcl.attr.annotation]: a non-defining friend declaration cannot have an annotation.
   if (!definition && !d.annotations.empty()) {
     s_.diag(d.annotations.front().offset, Diag::attributes_not_allowed);

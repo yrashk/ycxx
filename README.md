@@ -726,7 +726,8 @@ written default member initializer are value-initialized.
   (`public`, `protected`, `private`) and friend functions and classes. Unqualified friend
   definitions in namespace-scope classes and class templates, and friend function templates
   defined there, are found by argument-dependent lookup or through a matching namespace
-  declaration. A class or class template can befriend a class template
+  declaration. Those a class template defines can have a trailing requires-clause, which overload
+  resolution checks for each specialization. A class or class template can befriend a class template
   (`template <class U> friend class X;`), granting access to all its specializations, and a
   class template can befriend classes, including ones that depend on its arguments.
   [#259](https://github.com/yrashk/ycxx/issues/259)

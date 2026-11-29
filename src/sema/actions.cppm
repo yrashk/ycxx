@@ -6161,9 +6161,12 @@ public:
     return true;
   }
   // A non-template function's trailing requires-clause: a class member's as its class records it,
-  // with a specialization's arguments substituted; otherwise as declared.
+  // with a specialization's arguments substituted; otherwise (a namespace function, such as a
+  // class template's friend, [temp.friend]/9) as declared.
   ConstId trailing_constraints(const ast::DeclSema& d) {
     if (d.constraints == ConstId::none || d.entity == EntityId::none) return d.constraints;
+    const EntityRec* scope = w_->entities.find(w_->entities.rec(d.entity).scope);
+    if (!scope || scope->kind != EntityKind::class_) return d.constraints;
     if (const ClassRec* cr = class_rec(w_->entities.rec(d.entity).scope))
       for (const MemberDeclRec& m : cr->members)
         if (m.entity == d.entity) return m.ineligible ? unsatisfiable_constraint() : m.constraints;

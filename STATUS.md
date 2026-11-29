@@ -3340,8 +3340,13 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   and parameters ([special]/6). They stay user-declared and suppress implicit declarations, but are
   no candidates, are never defined and do not count for the class's triviality or POD layout. Of the
   prospective destructors one is selected ([class.dtor]/4); none or several is an error.
-- Not yet: constrained friends are
-  [#1180](https://github.com/yrashk/ycxx/issues/1180); type-trait built-ins on class template
+- A friend function a class template defines may have a trailing requires-clause
+  ([temp.friend]/9): a non-template friend's is read as a member's is and has each
+  specialization's arguments substituted, a friend function template's is part of its associated
+  constraints. Overload resolution checks them and prefers the more constrained friend (#1180).
+  Their symbols are not yet Clang's member-like `F` form
+  ([#1749](https://github.com/yrashk/ycxx/issues/1749)).
+- Not yet: type-trait built-ins on class template
   specializations are [#218](https://github.com/yrashk/ycxx/issues/218); a qualified call of an
   overloaded static member also instantiates the overloads it did not select
   ([#1461](https://github.com/yrashk/ycxx/issues/1461)); a non-static member in `sizeof` in a clause
@@ -3426,8 +3431,7 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
 - C-linkage friend definitions, defaults on friend declarations, non-defining friend functions in
   class templates, private member operator wording, and elaborated types in member parameters
   remain under [#259](https://github.com/yrashk/ycxx/issues/259). Non-defining
-  friend function templates are [#1179](https://github.com/yrashk/ycxx/issues/1179), friends with a
-  trailing requires-clause in class templates [#1180](https://github.com/yrashk/ycxx/issues/1180)
+  friend function templates are [#1179](https://github.com/yrashk/ycxx/issues/1179)
   and deleted friends of class templates and friend function templates [#1181](https://github.com/yrashk/ycxx/issues/1181).
   Both targets coalesce these inline friend definitions across objects (#422, [#124](https://github.com/yrashk/ycxx/issues/124)).
 - Both ELF and Mach-O coalesce eligible nonthrowing, nonvirtual in-class destructor definitions

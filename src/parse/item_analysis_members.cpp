@@ -71,6 +71,14 @@ auto ItemAnalysis::templated_friend(const DeclSpec& spec, const parse::Declarato
   }
   const bool internal = Program::unnamed(p_->ns_of(k_));
   ast::DeclSema sem = class_decl(EntityId::none, true);
+  // [temp.friend]/9: in a specialization, a constrained friend does not declare the same function
+  // as any declaration in another scope, so each specialization's is its own entity. (For a
+  // friend template this holds only when its constraints name the class template's parameters;
+  // one whose constraints do not, defined by two specializations, is not diagnosed, as an
+  // unconstrained one is not.)
+  const auto own_constraints = [&](sema::Fp128 fp) {
+    return inst_ && sem.constraints != ConstId::none ? ast::mix(fp, u64(std::to_underlying(inst_->spec))) : fp;
+  };
   sem.kind = ast::DeclKind::function;
   sem.type = d.type;
   sem.has_written_noexcept = d.has_noexcept;
@@ -92,15 +100,23 @@ auto ItemAnalysis::templated_friend(const DeclSpec& spec, const parse::Declarato
     e.head = head_fp(s_.template_scopes.back());
     sem.constraints = associated_constraints();
     sem.head_constraint = head_constraint_;
-    e.constraints = constraints_fp_;
+    sem.trailing_constraint = trailing_constraint_;
+    e.constraints = own_constraints(constraints_fp_);
     sem.entity = s_.world().entities.entity(e);
   } else {
-    sem.entity = s_.world().entities.entity(
-        {sema::EntityKind::function, d.name, d.type, LangLinkage::cxx, sem.linkage, {}, ns_entity()});
+    // Its trailing requires-clause is part of its identity ([basic.scope.scope]/4) and of its
+    // viability ([over.match.viable]/3).
+    sema::EntityRec e{sema::EntityKind::function, d.name, d.type, LangLinkage::cxx, sem.linkage, {}, ns_entity()};
+    sem.constraints = trailing_requires_;
+    sem.trailing_constraint = trailing_constraint_;
+    e.constraints = own_constraints(member_constraints_fp());
+    sem.entity = s_.world().entities.entity(e);
   }
   // A dependent noexcept-specifier is evaluated for each specialization when it is needed
-  // ([except.spec]/13), in the specialization's scope.
-  if (d.noexcept_tokens) p_->member_exceptions_.emplace(sem.entity, Program::MemberException{k_, d.noexcept_tokens});
+  // ([except.spec]/13), in the specialization's scope. A bare `noexcept`, which the templated
+  // declarator leaves out of the function type, is recorded without tokens: non-throwing.
+  if (d.noexcept_tokens || (d.has_noexcept && !d.noexcept_condition))
+    p_->member_exceptions_.emplace(sem.entity, Program::MemberException{k_, d.noexcept_tokens});
   // A function the namespace defined already is redefined ([basic.def.odr]/1); two
   // specializations defining one function are `instantiate_class`'s to report.
   if (inst_ && !own_head) {
