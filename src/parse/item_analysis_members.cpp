@@ -1578,14 +1578,26 @@ auto ItemAnalysis::member_declared(NameId n, std::optional<QualType> function, b
     if (!templ) return e.constraints == member_constraints_fp();
     return e.head == head_fp(s_.template_scopes.back()) && e.constraints == constraints_fp_;
   };
+  // The members of an earlier anonymous union are declared in the class's scope too ([class.union.anon]/1).
+  const auto in_union = [&](this const auto& self, QualType t) -> bool {
+    const sema::ClassRec* u = s_.types().is_class(t) ? p_->classes().find(s_.types().class_of(t)) : nullptr;
+    if (!u || !u->union_) return false;
+    return std::ranges::any_of(u->fields, [&](const sema::FieldRec& f) {
+      return f.name == n || (s_.ins().names.spelling(f.name).empty() && f.bit_width == 0 && self(f.type));
+    });
+  };
+  const auto injects = [&](const ast::DeclSema& d) {
+    return d.kind == ast::DeclKind::data_member && d.entity != EntityId::none && d.bit_width == 0 &&
+           s_.ins().names.spelling(p_->world().entities.rec(d.entity).name).empty() && in_union(d.type);
+  };
   for (const auto& o : s_.own)
-    if (o.name == n && clash(o.sema)) return true;
+    if ((o.name == n && clash(o.sema)) || injects(o.sema)) return true;
   for (u32 m : p_->items().items[it_->parent].members) {
     if (m == k_) break;
     const ast::ItemSema& ms = earlier(m);
     for (const ast::DeclSema& d : p_->world().ins.seqs.elements(ms.decls))
-      if (d.entity != EntityId::none && d.kind != ast::DeclKind::class_ && p_->world().entities.rec(d.entity).name == n &&
-          !p_->scoped_enumerator(d) && clash(d))
+      if ((d.entity != EntityId::none && d.kind != ast::DeclKind::class_ && p_->world().entities.rec(d.entity).name == n &&
+           !p_->scoped_enumerator(d) && clash(d)) || injects(d))
         return true;
   }
   return false;
@@ -2911,13 +2923,26 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
     ps_.bump();
     u32 field = 0;
     while (field < rec.fields.size() && rec.fields[field].name != n) ++field;
+    // A variant member of an anonymous union of the class ([class.base.init]/2).
+    std::optional<u32> variant;
+    for (u32 j = 0; field == rec.fields.size() && j < rec.fields.size(); ++j) {
+      if (!s_.anonymous_union_field(rec.fields[j])) continue;
+      const sema::ClassRec& u = p_->classes_.rec(s_.types().class_of(rec.fields[j].type));
+      for (u32 k = 0; k < u.fields.size(); ++k)
+        if (u.fields[k].name == n) {
+          field = j;
+          variant = k;
+        }
+    }
     std::optional<QualType> type;
     std::optional<QualType> named;
     auto destination = sema::ConstructorDestination::object;
     // A dependent mem-initializer-id, such as a base that is a template parameter or a pack's
     // element ([temp.dep.type]), names its base only in an instantiation, which checks it.
     bool dependent_target = false;
-    if (field < rec.fields.size()) {
+    if (variant) {
+      type = p_->classes_.rec(s_.types().class_of(rec.fields[field].type)).fields[*variant].type;
+    } else if (field < rec.fields.size()) {
       type = rec.fields[field].type;
     } else {
       // [class.base.init]/2: a direct base or the constructor's class, ignoring parameters.
@@ -3008,7 +3033,13 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
       return true;
     }
     if (delegates) r.delegation = init;
-    else {
+    else if (variant) {
+      // [class.base.init]/5: at most one variant member of a union is initialized.
+      if (const auto prior = r.variants.find(field); prior != r.variants.end())
+        prior->second.first == *variant ? s_.diag(at, Diag::redeclared_member, n)  // [class.base.init]/3
+                                        : s_.diag(at, Diag::too_many_initializers, rec.fields[field].type);
+      r.variants[field] = {*variant, init};
+    } else {
       if (r.subobjects.contains(field)) s_.diag(at, Diag::redeclared_member, n);  // [class.base.init]/3
       r.subobjects[field] = init;
     }
@@ -3109,6 +3140,14 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
   for (u32 i = 0; i < rec.fields.size(); ++i) {
     const sema::FieldRec& f = rec.fields[i];
     Ex init;
+    if (auto v = inits.variants.find(i); v != inits.variants.end()) {
+      // The variant member its mem-initializer names, in the anonymous union `f` ([class.union.anon]).
+      const Ex& value = v->second.second;
+      if (!value.ok()) continue;
+      const sema::FieldRec& member = p_->classes_.rec(s_.types().class_of(f.type)).fields[v->second.first];
+      stmts.push_back({s_.node(ast::MemberInit{i, member.type, {value.id, 0}, v->second.first}, 0, 0).id, 0});
+      continue;
+    }
     if (auto it = inits.subobjects.find(i); it != inits.subobjects.end()) init = it->second;
     else if (rec.union_ && (!inits.subobjects.empty() || !f.dmi)) continue;
     // The early scalar value may have been folded before all class members were visible.

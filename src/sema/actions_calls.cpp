@@ -434,6 +434,17 @@ auto Sema::accessible(EntityId c, ast::Access a, EntityId naming) -> bool {
 auto Sema::direct_member(EntityId c, const ClassRec& cr, NameId name) -> std::optional<Found> {
   for (u32 i = 0; i < cr.fields.size(); ++i)
     if (cr.fields[i].name == name) return Found{&cr.fields[i], i, nullptr, c};
+  // The members of an anonymous union are found as the enclosing class's ([class.union.anon]/1).
+  for (u32 i = 0; i < cr.fields.size(); ++i) {
+    if (!anonymous_union_field(cr.fields[i])) continue;
+    const EntityId u = types().class_of(cr.fields[i].type);
+    auto inner = direct_member(u, *class_rec(u), name);
+    if (!inner || !inner->field) continue;
+    Found r{inner->field, inner->index, nullptr, c};
+    r.anonymous.push_back({&cr.fields[i], i});
+    for (const Found::Hop& hop : inner->anonymous) r.anonymous.push_back(hop);
+    return r;
+  }
   for (const MemberDeclRec& m : cr.members) {
     if (m.name != name || m.is_ctor || m.is_dtor) continue;
     // The synthetic invoker remains available to the checked lambda conversion.
@@ -457,6 +468,19 @@ auto Sema::direct_member(EntityId c, const ClassRec& cr, NameId name) -> std::op
   for (const NestedType& alias : cr.alias_templates)
     if (alias.name == name) return Found{.owner = c, .nested_type = alias.entity};
   return std::nullopt;
+}
+
+auto Sema::anonymous_member_object(Ex object, bool arrow, const Found& found, u32 begin) -> Ex {
+  for (const Found::Hop& hop : found.anonymous) {
+    if (!object.ok()) return object;
+    const QualType ct = arrow ? types().pointee(object.type()) : object.type();
+    const QualType t = field_access_type(*hop.field, ct);
+    const ValueCategory cat = arrow || object.cat() == ValueCategory::lvalue ? ValueCategory::lvalue : ValueCategory::xvalue;
+    ExprInfo info{t, cat, 0};
+    object = node(ast::Member{info, hop.field->entity, hop.index, arrow ? 1u : 0u, 0u, at(object, begin)}, begin, object.end, info);
+    arrow = false;
+  }
+  return object;
 }
 
 auto Sema::qualified_class_prefix_value(EntityId cls, NameId name, u32 begin, u32 end) -> std::optional<Ex> {

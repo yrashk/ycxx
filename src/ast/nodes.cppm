@@ -591,6 +591,9 @@ struct MemberInit {
   u32 field;
   QualType type;  // the member's declared type
   Child init;
+  // A variant member of the anonymous union `field` holds ([class.union.anon]): its index in
+  // that union, which this initializes, with `type` its type; ~0u for `field` itself.
+  u32 variant = ~0u;
 };
 
 // A delegating constructor initializes the same complete object before its body ([class.base.init]).

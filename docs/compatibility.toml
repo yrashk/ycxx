@@ -2036,3 +2036,20 @@ probe = '''
 char* p = new char[(1ULL << 63) - 1];
 '''
 evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "anonymous-union-nested-unnamed-type"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.union.anon]/1 at the draft pin, #1747"
+prior = "Anonymous union members of classes were rejected as unsupported."
+spec = "Reject a type declared within an anonymous union, including an unnamed union or class, as the draft's nested-type rule requires."
+gcc = "Accept an unnamed union or class declared within an anonymous union, whose members are named as the enclosing class's; reject a named class or enumeration."
+clang = "Same as gcc: Clang accepts the unnamed form as an extension (`-Wnested-anon-types`, an error only with `-pedantic-errors`) and rejects a named type."
+gcc_observed = "GCC 16.2.0 accepts `struct S { union { union { int a; }; int b; }; };` even with `-pedantic-errors`, and rejects `struct S { union { struct N { int z; } n; int q; }; };` (an anonymous union may only have public non-static data members)."
+clang_observed = "Apple clang 21 on arm64 Darwin accepts the unnamed form, reports `anonymous types declared in an anonymous union are an extension` under `-pedantic-errors`, and rejects the named form with `types cannot be declared in an anonymous union`. Upstream Clang 23 was not available on the probing host; CI's oracle runs tests/own/unions/anonymous-nested-type.reject.cpp."
+probe = '''
+struct S { union { union { int a; }; int b; }; };
+int main() { S s; s.a = 1; return s.a - 1; }
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/unions/anonymous-nested-type.reject.cpp"]

@@ -44,6 +44,8 @@ enum class Diag : std::uint32_t {
   asm_label_string [[=message{Severity::error, "an asm label is an ordinary string literal"}]],
   sizeof_incomplete [[=message{Severity::error, "the size of '{0:t}', which is incomplete or a function type"}]],
   union_reference [[=message{Severity::error, "a union cannot have a reference member '{0:n}'"}]],
+  anonymous_union_access [[=message{Severity::error, "member '{0:n}' of an anonymous union is not public"}]],
+  anonymous_union_type [[=message{Severity::error, "a type cannot be declared in an anonymous union"}]],
   union_constructor_unwind [[=message{Severity::error, "potentially throwing union construction with a nontrivial member requires unsupported exception cleanup"}]],
   function_definition_in_block [[=message{Severity::error, "a function cannot be defined in a block (is a '}' missing?)"}]],
   extraneous_brace [[=message{Severity::error, "a '}' that closes nothing"}]],

@@ -1994,7 +1994,9 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
   if (found->member && found->member->is_function)
     return bound_member(c, name, object, arrow, begin, end, name_at, naming, qualifier.has_value(),
                         /*explicit_receiver=*/true);
-  if (!check_access(c, found->member ? found->member->entity : found->field->entity, name, name_at, naming)) return fail;
+  const EntityId accessed = found->member ? found->member->entity
+                            : found->anonymous.empty() ? found->field->entity : found->anonymous.front().field->entity;
+  if (!check_access(c, accessed, name, name_at, naming)) return fail;
   if (found->member) {
     // A static data member: the object expression is evaluated, then discarded ([expr.ref]).
     const MemberDeclRec& m = *found->member;
@@ -2009,6 +2011,16 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
   }
   u32 index = found->index;
   const FieldRec& f = *found->field;
+  if (!found->anonymous.empty()) {  // through the anonymous unions that hold it
+    if (parameter) {
+      diag(name_at, Diag::not_supported, lex::Tk::kw_union);  // a template parameter object's variant member
+      return fail;
+    }
+    object = anonymous_member_object(object, arrow, *found, begin);
+    if (!object.ok()) return fail;
+    arrow = false;
+    ct = object.type();
+  }
   if (unevaluated == 0 && !(checking_virtual_body && c == current_class) &&
       !(has_peer_virtual_layout(ct) && (arrow || peer_object_lvalue(object))) &&
       !(has_peer_automatic_layout(ct) && default_constructed_peer_object(object)) &&
