@@ -109,6 +109,8 @@ struct Entity {
   ast::WrittenConstraint template_head_constraint{}, template_trailing_constraint{};
   // A non-template member function's trailing requires-clause, which its name encodes (#1417).
   ast::WrittenConstraint trailing_constraint{};
+  // A member function with an explicit object parameter ([dcl.fct]/6), whose name says so (`H`).
+  bool explicit_object = false;
   // A GNU asm label: the symbol exactly as written (docs/EXTENSIONS.md); empty if none.
   std::string asm_label{};
   std::optional<ast::Loc> asm_label_at{};
@@ -3008,7 +3010,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   // The declarations that own closure types, by entity (docs/design/closures.md).
   auto spec_of = [](const Entity& e) {
     return TemplateSpec{e.template_type.value_or(e.type), e.template_args, e.template_params, e.template_same_heads,
-                        e.template_head_constraint, e.template_trailing_constraint, e.generic_invoker_head};
+                        e.template_head_constraint, e.template_trailing_constraint, e.generic_invoker_head,
+                        e.explicit_object};
   };
   const FunctionNames function_names = [&](EntityId id) -> std::optional<FunctionName> {
     auto found = by_id.find(ir::raw(id));
@@ -3026,7 +3029,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       return std::nullopt;
     return FunctionName{
         {fn.name, fn.type, fn.scope, false, fn.template_type ? std::optional(spec_of(fn)) : std::nullopt,
-         false, false, fn.trailing_constraint},
+         false, false, fn.trailing_constraint, fn.explicit_object},
         fn.lang};
   };
   const ObjectNames object_names = [&](EntityId id) -> std::optional<ObjectName> {
@@ -3076,7 +3079,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         const Entity& fe = *f->second;
         std::string fname = fe.special == Special::constructor ? "C1" : fe.special == Special::destructor ? "D1" : fe.name;
         n.local = std::make_shared<const LocalFunction>(LocalFunction{
-            fname, fe.type, fe.scope, fe.special != Special::none, fe.template_type ? std::optional(spec_of(fe)) : std::nullopt});
+            fname, fe.type, fe.scope, fe.special != Special::none, fe.template_type ? std::optional(spec_of(fe)) : std::nullopt,
+            false, false, {}, fe.explicit_object});
       }
     } else if (r.kind == sema::EntityKind::class_ && n.name.empty() && !n.unnamed_type_ordinal &&
                (r.scope != EntityId::none || written != written_closure_numbers.end() || r.lambda_signature != Fp128{})) {
@@ -3111,7 +3115,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
           n.local = std::make_shared<const LocalFunction>(LocalFunction{
               fname, fe.type, fe.scope, fe.special != Special::none,
               fe.template_type ? std::optional(spec_of(fe)) : std::nullopt, internal_name, c_name,
-              fe.trailing_constraint});
+              fe.trailing_constraint, fe.explicit_object});
         } else {
           n.closure_variable = fe.id;
         }
@@ -3212,7 +3216,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     const auto encode = [&](std::string_view name) {
       return symbol_name(in, name, e.type, e.is_function, e.lang, names, e.scope, e.special != Special::none,
                          e.template_type ? &spec : nullptr, !target_is_linux, function_names, object_names, compatibility, target,
-                         e.trailing_constraint);
+                         e.trailing_constraint, e.explicit_object);
     };
     auto name = encode(entry);
     if (!name) {

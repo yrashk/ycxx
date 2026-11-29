@@ -242,8 +242,8 @@ through concept-ids, variable template-ids and conditionals over them, as in `st
 ([#1779](https://github.com/yrashk/ycxx/issues/1779)). Function-template bodies can defer supported dependent operands to
 instantiation, and a function template whose signature holds a dependent variable-template-id
 or its negation compiles to an object ([#773](https://github.com/yrashk/ycxx/issues/773)). C++26
-pack-index-specifiers `T...[I]` select a type from a pack ([#297](https://github.com/yrashk/ycxx/issues/297);
-the expression form `t...[I]` is not done yet). Concrete constant template arguments can use braced conversions such as
+pack indexing selects an element of a pack: a type with `T...[I]`, and a function parameter or a
+non-type template argument with `t...[I]`, also in `decltype` and in signatures ([#297](https://github.com/yrashk/ycxx/issues/297)). Concrete constant template arguments can use braced conversions such as
 `Tag<auto{7}>` and integer-literal-led parenthesized conversions such as `Tag<auto(7)>`.
 [#286](https://github.com/yrashk/ycxx/issues/286)
 
@@ -269,7 +269,9 @@ value category, and members defined outside the class keep their qualifier.
 [#311](https://github.com/yrashk/ycxx/issues/311)
 
 In a class template, and in a member defined outside it, a member of a nondependent base hides a
-template parameter of the same name. [#800](https://github.com/yrashk/ycxx/issues/800)
+template parameter of the same name. [#800](https://github.com/yrashk/ycxx/issues/800) An
+unqualified name of such a member, as in `load()` or `ex = 1`, uses the current object.
+[#1793](https://github.com/yrashk/ycxx/issues/1793)
 
 Inside a class template, its own name with template arguments names that specialization, as in
 the converting constructor `template <class U> A(const A<U>&)`, in parameter and return types and
@@ -591,6 +593,8 @@ They can hide an enum name in ordinary lookup while leaving it available as a qu
 [#731](https://github.com/yrashk/ycxx/issues/731)
 Qualified elaborated specifiers such as `enum Box::State` find the enum despite a same-name
 enumerator. [#761](https://github.com/yrashk/ycxx/issues/761)
+An unqualified `struct X` naming no visible class in a member's parameter type, such as a template
+argument, declares X in the enclosing namespace. [#1246](https://github.com/yrashk/ycxx/issues/1246)
 Initializers in a nested enumeration can use preceding enclosing class members by unqualified
 name. Earlier enumerators take precedence over enclosing class names within their enumeration.
 Unevaluated operands can name a preceding non-static data member without an object, including
@@ -773,6 +777,8 @@ written default member initializer are value-initialized.
   own overload set with a using-declaration, including from a dependent base
   (`template<class Fn> struct D : Fn { using Fn::operator(); };`). Its own functions with the same
   parameters hide the base's. [#1150](https://github.com/yrashk/ycxx/issues/1150)
+  A base-clause can name the class being defined (CRTP: `struct X : B<X>`, also in class
+  templates). [#1280](https://github.com/yrashk/ycxx/issues/1280)
 - virtual base classes, in classes and class templates with several bases: the Itanium layout,
   lookup and conversions through the shared subobject, so code can use objects of such classes
   that GCC or Clang constructed, such as libycxx's `std::cout`. Constructing them natively is not
@@ -1117,6 +1123,12 @@ addresses, typed nulls and same-class `.*` and `->*`. [#238](https://github.com/
 
 Ordinary non-template member functions in namespace-scope classes can use `&` and `&&`
 to distinguish lvalue and rvalue receivers. [#311](https://github.com/yrashk/ycxx/issues/311)
+
+Member functions and member function templates can take an explicit object parameter
+(`int get(this const S& self)`, `template <class Self> auto&& get(this Self&& self)`), called
+through `s.get()`, `p->get()` and operators, with `&S::get` an ordinary function pointer and
+Clang's and GCC's symbol names. Lambdas and overload sets that mix them with other members are not
+done yet. [#312](https://github.com/yrashk/ycxx/issues/312) · [#1791](https://github.com/yrashk/ycxx/issues/1791)
 
 **Virtual declarations.** Syntax checking accepts virtual members and inline definitions in
 ordinary root classes. Ordinary pure virtual declarations define abstract interfaces through a

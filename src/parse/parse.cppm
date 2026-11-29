@@ -3856,9 +3856,14 @@ public:
         q_.from = p_->namespace_path(s_.world().entities.rec(c).scope);
       }
     };
+    // In a member-declaration, such as in a parameter's template argument, it is the nearest
+    // enclosing namespace's class too ([dcl.type.elab]/3), unless it is a member class
+    // declaration `struct X;` or the class is local, whose nearest enclosing scope is a block.
+    // As at namespace scope, the name is not made visible to later items (#1421).
     ps_.declare_class = [this](NameId n, Tk key, u32 at) -> std::optional<QualType> {
-      if (p_->items().items[k_].parent != items::none &&
-          p_->items().items[p_->items().items[k_].parent].kind == ItemKind::class_def)
+      const auto& items = p_->items().items;
+      if (items[k_].parent != items::none && items[items[k_].parent].kind == ItemKind::class_def &&
+          (ps_.is(Tk::semi) || p_->local_class_item(k_) != items::none))
         return std::nullopt;
       EntityId e = introduce_namespace_class(n);
       record_class_key(e, key, at);  // an error leaves the earlier type available for recovery
@@ -4046,11 +4051,13 @@ private:
   // A member operator function ([over.oper.general]/7–10, [over.unary], [over.binary],
   // [over.assign]): not static except `()` and `[]` ([over.call], [over.sub]), and with the
   // operator's arity less the object.
-  bool member_operator_ok(const parse::Declarator& d, bool is_static) {
+  // An explicit object parameter counts as the object ([over.oper.general]/7).
+  bool member_operator_ok(const parse::Declarator& d, bool is_static, bool explicit_object = false) {
+    const std::size_t written = d.params.size() - (explicit_object ? 1 : 0);
     std::string_view n = p_->world().ins.names.spelling(d.name);
     if (n == lex::conversion_function_name) {
       if (is_static) s_.diag(d.name_at, Diag::conversion_static);
-      else if (!d.params.empty() || d.variadic) s_.diag(d.name_at, Diag::conversion_parameters);
+      else if (written != 0 || d.variadic) s_.diag(d.name_at, Diag::conversion_parameters);
       else return true;
       return false;
     }
@@ -4061,7 +4068,7 @@ private:
       s_.diag(d.name_at, Diag::operator_static, d.name);
       return false;
     }
-    std::size_t count = d.params.size();
+    std::size_t count = written;
     bool ok = op == "->"                                  ? count == 0
               : op == "~" || op == "!"                    ? count == 0
               : op == "+" || op == "-" || op == "*" || op == "&" || op == "++" || op == "--" ? count <= 1
@@ -4539,9 +4546,11 @@ private:
 
   // A member class's definition: in its class (`owner`, [class.nest]), or, with `owner` none,
   // after a qualified class-head-name at namespace scope ([class.pre]/3). The declarators after
-  // its braces are members of `owner`, or namespace-scope declarations.
+  // its braces are members of `owner`, or namespace-scope declarations. `read_bases` reads its
+  // base-clause into `bases` once its name is declared.
   void member_class_definition(Tk key, NameId name, u32 name_at, EntityId entity, EntityId owner, bool is_final,
-                               std::vector<sema::BaseRec>& bases, std::vector<ast::AnnotationSema>& annotations,
+                               std::vector<sema::BaseRec>& bases, std::function_ref<bool()> read_bases,
+                               std::vector<ast::AnnotationSema>& annotations,
                                std::vector<ast::AnnotationSema>& leading_annotations, u32 at, bool td);
 
   // An unnamed nested class or union with a declarator (or an anonymous union) in a class
@@ -5466,6 +5475,7 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
         statics.back().is_final = d.is_final;
         statics.back().is_pure = d.is_pure;
         statics.back().is_consteval = (d.flags & sema::decl_flag::consteval_) != 0;
+        statics.back().explicit_object = d.explicit_object;
         if (!(d.flags & sema::decl_flag::template_)) statics.back().constraints = d.constraints;
         statics.back().constrained = d.constraint != NodeId::none || d.constraints != ast::ConstId::none;
         if (auto overridden = overridden_virtuals_.find(d.entity); overridden != overridden_virtuals_.end())
