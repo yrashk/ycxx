@@ -41,3 +41,17 @@ struct OutDtorMismatch {
 };
 OutDtorMismatch::~OutDtorMismatch() noexcept {}  //! error
 
+struct OutDtorOmittedMismatch {
+  ~OutDtorOmittedMismatch() noexcept(ok);
+  static constexpr bool ok = false;
+};
+OutDtorOmittedMismatch::~OutDtorOmittedMismatch() {}  //! error
+
+struct ThrowingBase { ~ThrowingBase() noexcept(false) {} };
+struct OutDtorOmittedBaseMismatch : ThrowingBase {
+  ~OutDtorOmittedBaseMismatch() noexcept(ok);
+  static constexpr bool ok = true;
+};
+OutDtorOmittedBaseMismatch::~OutDtorOmittedBaseMismatch() {}  //! error
+
+
