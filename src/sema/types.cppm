@@ -859,7 +859,7 @@ struct BaseRec {
   EntityId cls = EntityId::none;
   ast::Access access = ast::Access::public_;
   bool dependent_in_pattern = false;
-  // Named by a virtual base-specifier ([class.mi]). The base-clause parser admits none yet (#310).
+  // Named by a virtual base-specifier ([class.mi]).
   bool virtual_ = false;
 };
 
@@ -891,6 +891,24 @@ struct DynamicClass {
       if (slots[i].function == function && slots[i].kind == kind) return i;
     return std::nullopt;
   }
+};
+
+// The Itanium C++ ABI §2.4 layout of a class with virtual bases (#310): its own vptr at offset
+// zero unless its first nonvirtual dynamic base is primary and shares it; its nonvirtual bases,
+// the primary first; then its virtual bases, direct and indirect, in inheritance graph order.
+// A nearly empty virtual base that would be primary is not supported yet.
+struct VirtualBaseLayout {
+  bool vptr = false;
+  std::vector<u32> nonvirtual;          // indices into `ClassRec::bases`, in allocation order
+  std::vector<EntityId> virtual_bases;  // in inheritance graph order
+  // Its tables' vbase offsets ([Itanium §2.5.2]): the primary base's first, then its other
+  // virtual bases in inheritance graph order. Entry i is i + 3 words before the address point.
+  std::vector<EntityId> vbase_offsets;
+  std::optional<u32> vbase_index(EntityId base) const {
+    const auto at = std::ranges::find(vbase_offsets, base);
+    return at == vbase_offsets.end() ? std::nullopt : std::optional(u32(at - vbase_offsets.begin()));
+  }
+  bool operator==(const VirtualBaseLayout&) const = default;
 };
 
 // Eligibility and triviality for [class.prop] and [special]. An absent or deleted operation is
@@ -939,6 +957,8 @@ struct ClassRec {
   EntityId peer_automatic_primary_base = EntityId::none;
   // A polymorphic class outside the peer profiles above, with its own table and constructors.
   std::optional<DynamicClass> dynamic;
+  // A class with virtual bases, direct or indirect, whose layout is supported (#310).
+  std::optional<VirtualBaseLayout> vbase_layout;
   // The implicitly defined default constructor of a dynamic class without user-declared ones.
   EntityId implicit_default_ctor = EntityId::none;
   std::vector<FieldRec> fields;        // in declaration order
@@ -1183,8 +1203,8 @@ public:
         entry->second.standard_layout = false;
         return entry->second;
       };
-      // BaseRec contains only nonvirtual edges. The base-clause parser rejects virtual bases.
-      if (record->polymorphic) return reject();
+      // No virtual functions and no virtual base classes ([class.prop]/3).
+      if (record->polymorphic || std::ranges::any_of(record->bases, &BaseRec::virtual_)) return reject();
 
       Facts facts;
       bool proved = true;

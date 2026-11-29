@@ -676,6 +676,27 @@ class Gen {
     stmt(child(handler_at, handler.body));
   }
 
+  // A virtual base subobject of `*object` ([class.mi]), at the offset its vbase offset entry
+  // holds: entry `index` is `index + 3` words before the address point that the vptr at offset
+  // zero of `*object` holds (Itanium C++ ABI §2.5.2). `to` is a pointer to the base.
+  ValueId virtual_base_address(At a, ValueId object, ast::QualType to, std::uint32_t index) {
+    if constexpr (F::evaluating_constants) unsupported(a, "through a virtual base in constant evaluation");
+    if (fn_.thunk) unsupported(a, "through a virtual base in constant evaluation");
+    const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const auto diff = facts_.ptrdiff_type();
+    const auto entry_type = facts_.pointer_to(diff);
+    const auto vptr_type = facts_.pointer_to(entry_type);
+    const ValueId vptr = pure(ir::Op::ptr_cast, vptr_type, {object}, {word(ty(vptr_type))});
+    const ValueId table = load({vptr, entry_type});
+    const ValueId at = int_constant(diff, -std::int64_t(index) - 3);
+    const ValueId entry = pure(ir::Op::ptr_add, entry_type, {table, at}, {word(ty(diff))});
+    const ValueId offset = load({entry, diff});
+    const auto bytes_type = facts_.pointer_to(byte);
+    const ValueId bytes = pure(ir::Op::ptr_cast, bytes_type, {object}, {word(ty(bytes_type))});
+    const ValueId moved = pure(ir::Op::ptr_add, bytes_type, {bytes, offset}, {word(ty(byte))});
+    return pure(ir::Op::ptr_cast, to, {moved}, {word(ty(to))});
+  }
+
   // Itanium ABI §2.5.2: offset-to-top and RTTI precede the table's address point, which the
   // vptr at offset zero of `*this` holds.
   void install_vptr(ast::EntityId table_entity) {
@@ -2321,9 +2342,20 @@ class Gen {
         // subobject's address, a null pointer to a null pointer.
         ValueId v = rvalue(from);
         ast::QualType b = facts_.pointee(t);
+        ast::QualType ft = info(from).type;
+        if (const auto index = facts_.virtual_base_index(facts_.class_entity(facts_.pointee(ft)), c.function)) {
+          // Only a non-null pointer has a table to read the virtual base's offset from.
+          ValueId null = pure(ir::Op::ptr_cmp, facts_.bool_type(), {v, constant(ft, facts_.null_constant(ft))},
+                              {std::to_underlying(ir::Pred::eq)});
+          ir::BlockId nonnull = new_block(), join = new_block({t});
+          cond_br(null, edge(join, {constant(t, facts_.null_constant(t))}), edge(nonnull));
+          enter(nonnull);
+          br(join, {virtual_base_address(a, v, t, *index)});
+          enter(join);
+          return b_.param(join, 1);
+        }
         std::uint64_t path[] = {1, ir::encode({ir::Step::base, std::to_underlying(c.function)})};
         ValueId moved = pure(ir::Op::ptr_member, t, {v}, {word(ty(b)), path[0], path[1]});
-        ast::QualType ft = info(from).type;
         ValueId null = pure(ir::Op::ptr_cmp, ast::builtin(facts_.interners(), ast::Builtin::bool_), {v, constant(ft, facts_.null_constant(ft))},
                             {std::to_underlying(ir::Pred::eq)});
         return pure(ir::Op::select, t, {null, constant(t, facts_.null_constant(t)), moved});
@@ -2954,8 +2986,12 @@ class Gen {
     // subobject, named by the base class's entity.
     if (is<ast::ImplicitConversion>(a)) {
       const auto c = get<ast::ImplicitConversion>(a);
-      if (c.conversion == ast::ConversionKind::derived_to_base)
-        return subobject(lvalue(child(a, c.operand)), ir::Step::base, std::to_underlying(c.function), t);
+      if (c.conversion == ast::ConversionKind::derived_to_base) {
+        Place p = lvalue(child(a, c.operand));
+        if (const auto index = facts_.virtual_base_index(facts_.class_entity(p.type), c.function))
+          return {virtual_base_address(a, p.ptr, facts_.pointer_to(t), *index), t};
+        return subobject(p, ir::Step::base, std::to_underlying(c.function), t);
+      }
       if (c.conversion == ast::ConversionKind::base_to_derived)
         return {derived_address(a, t, /*pointer=*/false), t};
       if (c.conversion == ast::ConversionKind::reinterpret) {

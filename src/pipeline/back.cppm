@@ -214,6 +214,7 @@ struct ClassShape {
   sema::PeerVirtualLayout peer_virtual_layout = sema::PeerVirtualLayout::none;
   EntityId peer_automatic_primary_base = EntityId::none;
   bool dynamic_root = false;  // a dynamic class whose own vptr is at offset zero (#309)
+  std::optional<sema::VirtualBaseLayout> vbase_layout{};  // a class with virtual bases (#310)
   std::vector<ast::NameId> field_names{};
   bool plain_ownership_record = false;
   EntityId ownership_destructor = EntityId::none;
@@ -271,6 +272,8 @@ struct TranslationUnit {
   bool front_failed = false;           // the front end reported errors: nothing to compile
   bool virtual_emission_blocked = false;
   std::optional<ast::Loc> virtual_declaration;
+  // The first constructor, destructor or virtual function of a class with virtual bases (#310).
+  std::optional<ast::Loc> virtual_base_emission;
   std::optional<ast::Loc> unsupported_typed_dynamic_cast;
   std::optional<ir::ThrowRuntime> throw_runtime;
   std::optional<ir::CatchAllRuntime> catch_runtime;
@@ -1112,8 +1115,20 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
     places.push_back(std::move(f));
   }
   const ast::Target* root = it->peer_virtual_layout == sema::PeerVirtualLayout::root || it->dynamic_root ? target_ : nullptr;
-  ast::RecordLayout r = ast::record_layout(bases, places, it->union_, it->pod, key, root,
-                                           it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_));
+  ast::RecordLayout r;
+  if (const auto& v = it->vbase_layout) {
+    std::vector<ast::Placed> virtuals;
+    for (EntityId b : v->virtual_bases) virtuals.push_back(placed(in.intern_type(ast::TClass{b})));
+    std::vector<std::int32_t> direct;
+    for (std::uint32_t i = 0; i < it->bases.size(); ++i)
+      direct.push_back(std::ranges::contains(v->nonvirtual, i)
+                           ? -1 : std::int32_t(std::ranges::find(v->virtual_bases, it->bases[i]) - v->virtual_bases.begin()));
+    r = ast::virtual_base_record_layout(bases, v->nonvirtual, virtuals, direct, places, key, v->vptr ? target_ : nullptr,
+                                        it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_));
+  } else {
+    r = ast::record_layout(bases, places, it->union_, it->pod, key, root,
+                           it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_));
+  }
   if (r.overflow) {
     overflowed_ = true;
     overflowed_classes_.insert(key);
@@ -1353,6 +1368,14 @@ class UnitFacts : public irgen::TypeFacts {
     bases_of = [&shapes, &index](EntityId c) {
       if (const ClassShape* s = class_shape(shapes, index, c)) return s->bases;
       return std::vector<EntityId>{};
+    };
+    virtual_base_index = [&shapes, &index](EntityId c, EntityId base) -> std::optional<std::uint32_t> {
+      const ClassShape* s = class_shape(shapes, index, c);
+      if (!s || !s->vbase_layout) return std::nullopt;
+      const auto direct = std::ranges::find(s->bases, base);
+      if (direct == s->bases.end() || std::ranges::contains(s->vbase_layout->nonvirtual, std::uint32_t(direct - s->bases.begin())))
+        return std::nullopt;
+      return s->vbase_layout->vbase_index(base);
     };
     bit_field_width = [&shapes, &index](EntityId c, std::uint32_t field) -> std::uint8_t {
       const ClassShape* s = class_shape(shapes, index, c);
@@ -2670,6 +2693,11 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   }
   if (tu.virtual_emission_blocked) {
     errors.push_back({tu.virtual_declaration, "native output for a translation unit with virtual member functions is not supported yet"});
+    co_return co_await locate_errors(cx, id, std::move(out));
+  }
+  if (tu.virtual_base_emission) {
+    errors.push_back({tu.virtual_base_emission,
+                      "native output for the constructors, destructors and virtual functions of a class with virtual bases is not supported yet"});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
   if (target_is_linux && tu.namespace_destruction) {

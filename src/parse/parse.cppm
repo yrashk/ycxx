@@ -1661,6 +1661,7 @@ public:
   EntityId peer_automatic_primary_base(u32 item, EntityId cls, const sema::ClassRec& rec,
                                        std::span<const ast::MemberRec> members);
   // The general single-inheritance layout of a polymorphic class outside the peer profiles (#309).
+  std::optional<sema::VirtualBaseLayout> virtual_base_layout(const sema::ClassRec& rec);
   std::optional<sema::DynamicClass> dynamic_class(u32 item, EntityId cls, const sema::ClassRec& rec,
                                                  std::span<const ast::MemberRec> members);
   // Its implicit default and copy constructors, which install the vptr ([class.cdtor]).
@@ -2054,7 +2055,7 @@ private:
   std::set<EntityId> replaying_default_members_;
   std::set<std::tuple<EntityId, ItemId, u32>> replaying_function_defaults_;
   std::map<u32, std::vector<sema::BaseRec>> class_bases_;  // by class entity
-  std::map<u32, ClassBasePattern> class_base_patterns_;  // by defining item
+  std::map<u32, std::vector<ClassBasePattern>> class_base_patterns_;  // by defining item, in declaration order
   struct AliasCallPattern { u32 item, begin, end; sema::AliasCallPattern call; };
   std::map<EntityId, AliasCallPattern> alias_call_patterns_;
   std::set<std::pair<u32, u32>> dependent_type_trait_operands_;  // source item and token offset
@@ -3742,7 +3743,7 @@ std::optional<LangLinkage> linkage_named(const pp::Region& r, u32 tok) {
 }
 
 // A direct base must be a complete non-union class ([class.derived], [class.union.general]).
-std::optional<EntityId> complete_base_class(sema::Sema& s, QualType type, u32 at, bool allow_polymorphic = false) {
+std::optional<EntityId> complete_base_class(sema::Sema& s, QualType type, u32 at) {
   if (!s.types().is_class(type) || s.types().is_dependent(type)) {
     s.diag(at, Diag::base_not_class, type);
     return std::nullopt;
@@ -3756,10 +3757,6 @@ std::optional<EntityId> complete_base_class(sema::Sema& s, QualType type, u32 at
     }
     if (r->is_final) {
       s.diag(at, Diag::final_base, s.types().class_type(base));
-      return std::nullopt;
-    }
-    if (r->polymorphic && !allow_polymorphic) {
-      s.diag(at, Diag::virtual_base_class, type);
       return std::nullopt;
     }
   }
@@ -4242,7 +4239,7 @@ private:
   // The base-clause of an explicit or partial specialization `self` of class template `name`
   // ([class.derived.general]): a union has none ([class.union.general]/1).
   bool specialization_base_clause(Tk key, NameId name, EntityId self, std::vector<sema::BaseRec>& bases,
-                                  std::optional<Program::ClassBasePattern>& pattern) {
+                                  std::vector<Program::ClassBasePattern>& pattern) {
     if (key == Tk::kw_union) {
       s_.diag(ps_.pos(), Diag::union_with_base);
       return false;
@@ -4502,7 +4499,7 @@ private:
   // private for a `class`, public for a `struct` ([class.access.base]/2). `self` is the class
   // being defined when it is a specialization, whose other specializations may be bases.
   bool base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& bases,
-                   std::optional<Program::ClassBasePattern>& pattern, EntityId self = EntityId::none,
+                   std::vector<Program::ClassBasePattern>& pattern, EntityId self = EntityId::none,
                    bool replay = false);
 
   // [dcl.enum]: an opaque declaration or a definition of an enumeration in this namespace.
@@ -4800,21 +4797,45 @@ private:
     const auto* base = bases.size() == 1 ? p_->classes_.find(bases.front()) : nullptr;
     return base && base->polymorphic ? base : nullptr;
   }
+  // The records of the direct bases of the class being defined, in declaration order.
+  std::vector<const sema::ClassRec*> direct_base_records(EntityId cls) {
+    std::vector<const sema::ClassRec*> out;
+    if (inst_)
+      if (const auto own = p_->instantiating_bases_.find(cls); own != p_->instantiating_bases_.end()) {
+        for (const sema::BaseRec& x : own->second)
+          if (const auto* r = p_->classes_.find(x.cls)) out.push_back(r);
+        return out;
+      }
+    for (EntityId b : q_.defining_bases(cls))
+      if (const auto* r = p_->classes_.find(b)) out.push_back(r);
+    return out;
+  }
+  // [class.virtual]/2: a destructor overrides a base's virtual destructor, through any base.
+  bool overrides_virtual_destructor(EntityId cls) {
+    return std::ranges::any_of(direct_base_records(cls), &sema::ClassRec::virtual_destructor);
+  }
 
-  // [class.virtual]: neither name hiding nor access cuts off overriding. In the supported
-  // single-base chain the closest matching declaration already satisfies any earlier ones.
+  // [class.virtual]: neither name hiding nor access cuts off overriding. A base declaring a
+  // match hides the matches of its own bases, which it overrides; the first base in
+  // declaration order to declare or inherit one gives the member that is recorded.
   const sema::MemberDeclRec* overridden_member(EntityId cls, const parse::Declarator& d) {
     const auto& types = s_.types();
     const bool conversion = s_.ins().names.spelling(d.name) == lex::conversion_function_name;
-    for (const auto* base = direct_polymorphic_base(cls); base;
-         base = base->bases.size() == 1 ? p_->classes_.find(base->bases.front().cls) : nullptr) {
-      auto match = std::ranges::find_if(base->members, [&](const sema::MemberDeclRec& member) {
+    const auto search = [&](this auto&& self, const sema::ClassRec& base) -> const sema::MemberDeclRec* {
+      if (!base.polymorphic) return nullptr;
+      auto match = std::ranges::find_if(base.members, [&](const sema::MemberDeclRec& member) {
         return member.is_virtual && !member.is_dtor && member.name == d.name &&
                same_function_parameters(member.type, d.type) &&
                (!conversion || types.canonical(types.rec(member.type).inner) == types.canonical(types.rec(d.type).inner));
       });
-      if (match != base->members.end()) return &*match;
-    }
+      if (match != base.members.end()) return &*match;
+      for (const sema::BaseRec& edge : base.bases)
+        if (const auto* next = p_->classes_.find(edge.cls))
+          if (const auto* found = self(*next)) return found;
+      return nullptr;
+    };
+    for (const sema::ClassRec* base : direct_base_records(cls))
+      if (const auto* found = search(*base)) return found;
     return nullptr;
   }
 
@@ -4854,7 +4875,10 @@ private:
     }
     const bool specialized = !s_.template_scopes.empty() || inst_ || p_->items().items[it_->parent].specialization;
     const bool has_base = !q_.defining_bases(cls).empty() || (inst_ && p_->instantiating_bases_.contains(cls));
-    if ((has_base && !direct_polymorphic_base(cls)) ||
+    // A class whose bases are all nonpolymorphic needs a layout outside the dynamic class
+    // rules (#1154); one with a polymorphic or virtual base is checked where it is laid out.
+    const auto dynamic_base = [&](const sema::ClassRec* r) { return r->polymorphic || r->layout_requires_virtual_support; };
+    if ((has_base && std::ranges::none_of(direct_base_records(cls), dynamic_base)) ||
         !p_->is_namespace(specialized ? s_.world().entities.rec(cls).scope : p_->outermost_class_scope(cls))) {
       s_.diag(at, Diag::not_supported, Tk::kw_virtual);
       return false;
@@ -4881,7 +4905,9 @@ private:
   bool has_dependent_base() {
     if (inst_ || s_.template_scopes.empty()) return false;
     const auto base = p_->class_base_patterns_.find(it_->parent);
-    return base != p_->class_base_patterns_.end() && s_.types().is_dependent(base->second.base.type);
+    return base != p_->class_base_patterns_.end() && std::ranges::any_of(base->second, [&](const Program::ClassBasePattern& b) {
+      return s_.types().is_dependent(b.base.type);
+    });
   }
 
   // In a class template's definition, a base or a signature can be dependent: each specialization
@@ -4889,7 +4915,10 @@ private:
   bool may_override_dependent_base(bool dependent_member) {
     if (inst_ || s_.template_scopes.empty()) return false;
     const auto base = p_->class_base_patterns_.find(it_->parent);
-    return base != p_->class_base_patterns_.end() && (dependent_member || s_.types().is_dependent(base->second.base.type));
+    return base != p_->class_base_patterns_.end() &&
+           (dependent_member || std::ranges::any_of(base->second, [&](const Program::ClassBasePattern& b) {
+              return s_.types().is_dependent(b.base.type);
+            }));
   }
 
   // The constructor and destructor path supports its existing override checks only.
@@ -5954,7 +5983,8 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
   const auto& head = items_->items[item];
   const auto& entity = w_->entities.rec(cls);
   // A class in an unnamed namespace is TU-local ([basic.link]): its table needs local symbols (#1155).
-  if (w_->types.is_dependent(w_->types.class_type(cls)) || rec.union_ || rec.closure || rec.unapplied_layout || entity.linkage != ast::Linkage::external || unnamed(ns_of(item)) || rec.bases.size() > 1)
+  if (w_->types.is_dependent(w_->types.class_type(cls)) || rec.union_ || rec.closure || rec.unapplied_layout || entity.linkage != ast::Linkage::external || unnamed(ns_of(item)) || rec.bases.size() > 1 ||
+      std::ranges::any_of(rec.bases, &sema::BaseRec::virtual_))
     return std::nullopt;
   for (EntityId scope = entity.scope; !is_namespace(scope); scope = w_->entities.rec(scope).scope) {
     const auto& owner = w_->entities.rec(scope);
@@ -6134,6 +6164,61 @@ void Program::dynamic_special_members(u32 item, EntityId cls, sema::ClassRec& re
   }
 }
 
+// Itanium C++ ABI §2.4 for a class with virtual bases; none for a class without, or with a base
+// whose layout is not supported.
+std::optional<sema::VirtualBaseLayout> Program::virtual_base_layout(const sema::ClassRec& rec) {
+  const auto has_vbases = [&](const sema::BaseRec& base) {
+    const auto* record = classes_.find(base.cls);
+    return base.virtual_ || (record && record->vbase_layout);
+  };
+  if (rec.union_ || rec.closure || rec.unapplied_layout || std::ranges::none_of(rec.bases, has_vbases)) return std::nullopt;
+  sema::VirtualBaseLayout out;
+  // Every base needs a supported layout of its own: a dynamic one, or none needed.
+  const auto supported = [&](const sema::ClassRec& r) {
+    return !r.virtual_layout_unsupported && !r.unapplied_layout &&
+           (!r.layout_requires_virtual_support || r.dynamic || r.vbase_layout || r.peer_virtual_layout != sema::PeerVirtualLayout::none);
+  };
+  const auto dynamic = [](const sema::ClassRec& r) { return r.polymorphic || r.dynamic || r.vbase_layout; };
+  std::optional<u32> primary;
+  for (u32 i = 0; i < rec.bases.size(); ++i) {
+    const auto* record = classes_.find(rec.bases[i].cls);
+    if (!record || !record->defined || !supported(*record)) return std::nullopt;
+    if (!rec.bases[i].virtual_ && !primary && dynamic(*record)) primary = i;
+  }
+  // The virtual bases in inheritance graph order: depth first, each visited once.
+  const auto walk = [&](this auto&& self, const sema::ClassRec& r) -> bool {
+    for (const sema::BaseRec& edge : r.bases) {
+      if (edge.virtual_ && std::ranges::contains(out.virtual_bases, edge.cls)) continue;
+      const auto* record = classes_.find(edge.cls);
+      if (!record) return false;
+      if (edge.virtual_) out.virtual_bases.push_back(edge.cls);
+      if (!self(*record)) return false;
+    }
+    return true;
+  };
+  if (!walk(rec)) return std::nullopt;
+  // [Itanium §2.4 II.1]: without a nonvirtual dynamic base, a nearly empty virtual base would
+  // be primary. Such a class, or one whose base uses one so, is not laid out yet.
+  for (EntityId v : out.virtual_bases) {
+    const auto* record = classes_.find(v);
+    if (!record || !dynamic(*record)) continue;
+    if (record->fields.empty() && record->vbase_layout) return std::nullopt;  // perhaps nearly empty
+    const auto size = class_size(v);
+    if (!size) return std::nullopt;
+    if (*size == w_->target.pointer_size) return std::nullopt;
+  }
+  out.vptr = !primary;
+  if (primary) out.nonvirtual.push_back(*primary);
+  for (u32 i = 0; i < rec.bases.size(); ++i)
+    if (!rec.bases[i].virtual_ && i != primary) out.nonvirtual.push_back(i);
+  if (primary)
+    if (const auto* record = classes_.find(rec.bases[*primary].cls); record && record->vbase_layout)
+      out.vbase_offsets = record->vbase_layout->vbase_offsets;
+  for (EntityId v : out.virtual_bases)
+    if (!std::ranges::contains(out.vbase_offsets, v)) out.vbase_offsets.push_back(v);
+  return out;
+}
+
 void Program::complete_virtual_members(u32 item, EntityId cls, sema::ClassRec& rec, std::span<const ast::MemberRec> members,
                                        bool member_declarations_valid) {
   // A template's own class is no object's type: nothing lays it out or makes one ([temp.dep.type]).
@@ -6150,7 +6235,14 @@ void Program::complete_virtual_members(u32 item, EntityId cls, sema::ClassRec& r
         member_declarations_valid)
       rec.dynamic = dynamic_class(item, cls, rec, members);
   }
-  rec.virtual_layout_unsupported = (rec.polymorphic && !rec.dynamic) ||
+  rec.vbase_layout = virtual_base_layout(rec);
+  // A class with virtual bases is laid out by `vbase_layout`; its virtual calls, constructors
+  // and tables are not supported yet (#310), and the back end refuses to emit them.
+  const bool vbases = std::ranges::any_of(rec.bases, [&](const sema::BaseRec& base) {
+    const auto* record = classes_.find(base.cls);
+    return base.virtual_ || (record && record->vbase_layout);
+  });
+  rec.virtual_layout_unsupported = (rec.polymorphic && !rec.dynamic && !rec.vbase_layout) || (vbases && !rec.vbase_layout) ||
       std::ranges::any_of(rec.bases, [&](const sema::BaseRec& base) {
         return classes_.virtual_layout_unsupported(w_->types.class_type(base.cls));
       }) ||
@@ -6165,10 +6257,46 @@ void Program::complete_virtual_members(u32 item, EntityId cls, sema::ClassRec& r
 // own. An immediate one counts as any other.
 void Program::pure_final_overriders(sema::ClassRec& rec, EntityId cls) {
   if (!rec.polymorphic || w_->types.is_dependent(w_->types.class_type(cls))) return;
-  if (rec.bases.size() == 1)
-    if (const auto* base = classes_.find(rec.bases.front().cls)) rec.pure_final_overriders = base->pure_final_overriders;
+  // A pure function of a virtual base is overridden in every path once one base overrides it,
+  // since they share its subobject ([class.virtual]/2, [class.mi]/4).
+  const auto reaches = [&](this auto&& self, EntityId from, EntityId to) -> bool {
+    const auto* r = classes_.find(from);
+    return r && std::ranges::any_of(r->bases, [&](const sema::BaseRec& b) { return b.cls == to || self(b.cls, to); });
+  };
+  const auto overridden_in_some_base = [&](EntityId pure) {
+    const EntityId owner = w_->entities.rec(pure).scope;
+    const auto virtual_base = [&](this auto&& self, std::span<const sema::BaseRec> bases) -> bool {
+      return std::ranges::any_of(bases, [&](const sema::BaseRec& b) {
+        const auto* r = classes_.find(b.cls);
+        return (b.virtual_ && b.cls == owner) || (r && self(std::span<const sema::BaseRec>(r->bases)));
+      });
+    };
+    if (!virtual_base(rec.bases)) return false;
+    return std::ranges::any_of(rec.bases, [&](const sema::BaseRec& edge) {
+      const auto* base = classes_.find(edge.cls);
+      return base && edge.cls != owner && reaches(edge.cls, owner) && !std::ranges::contains(base->pure_final_overriders, pure);
+    });
+  };
+  for (const sema::BaseRec& edge : rec.bases)
+    if (const auto* base = classes_.find(edge.cls))
+      for (EntityId pure : base->pure_final_overriders)
+        if (!std::ranges::contains(rec.pure_final_overriders, pure) && !overridden_in_some_base(pure))
+          rec.pure_final_overriders.push_back(pure);
+  // A member overrides every inherited virtual function with its name and parameter-type-list
+  // ([class.virtual]/2), through each base; a destructor, every inherited destructor.
+  const auto overridden_by = [&](const sema::MemberDeclRec& member, EntityId inherited) {
+    if (member.overridden_virtual == inherited) return true;
+    const auto& base = w_->entities.rec(inherited);
+    if (member.is_dtor) return base.kind == sema::EntityKind::destructor;
+    if (!member.is_virtual || base.name != member.name || base.kind != sema::EntityKind::function) return false;
+    const auto& interner = w_->ins.types;
+    const auto a = interner.get<ast::TFunction>(w_->types.canonical(base.type));
+    const auto b = interner.get<ast::TFunction>(w_->types.canonical(member.type));
+    return a.params == b.params && a.variadic == b.variadic && a.cv == b.cv && a.ref == b.ref;
+  };
   for (const auto& member : rec.members) {
-    if (member.overridden_virtual != EntityId::none) std::erase(rec.pure_final_overriders, member.overridden_virtual);
+    if (member.is_virtual)
+      std::erase_if(rec.pure_final_overriders, [&](EntityId inherited) { return overridden_by(member, inherited); });
     if (member.is_pure) rec.pure_final_overriders.push_back(member.entity);
   }
 }
@@ -6667,10 +6795,10 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
   ast::Builder b(w_->ins, &arena_);
   std::vector<ast::BaseSpec> bases;
   if (auto p = class_base_patterns_.find(item); p != class_base_patterns_.end()) {
-    bases.push_back(p->second.base);
+    for (const ClassBasePattern& pattern : p->second) bases.push_back(pattern.base);
   } else if (cls && *cls != EntityId::none) {
     if (auto i = class_bases_.find(std::to_underlying(*cls)); i != class_bases_.end())
-      for (const sema::BaseRec& base : i->second) bases.push_back({w_->types.class_type(base.cls), base.access, 0, 0});
+      for (const sema::BaseRec& base : i->second) bases.push_back({w_->types.class_type(base.cls), base.access, base.virtual_, 0});
   }
   def.bases = b.seq(std::span<const ast::BaseSpec>(bases));
   def.members = b.seq(std::span<const ast::MemberRec>(members));
@@ -7875,9 +8003,14 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
   bool user_copy_assignment = false;
   bool user_move_assignment = false;
   const sema::MemberDeclRec* user_dtor = nullptr;
-  const sema::ClassRec* base = rec.bases.size() == 1 ? classes_.find(rec.bases.front().cls) : nullptr;
-  const bool overrides_destructor = base && base->virtual_destructor;
-  rec.polymorphic = base && base->polymorphic;
+  // [class.virtual]: polymorphic through any base, with a virtual destructor through any base.
+  rec.polymorphic = false;
+  bool overrides_destructor = false;
+  for (const sema::BaseRec& edge : rec.bases)
+    if (const sema::ClassRec* base = classes_.find(edge.cls)) {
+      rec.polymorphic |= base->polymorphic;
+      overrides_destructor |= base->virtual_destructor;
+    }
   rec.virtual_destructor = overrides_destructor;
   for (const sema::MemberDeclRec& m : rec.members) {
     if (const auto parameter = assignment_parameter(m, ct)) {
@@ -7935,9 +8068,11 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
   std::vector<QualType> subobjects;
   for (const sema::BaseRec& b : rec.bases) subobjects.push_back(types.class_type(b.cls));
   for (const sema::FieldRec& f : rec.fields) subobjects.push_back(f.type);
-  rec.layout_requires_virtual_support = rec.polymorphic || std::ranges::any_of(subobjects, [&](QualType t) {
-    return classes_.layout_requires_virtual_support(t);
-  });
+  // A virtual base is reached through the vptr ([class.mi], Itanium C++ ABI §2.5.2).
+  rec.layout_requires_virtual_support = rec.polymorphic || std::ranges::any_of(rec.bases, &sema::BaseRec::virtual_) ||
+                                        std::ranges::any_of(subobjects, [&](QualType t) {
+                                          return classes_.layout_requires_virtual_support(t);
+                                        });
   // Only a class definition or an instantiation can admit the class or its subobjects
   // (`complete_virtual_members`, after this); closures keep the virtual layout guard.
   rec.virtual_layout_unsupported = rec.layout_requires_virtual_support;
@@ -8007,7 +8142,10 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     rec.destructor_noexcept = declaration != destructor_declarations_.end() && declaration->second.nonthrowing
                                 ? declaration->second.nonthrowing : implicit_noexcept;
   if (declaration != destructor_declarations_.end()) declaration->second.implicit_nonthrowing = implicit_noexcept;
-  if (overrides_destructor && class_diags && !types.is_dependent(ct)) {
+  // Checked against each base with a virtual destructor ([class.virtual], [except.spec]/8).
+  for (const sema::BaseRec& edge : rec.bases) {
+    const sema::ClassRec* base = classes_.find(edge.cls);
+    if (!base || !base->virtual_destructor || !class_diags || types.is_dependent(ct)) continue;
     const bool unusable = !rec.destructor_usable || !base->destructor_usable;
     const bool unknown = !base->destructor_noexcept || !rec.destructor_noexcept;
     if (unusable || unknown || (*base->destructor_noexcept && !*rec.destructor_noexcept)) {
@@ -8018,6 +8156,7 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
       const auto diag = unusable ? Diag::virtual_unusable_destructor
                       : unknown ? Diag::virtual_destructor_noexcept : Diag::virtual_override_noexcept;
       class_diags->push_back({at, sema::diag_id(diag), {}});
+      break;
     }
   }
   // [class.copy.ctor]/6: either user-declared move operation deletes the otherwise implicit copy.
@@ -8882,7 +9021,8 @@ std::optional<sema::BaseRec> Program::instantiate_base(EntityId specialization, 
                                                        std::span<const ast::TemplateParamSema> params, const sema::Bindings& args) {
   const QualType type = pattern.base.type;
   const bool dependent = w_->types.is_dependent(type);
-  if (!dependent && !pattern.replay) return sema::BaseRec{w_->types.class_of(type), pattern.base.access};
+  if (!dependent && !pattern.replay)
+    return sema::BaseRec{w_->types.class_of(type), pattern.base.access, false, bool(pattern.base.is_virtual)};
 
   std::vector<engine::Diagnostic> sink;
   ast::Builder b(w_->ins, &arena_);
@@ -8921,7 +9061,7 @@ std::optional<sema::BaseRec> Program::instantiate_base(EntityId specialization, 
   // has dependent arguments whose validity must be checked here.
   std::optional<EntityId> base;
   if (substituted && !s.has_error_since(0) && !q.observed_type_trait_failure)
-    base = dependent ? complete_base_class(s, *substituted, pattern.begin, /*allow_polymorphic=*/true) : std::optional(w_->types.class_of(type));
+    base = dependent ? complete_base_class(s, *substituted, pattern.begin) : std::optional(w_->types.class_of(type));
   if (q.observed_class_assertion_failure) failed_class_assertions_.insert(specialization);
   else if (q.observed_type_trait_failure) failed_type_trait_instantiations_.insert(specialization);
   else if (member_class && !base && s.has_error_since(0)) failed_member_class_instantiations_.insert(specialization);
@@ -8930,7 +9070,7 @@ std::optional<sema::BaseRec> Program::instantiate_base(EntityId specialization, 
     if (!std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
   }
   if (!base) return std::nullopt;
-  return sema::BaseRec{*base, pattern.base.access, dependent};
+  return sema::BaseRec{*base, pattern.base.access, dependent, bool(pattern.base.is_virtual)};
 }
 
 const sema::ClassRec* Program::instantiate_class(EntityId spec, u32 point) {
@@ -8991,13 +9131,24 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
   classes_instantiating_.insert(key);
   std::vector<sema::BaseRec> bases;
   if (auto p = class_base_patterns_.find(k); p != class_base_patterns_.end()) {
-    auto base = instantiate_base(spec, p->second, k, point, params, args);
-    if (!base) {
-      classes_instantiating_.erase(key);
-      return nullptr;
+    bool dependent = false;
+    for (const ClassBasePattern& pattern : p->second) {
+      auto base = instantiate_base(spec, pattern, k, point, params, args);
+      // [class.mi]/3: a class is a direct base at most once, which substitution can break.
+      if (base && std::ranges::contains(bases, base->cls, &sema::BaseRec::cls)) {
+        const QualType type = w_->types.class_type(base->cls);
+        end_diags_.push_back({engine::Loc{std::to_underlying(id(k)), pattern.begin}, sema::diag_id(sema::Diag::duplicate_base),
+                              {engine::DiagArg{std::to_underlying(type), w_->types.fp(type)}}});
+        base.reset();
+      }
+      if (!base) {
+        classes_instantiating_.erase(key);
+        return nullptr;
+      }
+      bases.push_back(*base);
+      dependent |= base->dependent_in_pattern;
     }
-    bases.push_back(*base);
-    if (!base->dependent_in_pattern) set_bases(spec, bases);
+    if (!dependent) set_bases(spec, bases);
   }
   if (!bases.empty()) instantiating_bases_.insert_or_assign(spec, bases);
   class_args_.emplace(key, args);

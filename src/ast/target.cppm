@@ -312,6 +312,7 @@ struct RecordLayout {
   std::uint64_t dsize = 0;
   std::uint64_t nvsize = 0;
   std::vector<std::uint64_t> base_offsets;  // the direct bases', in declaration order
+  std::vector<std::uint64_t> virtual_base_offsets;  // the virtual bases', in the order given
   std::vector<std::uint64_t> offsets;       // the members', in declaration order
   std::vector<BitField> bit_fields;         // parallel to offsets, empty width for ordinary members
   Placed placed;                            // what it says of the class as a component
@@ -319,7 +320,8 @@ struct RecordLayout {
 };
 constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<const Placed> fields, bool union_, bool pod,
                                      std::uint32_t self, const Target* polymorphic_root = nullptr, u8 explicit_alignment = 0,
-                                     std::uint64_t max_bytes = (std::uint64_t{1} << 63) - 1) {
+                                     std::uint64_t max_bytes = (std::uint64_t{1} << 63) - 1,
+                                     std::span<const Placed> virtual_bases = {}) {
   RecordLayout out;
   auto fail = [&]() -> RecordLayout {
     out.overflow = true;
@@ -423,6 +425,16 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
   const bool empty = !polymorphic_root && std::ranges::all_of(bases, &Placed::empty) &&
       std::ranges::all_of(fields, [](const Placed& field) { return field.potentially_overlapping && field.empty; });
   std::uint64_t nvsize = size;
+  const std::uint64_t nvalign = std::max(align, std::uint64_t(explicit_alignment));
+  // Itanium §2.4: the virtual bases follow, in inheritance graph order, by the rules for bases.
+  // Their empty subobjects are not recorded for the class as a component (#310).
+  const std::size_t nonvirtual_empties = empties.size();
+  for (const Placed& b : virtual_bases) {
+    std::uint64_t at = 0;
+    if (!place(b, true, at)) return fail();
+    out.virtual_base_offsets.push_back(at);
+  }
+  empties.resize(nonvirtual_empties);
   // Itanium §2.4 finalization preserves the extent of each complete member type.
   size = std::max(size, overlapping_extent);
   align = std::max(align, std::uint64_t(explicit_alignment));
@@ -434,9 +446,30 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
   out.dsize = pod ? out.size : dsize;
   out.nvsize = pod ? out.size : nvsize;
   if (empty) out.dsize = out.nvsize = 0;  // nothing a copy writes, nothing a member cannot share
-  out.placed = {out.size, out.align, out.nvsize, out.align, empty, std::move(empties)};
+  out.placed = {out.size, out.align, out.nvsize, virtual_bases.empty() ? out.align : nvalign, empty, std::move(empties)};
   if (empty) out.placed.empties.insert(out.placed.empties.begin(), EmptyPlacement{self, 0, 0, {}});
   return out;
+}
+
+// Itanium §2.4 for a class with virtual bases. `bases` are its direct bases in declaration order;
+// `nonvirtual` the nonvirtual ones' indices in allocation order, the primary base first;
+// `virtuals` its virtual bases in inheritance graph order, and `direct_virtual` the index there of
+// each virtual direct base (-1 for a nonvirtual one). The result's `base_offsets` are in
+// declaration order: a virtual base's is its offset in a complete object of the class.
+constexpr RecordLayout virtual_base_record_layout(std::span<const Placed> bases, std::span<const std::uint32_t> nonvirtual,
+                                                  std::span<const Placed> virtuals, std::span<const std::int32_t> direct_virtual,
+                                                  std::span<const Placed> fields, std::uint32_t self, const Target* vptr,
+                                                  u8 explicit_alignment, std::uint64_t max_bytes) {
+  std::vector<Placed> ordered;
+  for (std::uint32_t i : nonvirtual) ordered.push_back(bases[i]);
+  RecordLayout r = record_layout(ordered, fields, false, false, self, vptr, explicit_alignment, max_bytes, virtuals);
+  if (r.overflow) return r;
+  std::vector<std::uint64_t> offsets(bases.size(), 0);
+  for (std::size_t k = 0; k < nonvirtual.size(); ++k) offsets[nonvirtual[k]] = r.base_offsets[k];
+  for (std::size_t i = 0; i < bases.size(); ++i)
+    if (direct_virtual[i] >= 0) offsets[i] = r.virtual_base_offsets[std::size_t(direct_virtual[i])];
+  r.base_offsets = std::move(offsets);
+  return r;
 }
 
 namespace detail {

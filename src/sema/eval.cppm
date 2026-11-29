@@ -33,6 +33,13 @@ public:
         for (const BaseRec& b : cr->bases) r.push_back(b.cls);
       return r;
     };
+    virtual_base_index = [&q](EntityId c, EntityId base) -> std::optional<std::uint32_t> {
+      const ClassRec* cr = q.classes().find(c);
+      if (!cr || !cr->vbase_layout) return std::nullopt;
+      const auto edge = std::ranges::find(cr->bases, base, &BaseRec::cls);
+      if (edge == cr->bases.end() || !edge->virtual_) return std::nullopt;
+      return cr->vbase_layout->vbase_index(base);
+    };
     bit_field_width = [&q](EntityId c, std::uint32_t field) -> std::uint8_t {
       const ClassRec* r = q.classes().find(c);
       return r && field < r->fields.size() ? r->fields[field].bit_width : 0;
