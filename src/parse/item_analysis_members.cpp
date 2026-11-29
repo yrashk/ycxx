@@ -113,8 +113,10 @@ auto ItemAnalysis::templated_friend(const DeclSpec& spec, const parse::Declarato
     sem.entity = s_.world().entities.entity(e);
   }
   // A dependent noexcept-specifier is evaluated for each specialization when it is needed
-  // ([except.spec]/13), in the specialization's scope.
-  if (d.noexcept_tokens) p_->member_exceptions_.emplace(sem.entity, Program::MemberException{k_, d.noexcept_tokens});
+  // ([except.spec]/13), in the specialization's scope. A bare `noexcept`, which the templated
+  // declarator leaves out of the function type, is recorded without tokens: non-throwing.
+  if (d.noexcept_tokens || (d.has_noexcept && !d.noexcept_condition))
+    p_->member_exceptions_.emplace(sem.entity, Program::MemberException{k_, d.noexcept_tokens});
   // A function the namespace defined already is redefined ([basic.def.odr]/1); two
   // specializations defining one function are `instantiate_class`'s to report.
   if (inst_ && !own_head) {
