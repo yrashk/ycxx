@@ -1750,6 +1750,16 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   initialization. Direct self-delegation is diagnosed. Implicit trivial or defaulted copy targets,
   virtual layout, exceptional cleanup, and constant evaluation of the object remain in
   #157, #309, and #25.
+- Class templates delegate too (#1139): in the class, in an out-of-class definition, from a
+  member constructor template and from a nested class. The target is named by the
+  injected-class-name or by the template-id `C<T>`; the definition keeps the initializer
+  dependent, and each specialization resolves the target among its constructors, constructor
+  templates included, with dependent, braced and pack-expanded arguments. Direct self-delegation
+  is diagnosed in the instantiation. A mem-initializer-id may now be any simple-template-id
+  (`Base<T>(x)`), checked against the direct bases in each specialization. Constant evaluation
+  of delegation is #1110; delegating to an explicitly defaulted default constructor and
+  diagnosing indirect cycles are #1750 and #1751.
+  Tests: `tests/own/delegating-constructors/template-*` (11: 10 pass, 1 XFAIL on #1110).
 - Tests: `tests/own/classes/s3-*` (spec-only, plus two from the review): 16 of 16 pass. 10 more draft examples pass.
 - Not yet: temporaries with destructors created in a conditional operand, value-initializing a
   member subobject whose class has an implicit or defaulted nontrivial constructor, and other

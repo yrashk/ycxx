@@ -1295,10 +1295,6 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       diag(begin, Diag::delegating_constructor_cycle);
       return fail;
     }
-    if (k.pattern) {
-      diag(begin, Diag::not_supported, lex::Tk::colon);
-      return fail;
-    }
     if (k.entity == EntityId::none || defaulted_copy) {
       diag(begin, Diag::delegating_copy_unsupported);
       return fail;
