@@ -4734,8 +4734,19 @@ private:
                                        std::optional<u32>* explicit_at = nullptr,
                                        parse::Parser::ExplicitSpec* explicit_spec = nullptr);
 
+  // A constructor's noexcept-specifier. In a template, a condition is kept as tokens in
+  // `fs.noexcept_tokens` and evaluated for each specialization when it is needed
+  // ([except.spec]/13, [temp.inst]/14), as an ordinary member function's is.
   bool constructor_exception_specifier(parse::Parser::Suffix& fs, QualType cls, bool& ok) {
     if (!ps_.is(Tk::kw_noexcept)) return false;
+    if (s_.templated() && ps_.kind(1) == Tk::l_paren) {
+      ps_.exception_specifier(fs, ok, /*defer=*/true);
+      if (ps_.is(Tk::kw_noexcept) || ps_.is(Tk::kw_throw)) {
+        s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+        ok = false;
+      }
+      return false;
+    }
     s_.push_scope();
     for (const parse::Param& p : fs.params)
       if (p.name != s_.no_name()) s_.declare_local(p.name, p.type, sema::local_flag::parameter, p.at, false);

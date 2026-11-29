@@ -4949,15 +4949,19 @@ checked against Clang 23 and GCC 16 probes).
   inline functions (#124). A constant named by a lambda with a capture-default is captured, where
   Clang captures it only when it is odr-used (a layout difference for such closures, #355).
 
-## Dependent exception specifications of templates (#828, #819)
+## Dependent exception specifications of templates (#828, #819, #1762)
 
-A function template's noexcept-specifier, and that of an ordinary member function of a class
-template, is part of each specialization's type. Bare `noexcept` and a condition that does not
+A function template's noexcept-specifier, and that of an ordinary member function or a
+constructor of a class template, is part of each specialization's type. Bare `noexcept` and a condition that does not
 depend on the template's parameters apply at once. A dependent condition is kept as tokens and
 replayed for a specialization when it is needed: by the unary `noexcept` operator, or when the
 specialization's address is taken ([except.spec]/13, [temp.inst]). This uses the replay that
 member templates already had (#713, `replay_member_exception`); an explicit specialization keeps
 its own specification. An invalid condition of a specialization that is never needed is no error.
+A templated constructor's condition (`constructor_exception_specifier`) is kept the same way, and
+`Sema::construct` replays it when overload resolution selects the constructor; there an invalid
+condition is an error. A destructor's is still evaluated at once
+([#1268](https://github.com/yrashk/ycxx/issues/1268)).
 In a template, a non-dependent `noexcept` on a pointer's function type is part of the type.
 In a template's definition, `noexcept` on a call of such a function is value-dependent.
 - A function template's exception specification can combine dependent `__is_nothrow_constructible`

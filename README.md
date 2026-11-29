@@ -138,11 +138,11 @@ The unary `noexcept` operator checks whether calls and constructions can throw.
 Member function template specializations preserve bare `noexcept` in their function types.
 [#729](https://github.com/yrashk/ycxx/issues/729)
 Ordinary constructor declarations and definitions check that their concrete exception specifications agree.
-Function templates, member function templates and members of class templates substitute a
-dependent exception specification when it is needed. A function template's condition can use the
-nonthrowing construction and assignment traits for arithmetic types and supported written class
-move operations.
-[#713](https://github.com/yrashk/ycxx/issues/713) [#828](https://github.com/yrashk/ycxx/issues/828) [#218](https://github.com/yrashk/ycxx/issues/218)
+Function templates, member function templates and members of class templates, constructors
+included, substitute a dependent exception specification when it is needed. A function
+template's condition can use the nonthrowing construction and assignment traits for arithmetic
+types and supported written class move operations.
+[#713](https://github.com/yrashk/ycxx/issues/713) [#828](https://github.com/yrashk/ycxx/issues/828) [#1762](https://github.com/yrashk/ycxx/issues/1762) [#218](https://github.com/yrashk/ycxx/issues/218)
 A lambda's noexcept-specifier, including one that depends on an enclosing template's
 parameters, is part of its call operator's type. [#807](https://github.com/yrashk/ycxx/issues/807)
 Constructors and constructor templates, in classes and class templates, can be `explicit` or

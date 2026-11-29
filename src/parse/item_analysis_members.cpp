@@ -865,6 +865,10 @@ auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, 
     }
   }
   if (has_exception_tokens) p_->special_member_exception_tokens_.emplace(sem.entity, exception_tokens);
+  // A templated constructor's condition, replayed for each specialization when it is needed
+  // ([except.spec]/13); `constructor_exception_specifier` kept its tokens.
+  if (ctor && fs.noexcept_tokens)
+    p_->member_exceptions_.emplace(sem.entity, Program::MemberException{k_, fs.noexcept_tokens});
   if (!ctor) p_->destructor_declarations_.emplace(sem.entity, Program::DestructorDeclaration{name_at, destructor_noexcept, defaulted});
   remember_member_defaults(sem.entity, fs.params);
   p_->declared(sem, k_);
