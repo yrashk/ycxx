@@ -240,6 +240,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     same Mac the same day. #1123 measured about 10 s for the first launch of a new executable: macOS
     assesses each new one unless the launching app is listed under Developer Tools
     (docs/BUILDING.md, "macOS: slow first launch of new binaries").
+  - On #296, at load 14, the first launch of a trivial program took 20 s, so the daemon
+    compatibility groups (20 s run timeouts) failed in functions the change did not touch. Do: time
+    a fresh trivial program first; if it is slow, apply the BUILDING.md fix or check new daemon
+    functions on their own with the run timeout raised.
 - **Search open PRs for a feature before implementing it, even inside a broader batch.** #1416
   implemented placeholder constant template parameters for #1244, with a comment on #286. Twelve
   hours later, #1533 implemented bare `auto` parameters a second way as part of a compatibility

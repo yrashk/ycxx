@@ -5591,13 +5591,28 @@ public:
         break;
       }
       case Tk::l_square: {
+        // [expr.sub]: `postfix-expression [ expression-list(opt) ]`, whose initializer-clauses
+        // may be braced-init-lists and pack expansions.
         bump();
         Unangle u{angle_};
-        Ex index = expression();
+        std::vector<Ex> args;
+        if (!is(Tk::r_square)) {
+          do {
+            if (is(Tk::l_brace)) {
+              args.push_back(s_->braced_argument(braced_init_list()));
+              continue;
+            }
+            for (const Ex& x : expandable([&] { return assignment_expression(); })) args.push_back(x);
+          } while (accept(Tk::comma));
+        }
         if (!expect(Tk::r_square)) return {NodeId::none, e.begin, pos()};
-        const Ex array = e;
-        e = s_->subscript(e, index, pos(), at);
-        if (writing_constraint_atom_) record_written_operator(e, Tk::l_square, {written_atom(array), written_atom(index)});
+        std::vector<ConstId> operands;
+        if (writing_constraint_atom_) {
+          operands.push_back(written_atom(e));
+          for (Ex arg : args) operands.push_back(written_atom(arg));
+        }
+        e = s_->subscript(e, std::move(args), pos(), at);
+        if (writing_constraint_atom_) record_written_operator(e, Tk::l_square, operands);
         break;
       }
       case Tk::plusplus:

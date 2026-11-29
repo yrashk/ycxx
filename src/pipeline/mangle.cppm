@@ -1158,14 +1158,20 @@ class Mangler {
       default: code = operator_code(lex::spelling(token), operands.size()); break;
       }
       if (!code) return std::unexpected("an unsupported written operator");
+      // A subscript with other than one index ([expr.sub]) has no published encoding. Clang
+      // follows `ix` with every operand; GCC encodes the indices as a call of `operator[]`.
+      const bool gcc_index_list = compatibility_ == ast::Compatibility::gcc && token == lex::Tk::l_square &&
+                                  operands.size() != 2;
       std::string encoded(*code);
-      for (ast::ConstId operand : operands) {
-        if (operand == ast::ConstId::none) continue;
-        auto child = expression(operand);
+      for (std::size_t i = 0; i < operands.size(); ++i) {
+        if (gcc_index_list && i == 1) encoded += "clonix";
+        if (operands[i] == ast::ConstId::none) continue;
+        auto child = expression(operands[i]);
         if (!child) return child;
         encoded += *child;
       }
-      if (token == lex::Tk::l_paren || token == lex::Tk::kw_decltype) encoded += 'E';
+      if (gcc_index_list && operands.size() == 1) encoded += "clonix";
+      if (token == lex::Tk::l_paren || token == lex::Tk::kw_decltype || gcc_index_list) encoded += 'E';
       return encoded;
     }
     if (in_.values.is<ast::VWrittenMember>(v)) {

@@ -2585,6 +2585,30 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   `tests/own/templates/dependent-comparison-alias-{argument,identity}.accept.cpp`,
   `tests/own/abi/dependent-concept-args.run.cpp` (linked with a Clang peer).
 
+## Subscript expression-lists and static subscript and call operators (#296)
+
+- The parser reads `postfix-expression [ expression-list(opt) ]` ([expr.sub]/1): assignment
+  expressions, braced-init-lists and pack expansions, as a call's arguments. `Sema::subscript`
+  (`src/sema/actions_expr.cpp`) gives a class operand's list to its `operator[]`, found by class
+  member lookup with bases and static members ([over.sub]/1), through `member_call`. A dependent
+  operand or argument keeps a `Dependent` node, so `m[args...]`, `noexcept(T{}[A{}...])` and
+  `decltype` of it work in templates.
+- The built-in operator takes one initializer-clause that is not a braced-init-list
+  ([expr.sub]/2): `a[1, 2]`, `p[]` and `a[{1}]` are errors. `-fcompat=gcc` reads `a[1, 2]` as a
+  comma expression with a warning (`subscript-expression-list` in `docs/compatibility.toml`).
+- A static member function called on an object (`S{}[i]`, `S{}(i)`) evaluates the object and
+  materializes a prvalue one, destroyed with the full-expression ([expr.ref]/2,
+  [class.temporary]/4).
+- A written subscript in a constraint with other than one index mangles as Clang does in spec
+  and clang modes (`ix` then each operand) and as GCC does in gcc mode (`ix <object> clonix
+  <indices> E`) (`subscript-index-list-symbol`).
+- `__cpp_multidimensional_subscript` is 202211L.
+- Not yet: built-in candidates for a class operand that converts to a pointer or an index that
+  converts to an integer (#219); braced arguments of member calls, `operator[]` included (#1786); `S::operator[](i)` in an expression (#1787);
+  parameter packs of a requires-expression's parameters (#1788); pack expansions among the
+  indices or arguments of a constraint's written call or subscript, which still use the vendor
+  fingerprint (#1789); a subscript in a trailing `decltype` (#209).
+
 ## Operators on value-dependent operands in signatures (#1748)
 
 - A function template's signature can hold a template argument that applies a built-in or
@@ -5569,8 +5593,7 @@ for calls and for selection against a static function-pointer target.
   (/14), and a declarator is not repeated in its class.
 - Not yet: member types, data members and enumerators (#1425); inheriting constructors and pack
   expansions `using Fs::operator()...;` (#308). Conversions do not consider a class with bases
-  (#339). Operator expressions do not find a base's member operators (#1426), and overloaded
-  `operator[]` is not supported (#219). Access to an inherited injected-class-name is not checked (#1427).
+  (#339). Operator expressions do not find a base's member operators (#1426). Access to an inherited injected-class-name is not checked (#1427).
 
 ## Pointer-to-member types and declarators (#238)
 

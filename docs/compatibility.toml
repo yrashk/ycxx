@@ -2101,6 +2101,36 @@ int use() { return plus(C{}).value + linear<5>().value; }
 evidence = ["tests/daemon/compatibility.py", "tests/own/abi/dependent-operator-args.run.cpp", "tests/own/dependent-operators/signature-arguments.run.cpp"]
 
 [[divergence]]
+id = "subscript-expression-list"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.sub]/1–2, [over.sub]/1, [diff.cpp20.expr], #296"
+prior = "Parse the brackets as one expression, so `a[1, 2]` was a comma expression, and reject every class operand of a subscript."
+spec = "A subscript's expression-list is the argument list of a class object's `operator[]`. The built-in operator takes exactly one initializer-clause that is not a braced-init-list, so `a[1, 2]`, `p[]`, `a[{1}]` and a pack of other than one element are ill-formed."
+gcc = "Read the operands of a built-in subscript with a top-level comma as a comma expression and warn. `p[]`, `a[{1}]` and class operands follow spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on arm64 Darwin accepts `int a[4]; int f() { return a[1, 2]; }` with `-Wcomma-subscript` (\"top-level comma expression in array subscript changed meaning in C++23\"), which `-pedantic-errors` makes an error. The same applies to an expanded pack `a[i...]` of two elements."
+clang_observed = "Upstream Clang 23.1.5 on arm64 Darwin: \"built-in subscript operator for type 'int[4]' expects exactly one argument\"."
+limits = "A class operand without `operator[]` that converts to a pointer has no built-in candidate yet (#219). Braced arguments of a class's `operator[]` are #1786."
+probe = 'int a[4]; int f() { return a[1, 2]; }'
+evidence = ["tests/daemon/compatibility.py", "tests/own/operators/subscript-builtin-arguments.reject.cpp", "tests/own/operators/subscript-expression-list.run.cpp"]
+
+[[divergence]]
+id = "subscript-index-list-symbol"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.sub]/1, [temp.over.link]/5, Itanium C++ ABI §5.1.6 (`ix`), #296"
+prior = "A written subscript in a constraint had exactly one index, encoded `ix <expression> <expression>`."
+spec = "The published grammar gives `ix` exactly two operands. A subscript with other than one index follows `ix` with the object and each index, as Clang does: `t[1, 2]` is `ixfp_Li1ELi2E` and `t[]` is `ixfp_`."
+gcc = "Encode the indices as a call of `operator[]` after the object: `t[1, 2]` is `ixfL0p_clonixLi1ELi2EE` and `t[]` is `ixfL0p_clonixE`. A single index is `ix <object> <index>` in every mode."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on arm64 Darwin: `template <class T> void f(T t) requires requires { t[1, 2]; } {}` for `f<M>` is `_Z1fI1MEvT_QrqXixfL0p_clonixLi1ELi2EEE`, and a trailing `decltype(t[a...])` is `DTixfp_clonixspfp0_EE`."
+clang_observed = "Upstream Clang 23.1.5 on arm64 Darwin: `_Z1fI1MEvT_QrqXixfp_Li1ELi2EE`, and `DTixfp_spfp0_E` for the trailing `decltype(t[a...])`."
+limits = "Covers written subscripts in constraints. A pack expansion among the indices still uses the vendor fingerprint, as for calls (#1789). A subscript in a trailing `decltype` is not represented (#209)."
+probe = 'struct M { int operator[](int, int) const; }; template <class T> void f(T t) requires requires { t[1, 2]; } {} void g() { f(M{}); }'
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "later-variable-template-definition"
 status = "recorded"
 mode_status = { spec = "unverified", gcc = "supported", clang = "pending" }
