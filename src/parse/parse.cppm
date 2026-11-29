@@ -3811,9 +3811,14 @@ public:
         q_.from = p_->namespace_path(s_.world().entities.rec(c).scope);
       }
     };
+    // In a member-declaration, such as in a parameter's template argument, it is the nearest
+    // enclosing namespace's class too ([dcl.type.elab]/3), unless it is a member class
+    // declaration `struct X;` or the class is local, whose nearest enclosing scope is a block.
+    // As at namespace scope, the name is not made visible to later items (#1421).
     ps_.declare_class = [this](NameId n, Tk key, u32 at) -> std::optional<QualType> {
-      if (p_->items().items[k_].parent != items::none &&
-          p_->items().items[p_->items().items[k_].parent].kind == ItemKind::class_def)
+      const auto& items = p_->items().items;
+      if (items[k_].parent != items::none && items[items[k_].parent].kind == ItemKind::class_def &&
+          (ps_.is(Tk::semi) || p_->local_class_item(k_) != items::none))
         return std::nullopt;
       EntityId e = introduce_namespace_class(n);
       record_class_key(e, key, at);  // an error leaves the earlier type available for recovery

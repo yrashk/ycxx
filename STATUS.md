@@ -5935,3 +5935,18 @@ the body. A non-generic lambda body uses its own evaluation context.
   on their virtual base; they now report `'template' is not supported yet`.
 - Not yet: a member class's (`template<class T> int O<T>::I::k`, #1187); a nonconstant initializer,
   which needs dynamic initialization (#368); explicit instantiation (#315).
+
+## Elaborated class names in member parameter template arguments (#1246, 2026-11-29)
+
+- `struct X` naming no visible class inside a member-declaration, other than a leading
+  `struct X;`, declares X in the nearest enclosing namespace ([dcl.type.elab]/3,
+  [basic.scope.pdecl]/7), as it already did at namespace scope. This covers a template argument of
+  a parameter type, as in libycxx's `pointer_traits::pointer_to(conditional_t<…, struct __nat, …>&)`,
+  in plain classes, class templates and partial specializations. A local class's member is left out.
+  It takes its block scope.
+  The class is the namespace's, so a later definition `struct X {}` completes it.
+- Test: `tests/own/classes/elaborated-template-argument.run.cpp` (agrees with Clang and GCC).
+- `<iostream>` hello on macOS arm64: 437 → 433 errors at `1a62e9fcc`; `memory_base.hpp` has none.
+- Not yet (#1246, #1421): the name is not visible to the rest of the declaration (`C<struct X, X>`)
+  or to later items (`n::X*`), and a class-key mismatch between two items is not diagnosed. All
+  three apply at namespace scope too.
