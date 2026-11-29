@@ -1508,9 +1508,18 @@ auto Sema::runtime_default_supported(Ex operand) -> Ex {
 }
 
 auto Sema::unary_noexcept(Ex operand, u32 begin, u32 end, bool result_destroyed) -> Ex {
-  Ex fail{NodeId::none, begin, end};
-  if (!operand.ok()) return fail;
-  if (dependent(operand)) return dependent_node({operand}, begin, end, builtin(Builtin::bool_));
+  switch (operand_throwing(operand, result_destroyed)) {
+    case Throwing::no: return bool_literal(true, begin, end);
+    case Throwing::yes: return bool_literal(false, begin, end);
+    case Throwing::dependent: return dependent_node({operand}, begin, end, builtin(Builtin::bool_));
+    case Throwing::failed: return {NodeId::none, begin, end};
+  }
+  std::unreachable();
+}
+
+auto Sema::operand_throwing(Ex operand, bool result_destroyed) -> Throwing {
+  if (!operand.ok()) return Throwing::failed;
+  if (dependent(operand)) return Throwing::dependent;
   const auto before = diag_count();
   bool missing_destructor_exception = false;
   auto destructor_throwing = [&](QualType type, u32 at) {
@@ -1602,9 +1611,9 @@ auto Sema::unary_noexcept(Ex operand, u32 begin, u32 end, bool result_destroyed)
     node.for_each_child(self);
   };
   visit(ast::Red(ins().ast, root.id, operand.begin));
-  if (missing_destructor_exception || has_error_since(before)) return fail;
-  if (value_dependent) return dependent_node({operand}, begin, end, builtin(Builtin::bool_));
-  return bool_literal(!result_throws, begin, end);
+  if (missing_destructor_exception || has_error_since(before)) return Throwing::failed;
+  if (value_dependent) return Throwing::dependent;
+  return result_throws ? Throwing::yes : Throwing::no;
 }
 
 auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend) -> Ex {

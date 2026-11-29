@@ -396,6 +396,15 @@ class Mangler {
         }
         inner = "Dy" + pack + index;
         candidates_.push_back(full_key(bare));
+      } else if (in_.types.is<ast::TDecltype>(in_.types.canon(bare))) {
+        // `decltype(X)` of a placeholder parameter bound to an expression: `DT <expression> E`, a
+        // substitution candidate (§5.1.5.8).
+        if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
+        auto e = expression(in_.types.get<ast::TDecltype>(in_.types.canon(bare)).value);
+        if (!e) return e;
+        // GCC writes the id-expression form `Dt` (DECISIONS §1.7).
+        inner = (compatibility_ == ast::Compatibility::gcc ? "Dt" : "DT") + *e + "E";
+        candidates_.push_back(full_key(bare));
       } else if (in_.types.is<ast::TPackExpansion>(in_.types.canon(bare))) {
         // A pack expansion `Dp <type>`, a substitution candidate (§5.1.5).
         if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
@@ -932,7 +941,8 @@ class Mangler {
       }
       // Any other value-dependent argument: `X <expression> E` (§5.1.5.7, §5.1.6).
       if (in_.values.is<ast::VDepOp>(a.value) || in_.values.is<ast::VDepVariable>(a.value) ||
-          in_.values.is<ast::VDepConcept>(a.value) || in_.values.is<ast::VDepCall>(a.value)) {
+          in_.values.is<ast::VDepConcept>(a.value) || in_.values.is<ast::VDepCall>(a.value) ||
+          in_.values.is<ast::VDepMember>(a.value)) {
         auto e = expression(a.value);
         if (!e) return e;
         return "X" + *e + "E";
@@ -1302,6 +1312,17 @@ class Mangler {
         if (!operand) return operand;
         return (op.op == ast::DepOp::sizeof_type ? "st" : "at") + *operand;
       }
+      // An operator: its <operator-name> and its operands' <expression>s (§5.1.6).
+      if (ast::is_operator(op.op)) {
+        std::string encoded(ast::operator_mangling(op.op));
+        for (const ast::TemplateArg& operand : operands) {
+          if (operand.kind != ast::TemplateArgKind::value) return std::unexpected("a type operand of an operator");
+          auto e = expression(operand.value);
+          if (!e) return e;
+          encoded += *e;
+        }
+        return encoded;
+      }
       if (op.op == ast::DepOp::logical_not && operands.size() == 1) {
         if (operands[0].kind != ast::TemplateArgKind::value) return std::unexpected("a type operand of '!'");
         auto e = expression(operands[0].value);
@@ -1561,7 +1582,7 @@ class Mangler {
     if (in_.types.is<ast::TDeferredAlias>(c)) return dependent(in_.types.get<ast::TDeferredAlias>(c).result);
     if (in_.types.is<ast::TTemplateParam>(c) || in_.types.is<ast::TDepName>(c) || in_.types.is<ast::TPackExpansion>(c) ||
         in_.types.is<ast::TTransform>(c) || in_.types.is<ast::TDepSpec>(c) || in_.types.is<ast::TBuiltinSpec>(c) ||
-        in_.types.is<ast::TPackIndex>(c))
+        in_.types.is<ast::TPackIndex>(c) || in_.types.is<ast::TDecltype>(c))
       return true;
     if (in_.types.is<ast::TPointer>(c)) return dependent(in_.types.get<ast::TPointer>(c).pointee);
     if (in_.types.is<ast::TMemberPtr>(c)) {

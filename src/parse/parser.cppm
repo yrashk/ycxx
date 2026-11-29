@@ -3431,7 +3431,7 @@ public:
     while (auto p = s_->as<ast::Paren>(operand)) operand.id = p->operand.id;
     if (auto lit = s_->as<ast::Literal>(operand); lit && s_->ins().values.is_dependent(lit->value)) {
       if (s_->ins().values.is<ast::VDepOp>(lit->value) && !s_->types().is(t, Builtin::bool_) &&
-          !ast::returns_size_type(s_->ins().values.get<ast::VDepOp>(lit->value).op)) {
+          ast::is_predicate(s_->ins().values.get<ast::VDepOp>(lit->value).op)) {
         s_->diag(e.begin, Diag::not_supported, Tk::kw_template);
         return std::nullopt;
       }
@@ -3463,6 +3463,8 @@ public:
         ++deferred_argument_checks_;
         return s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
       }
+      // An operator expression or a dependent qualified name keeps its `VDep*` form (#1748).
+      if (auto formed = recorded_dependent_value(e)) return formed->value;
       s_->diag(e.begin, Diag::not_supported, Tk::kw_template);
       return std::nullopt;
     }
@@ -3495,6 +3497,110 @@ public:
       return a->value;
     }
     return *v.value;
+  }
+
+  // A declaration's value-dependent template argument keeps its operators and dependent
+  // qualified names as `VDep*` values ([temp.dep.constexpr], [temp.over.link]/5, #1748): the
+  // argument as written, at the unevaluated depth where it begins. A body is reparsed instead.
+  bool recording_dependent_value() const {
+    return !body && in_template_value_argument_ && *in_template_value_argument_ == s_->unevaluated;
+  }
+  // The `VDep*` form recorded for `e` or, for a literal, its own value, with `e`'s type.
+  std::optional<ast::TemplateArg> recorded_dependent_value(Ex e) {
+    if (!e.ok()) return std::nullopt;
+    while (auto p = s_->as<ast::Paren>(e)) e.id = p->operand.id;
+    if (const auto formed = dependent_values_.find(e.id); formed != dependent_values_.end())
+      return ast::TemplateArg{ast::TemplateArgKind::value, s_->builtin(Builtin::dependent), formed->second};
+    return std::nullopt;
+  }
+  std::optional<ast::TemplateArg> dependent_operand(Ex e) {
+    if (auto formed = recorded_dependent_value(e)) return formed;
+    while (auto p = s_->as<ast::Paren>(e)) e.id = p->operand.id;
+    // A variable named beside a dependent operand is that variable, its declared type kept, as
+    // the ABI names it (`L_Z <encoding> E`, §5.1.6) and as an operator may need its object.
+    if (auto declaration = s_->as<ast::DeclRef>(e); declaration && !declaration->reference && !s_->dependent(e)) {
+      const auto& entity = s_->world().entities.rec(declaration->entity);
+      if (entity.kind == sema::EntityKind::variable && entity.templ == EntityId::none &&
+          entity.linkage != ast::Linkage::none)
+        return ast::TemplateArg{ast::TemplateArgKind::value, s_->types().canonical(e.type()),
+                                s_->ins().intern_value(ast::VEntity{declaration->entity})};
+    }
+    const auto literal = s_->as<ast::Literal>(e);
+    if (!literal || !s_->templates().structural_constant(literal->value)) return std::nullopt;
+    const QualType type = s_->types().canonical(sema::Types::unqualified(e.type()));
+    return ast::TemplateArg{ast::TemplateArgKind::value, type, literal->value};
+  }
+  void record_dependent_operator(Ex result, ast::DepOp op, std::initializer_list<Ex> operands) {
+    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result)) return;
+    std::vector<ast::TemplateArg> args;
+    for (Ex operand : operands) {
+      auto a = dependent_operand(operand);
+      if (!a) return;
+      args.push_back(*a);
+    }
+    dependent_values_.insert_or_assign(
+        result.id, s_->ins().intern_value(ast::VDepOp{op, s_->ins().intern_seq(std::span<const ast::TemplateArg>(args))}));
+  }
+  static ast::DepOp dependent_operator(ast::UnaryOp op) {
+    using enum ast::UnaryOp;
+    switch (op) {
+    case plus: return ast::DepOp::op_plus;
+    case minus: return ast::DepOp::op_minus;
+    case not_: return ast::DepOp::op_not;
+    case compl_: return ast::DepOp::op_compl;
+    case deref: return ast::DepOp::op_deref;
+    case address_of: return ast::DepOp::op_address;
+    case pre_inc: return ast::DepOp::op_pre_inc;
+    case pre_dec: return ast::DepOp::op_pre_dec;
+    case post_inc: return ast::DepOp::op_post_inc;
+    case post_dec: return ast::DepOp::op_post_dec;
+    }
+    std::unreachable();
+  }
+  static std::optional<ast::DepOp> dependent_operator(sema::Sema::BinOp op) {
+    using B = sema::Sema::BinOp;
+    switch (op) {
+    case B::mul: return ast::DepOp::op_mul;
+    case B::div: return ast::DepOp::op_div;
+    case B::rem: return ast::DepOp::op_rem;
+    case B::add: return ast::DepOp::op_add;
+    case B::sub: return ast::DepOp::op_sub;
+    case B::shl: return ast::DepOp::op_shl;
+    case B::shr: return ast::DepOp::op_shr;
+    case B::lt: return ast::DepOp::op_lt;
+    case B::gt: return ast::DepOp::op_gt;
+    case B::le: return ast::DepOp::op_le;
+    case B::ge: return ast::DepOp::op_ge;
+    case B::eq: return ast::DepOp::op_eq;
+    case B::ne: return ast::DepOp::op_ne;
+    case B::spaceship: return ast::DepOp::op_spaceship;
+    case B::bit_and: return ast::DepOp::op_bit_and;
+    case B::bit_xor: return ast::DepOp::op_bit_xor;
+    case B::bit_or: return ast::DepOp::op_bit_or;
+    case B::logical_and: return ast::DepOp::op_and;
+    case B::logical_or: return ast::DepOp::op_or;
+    case B::arrow_star: return ast::DepOp::op_arrow_star;
+    case B::comma:
+    case B::dot_star: return std::nullopt;
+    }
+    std::unreachable();
+  }
+  static ast::DepOp dependent_operator(sema::Sema::AsgOp op) {
+    using A = sema::Sema::AsgOp;
+    switch (op) {
+    case A::assign: return ast::DepOp::op_assign;
+    case A::mul: return ast::DepOp::op_mul_assign;
+    case A::div: return ast::DepOp::op_div_assign;
+    case A::rem: return ast::DepOp::op_rem_assign;
+    case A::add: return ast::DepOp::op_add_assign;
+    case A::sub: return ast::DepOp::op_sub_assign;
+    case A::shl: return ast::DepOp::op_shl_assign;
+    case A::shr: return ast::DepOp::op_shr_assign;
+    case A::bit_and: return ast::DepOp::op_and_assign;
+    case A::bit_xor: return ast::DepOp::op_xor_assign;
+    case A::bit_or: return ast::DepOp::op_or_assign;
+    }
+    std::unreachable();
   }
 
   // Read a value argument outside the destination context of any enclosing default argument,
@@ -4170,6 +4276,8 @@ public:
   bool normalizing_constraint_atom_ = false;
   bool writing_pack_index_ = false;
   std::map<NodeId, ConstId> written_operators_;
+  std::map<NodeId, ConstId> dependent_values_;  // `recording_dependent_value`'s forms, by node
+  bool templates_structural(QualType t) { return s_->templates().structural_operand(t); }
   std::map<u32, ast::VRequiresParameter> written_requires_parameters_;
   std::map<u32, ast::VDepFnParam> written_function_parameters_;
   std::map<NameId, ast::VDepFnParam> written_function_packs_;
@@ -4842,6 +4950,7 @@ public:
       Ex r = assignment_expression();
       Ex result = s_->assign(*op, l, r, at);
       if (writing_constraint_atom_) record_written_operator(result, token, {written_atom(l), written_atom(r)});
+      record_dependent_operator(result, dependent_operator(*op), {l, r});
       return result;
     }
     return l;
@@ -4957,6 +5066,7 @@ public:
       Ex result = s_->binary(info->op, l, r, at);
       if (writing_constraint_atom_ || writing_pack_index_)
         record_written_operator(result, token, {written_atom(l), written_atom(r)});
+      if (const auto op = dependent_operator(info->op)) record_dependent_operator(result, *op, {l, r});
       l = result;
     }
   }
@@ -5304,6 +5414,14 @@ public:
     address_op_ = saved_address;
     if (*op == ast::UnaryOp::address_of && e.begin == begin) return e;  // qualified member address
     Ex result = s_->unary(*op, e, begin, e.end > begin ? e.end : pos(), begin);
+    // `&Q::name` already has its `&` from the qualified-id.
+    if (const auto formed = dependent_values_.find(e.id); *op == ast::UnaryOp::address_of &&
+        formed != dependent_values_.end() && s_->ins().values.is<ast::VDepOp>(formed->second) &&
+        s_->ins().values.get<ast::VDepOp>(formed->second).op == ast::DepOp::op_address) {
+      if (result.ok() && recording_dependent_value()) dependent_values_.insert_or_assign(result.id, formed->second);
+    } else {
+      record_dependent_operator(result, dependent_operator(*op), {e});
+    }
     if (writing_constraint_atom_ ||
         (writing_pack_index_ && (token == Tk::plus || token == Tk::minus || token == Tk::exclaim || token == Tk::tilde)))
       record_written_operator(result, token, {written_atom(e)});
@@ -5415,6 +5533,7 @@ public:
         const Ex operand = e;
         bump();
         e = s_->unary(op, e, e.begin, pos(), at);
+        record_dependent_operator(e, dependent_operator(op), {operand});
         if (writing_constraint_atom_ && e.ok() && written_atom(operand) != ConstId::none) {
           // A second, empty operand marks postfix rather than prefix in the ABI.
           const std::array operands{written_atom(operand), ConstId::none};
@@ -6406,9 +6525,23 @@ public:
       }
     }
     const bool immediate_default_call = s->ns && in_integral_template_default_ && !s_->unevaluated && is(Tk::l_paren);
+    const bool postfix_member = is(Tk::l_paren) || is(Tk::l_square) || is(Tk::period) || is(Tk::arrow) ||
+                                is(Tk::plusplus) || is(Tk::minusminus);
     Ex result = scope_expr(immediate_default_call);
     if (writing_constraint_atom_ && result.ok() && s->type && s_->types().is_dependent(*s->type))
       written_operators_.insert_or_assign(result.id, s_->ins().intern_value(ast::VDepMember{s_->types().canonical(*s->type), n}));
+    if (recording_dependent_value() && result.ok() && s->type && s_->types().is_dependent(*s->type) &&
+        templates_structural(*s->type) && !is(Tk::l_paren)) {
+      // `&Q::name` is formed here with its `&` ([expr.unary.op]/3).
+      const auto member = s_->ins().intern_value(ast::VDepMember{s_->types().canonical(*s->type), n});
+      if (address && !postfix_member) {
+        const std::array operand{ast::TemplateArg{ast::TemplateArgKind::value, s_->builtin(Builtin::dependent), member}};
+        dependent_values_.insert_or_assign(result.id, s_->ins().intern_value(ast::VDepOp{
+            ast::DepOp::op_address, s_->ins().intern_seq(std::span<const ast::TemplateArg>(operand))}));
+      } else {
+        dependent_values_.insert_or_assign(result.id, member);
+      }
+    }
     if (s->ns && is(Tk::l_paren)) record_written_callee(result, n, name_at, /*template_id=*/false);
     return result;
   }

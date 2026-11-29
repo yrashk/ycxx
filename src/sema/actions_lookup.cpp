@@ -1157,6 +1157,16 @@ auto Sema::assignability_expr(ast::DepOp op, NameId name, QualType left, QualTyp
     }
   }
   if (!ts.is_arithmetic(destination) || !ts.is_arithmetic(ts.referee(rhs))) {
+    const std::array operands{lhs, rhs};
+    const auto requirement = op == ast::DepOp::is_nothrow_assignable     ? TraitRequirement::nothrow
+                             : op == ast::DepOp::is_trivially_assignable ? TraitRequirement::trivial
+                                                                         : TraitRequirement::well_formed;
+    switch (trait_operation(TraitOperation::assign, operands, requirement, begin)) {
+      case PointerConversion::no: return bool_literal(false, begin, end);
+      case PointerConversion::yes: return bool_literal(true, begin, end);
+      case PointerConversion::failed: return {NodeId::none, begin, end};
+      case PointerConversion::unmodelled: break;
+    }
     diag_at(loc, Diag::assignability_unsupported, name, left, right);
     return {NodeId::none, begin, end};
   }
@@ -1344,6 +1354,158 @@ auto Sema::user_convertibility(QualType from, QualType to, engine::Loc loc, u32 
   return unmodelled;
 }
 
+auto Sema::trivially_initializes(Ex e, QualType target) -> std::optional<bool> {
+  using enum CopyOperation;
+  const Types& ts = types();
+  const QualType object = Types::unqualified(ts.canonical(ts.referee(target)));
+  std::optional<bool> trivial = true;
+  const auto require = [&](std::optional<bool> fact) {
+    if (trivial == false) return;
+    if (fact == false) trivial = false;
+    else if (!fact) trivial = std::nullopt;
+  };
+  const auto record = [&](QualType t) -> const ClassRec* {
+    t = ts.innermost_array_element(ts.canonical(t));
+    const ClassRec* r = ts.is_class(t) ? class_rec(ts.class_of(t)) : nullptr;
+    return r && r->defined ? r : nullptr;
+  };
+  // The [class.prop] facts where the record has them (`class_trivial_copyability`), else the
+  // special-member facts `construct` and destruction use: the destructor and the copy
+  // constructor recorded only when not trivial, and whether a declared move constructor is.
+  const auto fact = [](CopyOperation o, bool fallback) -> std::optional<bool> {
+    if (o == unknown) return fallback;
+    return o == eligible_trivial;
+  };
+  const auto trivially_destructible = [&](QualType t) -> std::optional<bool> {
+    if (!ts.is_class(ts.innermost_array_element(ts.canonical(t)))) return true;
+    const ClassRec* r = record(t);
+    if (!r) return std::nullopt;
+    return fact(r->trivial_copyability.destructor, r->destructor == EntityId::none && !r->virtual_destructor);
+  };
+  if (!ts.is_reference(target)) require(trivially_destructible(object));
+  const auto root = b_->commit(ast::Child{e.id, 0});
+  const ast::Red top(ins().ast, root.id, e.begin);
+  // `construct` gives a class object initialized with nothing to run as a value or default
+  // initialization, and a copy of the argument's object as its lvalue-to-rvalue conversion,
+  // which the class's copy or move constructor performs.
+  if (ts.is_class(object) && !ts.is_reference(target)) {
+    if (top.is<ast::ImplicitConversion>() &&
+        top.get<ast::ImplicitConversion>().conversion == ast::ConversionKind::lvalue_to_rvalue) {
+      const ExprInfo source = expression_info(top.get<ast::ImplicitConversion>().operand.id);
+      const ClassRec* r = record(object);
+      if (!r || !same_unqualified(source.type, object)) return std::nullopt;
+      const TrivialCopyability& operations = r->trivial_copyability;
+      const auto copy = fact(operations.copy_constructor, !r->copy_nontrivial());
+      const bool moves = source.category != ValueCategory::lvalue && !Types::is_const(source.type) &&
+                         (operations.move_constructor == unknown ? r->move_usable : operations.move_constructor != ineligible);
+      require(moves ? fact(operations.move_constructor, !r->move_nontrivial) : copy);
+    } else if (!top.is<ast::ValueInit>() && !top.is<ast::DefaultInit>() && !top.is<ast::CtorCall>()) {
+      // Member initializations, for one, are not classified here.
+      return trivial == false ? trivial : std::nullopt;
+    }
+  }
+  auto visit = [&](this const auto& self, const ast::Red& node) -> void {
+    if (node.is<ast::Call>() || node.is<ast::MemberCall>() || node.is<ast::ImmediateVirtualCall>() ||
+        node.is<ast::AssignmentCall>())
+      require(false);
+    if (node.is<ast::CtorCall>()) {
+      // A trivial defaulted constructor whose exception specification makes it a call.
+      const EntityId ctor = node.get<ast::CtorCall>().ctor;
+      const ClassRec* r = record(node.get<ast::CtorCall>().info.type);
+      const MemberDeclRec* member = nullptr;
+      if (r)
+        if (auto m = std::ranges::find(r->members, ctor, &MemberDeclRec::entity); m != r->members.end()) member = &*m;
+      require(member && member->trivial_call ? std::nullopt : std::optional(false));
+    }
+    if (node.is<ast::ImplicitConversion>() &&
+        node.get<ast::ImplicitConversion>().conversion == ast::ConversionKind::user_defined)
+      require(false);
+    if (node.is<ast::Materialize>()) require(trivially_destructible(node.get<ast::Materialize>().info.type));
+    node.for_each_child(self);
+  };
+  visit(top);
+  return trivial;
+}
+
+auto Sema::trait_operation(TraitOperation kind, std::span<const QualType> operands, TraitRequirement requirement,
+                           u32 at_) -> PointerConversion {
+  using enum PointerConversion;
+  Types& ts = types();
+  const QualType target = ts.canonical(operands.front());
+  if (kind != TraitOperation::assign && (ts.is_void(target) || ts.is_function(target))) return no;
+  // A function cannot return an array ([dcl.fct]/11).
+  if (kind == TraitOperation::convert && ts.is_array(target)) return no;
+  // Parenthesized aggregate initialization of an array is not modelled here.
+  if (kind == TraitOperation::construct && ts.is_array(target) && operands.size() > 1) return unmodelled;
+  // A reference is initialized from exactly one expression, a scalar from at most one
+  // ([dcl.init.general]/16.9).
+  if (kind == TraitOperation::construct && !ts.is_class(target) && operands.size() > 2) return no;
+  if (kind == TraitOperation::construct && ts.is_reference(target) && operands.size() != 2) return no;
+  // Initialization does not model qualification conversions through arrays or member
+  // pointers ([conv.qual], #1399); it would call them no conversion.
+  if (operands.size() == 2) {
+    const QualType to = ts.canonical(ts.referee(operands[0])), from = ts.canonical(ts.referee(operands[1]));
+    if (ts.is_pointer(to) && ts.is_pointer(from) && !similar_types(from, to)) return unmodelled;
+  }
+  std::vector<Ex> args;
+  for (QualType operand : operands.subspan(kind == TraitOperation::assign ? 0 : 1))
+    args.push_back(declval_operand(operand, at_));
+  const QualType object = Types::unqualified(target);
+  // Direct-initialization from a class considers its explicit conversion functions too
+  // ([over.match.conv]); `convert` performs copy-initialization. The direct selection decides
+  // well-formedness. Without explicit candidates both select the same function, whose
+  // specification the trial reads; with them, which one is selected is not modelled here.
+  if (kind == TraitOperation::construct && args.size() == 1 && !ts.is_class(target) && !ts.is_reference(target) &&
+      ts.is_class(args.front().type()) && declares_conversion_functions(ts.class_of(args.front().type()))) {
+    const auto direct = conversion_function_initialization(args.front(), object, /*direct=*/true);
+    if (!direct) return no;
+    if (*direct != yes || requirement == TraitRequirement::well_formed) return *direct;
+    const NameId conversion = ins().names.intern(lex::conversion_function_name);
+    if (std::ranges::any_of(member_functions(ts.class_of(args.front().type()), conversion),
+                            [](const MemberDeclRec* candidate) { return candidate->is_explicit; }))
+      return unmodelled;
+  }
+  const bool destroyed = kind != TraitOperation::assign && !ts.is_reference(target);
+  std::optional<bool> fails = false;  // the requirement, beyond well-formedness
+  const PointerConversion result = trial_initialization([&]() -> Ex {
+    const Ex fail{NodeId::none, at_, at_};
+    Ex e = fail;
+    switch (kind) {
+      case TraitOperation::construct:
+        if (ts.is_reference(target))
+          e = bind_reference(args.front(), target, at_);
+        else if (ts.is_class(target))
+          e = new_class_initializer(object, args, nullptr, at_, at_);
+        else
+          e = args.empty() ? value_init(object, at_, at_) : convert(args.front(), object, at_);
+        break;
+      case TraitOperation::assign: e = assign(AsgOp::assign, args[0], args[1], at_); break;
+      case TraitOperation::convert:
+        e = ts.is_reference(target) ? bind_reference(args.front(), target, at_) : convert(args.front(), object, at_);
+        break;
+    }
+    if (!e.ok() || (destroyed && !check_destructor_access(target, at_))) return fail;
+    if (requirement == TraitRequirement::nothrow) {
+      // A construction or conversion gives a prvalue whose destruction counts, as does the
+      // prvalue result of an assignment operator function ([expr.unary.noexcept]).
+      switch (operand_throwing(e, /*result_destroyed=*/true)) {
+        case Throwing::no: break;
+        case Throwing::yes: fails = true; break;
+        case Throwing::dependent:
+        case Throwing::failed: return fail;
+      }
+    } else if (requirement == TraitRequirement::trivial) {
+      // Which assignment operators are trivial is not classified here ([class.copy.assign]/9).
+      if (kind == TraitOperation::assign && ts.is_class(ts.referee(target))) return fail;
+      const auto trivial = trivially_initializes(e, target);
+      fails = trivial ? std::optional(!*trivial) : std::nullopt;
+    }
+    return e;
+  });
+  if (result != yes) return result;
+  return !fails ? unmodelled : *fails ? no : yes;
+}
+
 auto Sema::convertibility_expr(ast::DepOp op, NameId name, QualType source, QualType target, u32 begin, u32 end) -> Ex {
   const Types& ts = types();
   const QualType from = ts.canonical(source), to = ts.canonical(target);
@@ -1357,7 +1519,17 @@ auto Sema::convertibility_expr(ast::DepOp op, NameId name, QualType source, Qual
     diag_at(loc, Diag::convertibility_dependent, name);
     return {NodeId::none, begin, end};
   }
+  // What the bounded paths below cannot decide, the trial of the conversion does.
   const auto unsupported = [&]() -> Ex {
+    const std::array operands{to, from};
+    const auto requirement =
+        op == ast::DepOp::is_nothrow_convertible ? TraitRequirement::nothrow : TraitRequirement::well_formed;
+    switch (trait_operation(TraitOperation::convert, operands, requirement, begin)) {
+      case PointerConversion::no: return bool_literal(false, begin, end);
+      case PointerConversion::yes: return bool_literal(true, begin, end);
+      case PointerConversion::failed: return {NodeId::none, begin, end};
+      case PointerConversion::unmodelled: break;
+    }
     diag_at(loc, Diag::convertibility_unsupported, name, source, target);
     return {NodeId::none, begin, end};
   };
@@ -1378,7 +1550,7 @@ auto Sema::convertibility_expr(ast::DepOp op, NameId name, QualType source, Qual
   // Only `void` converts to `void` ([meta.rel]).
   if (from_void || to_void) return bool_literal(from_void && to_void, begin, end);
   if (auto user = user_convertibility(from, to, loc, begin)) {
-    // Whether the selected constructor or conversion function throws is not modelled.
+    // Whether the selected constructor or conversion function throws is the trial's.
     if (op == ast::DepOp::is_nothrow_convertible && *user == PointerConversion::yes) return unsupported();
     return answer(*user);
   }
@@ -2438,6 +2610,7 @@ auto Sema::templates() -> Templates {
   t.call_constant = [this](EntityId templ, std::span<const TemplateArg> args) {
     return evaluate_dependent_call(templ, args, 0);
   };
+  t.operator_constant = [this](ConstId op) { return evaluate_dependent_operator(op, 0); };
   t.alias_type = [this](const ast::DeclSema& alias, std::span<const TemplateArg> args, const Bindings& b,
                         AliasSubstitution use) {
     return substitute_alias(alias, args, b, 0, use);
@@ -2626,6 +2799,74 @@ auto Sema::evaluate_dependent_call(EntityId function, std::span<const TemplateAr
     return std::nullopt;
   }
   return TemplateArg{TemplateArgKind::value, invocation.type(), *evaluation.value};
+}
+
+auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
+  if (a.kind != TemplateArgKind::value) return {NodeId::none, at, at};
+  if (ins().values.is<ast::VDepMember>(a.value)) {
+    const auto member = ins().values.get<ast::VDepMember>(a.value);
+    return scope_expr(Scope{std::nullopt, member.qualifier}, member.name, at, at, at, std::nullopt, true);
+  }
+  if (ins().values.is<ast::VEntity>(a.value)) {
+    const ExprInfo info{a.type, ValueCategory::lvalue, 0};
+    return node(ast::DeclRef{info, ins().values.get<ast::VEntity>(a.value).entity}, at, at, info);
+  }
+  if (!ins().values.is<ast::VDepOp>(a.value) || !ast::is_operator(ins().values.get<ast::VDepOp>(a.value).op))
+    return literal(a.type, a.value, ValueCategory::prvalue, at, at);
+  const auto op = ins().values.get<ast::VDepOp>(a.value);
+  const auto operands = ins().seqs.elements(op.operands);
+  using D = ast::DepOp;
+  // `&Q::name`, formed with its `&`, may name a pointer to member ([expr.unary.op]/3).
+  if (op.op == D::op_address && operands.size() == 1 && ins().values.is<ast::VDepMember>(operands[0].value)) {
+    const auto member = ins().values.get<ast::VDepMember>(operands[0].value);
+    // As the parser reads it: the qualified-id after its `&`, which forms the address itself
+    // only for a pointer to member.
+    Ex named = scope_expr(Scope{std::nullopt, member.qualifier}, member.name, at + 1, at + 1, at + 1, at, true);
+    if (!named.ok() || named.begin == at) return named;
+    return unary(ast::UnaryOp::address_of, named, at, at + 1, at);
+  }
+  std::vector<Ex> xs;
+  for (const TemplateArg& operand : operands) {
+    xs.push_back(formed_dependent_operand(operand, at));
+    if (!xs.back().ok()) return {NodeId::none, at, at};
+  }
+  if (ast::is_unary_operator(op.op)) {
+    if (xs.size() != 1) return {NodeId::none, at, at};
+    constexpr ast::UnaryOp unary_ops[] = {ast::UnaryOp::plus,    ast::UnaryOp::minus,   ast::UnaryOp::not_,
+                                          ast::UnaryOp::compl_,  ast::UnaryOp::deref,   ast::UnaryOp::address_of,
+                                          ast::UnaryOp::pre_inc, ast::UnaryOp::pre_dec, ast::UnaryOp::post_inc,
+                                          ast::UnaryOp::post_dec};
+    return unary(unary_ops[std::size_t(op.op) - std::size_t(D::op_plus)], xs[0], at, at, at);
+  }
+  if (xs.size() != 2) return {NodeId::none, at, at};
+  if (op.op >= D::op_assign) {
+    constexpr AsgOp assign_ops[] = {AsgOp::assign, AsgOp::mul, AsgOp::div,     AsgOp::rem,     AsgOp::add,   AsgOp::sub,
+                                    AsgOp::shl,    AsgOp::shr, AsgOp::bit_and, AsgOp::bit_xor, AsgOp::bit_or};
+    return assign(assign_ops[std::size_t(op.op) - std::size_t(D::op_assign)], xs[0], xs[1], at);
+  }
+  constexpr BinOp binary_ops[] = {BinOp::mul,     BinOp::div,         BinOp::rem,     BinOp::add,     BinOp::sub,
+                                  BinOp::shl,     BinOp::shr,         BinOp::lt,      BinOp::gt,      BinOp::le,
+                                  BinOp::ge,      BinOp::eq,          BinOp::ne,      BinOp::spaceship, BinOp::bit_and,
+                                  BinOp::bit_xor, BinOp::bit_or,      BinOp::logical_and, BinOp::logical_or,
+                                  BinOp::arrow_star};
+  static_assert(std::size(binary_ops) == std::size_t(D::op_assign) - std::size_t(D::op_mul));
+  return binary(binary_ops[std::size_t(op.op) - std::size_t(D::op_mul)], xs[0], xs[1], at);
+}
+
+auto Sema::evaluate_dependent_operator(ConstId op, u32 at) -> std::optional<TemplateArg> {
+  const auto before = diag_count();
+  Ex formed = formed_dependent_operand({TemplateArgKind::value, builtin(Builtin::dependent), op}, at);
+  if (!formed.ok() || has_error_since(before) || dependent(formed)) {
+    drop_failures(before);
+    return std::nullopt;
+  }
+  Ex value = rvalue(formed);
+  auto evaluation = value.ok() ? q_->constant_call(*this, value) : ConstantCallEvaluation{};
+  if (!evaluation.value || has_error_since(before)) {
+    drop_failures(before);
+    return std::nullopt;
+  }
+  return TemplateArg{TemplateArgKind::value, types().canonical(Types::unqualified(value.type())), *evaluation.value};
 }
 
 auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {

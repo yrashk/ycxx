@@ -837,6 +837,10 @@ written default member initializer are value-initialized.
   in alias templates, member aliases and function signatures, and dependent comparisons such as
   `(sizeof(I) > 4)` in namespace alias templates and member aliases of class templates
   [#1548](https://github.com/yrashk/ycxx/issues/1548);
+- operators on value-dependent operands as template arguments in function template signatures,
+  such as `std::constant_wrapper`'s hidden-friend operators returning `constant_wrapper<(+T::value)>`;
+  a failed substitution removes the candidate
+  [#1748](https://github.com/yrashk/ycxx/issues/1748);
 - dependent non-type template arguments from parameterless namespace `consteval` function
   templates with explicit type arguments, including fixed namespace-qualified calls. An
   unqualified call to a single ordinary external `consteval` function can also use direct
