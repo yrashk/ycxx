@@ -242,8 +242,8 @@ through concept-ids, variable template-ids and conditionals over them, as in `st
 ([#1779](https://github.com/yrashk/ycxx/issues/1779)). Function-template bodies can defer supported dependent operands to
 instantiation, and a function template whose signature holds a dependent variable-template-id
 or its negation compiles to an object ([#773](https://github.com/yrashk/ycxx/issues/773)). C++26
-pack-index-specifiers `T...[I]` select a type from a pack ([#297](https://github.com/yrashk/ycxx/issues/297);
-the expression form `t...[I]` is not done yet). Concrete constant template arguments can use braced conversions such as
+pack indexing selects an element of a pack: a type with `T...[I]`, and a function parameter or a
+non-type template argument with `t...[I]`, also in `decltype` and in signatures ([#297](https://github.com/yrashk/ycxx/issues/297)). Concrete constant template arguments can use braced conversions such as
 `Tag<auto{7}>` and integer-literal-led parenthesized conversions such as `Tag<auto(7)>`.
 [#286](https://github.com/yrashk/ycxx/issues/286)
 

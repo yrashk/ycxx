@@ -1383,6 +1383,19 @@ probe = 'char* f() { return new char[((__int128)1 << 64) + 1]; }'
 evidence = ["tests/own/int128/new-bound.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "pack-index-expression-symbol"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.prim.pack.index], [temp.type], Itanium C++ ABI §5.1.6, #297"
+prior = "A pack-index-expression of a non-type template parameter pack in a signature was not supported."
+spec = "Encode `Vs...[I]` as `sy <template-param> <expression>` with a literal index converted to std::size_t (`syT_Lm0E`), and a bound pack as `J <args> E`, as for the `Dy` type form."
+gcc = "Same as spec."
+clang = "Encode a literal index with its written type (`syT_Li0E`), and a class's pack that a member template indexes, bound before the index, as the pack's parameter (`syT_T_`, where GCC writes `syJLi3ELi4EET_`). A parameter index (`syT0_T_`) and `sizeof...` arithmetic (`syT_misZT_Li1E`) agree with GCC."
+limits = "Covers non-type template parameter packs as template arguments. `decltype(t...[I])` of a function parameter pack is encoded as the type it names, not `DT sy fp_ <index> E` (#1802)."
+probe = 'template<int... V> struct vx {}; template<int... V> int value_index(vx<V...[0]>) { return 9; } int use() { return value_index<1>(vx<1>{}); }'
+evidence = ["tests/daemon/compatibility.py", "tests/own/abi/pack-index-values.run.cpp", "GCC 16.2 and upstream Clang 23.1.5 primary symbols on Mach-O"]
+
+[[divergence]]
 id = "pack-index-named-expression-symbol"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

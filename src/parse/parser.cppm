@@ -6000,6 +6000,8 @@ public:
           if (!t) return {NodeId::none, begin, pos()};
           return type_conversion(*t, begin);
         }
+      // A pack-index-expression `p...[I]` ([expr.prim.pack.index]) for any other pack.
+      if (kind(1) == Tk::ellipsis && kind(2) == Tk::l_square) return pack_index_expression(begin);
       if ((kind(1) == Tk::l_paren || kind(1) == Tk::l_brace))
         if (auto t = s_->class_name(n, false, true, pos())) {
           // `T(args)` or `T{…}` ([expr.type.conv]), T a type name: a class, an enumeration, a
@@ -6236,6 +6238,39 @@ public:
       }
     }
     return s_->pack_index_type(name, at, *index, index_at, spelling);
+  }
+  // A pack-index-expression `p...[I]` ([expr.prim.pack.index]) from `p`, consumed: `p` names a
+  // function parameter pack or a non-type template parameter pack, and I is a converted constant
+  // expression of type std::size_t ([dcl.type.pack.index]/1), read as `pack_index_specifier`'s.
+  // Packs the index names are the enclosing pattern's (`(f(t...[Is]) + ...)`); `p` is not.
+  Ex pack_index_expression(u32 begin) {
+    const NameId name = name_of(tok());
+    bump();
+    bump();
+    bump();
+    const u32 index_at = pos();
+    int saved = std::exchange(angle_, 0);
+    Ex ie = s_->promote(constant_expression());
+    angle_ = saved;
+    const QualType it = ie.type();
+    if (ie.ok() && !s_->types().is_dependent(it) && !s_->types().is_integral(it) && !s_->is_unscoped_enum(it)) {
+      s_->diag(index_at, Diag::pack_index_not_constant);
+      ie = Ex{};
+    }
+    // A value-dependent index is known when the expression is instantiated. Its `VDep*` form is
+    // kept where it has one, for the element's type in a signature (`decltype(t...[I])`).
+    std::optional<ConstId> index;
+    if (ie.ok() && s_->dependent(ie)) {
+      Ex operand = ie;
+      while (auto paren = s_->as<ast::Paren>(operand)) operand.id = paren->operand.id;
+      if (auto lit = s_->as<ast::Literal>(operand); lit && s_->ins().values.is_dependent(lit->value)) index = lit->value;
+      else if (auto formed = recorded_dependent_value(ie)) index = formed->value;
+      else index = s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
+    } else if (ie.ok()) {
+      index = template_value(ie, it);  // in its promoted type, for the sign check
+    }
+    if (!expect(Tk::r_square) || !index) return {NodeId::none, begin, pos()};
+    return s_->pack_index_expr(name, *index, begin, pos(), index_at);
   }
   // `C(args)` or `C{…}` at the `(` or `{`, C a class template: the type class template argument
   // deduction gives it from the initializer, then the conversion ([expr.type.conv]/1).

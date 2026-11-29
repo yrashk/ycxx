@@ -359,6 +359,17 @@ struct [[=dependent]] VDepSizeofPack {
   u16 index;
 };
 
+// `P...[I]` of non-type template parameter pack P ([expr.prim.pack.index]) while it is dependent:
+// `at` is the index, in its own type. Once P is bound and the index is not (a member template
+// indexing its class's pack), `bound` is set and `elems` are P's elements.
+struct [[=dependent]] VDepPackIndex {
+  u16 depth;
+  u16 index;
+  ConstId at;
+  SeqId<TemplateArg> elems{};
+  u8 bound = 0;
+};
+
 // ---------------------------------------------------------------- constraints ([temp.constr])
 // *#88 step 6, Fable's decision.*
 
@@ -505,7 +516,7 @@ using ValueKinds = closed_list<VInt, VFloat, VNullptr, VString, VLvalue, VEntity
                                VDepSizeofPack, VType, VAtom, VConstraint, VDepOp, VMemberPtr, VDepVariable, VConstraintPack, VConstraintTemplate,
                                VDepCall, VDepMember, VDepConcept, VConceptParameter, VConstraintEnum, VDepField, VDepConditional,
                                VRequiresExpression, VRequiresParameter, VWrittenTrait, VWrittenNew, VWrittenDelete, VWrittenOperator, VWrittenCallee, VWrittenMember,
-                               VWrittenFold, VWrittenLambda, VWrittenThis, VFoldConstraint, VWrittenBuiltin>;
+                               VWrittenFold, VWrittenLambda, VWrittenThis, VFoldConstraint, VWrittenBuiltin, VDepPackIndex>;
 
 template <class T>
 constexpr bool is_value_kind = ValueKinds::contains<T>;

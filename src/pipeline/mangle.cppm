@@ -956,7 +956,7 @@ class Mangler {
       // Any other value-dependent argument: `X <expression> E` (§5.1.5.7, §5.1.6).
       if (in_.values.is<ast::VDepOp>(a.value) || in_.values.is<ast::VDepVariable>(a.value) ||
           in_.values.is<ast::VDepConcept>(a.value) || in_.values.is<ast::VDepCall>(a.value) ||
-          in_.values.is<ast::VDepMember>(a.value)) {
+          in_.values.is<ast::VDepMember>(a.value) || in_.values.is<ast::VDepPackIndex>(a.value)) {
         auto e = expression(a.value);
         if (!e) return e;
         return "X" + *e + "E";
@@ -1261,6 +1261,34 @@ class Mangler {
       const auto pack = in_.values.get<ast::VDepSizeofPack>(v);
       if (pack.depth != own_depth) return std::unexpected("the size of an enclosing template parameter pack");
       return pack.index == 0 ? std::string("sZT_") : std::format("sZT{}_", pack.index - 1);
+    }
+    if (in_.values.is<ast::VDepPackIndex>(v)) {
+      // `P...[I]`: `sy <template-param> <expression>`. Clang keeps a literal index's own type;
+      // GCC and spec mode convert it to std::size_t, as for `T...[I]` (DECISIONS §1.7).
+      // A pack bound to its elements is `J <template-arg>* E`, as GCC writes it; Clang writes the
+      // pack's parameter as it was declared.
+      const auto pack = in_.values.get<ast::VDepPackIndex>(v);
+      std::string parameter = pack.index == 0 ? std::string("T_") : std::format("T{}_", pack.index - 1);
+      if (pack.bound && compatibility_ != ast::Compatibility::clang) {
+        parameter = "J";
+        for (const ast::TemplateArg& e : in_.seqs.elements(pack.elems)) {
+          auto m = template_arg(e);
+          if (!m) return m;
+          parameter += *m;
+        }
+        parameter += "E";
+      } else if (!pack.bound && pack.depth != own_depth) {
+        return std::unexpected("an index into an enclosing template parameter pack");
+      }
+      std::string index;
+      if (in_.values.is<ast::VInt>(pack.at) && compatibility_ != ast::Compatibility::clang) {
+        index = std::format("Lm{}E", in_.values.get<ast::VInt>(pack.at).bits.lo);
+      } else {
+        auto e = expression(pack.at);
+        if (!e) return e;
+        index = *e;
+      }
+      return "sy" + parameter + index;
     }
     if (in_.values.is<ast::VInt>(v)) {
       const auto value = in_.values.get<ast::VInt>(v);

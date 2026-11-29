@@ -2672,9 +2672,24 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - Tests: `tests/own/templates/pack-index/`, `tests/own/abi/pack-index-*` and
   `tests/daemon/compatibility.py`. The cross-target and native mixed-object checks cover written
   and literal indices, repeated substitutions, and class-bound packs.
-- Not yet: pack-index-expressions `t...[I]`, `T...[I]` as a nested-name-specifier
-  (`T...[0]::type`) (#297), and dependent index arithmetic such as `T...[sizeof...(T) - 1]` in a
-  signature (#209). In a body that arithmetic works.
+- Pack-index-expressions `p...[I]` ([expr.prim.pack.index]) select an element of a function
+  parameter pack (an lvalue, also through a lambda's capture) or of a non-type template parameter
+  pack. The index is converted as a specifier's is, and may name a pack an enclosing fold expands
+  (`(f(t...[Is]) + ...)`). Out-of-range, negative and non-integral indices and names that are not
+  packs are diagnosed.
+- While dependent, the element's type is the pack's declared type with each pack it expands
+  indexed (`Ts...[I]&&` for `Ts&&... ts`), so `decltype(t...[I])` and `decltype((t...[I]))` work
+  as trailing return types. A dependent non-type pack's element is the value `VDepPackIndex`
+  (over the pack's parameter, or over its elements once it is bound and the index is not, as in a
+  member template indexing its class's pack), substituted to the element and mangled
+  `sy <template-param> <expression>` with the literal-index and bound-pack rules of `Dy`
+  (compatibility table: `pack-index-expression-symbol`).
+- Tests: `tests/own/templates/pack-index/expression*`, `value-out-of-range.reject.cpp`,
+  `tests/own/abi/pack-index-values.run.cpp` and `tests/daemon/compatibility.py`.
+- Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#297), dependent index
+  arithmetic such as `T...[sizeof...(T) - 1]` in a type in a signature (#209; in a body, and for
+  a non-type pack's element, it works), and the `DT <expression> E` encoding of `decltype(t...[I])`
+  in a signature, which is mangled as the type it names (#1802).
 
 ## Functional conversions with pack expansions (#915)
 
