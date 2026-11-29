@@ -1344,7 +1344,9 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
   if (types().is_class(lt) && !unary_friends && !compound_choice)
     if (const ClassRec* c = class_rec(types().class_of(lt));
         c && std::ranges::any_of(std::array{std::span(c->members), std::span(c->introduced)} | std::views::join,
-                                 [&](const MemberDeclRec& m) { return m.name == name && m.is_function && !m.is_static; })) {
+                                 [&](const MemberDeclRec& m) {
+                                   return m.name == name && m.is_function && (!m.is_static || m.explicit_object);
+                                 })) {
       Ex m = member(operands[0], false, name, operands[0].end, op_at, op_at);
       Ex r = m.ok() ? call(m, std::vector<Ex>(operands.begin() + 1, operands.end()), end, op_at) : m;
       if (r.ok()) {
@@ -1420,6 +1422,11 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
       const QualType target = types().class_type(found->owner);
       const int depth = base_depth(lt, target);
       for (const MemberDeclRec* candidate : member_functions(found->owner, name)) {
+        // Ranked with the friends, an explicit object parameter is not done yet (#1791).
+        if (candidate->explicit_object) {
+          diag(op_at, Diag::not_supported, lex::Tk::kw_this);
+          return Ex{NodeId::none, begin, end};
+        }
         if (candidate->is_static) continue;
         QualType function_type = candidate->type;
         if (candidate->is_template) {
@@ -2753,7 +2760,7 @@ auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at,
     if (m->kind == ast::DeclKind::enumerator) return enumerator(m->entity, m->type, begin, end);
     // Rank mixed overloads before checking whether the selected member needs an object.
     if (m->kind == ast::DeclKind::function) {
-      const auto is_static = [](const ast::DeclSema& d) { return (d.flags & decl_flag::static_) != 0; };
+      const auto is_static = [](const ast::DeclSema& d) { return (d.flags & decl_flag::static_) != 0 && !d.explicit_object; };
       if (!functions.empty() && std::ranges::all_of(functions, is_static))
         return decls_expr(std::move(functions), true, name, begin, end, callee);
       if (std::ranges::any_of(functions, is_static))

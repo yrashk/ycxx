@@ -844,7 +844,7 @@ std = 'C++26'
 ftm = '__cpp_pack_indexing'
 detect = '\.\.\.\s*\['
 status = 'partial'
-note = 'Pack-index-specifiers `T...[I]` work in aliases, signatures (mangled `Dy`), bodies and type-trait operands, with a constant or non-type-parameter index. Pack-index-expressions `t...[I]` and other dependent index expressions remain.'
+note = 'Pack-index-specifiers `T...[I]` work in aliases, signatures (mangled `Dy`), bodies and type-trait operands. Pack-index-expressions `t...[I]` of function parameter packs and non-type packs work in bodies, `decltype` and template arguments, also in signatures (mangled `sy`). `T...[I]::name` and the `DT` encoding of `decltype(t...[I])` remain.'
 probe = '''
 template<class... T> int second(T... t) { return t...[1]; }
 int main() { return second(1, 0, 2); }
@@ -1892,12 +1892,13 @@ clauses = ['dcl.fct', 'expr.prim.this', 'over.match.funcs']
 std = 'C++23'
 ftm = '__cpp_explicit_this_parameter'
 detect = '\(\s*this\s+[\w:]'
-status = 'missing'
+status = 'partial'
+note = 'Explicit object member functions and member function templates, by value and by reference, called with an object, through operators and through `&C::f`, with the Itanium `H` names. Lambdas, abbreviated templates and overload sets that mix them with implicit object or static members remain.'
 probe = '''
 struct S { int v = 2; int get(this const S& self) { return self.v; } };
 int main() { S s; return s.get() - 2; }
 '''
-issues = [312]
+issues = [312, 1791]
 
 [[feature]]
 id = 'class-defaulted-cmp'

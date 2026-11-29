@@ -336,6 +336,17 @@ auto Program::satisfied(ConstId c, u32 point) -> std::optional<bool> {
   return atom_satisfied(c, point);
 }
 
+auto Program::substitute_type_at(QualType type, const sema::Bindings& args, u32 point) -> std::optional<QualType> {
+  if (end() == 0) return templates().substitute(type, args);
+  const u32 item = point < end() ? point : end() - 1;
+  AtItem questions(*this, item, false);
+  questions.at_point = point;
+  std::vector<engine::Diagnostic> diagnostics;
+  ast::Builder builder(w_->ins, &arena_);
+  sema::Sema sema(*w_, builder, questions, diagnostics, id(item), 0);
+  return sema.templates().substitute(type, args);
+}
+
 auto Program::specialization_type(EntityId v, u32 point) -> std::optional<QualType> {
   if (explicitly_specialized(v, point)) {
     auto d = declaration(v, point);
@@ -359,7 +370,7 @@ auto Program::specialization_type(EntityId v, u32 point) -> std::optional<QualTy
       return deduced();
     return std::nullopt;
   }
-  auto t = templates().substitute(w_->ins.seqs.at(item_sema(c->item).value.decls, 0).type, c->args);
+  auto t = substitute_type_at(w_->ins.seqs.at(item_sema(c->item).value.decls, 0).type, c->args, point);
   if (t && w_->types.has_placeholder(*t)) return deduced();
   return t;
 }
@@ -436,6 +447,7 @@ auto AtItem::introduced_declaration(const sema::MemberDeclRec& f) -> ast::DeclSe
   d.template_params = ins.intern_seq(std::span<const ast::TemplateParamSema>{});
   d.is_virtual = f.is_virtual;
   d.is_pure = f.is_pure;
+  d.explicit_object = f.explicit_object;
   return d;
 }
 
@@ -3471,6 +3483,10 @@ auto ItemAnalysis::friend_declaration() -> void {
     // [dcl.fct.def.default]: implicitly constexpr; constexpr-suitable or not, a call is
     // constant only when its subobject comparisons are ([expr.const]).
     if (!spec.is_consteval) spec.is_constexpr = true;
+  }
+  if (d.explicit_object_at) {  // [dcl.fct]/6: a friend declares no member function
+    s_.diag(*d.explicit_object_at, Diag::explicit_object_position);
+    return bad();
   }
   if (ordinary) {
     if (c_context) {

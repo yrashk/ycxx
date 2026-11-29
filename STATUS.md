@@ -1643,6 +1643,28 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   ([#117](https://github.com/yrashk/ycxx/issues/117)); out-of-class definitions of
   nested-class members of class templates wait for [#1187](https://github.com/yrashk/ycxx/issues/1187).
 
+## Explicit object parameters (#312)
+
+- `this` before the first parameter of a member function declarator ([dcl.fct]/3) makes it an
+  explicit object member function: `Declarator::explicit_object_at`, then
+  `DeclSema::explicit_object` and `MemberDeclRec::explicit_object`. The parameter is parameter 0
+  of an ordinary function type (ast.md §5.4). The declaration also has `decl_flag::static_`, so it
+  has no `this`, and `&C::f` and its address-of paths form a pointer to function. Static, virtual,
+  cv- or ref-qualified ones, constructors, friends, non-members and nested function types are
+  diagnosed ([dcl.fct]/6). An out-of-class definition must repeat `this`.
+- `Sema::explicit_object_call` makes the object expression, `*p` for `p->f`, the first argument.
+  It resolves the set as ordinary candidates, deduces a template's object parameter from it
+  ([temp.deduct.call]) and emits an ordinary `Call`. `obj.f()`, `p->f()`, an unqualified `f()` in
+  an implicit object member function, and member operators (`overloaded`) reach it.
+- Symbols are `_ZNH <prefix> <name> E` with the object's parameter type, as Clang 23 and GCC 16
+  both mangle them, and an operator's code counts the object once (`Entity::explicit_object`,
+  `TemplateSpec::explicit_object`). Member operator templates now mangle their `<operator-name>`
+  rather than `8operator+`. Mixed-object tests check this against Clang.
+- Not done yet ([#1791](https://github.com/yrashk/ycxx/issues/1791)): sets that mix them with
+  implicit object or static members (an explicit object `operator=` included, beside the implicit
+  assignment operators), lambdas, defaulted or deleted ones, and `__cpp_explicit_this_parameter`.
+  Abbreviated ones wait for [#286](https://github.com/yrashk/ycxx/issues/286).
+
 ## Classes, δ step 3: constructors, destructors, references, overloading (#86, 2026-11-18)
 
 - **References** ([dcl.ref], [dcl.init.ref]): `T&` and `T&&` declarators, reference locals,
@@ -2650,9 +2672,24 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - Tests: `tests/own/templates/pack-index/`, `tests/own/abi/pack-index-*` and
   `tests/daemon/compatibility.py`. The cross-target and native mixed-object checks cover written
   and literal indices, repeated substitutions, and class-bound packs.
-- Not yet: pack-index-expressions `t...[I]`, `T...[I]` as a nested-name-specifier
-  (`T...[0]::type`) (#297), and dependent index arithmetic such as `T...[sizeof...(T) - 1]` in a
-  signature (#209). In a body that arithmetic works.
+- Pack-index-expressions `p...[I]` ([expr.prim.pack.index]) select an element of a function
+  parameter pack (an lvalue, also through a lambda's capture) or of a non-type template parameter
+  pack. The index is converted as a specifier's is, and may name a pack an enclosing fold expands
+  (`(f(t...[Is]) + ...)`). Out-of-range, negative and non-integral indices and names that are not
+  packs are diagnosed.
+- While dependent, the element's type is the pack's declared type with each pack it expands
+  indexed (`Ts...[I]&&` for `Ts&&... ts`), so `decltype(t...[I])` and `decltype((t...[I]))` work
+  as trailing return types. A dependent non-type pack's element is the value `VDepPackIndex`
+  (over the pack's parameter, or over its elements once it is bound and the index is not, as in a
+  member template indexing its class's pack), substituted to the element and mangled
+  `sy <template-param> <expression>` with the literal-index and bound-pack rules of `Dy`
+  (compatibility table: `pack-index-expression-symbol`).
+- Tests: `tests/own/templates/pack-index/expression*`, `value-out-of-range.reject.cpp`,
+  `tests/own/abi/pack-index-values.run.cpp` and `tests/daemon/compatibility.py`.
+- Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#297), dependent index
+  arithmetic such as `T...[sizeof...(T) - 1]` in a type in a signature (#209; in a body, and for
+  a non-type pack's element, it works), and the `DT <expression> E` encoding of `decltype(t...[I])`
+  in a signature, which is mangled as the type it names (#1802).
 
 ## Functional conversions with pack expansions (#915)
 
@@ -3571,6 +3608,10 @@ first; a dependent base is not searched. Redeclaring a hidden parameter's name i
 ([temp.local]/6, `Sema::declared_template_param`).
 - Tests: `tests/own/temp-local/` (one run test, two reject tests).
 - The same rule applies through enclosing classes of an in-class member-class definition (#1187).
+- A non-static member found this way takes the implicit `(*this).` ([class.mfct.non.static]/2):
+  `Sema::class_member` takes a nondependent base of the dependent current class through
+  `base_path`, since `base_depth` answers 0 for a dependent type (#1793). Tests:
+  `tests/own/inherit/template-nondependent-base-members.{run,reject}.cpp`.
 
 ## The injected-class-name as a template-name (#1567, #1177)
 
