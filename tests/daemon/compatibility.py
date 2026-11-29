@@ -1018,6 +1018,17 @@ static_assert(__is_pointer_interconvertible_base_of(Incomplete, Incomplete));
 static_assert(!__builtin_is_virtual_base_of(const Incomplete, Incomplete));
 #endif
 ''')
+    (world.scope / 'virtual-ancestor.cpp').write_text('''\
+struct Parent {};
+struct Direct : Parent {};
+struct Child : virtual Direct {};
+static_assert(__builtin_is_virtual_base_of(Direct, Child));
+#ifdef GCC_MODE
+static_assert(__builtin_is_virtual_base_of(Parent, Child));
+#else
+static_assert(!__builtin_is_virtual_base_of(Parent, Child));
+#endif
+''')
     (world.scope / 'embed.bin').write_bytes(bytes((13, 255, 65)))
     (world.scope / 'attribute-splice.cpp').write_text('''\
 struct Record {
@@ -1346,6 +1357,7 @@ int use() { return transform(7); }
         invoke(*flags, '-isystem', 'includes', '-fsyntax-only', 'system-macro.cpp')
         invoke(*flags, '-DEXPECTED=8', '-fsyntax-only', 'layout.cpp')
         invoke(*flags, '-fsyntax-only', 'incomplete-self.cpp')
+        invoke(*flags, '-fsyntax-only', 'virtual-ancestor.cpp')
         _, _, diagnostic = invoke(*flags, '-DINCOMPLETE', '-fsyntax-only', 'incomplete-self.cpp', status=1)
         assert b'incomplete' in diagnostic, diagnostic
         invoke(*flags, '-freflection', '-fsyntax-only', 'attribute-splice.cpp')

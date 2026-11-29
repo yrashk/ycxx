@@ -1821,6 +1821,27 @@ public:
     }
     return complete_graph ? std::optional(false) : std::nullopt;
   }
+  // GCC's `__builtin_is_virtual_base_of`: `base` reached through a virtual base-specifier,
+  // including a nonvirtual base of a virtual base (docs/compatibility.toml,
+  // virtual-base-trait-nonvirtual-ancestor).
+  std::optional<bool> reaches_through_virtual_base(EntityId derived, EntityId base) {
+    std::vector<std::pair<EntityId, bool>> pending{{derived, false}};
+    std::set<std::pair<EntityId, bool>> visited;
+    bool complete_graph = true;
+    while (!pending.empty()) {
+      const auto [current, through_virtual] = pending.back();
+      pending.pop_back();
+      if (current == base && through_virtual) return true;
+      if (!visited.insert({current, through_virtual}).second) continue;
+      const ClassRec* record = classes().find(current);
+      if (!record || !record->defined) {
+        complete_graph = false;
+        continue;
+      }
+      for (const BaseRec& edge : record->bases) pending.push_back({edge.cls, through_virtual || edge.virtual_});
+    }
+    return complete_graph ? std::optional(false) : std::nullopt;
+  }
   // A class-relation trait with a dependent operand ([meta.rel]) is decided once its operands are
   // known, with completeness judged there ([temp.point]): when its class-template base or
   // variable-template initializer is replayed, when its function template body is analysed again
@@ -1868,7 +1889,7 @@ public:
     if (b == d) return std::unexpected(bool_literal(false, begin, end));
     return std::pair{b, d};
   }
-  // A class is not its own virtual base. The graph has no virtual edges until #310.
+  // A class is not its own virtual base.
   Ex virtual_base_of_expr(NameId name, QualType base_type, QualType derived_type, u32 begin, u32 end) {
     if (types().is_dependent(base_type) || types().is_dependent(derived_type)) {
       if (auto deferred = dependent_class_relation(ast::DepOp::is_virtual_base_of, base_type, derived_type, begin, end))
@@ -1878,7 +1899,10 @@ public:
     }
     auto operands = class_relation_operands(name, base_type, derived_type, false, begin, end);
     if (!operands) return operands.error();
-    if (auto result = reaches_base(operands->second, operands->first, true)) return bool_literal(*result, begin, end);
+    const auto result = compatibility() == ast::Compatibility::gcc
+                            ? reaches_through_virtual_base(operands->second, operands->first)
+                            : reaches_base(operands->second, operands->first, true);
+    if (result) return bool_literal(*result, begin, end);
     diag_at(type_trait_loc(begin), Diag::class_relation_unsupported, name, base_type, derived_type);
     return {NodeId::none, begin, end};
   }
@@ -2717,8 +2741,9 @@ public:
   }
   static bool is_aggregate_class(const ClassRec& c) {
     // [dcl.init.aggr]/1: no user-declared constructors, virtual functions or virtual base
-    // classes; a closure type is none ([expr.prim.lambda.closure]/1).
-    return !c.user_ctors && !c.closure && !c.polymorphic && std::ranges::none_of(c.bases, &BaseRec::virtual_);
+    // classes; a closure type is none ([expr.prim.lambda.closure]/1). As in GCC and Clang, a
+    // virtual base of a base counts too.
+    return !c.user_ctors && !c.closure && !dynamic_layout(c);
   }
 
   // An aggregate ([dcl.init.aggr]): an array or a class with the required properties.
