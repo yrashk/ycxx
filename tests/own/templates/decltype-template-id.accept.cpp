@@ -74,9 +74,15 @@ static_assert(__is_same(decltype(&CS<true>::sf), void (*)()));
 static_assert(__is_same(decltype(0, single<char>), long (&)(char)));
 static_assert(__is_same(decltype(0, S::sm<char>), long (&)(char)));
 
-// Placeholder deduction for static member function template-id.
+// Placeholder deduction for static member function template-id and constrained static member.
 auto static_ptr = &S::sm<char>;
 static_assert(__is_same(decltype(static_ptr), long (*)(char)));
+decltype(auto) cs_ref = (CS<true>::sf);
+static_assert(__is_same(decltype(cs_ref), void (&)()));
+
+// Conditional with throw arm ([expr.cond]/2).
+static_assert(__is_same(decltype(true ? single<char> : throw 0), long (&)(char)));
+static_assert(__is_same(decltype(true ? throw 0 : S::sm<char>), long (&)(char)));
 
 // Requires expressions: ambiguous, constraint-failing, and deleted template-ids fail satisfaction
 // in simple requirements, compound requirements without `->`, and compound requirements with `->`.
@@ -125,6 +131,14 @@ concept CanCompoundCommaStatic = requires {
 };
 template <class T>
 concept CanSimpleCommaAmbig = requires { 0, ambig<T>; };
+template <class T>
+concept CanCondThrowAmbig = requires {
+  { true ? ambig<T> : throw 0 };
+};
+template <class T>
+concept CanCondThrowStatic = requires {
+  { true ? S::sm<T> : throw 0 } -> Any;
+};
 
 static_assert(!CanNameAmbig<char>);
 static_assert(!CanCompoundAmbig<char>);
@@ -136,3 +150,5 @@ static_assert(CanNameSingle<char>);
 static_assert(CanCompoundSingle<char>);
 static_assert(CanCompoundCommaStatic<char>);
 static_assert(!CanSimpleCommaAmbig<char>);
+static_assert(!CanCondThrowAmbig<char>);
+static_assert(CanCondThrowStatic<char>);

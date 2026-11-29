@@ -62,3 +62,6 @@ struct CS {
     requires B;
 };
 using O = decltype(CS<false>::sf);  //! error
+using P = decltype(true ? f<char> : throw 0);  //! error
+using Q = decltype(plain_del, 0);  //! error
+using R = decltype(0, &plain_del);  //! error
