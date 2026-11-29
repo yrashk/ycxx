@@ -974,8 +974,22 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow, bool ig
   const bool dynamic_root = c.dynamic && !c.dynamic->primary_base;
   const ast::Target* root = c.peer_virtual_layout == PeerVirtualLayout::root || dynamic_root ? &w_->target : nullptr;
   const u64 limit = ignore_size_limit ? std::numeric_limits<u64>::max() : max_record_bytes();
-  ast::RecordLayout layout =
-      ast::record_layout(bases, places, c.union_, c.pod, std::to_underlying(ce), root, c.explicit_alignment, limit);
+  ast::RecordLayout layout;
+  if (const auto& v = c.vbase_layout) {
+    std::vector<ast::Placed> virtuals;
+    for (EntityId b : v->virtual_bases) {
+      auto m = place_of(types().class_type(b), overflow, ignore_size_limit);
+      if (!m) return std::nullopt;
+      virtuals.push_back(*m);
+    }
+    std::vector<std::int32_t> direct;
+    for (const BaseRec& b : c.bases)
+      direct.push_back(b.virtual_ ? std::int32_t(std::ranges::find(v->virtual_bases, b.cls) - v->virtual_bases.begin()) : -1);
+    layout = ast::virtual_base_record_layout(bases, v->nonvirtual, virtuals, direct, places, std::to_underlying(ce),
+                                             v->vptr ? &w_->target : nullptr, c.explicit_alignment, limit);
+  } else {
+    layout = ast::record_layout(bases, places, c.union_, c.pod, std::to_underlying(ce), root, c.explicit_alignment, limit);
+  }
   if (layout.overflow) {
     if (overflow) *overflow = true;
     return std::nullopt;

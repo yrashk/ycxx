@@ -1434,6 +1434,10 @@ public:
         if (q_->type_trait_instantiation_failed(cls)) return {NodeId::none, begin, end};
         return fail(Diag::trivial_or_pod_incomplete, element);
       }
+      // A class with virtual functions or virtual bases has no trivial copy, move or default
+      // constructor ([class.default.ctor]/3, [class.copy.ctor]/11), so it is neither.
+      if (const ClassRec* record = classes().find(cls); record && record->defined && dynamic_layout(*record))
+        return bool_literal(false, begin, end);
       // The class rules depend on eligible special members (#1303, #1318).
       return fail(Diag::trivial_or_pod_unsupported, element);
     }
@@ -1854,6 +1858,27 @@ public:
     }
     return complete_graph ? std::optional(false) : std::nullopt;
   }
+  // GCC's `__builtin_is_virtual_base_of`: `base` reached through a virtual base-specifier,
+  // including a nonvirtual base of a virtual base (docs/compatibility.toml,
+  // virtual-base-trait-nonvirtual-ancestor).
+  std::optional<bool> reaches_through_virtual_base(EntityId derived, EntityId base) {
+    std::vector<std::pair<EntityId, bool>> pending{{derived, false}};
+    std::set<std::pair<EntityId, bool>> visited;
+    bool complete_graph = true;
+    while (!pending.empty()) {
+      const auto [current, through_virtual] = pending.back();
+      pending.pop_back();
+      if (current == base && through_virtual) return true;
+      if (!visited.insert({current, through_virtual}).second) continue;
+      const ClassRec* record = classes().find(current);
+      if (!record || !record->defined) {
+        complete_graph = false;
+        continue;
+      }
+      for (const BaseRec& edge : record->bases) pending.push_back({edge.cls, through_virtual || edge.virtual_});
+    }
+    return complete_graph ? std::optional(false) : std::nullopt;
+  }
   // A class-relation trait with a dependent operand ([meta.rel]) is decided once its operands are
   // known, with completeness judged there ([temp.point]): when its class-template base or
   // variable-template initializer is replayed, when its function template body is analysed again
@@ -1901,7 +1926,7 @@ public:
     if (b == d) return std::unexpected(bool_literal(false, begin, end));
     return std::pair{b, d};
   }
-  // A class is not its own virtual base. The graph has no virtual edges until #310.
+  // A class is not its own virtual base.
   Ex virtual_base_of_expr(NameId name, QualType base_type, QualType derived_type, u32 begin, u32 end) {
     if (types().is_dependent(base_type) || types().is_dependent(derived_type)) {
       if (auto deferred = dependent_class_relation(ast::DepOp::is_virtual_base_of, base_type, derived_type, begin, end))
@@ -1911,7 +1936,10 @@ public:
     }
     auto operands = class_relation_operands(name, base_type, derived_type, false, begin, end);
     if (!operands) return operands.error();
-    if (auto result = reaches_base(operands->second, operands->first, true)) return bool_literal(*result, begin, end);
+    const auto result = compatibility() == ast::Compatibility::gcc
+                            ? reaches_through_virtual_base(operands->second, operands->first)
+                            : reaches_base(operands->second, operands->first, true);
+    if (result) return bool_literal(*result, begin, end);
     diag_at(type_trait_loc(begin), Diag::class_relation_unsupported, name, base_type, derived_type);
     return {NodeId::none, begin, end};
   }
@@ -2744,10 +2772,15 @@ public:
 
   // ------------------------------------------------------------ initialization ([dcl.init])
 
+  // Whether a class has virtual functions or virtual bases, directly or through its bases.
+  static bool dynamic_layout(const ClassRec& c) {
+    return c.polymorphic || c.vbase_layout || c.dynamic || std::ranges::any_of(c.bases, &BaseRec::virtual_);
+  }
   static bool is_aggregate_class(const ClassRec& c) {
-    // [dcl.init.aggr]/1: no user-declared constructors or virtual functions; a closure type is none
-    // ([expr.prim.lambda.closure]/1).
-    return !c.user_ctors && !c.closure && !c.polymorphic;
+    // [dcl.init.aggr]/1: no user-declared constructors, virtual functions or virtual base
+    // classes; a closure type is none ([expr.prim.lambda.closure]/1). As in GCC and Clang, a
+    // virtual base of a base counts too.
+    return !c.user_ctors && !c.closure && !dynamic_layout(c);
   }
 
   // An aggregate ([dcl.init.aggr]): an array or a class with the required properties.
@@ -4727,6 +4760,9 @@ public:
     const MemberDeclRec* member = nullptr;
     EntityId owner = EntityId::none;
     bool ambiguous = false;
+    // The virtual base closest to `owner` on the path that found it, if any: the members found
+    // through it are in one subobject however many paths reach it ([class.mi]/4).
+    EntityId virtual_base = EntityId::none;
     EntityId nested_type = EntityId::none;
     EntityId enumerator = EntityId::none;
     // A variant member of an anonymous union ([class.union.anon]): the unnamed members of
@@ -4768,7 +4804,20 @@ public:
       auto f = find_member(b.cls, name);
       if (!f) continue;
       if (f->ambiguous) return f;
+      if (b.virtual_ && f->virtual_base == EntityId::none) f->virtual_base = b.cls;
       if (!r) {
+        r = f;
+        continue;
+      }
+      // [class.member.lookup]/6: one declaration set hides another found in its own base class
+      // subobjects, which with virtual bases is a set reached by another path too.
+      const auto in_base_of = [&](const Found& inner, const Found& outer) {
+        return inner.virtual_base != EntityId::none && inner.owner != outer.owner &&
+               reaches_base(outer.owner, inner.virtual_base).value_or(false);
+      };
+      const bool shared = r->entity() == f->entity() && r->virtual_base != EntityId::none && r->virtual_base == f->virtual_base;
+      if (shared || in_base_of(*f, *r)) continue;
+      if (in_base_of(*r, *f)) {
         r = f;
       } else if (r->entity() != f->entity() || r->needs_object()) {
         r->ambiguous = true;
@@ -6948,8 +6997,10 @@ public:
   // ------------------------------------------------------------ base classes ([class.derived])
 
   // The direct bases leading from class `d` to its base class `b` ([class.derived.general]/2),
-  // each step's class, `b` last; none if `b` is not a base of `d`. `paths` counts the ways `b` is
-  // a base: more than one is an ambiguous base ([class.mi]/5, [conv.ptr]/3).
+  // each step's class, `b` last; none if `b` is not a base of `d`. `paths` counts the base class
+  // subobjects of type `b`: more than one is an ambiguous base ([class.mi]/5, [conv.ptr]/3). Paths
+  // whose last virtual step names the same virtual base, and that continue the same way from
+  // it, reach one shared subobject ([class.mi]/4).
   std::optional<std::vector<EntityId>> base_path(EntityId d, EntityId b, int& paths) {
     // BOOTSTRAP: -Wmaybe-uninitialized: a value and a flag, not std::optional. At -O3 GCC 16
     // on macOS arm64 reports the moved vector's pointers as possibly uninitialized when
@@ -6957,21 +7008,37 @@ public:
     // `std::optional<std::vector<EntityId>> found;`, `found = ...`, `return found;`.
     std::vector<EntityId> found;
     bool has_found = false;
-    const ClassRec* r = class_rec(d);
-    if (!r) return std::nullopt;
-    for (const BaseRec& x : r->bases) {
-      if (x.cls == b) {
-        ++paths;
-        found = std::vector<EntityId>{b};
-        has_found = true;
-        continue;
+    std::vector<EntityId> path;
+    std::vector<bool> virtual_steps;
+    // A subobject: whether it is in a virtual base, and the steps from that base (or from `d`).
+    std::vector<std::pair<bool, std::vector<EntityId>>> subobjects;
+    const auto walk = [&](this auto&& self, EntityId from) -> void {
+      const ClassRec* r = class_rec(from);
+      if (!r) return;
+      for (const BaseRec& x : r->bases) {
+        path.push_back(x.cls);
+        virtual_steps.push_back(x.virtual_);
+        if (x.cls == b) {
+          const auto last_virtual = std::ranges::find(virtual_steps | std::views::reverse, true);
+          const auto first = last_virtual == virtual_steps.rend() ? 0 : std::distance(last_virtual, virtual_steps.rend()) - 1;
+          std::pair<bool, std::vector<EntityId>> key{last_virtual != virtual_steps.rend(),
+                                                     std::vector<EntityId>(path.begin() + first, path.end())};
+          if (!std::ranges::contains(subobjects, key)) {
+            subobjects.push_back(std::move(key));
+            ++paths;
+          }
+          if (!has_found) {
+            found = path;
+            has_found = true;
+          }
+        } else {
+          self(x.cls);
+        }
+        path.pop_back();
+        virtual_steps.pop_back();
       }
-      if (auto p = base_path(x.cls, b, paths)) {
-        p->insert(p->begin(), x.cls);
-        found = std::move(*p);
-        has_found = true;
-      }
-    }
+    };
+    walk(d);
     if (!has_found) return std::nullopt;
     return found;
   }
@@ -6993,15 +7060,16 @@ public:
       return false;
     }
     if (!check_access) return true;
-    EntityId from = types().class_of(ct);
-    for (EntityId step : *path) {
+    // [class.paths]: the most accessible path counts. Every path reaches the one subobject, which
+    // several do only through a virtual base.
+    const auto accessible_path = [&](this auto&& self, EntityId from) -> bool {
+      if (from == b) return true;
       const ClassRec* r = class_rec(from);
-      auto x = std::ranges::find(r->bases, step, &BaseRec::cls);
-      if (!accessible(from, x->access)) {
-        diag(at_, Diag::inaccessible_base, types().class_type(b), Types::unqualified(ct));
-        return false;
-      }
-      from = step;
+      return r && std::ranges::any_of(r->bases, [&](const BaseRec& x) { return accessible(from, x.access) && self(x.cls); });
+    };
+    if (!accessible_path(types().class_of(ct))) {
+      diag(at_, Diag::inaccessible_base, types().class_type(b), Types::unqualified(ct));
+      return false;
     }
     return true;
   }

@@ -3087,8 +3087,8 @@ session's.*
   `__has_builtin` answers 0 while support is partial ([meta.rel], [class.derived], #218).
 - `__builtin_is_virtual_base_of(Base, Derived)`, `__is_pointer_interconvertible_base_of(Base,
   Derived)` and `__is_layout_compatible(T, U)` ([meta.rel]) are built-ins. The first walks the
-  recorded base graph for a virtual base-specifier naming Base (`BaseRec::virtual_`, false until
-  #310, so it answers false for every class ycxx accepts). The second is true for the same nonunion
+  recorded base graph for a virtual base-specifier naming Base (`BaseRec::virtual_`); in GCC mode a
+  nonvirtual base of a virtual base counts too (docs/compatibility.toml). The second is true for the same nonunion
   class or a base of a standard-layout Derived ([basic.compound]). The third compares the same type,
   enumerations' underlying types, and standard-layout classes' members (in order for structs, with
   effective alignment and bit-field widths; in any order for unions) ([class.mem.general]).
@@ -4360,16 +4360,46 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - Not yet: drift of retained bytes over a long daemon session, a peak per request, and small
   inexactness (#284).
 
+## Virtual base classes, step 1: layout, lookup and conversions (#310, 2026-11-29)
+
+- **Base-specifiers** take `virtual` before or after the access-specifier, in classes and class
+  templates (`ItemAnalysis::base_clause`); `BaseRec::virtual_` and `BaseSpec::is_virtual` record it.
+  A polymorphic base is accepted in any base-clause; an object of a class outside the supported
+  layouts is diagnosed where it is needed.
+- **Layout** (Itanium C++ ABI §2.4): `Program::virtual_base_layout` gives a class with direct or
+  indirect virtual bases a `sema::VirtualBaseLayout`: its own vptr unless its first nonvirtual dynamic
+  base is primary, the nonvirtual bases primary first, then the virtual bases in inheritance graph
+  order (`ast::virtual_base_record_layout`, shared by sema's `sizeof` and the back end). Its tables'
+  vbase offsets are the primary base's, then the other virtual bases in inheritance graph order
+  (§2.5.2). A nearly empty virtual base that would be primary keeps the unsupported-layout guard.
+- **Lookup and conversions**: `Sema::base_path` counts subobjects, so paths through one virtual base
+  reach one subobject ([class.mi]/4); member lookup merges them and lets a member hide the same name
+  in its class's virtual bases ([class.member.lookup]/6); access is the most accessible path's
+  ([class.paths]). `static_cast` from a virtual base, or a base of one, to a derived class is
+  rejected ([expr.static.cast]/11). Overriding, polymorphism, virtual destructors and abstractness
+  follow every base, and a pure function of a virtual base overridden on one path is not a final
+  overrider ([class.abstract]). A mem-initializer can name an indirect virtual base
+  ([class.base.init]/2).
+- **Code**: a derived-to-virtual-base conversion reads the vbase offset from the table the object's
+  vptr points to, after a null test for pointers (`virtual_base_address` in irgen). Code compiled by
+  ycxx reads and writes objects that GCC or Clang constructed (`tests/own/virtual-bases`).
+- **Not yet** (#1780): native constructors and destructors (VTT parameters, construction tables),
+  virtual tables, thunks and `__vmi_class_type_info` for these classes, and virtual calls through
+  them. Inline ones are left to the units that emit them; another definition is refused with
+  "native output for the constructors, destructors and virtual functions of a class with virtual
+  bases is not supported yet". Constructing such a class therefore needs an object from another
+  compiler.
+
 ## Inheritance, step 1: non-virtual bases (#308, 2026-11-19)
 
 - **Base-clauses** (`base_clause` in parse.cppm): each base is a complete class other than the
   class itself, named once, and not a union. Its access defaults to private for `class` and public
   for `struct`. `Program::set_bases` records the bases when the class head is analysed, and
-  `class_def` copies them into `ClassRec::bases`. A primary class template supports one
-  nonvirtual, nonpolymorphic direct base. It checks a nondependent base at definition and
-  substitutes a dependent base at the first completeness demand. Its concrete specialization publishes
+  `class_def` copies them into `ClassRec::bases`. A primary class template supports several
+  direct bases, each checked at definition when nondependent and substituted at the first
+  completeness demand when dependent (#310). Its concrete specialization publishes
   the resolved base before layout or qualified lookup. [Design](docs/design/class-template-bases.md)
-  Base packs and additional class-template base forms remain in #308. Virtual bases are #310.
+  Base packs and additional class-template base forms remain in #308. Virtual bases are below.
   An explicit specialization's base-clause is an ordinary class's, and a partial
   specialization's is a primary template's, substituted with the arguments deduced for it;
   another specialization of the same template can be a base (#1134).
