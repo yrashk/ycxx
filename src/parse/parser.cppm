@@ -6283,12 +6283,14 @@ public:
 
   // braced-init-list ([dcl.init.general]): `{ initializer-clause, … }`, or with designators
   // `{ .m = e, .n{…} }` ([dcl.init.aggr]).
-  std::unique_ptr<sema::Braced> braced_init_list(bool* written_expansion = nullptr) {
+  std::unique_ptr<sema::Braced> braced_init_list(bool* written_expansion = nullptr,
+                                                 std::size_t* written_clauses = nullptr) {
     deep_enough();  // nested braced lists
     auto b = std::make_unique<sema::Braced>();
     b->begin = pos();
     expect(Tk::l_brace);
     while (!is(Tk::r_brace) && !at_end()) {
+      if (written_clauses) ++*written_clauses;
       sema::Braced::Clause c;
       c.begin = pos();
       if (is(Tk::period) && kind(1) == Tk::identifier) {
@@ -8538,7 +8540,7 @@ public:
     std::vector<Ex> args;
     std::size_t written_clauses = 0;
     if (is(Tk::l_brace)) {
-      auto list = braced_init_list();
+      auto list = braced_init_list(nullptr, &written_clauses);
       for (const auto& clause : list->clauses) {
         if (clause.list || clause.designated) {
           s_->diag(clause.begin, Diag::auto_list, u64(list->clauses.size()));
@@ -8559,7 +8561,7 @@ public:
     }
     if (!std::ranges::all_of(args, &Ex::ok)) return {NodeId::none, open, pos()};
     if (written_clauses > 1 || args.size() != 1 || s_->is_braced(args.front())) {
-      s_->diag(open, Diag::auto_list, u64(std::max(args.size(), written_clauses)));
+      s_->diag(open, Diag::auto_list, u64(written_clauses > 1 ? std::max(args.size(), written_clauses) : args.size()));
       return {NodeId::none, open, pos()};
     }
     return args.front();
