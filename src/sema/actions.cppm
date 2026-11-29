@@ -1603,6 +1603,19 @@ public:
         case PointerConversion::unmodelled: break;
       }
     }
+    {
+      std::vector<QualType> operands;
+      for (const ConstructibilityOperand& arg : args) operands.push_back(arg.type);
+      const TraitRequirement requirement = op == ast::DepOp::is_nothrow_constructible ? TraitRequirement::nothrow
+                                           : op == ast::DepOp::is_trivially_constructible ? TraitRequirement::trivial
+                                                                                           : TraitRequirement::well_formed;
+      switch (trait_operation(TraitOperation::construct, operands, requirement, begin)) {
+        case PointerConversion::no: return bool_literal(false, begin, end);
+        case PointerConversion::yes: return bool_literal(true, begin, end);
+        case PointerConversion::failed: return {NodeId::none, begin, end};
+        case PointerConversion::unmodelled: break;
+      }
+    }
     if (op == ast::DepOp::is_nothrow_constructible && ts.is_class(target) && Types::cv(target) == Cv::none && args.size() == 2) {
       const TypeRec source = ts.rec(args[1].type);
       if (source.kind == TypeKind::reference && source.rvalue_ref && ts.canonical(source.inner) == target)
@@ -1719,13 +1732,16 @@ public:
   }
   // A failure that makes an initialization ill-formed in its immediate context: no viable,
   // an ambiguous, a deleted or an inaccessible function, an abstract class object, no
-  // conversion, or a reference that cannot bind. A type trait asking for that initialization
+  // conversion, a reference that cannot bind, an unusable destructor, an assignment to a
+  // non-modifiable or incompatible operand, or no member function for the object's cv-qualifiers. A type trait asking for that initialization
   // is false ([meta.rel], [meta.unary.prop]).
   static bool immediate_initialization_failure(engine::DiagId id) {
     for (Diag d : {Diag::no_viable_constructor, Diag::no_viable_function, Diag::ambiguous_call,
                    Diag::ambiguous_constructor, Diag::deleted_constructor, Diag::deleted_function,
                    Diag::private_member, Diag::protected_member, Diag::inaccessible_base, Diag::abstract_object,
-                   Diag::no_conversion, Diag::bind_to_lvalue, Diag::bind_to_rvalue, Diag::bind_drops_qualifiers})
+                   Diag::no_conversion, Diag::bind_to_lvalue, Diag::bind_to_rvalue, Diag::bind_drops_qualifiers,
+                   Diag::object_unusable_destructor, Diag::not_assignable, Diag::assign_to_const, Diag::invalid_operands,
+                   Diag::const_member_call})
       if (id == diag_id(d)) return true;
     return false;
   }
@@ -1782,6 +1798,27 @@ public:
   // where one of the types is a class and they are not reference-related. None outside that
   // domain, or where a class is incomplete or a union, for the standard conversions above.
   std::optional<PointerConversion> user_convertibility(QualType from, QualType to, engine::Loc loc, u32 at_);
+  // The operation a constructibility, assignability or convertibility trait asks about, built
+  // from `declval` operands as a trial ([meta.unary.prop], [meta.rel]):
+  //   construct  `T t(declval<Args>()...);`               operands T, Args...
+  //   assign     `declval<T>() = declval<U>()`             operands T, U
+  //   convert    `To test() { return declval<From>(); }`   operands To, From
+  // Overload resolution selects the constructor, assignment operator or conversion function,
+  // implicit, defaulted and template ones included. The object a construction or conversion
+  // makes is destroyed, so its destructor must be usable. A `nothrow` operation must also be
+  // known not to throw ([expr.unary.noexcept]), a `trivial` one call no operation that is not
+  // trivial; that destructor counts for both, as Clang and GCC check. `no` when it is ill-formed
+  // in its immediate context or fails the requirement, `unmodelled` where ycxx cannot tell.
+  // Access is checked from the trait's context (#1717).
+  enum class TraitOperation : u8 { construct, assign, convert };
+  enum class TraitRequirement : u8 { well_formed, nothrow, trivial };
+  PointerConversion trait_operation(TraitOperation kind, std::span<const QualType> operands,
+                                    TraitRequirement requirement, u32 at_);
+  // Whether the initialization `e` of an object or reference of type `target`, or a built-in
+  // assignment to such an lvalue, calls only trivial
+  // operations ([meta.unary.prop], [class.default.ctor], [class.copy.ctor], [class.dtor]): none
+  // where the records do not tell.
+  std::optional<bool> trivially_initializes(Ex e, QualType target);
   // Reference binding follows the category of declval<From>() ([meta.rel], [dcl.init.ref]).
   Ex convertibility_expr(ast::DepOp op, NameId name, QualType source, QualType target, u32 begin, u32 end);
   // `__reference_converts_from_temporary(T, U)` and `__reference_constructs_from_temporary(T, U)`
@@ -5539,6 +5576,10 @@ public:
   // Without `result_destroyed`, the destruction of a prvalue's result object is not included: a
   // constructor's exception specification ([except.spec]) does not depend on its subobjects' destructors.
   Ex unary_noexcept(Ex operand, u32 begin, u32 end, bool result_destroyed = true);
+  // The answer `unary_noexcept` gives: `dependent` when it depends on template parameters,
+  // `failed` after a diagnosed failure.
+  enum class Throwing : u8 { no, yes, dependent, failed };
+  Throwing operand_throwing(Ex operand, bool result_destroyed);
 
   // A void prvalue ([expr.type.conv]/2): `(void)0`.
   Ex void_prvalue(u32 begin, u32 end) {
@@ -7070,8 +7111,11 @@ public:
   }
 
   // A modifiable lvalue ([basic.lval]): an lvalue of a non-const object type that is not an array.
+  // [expr.assign]/1, [expr.pre.incr], [expr.post.incr]: the built-in operators need a modifiable
+  // lvalue; an xvalue such as `static_cast<int&&>(i)` is not one.
   bool check_modifiable(const Ex& e, u32 at_) {
-    if (!e.glvalue() || types().is_function(e.type()) || types().is_array(e.type())) {
+    const bool lvalue = e.cat() == ValueCategory::lvalue || (e.glvalue() && types().is_class(e.type()));
+    if (!lvalue || types().is_function(e.type()) || types().is_array(e.type())) {
       diag(at_, Diag::not_assignable);
       return false;
     }

@@ -1196,3 +1196,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: try `select_conversion` before any `rvalue(e)`. If nothing is viable on the real operand,
     report the failure from there and do not fall through to a path that copies it.
   - Learned on #340.
+- **A trial built on `convert` inherits every gap `convert` reports as `no_conversion`.** #1772
+  ran each trait's operation (`T t(declval<Args>()...)`, `declval<T>() = declval<U>()`,
+  `To test() { return declval<From>(); }`) as an unevaluated trial, and read immediate-context
+  diagnostics as `false`. `convert` reports qualification conversions through arrays of unknown
+  bound and member-pointer levels as `no_conversion`, so four true traits came out false. Two
+  more wrong answers followed. The copy- and direct-initialization answers agreed while
+  selecting different conversion functions, so the nothrow check read the wrong one. And
+  `__is_trivially_assignable` shares `assignability_expr` and reached the trial as plain
+  well-formedness.
+  - Do: before trusting a trial's `no`, guard the operand forms its builder is known not to model
+    (here `similar_types` returning none). Grep every caller of the function you route through
+    for trait variants you did not mean to change. Probe a broad set against both oracles, and
+    compare all ycxx-XFAIL tests before and after: `tools/test --fast` skips them, so a wrong
+    answer hides there.
+  - Learned on #1772.
