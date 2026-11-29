@@ -2407,7 +2407,7 @@ auto Sema::structural_conditional(Ex cond, Ex t, Ex f, u32 q_at) -> Ex {
   if (glvalue) result = left_to_right ? right : left;
   ExprInfo info{result, glvalue ? t.cat() : ValueCategory::prvalue, expr_flag::structural_projection};
   if (is_dependent) {
-    const auto c = structural_conditional_operand(cond);
+    const auto c = conditional_guard_operand(cond);
     const auto x = structural_conditional_operand(t), y = structural_conditional_operand(f);
     if (!c || !x || !y) {
       diag(q_at, Diag::not_supported, lex::Tk::question);
@@ -2436,7 +2436,7 @@ auto Sema::structural_conditional(Ex cond, Ex t, Ex f, u32 q_at) -> Ex {
   return node(ast::Conditional{info, at(c, begin), at(t, begin), at(f, begin)}, begin, end, info);
 }
 
-auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_parameter) -> Ex {
+auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_parameter, bool retain_dependent_value) -> Ex {
   constexpr u8 unchecked_copy = ast::Conditional::unchecked_class_copy;
   u32 begin = cond.begin, end = f.end;
   if (!cond.ok() || !t.ok() || !f.ok()) return {NodeId::none, begin, end};
@@ -2471,6 +2471,13 @@ auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_paramete
       ((cond.info.flags | t.info.flags | f.info.flags) & expr_flag::structural_projection) &&
       types().is_integral(cond.type()) && types().is_integral(t.type()) && types().is_integral(f.type()))
     return structural_conditional(cond, t, f, q_at);
+  if (retain_dependent_value && dependent(cond) && !dependent(t) && !dependent(f) && conditional_guard_operand(cond) &&
+      structural_conditional_operand(t) && structural_conditional_operand(f)) {
+    const QualType a = types().canonical(Types::unqualified(t.type()));
+    const QualType b = types().canonical(Types::unqualified(f.type()));
+    if ((types().is_integral(a) && types().is_integral(b)) || (types().is_enum(a) && a == b))
+      return structural_conditional(cond, t, f, q_at);
+  }
 
   if (dependent(cond) || dependent(t) || dependent(f)) {
     if (has_proven_dependent_type(cond) || has_proven_dependent_type(t) || has_proven_dependent_type(f))

@@ -5935,3 +5935,37 @@ the body. A non-generic lambda body uses its own evaluation context.
   on their virtual base; they now report `'template' is not supported yet`.
 - Not yet: a member class's (`template<class T> int O<T>::I::k`, #1187); a nonconstant initializer,
   which needs dynamic initialization (#368); explicit instantiation (#315).
+
+## Dependent defaults of non-type template parameters (#1779, 2026-11-29)
+
+- A non-type template parameter's default is read as a value template argument is
+  (`Parser::template_argument_expression` with the parameter's type). A default that depends on
+  earlier parameters keeps its `VDep*` value: a concept-id (`bool B = C<T, U>`, also converted to
+  `int`), or a variable template-id. `Templates::complete` substitutes every dependent value
+  default when the argument is omitted. Before, it substituted only `VDepOp`, `VDepVariable`,
+  `VDepCall` and `VDepParam`.
+- A conditional in such a default whose condition is a value-dependent constant and whose
+  alternatives are integral constants, or enumerators of one enumeration, is a `VDepConditional`.
+  Its condition can be a concept-id, a variable template-id, an earlier parameter, or an
+  operator expression over them (`!C<T>`, `N > 2`, `A || B`), recorded as #1748's operator
+  `VDepOp`s (`Parser::record_dependent_conditional`). The alternative it chooses is converted
+  to the parameter's type when the default is used (`Sema::conditional`'s
+  `retain_dependent_value`). An enumeration alternative keeps the enumeration as its source type. The default yields the same specialization as the explicit
+  argument. This is `std::ranges::subrange`'s
+  `subrange_kind _Kp = sized_sentinel_for<_Sp, _Ip> ? subrange_kind::sized : subrange_kind::unsized`.
+- Tests: `tests/own/templates/nontype-default-*` (5, agreeing with Clang and GCC). One test
+  covers the template heads at namespace scope and of members, followed by a requires-clause,
+  `noexcept`, `->` and later members.
+- `<iostream>` hello on macOS arm64: 445 → 446 errors at `5269e5c25`. The
+  `ranges_subrange.hpp:198` error is gone. The class now reaches its CRTP base
+  `view_interface<subrange<…>>` (line 200), which reports two errors (#1280). With that base
+  removed by hand, the count is 378. The errors in `algo_ranges_parallel.hpp` (14, all
+  `no member named 'operator()' in '__find_last_fn'`-style) and `algo_nonmod.hpp` (16) drop
+  to 0, and `algo_mutate.hpp`'s drop from 14 to 2. They were knock-on errors from `subrange`
+  not being declared.
+- Not yet:
+  - a `sizeof`/`alignof` default (`int N = sizeof(T)`, `sizeof(T) + 1`): still rejected where it
+    is declared, since a dependent layout query in a signature is not substituted (#209);
+  - a conditional as a template argument outside a default, as in `subrange`'s deduction guide
+    at line 313 (#1781);
+  - defaults of a member class template of a class template (#340).

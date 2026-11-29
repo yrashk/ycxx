@@ -237,7 +237,9 @@ capability tokens, effect budgets, and scoped handlers for GCC and Clang builds.
 
 Single-expression `auto(x)` and `auto{x}` perform decay-copy of scalars, pointers and classes,
 including array and function decay, also with dependent operands in requires-expressions. Non-type template parameters can have enumeration types
-([#774](https://github.com/yrashk/ycxx/issues/774)). Function-template bodies can defer supported dependent operands to
+([#774](https://github.com/yrashk/ycxx/issues/774)), and defaults that depend on earlier parameters
+through concept-ids, variable template-ids and conditionals over them, as in `std::ranges::subrange`
+([#1779](https://github.com/yrashk/ycxx/issues/1779)). Function-template bodies can defer supported dependent operands to
 instantiation, and a function template whose signature holds a dependent variable-template-id
 or its negation compiles to an object ([#773](https://github.com/yrashk/ycxx/issues/773)). C++26
 pack-index-specifiers `T...[I]` select a type from a pack ([#297](https://github.com/yrashk/ycxx/issues/297);

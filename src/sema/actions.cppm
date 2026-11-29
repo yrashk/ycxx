@@ -7346,10 +7346,26 @@ public:
     return std::nullopt;
   }
 
+  // The condition of a retained conditional: a structural operand, or any represented
+  // value-dependent constant, such as a concept-id or a variable template-id.
+  std::optional<TemplateArg> conditional_guard_operand(Ex e) {
+    if (auto operand = structural_conditional_operand(e)) return operand;
+    while (auto p = as<ast::Paren>(e)) e.id = p->operand.id;
+    auto lit = as<ast::Literal>(e);
+    if (!lit || !ins().values.is_dependent(lit->value)) return std::nullopt;
+    if (ins().values.is<ast::VDepParam>(lit->value) &&
+        ins().values.get<ast::VDepParam>(lit->value).depth == dependent_depth)
+      return std::nullopt;  // a dependent value with no representation
+    return TemplateArg{TemplateArgKind::value, types().canonical(e.type()), lit->value};
+  }
+
   Ex structural_conditional(Ex cond, Ex t, Ex f, u32 q_at);
 
   // [expr.cond]
-  Ex conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_parameter = false);
+  // With `retain_dependent_value`, a value-dependent condition choosing between integral or
+  // enumeration constants keeps a `VDepConditional` value (a non-type template parameter's default).
+  Ex conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_parameter = false,
+                 bool retain_dependent_value = false);
 
   // [expr.call]: a call to a named function or through a pointer to function. Each argument
   // copy-initializes its parameter; arguments matching a C-style ellipsis get the default
