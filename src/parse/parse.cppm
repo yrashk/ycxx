@@ -4484,6 +4484,8 @@ private:
   // An unnamed union with a declarator in a class ([class.pre], [class.mem.general]). The head
   // occupies declaration slot 0, and the declarators that follow it belong to the enclosing class.
   void unnamed_union_member();
+  // The unnamed data member an anonymous union `head` declares in class `owner` ([class.union.anon]).
+  void anonymous_union_member(const ast::DeclSema& head, EntityId owner);
 
   // A base-clause ([class.derived.general]): `: [virtual] [access] class-name, …`. Each base is a
   // complete class other than this one, named once ([class.mi]/3); its access defaults to
@@ -7264,6 +7266,9 @@ private:
 
   struct ConstructorInitializers {
     std::map<u32, Ex> subobjects;
+    // By the unnamed member of an anonymous union: the variant member initialized, by its
+    // index in the union ([class.union.anon], [class.base.init]/2).
+    std::map<u32, std::pair<u32, Ex>> variants;
     std::optional<Ex> delegation;  // engaged even when a delegating initializer failed
     // A definition's mem-initializer named a dependent type: which bases it initializes is known
     // only in an instantiation, so none is default-initialized here.

@@ -720,7 +720,10 @@ class Gen {
       // A field of `~0u` is the base class subobject of type `type`.
       Place self{*this_, facts_.pointee(*fn_.this_type)};
       Place p = m.field == ~0u ? subobject(self, ir::Step::base, std::to_underlying(facts_.class_entity(m.type)), m.type)
-                               : subobject(self, ir::Step::field, m.field, m.type);
+              : m.variant == ~0u ? subobject(self, ir::Step::field, m.field, m.type)
+                                 : subobject(subobject(self, ir::Step::field, m.field,
+                                                       *facts_.field_type(facts_.class_entity(self.type), m.field)),
+                                             ir::Step::field, m.variant, m.type);
       full_expression([&] {
         initialize(p, child(a, m.init), false);
         return 0;

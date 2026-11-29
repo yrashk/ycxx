@@ -2217,6 +2217,26 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   sibling unions.
 - Anonymous union member injection and the other union extensions remain tracked in #203.
 
+## Anonymous union members (#1747, #203 item 4)
+
+- A class or class template can declare an anonymous union ([class.union.anon]). It is an
+  unnamed member of its unnamed union type, laid out as that member (the Itanium layout), and
+  each specialization of a class template instantiates its own union from the item.
+- Member lookup finds the union's members as the enclosing class's (`Sema::direct_member`
+  records the anonymous members it passes through in `Found::anonymous`): in member functions,
+  through `.` and `->`, in `offsetof`, and in mem-initializers, which initialize the variant
+  member inside the union (`ast::MemberInit::variant`). The union is one element of the class's
+  aggregate initialization.
+- The member names conflict with the class's other members and with other anonymous unions'.
+  A non-public member or a named nested type is rejected; an unnamed union nested in one is a
+  GCC and Clang extension that only spec mode rejects (`docs/compatibility.toml`).
+- Not yet: pointers to variant members (`&S::x`), anonymous unions at namespace and block scope,
+  and anonymous structs (#1755); variant members with constructors or nontrivial special members
+  (#203 item 1, #1756); changing the active member in constant evaluation (#25); and a
+  value-dependent array bound such as basic_string's `__buf_[__buf_len]` (#1191).
+- Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout) and
+  `daemon.compatibility` (`anonymous_union_nested_types`).
+
 ## Nontrivial union members with a written destructor (#203)
 
 - An ordinary named union can contain a nontrivially destructible member with a trivial or

@@ -1965,7 +1965,10 @@ auto ItemAnalysis::unnamed_union_member() -> void {
   ps_.skip_attributes();
   u32 at = ps_.pos();
   Tk key = ps_.kind();
-  if (it_->names.size() < 2 || inst_ || outer.template_depth != 0 || outer.specialization || !ps_.accept(Tk::kw_union)) {
+  // An anonymous union ([class.union.anon]) has no declarator; it is an unnamed member of its
+  // union type, whose members lookup finds as the enclosing class's (`Sema::direct_member`).
+  const bool anonymous = it_->names.size() < 2;
+  if (outer.specialization || !ps_.accept(Tk::kw_union)) {
     s_.diag(at, Diag::not_supported, key);
     return bad();
   }
@@ -1974,23 +1977,67 @@ auto ItemAnalysis::unnamed_union_member() -> void {
     s_.diag(at, Diag::not_supported, key);
     return bad();
   }
-  EntityId owner = p_->class_entity(it_->parent);
+  // In a class template's specialization, the union is a member class of the specialization,
+  // instantiated from this item when the field needs it complete ([temp.inst]/3).
+  EntityId owner = inst_ ? inst_->spec : p_->class_entity(it_->parent);
   if (owner == EntityId::none) return bad();
   sema::EntityRec entity{.kind = sema::EntityKind::class_, .name = s_.no_name(), .scope = owner,
                          .unnamed_type_ordinal = it_->unnamed_type_ordinal};
   ast::DeclSema head = class_decl(s_.world().entities.entity(std::move(entity)), true);
   if (!class_declared(head, key, at)) return bad();
-  p_->class_def(k_);
+  if (!inst_) p_->class_def(k_);
 
   ps_.seek(it_->brace_end);
   ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
   s_.current_class = owner;
   q_.own_class_complete = true;
+  if (anonymous) return anonymous_union_member(head, owner);
   DeclSpec spec;
   spec.begin = at;
   spec.type = head.type;
   spec.has_type = true;
   member_declarators(spec, class_decl(owner, true));
+}
+
+auto ItemAnalysis::anonymous_union_member(const ast::DeclSema& head, EntityId owner) -> void {
+  if (!ps_.expect(Tk::semi)) return bad();
+  // [class.union.anon]/1: no nested type is declared within it. GCC and Clang accept an unnamed
+  // union or class there, as an extension (docs/compatibility.toml).
+  for (u32 m : it_->members) {
+    const items::Item& member = p_->items().items[m];
+    if (member.kind != ItemKind::class_def && member.kind != ItemKind::enum_def) continue;
+    if (member.kind == ItemKind::class_def && member.unnamed_type_ordinal != items::none &&
+        s_.compatibility() != ast::Compatibility::spec)
+      continue;
+    s_.diag(member.begin - it_->begin, Diag::anonymous_union_type);
+    return bad();
+  }
+  // [class.union.anon]/1: the names of its members are declared in the enclosing class's
+  // scope, so none may be declared there already, and the union declares no other members.
+  if (!s_.require_complete(head.type, 0)) return bad();
+  const sema::ClassRec* u = p_->classes().find(head.entity);
+  if (!u) return bad();
+  for (const sema::FieldRec& f : u->fields) {
+    if (u->access_of(f.entity) != ast::Access::public_) {
+      s_.diag(0, Diag::anonymous_union_access, f.name);
+      return bad();
+    }
+    if (s_.ins().names.spelling(f.name).empty()) continue;
+    if (member_declared(f.name)) {
+      s_.diag(0, Diag::redeclared_member, f.name);
+      return bad();
+    }
+  }
+  ast::DeclSema sem = class_decl(owner, false);
+  sem.kind = ast::DeclKind::data_member;
+  sem.type = head.type;
+  sem.linkage = ast::Linkage::none;
+  sem.flags = sema::decl_flag::definition;
+  sem.entity = s_.world().entities.entity(
+      {sema::EntityKind::data_member, s_.no_name(), head.type, LangLinkage::cxx, ast::Linkage::none, {}, owner});
+  s_.own.push_back({s_.no_name(), sem});
+  declarators_.push_back(s_.node(ast::Declarator{u32(decls_.size()), {}, ConstId::none}, 0, ps_.pos()));
+  decls_.push_back(sem);
 }
 
 auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& bases, std::optional<Program::ClassBasePattern>& pattern, EntityId self, bool replay) -> bool {

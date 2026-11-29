@@ -871,7 +871,8 @@ auto Sema::offset_of(QualType t, NameId name, u32 begin, u32 end, u32 name_at) -
     diag(name_at, Diag::offsetof_member, name, t);
     return fail;
   }
-  if (!check_access(cls, member->field->entity, name, name_at)) return fail;
+  const EntityId accessed = member->anonymous.empty() ? member->field->entity : member->anonymous.front().field->entity;
+  if (!check_access(cls, accessed, name, name_at)) return fail;
   if (member->field->bit_width != 0) {
     diag(name_at, Diag::offsetof_bit_field);
     return fail;
@@ -896,7 +897,18 @@ auto Sema::offset_of(QualType t, NameId name, u32 begin, u32 end, u32 name_at) -
     else diag(begin, Diag::offsetof_layout, t);
     return fail;
   }
-  return literal(size, w_->values.integer(size, layout->offsets[member->index]), ValueCategory::prvalue, begin, end);
+  // A variant member of an anonymous union is at the union's offset and its own in the union.
+  u64 offset = 0;
+  for (const Found::Hop& hop : member->anonymous) {
+    offset += layout->offsets[hop.index];
+    layout = class_layout(types().class_of(hop.field->type), &overflow);
+    if (!layout) {
+      diag(begin, Diag::offsetof_layout, t);
+      return fail;
+    }
+  }
+  offset += layout->offsets[member->index];
+  return literal(size, w_->values.integer(size, offset), ValueCategory::prvalue, begin, end);
 }
 
 auto Sema::place_of(QualType t, bool* overflow, bool ignore_size_limit) -> std::optional<ast::Placed> {

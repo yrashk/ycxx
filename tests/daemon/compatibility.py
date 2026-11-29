@@ -4656,6 +4656,28 @@ enum class ScopedSelf : int {
                 assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
 
 
+def anonymous_union_nested_types(world):
+    # [class.union.anon]/1: no type is declared within an anonymous union. GCC and Clang accept an
+    # unnamed union there as an extension and reject a named one (#1747).
+    scope = world.scope / 'anonymous-union-nested-types'
+    scope.mkdir(exist_ok=True)
+    (scope / 'unnamed.cpp').write_text('''\
+struct S { union { union { int a; }; int b; }; };
+int main() { S s; s.a = 1; return s.a - 1; }
+''')
+    (scope / 'named.cpp').write_text('''\
+struct S { union { struct N { int z; } n; int q; }; };
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            for unit, accepted in (('unnamed.cpp', mode != 'spec'), ('named.cpp', False)):
+                expected = 0 if accepted else 1
+                cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
+
+
 def general_core_tests(world, _gxx):
     pid = preprocess_and_syntax(world)
     mangling(world)
@@ -4693,6 +4715,7 @@ def general_syntax_tests(world, gxx):
     skipped_quote_diagnostics(world)
     has_builtin_expressions(world)
     using_enum_lookup(world)
+    anonymous_union_nested_types(world)
     world.same_daemon('compatibility general syntax modes', pid)
 
 
