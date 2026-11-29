@@ -2574,8 +2574,8 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   and clang modes (`ix` then each operand) and as GCC does in gcc mode (`ix <object> clonix
   <indices> E`) (`subscript-index-list-symbol`).
 - `__cpp_multidimensional_subscript` is 202211L.
-- Not yet: built-in candidates for a class operand that converts to a pointer; braced arguments
-  of member calls, `operator[]` included (#1786); `S::operator[](i)` in an expression (#1787);
+- Not yet: built-in candidates for a class operand that converts to a pointer or an index that
+  converts to an integer (#219); braced arguments of member calls, `operator[]` included (#1786); `S::operator[](i)` in an expression (#1787);
   parameter packs of a requires-expression's parameters (#1788); pack expansions among the
   indices or arguments of a constraint's written call or subscript, which still use the vendor
   fingerprint (#1789); a subscript in a trailing `decltype` (#209).
