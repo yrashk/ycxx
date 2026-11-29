@@ -2093,3 +2093,24 @@ template <class T> constexpr int w = 5;
 static_assert(*p == 5);
 '''
 evidence = ["https://github.com/yrashk/ycxx/issues/1784", "tests/unit/sema/sema_test.cpp", "tests/incremental/templates/undefined-variable-template.incr"]
+
+[[divergence]]
+id = "parenthesized-scalar-multi-clause-pack"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.init.general]/16, [temp.variadic]/4, #1596"
+prior = "Pack expansions in declaration parenthesized initializers were rejected in every mode."
+spec = "Defer scalar/reference arity checking for a multi-clause parenthesized initializer containing a pack expansion (such as `int x(args..., 5);`) to instantiation; accept when the pack expands to empty."
+gcc = "Reject a multi-clause parenthesized scalar/reference initializer (`int x(args..., 5);`) eagerly in the template definition even when the pack expands to empty."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 rejects `template<class... A> constexpr int f(A... args) { int x(args..., 5); return x; }` in the template definition with `expression list treated as compound expression in initializer`."
+clang_observed = "Clang 23.1.5 accepts `f()` with `static_assert(f() == 5)` and rejects `f(1)` with `excess elements in scalar initializer`."
+probe = '''
+template <class... A>
+constexpr int f(A... args) {
+  int x(args..., 5);
+  return x;
+}
+static_assert(f() == 5);
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/initializer-packs/block-variables.accept.cpp"]

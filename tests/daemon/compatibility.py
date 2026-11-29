@@ -4742,6 +4742,37 @@ struct S { union { struct N { int z; } n; int q; }; };
                 assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
 
 
+def parenthesized_scalar_multi_clause_pack(world):
+    # [dcl.init.general]/16, [temp.variadic]/4: spec and Clang defer multi-clause scalar
+    # parenthesized pack arity checks to instantiation; GCC rejects them in template definitions (#1596).
+    scope = world.scope / 'parenthesized-scalar-multi-clause-pack'
+    scope.mkdir(exist_ok=True)
+    (scope / 'empty_pack.cpp').write_text('''\
+template <class... A>
+constexpr int f(A... args) {
+  int x(args..., 5);
+  return x;
+}
+static_assert(f() == 5);
+''')
+    (scope / 'excess.cpp').write_text('''\
+template <class... A>
+constexpr int f(A... args) {
+  int x(args..., 5);
+  return x;
+}
+static_assert(f(1) == 5);
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            for unit, accepted in (('empty_pack.cpp', mode != 'gcc'), ('excess.cpp', False)):
+                expected = 0 if accepted else 1
+                cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
+
+
 def general_core_tests(world, _gxx):
     pid = preprocess_and_syntax(world)
     mangling(world)
@@ -4781,6 +4812,7 @@ def general_syntax_tests(world, gxx):
     has_builtin_expressions(world)
     using_enum_lookup(world)
     anonymous_union_nested_types(world)
+    parenthesized_scalar_multi_clause_pack(world)
     world.same_daemon('compatibility general syntax modes', pid)
 
 

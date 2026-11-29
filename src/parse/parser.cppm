@@ -6204,8 +6204,10 @@ public:
     } else {
       bump();
       if (!is(Tk::r_paren))
-        do args.push_back(assignment_expression());
-        while (accept(Tk::comma));
+        do {
+          for (const Ex& x : expandable([&] { return assignment_expression(); }))
+            args.push_back(x);
+        } while (accept(Tk::comma));
       if (!expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
     }
     auto t = s_->deduce_class_type(templ, args, list.get(), form, open);
@@ -6738,10 +6740,8 @@ public:
           if (accept(Tk::equal)) {
             c.init = assignment_expression();
           } else {
-            bool brace = is(Tk::l_brace);
-            bump();
-            c.init = assignment_expression();
-            if (!expect(brace ? Tk::r_brace : Tk::r_paren)) return fail();
+            c.init = single_auto_initializer();
+            if (!c.init.ok()) return fail();
           }
         } else {
           c.kind = ref ? K::ref : K::copy;
@@ -8442,22 +8442,39 @@ public:
         u32 open = pos();
         bump();
         std::vector<Ex> args;
+        bool unexpanded = false;
+        std::size_t written_clauses = 0;
         if (!is(Tk::r_paren))
-          do args.push_back(assignment_expression());
-          while (accept(Tk::comma));
+          do {
+            ++written_clauses;
+            for (const Ex& x : expandable([&] { return assignment_expression(); }, nullptr, &unexpanded))
+              args.push_back(x);
+          } while (accept(Tk::comma));
         if (!expect(Tk::r_paren)) {
           skip_to_semi();
           return {NodeId::none, begin, pos()};
         }
         bool memberwise = replay_defaults;
-        if (s_->types().is_dependent(d.type) || s_->any_dependent(args)) {
+        const bool args_ok = std::ranges::all_of(args, &Ex::ok);
+        if (!args_ok) {
+          // An expansion or operand error was already diagnosed.
+        } else if (s_->compatibility() == ast::Compatibility::gcc && written_clauses > 1 &&
+                   !s_->types().is_dependent(d.type) && !s_->types().is_class(d.type) && !s_->types().is_array(d.type)) {
+          // GCC rejects multi-clause parenthesized scalar/reference initializers eagerly in template definitions.
+          s_->diag(open, Diag::not_supported, Tk::l_paren);
+        } else if (s_->types().is_dependent(d.type) || s_->any_dependent(args) || unexpanded) {
           init = s_->construct(d.type, std::move(args), open, pos());
         } else if (s_->types().is_class(d.type)) {
           const bool single = args.size() == 1;
           const bool allow_base_copy = !spec.is_constexpr && !s_->immediate_context;
           const bool aggregate_fallback = !spec.is_static &&
               s_->can_parenthesize_aggregate(d.type, args, allow_base_copy);
-          if (aggregate_fallback || s_->has_user_ctors(d.type) || !single) {
+          if (args.empty() && !s_->has_user_ctors(d.type) && !s_->has_implicit_constructor(d.type)) {
+            if (s_->require_complete(d.type, open)) {
+              if (s_->default_deleted(d.type)) s_->diag(d.name_at, Diag::deleted_constructor, d.type);
+              else init = s_->value_init(d.type, open, pos());
+            }
+          } else if (aggregate_fallback || s_->has_user_ctors(d.type) || !single) {
             const auto form = aggregate_fallback ? sema::Construction::direct_paren_aggregate
                                                  : sema::Construction::direct;
             init = s_->construct(d.type, std::move(args), open, pos(), form);
@@ -8465,14 +8482,22 @@ public:
           } else {
             init = s_->convert(args[0], d.type, open);
           }
-        } else if (args.size() != 1 || s_->types().is_array(d.type)) {
-          s_->diag(open, Diag::not_supported, Tk::l_paren);  // a parenthesized list for a scalar or array
+        } else if (s_->types().is_array(d.type)) {
+          s_->diag(open, Diag::not_supported, Tk::l_paren);  // a parenthesized list for an array
+        } else if (args.empty()) {
+          if (s_->types().is_reference(d.type))
+            s_->diag(d.name_at, Diag::reference_uninitialized);  // [dcl.ref]/5
+          else
+            init = s_->value_init(d.type, open, pos());  // [dcl.init.general]/16.6.2
+        } else if (args.size() != 1) {
+          s_->diag(open, Diag::not_supported, Tk::l_paren);  // excess elements in scalar/reference initializer
         } else if (s_->types().is_reference(d.type)) {
           init = s_->bind_reference(args[0], d.type, open, true);
         } else {
           init = s_->convert(args[0], d.type, open);
         }
-        if (memberwise) constant_local(local, d.type, spec.is_constexpr, init, memberwise);
+        if (init.ok() && (memberwise || spec.is_constexpr || (!s_->types().is_class(d.type) && !s_->types().is_reference(d.type))))
+          constant_local(local, d.type, spec.is_constexpr, init, memberwise);
       } else if (peer_init.ok()) {
         init = peer_init;
       } else if (s_->types().is_reference(d.type)) {
@@ -8526,10 +8551,14 @@ public:
     } else {
       bump();
       if (!is(Tk::r_paren))
-        do args.push_back(is(Tk::l_brace) ? s_->braced_argument(braced_init_list()) : assignment_expression());
-        while (accept(Tk::comma));
+        do {
+          for (const Ex& x : expandable(
+                   [&] { return is(Tk::l_brace) ? s_->braced_argument(braced_init_list()) : assignment_expression(); }))
+            args.push_back(x);
+        } while (accept(Tk::comma));
       if (!expect(Tk::r_paren)) return {NodeId::none, open, pos()};
     }
+    if (!std::ranges::all_of(args, &Ex::ok)) return {NodeId::none, open, pos()};
     if (args.size() != 1 || s_->is_braced(args.front())) {
       s_->diag(open, Diag::auto_list, u64(args.size()));
       return {NodeId::none, open, pos()};
@@ -8619,8 +8648,10 @@ public:
     } else {
       bump();
       if (!is(Tk::r_paren))
-        do r.args.push_back(assignment_expression());
-        while (accept(Tk::comma));
+        do {
+          for (const Ex& x : expandable([&] { return assignment_expression(); }))
+            r.args.push_back(x);
+        } while (accept(Tk::comma));
       if (!expect(Tk::r_paren)) return r;
     }
     r.ok = std::ranges::all_of(r.args, [](const Ex& a) { return a.ok(); });
@@ -8663,7 +8694,8 @@ public:
     } else if (types.is_dependent(d.type) || s_->any_dependent(in.args)) {
       init = s_->construct(d.type, std::move(in.args), in.open, pos());
     } else {
-      const bool aggregate = !spec.is_static && s_->can_parenthesize_aggregate(d.type, in.args, !spec.is_constexpr);
+      const bool aggregate = !spec.is_static &&
+          s_->can_parenthesize_aggregate(d.type, in.args, !spec.is_constexpr && !s_->immediate_context);
       if (!aggregate && !s_->has_user_ctors(d.type) && in.args.size() == 1)
         init = s_->convert(in.args[0], d.type, in.open);
       else
