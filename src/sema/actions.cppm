@@ -4683,6 +4683,13 @@ public:
     bool ambiguous = false;
     EntityId nested_type = EntityId::none;
     EntityId enumerator = EntityId::none;
+    // A variant member of an anonymous union ([class.union.anon]): the unnamed members of
+    // `owner`, outermost first, that hold it; `field` and `index` are of the innermost union.
+    struct Hop {
+      const FieldRec* field;
+      u32 index;
+    };
+    std::vector<Hop> anonymous = {};
     EntityId entity() const {
       if (field) return field->entity;
       if (member) return member->entity;
@@ -4691,6 +4698,15 @@ public:
     bool needs_object() const { return field || (member && !member->is_static); }
   };
   std::optional<Found> direct_member(EntityId c, const ClassRec& cr, NameId name);
+  // Whether `f` is the unnamed member an anonymous union declares ([class.union.anon]).
+  bool anonymous_union_field(const FieldRec& f) {
+    if (f.bit_width || !ins().names.spelling(f.name).empty() || !types().is_class(f.type)) return false;
+    const ClassRec* u = class_rec(types().class_of(f.type));
+    return u && u->union_;
+  }
+  // The variant member `found` names, through the anonymous unions that hold it, in `object`,
+  // an object of the class that declares the outermost one (or a pointer to it, `arrow`).
+  Ex anonymous_member_object(Ex object, bool arrow, const Found& found, u32 begin);
   std::optional<Found> find_member(EntityId c, NameId name, bool unqualified = false) {
     const ClassRec* cr = class_rec(c);
     if (!cr) return std::nullopt;
@@ -4871,11 +4887,17 @@ public:
     };
     EntityId naming = c;
     c = f->owner;
-    if (!(f->member && f->member->is_function) && !check_access(c, f->field ? f->field->entity : f->member->entity, name, name_at, naming, check_all_bases))
+    const EntityId accessed = !f->field ? f->member->entity
+                              : f->anonymous.empty() ? f->field->entity : f->anonymous.front().field->entity;
+    if (!(f->member && f->member->is_function) && !check_access(c, accessed, name, name_at, naming, check_all_bases))
       return fail;
     if (f->field) {
       const FieldRec& field = *f->field;
       if (address_at) {
+        if (!f->anonymous.empty()) {
+          diag(name_at, Diag::not_supported, lex::Tk::kw_union);  // a pointer to a variant member of an anonymous union
+          return fail;
+        }
         if (field.bit_width) {
           diag(name_at, Diag::bit_field_address);
           return fail;
@@ -4906,15 +4928,21 @@ public:
       Ex self = self_of();
       if (!self.ok()) return fail;
       bool ref = types().is_reference(f->field->type);
+      bool arrow = true;
+      if (!f->anonymous.empty()) {  // through the anonymous unions that hold it
+        self = anonymous_member_object(self, true, *f, begin);
+        if (!self.ok()) return fail;
+        arrow = false;
+      }
       // The object's cv-qualifiers: `this`'s, which in a lambda is the captured one (a `*this`
       // copy is const unless the lambda is mutable, [expr.prim.lambda.closure]/12).
-      QualType t = field_access_type(field, types().pointee(self.type()));
+      QualType t = field_access_type(field, arrow ? types().pointee(self.type()) : self.type());
       if (field.mutable_ && field.bit_width && Types::is_volatile(t) && unevaluated == 0) {
         diag(name_at, Diag::volatile_bit_field);
         return fail;
       }
       ExprInfo info{t, ValueCategory::lvalue, 0, field.bit_width};
-      return node(ast::Member{info, f->field->entity, f->index, 1, ref ? 1u : 0u, at(self, begin)}, begin, end, info);
+      return node(ast::Member{info, f->field->entity, f->index, arrow ? 1u : 0u, ref ? 1u : 0u, at(self, begin)}, begin, end, info);
     }
     const MemberDeclRec& m = *f->member;
     if (address_at && !m.is_static &&
@@ -6161,9 +6189,12 @@ public:
     return true;
   }
   // A non-template function's trailing requires-clause: a class member's as its class records it,
-  // with a specialization's arguments substituted; otherwise as declared.
+  // with a specialization's arguments substituted; otherwise (a namespace function, such as a
+  // class template's friend, [temp.friend]/9) as declared.
   ConstId trailing_constraints(const ast::DeclSema& d) {
     if (d.constraints == ConstId::none || d.entity == EntityId::none) return d.constraints;
+    const EntityRec* scope = w_->entities.find(w_->entities.rec(d.entity).scope);
+    if (!scope || scope->kind != EntityKind::class_) return d.constraints;
     if (const ClassRec* cr = class_rec(w_->entities.rec(d.entity).scope))
       for (const MemberDeclRec& m : cr->members)
         if (m.entity == d.entity) return m.ineligible ? unsatisfiable_constraint() : m.constraints;
@@ -6854,20 +6885,28 @@ public:
   // each step's class, `b` last; none if `b` is not a base of `d`. `paths` counts the ways `b` is
   // a base: more than one is an ambiguous base ([class.mi]/5, [conv.ptr]/3).
   std::optional<std::vector<EntityId>> base_path(EntityId d, EntityId b, int& paths) {
-    std::optional<std::vector<EntityId>> found;
+    // BOOTSTRAP: -Wmaybe-uninitialized: a value and a flag, not std::optional. At -O3 GCC 16
+    // on macOS arm64 reports the moved vector's pointers as possibly uninitialized when
+    // `return found;` moves the optional (#1752, #748). Without the bug:
+    // `std::optional<std::vector<EntityId>> found;`, `found = ...`, `return found;`.
+    std::vector<EntityId> found;
+    bool has_found = false;
     const ClassRec* r = class_rec(d);
     if (!r) return std::nullopt;
     for (const BaseRec& x : r->bases) {
       if (x.cls == b) {
         ++paths;
         found = std::vector<EntityId>{b};
+        has_found = true;
         continue;
       }
       if (auto p = base_path(x.cls, b, paths)) {
         p->insert(p->begin(), x.cls);
-        found = std::move(p);
+        found = std::move(*p);
+        has_found = true;
       }
     }
+    if (!has_found) return std::nullopt;
     return found;
   }
   // The number of steps from class type `from` to its unambiguous base class type `to`, 0 when

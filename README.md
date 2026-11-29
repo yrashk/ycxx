@@ -719,6 +719,7 @@ written default member initializer are value-initialized.
 - namespace-scope union templates support the same rules for concrete nontrivially destructible
   variants after instantiation. [#203](https://github.com/yrashk/ycxx/issues/203)
 - classes and unions: data and static members, named data members of unnamed union type,
+  anonymous union members of classes and class templates,
   member functions, constructors including delegation (in class templates too, to a
   constructor template or through `C<T>(…)`, [#1139](https://github.com/yrashk/ycxx/issues/1139)), and destructors
   with RAII, aggregate and designated initialization, namespace-scope objects initialized by
@@ -727,7 +728,8 @@ written default member initializer are value-initialized.
   (`public`, `protected`, `private`) and friend functions and classes. Unqualified friend
   definitions in namespace-scope classes and class templates, and friend function templates
   defined there, are found by argument-dependent lookup or through a matching namespace
-  declaration. A class or class template can befriend a class template
+  declaration. Those a class template defines can have a trailing requires-clause, which overload
+  resolution checks for each specialization. A class or class template can befriend a class template
   (`template <class U> friend class X;`), granting access to all its specializations, and a
   class template can befriend classes, including ones that depend on its arguments.
   [#259](https://github.com/yrashk/ycxx/issues/259)

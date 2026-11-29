@@ -71,6 +71,14 @@ auto ItemAnalysis::templated_friend(const DeclSpec& spec, const parse::Declarato
   }
   const bool internal = Program::unnamed(p_->ns_of(k_));
   ast::DeclSema sem = class_decl(EntityId::none, true);
+  // [temp.friend]/9: in a specialization, a constrained friend does not declare the same function
+  // as any declaration in another scope, so each specialization's is its own entity. (For a
+  // friend template this holds only when its constraints name the class template's parameters;
+  // one whose constraints do not, defined by two specializations, is not diagnosed, as an
+  // unconstrained one is not.)
+  const auto own_constraints = [&](sema::Fp128 fp) {
+    return inst_ && sem.constraints != ConstId::none ? ast::mix(fp, u64(std::to_underlying(inst_->spec))) : fp;
+  };
   sem.kind = ast::DeclKind::function;
   sem.type = d.type;
   sem.has_written_noexcept = d.has_noexcept;
@@ -92,15 +100,23 @@ auto ItemAnalysis::templated_friend(const DeclSpec& spec, const parse::Declarato
     e.head = head_fp(s_.template_scopes.back());
     sem.constraints = associated_constraints();
     sem.head_constraint = head_constraint_;
-    e.constraints = constraints_fp_;
+    sem.trailing_constraint = trailing_constraint_;
+    e.constraints = own_constraints(constraints_fp_);
     sem.entity = s_.world().entities.entity(e);
   } else {
-    sem.entity = s_.world().entities.entity(
-        {sema::EntityKind::function, d.name, d.type, LangLinkage::cxx, sem.linkage, {}, ns_entity()});
+    // Its trailing requires-clause is part of its identity ([basic.scope.scope]/4) and of its
+    // viability ([over.match.viable]/3).
+    sema::EntityRec e{sema::EntityKind::function, d.name, d.type, LangLinkage::cxx, sem.linkage, {}, ns_entity()};
+    sem.constraints = trailing_requires_;
+    sem.trailing_constraint = trailing_constraint_;
+    e.constraints = own_constraints(member_constraints_fp());
+    sem.entity = s_.world().entities.entity(e);
   }
   // A dependent noexcept-specifier is evaluated for each specialization when it is needed
-  // ([except.spec]/13), in the specialization's scope.
-  if (d.noexcept_tokens) p_->member_exceptions_.emplace(sem.entity, Program::MemberException{k_, d.noexcept_tokens});
+  // ([except.spec]/13), in the specialization's scope. A bare `noexcept`, which the templated
+  // declarator leaves out of the function type, is recorded without tokens: non-throwing.
+  if (d.noexcept_tokens || (d.has_noexcept && !d.noexcept_condition))
+    p_->member_exceptions_.emplace(sem.entity, Program::MemberException{k_, d.noexcept_tokens});
   // A function the namespace defined already is redefined ([basic.def.odr]/1); two
   // specializations defining one function are `instantiate_class`'s to report.
   if (inst_ && !own_head) {
@@ -1578,14 +1594,26 @@ auto ItemAnalysis::member_declared(NameId n, std::optional<QualType> function, b
     if (!templ) return e.constraints == member_constraints_fp();
     return e.head == head_fp(s_.template_scopes.back()) && e.constraints == constraints_fp_;
   };
+  // The members of an earlier anonymous union are declared in the class's scope too ([class.union.anon]/1).
+  const auto in_union = [&](this const auto& self, QualType t) -> bool {
+    const sema::ClassRec* u = s_.types().is_class(t) ? p_->classes().find(s_.types().class_of(t)) : nullptr;
+    if (!u || !u->union_) return false;
+    return std::ranges::any_of(u->fields, [&](const sema::FieldRec& f) {
+      return f.name == n || (s_.ins().names.spelling(f.name).empty() && f.bit_width == 0 && self(f.type));
+    });
+  };
+  const auto injects = [&](const ast::DeclSema& d) {
+    return d.kind == ast::DeclKind::data_member && d.entity != EntityId::none && d.bit_width == 0 &&
+           s_.ins().names.spelling(p_->world().entities.rec(d.entity).name).empty() && in_union(d.type);
+  };
   for (const auto& o : s_.own)
-    if (o.name == n && clash(o.sema)) return true;
+    if ((o.name == n && clash(o.sema)) || injects(o.sema)) return true;
   for (u32 m : p_->items().items[it_->parent].members) {
     if (m == k_) break;
     const ast::ItemSema& ms = earlier(m);
     for (const ast::DeclSema& d : p_->world().ins.seqs.elements(ms.decls))
-      if (d.entity != EntityId::none && d.kind != ast::DeclKind::class_ && p_->world().entities.rec(d.entity).name == n &&
-          !p_->scoped_enumerator(d) && clash(d))
+      if ((d.entity != EntityId::none && d.kind != ast::DeclKind::class_ && p_->world().entities.rec(d.entity).name == n &&
+           !p_->scoped_enumerator(d) && clash(d)) || injects(d))
         return true;
   }
   return false;
@@ -2910,6 +2938,17 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
     skipped = false;
     u32 field = 0;
     while (field < rec.fields.size() && rec.fields[field].name != n) ++field;
+    // A variant member of an anonymous union of the class ([class.base.init]/2).
+    std::optional<u32> variant;
+    for (u32 j = 0; field == rec.fields.size() && j < rec.fields.size(); ++j) {
+      if (!s_.anonymous_union_field(rec.fields[j])) continue;
+      const sema::ClassRec& u = p_->classes_.rec(s_.types().class_of(rec.fields[j].type));
+      for (u32 k = 0; k < u.fields.size(); ++k)
+        if (u.fields[k].name == n) {
+          field = j;
+          variant = k;
+        }
+    }
     std::optional<QualType> type;
     std::optional<QualType> named;
     // [class.base.init]/2: a class-or-decltype may be a simple-template-id, such as `B<T>` for
@@ -2929,7 +2968,9 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
     // A dependent mem-initializer-id, such as a base that is a template parameter or a pack's
     // element ([temp.dep.type]), names its base only in an instantiation, which checks it.
     bool dependent_target = false;
-    if (field < rec.fields.size()) {
+    if (variant) {
+      type = p_->classes_.rec(s_.types().class_of(rec.fields[field].type)).fields[*variant].type;
+    } else if (field < rec.fields.size()) {
       type = rec.fields[field].type;
     } else {
       // [class.base.init]/2: a direct base or the constructor's class, ignoring parameters.
@@ -3017,7 +3058,13 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
       return true;
     }
     if (delegates) r.delegation = init;
-    else {
+    else if (variant) {
+      // [class.base.init]/5: at most one variant member of a union is initialized.
+      if (const auto prior = r.variants.find(field); prior != r.variants.end())
+        prior->second.first == *variant ? s_.diag(at, Diag::redeclared_member, n)  // [class.base.init]/3
+                                        : s_.diag(at, Diag::too_many_initializers, rec.fields[field].type);
+      r.variants[field] = {*variant, init};
+    } else {
       if (r.subobjects.contains(field)) s_.diag(at, Diag::redeclared_member, n);  // [class.base.init]/3
       r.subobjects[field] = init;
     }
@@ -3118,6 +3165,14 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
   for (u32 i = 0; i < rec.fields.size(); ++i) {
     const sema::FieldRec& f = rec.fields[i];
     Ex init;
+    if (auto v = inits.variants.find(i); v != inits.variants.end()) {
+      // The variant member its mem-initializer names, in the anonymous union `f` ([class.union.anon]).
+      const Ex& value = v->second.second;
+      if (!value.ok()) continue;
+      const sema::FieldRec& member = p_->classes_.rec(s_.types().class_of(f.type)).fields[v->second.first];
+      stmts.push_back({s_.node(ast::MemberInit{i, member.type, {value.id, 0}, v->second.first}, 0, 0).id, 0});
+      continue;
+    }
     if (auto it = inits.subobjects.find(i); it != inits.subobjects.end()) init = it->second;
     else if (rec.union_ && (!inits.subobjects.empty() || !f.dmi)) continue;
     // The early scalar value may have been folded before all class members were visible.

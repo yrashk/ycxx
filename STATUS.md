@@ -2227,6 +2227,26 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   sibling unions.
 - Anonymous union member injection and the other union extensions remain tracked in #203.
 
+## Anonymous union members (#1747, #203 item 4)
+
+- A class or class template can declare an anonymous union ([class.union.anon]). It is an
+  unnamed member of its unnamed union type, laid out as that member (the Itanium layout), and
+  each specialization of a class template instantiates its own union from the item.
+- Member lookup finds the union's members as the enclosing class's (`Sema::direct_member`
+  records the anonymous members it passes through in `Found::anonymous`): in member functions,
+  through `.` and `->`, in `offsetof`, and in mem-initializers, which initialize the variant
+  member inside the union (`ast::MemberInit::variant`). The union is one element of the class's
+  aggregate initialization.
+- The member names conflict with the class's other members and with other anonymous unions'.
+  A non-public member or a named nested type is rejected; an unnamed union nested in one is a
+  GCC and Clang extension that only spec mode rejects (`docs/compatibility.toml`).
+- Not yet: pointers to variant members (`&S::x`), anonymous unions at namespace and block scope,
+  and anonymous structs (#1755); variant members with constructors or nontrivial special members
+  (#203 item 1, #1756); changing the active member in constant evaluation (#25); and a
+  value-dependent array bound such as basic_string's `__buf_[__buf_len]` (#1191).
+- Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout) and
+  `daemon.compatibility` (`anonymous_union_nested_types`).
+
 ## Nontrivial union members with a written destructor (#203)
 
 - An ordinary named union can contain a nontrivially destructible member with a trivial or
@@ -3350,8 +3370,13 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   and parameters ([special]/6). They stay user-declared and suppress implicit declarations, but are
   no candidates, are never defined and do not count for the class's triviality or POD layout. Of the
   prospective destructors one is selected ([class.dtor]/4); none or several is an error.
-- Not yet: constrained friends are
-  [#1180](https://github.com/yrashk/ycxx/issues/1180); type-trait built-ins on class template
+- A friend function a class template defines may have a trailing requires-clause
+  ([temp.friend]/9): a non-template friend's is read as a member's is and has each
+  specialization's arguments substituted, a friend function template's is part of its associated
+  constraints. Overload resolution checks them and prefers the more constrained friend (#1180).
+  Their symbols are not yet Clang's member-like `F` form
+  ([#1749](https://github.com/yrashk/ycxx/issues/1749)).
+- Not yet: type-trait built-ins on class template
   specializations are [#218](https://github.com/yrashk/ycxx/issues/218); a qualified call of an
   overloaded static member also instantiates the overloads it did not select
   ([#1461](https://github.com/yrashk/ycxx/issues/1461)); a non-static member in `sizeof` in a clause
@@ -3436,8 +3461,7 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
 - C-linkage friend definitions, defaults on friend declarations, non-defining friend functions in
   class templates, private member operator wording, and elaborated types in member parameters
   remain under [#259](https://github.com/yrashk/ycxx/issues/259). Non-defining
-  friend function templates are [#1179](https://github.com/yrashk/ycxx/issues/1179), friends with a
-  trailing requires-clause in class templates [#1180](https://github.com/yrashk/ycxx/issues/1180)
+  friend function templates are [#1179](https://github.com/yrashk/ycxx/issues/1179)
   and deleted friends of class templates and friend function templates [#1181](https://github.com/yrashk/ycxx/issues/1181).
   Both targets coalesce these inline friend definitions across objects (#422, [#124](https://github.com/yrashk/ycxx/issues/124)).
 - Both ELF and Mach-O coalesce eligible nonthrowing, nonvirtual in-class destructor definitions
@@ -5635,7 +5659,7 @@ Each is removed once ycxx compiles itself.
   - `-Wmaybe-uninitialized` on a `std::optional`'s payload read after a check: a value and a flag
     in `link::elf::read_shared_object` (`dynamic`, and `symbol_count` from `parsed`),
     `obj::archive::read` (`index`), `parse.cppm` (`named`, `mem`, `exception_tokens`, `lit`)
-    and `Sema::class_name` (`found`).
+    and `Sema::class_name` (`found`); on macOS arm64 also `Sema::base_path` (`found`, #1752).
   - `-Warray-bounds` through libycxx's in-place `vector` insert: reserved appends in
     `Sema::member_call` (`parameters`), `Sema::call` (`all`) and
     `Sema::check_placeholder_constraint` (`args`).
