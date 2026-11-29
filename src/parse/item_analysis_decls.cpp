@@ -447,6 +447,7 @@ auto AtItem::introduced_declaration(const sema::MemberDeclRec& f) -> ast::DeclSe
   d.template_params = ins.intern_seq(std::span<const ast::TemplateParamSema>{});
   d.is_virtual = f.is_virtual;
   d.is_pure = f.is_pure;
+  d.explicit_object = f.explicit_object;
   return d;
 }
 
@@ -3465,6 +3466,10 @@ auto ItemAnalysis::friend_declaration() -> void {
     // [dcl.fct.def.default]: implicitly constexpr; constexpr-suitable or not, a call is
     // constant only when its subobject comparisons are ([expr.const]).
     if (!spec.is_consteval) spec.is_constexpr = true;
+  }
+  if (d.explicit_object_at) {  // [dcl.fct]/6: a friend declares no member function
+    s_.diag(*d.explicit_object_at, Diag::explicit_object_position);
+    return bad();
   }
   if (ordinary) {
     if (c_context) {

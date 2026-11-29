@@ -1892,12 +1892,13 @@ clauses = ['dcl.fct', 'expr.prim.this', 'over.match.funcs']
 std = 'C++23'
 ftm = '__cpp_explicit_this_parameter'
 detect = '\(\s*this\s+[\w:]'
-status = 'missing'
+status = 'partial'
+note = 'Explicit object member functions and member function templates, by value and by reference, called with an object, through operators and through `&C::f`, with the Itanium `H` names. Lambdas, abbreviated templates and overload sets that mix them with implicit object or static members remain.'
 probe = '''
 struct S { int v = 2; int get(this const S& self) { return self.v; } };
 int main() { S s; return s.get() - 2; }
 '''
-issues = [312]
+issues = [312, 1791]
 
 [[feature]]
 id = 'class-defaulted-cmp'

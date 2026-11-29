@@ -82,6 +82,8 @@ struct Param {
   // type, analysed here; none if it has none.
   NodeId default_arg = NodeId::none;
   std::optional<std::pair<u32, u32>> default_tokens{};
+  // `this T self`: an explicit object parameter ([dcl.fct]/6), the first parameter only.
+  bool explicit_object = false;
 };
 
 // What a declarator declares ([dcl.decl]): its name and type, and, for a function declarator,
@@ -118,6 +120,8 @@ struct Declarator {
   DeclAttributes attributes;
   std::vector<ast::AnnotationSema> annotations;
   bool pack = false;  // `T... x`: a declarator-id after an ellipsis ([dcl.fct]/23, [temp.param]/17)
+  // Where the function declarator's first parameter is declared with `this` ([dcl.fct]/6).
+  std::optional<u32> explicit_object_at;
   bool ok = true;
 };
 
@@ -1196,6 +1200,7 @@ public:
     // A value-dependent bound ([temp.dep.constexpr]), kept for the type's pattern.
     std::optional<sema::ConstId> dependent_bound;
     std::optional<QualType> trailing;  // `-> T`: the trailing return type ([dcl.fct]/2)
+    std::optional<u32> explicit_object_at;  // its first parameter's `this` ([dcl.fct]/6)
   };
   struct Level {
     // ptr-operators, outermost first ([dcl.ptr], [dcl.mptr], [dcl.ref]).
@@ -1260,6 +1265,14 @@ public:
       }
     }
     const bool function_type = s_->types().is_function(d.type);
+    // [dcl.fct]/6: only a function declarator that declares a member function names an explicit
+    // object parameter, not one of a nested function type; the declaration checks the rest.
+    for (const Level* level = &top; level; level = level->inner.get())
+      for (const Suffix& suffix : level->suffixes)
+        if (suffix.explicit_object_at && (&suffix != fn || abstract || typedef_ || !function_type)) {
+          s_->diag(*suffix.explicit_object_at, Diag::explicit_object_position);
+          d.ok = false;
+        }
     if (member_template_name || reject_parameter_defaults) {
       for (const Level* level = &top; level; level = level->inner.get())
         for (const Suffix& suffix : level->suffixes) {
@@ -1281,6 +1294,7 @@ public:
       d.has_noexcept = fn->has_noexcept;
       d.noexcept_condition = fn->noexcept_condition;
       d.noexcept_tokens = fn->noexcept_tokens;
+      d.explicit_object_at = fn->explicit_object_at;
     } else {
       d.ref_at = d.name_at;
     }
@@ -2295,6 +2309,13 @@ public:
   // Whether the `(` here begins a parameter-declaration-clause rather than an initializer
   // ([dcl.ambig.res]: what can be a declaration is one).
   bool params_ahead(u32 open = 0, bool statement = false) {
+    // An explicit object parameter ([dcl.fct]/3): `this` before a decl-specifier, where an
+    // expression's `this` is followed by an operator or a delimiter.
+    if (kind(open + 1) == Tk::kw_this) {
+      const Tk next = kind(open + 2);
+      return next == Tk::identifier || next == Tk::coloncolon || next == Tk::kw_typename || simple_type_keyword(next) ||
+             starts_decl_specifier(next) || past_attributes(open + 2) != open + 2;
+    }
     for (u32 first = open + 1;;) {
       if (past_attributes(first) != first) return true;  // a parameter's attributes ([dcl.fct]/3)
       const Tk k = kind(first), next = kind(first + 1);
@@ -2634,6 +2655,10 @@ public:
       return {};
     }
     Suffix s = parameters(ok);
+    if (s.explicit_object_at) {  // [class.ctor.general]/1, [class.dtor]/1
+      s_->diag(*s.explicit_object_at, Diag::explicit_object_position);
+      ok = false;
+    }
     int cv = 0;
     while (is(Tk::kw_const) || is(Tk::kw_volatile)) {
       cv |= is(Tk::kw_const) ? 1 : 2;
@@ -2670,6 +2695,18 @@ public:
         break;
       }
       u32 at = pos();
+      // [dcl.fct]/3: `this` begins an explicit object parameter, only the first one; whether
+      // the declarator may have one is its declaration's to check ([dcl.fct]/6).
+      bool explicit_object = false;
+      if (is(Tk::kw_this)) {
+        if (!s.params.empty()) {
+          s_->diag(at, Diag::explicit_object_position);
+          ok = false;
+        }
+        bump();
+        explicit_object = true;
+        s.explicit_object_at = at;
+      }
       DeclSpec spec = decl_specifiers(false, nullptr, false, false, placeholder_params && in_params_ == 1);
       if (spec.is_static || spec.is_extern || spec.is_inline || spec.is_constexpr) {
         s_->diag(at, Diag::not_supported, Tk::kw_static);
@@ -2696,6 +2733,10 @@ public:
       }
       // `T...` with no pack in T is `T, ...` ([dcl.fct]/3).
       // A generic lambda's `auto... xs` names the pack its placeholder invents (lambda_expression).
+      if (explicit_object && d.pack) {  // [dcl.fct]/3: not a pack
+        s_->diag(at, Diag::explicit_object_position);
+        ok = false;
+      }
       if (d.pack && !s_->names_pack(t) && !(placeholder_params && s_->types().has_placeholder(t))) {
         if (d.named) {
           s_->diag(d.name_at, Diag::expansion_without_pack);
@@ -2727,6 +2768,7 @@ public:
       // The parameter keeps its top-level cv as a variable of the body; the function type drops
       // it (`function_type` adjusts).
       s.params.push_back({t, d.named ? d.name : s_->no_name(), d.named ? d.name_at : at});
+      s.params.back().explicit_object = explicit_object;
       if (accept(Tk::ellipsis)) {  // `int x...` is `int x, ...` ([dcl.fct]/3)
         s.variadic = true;
         break;
@@ -4516,6 +4558,10 @@ public:
     bool ok = true;
     if (accept(Tk::l_paren)) {
       Suffix params = parameters(ok);
+      if (params.explicit_object_at) {  // [expr.prim.req.general]: a parameter-declaration-clause of no function
+        s_->diag(*params.explicit_object_at, Diag::explicit_object_position);
+        ok = false;
+      }
       ok = ok && s_->diag_count() == param_diags;
       if (writing && (!params.params.empty() || s_->compatibility() != ast::Compatibility::gcc))
         ++written_requires_depth_;
@@ -6800,6 +6846,10 @@ public:
         placeholder_params = true;
         ps = parameters(ok);
         placeholder_params = false;
+        if (ps.explicit_object_at) {  // a lambda's explicit object parameter ([expr.prim.lambda.general]/4)
+          s_->diag(*ps.explicit_object_at, Diag::not_supported, Tk::kw_this);
+          ok = false;
+        }
         if (!ok) return fail();
       }
       for (const Param& p : ps.params) {

@@ -1115,6 +1115,12 @@ addresses, typed nulls and same-class `.*` and `->*`. [#238](https://github.com/
 Ordinary non-template member functions in namespace-scope classes can use `&` and `&&`
 to distinguish lvalue and rvalue receivers. [#311](https://github.com/yrashk/ycxx/issues/311)
 
+Member functions and member function templates can take an explicit object parameter
+(`int get(this const S& self)`, `template <class Self> auto&& get(this Self&& self)`), called
+through `s.get()`, `p->get()` and operators, with `&S::get` an ordinary function pointer and
+Clang's and GCC's symbol names. Lambdas and overload sets that mix them with other members are not
+done yet. [#312](https://github.com/yrashk/ycxx/issues/312) · [#1791](https://github.com/yrashk/ycxx/issues/1791)
+
 **Virtual declarations.** Syntax checking accepts virtual members and inline definitions in
 ordinary root classes. Ordinary pure virtual declarations define abstract interfaces through a
 single nonvirtual base at each level. Ordinary virtual members can use `final` to prevent
