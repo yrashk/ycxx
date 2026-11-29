@@ -733,6 +733,11 @@ written default member initializer are value-initialized.
   (`template <class U> friend class X;`), granting access to all its specializations, and a
   class template can befriend classes, including ones that depend on its arguments.
   [#259](https://github.com/yrashk/ycxx/issues/259)
+  A class or class template can befriend a namespace's function template by declaring it,
+  `template <class U> friend R f(…);`, before or after the namespace declares it, granting access
+  to all its specializations; ADL finds it through the class. A class template's deleted friend
+  operators are errors to select.
+  [#1179](https://github.com/yrashk/ycxx/issues/1179), [#1181](https://github.com/yrashk/ycxx/issues/1181)
   A non-template class can default `operator==` and `operator<=>` as a member or a friend, and a
   defaulted `auto operator<=>` returns the common comparison category. `a <=> b` works on
   arithmetic, enumeration and object pointer operands and with a user-declared `operator<=>`.

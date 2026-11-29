@@ -85,6 +85,8 @@ auto ItemAnalysis::templated_friend(const DeclSpec& spec, const parse::Declarato
   sem.has_trailing_return = d.trailing_return;
   sem.linkage = internal ? ast::Linkage::internal : ast::Linkage::external;
   sem.flags = sema::decl_flag::friend_ | sema::decl_flag::inline_ | sema::decl_flag::definition;
+  // A deleted definition ([dcl.fct.def.delete]/1): selecting it is ill-formed.
+  if (deleted_body()) sem.flags |= sema::decl_flag::deleted;
   if (spec.is_constexpr) sem.flags |= sema::decl_flag::constexpr_;
   if (spec.is_consteval) sem.flags |= sema::decl_flag::consteval_;
   if (r.variadic) sem.flags |= sema::decl_flag::variadic;
@@ -133,6 +135,74 @@ auto ItemAnalysis::templated_friend(const DeclSpec& spec, const parse::Declarato
   // pattern's: what makes it constexpr or consteval ([dcl.constexpr]), and for a template the
   // definition its specializations are instantiated from (`Program::instance`).
   if (inst_ || p_->enclosing_heads(k_).empty()) p_->declared(sem, k_);
+}
+
+auto ItemAnalysis::friend_function_template(const DeclSpec& spec, const parse::Declarator& d) -> void {
+  sema::Types& types = s_.types();
+  if (!operator_function_ok(d)) return bad();
+  const sema::TypeRec& r = types.rec(d.type);
+  if (r.fn_cv != sema::Cv::none || r.fn_ref != ast::RefQual::none) {
+    s_.diag(d.name_at, Diag::cv_on_non_member);  // [dcl.fct]/6
+    return bad();
+  }
+  if (spec.is_constinit) {
+    s_.diag(spec.begin, Diag::constinit_function);  // [dcl.constinit]/1
+    return bad();
+  }
+  // [dcl.inline]/5: an inline friend declaration is a definition, or follows an inline declaration;
+  // the latter is not supported yet (#1765).
+  if (spec.is_inline) {
+    s_.diag(spec.begin, Diag::not_supported, Tk::kw_inline);
+    return bad();
+  }
+  const std::vector<ast::TemplateParamSema>& head = s_.template_scopes.back();
+  // A class template's definition: its specializations declare the friend, with its arguments.
+  if (!inst_ && !p_->enclosing_heads(k_).empty()) {
+    ps_.expect(Tk::semi);
+    return;
+  }
+  const bool nested = !head.empty() && head.front().depth != 0;
+  // A type-constraint's normal form names the parameter at its depth in the class, which the
+  // namespace's declaration does not: comparing them is not supported yet (#1765).
+  if (nested && !s_.head_constraints.empty()) {
+    s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
+    return bad();
+  }
+  // The head and the type as the namespace's declaration has them, at depth 0 ([temp.over.link]/6).
+  std::vector<ast::TemplateParamSema> own = head;
+  for (ast::TemplateParamSema& p : own) {
+    if (p.kind == ast::TemplateArgKind::value) p.type = s_.rebased(p.type, head);
+    p.depth = 0;
+  }
+  const QualType type = s_.rebased(d.type, head);
+  ast::DeclSema sem = class_decl(EntityId::none, false);
+  sem.kind = ast::DeclKind::function;
+  sem.type = type;
+  sem.has_written_noexcept = d.has_noexcept;
+  sem.has_trailing_return = d.trailing_return;
+  sem.linkage = Program::unnamed(p_->ns_of(k_)) ? ast::Linkage::internal : ast::Linkage::external;
+  sem.flags = sema::decl_flag::friend_ | sema::decl_flag::template_;
+  if (spec.is_constexpr) sem.flags |= sema::decl_flag::constexpr_;
+  if (spec.is_consteval) sem.flags |= sema::decl_flag::consteval_;
+  if (r.variadic) sem.flags |= sema::decl_flag::variadic;
+  std::vector<ast::ParamSema> params;
+  for (const parse::Param& p : d.params)
+    params.push_back({EntityId::none, s_.rebased(p.type, head), p.name, NodeId::none,
+                      p.element ? sema::param_flag::pack_element : u16(0)});
+  sem.params = b_.seq(std::span<const ast::ParamSema>(params));
+  sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(own));
+  const ConstId constraints = associated_constraints();
+  sem.constraints = nested ? ConstId::none : constraints;  // a class template's: its fingerprint only
+  sema::EntityRec e{sema::EntityKind::function_template, d.name, type, LangLinkage::cxx, sem.linkage, {}, ns_entity()};
+  e.head = head_fp(own);
+  e.constraints = constraints_fp_;
+  // An entity the namespace has not declared yet is published here; its own declaration, which
+  // names the same one, publishes the same record.
+  sem.entity = s_.world().entities.entity(e);
+  decls_.push_back(sem);
+  // Argument-dependent lookup finds it through the class ([basic.lookup.argdep]/4).
+  p_->befriended_template_items_.insert(k_);
+  ps_.expect(Tk::semi);
 }
 
 auto ItemAnalysis::member_alias(const ast::DeclSema& c, NameId name, u32 at, QualType type, bool alias_template) -> bool {
