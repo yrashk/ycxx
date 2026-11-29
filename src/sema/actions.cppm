@@ -782,15 +782,11 @@ public:
   // [class.pre], [class.member.lookup]: a class's injected name stops the search on
   // that branch. In a nonvirtual graph, distinct base branches cannot dominate one another.
   ClassBodyType class_body_type(EntityId naming, const ClassRec& root, NameId name, std::optional<u32> type_at,
-                               ClassBodyLookup lookup = ClassBodyLookup::unqualified, bool type_only = false);
+                               ClassBodyLookup lookup = ClassBodyLookup::unqualified, bool type_only = false,
+                               bool aliases = true);
 
-  ClassBodyType enclosing_prefix_type(EntityId cls, NameId name, std::optional<u32> at, bool type_only) {
-    if (auto member = q_->enclosing_earlier_member(cls, name, type_only)) {
-      const bool names_type = is_type(member->kind) && !(member->flags & decl_flag::template_);
-      return {true, names_type ? std::optional{member->type} : std::nullopt};
-    }
-    return class_body_type(cls, ClassRec{}, name, at, ClassBodyLookup::class_prefix, type_only);
-  }
+  ClassBodyType enclosing_prefix_type(EntityId cls, NameId name, std::optional<u32> at, bool type_only,
+                                      bool aliases = true);
 
   // A class template's nondependent bases are searched before the template parameter scope.
   std::optional<QualType> class_template_parameter_type(const ast::TemplateParamSema& parameter, NameId name, u32 at) {
@@ -960,15 +956,7 @@ public:
   // share the name but are not found by lookup ([class.ctor]/1), so they do not hide it. The only
   // member that can, a non-static data member of a class without a user-declared constructor
   // ([class.mem.general]), makes `A < 2` a comparison.
-  EntityId injected_class_template(NameId name) {
-    if (current_class == EntityId::none) return EntityId::none;
-    const EntityRec& c = w_->entities.rec(current_class);
-    if (c.templ == EntityId::none || c.name != name) return EntityId::none;
-    if (const ClassRec* r = class_rec(current_class))
-      return std::ranges::contains(r->fields, name, &FieldRec::name) ? EntityId::none : c.templ;
-    if (auto m = q_->earlier_member(name); m && m->kind == ast::DeclKind::data_member) return EntityId::none;
-    return c.templ;
-  }
+  EntityId injected_class_template(NameId name);
 
   // The template of kind `kind` unqualified lookup finds for `name`, with the default arguments of
   // every earlier declaration of it ([temp.param]/12).
@@ -2318,26 +2306,7 @@ public:
       if (d.kind == ast::DeclKind::function && types().canonical(d.type) == types().canonical(t)) return d.entity;
     return std::nullopt;
   }
-  ClassBodyType qualified_injected_type(const Scope& scope, NameId name, std::optional<u32> at, bool type_only) {
-    if (!scope.type || !types().is_class(*scope.type) || types().is_dependent(*scope.type)) return {};
-    EntityId naming = types().class_of(*scope.type);
-    const EntityRec& entity = w_->entities.rec(naming);
-    if (entity.kind != EntityKind::class_ || entity.templ != EntityId::none) return {};
-    const ClassRec* cls = class_rec(naming);
-    const bool enclosing = encloses_current_class(naming);
-    if (!cls && naming != current_class && !enclosing) return {};
-    if (naming == current_class && (!cls || !cls->defined)) {
-      if (q_->earlier_member(name, type_only)) return {};
-    }
-    if (enclosing) {
-      if (entity.name != name)
-        return cls && cls->defined ? class_body_type(naming, *cls, name, at, ClassBodyLookup::class_prefix, type_only)
-                                   : enclosing_prefix_type(naming, name, at, type_only);
-      if ((!cls || !cls->defined) && q_->enclosing_earlier_member(naming, name, type_only)) return {};
-    }
-    const ClassRec incomplete;
-    return class_body_type(naming, cls ? *cls : incomplete, name, at, ClassBodyLookup::qualified, type_only);
-  }
+  ClassBodyType qualified_injected_type(const Scope& scope, NameId name, std::optional<u32> at, bool type_only);
 
   // [basic.lookup.elab], [dcl.type.elab]/2: look past non-types in a class scope, reject typedefs
   // and class templates without arguments, and resolve nested or injected class tags.
@@ -3307,20 +3276,7 @@ public:
   // [temp.names]/4): C's member alias template; with Q dependent, Q's member template once Q is
   // known, which needs the keyword.
   std::optional<TemplateArg> member_template_name_arg(const Scope& s, NameId name, bool keyword,
-                                                      std::optional<u32> access_at) {
-    if (!s.type) return std::nullopt;
-    const QualType q = *s.type;
-    const bool dependent = types().is_dependent(q);
-    if (types().is_class(q) && (!dependent || types().class_of(q) == current_class))
-      if (auto d = member_alias_template(types().class_of(q), name)) {
-        if (access_at) member_template_access(q, d->entity, name, *access_at);
-        return TemplateArg{ast::TemplateArgKind::template_, QualType{}, ConstId::none, {},
-                           templates().template_argument_entity(*d)};
-      }
-    if (!dependent || !keyword) return std::nullopt;
-    return TemplateArg{ast::TemplateArgKind::template_, types().dep_template(q, name, ast::DepNameForm::template_name),
-                       ConstId::none};
-  }
+                                                      std::optional<u32> access_at);
   // `C::M<args>` or `Q::template M<args>` naming a member alias template's specialization
   // ([temp.mem], [temp.names]/4): its declaration, or none with `dependent` set when Q is
   // dependent and the keyword says M is a template.
@@ -4594,35 +4550,8 @@ public:
     }
     return std::nullopt;
   }
-  std::optional<QualType> outer_block_class_name(NameId name, bool elaborated, bool aliases, bool& hidden) {
-    EntityId last = outermost_class(current_class);
-    for (const OuterBlock* b = outer(); b && is_local_class(last); b = b->outer.get()) {
-      if (auto t = outer_block_type(*b, name, elaborated, aliases, hidden)) return t;
-      if (hidden) return std::nullopt;
-      last = EntityId::none;
-      for (EntityId k = b->cls; k != EntityId::none; k = enclosing_class(k)) {
-        last = k;
-        if (!is_local_class(k))
-          if (const ast::TemplateParamSema* p = declared_template_param(name); p && p->depth >= class_heads(k)) {
-            if (elaborated || p->kind != ast::TemplateArgKind::type) {
-              hidden = true;
-              return std::nullopt;
-            }
-            if (auto a = bound_arg(*p)) return a->type;
-            return p->type;
-          }
-        if (w_->entities.rec(k).name == name) return types().class_type(k);  // its injected-class-name
-        if (const ClassRec* cr = class_rec(k); cr && cr->defined) {
-          if (auto r = nested_member(k, name, true)) return r->first.type;
-        } else if (auto hit = enclosing_prefix_type(k, name, std::nullopt, elaborated); hit.found) {
-          // A class being defined: its members declared so far ([basic.scope.class]).
-          if (!hit.type) hidden = true;
-          return hit.type;
-        }
-      }
-    }
-    return std::nullopt;
-  }
+  std::optional<QualType> outer_block_class_name(NameId name, bool elaborated, bool aliases,
+                                                 std::optional<u32> type_at, bool& hidden);
   // The same for a type-name: the type, or none after `hidden` when a non-type hides it.
   std::optional<QualType> outer_block_type(const OuterBlock& b, NameId name, bool elaborated, bool aliases,
                                            bool& hidden) const {
@@ -4737,8 +4666,11 @@ public:
     auto path = [&](this auto&& next, EntityId from) -> bool {
       if (from == owner) return true;
       const ClassRec* rec = class_rec(from);
-      const auto bases = rec ? std::span<const BaseRec>(rec->bases)
-                             : (from == current_class ? q_->defining_base_records(from) : class_prefix_bases(from));
+      const auto bases = (rec && rec->defined)
+                             ? std::span<const BaseRec>(rec->bases)
+                             : ((from == current_class || encloses_current_class(from))
+                                    ? q_->defining_base_records(from)
+                                    : class_prefix_bases(from));
       return std::ranges::any_of(bases, [&](const BaseRec& base) {
         return accessible(from, base.access) && next(base.cls);
       });

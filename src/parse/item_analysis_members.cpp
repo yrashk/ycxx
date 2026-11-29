@@ -1067,18 +1067,25 @@ auto ItemAnalysis::define_member(const DeclSpec& spec, const parse::Declarator& 
     s_.diag(d.qualifier_at, Diag::not_supported, Tk::kw_template);
     return false;
   }
-  // `typename C<U>::T` in the definition names the class's own member type T ([temp.dep.type]/1).
+  // `typename C<U>::T` in the definition names the class's own or inherited member type T ([temp.dep.type]/1).
   EntityId cls = s_.types().class_of(*t);
   QualType own = s_.templates().resolve_dep_names(
       sem.type, [&](QualType q, NameId n, std::optional<std::span<const ast::TemplateArg>> args) -> std::optional<QualType> {
-        if (!s_.types().is_class(q) || s_.types().class_of(q) != cls) return std::nullopt;
+        if (!s_.types().is_class(q)) return std::nullopt;
+        const EntityId target = s_.types().class_of(q);
+        const sema::ClassRec* target_cr = target == cls ? cr : p_->classes_.find(target);
+        if (!target_cr) return std::nullopt;
         if (args) {  // `typename C<U>::template M<args>`: the class's member alias template M
-          for (const auto& [name, mt, me] : cr->alias_templates)
+          for (const auto& [name, mt, me] : target_cr->alias_templates)
             if (name == n) return s_.templates().apply_template(me, *args);
           return std::nullopt;
         }
-        for (const auto& [name, mt, me] : cr->types)
+        for (const auto& [name, mt, me] : target_cr->types)
           if (name == n) return mt;
+        if (auto hit = s_.class_body_type(target, *target_cr, n, std::nullopt, sema::Sema::ClassBodyLookup::qualified);
+            hit.found && hit.type)
+          return hit.type;
+        if (auto r = s_.nested_member(target, n)) return r->first.type;
         return std::nullopt;
       });
   if (s_.types().canonical(own) != s_.types().canonical(sem.type)) sem.type = own;
@@ -3125,7 +3132,7 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
       type = rec.fields[field].type;
     } else {
       // [class.base.init]/2: a direct base or the constructor's class, ignoring parameters.
-      if (!template_id) named = s_.class_name(n, false, true, std::nullopt, /*search_locals=*/false);
+      if (!template_id) named = s_.class_name(n, false, true, at, /*search_locals=*/false);
       if (named && s_.types().is_class(*named)) {
         EntityId cls = s_.types().class_of(*named);
         auto base = std::ranges::find(rec.bases, cls, &sema::BaseRec::cls);

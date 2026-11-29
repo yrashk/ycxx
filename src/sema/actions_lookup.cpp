@@ -49,21 +49,25 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
   if (!outer() && declared_template_param(name)) {
     for (EntityId cls = current_class; cls != EntityId::none; cls = enclosing_class(cls)) {
       const ClassRec* cr = class_rec(cls);
-      if ((!cr || !cr->defined) && cls != current_class)
-        if (auto m = q_->enclosing_earlier_member(cls, name, elaborated))
+      if (!cr || !cr->defined) {
+        auto m = cls == current_class ? q_->earlier_member(name, elaborated)
+                                      : q_->enclosing_earlier_member(cls, name, elaborated);
+        if (m) {
+          if (m->kind == ast::DeclKind::type_alias && !aliases) return std::nullopt;
           return is_type(m->kind) && !(m->flags & decl_flag::template_) ? std::optional(m->type) : std::nullopt;
+        }
+      }
       auto hit = class_body_type(cls, cr && cr->defined ? *cr : ClassRec{}, name, type_at,
-                                 ClassBodyLookup::before_template_parameter, elaborated);
+                                 ClassBodyLookup::before_template_parameter, elaborated, aliases);
       if (hit.found) return hit.type;
     }
     return std::nullopt;
   }
   if (!elaborated && earlier_nested_enumerator(name)) return std::nullopt;
-  // In a class template, its name without arguments is the injected-class-name: the current
-  // instantiation, or in an instantiation the specialization ([temp.local]/1).
+  // In a class or class template, its own or an inherited base's injected-class-name
+  // ([class.pre]/2, [temp.local]/1).
   if (current_class != EntityId::none) {
     const EntityRec& c = w_->entities.rec(current_class);
-    if (c.templ != EntityId::none && c.name == name) return types().class_type(current_class);
     if (qualifier_namespace && type_at) {
       const auto before = diag_count();
       const Scope scope{std::nullopt, types().class_type(current_class)};
@@ -72,9 +76,8 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
     }
     // A type nested in the class whose scope this is ([basic.scope.class]).
     if (const ClassRec* cr = class_rec(current_class); cr && cr->defined) {
-      if (!elaborated && current_function != EntityId::none && !scopes_.empty() && !templated() &&
-          c.kind == EntityKind::class_ && c.templ == EntityId::none && (c.name == name || !cr->bases.empty())) {
-        auto hit = class_body_type(current_class, *cr, name, type_at);
+      if (c.kind == EntityKind::class_) {
+        auto hit = class_body_type(current_class, *cr, name, type_at, ClassBodyLookup::unqualified, elaborated, aliases);
         if (hit.found) return hit.type;
       }
       if (!elaborated && unscoped_member_enumerator(current_class, name, /*unqualified=*/true)) return std::nullopt;
@@ -84,15 +87,18 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
             (found->nested_type == EntityId::none || found->enumerator != EntityId::none))
           return std::nullopt;
       if (c.name == name && enclosing_class(current_class) != EntityId::none) return types().class_type(current_class);
-      if (auto r = nested_member(current_class, name, true)) return r->first.type;
+      if (auto r = nested_member(current_class, name, true)) {
+        if (!aliases && w_->entities.rec(r->first.entity).kind == EntityKind::type_alias) return std::nullopt;
+        return r->first.type;
+      }
     } else {
       const auto prefix_bases = class_prefix_bases(current_class);
-      if (!elaborated && !prefix_bases.empty() &&
-          (name == static_initializer_name_ || own_initializer_static(name))) return std::nullopt;
+      if (!elaborated && (name == static_initializer_name_ || own_initializer_static(name))) return std::nullopt;
       if (!elaborated && q_->dependent_member_using(current_class, name)) return std::nullopt;
       if (auto m = q_->earlier_member(name, elaborated)) {
         if (m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_))
           return std::nullopt;  // a member alias template, not a type
+        if (m->kind == ast::DeclKind::type_alias && !aliases) return std::nullopt;
         if (m->kind == ast::DeclKind::enum_ || m->kind == ast::DeclKind::type_alias || m->kind == ast::DeclKind::class_)
           return m->type;
         if (!elaborated && (m->kind == ast::DeclKind::data_member || m->kind == ast::DeclKind::variable ||
@@ -102,19 +108,22 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
       }
       // The injected-class-name is declared in the class's own scope ([class.pre]). A nested
       // class's is the only declaration of its name lookup reaches from here ([class.nest]).
-      if ((!prefix_bases.empty() || enclosing_class(current_class) != EntityId::none) && c.name == name)
+      if ((!prefix_bases.empty() || enclosing_class(current_class) != EntityId::none || c.templ != EntityId::none) &&
+          c.name == name)
         return types().class_type(current_class);
-      if (!elaborated && !prefix_bases.empty()) {
-        // A base declaration hides a namespace type. Merge base types by the types they name.
-        auto hit = class_body_type(current_class, ClassRec{}, name, type_at, ClassBodyLookup::class_prefix);
-        if (hit.found) return hit.type;
-      } else if (!elaborated && !templated() && c.kind == EntityKind::class_ && c.templ == EntityId::none) {
-        auto hit = class_body_type(current_class, ClassRec{}, name, type_at);
+      if (c.kind == EntityKind::class_) {
+        const auto lookup = !prefix_bases.empty() ? ClassBodyLookup::class_prefix : ClassBodyLookup::unqualified;
+        auto hit = class_body_type(current_class, ClassRec{}, name, type_at, lookup, elaborated, aliases);
         if (hit.found) return hit.type;
       }
-      // In the class being defined, a type of its (complete) bases.
-      for (EntityId b : q_->defining_bases(current_class))
-        if (auto r = nested_member(b, name)) return r->first.type;
+      // In the class being defined, a type of its (complete) nondependent bases.
+      for (const BaseRec& b : q_->defining_base_records(current_class)) {
+        if (b.dependent_in_pattern) continue;
+        if (auto r = nested_member(b.cls, name)) {
+          if (!aliases && w_->entities.rec(r->first.entity).kind == EntityKind::type_alias) return std::nullopt;
+          return r->first.type;
+        }
+      }
     }
     // Then the classes the class is nested in, innermost first ([class.nest], [basic.lookup.unqual]/2).
     for (EntityId k = enclosing_class(current_class); k != EntityId::none; k = enclosing_class(k)) {
@@ -123,17 +132,17 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
         if (auto f = direct_member(k, *cr, name);
             !elaborated && f && (f->nested_type == EntityId::none || f->enumerator != EntityId::none))
           return std::nullopt;
-        auto hit = class_body_type(k, *cr, name, type_at, ClassBodyLookup::class_prefix, elaborated);
+        auto hit = class_body_type(k, *cr, name, type_at, ClassBodyLookup::class_prefix, elaborated, aliases);
         if (hit.found) return hit.type;
       } else {
-        auto hit = enclosing_prefix_type(k, name, type_at, elaborated);
+        auto hit = enclosing_prefix_type(k, name, type_at, elaborated, aliases);
         if (hit.found) return hit.type;
       }
     }
   }
   // Past a local class, the block enclosing it ([class.local]), then its template parameters.
   if (bool hidden = false; outer()) {
-    if (auto t = outer_block_class_name(name, elaborated, aliases, hidden)) return t;
+    if (auto t = outer_block_class_name(name, elaborated, aliases, type_at, hidden)) return t;
     if (hidden) return std::nullopt;
     if (const ast::TemplateParamSema* p = template_param(name)) {
       if (elaborated || p->kind != ast::TemplateArgKind::type) return std::nullopt;
@@ -204,7 +213,7 @@ auto Sema::enclosing_prefix_value(EntityId cls, NameId name, u32 begin, u32 end,
   return class_member(cls, name, begin, end, name_at, address_at, unqualified, /*check_all_bases=*/true, bases);
 }
 
-auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, std::optional<u32> type_at, ClassBodyLookup lookup, bool type_only) -> ClassBodyType {
+auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, std::optional<u32> type_at, ClassBodyLookup lookup, bool type_only, bool aliases) -> ClassBodyType {
   const bool qualified_class = lookup == ClassBodyLookup::qualified_class;
   const bool qualified_enum = lookup == ClassBodyLookup::qualified_enum;
   const bool enum_lookup = qualified_enum || lookup == ClassBodyLookup::enum_qualifier;
@@ -228,11 +237,9 @@ auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, s
   std::vector<Edge> path;
   auto collect = [&](this auto&& visit, EntityId cls, const ClassRec& cr) -> void {
     const EntityRec& c = w_->entities.rec(cls);
-    if (c.kind == EntityKind::class_ && c.name == name &&
-        (c.templ == EntityId::none || class_prefix || qualified_class || (before_parameter && cls != naming))) {
-      hits.push_back({types().class_type(cls), cls, cls, ast::Access::public_, true, path});
-      return;
-    }
+    // Check direct members before the injected-class-name so a same-named data member
+    // hides the injected-class-name in ordinary lookup ([basic.scope.hiding], [class.mem.general]).
+    // Constructors are skipped by direct_member and never hide the injected-class-name.
     if (auto member = direct_member(cls, cr, name)) {
       // A member alias template is found and is no type without its arguments.
       if (std::ranges::contains(cr.alias_templates, name, &NestedType::name)) {
@@ -254,15 +261,22 @@ auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, s
         return;
       }
     }
+    if (c.kind == EntityKind::class_ && c.name == name && (!before_parameter || cls != naming)) {
+      hits.push_back({types().class_type(cls), cls, cls, ast::Access::public_, true, path});
+      return;
+    }
     std::span<const BaseRec> bases = cr.bases;
     if (cls == naming && !cr.defined) {
       if (class_prefix) bases = class_prefix_bases(naming);
       else bases = q_->defining_base_records(cls);
     }
+    const bool skip_dependent =
+        cls == naming && (unqualified || class_prefix || before_parameter ||
+                          ((qualified || qualified_class) && types().is_dependent(types().class_type(naming))));
     for (const BaseRec& b : bases) {
       // [temp.dep.general]: the naming class's dependent bases are not searched. A base of a
       // nondependent base is nondependent, whatever it was in that base's own pattern.
-      if ((before_parameter || qualified_class) && cls == naming && b.dependent_in_pattern) continue;
+      if (skip_dependent && b.dependent_in_pattern) continue;
       if (const ClassRec* base = class_rec(b.cls)) {
         if (type_at) path.push_back({cls, b.access});
         visit(b.cls, *base);
@@ -275,22 +289,24 @@ auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, s
   const bool inherited_alias = (unqualified || class_prefix) && std::ranges::any_of(hits, [&](const Hit& h) {
     return h.type && h.owner != naming && w_->entities.rec(h.declaration).kind == EntityKind::type_alias;
   });
-  // For an ordinary incomplete class, handle inherited aliases and keep the legacy lookup
-  // for other types. The caller already considered its own preceding declarations.
+  // For an ordinary incomplete class, handle inherited aliases and injected-class-names and keep
+  // the legacy lookup for other types. The caller already considered its own preceding declarations.
   if (hits.empty() || (lookup == ClassBodyLookup::qualified && !injected) ||
-      (unqualified && !root.defined && !inherited_alias)) return {};
+      (unqualified && !root.defined && !inherited_alias && !injected)) return {};
   // [class.qual]: in ordinary lookup the naming class's own injected name denotes its constructor.
   if (qualified && !type_only && hits.front().injected && hits.front().owner == naming)
     return {true, std::nullopt};
   auto first = std::ranges::find_if(hits, [](const Hit& h) { return h.type.has_value(); });
   if (first == hits.end()) return {true, std::nullopt};
+  const auto is_alias = [&](const Hit& hit) {
+    return hit.declaration != EntityId::none &&
+           w_->entities.rec(hit.declaration).kind == EntityKind::type_alias;
+  };
   // Merge equivalent designated types before checking the declarations and base paths that
   // can supply the selected type ([class.member.lookup], [class.access]).
   if (class_prefix || (type_at && (injected || inherited_alias || enum_lookup || qualified_class || before_parameter))) {
     QualType selected = types().canonical(*first->type);
-    const bool gcc_alias = compatibility() == ast::Compatibility::gcc && inherited_alias &&
-                           first->declaration != EntityId::none &&
-                           w_->entities.rec(first->declaration).kind == EntityKind::type_alias;
+    const bool gcc_alias = compatibility() == ast::Compatibility::gcc && inherited_alias;
     if (std::ranges::any_of(hits, [&](const Hit& h) {
           return !h.type || types().canonical(*h.type) != selected ||
                  (gcc_alias && h.declaration != first->declaration);
@@ -298,13 +314,9 @@ auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, s
       if (type_at) diag(*type_at, Diag::ambiguous_member, name, types().class_type(naming));
       if (enum_lookup || qualified_class || class_prefix) return {true, std::nullopt};
     } else if (type_at) {
-      if (qualified_enum || qualified_class) {
-        const auto is_alias = [&](const Hit& hit) {
-          return hit.declaration != EntityId::none &&
-                 w_->entities.rec(hit.declaration).kind == EntityKind::type_alias;
-        };
+      if (qualified_enum || qualified_class || !aliases) {
         if (std::ranges::all_of(hits, is_alias)) {
-          diag(*type_at, Diag::elaborated_typedef, name);
+          if (qualified_enum || qualified_class) diag(*type_at, Diag::elaborated_typedef, name);
           return {true, std::nullopt};
         }
         if (std::ranges::any_of(hits, is_alias)) {
@@ -312,11 +324,12 @@ auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, s
           return {true, std::nullopt};
         }
       }
-      const bool clang_elaborated = type_only && (lookup == ClassBodyLookup::qualified || qualified_class) &&
-                                    compatibility() == ast::Compatibility::clang;
-      auto allowed = [this, naming, before_parameter, clang_elaborated](const Hit& h) {
+      const bool skip_elaborated_base_access =
+          type_only && (compatibility() == ast::Compatibility::clang ||
+                        (compatibility() == ast::Compatibility::gcc && !qualified && !qualified_class));
+      auto allowed = [this, naming, before_parameter, skip_elaborated_base_access](const Hit& h) {
         return accessible(h.owner, h.access, naming) &&
-               ((clang_elaborated && h.injected) || std::ranges::all_of(h.path, [&](const Edge& edge) {
+               ((skip_elaborated_base_access && h.injected) || std::ranges::all_of(h.path, [&](const Edge& edge) {
                   return accessible(edge.derived, edge.access, before_parameter ? naming : EntityId::none);
                 }));
       };
@@ -345,7 +358,138 @@ auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, s
       }
     }
   }
+  if (!aliases && std::ranges::all_of(hits, is_alias)) return {true, std::nullopt};
   return {true, first->type};
+}
+
+auto Sema::enclosing_prefix_type(EntityId cls, NameId name, std::optional<u32> at, bool type_only, bool aliases)
+    -> ClassBodyType {
+  if (auto member = q_->enclosing_earlier_member(cls, name, type_only)) {
+    if (member->kind == ast::DeclKind::type_alias && !aliases) return {true, std::nullopt};
+    const bool names_type = is_type(member->kind) && !(member->flags & decl_flag::template_);
+    return {true, names_type ? std::optional{member->type} : std::nullopt};
+  }
+  return class_body_type(cls, ClassRec{}, name, at, ClassBodyLookup::class_prefix, type_only, aliases);
+}
+
+auto Sema::injected_class_template(NameId name) -> EntityId {
+  for (EntityId cls = current_class; cls != EntityId::none; cls = enclosing_class(cls)) {
+    const EntityRec& c = w_->entities.rec(cls);
+    const ClassRec* cr = class_rec(cls);
+    if (!cr || !cr->defined) {
+      auto m = cls == current_class ? q_->earlier_member(name) : q_->enclosing_earlier_member(cls, name, false);
+      if (m) return EntityId::none;
+    }
+    if (c.templ != EntityId::none && c.name == name) {
+      if (cr && cr->defined && std::ranges::contains(cr->fields, name, &FieldRec::name)) return EntityId::none;
+      return c.templ;
+    }
+    if (c.kind == EntityKind::class_) {
+      auto hit = class_body_type(cls, cr && cr->defined ? *cr : ClassRec{}, name, std::nullopt,
+                                 cls == current_class ? ClassBodyLookup::unqualified : ClassBodyLookup::class_prefix,
+                                 /*type_only=*/false);
+      if (hit.found) {
+        if (hit.type && types().is_class(*hit.type)) {
+          const EntityRec& target = w_->entities.rec(types().class_of(*hit.type));
+          if (target.templ != EntityId::none && target.name == name) return target.templ;
+        }
+        return EntityId::none;
+      }
+    }
+  }
+  return EntityId::none;
+}
+
+auto Sema::qualified_injected_type(const Scope& scope, NameId name, std::optional<u32> at, bool type_only)
+    -> ClassBodyType {
+  if (!scope.type || !types().is_class(*scope.type) || types().is_dependent(*scope.type)) return {};
+  EntityId naming = types().class_of(*scope.type);
+  const EntityRec& entity = w_->entities.rec(naming);
+  if (entity.kind != EntityKind::class_) return {};
+  const ClassRec* cls = class_rec(naming);
+  const bool enclosing = encloses_current_class(naming);
+  if (!cls && naming != current_class && !enclosing) return {};
+  if (naming == current_class && (!cls || !cls->defined)) {
+    if (q_->earlier_member(name, type_only)) return {};
+  }
+  if (enclosing) {
+    if (entity.name != name)
+      return cls && cls->defined ? class_body_type(naming, *cls, name, at, ClassBodyLookup::class_prefix, type_only)
+                                 : enclosing_prefix_type(naming, name, at, type_only);
+    if ((!cls || !cls->defined) && q_->enclosing_earlier_member(naming, name, type_only)) return {};
+  }
+  const ClassRec incomplete;
+  return class_body_type(naming, cls ? *cls : incomplete, name, at, ClassBodyLookup::qualified, type_only);
+}
+
+auto Sema::member_template_name_arg(const Scope& s, NameId name, bool keyword, std::optional<u32> access_at)
+    -> std::optional<TemplateArg> {
+  if (!s.type) return std::nullopt;
+  const QualType q = *s.type;
+  const bool dependent = types().is_dependent(q);
+  if (types().is_class(q) && (!dependent || types().class_of(q) == current_class)) {
+    if (auto d = member_alias_template(types().class_of(q), name)) {
+      if (access_at) member_template_access(q, d->entity, name, *access_at);
+      return TemplateArg{ast::TemplateArgKind::template_, QualType{}, ConstId::none, {},
+                         templates().template_argument_entity(*d)};
+    }
+    if (auto hit = qualified_injected_type(s, name, access_at, /*type_only=*/false); hit.found) {
+      if (!hit.type || !types().is_class(*hit.type)) return std::nullopt;
+      const EntityRec& target = w_->entities.rec(types().class_of(*hit.type));
+      if (target.templ != EntityId::none && target.name == name)
+        return TemplateArg{ast::TemplateArgKind::template_, *hit.type, ConstId::none, {}, target.templ};
+      return std::nullopt;
+    }
+  }
+  if (!dependent || !keyword) return std::nullopt;
+  return TemplateArg{ast::TemplateArgKind::template_, types().dep_template(q, name, ast::DepNameForm::template_name),
+                     ConstId::none};
+}
+
+auto Sema::outer_block_class_name(NameId name, bool elaborated, bool aliases, std::optional<u32> type_at, bool& hidden)
+    -> std::optional<QualType> {
+  EntityId last = outermost_class(current_class);
+  for (const OuterBlock* b = outer(); b && (last == EntityId::none || is_local_class(last)); b = b->outer.get()) {
+    if (auto t = outer_block_type(*b, name, elaborated, aliases, hidden)) return t;
+    if (hidden) return std::nullopt;
+    last = EntityId::none;
+    for (EntityId k = b->cls; k != EntityId::none; k = enclosing_class(k)) {
+      last = k;
+      if (!is_local_class(k))
+        if (const ast::TemplateParamSema* p = declared_template_param(name); p && p->depth >= class_heads(k)) {
+          if (elaborated || p->kind != ast::TemplateArgKind::type) {
+            hidden = true;
+            return std::nullopt;
+          }
+          if (auto a = bound_arg(*p)) return a->type;
+          return p->type;
+        }
+      if (const ClassRec* cr = class_rec(k); cr && cr->defined) {
+        if (auto f = direct_member(k, *cr, name);
+            !elaborated && f && (f->nested_type == EntityId::none || f->enumerator != EntityId::none)) {
+          hidden = true;
+          return std::nullopt;
+        }
+        if (auto hit = class_body_type(k, *cr, name, type_at, ClassBodyLookup::class_prefix, elaborated, aliases);
+            hit.found) {
+          if (!hit.type) hidden = true;
+          return hit.type;
+        }
+        if (auto r = nested_member(k, name, true)) {
+          if (!aliases && w_->entities.rec(r->first.entity).kind == EntityKind::type_alias) {
+            hidden = true;
+            return std::nullopt;
+          }
+          return r->first.type;
+        }
+      } else if (auto hit = enclosing_prefix_type(k, name, type_at, elaborated, aliases); hit.found) {
+        // A class being defined: its members declared so far ([basic.scope.class]).
+        if (!hit.type) hidden = true;
+        return hit.type;
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 auto Sema::named_template(NameId name, ast::DeclKind kind, std::optional<u32> at, bool initializer) -> std::optional<ast::DeclSema> {
@@ -2678,12 +2822,42 @@ auto Sema::template_name_arg(std::optional<EntityId> ns, NameId name, std::optio
       if (auto a = bound_arg(*p)) return a;
       return TemplateArg{TemplateArgKind::template_, p->type, ConstId::none, {}, EntityId::none, p->concept_template};
     }
-  // In a class template, its injected-class-name is the template as a template argument and the
-  // class (the current instantiation, or the specialization) as a type one ([temp.local]/1).
-  if (!ns && current_class != EntityId::none) {
-    const EntityRec& c = w_->entities.rec(current_class);
-    if (c.templ != EntityId::none && c.name == name && !block_type_template(name).found)
-      return TemplateArg{ast::TemplateArgKind::template_, types().class_type(current_class), ConstId::none, {}, c.templ};
+  // In a class or class template, its own or an inherited base's injected-class-name is the
+  // template as a template argument and the class/specialization as a type argument ([temp.local]/1).
+  if (!ns && current_class != EntityId::none && !block_type_template(name).found) {
+    bool block_hidden = false;
+    for (std::size_t d = scopes_.size(); d-- > 0 && !block_hidden;) {
+      if (std::ranges::any_of(scopes_[d], [&](const auto& p) { return p.first == name; }) ||
+          std::ranges::any_of(block_aliases_, [&](const BlockAlias& a) { return a.depth == d && a.name == name; }) ||
+          std::ranges::any_of(block_types_, [&](const BlockType& t) { return t.depth == d && t.name == name; }) ||
+          std::ranges::any_of(block_usings_, [&](const BlockUsing& u) { return u.depth == d && u.name == name; }))
+        block_hidden = true;
+    }
+    if (!block_hidden) {
+      for (EntityId cls = current_class; cls != EntityId::none; cls = enclosing_class(cls)) {
+        const ClassRec* cr = class_rec(cls);
+        if (!cr || !cr->defined) {
+          auto m = cls == current_class ? q_->earlier_member(name) : q_->enclosing_earlier_member(cls, name, false);
+          if (m) break;
+        }
+        const EntityRec& c = w_->entities.rec(cls);
+        if (c.kind == EntityKind::class_) {
+          const auto before = diag_count();
+          auto hit = class_body_type(cls, cr && cr->defined ? *cr : ClassRec{}, name, at,
+                                     cls == current_class ? ClassBodyLookup::unqualified : ClassBodyLookup::class_prefix,
+                                     /*type_only=*/false);
+          if (hit.found) {
+            if (has_error_since(before)) return std::nullopt;
+            if (hit.type && types().is_class(*hit.type)) {
+              const EntityRec& target = w_->entities.rec(types().class_of(*hit.type));
+              if (target.templ != EntityId::none && target.name == name)
+                return TemplateArg{ast::TemplateArgKind::template_, *hit.type, ConstId::none, {}, target.templ};
+            }
+            break;
+          }
+        }
+      }
+    }
   }
   auto t = ns ? namespace_type_template(*ns, name) : type_template(name);
   if (!t) {

@@ -1567,6 +1567,17 @@ clang = "Accept the tested private base's injected type in a qualified elaborate
 evidence = ["tests/own/inherit/elaborated-injected-base-access.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 qualified lookup probes"]
 
 [[divergence]]
+id = "unqualified-elaborated-injected-base-access"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[basic.lookup.elab], [class.access.general], [class.access.base]/5, #1590"
+prior = "Unqualified elaborated lookup did not resolve an inherited base class template specialization's injected-class-name."
+spec = "Use type-only lookup and enforce base access on the inheritance path to the base specialization's injected-class-name."
+gcc = "Accept an unqualified elaborated type specifier naming a private base's injected-class-name through an intermediate class, while still rejecting qualified elaborated lookup."
+clang = "Accept both unqualified and qualified elaborated type specifiers naming a private base's injected-class-name through an intermediate class."
+evidence = ["tests/own/inherit/unqualified-elaborated-injected-base-access.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and Clang 23.1.5 unqualified elaborated lookup probes"]
+
+[[divergence]]
 id = "aggregate-element-private-destructor"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
