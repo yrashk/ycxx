@@ -2295,6 +2295,24 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
                            .special = Special::template_parameter_object, .template_args = object.args});
     tu.variables.push_back({.entity = e, .type = object.type, .init = object.args.front().value, .at = {}, .coalesced = true});
   }
+  // A class with virtual bases has its layout (#310); its constructors and destructors need the
+  // VTT and construction tables, and its virtual functions its tables, which are not emitted yet
+  // (#1780). An inline one is left to the units that can emit it: a use refers to their
+  // definition. Another definition here is refused.
+  std::erase_if(tu.functions, [&](const FunctionDef& f) {
+    const auto& entity = world.entities.rec(f.entity);
+    const auto* owner = entity.scope == EntityId::none ? nullptr : classes.find(entity.scope);
+    if (!owner || !owner->vbase_layout || f.body.tree == ast::NodeId::none) return false;
+    if (entity.kind != sema::EntityKind::constructor && entity.kind != sema::EntityKind::destructor && !f.decl.is_virtual)
+      return false;
+    // Inline, implicit, or of a class template specialization: every unit that uses it may emit it.
+    using namespace sema::decl_flag;
+    if (f.coalesced || (f.decl.flags & (inline_ | implicit)) || entity.templ != EntityId::none ||
+        world.entities.rec(entity.scope).templ != EntityId::none)
+      return true;
+    if (!tu.virtual_base_emission) tu.virtual_base_emission = ast::Loc{f.item, f.body_offset};
+    return false;
+  });
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility, target_is_linux);
   part.attributed_members = std::move(attributed_members);
   part.classes_with_unapplied_rtti_abi = std::move(classes_with_unapplied_rtti_abi);
@@ -2363,6 +2381,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
       tu.virtual_emission_blocked = true;
       tu.virtual_declaration = p.tu.virtual_declaration;
     }
+    if (!tu.virtual_base_emission) tu.virtual_base_emission = p.tu.virtual_base_emission;
     tu.base_object_variants.insert(p.tu.base_object_variants.begin(), p.tu.base_object_variants.end());
     for (const auto& [function, layouts] : p.base_object_variant_layouts)
       if (uncertain_layouts.empty() || std::ranges::none_of(layouts, [&](EntityId e) { return uncertain_layouts.contains(e); }))

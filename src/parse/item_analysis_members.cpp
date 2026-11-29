@@ -767,8 +767,7 @@ auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, 
     s_.diag(name_at, Diag::qualified_constructor);
     return bad();
   }
-  const auto* base = ctor ? nullptr : direct_polymorphic_base(c.entity);
-  const bool overrides = base && base->virtual_destructor;
+  const bool overrides = !ctor && overrides_virtual_destructor(c.entity);
   const bool is_virtual = virtual_at.has_value() || overrides;
   const bool defaulted = p_->defaulted_body(k_);
   // A dependent base's destructor can be virtual: the specialization decides what it defaults.
@@ -3077,6 +3076,12 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
           field = u32(rec.fields.size() + (base - rec.bases.begin()));
           if (const auto* record = p_->classes_.find(cls); rec.bases.size() == 1 && record && record->polymorphic)
             destination = sema::ConstructorDestination::polymorphic_base;
+        } else if (const auto virtual_base = rec.vbase_layout ? std::ranges::find(rec.vbase_layout->virtual_bases, cls)
+                                                               : std::vector<EntityId>::const_iterator{};
+                   rec.vbase_layout && virtual_base != rec.vbase_layout->virtual_bases.end()) {
+          // [class.base.init]/2: or a virtual base, which the most derived class initializes (/7).
+          type = s_.types().class_type(cls);
+          field = u32(rec.fields.size() + rec.bases.size() + (virtual_base - rec.vbase_layout->virtual_bases.begin()));
         } else if (s_.types().is_dependent(*named)) {
           // A dependent specialization, such as `B<T>` for a base `B<T>`, is checked in an
           // instantiation, where it names its base ([temp.dep.type]).
@@ -3232,6 +3237,24 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     s_.diag(body.begin, Diag::too_many_initializers, s_.types().class_type(s_.current_class));
     return {};
   }
+  // [class.base.init]/13: the virtual bases first, in inheritance graph order, then the direct
+  // nonvirtual bases. Their native construction is #1780's.
+  if (rec.vbase_layout)
+    for (std::size_t k = 0; k < rec.vbase_layout->virtual_bases.size(); ++k) {
+      const EntityId base = rec.vbase_layout->virtual_bases[k];
+      if (std::ranges::contains(rec.bases, base, &sema::BaseRec::cls)) continue;  // a direct base, below
+      const QualType bt = s_.types().class_type(base);
+      Ex init;
+      if (auto it = inits.subobjects.find(u32(rec.fields.size() + rec.bases.size() + k)); it != inits.subobjects.end())
+        init = it->second;
+      else if (inits.dependent_bases)
+        continue;
+      else
+        init = s_.default_init(bt, 0, 0);
+      if (!init.ok()) continue;
+      Ex stmt = s_.node(ast::MemberInit{~0u, bt, {init.id, 0}}, init.begin, init.end);
+      stmts.push_back(sema::Sema::at(stmt, 0));
+    }
   for (std::size_t i = 0; i < rec.bases.size(); ++i) {
     const EntityId base = rec.bases[i].cls;
     const QualType bt = s_.types().class_type(base);

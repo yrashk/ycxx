@@ -381,7 +381,7 @@ enum class Diag : std::uint32_t {
   ref_qualified_operator_candidates [[=message{Severity::error, "ranking a ref-qualified member operator against a nonmember operator is not supported yet"}]],
   virtual_ref_call [[=message{Severity::error, "a call involving a ref-qualified virtual function is not supported yet"}]],
   virtual_layout [[=message{Severity::error, "object layout requiring virtual function support is not supported yet: {0:t}"}]],
-  virtual_base_class [[=message{Severity::error, "a base class with virtual member functions is not supported yet: {0:t}"}]],
+  virtual_base_cast [[=message{Severity::error, "cannot cast from '{0:t}' to the derived class '{1:t}': it is a virtual base or a base of one"}]],
   virtual_definition [[=message{Severity::error, "an out-of-class definition of a virtual member function is not supported yet"}]],
   virtual_call [[=message{Severity::error, "a call to a virtual member function is not supported yet"}]],
   virtual_immediate_call [[=message{Severity::error, "an evaluated call to a consteval virtual member function is not supported yet"}]],

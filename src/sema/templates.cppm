@@ -726,7 +726,12 @@ public:
       auto value = substitute_value(a.value, b);
       if (!value) return std::nullopt;
       if (ins().values.is_dependent(*value)) return value_arg(t, *value);
-      return converted_value(value_arg(ins().values.get<ast::VInt>(*value).type, *value), t);
+      // An enumeration constant's value has the underlying type; the conditional has the enumeration's.
+      QualType source = ins().values.get<ast::VInt>(*value).type;
+      if (ins().values.is<ast::VDepConditional>(a.value) &&
+          types().is_enum(ins().values.get<ast::VDepConditional>(a.value).type))
+        source = ins().values.get<ast::VDepConditional>(a.value).type;
+      return converted_value(value_arg(source, *value), t);
     }
     if (ins().values.is<ast::VDepCall>(a.value)) {
       const auto result_type = ins().values.get<ast::VDepCall>(a.value).result_type;
@@ -2313,8 +2318,8 @@ public:
         auto s = substitute(d.type, bindings(depth, out));
         if (!s) return std::nullopt;
         d.type = types().canonical(*s);
-      } else if (ins().values.is<ast::VDepOp>(d.value) || ins().values.is<ast::VDepVariable>(d.value) ||
-                 ins().values.is<ast::VDepCall>(d.value)) {
+      } else if (ins().values.is_dependent(d.value) && !ins().values.is<ast::VDepParam>(d.value)) {
+        // A value-dependent default ([temp.param]/16): substituted with the arguments so far.
         auto s = substitute_arg(d, bindings(depth, out), /*default_argument=*/true);
         if (!s) return std::nullopt;
         d = *s;
@@ -2708,8 +2713,10 @@ private:
       selected = ast::int_bits(ins(), *guard) == ast::Bits128{} ? 2 : 1;
       auto value = substitute_conditional_operand(operands[selected], b, /*evaluate=*/true);
       if (!value) return std::nullopt;
+      // Enumeration alternatives already have the result's type ([expr.cond]/7).
       if (ins().values.is<ast::VInt>(*value))
-        return ast::convert_integral(ins(), w_->target, *value, conditional.type);
+        return types().is_integral(conditional.type) ? ast::convert_integral(ins(), w_->target, *value, conditional.type)
+                                                     : *value;
       operands[selected].value = *value;
     }
     for (std::size_t i = 1; i < operands.size(); ++i) {
