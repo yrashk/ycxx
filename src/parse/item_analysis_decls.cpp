@@ -1960,9 +1960,29 @@ auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, Ent
   if (!ps_.expect(Tk::semi)) bad();
 }
 
+static bool contains_function_type(const sema::Types& types, QualType t) {
+  for (;;) {
+    const sema::TypeRec r = types.rec(t);
+    switch (r.kind) {
+    case sema::TypeKind::function: return true;
+    case sema::TypeKind::pointer:
+    case sema::TypeKind::reference:
+    case sema::TypeKind::member_pointer:
+    case sema::TypeKind::array: t = r.inner; break;
+    default: return false;
+    }
+  }
+}
+
 auto ItemAnalysis::unnamed_nested_class_member() -> void {
   if (!supported_definition_attributes(after_definition_attributes())) return bad();
   const items::Item& outer = p_->items().items[it_->parent];
+  // In a class template's specialization, an unnamed union is a member class of the specialization,
+  // instantiated from this item when the field needs it complete ([temp.inst]/3).
+  EntityId owner = inst_ ? inst_->spec : p_->class_entity(it_->parent);
+  if (owner == EntityId::none) return bad();
+  s_.current_class = owner;
+
   DeclSpec spec;
   spec.begin = ps_.pos();
   sema::Cv cv = sema::Cv::none;
@@ -1973,6 +1993,10 @@ auto ItemAnalysis::unnamed_nested_class_member() -> void {
       ps_.skip_attributes(&spec.attributes, Parser::attr_std | Parser::attr_gnu, &attrs);
       for (auto& a : attrs) spec.annotations.push_back(std::move(a));
       if (ps_.is(Tk::kw_alignas)) {
+        if (!before_key) {
+          s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_alignas);
+          return false;
+        }
         auto parsed = read_alignment(spec.annotations, /*field=*/true);
         if (!parsed) return false;
         if (!alignment) {
@@ -1985,15 +2009,68 @@ auto ItemAnalysis::unnamed_nested_class_member() -> void {
         }
         continue;
       }
-      if (ps_.accept(Tk::kw_const)) { cv = sema::Cv(u8(cv) | u8(sema::Cv::const_)); continue; }
-      if (ps_.accept(Tk::kw_volatile)) { cv = sema::Cv(u8(cv) | u8(sema::Cv::volatile_)); continue; }
-      if (ps_.is(Tk::kw_mutable)) { spec.mutable_at = ps_.pos(); ps_.bump(); continue; }
-      if (ps_.accept(Tk::kw_static)) { spec.is_static = true; continue; }
-      if (ps_.accept(Tk::kw_inline)) { spec.is_inline = true; continue; }
-      if (ps_.accept(Tk::kw_constexpr)) { spec.is_constexpr = true; continue; }
-      if (ps_.accept(Tk::kw_consteval)) { spec.is_consteval = true; continue; }
-      if (ps_.accept(Tk::kw_constinit)) { spec.is_constinit = true; continue; }
-      if (ps_.accept(Tk::kw_typedef)) { spec.is_typedef = true; continue; }
+      if (ps_.is(Tk::kw_const)) {
+        u32 p = ps_.pos();
+        ps_.bump();
+        if (u8(cv) & u8(sema::Cv::const_)) { s_.diag(p, Diag::duplicate_specifier, Tk::kw_const); return false; }
+        cv = sema::Cv(u8(cv) | u8(sema::Cv::const_));
+        continue;
+      }
+      if (ps_.is(Tk::kw_volatile)) {
+        u32 p = ps_.pos();
+        ps_.bump();
+        if (u8(cv) & u8(sema::Cv::volatile_)) { s_.diag(p, Diag::duplicate_specifier, Tk::kw_volatile); return false; }
+        cv = sema::Cv(u8(cv) | u8(sema::Cv::volatile_));
+        continue;
+      }
+      if (ps_.is(Tk::kw_mutable)) {
+        u32 p = ps_.pos();
+        ps_.bump();
+        if (spec.mutable_at) { s_.diag(p, Diag::duplicate_specifier, Tk::kw_mutable); return false; }
+        spec.mutable_at = p;
+        continue;
+      }
+      if (ps_.is(Tk::kw_static)) {
+        u32 p = ps_.pos();
+        ps_.bump();
+        if (spec.is_static) { s_.diag(p, Diag::duplicate_specifier, Tk::kw_static); return false; }
+        spec.is_static = true;
+        continue;
+      }
+      if (ps_.is(Tk::kw_inline)) {
+        u32 p = ps_.pos();
+        ps_.bump();
+        if (spec.is_inline) { s_.diag(p, Diag::duplicate_specifier, Tk::kw_inline); return false; }
+        spec.is_inline = true;
+        continue;
+      }
+      if (ps_.is(Tk::kw_constexpr)) {
+        u32 p = ps_.pos();
+        ps_.bump();
+        if (spec.is_constexpr) { s_.diag(p, Diag::duplicate_specifier, Tk::kw_constexpr); return false; }
+        if (spec.is_consteval) { s_.diag(p, Diag::constexpr_specifiers); return false; }
+        spec.is_constexpr = true;
+        continue;
+      }
+      if (ps_.is(Tk::kw_consteval)) {
+        u32 p = ps_.pos();
+        ps_.bump();
+        if (spec.is_consteval) { s_.diag(p, Diag::duplicate_specifier, Tk::kw_consteval); return false; }
+        if (spec.is_constexpr) { s_.diag(p, Diag::constexpr_specifiers); return false; }
+        spec.is_consteval = true;
+        continue;
+      }
+      if (ps_.is(Tk::kw_constinit)) {
+        s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_constinit);
+        return false;
+      }
+      if (ps_.is(Tk::kw_typedef)) {
+        u32 p = ps_.pos();
+        ps_.bump();
+        if (spec.is_typedef) { s_.diag(p, Diag::duplicate_specifier, Tk::kw_typedef); return false; }
+        spec.is_typedef = true;
+        continue;
+      }
       if (before_key && ps_.is(Tk::kw_friend)) {
         s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_friend);
         return false;
@@ -2022,27 +2099,7 @@ auto ItemAnalysis::unnamed_nested_class_member() -> void {
     unsupported_class_alignment();
     return;
   }
-  const auto final_here = [&] { return ps_.is(Tk::identifier) && p_->region().name(ps_.tok()) == "final"; };
-  bool is_final = false;
-  while (final_here()) {
-    u32 final_at = ps_.pos();
-    ps_.bump();
-    if (key == Tk::kw_union) {
-      s_.diag(final_at, Diag::not_supported, Tk::kw_union);
-      return bad();
-    }
-    if (is_final) {
-      s_.diag(final_at, Diag::duplicate_final);
-      return bad();
-    }
-    is_final = true;
-    ps_.skip_attributes(nullptr, Parser::attr_std | Parser::attr_gnu, &annotations);
-  }
 
-  // In a class template's specialization, an unnamed union is a member class of the specialization,
-  // instantiated from this item when the field needs it complete ([temp.inst]/3).
-  EntityId owner = inst_ ? inst_->spec : p_->class_entity(it_->parent);
-  if (owner == EntityId::none) return bad();
   sema::EntityRec entity_rec{.kind = sema::EntityKind::class_, .name = s_.no_name(), .scope = owner,
                              .unnamed_type_ordinal = it_->unnamed_type_ordinal};
   entity_rec.linkage = s_.world().entities.rec(owner).linkage;
@@ -2064,10 +2121,11 @@ auto ItemAnalysis::unnamed_nested_class_member() -> void {
 
   ast::DeclSema head = class_decl(entity, true);
   head.linkage = s_.world().entities.rec(entity).linkage;
-  head.is_final = is_final;
   head.annotations = b_.seq(std::span<const ast::AnnotationSema>(annotations));
   if (!class_declared(head, key, at)) return bad();
   if (!bases.empty()) p_->set_bases(entity, std::move(bases));
+  if (alignment && !alignment->specifiers.empty())
+    p_->field_alignment_specifiers_.try_emplace(k_, alignment->specifiers);
   if (!inst_) p_->class_def(k_);
 
   ps_.seek(it_->brace_end);
@@ -2076,14 +2134,30 @@ auto ItemAnalysis::unnamed_nested_class_member() -> void {
   q_.own_class_complete = true;
   if (anonymous) return anonymous_union_member(head, owner);
   if (!read_member_specifiers(false)) return bad();
+  if (spec.is_typedef && (spec.is_static || spec.is_inline || spec.is_constexpr || spec.is_consteval ||
+                          spec.mutable_at || alignment)) {
+    s_.diag(spec.begin, Diag::conflicting_specifiers, Tk::kw_typedef);
+    return bad();
+  }
   spec.type = s_.types().add_cv(head.type, cv);
   spec.has_type = true;
   if (spec.is_typedef) {
-    // `typedef struct { ... } *P;` in a class ([dcl.typedef]): no direct typedef-name for linkage.
+    // `typedef struct { ... } *P;` in a class ([dcl.typedef]): only pointer/compound typedefs
+    // keep an unnamed-type ordinal; a direct typedef-name for linkage ([dcl.typedef]/9) is not
+    // supported here so we never silently mis-mangle it as `Ut_`.
+    const QualType base_type = sema::Types::unqualified(s_.types().canonical(spec.type));
     do {
       parse::Declarator d = ps_.declarator(spec.type, false, true);
-      if (!d.ok || !d.named || d.qualified || !member_alias(class_decl(owner, true), d.name, d.name_at, d.type))
+      if (!d.ok || !d.named || d.qualified) return bad();
+      if (contains_function_type(s_.types(), d.type)) {
+        s_.diag(d.name_at, Diag::new_type_in_return_type);  // [dcl.fct]/12
         return bad();
+      }
+      if (sema::Types::unqualified(s_.types().canonical(d.type)) == base_type) {
+        s_.diag(d.name_at, Diag::not_supported, Tk::kw_typedef);
+        return bad();
+      }
+      if (!member_alias(class_decl(owner, true), d.name, d.name_at, d.type)) return bad();
     } while (ps_.accept(Tk::comma));
     if (!ps_.expect(Tk::semi)) bad();
     return;
@@ -3032,11 +3106,11 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       bit_width = u8(std::min(int(*width), size * 8));
       if (*width != bit_width) wide_bit_width = *width;
     }
+    if (it_->kind == ItemKind::class_def && contains_function_type(types, d.type)) {
+      s_.diag(d.name_at, Diag::new_type_in_return_type);  // [dcl.fct]/12
+      return bad();
+    }
     if (types.is_function(d.type) || spec.is_static) {
-      if (it_->kind == ItemKind::class_def && types.is_function(d.type)) {
-        s_.diag(d.name_at, Diag::new_type_in_return_type);  // [dcl.fct]/12
-        return bad();
-      }
       if (p_->items().items[it_->parent].unnamed_type_ordinal != items::none && p_->class_rec_is_union(it_->parent)) {
         s_.diag(d.name_at, Diag::not_supported, Tk::kw_union);
         return bad();
@@ -3056,8 +3130,9 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       continue;
     }
     if (spec.is_inline || spec.is_constexpr || spec.is_consteval) {
-      // Inline or constexpr non-static data members are ill-formed.
-      s_.diag(spec.begin, Diag::not_supported, Tk::kw_constexpr);
+      // Inline, constexpr, or consteval non-static data members are ill-formed.
+      const Tk kw = spec.is_consteval ? Tk::kw_consteval : spec.is_inline ? Tk::kw_inline : Tk::kw_constexpr;
+      s_.diag(spec.begin, Diag::not_supported, kw);
       return bad();
     }
     // [temp.pre]/2: a variable template in a class is a static data member template. (An

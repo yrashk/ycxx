@@ -894,7 +894,14 @@ int main() {
            "struct S { struct { int x; }; };",
            "struct S { class { int priv = 1; } c; int get() { return c.priv; } };",
            "struct S { struct { static int v; } member; };",
-           "struct S { struct { int x; } f(); };"}) {
+           "struct S { struct { int x; } f(); };",
+           "struct S { struct { int x; } (*fp)(); };",
+           "struct S { const const struct { int x; } m{}; };",
+           "struct S { constinit struct { int x; } m{1}; };",
+           "struct S { alignas(16) typedef struct { int x; } *P; };",
+           "struct S { struct { int x; } alignas(16) m; };",
+           "struct S { struct { int x; } typedef T; };",
+           "struct S { typedef struct { int x; } *P, T; };"}) {
     build(s, source);
     check(s.get<pl::TuFront>(tu).has_errors(), source);
   }
