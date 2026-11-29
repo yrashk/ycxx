@@ -13,6 +13,8 @@ namespace n { struct InNamespace : Base<InNamespace> { int v = 1; }; }
 struct Outer { struct Member : Base<Member> { int v = 3; }; };
 template <class I> struct Tmpl : Base<Tmpl<I>> { int v = 5; };
 template <class I> struct PublicTmpl : public Base<PublicTmpl<I>> { int v = 7; };
+struct Other { int o = 1; };
+template <class I> struct Several : Other, Base<Several<I>> { int v = 4; };
 
 // The shape of std::ranges::subrange: a defaulted non-type parameter, and a base reading the
 // derived class through a const reference.
@@ -52,6 +54,8 @@ int main() {
   if (p.twice() != 42 || &p.self() != &p) return 1;
   if (q.twice() != 2 || m.twice() != 6) return 2;
   if (t.twice() != 10 || u.twice() != 14) return 3;
+  Several<int> sv;
+  if (sv.twice() != 8 || sv.o != 1) return 8;
   int a[4] = {1, 2, 3, 4};
   Subrange<int*> s(a, a + 4);
   if (s.size() != 4 || s.empty()) return 4;
