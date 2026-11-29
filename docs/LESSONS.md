@@ -239,6 +239,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     gates of #1294 and #1306, one of them started at load 5. #1295's and #1304's gates passed on the
     same Mac the same day. #1123 measured about 10 s for the first launch of a new executable; why
     is not established.
+  - On #296, at load 14, a trivial `int main() {}` linked by g++ took 20 s on its first launch and
+    0.01 s on the second. The daemon compatibility groups, which link and run programs with a 20 s
+    timeout, then failed in functions the change did not touch. Do: time a fresh trivial program
+    first. If it is slow, check new daemon functions in isolation with the run timeout raised, and
+    leave the combined group to CI.
 - **Search open PRs for a feature before implementing it, even inside a broader batch.** #1416
   implemented placeholder constant template parameters for #1244, with a comment on #286. Twelve
   hours later, #1533 implemented bare `auto` parameters a second way as part of a compatibility
