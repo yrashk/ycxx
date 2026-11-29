@@ -1,7 +1,7 @@
 // The other side of dependent-operator-args.run.cpp, compiled by Clang: declarations only, so
 // every call below names a specialization defined by the test's object.
 template <int V> struct ci { static constexpr int value = V; };
-template <auto X, class = decltype(X)> struct cw { static constexpr auto value = X; };
+template <auto X> struct cw { static constexpr auto value = X; };
 struct C { static constexpr int value = 3; };
 struct D { static constexpr long value = 4; };
 struct P { static constexpr const int* value = &C::value; };

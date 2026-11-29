@@ -807,6 +807,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Clang and GCC disagreed on the mangling there (#777), which made it a decision, not a fix.
   - Learned on #776.
 
+- **A `PEER:` test runs under every oracle, and the peer is always Clang's.** #1778's
+  `own/abi/dependent-operator-args.run.cpp` passed with ycxx and Clang. Under `tools/test --cxx gcc`
+  the GCC-built test linked against the Clang-built peer, and the `decltype(X)` default (`DT` in
+  Clang, `Dt` in GCC) left six symbols undefined. Main's oracles job was red for every PR until
+  the follow-up.
+  - Do: put only forms Clang and GCC mangle alike in a peer test, and check that with
+    `diff <(nm clang.o) <(nm gcc.o)` on the test's own object. Test a mode-dependent symbol per
+    `-fcompat` mode in `tests/daemon/compatibility.py`, with that mode's own peer compiler.
+  - Do: run `tools/test --cxx gcc core own/abi` and `--cxx clang` before pushing a new peer test.
+    `tools/test --fast` runs only ycxx.
+  - Learned on #1748.
+
 - **Check that a test's library header compiles before writing tests around it.** On #295 the
   first eight `<=>` tests included `<compare>`. On main that header stopped at unrelated
   `<type_traits>` gaps, so every test failed for reasons the feature could not fix, and the tests
