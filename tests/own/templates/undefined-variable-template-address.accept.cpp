@@ -76,9 +76,54 @@ constexpr typename DoubleBox<T>::type dep_defined<T*> = 1.5;
 static_assert(__is_same(decltype(dep_defined<int*>), const double));
 static_assert(dep_defined<int*> == 1.5);
 
-// Complete-class member body reading a static data member template that is the last member.
+// Complete-class member body and in-class friend reading a static data member template that is the last member.
 struct CompleteClassLastMember {
   static constexpr void ok() { static_assert(later_tmpl<int> == 1); }
   template <class T>
   static constexpr int later_tmpl = 1;
 };
+
+struct CompleteClassFriendLastMember {
+  friend constexpr void check() { static_assert(later_tmpl<int> == 1); }
+  template <class T>
+  static constexpr int later_tmpl = 1;
+};
+
+// Member alias template and deferred decltype alias in partial specializations.
+template <class T>
+struct AliasBox {
+  template <class U>
+  using type = const double;
+};
+template <class T>
+extern const int dep_alias;
+template <class T>
+constexpr typename AliasBox<T>::template type<T> dep_alias<T*> = 1.5;
+static_assert(__is_same(decltype(dep_alias<int*>), const double));
+static_assert(dep_alias<int*> == 1.5);
+
+template <class T>
+using DeclT = decltype(T{});
+template <class T>
+extern const int dep_declt;
+template <class T>
+constexpr DeclT<T> dep_declt<T*> = 1.5;
+static_assert(__is_same(decltype(dep_declt<double*>), const double));
+static_assert(dep_declt<double*> == 1.5);
+
+template <bool>
+struct BoolBox {};
+template <class T>
+constexpr bool AlwaysFalse = false;
+template <class T>
+struct AliasBoxBool {
+  template <class U>
+  using type = bool;
+};
+template <class T>
+extern bool dep_bool;
+template <class T>
+extern typename AliasBoxBool<T>::template type<T> dep_bool<T*>;
+template <class T>
+using BoolConjunction = BoolBox<AlwaysFalse<T> && dep_bool<T>>;
+static_assert(__is_same(BoolConjunction<int*>, BoolBox<false>));

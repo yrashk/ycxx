@@ -1216,10 +1216,11 @@ public:
     EntityId completing = EntityId::none;
     auto operator<=>(const MemberDemand&) const = default;
   };
-  std::optional<ConstId> constant_value(EntityId e, u32 item, std::optional<MemberDemand> member_demand = {}) {
+  std::optional<ConstId> constant_value(EntityId e, u32 item, std::optional<MemberDemand> member_demand = {},
+                                        std::optional<u32> diag_point = std::nullopt) {
     const u32 caller_item = item;
     item = complete_class_point(item);
-    const std::optional<u32> diag_point = caller_item < item ? std::optional(caller_item) : std::nullopt;
+    if (!diag_point && caller_item < item) diag_point = caller_item;
     if (const auto* r = w_->entities.find(e); r && r->kind == sema::EntityKind::template_parameter_object)
       return r->args.front().value;
     ensure_declared(e, item);
@@ -1332,26 +1333,14 @@ public:
   };
   std::map<u32, DeductionGuide> deduction_guides_;  // by guide item
   std::optional<std::vector<u32>> guide_items_;      // the items the splitter cut as deduction-guides
-  std::optional<QualType> member_type_at(EntityId c, ast::NameId n, u32 item) {
-    auto lookup = [&](auto&& self, EntityId cls) -> std::optional<QualType> {
-      const sema::ClassRec* rec = classes_.find(cls);
-      if (!rec && is_complete(cls, item, true)) rec = classes_.find(cls);
-      if (!rec) rec = instantiate_class(cls, item);
-      if (!rec) return std::nullopt;
-      for (const auto& nt : rec->types)
-        if (nt.name == n) return nt.type;
-      for (const auto& base : rec->bases)
-        if (auto found = self(self, base.cls)) return found;
-      return std::nullopt;
-    };
-    return lookup(lookup, c);
-  }
+  std::optional<QualType> substitute_type_at(QualType type, const sema::Bindings& args, u32 point);
   // A namespace-scope variable as the interpreter sees it at `item`: its type and, if it is usable
   // in constant expressions, its value.
-  std::optional<interp::GlobalVar> global(EntityId v, u32 item, std::optional<MemberDemand> member_demand = {}) {
+  std::optional<interp::GlobalVar> global(EntityId v, u32 item, std::optional<MemberDemand> member_demand = {},
+                                          std::optional<u32> diag_point = std::nullopt) {
     const u32 caller_item = item;
     item = complete_class_point(item);
-    const std::optional<u32> diag_point = caller_item < item ? std::optional(caller_item) : std::nullopt;
+    if (!diag_point && caller_item < item) diag_point = caller_item;
     if (const auto* entity = w_->entities.find(v)) {
       if (entity->kind == sema::EntityKind::template_parameter_object)
         return interp::GlobalVar{entity->type, entity->args.front().value, true};
@@ -1373,6 +1362,13 @@ public:
       // [expr.const], [temp.inst]/7: an undefined variable template specialization still has a
       // declared type (so taking its address is valid, and reading it reports "not usable in
       // constant expressions" rather than an internal IR error).
+      const u32 key = std::to_underlying(v);
+      if (!global_resolving_.insert(key).second) return std::nullopt;
+      struct Resolving {
+        std::set<u32>& active;
+        u32 key;
+        ~Resolving() { active.erase(key); }
+      } resolving{global_resolving_, key};
       declared_type = specialization_type(v, item);
       if (!declared_type && !explicitly_specialized(v, item) && !choose_partial(v, item)) {
         if (auto pattern = declaration(entity->templ, item); pattern && pattern->kind == ast::DeclKind::variable) {
@@ -1386,14 +1382,12 @@ public:
             all.levels[depth] = args.levels[depth];
             args = std::move(all);
           }
-          sema::Templates t = templates();
-          t.member_type = [this, item](EntityId c, ast::NameId n) { return member_type_at(c, n, item); };
-          declared_type = t.substitute(pattern->type, args);
+          declared_type = substitute_type_at(pattern->type, args, item);
         }
       }
     }
     if (!declared_type) return std::nullopt;
-    auto c = constant_value(v, caller_item, member_demand);
+    auto c = constant_value(v, item, member_demand, diag_point);
     QualType type = *declared_type;
     if (w_->types.is_reference(type) && !w_->types.is_function(w_->types.referee(type))) {
       const sema::EntityRec& entity = w_->entities.rec(v);
@@ -2183,6 +2177,7 @@ private:
   std::map<u32, std::vector<Partial>> partials_;  // by template entity, in order of declaration
   std::map<u32, PartialReplay> partial_replays_; // by item with deferred checks in its template arguments
   std::set<u32> partial_matching_;              // specializations whose arguments are being substituted
+  std::set<u32> global_resolving_;              // undefined specializations whose declared type is being substituted
   std::map<u32, u32> ambiguous_;                 // specializations whose choice was diagnosed: first point
   engine::Loc end_at_{};                         // the END worklist's demand being instantiated
 public:
@@ -2597,8 +2592,10 @@ public:
   }
   void generic_defined(const sema::GenericClosure& g) override { p_->generic_defs_[std::to_underlying(g.call)] = g; }
   std::optional<interp::GlobalVar> global(EntityId v) override {
-    const auto item = value_point(v);
-    return p_->global(v, item, member_demand(p_->complete_class_point(item)));
+    const auto caller = point();
+    const auto item = p_->complete_class_point(value_point(v));
+    const std::optional<u32> diag_point = caller < item ? std::optional(caller) : std::nullopt;
+    return p_->global(v, item, member_demand(item), diag_point);
   }
   bool is_constexpr(EntityId f) override { return p_->is_constexpr(f, point()); }
   bool is_immediate_function(EntityId f) override { return p_->is_immediate_function(f, point()); }
@@ -2697,8 +2694,10 @@ public:
     return failed;
   }
   std::optional<ConstId> constant_value(EntityId v) override {
-    const auto item = value_point(v);
-    return p_->constant_value(v, item, member_demand(p_->complete_class_point(item)));
+    const auto caller = point();
+    const auto item = p_->complete_class_point(value_point(v));
+    const std::optional<u32> diag_point = caller < item ? std::optional(caller) : std::nullopt;
+    return p_->constant_value(v, item, member_demand(item), diag_point);
   }
   sema::ConstantCallEvaluation constant_call(sema::Sema& s, const sema::Ex& call) override {
     auto result = sema::Evaluator(s, *this).evaluate(call);

@@ -336,6 +336,17 @@ auto Program::satisfied(ConstId c, u32 point) -> std::optional<bool> {
   return atom_satisfied(c, point);
 }
 
+auto Program::substitute_type_at(QualType type, const sema::Bindings& args, u32 point) -> std::optional<QualType> {
+  if (end() == 0) return templates().substitute(type, args);
+  const u32 item = point < end() ? point : end() - 1;
+  AtItem questions(*this, item, false);
+  questions.at_point = point;
+  std::vector<engine::Diagnostic> diagnostics;
+  ast::Builder builder(w_->ins, &arena_);
+  sema::Sema sema(*w_, builder, questions, diagnostics, id(item), 0);
+  return sema.templates().substitute(type, args);
+}
+
 auto Program::specialization_type(EntityId v, u32 point) -> std::optional<QualType> {
   if (explicitly_specialized(v, point)) {
     auto d = declaration(v, point);
@@ -359,9 +370,7 @@ auto Program::specialization_type(EntityId v, u32 point) -> std::optional<QualTy
       return deduced();
     return std::nullopt;
   }
-  sema::Templates tm = templates();
-  tm.member_type = [this, point](EntityId cls, ast::NameId n) { return member_type_at(cls, n, point); };
-  auto t = tm.substitute(w_->ins.seqs.at(item_sema(c->item).value.decls, 0).type, c->args);
+  auto t = substitute_type_at(w_->ins.seqs.at(item_sema(c->item).value.decls, 0).type, c->args, point);
   if (t && w_->types.has_placeholder(*t)) return deduced();
   return t;
 }
