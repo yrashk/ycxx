@@ -1225,7 +1225,7 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   // Its base-clause, as a class template's: a dependent base is substituted with the deduced
   // arguments when a specialization it matches is instantiated (`instantiate_base`).
   std::vector<sema::BaseRec> bases;
-  std::optional<Program::ClassBasePattern> base_pattern;
+  std::vector<Program::ClassBasePattern> base_pattern;
   if (ps_.is(Tk::colon) && !specialization_base_clause(key, name, pattern, bases, base_pattern)) return bad();
   if (!ps_.is(Tk::l_brace)) {
     s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());  // `final`
@@ -1241,7 +1241,7 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   sem.constraints = partial_constraints_;
   if (!class_declared(sem, key, name_at)) return bad();
   if (!bases.empty()) p_->set_bases(pattern, std::move(bases));
-  if (base_pattern) p_->class_base_patterns_.emplace(k_, *base_pattern);
+  if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
   p_->current_instantiation(pattern, k_, sem);
   ps_.seek(it_->brace_end);
   ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
@@ -1258,7 +1258,7 @@ auto ItemAnalysis::explicit_class_definition(Tk key, NameId name, u32 name_at) -
   auto spec = explicit_class(name, name_at);
   if (!spec) return bad();
   std::vector<sema::BaseRec> bases;
-  std::optional<Program::ClassBasePattern> no_pattern;  // the class is not a template
+  std::vector<Program::ClassBasePattern> no_pattern;  // the class is not a template
   if (ps_.is(Tk::colon) && !specialization_base_clause(key, name, *spec, bases, no_pattern)) return bad();
   if (!ps_.is(Tk::l_brace)) {
     s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());  // `final`
@@ -1749,7 +1749,7 @@ auto ItemAnalysis::class_definition() -> void {
     }
   }
   std::vector<sema::BaseRec> bases;
-  std::optional<Program::ClassBasePattern> base_pattern;
+  std::vector<Program::ClassBasePattern> base_pattern;
   // The class-name is declared at the end of its class-head-name ([basic.scope.pdecl]/7), so its
   // base-clause can name it as an incomplete class (`struct X : B<X>`). `read_bases` reads the
   // clause once the name is in this item's scope, and before the class is declared to the program,
@@ -1791,13 +1791,13 @@ auto ItemAnalysis::class_definition() -> void {
     s_.own.push_back({name, sem});
     if (!read_bases() || !class_declared(sem, key, name_at)) return bad();
     if (!bases.empty()) p_->set_bases(lc->entity, std::move(bases));
-    if (base_pattern) p_->class_base_patterns_.emplace(k_, *base_pattern);
+    if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
     return;
   }
   if (member_class) {
     const auto read_member_bases = [&] {
       if (!read_bases()) return false;
-      if (base_pattern) p_->class_base_patterns_.emplace(k_, *base_pattern);
+      if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
       return true;
     };
     return member_class_definition(key, name, name_at, entity_of(), owner, is_final, bases, read_member_bases,
@@ -1830,7 +1830,7 @@ auto ItemAnalysis::class_definition() -> void {
     p_->class_alignments_.emplace(k_, std::move(*alignment));
   }
   if (!bases.empty()) p_->set_bases(s_.types().class_of(sem.type), std::move(bases));
-  if (base_pattern) p_->class_base_patterns_.emplace(k_, *base_pattern);
+  if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
   if (template_) p_->current_instantiation(s_.types().class_of(sem.type), k_, sem);
   // The declarators after the closing brace: `struct S { … } s, *p;`, where S is complete.
   ps_.seek(it_->brace_end);
@@ -2123,7 +2123,7 @@ auto ItemAnalysis::unnamed_nested_class_member() -> void {
   EntityId entity = s_.world().entities.entity(std::move(entity_rec));
 
   std::vector<sema::BaseRec> bases;
-  std::optional<Program::ClassBasePattern> base_pattern;
+  std::vector<Program::ClassBasePattern> base_pattern;
   if (ps_.is(Tk::colon)) {
     if (key == Tk::kw_union) {
       s_.diag(ps_.pos(), Diag::union_with_base);  // [class.union.general]/1
@@ -2223,21 +2223,23 @@ auto ItemAnalysis::anonymous_union_member(const ast::DeclSema& head, EntityId ow
   decls_.push_back(sem);
 }
 
-auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& bases, std::optional<Program::ClassBasePattern>& pattern, EntityId self, bool replay) -> bool {
+auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& bases, std::vector<Program::ClassBasePattern>& pattern, EntityId self, bool replay) -> bool {
   const bool template_pattern = template_ || replay;
   ps_.bump();
   sema::Types& types = s_.types();
   do {
     ps_.skip_attributes();
-    if (ps_.is(Tk::kw_virtual) || (ps_.kind(1) == Tk::kw_virtual && (ps_.is(Tk::kw_public) || ps_.is(Tk::kw_protected) ||
-                                                                       ps_.is(Tk::kw_private)))) {
-      s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_virtual);  // virtual bases (#310)
-      return false;
-    }
+    // [class.derived.general]/1: `virtual` before or after the access-specifier, each at most once.
+    bool virtual_base = ps_.accept(Tk::kw_virtual);
     ast::Access access = key == Tk::kw_class ? ast::Access::private_ : ast::Access::public_;
     if (ps_.accept(Tk::kw_public)) access = ast::Access::public_;
     else if (ps_.accept(Tk::kw_protected)) access = ast::Access::protected_;
     else if (ps_.accept(Tk::kw_private)) access = ast::Access::private_;
+    if (!virtual_base) virtual_base = ps_.accept(Tk::kw_virtual);
+    if (ps_.is(Tk::kw_virtual) || ps_.is(Tk::kw_public) || ps_.is(Tk::kw_protected) || ps_.is(Tk::kw_private)) {
+      s_.diag(ps_.pos(), Diag::duplicate_specifier, ps_.kind());
+      return false;
+    }
     u32 at = ps_.pos();
     if (template_pattern && !ps_.is(Tk::identifier) && !ps_.is(Tk::coloncolon) && !ps_.is(Tk::kw_decltype)) {
       s_.diag(at, Diag::not_supported, ps_.kind());  // pack-index-specifiers and other base forms (#308)
@@ -2254,8 +2256,8 @@ auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& 
     }
     if (!spec.ok) return false;
     if (template_pattern) {
-      if (!spec.has_type || ps_.is(Tk::comma) || ps_.is(Tk::ellipsis) || s_.names_pack(spec.type)) {
-        s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());  // multiple bases and base packs (#308)
+      if (!spec.has_type || ps_.is(Tk::ellipsis) || s_.names_pack(spec.type)) {
+        s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());  // base packs (#1645)
         return false;
       }
       Tk last = p_->region().tokens[it_->begin + ps_.pos() - 1].kind;
@@ -2265,8 +2267,9 @@ auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& 
         return false;
       }
       spec.type = sema::Types::unqualified(types.canonical(spec.type));
-      pattern = Program::ClassBasePattern{{spec.type, access, 0, 0}, at, ps_.pos(), deferred != ps_.deferred_argument_checks()};
-      if (types.is_dependent(spec.type)) return true;
+      pattern.push_back({{spec.type, access, u8(virtual_base), 0}, at, ps_.pos(), deferred != ps_.deferred_argument_checks()});
+      // A dependent base is checked when it is substituted (`Program::instantiate_base`).
+      if (types.is_dependent(spec.type)) continue;
     }
     if (!types.is_class(spec.type)) {
       s_.diag(at, Diag::base_not_class, spec.type);
@@ -2282,8 +2285,8 @@ auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& 
       s_.diag(at, Diag::incomplete_type, spec.type);  // the class itself: incomplete here
       return false;
     }
-    const bool single_base = bases.empty() && !ps_.is(Tk::comma);
-    if (!complete_base_class(s_, spec.type, at, single_base)) return false;
+    // A polymorphic base outside the supported layouts is diagnosed where an object needs one.
+    if (!complete_base_class(s_, spec.type, at)) return false;
     // A written cv-qualifier is no class-or-decltype; its type's cv is ignored ([class.derived.general]/2).
     const auto written_cv = [&](u32 token) {
       const Tk k = p_->region().tokens[it_->begin + token].kind;
@@ -2297,7 +2300,7 @@ auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& 
       s_.diag(at, Diag::duplicate_base, spec.type);
       return false;
     }
-    bases.push_back({b, access});
+    bases.push_back({b, access, false, virtual_base});
   } while (ps_.accept(Tk::comma));
   return true;
 }

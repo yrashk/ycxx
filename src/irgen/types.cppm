@@ -40,6 +40,10 @@ class TypeFacts {
   // A class's direct base classes in declaration order ([class.derived]), from whoever knows the
   // classes: an aggregate's first elements ([dcl.init.aggr]/2).
   std::function<std::vector<ast::EntityId>(ast::EntityId)> bases_of = [](ast::EntityId) { return std::vector<ast::EntityId>{}; };
+  // When `base` is a virtual direct base of class `derived` ([class.mi]): the index of its vbase
+  // offset in `derived`'s tables (Itanium C++ ABI §2.5.2), else none.
+  std::function<std::optional<std::uint32_t>(ast::EntityId, ast::EntityId)> virtual_base_index =
+      [](ast::EntityId, ast::EntityId) -> std::optional<std::uint32_t> { return std::nullopt; };
   std::function<std::uint8_t(ast::EntityId, std::uint32_t)> bit_field_width =
       [](ast::EntityId, std::uint32_t) -> std::uint8_t { return 0; };
   std::function<std::optional<ast::QualType>(ast::EntityId, std::uint32_t)> field_type =
