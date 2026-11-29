@@ -790,6 +790,94 @@ auto Sema::pack_index_type(NameId name, u32 at, ConstId index, u32 index_at, Con
   return r;
 }
 
+auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 index_at) -> Ex {
+  const Ex failed{NodeId::none, begin, end};
+  // Which pack `name` is: the definition's function parameter pack (a local of a pack
+  // expansion's type, possibly an enclosing function's), an instantiation's (one local per
+  // element), or a non-type template parameter pack.
+  bool definition_pack = false;
+  bool found_local = false;
+  std::optional<QualType> definition_type;
+  for (std::size_t d = scopes_.size(); d-- > 0 && !found_local;)
+    for (auto p = scopes_[d].rbegin(); p != scopes_[d].rend(); ++p)
+      if (p->first == name) {
+        found_local = true;
+        if (!(p->second & capture_bit)) {
+          const u32 ctx = context_of(d);
+          const ast::LocalRec& local = ctx == lambdas_.size() ? locals_[p->second] : lambdas_[ctx].outer_locals[p->second];
+          definition_pack = types().kind(local.type) == TypeKind::pack_expansion;
+          definition_type = local.type;
+        }
+        break;
+      }
+  const auto instance_pack = std::ranges::find(param_packs_, name, &ParamPack::name);
+  const ast::TemplateParamSema* p = found_local ? nullptr : template_param(name);
+  const bool value_pack = p && p->kind == ast::TemplateArgKind::value && p->pack;
+  if (!definition_pack && (found_local || instance_pack == param_packs_.end()) && !value_pack) {
+    diag(begin, Diag::not_a_pack, name);
+    return failed;
+  }
+  // While dependent, the element's declared type is the pack's with each pack it expands indexed,
+  // `Ts...[I]&&` for `Ts&&... ts` ([dcl.type.decltype]/1.2); a parameter is an lvalue. The pack is
+  // used up by the index: it is not an unexpanded pack of an enclosing pattern.
+  const auto element_type = [&](QualType pattern) -> QualType {
+    std::vector<std::pair<u16, u16>> refs;
+    templates().params_in(pattern, refs, false);
+    Bindings b;
+    for (auto [depth, i] : refs)
+      for (const auto& scope : template_scopes)
+        for (const ast::TemplateParamSema& q : scope)
+          if (q.depth == depth && q.index == i && q.pack && q.kind == ast::TemplateArgKind::type) {
+            if (b.levels.size() <= depth) b.levels.resize(depth + 1);
+            if (b.levels[depth].size() <= i) b.levels[depth].resize(i + 1);
+            b.levels[depth][i] = templates().type_arg(types().pack_index(types().canonical(q.type), index, ConstId::none));
+          }
+    auto t = templates().substitute(pattern, b);
+    return t ? *t : builtin(Builtin::dependent);
+  };
+  const auto dependent_element = [&] {
+    if (value_pack) return dependent_node({}, begin, end, element_type(types().canonical(p->type)));
+    QualType declared = builtin(Builtin::dependent);
+    if (definition_pack) declared = element_type(types().rec(*definition_type).inner);
+    Ex r = dependent_node({}, begin, end, types().referee(declared), ValueCategory::lvalue);
+    declared_types_[std::to_underlying(r.id)] = declared;
+    return r;
+  };
+  if (ins().values.is_dependent(index)) return dependent_element();
+  const auto b = types().builtin_of(ins().values.get<ast::VInt>(index).type);
+  const ast::Bits128 v = ast::int_bits(ins(), index);
+  if (v.hi != 0 || (b && ast::is_signed(w_->target, *b) && ast::is_negative(v))) {
+    diag(index_at, Diag::pack_index_not_constant);
+    return failed;
+  }
+  std::size_t size = 0;
+  PackRef ref{0, 0, name};
+  if (definition_pack) return dependent_element();
+  if (value_pack) {
+    auto a = template_args.at(p->depth, p->index);
+    if (!a || a->kind != ast::TemplateArgKind::pack) return dependent_element();
+    const auto es = ins().seqs.elements(a->elems);
+    // An element that is itself an expansion leaves the selected one unknown.
+    for (std::size_t k = 0; k < es.size() && k <= v.lo; ++k)
+      if (ins().values.is<ast::VDepExpansion>(es[k].value)) return dependent_element();
+    size = es.size();
+    ref = {p->depth, p->index, {}};
+  } else {
+    size = instance_pack->locals.size();
+  }
+  if (v.lo >= size) {
+    diag(index_at, Diag::pack_index_range, v.lo, size);
+    return failed;
+  }
+  // The element is what the name stands for in the expansion element `v.lo` of that pack.
+  begin_pattern();
+  push_frame({ref}, u32(v.lo));
+  Ex r = name_expr(name, begin, end);
+  pop_frame();
+  pattern_packs_.pop_back();
+  return r;
+}
+
 auto Sema::trivial_copyability_expr(QualType operand, u32 begin, u32 end) -> Ex {
   const Types& ts = types();
   const QualType canonical = ts.canonical(operand);

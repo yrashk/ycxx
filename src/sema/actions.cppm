@@ -1366,6 +1366,10 @@ public:
   // and kept in its own type in the specifier, as the index of a symbol is. The selected element
   // once the pack is bound and the index known, the dependent specifier until then.
   std::optional<QualType> pack_index_type(NameId name, u32 at, ConstId index, u32 index_at, ConstId written);
+  // A pack-index-expression `name...[index]` ([expr.prim.pack.index]): `name` names a function
+  // parameter pack or a non-type template parameter pack and `index` is a converted std::size_t
+  // constant. The element selected, once the pack is bound and the index known; dependent until then.
+  Ex pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 index_at);
   std::optional<QualType> trait_type(lex::TypeTrait t, QualType arg, u32 at) {
     if (t == lex::TypeTrait::underlying_type && deferred_enum_layout(arg))
       return types().transform(u8(t), arg);
