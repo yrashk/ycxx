@@ -3004,6 +3004,23 @@ session's.*
   conversion functions, and the nothrow variant get hard diagnostics (#1717). Other combinations,
   including class `__is_nothrow_convertible`, get hard diagnostics.
   `__has_builtin` answers 0 while support is partial ([meta.rel], [dcl.init.ref], #218).
+- What the bounded paths above cannot decide, `__is_constructible`, `__is_nothrow_constructible`,
+  `__is_trivially_constructible`, `__is_assignable`, `__is_nothrow_assignable`, `__is_convertible`
+  and `__is_nothrow_convertible` decide by one trial (`Sema::trait_operation`, #1772): the
+  operation built from `declval` operands, unevaluated, with none of its diagnostics kept.
+  `T t(declval<Args>()...);` initializes as a new-expression would, `declval<T>() = declval<U>()`
+  is an ordinary assignment and `To test() { return declval<From>(); }` an ordinary
+  copy-initialization, so overload resolution selects implicit, defaulted, written and template
+  constructors, assignment operators and conversion functions, in class template specializations
+  too, and arrays and functions decay. Ill-formed in the immediate context gives false. The object
+  a construction or conversion makes needs a usable destructor. The nothrow forms read the
+  selected functions' exception specifications as `noexcept` does, that destructor included, as
+  Clang 23 and GCC 16 count it. The trivial form calls only trivial operations, judged from the
+  class records (`trivially_initializes`). Built-in assignment and increments now reject an xvalue
+  scalar operand ([expr.assign]/1). Qualification conversions through arrays or member pointers
+  (#1399), member-initializing default constructors' triviality and nothrow direct-initialization
+  through explicit conversion functions (#1774) keep hard diagnostics. Access is checked from the
+  trait's context (#1717) (`tests/own/builtins/trait-trial-*.accept.cpp`).
 - `__reference_converts_from_temporary(T, U)` and `__reference_constructs_from_temporary(T, U)`
   tell whether a reference T initialized from VAL<U> binds to a temporary: a converted arithmetic
   value or a materialized prvalue, for arithmetic operands, void and reference-related classes
