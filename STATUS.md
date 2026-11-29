@@ -2560,6 +2560,36 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   `tests/own/templates/dependent-comparison-alias-{argument,identity}.accept.cpp`,
   `tests/own/abi/dependent-concept-args.run.cpp` (linked with a Clang peer).
 
+## Operators on value-dependent operands in signatures (#1748)
+
+- A function template's signature can hold a template argument that applies a built-in or
+  overloaded operator to value-dependent operands: `ci<T::value>`, `cw<(+T::value)>`,
+  `ci<N + 1>`, `cw<(L::value <=> R::value)>`, as `std::constant_wrapper`'s operators do
+  ([const.wrap.class]). Unary, binary, comparison, logical, `->*`, increment and assignment
+  operators are `VDepOp`s (`ast::is_operator`). Their operands are dependent qualified names
+  (`VDepMember`), template parameters, literals, nested operators and named variables
+  (`VEntity`, as a reparsed class member's `U::value` becomes). The parser records them per node
+  while it reads a declaration's value argument (`Parser::dependent_values_`); a body is
+  reparsed instead.
+- Substitution keeps a qualified name's qualifier and forms the expression again from the
+  substituted operands once none depends on a parameter (`Templates::substitute_operator`,
+  `Sema::evaluate_dependent_operator`), so `&T::value` takes the object's address and `++T::value`
+  is invalid. An invalid or non-constant result is a deduction failure ([temp.deduct.general]/8).
+  A placeholder parameter's argument takes the expression's own type.
+- `decltype(X)` of a placeholder parameter bound to such an expression, as in `class = decltype(X)`,
+  is a `TDecltype` until substitution gives the type, a non-deduced context. Clang and spec modes
+  write it `DT <expression> E`, also when the type is known; GCC mode writes `Dt` and uses a known
+  type (`dependent-operator-decltype-symbol` in `docs/compatibility.toml`).
+- Equal expressions after renaming the parameters are one value, so `ci<(T::value + 1)>` and
+  `ci<(U::value + 1)>` declare one template and `ci<(1 + T::value)>` another ([temp.over.link]/5).
+  Symbols are `X <expression> E` with the operator's <operator-name> (Itanium C++ ABI §5.1.6).
+- Tests: `tests/own/dependent-operators/`, `tests/own/abi/dependent-operator-args.run.cpp` (linked
+  with a Clang peer), and `dependent_operator_symbols` in `tests/daemon/compatibility.py`.
+- Not yet: an unqualified member of the current instantiation as an operand
+  (`constant_wrapper::operator=`, [#1775](https://github.com/yrashk/ycxx/issues/1775)); calls,
+  casts, conditionals and subscripts as operands (#209); the explicit-object pseudo-mutators,
+  which need explicit object parameters ([#312](https://github.com/yrashk/ycxx/issues/312)).
+
 ## Enumeration-typed template parameters (#774)
 
 - A non-type template parameter may have an enumeration type ([temp.param]/7), scoped or
@@ -3008,6 +3038,23 @@ session's.*
   conversion functions, and the nothrow variant get hard diagnostics (#1717). Other combinations,
   including class `__is_nothrow_convertible`, get hard diagnostics.
   `__has_builtin` answers 0 while support is partial ([meta.rel], [dcl.init.ref], #218).
+- What the bounded paths above cannot decide, `__is_constructible`, `__is_nothrow_constructible`,
+  `__is_trivially_constructible`, `__is_assignable`, `__is_nothrow_assignable`, `__is_convertible`
+  and `__is_nothrow_convertible` decide by one trial (`Sema::trait_operation`, #1772): the
+  operation built from `declval` operands, unevaluated, with none of its diagnostics kept.
+  `T t(declval<Args>()...);` initializes as a new-expression would, `declval<T>() = declval<U>()`
+  is an ordinary assignment and `To test() { return declval<From>(); }` an ordinary
+  copy-initialization, so overload resolution selects implicit, defaulted, written and template
+  constructors, assignment operators and conversion functions, in class template specializations
+  too, and arrays and functions decay. Ill-formed in the immediate context gives false. The object
+  a construction or conversion makes needs a usable destructor. The nothrow forms read the
+  selected functions' exception specifications as `noexcept` does, that destructor included, as
+  Clang 23 and GCC 16 count it. The trivial form calls only trivial operations, judged from the
+  class records (`trivially_initializes`). Built-in assignment and increments now reject an xvalue
+  scalar operand ([expr.assign]/1). Qualification conversions through arrays or member pointers
+  (#1399), member-initializing default constructors' triviality and nothrow direct-initialization
+  through explicit conversion functions (#1774) keep hard diagnostics. Access is checked from the
+  trait's context (#1717) (`tests/own/builtins/trait-trial-*.accept.cpp`).
 - `__reference_converts_from_temporary(T, U)` and `__reference_constructs_from_temporary(T, U)`
   tell whether a reference T initialized from VAL<U> binds to a temporary: a converted arithmetic
   value or a materialized prvalue, for arithmetic operands, void and reference-related classes

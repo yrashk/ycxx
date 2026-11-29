@@ -2053,3 +2053,24 @@ struct S { union { union { int a; }; int b; }; };
 int main() { S s; s.a = 1; return s.a - 1; }
 '''
 evidence = ["tests/daemon/compatibility.py", "tests/own/unions/anonymous-nested-type.reject.cpp"]
+
+[[divergence]]
+id = "dependent-operator-decltype-symbol"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.arg.nontype]/1, [dcl.type.decltype], [temp.over.link]/5, Itanium C++ ABI §5.1.5.8 and §5.1.6, #1748"
+prior = "A value-dependent operator expression as a template argument in a function template's signature was rejected as unsupported."
+spec = "A placeholder parameter's default `decltype(X)`, with X bound to an operator on dependent operands, stays the expression's decltype and is written `DT <expression> E`, also when the expression's type is known (`N * 2 + 1`), as for an instantiation-dependent decltype."
+gcc = "Write `Dt <expression> E`, and use the expression's type when it is known: `cw<N * 2 + 1>` has the default `int`."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on arm64 Darwin: `template <auto X, class = decltype(X)> struct cw; template <class T> cw<(+T::value)> plus(T);` is `_Z4plusI1CE2cwIXpssrT_5valueEDtpssrS2_5valueEES2_`, and `template <int N> cw<N * 2 + 1> linear();` is `_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEiEv`."
+clang_observed = "Upstream Clang 23.1.5 and Apple Clang 21 on arm64 Darwin: `_Z4plusI1CE2cwIXpssrT_5valueEDTpssrS2_5valueEES2_` and `_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEDTplmlT_Li2ELi1EEEv`. The template argument itself (`X <expression> E`) is the same in both oracles."
+limits = "An unqualified member of the current instantiation (`value` inside a class template) as an operand is not represented, so `constant_wrapper::operator=` still reports it unsupported (#1775). Operands are qualified names, template parameters, literals and named variables; calls, casts, conditionals and subscripts are not (#209)."
+probe = '''
+template <auto X, class = decltype(X)> struct cw { static constexpr auto value = X; };
+struct C { static constexpr int value = 3; };
+template <class T> cw<(+T::value)> plus(T) { return {}; }
+template <int N> cw<N * 2 + 1> linear() { return {}; }
+int use() { return plus(C{}).value + linear<5>().value; }
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/abi/dependent-operator-args.run.cpp", "tests/own/dependent-operators/signature-arguments.run.cpp"]

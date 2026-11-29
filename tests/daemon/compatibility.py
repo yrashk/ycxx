@@ -2140,6 +2140,58 @@ template<class... Ts> int arithmetic_alternate(Ts...[0 + 0]) { return 2; }
             subprocess.run([scope / 'pack-index-link'], cwd=scope, check=True, timeout=20)
 
 
+# #1748: a placeholder parameter's default `decltype(X)` of a dependent operator argument. Clang
+# writes `DT <expression> E` even when the expression's type is known; GCC writes `Dt` and uses
+# a known type. Spec mode follows Clang and the published ABI (instantiation-dependent decltype).
+DEPENDENT_OPERATOR_NAMES = '''\
+template <auto X, class = decltype(X)> struct cw { static constexpr auto value = X; };
+struct C { static constexpr int value = 3; };
+template <class T> cw<(+T::value)> plus(T) { return {}; }
+template <int N> cw<N * 2 + 1> linear() { return {}; }
+'''
+DEPENDENT_OPERATOR_SYMBOLS = {
+    'spec': ('_Z4plusI1CE2cwIXpssrT_5valueEDTpssrS2_5valueEES2_', '_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEDTplmlT_Li2ELi1EEEv'),
+    'clang': ('_Z4plusI1CE2cwIXpssrT_5valueEDTpssrS2_5valueEES2_', '_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEDTplmlT_Li2ELi1EEEv'),
+    'gcc': ('_Z4plusI1CE2cwIXpssrT_5valueEDtpssrS2_5valueEES2_', '_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEiEv'),
+}
+
+
+def dependent_operator_symbols(world, gxx):
+    scope = world.scope
+    (scope / 'dependent-operator-provider.cpp').write_text(
+        DEPENDENT_OPERATOR_NAMES + 'int instantiate() { return plus(C{}).value + linear<5>().value; }\n')
+    (scope / 'dependent-operator-consumer.cpp').write_text('''\
+template <auto X, class = decltype(X)> struct cw { static constexpr auto value = X; };
+struct C { static constexpr int value = 3; };
+template <class T> cw<(+T::value)> plus(T);
+template <int N> cw<N * 2 + 1> linear();
+int main() { return plus(C{}).value + linear<5>().value - 14; }
+''')
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    for mode in MODES:
+        flags = ['-fcompat=' + mode]
+        for target in (LINUX, DARWIN):
+            command = [target, *flags, '-c', 'dependent-operator-provider.cpp', '-o', 'dependent-operator.o']
+            for env in (world.cold, world.daemon):
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                prefix = '_' if target == DARWIN else ''
+                symbols = (scope / 'dependent-operator.o').read_bytes().split(b'\0')
+                for symbol in DEPENDENT_OPERATOR_SYMBOLS[mode]:
+                    expected = (prefix + symbol).encode()
+                    assert expected in symbols, (mode, target, expected, [s for s in symbols if b'cw' in s])
+        peer = gxx if mode == 'gcc' else clang if mode == 'clang' else None
+        if peer:
+            subprocess.run([peer, '-std=c++26', '-c', 'dependent-operator-consumer.cpp', '-o', 'dependent-operator-consumer.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            command = [*flags, '-c', 'dependent-operator-provider.cpp', '-o', 'dependent-operator-native.o']
+            result = world.cxx(command, scope, world.daemon, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            subprocess.run([gxx, 'dependent-operator-native.o', 'dependent-operator-consumer.o', '-o', 'dependent-operator-link'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            subprocess.run([scope / 'dependent-operator-link'], cwd=scope, check=True, timeout=20)
+
+
 def bound_pack_index_symbols(world, gxx):
     scope = world.scope
     signatures = (
@@ -4701,6 +4753,7 @@ def general_template_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
+    dependent_operator_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)
     concrete_transform_signatures(world)
@@ -4731,6 +4784,7 @@ def general_mode_tests(world, gxx):
     over_width_bit_field_diagnostics(world)
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
+    dependent_operator_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)
     concrete_transform_signatures(world)
