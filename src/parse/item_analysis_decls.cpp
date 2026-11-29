@@ -2872,7 +2872,7 @@ auto ItemAnalysis::member_declaration() -> void {
   auto declare_class = std::move(ps_.declare_class);
   if (candidate && p_->namespace_class_friend(k_) && !member_template_ && !inst_) {
     ps_.declare_class = [&](NameId name, Tk key, u32 at) -> std::optional<QualType> {
-      if (at != candidate->offset) return std::nullopt;
+      if (at != candidate->offset) return declare_class ? declare_class(name, key, at) : std::nullopt;
       std::optional<ast::DeclSema> visible_type;
       for (DeclId id : p_->visible_decls(candidate->name, k_, false, p_->ns_of(k_), {}, Program::LookupNames::types)) {
         auto d = p_->decl_sema(id);

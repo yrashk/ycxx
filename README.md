@@ -593,6 +593,8 @@ They can hide an enum name in ordinary lookup while leaving it available as a qu
 [#731](https://github.com/yrashk/ycxx/issues/731)
 Qualified elaborated specifiers such as `enum Box::State` find the enum despite a same-name
 enumerator. [#761](https://github.com/yrashk/ycxx/issues/761)
+An unqualified `struct X` naming no visible class in a member's parameter type, such as a template
+argument, declares X in the enclosing namespace. [#1246](https://github.com/yrashk/ycxx/issues/1246)
 Initializers in a nested enumeration can use preceding enclosing class members by unqualified
 name. Earlier enumerators take precedence over enclosing class names within their enumeration.
 Unevaluated operands can name a preceding non-static data member without an object, including
