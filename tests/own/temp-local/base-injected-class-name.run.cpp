@@ -82,8 +82,16 @@ struct Derived : N::Box<int> {
       Box m;
       Local() : Box(0), m(6) {}
     };
+    struct LocalNoInherit {
+      Box a;
+      Box<double> b;
+      LocalNoInherit() : a(2), b(3.0) {}
+      using U = TakeTT<Box>::type;
+      static_assert(__is_same(U, N::Box<long>));
+    };
     Local l;
-    return l.m.v;
+    LocalNoInherit n;
+    return l.m.v + n.a.v - 2;
   }
 
   using IdBox = Id<Box>::type;
@@ -109,7 +117,7 @@ constexpr int qual_conv() {
 }
 static_assert(qual_conv() == 11);
 
-// Class template with nondependent base + out-of-class template member definition.
+// Class template with nondependent base + out-of-class template member definitions.
 template <class T>
 struct Dep {};
 
@@ -119,11 +127,19 @@ struct DT : N::Box<int> {
   Box<T> other;
   DT() : Box(0), m(1), other() {}
   Box out();
+  typename DT<T>::Box out_qual();
+  void take_qual(typename DT<T>::Box);
 };
 template <class T>
 typename DT<T>::Box DT<T>::out() {
   return Box(13);
 }
+template <class T>
+typename DT<T>::Box DT<T>::out_qual() {
+  return Box(14);
+}
+template <class T>
+void DT<T>::take_qual(typename DT<T>::Box) {}
 static_assert(__is_same(DT<long>::Box, N::Box<int>));
 static_assert(__is_same(struct DT<long>::Box, N::Box<int>));
 
@@ -176,6 +192,13 @@ struct VDiamond : VL, VR {
 };
 static_assert(__is_same(VDiamond::Alias, N::Box<int>));
 
+// Two distinct specializations of the same template: `Box<double>` still names the template N::Box.
+struct SameTemplateBases : N::Box<int>, N::Box<long> {
+  using OkType = Box<double>;
+  Box<double> ok{2.5};
+};
+static_assert(__is_same(SameTemplateBases::OkType, N::Box<double>));
+
 struct PrivBase : private N::Box<int> {
   using Alias = Box;
   Box ok_in_priv{1};
@@ -202,11 +225,16 @@ struct NoCtad : N::Ctad<int> {
 };
 static_assert(__is_same(decltype(NoCtad::make()), N::Ctad<int>));
 
-// Static constexpr member initialized with sizeof of base injected-class-name.
-struct StaticInit : N::Box<int> {
+// Static constexpr member initializers: distinct name sees base injected-class-name (size 8),
+// same-named static member hides it (size 4), elaborated `struct Box` bypasses hiding (size 8).
+struct StaticInit : N::Box<double> {
+  static constexpr int base_size = sizeof(Box);
   static constexpr int Box = sizeof(Box);
+  static constexpr int elab_size = sizeof(struct Box);
 };
-static_assert(StaticInit::Box == sizeof(N::Box<int>));
+static_assert(StaticInit::base_size == sizeof(N::Box<double>));
+static_assert(StaticInit::Box == sizeof(int));
+static_assert(StaticInit::elab_size == sizeof(N::Box<double>));
 
 // Hiding by data member in derived, while elaborated `struct Box` still finds base injected-class-name.
 struct HiddenByField : N::Box<int> {
@@ -234,5 +262,7 @@ int main() {
   if (der.out_of_line().v != 9) return 5;
   if (der.local_class_test() != 6) return 6;
   if (dt.out().v != 13) return 7;
+  if (dt.out_qual().v != 14) return 8;
+  dt.take_qual(N::Box<int>(1));
   return 0;
 }

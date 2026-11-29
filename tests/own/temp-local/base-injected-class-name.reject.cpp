@@ -91,3 +91,29 @@ void use_tfield() {
 void ctor_not_type() {
   N::B<int>::B x;  //! error
 }
+
+// 10. Private base injected-class-name used as template-name.
+struct DerPrivTempl : Priv {
+  B<double> m;  //! error
+};
+
+// 11. Ambiguous different class templates used as template-name.
+struct AmbDiffTempl : M::B<int>, N::B<int> {
+  B<double> m;  //! error
+};
+
+// 12. Ambiguous member alias template vs base injected-class-name.
+struct BaseAliasTempl {
+  template <class T>
+  using B = T*;
+};
+struct AmbAliasTempl : BaseAliasTempl, N::B<int> {
+  void f() {
+    auto a = B<double>{};  //! error
+  }
+};
+
+// 13. Static constexpr member hides base injected-class-name in its own initializer.
+struct StaticHideInit : N::B<int> {
+  static constexpr int B = B(7).v;  //! error
+};

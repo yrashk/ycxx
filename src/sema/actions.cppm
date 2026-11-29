@@ -776,7 +776,8 @@ public:
   };
 
   enum class ClassBodyLookup {
-    unqualified, qualified, qualified_class, enum_qualifier, qualified_enum, before_template_parameter, class_prefix
+    unqualified, qualified, qualified_class, enum_qualifier, qualified_enum, before_template_parameter, class_prefix,
+    template_name
   };
 
   // [class.pre], [class.member.lookup]: a class's injected name stops the search on
@@ -876,7 +877,9 @@ public:
 
   // The class template unqualified lookup finds for `name`, which a `<` after it begins the
   // arguments of ([temp.names]/3); none if it finds anything else.
-  std::optional<ast::DeclSema> class_template(NameId name) { return named_template(name, ast::DeclKind::class_); }
+  std::optional<ast::DeclSema> class_template(NameId name, std::optional<u32> at = std::nullopt) {
+    return named_template(name, ast::DeclKind::class_, at);
+  }
   // The class template `name` names where its name alone can be a placeholder for a deduced class
   // type ([dcl.type.class.deduct]); none for anything else, a template template parameter included.
   EntityId deducible_template(NameId name) {
@@ -886,13 +889,15 @@ public:
   }
   // A template-name that names a type with its arguments ([temp.names]): a class template, or an
   // alias template ([temp.alias]).
-  std::optional<ast::DeclSema> type_template(NameId name) {
+  std::optional<ast::DeclSema> type_template(NameId name, std::optional<u32> at = std::nullopt) {
     if (auto block = block_type_template(name); block.found) return block.declaration;
-    if (injected_class_template(name) != EntityId::none) return class_template(name);
+    const auto before = diag_count();
+    if (injected_class_template(name, at) != EntityId::none) return class_template(name, at);
+    if (has_error_since(before)) return std::nullopt;
     bool found_member = false;
     if (auto m = own_member_alias_template(name, found_member); found_member) return m;
-    if (auto c = class_template(name)) return c;
-    return named_template(name, ast::DeclKind::type_alias);
+    if (auto c = class_template(name, at)) return c;
+    return named_template(name, ast::DeclKind::type_alias, at);
   }
 
   struct BlockTypeTemplate {
@@ -956,7 +961,7 @@ public:
   // share the name but are not found by lookup ([class.ctor]/1), so they do not hide it. The only
   // member that can, a non-static data member of a class without a user-declared constructor
   // ([class.mem.general]), makes `A < 2` a comparison.
-  EntityId injected_class_template(NameId name);
+  EntityId injected_class_template(NameId name, std::optional<u32> at = std::nullopt);
 
   // The template of kind `kind` unqualified lookup finds for `name`, with the default arguments of
   // every earlier declaration of it ([temp.param]/12).

@@ -651,13 +651,15 @@ public:
     u32 at = pos();
     NameId name = name_of(tok());
     const ast::TemplateParamSema* tt = s_->template_template_param(name);
-    auto tmpl = tt ? std::nullopt : s_->type_template(name);
+    const std::size_t diags = s_->diag_count();
+    auto tmpl = tt ? std::nullopt : s_->type_template(name, at);
     bump();
     const u32 ranks = deferred_rank_checks_;
     const u32 qualified_types = deferred_qualified_type_arguments_;
     auto args = template_argument_list();
     if (!args) return std::nullopt;
     if (tt) return s_->template_param_id(*tt, *args, at);  // `TT<args>` ([temp.param])
+    if (s_->has_error_since(diags)) return std::nullopt;
     if (!tmpl) return s_->builtin_template_id(name, *args, at);  // `__make_integer_seq<…>`
     s_->unqualified_type_template_access(*tmpl, name, at);
     return type_template_id(*tmpl, *args, at, deferred_rank_checks_ != ranks,
@@ -2056,8 +2058,7 @@ public:
           continue;
         }
         if (lookup == QualifierLookup::type || lookup == QualifierLookup::ordinary) {
-          std::optional<u32> at =
-              lookup == QualifierLookup::type && check_injected_access ? std::optional{pos() + j} : std::nullopt;
+          std::optional<u32> at = check_injected_access ? std::optional{pos() + j} : std::nullopt;
           auto injected = s_->qualified_injected_type(*s, n, at, /*type_only=*/true);
           if (injected.type) {
             s = sema::Sema::Scope{std::nullopt, *injected.type};
@@ -2129,7 +2130,9 @@ public:
       // A class's member alias template ([temp.mem]); a dependent class's, once it is known.
       tmpl = s_->member_template_scope(*in, n, keyword || implicit_template, dependent_member);
     } else if (!tt) {
-      tmpl = s_->type_template(n);
+      const std::size_t diags = s_->diag_count();
+      tmpl = s_->type_template(n, checked ? std::optional{pos() + k} : std::nullopt);
+      if (checked && s_->has_error_since(diags)) return std::nullopt;
     }
     bool builtin = !in && !tt && !tmpl && s_->builtin_template(n);  // `__make_integer_seq<…>::`
     if (!tmpl && !tt && !builtin && !dependent_member) return std::nullopt;

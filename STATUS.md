@@ -3653,12 +3653,13 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   `tests/own/inherit/unqualified-elaborated-injected-base-access.reject.cpp`.
 - A derived class (ordinary or template, direct or indirect, including virtual bases and explicit/partial
   specializations) inherits a nondependent base class template specialization's injected-class-name as a
-  type (without `<`) and as a template-name (with `<` or as a template template argument) in member
-  declarations, member bodies, mem-initializers, nested/local classes, out-of-class member definitions,
-  and qualified lookups (`D::B`, `DT<int>::B`, `D::B(args)`) (#1590).
+  type (without `<`) and as an unqualified template-name (`B<args>` or template template argument) in
+  member declarations, member bodies, mem-initializers, nested/local classes, out-of-class member
+  definitions, and qualified type lookups (`D::B`, `DT<int>::B`, `D::B(args)`) (#1590).
 - Open: a non-dependent other specialization (`A<long>` by value, `A<long>::f()`) in the class's
   own member bodies is still reported incomplete (#1149). A member class template's injected
-  name waits for member class templates (#340).
+  name waits for member class templates (#340). Qualified template-ids naming an inherited
+  injected-class-name (`D::B<long>`, `DT::template B<long>`) are tracked in #1809.
 
 ## Templates, ζ step 7: static data members of class templates (#88, 2026-11-18)
 

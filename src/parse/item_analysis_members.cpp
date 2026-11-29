@@ -1069,25 +1069,28 @@ auto ItemAnalysis::define_member(const DeclSpec& spec, const parse::Declarator& 
   }
   // `typename C<U>::T` in the definition names the class's own or inherited member type T ([temp.dep.type]/1).
   EntityId cls = s_.types().class_of(*t);
-  QualType own = s_.templates().resolve_dep_names(
-      sem.type, [&](QualType q, NameId n, std::optional<std::span<const ast::TemplateArg>> args) -> std::optional<QualType> {
-        if (!s_.types().is_class(q)) return std::nullopt;
-        const EntityId target = s_.types().class_of(q);
-        const sema::ClassRec* target_cr = target == cls ? cr : p_->classes_.find(target);
-        if (!target_cr) return std::nullopt;
-        if (args) {  // `typename C<U>::template M<args>`: the class's member alias template M
-          for (const auto& [name, mt, me] : target_cr->alias_templates)
-            if (name == n) return s_.templates().apply_template(me, *args);
+  const auto resolve_own = [&](QualType qt) {
+    return s_.templates().resolve_dep_names(
+        qt, [&](QualType q, NameId n, std::optional<std::span<const ast::TemplateArg>> args) -> std::optional<QualType> {
+          if (!s_.types().is_class(q)) return std::nullopt;
+          const EntityId target = s_.types().class_of(q);
+          const sema::ClassRec* target_cr = target == cls ? cr : p_->classes_.find(target);
+          if (!target_cr) return std::nullopt;
+          if (args) {  // `typename C<U>::template M<args>`: the class's member alias template M
+            for (const auto& [name, mt, me] : target_cr->alias_templates)
+              if (name == n) return s_.templates().apply_template(me, *args);
+            return std::nullopt;
+          }
+          for (const auto& [name, mt, me] : target_cr->types)
+            if (name == n) return mt;
+          if (auto hit = s_.class_body_type(target, *target_cr, n, std::nullopt, sema::Sema::ClassBodyLookup::qualified);
+              hit.found && hit.type)
+            return hit.type;
+          if (auto r = s_.nested_member(target, n)) return r->first.type;
           return std::nullopt;
-        }
-        for (const auto& [name, mt, me] : target_cr->types)
-          if (name == n) return mt;
-        if (auto hit = s_.class_body_type(target, *target_cr, n, std::nullopt, sema::Sema::ClassBodyLookup::qualified);
-            hit.found && hit.type)
-          return hit.type;
-        if (auto r = s_.nested_member(target, n)) return r->first.type;
-        return std::nullopt;
-      });
+        });
+  };
+  QualType own = resolve_own(sem.type);
   if (s_.types().canonical(own) != s_.types().canonical(sem.type)) sem.type = own;
   const bool deferred_class_exception = fn && !member_template_ && d.has_noexcept && s_.templated() &&
                                         s_.world().entities.rec(cls).templ != EntityId::none;
@@ -1097,14 +1100,15 @@ auto ItemAnalysis::define_member(const DeclSpec& spec, const parse::Declarator& 
     if (r.name != d.name || r.is_function != fn || !same_template(r, member_template_)) continue;
     auto& types = s_.types();
     QualType candidate_type = sem.type;
+    const QualType member_type = resolve_own(r.type);
     // A bare in-class specification already gives the member a nonthrowing type. A written
     // specification on this templated definition still uses the deferred declarator path.
     if (deferred_class_exception && !r.is_virtual && types.rec(r.type).fn_noexcept) {
       const auto f = types.rec(candidate_type);
       candidate_type = types.function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, true);
     }
-    if (types.canonical(r.type) == types.canonical(candidate_type) ||
-        (r.is_virtual && same_function_parameters(r.type, sem.type) &&
+    if (types.canonical(member_type) == types.canonical(candidate_type) ||
+        (r.is_virtual && same_function_parameters(member_type, sem.type) &&
          types.canonical(types.rec(r.type).inner) == types.canonical(types.rec(sem.type).inner))) {
       if (candidate_type != sem.type && d.noexcept_condition) {
         // [except.spec]: a condition must agree with the earlier bare specification.
