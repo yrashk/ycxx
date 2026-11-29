@@ -400,25 +400,30 @@ auto Sema::enclosing_prefix_type(EntityId cls, NameId name, std::optional<u32> a
   return class_body_type(cls, ClassRec{}, name, at, ClassBodyLookup::class_prefix, type_only, aliases);
 }
 
-auto Sema::injected_class_template(NameId name, std::optional<u32> at) -> EntityId {
+auto Sema::injected_class_template(NameId name, std::optional<u32> at, bool* hidden) -> EntityId {
   auto check_class = [&](EntityId cls, bool& stop) -> EntityId {
     const EntityRec& c = w_->entities.rec(cls);
     const ClassRec* cr = class_rec(cls);
     if (cls == current_class && (!cr || !cr->defined) &&
         (name == static_initializer_name_ || own_initializer_static(name))) {
       stop = true;
+      if (hidden) *hidden = true;
       return EntityId::none;
     }
     if (!cr || !cr->defined) {
       auto m = cls == current_class ? q_->earlier_member(name) : q_->enclosing_earlier_member(cls, name, false);
       if (m && !(m->kind == ast::DeclKind::function && c.name == name)) {
         stop = true;
+        if (hidden && !(m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_))) *hidden = true;
         return EntityId::none;
       }
     }
     if (c.templ != EntityId::none && c.name == name) {
       stop = true;
-      if (cr && cr->defined && std::ranges::contains(cr->fields, name, &FieldRec::name)) return EntityId::none;
+      if (cr && cr->defined && std::ranges::contains(cr->fields, name, &FieldRec::name)) {
+        if (hidden) *hidden = true;
+        return EntityId::none;
+      }
       return c.templ;
     }
     if (c.kind == EntityKind::class_) {
@@ -434,6 +439,7 @@ auto Sema::injected_class_template(NameId name, std::optional<u32> at) -> Entity
       }
       if (cr && cr->defined && direct_member(cls, *cr, name)) {
         stop = true;
+        if (hidden && !std::ranges::contains(cr->alias_templates, name, &NestedType::name)) *hidden = true;
         return EntityId::none;
       }
     }
@@ -446,7 +452,10 @@ auto Sema::injected_class_template(NameId name, std::optional<u32> at) -> Entity
   EntityId last = outermost_class(current_class);
   for (const OuterBlock* b = outer(); b && (last == EntityId::none || is_local_class(last)); b = b->outer.get()) {
     for (const OuterBlock::Name& n : b->names)
-      if (n.name == name) return EntityId::none;
+      if (n.name == name) {
+        if (hidden && n.kind != OuterBlock::Name::Kind::using_) *hidden = true;
+        return EntityId::none;
+      }
     last = EntityId::none;
     for (EntityId k = b->cls; k != EntityId::none; k = enclosing_class(k)) {
       last = k;
@@ -575,9 +584,11 @@ auto Sema::named_template(NameId name, ast::DeclKind kind, std::optional<u32> at
     if (std::ranges::any_of(block_types_, [&](const BlockType& t) { return t.depth == d && t.name == name; }))
       return std::nullopt;
   }
+  bool injected_hidden = false;
   const auto injected_before = diag_count();
-  const EntityId injected = !found && kind == ast::DeclKind::class_ ? injected_class_template(name, at) : EntityId::none;
-  if (has_error_since(injected_before)) return std::nullopt;
+  const EntityId injected =
+      !found && kind == ast::DeclKind::class_ ? injected_class_template(name, at, &injected_hidden) : EntityId::none;
+  if (has_error_since(injected_before) || injected_hidden) return std::nullopt;
   // A block-scope using-declaration is found before the class's members ([basic.lookup.unqual]).
   if (!found && injected == EntityId::none && names_member(name))
     return std::nullopt;
@@ -2893,42 +2904,59 @@ auto Sema::template_name_arg(std::optional<EntityId> ns, NameId name, std::optio
     }
     if (!block_hidden) {
       bool stop = false;
+      bool hidden = false;
       auto check_class = [&](EntityId cls) -> std::optional<TemplateArg> {
         const ClassRec* cr = class_rec(cls);
         const EntityRec& c = w_->entities.rec(cls);
         if (cls == current_class && (!cr || !cr->defined) &&
             (name == static_initializer_name_ || own_initializer_static(name))) {
           stop = true;
+          hidden = true;
           return std::nullopt;
         }
         if (!cr || !cr->defined) {
           auto m = cls == current_class ? q_->earlier_member(name) : q_->enclosing_earlier_member(cls, name, false);
           if (m && !(m->kind == ast::DeclKind::function && c.name == name)) {
             stop = true;
+            if (!(m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_))) hidden = true;
             return std::nullopt;
           }
         }
         if (c.kind == EntityKind::class_) {
           const auto before = diag_count();
-          auto hit = class_body_type(cls, cr && cr->defined ? *cr : ClassRec{}, name, at,
-                                     cls == current_class ? ClassBodyLookup::unqualified : ClassBodyLookup::class_prefix,
-                                     /*type_only=*/false);
+          const std::optional<u32> check_at = at ? at : std::optional<u32>{0u};
+          auto hit = class_body_type(cls, cr && cr->defined ? *cr : ClassRec{}, name, check_at,
+                                     ClassBodyLookup::template_name, /*type_only=*/false);
           if (hit.found) {
             stop = true;
-            if (has_error_since(before)) return std::nullopt;
-            if (hit.type && types().is_class(*hit.type)) {
-              const EntityRec& target = w_->entities.rec(types().class_of(*hit.type));
-              if (target.templ != EntityId::none && target.name == name)
-                return TemplateArg{ast::TemplateArgKind::template_, *hit.type, ConstId::none, {}, target.templ};
+            if (has_error_since(before) || !hit.type || !types().is_class(*hit.type)) {
+              truncate_diags(before);
+              hidden = true;
+              return std::nullopt;
             }
+            const EntityRec& target = w_->entities.rec(types().class_of(*hit.type));
+            if (target.templ != EntityId::none && target.name == name) {
+              const auto type_before = diag_count();
+              auto type_hit = class_body_type(cls, cr && cr->defined ? *cr : ClassRec{}, name, at,
+                                              cls == current_class ? ClassBodyLookup::unqualified
+                                                                   : ClassBodyLookup::class_prefix,
+                                              /*type_only=*/false);
+              const bool type_ok = type_hit.found && type_hit.type && !has_error_since(type_before);
+              if (has_error_since(type_before)) truncate_diags(type_before);
+              return TemplateArg{ast::TemplateArgKind::template_, type_ok ? *type_hit.type : QualType{}, ConstId::none,
+                                 {}, target.templ};
+            }
+          }
+          if (cr && cr->defined && direct_member(cls, *cr, name)) {
+            stop = true;
+            if (!std::ranges::contains(cr->alias_templates, name, &NestedType::name)) hidden = true;
+            return std::nullopt;
           }
         }
         return std::nullopt;
       };
       for (EntityId cls = current_class; cls != EntityId::none && !stop; cls = enclosing_class(cls)) {
-        const auto before = diag_count();
         if (auto arg = check_class(cls)) return arg;
-        if (has_error_since(before)) return std::nullopt;
       }
       if (!stop) {
         EntityId last = outermost_class(current_class);
@@ -2937,18 +2965,18 @@ auto Sema::template_name_arg(std::optional<EntityId> ns, NameId name, std::optio
           for (const OuterBlock::Name& n : b->names)
             if (n.name == name) {
               stop = true;
+              if (n.kind != OuterBlock::Name::Kind::using_) hidden = true;
               break;
             }
           if (stop) break;
           last = EntityId::none;
           for (EntityId k = b->cls; k != EntityId::none && !stop; k = enclosing_class(k)) {
             last = k;
-            const auto before = diag_count();
             if (auto arg = check_class(k)) return arg;
-            if (has_error_since(before)) return std::nullopt;
           }
         }
       }
+      if (hidden) return std::nullopt;
     }
   }
   auto t = ns ? namespace_type_template(*ns, name) : type_template(name);

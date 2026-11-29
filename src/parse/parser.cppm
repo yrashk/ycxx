@@ -2034,7 +2034,9 @@ public:
       s = sema::Sema::global_scope();
       ++j;
     } else if (kind(j) == Tk::identifier && kind(j + 1) == Tk::coloncolon) {
-      const std::optional<u32> at = lookup == QualifierLookup::elaborated_enum ? std::optional{pos() + j} : std::nullopt;
+      const std::optional<u32> at = (lookup == QualifierLookup::elaborated_enum || check_injected_access)
+                                        ? std::optional{pos() + j}
+                                        : std::nullopt;
       bool ambiguous = false;
       s = s_->scope_named(name_of(tok(j)), at, ambiguous_namespace ? &ambiguous : nullptr,
                           lookup != QualifierLookup::namespace_specifier);
@@ -5433,6 +5435,14 @@ public:
             }
             return {r.id, begin, pos(), r.info};
           }
+          if (!t && s_->has_error_since(n)) {
+            if (accept(Tk::r_paren)) return {NodeId::none, begin, pos()};
+            if (is(Tk::identifier) && kind(1) == Tk::r_paren) {
+              bump();
+              bump();
+              return {NodeId::none, begin, pos()};
+            }
+          }
           s_->truncate_diags(n);
         }
         i_ = back;
@@ -6474,7 +6484,7 @@ public:
     std::optional<u32> ambiguous_namespace;
     const auto diags = s_->diag_count();
     auto s = nested_name(0, next, /*member_pointer=*/false, substituting_partial_arguments || address.has_value(),
-                         QualifierLookup::ordinary, /*check_injected_access=*/false, &type_qualifiers,
+                         QualifierLookup::ordinary, /*check_injected_access=*/true, &type_qualifiers,
                          /*failed_qualifier=*/nullptr, &committed_failure, &ambiguous_namespace);
     if (committed_failure) {
       for (u32 j = 0; j < *committed_failure; ++j) bump();

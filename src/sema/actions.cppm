@@ -891,9 +891,10 @@ public:
   // alias template ([temp.alias]).
   std::optional<ast::DeclSema> type_template(NameId name, std::optional<u32> at = std::nullopt) {
     if (auto block = block_type_template(name); block.found) return block.declaration;
+    bool injected_hidden = false;
     const auto before = diag_count();
-    if (injected_class_template(name, at) != EntityId::none) return class_template(name, at);
-    if (has_error_since(before)) return std::nullopt;
+    if (injected_class_template(name, at, &injected_hidden) != EntityId::none) return class_template(name, at);
+    if (has_error_since(before) || injected_hidden) return std::nullopt;
     bool found_member = false;
     if (auto m = own_member_alias_template(name, found_member); found_member) return m;
     if (auto c = class_template(name, at)) return c;
@@ -961,7 +962,7 @@ public:
   // share the name but are not found by lookup ([class.ctor]/1), so they do not hide it. The only
   // member that can, a non-static data member of a class without a user-declared constructor
   // ([class.mem.general]), makes `A < 2` a comparison.
-  EntityId injected_class_template(NameId name, std::optional<u32> at = std::nullopt);
+  EntityId injected_class_template(NameId name, std::optional<u32> at = std::nullopt, bool* hidden = nullptr);
 
   // The template of kind `kind` unqualified lookup finds for `name`, with the default arguments of
   // every earlier declaration of it ([temp.param]/12).
