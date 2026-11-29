@@ -989,10 +989,15 @@ auto Sema::deduce_placeholder(QualType t, Ex e, u32 at_, QualType* replaced) -> 
     if (replaced) *replaced = builtin(Builtin::dependent);
     return builtin(Builtin::dependent);
   }
+  const bool was_parenthesized = is_parenthesized(e);
   // An explicit template-id can select a single specialization without a target type
   // ([over.over], [temp.deduct.funcaddr]). Keep other overload sets for the diagnostic below.
-  if (auto set = address_set(e); set && !is_bound_member(set->name) && explicit_args_.contains(std::to_underlying(set->name.id))) {
-    e = resolve_address(e, *set, std::nullopt, at_);
+  if (auto set = address_set(e); set && explicit_args_.contains(std::to_underlying(set->name.id))) {
+    if (is_bound_member(set->name)) {
+      e = resolve_decltype_operand(e, at_);
+    } else {
+      e = resolve_address(e, *set, std::nullopt, at_);
+    }
     if (!e.ok()) return std::nullopt;
   }
   // An overload set of functions, none a template: trial deduction from each member whose
@@ -1000,16 +1005,21 @@ auto Sema::deduce_placeholder(QualType t, Ex e, u32 at_, QualType* replaced) -> 
   // Members that differ only in their trailing requires-clauses can (#1417).
   std::optional<QualType> overload_argument;
   if (auto set = address_set(e); set && types().kind(t) == TypeKind::placeholder && !set->decls->empty()) {
-    bool templates_in_set = false, disagree = false;
-    for (const ast::DeclSema& d : *set->decls) {
-      if (d.flags & decl_flag::template_) templates_in_set = true;
-      if (templates_in_set || !constraints_satisfied(d) || types().has_placeholder(types().rec(d.type).inner)) continue;
-      const QualType ft = types().canonical(d.type);
-      if (overload_argument && *overload_argument != ft) disagree = true;
-      overload_argument = ft;
+    if (types().rec(t).decltype_auto) {
+      e = resolve_decltype_operand(e, at_);
+      if (!e.ok()) return std::nullopt;
+    } else {
+      bool templates_in_set = false, disagree = false;
+      for (const ast::DeclSema& d : *set->decls) {
+        if (d.flags & decl_flag::template_) templates_in_set = true;
+        if (templates_in_set || !constraints_satisfied(d) || types().has_placeholder(types().rec(d.type).inner)) continue;
+        const QualType ft = types().canonical(d.type);
+        if (overload_argument && *overload_argument != ft) disagree = true;
+        overload_argument = ft;
+      }
+      if (templates_in_set || disagree) overload_argument.reset();
+      if (overload_argument && set->address) overload_argument = types().pointer(*overload_argument);
     }
-    if (templates_in_set || disagree) overload_argument.reset();
-    if (overload_argument && set->address) overload_argument = types().pointer(*overload_argument);
   }
   if (overload_argument) {
     Templates tm = templates();
@@ -1040,7 +1050,7 @@ auto Sema::deduce_placeholder(QualType t, Ex e, u32 at_, QualType* replaced) -> 
       return std::nullopt;
     }
     // `decltype(auto) x = (y);`: the parenthesized expression's ([dcl.type.auto.deduct]/5).
-    QualType r = decltype_of(e, as<ast::Paren>(e).has_value());
+    QualType r = decltype_of(e, was_parenthesized);
     if (replaced) *replaced = r;
     return r;
   }
@@ -1820,6 +1830,10 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
   }
   case comma:
     // [expr.comma]: the left operand is discarded. Only the right produces the result.
+    l = resolve_decltype_operand(l, l.begin);
+    if (!l.ok()) return {NodeId::none, begin, end};
+    r = resolve_decltype_operand(r, r.begin);
+    if (!r.ok()) return {NodeId::none, begin, end};
     if (!l.glvalue() && (!require_concrete_call_result(l.type(), l.begin) || !check_destructor_access(l.type(), l.begin)))
       return {NodeId::none, begin, end};
     return ordered(ast::OrderedOp::comma, discard_gcc_reinterpretation(l), r, r.info);
@@ -2441,6 +2455,9 @@ auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_paramete
   };
   const bool throws_then = throws(t);
   const bool throws_else = throws(f);
+  if (!throws_then) t = resolve_decltype_operand(t, q_at);
+  if (!throws_else) f = resolve_decltype_operand(f, q_at);
+  if (!t.ok() || !f.ok()) return {NodeId::none, begin, end};
   // [expr.cond]/2: a throw arm leaves the other arm's type and value category intact.
   if (throws_then || throws_else) {
     Ex c = to_bool(cond, cond.begin);
