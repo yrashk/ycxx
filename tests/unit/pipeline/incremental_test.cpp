@@ -832,7 +832,7 @@ int main() {
 
   for (const std::string source : {
            "struct S { union { int variant; } member; }; int get(S* s) { return s->variant; }",
-           "struct S { union { int variant; }; };",
+           "struct S { union { int f(); int variant; }; };",  // [class.union.anon]/1: no functions
            "class S { union { int variant; } member; }; int get(S* s) { return s->member.variant; }",
            "struct S { union { int& variant; } member; };",
            "struct S { union { int f() { return 0; } int variant; } member; };"}) {
