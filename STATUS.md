@@ -3567,6 +3567,10 @@ first; a dependent base is not searched. Redeclaring a hidden parameter's name i
 ([temp.local]/6, `Sema::declared_template_param`).
 - Tests: `tests/own/temp-local/` (one run test, two reject tests).
 - The same rule applies through enclosing classes of an in-class member-class definition (#1187).
+- A non-static member found this way takes the implicit `(*this).` ([class.mfct.non.static]/2):
+  `Sema::class_member` takes a nondependent base of the dependent current class through
+  `base_path`, since `base_depth` answers 0 for a dependent type (#1793). Tests:
+  `tests/own/inherit/template-nondependent-base-members.{run,reject}.cpp`.
 
 ## The injected-class-name as a template-name (#1567, #1177)
 
