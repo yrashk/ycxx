@@ -989,6 +989,7 @@ auto Sema::deduce_placeholder(QualType t, Ex e, u32 at_, QualType* replaced) -> 
     if (replaced) *replaced = builtin(Builtin::dependent);
     return builtin(Builtin::dependent);
   }
+  const bool was_parenthesized = is_parenthesized(e);
   // An explicit template-id can select a single specialization without a target type
   // ([over.over], [temp.deduct.funcaddr]). Keep other overload sets for the diagnostic below.
   if (auto set = address_set(e); set && !is_bound_member(set->name) && explicit_args_.contains(std::to_underlying(set->name.id))) {
@@ -1040,7 +1041,7 @@ auto Sema::deduce_placeholder(QualType t, Ex e, u32 at_, QualType* replaced) -> 
       return std::nullopt;
     }
     // `decltype(auto) x = (y);`: the parenthesized expression's ([dcl.type.auto.deduct]/5).
-    QualType r = decltype_of(e, as<ast::Paren>(e).has_value());
+    QualType r = decltype_of(e, was_parenthesized);
     if (replaced) *replaced = r;
     return r;
   }

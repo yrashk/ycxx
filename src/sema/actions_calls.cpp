@@ -2600,7 +2600,7 @@ auto Sema::append_pretty_type(std::string& text, QualType t) -> bool {
   return true;
 }
 
-auto Sema::address_matches(const AddressSet& set, std::optional<QualType> fn) -> std::vector<AddressMatch> {
+auto Sema::address_matches(const AddressSet& set, std::optional<QualType> fn, bool tie_break) -> std::vector<AddressMatch> {
   const auto ex = explicit_args_.find(std::to_underlying(set.name.id));
   const bool explicit_id = ex != explicit_args_.end();
   const std::span<const TemplateArg> args = explicit_id ? std::span<const TemplateArg>(ex->second) : std::span<const TemplateArg>();
@@ -2635,6 +2635,7 @@ auto Sema::address_matches(const AddressSet& set, std::optional<QualType> fn) ->
     if (ft && (matches_target(*ft) || (target && types().rec(*target).fn_noexcept && matches_target(with_noexcept(*ft)))))
       found.push_back({f, *ft, &d});
   }
+  if (!tie_break) return found;
   auto better = [&](const AddressMatch& a, const AddressMatch& b) {
     const bool at = (a.decl->flags & decl_flag::template_) != 0;
     const bool bt = (b.decl->flags & decl_flag::template_) != 0;
@@ -2654,9 +2655,9 @@ auto Sema::address_matches(const AddressSet& set, std::optional<QualType> fn) ->
   return remaining;
 }
 
-auto Sema::resolve_address(Ex e, const AddressSet& set, std::optional<QualType> fn, u32 at_) -> Ex {
-  auto found = address_matches(set, fn);
-  NameId name = w_->entities.rec(set.decls->front().entity).name;
+auto Sema::resolve_address(Ex e, const AddressSet& set, std::optional<QualType> fn, u32 at_, bool tie_break) -> Ex {
+  auto found = address_matches(set, fn, tie_break);
+  NameId name = set.decls->empty() ? no_name() : w_->entities.rec(set.decls->front().entity).name;
   Ex fail{NodeId::none, e.begin, e.end};
   if (found.empty()) {
     if (fn) diag(at_, Diag::overload_address_none, name, *fn);
@@ -2690,8 +2691,9 @@ auto Sema::resolve_address(Ex e, const AddressSet& set, std::optional<QualType> 
     diag(set.name.begin, Diag::deleted_function, name);
     return fail;
   }
-  // Taking a specialization's address demands its definition ([temp.inst]).
-  if (match.decl->flags & decl_flag::template_)
+  // Taking a specialization's address in a potentially-evaluated expression demands its
+  // definition ([temp.inst]/4, [basic.def.odr]).
+  if (!unevaluated && (match.decl->flags & decl_flag::template_))
     demands.push_back({match.entity, ast::Loc{item_, loc_base_ + set.name.begin}});
   const bool immediate = (match.decl->flags & decl_flag::consteval_) != 0 ||
       (!unevaluated && (match.decl->flags & (decl_flag::template_ | decl_flag::constexpr_)) ==
@@ -2702,6 +2704,48 @@ auto Sema::resolve_address(Ex e, const AddressSet& set, std::optional<QualType> 
   if (!set.address) return {r.id, e.begin, e.end, r.info};
   ExprInfo pi{types().pointer(match.type), ValueCategory::prvalue, 0};
   return node(ast::Unary{pi, ast::UnaryOp::address_of, at(r, e.begin)}, e.begin, e.end, pi);
+}
+
+auto Sema::resolve_decltype_operand(Ex e, u32 at_) -> Ex {
+  if (!e.ok() || dependent(e)) return e;
+  if (auto set = address_set(e)) {
+    const bool explicit_id = explicit_args_.contains(std::to_underlying(set->name.id));
+    if (!explicit_id) {
+      NameId name = no_name();
+      if (!set->decls->empty()) name = w_->entities.rec(set->decls->front().entity).name;
+      else if (auto it = bound_.find(std::to_underlying(set->name.id)); it != bound_.end() && !it->second.cands.empty())
+        name = w_->entities.rec(it->second.cands.front()->entity).name;
+      diag(at_, Diag::overload_address, name);
+      return {NodeId::none, e.begin, e.end};
+    }
+    if (auto it = bound_.find(std::to_underlying(set->name.id)); it != bound_.end()) {
+      std::vector<ast::DeclSema> non_statics;
+      for (const MemberDeclRec* member : it->second.cands)
+        if (member->is_template && !member->is_static)
+          if (auto d = q_->template_decl(member->entity)) non_statics.push_back(*d);
+      if (!non_statics.empty()) {
+        AddressSet ns_set{set->name, set->address, &non_statics};
+        auto ns_matches = address_matches(ns_set, std::nullopt, /*tie_break=*/false);
+        if (!ns_matches.empty()) {
+          auto st_matches = address_matches(*set, std::nullopt, /*tie_break=*/false);
+          const NameId name = w_->entities.rec(it->second.cands.front()->entity).name;
+          if (!st_matches.empty() || ns_matches.size() > 1) {
+            diag(at_, Diag::overload_address_ambiguous, name);
+            return {NodeId::none, e.begin, e.end};
+          }
+          if (set->address) diag(at_, Diag::member_pointer_values);
+          else diag(at_, Diag::bound_member_not_called, name);
+          return {NodeId::none, e.begin, e.end};
+        }
+      }
+    }
+    return resolve_address(e, *set, std::nullopt, at_, /*tie_break=*/false);
+  }
+  if (is_bound_member(e)) {
+    diag(at_, Diag::bound_member_not_called, w_->entities.rec(as<ast::Member>(e)->member).name);
+    return {NodeId::none, e.begin, e.end};
+  }
+  return e;
 }
 
 auto Sema::rvalue(Ex e) -> Ex {

@@ -558,7 +558,7 @@ public:
     angle_ = saved;
     bool closed = expect(Tk::r_paren);
     if (!e.ok() || !closed) return std::nullopt;
-    const bool parenthesized = s_->as<ast::Paren>(e).has_value();
+    const bool parenthesized = s_->is_parenthesized(e);
     if (!written_function_parameters_.empty()) {
       const auto reference = written_atom(e);
       if (s_->ins().values.is<ast::VDepFnParam>(reference)) {
@@ -568,7 +568,14 @@ public:
         written_decltypes_.insert_or_assign(at, spelling);
       }
     }
-    if (s_->dependent(e)) ++deferred_argument_checks_;
+    if (s_->dependent(e)) {
+      ++deferred_argument_checks_;
+    } else {
+      ++s_->unevaluated;
+      e = s_->resolve_decltype_operand(e, at);
+      --s_->unevaluated;
+      if (!e.ok()) return std::nullopt;
+    }
     return s_->decltype_of(e, parenthesized);
   }
 
@@ -4481,11 +4488,18 @@ public:
               if (captured) written.result_constraint = written_concept(*c, result_args);
             }
             if (!dep && e.ok()) {
-              args.insert(args.begin(), s_->templates().type_arg(s_->decltype_of(e, true)));
-              auto nf = s_->concept_constraint(*c, args, at);
-              auto sat = nf ? s_->questions().satisfied(*nf) : std::optional<bool>(false);
-              if (!sat) dependent = true;
-              else if (!*sat) failed = true;
+              ++s_->unevaluated;
+              e = s_->resolve_decltype_operand(e, at);
+              --s_->unevaluated;
+              if (!e.ok()) {
+                failed = true;
+              } else {
+                args.insert(args.begin(), s_->templates().type_arg(s_->decltype_of(e, true)));
+                auto nf = s_->concept_constraint(*c, args, at);
+                auto sat = nf ? s_->questions().satisfied(*nf) : std::optional<bool>(false);
+                if (!sat) dependent = true;
+                else if (!*sat) failed = true;
+              }
             }
           } else {
             s_->diag(at, Diag::not_a_concept, is(Tk::identifier) ? name_of(tok()) : s_->no_name());
@@ -4502,6 +4516,7 @@ public:
       } else {  // a simple-requirement
         ++s_->unevaluated;
         Ex e = expression();
+        if (e.ok() && !s_->dependent(e)) e = s_->resolve_decltype_operand(e, e.begin);
         --s_->unevaluated;
         failed = !e.ok();
         if (captured) written.operand = written_atom(e);

@@ -6096,18 +6096,29 @@ public:
             expression_info(cast->operand.id, /*draft=*/true)};
   }
 
+  bool is_parenthesized(Ex e) const {
+    return as<ast::Paren>(e).has_value() || parenthesized_overloads_.contains(std::to_underlying(e.id));
+  }
+
   Ex paren(Ex e, u32 begin, u32 end) {
     if (!e.ok()) return {NodeId::none, begin, end};
     // A parenthesized member function name is that name ([expr.prim.paren]): only a call may follow.
-    if (is_bound_member(e)) return {e.id, begin, end, e.info};
+    if (is_bound_member(e)) {
+      parenthesized_overloads_.insert(std::to_underlying(e.id));
+      return {e.id, begin, end, e.info};
+    }
     // So is a parenthesized overload set, which only a call or an address may follow; it gets no
     // argument-dependent lookup ([basic.lookup.argdep]/1).
     if (types().is(e.type(), Builtin::overload_set)) {
-      Ex r = node(ast::DeclRef{e.info, as<ast::DeclRef>(e)->entity}, begin, end, e.info);
-      overloads_[std::to_underlying(r.id)] = overloads_.at(std::to_underlying(e.id));
-      if (auto ex = explicit_args_.find(std::to_underlying(e.id)); ex != explicit_args_.end())
-        explicit_args_[std::to_underlying(r.id)] = ex->second;
-      return r;
+      if (auto ref = as<ast::DeclRef>(e)) {
+        Ex r = node(ast::DeclRef{e.info, ref->entity}, begin, end, e.info);
+        if (auto it = overloads_.find(std::to_underlying(e.id)); it != overloads_.end())
+          overloads_[std::to_underlying(r.id)] = it->second;
+        if (auto ex = explicit_args_.find(std::to_underlying(e.id)); ex != explicit_args_.end())
+          explicit_args_[std::to_underlying(r.id)] = ex->second;
+        parenthesized_overloads_.insert(std::to_underlying(r.id));
+        return r;
+      }
     }
     return node(ast::Paren{e.info, at(e, begin)}, begin, end, e.info);
   }
@@ -6222,7 +6233,7 @@ public:
     const ast::DeclSema* decl;
   };
   // The functions selected by type, constraints and partial ordering ([over.over]).
-  std::vector<AddressMatch> address_matches(const AddressSet& set, std::optional<QualType> fn);
+  std::vector<AddressMatch> address_matches(const AddressSet& set, std::optional<QualType> fn, bool tie_break = true);
 
   Ex overload_address(Ex e, QualType to, u32 at_) {
     auto set = address_set(e);
@@ -6232,7 +6243,8 @@ public:
     return resolve_address(e, *set, fn, at_);
   }
 
-  Ex resolve_address(Ex e, const AddressSet& set, std::optional<QualType> fn, u32 at_);
+  Ex resolve_address(Ex e, const AddressSet& set, std::optional<QualType> fn, u32 at_, bool tie_break = true);
+  Ex resolve_decltype_operand(Ex e, u32 at_);
 
   // The conversions every operand that needs a prvalue gets ([basic.lval], [conv.lval],
   // [conv.array], [conv.func]).
@@ -7906,6 +7918,7 @@ private:
   std::map<u32, std::unique_ptr<Braced>> braced_args_;  // by placeholder node: a braced list argument
   std::map<u32, QualType> declared_types_;  // by DeclRef node: the declared type of what it names
   std::map<u32, std::vector<ast::DeclSema>> overloads_;  // by draft overload-set DeclRef
+  std::set<u32> parenthesized_overloads_;  // draft overload-set / bound-member nodes wrapped in `(...)`
   std::map<u32, std::vector<TemplateArg>> explicit_args_;  // by draft overload-set DeclRef
   std::map<u32, std::vector<ast::DeclSema>> unqualified_;  // by draft DeclRef named by an unqualified-id
   std::vector<std::vector<std::pair<NameId, u32>>> scopes_;
