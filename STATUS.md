@@ -3434,7 +3434,19 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   local to the unit (a closure type included).
 - **Friend function templates** defined in a class or class template
   (`template <class T> friend R f(…) {…}`) are function templates of the namespace that only ADL
-  finds; a class template's specialization binds its own arguments for theirs (#259).
+  finds; a class template's specialization binds its own arguments for theirs (#259). A deleted
+  friend operator, a template or not, of a class template is a hidden friend that is an error to
+  select ([dcl.fct.def.delete], #1181).
+- **Friend function template declarations** (`template <class U> friend R f(…);`,
+  `friend_function_template` in parse.cppm, [temp.friend]/1, #1179), in a namespace-scope class or
+  a class template's specialization: the function template of the innermost enclosing namespace
+  keyed by its head, signature and clause tokens at depth 0 (`Parser::clause_depth_base`), which its
+  namespace declaration, before or after the class, names too. `ClassRec::befriends` grants access
+  to each of its specializations. ADL finds it through the class before the namespace declares it
+  (`befriended_templates_`, the first specialization's declaration). The class template's own
+  definition declares nothing. A head default argument is an error ([temp.param]/12); `inline`, a
+  head type-constraint in a class template, and qualified or template-id friends are not
+  supported yet ([#1765](https://github.com/yrashk/ycxx/issues/1765)).
 - **Friend class templates** (`template <class U> friend class X;`, `friend_class_template` in
   parse.cppm, [temp.friend]/1, #259), in a class or a class template: `ClassRec::friends` holds
   the class template's entity, and `ClassRec::befriends` grants access to each of its
@@ -3460,9 +3472,7 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   chooses. Protected is checked as private until base classes exist.
 - C-linkage friend definitions, defaults on friend declarations, non-defining friend functions in
   class templates, private member operator wording, and elaborated types in member parameters
-  remain under [#259](https://github.com/yrashk/ycxx/issues/259). Non-defining
-  friend function templates are [#1179](https://github.com/yrashk/ycxx/issues/1179)
-  and deleted friends of class templates and friend function templates [#1181](https://github.com/yrashk/ycxx/issues/1181).
+  remain under [#259](https://github.com/yrashk/ycxx/issues/259).
   Both targets coalesce these inline friend definitions across objects (#422, [#124](https://github.com/yrashk/ycxx/issues/124)).
 - Both ELF and Mach-O coalesce eligible nonthrowing, nonvirtual in-class destructor definitions
   and implicitly defined destructors, including those of class-template specializations. A

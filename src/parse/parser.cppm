@@ -3868,6 +3868,17 @@ public:
 
   // The fingerprint of a clause's tokens with each template parameter as its position: equal for
   // equivalent clauses of redeclarations ([temp.over.link]/5, as tokens, not as expressions).
+  // A parameter at `clause_depth_base` or deeper counts from it: a friend template's clause in a
+  // class template, as the namespace's declaration of the template has it.
+  u16 clause_depth_base = 0;
+  struct ClauseDepthScope {
+    Parser& p;
+    u16 saved;
+    ClauseDepthScope(Parser& parser, u16 base) : p(parser), saved(std::exchange(parser.clause_depth_base, base)) {}
+    ClauseDepthScope(const ClauseDepthScope&) = delete;
+    ClauseDepthScope& operator=(const ClauseDepthScope&) = delete;
+    ~ClauseDepthScope() { p.clause_depth_base = saved; }
+  };
   sema::Fp128 clause_fp(u32 begin, u32 end) {
     sema::Fp128 f = ast::seed("ycxx.parse.clause");
     for (u32 j = begin_ + begin; j < begin_ + end; ++j) {
@@ -3875,7 +3886,9 @@ public:
       if (t.kind == Tk::identifier) {
         NameId n = name_of(t);
         if (const ast::TemplateParamSema* p = s_->template_param(n)) {
-          f = ast::mix(ast::mix(ast::mix(f, u64(0xA11)), u64(p->depth)), u64(p->index));
+          const bool outer = p->depth < clause_depth_base;
+          f = ast::mix(ast::mix(ast::mix(f, u64(outer ? 0xA12 : 0xA11)), u64(outer ? p->depth : p->depth - clause_depth_base)),
+                       u64(p->index));
           continue;
         }
       }

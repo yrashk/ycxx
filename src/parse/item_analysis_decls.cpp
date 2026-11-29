@@ -3310,11 +3310,25 @@ auto ItemAnalysis::friend_declaration() -> void {
   // [temp.friend]: in a class template, a friend function definition defines a function for
   // each specialization (`templated_friend`); its other friends are not supported yet (#259).
   const bool templated = !p_->enclosing_heads(k_).empty() || inst_;
-  // `template <…> friend R f(…) {…}`: a friend function template the class defines.
+  // `template <…> friend R f(…) {…}`: a friend function template the class defines;
+  // `template <…> friend R f(…);`: one of the namespace's that the class befriends.
   bool friend_template = false;
-  if (ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less && definition && !friend_at &&
+  std::optional<Parser::ClauseDepthScope> clause_depth;
+  if (ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less && !friend_at &&
       (p_->namespace_class_friend(k_) || p_->namespace_class_template_friend(k_))) {
-    if (!ps_.template_head(u16(p_->enclosing_heads(k_).size()))) return bad();
+    const u32 head_at = ps_.pos();
+    const u16 depth = u16(p_->enclosing_heads(k_).size());
+    if (!ps_.template_head(depth)) return bad();
+    // A declaration of the namespace's template: its clauses as that template's ([temp.over.link]/6).
+    if (!definition) clause_depth.emplace(ps_, depth);
+    head_requires_clause();
+    if (!definition && ps_.is(Tk::kw_friend) && (ps_.kind(1) == Tk::kw_class || ps_.kind(1) == Tk::kw_struct))
+      return friend_class_template_rest(head_at);
+    // [temp.param]/12: only a friend template's definition gives a default template argument.
+    if (!definition && std::ranges::any_of(s_.template_scopes.back(), &ast::TemplateParamSema::has_default)) {
+      s_.diag(head_at, Diag::friend_function_template_default);
+      return bad();
+    }
     // [temp.local]/6: its parameters do not take the class template's names.
     for (std::size_t h = 0; h + 1 < s_.template_scopes.size(); ++h)
       for (const ast::TemplateParamSema& outer : s_.template_scopes[h])
@@ -3323,7 +3337,6 @@ auto ItemAnalysis::friend_declaration() -> void {
             s_.diag(0, Diag::redeclared_local, own.name);
             return bad();
           }
-    head_requires_clause();
     friend_template = true;
   }
   if (ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less && !definition && !friend_at) return friend_class_template();
@@ -3372,8 +3385,8 @@ auto ItemAnalysis::friend_declaration() -> void {
     decls_.push_back(sem);
     return;
   }
-  if (templated && !definition) {
-    s_.diag(*friend_at, Diag::not_supported, Tk::kw_friend);  // a friend function of a template (#1179)
+  if (templated && !definition && !friend_template) {
+    s_.diag(*friend_at, Diag::not_supported, Tk::kw_friend);  // a friend function of a template (#259)
     return bad();
   }
   parse::Declarator d = ps_.declarator(spec.type, false);
@@ -3383,7 +3396,7 @@ auto ItemAnalysis::friend_declaration() -> void {
   // ([temp.constr.decl]/3); a non-template friend's, in a class template, is read as a member's
   // is, so each specialization's has its arguments substituted ([temp.friend]/9). A friend that
   // is not templated cannot have one ([dcl.decl.general]/4).
-  if (definition && types.is_function(d.type) && ps_.is(Tk::kw_requires)) {
+  if ((definition || friend_template) && types.is_function(d.type) && ps_.is(Tk::kw_requires)) {
     if (friend_template) {
       trailing_requires_clause(d.params);
     } else if (!member_requires_clause(d.params, std::nullopt, p_->items().items[it_->parent].template_depth != 0)) {
@@ -3409,7 +3422,7 @@ auto ItemAnalysis::friend_declaration() -> void {
   const bool ordinary = (definition || !c_context) && !d.qualified && !d.template_args &&
                         (p_->namespace_class_friend(k_) || templated) &&
                         (name_token == Tk::identifier || operator_function);
-  const bool deleted_operator = operator_function && !templated && !friend_template && deleted_body();  // templates: #1181
+  const bool deleted_operator = operator_function && deleted_body();
   // [class.compare.default]: `friend bool operator==(C, C) = default;`, and `<=>` likewise.
   const bool defaulted_comparison = definition && name_token == Tk::kw_operator &&
                                     (name == "operator==" || name == "operator<=>") && p_->defaulted_body(k_);
@@ -3418,6 +3431,11 @@ auto ItemAnalysis::friend_declaration() -> void {
                       (p_->region().tokens[it_->body_begin].kind != Tk::l_brace && !deleted_operator &&
                        !defaulted_comparison)
                   : !ps_.is(Tk::semi))) {
+    s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
+    return bad();
+  }
+  // A qualified friend template, or one named by a template-id, is not supported yet (#1765).
+  if (friend_template && !definition && !ordinary) {
     s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
     return bad();
   }
@@ -3445,6 +3463,7 @@ auto ItemAnalysis::friend_declaration() -> void {
       s_.diag(*friend_at, Diag::not_supported, Tk::kw_friend);
       return bad();
     }
+    if (friend_template && !definition) return friend_function_template(spec, d);
     if (templated || friend_template) return templated_friend(spec, d, friend_template);
     if (!declare(spec, std::move(d), LangLinkage::cxx, false, definition, /*ordinary_friend=*/true)) return bad();
     p_->ordinary_friend_items_.insert(k_);
@@ -3502,6 +3521,10 @@ auto ItemAnalysis::friend_class_template() -> void {
   const u32 at = ps_.pos();
   if (!ps_.template_head(u16(p_->enclosing_heads(k_).size()))) return bad();
   head_requires_clause();
+  friend_class_template_rest(at);
+}
+
+auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
   const auto unsupported = [&] {
     s_.diag(at, Diag::not_supported, Tk::kw_friend);
     return bad();

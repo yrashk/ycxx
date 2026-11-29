@@ -1699,6 +1699,9 @@ public:
     EntityId spec;
   };
   std::map<u32, MemberOf> member_patterns_;
+  // The specialization whose declaration of a friend function template it does not define
+  // (`friend_function_template`) argument-dependent lookup reads, by entity: the first's.
+  std::map<u32, MemberOf> befriended_templates_;
   std::map<EntityId, std::vector<sema::BaseRec>> instantiating_bases_;  // the direct bases of each specialization whose members are being analysed
   std::optional<u32> out_of_class_definition(EntityId spec, MemberOf of);
   // A class template specialization's record of its member item `m`, analysed already.
@@ -2170,6 +2173,7 @@ private:
   bool running(u32 k) const { return std::ranges::find(running_, k) != running_.end(); }
   std::set<u32> ordinary_friend_items_;  // the source item of each supported unqualified friend
   std::set<u32> templated_friend_items_;  // the item of each friend function a class template defines
+  std::set<u32> befriended_template_items_;  // the item of each friend function template a class declares only
   std::set<EntityId> unapplied_declaration_attributes_;
   bool friend_body_ready(u32 definition) const {
     if (!ordinary_friend_items_.contains(definition)) return true;
@@ -4543,8 +4547,9 @@ private:
   // not make visible ([dcl.meaning.general]/2.3): a later declaration of the template there names
   // it. Qualified, `N::X` is a class template N declared earlier.
   // The template-heads must agree ([temp.over.link]/6); their constraints are not compared yet
-  // (#1182). Friend function templates without a definition are not supported yet (#1179).
+  // (#1182). `friend_class_template_rest` is the declaration after its head, at `at`.
   void friend_class_template();
+  void friend_class_template_rest(u32 at);
 
   // The paired binders in a namespace template and its friend declaration. A friend inside a
   // class template has an extra enclosing head whose parameters cannot match the namespace
@@ -4626,6 +4631,14 @@ private:
   // A friend function template (`own_head`) is the same, a function template of the namespace
   // whose specializations are instantiated from this item.
   void templated_friend(const DeclSpec& spec, const parse::Declarator& d, bool own_head);
+  // `template <…> friend R f(…);` ([temp.friend]/1), in a class or a class template's
+  // specialization: the function template f of the innermost enclosing namespace whose head and
+  // signature these are ([temp.over.link]), with the head at depth 0 as that namespace's
+  // declaration of it has it, so both name one entity ([dcl.meaning.general]/2.3). Every
+  // specialization of f is a friend ([class.friend]/2). The declaration does not make f visible
+  // to ordinary lookup ([namespace.memdef]/3). A class template's definition declares nothing:
+  // each specialization declares its own.
+  void friend_function_template(const DeclSpec& spec, const parse::Declarator& d);
 
   // A typedef-name or alias-declaration that is a member of class `c` ([class.mem],
   // [dcl.typedef]): a type of the class's scope, `C::name` outside it.
@@ -5238,6 +5251,13 @@ std::optional<Parser::LocalClass> Program::define_local_class(u32 owner, u32 ind
 // ([temp.friend]), else its own.
 std::optional<ast::DeclSema> Program::friend_decl(const ast::MemberRec& f) {
   if (member_patterns_.contains(std::to_underlying(f.entity))) return class_friend(f.entity);
+  if (const auto b = befriended_templates_.find(std::to_underlying(f.entity)); b != befriended_templates_.end()) {
+    if (const auto cell = class_member_cells_.find(std::pair(b->second.item, std::to_underlying(b->second.spec)));
+        cell != class_member_cells_.end())
+      for (const ast::DeclSema& d : w_->ins.seqs.elements(cell->second.value.decls))
+        if (d.entity == f.entity && (d.flags & sema::decl_flag::friend_)) return d;
+    return std::nullopt;
+  }
   return decl_sema(f.decl);
 }
 
@@ -5320,7 +5340,7 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
       // A friend declaration names a function or class that is not a member ([class.friend]/1).
       if (d.flags & sema::decl_flag::friend_) {
         if (std::ranges::find(out.friends, d.entity) == out.friends.end()) out.friends.push_back(d.entity);
-        if (ordinary_friend_items_.contains(m) || templated_friend_items_.contains(m))
+        if (ordinary_friend_items_.contains(m) || templated_friend_items_.contains(m) || befriended_template_items_.contains(m))
           out.adl_friends.push_back({{id(m), ast::make_decl_ord(ast::DeclClass::syntactic, i)}, d.entity, ast::Access::none});
         continue;
       }
@@ -9037,6 +9057,10 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
   // ([temp.inst]/4); the first specialization to define it does.
   for (const ast::MemberRec& f : c.adl_friends) {
     const u32 m = index(f.decl.item);
+    if (befriended_template_items_.contains(m)) {
+      befriended_templates_.emplace(std::to_underlying(f.entity), MemberOf{m, spec});
+      continue;
+    }
     auto [prior, fresh] = member_patterns_.emplace(std::to_underlying(f.entity), MemberOf{m, spec});
     // Two specializations that define one function redefine it ([basic.def.odr]/1, [temp.inst]/3).
     if (!fresh && prior->second.spec != spec) {
