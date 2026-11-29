@@ -2259,6 +2259,7 @@ auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& 
     }
     u32 deferred = ps_.deferred_argument_checks();
     DeclSpec spec;
+    s_.begin_pattern();
     {
       AtItem::RestoreTypeTraitPattern restore{q_};
       q_.retain_type_trait_pattern = template_pattern;
@@ -2266,22 +2267,38 @@ auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& 
       spec = ps_.decl_specifiers();
       ps_.class_template_base = false;
     }
+    const u32 pattern_end = ps_.pos();
+    const u32 ellipsis_at = ps_.pos();
+    const bool is_expansion = spec.ok && spec.has_type && ps_.accept(Tk::ellipsis);
+    std::vector<sema::PackRef> packs = s_.end_pattern(is_expansion, at, ellipsis_at, /*record=*/false);
     if (!spec.ok) return false;
+    if (is_expansion && packs.empty()) {
+      s_.diag(ellipsis_at, Diag::expansion_without_pack);
+      return false;
+    }
+    if (!is_expansion && !packs.empty()) {
+      s_.diag(at, Diag::unexpanded_pack, s_.pack_name(packs[0]));
+      return false;
+    }
     if (template_pattern) {
-      if (!spec.has_type || ps_.is(Tk::ellipsis) || s_.names_pack(spec.type)) {
-        s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());  // base packs (#1645)
+      if (!spec.has_type) {
+        s_.diag(pattern_end, Diag::not_supported, ps_.kind());
         return false;
       }
-      Tk last = p_->region().tokens[it_->begin + ps_.pos() - 1].kind;
+      Tk last = p_->region().tokens[it_->begin + pattern_end - 1].kind;
       if (last == Tk::kw_const || last == Tk::kw_volatile || spec.elaborated || spec.is_static || spec.is_extern ||
           spec.is_inline || spec.is_constexpr || spec.is_consteval || spec.is_constinit || spec.is_typedef) {
-        s_.diag(ps_.pos() - 1, Diag::not_supported, last);
+        s_.diag(pattern_end - 1, Diag::not_supported, last);
         return false;
       }
       spec.type = sema::Types::unqualified(types.canonical(spec.type));
-      pattern.push_back({{spec.type, access, u8(virtual_base), 0}, at, ps_.pos(), deferred != ps_.deferred_argument_checks()});
-      // A dependent base is checked when it is substituted (`Program::instantiate_base`).
-      if (types.is_dependent(spec.type)) continue;
+      pattern.push_back({{spec.type, access, u8(virtual_base), u8(is_expansion)},
+                         at,
+                         pattern_end,
+                         deferred != ps_.deferred_argument_checks(),
+                         std::move(packs)});
+      // A dependent or pack-expanded base is checked when it is substituted (`Program::instantiate_base`).
+      if (is_expansion || types.is_dependent(spec.type)) continue;
     }
     if (!types.is_class(spec.type)) {
       s_.diag(at, Diag::base_not_class, spec.type);
@@ -2304,7 +2321,7 @@ auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& 
       const Tk k = p_->region().tokens[it_->begin + token].kind;
       return k == Tk::kw_const || k == Tk::kw_volatile;
     };
-    if (written_cv(at) || written_cv(ps_.pos() - 1)) {
+    if (written_cv(at) || written_cv(pattern_end - 1)) {
       s_.diag(at, Diag::base_not_class, spec.type);
       return false;
     }

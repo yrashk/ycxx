@@ -432,10 +432,13 @@ void diagnostics() {
   check(a.ins.names.spelling(ast::NameId(ast::u32(ds[0].args[0].raw))) == "x", "the name is the argument");
   check(ds[1].id == sema::diag_id(sema::Diag::return_value_in_void), "return 1 in a void function");
   check(a.p->byte_offset(ds[0].at) == 22, "rendered to the byte offset of x");
-  // Beyond the subset: one diagnostic for the class (base packs are not supported yet, #1645),
+  // Beyond the subset: one diagnostic for the class (elaborated base-specifier not supported),
   // none for its members, and no crash while its declared names get placeholder records.
-  Analysed c("template <class... B> struct S : B... { int x; }; int y = 1;");
-  check(c.diags().size() == 1 && c.diags()[0].id == sema::diag_id(sema::Diag::not_supported), "base pack: one diagnostic");
+  Analysed c("template <class B> struct S : struct B { int x; }; int y = 1;");
+  check(c.diags().size() == 1 && c.diags()[0].id == sema::diag_id(sema::Diag::not_supported), "unsupported base: one diagnostic");
+  // Base-specifier pack expansion (#1645) succeeds with zero diagnostics.
+  Analysed bp("struct A { int a; }; struct B { int b; }; template <class... Bs> struct S : Bs... { int x; }; S<> s0; S<A, B> s2;");
+  check(bp.diags().empty(), "base pack: no diagnostics");
   // A struct's member missing its `;` is one diagnostic, in the member's item.
   Analysed d("struct S { int x }; int y = 1;");
   check(d.diags().size() == 1 && d.diags()[0].id == sema::diag_id(sema::Diag::expected_token), "struct: one diagnostic");
