@@ -1767,7 +1767,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const items::Item& it = items.items[k];
     // Items of the global namespace, and the members of its classes and their nested classes.
     bool member = it.parent != items::none && items.items[it.parent].kind == items::ItemKind::class_def &&
-                  (program.in_global_scope(it.parent) || program.named_nested_class(it.parent));
+                  (program.in_global_scope(it.parent) || program.nested_class_def(it.parent));
     if (!program.in_global_scope(k) && !member) continue;
     if (const auto* body = program.analysed_body(k)) record_class_template_spellings(body->template_type_spellings, k);
     // A class template member is not emitted from its pattern. A friend class declaration

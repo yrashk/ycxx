@@ -374,6 +374,14 @@ void unnamed_type_scopes() {
   check(n[members[0]].unnamed_type_ordinal == items::none && n[members[1]].unnamed_type_ordinal == 0 &&
             n[members[2]].unnamed_type_ordinal == 1 && n[members[3]].unnamed_type_ordinal == 2,
         "ordinal counting includes unnamed enums and anonymous unions and excludes typedef linkage names");
+
+  auto st = split("struct Base {}; struct Outer { enum { e }; struct { short lo, hi; } pair, copy; "
+                  "class { int priv; } hidden; struct : Base { int y; } derived; };");
+  const auto& sm = st.top(1).members;
+  check(st[sm[0]].unnamed_type_ordinal == 0 && st[sm[1]].unnamed_type_ordinal == 1 &&
+            st[sm[2]].unnamed_type_ordinal == 2 && st[sm[3]].unnamed_type_ordinal == 3 &&
+            names(st[sm[1]]) == v({"", "pair", "copy"}) && names(st[sm[3]]) == v({"", "derived"}),
+        "unnamed nested structs, classes, and derived structs share the lexical type ordinal counter");
 }
 
 void query() {

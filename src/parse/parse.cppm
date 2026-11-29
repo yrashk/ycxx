@@ -1818,17 +1818,21 @@ public:
   void complete_class_items(u32 k) {
     class_def(k);
     for (u32 m : items_->items[k].members)
-      if (named_nested_class(m) && class_entity(m) != EntityId::none) class_def(m);
+      if (nested_class_def(m) && class_entity(m) != EntityId::none) class_def(m);
     for (u32 m : items_->items[k].members) {
       if (items_->items[m].kind == ItemKind::function && items_->items[m].has_body()) analyze_body(m);
-      else if (named_nested_class(m) && class_entity(m) != EntityId::none) complete_class_items(m);
+      else if (nested_class_def(m) && class_entity(m) != EntityId::none) complete_class_items(m);
     }
+  }
+  // An in-class definition of a non-template member class, named or unnamed ([class.nest]).
+  bool nested_class_def(u32 k) const {
+    const items::Item& it = items_->items[k];
+    return it.kind == ItemKind::class_def && !it.template_depth && !it.specialization &&
+           it.parent != items::none && items_->items[it.parent].kind == ItemKind::class_def;
   }
   // An in-class definition of a named, non-template member class ([class.nest]).
   bool named_nested_class(u32 k) const {
-    const items::Item& it = items_->items[k];
-    return it.kind == ItemKind::class_def && it.unnamed_type_ordinal == items::none && !it.template_depth &&
-           !it.specialization && it.parent != items::none && items_->items[it.parent].kind == ItemKind::class_def;
+    return nested_class_def(k) && items_->items[k].unnamed_type_ordinal == items::none;
   }
   // What analysis reached, without analysing more (#170): an item's semantics and its body, if
   // analysed.
@@ -2975,6 +2979,7 @@ std::optional<NodeId> AtItem::replay_default_member(sema::Sema& caller, EntityId
   if (dmi->invalid) return NodeId::none;
   const u32 offset = dmi->begin - p_->items().items[dmi->item].begin;
   AtItem source(*p_, dmi->item, false);
+  source.own_class_complete = p_->items().items[dmi->item].kind == ItemKind::class_def;
   source.completing_class = entity.scope;
   source.initializer_source = *dmi;
   source.checking_default_member = checking_default_member;
@@ -4481,9 +4486,10 @@ private:
                                std::vector<sema::BaseRec>& bases, std::vector<ast::AnnotationSema>& annotations,
                                std::vector<ast::AnnotationSema>& leading_annotations, u32 at, bool td);
 
-  // An unnamed union with a declarator in a class ([class.pre], [class.mem.general]). The head
-  // occupies declaration slot 0, and the declarators that follow it belong to the enclosing class.
-  void unnamed_union_member();
+  // An unnamed nested class or union with a declarator (or an anonymous union) in a class
+  // ([class.pre], [class.mem.general], [class.union.anon]). The head occupies declaration slot 0,
+  // and the declarators that follow it belong to the enclosing class.
+  void unnamed_nested_class_member();
   // The unnamed data member an anonymous union `head` declares in class `owner` ([class.union.anon]).
   void anonymous_union_member(const ast::DeclSema& head, EntityId owner);
 
@@ -7673,8 +7679,8 @@ std::optional<QualType> Program::assignment_parameter(const sema::MemberDeclRec&
 sema::TrivialCopyability Program::class_trivial_copyability(u32 item, EntityId cls, const sema::ClassRec& rec) {
   using enum sema::CopyOperation;
   const auto& head = items_->items[item];
-  if (head.template_depth || head.specialization || head.unnamed_type_ordinal != items::none ||
-      w_->entities.rec(cls).templ != EntityId::none || !rec.bases.empty()) return {};
+  if (head.template_depth || head.specialization || w_->entities.rec(cls).templ != EntityId::none || !rec.bases.empty())
+    return {};
 
   const auto& types = w_->types;
   bool deletes_defaulted_copy_ctor = false;

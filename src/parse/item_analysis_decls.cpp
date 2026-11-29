@@ -68,8 +68,9 @@ auto Program::is_complete(EntityId c, u32 item, bool body, bool own) -> bool {
   bool inside = item > d && item <= last_member(d);
   // A class nested in the one being completed was defined before its closing brace; a member
   // body is a complete-class context of every enclosing class ([class.mem.general]/8).
-  const bool nested_before_close = item < d && ((own && d <= last_member(item)) || (body && within_outer_class(d, item)));
-  if ((item < d && !nested_before_close) || (item == d && !own) || (inside && !body)) return false;
+  const bool nested_before_close =
+      item < d && (((own || body) && d <= last_member(item)) || (body && within_outer_class(d, item)));
+  if ((item < d && !nested_before_close) || (item == d && !own && !body) || (inside && !body)) return false;
   if (classes_.is_defined(c)) return true;
   // Member lookup and classification of defaulted special members can ask during class definition.
   if (std::ranges::find(running_, class_def_key(d)) != running_.end()) return false;
@@ -481,7 +482,7 @@ auto ItemAnalysis::analyse() -> void {
     if (member && class_head_alignment_ahead()) {
       unsupported_class_alignment();
     } else if (member && it_->unnamed_type_ordinal != items::none) {
-      unnamed_union_member();
+      unnamed_nested_class_member();
     } else if (member && p_->named_nested_class(k_)) {
       class_definition();
     } else if (member) {
@@ -1959,32 +1960,114 @@ auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, Ent
   if (!ps_.expect(Tk::semi)) bad();
 }
 
-auto ItemAnalysis::unnamed_union_member() -> void {
+auto ItemAnalysis::unnamed_nested_class_member() -> void {
   if (!supported_definition_attributes(after_definition_attributes())) return bad();
   const items::Item& outer = p_->items().items[it_->parent];
-  ps_.skip_attributes();
+  DeclSpec spec;
+  spec.begin = ps_.pos();
+  sema::Cv cv = sema::Cv::none;
+  std::optional<Program::ClassAlignment> alignment;
+  auto read_member_specifiers = [&](bool before_key) -> bool {
+    for (;;) {
+      std::vector<ast::AnnotationSema> attrs;
+      ps_.skip_attributes(&spec.attributes, Parser::attr_std | Parser::attr_gnu, &attrs);
+      for (auto& a : attrs) spec.annotations.push_back(std::move(a));
+      if (ps_.is(Tk::kw_alignas)) {
+        auto parsed = read_alignment(spec.annotations, /*field=*/true);
+        if (!parsed) return false;
+        if (!alignment) {
+          alignment = std::move(parsed);
+        } else {
+          alignment->value = std::max(alignment->value, parsed->value);
+          alignment->specifiers.insert(alignment->specifiers.end(), parsed->specifiers.begin(), parsed->specifiers.end());
+          alignment->zeros.insert(alignment->zeros.end(), parsed->zeros.begin(), parsed->zeros.end());
+          alignment->dependent = alignment->dependent || parsed->dependent;
+        }
+        continue;
+      }
+      if (ps_.accept(Tk::kw_const)) { cv = sema::Cv(u8(cv) | u8(sema::Cv::const_)); continue; }
+      if (ps_.accept(Tk::kw_volatile)) { cv = sema::Cv(u8(cv) | u8(sema::Cv::volatile_)); continue; }
+      if (ps_.is(Tk::kw_mutable)) { spec.mutable_at = ps_.pos(); ps_.bump(); continue; }
+      if (ps_.accept(Tk::kw_static)) { spec.is_static = true; continue; }
+      if (ps_.accept(Tk::kw_inline)) { spec.is_inline = true; continue; }
+      if (ps_.accept(Tk::kw_constexpr)) { spec.is_constexpr = true; continue; }
+      if (ps_.accept(Tk::kw_consteval)) { spec.is_consteval = true; continue; }
+      if (ps_.accept(Tk::kw_constinit)) { spec.is_constinit = true; continue; }
+      if (ps_.accept(Tk::kw_typedef)) { spec.is_typedef = true; continue; }
+      if (before_key && ps_.is(Tk::kw_friend)) {
+        s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_friend);
+        return false;
+      }
+      break;
+    }
+    return true;
+  };
+  if (!read_member_specifiers(true)) return bad();
   u32 at = ps_.pos();
   Tk key = ps_.kind();
   // An anonymous union ([class.union.anon]) has no declarator; it is an unnamed member of its
   // union type, whose members lookup finds as the enclosing class's (`Sema::direct_member`).
   const bool anonymous = it_->names.size() < 2;
-  if (outer.specialization || !ps_.accept(Tk::kw_union)) {
+  const bool is_union = key == Tk::kw_union;
+  if (outer.specialization || !Parser::is_class_key(key) || (anonymous && !is_union) ||
+      (!is_union && (inst_ || outer.template_depth != 0 || !p_->enclosing_heads(k_).empty()))) {
     s_.diag(at, Diag::not_supported, key);
     return bad();
   }
-  ps_.skip_attributes();
+  ps_.bump();
+
+  std::vector<ast::AnnotationSema> annotations;
+  ps_.skip_attributes(nullptr, Parser::attr_std | Parser::attr_gnu, &annotations);
+  if (ps_.is(Tk::kw_alignas)) {
+    unsupported_class_alignment();
+    return;
+  }
+  const auto final_here = [&] { return ps_.is(Tk::identifier) && p_->region().name(ps_.tok()) == "final"; };
+  bool is_final = false;
+  while (final_here()) {
+    u32 final_at = ps_.pos();
+    ps_.bump();
+    if (key == Tk::kw_union) {
+      s_.diag(final_at, Diag::not_supported, Tk::kw_union);
+      return bad();
+    }
+    if (is_final) {
+      s_.diag(final_at, Diag::duplicate_final);
+      return bad();
+    }
+    is_final = true;
+    ps_.skip_attributes(nullptr, Parser::attr_std | Parser::attr_gnu, &annotations);
+  }
+
+  // In a class template's specialization, an unnamed union is a member class of the specialization,
+  // instantiated from this item when the field needs it complete ([temp.inst]/3).
+  EntityId owner = inst_ ? inst_->spec : p_->class_entity(it_->parent);
+  if (owner == EntityId::none) return bad();
+  sema::EntityRec entity_rec{.kind = sema::EntityKind::class_, .name = s_.no_name(), .scope = owner,
+                             .unnamed_type_ordinal = it_->unnamed_type_ordinal};
+  entity_rec.linkage = s_.world().entities.rec(owner).linkage;
+  EntityId entity = s_.world().entities.entity(std::move(entity_rec));
+
+  std::vector<sema::BaseRec> bases;
+  std::optional<Program::ClassBasePattern> base_pattern;
+  if (ps_.is(Tk::colon)) {
+    if (key == Tk::kw_union) {
+      s_.diag(ps_.pos(), Diag::union_with_base);  // [class.union.general]/1
+      return bad();
+    }
+    if (!base_clause(key, s_.no_name(), bases, base_pattern, entity, false)) return bad();
+  }
   if (!ps_.is(Tk::l_brace)) {
     s_.diag(at, Diag::not_supported, key);
     return bad();
   }
-  // In a class template's specialization, the union is a member class of the specialization,
-  // instantiated from this item when the field needs it complete ([temp.inst]/3).
-  EntityId owner = inst_ ? inst_->spec : p_->class_entity(it_->parent);
-  if (owner == EntityId::none) return bad();
-  sema::EntityRec entity{.kind = sema::EntityKind::class_, .name = s_.no_name(), .scope = owner,
-                         .unnamed_type_ordinal = it_->unnamed_type_ordinal};
-  ast::DeclSema head = class_decl(s_.world().entities.entity(std::move(entity)), true);
+
+  ast::DeclSema head = class_decl(entity, true);
+  head.linkage = s_.world().entities.rec(entity).linkage;
+  head.is_final = is_final;
+  head.annotations = b_.seq(std::span<const ast::AnnotationSema>(annotations));
   if (!class_declared(head, key, at)) return bad();
+  if (!bases.empty()) p_->set_bases(entity, std::move(bases));
   if (!inst_) p_->class_def(k_);
 
   ps_.seek(it_->brace_end);
@@ -1992,11 +2075,20 @@ auto ItemAnalysis::unnamed_union_member() -> void {
   s_.current_class = owner;
   q_.own_class_complete = true;
   if (anonymous) return anonymous_union_member(head, owner);
-  DeclSpec spec;
-  spec.begin = at;
-  spec.type = head.type;
+  if (!read_member_specifiers(false)) return bad();
+  spec.type = s_.types().add_cv(head.type, cv);
   spec.has_type = true;
-  member_declarators(spec, class_decl(owner, true));
+  if (spec.is_typedef) {
+    // `typedef struct { ... } *P;` in a class ([dcl.typedef]): no direct typedef-name for linkage.
+    do {
+      parse::Declarator d = ps_.declarator(spec.type, false, true);
+      if (!d.ok || !d.named || d.qualified || !member_alias(class_decl(owner, true), d.name, d.name_at, d.type))
+        return bad();
+    } while (ps_.accept(Tk::comma));
+    if (!ps_.expect(Tk::semi)) bad();
+    return;
+  }
+  member_declarators(spec, class_decl(owner, true), /*fields_only=*/false, alignment);
 }
 
 auto ItemAnalysis::anonymous_union_member(const ast::DeclSema& head, EntityId owner) -> void {
@@ -2941,9 +3033,21 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       if (*width != bit_width) wide_bit_width = *width;
     }
     if (types.is_function(d.type) || spec.is_static) {
-      if (it_->kind == ItemKind::class_def || p_->items().items[it_->parent].unnamed_type_ordinal != items::none) {
+      if (it_->kind == ItemKind::class_def && types.is_function(d.type)) {
+        s_.diag(d.name_at, Diag::new_type_in_return_type);  // [dcl.fct]/12
+        return bad();
+      }
+      if (p_->items().items[it_->parent].unnamed_type_ordinal != items::none && p_->class_rec_is_union(it_->parent)) {
         s_.diag(d.name_at, Diag::not_supported, Tk::kw_union);
         return bad();
+      }
+      if (spec.is_static && !types.is_function(d.type)) {
+        for (u32 p = it_->parent; p != items::none && p_->items().items[p].kind == ItemKind::class_def;
+             p = p_->items().items[p].parent)
+          if (p_->items().items[p].unnamed_type_ordinal != items::none) {
+            s_.diag(d.name_at, Diag::unnamed_class_static_data_member, d.name);  // [class.static.data]/5
+            return bad();
+          }
       }
       if (spec.explicit_at && it_->kind == ItemKind::function &&
           !finish_member_definition_declarator()) return bad();

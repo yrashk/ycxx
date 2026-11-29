@@ -1461,7 +1461,7 @@ struct World {
                                           .head = ast::seed("ycxx.sema.builtin.sysv_va_list_tag")});
     types.class_name = [this](EntityId e) {
       const EntityRec& r = entities.rec(e);
-      if (r.unnamed_type_ordinal) return std::string("(unnamed union)");
+      if (r.unnamed_type_ordinal) return std::string("(unnamed class)");
       if (r.enum_linkage_name) return std::string("(unnamed enum)");
       std::string n(ins.names.spelling(r.name));
       if (n.empty() && r.local_class) return std::string("(unnamed class)");
