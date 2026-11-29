@@ -120,7 +120,8 @@ std::expected<std::string, std::string> mangled_function(const ast::Interners& i
                                                          const ObjectNames& objects = {},
                                                     ast::Compatibility compatibility = ast::Compatibility::spec,
                                                     const ast::Target& target = ast::aarch64_darwin,
-                                                    const ast::WrittenConstraint& trailing = {});
+                                                    const ast::WrittenConstraint& trailing = {},
+                                                    bool explicit_object = false);
 
 // `special`: `name` is a <ctor-dtor-name> (`C1`), a constructor template's specialization.
 std::expected<std::string, std::string> mangled_specialization(const ast::Interners& in, std::string_view name,
@@ -146,7 +147,8 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
                                                     const ObjectNames& objects = {},
                                                     ast::Compatibility compatibility = ast::Compatibility::spec,
                                                     const ast::Target& target = ast::aarch64_darwin,
-                                                    const ast::WrittenConstraint& trailing = {});
+                                                    const ast::WrittenConstraint& trailing = {},
+                                                    bool explicit_object = false);
 
 }  // namespace ycxx::pipeline
 
@@ -1922,7 +1924,7 @@ std::expected<std::string, std::string> mangled_function(const ast::Interners& i
                                                          ast::EntityId scope, bool special, const FunctionNames& functions,
                                                          const ObjectNames& objects, ast::Compatibility compatibility,
                                                          const ast::Target& target, const ast::WrittenConstraint& trailing,
-                                                         bool explicit_object = false) {
+                                                         bool explicit_object) {
   Mangler m(in, classes, functions, objects, compatibility, target);
   auto e = m.encoding(name, type, scope, special, false, trailing, explicit_object);
   if (!e) return e;
@@ -1946,7 +1948,7 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
                                                     bool special, const TemplateSpec* spec, bool leading_underscore,
                                                     const FunctionNames& functions, const ObjectNames& objects,
                                                     ast::Compatibility compatibility, const ast::Target& target,
-                                                    const ast::WrittenConstraint& trailing, bool explicit_object = false) {
+                                                    const ast::WrittenConstraint& trailing, bool explicit_object) {
   const std::string prefix = leading_underscore ? "_" : "";
   if (spec) {
     auto m = mangled_specialization(in, name, *spec, classes, scope, special, functions, objects, compatibility, target);
