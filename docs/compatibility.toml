@@ -694,6 +694,19 @@ probe = 'template<class T> requires (sizeof("a\0b\0") >= 1 && sizeof(T) > 0) int
 evidence = ["tests/daemon/compatibility.py", "GCC 16.2 primary ELF and upstream Clang 23.1.6 ELF and Mach-O symbols, including both string padding and nonzero byte controls"]
 
 [[divergence]]
+id = "explicit-object-friend"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.fct]/6, [class.friend], #312"
+prior = "Reject every explicit object parameter as unsupported syntax."
+spec = "Reject an explicit object parameter in a friend function declaration, which declares no member function."
+gcc = "Same as spec, under the shared policy: the declaration violates a diagnosable rule."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts `struct S { friend int f(this S); };` without a diagnostic, also with -pedantic-errors."
+probe = 'struct S { friend int f(this S); };'
+evidence = ["tests/own/explicit-object/reject-friend.reject.cpp"]
+
+[[divergence]]
 id = "alignof-expression-extension"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -1368,6 +1381,19 @@ clang = "Convert a wider integer constant to the target's size_t before checking
 limits = "Native array allocation is available for supported x86-64 Linux forms. Syntax checking covers both targets."
 probe = 'char* f() { return new char[((__int128)1 << 64) + 1]; }'
 evidence = ["tests/own/int128/new-bound.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "pack-index-expression-symbol"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.prim.pack.index], [temp.type], Itanium C++ ABI §5.1.6, #297"
+prior = "A pack-index-expression of a non-type template parameter pack in a signature was not supported."
+spec = "Encode `Vs...[I]` as `sy <template-param> <expression>` with a literal index converted to std::size_t (`syT_Lm0E`), and a bound pack as `J <args> E`, as for the `Dy` type form."
+gcc = "Same as spec."
+clang = "Encode a literal index with its written type (`syT_Li0E`), and a class's pack that a member template indexes, bound before the index, as the pack's parameter (`syT_T_`, where GCC writes `syJLi3ELi4EET_`). A parameter index (`syT0_T_`) and `sizeof...` arithmetic (`syT_misZT_Li1E`) agree with GCC."
+limits = "Covers non-type template parameter packs as template arguments. `decltype(t...[I])` of a function parameter pack is encoded as the type it names, not `DT sy fp_ <index> E` (#1802)."
+probe = 'template<int... V> struct vx {}; template<int... V> int value_index(vx<V...[0]>) { return 9; } int use() { return value_index<1>(vx<1>{}); }'
+evidence = ["tests/daemon/compatibility.py", "tests/own/abi/pack-index-values.run.cpp", "GCC 16.2 and upstream Clang 23.1.5 primary symbols on Mach-O"]
 
 [[divergence]]
 id = "pack-index-named-expression-symbol"
@@ -2073,3 +2099,23 @@ template <int N> cw<N * 2 + 1> linear() { return {}; }
 int use() { return plus(C{}).value + linear<5>().value; }
 '''
 evidence = ["tests/daemon/compatibility.py", "tests/own/abi/dependent-operator-args.run.cpp", "tests/own/dependent-operators/signature-arguments.run.cpp"]
+
+[[divergence]]
+id = "later-variable-template-definition"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "supported", clang = "pending" }
+reference = "[temp.inst]/7, [temp.point]/5, [expr.const], #1595, #1784"
+prior = "Taking the address of an undefined variable template specialization failed with an internal IR error."
+spec = "A variable template specialization whose definition appears later in the translation unit than an earlier point of instantiation is governed by [temp.inst]/7 and [temp.point]/5."
+gcc = "Accept a later constant read (`*p == 5`) after the variable template's defining redeclaration appears."
+clang = "Reject a later constant read (`*p == 5`), treating the specialization as having an unknown initializer frozen at the earlier point of instantiation."
+gcc_observed = "GCC 16.2.0 accepts `template<class T> extern const int w; constexpr const int* p = &w<int>; template<class T> constexpr int w = 5; static_assert(*p == 5);`."
+clang_observed = "Clang 23.1.5 rejects `static_assert(*p == 5);` with `read of variable whose value is not known`."
+limits = "ycxx currently matches GCC in every mode because `Program::global` evaluates at the demand item (#1784 tracks `-fcompat=clang` point-of-instantiation freezing)."
+probe = '''
+template <class T> extern const int w;
+constexpr const int* p = &w<int>;
+template <class T> constexpr int w = 5;
+static_assert(*p == 5);
+'''
+evidence = ["https://github.com/yrashk/ycxx/issues/1784", "tests/unit/sema/sema_test.cpp", "tests/incremental/templates/undefined-variable-template.incr"]

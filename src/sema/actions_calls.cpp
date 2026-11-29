@@ -505,7 +505,7 @@ auto Sema::qualified_class_prefix_value(EntityId cls, NameId name, u32 begin, u3
   if (auto declaration = q_->earlier_member(name, /*type_only=*/false, &functions)) {
     if (static_data(*declaration)) return static_member(cls, declaration->entity, declaration->type, begin, end);
     if (declaration->kind == ast::DeclKind::function) {
-      const auto is_static = [](const ast::DeclSema& d) { return (d.flags & decl_flag::static_) != 0; };
+      const auto is_static = [](const ast::DeclSema& d) { return (d.flags & decl_flag::static_) != 0 && !d.explicit_object; };
       if (!functions.empty() && std::ranges::all_of(functions, is_static))
         return decls_expr(std::move(functions), true, name, begin, end, true);
       if (is_static(*declaration)) return decls_expr({*declaration}, true, name, begin, end, true);
@@ -519,7 +519,96 @@ auto Sema::qualified_class_prefix_value(EntityId cls, NameId name, u32 begin, u3
   return std::nullopt;
 }
 
+auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at) -> Ex {
+  const u32 begin = callee.begin;
+  Ex fail{NodeId::none, begin, end};
+  auto m = *as<ast::Member>(callee);
+  const Bound& bound = bound_.at(std::to_underlying(callee.id));
+  const NameId name = bound.cands.front()->name;
+  // A set that mixes them with implicit object or static member functions is not done yet
+  // (#1791): their object arguments are compared otherwise ([over.match.funcs.general]/4–5).
+  if (!std::ranges::all_of(bound.cands, &MemberDeclRec::explicit_object)) {
+    diag(paren_at, Diag::not_supported, lex::Tk::kw_this);
+    return fail;
+  }
+  if (std::ranges::any_of(args, [&](const Ex& a) { return is_braced(a); })) {
+    diag(paren_at, Diag::not_supported, lex::Tk::l_brace);  // a braced list for a member function's parameter
+    return fail;
+  }
+  if (!bound.object) {  // [expr.prim.id.general]/4: `f()` names no object outside a member function
+    diag(begin, Diag::member_without_object, name);
+    return fail;
+  }
+  // The object expression, `*p` for `p->f` ([expr.ref]/2), is the first argument.
+  Ex object = *bound.object;
+  if (m.arrow) {
+    ExprInfo oi{types().pointee(object.type()), ValueCategory::lvalue, 0};
+    object = node(ast::Unary{oi, ast::UnaryOp::deref, at(object, object.begin)}, object.begin, object.end, oi);
+  }
+  std::vector<Ex> all;
+  all.reserve(args.size() + 1);
+  all.push_back(object);
+  all.append_range(args);
+  auto ex = explicit_args_.find(std::to_underlying(callee.id));
+  std::span<const TemplateArg> explicit_args;
+  if (ex != explicit_args_.end()) explicit_args = ex->second;
+  std::vector<ArgShape> shapes;
+  for (const Ex& a : all) shapes.push_back(argument_shape(a));
+  std::vector<Candidate> cands;
+  std::vector<const MemberDeclRec*> recs;
+  std::deque<ast::DeclSema> patterns;
+  for (const MemberDeclRec* c : bound.cands) {
+    if (!c->is_template) {
+      if (ex != explicit_args_.end() || c->ineligible || !trailing_constraints_satisfied(c->constraints)) continue;
+      cands.push_back({c->entity, c->type, true, c->is_deleted, nullptr, c->defaults});
+      cands.back().constraints = c->constraints;
+      recs.push_back(c);
+      continue;
+    }
+    // [temp.deduct.call]: the explicit object parameter deduces from the object expression as
+    // any parameter from its argument.
+    auto tmpl = q_->template_decl(c->entity);
+    if (!tmpl) continue;
+    const ast::DeclSema& td = patterns.emplace_back(*tmpl);
+    Templates t = templates_for_use(callee.begin);
+    auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults);
+    if (!targs || !constraints_satisfied(td, *targs)) continue;
+    auto st = t.specialization_type(td, *targs);
+    if (!st) continue;
+    cands.push_back({specialization(td, *targs, *st), *st, true, c->is_deleted, &td, c->defaults});
+    recs.push_back(c);
+  }
+  if (cands.empty()) {
+    diag(begin, Diag::no_viable_function, name);
+    return fail;
+  }
+  auto chosen = resolve(cands, all, begin, name, std::nullopt);
+  if (!chosen) return fail;
+  const MemberDeclRec* d = recs[*chosen];
+  const Candidate& k = cands[*chosen];
+  if (!check_access(bound.cls, d->entity, d->name, bound.name_at, bound.naming)) return fail;
+  EntityId fe = k.entity;
+  auto type = k.pattern ? q_->replay_member_exception(*this, *k.pattern, k.entity, k.type) : std::optional(k.type);
+  if (!type) return fail;
+  if (k.pattern) {
+    if (*type != k.type) fe = specialization(*k.pattern, w_->entities.rec(k.entity).args, *type);
+    if (!unevaluated || types().has_placeholder(types().rec(*type).inner))
+      demands.push_back({fe, ast::Loc{item_, loc_base_ + begin}});
+  }
+  auto dt = deduced_function(fe, *type, begin);
+  if (!dt) return fail;
+  TypeRec fr = types().rec(*dt);
+  const u32 invocation_at = bound.explicit_receiver ? bound.name_at : begin;
+  auto children = call_args(fr, all, begin, paren_at, invocation_at, k.defaults, DefaultArgumentOrigin::interned, fe);
+  if (!children) return fail;
+  ExprInfo info = result_info(fr.inner);
+  // The callee names the function; its object is evaluated as the first argument.
+  return node(ast::Call{info, fe, at(callee, begin), b_->list(*children)}, begin, end, info);
+}
+
 auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation) -> Ex {
+  if (std::ranges::any_of(bound_.at(std::to_underlying(callee.id)).cands, &MemberDeclRec::explicit_object))
+    return explicit_object_call(std::move(callee), std::move(args), end, paren_at);
   u32 begin = callee.begin;
   Ex fail{NodeId::none, begin, end};
   auto m = *as<ast::Member>(callee);

@@ -1366,6 +1366,10 @@ public:
   // and kept in its own type in the specifier, as the index of a symbol is. The selected element
   // once the pack is bound and the index known, the dependent specifier until then.
   std::optional<QualType> pack_index_type(NameId name, u32 at, ConstId index, u32 index_at, ConstId written);
+  // A pack-index-expression `name...[index]` ([expr.prim.pack.index]): `name` names a function
+  // parameter pack or a non-type template parameter pack and `index` is a converted std::size_t
+  // constant. The element selected, once the pack is bound and the index known; dependent until then.
+  Ex pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 index_at);
   std::optional<QualType> trait_type(lex::TypeTrait t, QualType arg, u32 at) {
     if (t == lex::TypeTrait::underlying_type && deferred_enum_layout(arg))
       return types().transform(u8(t), arg);
@@ -4927,7 +4931,7 @@ public:
       records.push_back({.name = name, .entity = d.entity, .type = d.type, .is_function = true, .is_static = is_static,
                          .is_deleted = (d.flags & decl_flag::deleted) != 0,
                          .is_template = (d.flags & decl_flag::template_) != 0, .defaults = defaults_of(d),
-                         .is_virtual = d.is_virtual, .is_pure = d.is_pure,
+                         .is_virtual = d.is_virtual, .is_pure = d.is_pure, .explicit_object = d.explicit_object,
                          .constraints = (d.flags & decl_flag::template_) ? ConstId::none : trailing_constraints(d)});
       if (is_static) statics.push_back(d);
     }
@@ -4972,9 +4976,16 @@ public:
       if (!check_access(f->owner, f->nested_type, name, name_at, c, check_all_bases)) return fail;
       return enumerator(f->enumerator, types().enum_type(f->nested_type), begin, end);
     }
-    // `this` names the member when the class is the current class or one of its bases.
-    bool has_this = this_type && current_class != EntityId::none &&
-                    (current_class == f->owner || base_depth(types().class_type(current_class), types().class_type(f->owner)));
+    // `this` names the member when the class is the current class or one of its bases. A class
+    // template's non-dependent base is a base of the current instantiation, whose dependent type
+    // `base_depth` does not take ([temp.dep.type], [class.mfct.non.static]/2).
+    const auto current_base = [&] {
+      const QualType derived = types().class_type(current_class);
+      if (!types().is_dependent(derived)) return base_depth(derived, types().class_type(f->owner)) != 0;
+      int paths = 0;
+      return base_path(current_class, f->owner, paths) && paths == 1;
+    };
+    bool has_this = this_type && current_class != EntityId::none && (current_class == f->owner || current_base());
     // The current object as the class that declares the member.
     auto self_of = [&]() {
       Ex self = this_expr(begin, begin);
@@ -5050,8 +5061,9 @@ public:
     // template is a set to deduce from, as overloads are.
     // A constrained one is a set of one, whose constraints the use checks ([over.match.viable]/3,
     // [over.over]/5).
-    if (!m.is_function || (m.is_static && !m.is_template && m.constraints == ConstId::none && !m.ineligible &&
-                           member_functions(c, name).size() == 1)) {
+    // An explicit object member function is called with its object ([over.call.func]/3).
+    if (!m.is_function || (m.is_static && !m.explicit_object && !m.is_template && m.constraints == ConstId::none &&
+                           !m.ineligible && member_functions(c, name).size() == 1)) {
       if (m.is_function && !check_access(c, m.entity, name, name_at, naming)) return fail;
       if (!m.is_function) return static_member(c, m.entity, m.type, begin, end);
       auto mt = deduced_function(m.entity, m.type, begin);
@@ -5175,6 +5187,9 @@ public:
   // call; a non-static one passes its object, which must be at least as cv-qualified as the
   // function ([class.this]).
   Ex member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation = false);
+  // A call of explicit object member functions ([dcl.fct]/6): the object expression is the first
+  // argument ([over.match.funcs.general]/4, [expr.call]/7), an ordinary call otherwise.
+  Ex explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at);
 
   // ------------------------------------------------------------ overload resolution ([over.match])
 

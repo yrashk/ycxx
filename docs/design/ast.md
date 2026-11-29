@@ -208,7 +208,7 @@ struct DeclSema { EntityId entity; QualType type; u8 kind, linkage, storage, acc
                   SeqId<AnnotationSema> annotations; // type, constant, and offset inside the item
                   ConstId constraints;          // associated constraints' normal form (§6.6)
                   NodeId contracts;             // non-members only, this declaration's own (§7.5)
-                  SeqId<ParamSema> params; };   // flags include explicit_object (§5.4)
+                  SeqId<ParamSema> params; bool explicit_object; };   // §5.4
 struct ClassDef { SeqId<BaseSpec> bases; SeqId<MemberRec> members; SeqId<MemberRec> friends;
                   SeqId<DeclSema> synthesized;  // class-1 declarations (§4.1)
                   SeqId<EntityId> nested; EntityId injected_class_name; u16 flags; };
