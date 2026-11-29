@@ -51,5 +51,7 @@ int main() {
   if (sizeof(Wide) != 24 || offsetof(Wide, d) != 8 || offsetof(Wide, x) != 8 || offsetof(Wide, e) != 16) return 11;
   if (sizeof(Two) != 16 || offsetof(Two, m) != 2 || offsetof(Two, l) != 8 || offsetof(Two, b) != 8) return 12;
   if (sizeof(S::i) != 4) return 13;
+  S z{.n = 1, .i = 2, .t = 3};  // a designator naming a variant member ([dcl.init.aggr]/3.1)
+  if (z.n != 1 || z.i != 2 || z.t != 3) return 14;
   return 0;
 }

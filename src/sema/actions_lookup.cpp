@@ -2241,6 +2241,19 @@ auto Sema::aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, 
       // skipped are initialized as if there were no initializer.
       std::size_t j = i;
       while (j < elems.size() && elems[j].name != c.designator) ++j;
+      // A member of an anonymous union names the union's element, which the designator then
+      // initializes as `{.member = …}` would, as GCC and Clang do.
+      bool variant = false;
+      for (std::size_t k = i; j == elems.size() && k < elems.size() && !elided && types().is_class(t); ++k) {
+        const QualType et = elems[k].type;
+        if (!ins().names.spelling(elems[k].name).empty() || !is_union(et)) continue;
+        const ClassRec* u = class_rec(types().class_of(et));
+        if (!u || !ins().names.spelling(w_->entities.rec(types().class_of(et)).name).empty()) continue;
+        if (auto found = direct_member(types().class_of(et), *u, c.designator); found && found->field) {
+          j = k;
+          variant = true;
+        }
+      }
       if (j == elems.size() && union_ && !elided) {
         diag(c.begin, Diag::not_supported, lex::Tk::period);  // a union's member other than its first
         return fail;
@@ -2252,6 +2265,18 @@ auto Sema::aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, 
       for (; i < j; ++i) {
         out.push_back(omitted(elems[i], c.begin));
         if (!out.back().ok()) return fail;
+      }
+      if (variant) {
+        if (c.list) {
+          diag(c.begin, Diag::not_supported, lex::Tk::l_brace);  // a braced initializer for a variant member
+          return fail;
+        }
+        Braced inner{c.begin, c.expr.end, {}};
+        inner.clauses.push_back({c.expr, nullptr, c.designator, true, c.begin});
+        ++next;
+        out.push_back(list_init(elems[i].type, inner, Construction::copy_list));
+        if (!out.back().ok()) return fail;
+        continue;
       }
     }
     QualType et = elems[i].type;

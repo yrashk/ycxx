@@ -21,6 +21,9 @@ template <class It, class Se> struct Common {
   bool done() const { return index_ == 1 || *it_ == 0; }
 };
 struct Sentinel { long tag; };
+template <class T> struct Named {  // an unnamed union type of a named member, in a template
+  union { T a; long b; } u;
+};
 int main() {
   Buf<char, 16> a;
   if (a.is_long() || a.cap() != 15) return 1;
@@ -39,5 +42,8 @@ int main() {
   Common<int*, Sentinel> e(Sentinel{5}, 0);
   Common<int*, Sentinel> f = e;
   if (!f.done() || f.sent_.tag != 5) return 6;
+  Named<int> n;
+  n.u.a = 2;
+  if (n.u.a != 2 || sizeof(Named<char>) != sizeof(long)) return 7;
   return 0;
 }
