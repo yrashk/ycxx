@@ -1217,11 +1217,13 @@ public:
     auto operator<=>(const MemberDemand&) const = default;
   };
   std::optional<ConstId> constant_value(EntityId e, u32 item, std::optional<MemberDemand> member_demand = {}) {
+    const u32 caller_item = item;
     item = complete_class_point(item);
+    const std::optional<u32> diag_point = caller_item < item ? std::optional(caller_item) : std::nullopt;
     if (const auto* r = w_->entities.find(e); r && r->kind == sema::EntityKind::template_parameter_object)
       return r->args.front().value;
     ensure_declared(e, item);
-    variable_instance(e, item);
+    variable_instance(e, item, std::nullopt, diag_point);
     if (!member_value(e, member_demand.value_or(MemberDemand{item}))) return std::nullopt;
     auto it = constants_.find(std::to_underlying(e));
     if (it == constants_.end() || it->second.first > item) return std::nullopt;
@@ -1330,10 +1332,26 @@ public:
   };
   std::map<u32, DeductionGuide> deduction_guides_;  // by guide item
   std::optional<std::vector<u32>> guide_items_;      // the items the splitter cut as deduction-guides
+  std::optional<QualType> member_type_at(EntityId c, ast::NameId n, u32 item) {
+    auto lookup = [&](auto&& self, EntityId cls) -> std::optional<QualType> {
+      const sema::ClassRec* rec = classes_.find(cls);
+      if (!rec && is_complete(cls, item, true)) rec = classes_.find(cls);
+      if (!rec) rec = instantiate_class(cls, item);
+      if (!rec) return std::nullopt;
+      for (const auto& nt : rec->types)
+        if (nt.name == n) return nt.type;
+      for (const auto& base : rec->bases)
+        if (auto found = self(self, base.cls)) return found;
+      return std::nullopt;
+    };
+    return lookup(lookup, c);
+  }
   // A namespace-scope variable as the interpreter sees it at `item`: its type and, if it is usable
   // in constant expressions, its value.
   std::optional<interp::GlobalVar> global(EntityId v, u32 item, std::optional<MemberDemand> member_demand = {}) {
+    const u32 caller_item = item;
     item = complete_class_point(item);
+    const std::optional<u32> diag_point = caller_item < item ? std::optional(caller_item) : std::nullopt;
     if (const auto* entity = w_->entities.find(v)) {
       if (entity->kind == sema::EntityKind::template_parameter_object)
         return interp::GlobalVar{entity->type, entity->args.front().value, true};
@@ -1345,7 +1363,7 @@ public:
     if (auto s = static_locals_.find(std::to_underlying(v)); s != static_locals_.end())
       return interp::GlobalVar{s->second.first, s->second.second,
                                s->second.second.has_value() && sema::Types::is_const(s->second.first)};
-    variable_instance(v, item);
+    variable_instance(v, item, std::nullopt, diag_point);
     std::optional<QualType> declared_type;
     if (auto d = declaration(v, item)) {
       if (d->kind != ast::DeclKind::variable) return std::nullopt;
@@ -1356,7 +1374,7 @@ public:
       // declared type (so taking its address is valid, and reading it reports "not usable in
       // constant expressions" rather than an internal IR error).
       declared_type = specialization_type(v, item);
-      if (!declared_type) {
+      if (!declared_type && !explicitly_specialized(v, item) && !choose_partial(v, item)) {
         if (auto pattern = declaration(entity->templ, item); pattern && pattern->kind == ast::DeclKind::variable) {
           const auto params = w_->ins.seqs.elements(pattern->template_params);
           const sema::u16 depth = params.empty() ? 0 : params.front().depth;
@@ -1369,26 +1387,13 @@ public:
             args = std::move(all);
           }
           sema::Templates t = templates();
-          t.member_type = [this, item](EntityId c, ast::NameId n) -> std::optional<QualType> {
-            auto lookup = [&](auto&& self, EntityId cls) -> std::optional<QualType> {
-              const sema::ClassRec* rec = classes_.find(cls);
-              if (!rec && is_complete(cls, item, true)) rec = classes_.find(cls);
-              if (!rec) rec = instantiate_class(cls, item);
-              if (!rec) return std::nullopt;
-              for (const auto& nt : rec->types)
-                if (nt.name == n) return nt.type;
-              for (const auto& base : rec->bases)
-                if (auto found = self(self, base.cls)) return found;
-              return std::nullopt;
-            };
-            return lookup(lookup, c);
-          };
+          t.member_type = [this, item](EntityId c, ast::NameId n) { return member_type_at(c, n, item); };
           declared_type = t.substitute(pattern->type, args);
         }
       }
     }
     if (!declared_type) return std::nullopt;
-    auto c = constant_value(v, item, member_demand);
+    auto c = constant_value(v, caller_item, member_demand);
     QualType type = *declared_type;
     if (w_->types.is_reference(type) && !w_->types.is_function(w_->types.referee(type))) {
       const sema::EntityRec& entity = w_->entities.rec(v);
@@ -1646,7 +1651,8 @@ public:
   // its initializer analysed and evaluated with the arguments bound; none if `v` is no such
   // specialization, or its template is not defined before `point`.
   struct VarInstance;
-  const VarInstance* variable_instance(EntityId v, u32 point, std::optional<QualType> potential_constant_type = std::nullopt);
+  const VarInstance* variable_instance(EntityId v, u32 point, std::optional<QualType> potential_constant_type = std::nullopt,
+                                       std::optional<u32> diag_point = std::nullopt);
   // The variable template specializations instantiated, in order: their item and record.
   struct VarInstance {
     EntityId spec;
@@ -1656,7 +1662,7 @@ public:
   };
   const std::deque<VarInstance>& variable_instances() const { return var_instances_; }
   bool variable_instantiation_failed(EntityId v, u32 point) const {
-    if (const auto a = ambiguous_.find(std::to_underlying(v)); a != ambiguous_.end() && a->second == point) return true;
+    if (const auto a = ambiguous_.find(std::to_underlying(v)); a != ambiguous_.end() && a->second <= point) return true;
     const auto it = var_index_.find(std::to_underlying(v));
     if (it == var_index_.end()) return false;
     const VarInstance& in = var_instances_[it->second];
@@ -2592,7 +2598,7 @@ public:
   void generic_defined(const sema::GenericClosure& g) override { p_->generic_defs_[std::to_underlying(g.call)] = g; }
   std::optional<interp::GlobalVar> global(EntityId v) override {
     const auto item = value_point(v);
-    return p_->global(v, item, member_demand(item));
+    return p_->global(v, item, member_demand(p_->complete_class_point(item)));
   }
   bool is_constexpr(EntityId f) override { return p_->is_constexpr(f, point()); }
   bool is_immediate_function(EntityId f) override { return p_->is_immediate_function(f, point()); }
@@ -2692,7 +2698,7 @@ public:
   }
   std::optional<ConstId> constant_value(EntityId v) override {
     const auto item = value_point(v);
-    return p_->constant_value(v, item, member_demand(item));
+    return p_->constant_value(v, item, member_demand(p_->complete_class_point(item)));
   }
   sema::ConstantCallEvaluation constant_call(sema::Sema& s, const sema::Ex& call) override {
     auto result = sema::Evaluator(s, *this).evaluate(call);
@@ -2884,15 +2890,15 @@ private:
            p_->is_complete(c, item_, self_, own_class_complete);
   }
   u32 value_point(EntityId v) const {
-    if (completing_class == EntityId::none || v == EntityId::none) return p_->complete_class_point(point());
+    if (completing_class == EntityId::none || v == EntityId::none) return point();
     const auto& entities = p_->world().entities;
     EntityId scope = entities.rec(v).scope;
     if (entities.rec(v).kind == sema::EntityKind::enumerator) scope = entities.rec(scope).scope;
-    if (scope != completing_class) return p_->complete_class_point(point());
+    if (scope != completing_class) return point();
     const auto definition = p_->class_items_.find(std::to_underlying(completing_class));
     // An implicit specialization has no defining item of its own. Its values are queried at
     // the specialization's demand point, while a written class sees its complete member list.
-    return definition == p_->class_items_.end() ? p_->complete_class_point(point()) : p_->last_member(definition->second);
+    return definition == p_->class_items_.end() ? point() : p_->last_member(definition->second);
   }
   Program::MemberDemand member_demand(u32 item) const {
     if (layout_member_demand) return *layout_member_demand;
@@ -9181,7 +9187,9 @@ std::optional<u32> Program::out_of_class_definition(EntityId spec, MemberOf of, 
 }
 
 const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
-                                                       std::optional<QualType> potential_constant_type) {
+                                                       std::optional<QualType> potential_constant_type,
+                                                       std::optional<u32> diag_point) {
+  const bool inclusive = diag_point && *diag_point < point;
   const u32 key = std::to_underlying(v);
   const sema::EntityRec& rec = w_->entities.rec(v);
   if (potential_constant_type &&
@@ -9197,7 +9205,7 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
   };
   if (auto it = var_index_.find(key); it != var_index_.end()) {
     const VarInstance& cached = var_instances_[it->second];
-    if (cached.item >= point) return nullptr;
+    if (inclusive ? cached.item > point : cached.item >= point) return nullptr;
     if (potential_constant_type && !qualifies(w_->ins.seqs.at(item_sema(cached.item).value.decls, 0))) return nullptr;
     return &cached;
   }
@@ -9244,7 +9252,7 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
   // the point, as a variable must ([expr.const]).
   std::optional<Chosen> partial = choose_partial(v, point);
   if (partial && partial->ambiguous) {
-    ambiguous_partial(v, point);
+    ambiguous_partial(v, diag_point.value_or(point));
     return nullptr;
   }
   ensure_declared(rec.templ, point);
@@ -9255,8 +9263,9 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
   if (!partial && t == var_templates_.end())
     if (auto mt = member_patterns_.find(std::to_underlying(rec.templ)); mt != member_patterns_.end())
       outside = out_of_class_definition(rec.templ, mt->second, &var_templates_);
-  if (!partial && !outside && (t == var_templates_.end() || t->second >= point)) return nullptr;
-  if (outside && *outside >= point) return nullptr;
+  if (!partial && !outside && (t == var_templates_.end() || (inclusive ? t->second > point : t->second >= point)))
+    return nullptr;
+  if (outside && (inclusive ? *outside > point : *outside >= point)) return nullptr;
   if (partial && !partial->defined) return nullptr;
   const u32 k = partial ? partial->item : outside ? *outside : t->second;
   // [temp.inst]/16: nested instantiations are limited, as functions' are.

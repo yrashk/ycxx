@@ -43,7 +43,7 @@ extern const double w<T*>;
 static_assert(&w<int*> != nullptr);
 static_assert(__is_same(decltype(&w<int*>), const double*));
 
-// Dependent member type in undefined variable template declaration.
+// Dependent member type in undefined variable template declaration and partial specializations.
 template <class T>
 struct Box {
   using type = const T;
@@ -52,3 +52,33 @@ template <class T>
 extern typename Box<T>::type boxed;
 static_assert(&boxed<int> != nullptr);
 static_assert(__is_same(decltype(&boxed<int>), const int*));
+
+template <class T>
+struct PtrBox {
+  using type = const T*;
+};
+template <class T>
+extern const int dep_partial;
+template <class T>
+extern typename PtrBox<T>::type dep_partial<T*>;
+static_assert(__is_same(decltype(dep_partial<int*>), const int*));
+constexpr const int** dep_partial_addr = &dep_partial<int*>;
+static_assert(dep_partial_addr != nullptr);
+
+template <class T>
+struct DoubleBox {
+  using type = const double;
+};
+template <class T>
+extern const int dep_defined;
+template <class T>
+constexpr typename DoubleBox<T>::type dep_defined<T*> = 1.5;
+static_assert(__is_same(decltype(dep_defined<int*>), const double));
+static_assert(dep_defined<int*> == 1.5);
+
+// Complete-class member body reading a static data member template that is the last member.
+struct CompleteClassLastMember {
+  static constexpr void ok() { static_assert(later_tmpl<int> == 1); }
+  template <class T>
+  static constexpr int later_tmpl = 1;
+};

@@ -667,20 +667,25 @@ void undefined_variable_template_constant_use() {
   check_not_usable("template <class T> extern const int w; template <class T> extern const int w<T*>; static_assert(w<int*> == 8);",
                    "undefined partial variable template specialization");
 
-  // Ambiguous partial specialization: reports ambiguous_partial without an internal IR error.
+  // Ambiguous partial specialization: reports ambiguous_partial without an internal IR error
+  // or spurious secondary not_usable diagnostics across repeated queries.
   {
     Analysed ambig(R"cpp(
 template <class T, class U> extern const int w;
 template <class T> constexpr int w<T, int> = 1;
 template <class U> constexpr int w<int, U> = 2;
-static_assert(w<int, int> == 0);
+struct B {
+  static_assert(w<int, int> == 1);
+  static_assert(w<int, int> == 2);
+};
 )cpp");
     const auto ds = ambig.diags();
     check(ambig.pre.diags.empty() && ds.size() == 1 && ds[0].id == sema::diag_id(sema::Diag::ambiguous_partial),
-          "ambiguous partial variable template specialization: single ambiguous_partial diagnostic");
+          "ambiguous partial variable template specialization: single ambiguous_partial diagnostic across repeated queries");
   }
 
-  // Valid constant address uses, complete-class member body, and later-defined partial specialization.
+  // Valid constant address uses, complete-class member body (including last-member template read),
+  // dependent member types on partial specializations, and later-defined partial specialization.
   {
     Analysed ok(R"cpp(
 template <class T> extern const int w;
@@ -698,12 +703,23 @@ struct N {
 };
 static_assert(&N::m<int> != nullptr);
 
+struct Outer {
+  static constexpr void ok() { static_assert(later_tmpl<int> == 1); }
+  template <class T> static constexpr int later_tmpl = 1;
+};
+
 template <class U> struct S { template <class T> static const U m; };
 static_assert(&S<char>::m<int> != nullptr);
 
 template <class T> struct Box { using type = const T; };
 template <class T> extern typename Box<T>::type boxed;
 static_assert(&boxed<int> != nullptr);
+
+template <class T> struct PtrBox { using type = const T*; };
+template <class T> extern const int dp;
+template <class T> extern typename PtrBox<T>::type dp<T*>;
+static_assert(__is_same(decltype(dp<int*>), const int*));
+constexpr const int** dp_addr = &dp<int*>;
 
 template <class T> extern const int wp;
 template <class T> extern const int wp<T*>;

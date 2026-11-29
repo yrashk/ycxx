@@ -2775,7 +2775,8 @@ private:
     const EntityId spec = specialize_variable(ref.templ, *args);
     if (mode != BooleanSubstitution::evaluate) {
       auto global = variable_global ? variable_global(spec) : std::nullopt;
-      auto type = global ? std::optional(global->type) : declared_variable_type(spec, ref.templ, *args);
+      auto type = variable_global ? (global ? std::optional(global->type) : std::nullopt)
+                                  : declared_variable_type(spec, ref.templ, *args);
       if (!type || !types().is(types().referee(*type), Builtin::bool_)) return std::nullopt;
       if (mode == BooleanSubstitution::discard) {
         if ((!global || !global->usable) && demand_variable) demand_variable(spec, *type);

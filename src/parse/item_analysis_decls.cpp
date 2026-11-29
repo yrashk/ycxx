@@ -359,7 +359,9 @@ auto Program::specialization_type(EntityId v, u32 point) -> std::optional<QualTy
       return deduced();
     return std::nullopt;
   }
-  auto t = templates().substitute(w_->ins.seqs.at(item_sema(c->item).value.decls, 0).type, c->args);
+  sema::Templates tm = templates();
+  tm.member_type = [this, point](EntityId cls, ast::NameId n) { return member_type_at(cls, n, point); };
+  auto t = tm.substitute(w_->ins.seqs.at(item_sema(c->item).value.decls, 0).type, c->args);
   if (t && w_->types.has_placeholder(*t)) return deduced();
   return t;
 }
