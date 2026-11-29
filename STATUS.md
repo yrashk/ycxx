@@ -2216,7 +2216,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 
 ## Unnamed union types in named data members (#203)
 
-- A non-template class can declare a data member with an unnamed union type as in glibc's `__mbstate_t`.
+- A non-template class or union can declare named data members with unnamed nested `struct`, `class`, or `union` types (#1646, including glibc's `__mbstate_t` and Darwin's `sys/wait.h`), with Itanium `Ut_` mangling, access control, bases, bit-fields, member functions, and aggregate initialization.
   The nested type uses ordinary union layout and access through the named member. Declarators
   following one union definition share its type.
 - Astra recommended the enclosing class and lexical unnamed-type ordinal as the type's identity

@@ -718,7 +718,7 @@ written default member initializer are value-initialized.
   has a usable trivial defaulted constructor. [#1483](https://github.com/yrashk/ycxx/issues/1483)
 - namespace-scope union templates support the same rules for concrete nontrivially destructible
   variants after instantiation. [#203](https://github.com/yrashk/ycxx/issues/203)
-- classes and unions: data and static members, named data members of unnamed union type,
+- classes and unions: data and static members, named data members of unnamed nested class or union type,
   anonymous union members of classes and class templates,
   member functions, constructors including delegation (in class templates too, to a
   constructor template or through `C<T>(…)`, [#1139](https://github.com/yrashk/ycxx/issues/1139)), and destructors

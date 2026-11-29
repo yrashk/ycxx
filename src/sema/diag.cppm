@@ -355,6 +355,10 @@ enum class Diag : std::uint32_t {
   virtual_member_template [[=message{Severity::error, "a member function template cannot be 'virtual'"}]],
   // [temp.pre]/2, [class.mem.general]: a variable template in a class is a static data member.
   data_member_template [[=message{Severity::error, "non-static data member '{0:n}' cannot be declared as a template"}]],
+  // [class.static.data]/5: an unnamed class cannot have a static data member.
+  unnamed_class_static_data_member [[=message{Severity::error, "static data member '{0:n}' is not allowed in an unnamed class"}]],
+  // [dcl.fct]/12: types cannot be defined in a function's return type.
+  new_type_in_return_type [[=message{Severity::error, "types cannot be defined in a return type"}]],
   // [temp.names]/1: a variable template is named with its template arguments.
   variable_template_without_arguments [[=message{Severity::error, "use of variable template '{0:n}' requires template arguments"}]],
   virtual_union_member [[=message{Severity::error, "a union cannot have a virtual member function"}]],
