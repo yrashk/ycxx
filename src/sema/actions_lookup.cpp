@@ -819,8 +819,8 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
   }
   // While dependent, the element's declared type is the pack's with each pack it expands indexed,
   // `Ts...[I]&&` for `Ts&&... ts` ([dcl.type.decltype]/1.2); a parameter is an lvalue. The pack is
-  // used up by the index: it is not an unexpanded pack of an enclosing pattern.
-  // A constant index of a pack-index-specifier is converted to std::size_t.
+  // used up by the index: it is not an unexpanded pack of an enclosing pattern. A constant index
+  // of those pack-index-specifiers is converted to std::size_t, as a written one is.
   const QualType size_type = builtin(Builtin::unsigned_long);
   const ConstId type_index = ins().values.is<ast::VInt>(index)
                                  ? w_->values.integer(size_type, ast::int_bits(ins(), index).lo)
@@ -843,9 +843,13 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
   const auto dependent_element = [&] {
     if (value_pack) {
       const QualType t = element_type(types().canonical(p->type));
-      // An unbound pack's element is a value of its own, for a signature (`X<Vs...[I]>`).
-      if (template_args.at(p->depth, p->index)) return dependent_node({}, begin, end, t);
-      ConstId v = ins().intern_value(ast::VDepPackIndex{p->depth, p->index, index});
+      // A dependent element is a value of its own, for a signature (`X<Vs...[I]>`): over the
+      // pack's parameter, or over its elements once it is bound and the index is not.
+      auto a = template_args.at(p->depth, p->index);
+      if (a && (a->kind != ast::TemplateArgKind::pack || !ins().values.is_dependent(index)))
+        return dependent_node({}, begin, end, t);
+      ConstId v = a ? ins().intern_value(ast::VDepPackIndex{p->depth, p->index, index, a->elems, 1})
+                    : ins().intern_value(ast::VDepPackIndex{p->depth, p->index, index});
       ExprInfo info{t, ValueCategory::prvalue, expr_flag::dependent};
       return node(ast::Literal{info, v}, begin, end, info);
     }

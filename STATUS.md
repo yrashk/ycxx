@@ -2653,9 +2653,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   packs are diagnosed.
 - While dependent, the element's type is the pack's declared type with each pack it expands
   indexed (`Ts...[I]&&` for `Ts&&... ts`), so `decltype(t...[I])` and `decltype((t...[I]))` work
-  as trailing return types. An unbound non-type pack's element is the value `VDepPackIndex`,
-  substituted to the element and mangled `sy <template-param> <expression>`, with the literal
-  index rules of `Dy` (compatibility table: `pack-index-expression-symbol`).
+  as trailing return types. A dependent non-type pack's element is the value `VDepPackIndex`
+  (over the pack's parameter, or over its elements once it is bound and the index is not, as in a
+  member template indexing its class's pack), substituted to the element and mangled
+  `sy <template-param> <expression>` with the literal-index and bound-pack rules of `Dy`
+  (compatibility table: `pack-index-expression-symbol`).
 - Tests: `tests/own/templates/pack-index/expression*`, `value-out-of-range.reject.cpp`,
   `tests/own/abi/pack-index-values.run.cpp` and `tests/daemon/compatibility.py`.
 - Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#297), dependent index

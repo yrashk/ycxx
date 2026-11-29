@@ -359,12 +359,15 @@ struct [[=dependent]] VDepSizeofPack {
   u16 index;
 };
 
-// `P...[I]` of non-type template parameter pack P ([expr.prim.pack.index]) while P is unbound:
-// `at` is the index, in its own type, possibly dependent.
+// `P...[I]` of non-type template parameter pack P ([expr.prim.pack.index]) while it is dependent:
+// `at` is the index, in its own type. Once P is bound and the index is not (a member template
+// indexing its class's pack), `bound` is set and `elems` are P's elements.
 struct [[=dependent]] VDepPackIndex {
   u16 depth;
   u16 index;
   ConstId at;
+  SeqId<TemplateArg> elems{};
+  u8 bound = 0;
 };
 
 // ---------------------------------------------------------------- constraints ([temp.constr])
