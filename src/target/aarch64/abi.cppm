@@ -56,6 +56,9 @@ export struct CallingConvention {
   // through `fp_scratch`.
   std::array<R, 4> scratch{R::x9, R::x10, R::x11, R::x12};
   std::array<R, 4> fp_scratch{R::v16, R::v17, R::v18, R::v19};
+  // Outside `scratch`: a compare-and-swap's expected value, which the instruction replaces with
+  // the value it observed.
+  R exchange = R::x13;
   R ip0 = R::x16;  // address arithmetic for far frame offsets; a floating constant's bits
   std::uint32_t page = 16384;  // stack probing step (the arm64 macOS page size)
 };

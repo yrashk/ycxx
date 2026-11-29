@@ -474,6 +474,7 @@ constexpr std::uint32_t variable_bits(const FormSpec& s) {
   std::uint32_t v = 0;
   for (const Opnd& o : s.ops.view()) {
     if (o.field == Field::tbit) v |= 1u << 31 | 0x1fu << 19;
+    else if (o.field == Field::lo0) v |= 1u << 22 | 1u << 15;
     else if (auto [lsb, width] = place(o.field); width) v |= ((width == 32 ? 0u : (1u << width)) - 1) << lsb;
   }
   switch (s.size) {
@@ -545,7 +546,10 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
     const std::string_view form = fi.name;
     const bool wide = s.size == Size::sf || s.size == Size::sfn ? (w >> 31) != 0 : true;
     const std::uint32_t access = s.size == Size::mem ? w >> 30 : 3;
-    const bool memory = form.starts_with("LDR") || form.starts_with("STR") || form.starts_with("LDP") || form.starts_with("STP");
+    const bool atomic = form == "LDAR" || form == "STLR" || form == "LDADD" || form == "LDCLR" || form == "LDEOR" ||
+                        form == "LDSET" || form == "SWP" || form == "CAS";
+    const bool memory = atomic || form.starts_with("LDR") || form.starts_with("STR") || form.starts_with("LDP") ||
+                        form.starts_with("STP");
     // Register 31 is sp as an ADD/SUB (immediate)'s destination or source and as a base, else zr.
     const bool sp_dest = form.starts_with("ADDri") || form.starts_with("SUBri") || form == "ADDlo";
     const bool sp_base = memory || sp_dest || form == "SUBSri";
@@ -570,6 +574,12 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
       return reg_name(R(n), x);
     };
     std::string mn = mnemonic(form);
+    // An atomic's ordering suffix (`ldaddal`, `casa`) precedes its size suffix.
+    for (const Opnd& o : s.ops.view()) {
+      if (o.field != Field::ar && o.field != Field::lo0) continue;
+      const std::uint32_t order = o.field == Field::ar ? field(o.field) : (w >> 21 & 2) | (w >> 15 & 1);
+      mn += std::array{"", "l", "a", "al"}[order];
+    }
     // A byte or halfword access says so (`ldrb`, `strh`); the register is then a w register.
     if (s.size == Size::mem && access < 2 && !s.ops.at[0].fp) mn += access == 0 ? "b" : "h";
     std::vector<std::string> ops;
@@ -588,6 +598,13 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
             case Field::hw:
               if (field(o.field)) ops.back() += std::format(", lsl #{}", field(o.field) * 16);
               break;
+            case Field::ar:
+            case Field::lo0: break;  // the mnemonic's suffix
+            case Field::crm: {
+              const std::uint32_t option = field(o.field);
+              ops.push_back(option == 11 ? "ish" : option == 9 ? "ishld" : std::format("#{}", option));
+              break;
+            }
             case Field::tbit:
               // b5 clear tests a w register.
               if ((w >> 31) == 0 && !ops.empty() && ops.back().starts_with('x')) ops.back()[0] = 'w';
