@@ -33,3 +33,18 @@ struct VDerived : VBase {
 
 static_assert(noexcept(VBase{}.vf()));
 static_assert(noexcept(VDerived{}.vf()));
+
+struct NestedLate {
+  void f() noexcept(Inner::v == 1) {}
+  struct Inner {
+    static constexpr int v = 1;
+  };
+};
+static_assert(noexcept(NestedLate{}.f()));
+
+struct DefaultedAssign {
+  DefaultedAssign& operator=(const DefaultedAssign&) noexcept(ok) = default;
+  static constexpr bool ok = true;
+};
+static_assert(__is_nothrow_assignable(DefaultedAssign&, const DefaultedAssign&));
+

@@ -1276,7 +1276,9 @@ public:
     // specialization when it is needed ([except.spec]/13, [temp.inst]); a member template's always,
     // and an ordinary class member's until the class is complete ([class.mem.general]).
     const bool defer_exception = named_exception == NamedExceptionSpec::member_template ||
-                                 (!typedef_ && named_exception == NamedExceptionSpec::deferred_class_member) ||
+                                 (!typedef_ &&
+                                  (named_exception == NamedExceptionSpec::deferred_class_member ||
+                                   (!s_->templated() && named_exception == NamedExceptionSpec::defaulted_assignment))) ||
                                  (s_->templated() && !typedef_ &&
                                   (named_exception == NamedExceptionSpec::class_member ||
                                    named_exception == NamedExceptionSpec::ordinary));

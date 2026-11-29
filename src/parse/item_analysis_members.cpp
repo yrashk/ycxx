@@ -433,6 +433,18 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> vo
     s_.diag(name_at, Diag::conflicting_declaration, m->name);
     return bad();
   }
+  if (!ctor && !late_defaulted && !specialized_destructor && !m->is_virtual) {
+    ps_.exception_specifier(fs, ok);
+    if (!ok) return bad();
+    if (fs.has_noexcept) {
+      const bool def_noexcept = ps_.noexcept_value(fs.noexcept_condition, ok);
+      if (!ok) return bad();
+      if (cr->destructor_noexcept && *cr->destructor_noexcept != def_noexcept) {
+        s_.diag(name_at, Diag::conflicting_declaration, m->name);
+        return bad();
+      }
+    }
+  }
   if ((flags & (sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) && !finish_member_definition_declarator()) return bad();
   if (specialized_destructor && !m->is_virtual) {
     if (!check_destructor_specialization(*cr, *m, fs, name_at, definition)) return bad();

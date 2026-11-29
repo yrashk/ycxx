@@ -34,3 +34,10 @@ struct BadDefault {
   template <class T>
   int f(T, int x = missing) { return x; }  //! error
 };
+
+struct OutDtorMismatch {
+  ~OutDtorMismatch() noexcept(ok);
+  static constexpr bool ok = false;
+};
+OutDtorMismatch::~OutDtorMismatch() noexcept {}  //! error
+

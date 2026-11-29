@@ -2226,3 +2226,25 @@ struct Top : Erase<Ts>... {
 '''
 evidence = ["https://github.com/yrashk/ycxx/issues/1811", "tests/own/inherit/template-base-pack.accept.cpp"]
 
+[[divergence]]
+id = "forward-member-noexcept"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[class.mem.general]/7, [except.spec], #1607, #1813"
+prior = "Ordinary class member function noexcept(...) specifiers were evaluated eagerly at their declarations."
+spec = "Resolve a later member's deferred parenthesized noexcept-specifier on demand during complete-class finalization so `void f() noexcept(noexcept(g()))` observes `static void g() noexcept(true)`."
+gcc = "Same as spec for `noexcept(true)`."
+clang = "Reject `noexcept(g())` before the end of the class definition with `exception specification is not available until end of class definition`."
+gcc_observed = "GCC 16.2.0 accepts `struct S { void f() noexcept(noexcept(g())) {} static void g() noexcept(true) {} }; static_assert(noexcept(S{}.f()));`."
+clang_observed = "Clang 23.1.5 rejects `noexcept(g())` with `exception specification is not available until end of class definition`."
+limits = "ycxx currently matches spec and GCC in every mode (#1813 tracks `-fcompat=clang` rejection)."
+probe = '''
+struct S {
+  void f() noexcept(noexcept(g())) {}
+  static void g() noexcept(true) {}
+};
+static_assert(noexcept(S{}.f()));
+'''
+evidence = ["https://github.com/yrashk/ycxx/issues/1813", "tests/own/named-noexcept/forward-member-noexcept.accept.cpp"]
+
+

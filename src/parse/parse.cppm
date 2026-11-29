@@ -2276,6 +2276,7 @@ private:
     Result<ast::ClassDef>& out;
     ClassCompletion* outer;
     std::map<std::pair<EntityId, u32>, PendingMemberDefault> defaults{};
+    std::set<EntityId> active_exceptions{};
     ReplayState destructor = ReplayState::pending;
   };
   ClassCompletion* class_completion_ = nullptr;
@@ -2907,7 +2908,14 @@ private:
     const auto& entities = p_->world().entities;
     EntityId scope = entities.rec(v).scope;
     if (entities.rec(v).kind == sema::EntityKind::enumerator) scope = entities.rec(scope).scope;
-    if (scope != completing_class) return point();
+    bool inside = false;
+    for (EntityId s = scope; s != EntityId::none && !p_->is_namespace(s); s = entities.rec(s).scope) {
+      if (s == completing_class) {
+        inside = true;
+        break;
+      }
+    }
+    if (!inside) return point();
     const auto definition = p_->class_items_.find(std::to_underlying(completing_class));
     // An implicit specialization has no defining item of its own. Its values are queried at
     // the specialization's demand point, while a written class sees its complete member list.
@@ -3210,6 +3218,22 @@ std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast
 
 std::optional<QualType> AtItem::replay_member_exception(sema::Sema& caller, const ast::DeclSema& decl,
                                                         EntityId function, QualType type) {
+  if (p_->special_member_exception_tokens_.contains(function) ||
+      p_->special_member_exception_types_.contains(function)) {
+    const EntityId owner = p_->world().entities.rec(function).scope;
+    if (auto* completion = p_->class_completion(owner)) {
+      if (completion->active_exceptions.contains(function)) {
+        caller.diag(0, Diag::recursive_noexcept);
+        failed_class_completion_dependency = true;
+        return std::nullopt;
+      }
+      if (p_->special_member_exception_tokens_.contains(function))
+        p_->bind_special_member_exception(completion->cls, completion->record, completion->out, function);
+    }
+    if (const auto resolved = p_->special_member_exception_types_.find(function);
+        resolved != p_->special_member_exception_types_.end() && resolved->second)
+      return *resolved->second;
+  }
   const auto slot = p_->member_exceptions_.find(decl.entity);
   if (slot == p_->member_exceptions_.end()) return type;
   if (!slot->second.condition_tokens) {  // bare `noexcept`
@@ -6874,8 +6898,6 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
       // Each default is bound on first need, so one that uses another sees it bound, and one
       // that uses itself or a later one is diagnosed (`resolve_member_default`).
       bind_destructor_and_defaults(*cls, fresh, out);
-      for (const auto& member : fresh.members)
-        if (member.is_ctor || member.is_function) bind_special_member_exception(*cls, fresh, out, member.entity);
       check_member_exception_patterns(*cls, fresh, out);
       if (member_declarations_valid && implicit_move) prepare_move_constructor(item, *cls, fresh);
       if (member_declarations_valid) check_default_member_initializers(fresh, out);
@@ -6938,6 +6960,8 @@ void Program::bind_destructor_and_defaults(EntityId cls, sema::ClassRec& rec, Re
   }
   bind_member_defaults(cls, rec, out, &completion);
   resolve_destructor_exception(completion, nullptr, 0);
+  for (const auto& member : rec.members)
+    if (member.is_ctor || member.is_function) bind_special_member_exception(cls, rec, out, member.entity);
   for (auto& [key, pending] : completion.defaults) *pending.slot = pending.result;
 }
 
@@ -6958,6 +6982,15 @@ std::optional<bool> Program::resolve_destructor_exception(ClassCompletion& compl
 void Program::bind_special_member_exception(EntityId cls, sema::ClassRec& rec, Result<ast::ClassDef>& out, EntityId entity) {
   auto tokens = special_member_exception_tokens_.extract(entity);
   if (tokens.empty()) return;
+  auto* completion = class_completion(cls);
+  struct EndException {
+    ClassCompletion* completion;
+    EntityId entity;
+    ~EndException() {
+      if (completion) completion->active_exceptions.erase(entity);
+    }
+  } end_exception{completion, entity};
+  if (completion) completion->active_exceptions.insert(entity);
   ast::Builder b(w_->ins, &arena_);
   auto slot = special_member_exception_types_.try_emplace(entity, std::nullopt).first;
   const DeclId decl = member_decls_.at(std::to_underlying(entity));
@@ -7019,6 +7052,8 @@ void Program::bind_special_member_exception(EntityId cls, sema::ClassRec& rec, R
     if (member.entity == entity) member.type = resolved;
   if (auto dc = defaulted_constructors_.find(entity); dc != defaulted_constructors_.end())
     dc->second.definition.decl.type = resolved;
+  if (auto ca = copy_assignments_.find(entity); ca != copy_assignments_.end())
+    ca->second.definition.decl.type = resolved;
   if (destructor) rec.destructor_noexcept = nonthrowing;
   out.demands.insert(out.demands.end(), s.demands.begin(), s.demands.end());
 }
