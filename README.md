@@ -720,7 +720,8 @@ written default member initializer are value-initialized.
   variants after instantiation. [#203](https://github.com/yrashk/ycxx/issues/203)
 - classes and unions: data and static members, named data members of unnamed union type,
   anonymous union members of classes and class templates,
-  member functions, constructors including ordinary delegation, and destructors
+  member functions, constructors including delegation (in class templates too, to a
+  constructor template or through `C<T>(…)`, [#1139](https://github.com/yrashk/ycxx/issues/1139)), and destructors
   with RAII, aggregate and designated initialization, namespace-scope objects initialized by
   code before `main` and destroyed after it, block-scope `static` variables initialized once, passing and returning them by value with
   Clang's calling convention, so ycxx and Clang objects call each other; access control

@@ -2936,7 +2936,6 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
     NameId n = ps_.name_of(ps_.tok());
     names_base_pack = false;
     skipped = false;
-    ps_.bump();
     u32 field = 0;
     while (field < rec.fields.size() && rec.fields[field].name != n) ++field;
     // A variant member of an anonymous union of the class ([class.base.init]/2).
@@ -2952,6 +2951,19 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
     }
     std::optional<QualType> type;
     std::optional<QualType> named;
+    // [class.base.init]/2: a class-or-decltype may be a simple-template-id, such as `B<T>` for
+    // a base or, with the class's own template ([temp.local]/1), the constructor's class.
+    const bool template_id = field == rec.fields.size() && ps_.kind(1) == Tk::less && s_.names_type_template(n);
+    if (template_id) {
+      named = ps_.class_template_type();
+      if (!named) {
+        skip_mem_initializer();
+        skipped = true;
+        return true;
+      }
+    } else {
+      ps_.bump();
+    }
     auto destination = sema::ConstructorDestination::object;
     // A dependent mem-initializer-id, such as a base that is a template parameter or a pack's
     // element ([temp.dep.type]), names its base only in an instantiation, which checks it.
@@ -2962,7 +2974,7 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
       type = rec.fields[field].type;
     } else {
       // [class.base.init]/2: a direct base or the constructor's class, ignoring parameters.
-      named = s_.class_name(n, false, true, std::nullopt, /*search_locals=*/false);
+      if (!template_id) named = s_.class_name(n, false, true, std::nullopt, /*search_locals=*/false);
       if (named && s_.types().is_class(*named)) {
         EntityId cls = s_.types().class_of(*named);
         auto base = std::ranges::find(rec.bases, cls, &sema::BaseRec::cls);
@@ -2974,6 +2986,11 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
           field = u32(rec.fields.size() + (base - rec.bases.begin()));
           if (const auto* record = p_->classes_.find(cls); rec.bases.size() == 1 && record && record->polymorphic)
             destination = sema::ConstructorDestination::polymorphic_base;
+        } else if (s_.types().is_dependent(*named)) {
+          // A dependent specialization, such as `B<T>` for a base `B<T>`, is checked in an
+          // instantiation, where it names its base ([temp.dep.type]).
+          type = *named;
+          dependent_target = true;
         }
       } else if (named && s_.types().is_dependent(*named)) {
         type = *named;
@@ -2997,15 +3014,7 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
       skipped = true;
       return true;
     }
-    if (delegates) {
-      r.delegation.emplace();
-      if (!s_.template_scopes.empty() || inst_) {
-        s_.diag(at, Diag::not_supported, Tk::colon);
-        skip_mem_initializer();
-        skipped = true;
-        return true;
-      }
-    }
+    if (delegates) r.delegation.emplace();
     QualType ft = *type;
     Ex init;
     if (ps_.is(Tk::l_brace)) {
