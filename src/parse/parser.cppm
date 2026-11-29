@@ -651,13 +651,15 @@ public:
     u32 at = pos();
     NameId name = name_of(tok());
     const ast::TemplateParamSema* tt = s_->template_template_param(name);
-    auto tmpl = tt ? std::nullopt : s_->type_template(name);
+    const std::size_t diags = s_->diag_count();
+    auto tmpl = tt ? std::nullopt : s_->type_template(name, at);
     bump();
     const u32 ranks = deferred_rank_checks_;
     const u32 qualified_types = deferred_qualified_type_arguments_;
     auto args = template_argument_list();
     if (!args) return std::nullopt;
     if (tt) return s_->template_param_id(*tt, *args, at);  // `TT<args>` ([temp.param])
+    if (s_->has_error_since(diags)) return std::nullopt;
     if (!tmpl) return s_->builtin_template_id(name, *args, at);  // `__make_integer_seq<…>`
     s_->unqualified_type_template_access(*tmpl, name, at);
     return type_template_id(*tmpl, *args, at, deferred_rank_checks_ != ranks,
@@ -899,8 +901,11 @@ public:
         if (kind(1) == Tk::identifier && kind(2) != Tk::l_brace && kind(2) != Tk::colon) {
           // An elaborated-type-specifier naming an enumeration ([dcl.type.elab]).
           bump();
-          auto t = s_->class_name(name_of(tok()), true, false);
-          if (!t && s_->class_name(name_of(tok()), true)) {  // [dcl.type.elab]/2
+          const std::size_t diags_before = s_->diag_count();
+          auto t = s_->class_name(name_of(tok()), true, false, pos());
+          if (s_->has_error_since(diags_before)) {
+            d.ok = false;
+          } else if (!t && s_->class_name(name_of(tok()), true)) {  // [dcl.type.elab]/2
             s_->diag(pos(), Diag::elaborated_typedef, name_of(tok()));
             d.ok = false;
           } else if (!t || !s_->types().is_enum(*t)) {
@@ -987,7 +992,12 @@ public:
         NameId n = name_of(tok());
         u32 name_at = pos();
         bump();
-        auto t = s_->class_name(n, true, false);
+        const std::size_t diags_before = s_->diag_count();
+        auto t = s_->class_name(n, true, false, name_at);
+        if (s_->has_error_since(diags_before)) {
+          d.ok = false;
+          continue;
+        }
         if (!t && s_->class_name(n, true)) {  // [dcl.type.elab]/2
           s_->diag(name_at, Diag::elaborated_typedef, n);
           d.ok = false;
@@ -2024,7 +2034,9 @@ public:
       s = sema::Sema::global_scope();
       ++j;
     } else if (kind(j) == Tk::identifier && kind(j + 1) == Tk::coloncolon) {
-      const std::optional<u32> at = lookup == QualifierLookup::elaborated_enum ? std::optional{pos() + j} : std::nullopt;
+      const std::optional<u32> at = (lookup == QualifierLookup::elaborated_enum || check_injected_access)
+                                        ? std::optional{pos() + j}
+                                        : std::nullopt;
       bool ambiguous = false;
       s = s_->scope_named(name_of(tok(j)), at, ambiguous_namespace ? &ambiguous : nullptr,
                           lookup != QualifierLookup::namespace_specifier);
@@ -2047,7 +2059,7 @@ public:
           j += 2;
           continue;
         }
-        if (lookup == QualifierLookup::type) {
+        if (lookup == QualifierLookup::type || lookup == QualifierLookup::ordinary) {
           std::optional<u32> at = check_injected_access ? std::optional{pos() + j} : std::nullopt;
           auto injected = s_->qualified_injected_type(*s, n, at, /*type_only=*/true);
           if (injected.type) {
@@ -2120,7 +2132,9 @@ public:
       // A class's member alias template ([temp.mem]); a dependent class's, once it is known.
       tmpl = s_->member_template_scope(*in, n, keyword || implicit_template, dependent_member);
     } else if (!tt) {
-      tmpl = s_->type_template(n);
+      const std::size_t diags = s_->diag_count();
+      tmpl = s_->type_template(n, checked ? std::optional{pos() + k} : std::nullopt);
+      if (checked && s_->has_error_since(diags)) return std::nullopt;
     }
     bool builtin = !in && !tt && !tmpl && s_->builtin_template(n);  // `__make_integer_seq<…>::`
     if (!tmpl && !tt && !builtin && !dependent_member) return std::nullopt;
@@ -5421,6 +5435,14 @@ public:
             }
             return {r.id, begin, pos(), r.info};
           }
+          if (!t && s_->has_error_since(n)) {
+            if (accept(Tk::r_paren)) return {NodeId::none, begin, pos()};
+            if (is(Tk::identifier) && kind(1) == Tk::r_paren) {
+              bump();
+              bump();
+              return {NodeId::none, begin, pos()};
+            }
+          }
           s_->truncate_diags(n);
         }
         i_ = back;
@@ -6462,7 +6484,7 @@ public:
     std::optional<u32> ambiguous_namespace;
     const auto diags = s_->diag_count();
     auto s = nested_name(0, next, /*member_pointer=*/false, substituting_partial_arguments || address.has_value(),
-                         QualifierLookup::ordinary, /*check_injected_access=*/false, &type_qualifiers,
+                         QualifierLookup::ordinary, /*check_injected_access=*/true, &type_qualifiers,
                          /*failed_qualifier=*/nullptr, &committed_failure, &ambiguous_namespace);
     if (committed_failure) {
       for (u32 j = 0; j < *committed_failure; ++j) bump();
@@ -6554,13 +6576,21 @@ public:
     // `N::C(args)` or `N::C{…}` for a class template C: a deduced class type ([expr.type.conv]/1).
     if ((is(Tk::l_paren) || is(Tk::l_brace)) && s->ns && !s_->scope_names_object(*s, n))
       if (auto c = s_->namespace_class_template(*s->ns, n)) return deduced_type_conversion(c->entity, begin);
-    if ((is(Tk::l_paren) || is(Tk::l_brace)) && !s_->scope_names_object(*s, n))
+    if ((is(Tk::l_paren) || is(Tk::l_brace)) && !s_->scope_names_object(*s, n)) {
+      const std::size_t diags = s_->diag_count();
+      if (auto hit = s_->qualified_injected_type(*s, n, name_at, /*type_only=*/false); hit.found) {
+        if (!hit.type || s_->has_error_since(diags)) return {NodeId::none, begin, pos()};
+        for (const auto& qualifier : type_qualifiers)
+          s_->type_member_access(qualifier.scope, qualifier.name, qualifier.at, /*direct_alias_only=*/true);
+        return type_conversion(*hit.type, begin);
+      }
       if (auto t = s_->scope_type(*s, n, /*assume_dependent_type=*/false)) {
         for (const auto& qualifier : type_qualifiers)
           s_->type_member_access(qualifier.scope, qualifier.name, qualifier.at, /*direct_alias_only=*/true);
         s_->type_member_access(*s, n, name_at, /*direct_alias_only=*/!substituting_partial_arguments);
         return type_conversion(*t, begin);
       }
+    }
     if (is(Tk::less)) {
       if (s->ns && !immediate_template) {
         auto diags = s_->diag_count();

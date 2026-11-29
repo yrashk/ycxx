@@ -925,15 +925,17 @@ public:
     TypeRec r = types().rec(t);
     Cv cv = Types::cv(types().canonical(t));
     switch (r.kind) {
-    case TypeKind::dep_name:
+    case TypeKind::dep_name: {
       if (r.dep_form == ast::DepNameForm::template_name) return t;
+      const QualType inner = resolve_dep_names(r.inner, f);
       if (r.dep_form == ast::DepNameForm::template_id) {
         std::vector<TemplateArg> args = ins().seqs.elements(r.args);
-        if (auto m = f(r.inner, r.name, std::span<const TemplateArg>(args))) return types().add_cv(*m, cv);
+        if (auto m = f(inner, r.name, std::span<const TemplateArg>(args))) return types().add_cv(*m, cv);
         return t;
       }
-      if (auto m = f(r.inner, r.name, std::nullopt)) return types().add_cv(*m, cv);
+      if (auto m = f(inner, r.name, std::nullopt)) return types().add_cv(*m, cv);
       return t;
+    }
     case TypeKind::pointer: return types().add_cv(types().pointer(resolve_dep_names(r.inner, f)), cv);
     case TypeKind::member_pointer: {
       QualType owner = resolve_dep_names(r.member_owner, f), member = resolve_dep_names(r.inner, f);

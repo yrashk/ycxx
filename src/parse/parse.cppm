@@ -2741,6 +2741,7 @@ public:
   bool explicit_specialization(EntityId c) override { return p_->explicitly_specialized(c, item_); }
   std::span<const sema::BaseRec> defining_base_records(EntityId c) override {
     if (auto b = p_->class_bases_.find(std::to_underlying(c)); b != p_->class_bases_.end()) return b->second;
+    if (auto b = p_->instantiating_bases_.find(c); b != p_->instantiating_bases_.end()) return b->second;
     return {};
   }
   std::span<const sema::BaseRec> instantiating_base_records(EntityId c) override {
@@ -3741,6 +3742,16 @@ public:
   std::optional<ast::DeclSema> earlier_member(ast::NameId name, bool type_only, std::vector<ast::DeclSema>* functions) override {
     return instantiating_class ? at_.members_so_far(*instantiating_class, name, type_only, functions) : std::nullopt;
   }
+  std::optional<ast::DeclSema> enclosing_earlier_member(EntityId cls, ast::NameId name, bool type_only,
+                                                       std::vector<ast::DeclSema>* functions) override {
+    return at_.enclosing_earlier_member(cls, name, type_only, functions);
+  }
+  std::vector<EntityId> defining_bases(EntityId c) override { return at_.defining_bases(c); }
+  std::span<const sema::BaseRec> defining_base_records(EntityId c) override { return at_.defining_base_records(c); }
+  std::span<const sema::BaseRec> instantiating_base_records(EntityId c) override {
+    return at_.instantiating_base_records(c);
+  }
+  bool dependent_member_using(EntityId c, ast::NameId name) override { return at_.dependent_member_using(c, name); }
   std::optional<EntityId> instantiating_class;  // the class of the member, not complete yet
   bool instantiation_gave_up() override { return p_->instantiation_gave_up(); }
   std::optional<QualType> specialization_type(EntityId v) override { return p_->specialization_type(v, p_->end()); }

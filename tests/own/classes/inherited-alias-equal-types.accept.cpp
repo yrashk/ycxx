@@ -7,3 +7,19 @@ struct Combined : Left, Right {
   int member() { return sizeof(T); }
 };
 static_assert(sizeof(Combined::Published) == sizeof(short));
+
+namespace N {
+template <class T>
+struct B {
+  T v{};
+};
+}  // namespace N
+struct RightB : N::B<int> {};
+struct LeftB {
+  using B = N::B<int>;
+};
+struct Combined2 : RightB, LeftB {
+  using Published = B;
+  B member() { return B{1}; }
+};
+static_assert(__is_same(Combined2::Published, N::B<int>));

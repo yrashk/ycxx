@@ -4418,6 +4418,7 @@ def historical_syntax_modes(world, gxx):
         ('casts/reinterpret-identity-constexpr.reject.cpp', ('gcc',)),
         ('casts/reinterpret-glvalue-constexpr.reject.cpp', ()),
         ('inherit/elaborated-injected-base-access.reject.cpp', ('clang',)),
+        ('inherit/unqualified-elaborated-injected-base-access.reject.cpp', ('gcc', 'clang')),
         ('classes/defaulted-destructor/private-aggregate-member.reject.cpp', ('gcc',)),
         ('consteval/named-result-expired-member.reject.cpp', ('gcc',)),
         ('consteval/nonvirtual-member-invocation-static-runtime-object.reject.cpp', ('gcc',)),

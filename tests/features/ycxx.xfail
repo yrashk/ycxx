@@ -38,7 +38,6 @@ draft/class/class.access.base-2.reject.cpp errors elsewhere: 'class' not support
 draft/class/class.access.general-4.accept.cpp 'class' not supported yet
 draft/class/class.access.general-5.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.access.spec-3.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/class/class.access.spec-4.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.access.virt-1.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.base.init-12.accept.cpp 'template' not supported yet
 draft/class/class.base.init-2.reject.cpp errors elsewhere: 'struct' not supported yet

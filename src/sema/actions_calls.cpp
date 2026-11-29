@@ -424,6 +424,7 @@ auto Sema::accessible(EntityId c, ast::Access a, EntityId naming) -> bool {
       if (base_path(k, c, paths)) return true;
       auto bases = k == current_class && !completing_bases.empty() ? completing_bases : q_->instantiating_base_records(k);
       if (bases.empty()) bases = class_prefix_bases(k);
+      if (bases.empty() && (k == current_class || encloses_current_class(k))) bases = q_->defining_base_records(k);
       for (const BaseRec& base : bases)
         if (base.cls == c || base_path(base.cls, c, paths)) return true;
     }
