@@ -1594,9 +1594,14 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   value result, checking the implicit object's cv qualifiers and value category. Ordinary
   in-class conversion functions may declare `&` and `&&` qualifiers. Among viable exact-result
   candidates with the same cv qualifiers, an rvalue prefers the `&&` candidate.
-  Ordinary in-class conversion functions accept bare `explicit` in either order with
-  `constexpr`. The exact-result named `static_cast` can call them and copy-initialization
-  excludes them (#1468). General conversion selection remains tracked in #339.
+  In-class conversion functions of classes and class templates accept bare `explicit` in either
+  order with `constexpr`, and a trailing requires-clause (#1468, #1761). The exact-result named
+  `static_cast`, other direct-initializations of a non-class type, and contextual conversions to
+  `bool` (`if`, `while`, `for`, `do`, `?:`, `!`, `&&`, `||`, `static_assert`, `noexcept(…)`, a
+  condition's declaration) consider explicit ones that yield the target type up to a
+  qualification conversion ([conv.general]/4, [over.match.conv]/1.1); copy-initialization
+  excludes them. Tests: `tests/own/explicit-conversions/`. General conversion selection
+  remains tracked in #339.
 - Bodies of member functions are complete-class contexts: class member lookup comes before
   namespace lookup, and their class is complete there. `This` and implicit member access
   (`Member` on `this`), bound member functions (a `Member` of type `bound_member` that only a call
@@ -4848,8 +4853,8 @@ static argument tracked in #1301 and #209.
 - Not yet: explicit conversion function templates (#1723); conversion functions of base
   classes, reference binding to a conversion function's result, class template targets with
   user-declared constructors, constructor arguments through user-defined conversions, and one
-  candidate set for converting constructors and conversion functions (#1724); contextual and
-  operator contexts (#339); the type traits (#1717).
+  candidate set for converting constructors and conversion functions (#1724); operator
+  contexts (#339); the type traits (#1717). Contextual conversions to `bool` landed in #1761.
 
 ## Placeholder types, θ step 1 (#279, 2026-11-19)
 
@@ -5185,7 +5190,8 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   A condition's variable lives one iteration of a loop, through a `for`'s increment. A
   goto's `br` carries `not_constexpr`, so constant evaluation of it fails ([expr.const]).
 - Not yet: a jump past a vacuously initialized class with a nontrivial destructor (#477),
-  `switch` on a class with a conversion function, and `explicit operator bool` conditions (#339).
+  and `switch` on a class with a conversion function (#339). `explicit operator bool`
+  conditions work (#1761).
 - Tests: `tests/own/stmt/` (written spec-only, 23 run and 15 reject tests, and the split-off XFAILs
   for the above).
 

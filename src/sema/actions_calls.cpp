@@ -2937,7 +2937,7 @@ auto Sema::cast_base_to_derived(Ex e, QualType target, bool pointer, u32 at_) ->
   return e;
 }
 
-auto Sema::select_conversion(const Ex& e, QualType target, u32 at_) -> std::optional<ConversionChoice> {
+auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct) -> std::optional<ConversionChoice> {
   if (!e.ok() || dependent(e) || types().is_dependent(target) || types().is_reference(target)) return std::nullopt;
   const QualType source = e.type();
   if (!types().is_class(source) || types().is_dependent(source) || !is_complete(source)) return std::nullopt;
@@ -2961,7 +2961,7 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_) -> std::opti
   std::vector<Viable> viable;
   Templates t = templates_for_use(at_);
   for (const MemberDeclRec* m : members) {
-    if (m->is_explicit) continue;
+    if (m->is_explicit && (!direct || class_target)) continue;
     QualType type = m->type;
     std::vector<TemplateArg> args;
     const ast::DeclSema* pattern = nullptr;
@@ -3001,6 +3001,9 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_) -> std::opti
       second = ics({e.id, e.begin, e.end, result}, target);
     }
     if (!second.viable) continue;
+    // [over.match.conv]/1.1: an explicit one yields the target type, up to a qualification
+    // conversion (an exact-match standard conversion sequence).
+    if (m->is_explicit && second.rank != 0) continue;
     viable.push_back({m, std::move(args), pattern, type, object, second});
   }
   if (viable.empty()) return std::nullopt;

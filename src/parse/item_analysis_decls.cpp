@@ -2790,7 +2790,7 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
         s_.diag(*spec.explicit_at, Diag::explicit_placement);
         return bad();
       }
-      if (member_template_ || !s_.template_scopes.empty() || inst_) {
+      if (member_template_) {  // explicit conversion function templates (#1723)
         s_.diag(*spec.explicit_at, Diag::not_supported, Tk::kw_explicit);
         return bad();
       }
@@ -2945,7 +2945,9 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
         s_.diag(d.name_at, Diag::not_supported, Tk::kw_union);
         return bad();
       }
-      if (spec.explicit_at && it_->kind == ItemKind::function &&
+      // An explicit conversion function's declarator ends at its body, or at a trailing
+      // requires-clause ([dcl.decl.general]/1), which `member_function_or_static` checks.
+      if (spec.explicit_at && it_->kind == ItemKind::function && !ps_.is(Tk::kw_requires) &&
           !finish_member_definition_declarator()) return bad();
       if (!member_function_or_static(spec, d, c, is_virtual, final_at.has_value(), overridden)) return bad();
       if (it_->kind == ItemKind::function) return;  // its body follows the declaration part

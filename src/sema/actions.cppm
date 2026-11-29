@@ -6368,7 +6368,10 @@ public:
   // `target` from class object `e` calls: [over.match.copy]/1.2 for a class `target`, whose
   // candidates yield it or a class derived from it, else [over.match.conv], whose candidates
   // yield a type a standard conversion sequence converts to it. Explicit conversion functions
-  // are no candidates. A conversion function template's specialization is the one deduction
+  // are no candidates, except for a `direct` initialization of a non-class `target`
+  // ([over.match.conv]/1.1: [dcl.init.general]/16.7, contextual conversions [conv.general]/4),
+  // where those that yield `target` up to a qualification conversion are. A conversion function
+  // template's specialization is the one deduction
   // gives ([temp.deduct.conv]). None when no candidate is viable, or for a source class with
   // bases, whose inherited conversion functions are not considered yet (#1724).
   struct ConversionChoice {
@@ -6376,7 +6379,7 @@ public:
     std::vector<TemplateArg> args;  // a conversion function template's deduced arguments
     bool ambiguous = false;
   };
-  std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_);
+  std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_, bool direct = false);
   // The call of the conversion function `choice` selects on object `e`, converted to `to`.
   Ex call_conversion(Ex e, const ConversionChoice& choice, QualType to, u32 at_) {
     if (choice.ambiguous) {
@@ -6991,8 +6994,14 @@ public:
     return std::nullopt;
   }
 
-  // Contextual conversion to bool ([conv.general], [conv.bool]).
+  // Contextual conversion to bool ([conv.general]/4, [conv.bool]): `bool t(e);`, a direct
+  // initialization, so a class operand's explicit conversion functions to bool are candidates
+  // ([over.match.conv]/1.1).
   Ex to_bool(Ex e, u32 at_) {
+    if (e.ok() && !dependent(e) && types().is_class(e.type())) {
+      const QualType b = builtin(Builtin::bool_);
+      if (auto choice = select_conversion(e, b, at_, /*direct=*/true)) return call_conversion(e, *choice, b, at_);
+    }
     e = rvalue(e);
     if (!e.ok()) return e;
     if (dependent(e)) return dependent_node({e}, e.begin, e.end, builtin(Builtin::bool_));
