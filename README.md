@@ -768,6 +768,8 @@ written default member initializer are value-initialized.
   own overload set with a using-declaration, including from a dependent base
   (`template<class Fn> struct D : Fn { using Fn::operator(); };`). Its own functions with the same
   parameters hide the base's. [#1150](https://github.com/yrashk/ycxx/issues/1150)
+  A base-clause can name the class being defined (CRTP: `struct X : B<X>`, also in class
+  templates). [#1280](https://github.com/yrashk/ycxx/issues/1280)
 - namespaces, nested (`namespace a::b`) and inline ones, including namespaces inside inline
   namespaces with inline namespaces of their own, typedefs and aliases, including
   function type and function pointer aliases with qualified return types, `using` declarations
