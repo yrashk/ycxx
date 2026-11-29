@@ -2062,7 +2062,11 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
   if (kind != fence) {
     const QualType pointee = types().canonical(types().pointee(args[0].type()));
     const QualType element = Types::unqualified(pointee);
-    if (!types().is(element, Builtin::int_) && !types().is(element, Builtin::unsigned_int)) {
+    // An integer or enumeration of a width the target accesses natively, naturally aligned.
+    const bool scalar = (types().is_integral(element) && !types().is(element, Builtin::bool_)) ||
+                        (types().is_enum(element) && !deferred_enum_layout(element));
+    const auto size = scalar ? layout_of(element, false) : std::nullopt;
+    if (!size || !w_->target.gnu_atomic_width(*size) || layout_of(element, true) != size) {
       diag(args[0].begin, Diag::builtin_atomic_pointer);
       return invalid;
     }

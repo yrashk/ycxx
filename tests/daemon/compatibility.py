@@ -4536,7 +4536,7 @@ int missing_open = __has_builtin 0;
                 cold, warm = (world.cxx(command, scope, env, timeout=40)
                               for env in (world.cold, world.daemon))
                 assert cold == warm == (0, b'', b''), (mode, target, unit, alias, cold, warm)
-            expected_atomic = 1 if target == LINUX else 0
+            expected_atomic = 1
             expected_fabsl = 0 if target == LINUX else 1
             for flag in ('-fsyntax-only', '-E'):
                 command = [*options, f'-DEXPECTED_ATOMIC={expected_atomic}',

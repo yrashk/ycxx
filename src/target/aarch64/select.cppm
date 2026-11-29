@@ -278,6 +278,97 @@ class Selector {
     emit({Form::STRui, true, 3, 3, {MOp::vreg(a), MOp::vreg(cursor), MOp::imm(0)}});
   }
 
+  // Native atomics on naturally aligned words, with the FEAT_LSE instructions every arm64 Darwin
+  // processor has. Under the Arm memory model (Arm ARM B2.3) LDAR and STLR are sequentially
+  // consistent with each other, so a seq_cst load or store needs nothing more; an
+  // acquire-release read-modify-write is sequentially consistent too.
+  void atomic(NodeId n) {
+    using ir::MemOrder;
+    const l2::Node& nd = f_.node(n);
+    auto ops = f_.operands_of(n);
+    auto imms = f_.imms_of(n);
+    const auto order = [&](std::size_t i) { return MemOrder(imms[i]); };
+    const auto acquires = [](MemOrder o) { return o != MemOrder::relaxed && o != MemOrder::release; };
+    const auto releases = [](MemOrder o) {
+      return o == MemOrder::release || o == MemOrder::acq_rel || o == MemOrder::seq_cst;
+    };
+    const auto ordering = [&](bool acquire, bool release) { return MOp::imm((acquire ? 2 : 0) | (release ? 1 : 0)); };
+    if (nd.op == l2::Op::fence) {
+      const MemOrder o = order(0);
+      if (o == MemOrder::relaxed) return;
+      emit({Form::DMB, true, 3, 1, {MOp::imm(releases(o) ? 11 : 9)}});
+      return;
+    }
+    const std::uint32_t address = vreg(ops[1]);
+    const auto result = [&](std::uint32_t r) {
+      const ValueId v = f_.result(n, r);
+      const std::uint32_t d = new_vreg(f_.type(v));
+      vreg_of_[raw(v)] = d;
+      return d;
+    };
+    switch (nd.op) {
+      case l2::Op::atomic_load: {
+        const Type t = f_.type(f_.result(n, 1));
+        const std::uint32_t d = result(1);
+        if (order(0) == MemOrder::relaxed)
+          emit({Form::LDRui, true, log2_bytes(t), 3, {MOp::vreg(d), MOp::vreg(address), MOp::imm(0)}});
+        else
+          emit({Form::LDAR, true, log2_bytes(t), 2, {MOp::vreg(d), MOp::vreg(address)}});
+        return;
+      }
+      case l2::Op::atomic_store: {
+        const Type t = f_.type(ops[2]);
+        const std::uint32_t v = vreg(ops[2]);
+        if (order(0) == MemOrder::relaxed)
+          emit({Form::STRui, true, log2_bytes(t), 3, {MOp::vreg(v), MOp::vreg(address), MOp::imm(0)}});
+        else
+          emit({Form::STLR, true, log2_bytes(t), 2, {MOp::vreg(v), MOp::vreg(address)}});
+        return;
+      }
+      case l2::Op::atomic_rmw: {
+        const Type t = f_.type(ops[2]);
+        const bool wide = l2::bits(t) == 64;
+        std::uint32_t v = vreg(ops[2]);
+        Form form = Form::LDADD;
+        // Subtraction adds the negation; AND clears the complement's bits.
+        const auto through = [&](Form f) {
+          const std::uint32_t x = new_vreg(t);
+          emit({f, wide, 3, 3, {MOp::vreg(x), MOp::preg(R::zr), MOp::vreg(v)}});
+          v = x;
+        };
+        switch (ir::Rmw(imms[0])) {
+          case ir::Rmw::xchg: form = Form::SWP; break;
+          case ir::Rmw::add: break;
+          case ir::Rmw::sub: through(Form::SUBrr); break;
+          case ir::Rmw::and_: through(Form::ORNrr); form = Form::LDCLR; break;
+          case ir::Rmw::or_: form = Form::LDSET; break;
+          case ir::Rmw::xor_: form = Form::LDEOR; break;
+          default: return fail("unsupported atomic read-modify-write operation");
+        }
+        const MemOrder o = order(1);
+        const std::uint32_t d = result(1);
+        emit({form, wide, log2_bytes(t), 4, {MOp::vreg(v), MOp::vreg(d), MOp::vreg(address), ordering(acquires(o), releases(o))}});
+        return;
+      }
+      case l2::Op::atomic_cmpxchg: {
+        const Type t = f_.type(ops[2]);
+        const bool wide = l2::bits(t) == 64;
+        const std::uint32_t expected = vreg(ops[2]), desired = vreg(ops[3]);
+        const MemOrder success = order(0), failure = order(1);
+        const MOp exchange = MOp::preg(cc_.exchange);
+        emit(mov(exchange, MOp::vreg(expected)));
+        emit({Form::CAS, wide, log2_bytes(t), 4, {exchange, MOp::vreg(desired), MOp::vreg(address),
+                                                   ordering(acquires(success) || acquires(failure), releases(success))}});
+        const std::uint32_t observed = result(1), succeeded = result(2);
+        emit(mov(MOp::vreg(observed), exchange));
+        emit({Form::SUBSrr, wide, 3, 3, {MOp::preg(R::zr), MOp::vreg(observed), MOp::vreg(expected)}});
+        emit({Form::CSET, false, 3, 2, {MOp::vreg(succeeded), {MK::cond, std::to_underlying(Cond::eq)}}});
+        return;
+      }
+      default: return fail(std::format("`{}` is not an atomic operation", l2::info(nd.op).name));
+    }
+  }
+
   void root(NodeId n) {
     const l2::Node& nd = f_.node(n);
     switch (nd.op) {
@@ -291,6 +382,11 @@ class Selector {
       }
       case l2::Op::ret: ret(n); return;
       case l2::Op::va_start: va_start(n); return;
+      case l2::Op::atomic_load:
+      case l2::Op::atomic_store:
+      case l2::Op::atomic_rmw:
+      case l2::Op::atomic_cmpxchg:
+      case l2::Op::fence: atomic(n); return;
       default: break;
     }
     std::uint32_t d = nil;

@@ -59,7 +59,8 @@ enum class ObjectFormat : u8 { macho, elf };
 enum class NativeOperation : std::uint64_t {
   derived_virtual_destructor = std::uint64_t{1} << 0,
   source_location_descriptor = std::uint64_t{1} << 5,
-  gnu_atomic32 = std::uint64_t{1} << 6,
+  gnu_atomic32 = std::uint64_t{1} << 6,  // GNU atomics on naturally aligned 4-byte integers
+  gnu_atomic64 = std::uint64_t{1} << 7,  // and on 8-byte ones
   peer_typed_dynamic_cast = std::uint64_t{1} << 1,
   hosted_trivial_class_throw = std::uint64_t{1} << 4,
   namespace_hidden_asm = std::uint64_t{1} << 2,
@@ -102,6 +103,12 @@ struct Target {
   constexpr bool has(Builtin b) const { return (*this)[b].size != 0; }
   constexpr bool supports(NativeOperation operation) const {
     return (native_operations & std::to_underlying(operation)) != 0;
+  }
+
+  // Whether GNU atomics access a naturally aligned integer of `bytes` natively.
+  constexpr bool gnu_atomic_width(std::uint64_t bytes) const {
+    return (bytes == 4 && supports(NativeOperation::gnu_atomic32)) ||
+           (bytes == 8 && supports(NativeOperation::gnu_atomic64));
   }
 
   constexpr std::optional<BreakpointInstruction> breakpoint_statement_asm(std::span<const std::uint32_t> units) const {
@@ -502,7 +509,9 @@ inline constexpr Target aarch64_darwin{
     .va_list = VaList::char_pointer,
     .call_triviality = CallTriviality::itanium,
     .apple_calls = true,
-    .native_operations = std::to_underlying(NativeOperation::source_location_descriptor),
+    .native_operations = std::to_underlying(NativeOperation::source_location_descriptor) |
+                         std::to_underlying(NativeOperation::gnu_atomic32) |
+                         std::to_underlying(NativeOperation::gnu_atomic64),
     .always_pic = true,
     .little_endian_unsigned_integers = true,
 };
