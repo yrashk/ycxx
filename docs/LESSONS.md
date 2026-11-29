@@ -237,8 +237,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Rule: AGENTS.md, "While working".
   - Load is not the whole cause. The 10 s program timeouts (`unit.policies_*`) also failed whole
     gates of #1294 and #1306, one of them started at load 5. #1295's and #1304's gates passed on the
-    same Mac the same day. #1123 measured about 10 s for the first launch of a new executable; why
-    is not established.
+    same Mac the same day. #1123 measured about 10 s for the first launch of a new executable: macOS
+    assesses each new one unless the launching app is listed under Developer Tools
+    (docs/BUILDING.md, "macOS: slow first launch of new binaries").
 - **Search open PRs for a feature before implementing it, even inside a broader batch.** #1416
   implemented placeholder constant template parameters for #1244, with a comment on #286. Twelve
   hours later, #1533 implemented bare `auto` parameters a second way as part of a compatibility
