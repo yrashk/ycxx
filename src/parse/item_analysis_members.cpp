@@ -92,11 +92,17 @@ auto ItemAnalysis::templated_friend(const DeclSpec& spec, const parse::Declarato
     e.head = head_fp(s_.template_scopes.back());
     sem.constraints = associated_constraints();
     sem.head_constraint = head_constraint_;
+    sem.trailing_constraint = trailing_constraint_;
     e.constraints = constraints_fp_;
     sem.entity = s_.world().entities.entity(e);
   } else {
-    sem.entity = s_.world().entities.entity(
-        {sema::EntityKind::function, d.name, d.type, LangLinkage::cxx, sem.linkage, {}, ns_entity()});
+    // Its trailing requires-clause is part of its identity ([basic.scope.scope]/4) and of its
+    // viability ([over.match.viable]/3).
+    sema::EntityRec e{sema::EntityKind::function, d.name, d.type, LangLinkage::cxx, sem.linkage, {}, ns_entity()};
+    e.constraints = member_constraints_fp();
+    sem.constraints = trailing_requires_;
+    sem.trailing_constraint = trailing_constraint_;
+    sem.entity = s_.world().entities.entity(e);
   }
   // A dependent noexcept-specifier is evaluated for each specialization when it is needed
   // ([except.spec]/13), in the specialization's scope.
