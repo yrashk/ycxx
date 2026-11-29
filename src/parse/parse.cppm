@@ -9128,6 +9128,16 @@ bool Program::instantiate_base(EntityId specialization, const ClassBasePattern& 
       if (!std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
     }
   };
+  auto restore_scopes = [&] {
+    s.template_scopes.clear();
+    if (auto l = local_instances_.find(std::to_underlying(specialization));
+        l != local_instances_.end() && l->second.block && !l->second.block->template_scopes.empty()) {
+      s.template_scopes = l->second.block->template_scopes;
+    } else {
+      s.template_scopes.emplace_back(params.begin(), params.end());
+    }
+    s.template_args = args;
+  };
   if (pattern.base.is_pack_expansion) {
     std::optional<std::size_t> n;
     std::vector<std::pair<u16, u16>> pack_refs;
@@ -9161,14 +9171,7 @@ bool Program::instantiate_base(EntityId specialization, const ClassBasePattern& 
         ps.set_questions(q);
         q.type_trait_demand = point;
         ps.seek(it.begin + pattern.begin);
-        s.template_scopes.clear();
-        if (auto l = local_instances_.find(std::to_underlying(specialization));
-            l != local_instances_.end() && l->second.block && !l->second.block->template_scopes.empty()) {
-          s.template_scopes = l->second.block->template_scopes;
-        } else {
-          s.template_scopes.emplace_back(params.begin(), params.end());
-        }
-        s.template_args = args;
+        restore_scopes();
         s.begin_pattern();
         s.push_frame(pattern.packs, u32(i));
         try {
@@ -9206,8 +9209,7 @@ bool Program::instantiate_base(EntityId specialization, const ClassBasePattern& 
     ps.set_questions(q);
     q.type_trait_demand = point;
     ps.seek(it.begin + pattern.begin);
-    s.template_scopes.emplace_back(params.begin(), params.end());
-    s.template_args = args;
+    restore_scopes();
     try {
       DeclSpec spec = ps.decl_specifiers();
       if (spec.ok && spec.has_type && ps.at_end()) substituted = spec.type;

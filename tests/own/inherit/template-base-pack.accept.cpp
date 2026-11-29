@@ -182,3 +182,29 @@ int fn_local_erase() {
 }
 int test_local_pack() { return fn_local_pack<>() + fn_local_pack<A, B>() + fn_local_erase<>() + fn_local_erase<int>(); }
 
+// Multi-scope local class combining non-pack replayable base and pack bases.
+template <class T>
+using EraseB = B;
+template <class... Bs>
+struct LocalMultiScope {
+  template <class... Cs>
+  int f() {
+    struct Local : EraseB<Bs...[0]>, Bs..., Cs... {
+      int v = 3;
+    };
+    return sizeof(Local);
+  }
+};
+template <class T>
+int fn_lambda_local() {
+  auto gl = [](auto) {
+    struct Local : Erase<T> {
+      int v = 2;
+    };
+    return sizeof(Local);
+  };
+  return gl(0);
+}
+int test_local_multi_scope() { return LocalMultiScope<A>{}.f<C>() + fn_lambda_local<int>(); }
+
+
