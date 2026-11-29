@@ -8442,12 +8442,9 @@ public:
         u32 open = pos();
         bump();
         std::vector<Ex> args;
-        bool unexpanded = false;
-        std::size_t written_clauses = 0;
         if (!is(Tk::r_paren))
           do {
-            ++written_clauses;
-            for (const Ex& x : expandable([&] { return assignment_expression(); }, nullptr, &unexpanded))
+            for (const Ex& x : expandable([&] { return assignment_expression(); }))
               args.push_back(x);
           } while (accept(Tk::comma));
         if (!expect(Tk::r_paren)) {
@@ -8458,11 +8455,11 @@ public:
         const bool args_ok = std::ranges::all_of(args, &Ex::ok);
         if (!args_ok) {
           // An expansion or operand error was already diagnosed.
-        } else if (s_->compatibility() == ast::Compatibility::gcc && written_clauses > 1 &&
+        } else if (s_->compatibility() == ast::Compatibility::gcc && args.size() > 1 &&
                    !s_->types().is_dependent(d.type) && !s_->types().is_class(d.type) && !s_->types().is_array(d.type)) {
           // GCC rejects multi-clause parenthesized scalar/reference initializers eagerly in template definitions.
           s_->diag(open, Diag::not_supported, Tk::l_paren);
-        } else if (s_->types().is_dependent(d.type) || s_->any_dependent(args) || unexpanded) {
+        } else if (s_->types().is_dependent(d.type) || s_->any_dependent(args)) {
           init = s_->construct(d.type, std::move(args), open, pos());
         } else if (s_->types().is_class(d.type)) {
           const bool single = args.size() == 1;
@@ -8539,6 +8536,7 @@ public:
     Unangle unangle{angle_};
     const u32 open = pos();
     std::vector<Ex> args;
+    std::size_t written_clauses = 0;
     if (is(Tk::l_brace)) {
       auto list = braced_init_list();
       for (const auto& clause : list->clauses) {
@@ -8552,6 +8550,7 @@ public:
       bump();
       if (!is(Tk::r_paren))
         do {
+          ++written_clauses;
           for (const Ex& x : expandable(
                    [&] { return is(Tk::l_brace) ? s_->braced_argument(braced_init_list()) : assignment_expression(); }))
             args.push_back(x);
@@ -8559,8 +8558,8 @@ public:
       if (!expect(Tk::r_paren)) return {NodeId::none, open, pos()};
     }
     if (!std::ranges::all_of(args, &Ex::ok)) return {NodeId::none, open, pos()};
-    if (args.size() != 1 || s_->is_braced(args.front())) {
-      s_->diag(open, Diag::auto_list, u64(args.size()));
+    if (written_clauses > 1 || args.size() != 1 || s_->is_braced(args.front())) {
+      s_->diag(open, Diag::auto_list, u64(std::max(args.size(), written_clauses)));
       return {NodeId::none, open, pos()};
     }
     return args.front();

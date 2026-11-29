@@ -2113,4 +2113,26 @@ constexpr int f(A... args) {
 }
 static_assert(f() == 5);
 '''
-evidence = ["tests/daemon/compatibility.py", "tests/own/initializer-packs/block-variables.accept.cpp"]
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "auto-and-init-capture-multi-clause-pack"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[expr.prim.lambda.capture]/6, [dcl.type.auto.deduct]/2, [temp.variadic]/4, #1596, #1807"
+prior = "Pack expansions in lambda init-captures and parenthesized auto initializers were rejected in every mode."
+spec = "Reject multi-clause lambda init-captures (`[x(args..., 1)]`, `[x{args..., 1}]`) and braced `auto` declarations (`auto x{args..., 1}`) eagerly when more than one clause is written."
+gcc = "Accept `[x(args..., 1)]`, `[x{args..., 1}]`, and `auto x{args..., 1}` when `args...` expands to empty at instantiation."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 accepts `template<class... A> constexpr int f(A... args) { auto lam = [x(args..., 1)]() { return x; }; return lam(); } static_assert(f() == 1);`."
+clang_observed = "Clang 23.1.5 rejects `[x(args..., 1)]`, `[x{args..., 1}]`, and `auto x{args..., 1}` eagerly in the template definition."
+limits = "ycxx currently matches spec and Clang in every mode (#1807 tracks `-fcompat=gcc` deferral)."
+probe = '''
+template <class... A>
+constexpr int f(A... args) {
+  auto lam = [x(args..., 1)]() { return x; };
+  return lam();
+}
+static_assert(f() == 1);
+'''
+evidence = ["https://github.com/yrashk/ycxx/issues/1807"]

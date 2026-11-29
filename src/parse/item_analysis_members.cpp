@@ -2375,8 +2375,6 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     u32 open = ps_.pos();
     std::vector<Ex> args;
     bool closed = true;
-    bool unexpanded = false;
-    std::size_t written_clauses = 0;
     if (early_args_) {
       open = early_args_->first;
       args = std::move(early_args_->second);
@@ -2385,8 +2383,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       ps_.bump();
       if (!ps_.is(Tk::r_paren))
         do {
-          ++written_clauses;
-          for (const Ex& x : ps_.expandable([&] { return ps_.assignment_expression(); }, nullptr, &unexpanded))
+          for (const Ex& x : ps_.expandable([&] { return ps_.assignment_expression(); }))
             args.push_back(x);
         } while (ps_.accept(Tk::comma));
       closed = ps_.expect(Tk::r_paren);
@@ -2396,11 +2393,11 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       ps_.skip_to_semi();
     } else if (!args_ok) {
       // An expansion or operand error was already diagnosed.
-    } else if (s_.compatibility() == ast::Compatibility::gcc && written_clauses > 1 &&
+    } else if (s_.compatibility() == ast::Compatibility::gcc && args.size() > 1 &&
                !types.is_dependent(d.type) && !types.is_class(d.type) && !types.is_array(d.type)) {
       s_.diag(open, Diag::not_supported, Tk::l_paren);
     } else if (pattern) {
-    } else if (types.is_dependent(d.type) || s_.any_dependent(args) || unexpanded) {
+    } else if (types.is_dependent(d.type) || s_.any_dependent(args)) {
       init = s_.construct(d.type, std::move(args), open, ps_.pos());
     } else if (types.is_class(d.type)) {
       const bool allow_base_copy = !spec.is_constexpr && !s_.immediate_context;

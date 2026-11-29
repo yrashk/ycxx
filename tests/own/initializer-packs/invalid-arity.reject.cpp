@@ -30,6 +30,15 @@ void bad_agg(A... args) {
   Agg a(args...);  //! error
 }
 
+template <class... A>
+int bad_closure(A... args) {
+  int k = 7;
+  auto lam = [k]() { return k; };
+  using L = decltype(lam);
+  L l2(args...);  //! error
+  return l2();
+}
+
 void g() {
   int n = 1, m = 2;
   bad_scalar(1, 2);
@@ -38,4 +47,5 @@ void g() {
   bad_auto();
   bad_auto(1, 2);
   bad_agg(1, 2, 3);
+  bad_closure();
 }

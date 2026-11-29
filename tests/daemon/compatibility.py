@@ -4763,10 +4763,20 @@ constexpr int f(A... args) {
 }
 static_assert(f(1) == 5);
 ''')
+    (scope / 'dependent_empty_pack.cpp').write_text('''\
+template <class T, class... A>
+constexpr int f(A... args) {
+  T x(args..., 5);
+  return x;
+}
+static_assert(f<int>() == 5);
+''')
     for mode in MODES:
         for target in (LINUX, DARWIN):
             options = [target, '-fcompat=' + mode, '-fsyntax-only']
-            for unit, accepted in (('empty_pack.cpp', mode != 'gcc'), ('excess.cpp', False)):
+            for unit, accepted in (('empty_pack.cpp', mode != 'gcc'),
+                                   ('dependent_empty_pack.cpp', True),
+                                   ('excess.cpp', False)):
                 expected = 0 if accepted else 1
                 cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
                               for env in (world.cold, world.daemon))

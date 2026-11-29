@@ -1270,8 +1270,8 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     const EntityId implicit = cr->implicit_default_ctor;
     const QualType type = implicit == EntityId::none ? types().function(void_, {}, false, LangLinkage::cxx)
                                                      : w_->entities.rec(implicit).type;
-    // A dynamic class's implicit default constructor can be deleted ([class.default.ctor]/2).
-    cands.push_back({implicit, type, true, cr->dynamic && cr->default_deleted});
+    // An implicit default constructor can be deleted ([class.default.ctor]/2, [expr.prim.lambda.closure]/14).
+    cands.push_back({implicit, type, true, cr->default_deleted});
   }
   if (polymorphic_base && list && std::ranges::any_of(cr->members, [&](const MemberDeclRec& member) {
         if (!member.is_ctor) return false;
