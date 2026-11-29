@@ -3112,9 +3112,9 @@ public:
     p.kind = ast::TemplateArgKind::value;
     p.type = t;
     if (!p.pack && accept(Tk::equal)) {
-      const bool saved_default = std::exchange(in_integral_template_default_, s_->types().is_integral(t));
-      Ex e = conditional_expression();
-      in_integral_template_default_ = saved_default;
+      // A default template-argument is read as a value argument is ([temp.param]/16,
+      // [temp.arg.nontype]), so a value-dependent one keeps its `VDep*` form.
+      Ex e = template_argument_expression(/*replay_layout=*/false, t);
       // A placeholder parameter's default deduces its type as an argument does.
       QualType dt = t;
       if (p.placeholder != ast::Placeholder::none && e.ok()) dt = sema::Types::unqualified(s_->rvalue(e).type());
@@ -3497,9 +3497,12 @@ public:
     return *v.value;
   }
 
-  // Read a value argument outside the destination context of any enclosing default argument.
-  Ex template_argument_expression(bool replay_layout) {
-    const bool saved_default = std::exchange(in_integral_template_default_, false);
+  // Read a value argument outside the destination context of any enclosing default argument,
+  // or, with `default_type`, the default of a non-type template parameter of that type.
+  Ex template_argument_expression(bool replay_layout, std::optional<QualType> default_type = std::nullopt) {
+    const bool saved_default =
+        std::exchange(in_integral_template_default_, default_type && s_->types().is_integral(*default_type));
+    const bool saved_value_default = std::exchange(in_value_template_default_, default_type.has_value());
     const auto saved_value_argument = std::exchange(in_template_value_argument_, s_->unevaluated);
     const auto saved_layout = std::exchange(layout_argument_at_, std::nullopt);
     if (replay_layout) {
@@ -3510,6 +3513,7 @@ public:
     Ex e = conditional_expression();
     layout_argument_at_ = saved_layout;
     in_template_value_argument_ = saved_value_argument;
+    in_value_template_default_ = saved_value_default;
     in_integral_template_default_ = saved_default;
     return e;
   }
@@ -4871,6 +4875,10 @@ public:
   // arguments are dependent ([temp.arg.nontype], [temp.dep.constexpr]/2).
   bool preserve_concept_value() const { return in_template_value_argument_ && !s_->unevaluated; }
 
+  // A conditional in a non-type template parameter's default whose condition is value-dependent
+  // keeps a `VDepConditional` value, chosen when the default is used ([temp.param]/16, [expr.cond]).
+  bool dependent_default_conditional() const { return !body && in_value_template_default_ && !s_->unevaluated; }
+
   bool structural_member_argument() const {
     return member_alias_type && in_template_value_argument_ && !s_->unevaluated;
   }
@@ -4882,7 +4890,7 @@ public:
     Ex t = expression();
     expect(Tk::colon);
     Ex f = assignment_expression();
-    Ex result = s_->conditional(cond, t, f, at, structural_member_argument());
+    Ex result = s_->conditional(cond, t, f, at, structural_member_argument(), dependent_default_conditional());
     if (writing_constraint_atom_) record_written_operator(result, Tk::question, {written_atom(cond), written_atom(t), written_atom(f)});
     return result;
   }
@@ -8532,6 +8540,7 @@ private:
   std::optional<u32> in_template_value_argument_;  // unevaluated depth where the argument begins
   bool in_template_type_argument_ = false;
   bool in_integral_template_default_ = false;
+  bool in_value_template_default_ = false;  // in a non-type template parameter's default
   bool in_type_requirement_ = false;
   std::optional<u32> layout_argument_at_;  // written operator at the start of a replayable argument
   u32 dependent_layout_arguments_ = 0;
