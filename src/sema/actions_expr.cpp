@@ -974,8 +974,22 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow, bool ig
   const bool dynamic_root = c.dynamic && !c.dynamic->primary_base;
   const ast::Target* root = c.peer_virtual_layout == PeerVirtualLayout::root || dynamic_root ? &w_->target : nullptr;
   const u64 limit = ignore_size_limit ? std::numeric_limits<u64>::max() : max_record_bytes();
-  ast::RecordLayout layout =
-      ast::record_layout(bases, places, c.union_, c.pod, std::to_underlying(ce), root, c.explicit_alignment, limit);
+  ast::RecordLayout layout;
+  if (const auto& v = c.vbase_layout) {
+    std::vector<ast::Placed> virtuals;
+    for (EntityId b : v->virtual_bases) {
+      auto m = place_of(types().class_type(b), overflow, ignore_size_limit);
+      if (!m) return std::nullopt;
+      virtuals.push_back(*m);
+    }
+    std::vector<std::int32_t> direct;
+    for (const BaseRec& b : c.bases)
+      direct.push_back(b.virtual_ ? std::int32_t(std::ranges::find(v->virtual_bases, b.cls) - v->virtual_bases.begin()) : -1);
+    layout = ast::virtual_base_record_layout(bases, v->nonvirtual, virtuals, direct, places, std::to_underlying(ce),
+                                             v->vptr ? &w_->target : nullptr, c.explicit_alignment, limit);
+  } else {
+    layout = ast::record_layout(bases, places, c.union_, c.pod, std::to_underlying(ce), root, c.explicit_alignment, limit);
+  }
   if (layout.overflow) {
     if (overflow) *overflow = true;
     return std::nullopt;
@@ -2407,7 +2421,7 @@ auto Sema::structural_conditional(Ex cond, Ex t, Ex f, u32 q_at) -> Ex {
   if (glvalue) result = left_to_right ? right : left;
   ExprInfo info{result, glvalue ? t.cat() : ValueCategory::prvalue, expr_flag::structural_projection};
   if (is_dependent) {
-    const auto c = structural_conditional_operand(cond);
+    const auto c = conditional_guard_operand(cond);
     const auto x = structural_conditional_operand(t), y = structural_conditional_operand(f);
     if (!c || !x || !y) {
       diag(q_at, Diag::not_supported, lex::Tk::question);
@@ -2436,7 +2450,7 @@ auto Sema::structural_conditional(Ex cond, Ex t, Ex f, u32 q_at) -> Ex {
   return node(ast::Conditional{info, at(c, begin), at(t, begin), at(f, begin)}, begin, end, info);
 }
 
-auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_parameter) -> Ex {
+auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_parameter, bool retain_dependent_value) -> Ex {
   constexpr u8 unchecked_copy = ast::Conditional::unchecked_class_copy;
   u32 begin = cond.begin, end = f.end;
   if (!cond.ok() || !t.ok() || !f.ok()) return {NodeId::none, begin, end};
@@ -2471,6 +2485,13 @@ auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_paramete
       ((cond.info.flags | t.info.flags | f.info.flags) & expr_flag::structural_projection) &&
       types().is_integral(cond.type()) && types().is_integral(t.type()) && types().is_integral(f.type()))
     return structural_conditional(cond, t, f, q_at);
+  if (retain_dependent_value && dependent(cond) && !dependent(t) && !dependent(f) && conditional_guard_operand(cond) &&
+      structural_conditional_operand(t) && structural_conditional_operand(f)) {
+    const QualType a = types().canonical(Types::unqualified(t.type()));
+    const QualType b = types().canonical(Types::unqualified(f.type()));
+    if ((types().is_integral(a) && types().is_integral(b)) || (types().is_enum(a) && a == b))
+      return structural_conditional(cond, t, f, q_at);
+  }
 
   if (dependent(cond) || dependent(t) || dependent(f)) {
     if (has_proven_dependent_type(cond) || has_proven_dependent_type(t) || has_proven_dependent_type(f))

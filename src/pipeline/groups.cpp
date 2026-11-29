@@ -447,6 +447,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       // Only a class outside the general dynamic layout lacks a native complete-object type.
       shape.layout_requires_virtual_support = record.virtual_layout_unsupported;
       shape.dynamic_root = record.dynamic && !record.dynamic->primary_base;
+      shape.vbase_layout = record.vbase_layout;
       if (record.dynamic) {
         const EntityId base = record.dynamic->primary_base ? record.bases.front().cls : EntityId::none;
         r.dynamic_layouts.emplace(c, DynamicLayout{base, virtual_declaration(program, record)});

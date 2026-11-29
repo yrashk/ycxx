@@ -2250,8 +2250,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   GCC and Clang extension that only spec mode rejects (`docs/compatibility.toml`).
 - Not yet: pointers to variant members (`&S::x`), anonymous unions at namespace and block scope,
   and anonymous structs (#1755); variant members with constructors or nontrivial special members
-  (#203 item 1, #1756); changing the active member in constant evaluation (#25); and a
-  value-dependent array bound such as basic_string's `__buf_[__buf_len]` (#1191).
+  (#203 item 1, #1756); and changing the active member in constant evaluation (#25).
 - Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout) and
   `daemon.compatibility` (`anonymous_union_nested_types`).
 
@@ -2464,12 +2463,17 @@ template's tokens again with the arguments bound.
   ([temp.deduct.type]/8) and mangled as `A T_ _`; the reference tie-break of
   [temp.deduct.partial]/9. Reference binding reads an array's cv-qualifiers from its elements
   ([basic.type.qualifier]/3), for templates and other code.
-- A whole `sizeof(type-id)` bound with a dependent type operand stays dependent in a
-  class template's non-static array member. Completing a specialization replays the member's
-  declaration and checks
-  the ordinary layout and bound there. Merely naming a pointer to the specialization leaves
-  the operand unchecked until a completion demand ([dcl.array], [expr.sizeof], [temp.inst],
-  [#1191](https://github.com/yrashk/ycxx/issues/1191)).
+- Any value-dependent bound of a class template's non-static array member stays dependent in
+  the pattern: `sizeof(type-id)`, a static member constant, `sizeof...`, a conditional or
+  arithmetic, in a direct member, an anonymous union's variant member, a nested class or with a
+  default member initializer. The pattern's type keeps a placeholder bound; completing a
+  specialization replays the member's declaration, which evaluates the bound with the arguments
+  bound and checks the ordinary layout and bound there. Merely naming a pointer to the
+  specialization leaves the bound unchecked until a completion demand ([dcl.array],
+  [expr.sizeof], [temp.dep.constexpr], [temp.inst], [#1191](https://github.com/yrashk/ycxx/issues/1191)).
+  Tests: `tests/own/templates/dependent-member-array-bound*`. Not yet: an operator bound in a
+  function signature (`int (&)[M + 1]`), which needs the bound's `VDep*` form (#1748), and a
+  class template's static array member with a braced initializer (#1783).
 - Tests: `tests/own/templates/f1-*` (spec-only, plus ten from the review): 47 of 48 pass; the
   other calls through a function pointer (#24). 9 more draft examples pass ([temp.over], [temp.deduct.general],
   [temp.deduct.partial], [temp.arg.general], [temp.deduct.type]).
@@ -3111,8 +3115,8 @@ session's.*
   `__has_builtin` answers 0 while support is partial ([meta.rel], [class.derived], #218).
 - `__builtin_is_virtual_base_of(Base, Derived)`, `__is_pointer_interconvertible_base_of(Base,
   Derived)` and `__is_layout_compatible(T, U)` ([meta.rel]) are built-ins. The first walks the
-  recorded base graph for a virtual base-specifier naming Base (`BaseRec::virtual_`, false until
-  #310, so it answers false for every class ycxx accepts). The second is true for the same nonunion
+  recorded base graph for a virtual base-specifier naming Base (`BaseRec::virtual_`); in GCC mode a
+  nonvirtual base of a virtual base counts too (docs/compatibility.toml). The second is true for the same nonunion
   class or a base of a standard-layout Derived ([basic.compound]). The third compares the same type,
   enumerations' underlying types, and standard-layout classes' members (in order for structs, with
   effective alignment and bit-field widths; in any order for unions) ([class.mem.general]).
@@ -3631,8 +3635,8 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - Tests: `tests/own/templates/s7-*` (11, agreeing with Clang and GCC),
   `tests/incremental/templates/static-members.incr`; 1 more draft example passes.
   `<cstdio>`: 18 → 16 errors.
-- Not yet: an array bound or template argument that is a dependent expression other than
-  a parameter (`int a[sizeof(T)]`, `F<N - 1>`, #209); dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
+- Not yet: an array bound outside a non-static member, or a template argument, that is a
+  dependent expression other than a parameter (`F<N - 1>`, #209); dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
 
 ## `__GNUC__` and system-header warnings (#229, 2026-11-19)
 
@@ -4384,16 +4388,46 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - Not yet: drift of retained bytes over a long daemon session, a peak per request, and small
   inexactness (#284).
 
+## Virtual base classes, step 1: layout, lookup and conversions (#310, 2026-11-29)
+
+- **Base-specifiers** take `virtual` before or after the access-specifier, in classes and class
+  templates (`ItemAnalysis::base_clause`); `BaseRec::virtual_` and `BaseSpec::is_virtual` record it.
+  A polymorphic base is accepted in any base-clause; an object of a class outside the supported
+  layouts is diagnosed where it is needed.
+- **Layout** (Itanium C++ ABI §2.4): `Program::virtual_base_layout` gives a class with direct or
+  indirect virtual bases a `sema::VirtualBaseLayout`: its own vptr unless its first nonvirtual dynamic
+  base is primary, the nonvirtual bases primary first, then the virtual bases in inheritance graph
+  order (`ast::virtual_base_record_layout`, shared by sema's `sizeof` and the back end). Its tables'
+  vbase offsets are the primary base's, then the other virtual bases in inheritance graph order
+  (§2.5.2). A nearly empty virtual base that would be primary keeps the unsupported-layout guard.
+- **Lookup and conversions**: `Sema::base_path` counts subobjects, so paths through one virtual base
+  reach one subobject ([class.mi]/4); member lookup merges them and lets a member hide the same name
+  in its class's virtual bases ([class.member.lookup]/6); access is the most accessible path's
+  ([class.paths]). `static_cast` from a virtual base, or a base of one, to a derived class is
+  rejected ([expr.static.cast]/11). Overriding, polymorphism, virtual destructors and abstractness
+  follow every base, and a pure function of a virtual base overridden on one path is not a final
+  overrider ([class.abstract]). A mem-initializer can name an indirect virtual base
+  ([class.base.init]/2).
+- **Code**: a derived-to-virtual-base conversion reads the vbase offset from the table the object's
+  vptr points to, after a null test for pointers (`virtual_base_address` in irgen). Code compiled by
+  ycxx reads and writes objects that GCC or Clang constructed (`tests/own/virtual-bases`).
+- **Not yet** (#1780): native constructors and destructors (VTT parameters, construction tables),
+  virtual tables, thunks and `__vmi_class_type_info` for these classes, and virtual calls through
+  them. Inline ones are left to the units that emit them; another definition is refused with
+  "native output for the constructors, destructors and virtual functions of a class with virtual
+  bases is not supported yet". Constructing such a class therefore needs an object from another
+  compiler.
+
 ## Inheritance, step 1: non-virtual bases (#308, 2026-11-19)
 
 - **Base-clauses** (`base_clause` in parse.cppm): each base is a complete class other than the
   class itself, named once, and not a union. Its access defaults to private for `class` and public
   for `struct`. `Program::set_bases` records the bases when the class head is analysed, and
-  `class_def` copies them into `ClassRec::bases`. A primary class template supports one
-  nonvirtual, nonpolymorphic direct base. It checks a nondependent base at definition and
-  substitutes a dependent base at the first completeness demand. Its concrete specialization publishes
+  `class_def` copies them into `ClassRec::bases`. A primary class template supports several
+  direct bases, each checked at definition when nondependent and substituted at the first
+  completeness demand when dependent (#310). Its concrete specialization publishes
   the resolved base before layout or qualified lookup. [Design](docs/design/class-template-bases.md)
-  Base packs and additional class-template base forms remain in #308. Virtual bases are #310.
+  Base packs and additional class-template base forms remain in #308. Virtual bases are below.
   An explicit specialization's base-clause is an ordinary class's, and a partial
   specialization's is a primary template's, substituted with the arguments deduced for it;
   another specialization of the same template can be a base (#1134).
@@ -5958,3 +5992,37 @@ the body. A non-generic lambda body uses its own evaluation context.
   on their virtual base; they now report `'template' is not supported yet`.
 - Not yet: a member class's (`template<class T> int O<T>::I::k`, #1187); a nonconstant initializer,
   which needs dynamic initialization (#368); explicit instantiation (#315).
+
+## Dependent defaults of non-type template parameters (#1779, 2026-11-29)
+
+- A non-type template parameter's default is read as a value template argument is
+  (`Parser::template_argument_expression` with the parameter's type). A default that depends on
+  earlier parameters keeps its `VDep*` value: a concept-id (`bool B = C<T, U>`, also converted to
+  `int`), or a variable template-id. `Templates::complete` substitutes every dependent value
+  default when the argument is omitted. Before, it substituted only `VDepOp`, `VDepVariable`,
+  `VDepCall` and `VDepParam`.
+- A conditional in such a default whose condition is a value-dependent constant and whose
+  alternatives are integral constants, or enumerators of one enumeration, is a `VDepConditional`.
+  Its condition can be a concept-id, a variable template-id, an earlier parameter, or an
+  operator expression over them (`!C<T>`, `N > 2`, `A || B`), recorded as #1748's operator
+  `VDepOp`s (`Parser::record_dependent_conditional`). The alternative it chooses is converted
+  to the parameter's type when the default is used (`Sema::conditional`'s
+  `retain_dependent_value`). An enumeration alternative keeps the enumeration as its source type. The default yields the same specialization as the explicit
+  argument. This is `std::ranges::subrange`'s
+  `subrange_kind _Kp = sized_sentinel_for<_Sp, _Ip> ? subrange_kind::sized : subrange_kind::unsized`.
+- Tests: `tests/own/templates/nontype-default-*` (5, agreeing with Clang and GCC). One test
+  covers the template heads at namespace scope and of members, followed by a requires-clause,
+  `noexcept`, `->` and later members.
+- `<iostream>` hello on macOS arm64: 445 → 446 errors at `5269e5c25`. The
+  `ranges_subrange.hpp:198` error is gone. The class now reaches its CRTP base
+  `view_interface<subrange<…>>` (line 200), which reports two errors (#1280). With that base
+  removed by hand, the count is 378. The errors in `algo_ranges_parallel.hpp` (14, all
+  `no member named 'operator()' in '__find_last_fn'`-style) and `algo_nonmod.hpp` (16) drop
+  to 0, and `algo_mutate.hpp`'s drop from 14 to 2. They were knock-on errors from `subrange`
+  not being declared.
+- Not yet:
+  - a `sizeof`/`alignof` default (`int N = sizeof(T)`, `sizeof(T) + 1`): still rejected where it
+    is declared, since a dependent layout query in a signature is not substituted (#209);
+  - a conditional as a template argument outside a default, as in `subrange`'s deduction guide
+    at line 313 (#1781);
+  - defaults of a member class template of a class template (#340).

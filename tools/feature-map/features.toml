@@ -1861,12 +1861,13 @@ group = 'class'
 clauses = ['class.mi']
 std = 'C++98'
 detect = '\bvirtual\s+(?:public|private|protected)\b|\b(?:public|private|protected)\s+virtual\b'
-status = 'missing'
+status = 'partial'
+issues = [310, 1780]
+note = 'Parsing, Itanium layout, lookup and conversions through virtual bases work, and ycxx code uses objects that another compiler constructed. Native constructors, tables and VTTs are #1780.'
 probe = '''
 struct A { int a = 1; }; struct B : virtual A {}; struct C : virtual A {}; struct D : B, C {};
 int main() { D d; return d.a - 1; }
 '''
-issues = [310]
 
 [[feature]]
 id = 'class-ref-qual'

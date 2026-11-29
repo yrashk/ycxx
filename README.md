@@ -21,7 +21,7 @@ executable passes its self-check.
 
 ## Status
 
-**Pre-0.1** (as of 2026-11-27). ycxx compiles a substantial subset of C++ (C-like code, classes,
+**Pre-0.1** (as of 2026-11-29). ycxx compiles a substantial subset of C++ (C-like code, classes,
 templates and constant evaluation) on macOS arm64, from source to a signed, running executable,
 with no external compiler, assembler or linker. It also builds static executables from a
 freestanding C++ subset for x86-64 Linux. The standard library is out of reach: the gaps on
@@ -237,7 +237,9 @@ capability tokens, effect budgets, and scoped handlers for GCC and Clang builds.
 
 Single-expression `auto(x)` and `auto{x}` perform decay-copy of scalars, pointers and classes,
 including array and function decay, also with dependent operands in requires-expressions. Non-type template parameters can have enumeration types
-([#774](https://github.com/yrashk/ycxx/issues/774)). Function-template bodies can defer supported dependent operands to
+([#774](https://github.com/yrashk/ycxx/issues/774)), and defaults that depend on earlier parameters
+through concept-ids, variable template-ids and conditionals over them, as in `std::ranges::subrange`
+([#1779](https://github.com/yrashk/ycxx/issues/1779)). Function-template bodies can defer supported dependent operands to
 instantiation, and a function template whose signature holds a dependent variable-template-id
 or its negation compiles to an object ([#773](https://github.com/yrashk/ycxx/issues/773)). C++26
 pack-index-specifiers `T...[I]` select a type from a pack ([#297](https://github.com/yrashk/ycxx/issues/297);
@@ -771,6 +773,10 @@ written default member initializer are value-initialized.
   own overload set with a using-declaration, including from a dependent base
   (`template<class Fn> struct D : Fn { using Fn::operator(); };`). Its own functions with the same
   parameters hide the base's. [#1150](https://github.com/yrashk/ycxx/issues/1150)
+- virtual base classes, in classes and class templates with several bases: the Itanium layout,
+  lookup and conversions through the shared subobject, so code can use objects of such classes
+  that GCC or Clang constructed, such as libycxx's `std::cout`. Constructing them natively is not
+  supported yet. [#310](https://github.com/yrashk/ycxx/issues/310) · [#1780](https://github.com/yrashk/ycxx/issues/1780)
 - namespaces, nested (`namespace a::b`) and inline ones, including namespaces inside inline
   namespaces with inline namespaces of their own, typedefs and aliases, including
   function type and function pointer aliases with qualified return types, `using` declarations
@@ -852,8 +858,10 @@ written default member initializer are value-initialized.
 - Dependent `alignof(type-id)` and `sizeof(type-id)` arguments to namespace variable templates
   replay when an initializer or a nested record's direct field array bound needs them. This
   includes pack expansions. [#1371](https://github.com/yrashk/ycxx/issues/1371)
-- A class template's non-static array member can use `sizeof(T)` as its bound. The bound is
-  checked when the specialization is completed. [#1191](https://github.com/yrashk/ycxx/issues/1191)
+- A class template's non-static array member can use any value-dependent constant expression
+  as its bound: `sizeof(T)`, a static member constant, `sizeof...`, a conditional or arithmetic,
+  as in `C buf[len]` and `int a[sizeof...(A) == 0 ? 1 : sizeof...(A)]`. Each specialization
+  evaluates and checks the bound when it is completed. [#1191](https://github.com/yrashk/ycxx/issues/1191)
 - `__array_rank(T)` counts array dimensions and supports dependent operands in template arguments
   and variable-template initializers. [#1082](https://github.com/yrashk/ycxx/issues/1082)
 - `__is_constructible`, `__is_nothrow_constructible` and `__is_trivially_constructible` for
@@ -881,8 +889,7 @@ written default member initializer are value-initialized.
   [Extension guide](docs/EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
 - `__builtin_is_virtual_base_of`, `__is_pointer_interconvertible_base_of` and
   `__is_layout_compatible` for known classes, enumerations and other types, including dependent
-  operands, as libycxx's `<type_traits>` uses them. Virtual bases themselves are not supported yet
-  ([#310](https://github.com/yrashk/ycxx/issues/310)).
+  operands, as libycxx's `<type_traits>` uses them.
   [Extension guide](docs/EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
 - `__is_empty`, `__is_standard_layout`, and `__is_final` accept dependent operands in supported
   class-template bases and variable-template initializers. The emptiness query accounts for
@@ -1216,8 +1223,9 @@ and a peer-owned virtual destructor and RTTI. This is the shape of libycxx's fun
 - Lambdas in default member initializers and default arguments
   ([#338](https://github.com/yrashk/ycxx/issues/338)),
   tuple-like structured bindings and structured bindings to bit-fields or inherited members,
-  inheriting constructors, and base packs or multiple bases in a class template.
-- Broader native construction, virtual dispatch and table emission, virtual base classes,
+  inheriting constructors, and base packs in a class template.
+- Broader native construction, virtual dispatch and table emission, constructing classes with
+  virtual bases ([#1780](https://github.com/yrashk/ycxx/issues/1780)),
   `typeid`, other `dynamic_cast` forms, and virtual destruction for other class shapes.
   [#309](https://github.com/yrashk/ycxx/issues/309) · [#310](https://github.com/yrashk/ycxx/issues/310) ·
   [#294](https://github.com/yrashk/ycxx/issues/294) · [#136](https://github.com/yrashk/ycxx/issues/136)

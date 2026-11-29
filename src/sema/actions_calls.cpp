@@ -3018,6 +3018,17 @@ auto Sema::cast_base_to_derived(Ex e, QualType target, bool pointer, u32 at_) ->
   auto path = base_path(d, b, paths);
   if (!path) return std::nullopt;
   if (!check_base_path(to, b, path, paths, at_)) return Ex{NodeId::none, e.begin, e.end};
+  // [expr.static.cast]/11: B is neither a virtual base of D nor a base of one.
+  for (EntityId step = d; EntityId next : *path) {
+    const ClassRec* r = class_rec(step);
+    if (!r) break;
+    const auto edge = std::ranges::find(r->bases, next, &BaseRec::cls);
+    if (edge != r->bases.end() && edge->virtual_) {
+      diag(at_, Diag::virtual_base_cast, Types::unqualified(from), Types::unqualified(to));
+      return Ex{NodeId::none, e.begin, e.end};
+    }
+    step = next;
+  }
   if (!require_supported_virtual_layout(to, at_)) return Ex{NodeId::none, e.begin, e.end};
   // Build the conversions in evaluation order, starting with B and undoing one edge at a time.
   for (std::size_t i = path->size(); i-- > 0;) {
