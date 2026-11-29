@@ -819,6 +819,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `tools/test --fast` runs only ycxx.
   - Learned on #1748.
 
+- **A failed CI check blocks a merge, whatever the local gate says.** #1778 merged on the
+  merger's local gate (`tools/test policy build failed affected core`), which runs neither the
+  GCC/Clang oracle suites nor the feature-map check, while its own CI showed both oracles jobs
+  failing. Main's oracles job then failed for every PR. The merge script now refuses such a PR.
+
 - **Check that a test's library header compiles before writing tests around it.** On #295 the
   first eight `<=>` tests included `<compare>`. On main that header stopped at unrelated
   `<type_traits>` gaps, so every test failed for reasons the feature could not fix, and the tests
