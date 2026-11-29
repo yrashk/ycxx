@@ -2778,7 +2778,7 @@ private:
       auto type = global ? std::optional(global->type) : declared_variable_type(spec, ref.templ, *args);
       if (!type || !types().is(types().referee(*type), Builtin::bool_)) return std::nullopt;
       if (mode == BooleanSubstitution::discard) {
-        if (!global && demand_variable) demand_variable(spec, *type);
+        if ((!global || !global->usable) && demand_variable) demand_variable(spec, *type);
         return w_->values.integer(types().builtin(Builtin::bool_), false);
       }
       return keep_reference();
