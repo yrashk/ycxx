@@ -847,7 +847,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     Ex call = node(ast::Call{info, fe, at(callee, begin), b_->list(*children)}, begin, end, info);
     // Lookup can supply a `this` pointer to rank a mixed unqualified or qualified overload
     // set. Selecting a static member evaluates a receiver only when the call has one.
-    if (!object || !bound.explicit_receiver)
+    if (!object || (m.arrow && !bound.explicit_receiver))
       return call;
     // A prvalue object is materialized ([expr.ref]/2, [class.temporary]/2), as `S{}[i]` for a
     // static `operator[]` has it.
