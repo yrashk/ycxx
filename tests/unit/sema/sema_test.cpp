@@ -8,6 +8,7 @@ import ycxx.engine;
 import ycxx.pp;
 import ycxx.items;
 import ycxx.lex;
+import ycxx.interp;
 import ycxx.sema;
 import ycxx.parse;
 import ycxx.unit;
@@ -644,6 +645,76 @@ namespace c { Used<int> u{}; Used<char*> q{}; int f() { a::Buffer<int, 2> x{}; r
         "the group's own items are valid: the explicit and partial specializations are used");
 }
 
+// #1595: constant use of undefined variable template specializations reports Reason::not_usable
+// (not Reason::ill_formed) on reads, and succeeds on valid constant address expressions.
+void undefined_variable_template_constant_use() {
+  auto check_not_usable = [](std::string_view code, std::string_view label) {
+    Analysed a(code);
+    const auto ds = a.diags();
+    check(a.pre.diags.empty() && ds.size() == 1, std::string(label) + ": one diagnostic");
+    if (ds.size() == 1) {
+      check(ds[0].id == sema::diag_id(sema::Diag::not_constant), std::string(label) + ": Diag::not_constant");
+      check(ds[0].args.size() == 1 && ds[0].args[0].raw == sema::reason_arg({interp::Reason::not_usable, 0, {}}),
+            std::string(label) + ": Reason::not_usable (not ill_formed)");
+    }
+  };
+  check_not_usable("template <class T> extern const int w; static_assert(w<int> == 8);",
+                   "undefined namespace variable template");
+  check_not_usable("struct N { template <class T> static const int m; }; static_assert(N::m<int> == 8);",
+                   "undefined static data member template");
+  check_not_usable("template <class U> struct S { template <class T> static const U m; }; static_assert(S<char>::m<int> == 8);",
+                   "undefined class-template static data member template");
+  check_not_usable("template <class T> extern const int w; template <class T> extern const int w<T*>; static_assert(w<int*> == 8);",
+                   "undefined partial variable template specialization");
+
+  // Ambiguous partial specialization: reports ambiguous_partial without an internal IR error.
+  {
+    Analysed ambig(R"cpp(
+template <class T, class U> extern const int w;
+template <class T> constexpr int w<T, int> = 1;
+template <class U> constexpr int w<int, U> = 2;
+static_assert(w<int, int> == 0);
+)cpp");
+    const auto ds = ambig.diags();
+    check(ambig.pre.diags.empty() && ds.size() == 1 && ds[0].id == sema::diag_id(sema::Diag::ambiguous_partial),
+          "ambiguous partial variable template specialization: single ambiguous_partial diagnostic");
+  }
+
+  // Valid constant address uses, complete-class member body, and later-defined partial specialization.
+  {
+    Analysed ok(R"cpp(
+template <class T> extern const int w;
+static_assert(&w<int> != nullptr);
+constexpr const int* pw = &w<int>;
+template <const int* P> struct H { static constexpr const int* value = P; };
+static_assert(H<&w<int>>::value == pw);
+
+template <class T> extern const T arr[4];
+static_assert(&arr<int>[2] - &arr<int>[0] == 2);
+
+struct N {
+  static constexpr void ok() { static_assert(&m<int> != nullptr); }
+  template <class T> static const int m;
+};
+static_assert(&N::m<int> != nullptr);
+
+template <class U> struct S { template <class T> static const U m; };
+static_assert(&S<char>::m<int> != nullptr);
+
+template <class T> struct Box { using type = const T; };
+template <class T> extern typename Box<T>::type boxed;
+static_assert(&boxed<int> != nullptr);
+
+template <class T> extern const int wp;
+template <class T> extern const int wp<T*>;
+constexpr const int* p = &wp<int*>;
+template <class T> constexpr int wp<T*> = 7;
+static_assert(*p == 7);
+)cpp");
+    check(ok.pre.diags.empty() && ok.diags().empty(), "valid undefined variable template constant addresses");
+  }
+}
+
 int main() {
   constant_evaluation();
   class_trivial_copyability();
@@ -663,5 +734,6 @@ int main() {
   control_flow();
   handler_kinds();
   group_reads_only_related_specializations();
+  undefined_variable_template_constant_use();
   return unit::result("unit.sema");
 }

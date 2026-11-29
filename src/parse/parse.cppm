@@ -1033,7 +1033,7 @@ public:
   std::optional<QualType> specialization_type(EntityId v, u32 point);
   // At the end of the unit, it is said where the demand being instantiated came from.
   void ambiguous_partial(EntityId spec, u32 point) {
-    if (!ambiguous_.insert(std::to_underlying(spec)).second) return;
+    if (!ambiguous_.emplace(std::to_underlying(spec), point).second) return;
     engine::Loc at = point < end() ? engine::Loc{std::to_underlying(id(point)), 0} : end_at_;
     ast::NameId name = w_->entities.rec(spec).name;
     end_diags_.push_back({at, sema::diag_id(sema::Diag::ambiguous_partial),
@@ -1217,6 +1217,7 @@ public:
     auto operator<=>(const MemberDemand&) const = default;
   };
   std::optional<ConstId> constant_value(EntityId e, u32 item, std::optional<MemberDemand> member_demand = {}) {
+    item = complete_class_point(item);
     if (const auto* r = w_->entities.find(e); r && r->kind == sema::EntityKind::template_parameter_object)
       return r->args.front().value;
     ensure_declared(e, item);
@@ -1332,6 +1333,7 @@ public:
   // A namespace-scope variable as the interpreter sees it at `item`: its type and, if it is usable
   // in constant expressions, its value.
   std::optional<interp::GlobalVar> global(EntityId v, u32 item, std::optional<MemberDemand> member_demand = {}) {
+    item = complete_class_point(item);
     if (const auto* entity = w_->entities.find(v)) {
       if (entity->kind == sema::EntityKind::template_parameter_object)
         return interp::GlobalVar{entity->type, entity->args.front().value, true};
@@ -1344,10 +1346,50 @@ public:
       return interp::GlobalVar{s->second.first, s->second.second,
                                s->second.second.has_value() && sema::Types::is_const(s->second.first)};
     variable_instance(v, item);
-    auto d = declaration(v, item);
-    if (!d || d->kind != ast::DeclKind::variable) return std::nullopt;
+    std::optional<QualType> declared_type;
+    if (auto d = declaration(v, item)) {
+      if (d->kind != ast::DeclKind::variable) return std::nullopt;
+      declared_type = d->type;
+    } else if (const auto* entity = w_->entities.find(v);
+               entity && entity->kind == sema::EntityKind::variable && entity->templ != EntityId::none) {
+      // [expr.const], [temp.inst]/7: an undefined variable template specialization still has a
+      // declared type (so taking its address is valid, and reading it reports "not usable in
+      // constant expressions" rather than an internal IR error).
+      declared_type = specialization_type(v, item);
+      if (!declared_type) {
+        if (auto pattern = declaration(entity->templ, item); pattern && pattern->kind == ast::DeclKind::variable) {
+          const auto params = w_->ins.seqs.elements(pattern->template_params);
+          const sema::u16 depth = params.empty() ? 0 : params.front().depth;
+          sema::Bindings args = sema::Bindings::of(depth, entity->args);
+          const EntityId owner = w_->entities.rec(entity->templ).scope;
+          if (auto outer = class_args_.find(std::to_underlying(owner)); outer != class_args_.end()) {
+            sema::Bindings all = outer->second;
+            all.levels.resize(depth + 1);
+            all.levels[depth] = args.levels[depth];
+            args = std::move(all);
+          }
+          sema::Templates t = templates();
+          t.member_type = [this, item](EntityId c, ast::NameId n) -> std::optional<QualType> {
+            auto lookup = [&](auto&& self, EntityId cls) -> std::optional<QualType> {
+              const sema::ClassRec* rec = classes_.find(cls);
+              if (!rec && is_complete(cls, item, true)) rec = classes_.find(cls);
+              if (!rec) rec = instantiate_class(cls, item);
+              if (!rec) return std::nullopt;
+              for (const auto& nt : rec->types)
+                if (nt.name == n) return nt.type;
+              for (const auto& base : rec->bases)
+                if (auto found = self(self, base.cls)) return found;
+              return std::nullopt;
+            };
+            return lookup(lookup, c);
+          };
+          declared_type = t.substitute(pattern->type, args);
+        }
+      }
+    }
+    if (!declared_type) return std::nullopt;
     auto c = constant_value(v, item, member_demand);
-    QualType type = d->type;
+    QualType type = *declared_type;
     if (w_->types.is_reference(type) && !w_->types.is_function(w_->types.referee(type))) {
       const sema::EntityRec& entity = w_->entities.rec(v);
       bool in_namespace = entity.scope == EntityId::none || w_->entities.rec(entity.scope).kind == sema::EntityKind::namespace_;
@@ -1614,6 +1656,7 @@ public:
   };
   const std::deque<VarInstance>& variable_instances() const { return var_instances_; }
   bool variable_instantiation_failed(EntityId v, u32 point) const {
+    if (const auto a = ambiguous_.find(std::to_underlying(v)); a != ambiguous_.end() && a->second == point) return true;
     const auto it = var_index_.find(std::to_underlying(v));
     if (it == var_index_.end()) return false;
     const VarInstance& in = var_instances_[it->second];
@@ -2134,7 +2177,7 @@ private:
   std::map<u32, std::vector<Partial>> partials_;  // by template entity, in order of declaration
   std::map<u32, PartialReplay> partial_replays_; // by item with deferred checks in its template arguments
   std::set<u32> partial_matching_;              // specializations whose arguments are being substituted
-  std::set<u32> ambiguous_;                      // specializations whose choice was diagnosed
+  std::map<u32, u32> ambiguous_;                 // specializations whose choice was diagnosed: first point
   engine::Loc end_at_{};                         // the END worklist's demand being instantiated
 public:
   // Where in its item an explicit specialization names its specialization, for diagnostics.
@@ -2841,15 +2884,15 @@ private:
            p_->is_complete(c, item_, self_, own_class_complete);
   }
   u32 value_point(EntityId v) const {
-    if (completing_class == EntityId::none || v == EntityId::none) return point();
+    if (completing_class == EntityId::none || v == EntityId::none) return p_->complete_class_point(point());
     const auto& entities = p_->world().entities;
     EntityId scope = entities.rec(v).scope;
     if (entities.rec(v).kind == sema::EntityKind::enumerator) scope = entities.rec(scope).scope;
-    if (scope != completing_class) return point();
+    if (scope != completing_class) return p_->complete_class_point(point());
     const auto definition = p_->class_items_.find(std::to_underlying(completing_class));
     // An implicit specialization has no defining item of its own. Its values are queried at
     // the specialization's demand point, while a written class sees its complete member list.
-    return definition == p_->class_items_.end() ? point() : p_->last_member(definition->second);
+    return definition == p_->class_items_.end() ? p_->complete_class_point(point()) : p_->last_member(definition->second);
   }
   Program::MemberDemand member_demand(u32 item) const {
     if (layout_member_demand) return *layout_member_demand;
@@ -9214,7 +9257,7 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
       outside = out_of_class_definition(rec.templ, mt->second, &var_templates_);
   if (!partial && !outside && (t == var_templates_.end() || t->second >= point)) return nullptr;
   if (outside && *outside >= point) return nullptr;
-  if (potential_constant_type && partial && !partial->defined) return nullptr;
+  if (partial && !partial->defined) return nullptr;
   const u32 k = partial ? partial->item : outside ? *outside : t->second;
   // [temp.inst]/16: nested instantiations are limited, as functions' are.
   if (too_deep(var_instantiating_.size(), k)) return nullptr;
