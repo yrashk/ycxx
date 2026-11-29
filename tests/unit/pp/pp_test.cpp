@@ -684,7 +684,7 @@ int atomic_ok = __has_builtin(__atomic_load_n);
       std::string want = std::format(
           "int memcmp_ok = 1 ; int missing_ok = 0 ; int partial_ok = 0 ; int offset_ok = 1 ; "
           "int srcloc_ok = {} ; int atomic_ok = {} ;",
-          linux_target ? 1 : 0, linux_target ? 1 : 0);
+          linux_target ? 1 : 0, 1);
       check(text(p.region) == want, "ordinary __has_builtin matches target and advertisement answers");
     }
   }

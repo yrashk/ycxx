@@ -99,6 +99,25 @@ void test_encodings() {
       {{Form::FMOVtoI, false, 3, {0, 1}}, 0x1E260020, "fmov w0, s1"},
       {{Form::LDRuiF, true, 3, {16, sp, 8}}, 0xFD4007F0, "ldr d16, [sp, #8]"},
       {{Form::STRuiF, true, 2, {16, 1, 4}}, 0xBD000430, "str s16, [x1, #4]"},
+      // Atomics (C6.2; FEAT_LSE): the ordering operand is acquire (2) and release (1).
+      {{Form::LDAR, true, 2, {0, 1}}, 0x88DFFC20, "ldar w0, [x1]"},
+      {{Form::LDAR, true, 3, {0, 1}}, 0xC8DFFC20, "ldar x0, [x1]"},
+      {{Form::STLR, true, 2, {0, 1}}, 0x889FFC20, "stlr w0, [x1]"},
+      {{Form::STLR, true, 3, {2, 3}}, 0xC89FFC62, "stlr x2, [x3]"},
+      {{Form::LDADD, false, 2, {1, 2, 3, 0}}, 0xB8210062, "ldadd w1, w2, [x3]"},
+      {{Form::LDADD, false, 2, {1, 2, 3, 2}}, 0xB8A10062, "ldadda w1, w2, [x3]"},
+      {{Form::LDADD, false, 2, {1, 2, 3, 1}}, 0xB8610062, "ldaddl w1, w2, [x3]"},
+      {{Form::LDADD, true, 3, {1, 2, 3, 3}}, 0xF8E10062, "ldaddal x1, x2, [x3]"},
+      {{Form::LDCLR, false, 2, {1, 2, 3, 3}}, 0xB8E11062, "ldclral w1, w2, [x3]"},
+      {{Form::LDEOR, false, 2, {1, 2, 3, 0}}, 0xB8212062, "ldeor w1, w2, [x3]"},
+      {{Form::LDSET, true, 3, {1, 2, 3, 0}}, 0xF8213062, "ldset x1, x2, [x3]"},
+      {{Form::SWP, false, 2, {1, 2, 3, 3}}, 0xB8E18062, "swpal w1, w2, [x3]"},
+      {{Form::CAS, false, 2, {1, 2, 3, 0}}, 0x88A17C62, "cas w1, w2, [x3]"},
+      {{Form::CAS, false, 2, {1, 2, 3, 2}}, 0x88E17C62, "casa w1, w2, [x3]"},
+      {{Form::CAS, false, 2, {1, 2, 3, 1}}, 0x88A1FC62, "casl w1, w2, [x3]"},
+      {{Form::CAS, true, 3, {1, 2, 3, 3}}, 0xC8E1FC62, "casal x1, x2, [x3]"},
+      {{Form::DMB, true, 3, {11}}, 0xD5033BBF, "dmb ish"},
+      {{Form::DMB, true, 3, {9}}, 0xD50339BF, "dmb ishld"},
   };
   for (const Case& c : cases) {
     auto w = a64::encode(c.in);
@@ -227,6 +246,60 @@ func @1 {
     std::string t = a64::print(*n);
     check(t.find("LDRui") < t.find("STRui"), "the load stays before the store:\n" + t);
   }
+}
+
+// GNU atomics on 4- and 8-byte words: each order picks plain, acquire or release instructions,
+// or both, and the disassembler reads them back.
+void test_atomics() {
+  auto fs = ir::parse(R"(
+func @1 {
+^0(%s0: !state, %p: T7, %q: T17, %v: T1, %w: T3):
+  %s1: !state, %a: T1 = atomic.load %s0, %p [T1, relaxed]
+  %s2: !state, %b: T1 = atomic.load %s1, %p [T1, acquire]
+  %s3: !state, %c: T3 = atomic.load %s2, %q [T3, seq_cst]
+  %s4: !state = atomic.store %s3, %p, %v [T1, relaxed]
+  %s5: !state = atomic.store %s4, %q, %w [T3, release]
+  %s6: !state, %d: T1 = atomic.rmw %s5, %p, %v [T1, add, relaxed]
+  %s7: !state, %e: T3 = atomic.rmw %s6, %q, %w [T3, sub, acq_rel]
+  %s8: !state, %f: T1 = atomic.rmw %s7, %p, %v [T1, and, acquire]
+  %s9: !state, %g: T3 = atomic.rmw %s8, %q, %w [T3, or, release]
+  %s10: !state, %h: T1 = atomic.rmw %s9, %p, %v [T1, xor, seq_cst]
+  %s11: !state, %i: T3 = atomic.rmw %s10, %q, %w [T3, xchg, seq_cst]
+  %s12: !state, %j: T1, %k: T2 = atomic.cmpxchg %s11, %p, %v, %a [T1, release, relaxed]
+  %s13: !state, %l: T3, %m: T2 = atomic.cmpxchg %s12, %q, %w, %c [T3, seq_cst, acquire]
+  %s14: !state = fence %s13 [acquire]
+  %s15: !state = fence %s14 [seq_cst]
+  %s16: !state = fence %s15 [relaxed]
+  ret %s16, %h
+}
+)");
+  check(fs.has_value(), "the atomic function parses: " + (fs ? std::string() : fs.error().message));
+  if (!fs) return;
+  ir::LowerConfig config;
+  auto refused = ir::lower((*fs)[0].body, (*fs)[0].name, ycxx::unit::TestLayout{}, config);
+  check(!refused, "a target without native atomics refuses them");
+  config.atomic32 = true;
+  auto narrow = ir::lower((*fs)[0].body, (*fs)[0].name, ycxx::unit::TestLayout{}, config);
+  check(!narrow, "a target with only 4-byte atomics refuses an 8-byte one");
+  config.atomic64 = true;
+  auto l = ir::lower((*fs)[0].body, (*fs)[0].name, ycxx::unit::TestLayout{}, config);
+  check(l.has_value(), "the atomic function lowers: " + (l ? std::string() : l.error().message));
+  if (!l) return;
+  auto m = a64::select(*l, {});
+  check(m.has_value(), "the atomic function selects: " + (m ? std::string() : m.error()));
+  if (!m) return;
+  const std::string text = a64::print(*m);
+  for (std::string_view want : {"LDRui.4", "LDAR.4", "LDAR.8", "STRui.4", "STLR.8", "LDADD.4", "LDADD.8",
+                                "LDCLR.4", "LDSET.8", "LDEOR.4", "SWP.8", "CAS.4", "CAS.8", "DMB #9", "DMB #11"})
+    check(text.contains(want), std::format("atomic selection uses {}:\n{}", want, text));
+  auto code = a64::compile_function(*l, {});
+  check(code.has_value(), "the atomic function encodes: " + (code ? std::string() : code.error()));
+  if (!code) return;
+  const std::string machine = a64::disassemble(*code, [](ir::EntityId) { return std::string(); });
+  for (std::string_view want : {"ldr w", "ldar w", "ldar x", "str w", "stlr x", "ldadd w", "ldaddal x", "ldclra w",
+                                "ldsetl x", "ldeoral w", "swpal x", "casl w", "casal x", "dmb ishld", "dmb ish\n"})
+    check(machine.contains(want), std::format("atomic code has `{}`:\n{}", want, machine));
+  check(std::ranges::count(machine, '\n') > 0 && !machine.contains(".word"), "every atomic word disassembles:\n" + machine);
 }
 
 // --- Determinism -------------------------------------------------------------------------------
@@ -804,6 +877,7 @@ int main(int argc, char** argv) {
   test_encodings();
   test_patterns();
   test_selection();
+  test_atomics();
   test_determinism();
   test_definitions();
   if (run_dir) {

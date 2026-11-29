@@ -2708,7 +2708,8 @@ group = 'lib'
 clauses = ['intro.multithread', 'intro.races', 'intro.progress', 'atomics']
 std = 'C++11'
 detect = '\bstd::atomic\b|\batomic(?:_ref)?\s*<|\b__atomic_\w+'
-status = 'missing'
+status = 'partial'
+note = 'The `_n` GNU `__atomic_*` built-ins, fetch/op forms and fences work on naturally aligned 4-byte integers and enumerations, and on 8-byte ones on arm64 Darwin (docs/EXTENSIONS.md). Other widths, pointers, the generic forms and `<atomic>` itself remain in #328.'
 probe = '''
 int main() { int x = 0; __atomic_fetch_add(&x, 2, __ATOMIC_SEQ_CST); return __atomic_load_n(&x, __ATOMIC_ACQUIRE) - 2; }
 '''

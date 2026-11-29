@@ -237,13 +237,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Rule: AGENTS.md, "While working".
   - Load is not the whole cause. The 10 s program timeouts (`unit.policies_*`) also failed whole
     gates of #1294 and #1306, one of them started at load 5. #1295's and #1304's gates passed on the
-    same Mac the same day. #1123 measured about 10 s for the first launch of a new executable; why
-    is not established.
-  - On #296, at load 14, a trivial `int main() {}` linked by g++ took 20 s on its first launch and
-    0.01 s on the second. The daemon compatibility groups, which link and run programs with a 20 s
-    timeout, then failed in functions the change did not touch. Do: time a fresh trivial program
-    first. If it is slow, check new daemon functions in isolation with the run timeout raised, and
-    leave the combined group to CI.
+    same Mac the same day. #1123 measured about 10 s for the first launch of a new executable: macOS
+    assesses each new one unless the launching app is listed under Developer Tools
+    (docs/BUILDING.md, "macOS: slow first launch of new binaries").
+  - On #296, at load 14, the first launch of a trivial program took 20 s, so the daemon
+    compatibility groups (20 s run timeouts) failed in functions the change did not touch. Do: time
+    a fresh trivial program first; if it is slow, apply the BUILDING.md fix or check new daemon
+    functions on their own with the run timeout raised.
 - **Search open PRs for a feature before implementing it, even inside a broader batch.** #1416
   implemented placeholder constant template parameters for #1244, with a comment on #286. Twelve
   hours later, #1533 implemented bare `auto` parameters a second way as part of a compatibility
@@ -811,6 +811,23 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: reduce each wall to a header-free example and check it with Clang and GCC before filing.
     Clang and GCC disagreed on the mangling there (#777), which made it a decision, not a fix.
   - Learned on #776.
+
+- **A `PEER:` test runs under every oracle, and the peer is always Clang's.** #1778's
+  `own/abi/dependent-operator-args.run.cpp` passed with ycxx and Clang. Under `tools/test --cxx gcc`
+  the GCC-built test linked against the Clang-built peer, and the `decltype(X)` default (`DT` in
+  Clang, `Dt` in GCC) left six symbols undefined. Main's oracles job was red for every PR until
+  the follow-up.
+  - Do: put only forms Clang and GCC mangle alike in a peer test, and check that with
+    `diff <(nm clang.o) <(nm gcc.o)` on the test's own object. Test a mode-dependent symbol per
+    `-fcompat` mode in `tests/daemon/compatibility.py`, with that mode's own peer compiler.
+  - Do: run `tools/test --cxx gcc core own/abi` and `--cxx clang` before pushing a new peer test.
+    `tools/test --fast` runs only ycxx.
+  - Learned on #1748.
+
+- **A failed CI check blocks a merge, whatever the local gate says.** #1778 merged on the
+  merger's local gate (`tools/test policy build failed affected core`), which runs neither the
+  GCC/Clang oracle suites nor the feature-map check, while its own CI showed both oracles jobs
+  failing. Main's oracles job then failed for every PR. The merge script now refuses such a PR.
 
 - **Check that a test's library header compiles before writing tests around it.** On #295 the
   first eight `<=>` tests included `<compare>`. On main that header stopped at unrelated

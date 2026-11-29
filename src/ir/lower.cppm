@@ -122,6 +122,9 @@ export struct LowerConfig {
   std::uint32_t float_arg_registers = 8;
   // Use the System V AMD64 integer aggregate classification and argument placement.
   bool sysv_amd64 = false;
+  // Whether native atomics access naturally aligned 4-byte and 8-byte integers.
+  bool atomic32 = false;
+  bool atomic64 = false;
   bool darwin_passes_empty_argument = false;
   // A 128-bit integer passes and returns as two 64-bit integer words, low first: in registers
   // when two are left, else whole in 16-byte-aligned stack (AMD64 psABI §3.2.3; AAPCS64 C.9,
@@ -944,7 +947,6 @@ class Lowering {
       case Op::atomic__rmw:
       case Op::atomic__cmpxchg:
       case Op::fence: {
-        if (!config_.sysv_amd64) return fail("native atomics require System V AMD64");
         Op2 op = Op2::fence;
         switch (nd.op) {
           case Op::atomic__load: op = Op2::atomic_load; break;
@@ -953,15 +955,21 @@ class Lowering {
           case Op::atomic__cmpxchg: op = Op2::atomic_cmpxchg; break;
           default: break;
         }
-        if (op != Op2::fence) {
+        T word = T::i32;
+        if (op == Op2::fence) {
+          if (!config_.atomic32 && !config_.atomic64) return fail("native atomics are not supported on this target");
+        } else {
           const QualType access{std::uint32_t(imms[0])};
           auto value_type = type_of(access);
-          if (!value_type || *value_type != T::i32 || layout(access).align < 4)
-            return fail("native atomics require a naturally aligned 32-bit integer access");
+          const bool native = value_type && ((*value_type == T::i32 && config_.atomic32) ||
+                                             (*value_type == T::i64 && config_.atomic64));
+          if (!native || layout(access).align < l2::bytes(*value_type))
+            return fail("native atomics require a naturally aligned integer access of a width this target supports");
+          word = *value_type;
         }
         if (op == Op2::atomic_rmw && imms[1] > std::to_underlying(Rmw::xor_))
           return fail("unsupported atomic read-modify-write operation");
-        const T result_types[]{T::state, T::i32, T::i1};
+        const T result_types[]{T::state, word, T::i1};
         for (std::uint32_t i = 1; i < nd.nres; ++i) {
           auto actual = type_of(cxx(f_.results_of(n)[i]));
           if (!actual || *actual != result_types[i]) return fail("atomic result has the wrong type");

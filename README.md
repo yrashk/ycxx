@@ -1013,6 +1013,10 @@ written default member initializer are value-initialized.
   including one the program replaces, at run time. [#1681](https://github.com/yrashk/ycxx/issues/1681)
   `__builtin_LINE()` reports the presumed line, including the call site of an omitted ordinary
   function argument. [#327](https://github.com/yrashk/ycxx/issues/327)
+  The GNU `__atomic_*` built-ins libycxx's streams and locales use (loads, stores, exchange,
+  compare-exchange, add, subtract, AND, OR, XOR and fences, with the `__ATOMIC_*` orders) work
+  on naturally aligned 4- and 8-byte integers and enumerations, as LSE atomics.
+  [#328](https://github.com/yrashk/ycxx/issues/328)
 - `extern "C"` functions from libSystem, including `printf` with integers, characters,
   floating values, pointers and strings as arguments, and the SDK `<math.h>`'s built-ins
   (`__builtin_fabs`, `__builtin_inf`, `__builtin_huge_val`, `__builtin_nan`).

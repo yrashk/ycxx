@@ -5879,10 +5879,11 @@ public:
     if (!value || !ins().values.is<ast::VInt>(*value) ||
         !alignment || !ins().values.is<ast::VNullptr>(*alignment)) return fail();
     const auto size = ast::int_bits(ins(), *value);
-    if (size.hi || (size.lo != 3 && size.lo != 4)) return fail();
+    const bool native = size.hi == 0 && w_->target.gnu_atomic_width(size.lo);
+    if (!native && (size.hi || size.lo != 3)) return fail();
     // A three-byte object has no native atomic width on the target. Other widths
     // still need native support or a measured target guarantee.
-    return bool_literal(size.lo == 4, begin, end);
+    return bool_literal(native, begin, end);
   }
 
   // A nonconstant order is carried as an operand for its effects and uses seq_cst at runtime.
