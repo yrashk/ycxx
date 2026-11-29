@@ -1814,7 +1814,8 @@ public:
   enum class TraitRequirement : u8 { well_formed, nothrow, trivial };
   PointerConversion trait_operation(TraitOperation kind, std::span<const QualType> operands,
                                     TraitRequirement requirement, u32 at_);
-  // Whether the initialization `e` of an object or reference of type `target` calls only trivial
+  // Whether the initialization `e` of an object or reference of type `target`, or a built-in
+  // assignment to such an lvalue, calls only trivial
   // operations ([meta.unary.prop], [class.default.ctor], [class.copy.ctor], [class.dtor]): none
   // where the records do not tell.
   std::optional<bool> trivially_initializes(Ex e, QualType target);

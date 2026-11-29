@@ -1158,8 +1158,9 @@ auto Sema::assignability_expr(ast::DepOp op, NameId name, QualType left, QualTyp
   }
   if (!ts.is_arithmetic(destination) || !ts.is_arithmetic(ts.referee(rhs))) {
     const std::array operands{lhs, rhs};
-    const auto requirement =
-        op == ast::DepOp::is_nothrow_assignable ? TraitRequirement::nothrow : TraitRequirement::well_formed;
+    const auto requirement = op == ast::DepOp::is_nothrow_assignable     ? TraitRequirement::nothrow
+                             : op == ast::DepOp::is_trivially_assignable ? TraitRequirement::trivial
+                                                                         : TraitRequirement::well_formed;
     switch (trait_operation(TraitOperation::assign, operands, requirement, begin)) {
       case PointerConversion::no: return bool_literal(false, begin, end);
       case PointerConversion::yes: return bool_literal(true, begin, end);
@@ -1494,6 +1495,8 @@ auto Sema::trait_operation(TraitOperation kind, std::span<const QualType> operan
         case Throwing::failed: return fail;
       }
     } else if (requirement == TraitRequirement::trivial) {
+      // Which assignment operators are trivial is not classified here ([class.copy.assign]/9).
+      if (kind == TraitOperation::assign && ts.is_class(ts.referee(target))) return fail;
       const auto trivial = trivially_initializes(e, target);
       fails = trivial ? std::optional(!*trivial) : std::nullopt;
     }

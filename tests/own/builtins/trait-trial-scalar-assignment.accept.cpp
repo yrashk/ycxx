@@ -18,3 +18,10 @@ static_assert(!__is_assignable(Plain&, int));
 static_assert(__is_assignable(int&, Plain));
 static_assert(__is_assignable(decltype(nullptr)&, decltype(nullptr)));
 static_assert(__is_nothrow_assignable(int*&, decltype(nullptr)));
+// Built-in assignment is trivial; through a conversion function it is not.
+struct ToPointer { operator int*() const; };
+static_assert(__is_trivially_assignable(char*&, char*));
+static_assert(__is_trivially_assignable(const char*&, char*&));
+static_assert(!__is_trivially_assignable(int*, int*));
+static_assert(__is_assignable(int*&, ToPointer));
+static_assert(!__is_trivially_assignable(int*&, ToPointer));
