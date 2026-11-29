@@ -2250,8 +2250,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   GCC and Clang extension that only spec mode rejects (`docs/compatibility.toml`).
 - Not yet: pointers to variant members (`&S::x`), anonymous unions at namespace and block scope,
   and anonymous structs (#1755); variant members with constructors or nontrivial special members
-  (#203 item 1, #1756); changing the active member in constant evaluation (#25); and a
-  value-dependent array bound such as basic_string's `__buf_[__buf_len]` (#1191).
+  (#203 item 1, #1756); and changing the active member in constant evaluation (#25).
 - Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout) and
   `daemon.compatibility` (`anonymous_union_nested_types`).
 
@@ -2464,12 +2463,17 @@ template's tokens again with the arguments bound.
   ([temp.deduct.type]/8) and mangled as `A T_ _`; the reference tie-break of
   [temp.deduct.partial]/9. Reference binding reads an array's cv-qualifiers from its elements
   ([basic.type.qualifier]/3), for templates and other code.
-- A whole `sizeof(type-id)` bound with a dependent type operand stays dependent in a
-  class template's non-static array member. Completing a specialization replays the member's
-  declaration and checks
-  the ordinary layout and bound there. Merely naming a pointer to the specialization leaves
-  the operand unchecked until a completion demand ([dcl.array], [expr.sizeof], [temp.inst],
-  [#1191](https://github.com/yrashk/ycxx/issues/1191)).
+- Any value-dependent bound of a class template's non-static array member stays dependent in
+  the pattern: `sizeof(type-id)`, a static member constant, `sizeof...`, a conditional or
+  arithmetic, in a direct member, an anonymous union's variant member, a nested class or with a
+  default member initializer. The pattern's type keeps a placeholder bound; completing a
+  specialization replays the member's declaration, which evaluates the bound with the arguments
+  bound and checks the ordinary layout and bound there. Merely naming a pointer to the
+  specialization leaves the bound unchecked until a completion demand ([dcl.array],
+  [expr.sizeof], [temp.dep.constexpr], [temp.inst], [#1191](https://github.com/yrashk/ycxx/issues/1191)).
+  Tests: `tests/own/templates/dependent-member-array-bound*`. Not yet: an operator bound in a
+  function signature (`int (&)[M + 1]`), which needs the bound's `VDep*` form (#1748), and a
+  class template's static array member with a braced initializer (#1783).
 - Tests: `tests/own/templates/f1-*` (spec-only, plus ten from the review): 47 of 48 pass; the
   other calls through a function pointer (#24). 9 more draft examples pass ([temp.over], [temp.deduct.general],
   [temp.deduct.partial], [temp.arg.general], [temp.deduct.type]).
@@ -3607,8 +3611,8 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - Tests: `tests/own/templates/s7-*` (11, agreeing with Clang and GCC),
   `tests/incremental/templates/static-members.incr`; 1 more draft example passes.
   `<cstdio>`: 18 → 16 errors.
-- Not yet: an array bound or template argument that is a dependent expression other than
-  a parameter (`int a[sizeof(T)]`, `F<N - 1>`, #209); dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
+- Not yet: an array bound outside a non-static member, or a template argument, that is a
+  dependent expression other than a parameter (`F<N - 1>`, #209); dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
 
 ## `__GNUC__` and system-header warnings (#229, 2026-11-19)
 
