@@ -224,10 +224,11 @@ What is true of the code today. Work in progress and its owners are tracked in
 - Not yet: the extended floating types' values (#351); `long double`'s are binary64's, the
   target's (sema checks the format); the type of an integer literal (sema, #33).
 
-## UTF-16 and UTF-32 string literals (#288, 2026-11-20)
+## UTF-16, UTF-32 and wide string literals (#288, #1117, 2026-11-20)
 
-- `u` and `U` string literals are lvalue arrays of `const char16_t` and `const char32_t`,
-  respectively ([lex.string]). Their bounds count the encoded code units and the terminating
+- `u`, `U` and `L` string literals are lvalue arrays of `const char16_t`, `const char32_t` and
+  `const wchar_t`, respectively ([lex.string]). `wchar_t` is 4 bytes and UTF-32 on both targets,
+  so a wide literal has a `U` literal's code units, but neither initializes the other's arrays. Their bounds count the encoded code units and the terminating
   null. The same units initialize matching character arrays and are available to constant
   evaluation ([dcl.init.string], [expr.const]).
 - ELF and Mach-O put these literal objects in read-only data at the element type's alignment.
