@@ -1230,17 +1230,36 @@ auto ItemAnalysis::partial_arguments(const ast::DeclSema& tmpl, std::span<const 
   return full;
 }
 
+namespace {
+
+// [class.pre]: the class-virt-specifier `final` after a class-head-name. Whether one was read, or
+// nullopt after a diagnosed second one.
+auto class_virt_specifier(Parser& ps, Program& p, sema::Sema& s) -> std::optional<bool> {
+  const auto final_here = [&] { return ps.is(Tk::identifier) && p.region().name(ps.tok()) == "final"; };
+  if (!final_here()) return false;
+  ps.bump();
+  if (final_here()) {
+    s.diag(ps.pos(), Diag::duplicate_final);
+    return std::nullopt;
+  }
+  return true;
+}
+
+}  // namespace
+
 auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) -> void {
   auto spec = partial_class(name, name_at);
   if (!spec) return bad();
   EntityId pattern = *spec;
+  std::optional<bool> is_final = class_virt_specifier(ps_, *p_, s_);
+  if (!is_final) return bad();
   // Its base-clause, as a class template's: a dependent base is substituted with the deduced
   // arguments when a specialization it matches is instantiated (`instantiate_base`).
   std::vector<sema::BaseRec> bases;
   std::vector<Program::ClassBasePattern> base_pattern;
   if (ps_.is(Tk::colon) && !specialization_base_clause(key, name, pattern, bases, base_pattern)) return bad();
   if (!ps_.is(Tk::l_brace)) {
-    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());  // `final`
+    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
     return bad();
   }
   if (auto prior = p_->declaration(pattern, k_); prior && (prior->flags & sema::decl_flag::definition)) {
@@ -1249,6 +1268,7 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   }
   ast::DeclSema sem = class_decl(pattern, true);
   sem.flags |= sema::decl_flag::template_ | sema::decl_flag::partial;
+  sem.is_final = *is_final;
   sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
   sem.constraints = partial_constraints_;
   if (!class_declared(sem, key, name_at)) return bad();
@@ -1269,11 +1289,13 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
 auto ItemAnalysis::explicit_class_definition(Tk key, NameId name, u32 name_at) -> void {
   auto spec = explicit_class(name, name_at);
   if (!spec) return bad();
+  std::optional<bool> is_final = class_virt_specifier(ps_, *p_, s_);
+  if (!is_final) return bad();
   std::vector<sema::BaseRec> bases;
   std::vector<Program::ClassBasePattern> no_pattern;  // the class is not a template
   if (ps_.is(Tk::colon) && !specialization_base_clause(key, name, *spec, bases, no_pattern)) return bad();
   if (!ps_.is(Tk::l_brace)) {
-    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());  // `final`
+    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
     return bad();
   }
   if (auto prior = p_->declaration(*spec, k_); prior && (prior->flags & sema::decl_flag::definition)) {
@@ -1282,6 +1304,7 @@ auto ItemAnalysis::explicit_class_definition(Tk key, NameId name, u32 name_at) -
   }
   ast::DeclSema sem = class_decl(*spec, true);
   sem.flags |= sema::decl_flag::specialization;
+  sem.is_final = *is_final;
   if (!class_declared(sem, key, name_at)) return bad();
   if (!bases.empty()) p_->set_bases(*spec, std::move(bases));
   ps_.seek(it_->brace_end);
@@ -1747,19 +1770,13 @@ auto ItemAnalysis::class_definition() -> void {
   };
   if (explicit_) return explicit_class_definition(key, name, name_at);
   if (template_ && ps_.is(Tk::less)) return partial_class_definition(key, name, name_at);
-  const auto final_here = [&] { return ps_.is(Tk::identifier) && p_->region().name(ps_.tok()) == "final"; };
-  const bool is_final = final_here();
-  if (is_final) {
-    if (key == Tk::kw_union || template_) {
-      s_.diag(ps_.pos(), Diag::not_supported, Tk::identifier);
-      return bad();
-    }
-    ps_.bump();
-    if (final_here()) {
-      s_.diag(ps_.pos(), Diag::duplicate_final);
-      return bad();
-    }
+  if (key == Tk::kw_union && ps_.is(Tk::identifier) && p_->region().name(ps_.tok()) == "final") {
+    s_.diag(ps_.pos(), Diag::not_supported, Tk::identifier);
+    return bad();
   }
+  const std::optional<bool> virt_specifier = class_virt_specifier(ps_, *p_, s_);
+  if (!virt_specifier) return bad();
+  const bool is_final = *virt_specifier;
   std::vector<sema::BaseRec> bases;
   std::vector<Program::ClassBasePattern> base_pattern;
   // The class-name is declared at the end of its class-head-name ([basic.scope.pdecl]/7), so its
