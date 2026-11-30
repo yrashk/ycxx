@@ -392,7 +392,10 @@ auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, s
 
 auto Sema::enclosing_prefix_type(EntityId cls, NameId name, std::optional<u32> at, bool type_only, bool aliases)
     -> ClassBodyType {
-  if (auto member = q_->enclosing_earlier_member(cls, name, type_only)) {
+  // A constructor has no name ([class.ctor.general]/1): the class's own name still finds its
+  // injected-class-name ([class.pre]/2, #1853).
+  if (auto member = q_->enclosing_earlier_member(cls, name, type_only);
+      member && !(member->kind == ast::DeclKind::function && w_->entities.rec(cls).name == name)) {
     if (member->kind == ast::DeclKind::type_alias && !aliases) return {true, std::nullopt};
     const bool names_type = is_type(member->kind) && !(member->flags & decl_flag::template_);
     return {true, names_type ? std::optional{member->type} : std::nullopt};
