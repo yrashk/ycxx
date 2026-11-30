@@ -7801,8 +7801,23 @@ public:
     if (accept(Tk::r_paren)) skip_to_semi();
   }
 
-  // [dcl.asm]: an ordinary string and a terminating semicolon. The GNU no-operand
-  // empty template with one memory clobber is implicitly volatile.
+  // An ordinary string literal without a suffix (an asm operand's constraint or a clobber): its
+  // text, and the parser past it and the literals concatenated with it; nullopt if there is none.
+  std::optional<std::string> asm_string() {
+    if (!is(Tk::string_lit)) return std::nullopt;
+    const auto& lit = literal();
+    if (lit.bad || lit.encoding != lex::Encoding::ordinary || lit.ud_suffix != lex::no_name) return std::nullopt;
+    std::string text(lit.units.begin(), lit.units.end());
+    bump();
+    while (is(Tk::string_lit) && tok().has(lex::tok_flag::continued)) bump();
+    return text;
+  }
+
+  // [dcl.asm]: an ordinary string and a terminating semicolon. The GNU extended form with an
+  // empty template, no output operands, input operands `"constraint"(expression)` and one memory
+  // clobber is implicitly volatile: each operand is evaluated in order as a discarded-value
+  // expression, then the memory barrier (docs/EXTENSIONS.md, #1121, #1890). An empty template
+  // emits no instruction, so the constraints only ask for the operands' values.
   Ex asm_declaration() {
     const u32 begin = pos();
     bump();  // asm
@@ -7823,34 +7838,55 @@ public:
     }
     const bool empty_template = literal().units.empty();
     const auto text = s_->as<ast::Literal>(primary_expression());
+    // The sections after the template: outputs (none supported), inputs, clobbers ("memory").
     u32 separators = 0;
-    while (is(Tk::colon) || is(Tk::coloncolon)) {
-      separators += is(Tk::coloncolon) ? 2 : 1;
-      bump();
-    }
-    if (separators) {
-      bool memory = false;
-      if (is(Tk::string_lit)) {
-        const auto& clobber = literal();
-        memory = !clobber.bad && clobber.encoding == lex::Encoding::ordinary &&
-                 clobber.ud_suffix == lex::no_name && std::ranges::equal(clobber.units, std::string_view("memory"));
+    bool supported = true, memory = false;
+    std::vector<Ex> operands;  // each an expression statement of its discarded-value operand
+    while (supported) {
+      if (is(Tk::colon) || is(Tk::coloncolon)) {
+        separators += is(Tk::coloncolon) ? 2 : 1;
         bump();
-        while (is(Tk::string_lit) && tok().has(lex::tok_flag::continued)) bump();
+        continue;
       }
-      if (!text || !empty_template || separators != 3 || !memory || !is(Tk::r_paren)) {
-        if (text) s_->diag(begin, Diag::not_supported, Tk::kw_asm);
-        skip_to_semi();
-        if (accept(Tk::r_paren)) accept(Tk::semi);
-        return {NodeId::none, begin, pos()};
+      if (separators == 0 || is(Tk::r_paren)) break;
+      if (separators == 2) {  // an input operand; a symbolic name `[name]` is not supported
+        if (!asm_string() || !accept(Tk::l_paren)) {
+          supported = false;
+          break;
+        }
+        Ex e = expression();
+        if (!accept(Tk::r_paren)) {
+          supported = false;
+          break;
+        }
+        e = s_->discarded(e);
+        operands.push_back(s_->node(ast::ExprStmt{sema::Sema::at(e, e.begin)}, e.begin, e.end));
+        if (!accept(Tk::comma) && !is(Tk::colon) && !is(Tk::coloncolon) && !is(Tk::r_paren)) supported = false;
+        continue;
       }
+      // Output operands, a clobber other than one "memory", and goto labels.
+      const std::optional<std::string> clobber = separators == 3 && !memory ? asm_string() : std::nullopt;
+      supported = clobber == "memory";
+      memory = supported;
+    }
+    if (separators && (!supported || !text || !empty_template || separators != 3 || !memory || !is(Tk::r_paren))) {
+      if (text) s_->diag(begin, Diag::not_supported, Tk::kw_asm);
+      skip_to_semi();
+      if (accept(Tk::r_paren)) accept(Tk::semi);
+      return {NodeId::none, begin, pos()};
     }
     if (!expect(Tk::r_paren)) {
       skip_rest();
       return {NodeId::none, begin, pos()};
     }
     if (!expect(Tk::semi) || !text) return {NodeId::none, begin, pos()};
-    if (separators) return s_->node(ast::AsmMemoryBarrier{}, begin, pos());
-    return s_->node(ast::Asm{text->value}, begin, pos());
+    if (!separators) return s_->node(ast::Asm{text->value}, begin, pos());
+    Ex barrier = s_->node(ast::AsmMemoryBarrier{}, begin, pos());
+    if (operands.empty()) return barrier;
+    std::vector<ast::Child> stmts;
+    for (const Ex& operand : operands) stmts.push_back(sema::Sema::at(operand, begin));
+    stmts.push_back(sema::Sema::at(barrier, begin));
+    return s_->node(ast::Compound{s_->builder().list(stmts)}, begin, pos());
   }
 
   // `static_assert ( constant-expression , string-literal opt ) ;` ([dcl.pre]). The condition,
