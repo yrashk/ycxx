@@ -2431,8 +2431,14 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   class. A selected prvalue can initialize the result even when copy and move are deleted.
   The result's lifetime starts before temporary destruction, which precedes destruction
   of the function's locals ([stmt.return], [basic.life]).
-- This slice supports nonthrowing initializers and cleanup. More general cleanup during
-  unwinding remains in #219. Potentially overlapping subobjects remain under #301 and #304,
+- A selected arm may call a potentially throwing function unless the frame unwinds through
+  cleanups: only a certified hosted catch or cleanup frame has unwind information with cleanups.
+  An exception reaching any other frame terminates there ([except.terminate]), and a
+  cleanup-free frame has nothing to destroy (`selection_unwinds` in `irgen/gen.cppm`, #1879).
+  Template specializations are never certified, as libycxx's num_put
+  (`const string g = c ? np.grouping() : string();`) needs.
+- In certified frames this slice supports nonthrowing initializers and cleanup. More general
+  cleanup during unwinding remains in #219. Potentially overlapping subobjects remain under #301 and #304,
   other class initializer contexts under #740, and other conditional temporaries under #157.
 
 ## Braced arguments in free function overload resolution (#231, 2026-11-20)

@@ -557,8 +557,10 @@ An ordinary class object can be destroyed explicitly through a reference or poin
 
 Both targets construct a class prvalue selected by the built-in conditional or comma operator
 directly into an automatic variable, its ordinary aggregate field, or its fixed-array element.
-The supported nonthrowing initializers keep temporaries alive through later initializer clauses
-and destroy them in reverse order. A native by-value return can construct the result directly
+The supported initializers keep temporaries alive through later initializer clauses and destroy
+them in reverse order. A selected arm may call a potentially throwing function in a frame
+without unwind cleanups, where an exception would terminate
+([#1879](https://github.com/yrashk/ycxx/issues/1879)). A native by-value return can construct the result directly
 from a nonthrowing built-in conditional, including a checked copy from a same-class lvalue.
 [#740](https://github.com/yrashk/ycxx/issues/740)
 
