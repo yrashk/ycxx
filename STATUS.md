@@ -2427,8 +2427,9 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   check both arms, later sibling initialization, and temporary and object destruction.
 - A native by-value return can initialize its result object from a built-in conditional
   with nonthrowing evaluation and cleanup. In the supported mixed case, overload
-  resolution copy-initializes a prvalue from the cv-unqualified lvalue arm of the same
-  class. A selected prvalue can initialize the result even when copy and move are deleted.
+  resolution copy-initializes a prvalue from the lvalue arm of the same class, unqualified or
+  `const`; the result has the more qualified arm's type, so `c ? cref : T()` is a `const T`
+  ([expr.cond]/4.3.1, #1876). A volatile arm keeps the unchecked value conversion. A selected prvalue can initialize the result even when copy and move are deleted.
   The result's lifetime starts before temporary destruction, which precedes destruction
   of the function's locals ([stmt.return], [basic.life]).
 - This slice supports nonthrowing initializers and cleanup. More general cleanup during
