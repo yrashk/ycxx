@@ -6435,9 +6435,11 @@ public:
   }
 
   // braced-init-list ([dcl.init.general]): `{ initializer-clause, … }`, or with designators
-  // `{ .m = e, .n{…} }` ([dcl.init.aggr]).
+  // `{ .m = e, .n{…} }` ([dcl.init.aggr]). `*unexpanded` is set when one of its own clauses is a
+  // pack expansion that stays one dependent clause, so the number of clauses is not known yet.
   std::unique_ptr<sema::Braced> braced_init_list(bool* written_expansion = nullptr,
-                                                 std::size_t* written_clauses = nullptr) {
+                                                 std::size_t* written_clauses = nullptr,
+                                                 bool* unexpanded = nullptr) {
     deep_enough();  // nested braced lists
     auto b = std::make_unique<sema::Braced>();
     b->begin = pos();
@@ -6460,7 +6462,7 @@ public:
         c.list = braced_init_list();
       } else if (!c.designated) {
         // An initializer-clause may be a pack expansion ([dcl.init.general]/1).
-        std::vector<Ex> xs = expandable([&] { return assignment_expression(); }, written_expansion);
+        std::vector<Ex> xs = expandable([&] { return assignment_expression(); }, written_expansion, unexpanded);
         for (std::size_t i = 0; i + 1 < xs.size(); ++i) {
           sema::Braced::Clause e;
           e.begin = c.begin;

@@ -3115,8 +3115,14 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       s_.diag(d.name_at, Diag::not_supported, Tk::kw_asm);  // a member's asm label
       return bad();
     }
-    if (d.unknown_bound) {
-      s_.diag(d.name_at, Diag::unknown_bound_member);  // [class.mem.general]: a complete type
+    // [class.mem.general]: a non-static data member has a complete type. A static one may take its
+    // bound from its initializer (`member_function_or_static`, [class.static.data]/4).
+    if (d.unknown_bound && !spec.is_static) {
+      s_.diag(d.name_at, Diag::unknown_bound_member);
+      return bad();
+    }
+    if (d.unknown_bound && member_template_) {  // a static data member template's
+      s_.diag(d.name_at, Diag::not_supported, Tk::l_square);
       return bad();
     }
     if (d.qualified) {
