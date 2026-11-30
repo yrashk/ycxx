@@ -5362,7 +5362,11 @@ public:
     const bool rvalue = fn.fn_ref == ast::RefQual::rvalue ||
                         (fn.fn_ref == ast::RefQual::none && !other_fn.params.empty() &&
                          types().is_reference(other_fn.params.front()) && types().rec(other_fn.params.front()).rvalue_ref);
-    std::vector<QualType> params{rvalue ? types().rvalue_ref(object) : types().lvalue_ref(object)};
+    // BOOTSTRAP: -Warray-bounds: reserved and appended, as `parameters` in `member_call` (#748).
+    // Without the bug: `std::vector<QualType> params{first};`, `params.append_range(fn.params);`
+    std::vector<QualType> params;
+    params.reserve(1 + fn.params.size());
+    params.push_back(rvalue ? types().rvalue_ref(object) : types().lvalue_ref(object));
     params.append_range(fn.params);
     ast::DeclSema r = m;
     r.type = types().function(fn.inner, params, fn.variadic, fn.linkage, Cv::none, ast::RefQual::none, fn.fn_noexcept);
