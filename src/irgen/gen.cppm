@@ -2857,7 +2857,7 @@ class Gen {
     bool has_value = !result_arg && cls(result) != TypeClass::void_;
     if (has_value) results.push_back(vty(result));
     auto f = in_.types.get<ast::TFunction>(in_.types.canon(fn));
-    if (selecting_initializer_ && fn_.exceptions_enabled) {
+    if (selection_unwinds()) {
       const auto spec = f.noexcept_;
       if (spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0)
         throw Unsupported{"a potentially throwing indirect call in a class initializer selection"};
@@ -2983,7 +2983,7 @@ class Gen {
                                  ir::Flags flags = 0) {
     // The selected arm has a normal cleanup edge. An exception would also need to destroy
     // any completed argument, older condition temporaries and, during cleanup, the result.
-    if (selecting_initializer_ && fn_.exceptions_enabled && !std::ranges::binary_search(fn_.nonthrowing_functions, f))
+    if (selection_unwinds() && !std::ranges::binary_search(fn_.nonthrowing_functions, f))
       throw Unsupported{"a potentially throwing call in a class initializer selection"};
     std::vector<ir::Ty> results;
     if (args.size() > 32) throw Unsupported{"a call with more than 32 arguments"};
@@ -3279,6 +3279,13 @@ class Gen {
   std::optional<Place> initialized_member_;  // a constructor's exceptional cleanup only
   int branches_ = 0;                         // conditionally evaluated operands entered
   bool selecting_initializer_ = false;      // class initializer selection and its cleanup
+  // Whether an exception from a call in the selected arm could unwind through this frame's
+  // cleanups. Only a certified hosted catch or cleanup frame has unwind information with
+  // cleanups: an exception reaching any other frame terminates there ([except.terminate]), and
+  // a cleanup-free frame has nothing to destroy (#219).
+  bool selection_unwinds() const {
+    return selecting_initializer_ && fn_.exceptions_enabled && (fn_.hosted_catch || fn_.cleanup_call != ast::NodeId::none);
+  }
   bool selecting_return_ = false;           // a return selection requires checked class copies
   bool in_aggregate_default_ = false;        // evaluating a selected default member initializer
   int pinned_ = 0;                           // depth inside trees from other items (`Position`)
