@@ -1276,7 +1276,13 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   bool is_def = it_->kind == ItemKind::function;
   const bool assignment = fn && s_.ins().names.spelling(d.name) == "operator=";
   const bool defaulted = assignment && p_->defaulted_body(k_);
-  const bool deleted = assignment && plain_deleted_body();
+  // [dcl.fct.def.delete]: any member function can be deleted. A deleted copy or move assignment
+  // operator is also checked as a special member below.
+  const bool deleted = fn && deleted_body();
+  const bool deleted_special = deleted && assignment &&
+                               p_->assignment_parameter({.name = d.name, .type = d.type, .is_function = true,
+                                                         .is_static = spec.is_static, .is_template = member_template_,
+                                                         .defaults = {}}, c.type);
   // [class.compare.default]: `bool operator==(const C&) const = default;`, and `<=>` likewise.
   const bool comparison = fn &&
                           (s_.ins().names.spelling(d.name) == "operator==" || s_.ins().names.spelling(d.name) == "operator<=>") &&
@@ -1288,11 +1294,11 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     }
     if (!defaulted_comparison_ok(d, c.type, true)) return false;
   }
-  if ((defaulted || deleted) && explicit_object) {  // an explicit object assignment operator
+  if ((defaulted || deleted_special) && explicit_object) {  // an explicit object assignment operator
     s_.diag(d.name_at, Diag::not_supported, defaulted ? Tk::kw_default : Tk::kw_delete);
     return false;
   }
-  if (defaulted || deleted) {
+  if (defaulted || deleted_special) {
     using sema::TypeKind;
     const auto parameter = p_->assignment_parameter({.name = d.name, .type = d.type, .is_function = true,
                                                      .is_static = spec.is_static, .is_template = member_template_,

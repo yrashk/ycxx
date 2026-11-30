@@ -5028,6 +5028,7 @@ public:
                            !m.ineligible && member_functions(c, name).size() == 1)) {
       if (m.is_function && !check_access(c, m.entity, name, name_at, naming)) return fail;
       if (!m.is_function) return static_member(c, m.entity, m.type, begin, end);
+      if (m.is_deleted) deleted_.insert(std::to_underlying(m.entity));  // [dcl.fct.def.delete]
       auto mt = deduced_function(m.entity, m.type, begin);
       if (!mt) return fail;
       ExprInfo info{*mt, ValueCategory::lvalue, 0};

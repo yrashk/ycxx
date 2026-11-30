@@ -1676,7 +1676,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - **Overloading** ([over.match]): namespace-scope and member function overloads, and
   constructors; implicit conversion sequences ranked as exact match (with qualification and
   reference-binding tie-breaks), promotion, conversion; ambiguity and deleted functions
-  (`= delete`) diagnosed.
+  (`= delete`) diagnosed. Any member function can be deleted in its class, with or without a
+  reason (`= delete("…")`): ordinary, static, qualified, member templates, conversion functions
+  and assignment operators other than copy and move, in classes and class templates
+  (`ItemAnalysis::member_function_or_static`). A sole static member named as `C::f` records its
+  deletion too (#1716). Tests: `tests/own/classes/deleted-member-functions.{run,reject}.cpp`.
 - **Constructors and destructors**: declarations in the class, mem-initializers and default
   member initializers (analysed again in each constructor, a complete-class context),
   `CtorCall` for every initialization form (`T x(a)`, `T x{a}`, `T x = a`,

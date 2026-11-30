@@ -745,6 +745,9 @@ written default member initializer are value-initialized.
 - first-declaration in-class deleted move assignment for unconstrained, nonvirtual members of
   ordinary classes and class templates. Assignment diagnoses use of the selected deleted overload.
   [#244](https://github.com/yrashk/ycxx/issues/244)
+- deleted definitions of any member function in its class (`void f(double) = delete;`,
+  `operator int() const = delete;`, `S& operator=(nullptr_t) = delete;`, `= delete("reason")`);
+  calls that select one are diagnosed. [#1716](https://github.com/yrashk/ycxx/issues/1716)
 - user-declared copy and move assignment govern the availability of implicit constructors.
   [#244](https://github.com/yrashk/ycxx/issues/244)
 - ordinary namespace-scope classes without bases can implicitly move from an rvalue when their
