@@ -3037,8 +3037,10 @@ session's.*
   including for forward declarations. A class template specialization's primary supplies
   its kind without instantiation ([temp.class.general], [meta.unary.cat], #209).
 - The translation unit's class record retains copy and move eligibility, triviality, and the
-  destructor fact for ordinary complete non-template, nonvirtual classes without bases and with
-  scalar fields, arrays of scalars, or reference fields. The calculation includes named scalar-only
+  destructor fact for complete nonvirtual classes without bases and with scalar fields, arrays
+  of scalars, or reference fields. That includes class template specializations and local
+  classes of function templates, from their instantiated members (#1875); a dependent class
+  waits for its arguments. The calculation includes named scalar-only
   unions with a proved destructor. Class subobjects, overloaded special-member kinds, and unions
   needing default-constructor selection give an unknown result ([class.prop], [special], #218).
 - A direct `__is_trivially_copyable(T)` produces a `bool` constant for supported concrete
@@ -3247,7 +3249,8 @@ global, and a rejected rvalue.
 `__builtin_bit_cast` reads a written destination type-id and preserves both operands through
 template substitution. The evaluated subset covers initialized unsigned scalars, binary32 and binary64
 scalars (#1824), and gap-free flat records described by the target's size, byte order and
-member offsets. Result storage is
+member offsets. A record member may be an array of unsigned scalars, read and written element by
+element (#1875). Result storage is
 independent, including when the cast is discarded. Constant evaluation uses the existing
 flat-record storage checks. Evaluated x87, padding and the remaining constant-evaluation
 layouts stay in #330. The pinned x87 template branch parses when discarded.
