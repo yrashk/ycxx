@@ -622,7 +622,10 @@ enum class EntityKind : u8 {
   deleting_destructor,  // an Itanium D0 entry, with its class as `scope`
   type_info,  // an external Itanium type information object, with its class as `scope`
   base_object_destructor,  // an Itanium D2 entry, with its class as `scope`
-  template_parameter_object  // a const object, identified by its one canonical value argument
+  template_parameter_object,  // a const object, identified by its one canonical value argument
+  // A this-adjusting entry of a secondary virtual table (#1154): `scope` is the function it calls,
+  // `ordinal` the bytes it subtracts from `this`.
+  this_adjusting_entry
 };
 
 // The structure behind an entity id (§4.3): for a function `(scope, name, canonical type)`, with
@@ -742,6 +745,7 @@ public:
         f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.constrained-partial")), r.constraints);
     }
     if (r.kind == EntityKind::template_parameter_object) f = mix_arg(f, r.args.front());
+    if (r.kind == EntityKind::this_adjusting_entry) f = ast::mix(f, u64(r.ordinal));
     f = ast::mix(f, std::to_underlying(r.linkage));
     if (r.linkage == ast::Linkage::internal)
       f = ast::mix(ast::mix(f, ins_->items.fp(r.first.item)), std::to_underlying(r.first.ord));
@@ -886,13 +890,32 @@ struct VirtualSlot {
   bool pure = false;  // [class.abstract]: the slot holds the pure virtual handler
 };
 
-// A dynamic class laid out by the general single-inheritance rules (#309): a root whose vptr is
-// at offset zero, or a class whose single public nonvirtual base is dynamic and primary. Its
-// table extends the primary base's: overriders replace inherited slots, and the declarations
-// that override nothing follow in declaration order. Immediate functions have no slots, including
-// in a class whose only virtuals are immediate (Itanium C++ ABI §2.5.2).
+// A dynamic class laid out by the general rules for nonvirtual bases (#309, #1154): a root whose
+// vptr is at offset zero, or a class whose first nonvirtual dynamic base is primary and shares
+// its vptr; its other bases follow in declaration order, each dynamic one with a secondary
+// table. Its primary table extends the primary base's: overriders replace inherited slots, and
+// the declarations that override no primary-base function follow in declaration order, an
+// overrider of a secondary base's included. Immediate functions have no slots, including in a
+// class whose only virtuals are immediate (Itanium C++ ABI §2.5.2).
+// A secondary virtual table of a dynamic class's table group (Itanium C++ ABI §2.5.2): the one of
+// a dynamic nonvirtual base subobject that does not share the class's vptr. `path` names the
+// subobject: each step indexes the bases of the class the previous step reached, from the class
+// itself. Its slots follow that subobject's class's primary table, each holding the final
+// overrider in the class; `depths[i]` steps of `path` reach the subobject of the class that
+// declares slot i's overrider, whose `this` the slot's entry adjusts to (a thunk, §3.2.4).
+struct SecondaryTable {
+  std::vector<u32> path;
+  std::vector<VirtualSlot> slots;
+  std::vector<u32> depths;  // parallel to slots
+};
+
 struct DynamicClass {
-  bool primary_base = false;  // the single base supplies the vptr at offset zero
+  bool primary_base = false;  // a base supplies the vptr at offset zero
+  // The primary base's index in `ClassRec::bases`: its first nonvirtual dynamic base (§2.4),
+  // allocated first, at offset zero.
+  u32 primary = 0;
+  // Its secondary tables, in inheritance graph preorder (#1154).
+  std::vector<SecondaryTable> secondaries;
   // The first non-pure virtual function not inline at the end of the class definition
   // (Itanium C++ ABI §5.2.3): the unit defining it owns the table. Else every user emits it.
   EntityId key_function = EntityId::none;
@@ -980,6 +1003,10 @@ struct ClassRec {
   // (/11). Lookup finds them as members of this class ([class.member.lookup]); access is the
   // using-declaration's (/16), in `access`.
   std::vector<MemberDeclRec> introduced;
+  // The enumerations its using-enum-declarations name ([enum.udecl]/2): their enumerators are
+  // found as members of this class. A non-member enumeration's entry in `access` is the
+  // declaration's.
+  std::vector<EntityId> using_enums;
   // Member alias templates ([temp.alias], [temp.mem]): `type` is the pattern, at the member's own
   // depth; named only with arguments (`Sema::member_alias_template`), so not among `types`.
   std::vector<NestedType> alias_templates;

@@ -464,6 +464,10 @@ auto Sema::direct_member(EntityId c, const ClassRec& cr, NameId name) -> std::op
     for (const EnumeratorRec& value : e->enumerators)
       if (value.name == name) return Found{.owner = c, .nested_type = nested.entity, .enumerator = value.entity};
   }
+  for (EntityId enumeration : cr.using_enums)
+    if (const EnumRec* e = enum_rec(enumeration))
+      for (const EnumeratorRec& value : e->enumerators)
+        if (value.name == name) return Found{.owner = c, .nested_type = enumeration, .enumerator = value.entity};
   for (const NestedType& nested : cr.types)
     if (nested.name == name) return Found{.owner = c, .nested_type = nested.entity};
   for (const NestedType& alias : cr.alias_templates)
@@ -867,6 +871,13 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   if (introduced) {
     if (!m.arrow && !o.glvalue()) o = materialize(o, o.type(), false);
     o = to_base(o, object_cls, paren_at, false, /*check_access=*/false);
+    if (!o.ok()) return fail;
+  }
+  // Itanium C++ ABI §3.2.4: a virtual call dispatches through its declaring class's table, at
+  // that base subobject's vptr (#1154).
+  if (virtual_slot && dynamic_owner && w_->entities.rec(d->entity).scope != object_cls) {
+    if (!m.arrow && !o.glvalue()) o = materialize(o, o.type(), false);
+    o = to_base(o, w_->entities.rec(d->entity).scope, paren_at, false, /*check_access=*/false);
     if (!o.ok()) return fail;
   }
   if (assignment_notation && representation_copy) {
@@ -2261,14 +2272,35 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     QualType param = types().pointer(types().add_cv(builtin(Builtin::char_), Cv::const_));
     return builtin_value_call(ast::BuiltinOp::strlen, builtin(w_->target.size_type), param, args.front(), begin, end);
   }
-  if (b.function == ctz || b.function == clzll) {
+  if (b.function == ctz || b.function == ctzll || b.function == clzll) {
     if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return {NodeId::none, begin, end};
     const QualType param = builtin(b.function == ctz ? Builtin::unsigned_int : Builtin::unsigned_long_long);
-    const auto op = b.function == ctz ? ast::BuiltinOp::ctz_gcc_zero : ast::BuiltinOp::clzll;
+    const auto op = b.function == clzll ? ast::BuiltinOp::clzll : ast::BuiltinOp::ctz_gcc_zero;
     Ex operand = args.front();
     if (!dependent(operand) && types().is_class(operand.type()))
       operand = exact_conversion_call(operand, param, operand.begin, /*allow_explicit=*/false).value_or(operand);
     return builtin_value_call(op, builtin(Builtin::int_), param, operand, begin, end);
+  }
+  if (b.function == fp_isnan || b.function == fp_issignaling || b.function == fp_signbit) {
+    // Type-generic: the operand keeps its own floating type, without promotion.
+    const Ex invalid{NodeId::none, begin, end};
+    if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return invalid;
+    const QualType result = builtin(Builtin::int_);
+    if (dependent(args.front())) return dependent_node({args.front()}, begin, end, result);
+    const Ex operand = rvalue(args.front());
+    if (!operand.ok()) return invalid;
+    const QualType type = Types::unqualified(types().canonical(operand.type()));
+    if (!types().is_floating(type)) {
+      diag(operand.begin, Diag::builtin_fp_classify_operand, operand.type());
+      return invalid;
+    }
+    if (!ast::computes(ast::float_format(ins(), w_->target, type))) {
+      diag(begin, Diag::extended_float_not_supported);
+      return invalid;
+    }
+    const auto op = b.function == fp_isnan ? ast::BuiltinOp::fp_isnan
+                  : b.function == fp_issignaling ? ast::BuiltinOp::fp_issignaling : ast::BuiltinOp::fp_signbit;
+    return builtin_value_call(op, result, type, operand, begin, end);
   }
   if (b.function == ctzg) {
     const Ex invalid{NodeId::none, begin, end};
@@ -2335,7 +2367,11 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case strlen:
     case ctz:
     case ctzg:
+    case ctzll:
     case clzll:
+    case fp_isnan:
+    case fp_issignaling:
+    case fp_signbit:
     case library:
     case operator_new:
     case operator_delete:

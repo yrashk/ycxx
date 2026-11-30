@@ -222,7 +222,19 @@ struct Ops {
   static Flow fconv(M& m, Frame& f, N n) { return m.float_convert(f, n); }
   static Flow f2i(M& m, Frame& f, N n) { return m.float_convert(f, n); }
   static Flow i2f(M& m, Frame& f, N n) { return m.float_convert(f, n); }
-  static Flow bit_cast(M& m, Frame&, N n) { return m.unsupported(n); }
+  // The bits of a binary32 or binary64 value as the integer of its width, or the reverse: what
+  // `__builtin_bit_cast` of scalars and the GNU classification builtins read. A NaN keeps its
+  // payload and its quiet bit ([bit.cast]/2).
+  static Flow bit_cast(M& m, Frame& f, N n) {
+    const Value a = m.operand(f, n, 0);
+    const M::Shape& from = m.shape(m.type_of(f, f.fn->operands_of(n)[0]));
+    const M::Shape& to = m.shape(m.result_type(f, n));
+    if (from.width != to.width || (from.width != 32 && from.width != 64)) return m.unsupported(n);
+    const u64 mask = from.width == 32 ? 0xffff'ffffu : ~u64{0};
+    if (a.kind == VKind::floating && to.kind == M::Kind::integer) return m.set(f, n, M::of_wide({a.bits & mask, 0}, to));
+    if (a.kind == VKind::integer && to.kind == M::Kind::floating) return m.set(f, n, Value::floating(a.bits & mask));
+    return m.unsupported(n);
+  }
 
   // [conv.bool]: zero and the null pointer are false; a floating zero of either sign is, and a NaN
   // is not. A pointer to an object or a function is never null.
