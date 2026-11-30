@@ -363,7 +363,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   - Ids: 128-bit fingerprints over the file identity, scope path, declaration-part tokens (kind
     and content, not whitespace or alternative spelling) and the ordinal among siblings. A
     namespace's id excludes its members; a class's excludes its members' bodies. Bodies are
-    content-addressed.
+    content-addressed. A qualified class-head-name's qualifiers, with their template arguments
+    (`O<T>::I`), are part of its members' scope path. So the alike members of two member classes
+    defined outside their class templates get distinct ids (#1892).
 - Token heuristics, not a parse: a few forms are known to be guessed wrong (`S (x);`,
   `decltype(b){1}` as a mem-initializer, template arguments with commas in an initializer).
 - Not yet: `ItemId`/`BodyId` handles from the `items` and `tokens` interners (fingerprints only

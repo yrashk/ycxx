@@ -111,6 +111,13 @@ void classes() {
   auto t = split("struct S { struct In { void g() {} }; };");
   const Item& in = t[t.top(0).members[0]];
   check(in.kind == ItemKind::class_def && in.scope == "S" && t[in.members[0]].scope == "S::In", "nested class");
+  // A member class defined outside its class template: the qualifier's template arguments are
+  // part of its members' scope, so two such classes' alike members differ (#1892).
+  auto q = split("template<class C> class A<C>::In { ~In() {} }; template<class C> class B<C>::In { ~In() {} };"
+                 " template<class C> class N::B<A<C>>::In { ~In() {} };");
+  check(q[q.top(0).members[0]].scope == "A<C>::In" && q[q.top(1).members[0]].scope == "B<C>::In" &&
+            q[q.top(2).members[0]].scope == "N::B<A<C>>::In" && q[q.top(0).members[0]].id != q[q.top(1).members[0]].id,
+        "out-of-class member class of a class template");
   // Not class definitions.
   auto d = split("struct S s{1}; struct T* f() { return 0; } class X; enum class F : int;");
   check(d.top(0).kind == ItemKind::declaration && names(d.top(0)) == v({"s"}) && d.top(0).members.empty() &&
