@@ -3950,14 +3950,18 @@ public:
     if (qualified_type_ahead()) {
       bool failed_qualifier = false;
       bool terminal_template_id = false;
+      bool dependent_member = false;
       auto q = qualified_type(0, /*checked=*/false, /*type_only=*/false,
-                              template_argument ? &failed_qualifier : nullptr,
-                              template_argument ? &terminal_template_id : nullptr,
-                              template_argument);
+                              template_argument ? &failed_qualifier : nullptr, &terminal_template_id,
+                              template_argument, /*conversion=*/false, &dependent_member);
       if (failed_qualifier) return true;  // let the committed parse diagnose the qualifier
-      // A terminal namespace type-template-id can expand to a dependent member type.
+      // A terminal namespace type-template-id can expand to a dependent member type, and still
+      // names a type: `sizeof(n::R_t<T>)` ([temp.alias], [dcl.ambig.res]/2). Outside a template
+      // argument, `(T::template v<int>) * x` names a member of a dependent class, which is not a
+      // type without `typename` ([temp.res.general]/4).
+      const bool names_type = terminal_template_id && (template_argument || !dependent_member);
       if (!q || (template_argument && kind(q->second) == Tk::l_brace) ||
-          (!terminal_template_id && s_->types().kind(q->first) == sema::TypeKind::dep_name))
+          (!names_type && s_->types().kind(q->first) == sema::TypeKind::dep_name))
         return false;
       return !template_argument || kind(q->second) != Tk::l_paren || function_type_argument_ahead(q->second, trial);
     }

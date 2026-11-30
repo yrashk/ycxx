@@ -159,7 +159,6 @@ draft/dcl/dcl.type.splice-1.reject.cpp errors elsewhere: preprocessing directive
 draft/dcl/dcl.typedef-4.accept.cpp 'typedef' not supported yet
 draft/dcl/dcl.typedef-5.reject.cpp errors elsewhere: 'typedef' not supported yet
 draft/dcl/enum.udecl-1.accept.cpp 'enum' not supported yet
-draft/dcl/enum.udecl-2.accept.cpp 'enum' not supported yet
 draft/dcl/enum.udecl-3.reject.cpp errors elsewhere: 'enum' not supported yet
 draft/dcl/namespace.def.general-2.accept.cpp 'namespace' not supported yet
 draft/dcl/namespace.udecl-1.accept.cpp 'enum' not supported yet

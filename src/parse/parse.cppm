@@ -792,10 +792,20 @@ public:
     }
     return result;
   }
+  // A friend in a non-template class of a namespace, or in a named class nested in such classes
+  // ([class.friend]/6-7): its target scope is the innermost enclosing namespace. An unnamed
+  // nested class is analysed as part of its enclosing member declaration, so it is not one.
   bool namespace_class_friend(u32 item) const {
     u32 parent = items_->items[item].parent;
-    return parent != items::none && items_->items[parent].kind == ItemKind::class_def &&
-           in_global_scope(parent) && items_->items[parent].template_depth == 0;
+    if (parent == items::none || items_->items[parent].kind != ItemKind::class_def) return false;
+    for (u32 p = parent;; p = items_->items[p].parent) {
+      if (items_->items[p].template_depth != 0) return false;
+      if (in_global_scope(p)) return true;
+      if (!named_nested_class(p)) return false;
+      const u32 outer = items_->items[p].parent;
+      if (outer == items::none || items_->items[outer].kind != ItemKind::class_def || items_->items[outer].specialization)
+        return false;
+    }
   }
   // A friend in a class template, or a partial specialization, of a namespace ([temp.friend]).
   bool namespace_class_template_friend(u32 item) const {
@@ -1081,6 +1091,15 @@ public:
     }
     return path;
   }
+  // Whether item `j` is a member of a class, or a class enclosing it, whose own item is being
+  // analysed: analysing `j` would ask for that item again (its class entity or template heads).
+  // Its analysis reads the member when it needs it.
+  bool in_running_class(u32 j) const {
+    for (u32 p = items_->items[j].parent; p != items::none && items_->items[p].kind == ItemKind::class_def;
+         p = items_->items[p].parent)
+      if (std::ranges::contains(running_, p)) return true;
+    return false;
+  }
   // Whether an earlier member of a class that contains item `j` is being analysed: `j`, a friend
   // declaration or a nested class's member, is read once that member is, with its class.
   bool after_running_member(u32 j) const {
@@ -1115,7 +1134,17 @@ public:
       if (j > point) break;
       if (j < scanned || std::ranges::contains(running_, j) || other_class(j)) continue;
       // An item is read only where it can declare `e`, so a group depends on no other (#947).
-      if (Program::passes(*ix_, Probe::declares, path, j, k) && !after_running_member(j)) settle(j);
+      if (Program::passes(*ix_, Probe::declares, path, j, k) && !after_running_member(j) && !in_running_class(j)) {
+        // An unnamed class nested in a class is analysed with its enclosing member declaration
+        // (`unnamed_nested_class_member`), which reads its members: that comes first.
+        u32 unnamed = items::none;
+        for (u32 p = items_->items[j].parent; p != items::none && nested_class_def(p) &&
+                                              items_->items[p].unnamed_type_ordinal != items::none;
+             p = items_->items[p].parent)
+          unnamed = p;
+        if (unnamed != items::none) item_sema(unnamed);
+        settle(j);
+      }
     }
     scanned = std::max(scanned, point + 1);
   }
@@ -2093,6 +2122,8 @@ private:
   // ([namespace.udecl]), as lookup in its nominated base found them; for a specialization, as
   // its instantiation of the item found them. `introduce_members` filters them.
   std::map<std::pair<u32, u32>, std::vector<sema::MemberDeclRec>> member_usings_;
+  // The enumeration each member using-enum-declaration names, by (item, class) ([enum.udecl]).
+  std::map<std::pair<u32, u32>, EntityId> member_using_enums_;
   // By class template (or partial specialization) entity: the names its using-declarations take
   // from a dependent base, which its definition looks up in each specialization.
   std::map<u32, std::set<NameId>> dependent_member_usings_;
@@ -2809,6 +2840,8 @@ public:
   // A declaration standing for a base member function a using-declaration introduced: its
   // template's, or one built from its record.
   ast::DeclSema introduced_declaration(const sema::MemberDeclRec& f);
+  // A declaration standing for an enumerator a using-enum-declaration introduced ([enum.udecl]).
+  ast::DeclSema introduced_enumerator(EntityId enumerator, QualType type);
   // The same for the members analysed so far of a class template specialization being instantiated.
   std::optional<ast::DeclSema> members_so_far(EntityId spec, ast::NameId name, bool type_only,
                                               std::vector<ast::DeclSema>* functions) {
@@ -5618,6 +5651,35 @@ void Program::introduce_members(EntityId cls, sema::ClassRec& rec, std::span<con
     return false;
   };
   for (const auto& [m, access] : usings) {
+    if (const auto e = member_using_enums_.find({m, std::to_underlying(cls)}); e != member_using_enums_.end()) {
+      if (std::ranges::contains(rec.using_enums, e->second)) continue;
+      const sema::EnumRec* er = classes_.find_enum(e->second);
+      if (!er) continue;
+      // [basic.scope.scope]/4, [namespace.udecl]/10: an enumerator conflicts with a member or an
+      // earlier using-enum-declaration's enumerator of the same name.
+      const auto enumerator_conflicts = [&](NameId name) {
+        if (conflicts(name) || std::ranges::contains(rec.members, name, &sema::MemberDeclRec::name)) return true;
+        return std::ranges::any_of(rec.using_enums, [&](EntityId other) {
+          const sema::EnumRec* o = classes_.find_enum(other);
+          return o && std::ranges::contains(o->enumerators, name, &sema::EnumeratorRec::name);
+        });
+      };
+      bool ok = true;
+      for (const sema::EnumeratorRec& value : er->enumerators)
+        if (enumerator_conflicts(value.name)) {
+          engine::Diagnostic d{engine::Loc{std::to_underlying(id(m)), 0}, sema::diag_id(sema::Diag::conflicting_declaration),
+                               {{std::to_underlying(value.name), w_->ins.names.fp(value.name)}}};
+          if (!std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
+          ok = false;
+        }
+      if (!ok) continue;
+      rec.using_enums.push_back(e->second);
+      // [namespace.udecl]/16: the enumerators found through the class have the declaration's
+      // access, checked as the enumeration's (`check_access` on `Found::nested_type`). A member
+      // enumeration keeps its own.
+      if (w_->entities.rec(e->second).scope != cls) rec.access.push_back({e->second, access});
+      continue;
+    }
     const auto found = member_usings_.find({m, std::to_underlying(cls)});
     if (found == member_usings_.end()) continue;
     std::set<u32> conflicted;

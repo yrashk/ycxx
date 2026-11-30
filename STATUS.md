@@ -1915,7 +1915,9 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   enumerators in the enclosing scope and clashes with other declarations, `E::e`, enumerations
   nested in classes (`C::E`, `C::e`), `using enum` in a block (including unqualified operands
   imported by block `using`-declarations, local-class and generic-lambda block capture, incomplete
-  opaque enum rejection, and `-fcompat=gcc` non-type hiding; #1695), `enum E` elaborated specifiers.
+  opaque enum rejection, and `-fcompat=gcc` non-type hiding; #1695), `using enum` in a class, whose
+  enumerators become members found by qualified, unqualified and incomplete-class lookup
+  (non-dependent operands; #1816), `enum E` elaborated specifiers.
   Without a fixed type the underlying type is the Itanium compilers' (#220): `unsigned int` or
   `unsigned long` when no enumerator is negative, else `int` or `long`, the narrower that holds
   every value (`tests/own/classes/s4-enum-*`, symbols checked against Clang's). It promotes to
@@ -3570,7 +3572,9 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   so where `ordinary_binary_choice` models the conversions; elsewhere the member is tried first
   (#219). A postfix friend can be declared, and called in function notation only (#219). Access
   and deletion are checked for the selected operator. Overloaded compound assignment is not yet
-  sequenced right to left (#1275). A friend function of a nested class is not supported (#1277).
+  sequenced right to left (#1275). A friend function defined in a class nested in non-template classes binds in the innermost
+  enclosing namespace and is found by argument-dependent lookup (#1277); one in a nested class of
+  a class template waits on #1187.
 - **Friends in class templates** ([temp.friend], `templated_friend` in parse.cppm, #259): an
   unqualified friend function definition in a namespace-scope class template (or partial
   specialization) declares, for each specialization, an inline function of the namespace with
@@ -4666,7 +4670,10 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - Ordinary named namespace-scope classes and structs can use class-head `final`, with or
   without a base clause. A base specifier naming a final class through its name or an alias
   receives the same diagnostic after the definition, including after a later bare declaration.
-  `final` remains an identifier in class names and object declarators.
+  `final` remains an identifier in class names and object declarators. Class templates, explicit
+  specializations and partial specializations take `final` too, and their specializations are
+  final ([#1143](https://github.com/yrashk/ycxx/issues/1143); `alignas` and qualified names in
+  specialization heads remain there).
   [[class.pre]](https://eel.is/c++draft/class.pre) · [#309](https://github.com/yrashk/ycxx/issues/309)
 - A derived constructor can name that base in an unqualified parenthesized or flat braced
   initializer. Syntax checking uses ordinary constructor overload resolution, defaults, access,

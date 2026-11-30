@@ -302,6 +302,7 @@ enum class Diag : std::uint32_t {
   braces_for_scalar [[=message{Severity::error, "too many braces around the initializer of '{0:t}'"}]],
   bad_designator [[=message{Severity::error, "designator '{0:n}' does not name a later member of '{1:t}'"}]],
   not_a_type [[=message{Severity::error, "'{0:n}' does not name a class"}]],
+  using_enum_dependent [[=message{Severity::error, "a using-enum-declarator cannot name dependent type '{0:t}'"}]],
   const_member_assign [[=message{Severity::error, "'{0:t}' has a const member, so its copy assignment is deleted"}]],
   unsupported_copy_assignment [[=message{Severity::error, "defaulted copy assignment of '{0:t}' is unsupported for this operation"}]],
   defaulted_copy_assignment_declaration [[=message{Severity::error, "a defaulted assignment operator of this class takes a reference to it and returns an lvalue reference to it"}]],
