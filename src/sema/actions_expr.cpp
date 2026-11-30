@@ -803,8 +803,14 @@ auto Sema::bit_cast_representation(QualType type, u64 size) -> bool {
     const auto bytes = w_->target[*builtin].size;
     return bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8 ? bytes : 0;
   };
+  // A binary32 or binary64 object is the bits of the unsigned integer of its width.
+  const auto float_size = [&](QualType t) -> u64 {
+    const auto builtin = types().builtin_of(t);
+    if (!builtin || !ast::is_floating(*builtin) || !ast::computes(ast::float_format(ins(), w_->target, t))) return 0;
+    return w_->target[*builtin].size;
+  };
   if (!w_->target.little_endian_unsigned_integers || Types::is_volatile(types().canonical(type))) return false;
-  if (!types().is_class(type)) return size != 0 && unsigned_size(type) == size;
+  if (!types().is_class(type)) return size != 0 && (unsigned_size(type) == size || float_size(type) == size);
   const EntityId cls = types().class_of(type);
   const ClassRec* record = class_rec(cls);
   if (!record || record->union_ || record->polymorphic || !record->bases.empty() ||

@@ -3226,8 +3226,9 @@ global, and a rejected rvalue.
 ## Bit-cast expressions (#1359)
 
 `__builtin_bit_cast` reads a written destination type-id and preserves both operands through
-template substitution. The evaluated subset covers initialized unsigned scalars and gap-free
-flat records described by the target's size, byte order and member offsets. Result storage is
+template substitution. The evaluated subset covers initialized unsigned scalars, binary32 and binary64
+scalars (#1824), and gap-free flat records described by the target's size, byte order and
+member offsets. Result storage is
 independent, including when the cast is discarded. Constant evaluation uses the existing
 flat-record storage checks. Evaluated x87, padding and the remaining constant-evaluation
 layouts stay in #330. The pinned x87 template branch parses when discarded.
@@ -3263,6 +3264,21 @@ and counts its leading zero bits as an `int`. Constant evaluation uses the targe
 Spec and Clang modes diagnose a reached zero operand in a required constant expression. GCC
 mode returns the operand width during constant evaluation. Runtime zero has undefined behavior.
 Native lowering uses BSR on x86-64 and CLZ on AArch64. `__has_builtin` answers 1.
+
+`__builtin_ctzll` (#1564) is `__builtin_ctz` with an `unsigned long long` parameter, under the
+same zero-operand policy (64 in GCC mode). It reaches libycxx's `cmath_fp.hpp` through
+`<iostream>`.
+
+## Floating-point classification builtins (#1824)
+
+`__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` take one operand of a
+floating type, without promotion, evaluate it once and return an `int` 0 or 1. They accept
+binary32 and binary64 formats (`long double` on Apple arm64), and other formats report
+"extended floating-point types are not supported yet". `isnan` compares the value with
+itself. The other two test its bits through the IR's `bit_cast`, so a signaling NaN is never
+quieted first. The interpreter reinterprets the stored bits, and native code moves them
+between register files (`FMOV` on AArch64, the stack slot through RAX on x86-64). A
+non-floating operand is diagnosed, as Clang and GCC do. libycxx's `cmath_exact.hpp` uses them.
 
 ## C library string and memory builtins (#248, #1093, #1170)
 

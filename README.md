@@ -1026,6 +1026,11 @@ written default member initializer are value-initialized.
   and counts trailing zero bits as an `int`. [#1479](https://github.com/yrashk/ycxx/issues/1479)
   `__builtin_clzll` converts its argument to `unsigned long long` and counts leading zero bits
   as an `int` in constant expressions and native code. [#1539](https://github.com/yrashk/ycxx/issues/1539)
+  `__builtin_ctzll` does the same for trailing zero bits. [#1564](https://github.com/yrashk/ycxx/issues/1564)
+  `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` classify a `float`,
+  `double` or binary64 `long double` in constant expressions and native code, and
+  `__builtin_bit_cast` converts between those types and the unsigned integers of their width.
+  [#1824](https://github.com/yrashk/ycxx/issues/1824)
   `__builtin_memchr`, `__builtin_memcmp`, `__builtin_memcpy`, `__builtin_memmove`,
   `__builtin_memset`, `__builtin_strchr`, `__builtin_strpbrk`, `__builtin_strrchr` and
   `__builtin_strstr`, used by libycxx's `<cstring>`, string searches and containers, call the
