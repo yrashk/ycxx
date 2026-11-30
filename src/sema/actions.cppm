@@ -3417,7 +3417,7 @@ public:
     for (const PackRef& r : e.packs) {
       std::size_t m = 0;
       if (r.fn != NameId{}) {
-        auto it = std::ranges::find(param_packs_, r.fn, &ParamPack::name);
+        auto it = find_param_pack(r.fn);
         if (it == param_packs_.end()) return std::nullopt;
         m = it->locals.size();
       } else {
@@ -3447,20 +3447,25 @@ public:
   // A function parameter pack of the function being instantiated: its name, and its parameters'
   // locals, one per element ([temp.variadic]/8).
   void declare_param_pack(NameId name) { param_packs_.push_back({name, {}, u32(lambdas_.size())}); }
-  void declare_pack_element(NameId name, QualType type) {
-    u32 l = declare_local(no_name(), type, local_flag::parameter, 0, false);
+  u32 declare_pack_element(NameId name, QualType type, u16 flags = local_flag::parameter) {
+    u32 l = declare_local(no_name(), type, flags, 0, false);
     locals_[l].name = name;
-    auto it = std::ranges::find(param_packs_, name, &ParamPack::name);
+    auto it = find_param_pack(name);
     if (it == param_packs_.end()) {
       param_packs_.push_back({name, {}, u32(lambdas_.size())});
       it = param_packs_.end() - 1;
     }
     it->locals.push_back(l);
+    return l;
   }
+  // The function parameter packs declared so far; those after `n` leave with their scope (a
+  // requires-expression's parameters, [expr.prim.req.general]).
+  std::size_t param_pack_count() const { return param_packs_.size(); }
+  void discard_param_packs(std::size_t n) { param_packs_.resize(n); }
   // The local a function parameter pack's name stands for here: its element of the innermost
   // expansion naming it; none outside every expansion.
   std::optional<u32> pack_element(NameId name, bool& is_pack, u32* ctx = nullptr) {
-    auto it = std::ranges::find(param_packs_, name, &ParamPack::name);
+    auto it = find_param_pack(name);
     is_pack = it != param_packs_.end();
     if (!is_pack) return std::nullopt;
     if (ctx) *ctx = it->ctx;
@@ -3474,7 +3479,7 @@ public:
   // pack's length, value-dependent until it is bound.
   Ex sizeof_pack(NameId name, u32 begin, u32 end) {
     QualType size_t_ = builtin(Builtin::unsigned_long);
-    auto it = std::ranges::find(param_packs_, name, &ParamPack::name);
+    auto it = find_param_pack(name);
     if (it != param_packs_.end()) return literal(size_t_, w_->values.integer(size_t_, it->locals.size()), ValueCategory::prvalue, begin, end);
     const ast::TemplateParamSema* p = template_param(name);
     if (!p || !p->pack) {
@@ -7969,6 +7974,13 @@ private:
     u32 ctx = 0;  // the context whose locals they are: the function's, or a lambda's
   };
   std::vector<ParamPack> param_packs_;
+  // The innermost function parameter pack named `name`: a requires-expression's can hide the
+  // function's ([basic.scope.block]).
+  std::vector<ParamPack>::iterator find_param_pack(NameId name) {
+    for (auto it = param_packs_.end(); it != param_packs_.begin();)
+      if ((--it)->name == name) return it;
+    return param_packs_.end();
+  }
   std::vector<std::optional<ConstId>> local_values_;  // by local
   std::vector<bool> initialized_;                     // by local (`set_initialized`)
   std::vector<std::pair<std::size_t, u32>> barriers_; // (scope depth, id), `jump_barrier`

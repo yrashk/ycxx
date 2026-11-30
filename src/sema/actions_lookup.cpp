@@ -1023,7 +1023,7 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
         }
         break;
       }
-  const auto instance_pack = std::ranges::find(param_packs_, name, &ParamPack::name);
+  const auto instance_pack = find_param_pack(name);
   const ast::TemplateParamSema* p = found_local ? nullptr : template_param(name);
   const bool value_pack = p && p->kind == ast::TemplateArgKind::value && p->pack;
   if (!definition_pack && (found_local || instance_pack == param_packs_.end()) && !value_pack) {
@@ -3471,7 +3471,7 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
     if (c.pack) {
       // A pack capture: each element of an instantiation's function parameter pack; in a
       // template's definition, nothing yet.
-      auto it = std::ranges::find(param_packs_, c.name, &ParamPack::name);
+      auto it = find_param_pack(c.name);
       if (it == param_packs_.end()) {
         auto src = capture_source(c.name);
         if (!src || src->second & capture_bit || types().kind(source_type(src->first, src->second)) != TypeKind::pack_expansion) {
