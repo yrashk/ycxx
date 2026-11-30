@@ -110,6 +110,9 @@ pattern ptradd       : (ptradd ?p ?o)                   => ADDrr ?d ?p ?o
 pattern ptr2int      : (ptr2int ?p)                     => MOVrr ?d ?p
 pattern int2ptr      : (int2ptr ?i)                     => MOVrr ?d ?i
 
+# Reinterpreting bits between a floating and a general register: MOVrr across the classes is FMOV.
+pattern bitcast      : (bitcast ?a)                     => MOVrr ?d ?a
+
 # Loads and stores. The access size is the loaded or stored type's.
 pattern load_frame   : (load (alloca ?o))                         => LDRfi ?d ?o #0
 pattern load_frame_c : (load (ptradd (alloca ?o) (const ?c)))     => LDRfi ?d ?o ?c             where nonneg(?c)
