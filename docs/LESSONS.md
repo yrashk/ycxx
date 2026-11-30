@@ -1269,3 +1269,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `unit_of`'s first class loop already did. Reproduce a flaky front-end crash with
     `YCXX_NO_DAEMON=1` in a loop under `lldb -o run -k bt`.
   - Learned on #1154.
+- **A header fix can turn draft XFAILs into XPASSes, which `--fast` does not run.** #1855 fixed
+  `ycxx/core/urbg.hpp` on `<utility>`'s path. Three draft examples that include `<utility>`, and
+  one that #1775's change in the same PR fixed, then passed while still listed in
+  `tests/features/ycxx.xfail`. CI's core stage failed on the XPASSes. The local `--fast` gate
+  (and `--skip-xfail`) had skipped them.
+  - Do: after a change that removes errors from a libycxx header or a common language form, run
+    `tools/test core` without `--fast` and remove each XPASS row before pushing.
+  - Learned on #1868.
