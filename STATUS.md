@@ -6352,8 +6352,11 @@ the body. A non-generic lambda body uses its own evaluation context.
 - This-adjusting entries (`EntityKind::this_adjusting_entry`, `_ZThn<n>_…`, §5.1.4.5): wherever a
   virtual function, D1 or D0 that a secondary table reaches with `this` adjusted is defined, an
   entry with its linkage is defined beside it (`emit_adjusting_entries`; irgen
-  `adjusting_entry`), as Clang does. Its scalar arguments pass through. Entries for functions
-  with class parameters or results, or variadic ones, are not supported yet.
+  `adjusting_entry`), as Clang does. Its arguments pass through, a class result's address and
+  class argument objects' addresses included, without copies. Entries for variadic functions are
+  not supported yet (#1822).
+- Virtual calls (`virtual_member_call`) with a class result or class arguments pass the result
+  object's address and the argument objects' addresses as direct member calls do (#1877).
 - RTTI: `__si_class_type_info` for a single public base at offset zero, else
   `__vmi_class_type_info` with each direct base's offset and public flag, and
   `__non_diamond_repeat_mask` for a repeated base (§2.9.5). Nonpolymorphic bases get weak
