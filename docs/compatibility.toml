@@ -1026,16 +1026,31 @@ evidence = ["tests/own/casts/const-cast-constexpr.accept.cpp", "tests/own/casts/
 [[divergence]]
 id = "nested-implicit-destructor-deferred-virtual-base"
 status = "recorded"
-mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+mode_status = { spec = "supported", gcc = "pending", clang = "partial" }
 reference = "[class.mem.general]/8, [except.spec]/8, [except.spec]/11, #1602"
 prior = "The nested class was completed before its base's deferred specification and rejected as unknown."
 spec = "Take the implicit destructor's specification from the base's once the enclosing class is complete, and diagnose a potentially-throwing implicit override of a non-throwing virtual destructor."
 gcc = "Same as spec."
 clang = "Same as spec."
 gcc_observed = "Accepts the potentially-throwing implicit override, and reports the implicit destructor of a nested class derived from the base as potentially throwing when the base's later-named specification is non-throwing."
-clang_observed = "Rejects the potentially-throwing override and reports the non-throwing case as non-throwing."
+clang_observed = "Rejects the potentially-throwing override by a nested class and reports the non-throwing case as non-throwing. Accepts the override when the derived class is a class template specialization completed inside the enclosing class."
 probe = 'struct O { struct B { virtual ~B() noexcept(ok); }; struct D : B {}; D d; static constexpr bool ok = true; }; static_assert(noexcept(O::D()));'
-evidence = ["tests/own/named-noexcept/nested-deferred-destructor.accept.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor.reject.cpp"]
+limits = "Clang mode follows the draft for the class template specialization form."
+evidence = ["tests/own/named-noexcept/nested-deferred-destructor.accept.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor.reject.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor-template.reject.cpp"]
+
+[[divergence]]
+id = "nested-dmi-in-enclosing-complete-class-context"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
+reference = "[class.mem.general]/8, CWG1397, #1602"
+prior = "The nested initializer was folded with only the enclosing class's earlier members visible."
+spec = "Accept a nested class's default member initializer used in an enclosing class's default argument or exception specification, both complete-class contexts of the enclosing class, and give it the complete enclosing class's value. Reject a use from a non-complete-class context before the enclosing class is complete."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "Rejects both uses: default member initializer required before the end of its enclosing class."
+clang_observed = "Rejects both uses: default member initializer needed within definition of enclosing class outside of member functions."
+probe = 'struct O { struct N { int v = later; }; constexpr int f(N n = N()) const { return n.v; } static constexpr int later = 6; }; static_assert(O().f() == 6);'
+evidence = ["tests/own/classes/nested/dmi-in-enclosing-default.accept.cpp", "tests/own/classes/nested/dmi-before-enclosing-end.reject.cpp"]
 
 [[divergence]]
 id = "constexpr-const-record-array-member-write"

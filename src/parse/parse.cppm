@@ -7170,6 +7170,8 @@ void Program::bind_destructor_and_defaults(EntityId cls, sema::ClassRec& rec, Re
   // Classes completed while this completion deferred a subobject's specification.
   for (const EntityId pending : std::vector<EntityId>(pending_implicit_destructors_.begin(), pending_implicit_destructors_.end()))
     recompute_implicit_destructor(pending, &completion, nullptr, 0);
+  // With no completion still deferred, what remains unknown stays so.
+  if (completion.outer == nullptr && deferred_nested_classes_.empty()) pending_implicit_destructors_.clear();
   for (const auto& [checked, wait] :
        std::vector<std::pair<EntityId, PendingVirtualCheck>>(pending_virtual_destructor_checks_.begin(),
                                                              pending_virtual_destructor_checks_.end())) {
