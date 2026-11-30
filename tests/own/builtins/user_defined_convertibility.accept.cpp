@@ -95,6 +95,12 @@ struct Deleted {
 };
 static_assert(!__is_convertible(int, Deleted));
 static_assert(__is_convertible(double, Deleted));
+struct DeletedFunction {  // #1716
+  operator int() const = delete;
+  operator double() const;
+};
+static_assert(!__is_convertible(DeletedFunction, int));
+static_assert(__is_convertible(DeletedFunction, double));
 class Private {
   Private(int);
   operator int() const;
