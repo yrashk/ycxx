@@ -1489,7 +1489,9 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   in an object allocated `zero` when some element is value-initialized; trivial copies and copy
   assignment as `copy`, which `lower` turns into chunked loads and stores. Class layouts (Itanium
   §2.4) are computed by `QueryLayout` from the unit's shapes (`UnitShapes`, #115); data with
-  `VAggregate` initializers; Itanium names for global-namespace class types in parameters.
+  `VAggregate` initializers, a class's direct bases at their offsets before its members
+  ([dcl.init.aggr]/2, #1874), as in libycxx's `inline constexpr` niebloids; Itanium names for
+  global-namespace class types in parameters.
 - Tests: `tests/own/classes/s1-*` (spec-only, plus seven from the review). Further cases are
   tracked under classes by value (#116) and records in the interpreter (#25); local classes came with #117.
 - Not yet: unions, bit-fields, constructors, bases (access checking came with #119).
