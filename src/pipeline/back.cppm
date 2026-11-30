@@ -3096,8 +3096,9 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     const bool namespace_object = is_namespace(r.scope);
     if (!namespace_object) {
       const auto& owner = w->entities.rec(r.scope);
-      if (owner.kind != sema::EntityKind::class_ || owner.templ != EntityId::none || !is_namespace(owner.scope))
-        return std::nullopt;
+      // A static member of a class or a class template specialization (#1775: `cw<3>::value` in
+      // `cw<3>::add`'s signature is `L_ZNS0_5valueEE`).
+      if (owner.kind != sema::EntityKind::class_ || !is_namespace(owner.scope)) return std::nullopt;
     }
     if (auto found = by_id.find(ir::raw(id)); found != by_id.end()) {
       const Entity& object = *found->second;

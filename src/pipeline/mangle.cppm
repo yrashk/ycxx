@@ -1369,6 +1369,7 @@ class Mangler {
           if (!e) return e;
           encoded += *e;
         }
+        if (op.op == ast::DepOp::op_call) encoded += 'E';  // cl <expression>+ E
         return encoded;
       }
       if (op.op == ast::DepOp::logical_not && operands.size() == 1) {

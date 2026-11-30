@@ -3711,6 +3711,35 @@ public:
     dependent_values_.insert_or_assign(
         result.id, s_->ins().intern_value(ast::VDepOp{op, s_->ins().intern_seq(std::span<const ast::TemplateArg>(args))}));
   }
+  // An unqualified static data member of the current instantiation whose value is dependent
+  // ([temp.dep.constexpr]/2.3, #1775): the member named through its class, as `C::name` is.
+  void record_current_instantiation_member(Ex result, NameId n) {
+    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result)) return;
+    const auto ref = s_->as<ast::DeclRef>(result);
+    if (!ref) return;
+    const auto& member = s_->world().entities.rec(ref->entity);
+    if (member.kind != sema::EntityKind::variable || member.scope == EntityId::none) return;
+    const auto owner = s_->world().entities.rec(member.scope).kind;
+    if (owner != sema::EntityKind::class_ && owner != sema::EntityKind::class_template) return;
+    const QualType cls = s_->types().canonical(s_->types().class_type(member.scope));
+    if (!s_->types().is_dependent(cls) || !templates_structural(cls)) return;
+    dependent_values_.insert_or_assign(result.id, s_->ins().intern_value(ast::VDepMember{cls, n}));
+  }
+  // A call through a dependent qualified name (`Q::f(args…)`, #1855), as an operator `VDepOp`
+  // whose first operand is the callee.
+  void record_dependent_call(Ex result, Ex callee, std::span<const Ex> args) {
+    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result)) return;
+    const auto formed = recorded_dependent_value(callee);
+    if (!formed || !s_->ins().values.is<ast::VDepMember>(formed->value)) return;
+    std::vector<ast::TemplateArg> operands{*formed};
+    for (Ex arg : args) {
+      auto a = dependent_operand(arg);
+      if (!a) return;
+      operands.push_back(*a);
+    }
+    dependent_values_.insert_or_assign(
+        result.id, s_->ins().intern_value(ast::VDepOp{ast::DepOp::op_call, s_->ins().intern_seq(std::span<const ast::TemplateArg>(operands))}));
+  }
   static ast::DepOp dependent_operator(ast::UnaryOp op) {
     using enum ast::UnaryOp;
     switch (op) {
@@ -5736,8 +5765,12 @@ public:
           operands.push_back(written_atom(e));
           for (Ex arg : args) operands.push_back(written_atom(arg));
         }
+        const Ex callee = e;
+        std::vector<Ex> arguments;
+        if (recording_dependent_value()) arguments = args;
         e = immediate(s_->call(e, std::move(args), pos(), at));
         if (writing_constraint_atom_) record_written_operator(e, Tk::l_paren, operands);
+        record_dependent_call(e, callee, arguments);
         break;
       }
       case Tk::l_square: {
@@ -6254,6 +6287,7 @@ public:
       const bool immediate_default_call = callee && in_integral_template_default_ && !s_->unevaluated;
       Ex result = s_->name_expr(n, begin, pos(), callee, immediate_default_call);
       if (callee) record_written_callee(result, n, begin, /*template_id=*/false);
+      else record_current_instantiation_member(result, n);
       return result;
     }
     case Tk::coloncolon:
@@ -6828,7 +6862,7 @@ public:
     if (writing_constraint_atom_ && result.ok() && s->type && s_->types().is_dependent(*s->type))
       written_operators_.insert_or_assign(result.id, s_->ins().intern_value(ast::VDepMember{s_->types().canonical(*s->type), n}));
     if (recording_dependent_value() && result.ok() && s->type && s_->types().is_dependent(*s->type) &&
-        templates_structural(*s->type) && !is(Tk::l_paren)) {
+        templates_structural(*s->type)) {  // before `(`, the callee of a call (#1855)
       // `&Q::name` is formed here with its `&` ([expr.unary.op]/3).
       const auto member = s_->ins().intern_value(ast::VDepMember{s_->types().canonical(*s->type), n});
       if (address && !postfix_member) {

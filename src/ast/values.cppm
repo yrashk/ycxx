@@ -310,6 +310,8 @@ enum class DepOp : u8 {
   op_bit_and, op_bit_xor, op_bit_or, op_and, op_or, op_arrow_star,
   op_assign, op_mul_assign, op_div_assign, op_rem_assign, op_add_assign, op_sub_assign,
   op_shl_assign, op_shr_assign, op_and_assign, op_xor_assign, op_or_assign,
+  // A call `Q::f(args…)` whose callee is a `VDepMember` (#1855): the callee, then the arguments.
+  op_call,
 };
 
 constexpr bool returns_size_type(DepOp op) {
@@ -331,8 +333,8 @@ constexpr std::string_view operator_mangling(DepOp op) {
       "ml", "dv", "rm", "pl", "mi", "ls", "rs",
       "lt", "gt", "le", "ge", "eq", "ne", "ss",
       "an", "eo", "or", "aa", "oo", "pm",
-      "aS", "mL", "dV", "rM", "pL", "mI", "lS", "rS", "aN", "eO", "oR"};
-  static_assert(std::size(codes) == std::size_t(DepOp::op_or_assign) - std::size_t(DepOp::op_plus) + 1);
+      "aS", "mL", "dV", "rM", "pL", "mI", "lS", "rS", "aN", "eO", "oR", "cl"};
+  static_assert(std::size(codes) == std::size_t(DepOp::op_call) - std::size_t(DepOp::op_plus) + 1);
   return is_operator(op) ? codes[std::size_t(op) - std::size_t(DepOp::op_plus)] : std::string_view{};
 }
 
