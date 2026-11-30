@@ -589,6 +589,8 @@ enumerator replays the full list with that specialization's template arguments.
 [#893](https://github.com/yrashk/ycxx/issues/893)
 Scoped enumerators stay in their enumeration's scope, so class members and class template
 members may reuse their names. [#725](https://github.com/yrashk/ycxx/issues/725)
+A class can bring an enumeration's enumerators in as members with `using enum E;`.
+[#1816](https://github.com/yrashk/ycxx/issues/1816)
 Nested unscoped enumerators conflict with other non-type members regardless of declaration order.
 They can hide an enum name in ordinary lookup while leaving it available as a qualifier.
 [#731](https://github.com/yrashk/ycxx/issues/731)
@@ -743,8 +745,8 @@ written default member initializer are value-initialized.
   code before `main` and destroyed after it, block-scope `static` variables initialized once, passing and returning them by value with
   Clang's calling convention, so ycxx and Clang objects call each other; access control
   (`public`, `protected`, `private`) and friend functions and classes. Unqualified friend
-  definitions in namespace-scope classes and class templates, and friend function templates
-  defined there, are found by argument-dependent lookup or through a matching namespace
+  definitions in namespace-scope classes and class templates, in classes nested in non-template
+  classes, and friend function templates defined there, are found by argument-dependent lookup or through a matching namespace
   declaration. Those a class template defines can have a trailing requires-clause, which overload
   resolution checks for each specialization. A class or class template can befriend a class template
   (`template <class U> friend class X;`), granting access to all its specializations, and a
@@ -1135,8 +1137,8 @@ done yet. [#312](https://github.com/yrashk/ycxx/issues/312) · [#1791](https://g
 **Virtual declarations.** Syntax checking accepts virtual members and inline definitions in
 ordinary root classes. Ordinary pure virtual declarations define abstract interfaces through a
 single nonvirtual base at each level. Ordinary virtual members can use `final` to prevent
-further overrides. Ordinary named namespace-scope classes and structs can use class-head `final`
-to prevent derivation. Derived classes also support unqualified base initializers with parentheses
+further overrides. Ordinary named namespace-scope classes and structs, class templates and their
+explicit and partial specializations can use class-head `final` to prevent derivation. Derived classes also support unqualified base initializers with parentheses
 or flat braces. On Linux x86-64 and arm64 macOS,
 pointer and reference consumers can call virtual functions with fixed integer signatures on
 peer-owned objects with an ordinary root, including a derived class with that single public
