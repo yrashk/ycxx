@@ -3266,6 +3266,10 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
         dependent_target = true;
       }
       if (const ast::TemplateParamSema* p = s_.template_param(n); named && p && p->pack) names_base_pack = true;
+      // `L<Is, Ts>(…)...` for a base-specifier `L<Is, Ts>...`: a dependent simple-template-id whose
+      // arguments name the packs ([class.base.init]/15, [temp.variadic]/5). The expansion's packs
+      // are checked below, and each element names its direct base in the instantiation.
+      if (template_id && dependent_target) names_base_pack = true;
     }
     const bool delegates = destination == sema::ConstructorDestination::delegation;
     if (r.delegation || (delegates && had_initializer)) {
