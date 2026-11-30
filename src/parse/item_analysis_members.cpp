@@ -1743,12 +1743,11 @@ auto ItemAnalysis::variant_member(const parse::Declarator& d) -> bool {
   }
   QualType et = d.type;
   while (types.is_array(et)) et = types.rec(et).inner;
-  const bool supported_scope = inst_
-      ? p_->is_namespace(s_.world().entities.rec(inst_->spec).scope)
-      : s_.template_scopes.empty();
+  // A named union, at namespace scope, nested in a class, or a member of a class template
+  // ([class.union.general]); its special members follow from its variant members either way.
   const bool named = p_->items().items[it_->parent].unnamed_type_ordinal == items::none;
   if (q_.classes().copy_of(et).first ||
-      (!(supported_scope && named) && (s_.destructor_of(et) != EntityId::none || s_.has_member_inits(et)))) {
+      (!named && (s_.destructor_of(et) != EntityId::none || s_.has_member_inits(et)))) {
     s_.diag(d.name_at, Diag::not_supported, Tk::kw_union);
     return false;
   }
