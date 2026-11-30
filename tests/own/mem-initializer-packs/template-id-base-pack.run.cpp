@@ -19,6 +19,10 @@ template <class T> struct Box {
 template <class... Ts> struct Boxes : Box<Ts>... {
   constexpr Boxes(Ts... xs) : Box<Ts>(xs)... {}
 };
+namespace q { template <class T> struct Q { T v; Q(int, T x) : v(x) {} }; }
+template <class... Ts> struct Qualified : q::Q<Ts>... {  // a qualified one too (#1760)
+  Qualified(Ts... xs) : q::Q<Ts>(0, xs)... {}
+};
 int order[4];
 int next = 0;
 template <int N> struct Probe {
@@ -36,6 +40,8 @@ int main() {
   if (static_cast<Leaf<0, long>&>(t).value != 5 || static_cast<Leaf<1, short>&>(t).value != 6) return 2;
   Boxes<int, long> b(1, 2L);
   if (static_cast<Box<int>&>(b).v != 2 || static_cast<Box<long>&>(b).v != 3) return 4;
+  Qualified<int, char> qs(3, 'c');
+  if (static_cast<q::Q<int>&>(qs).v != 3 || static_cast<q::Q<char>&>(qs).v != 'c') return 5;
   Storage<Seq<>> e(0);
   (void)e;
   Probes<7, 8, 9> p;  // bases are initialized in declaration order ([class.base.init]/13)
