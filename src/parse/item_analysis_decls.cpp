@@ -2832,8 +2832,16 @@ auto ItemAnalysis::member_declaration() -> void {
       t = ps_.type_id();
     }
     if (!t) return bad();
-    if (s_.types().is_dependent(*t)) {  // `using enum T::E;` in a template (#1816)
-      s_.diag(at, Diag::not_supported, Tk::kw_enum);
+    // [enum.udecl]/1: a non-dependent type, so not `T::E` nor a member of the current instantiation.
+    const auto current_instantiation_member = [&] {
+      if (inst_ || s_.template_scopes.empty() || !s_.types().is_enum(*t)) return false;
+      for (EntityId e = s_.world().entities.rec(s_.types().enum_of(*t)).scope; e != EntityId::none;
+           e = s_.world().entities.rec(e).scope)
+        if (e == ce) return true;
+      return false;
+    };
+    if (s_.types().is_dependent(*t) || current_instantiation_member()) {
+      s_.diag(at, Diag::using_enum_dependent, *t);
       return bad();
     }
     const auto enumeration = s_.using_enum_target(*t, at, name);

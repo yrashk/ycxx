@@ -1997,6 +1997,23 @@ enum class ScopedSelf : int {
 evidence = ["tests/daemon/compatibility.py", "tests/own/using/block-using-enum.reject.cpp"]
 
 [[divergence]]
+id = "class-using-enum-member-conflict"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[enum.udecl]/2, [namespace.udecl]/10, [basic.scope.scope]/4, #1816"
+prior = "Class-scope `using enum` was not supported."
+spec = "Reject a class whose using-enum-declaration introduces an enumerator with the name of a member of the class or of another using-enum-declaration's enumerator, at the using-enum-declaration."
+gcc = "Same as spec (GCC diagnoses the later declaration)."
+clang = "Accept the class and diagnose a use of the name as ambiguous."
+gcc_observed = "GCC 16.2.0 rejects `enum class e1 { x, y }; struct D { using enum e1; int y; };` with `'int D::y' conflicts with a previous declaration`."
+clang_observed = "Clang 23.1.5 accepts that class and rejects `int f(D d) { return d.y; }` with `reference to 'y' is ambiguous`. It rejects two using-enum-declarations with a common enumerator name in one class."
+probe = '''
+enum class e1 { x, y };
+struct D { using enum e1; int y; };
+'''
+evidence = ["tests/own/using/class-using-enum-conflict.reject.cpp"]
+
+[[divergence]]
 id = "member-using-base-tag-and-fn"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }

@@ -981,7 +981,8 @@ struct ClassRec {
   // using-declaration's (/16), in `access`.
   std::vector<MemberDeclRec> introduced;
   // The enumerations its using-enum-declarations name ([enum.udecl]/2): their enumerators are
-  // found as members of this class.
+  // found as members of this class. A non-member enumeration's entry in `access` is the
+  // declaration's.
   std::vector<EntityId> using_enums;
   // Member alias templates ([temp.alias], [temp.mem]): `type` is the pattern, at the member's own
   // depth; named only with arguments (`Sema::member_alias_template`), so not among `types`.

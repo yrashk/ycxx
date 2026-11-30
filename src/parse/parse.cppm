@@ -5609,7 +5609,32 @@ void Program::introduce_members(EntityId cls, sema::ClassRec& rec, std::span<con
   };
   for (const auto& [m, access] : usings) {
     if (const auto e = member_using_enums_.find({m, std::to_underlying(cls)}); e != member_using_enums_.end()) {
-      if (!std::ranges::contains(rec.using_enums, e->second)) rec.using_enums.push_back(e->second);
+      if (std::ranges::contains(rec.using_enums, e->second)) continue;
+      const sema::EnumRec* er = classes_.find_enum(e->second);
+      if (!er) continue;
+      // [basic.scope.scope]/4, [namespace.udecl]/10: an enumerator conflicts with a member or an
+      // earlier using-enum-declaration's enumerator of the same name.
+      const auto enumerator_conflicts = [&](NameId name) {
+        if (conflicts(name) || std::ranges::contains(rec.members, name, &sema::MemberDeclRec::name)) return true;
+        return std::ranges::any_of(rec.using_enums, [&](EntityId other) {
+          const sema::EnumRec* o = classes_.find_enum(other);
+          return o && std::ranges::contains(o->enumerators, name, &sema::EnumeratorRec::name);
+        });
+      };
+      bool ok = true;
+      for (const sema::EnumeratorRec& value : er->enumerators)
+        if (enumerator_conflicts(value.name)) {
+          engine::Diagnostic d{engine::Loc{std::to_underlying(id(m)), 0}, sema::diag_id(sema::Diag::conflicting_declaration),
+                               {{std::to_underlying(value.name), w_->ins.names.fp(value.name)}}};
+          if (!std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
+          ok = false;
+        }
+      if (!ok) continue;
+      rec.using_enums.push_back(e->second);
+      // [namespace.udecl]/16: the enumerators found through the class have the declaration's
+      // access, checked as the enumeration's (`check_access` on `Found::nested_type`). A member
+      // enumeration keeps its own.
+      if (w_->entities.rec(e->second).scope != cls) rec.access.push_back({e->second, access});
       continue;
     }
     const auto found = member_usings_.find({m, std::to_underlying(cls)});
