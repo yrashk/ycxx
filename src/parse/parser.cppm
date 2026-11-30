@@ -3853,6 +3853,12 @@ public:
           }
           continue;
         }
+        // A type pattern a body's definition recorded, whose type does not name its packs: read
+        // once per element (#1819).
+        if (!replay && s_->instantiating() && s_->expansion_at(arg_at) && unrepresented_type_expansion()) {
+          if (!expanded_type_argument(args)) ok = false;
+          continue;
+        }
         s_->begin_pattern();
         struct EndPattern {
           sema::Sema* s;
@@ -3920,8 +3926,16 @@ public:
           u32 at = pos();
           bump();
           if (!s_->names_pack(args.back())) {
-            s_->diag(at, Diag::expansion_without_pack);
-            ok = false;
+            if (auto placeholder = unrepresented_pattern(args.back())) {
+              // The body is read again for each specialization, which reads this pattern once per
+              // element of the packs recorded here.
+              args.back() = s_->templates().expansion_of(*placeholder);
+              end_pattern.expanded = end_pattern.record = true;
+              end_pattern.ellipsis = at;
+            } else {
+              s_->diag(at, Diag::expansion_without_pack);
+              ok = false;
+            }
           } else {
             args.back() = s_->templates().expansion_of(args.back());
             end_pattern.expanded = true;
@@ -3946,6 +3960,52 @@ public:
     if (!ok) return std::nullopt;
     if (replay_at && deferred != deferred_argument_checks_) *replay_at = begin;
     return args;
+  }
+  // [temp.variadic]/5: a type pattern whose packs appear only in an expression its type does not
+  // keep (`decltype(get<I>(u))...`, `decltype(I)...`, #1819). In a function body, which each
+  // specialization reads again, the pattern is a dependent placeholder that names the first such
+  // pack; the expansion is recorded, and `expanded_type_argument` reads it per element.
+  std::optional<ast::TemplateArg> unrepresented_pattern(const ast::TemplateArg& a) {
+    if (!(body || replayed_member_alias_type) || a.kind != ast::TemplateArgKind::type) return std::nullopt;
+    for (const sema::PackRef& r : s_->pattern_packs())
+      if (r.fn == NameId{})
+        return s_->templates().type_arg(
+            s_->types().decltype_of_value(s_->ins().intern_value(ast::VDepParam{r.depth, r.index})));
+    return std::nullopt;
+  }
+  // At an instantiation: whether the recorded expansion here is a type argument's.
+  bool unrepresented_type_expansion() {
+    bool trial = false;
+    return starts_type_id(/*template_argument=*/true, &trial) && !trial;
+  }
+  bool expanded_type_argument(std::vector<ast::TemplateArg>& args) {
+    const u32 begin = pos();
+    const sema::Expansion e = *s_->expansion_at(begin);
+    const std::size_t before = s_->diag_count();
+    auto n = s_->expansion_length(e, begin);
+    if (!n) {
+      if (s_->diag_count() != before) return false;  // packs of different lengths
+      // A pack an enclosing template binds: the expansion stays dependent.
+      s_->begin_pattern();
+      auto t = template_type_argument();
+      const auto pattern = t ? unrepresented_pattern(s_->templates().type_arg(*t)) : std::nullopt;
+      s_->end_pattern(true, begin, e.end);
+      if (!t || !accept(Tk::ellipsis)) return false;
+      args.push_back(s_->templates().expansion_of(pattern ? *pattern : s_->templates().type_arg(*t)));
+      return true;
+    }
+    for (std::size_t i = 0; i < *n; ++i) {
+      i_ = begin_ + begin;
+      s_->begin_pattern();
+      s_->push_frame(e.packs, u32(i));
+      auto t = template_type_argument();
+      s_->pop_frame();
+      s_->end_element(e.packs);
+      if (!t) return false;
+      args.push_back(s_->templates().type_arg(s_->types().canonical(*t)));
+    }
+    i_ = begin_ + e.end;
+    return expect(Tk::ellipsis);
   }
   static bool ends_template_argument(Tk k) {
     return k == Tk::comma || k == Tk::greater || k == Tk::greatergreater || k == Tk::ellipsis;
@@ -7215,7 +7275,10 @@ public:
     }
     angle_ = saved;
     Ex r = s_->close_lambda(body, body_begin, pos());
-    if (head) s_->template_scopes.pop_back();
+    if (head) {
+      s_->forget_packs(s_->template_scopes.back());
+      s_->template_scopes.pop_back();
+    }
     return r;
   }
   // After an error in a lambda's introducer or declarator: past its body, if it has one.
