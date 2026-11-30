@@ -734,7 +734,8 @@ private:
   bool constant_record_field(QualType type) {
     Types& types = s_->types();
     type = types.canonical(type);
-    if (s_->compatibility() == ast::Compatibility::gcc || types.is_class(types.innermost_array_element(type))) {
+    // A field's fixed array holds its elements' cells ([dcl.array]).
+    {
       while (types.is_array(type)) {
         const auto array = types.rec(type);
         if (array.bound_value == ConstId::none) return false;

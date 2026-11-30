@@ -1438,6 +1438,13 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   including omitted elements that are zero-initialized before the next member. Accesses
   retain the array's bounds and storage lifetime ([dcl.init.aggr], [basic.life], [expr.const]).
   [#1140](https://github.com/yrashk/ycxx/issues/1140)
+- A record with fixed scalar array fields, of any dimension, is a constant record in every
+  `-fcompat` mode (`Evaluator::constant_record_field`): constant evaluation can return it, copy
+  it and store it in a constexpr variable, as libycxx's `__ascii_masks` table needs
+  (`ycxx/hosted/locale_base.hpp`). Before this only GCC mode admitted such fields, as a side
+  effect of its byte-read extension, and spec mode admitted only `char` arrays. `memchr` and
+  `memcmp` over such a record stay GCC-only (`constexpr-memory-flat-record-representations`).
+  A mem-initializer that reads an earlier member is still rejected (#1870).
 - Constant evaluation of a flat scalar aggregate supplies its initialized field values to
   the selected default member initializer. L1 uses them for direct field reads of the
   initializer's object, including through a conditional glvalue. Reading a later field on
