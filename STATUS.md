@@ -6141,3 +6141,14 @@ the body. A non-generic lambda body uses its own evaluation context.
   Clang 23.1.5).
 
 
+
+## Variant members of unions nested in classes and class templates (#1756, 2026-11-30)
+
+- `ItemAnalysis::variant_member` accepts a variant member of class type with user-declared
+  constructors or a nontrivial destructor in any named union: at namespace scope, nested in a
+  class, or nested in a class template and instantiated with it ([class.union.general]). The
+  supported forms are the ones namespace-scope unions already had. This is `basic_format_arg<C>::value`
+  (`format_base.hpp:420`) on the `<iostream>` path (#776).
+- A deleted implicit default constructor of such a union is still not diagnosed, at any scope
+  (#203 item 1).
+- Tests: `tests/own/unions/nested-template-member.run.cpp` (agrees with Clang 23).

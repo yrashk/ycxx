@@ -733,8 +733,9 @@ written default member initializer are value-initialized.
   [#738](https://github.com/yrashk/ycxx/issues/738)
   GCC mode accepts empty union allocation when the tested variant's nested member or base
   has a usable trivial defaulted constructor. [#1483](https://github.com/yrashk/ycxx/issues/1483)
-- namespace-scope union templates support the same rules for concrete nontrivially destructible
-  variants after instantiation. [#203](https://github.com/yrashk/ycxx/issues/203)
+- namespace-scope union templates, and named unions nested in classes and class templates,
+  support the same rules for concrete nontrivially destructible variants after instantiation.
+  [#203](https://github.com/yrashk/ycxx/issues/203) · [#1756](https://github.com/yrashk/ycxx/issues/1756)
 - classes and unions: data and static members, named data members of unnamed nested class or union type,
   anonymous union members of classes and class templates,
   member functions, constructors including delegation (in class templates too, to a
