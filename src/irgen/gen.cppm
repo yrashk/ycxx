@@ -2181,9 +2181,16 @@ class Gen {
     if (cls(from_type) == TypeClass::record) {
       const Place from = is<ast::Materialize>(operand)
           ? materialize(operand, /*select_class=*/true) : lvalue(operand);
+      // An array field is its elements in order.
+      const auto add_object = [&](this const auto& self, const Place& p, ast::QualType type) -> void {
+        if (cls(type) != TypeClass::array) return add_field(type, load(p));
+        const ast::QualType element = facts_.element(type);
+        for (std::uint64_t i = 0; i < facts_.bound(type); ++i)
+          self(subobject(p, ir::Step::elem, uint32_t(i), element), element);
+      };
       const auto owner = facts_.class_entity(from_type);
       for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
-        add_field(*field, load(subobject(from, ir::Step::field, i, *field)));
+        add_object(subobject(from, ir::Step::field, i, *field), *field);
     } else {
       ValueId value = is_lvalue(operand) ? load_glvalue(operand, from_type) : rvalue(operand);
       ast::QualType type = from_type;
@@ -2233,9 +2240,15 @@ class Gen {
       return pure(ir::Op::bit_cast, cast.info.type, {result_field(*bits)});
     }
     if (!into) return result_field(cast.info.type);
+    const auto store_object = [&](this const auto& self, const Place& p, ast::QualType type) -> void {
+      if (cls(type) != TypeClass::array) return store(p, result_field(type));
+      const ast::QualType element = facts_.element(type);
+      for (std::uint64_t i = 0; i < facts_.bound(type); ++i)
+        self(subobject(p, ir::Step::elem, uint32_t(i), element), element);
+    };
     const auto owner = facts_.class_entity(into->type);
     for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
-      store(subobject(*into, ir::Step::field, i, *field), result_field(*field));
+      store_object(subobject(*into, ir::Step::field, i, *field), *field);
     return std::nullopt;
   }
 
