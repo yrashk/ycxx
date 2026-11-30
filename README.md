@@ -275,6 +275,10 @@ as in `T base() &&` next to `const T& base() const&`. Calls choose the overload 
 value category, and members defined outside the class keep their qualifier.
 [#311](https://github.com/yrashk/ycxx/issues/311)
 
+A binary operator chooses among the left operand's member operators and the non-member ones
+together, so a better non-member wins over a viable member, as in `std::cout << "hello "`.
+[#1851](https://github.com/yrashk/ycxx/issues/1851)
+
 In a class template, and in a member defined outside it, a member of a nondependent base hides a
 template parameter of the same name. [#800](https://github.com/yrashk/ycxx/issues/800) An
 unqualified name of such a member, as in `load()` or `ex = 1`, uses the current object.

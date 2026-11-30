@@ -5349,6 +5349,26 @@ public:
                    cv_bits(function.fn_cv) - cv_bits(object_cv));
   }
 
+  // [temp.func.order]/3: member function template `m` of a class `A`, as partial ordering with
+  // the non-member template `other` sees it: with a new first parameter, an rvalue reference to cv
+  // `A` when `m` is `&&`-qualified, or unqualified and `other`'s first parameter is an rvalue
+  // reference, else an lvalue reference to cv `A`, cv being `m`'s. None if `m` is not a member.
+  std::optional<ast::DeclSema> member_template_as_nonmember(const ast::DeclSema& m, const ast::DeclSema& other) {
+    const EntityId owner = w_->entities.rec(m.entity).scope;
+    if (owner == EntityId::none || w_->entities.rec(owner).kind != EntityKind::class_) return std::nullopt;
+    const TypeRec fn = types().rec(m.type);
+    const TypeRec other_fn = types().rec(other.type);
+    const QualType object = types().add_cv(types().class_type(owner), fn.fn_cv);
+    const bool rvalue = fn.fn_ref == ast::RefQual::rvalue ||
+                        (fn.fn_ref == ast::RefQual::none && !other_fn.params.empty() &&
+                         types().is_reference(other_fn.params.front()) && types().rec(other_fn.params.front()).rvalue_ref);
+    std::vector<QualType> params{rvalue ? types().rvalue_ref(object) : types().lvalue_ref(object)};
+    params.append_range(fn.params);
+    ast::DeclSema r = m;
+    r.type = types().function(fn.inner, params, fn.variadic, fn.linkage, Cv::none, ast::RefQual::none, fn.fn_noexcept);
+    return r;
+  }
+
   // No answer when the conversion sequences are indistinguishable, so the caller
   // can apply candidate tie-breaks ([over.match.best.general]).
   static std::optional<bool> better_conversions(std::span<const Ics> left, std::span<const Ics> right) {
@@ -5366,15 +5386,25 @@ public:
   // The best viable candidate for `args` ([over.match.best]). Only the absence of a viable
   // candidate can be deferred to another initialization rule. `object_cv` is the implicit
   // object's, for non-static member functions.
+  // With `operator_object` the call is an operator expression's ([over.match.oper]/3): `args` are
+  // its operands, a member candidate's implicit object parameter meets the first and its
+  // parameters the rest, and a non-member candidate's parameters meet them all. Its value is the
+  // derived-to-base distance from the first operand's class to the members' class.
   std::expected<std::size_t, OverloadFailure> resolve(
-      std::span<const Candidate> cands, std::span<const Ex> args, u32 at, NameId name,
+      std::span<const Candidate> cands, std::span<const Ex> all_args, u32 at, NameId name,
       std::optional<Cv> object_cv, std::optional<QualType> ctor_of = std::nullopt,
       std::span<const Braced* const> lists = {}, bool object_rvalue = false, bool defer_no_viable = false,
-      bool scalar_list_arguments = false) {
+      bool scalar_list_arguments = false, std::optional<int> operator_object = std::nullopt) {
+    contract_assert(!operator_object || (lists.empty() && !all_args.empty()));
     std::vector<std::pair<std::size_t, std::vector<Ics>>> viable;
     const Braced* first_list = lists.empty() ? nullptr : *std::ranges::find_if(lists, [](const Braced* list) { return list; });
     const Braced* unsupported = nullptr;
+    // The arguments candidate `i`'s parameters meet.
+    const auto arguments_of = [&](std::size_t i) {
+      return operator_object && !cands[i].no_object ? all_args.subspan(1) : all_args;
+    };
     for (std::size_t i = 0; i < cands.size(); ++i) {
+      const std::span<const Ex> args = arguments_of(i);
       TypeRec fr = types().rec(cands[i].type);
       const bool template_list = first_list && cands[i].pattern;
       const bool pack = template_list && !fr.params.empty() && types().kind(fr.params.back()) == TypeKind::pack_expansion;
@@ -5383,10 +5413,14 @@ public:
       std::vector<Ics> seq;
       // The implicit object parameter, first: the object must not be more cv-qualified.
       if (!cands[i].no_object && object_cv) {
-        const Ics object = implicit_object_rank(fr, *object_cv, object_rvalue);
+        Ics object = implicit_object_rank(fr, *object_cv, object_rvalue);
         if (!object.viable) continue;
+        if (operator_object && *operator_object) {
+          object.rank = 2;  // a derived-to-base conversion ([over.best.ics]/6)
+          object.base_depth = *operator_object;
+        }
         seq.push_back(object);
-      } else {
+      } else if (!operator_object) {
         seq.push_back({true, 0, 0});
       }
       bool ok = true;
@@ -5446,6 +5480,19 @@ public:
       const Candidate& f1 = cands[viable[a].first];
       const Candidate& f2 = cands[viable[b].first];
       if (!f1.pattern && f2.pattern) return true;
+      // [temp.func.order]/3: a member template ordered with a non-member one has a new first
+      // parameter for its object.
+      if (operator_object && f1.pattern && f2.pattern && f1.no_object != f2.no_object) {
+        const ast::DeclSema& m = f1.no_object ? *f2.pattern : *f1.pattern;
+        const ast::DeclSema& other = f1.no_object ? *f1.pattern : *f2.pattern;
+        auto transformed = member_template_as_nonmember(m, other);
+        if (!transformed) return false;
+        Templates t = templates();
+        auto [a12, a21] = f1.no_object ? t.ordering(*f1.pattern, *transformed, all_args.size())
+                                       : t.ordering(*transformed, *f2.pattern, all_args.size());
+        return a12 && !a21;
+      }
+      const std::size_t nargs = arguments_of(viable[a].first).size();
       // [over.match.best.general]/2.6: of non-template functions with the same parameter-type-lists,
       // the more constrained ([temp.constr.order]).
       if (!f1.pattern && !f2.pattern && (f1.constraints != ConstId::none || f2.constraints != ConstId::none) &&
@@ -5455,7 +5502,7 @@ public:
       }
       if (f1.pattern && f2.pattern) {
         Templates t = templates();
-        auto [a12, a21] = t.ordering(*f1.pattern, *f2.pattern, args.size());
+        auto [a12, a21] = t.ordering(*f1.pattern, *f2.pattern, nargs);
         if (a12 != a21) return a12;
         // [temp.func.order]/6: equally specialized templates with equivalent heads and parameters:
         // the more constrained ([temp.constr.order]).
@@ -7189,6 +7236,19 @@ public:
   // exact class and arithmetic arguments, including arithmetic conversions by value.
   OrdinaryOperatorChoice ordinary_binary_choice(NameId name, std::span<const Ex> operands,
                                                  std::span<const ast::DeclSema> nonmembers);
+
+  // [over.match.oper]/3, [over.match.best.general]: the member candidates of the left operand's
+  // class and the non-member candidates `nonmembers` of a binary operator, ranked as one set.
+  // `unsupported` leaves the choice to the member-first path: a braced operand, a static,
+  // explicit object or generic lambda member, or an ambiguous member lookup. `no_viable` leaves
+  // it to the built-in candidates; `failed` was diagnosed (ambiguous or deleted).
+  struct JointOperatorChoice {
+    enum class Kind : u8 { unsupported, no_viable, failed, member, nonmember };
+    Kind kind = Kind::unsupported;
+    const ast::DeclSema* nonmember = nullptr;
+  };
+  JointOperatorChoice joint_operator_choice(NameId name, std::span<const Ex> operands,
+                                            std::span<const ast::DeclSema> nonmembers, u32 op_at);
 
   static void add_operator_nonmember(std::vector<ast::DeclSema>& set, const ast::DeclSema& declaration) {
     if (declaration.kind == ast::DeclKind::function && declaration.entity != EntityId::none &&
