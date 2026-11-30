@@ -6501,3 +6501,18 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Not yet: virtual bases' tables (#1780), `delete` through a virtual destructor (#293).
 - Tests: `tests/own/classes/dynamic-bases` (6 run tests; `interop.run.cpp` with a Clang peer that
   casts, names and deletes objects made here and whose table uses an entry defined here).
+
+## `<iostream>` hello runs on macOS arm64 (#776, #1899, 2026-11-30)
+
+- `#include <iostream>` with `std::cout << "hello " << 42 << '\n'` compiles, links with
+  libycxx's GCC-built runtime and prints `hello 42` (`tests/own/headers/iostream-hello.run.cpp`;
+  Darwin only, Linux is #468).
+- The pinned libycxx (yrashk/libycxx#82) defines `locale(__locale_impl_tag, __locale_impl*)` in the
+  runtime. Programs emitted their own inline copy. A Debug (`-O0`) runtime called that copy, and
+  GCC passes the empty tag in a register where ycxx omits it, so `<iostream>`'s static
+  initialization threw `bad_cast`.
+- Not yet:
+  - Functions that both the program and the GCC-built runtime define, and that take an empty class
+    by value, can still mix the two conventions (#1899, needs a decision).
+  - ycxx emits every inline definition, whether or not it is used (#124).
+  - Input streams: #1891 and #1892.
