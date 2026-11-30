@@ -701,7 +701,8 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
       shapes and chooses base-object constructor and destructor variants.
       [#992](https://github.com/yrashk/ycxx/issues/992)
     - A Program answers the same whichever items ran first (§A1): `ensure_declared` analyses the
-      earlier items that can declare an entity before a side table is read, `settle` completes a
+      earlier items that can declare an entity before a side table is read (for a class member,
+      only its class's items and namespace-scope ones, #1835), `settle` completes a
       class reached lazily, and `may_have_virtual_layouts` is a fact of the tokens. A question
       about one specialization reads only the explicit and partial specializations that declare
       its name, and a group's END reads those from its first item on (#1704).

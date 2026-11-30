@@ -1103,9 +1103,17 @@ public:
     // namespace enclosing it; a C function may be declared in any ([dcl.link]).
     const std::string path = r.lang == LangLinkage::c ? "*" : enclosing_namespace_path(r.scope);
     ask(Probe::declares, name, path);
+    // A member of a class is declared in its class's definition, or by a qualified declaration at
+    // namespace scope, never by a member of another class ([class.mem.general]). Reading another
+    // class's members would analyse that class out of order (#1835).
+    const auto owner = class_items_.find(std::to_underlying(r.scope));
+    const auto other_class = [&](u32 j) {
+      return owner != class_items_.end() && outer_class(j) != items::none &&
+             !(j > owner->second && j <= last_member(owner->second));
+    };
     for (auto [j, k] : named(name)) {
       if (j > point) break;
-      if (j < scanned || std::ranges::contains(running_, j)) continue;
+      if (j < scanned || std::ranges::contains(running_, j) || other_class(j)) continue;
       // An item is read only where it can declare `e`, so a group depends on no other (#947).
       if (Program::passes(*ix_, Probe::declares, path, j, k) && !after_running_member(j)) settle(j);
     }
