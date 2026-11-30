@@ -5854,7 +5854,7 @@ Each is removed once ycxx compiles itself.
     and `Sema::class_name` (`found`); on macOS arm64 also `Sema::base_path` (`found`, #1752).
   - `-Warray-bounds` through libycxx's in-place `vector` insert: reserved appends in
     `Sema::member_call` (`parameters`), `Sema::call` (`all`) and
-    `Sema::check_placeholder_constraint` (`args`).
+    `Sema::check_placeholder_constraint` (`args`) and `Program::dynamic_class` (`path`).
   - `-Warray-bounds`/`-Wstringop-overflow` through `"literal" + std::string&&`: `std::format` in
     `daemon/connect.cppm` (four messages).
   - `-Wstringop-overflow` on the `sun_path` copy: a copy also bounded by the array in the
@@ -6148,3 +6148,33 @@ the body. A non-generic lambda body uses its own evaluation context.
   Clang 23.1.5).
 
 
+
+## Dynamic classes with several, nonpublic or nonpolymorphic bases (#1154, 2026-11-30)
+
+- `Program::dynamic_class` admits any number of nonvirtual bases of any access, each polymorphic
+  one dynamic. The first dynamic base is primary (`DynamicClass::primary`): sema and the back end
+  allocate it first, at offset zero, and the others in declaration order (Itanium C++ ABI §2.4);
+  a class without one has its own vptr at offset zero, before its bases.
+- Primary table: a declaration that overrides no primary-base function gets a slot of its own,
+  an overrider of a secondary base's function included, and an implicit virtual destructor that
+  overrides only a secondary base's goes last (§2.5.2). `DynamicClass::secondaries` lists the
+  other dynamic subobjects' tables in inheritance graph preorder, each slot with its final
+  overrider and how many path steps reach the overrider's class.
+- `unit_of` turns paths into offsets (`Program::base_offsets`). Constructors and destructors
+  install every secondary vptr with the primary one (`FunctionInput::secondary_vptrs`). The table
+  group follows the primary table with each secondary one (offset-to-top, RTTI, entries).
+- This-adjusting entries (`EntityKind::this_adjusting_entry`, `_ZThn<n>_…`, §5.1.4.5): wherever a
+  virtual function, D1 or D0 that a secondary table reaches with `this` adjusted is defined, an
+  entry with its linkage is defined beside it (`emit_adjusting_entries`; irgen
+  `adjusting_entry`), as Clang does. Its scalar arguments pass through. Entries for functions
+  with class parameters or results, or variadic ones, are not supported yet.
+- RTTI: `__si_class_type_info` for a single public base at offset zero, else
+  `__vmi_class_type_info` with each direct base's offset and public flag, and
+  `__non_diamond_repeat_mask` for a repeated base (§2.9.5). Nonpolymorphic bases get weak
+  descriptors (hidden, non-unique names on Mach-O). Clang's and GCC's `dynamic_cast` and `typeid`
+  read them; ycxx's own `dynamic_cast`/`typeid` of these classes is #294's.
+- Virtual calls convert the object to the declaring class's subobject first. Constant evaluation
+  still models only one base of a dynamic class.
+- Not yet: virtual bases' tables (#1780), `delete` through a virtual destructor (#293).
+- Tests: `tests/own/classes/dynamic-bases` (6 run tests; `interop.run.cpp` with a Clang peer that
+  casts, names and deletes objects made here and whose table uses an entry defined here).

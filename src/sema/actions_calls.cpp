@@ -869,6 +869,13 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     o = to_base(o, object_cls, paren_at, false, /*check_access=*/false);
     if (!o.ok()) return fail;
   }
+  // Itanium C++ ABI §3.2.4: a virtual call dispatches through its declaring class's table, at
+  // that base subobject's vptr (#1154).
+  if (virtual_slot && dynamic_owner && w_->entities.rec(d->entity).scope != object_cls) {
+    if (!m.arrow && !o.glvalue()) o = materialize(o, o.type(), false);
+    o = to_base(o, w_->entities.rec(d->entity).scope, paren_at, false, /*check_access=*/false);
+    if (!o.ok()) return fail;
+  }
   if (assignment_notation && representation_copy) {
     // The chosen reference argument already designates the source object. Assignment does not
     // initialize a new class value, even when the copy constructor is deleted.

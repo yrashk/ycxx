@@ -93,6 +93,17 @@ struct FunctionInput {
   ast::EntityId destructor_table = ast::EntityId::none;
   // The table a dynamic class's constructor installs once its base subobject is initialized (#309).
   ast::EntityId constructor_table = ast::EntityId::none;
+  // The secondary vptrs installed with the primary one, from the same table group (Itanium C++
+  // ABI §2.5.2, #1154): each one's byte offset in the object and its address point's in the group.
+  struct SecondaryVptr {
+    std::uint64_t object_offset = 0;
+    std::uint64_t address_point = 0;
+  };
+  std::span<const SecondaryVptr> secondary_vptrs{};
+  // A this-adjusting entry of a secondary table (Itanium C++ ABI §2.5.2 "thunk", #1154): its body
+  // calls `adjusted_target` with the same arguments, `this` moved by `this_adjustment` bytes.
+  ast::EntityId adjusted_target = ast::EntityId::none;
+  std::int64_t this_adjustment = 0;
   // The initialized prefix of a flat aggregate while evaluating one selected default.
   struct InitializedFields {
     ast::EntityId owner = ast::EntityId::none;
@@ -441,6 +452,7 @@ class Gen {
     if (fn_.this_type) this_ = b_.param(block_, 1);
     if (result_param_) result_ = Place{b_.param(block_, result_param_), rt};
     loc_ = fn_.body_offset;
+    if (fn_.adjusted_target != ast::EntityId::none) return adjusting_entry(first);
     pending_constructor_table_ = this_ ? fn_.constructor_table : ast::EntityId::none;
     push_scope();
     // The parameters are the first body locals (#41), named by `LocalRef` like the others.
@@ -708,6 +720,32 @@ class Gen {
     const auto address_point = pure(ir::Op::ptr_add, table_type, {table, header_size}, {word(ty(byte))});
     const auto vptr = pure(ir::Op::ptr_cast, vptr_type, {*this_}, {word(ty(vptr_type))});
     store({vptr, table_type}, address_point);
+    const auto bytes_type = facts_.pointer_to(byte);
+    const auto bytes = pure(ir::Op::ptr_cast, bytes_type, {*this_}, {word(ty(bytes_type))});
+    for (const FunctionInput::SecondaryVptr& secondary : fn_.secondary_vptrs) {
+      const auto at = int_constant(facts_.ptrdiff_type(), std::int64_t(secondary.object_offset));
+      const auto field = pure(ir::Op::ptr_add, bytes_type, {bytes, at}, {word(ty(byte))});
+      const auto slot = pure(ir::Op::ptr_cast, vptr_type, {field}, {word(ty(vptr_type))});
+      const auto point = int_constant(facts_.ptrdiff_type(), std::int64_t(secondary.address_point));
+      store({slot, table_type}, pure(ir::Op::ptr_add, table_type, {table, point}, {word(ty(byte))}));
+    }
+  }
+
+  // A this-adjusting entry (`FunctionInput::adjusted_target`): the scalar arguments pass through.
+  void adjusting_entry(std::uint32_t first) {
+    if (!this_ || result_param_ || byval_params_) throw Unsupported{"a this-adjusting entry with a class parameter or result"};
+    if (facts_.ellipsis_after(fn_.adjusted_target)) throw Unsupported{"a this-adjusting entry of a variadic function"};
+    const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const auto bytes_type = facts_.pointer_to(byte);
+    const auto bytes = pure(ir::Op::ptr_cast, bytes_type, {*this_}, {word(ty(bytes_type))});
+    const auto by = int_constant(facts_.ptrdiff_type(), fn_.this_adjustment);
+    const auto moved = pure(ir::Op::ptr_add, bytes_type, {bytes, by}, {word(ty(byte))});
+    std::vector<ValueId> args{pure(ir::Op::ptr_cast, *fn_.this_type, {moved}, {word(ty(*fn_.this_type))})};
+    for (std::uint32_t i = 0, n = std::uint32_t(in_.seqs.size(fn_.decl.params)); i < n; ++i)
+      args.push_back(b_.param(block_, first + i));
+    const ast::QualType result = facts_.return_type(fn_.decl.type);
+    const auto value = call_fn(fn_.adjusted_target, result, args, ImplicitObject::constructor_or_destructor);
+    ret_(value);
   }
 
   void stmt(At a) {
