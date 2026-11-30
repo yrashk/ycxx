@@ -1053,7 +1053,7 @@ public:
             const NameId name = name_of(tok());
             bump();
             bump();
-            if (!allow_constrained_auto || (s_->templated() && !placeholder_params)) {
+            if (!allow_constrained_auto || (s_->templated() && !placeholder_params && !inventing())) {
               s_->diag(at, Diag::constrained_auto_context);
               d.ok = false;
               goto done;
@@ -2727,6 +2727,7 @@ public:
   Suffix parameter_list(bool& ok) {
     Suffix s;
     s.function = true;
+    bool invention_failed = false;  // diagnosed: the placeholder stays
     if (is(Tk::kw_void) && kind(1) == Tk::r_paren) {
       bump();
       bump();
@@ -2750,7 +2751,7 @@ public:
         explicit_object = true;
         s.explicit_object_at = at;
       }
-      DeclSpec spec = decl_specifiers(false, nullptr, false, false, placeholder_params && in_params_ == 1);
+      DeclSpec spec = decl_specifiers(false, nullptr, false, false, (placeholder_params && in_params_ == 1) || inventing());
       if (spec.is_static || spec.is_extern || spec.is_inline || spec.is_constexpr) {
         s_->diag(at, Diag::not_supported, Tk::kw_static);
         ok = false;
@@ -2773,6 +2774,20 @@ public:
       if (s_->types().is_void(t)) {
         s_->diag(at, Diag::void_parameter);
         ok = false;
+      }
+      // An abbreviated function template's placeholder parameter: its invented type parameter
+      // ([dcl.fct]/22), a pack for `auto... xs`.
+      // An explicit object parameter's stays a placeholder, not supported yet (#1791).
+      if (inventing() && !explicit_object && s_->types().has_placeholder(t)) {
+        if (auto invented = invent_template_parameter(t, d.pack, at, abbreviated->constraints,
+                                                      abbreviated->open && !abbreviated->opened, /*written=*/true)) {
+          abbreviated->opened = true;
+          ++abbreviated->invented;
+          t = *invented;
+        } else {
+          ok = false;
+          invention_failed = true;
+        }
       }
       // `T...` with no pack in T is `T, ...` ([dcl.fct]/3).
       // A generic lambda's `auto... xs` names the pack its placeholder invents (lambda_expression).
@@ -2840,7 +2855,7 @@ public:
     ok = expect(Tk::r_paren) && ok;
     // A placeholder parameter makes an abbreviated function template ([dcl.fct]/22, #286), or a
     // generic lambda (#281); in a function type it is not allowed ([dcl.spec.auto.general]/2).
-    if (!placeholder_params)
+    if (!placeholder_params && !invention_failed)
       for (const Param& p : s.params)
         if (s_->types().has_placeholder(p.type)) {
           s_->diag(p.at, Diag::not_supported, Tk::kw_auto);
@@ -3006,6 +3021,71 @@ public:
 
   // Set while a lambda's parameters are read, which check their placeholders themselves.
   bool placeholder_params = false;
+  // An abbreviated function template's head ([dcl.fct]/22), set by the caller of a function
+  // declaration's declarator. Each placeholder in a parameter's type invents a type template
+  // parameter, appended to the innermost template scope; `open` asks for a new scope, one level
+  // inside the enclosing heads, at the first one. The invented parameters' type-constraints are
+  // associated constraints after the head's requires-clause ([temp.constr.decl]/3.3).
+  struct AbbreviatedHead {
+    bool open = false;
+    bool opened = false;
+    u16 invented = 0;
+    std::vector<ConstId> constraints;
+  };
+  AbbreviatedHead* abbreviated = nullptr;
+  // Whether a parameter read now is one of the declaration's own, whose placeholder invents.
+  bool inventing() const { return abbreviated && in_params_ == 1; }
+
+  // The invented type template parameter for a parameter of placeholder type `t` ([dcl.fct]/22,
+  // [expr.prim.lambda.closure]/7), appended to the innermost template scope, or to a new one if
+  // `open`; a template parameter pack for `auto... xs` ([dcl.fct]/23). Its type-constraint's
+  // normal form goes to `constraints`, and with `written` its written form to the parameter, as a
+  // template-head's (the mangling reads it). Returns `t` with the placeholder replaced; none if
+  // diagnosed.
+  std::optional<QualType> invent_template_parameter(QualType t, bool pack, u32 at, std::vector<ConstId>& constraints,
+                                                    bool open, bool written = false) {
+    if (open) s_->template_scopes.emplace_back();
+    auto& head = s_->template_scopes.back();
+    ast::TemplateParamSema inv{};
+    inv.name = s_->invented_name();
+    inv.kind = ast::TemplateArgKind::type;
+    inv.depth = head.empty() ? u16(s_->template_scopes.size() - 1) : head.front().depth;
+    inv.index = u16(head.size());
+    inv.pack = u8(pack);
+    inv.type = s_->types().template_param(inv.depth, inv.index, pack);
+    inv.default_ = {ast::TemplateArgKind::type, s_->builtin(Builtin::void_), sema::ConstId::none};
+    inv.params = s_->world().ins.intern_seq(std::span<const ast::TemplateParamSema>{});
+    auto placeholder = s_->types().rec(t);
+    while (placeholder.kind != sema::TypeKind::placeholder) placeholder = s_->types().rec(placeholder.inner);
+    if (placeholder.entity != EntityId::none) {
+      if (pack) {
+        s_->diag(at, Diag::not_supported, Tk::ellipsis);
+        return std::nullopt;
+      }
+      auto constraint_concept = questions().template_decl(placeholder.entity);
+      if (!constraint_concept) return std::nullopt;
+      // BOOTSTRAP: GCC 16.2 at -O3 reports array bounds when appending to the
+      // one-element initializer-list vector. Reserve the full argument count first.
+      const auto explicit_args = s_->ins().seqs.elements(placeholder.args);
+      std::vector<ast::TemplateArg> args;
+      args.reserve(explicit_args.size() + 1);
+      args.push_back(s_->templates().type_arg(inv.type));
+      for (const auto& arg : explicit_args) args.push_back(arg);
+      if (written) inv.type_constraint = written_concept(*constraint_concept, explicit_args);
+      auto normal = s_->concept_constraint(*constraint_concept, args, at);
+      if (!normal) return std::nullopt;
+      constraints.push_back(*normal);
+    }
+    head.push_back(inv);
+    sema::Bindings invent;
+    invent.placeholder = inv.type;
+    auto r = s_->templates().substitute(t, invent);
+    if (!r || s_->types().rec(t).decltype_auto) {
+      s_->diag(at, Diag::auto_not_allowed);
+      return std::nullopt;
+    }
+    return *r;
+  }
   // Set by a caller whose declaration can declare a variable with a placeholder for a deduced
   // class type ([dcl.type.class.deduct]/1): a class template's name without arguments.
   bool deduced_class_ok = false;
@@ -7002,48 +7082,10 @@ public:
         // template-head, appended to it ([expr.prim.lambda.closure]/7, [dcl.fct]/22); a pack's
         // is a template parameter pack.
         if (s_->types().has_placeholder(t)) {
-          if (!head) {
-            s_->template_scopes.emplace_back();
-            head = true;
-          }
-          ast::TemplateParamSema inv{};
-          inv.name = s_->invented_name();
-          inv.kind = ast::TemplateArgKind::type;
-          inv.depth = depth;
-          inv.index = u16(s_->template_scopes.back().size());
-          inv.pack = u8(pack);
-          inv.type = s_->types().template_param(depth, inv.index, pack);
-          inv.default_ = {ast::TemplateArgKind::type, s_->builtin(Builtin::void_), sema::ConstId::none};
-          inv.params = s_->world().ins.intern_seq(std::span<const ast::TemplateParamSema>{});
-          auto placeholder = s_->types().rec(t);
-          while (placeholder.kind != sema::TypeKind::placeholder) placeholder = s_->types().rec(placeholder.inner);
-          if (placeholder.entity != EntityId::none) {
-            if (pack) {
-              s_->diag(p.at, Diag::not_supported, Tk::ellipsis);
-              return fail();
-            }
-            auto constraint_concept = questions().template_decl(placeholder.entity);
-            if (!constraint_concept) return fail();
-            // BOOTSTRAP: GCC 16.2 at -O3 reports array bounds when appending to the
-            // one-element initializer-list vector. Reserve the full argument count first.
-            const auto explicit_args = s_->ins().seqs.elements(placeholder.args);
-            std::vector<ast::TemplateArg> args;
-            args.reserve(explicit_args.size() + 1);
-            args.push_back(s_->templates().type_arg(inv.type));
-            for (const auto& arg : explicit_args) args.push_back(arg);
-            auto normal = s_->concept_constraint(*constraint_concept, args, p.at);
-            if (!normal) return fail();
-            parameter_constraints.push_back(*normal);
-          }
-          s_->template_scopes.back().push_back(inv);
-          sema::Bindings invent;
-          invent.placeholder = inv.type;
-          auto r = s_->templates().substitute(t, invent);
-          if (!r || s_->types().rec(t).decltype_auto) {
-            s_->diag(p.at, Diag::auto_not_allowed);
-            return fail();
-          }
-          t = *r;
+          auto invented = invent_template_parameter(t, pack, p.at, parameter_constraints, !head);
+          head = true;
+          if (!invented) return fail();
+          t = *invented;
         }
         if (pack) t = s_->types().pack_expansion(t);
         spec.params.push_back({p.name, t, p.at});

@@ -872,8 +872,28 @@ auto ItemAnalysis::declaration() -> void {
   do {
     s_.defer_type_access = true;
     const bool saved_defaults = std::exchange(ps_.consteval_parameter_defaults, spec.is_consteval);
-    parse::Declarator d = template_ ? ps_.function_template_declarator(spec.type, spec.is_typedef)
-                                    : ps_.declarator(spec.type, false, spec.is_typedef);
+    parse::Declarator d;
+    const bool abbreviated = !spec.is_typedef && abbreviated_declarator(template_, [&] {
+      return template_ ? ps_.function_template_declarator(spec.type, spec.is_typedef)
+                       : ps_.declarator(spec.type, false, spec.is_typedef);
+    }, d);
+    if (spec.is_typedef) d = ps_.declarator(spec.type, false, spec.is_typedef);
+    // An abbreviated function template ([dcl.fct]/22), a function's declarator. Not yet (#286):
+    // with other declarators, or a member of a class template defined outside it, whose own
+    // head is a second one.
+    if (abbreviated && d.ok) {
+      const bool function = d.function;
+      if (!function || ps_.is(Tk::comma) || declarators > 0 || two_heads_ || (template_ && d.qualified)) {
+        if (function) s_.diag(d.name_at, Diag::not_supported, Tk::kw_auto);
+        else s_.diag(d.name_at, Diag::auto_not_allowed);
+        s_.settle_type_access(EntityId::none);
+        ps_.consteval_parameter_defaults = saved_defaults;
+        bad();
+        ps_.skip_to_semi();
+        return;
+      }
+      template_ = true;
+    }
     ps_.consteval_parameter_defaults = saved_defaults;
     // [dcl.spec.auto.general]: a function with a placeholder type is the only declarator.
     if (d.ok && s_.types().has_placeholder(spec.type) && s_.types().is_function(d.type) && (declarators > 0 || ps_.is(Tk::comma))) {
@@ -3195,11 +3215,30 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
     if (!spec.is_static && !member_template_ && !conversion && s_.templated())
       array_bounds = p_->named_nested_class(it_->parent) ? Parser::MemberArrayBounds::nested_layout
                                                        : Parser::MemberArrayBounds::sizeof_type;
-    parse::Declarator d = [&] {
+    parse::Declarator d;
+    const bool own_head = member_template_;
+    const bool abbreviated = abbreviated_declarator(own_head, [&] {
       const Parser::GccSignatureScope spelling{ps_, member_template_};
       return ps_.declarator(spec.type, /*abstract=*/false, /*typedef_=*/false, conversion, exception,
                             /*defer_ref_check=*/true, /*reject_parameter_defaults=*/false, array_bounds);
-    }();
+    }, d);
+    // An abbreviated member function template ([dcl.fct]/22, [temp.mem]): one declarator, a
+    // function's, neither virtual nor a conversion function.
+    if (abbreviated && d.ok) {
+      if (!d.function || spec.virtual_at || conversion) {  // [temp.mem]/4, [class.conv.fct]/1
+        s_.diag(d.name_at, Diag::auto_not_allowed);
+        return bad();
+      }
+      if (ps_.is(Tk::comma)) {  // later declarators, not templates themselves (#286)
+        s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_auto);
+        return bad();
+      }
+      if (p_->local_class_item(k_) != items::none) {  // [temp.mem]/2
+        s_.diag(d.name_at, Diag::local_class_member_template);
+        return bad();
+      }
+      member_template_ = true;
+    }
     if (d.ok && d.function && member_template_ && s_.compatibility() == ast::Compatibility::gcc)
       d.type = ps_.retain_gcc_signature_transforms(d.type);
     if (!d.ok || !d.named) return bad();

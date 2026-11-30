@@ -1664,7 +1664,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Not done yet ([#1791](https://github.com/yrashk/ycxx/issues/1791)): sets that mix them with
   implicit object or static members (an explicit object `operator=` included, beside the implicit
   assignment operators), lambdas, defaulted or deleted ones, and `__cpp_explicit_this_parameter`.
-  Abbreviated ones wait for [#286](https://github.com/yrashk/ycxx/issues/286).
+  An explicit object parameter of placeholder type (`this auto self`) waits for #1791 too.
 
 ## Classes, δ step 3: constructors, destructors, references, overloading (#86, 2026-11-18)
 
@@ -3653,6 +3653,32 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
 - Tests: `tests/own/classes/s6-access-*` (five reject tests, two run tests); draft examples
   class.friend-1 and class.name-4 pass.
 
+## Abbreviated function templates (#286 item 4, 2026-11-30)
+
+A function declaration whose parameters have placeholder types is an abbreviated function
+template ([dcl.fct]/22). Each placeholder invents a type template parameter: `auto... xs`
+invents a pack ([dcl.fct]/23), and `C auto` gives the invented parameter C as its
+type-constraint ([temp.param]/4). The invented parameters follow the written ones, in the
+template's own head or in a new head inside the enclosing ones. `Parser::parameter_list` invents
+them while it reads the declaration's own parameters, sharing `invent_template_parameter` with
+generic lambdas. `ItemAnalysis::abbreviated_declarator` then makes the declaration a function
+template or a member function template. The invented parameters' constraints are associated
+constraints after the head's requires-clause ([temp.constr.decl]/3.3).
+- Covered: namespace-scope functions; member functions of classes and class templates, defined
+  in the class or, for an ordinary class, outside it; `std::ignore`'s
+  `constexpr const T& operator=(const auto&) const noexcept`; partial ordering against a
+  constrained overload; explicit template arguments for invented parameters; redeclaration
+  as the equivalent template (`template <class T> int f(T);` then `int f(auto x) {}`, a GCC
+  divergence in `docs/compatibility.toml`). Names match Clang and GCC, also `Tk` for a
+  constrained one.
+- Tests: `tests/own/abbreviated-function-templates/` (`basic.run.cpp`, `mangle.run.cpp` with a
+  Clang peer, `template-redeclaration.run.cpp`, `rejected.reject.cpp`).
+- Not yet (#286): a placeholder parameter with other declarators in the same declaration
+  (`void f(auto), g(int);`), the definition of a class template's abbreviated member outside the
+  class (`template <class C> void W<C>::f(auto) {}`), friend declarations, and concept names with
+  arguments (`Same<int> auto`, as for variables). An explicit object parameter of placeholder
+  type waits for #1791.
+
 ## Dependent type friends in class templates (#689)
 
 A class template can name a non-pack type parameter in a standalone `friend Authority;`
@@ -5097,8 +5123,8 @@ static argument tracked in #1301 and #209.
 - **Constrained block variables** (#286): `C auto x = expression;` uses a prior bare unqualified
   type concept. Sema evaluates the constraint on the invented parameter before completing the
   variable type, including for cv- and reference-qualified declarators. Namespace declarations,
-  other initializer forms, template contexts, qualified or argument-bearing concept names,
-  constrained `decltype(auto)`, and abbreviated function templates remain open.
+  other initializer forms, template contexts, qualified or argument-bearing concept names, and
+  constrained `decltype(auto)` remain open. Abbreviated function templates: see their section.
 - **Array structured bindings** ([dcl.struct.bind], #285): a block-scope declaration evaluates
   its initializer once and binds the names to elements or whole rows of the hidden array.
   Value bindings copy scalar elements in order. Spec mode takes cv from the declaration
@@ -5136,8 +5162,7 @@ static argument tracked in #1301 and #209.
   aliases, cv-qualification, and `decltype` with reference and array members.
   `p1-impl-mangle` checks the `Da`/`Dc` names against Clang objects.
   `tests/own/structured-bindings/` adds class-member fixtures with Linux native execution.
-- Not yet: constrained `C auto`, `auto x = {…}`, `auto x(e)` at namespace scope, abbreviated
-  function templates (#286); tuple-like and remaining class-member bindings and other declaration
+- Not yet: constrained `C auto`, `auto x = {…}`, `auto x(e)` at namespace scope (#286); tuple-like and remaining class-member bindings and other declaration
   contexts (#285), binding packs (#279), class member constant evaluation (#25), and mutable
   data members (#373).
 
