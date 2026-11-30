@@ -4595,9 +4595,11 @@ public:
     const bool substituting = s_->instantiating();
     const std::size_t param_diags = s_->diag_count();
     const std::size_t first_local = s_->locals().size();
+    const std::size_t first_pack = s_->param_pack_count();
     auto close_requires_scope = [&] {
       s_->pop_scope();
       s_->discard_local_declarations(first_local);
+      s_->discard_param_packs(first_pack);
       if (writing) {
         written_requires_parameters_.erase(written_requires_parameters_.lower_bound(first_local),
                                           written_requires_parameters_.end());
@@ -4614,12 +4616,19 @@ public:
       ok = ok && s_->diag_count() == param_diags;
       if (writing && (!params.params.empty() || s_->compatibility() != ast::Compatibility::gcc))
         ++written_requires_depth_;
-      for (const Param& p : params.params) {
+      // A function parameter pack instantiated with its elements: its name stands for them in
+      // the requirements' expansions ([temp.variadic]/8), as a function's does.
+      for (NameId pack : params.empty_packs) s_->declare_param_pack(pack);
+      for (std::size_t i = 0; i < params.params.size(); ++i) {
+        const Param& p = params.params[i];
         const u32 index = static_cast<u32>(written_parameters.size());
         if (writing) written_parameters.push_back(ast::without_cv(s_->types().canonical(p.type)));
         if (p.name == s_->no_name()) continue;
-        const u32 local = s_->declare_local(p.name, p.type, sema::local_flag::parameter | ast::local_flag::requires_parameter,
-                                            p.at, false);
+        const u16 flags = sema::local_flag::parameter | ast::local_flag::requires_parameter;
+        if (p.element && (i == 0 || !params.params[i - 1].element || params.params[i - 1].name != p.name))
+          s_->declare_param_pack(p.name);  // its first element
+        const u32 local = p.element ? s_->declare_pack_element(p.name, p.type, flags)
+                                    : s_->declare_local(p.name, p.type, flags, p.at, false);
         if (writing) written_requires_parameters_.emplace(local, ast::VRequiresParameter{outer_depth, index,
                                                                       ast::cv_of(s_->types().canonical(p.type))});
       }

@@ -2609,9 +2609,16 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - `__cpp_multidimensional_subscript` is 202211L.
 - Not yet: built-in candidates for a class operand that converts to a pointer or an index that
   converts to an integer (#219); braced arguments of member calls, `operator[]` included (#1786); `S::operator[](i)` in an expression (#1787);
-  parameter packs of a requires-expression's parameters (#1788); pack expansions among the
+  pack expansions among the
   indices or arguments of a constraint's written call or subscript, which still use the vendor
   fingerprint (#1789); a subscript in a trailing `decltype` (#209).
+
+## Parameter packs of a requires-expression's parameters (#1788)
+
+- `requires(T t, A... a) { t(a...); }`: when the requires-expression is substituted, the pack's
+  elements are a function parameter pack of its scope (`Sema::declare_pack_element`), with
+  none, one or several elements, which hides an enclosing function's pack of the same name
+  ([expr.prim.req.general]/2, [temp.variadic]/8). libycxx's `__construct_at_ok` uses it.
 
 ## Operators on value-dependent operands in signatures (#1748)
 
