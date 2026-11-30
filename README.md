@@ -563,8 +563,10 @@ Both targets accept leading `[[…]]` attributes on ordinary data and function m
 [#190](https://github.com/yrashk/ycxx/issues/190)
 
 Ordinary named namespace-scope classes and structs support class-head `alignas` requests up to
-16 bytes. Non-static object members support leading `alignas` in the same range, including
-dependent requests evaluated during class instantiation. The alignment applies to layout and
+16 bytes, and so do namespace-scope class templates and their partial specializations, with
+dependent requests such as `alignas(T)` evaluated for each specialization. Non-static object
+members support leading `alignas` in the same range, including dependent requests evaluated
+during class instantiation. The alignment applies to layout and
 storage on both targets. [#303](https://github.com/yrashk/ycxx/issues/303)
 
 Both targets accept nonempty standalone unnamed enum definitions at namespace scope, including

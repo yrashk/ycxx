@@ -6141,3 +6141,21 @@ the body. A non-generic lambda body uses its own evaluation context.
   Clang 23.1.5).
 
 
+
+## Class-head `alignas` on class templates and partial specializations (#303, 2026-11-30)
+
+- A namespace-scope class template's or partial specialization's definition can have
+  class-head alignment-specifiers, including dependent ones (`template <class T> struct alignas(T) E {};`).
+  `ItemAnalysis::read_alignment` keeps a dependent operand (`templated`), and
+  `Program::class_template_alignments_` records the specifiers by definition item.
+- `Program::instantiate_class_alignment`, called from `replay_class`, evaluates each operand with
+  the specialization's arguments bound and applies the mode's selection and weakness rules
+  ([dcl.align]/5, `class-head-alignment` in `docs/compatibility.toml`): spec and Clang take the
+  strictest and reject a request weaker than the natural alignment; GCC takes the last nonzero
+  one and uses the natural alignment as a minimum. The result is the record's `explicit_alignment`.
+- This is `__empty_array_storage` (`deps/libycxx/include/ycxx/core/array.hpp:13`, `:16`) on the
+  `<iostream>` path (#776).
+- Not yet (#303): `alignas` on a class template's forward declaration, an explicit
+  specialization, a member class template, or a union template; requests above 16 bytes.
+- Tests: `tests/own/layout/class-head-alignas/class-template*.cpp` (4), and the
+  `TEMPLATE_DEPENDENT` and `TEMPLATE_WEAK` cases in `tests/daemon/compatibility.py`.

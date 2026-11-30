@@ -592,9 +592,10 @@ auto ItemAnalysis::declaration() -> void {
     ps_.template_ids_in_declarators = true;  // `template<…> T v<args>`: a partial specialization
     // `template<…> concept C = constraint-expression;` ([temp.concept]).
     if (ps_.is(Tk::kw_concept)) return concept_definition();
-    // `template<…> struct X;` declares a class template ([temp.class]), defined later.
+    // `template<…> struct X;` declares a class template ([temp.class]), defined later. A class
+    // template's definition can have an alignment-specifier, applied to each specialization.
     const Tk key = ps_.kind();
-    if (class_head_alignment_ahead()) return unsupported_class_alignment();
+    if (class_head_alignment_ahead() && it_->kind != ItemKind::class_def) return unsupported_class_alignment();
     if (Parser::is_class_key(key) && ps_.kind(1) == Tk::identifier && ps_.kind(2) == Tk::semi) {
       NameId name = ps_.name_of(ps_.tok(1));
       u32 name_at = ps_.pos() + 1;
@@ -1512,7 +1513,7 @@ auto ItemAnalysis::class_template_decl(NameId name, bool definition) -> ast::Dec
   return sem;
 }
 
-auto ItemAnalysis::read_alignment(std::vector<ast::AnnotationSema>& annotations, bool field) -> std::optional<Program::ClassAlignment> {
+auto ItemAnalysis::read_alignment(std::vector<ast::AnnotationSema>& annotations, bool field, bool templated) -> std::optional<Program::ClassAlignment> {
   sema::Sema::ImmediateReferenceScope references(s_, /*allowed=*/true);
   sema::Sema::ClassAlignmentOperand operand_context(s_);
   const bool last_nonzero = !field && s_.compatibility() == ast::Compatibility::gcc;
@@ -1528,7 +1529,7 @@ auto ItemAnalysis::read_alignment(std::vector<ast::AnnotationSema>& annotations,
     if (ps_.starts_type_id()) type = ps_.type_id();
     Ex e;
     if (type && (ps_.is(Tk::r_paren) || ps_.is(Tk::ellipsis))) {
-      if (ps_.is(Tk::ellipsis) || (!field && s_.types().is_dependent(*type))) {
+      if (ps_.is(Tk::ellipsis) || (!field && !templated && s_.types().is_dependent(*type))) {
         s_.diag(at, Diag::not_supported, Tk::kw_alignas);
         return std::nullopt;
       }
@@ -1550,7 +1551,7 @@ auto ItemAnalysis::read_alignment(std::vector<ast::AnnotationSema>& annotations,
     if (!ps_.expect(Tk::r_paren)) return std::nullopt;
     alignment.specifiers.push_back({begin, ps_.index()});
     ps_.skip_attributes(nullptr, Parser::attr_std | Parser::attr_gnu, &annotations);
-    if (field && s_.dependent(e)) {
+    if ((field || templated) && s_.dependent(e)) {
       alignment.dependent = true;
       continue;
     }
@@ -1705,15 +1706,24 @@ auto ItemAnalysis::class_definition() -> void {
     s_.diag(annotations.front().offset, Diag::annotation_not_supported);
   std::optional<Program::ClassAlignment> alignment;
   if (ps_.is(Tk::kw_alignas)) {
-    if (key == Tk::kw_union || template_ || explicit_) {
+    // A class template's or partial specialization's operand can be dependent: it is evaluated
+    // for each specialization (`Program::instantiate_class_alignment`).
+    if (key == Tk::kw_union || explicit_ || (template_ && (inst_ || local || nested))) {
       s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_alignas);
       return bad();
     }
-    alignment = read_alignment(annotations);
+    alignment = read_alignment(annotations, /*field=*/false, /*templated=*/template_);
     if (!alignment) return bad();
-    if (!ps_.is(Tk::identifier) || ps_.kind(1) == Tk::coloncolon || ps_.kind(1) == Tk::less) {
+    if (!ps_.is(Tk::identifier) || ps_.kind(1) == Tk::coloncolon || (ps_.kind(1) == Tk::less && !template_)) {
       s_.diag(alignment->at, Diag::not_supported, Tk::kw_alignas);
       return bad();
+    }
+    if (template_) {
+      // The weakest alignment and the redeclaration rules are checked on each specialization.
+      for (u32 zero : alignment->zeros) s_.diag(zero, Diag::class_alignment_zero);
+      alignment->zeros.clear();
+      p_->class_template_alignments_.emplace(k_, std::move(*alignment));
+      alignment.reset();
     }
   }
   // BOOTSTRAP: -Wmaybe-uninitialized: a pair and a flag, not std::optional. At -O3 GCC 16.2
@@ -3667,6 +3677,102 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
   decls_.push_back(sem);
   while (!ps_.is(Tk::semi)) ps_.bump();
   ps_.bump();
+}
+
+
+// [dcl.align]: a class template's or partial specialization's class-head alignment, for one of
+// its specializations. Each operand is evaluated again with the specialization's arguments
+// bound, then the alignment is checked against the instantiated class's natural alignment, as
+// `validate_class_alignment` checks an ordinary class's. None when the class keeps its natural
+// alignment; a diagnosed operand or a weaker request leaves it at its natural alignment too.
+std::optional<u8> Program::instantiate_class_alignment(EntityId spec, u32 item, u32 point, sema::ClassRec& record,
+                                                      std::span<const ast::TemplateParamSema> params,
+                                                      const sema::Bindings& args) {
+  const auto written = class_template_alignments_.find(item);
+  if (written == class_template_alignments_.end()) return std::nullopt;
+  const Program::ClassAlignment& pattern = written->second;
+  std::vector<engine::Diagnostic> sink;
+  ast::Builder b(w_->ins, &arena_);
+  AtItem q(*this, item, false);
+  q.at_point = point;
+  sema::Sema s(*w_, b, q, sink, id(item), 0);
+  auto flush = [&] {
+    for (engine::Diagnostic& d : sink)
+      if (!std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
+  };
+  const bool gcc = compatibility() == ast::Compatibility::gcc;
+  u8 value = pattern.value;
+  u32 at = pattern.at;
+  if (pattern.dependent) {
+    value = 0;
+    const items::Item& it = items_->items[item];
+    for (const auto& [begin, end] : pattern.specifiers) {
+      s.template_scopes.clear();
+      s.template_scopes.emplace_back(params.begin(), params.end());
+      s.template_args = args;
+      sema::Sema::ImmediateReferenceScope references(s, /*allowed=*/true);
+      sema::Sema::ClassAlignmentOperand operand_context(s);
+      Parser ps(*r_, it.begin, end, s);
+      ps.set_questions(q);
+      ps.seek(begin);
+      const u32 here = ps.pos();
+      ps.bump();  // alignas
+      if (!ps.expect(Tk::l_paren)) return flush(), std::nullopt;
+      const u32 operand = ps.index();
+      const auto diags = s.diag_count();
+      std::optional<QualType> type;
+      Ex e;
+      try {
+        if (ps.starts_type_id()) type = ps.type_id();
+        if (type && ps.is(Tk::r_paren)) {
+          e = s.size_of(*type, true, here, ps.pos());
+        } else {
+          s.truncate_diags(diags);
+          ps.seek(operand);
+          e = s.promote(ps.constant_expression());
+        }
+      } catch (const TooDeep&) {
+        // The parser has already diagnosed the resource limit.
+      }
+      if (!e.ok() || s.has_error_since(diags)) return flush(), std::nullopt;
+      const auto evaluated = s.types().is_integral(e.type()) ? sema::Evaluator(s, q).evaluate(e).value : std::nullopt;
+      if (!evaluated || !s.ins().values.is<ast::VInt>(*evaluated)) {
+        s.diag(here, Diag::class_alignment_not_constant);
+        return flush(), std::nullopt;
+      }
+      const auto bits = s.ins().values.get<ast::VInt>(*evaluated).bits;
+      if (bits.hi != 0 || (bits.lo != 0 && !std::has_single_bit(bits.lo))) {
+        s.diag(here, Diag::class_alignment_invalid);
+        return flush(), std::nullopt;
+      }
+      // The native frame layouts on both targets support object alignment up to 16 bytes.
+      if (bits.lo > 16) {
+        s.diag(here, Diag::class_alignment_unsupported);
+        return flush(), std::nullopt;
+      }
+      // GCC takes the last nonzero request; the draft and Clang the strictest ([dcl.align]/5).
+      if (gcc ? bits.lo != 0 : bits.lo > value) {
+        value = u8(bits.lo);
+        at = here;
+      }
+    }
+  }
+  if (!value) return flush(), std::nullopt;
+  bool overflow = false;
+  const auto layout = s.record_layout(record, spec, &overflow);
+  if (!layout) {
+    if (!overflow) s.diag(at, Diag::not_supported, Tk::kw_alignas);
+    return flush(), std::nullopt;
+  }
+  if (class_layout_uncertain(spec, record, item)) {
+    s.diag(at, Diag::class_alignment_uncertain_layout);
+    return flush(), std::nullopt;
+  }
+  // GCC ignores a weaker request; the draft and Clang reject it ([dcl.align]/5).
+  if (value < layout->align && !gcc) s.diag(at, Diag::class_alignment_weak);
+  flush();
+  if (value <= layout->align) return std::nullopt;
+  return value;
 }
 
 }  // namespace ycxx::parse

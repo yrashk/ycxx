@@ -1908,6 +1908,8 @@ public:
   std::span<const std::pair<u32, u32>> applied_alignment_specifiers(u32 item) const {
     if (const auto field = field_alignment_specifiers_.find(item); field != field_alignment_specifiers_.end())
       return field->second;
+    if (const auto templ = class_template_alignments_.find(item); templ != class_template_alignments_.end())
+      return templ->second.specifiers;
     const auto found = class_alignments_.find(item);
     if (found == class_alignments_.end()) return {};
     return found->second.specifiers;
@@ -1988,6 +1990,11 @@ private:
     u64 effective(u64 natural_alignment) const { return value ? value : natural_alignment; }
   };
   std::map<u32, ClassAlignment> class_alignments_;
+  // By class template or partial specialization definition item: its class-head alignment, whose
+  // operands each specialization evaluates again (`instantiate_class_alignment`, [dcl.align]).
+  std::map<u32, ClassAlignment> class_template_alignments_;
+  std::optional<u8> instantiate_class_alignment(EntityId spec, u32 item, u32 point, sema::ClassRec& record,
+                                                std::span<const ast::TemplateParamSema> params, const sema::Bindings& args);
   std::map<u32, std::vector<std::pair<u32, u32>>> field_alignment_specifiers_;
   void validate_class_alignment(u32 item, EntityId cls, sema::ClassRec& record, std::vector<engine::Diagnostic>& diags);
   bool has_unapplied_class_layout(u32 item, const ClassContent& content) const;
@@ -4530,7 +4537,8 @@ private:
   }
 
   // [dcl.align]: evaluate every specifier, even when another is stricter.
-  std::optional<Program::ClassAlignment> read_alignment(std::vector<ast::AnnotationSema>& annotations, bool field = false);
+  std::optional<Program::ClassAlignment> read_alignment(std::vector<ast::AnnotationSema>& annotations, bool field = false,
+                                                        bool templated = false);
 
   // [dcl.type.elab]: the attribute sequence is allowed on a standalone class declaration.
   void aligned_class_declaration();
@@ -9491,6 +9499,9 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
     if (built.union_ || !std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
   pure_final_overriders(built, spec);
   complete_virtual_members(k, spec, built, c.members, member_declarations_valid);
+  if (member_declarations_valid && !built.unapplied_layout)
+    if (const auto alignment = instantiate_class_alignment(spec, k, point, built, params, args))
+      built.explicit_alignment = *alignment;
   if (member_declarations_valid && !built.unapplied_layout && compatibility() != ast::Compatibility::clang) {
     ast::Builder dummy(w_->ins);
     std::vector<engine::Diagnostic> layout_diags;
