@@ -220,6 +220,8 @@ export enum class Op : std::uint16_t {
 
   // The bits of an f32 or f64 as the integer of its width (i32, i64), or the reverse.
   bitcast [[=pure({V}, {V})]],
+  // Orders reads and writes through selection. Emits no instruction.
+  compiler_memory_barrier [[=state({S}, {S})]],
 };
 
 export constexpr std::size_t op_count = std::meta::enumerators_of(^^Op).size();
