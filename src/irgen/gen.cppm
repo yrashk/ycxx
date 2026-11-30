@@ -87,8 +87,6 @@ struct FunctionInput {
   ast::EntityId constructor_cleanup = ast::EntityId::none;  // the selected union member's destructor
   UnwindCleanupChecks unwind_cleanup_checks = UnwindCleanupChecks::none;
   bool exceptions_enabled = true;  // native lowering's language mode
-  bool native_array_delete = false;  // the backend's Linux x86-64 cookie-free array deletion
-  bool native_array_new = false;  // the backend's Linux x86-64 allocation in a certified frame
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
   ast::EntityId destructor_table = ast::EntityId::none;
   // The table a dynamic class's constructor installs once its base subobject is initialized (#309).
@@ -2695,16 +2693,19 @@ class Gen {
   }
   // Stores zero to each of `count` bytes from `storage`, in a loop.
   void zero_bytes(ValueId storage, std::uint64_t count) {
+    zero_bytes(storage, int_constant(facts_.ptrdiff_type(), std::int64_t(count)), ir::Pred::slt);
+  }
+  // The same for a computed count of type `index_type`, compared with `below`.
+  void zero_bytes(ValueId storage, ValueId end, ir::Pred below, std::optional<ast::QualType> count_type = std::nullopt) {
     const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
     const auto bytes = facts_.pointer_to(byte);
     const ValueId first = pure(ir::Op::ptr_cast, bytes, {storage}, {word(ty(bytes))});
-    const ast::QualType index_type = facts_.ptrdiff_type();
-    const ValueId end = int_constant(index_type, std::int64_t(count));
+    const ast::QualType index_type = count_type.value_or(facts_.ptrdiff_type());
     ir::BlockId head = new_block({index_type}), body = new_block(), done = new_block();
     br(head, {int_constant(index_type, 0)});
     enter(head);
     const ValueId index = b_.param(head, 1);
-    cond_br(pure(ir::Op::icmp, facts_.bool_type(), {index, end}, {std::to_underlying(ir::Pred::slt)}), edge(body), edge(done));
+    cond_br(pure(ir::Op::icmp, facts_.bool_type(), {index, end}, {std::to_underlying(below)}), edge(body), edge(done));
     enter(body);
     store({pure(ir::Op::ptr_add, bytes, {first, index}, {word(ty(byte))}), byte}, zero(byte));
     br(head, {arith(ast::BinaryOp::add, index_type, index, int_constant(index_type, 1))});
@@ -2713,9 +2714,33 @@ class Gen {
 
   ValueId new_array(At a) {
     const auto n = get<ast::NewArray>(a);
-    if (!fn_.native_array_new || n.allocation.id == NodeId::none) throw Unsupported{"array allocation"};
-    // Scalar default-initialization leaves the bytes alone. The allocator returned the array address.
-    ValueId storage = rvalue(child(a, n.allocation));
+    if (n.allocation == ast::EntityId::none) throw Unsupported{"array allocation"};
+    if (fn_.thunk) unsupported(a, "in constant evaluation");
+    // [expr.new]/9: the bound, then the allocation of bound × sizeof(T) bytes. A product past
+    // SIZE_MAX asks for SIZE_MAX bytes, which the allocator cannot provide. Sema folded a bound
+    // of literal arithmetic, and its product is within the limit it checked.
+    const At bound = child(a, n.bound);
+    const ast::QualType size_type = info(bound).type;
+    const std::uint64_t element = n.element_size;
+    ValueId bytes;
+    if (is<ast::Literal>(bound) && in_.values.is<ast::VInt>(get<ast::Literal>(bound).value)) {
+      bytes = int_constant(size_type, std::int64_t(in_.values.get<ast::VInt>(get<ast::Literal>(bound).value).bits.lo * element));
+    } else {
+      const ValueId count = rvalue(bound);
+      const ValueId most = int_constant(size_type, std::int64_t(~std::uint64_t{0} / element));
+      const ValueId fits = pure(ir::Op::icmp, facts_.bool_type(), {count, most}, {std::to_underlying(ir::Pred::ule)});
+      const ValueId product = arith(ast::BinaryOp::mul, size_type, count, int_constant(size_type, std::int64_t(element)));
+      bytes = pure(ir::Op::select, size_type, {fits, product, int_constant(size_type, -1)});
+    }
+    // The usual operator new[] is potentially throwing.
+    if (unwind_cleanup_pending()) throw Unsupported{"a potentially throwing call with an unsupported local unwind cleanup"};
+    ast::QualType void_pointer = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
+    const ValueId storage = *call_fn(n.allocation, void_pointer, std::span(&bytes, 1));
+    // Scalar default-initialization leaves the bytes alone; value-initialization zeroes them
+    // ([dcl.init.general]/9). The allocator returned the array address.
+    const At init = child(a, n.element_init);
+    if (is<ast::ValueInit>(init)) zero_bytes(storage, bytes, ir::Pred::ult, size_type);
+    else if (!is<ast::DefaultInit>(init)) unsupported(a, "with this initializer");
     return pure(ir::Op::ptr_cast, n.info.type, {storage}, {word(ty(n.info.type))});
   }
 
@@ -2749,7 +2774,7 @@ class Gen {
   }
 
   void delete_array(At a) {
-    if (!fn_.native_array_delete) throw Unsupported{"array deallocation"};
+    if (fn_.thunk) unsupported(a, "in constant evaluation");
     auto d = get<ast::DeleteArray>(a);
     ValueId operand = rvalue(child(a, d.operand));
     if_nonnull(operand, [&] {
@@ -2758,6 +2783,29 @@ class Gen {
       // The call releases the allocation root, including a zero-length array ([basic.life]).
       call_fn(d.function, d.info.type, std::span(&address, 1));
     });
+  }
+
+  // Whether a potentially throwing call here would need to destroy a local object, which the
+  // frame's unwind information cannot do yet.
+  bool unwind_cleanup_pending() {
+    const auto checks = fn_.unwind_cleanup_checks;
+    const bool check_unwind = checks == UnwindCleanupChecks::all_calls ||
+                              (checks == UnwindCleanupChecks::aggregate_defaults && in_aggregate_default_);
+    return check_unwind && std::ranges::any_of(scopes_, [](const auto& scope) {
+      return std::ranges::any_of(scope, [](const Ending& e) { return e.destructor != ast::EntityId::none; });
+    });
+  }
+  void check_unwind_cleanup(At a, const ast::Call& c) {
+    if (unwind_cleanup_pending()) {
+      ast::QualType callee = info(child(a, c.callee)).type;
+      if (c.function == ast::EntityId::none) callee = facts_.pointee(callee);
+      const auto function = in_.types.canon(callee);
+      if (in_.types.is<ast::TFunction>(function)) {
+        const auto spec = in_.types.get<ast::TFunction>(function).noexcept_;
+        if (spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0)
+          throw Unsupported{"a potentially throwing call with an unsupported local unwind cleanup"};
+      }
+    }
   }
 
   // A call to a named function ([expr.call]). The callee is not evaluated: naming a function has
@@ -2786,21 +2834,7 @@ class Gen {
       state_ = b_.result(invoke, 0);
       return std::nullopt;
     }
-    const auto checks = fn_.unwind_cleanup_checks;
-    const bool check_unwind = checks == UnwindCleanupChecks::all_calls ||
-                              (checks == UnwindCleanupChecks::aggregate_defaults && in_aggregate_default_);
-    if (check_unwind && std::ranges::any_of(scopes_, [](const auto& scope) {
-          return std::ranges::any_of(scope, [](const Ending& e) { return e.destructor != ast::EntityId::none; });
-        })) {
-      ast::QualType callee = info(child(a, c.callee)).type;
-      if (c.function == ast::EntityId::none) callee = facts_.pointee(callee);
-      const auto function = in_.types.canon(callee);
-      if (in_.types.is<ast::TFunction>(function)) {
-        const auto spec = in_.types.get<ast::TFunction>(function).noexcept_;
-        if (spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0)
-          throw Unsupported{"a potentially throwing call with an unsupported local unwind cleanup"};
-      }
-    }
+    check_unwind_cleanup(a, c);
     if (class_prvalue(c.info) && !into) unsupported(a, "of class type outside an initialization");
     std::vector<ValueId> args;
     // A call through a pointer to function ([expr.call]/1): the callee, a prvalue pointer, is

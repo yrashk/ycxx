@@ -724,11 +724,13 @@ written default member initializer are value-initialized.
   ([#1135](https://github.com/yrashk/ycxx/issues/1135)).
   Syntax checking also covers one-dimensional scalar `new T[n]` and `delete[] p`.
   Unary `noexcept` accounts for the selected global array allocation function.
-  On Linux x86-64, ordinary functions with cleanup-free unwind frames can default-initialize
-  one-dimensional integral and ordinary pointer arrays with a bound built from integer literals,
-  parentheses, unary `+` and `-`, and binary `+`, `-`, and `*`. The allocation returns the
-  original address. `delete[] p` releases it through the unsized global deallocator, including
-  for zero-length arrays.
+  On arm64 macOS and Linux x86-64, functions can default- or value-initialize one-dimensional
+  integral and ordinary pointer arrays with any integer bound no wider than `size_t`, evaluated
+  at run time. A bound whose array would exceed `SIZE_MAX` bytes, or a negative one, asks the
+  allocator for `SIZE_MAX` bytes, as Clang does; `std::bad_array_new_length` is
+  [#1878](https://github.com/yrashk/ycxx/issues/1878). The allocation returns the original
+  address. `delete[] p` releases it through the unsized global deallocator, including for
+  zero-length arrays. Arrays of classes and array cookies are not supported yet (#293).
   The usual aligned scalar allocation and deallocation signatures support explicit calls with
   `std::align_val_t`. Written nonthrowing global scalar and array overloads with a final
   `const Tag&` support explicit calls, including `std::nothrow_t` and user-defined class tags.

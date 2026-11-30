@@ -5815,18 +5815,21 @@ for calls and for selection against a static function-pointer target.
   pointer elements ([expr.new], [expr.delete]). The bound converts to `size_t`. A potentially
   evaluated constant bound can be zero and must keep the object size within the positive range
   of `ptrdiff_t`. The array AST retains default or empty initialization and the typed delete operand.
-  On Linux x86-64, array deletion evaluates that operand once and passes the original address to
+  Array deletion evaluates that operand once and passes the original address to
   the usual unsized `operator delete[](void*)` when non-null. The call releases the allocation,
   including zero-length arrays.
-- Linux x86-64 can allocate these default-initialized arrays in ordinary functions certified
-  for cleanup-free unwinding. The bound can use integer literals, parentheses, built-in unary
-  `+` and `-`, and built-in binary `+`, `-`, and `*`, with integral types up to 64 bits.
-  The usual global `operator new[](size_t)` receives the checked byte count, including zero.
-  Lowering preserves the returned address and leaves the element bytes alone. A hosted caller
-  can catch an exception from a replacement allocator across the wrapper.
+- Both targets allocate these arrays with default or value initialization (#649). `NewArray`
+  names the usual `operator new[](size_t)` and the element size; sema folds a bound written as
+  literal arithmetic (integer literals, parentheses, built-in unary `+` and `-`, binary `+`,
+  `-`, `*`, and in Clang mode shifts and wide types) to a `size_t` literal, and evaluates any
+  other integer bound no wider than `size_t` at run time. Lowering passes bound × element size
+  bytes, or `SIZE_MAX` when that product overflows (Clang's behavior; spec and GCC modes'
+  `std::bad_array_new_length` is #1878), keeps the returned address, and zeroes the bytes for
+  value-initialization. A frame certified for cleanup-free unwinding lets the allocator's
+  exception reach a hosted caller; elsewhere it terminates there, as for class `new` (#1135).
   `unit.linux_fixed_array_new` checks call relocations, unwind frames, allocation, and release
-  for both single literals and computed bounds. Named constants, dynamic bounds, and broader
-  allocation and deletion remain in #293.
+  on Linux; `tests/own/array-allocation-bounds` runs runtime bounds and the overflow request on
+  both. Class elements and array cookies remain in #293.
   Constant-evaluated allocation and deletion are tracked in #321.
   [Cookie-free deletion](docs/design/cookie-free-array-delete.md)
   A file-scope scalar initializer still needs lowered code to qualify for dynamic initialization.
