@@ -1170,8 +1170,9 @@ non-template class is a member class: defined in its class, or declared there (`
 defined later, also out of class (`class O::I : public B { … };`), with members defined as
 `O::I::f`. Its members find the enclosing classes' types, static members and enumerators, and it
 can have virtual functions. Class templates and their specializations support in-class definitions
-of non-template member classes. An implicit instantiation checks the member definition when a use
-requires the member class to be complete.
+of non-template member classes, and a primary class template's member class can also be defined
+outside it (`template <class T> class O<T>::I { … };`). An implicit instantiation checks the member
+definition when a use requires the member class to be complete.
 [#306](https://github.com/yrashk/ycxx/issues/306) · [#1187](https://github.com/yrashk/ycxx/issues/1187)
 
 **Local classes.** A class can be defined in a function body, a lambda, or a member function of
