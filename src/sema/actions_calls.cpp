@@ -464,6 +464,10 @@ auto Sema::direct_member(EntityId c, const ClassRec& cr, NameId name) -> std::op
     for (const EnumeratorRec& value : e->enumerators)
       if (value.name == name) return Found{.owner = c, .nested_type = nested.entity, .enumerator = value.entity};
   }
+  for (EntityId enumeration : cr.using_enums)
+    if (const EnumRec* e = enum_rec(enumeration))
+      for (const EnumeratorRec& value : e->enumerators)
+        if (value.name == name) return Found{.owner = c, .nested_type = enumeration, .enumerator = value.entity};
   for (const NestedType& nested : cr.types)
     if (nested.name == name) return Found{.owner = c, .nested_type = nested.entity};
   for (const NestedType& alias : cr.alias_templates)

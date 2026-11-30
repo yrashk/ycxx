@@ -2080,6 +2080,8 @@ private:
   // ([namespace.udecl]), as lookup in its nominated base found them; for a specialization, as
   // its instantiation of the item found them. `introduce_members` filters them.
   std::map<std::pair<u32, u32>, std::vector<sema::MemberDeclRec>> member_usings_;
+  // The enumeration each member using-enum-declaration names, by (item, class) ([enum.udecl]).
+  std::map<std::pair<u32, u32>, EntityId> member_using_enums_;
   // By class template (or partial specialization) entity: the names its using-declarations take
   // from a dependent base, which its definition looks up in each specialization.
   std::map<u32, std::set<NameId>> dependent_member_usings_;
@@ -2796,6 +2798,8 @@ public:
   // A declaration standing for a base member function a using-declaration introduced: its
   // template's, or one built from its record.
   ast::DeclSema introduced_declaration(const sema::MemberDeclRec& f);
+  // A declaration standing for an enumerator a using-enum-declaration introduced ([enum.udecl]).
+  ast::DeclSema introduced_enumerator(EntityId enumerator, QualType type);
   // The same for the members analysed so far of a class template specialization being instantiated.
   std::optional<ast::DeclSema> members_so_far(EntityId spec, ast::NameId name, bool type_only,
                                               std::vector<ast::DeclSema>* functions) {
@@ -5604,6 +5608,10 @@ void Program::introduce_members(EntityId cls, sema::ClassRec& rec, std::span<con
     return false;
   };
   for (const auto& [m, access] : usings) {
+    if (const auto e = member_using_enums_.find({m, std::to_underlying(cls)}); e != member_using_enums_.end()) {
+      if (!std::ranges::contains(rec.using_enums, e->second)) rec.using_enums.push_back(e->second);
+      continue;
+    }
     const auto found = member_usings_.find({m, std::to_underlying(cls)});
     if (found == member_usings_.end()) continue;
     std::set<u32> conflicted;

@@ -1910,7 +1910,9 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   enumerators in the enclosing scope and clashes with other declarations, `E::e`, enumerations
   nested in classes (`C::E`, `C::e`), `using enum` in a block (including unqualified operands
   imported by block `using`-declarations, local-class and generic-lambda block capture, incomplete
-  opaque enum rejection, and `-fcompat=gcc` non-type hiding; #1695), `enum E` elaborated specifiers.
+  opaque enum rejection, and `-fcompat=gcc` non-type hiding; #1695), `using enum` in a class, whose
+  enumerators become members found by qualified, unqualified and incomplete-class lookup
+  (non-dependent operands; #1816), `enum E` elaborated specifiers.
   Without a fixed type the underlying type is the Itanium compilers' (#220): `unsigned int` or
   `unsigned long` when no enumerator is negative, else `int` or `long`, the narrower that holds
   every value (`tests/own/classes/s4-enum-*`, symbols checked against Clang's). It promotes to

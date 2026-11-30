@@ -1157,21 +1157,25 @@ public:
     return true;
   }
 
-  // `using enum E;` in a block ([enum.udecl]): E's enumerators are found in this scope.
-  void using_enum(QualType t, u32 at_, std::optional<NameId> name = std::nullopt) {
+  // The enumeration a using-enum-declarator names ([enum.udecl]/1): a complete enumeration.
+  std::optional<EntityId> using_enum_target(QualType t, u32 at_, std::optional<NameId> name = std::nullopt) {
     if (!types().is_enum(t)) {
       diag(at_, Diag::not_a_type, name.value_or(no_name()));
-      return;
+      return std::nullopt;
     }
     const EntityId enumeration = types().enum_of(t);
-    if (!q_->require_enum_definition(enumeration)) return;
+    if (!q_->require_enum_definition(enumeration)) return std::nullopt;
     const EnumRec* rec = enum_rec(enumeration);
     const bool defining = q_->defining_enum(enumeration) != nullptr;
     if (!rec || !rec->defined || (defining && (compatibility() != ast::Compatibility::gcc || !rec->fixed))) {
       diag(at_, Diag::incomplete_type, t);
-      return;
+      return std::nullopt;
     }
-    using_enums_.push_back({scopes_.size() - 1, enumeration});
+    return enumeration;
+  }
+  // `using enum E;` in a block ([enum.udecl]): E's enumerators are found in this scope.
+  void using_enum(QualType t, u32 at_, std::optional<NameId> name = std::nullopt) {
+    if (const auto enumeration = using_enum_target(t, at_, name)) using_enums_.push_back({scopes_.size() - 1, *enumeration});
   }
   void replay_block_using(NameId name, std::vector<ast::DeclSema> decls, std::optional<std::size_t> type_index) {
     block_usings_.push_back({scopes_.size() - 1, name, std::move(decls), type_index});
