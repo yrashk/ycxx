@@ -618,6 +618,9 @@ void Splitter::general(u32 k, u32& unnamed_types) {
   u32 class_key = none;      // the class-key or `enum` of a class-head, if any
   bool base_clause = false;  // a `:` after the class-key, before any parameter list
   bool typedef_ = false;
+  // `?`s outside delimiters still waiting for their `:`: in a template argument of a declarator
+  // (`-> S<T, C<T> ? 1 : 2>`), that `:` begins no ctor-initializer (#1781).
+  u32 conditionals = 0;
   auto finish_body = [&](u32 body_begin, u32 end) {
     at(k).kind = ItemKind::function;
     at(k).body_begin = body_begin;
@@ -670,7 +673,16 @@ void Splitter::general(u32 k, u32& unnamed_types) {
       initializer = true;
       ++j;
       continue;
+    case Tk::question:
+      if (!initializer) ++conditionals;
+      ++j;
+      continue;
     case Tk::colon:
+      if (conditionals) {
+        --conditionals;
+        ++j;
+        continue;
+      }
       if (class_key != none && !params) {
         base_clause = true;
       } else if (params && !initializer && class_key == none) {

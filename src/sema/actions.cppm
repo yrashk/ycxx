@@ -1328,6 +1328,9 @@ public:
     return bool_literal(*sat, begin, end);
   }
 
+  // Set while a deduction guide's result type is read: its signature is never mangled (#1781).
+  bool deduction_guide_result = false;
+
   // A concept-id as an expression ([temp.names]/8): whether it is satisfied, a `bool` prvalue;
   // value-dependent while its arguments are.
   Ex concept_id_expr(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 begin, u32 end,
@@ -3369,6 +3372,17 @@ public:
   // each operand being read, innermost last.
   void begin_pattern() { pattern_packs_.emplace_back(); }
   bool pattern_names_pack() const { return !pattern_packs_.back().empty(); }
+  const std::vector<PackRef>& pattern_packs() const { return pattern_packs_.back(); }
+  // A lambda's own template parameter packs are expanded within it ([temp.variadic]/5): none is
+  // a pack of the operand the lambda-expression is part of (#1856).
+  void forget_packs(std::span<const ast::TemplateParamSema> head) {
+    if (pattern_packs_.empty()) return;
+    std::erase_if(pattern_packs_.back(), [&](const PackRef& r) {
+      return r.fn == NameId{} && std::ranges::any_of(head, [&](const ast::TemplateParamSema& p) {
+               return p.pack && p.depth == r.depth && p.index == r.index;
+             });
+    });
+  }
   // After the operand: the packs it names. With `...` they are recorded as an expansion of the
   // definition ([temp.variadic]/5); without, they are the enclosing operand's too.
   // A template argument's expansion is substituted structurally, and not recorded (`record`);
@@ -5028,6 +5042,7 @@ public:
                            !m.ineligible && member_functions(c, name).size() == 1)) {
       if (m.is_function && !check_access(c, m.entity, name, name_at, naming)) return fail;
       if (!m.is_function) return static_member(c, m.entity, m.type, begin, end);
+      if (m.is_deleted) deleted_.insert(std::to_underlying(m.entity));  // [dcl.fct.def.delete]
       auto mt = deduced_function(m.entity, m.type, begin);
       if (!mt) return fail;
       ExprInfo info{*mt, ValueCategory::lvalue, 0};

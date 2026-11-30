@@ -158,7 +158,9 @@ class template base-specifier lists (`struct Derived : Bases...`).
 Class templates deduce their arguments from an initializer: `Box b(3)`, `n::pair p(1, 2.0)`,
 `auto x = Box{4}` and `new Box(5)`. Deduction uses the constructors, the copy deduction candidate
 and the deduction-guides declared at namespace scope, including `explicit` and constrained ones.
-[#316](https://github.com/yrashk/ycxx/issues/316)
+A guide's result can take a value-dependent conditional argument, such as
+`-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
+[#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
 
 Templates can take values of named flat aggregates with public integral fields as constant
 arguments. On Linux x86-64, equivalent values share a parameter object across translation
@@ -530,6 +532,10 @@ Both targets support typed constant addresses and reads within named namespace-s
 arrays of supported scalar types, including arithmetic on saved pointers just past a nested row.
 [#111](https://github.com/yrashk/ycxx/issues/111)
 
+A block-scope `constexpr` array of scalars can be initialized from a braced list, including a
+pack expansion, and used in later constant expressions of its function.
+[#1860](https://github.com/yrashk/ycxx/issues/1860)
+
 A `constexpr` variable without an initializer is accepted when its class type is
 const-default-constructible, and its value is usable in constant expressions.
 [#1825](https://github.com/yrashk/ycxx/issues/1825)
@@ -561,8 +567,9 @@ The supported initializers keep temporaries alive through later initializer clau
 them in reverse order. A selected arm may call a potentially throwing function in a frame
 without unwind cleanups, where an exception would terminate
 ([#1879](https://github.com/yrashk/ycxx/issues/1879)). A native by-value return can construct the result directly
-from a nonthrowing built-in conditional, including a checked copy from a same-class lvalue.
-[#740](https://github.com/yrashk/ycxx/issues/740)
+from a nonthrowing built-in conditional, including a checked copy from a same-class lvalue,
+`const` or not (`c ? cref : T()` is a `const T`).
+[#740](https://github.com/yrashk/ycxx/issues/740), [#1876](https://github.com/yrashk/ycxx/issues/1876)
 
 In-class conversion functions can name a class type alias as their conversion target,
 including a dependent alias in a class template. A named `static_cast` can call a
@@ -665,6 +672,9 @@ completed class to resolve scalar defaults.
 [#818](https://github.com/yrashk/ycxx/issues/818)
 Function templates also use the completed-class defaults when initializing eligible ordinary
 scalar aggregate types. [#846](https://github.com/yrashk/ycxx/issues/846)
+Constant aggregates with base classes, such as `inline constexpr` function objects deriving
+from their callable (libycxx's ranges algorithm objects), have their bases and members in
+static storage. [#1874](https://github.com/yrashk/ycxx/issues/1874)
 
 Automatic declarations such as `Point p(3, 4);` can initialize flat aggregates with public
 arithmetic fields. Supplied expressions initialize the fields in declaration order. Omitted
@@ -683,7 +693,9 @@ written default member initializer are value-initialized.
   floating members included) by Clang's calling convention;
   equality and ordering of pointers to matching complete arrays whose elements differ in
   `const` or `volatile` qualification. Comparisons and conditional expressions involving
-  object pointers and `void` pointers combine the pointee qualifiers. Statements include
+  object pointers and `void` pointers combine the pointee qualifiers, and one with an unscoped
+  enumeration and an integer promotes the enumeration
+  ([#1833](https://github.com/yrashk/ycxx/issues/1833)). Statements include
   `switch`, labels and `goto` (including jumps past vacuous initialization), declarations in conditions
   including `if constexpr`, init-statements in `if` and `switch`, and range-based `for` with optional
   init-statements.
@@ -751,6 +763,9 @@ written default member initializer are value-initialized.
 - first-declaration in-class deleted move assignment for unconstrained, nonvirtual members of
   ordinary classes and class templates. Assignment diagnoses use of the selected deleted overload.
   [#244](https://github.com/yrashk/ycxx/issues/244)
+- deleted definitions of any member function in its class (`void f(double) = delete;`,
+  `operator int() const = delete;`, `S& operator=(nullptr_t) = delete;`, `= delete("reason")`);
+  calls that select one are diagnosed. [#1716](https://github.com/yrashk/ycxx/issues/1716)
 - user-declared copy and move assignment govern the availability of implicit constructors.
   [#244](https://github.com/yrashk/ycxx/issues/244)
 - ordinary namespace-scope classes without bases can implicitly move from an rvalue when their
@@ -842,7 +857,10 @@ written default member initializer are value-initialized.
   NUL-terminated spelling. A function template includes the canonical arguments of its
   specialization, as needed by libycxx's type comparisons. [#1361](https://github.com/yrashk/ycxx/issues/1361)
 - templates: function, class and variable templates, deduction, partial ordering, explicit and
-  partial specializations with substitution checks for dependent type arguments, static constexpr
+  partial specializations with substitution checks for dependent type arguments (an explicit
+  specialization of a variable template also by a qualified name, as in
+  `template <> constexpr bool ranges::enable_borrowed_range<V> = true;`,
+  [#1854](https://github.com/yrashk/ycxx/issues/1854)), static constexpr
   members of class templates, member function and
   constructor templates, parameter packs and fold expressions, alias templates, template
   template parameters, concepts and requires-expressions (including `{ e } noexcept;` and
@@ -888,7 +906,11 @@ written default member initializer are value-initialized.
 - operators on value-dependent operands as template arguments in function template signatures,
   such as `std::constant_wrapper`'s hidden-friend operators returning `constant_wrapper<(+T::value)>`;
   a failed substitution removes the candidate
-  [#1748](https://github.com/yrashk/ycxx/issues/1748);
+  [#1748](https://github.com/yrashk/ycxx/issues/1748); also calls through a dependent qualified
+  name, as in `bool_constant<(G::min() < G::max())>`
+  [#1855](https://github.com/yrashk/ycxx/issues/1855), and unqualified static members of the
+  current instantiation, as in `constant_wrapper<(value = R::value)>` and a data member of type
+  `__subrange_size<size_type, _StoreSize>` [#1775](https://github.com/yrashk/ycxx/issues/1775);
 - dependent non-type template arguments from parameterless namespace `consteval` function
   templates with explicit type arguments, including fixed namespace-qualified calls. An
   unqualified call to a single ordinary external `consteval` function can also use direct
@@ -899,6 +921,9 @@ written default member initializer are value-initialized.
 - Dependent `alignof(type-id)` and `sizeof(type-id)` arguments to namespace variable templates
   replay when an initializer or a nested record's direct field array bound needs them. This
   includes pack expansions. [#1371](https://github.com/yrashk/ycxx/issues/1371)
+- Pack expansions whose packs appear only inside `decltype`, as in
+  `tuple<decltype(get<I>(u))...>`, in function bodies, generic lambdas and member aliases of class
+  templates. [#1819](https://github.com/yrashk/ycxx/issues/1819)
 - A class template's non-static array member can use any value-dependent constant expression
   as its bound: `sizeof(T)`, a static member constant, `sizeof...`, a conditional or arithmetic,
   as in `C buf[len]` and `int a[sizeof...(A) == 0 ? 1 : sizeof...(A)]`. Each specialization
@@ -959,8 +984,9 @@ written default member initializer are value-initialized.
   [#286](https://github.com/yrashk/ycxx/issues/286)
 - lambdas in function bodies: captures by copy and by reference, capture-defaults, `this` and
   `*this`, init-captures, `mutable`, conversion to a pointer to function, generic lambdas (`auto`
-  parameters) and template lambdas (`[]<class T>`), and closures passed to and called from
-  function templates, with Clang's names for closure types; an enclosing constant named for its
+  parameters) and template lambdas (`[]<class T>`, `[]<class... U>(U... xs)`), and closures passed
+  to and called from function templates, with Clang's names for closure types
+  ([#1856](https://github.com/yrashk/ycxx/issues/1856)); an enclosing constant named for its
   value needs no capture, also when its initializer depends on a template parameter
   ([#1826](https://github.com/yrashk/ycxx/issues/1826));
 - lambdas in the initializers of namespace-scope variables, static data members (of class
@@ -1057,6 +1083,8 @@ written default member initializer are value-initialized.
   `double` or binary64 `long double` in constant expressions and native code, and
   `__builtin_bit_cast` converts between those types and the unsigned integers of their width.
   [#1824](https://github.com/yrashk/ycxx/issues/1824)
+  It also converts to and from classes whose members are unsigned integers or arrays of them,
+  such as `<charconv>`'s byte view of a floating value. [#1875](https://github.com/yrashk/ycxx/issues/1875)
   `__builtin_memchr`, `__builtin_memcmp`, `__builtin_memcpy`, `__builtin_memmove`,
   `__builtin_memset`, `__builtin_strchr`, `__builtin_strpbrk`, `__builtin_strrchr` and
   `__builtin_strstr`, used by libycxx's `<cstring>`, string searches and containers, call the
@@ -1231,7 +1259,8 @@ functions are not supported yet.
 class templates with external linkage and nonvirtual bases (several, nonpublic or nonpolymorphic
 ones included) can declare virtual functions, virtual destructors and pure virtuals, and programs
 using them compile and run. Calls through a secondary base reach the final overrider through
-this-adjusting entries, and descriptors of classes with several bases are `__vmi_class_type_info`. Objects are constructed by
+this-adjusting entries. Virtual functions can take and return classes by value, through either
+kind of table. Descriptors of classes with several bases are `__vmi_class_type_info`. Objects are constructed by
 implicit or written constructors, copied and destroyed; virtual calls dispatch to the final
 overrider, and calls during construction and destruction use the class being built or torn down.
 Virtual members can be defined out of class. The unit defining the key function emits the vtable

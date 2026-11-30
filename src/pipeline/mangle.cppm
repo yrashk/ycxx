@@ -956,7 +956,8 @@ class Mangler {
       // Any other value-dependent argument: `X <expression> E` (§5.1.5.7, §5.1.6).
       if (in_.values.is<ast::VDepOp>(a.value) || in_.values.is<ast::VDepVariable>(a.value) ||
           in_.values.is<ast::VDepConcept>(a.value) || in_.values.is<ast::VDepCall>(a.value) ||
-          in_.values.is<ast::VDepMember>(a.value) || in_.values.is<ast::VDepPackIndex>(a.value)) {
+          in_.values.is<ast::VDepMember>(a.value) || in_.values.is<ast::VDepPackIndex>(a.value) ||
+          in_.values.is<ast::VDepConditional>(a.value)) {
         auto e = expression(a.value);
         if (!e) return e;
         return "X" + *e + "E";
@@ -1335,6 +1336,15 @@ class Mangler {
       }
       return result + "E";
     }
+    if (in_.values.is<ast::VDepConditional>(v)) {  // `qu <expression> <expression> <expression>` (#1781)
+      std::string encoded = "qu";
+      for (const ast::TemplateArg& operand : in_.seqs.elements(in_.values.get<ast::VDepConditional>(v).operands)) {
+        auto e = expression(operand.value);
+        if (!e) return e;
+        encoded += *e;
+      }
+      return encoded;
+    }
     if (in_.values.is<ast::VDepVariable>(v)) {
       const ast::VDepVariable& d = in_.values.get<ast::VDepVariable>(v);
       ClassName n = classes_ ? classes_(d.templ) : ClassName{};
@@ -1369,6 +1379,7 @@ class Mangler {
           if (!e) return e;
           encoded += *e;
         }
+        if (op.op == ast::DepOp::op_call) encoded += 'E';  // cl <expression>+ E
         return encoded;
       }
       if (op.op == ast::DepOp::logical_not && operands.size() == 1) {

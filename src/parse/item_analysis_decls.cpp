@@ -1433,7 +1433,9 @@ auto ItemAnalysis::deduction_guide() -> void {
   }
   if (!ps_.expect(Tk::arrow)) return bad();
   const u32 result_at = ps_.pos();
+  const bool outer_guide = std::exchange(s_.deduction_guide_result, true);
   auto result = ps_.type_id();
+  s_.deduction_guide_result = outer_guide;
   if (!result) return bad();
   // [temp.deduct.guide]/3: the simple-template-id names the class template.
   if (!types.is_class(*result) || s_.world().entities.rec(types.class_of(*result)).templ != templ) {

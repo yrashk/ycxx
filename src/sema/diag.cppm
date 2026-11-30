@@ -395,6 +395,8 @@ enum class Diag : std::uint32_t {
   copy_list_explicit_constructor [[=message{Severity::error, "copy-list-initialization of '{0:t}' selects an explicit constructor"}]],
   constructor_namespace [[=message{Severity::error, "constructor definition is outside a namespace enclosing its class"}]],
   member_class_namespace [[=message{Severity::error, "definition of class '{0:n}' is outside a namespace enclosing its class"}]],
+  // [temp.expl.spec]/2, [dcl.meaning.general]/2.3: a qualified explicit specialization.
+  specialization_namespace [[=message{Severity::error, "explicit specialization of '{0:n}' is outside a namespace enclosing it"}]],
   no_member_declared [[=message{Severity::error, "'{1:t}' declares no member '{0:n}' with this type"}]],
   cv_on_non_member [[=message{Severity::error, "only a non-static member function can have a cv-qualifier"}]],
   // [dcl.fct]/6

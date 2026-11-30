@@ -818,9 +818,16 @@ auto Sema::bit_cast_representation(QualType type, u64 size) -> bool {
   const auto layout = class_layout(cls);
   if (!layout || layout->offsets.size() != record->fields.size()) return false;
   u64 offset = 0;
+  // An array of them is its elements in order, without padding between them ([dcl.array]).
+  const auto unsigned_array_size = [&](this const auto& self, QualType t) -> u64 {
+    if (!types().is_array(t)) return unsigned_size(t);
+    const TypeRec array = types().rec(t);
+    const u64 element = self(array.inner);
+    return array.bound != 0 && element ? element * array.bound : 0;
+  };
   for (std::size_t i = 0; i < record->fields.size(); ++i) {
     const FieldRec& field = record->fields[i];
-    const u64 bytes = unsigned_size(field.type);
+    const u64 bytes = unsigned_array_size(field.type);
     if (!bytes || field.bit_width || field.no_unique_address || layout->offsets[i] != offset) return false;
     offset += bytes;
   }
@@ -2632,14 +2639,16 @@ auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_paramete
   } else if (t.glvalue() != f.glvalue() &&
              (t.cat() == ValueCategory::lvalue || f.cat() == ValueCategory::lvalue) &&
              types().is_class(t.type()) && same_unqualified(t.type(), f.type()) &&
-             object_cv(t.type()) == Cv::none && object_cv(f.type()) == Cv::none) {
-    // [expr.cond]/4: convert the lvalue to the other arm's class prvalue by copy
-    // initialization. The conditional's operand is an ordinary lvalue.
+             cv_within(object_cv(t.type()), Cv::const_) && cv_within(object_cv(f.type()), Cv::const_)) {
+    // [expr.cond]/4.3.1: convert the lvalue to the other arm's class prvalue by copy
+    // initialization. The result is a prvalue of the more cv-qualified arm's type: `c ? cref :
+    // T()` is a `const T`. The conditional's operand is an ordinary lvalue.
     Ex& source = t.glvalue() ? t : f;
     const QualType type = object_unqualified(t.type());
+    const Cv cv = object_cv(t.type()) == Cv::const_ || object_cv(f.type()) == Cv::const_ ? Cv::const_ : Cv::none;
     source = construct(type, {source}, source.begin, source.end, Construction::copy);
     if (!source.ok()) return {NodeId::none, begin, end};
-    info = {type, ValueCategory::prvalue, 0};
+    info = {types().add_cv(type, cv), ValueCategory::prvalue, 0};
   } else {
     const bool unchecked_class_copy = (t.glvalue() && types().is_class(t.type())) ||
                                       (f.glvalue() && types().is_class(f.type()));
@@ -2650,6 +2659,19 @@ auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_paramete
       info = {ta, ValueCategory::prvalue, unchecked_class_copy ? unchecked_copy : u8{0}};
     } else if (types().is_void(ta) && types().is_void(tb)) {
       info = {ta, ValueCategory::prvalue, 0};
+    } else if ((is_unscoped_enum(ta) && (types().is_integral(tb) || types().is_enum(tb))) ||
+               (is_unscoped_enum(tb) && types().is_integral(ta))) {
+      // [expr.cond]/7.2: arithmetic or enumeration operands take the usual arithmetic
+      // conversions, where an unscoped enumeration is promoted ([expr.arith.conv]/1.3). Two
+      // different enumerations do not mix (/1.2, P2864); neither do one and a floating type.
+      if (types().is_enum(ta) && types().is_enum(tb)) {
+        diag(q_at, Diag::incompatible_operands, t.type(), f.type());
+        return {NodeId::none, begin, end};
+      }
+      if (types().is_enum(ta)) a = promote(a);
+      if (types().is_enum(tb)) b = promote(b);
+      if (!a.ok() || !b.ok()) return {NodeId::none, begin, end};
+      info = {arithmetic_conversions(a, b), ValueCategory::prvalue, 0};
     } else if (types().is_arithmetic(ta) && types().is_arithmetic(tb)) {
       info = {arithmetic_conversions(a, b), ValueCategory::prvalue, 0};
     } else if (types().is_pointer(ta) && (tb == ta || is_null_pointer_constant(f))) {

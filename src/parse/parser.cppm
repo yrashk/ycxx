@@ -3711,6 +3711,35 @@ public:
     dependent_values_.insert_or_assign(
         result.id, s_->ins().intern_value(ast::VDepOp{op, s_->ins().intern_seq(std::span<const ast::TemplateArg>(args))}));
   }
+  // An unqualified static data member of the current instantiation whose value is dependent
+  // ([temp.dep.constexpr]/2.3, #1775): the member named through its class, as `C::name` is.
+  void record_current_instantiation_member(Ex result, NameId n) {
+    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result)) return;
+    const auto ref = s_->as<ast::DeclRef>(result);
+    if (!ref) return;
+    const auto& member = s_->world().entities.rec(ref->entity);
+    if (member.kind != sema::EntityKind::variable || member.scope == EntityId::none) return;
+    const auto owner = s_->world().entities.rec(member.scope).kind;
+    if (owner != sema::EntityKind::class_ && owner != sema::EntityKind::class_template) return;
+    const QualType cls = s_->types().canonical(s_->types().class_type(member.scope));
+    if (!s_->types().is_dependent(cls) || !templates_structural(cls)) return;
+    dependent_values_.insert_or_assign(result.id, s_->ins().intern_value(ast::VDepMember{cls, n}));
+  }
+  // A call through a dependent qualified name (`Q::f(args…)`, #1855), as an operator `VDepOp`
+  // whose first operand is the callee.
+  void record_dependent_call(Ex result, Ex callee, std::span<const Ex> args) {
+    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result)) return;
+    const auto formed = recorded_dependent_value(callee);
+    if (!formed || !s_->ins().values.is<ast::VDepMember>(formed->value)) return;
+    std::vector<ast::TemplateArg> operands{*formed};
+    for (Ex arg : args) {
+      auto a = dependent_operand(arg);
+      if (!a) return;
+      operands.push_back(*a);
+    }
+    dependent_values_.insert_or_assign(
+        result.id, s_->ins().intern_value(ast::VDepOp{ast::DepOp::op_call, s_->ins().intern_seq(std::span<const ast::TemplateArg>(operands))}));
+  }
   static ast::DepOp dependent_operator(ast::UnaryOp op) {
     using enum ast::UnaryOp;
     switch (op) {
@@ -3853,6 +3882,12 @@ public:
           }
           continue;
         }
+        // A type pattern a body's definition recorded, whose type does not name its packs: read
+        // once per element (#1819).
+        if (!replay && s_->instantiating() && s_->expansion_at(arg_at) && unrepresented_type_expansion()) {
+          if (!expanded_type_argument(args)) ok = false;
+          continue;
+        }
         s_->begin_pattern();
         struct EndPattern {
           sema::Sema* s;
@@ -3920,8 +3955,16 @@ public:
           u32 at = pos();
           bump();
           if (!s_->names_pack(args.back())) {
-            s_->diag(at, Diag::expansion_without_pack);
-            ok = false;
+            if (auto placeholder = unrepresented_pattern(args.back())) {
+              // The body is read again for each specialization, which reads this pattern once per
+              // element of the packs recorded here.
+              args.back() = s_->templates().expansion_of(*placeholder);
+              end_pattern.expanded = end_pattern.record = true;
+              end_pattern.ellipsis = at;
+            } else {
+              s_->diag(at, Diag::expansion_without_pack);
+              ok = false;
+            }
           } else {
             args.back() = s_->templates().expansion_of(args.back());
             end_pattern.expanded = true;
@@ -3946,6 +3989,52 @@ public:
     if (!ok) return std::nullopt;
     if (replay_at && deferred != deferred_argument_checks_) *replay_at = begin;
     return args;
+  }
+  // [temp.variadic]/5: a type pattern whose packs appear only in an expression its type does not
+  // keep (`decltype(get<I>(u))...`, `decltype(I)...`, #1819). In a function body, which each
+  // specialization reads again, the pattern is a dependent placeholder that names the first such
+  // pack; the expansion is recorded, and `expanded_type_argument` reads it per element.
+  std::optional<ast::TemplateArg> unrepresented_pattern(const ast::TemplateArg& a) {
+    if (!(body || replayed_member_alias_type) || a.kind != ast::TemplateArgKind::type) return std::nullopt;
+    for (const sema::PackRef& r : s_->pattern_packs())
+      if (r.fn == NameId{})
+        return s_->templates().type_arg(
+            s_->types().decltype_of_value(s_->ins().intern_value(ast::VDepParam{r.depth, r.index})));
+    return std::nullopt;
+  }
+  // At an instantiation: whether the recorded expansion here is a type argument's.
+  bool unrepresented_type_expansion() {
+    bool trial = false;
+    return starts_type_id(/*template_argument=*/true, &trial) && !trial;
+  }
+  bool expanded_type_argument(std::vector<ast::TemplateArg>& args) {
+    const u32 begin = pos();
+    const sema::Expansion e = *s_->expansion_at(begin);
+    const std::size_t before = s_->diag_count();
+    auto n = s_->expansion_length(e, begin);
+    if (!n) {
+      if (s_->diag_count() != before) return false;  // packs of different lengths
+      // A pack an enclosing template binds: the expansion stays dependent.
+      s_->begin_pattern();
+      auto t = template_type_argument();
+      const auto pattern = t ? unrepresented_pattern(s_->templates().type_arg(*t)) : std::nullopt;
+      s_->end_pattern(true, begin, e.end);
+      if (!t || !accept(Tk::ellipsis)) return false;
+      args.push_back(s_->templates().expansion_of(pattern ? *pattern : s_->templates().type_arg(*t)));
+      return true;
+    }
+    for (std::size_t i = 0; i < *n; ++i) {
+      i_ = begin_ + begin;
+      s_->begin_pattern();
+      s_->push_frame(e.packs, u32(i));
+      auto t = template_type_argument();
+      s_->pop_frame();
+      s_->end_element(e.packs);
+      if (!t) return false;
+      args.push_back(s_->templates().type_arg(s_->types().canonical(*t)));
+    }
+    i_ = begin_ + e.end;
+    return expect(Tk::ellipsis);
   }
   static bool ends_template_argument(Tk k) {
     return k == Tk::comma || k == Tk::greater || k == Tk::greatergreater || k == Tk::ellipsis;
@@ -5214,8 +5303,10 @@ public:
     Ex t = expression();
     expect(Tk::colon);
     Ex f = assignment_expression();
-    Ex result = s_->conditional(cond, t, f, at, structural_member_argument(), dependent_default_conditional());
-    if (dependent_default_conditional()) record_dependent_conditional(result, cond, t, f);
+    // In a default, and in a declaration's template argument (a deduction guide's result, #1781).
+    const bool retain = dependent_default_conditional() || recording_dependent_value();
+    Ex result = s_->conditional(cond, t, f, at, structural_member_argument(), retain);
+    if (retain) record_dependent_conditional(result, cond, t, f);
     if (writing_constraint_atom_) record_written_operator(result, Tk::question, {written_atom(cond), written_atom(t), written_atom(f)});
     return result;
   }
@@ -5736,8 +5827,12 @@ public:
           operands.push_back(written_atom(e));
           for (Ex arg : args) operands.push_back(written_atom(arg));
         }
+        const Ex callee = e;
+        std::vector<Ex> arguments;
+        if (recording_dependent_value()) arguments = args;
         e = immediate(s_->call(e, std::move(args), pos(), at));
         if (writing_constraint_atom_) record_written_operator(e, Tk::l_paren, operands);
+        record_dependent_call(e, callee, arguments);
         break;
       }
       case Tk::l_square: {
@@ -6254,6 +6349,7 @@ public:
       const bool immediate_default_call = callee && in_integral_template_default_ && !s_->unevaluated;
       Ex result = s_->name_expr(n, begin, pos(), callee, immediate_default_call);
       if (callee) record_written_callee(result, n, begin, /*template_id=*/false);
+      else record_current_instantiation_member(result, n);
       return result;
     }
     case Tk::coloncolon:
@@ -6828,7 +6924,7 @@ public:
     if (writing_constraint_atom_ && result.ok() && s->type && s_->types().is_dependent(*s->type))
       written_operators_.insert_or_assign(result.id, s_->ins().intern_value(ast::VDepMember{s_->types().canonical(*s->type), n}));
     if (recording_dependent_value() && result.ok() && s->type && s_->types().is_dependent(*s->type) &&
-        templates_structural(*s->type) && !is(Tk::l_paren)) {
+        templates_structural(*s->type)) {  // before `(`, the callee of a call (#1855)
       // `&Q::name` is formed here with its `&` ([expr.unary.op]/3).
       const auto member = s_->ins().intern_value(ast::VDepMember{s_->types().canonical(*s->type), n});
       if (address && !postfix_member) {
@@ -7215,7 +7311,10 @@ public:
     }
     angle_ = saved;
     Ex r = s_->close_lambda(body, body_begin, pos());
-    if (head) s_->template_scopes.pop_back();
+    if (head) {
+      s_->forget_packs(s_->template_scopes.back());
+      s_->template_scopes.pop_back();
+    }
     return r;
   }
   // After an error in a lambda's introducer or declarator: past its body, if it has one.
@@ -7999,7 +8098,13 @@ public:
     if (!init.ok() || !(is_constexpr || usable_kind)) return;
     sema::Evaluator evaluator(*s_, questions());
     const bool scalar_record = memberwise && s_->as<ast::InitList>(init).has_value();
-    const bool aggregate = scalar_record || (s_->is_union(t) && (s_->as<ast::InitList>(init) || s_->as<ast::ValueInit>(init)));
+    // An array of scalars' braced list is evaluated element by element, as a static local's
+    // is ([dcl.init.aggr]); `evaluate` returns only what a function can. (Arrays of records:
+    // #1872.)
+    const bool scalar_array = s_->types().is_array(t) && !s_->types().is_class(s_->types().innermost_array_element(t)) &&
+                              s_->as<ast::InitList>(init);
+    const bool aggregate = scalar_record || scalar_array ||
+                           (s_->is_union(t) && (s_->as<ast::InitList>(init) || s_->as<ast::ValueInit>(init)));
     sema::Evaluated v = aggregate ? evaluator.evaluate_initializer(init, /*zero_default=*/false) : evaluator.evaluate(init);
     if (v.value) {
       if (is_constexpr && !evaluator.check_constant_destruction(t, *v.value, init.begin)) return;

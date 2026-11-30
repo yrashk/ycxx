@@ -218,6 +218,11 @@ class Gen {
   ir::Ty vty(ast::QualType q) { return ir::Ty::of(ty(q)); }
   static std::uint64_t word(auto h) { return std::to_underlying(h); }
   TypeClass cls(ast::QualType q) { return facts_.classify(q); }
+  // An array whose innermost elements are not records.
+  bool scalar_array(ast::QualType q) {
+    while (cls(q) == TypeClass::array) q = facts_.element(q);
+    return cls(q) != TypeClass::record;
+  }
   bool same_type(ast::QualType a, ast::QualType b) { return facts_.canonical(a) == facts_.canonical(b); }
   bool is_signed(ast::QualType q) { return facts_.integer(q).is_signed; }
   bool is_nullptr(ast::QualType q) { return ast::builtin_of(in_, q) == ast::Builtin::nullptr_t; }
@@ -491,7 +496,10 @@ class Gen {
         slots_[i] = p;
         continue;
       }
-      if (cls(t) == TypeClass::record) {
+      // A record, or an array of scalars, with a known value: a constexpr local of the enclosing
+      // frame ([expr.const]), its elements from that value. (An array of records is not
+      // imported yet: #1872.)
+      if (cls(t) == TypeClass::record || (cls(t) == TypeClass::array && scalar_array(t))) {
         if (i >= fn_.local_values.size() || !fn_.local_values[i]) continue;
         const auto value = *fn_.local_values[i];
         if (!in_.values.is<ast::VAggregate>(value)) continue;
@@ -733,18 +741,22 @@ class Gen {
 
   // A this-adjusting entry (`FunctionInput::adjusted_target`): the scalar arguments pass through.
   void adjusting_entry(std::uint32_t first) {
-    if (!this_ || result_param_ || byval_params_) throw Unsupported{"a this-adjusting entry with a class parameter or result"};
+    if (!this_) throw Unsupported{"a this-adjusting entry without an object parameter"};
     if (facts_.ellipsis_after(fn_.adjusted_target)) throw Unsupported{"a this-adjusting entry of a variadic function"};
     const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
     const auto bytes_type = facts_.pointer_to(byte);
     const auto bytes = pure(ir::Op::ptr_cast, bytes_type, {*this_}, {word(ty(bytes_type))});
     const auto by = int_constant(facts_.ptrdiff_type(), fn_.this_adjustment);
     const auto moved = pure(ir::Op::ptr_add, bytes_type, {bytes, by}, {word(ty(byte))});
+    // The overrider takes the same value parameters after `this`: the caller's result address
+    // and its argument objects' addresses pass through, so nothing is copied ([expr.call]/7).
     std::vector<ValueId> args{pure(ir::Op::ptr_cast, *fn_.this_type, {moved}, {word(ty(*fn_.this_type))})};
+    if (result_param_) args.push_back(result_->ptr);
     for (std::uint32_t i = 0, n = std::uint32_t(in_.seqs.size(fn_.decl.params)); i < n; ++i)
       args.push_back(b_.param(block_, first + i));
     const ast::QualType result = facts_.return_type(fn_.decl.type);
-    const auto value = call_fn(fn_.adjusted_target, result, args, ImplicitObject::constructor_or_destructor);
+    const auto value = call_fn(fn_.adjusted_target, result, args, ImplicitObject::constructor_or_destructor, false,
+                               byval_params_, result_param_);
     ret_(value);
   }
 
@@ -2181,9 +2193,16 @@ class Gen {
     if (cls(from_type) == TypeClass::record) {
       const Place from = is<ast::Materialize>(operand)
           ? materialize(operand, /*select_class=*/true) : lvalue(operand);
+      // An array field is its elements in order.
+      const auto add_object = [&](this const auto& self, const Place& p, ast::QualType type) -> void {
+        if (cls(type) != TypeClass::array) return add_field(type, load(p));
+        const ast::QualType element = facts_.element(type);
+        for (std::uint64_t i = 0; i < facts_.bound(type); ++i)
+          self(subobject(p, ir::Step::elem, uint32_t(i), element), element);
+      };
       const auto owner = facts_.class_entity(from_type);
       for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
-        add_field(*field, load(subobject(from, ir::Step::field, i, *field)));
+        add_object(subobject(from, ir::Step::field, i, *field), *field);
     } else {
       ValueId value = is_lvalue(operand) ? load_glvalue(operand, from_type) : rvalue(operand);
       ast::QualType type = from_type;
@@ -2233,9 +2252,15 @@ class Gen {
       return pure(ir::Op::bit_cast, cast.info.type, {result_field(*bits)});
     }
     if (!into) return result_field(cast.info.type);
+    const auto store_object = [&](this const auto& self, const Place& p, ast::QualType type) -> void {
+      if (cls(type) != TypeClass::array) return store(p, result_field(type));
+      const ast::QualType element = facts_.element(type);
+      for (std::uint64_t i = 0; i < facts_.bound(type); ++i)
+        self(subobject(p, ir::Step::elem, uint32_t(i), element), element);
+    };
     const auto owner = facts_.class_entity(into->type);
     for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
-      store(subobject(*into, ir::Step::field, i, *field), result_field(*field));
+      store_object(subobject(*into, ir::Step::field, i, *field), *field);
     return std::nullopt;
   }
 
@@ -2871,7 +2896,7 @@ class Gen {
     return std::nullopt;
   }
   // Itanium ABI §3.2.4: the address point sits at offset zero in this root subobject.
-  std::optional<ValueId> virtual_member_call(At a) {
+  std::optional<ValueId> virtual_member_call(At a, std::optional<ValueId> into = std::nullopt) {
     const auto c = get<ast::VirtualMemberCall>(a);
     const auto selection = in_.seqs.at(c.selection, 0);
     if constexpr (F::evaluating_constants) {
@@ -2880,6 +2905,7 @@ class Gen {
         return evaluated_virtual_call(a, c.info, selection.function, c.object, c.args, ir::VirtualCallKind::ordinary);
     }
     if (fn_.thunk) unsupported(a, "in constant evaluation");
+    if (class_prvalue(c.info) && !into) unsupported(a, "of class type outside an initialization");
     const ValueId receiver = rvalue(child(a, c.object));
     const auto table_type = facts_.pointer_to(c.callee);
     const auto receiver_type = facts_.pointer_to(table_type);
@@ -2887,17 +2913,22 @@ class Gen {
     const ValueId table = load({vptr, table_type});
     const ValueId index = int_constant(facts_.ptrdiff_type(), selection.slot);
     const ValueId slot = pure(ir::Op::ptr_add, table_type, {table, index}, {word(ty(c.callee))});
+    // As `member_call`: the receiver, then the address of the object a class result initializes
+    // ([stmt.return]), then the arguments, a class one being its argument object's address
+    // ([expr.call]/7). `call_pointer`'s masks do not count the callee.
     std::vector<ValueId> args{load({slot, c.callee}), receiver};
-    // Records by value need the by-value bits and result object of `member_call`; sema admits
-    // only scalar virtual signatures so far (#309), and the back end no longer rejects records
-    // on indirect calls (#640).
-    if (class_prvalue(c.info)) unsupported(a, "of a virtual function returning a class");
+    if (into) args.push_back(*into);
+    uint32_t byval = 0;
     for (ast::Child arg : ast_.children(c.args)) {
       At x = child(a, arg);
-      if (argument_object(x)) unsupported(a, "of a virtual function taking a class by value");
+      if (argument_object(x)) {
+        const std::size_t index = args.size() - 1;
+        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
+        byval |= 1u << index;
+      }
       args.push_back(argument(x));
     }
-    return call_pointer(facts_.pointee(c.callee), result_type(c.info), args, 0, 0);
+    return call_pointer(facts_.pointee(c.callee), result_type(c.info), args, byval, into ? 2 : 0);
   }
   std::optional<ValueId> evaluated_virtual_call(At a, ast::ExprInfo info, ast::EntityId function,
                                                 ast::Child object, ast::ChildList arguments, ir::VirtualCallKind kind) {
@@ -2928,7 +2959,7 @@ class Gen {
   }
   // A non-static member function's call: the object's address is the first ABI argument.
   std::optional<ValueId> member_call(At a, std::optional<ValueId> into = std::nullopt) {
-    if (is<ast::VirtualMemberCall>(a)) return virtual_member_call(a);
+    if (is<ast::VirtualMemberCall>(a)) return virtual_member_call(a, into);
     if (is<ast::ImmediateVirtualCall>(a)) return immediate_virtual_call(a);
     if (is<ast::AssignmentCall>(a)) {
       auto c = get<ast::AssignmentCall>(a);

@@ -3054,6 +3054,7 @@ auto Sema::template_name_arg(std::optional<EntityId> ns, NameId name, std::optio
 auto Sema::templates() -> Templates {
   Templates t(*w_, classes());
   t.compatibility = compatibility();
+  t.unmangled_signature = deduction_guide_result;
   t.class_definition = [this](EntityId c) { return class_rec(c); };
   t.defining_enum_is_scoped = [this](EntityId e) { return q_->defining_enum_is_scoped(e); };
   t.member_type = [this](EntityId c, NameId n) { return member_type(c, n); };
@@ -3292,6 +3293,12 @@ auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
   for (const TemplateArg& operand : operands) {
     xs.push_back(formed_dependent_operand(operand, at));
     if (!xs.back().ok()) return {NodeId::none, at, at};
+  }
+  if (op.op == D::op_call) {  // `Q::f(args…)`, called again with the substituted callee (#1855)
+    if (xs.empty()) return {NodeId::none, at, at};
+    Ex callee = xs.front();
+    xs.erase(xs.begin());
+    return call(callee, std::move(xs), at, at);
   }
   if (ast::is_unary_operator(op.op)) {
     if (xs.size() != 1) return {NodeId::none, at, at};

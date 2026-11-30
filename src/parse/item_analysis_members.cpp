@@ -1276,7 +1276,13 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   bool is_def = it_->kind == ItemKind::function;
   const bool assignment = fn && s_.ins().names.spelling(d.name) == "operator=";
   const bool defaulted = assignment && p_->defaulted_body(k_);
-  const bool deleted = assignment && plain_deleted_body();
+  // [dcl.fct.def.delete]: any member function can be deleted. A deleted copy or move assignment
+  // operator is also checked as a special member below.
+  const bool deleted = fn && deleted_body();
+  const bool deleted_special = deleted && assignment &&
+                               p_->assignment_parameter({.name = d.name, .type = d.type, .is_function = true,
+                                                         .is_static = spec.is_static, .is_template = member_template_,
+                                                         .defaults = {}}, c.type);
   // [class.compare.default]: `bool operator==(const C&) const = default;`, and `<=>` likewise.
   const bool comparison = fn &&
                           (s_.ins().names.spelling(d.name) == "operator==" || s_.ins().names.spelling(d.name) == "operator<=>") &&
@@ -1288,11 +1294,11 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     }
     if (!defaulted_comparison_ok(d, c.type, true)) return false;
   }
-  if ((defaulted || deleted) && explicit_object) {  // an explicit object assignment operator
+  if ((defaulted || deleted_special) && explicit_object) {  // an explicit object assignment operator
     s_.diag(d.name_at, Diag::not_supported, defaulted ? Tk::kw_default : Tk::kw_delete);
     return false;
   }
-  if (defaulted || deleted) {
+  if (defaulted || deleted_special) {
     using sema::TypeKind;
     const auto parameter = p_->assignment_parameter({.name = d.name, .type = d.type, .is_function = true,
                                                      .is_static = spec.is_static, .is_template = member_template_,
@@ -2771,7 +2777,23 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
   // `template<> R X<args>::f(…)`: a member of a class template specialization, defined here
   // instead of instantiated ([temp.expl.spec]/1). Members of the template itself are not
   // supported yet.
-  if (d.qualified) {
+  // `template <> constexpr bool ns::v<X> = true;`: a variable template of the namespace the
+  // nested-name-specifier nominates, specialized from a scope enclosing it ([temp.expl.spec]/2,
+  // [dcl.meaning.general]/2.3).
+  if (d.qualified && !fn && d.scope.ns) {
+    auto tmpl = s_.namespace_template(*d.scope.ns, d.name, ast::DeclKind::variable, d.name_at);
+    if (!tmpl || !d.template_args) {
+      s_.diag(d.name_at, Diag::not_a_template, d.name);
+      return false;
+    }
+    if (!Program::encloses(p_->ns_of(k_), p_->namespace_path(*d.scope.ns))) {
+      s_.diag(d.qualifier_at, Diag::specialization_namespace, d.name);
+      return false;
+    }
+    auto full = s_.template_arguments(*tmpl, given, d.template_args_at);
+    if (!full) return false;
+    sem.entity = s_.variable_specialization(tmpl->entity, *full);
+  } else if (d.qualified) {
     const bool of_specialization = d.scope.type && s_.types().is_class(*d.scope.type) && !d.template_args &&
                                    s_.world().entities.rec(s_.types().class_of(*d.scope.type)).templ != EntityId::none;
     if (!of_specialization) {
@@ -2788,8 +2810,7 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
     if (!define_member(spec, d, sem, fn, definition, has_init)) return false;
     s_.current_class = s_.world().entities.rec(sem.entity).scope;
     return true;
-  }
-  if (fn) {
+  } else if (fn) {
     sema::Templates t = s_.templates();
     std::vector<std::pair<ast::DeclSema, std::vector<ast::TemplateArg>>> found;
     for (DeclId p : q_.visible_decls(d.name))
