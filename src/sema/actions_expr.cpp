@@ -818,9 +818,16 @@ auto Sema::bit_cast_representation(QualType type, u64 size) -> bool {
   const auto layout = class_layout(cls);
   if (!layout || layout->offsets.size() != record->fields.size()) return false;
   u64 offset = 0;
+  // An array of them is its elements in order, without padding between them ([dcl.array]).
+  const auto unsigned_array_size = [&](this const auto& self, QualType t) -> u64 {
+    if (!types().is_array(t)) return unsigned_size(t);
+    const TypeRec array = types().rec(t);
+    const u64 element = self(array.inner);
+    return array.bound != 0 && element ? element * array.bound : 0;
+  };
   for (std::size_t i = 0; i < record->fields.size(); ++i) {
     const FieldRec& field = record->fields[i];
-    const u64 bytes = unsigned_size(field.type);
+    const u64 bytes = unsigned_array_size(field.type);
     if (!bytes || field.bit_width || field.no_unique_address || layout->offsets[i] != offset) return false;
     offset += bytes;
   }

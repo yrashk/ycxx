@@ -1081,6 +1081,8 @@ written default member initializer are value-initialized.
   `double` or binary64 `long double` in constant expressions and native code, and
   `__builtin_bit_cast` converts between those types and the unsigned integers of their width.
   [#1824](https://github.com/yrashk/ycxx/issues/1824)
+  It also converts to and from classes whose members are unsigned integers or arrays of them,
+  such as `<charconv>`'s byte view of a floating value. [#1875](https://github.com/yrashk/ycxx/issues/1875)
   `__builtin_memchr`, `__builtin_memcmp`, `__builtin_memcpy`, `__builtin_memmove`,
   `__builtin_memset`, `__builtin_strchr`, `__builtin_strpbrk`, `__builtin_strrchr` and
   `__builtin_strstr`, used by libycxx's `<cstring>`, string searches and containers, call the

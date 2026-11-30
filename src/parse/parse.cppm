@@ -2058,7 +2058,7 @@ private:
   bool class_layout_uncertain(EntityId cls, const sema::ClassRec& record, u32 point) const;
   std::optional<QualType> copy_move_constructor_parameter(const sema::MemberDeclRec& member, QualType owner) const;
   std::optional<QualType> assignment_parameter(const sema::MemberDeclRec& member, QualType owner) const;
-  sema::TrivialCopyability class_trivial_copyability(u32 item, EntityId cls, const sema::ClassRec& rec);
+  sema::TrivialCopyability class_trivial_copyability(EntityId cls, const sema::ClassRec& rec);
 
   enum class State : u8 { empty, running, done };
   template <class V>
@@ -7061,7 +7061,7 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
     rec.adl_friends = c.adl_friends;
     if (!can_complete) failed_class_assertions_.insert(*cls);
     // Classify the written declarations before special_members appends implicit assignments.
-    if (can_complete && member_declarations_valid) rec.trivial_copyability = class_trivial_copyability(item, *cls, rec);
+    if (can_complete && member_declarations_valid) rec.trivial_copyability = class_trivial_copyability(*cls, rec);
     const bool implicit_move = can_complete && special_members(item, *cls, rec, &out.diags);
     pure_final_overriders(rec, *cls);
     if (can_complete && rec.is_abstract() && compatibility() == ast::Compatibility::clang) {
@@ -8192,11 +8192,11 @@ std::optional<QualType> Program::assignment_parameter(const sema::MemberDeclRec&
   return parameter;
 }
 
-sema::TrivialCopyability Program::class_trivial_copyability(u32 item, EntityId cls, const sema::ClassRec& rec) {
+sema::TrivialCopyability Program::class_trivial_copyability(EntityId cls, const sema::ClassRec& rec) {
   using enum sema::CopyOperation;
-  const auto& head = items_->items[item];
-  if (head.template_depth || head.specialization || w_->entities.rec(cls).templ != EntityId::none || !rec.bases.empty())
-    return {};
+  // A specialization's members have their arguments substituted ([temp.inst]); a pattern's
+  // facts wait for them.
+  if (w_->types.is_dependent(w_->types.class_type(cls)) || !rec.bases.empty()) return {};
 
   const auto& types = w_->types;
   bool deletes_defaulted_copy_ctor = false;
@@ -9707,6 +9707,8 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
   built.friends = std::move(c.friends);
   built.adl_friends = std::move(c.adl_friends);
   if (const auto head = class_heads_.find(k); head != class_heads_.end()) built.is_final = head->second.is_final;
+  // Classify the written declarations before special_members appends implicit ones.
+  if (member_declarations_valid) built.trivial_copyability = class_trivial_copyability(spec, built);
   std::vector<engine::Diagnostic> diags;
   eligible_special_members(k, spec, built, point);
   special_members(k, spec, built, built.union_ || !built.bases.empty() ? &diags : nullptr, nullptr, point);
