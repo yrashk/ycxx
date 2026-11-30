@@ -2650,7 +2650,7 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - Tests: `tests/own/trailing-return-decltype/` (the symbols linked with a Clang peer).
 - Not yet: a pack expansion in the operand (`decltype(h(a...))`, #1115), whose symbol has no
   written form yet; member function templates of classes, whose trailing return types are not
-  recorded for replay.
+  recorded for replay (#1893).
 
 ## Operators on value-dependent operands in signatures (#1748)
 
