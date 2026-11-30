@@ -6144,9 +6144,10 @@ the body. A non-generic lambda body uses its own evaluation context.
   `L<Is, Ts>...`: a dependent simple-template-id whose arguments name the packs
   (`[class.base.init]/15`, `[temp.variadic]/5`). Each element names its direct base in the
   instantiation. libycxx `tuple.hpp:63`–`69` (`__tuple_storage`) compiles.
-- Tests: `tests/own/static-member-arrays/deduced-bound.{run,reject}.cpp`,
+- Tests: `tests/own/static-member-arrays/deduced-bound{.run,.reject,-empty.reject,-empty-pack.reject}.cpp`,
   `tests/own/mem-initializer-packs/template-id-{base-pack.run,not-base-pack.reject}.cpp`. GCC 16.2
-  and Clang 23 agree on them, with `-pedantic-errors` for the reject test.
+  and Clang 23 agree on them, except that both accept the empty-pack case's zero-size array as an
+  extension (XFAIL for them).
 
 ## Complete-class contexts for ordinary-class member templates and exception specifications (#1607, 2026-11-29)
 
