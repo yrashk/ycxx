@@ -155,7 +155,7 @@ bool supports_float(Op op) {
   switch (op) {
     case Op::const_: case Op::load: case Op::store: case Op::select: case Op::fpext: case Op::fptrunc:
     case Op::fadd: case Op::fsub: case Op::fmul: case Op::fdiv: case Op::fneg: case Op::fabs: case Op::fcmp:
-    case Op::fptosi: case Op::fptoui: case Op::sitofp: case Op::uitofp:
+    case Op::fptosi: case Op::fptoui: case Op::sitofp: case Op::uitofp: case Op::bitcast:
     case Op::call: case Op::call_ind: case Op::ret: case Op::va_arg: return true;
     default: return false;
   }
@@ -725,6 +725,10 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
         e_.immediate(std::uint64_t{1} << 63, 8);
         e_.reg({0x31}, rcx, rax);  // xor rax, rcx
       }
+      break;
+    case Op::bitcast:
+      // A floating value's slot holds its bits, which pass through RAX unchanged.
+      read(ops[0]);
       break;
     case Op::fabs:
       // Clear only the IEEE sign bit, as for negation.

@@ -583,15 +583,15 @@ evidence = ["tests/own/floating/run-infinity.run.cpp", "tests/daemon/compatibili
 id = "constexpr-ctz-zero"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "GNU bit operation builtins: __builtin_ctz, [expr.const], #1479"
-prior = "The ordinary GNU spelling was unavailable."
+reference = "GNU bit operation builtins: __builtin_ctz, __builtin_ctzll, [expr.const], #1479, #1564"
+prior = "The ordinary GNU spellings were unavailable."
 spec = "A reached zero operand fails constant evaluation."
-gcc = "A reached zero operand yields the width of unsigned int during constant evaluation."
+gcc = "A reached zero operand yields the width of the parameter type (unsigned int, unsigned long long) during constant evaluation."
 clang = "Same as spec."
-gcc_observed = "GCC 16.2 returned 32 on x86-64 Linux for both a literal zero and a zero function argument."
-clang_observed = "Clang 23.1 rejected both forms on x86-64 Linux and arm64 Darwin."
+gcc_observed = "GCC 16.2 returned 32 on x86-64 Linux for both a literal zero and a zero function argument. For __builtin_ctzll(0ULL) it returned 64 on arm64 Darwin."
+clang_observed = "Clang 23.1 rejected both forms on x86-64 Linux and arm64 Darwin. Apple Clang 21 rejected __builtin_ctzll(0ULL) on arm64 Darwin."
 limits = "Runtime zero has undefined behavior. Unary __builtin_ctzg retains its existing constant-evaluation policy."
-evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_ctz/zero-literal.cpp", "tests/daemon/builtin_ctz/zero-parameter.cpp"]
+evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_ctz/zero-literal.cpp", "tests/daemon/builtin_ctz/zero-parameter.cpp", "tests/daemon/builtin_ctz/zero-ctzll.cpp", "tests/own/builtins/builtin-ctzll-zero.reject.cpp"]
 
 [[divergence]]
 id = "constexpr-clzll-zero"
@@ -2247,4 +2247,23 @@ static_assert(noexcept(S{}.f()));
 '''
 evidence = ["https://github.com/yrashk/ycxx/issues/1813", "tests/own/named-noexcept/forward-member-noexcept.accept.cpp"]
 
-
+[[divergence]]
+id = "static-member-array-deduced-bound-instantiation"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "supported", clang = "pending" }
+reference = "[temp.inst]/3, [temp.inst]/8, [dcl.array]/8, [class.static.data]/4, #1783, #1820"
+prior = "A static data member of unknown bound was rejected as if it were non-static."
+spec = "The bound comes from the initializer. A class template specialization reads the list with its arguments bound when the class is instantiated, so the member's type is complete wherever the specialization is."
+gcc = "Same as ycxx's current behavior: `decltype(S<int>::z)` of an unused member is a complete array type."
+clang = "Keep the instantiated declaration's type `const T[]` until a reference to the member instantiates its definition; `sizeof(decltype(S<int>::z))` is then an incomplete type."
+gcc_observed = "GCC 16.2.0 accepts the probe."
+clang_observed = "Clang 23.1.6 rejects the last assertion with `invalid application of 'sizeof' to an incomplete type 'A'`."
+limits = "ycxx completes the type at class instantiation in every mode (#1820 tracks the `-fcompat=clang` reading). Whether [temp.inst]/8 makes the definition's existence affect `decltype` is not settled here."
+probe = '''
+template <class... Ts> struct S { static constexpr unsigned long z[] = {sizeof(Ts)..., 0}; };
+static_assert(sizeof(S<int, char>::z) == 3 * sizeof(unsigned long));
+using A = decltype(S<int>::z);
+static_assert(sizeof(A) == 2 * sizeof(unsigned long));
+int main() {}
+'''
+evidence = ["https://github.com/yrashk/ycxx/issues/1820", "tests/own/static-member-arrays/deduced-bound.run.cpp"]

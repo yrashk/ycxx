@@ -218,6 +218,8 @@ export enum class Op : std::uint16_t {
 
   clz [[=pure({V}, {V})]],  // leading zero bits; zero input yields poison
 
+  // The bits of an f32 or f64 as the integer of its width (i32, i64), or the reverse.
+  bitcast [[=pure({V}, {V})]],
   // Orders reads and writes through selection. Emits no instruction.
   compiler_memory_barrier [[=state({S}, {S})]],
 };
@@ -493,6 +495,11 @@ std::expected<void, std::string> verify(const Function& f) {
           break;
         case Op::fneg: case Op::fabs:
           if (!is_float(r) || t(0) != r) return at("operand and result must be one floating type");
+          break;
+        case Op::bitcast:
+          if (is_float(r) == is_float(t(0)) || !(is_float(r) || is_int(r)) || !(is_float(t(0)) || is_int(t(0))) ||
+              bits(r) != bits(t(0)))
+            return at("reinterprets an f32 or f64 as the integer of its width, or the reverse");
           break;
         case Op::fcmp:
           if (r != Type::i1 || !is_float(t(0)) || t(0) != t(1)) return at("compares two values of one floating type into i1");

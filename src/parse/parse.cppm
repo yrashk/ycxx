@@ -53,7 +53,7 @@ bool record_layout_attribute(const pp::Region& region, const items::Item& item, 
   if (item.kind != ItemKind::class_def && item.kind != ItemKind::enum_def)
     return layout_attribute(region, item.begin, item.end, affecting_layout, applied, {}, applied_overlap);
   return layout_attribute(region, item.begin, item.brace_begin, affecting_layout, applied) ||
-         layout_attribute(region, item.brace_end, item.end, leading_affecting_layout);
+         layout_attribute(region, item.brace_end, item.end, leading_affecting_layout, applied);
 }
 
 bool member_has_overlap(const ast::Interners& in, const ast::DeclSema& declaration) {
@@ -1103,9 +1103,17 @@ public:
     // namespace enclosing it; a C function may be declared in any ([dcl.link]).
     const std::string path = r.lang == LangLinkage::c ? "*" : enclosing_namespace_path(r.scope);
     ask(Probe::declares, name, path);
+    // A member of a class is declared in its class's definition, or by a qualified declaration at
+    // namespace scope, never by a member of another class ([class.mem.general]). Reading another
+    // class's members would analyse that class out of order (#1835).
+    const auto owner = class_items_.find(std::to_underlying(r.scope));
+    const auto other_class = [&](u32 j) {
+      return owner != class_items_.end() && outer_class(j) != items::none &&
+             !(j > owner->second && j <= last_member(owner->second));
+    };
     for (auto [j, k] : named(name)) {
       if (j > point) break;
-      if (j < scanned || std::ranges::contains(running_, j)) continue;
+      if (j < scanned || std::ranges::contains(running_, j) || other_class(j)) continue;
       // An item is read only where it can declare `e`, so a group depends on no other (#947).
       if (Program::passes(*ix_, Probe::declares, path, j, k) && !after_running_member(j)) settle(j);
     }
@@ -1739,6 +1747,8 @@ public:
   std::map<EntityId, std::size_t> dynamic_synthesized_;  // synthesized constructors by entity: their `synth_` index
   // A complete class's size, as sema lays it out (`sizeof`).
   std::optional<u64> class_size(EntityId cls);
+  // Its direct bases' offsets, in declaration order (`ast::record_layout`).
+  std::optional<std::vector<u64>> base_offsets(EntityId cls);
   // The implicitly defined default constructor's body ([class.default.ctor]/4).
   ast::BodySema implicit_default_constructor_body(const Synthesized& s);
   // `instantiate_class(spec)` ([temp.inst]/2, §B6.2): the class record of a class template
@@ -1985,6 +1995,7 @@ private:
     std::vector<std::pair<u32, u32>> specifiers;  // the applied ranges in the region
     std::vector<u32> zeros;  // zero operands that GCC diagnoses, relative to the item
     bool dependent = false;  // a member's alignment is checked again when its class is instantiated
+    bool gnu = false;  // GNU `aligned` after the definition: it raises the alignment, never lowers it
     u64 effective(u64 natural_alignment) const { return value ? value : natural_alignment; }
   };
   std::map<u32, ClassAlignment> class_alignments_;
@@ -4254,8 +4265,9 @@ private:
     return after;
   }
 
-  bool supported_definition_attributes(u32 after) {
-    if (!layout_attribute(p_->region(), it_->brace_end, after, LayoutAttributes::trailing_definition)) return true;
+  bool supported_definition_attributes(u32 after, std::span<const std::pair<u32, u32>> applied = {}) {
+    if (!layout_attribute(p_->region(), it_->brace_end, after, LayoutAttributes::trailing_definition, applied))
+      return true;
     s_.diag(it_->brace_end - it_->begin, Diag::post_definition_layout_attribute);
     return false;
   }
@@ -4534,6 +4546,10 @@ private:
 
   // [dcl.type.elab]: the attribute sequence is allowed on a standalone class declaration.
   void aligned_class_declaration();
+
+  // GNU `__attribute__((aligned(N)))` alone after a class definition's closing brace. False after
+  // a diagnostic; `out` stays empty for any other attributes there.
+  bool trailing_gnu_alignment(std::optional<Program::ClassAlignment>& out);
 
   bool check_class_alignment_redeclaration(u32 cls, const Program::ClassAlignment& alignment);
 
@@ -4997,12 +5013,8 @@ private:
       return false;
     }
     const bool specialized = !s_.template_scopes.empty() || inst_ || p_->items().items[it_->parent].specialization;
-    const bool has_base = !q_.defining_bases(cls).empty() || (inst_ && p_->instantiating_bases_.contains(cls));
-    // A class whose bases are all nonpolymorphic needs a layout outside the dynamic class
-    // rules (#1154); one with a polymorphic or virtual base is checked where it is laid out.
-    const auto dynamic_base = [&](const sema::ClassRec* r) { return r->polymorphic || r->layout_requires_virtual_support; };
-    if ((has_base && std::ranges::none_of(direct_base_records(cls), dynamic_base)) ||
-        !p_->is_namespace(specialized ? s_.world().entities.rec(cls).scope : p_->outermost_class_scope(cls))) {
+    // Its bases' layouts are checked where it is laid out (#1154).
+    if (!p_->is_namespace(specialized ? s_.world().entities.rec(cls).scope : p_->outermost_class_scope(cls))) {
       s_.diag(at, Diag::not_supported, Tk::kw_virtual);
       return false;
     }
@@ -6098,16 +6110,17 @@ bool Program::peer_root_destructor_producer(EntityId cls) const {
          destructor_declarations != decls_.end() && destructor_declarations->second.size() == 2;
 }
 
-// Itanium C++ ABI §2.4–2.5 for a polymorphic class with at most one base, which is public,
-// nonvirtual and itself dynamic: its vptr is at offset zero, its own or its primary base's (#309).
-// A class template's specializations are dynamic classes, its pattern is not (#1153). Local classes,
-// internal linkage and other base shapes are #309's follow-ups.
+// Itanium C++ ABI §2.4–2.5 for a polymorphic class whose bases are nonvirtual, each polymorphic
+// one dynamic: its vptr is at offset zero, its own or its first dynamic base's, which is primary
+// (#309); the other dynamic bases' subobjects have secondary tables (#1154). A class template's
+// specializations are dynamic classes, its pattern is not (#1153). Local classes, internal
+// linkage and virtual bases (#1780) are follow-ups.
 std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls, const sema::ClassRec& rec,
                                                         std::span<const ast::MemberRec> members) {
   const auto& head = items_->items[item];
   const auto& entity = w_->entities.rec(cls);
   // A class in an unnamed namespace is TU-local ([basic.link]): its table needs local symbols (#1155).
-  if (w_->types.is_dependent(w_->types.class_type(cls)) || rec.union_ || rec.closure || rec.unapplied_layout || entity.linkage != ast::Linkage::external || unnamed(ns_of(item)) || rec.bases.size() > 1 ||
+  if (w_->types.is_dependent(w_->types.class_type(cls)) || rec.union_ || rec.closure || rec.unapplied_layout || entity.linkage != ast::Linkage::external || unnamed(ns_of(item)) ||
       std::ranges::any_of(rec.bases, &sema::BaseRec::virtual_))
     return std::nullopt;
   for (EntityId scope = entity.scope; !is_namespace(scope); scope = w_->entities.rec(scope).scope) {
@@ -6128,12 +6141,15 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
       return std::nullopt;
   }
   sema::DynamicClass out;
-  if (!rec.bases.empty()) {
-    const sema::BaseRec& edge = rec.bases.front();
-    const sema::ClassRec* base = classes_.find(edge.cls);
-    if (edge.access != ast::Access::public_ || !base || !base->dynamic) return std::nullopt;
+  for (u32 i = 0; i < rec.bases.size(); ++i) {
+    const sema::ClassRec* base = classes_.find(rec.bases[i].cls);
+    if (!base) return std::nullopt;
+    if (!base->polymorphic) continue;
+    if (!base->dynamic) return std::nullopt;
+    if (out.primary_base) continue;
     out.slots = base->dynamic->slots;
     out.primary_base = true;
+    out.primary = i;
   }
   const auto replace_destructor = [&](EntityId destructor, bool pure) {
     bool replaced = false;
@@ -6154,11 +6170,10 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
         out.slots.push_back({m.entity, sema::VirtualSlotKind::complete_destructor, m.is_pure});
         out.slots.push_back({m.entity, sema::VirtualSlotKind::deleting_destructor, m.is_pure});
       }
-    } else if (m.overridden_virtual != EntityId::none) {
-      const auto slot = out.slot_of(m.overridden_virtual);
-      if (!slot) return std::nullopt;
+    } else if (const auto slot = m.overridden_virtual != EntityId::none ? out.slot_of(m.overridden_virtual) : std::nullopt) {
       out.slots[*slot] = {m.entity, sema::VirtualSlotKind::function, m.is_pure};
     } else {
+      // Overriding only a secondary base's function, it has a slot of its own here (§2.5.2).
       out.slots.push_back({m.entity, sema::VirtualSlotKind::function, m.is_pure});
     }
     // The key function: declared in the class, not pure, and not inline there. An implicit
@@ -6171,9 +6186,66 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
       if (!(sem->flags & (definition | inline_ | constexpr_ | consteval_ | deleted))) out.key_function = m.entity;
     }
   }
-  // An implicit destructor overrides a virtual base destructor ([class.dtor]).
+  // An implicit destructor overrides a virtual base destructor ([class.dtor]); one that overrides
+  // only a secondary base's has its entries after the declared functions'.
   if (rec.virtual_destructor && rec.declared_destructor == EntityId::none) {
-    if (rec.destructor == EntityId::none || !replace_destructor(rec.destructor, false)) return std::nullopt;
+    if (rec.destructor == EntityId::none) return std::nullopt;
+    if (!replace_destructor(rec.destructor, false)) {
+      out.slots.push_back({rec.destructor, sema::VirtualSlotKind::complete_destructor, false});
+      out.slots.push_back({rec.destructor, sema::VirtualSlotKind::deleting_destructor, false});
+    }
+  }
+  // The final overrider here of a base's slot: this class's destructor, or its member that has the
+  // slot function's name and parameter-type-list ([class.virtual]/2).
+  const auto own_overrider = [&](const sema::VirtualSlot& slot) -> std::optional<sema::VirtualSlot> {
+    if (slot.kind != sema::VirtualSlotKind::function) {
+      const auto own = std::ranges::find_if(out.slots, [&](const sema::VirtualSlot& s) { return s.kind == slot.kind; });
+      if (own == out.slots.end()) return std::nullopt;
+      return *own;
+    }
+    const auto& function = w_->entities.rec(slot.function);
+    const auto& interner = w_->ins.types;
+    const auto signature = interner.get<ast::TFunction>(w_->types.canonical(function.type));
+    const bool conversion = w_->ins.names.spelling(function.name) == lex::conversion_function_name;
+    for (const sema::MemberDeclRec& m : rec.members) {
+      if (!m.is_virtual || m.is_dtor || m.is_consteval || m.name != function.name) continue;
+      const auto own = interner.get<ast::TFunction>(w_->types.canonical(m.type));
+      if (own.params != signature.params || own.variadic != signature.variadic || own.cv != signature.cv ||
+          own.ref != signature.ref || (conversion && w_->types.canonical(w_->types.rec(m.type).inner) !=
+                                                         w_->types.canonical(w_->types.rec(function.type).inner)))
+        continue;
+      return sema::VirtualSlot{m.entity, sema::VirtualSlotKind::function, m.is_pure};
+    }
+    return std::nullopt;
+  };
+  const auto secondary = [&](std::vector<u32> path, std::span<const sema::VirtualSlot> slots, std::span<const u32> depths) {
+    sema::SecondaryTable table{std::move(path), {}, {}};
+    for (u32 k = 0; k < slots.size(); ++k) {
+      const auto own = own_overrider(slots[k]);
+      table.slots.push_back(own ? *own : slots[k]);
+      table.depths.push_back(own ? 0 : depths[k] + 1);
+    }
+    out.secondaries.push_back(std::move(table));
+  };
+  // Itanium §2.5.2: the secondary tables in inheritance graph preorder, a primary base sharing
+  // its derived class's table.
+  for (u32 i = 0; i < rec.bases.size(); ++i) {
+    const sema::ClassRec* base = classes_.find(rec.bases[i].cls);
+    if (!base->dynamic) continue;
+    if (!out.primary_base || i != out.primary) {
+      const std::vector<u32> zero(base->dynamic->slots.size(), 0);
+      secondary({i}, base->dynamic->slots, zero);
+    }
+    for (const sema::SecondaryTable& inner : base->dynamic->secondaries) {
+      // BOOTSTRAP: -Warray-bounds: reserved and appended. At -O3 GCC 16.2 reports libycxx's
+      // in-place append after a one-element vector as writing past its allocation (#748).
+      // Without the bug: `std::vector<u32> path{i};` and `path.append_range(inner.path);`
+      std::vector<u32> path;
+      path.reserve(1 + inner.path.size());
+      path.push_back(i);
+      path.append_range(inner.path);
+      secondary(std::move(path), inner.slots, inner.depths);
+    }
   }
   return out;
 }
@@ -6202,6 +6274,23 @@ std::optional<u64> Program::class_size(EntityId cls) {
   std::vector<engine::Diagnostic> diags;
   sema::Sema s(*w_, b, q, diags, id(item), 0);
   return s.layout_of(w_->types.class_type(cls), false);
+}
+
+std::optional<std::vector<u64>> Program::base_offsets(EntityId cls) {
+  const u32 key = std::to_underlying(cls);
+  const auto written = class_items_.find(key);
+  const auto pattern = class_patterns_.find(key);
+  if (written == class_items_.end() && pattern == class_patterns_.end()) return std::nullopt;
+  const u32 item = pattern != class_patterns_.end() ? pattern->second : written->second;
+  AtItem q(*this, item, true);
+  q.own_class_complete = true;
+  if (pattern != class_patterns_.end()) q.at_point = end();
+  ast::Builder b(w_->ins, &arena_);
+  std::vector<engine::Diagnostic> diags;
+  sema::Sema s(*w_, b, q, diags, id(item), 0);
+  const auto layout = s.class_layout(cls);
+  if (!layout) return std::nullopt;
+  return layout->base_offsets;
 }
 
 EntityId Program::synthesize_constructor(u32 item, EntityId cls, bool copy, bool nonthrowing, bool const_source) {
@@ -6782,7 +6871,7 @@ void Program::validate_class_alignment(u32 item, EntityId cls, sema::ClassRec& r
     return;
   }
   alignment.natural = layout->align;
-  if (gcc) {
+  if (gcc || alignment.gnu) {
     if (alignment.value > alignment.natural) record.explicit_alignment = alignment.value;
     return;
   }
