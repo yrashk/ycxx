@@ -566,6 +566,9 @@ Ordinary named namespace-scope classes and structs support class-head `alignas` 
 16 bytes. Non-static object members support leading `alignas` in the same range, including
 dependent requests evaluated during class instantiation. The alignment applies to layout and
 storage on both targets. [#303](https://github.com/yrashk/ycxx/issues/303)
+A lone GNU `__attribute__((aligned(N)))` after such a class's closing brace, as the macOS SDK
+writes it, raises the class's alignment to N and never lowers it.
+[#1830](https://github.com/yrashk/ycxx/issues/1830)
 
 Both targets accept nonempty standalone unnamed enum definitions at namespace scope, including
 fixed underlying types and definitions inside `extern "C"` blocks.
