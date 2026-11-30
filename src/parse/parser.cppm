@@ -3951,11 +3951,11 @@ public:
       bool failed_qualifier = false;
       bool terminal_template_id = false;
       auto q = qualified_type(0, /*checked=*/false, /*type_only=*/false,
-                              template_argument ? &failed_qualifier : nullptr,
-                              template_argument ? &terminal_template_id : nullptr,
+                              template_argument ? &failed_qualifier : nullptr, &terminal_template_id,
                               template_argument);
       if (failed_qualifier) return true;  // let the committed parse diagnose the qualifier
-      // A terminal namespace type-template-id can expand to a dependent member type.
+      // A terminal namespace type-template-id can expand to a dependent member type, and still
+      // names a type: `sizeof(n::R_t<T>)` ([temp.alias], [dcl.ambig.res]/2).
       if (!q || (template_argument && kind(q->second) == Tk::l_brace) ||
           (!terminal_template_id && s_->types().kind(q->first) == sema::TypeKind::dep_name))
         return false;
