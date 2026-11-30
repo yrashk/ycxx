@@ -1298,8 +1298,18 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
                                                      .is_static = spec.is_static, .is_template = member_template_,
                                                      .defaults = {}}, c.type);
     const auto& owner = s_.world().entities.rec(c.entity);
-    const bool supported_class = p_->is_namespace(p_->outermost_class_scope(c.entity)) &&
-                                 (defaulted || (s_.template_scopes.empty() && !inst_) || owner.templ != EntityId::none);
+    // A member class of a class template, defined in it or outside it, can delete its
+    // assignment too (#1187): the classes around it are in a namespace.
+    const auto namespace_member_class = [&] {
+      EntityId scope = owner.scope;
+      if (scope == EntityId::none || s_.world().entities.rec(scope).kind != sema::EntityKind::class_) return false;
+      while (scope != EntityId::none && s_.world().entities.rec(scope).kind == sema::EntityKind::class_)
+        scope = s_.world().entities.rec(scope).scope;
+      return p_->is_namespace(scope);
+    };
+    const bool supported_class = (p_->is_namespace(p_->outermost_class_scope(c.entity)) &&
+                                  (defaulted || (s_.template_scopes.empty() && !inst_) || owner.templ != EntityId::none)) ||
+                                 (deleted && namespace_member_class());
     // [class.copy.assign], [dcl.fct.def.delete]: an explicitly deleted move assignment is still a
     // declared overload. A virtual deleted move needs separate support.
     if (!supported_class || (!defaulted && (!parameter || (is_virtual && types.rec(*parameter).rvalue_ref))) ||

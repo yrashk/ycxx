@@ -6210,6 +6210,25 @@ the body. A non-generic lambda body uses its own evaluation context.
 
 
 
+## Out-of-class definitions of member classes of class templates (#1187, 2026-11-30)
+
+- `template <class T> class O<T>::I { … };` defines a member class that the primary template
+  `O` declares ([temp.mem.class]). `ItemAnalysis::member_class_qualifier` accepts `O<T>` when it
+  is the primary's current instantiation (`Program::primary_current_instantiation`), or, when a
+  specialization replays the definition, the specialization being instantiated. The definition's
+  template-head is recorded in `Program::member_class_heads_`, and `enclosing_heads` gives it to
+  the definition's members.
+- When `O<int>::I` must be complete, `Program::out_of_class_member_class` finds the definition of
+  the current instantiation's `I`, and `instantiate_member_class` replays it with `O<int>`'s
+  arguments bound ([temp.inst]/3).
+- A member class of a class template, defined in it or outside it, can declare a deleted copy
+  assignment operator (`sentry& operator=(const sentry&) = delete;`).
+- This is `basic_ostream<C, T>::sentry` (`ostream.hpp:160`) and `basic_istream<C, T>::sentry`
+  (`istream.hpp:126`) on the `<iostream>` path (#776).
+- Not yet (#1187): an owner that is a partial specialization (`O<T*>::I`), a member class template
+  defined outside its class, and members of the member class defined outside both classes.
+- Tests: `tests/own/templates/nested-record/out-of-class-definition.{run,reject}.cpp` (agree with
+  Clang 23 and GCC 16); the draft example `class.pre-1` is no longer XFAIL.
 ## Class-head `alignas` on class templates and partial specializations (#303, 2026-11-30)
 
 - A namespace-scope class template's or partial specialization's definition can have

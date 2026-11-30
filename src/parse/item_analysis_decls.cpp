@@ -48,7 +48,8 @@ auto Program::is_complete(EntityId c, u32 item, bool body, bool own) -> bool {
       w_->ins.names.spelling(entity->name).empty())
     return classes_.is_defined(c);
   EntityId templ = w_->entities.rec(c).templ;
-  if (templ == EntityId::none && class_patterns_.contains(std::to_underlying(c))) {
+  if (templ == EntityId::none &&
+      (class_patterns_.contains(std::to_underlying(c)) || out_of_class_member_class(c, item))) {
     const sema::ClassRec* r = instantiate_member_class(c, item);
     return r && r->defined;
   }
@@ -1852,9 +1853,13 @@ auto ItemAnalysis::class_definition() -> void {
   NameId name = ps_.is(Tk::identifier) ? ps_.name_of(ps_.tok()) : unnamed_local ? s_.no_name() : named.first;
   u32 name_at = ps_.is(Tk::identifier) || unnamed_local ? ps_.pos() : named.second;
   if (ps_.is(Tk::identifier)) ps_.bump();
-  // `class O::I { … }`: the definition of a class declared in class O ([class.pre]/3).
+  // `class O::I { … }`: the definition of a class declared in class O ([class.pre]/3). With a
+  // template-head, `template<class T> class O<T>::I { … }` defines a member class of a class
+  // template outside it ([temp.mem.class]); `O<T>` is the current instantiation.
   EntityId qualified_owner = EntityId::none;
-  if (ps_.is(Tk::coloncolon) && !nested && !local && !template_ && !explicit_ && !td && !alignment) {
+  const bool qualified_head = ps_.is(Tk::coloncolon) ||
+                              (template_ && ps_.is(Tk::less) && it_->qualifier_begin < it_->qualifier_end);
+  if (qualified_head && !nested && !local && !explicit_ && !td && !alignment) {
     ps_.seek(head_index);
     qualified_owner = member_class_qualifier(name, name_at);
     if (qualified_owner == EntityId::none) return bad();
@@ -2010,8 +2015,17 @@ auto ItemAnalysis::member_class_qualifier(NameId& name, u32& name_at) -> EntityI
     if (!alias_failed && !s_.has_error_since(diags)) s_.diag(at, Diag::expected_unqualified_id);
     return EntityId::none;
   }
+  // A member class of a class template is defined outside it through the current instantiation
+  // of the primary template ([temp.mem.class], [temp.dep.type]/1); a specialization replays the
+  // definition with that instantiation's arguments bound (`Program::instantiate_member_class`).
+  const auto template_owner = [&](EntityId c) {
+    if (!template_) return false;
+    if (inst_) return c == s_.world().entities.rec(inst_->spec).scope;
+    return s_.types().is_dependent(*scope->type) && p_->primary_current_instantiation(c);
+  };
   if (ps_.kind(next) != Tk::identifier || ps_.kind(next + 1) == Tk::coloncolon || !scope->type ||
-      !s_.types().is_class(*scope->type) || s_.types().is_dependent(*scope->type)) {
+      !s_.types().is_class(*scope->type) ||
+      (s_.types().is_dependent(*scope->type) && !template_owner(s_.types().class_of(*scope->type)))) {
     s_.diag(at, Diag::not_supported, Tk::coloncolon);  // namespace-qualified and templated class heads
     return EntityId::none;
   }
@@ -2021,8 +2035,9 @@ auto ItemAnalysis::member_class_qualifier(NameId& name, u32& name_at) -> EntityI
   ps_.bump();
   const EntityId owner = s_.types().class_of(*scope->type);
   const sema::EntityRec& o = s_.world().entities.rec(owner);
-  if (o.kind != sema::EntityKind::class_ || o.templ != EntityId::none ||
-      !p_->is_namespace(p_->outermost_class_scope(owner))) {
+  const bool templated_owner = template_owner(owner);
+  if (o.kind != sema::EntityKind::class_ || (o.templ != EntityId::none && !templated_owner) ||
+      (template_ && !templated_owner) || !p_->is_namespace(p_->outermost_class_scope(owner))) {
     s_.diag(at, Diag::not_supported, Tk::coloncolon);  // out-of-class definitions for #1187
     return EntityId::none;
   }
@@ -2040,6 +2055,8 @@ auto ItemAnalysis::member_class_qualifier(NameId& name, u32& name_at) -> EntityI
     s_.diag(name_at, Diag::member_class_namespace, name);
     return EntityId::none;
   }
+  // The members of the definition are in the scope of its template-head ([temp.mem.class]).
+  if (template_) p_->member_class_heads_.insert_or_assign(k_, s_.template_scopes.back());
   return owner;
 }
 

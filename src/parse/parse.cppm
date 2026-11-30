@@ -1069,6 +1069,8 @@ public:
     u32 parent = items_->items[item].parent;
     if (parent != items::none && items_->items[parent].kind == ItemKind::class_def && items_->items[parent].template_depth > 0) {
       const ast::ItemSema& ps = item_sema(parent).value;
+      if (const auto member_class = member_class_heads_.find(parent); member_class != member_class_heads_.end())
+        return {member_class->second};
       if (w_->ins.seqs.size(ps.decls) > 0) {
         ast::DeclSema h = w_->ins.seqs.at(ps.decls, 0);
         if (h.flags & sema::decl_flag::template_) r.push_back(w_->ins.seqs.elements(h.template_params));
@@ -1785,6 +1787,18 @@ public:
   // published; none when the template has no definition before `item`, or for a dependent one.
   const sema::ClassRec* instantiate_class(EntityId spec, u32 point);
   const sema::ClassRec* instantiate_member_class(EntityId cls, u32 point);
+  // The item defining member class `cls` of a class template specialization outside the class
+  // template, through its primary's current instantiation ([temp.mem.class]), if one precedes `point`.
+  std::optional<u32> out_of_class_member_class(EntityId cls, u32 point);
+  // Whether `c` is the current instantiation of a class template's primary definition ([temp.dep.type]/1).
+  bool primary_current_instantiation(EntityId c) const {
+    const sema::EntityRec& r = w_->entities.rec(c);
+    if (r.kind != sema::EntityKind::class_ || r.templ == EntityId::none) return false;
+    const auto t = class_templates_.find(std::to_underlying(r.templ));
+    if (t == class_templates_.end()) return false;
+    const auto e = class_entities_.find(t->second);
+    return e != class_entities_.end() && e->second == c;
+  }
   const sema::ClassRec* replay_class(EntityId spec, u32 item, u32 point,
                                      std::span<const ast::TemplateParamSema> params, const sema::Bindings& args);
   bool instantiate_base(EntityId spec, const ClassBasePattern& pattern, u32 item, u32 point,
@@ -2405,6 +2419,9 @@ private:
   void check_default_member_initializers(const sema::ClassRec& rec, Result<ast::ClassDef>& out);
   void prepare_move_constructor(u32 item, EntityId cls, sema::ClassRec& rec);
   std::map<u32, std::vector<std::vector<ast::TemplateParamSema>>> outer_heads_;  // by item
+  // By the item of `template<…> class O<…>::I { … }`: its template-head, whose scope its members
+  // are in ([temp.mem.class]).
+  std::map<u32, std::vector<ast::TemplateParamSema>> member_class_heads_;
   std::map<std::pair<u32, u32>, StaticInitializer> static_initializers_;  // by (member item, ordinal)
   std::map<std::pair<EntityId, MemberDemand>, bool> member_layout_demands_;
   std::map<u32, LazyMember> lazy_members_;                 // by member entity
@@ -9512,15 +9529,40 @@ const sema::ClassRec* Program::instantiate_member_class(EntityId cls, u32 point)
   const u32 key = std::to_underlying(cls);
   if (failed_class_assertions_.contains(cls) || failed_type_trait_instantiations_.contains(cls) ||
       failed_member_class_instantiations_.contains(cls) || classes_instantiating_.contains(key)) return nullptr;
-  const u32 k = class_patterns_.at(key);
+  // Its pattern: the definition in the class template, or one outside it.
+  std::optional<u32> pattern;
+  if (const auto p = class_patterns_.find(key); p != class_patterns_.end()) pattern = p->second;
+  else pattern = out_of_class_member_class(cls, point);
+  if (!pattern) return nullptr;
+  const u32 k = *pattern;
   if (point <= last_member(k)) return nullptr;
   if (classes_instantiated_.contains(key)) return classes_.find(cls);
   if (too_deep(classes_instantiating_.size(), k)) return nullptr;
   const EntityId owner = w_->entities.rec(cls).scope;
   const auto& args = class_args_.at(std::to_underlying(owner));
   class_def(k);
+  if (const auto outside = member_class_heads_.find(k); outside != member_class_heads_.end())
+    return replay_class(cls, k, point, outside->second, args);
   const auto heads = enclosing_heads(k);
   return replay_class(cls, k, point, heads.front(), args);
+}
+
+std::optional<u32> Program::out_of_class_member_class(EntityId cls, u32 point) {
+  const sema::EntityRec& r = w_->entities.rec(cls);
+  if (r.kind != sema::EntityKind::class_ || r.templ != EntityId::none || r.scope == EntityId::none) return std::nullopt;
+  const sema::EntityRec& o = w_->entities.rec(r.scope);
+  if (o.kind != sema::EntityKind::class_ || o.templ == EntityId::none || !class_args_.contains(std::to_underlying(r.scope)))
+    return std::nullopt;
+  // The member of the primary template's current instantiation that it is ([temp.inst]/3).
+  const auto t = class_templates_.find(std::to_underlying(o.templ));
+  if (t == class_templates_.end() || class_patterns_.at(std::to_underlying(r.scope)) != t->second) return std::nullopt;
+  const auto current = class_entities_.find(t->second);
+  if (current == class_entities_.end()) return std::nullopt;
+  const EntityId member = w_->entities.entity({.kind = sema::EntityKind::class_, .name = r.name, .scope = current->second});
+  ensure_declared(member, point);
+  const auto definition = class_items_.find(std::to_underlying(member));
+  if (definition == class_items_.end() || !member_class_heads_.contains(definition->second)) return std::nullopt;
+  return definition->second;
 }
 
 const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
