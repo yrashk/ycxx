@@ -677,7 +677,9 @@ written default member initializer are value-initialized.
   floating members included) by Clang's calling convention;
   equality and ordering of pointers to matching complete arrays whose elements differ in
   `const` or `volatile` qualification. Comparisons and conditional expressions involving
-  object pointers and `void` pointers combine the pointee qualifiers. Statements include
+  object pointers and `void` pointers combine the pointee qualifiers, and one with an unscoped
+  enumeration and an integer promotes the enumeration
+  ([#1833](https://github.com/yrashk/ycxx/issues/1833)). Statements include
   `switch`, labels and `goto` (including jumps past vacuous initialization), declarations in conditions
   including `if constexpr`, init-statements in `if` and `switch`, and range-based `for` with optional
   init-statements.

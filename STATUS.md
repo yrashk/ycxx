@@ -1927,6 +1927,12 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   bool; nothing converts implicitly to an enumeration except its own type; a scoped one
   compares only with its own type; `E e{n}` for a fixed underlying type ([dcl.init.list]/3.8).
   Overload ranking knows enumeration promotions.
+- A conditional expression with an unscoped enumeration and an integral operand (`c ? e : 0`)
+  promotes the enumeration and takes the usual arithmetic conversions ([expr.cond]/7.2). Two
+  different enumerations, an enumeration and a floating type, and a scoped enumeration and an
+  integer are rejected, as in binary arithmetic (P2864). Tests:
+  `tests/own/operators/conditional-unscoped-enum.run.cpp`, `conditional-enum-mismatch.reject.cpp`
+  (#1833).
 - An enumerator is a `Literal` of its enumeration with an underlying integer constant. L1
   preserves the enumeration type. The interpreter, lowering and layout use the underlying
   integer representation. [#262](https://github.com/yrashk/ycxx/issues/262)

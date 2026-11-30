@@ -2569,6 +2569,19 @@ auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_paramete
       info = {ta, ValueCategory::prvalue, unchecked_class_copy ? unchecked_copy : u8{0}};
     } else if (types().is_void(ta) && types().is_void(tb)) {
       info = {ta, ValueCategory::prvalue, 0};
+    } else if ((is_unscoped_enum(ta) && (types().is_integral(tb) || types().is_enum(tb))) ||
+               (is_unscoped_enum(tb) && types().is_integral(ta))) {
+      // [expr.cond]/7.2: arithmetic or enumeration operands take the usual arithmetic
+      // conversions, where an unscoped enumeration is promoted ([expr.arith.conv]/1.3). Two
+      // different enumerations do not mix (/1.2, P2864); neither do one and a floating type.
+      if (types().is_enum(ta) && types().is_enum(tb)) {
+        diag(q_at, Diag::incompatible_operands, t.type(), f.type());
+        return {NodeId::none, begin, end};
+      }
+      if (types().is_enum(ta)) a = promote(a);
+      if (types().is_enum(tb)) b = promote(b);
+      if (!a.ok() || !b.ok()) return {NodeId::none, begin, end};
+      info = {arithmetic_conversions(a, b), ValueCategory::prvalue, 0};
     } else if (types().is_arithmetic(ta) && types().is_arithmetic(tb)) {
       info = {arithmetic_conversions(a, b), ValueCategory::prvalue, 0};
     } else if (types().is_pointer(ta) && (tb == ta || is_null_pointer_constant(f))) {
