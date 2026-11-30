@@ -38,6 +38,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     fetch, or the base recorded at branch creation, then check `git diff --stat HEAD~1` lists
     only your files. Recover from the reflog (`git reflog`) by re-parenting the tree.
   - Learned on #234.
+- **Branch from `origin/main`, not the local `main`, in a worktree.** Worktrees share refs, and
+  other sessions move the local `main`. On #1825, `git switch -c X main` took a `main` that was
+  one merge behind (no #1760). The `<iostream>` error count went up by 36 for reasons unrelated to
+  the change, and it took a bisect to see why.
+  - Do: `git fetch origin` and `git switch -c X origin/main`. Then check that
+    `git merge-base HEAD origin/main` is the commit you meant.
+  - Learned on #1825.
 - **Force-push may be blocked in a session**, so rebasing a pushed branch onto `main` fails.
   - Do: merge `main` into the branch instead. History stays readable, and nobody has to approve
     a force-push.
