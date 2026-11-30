@@ -1240,3 +1240,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     compare all ycxx-XFAIL tests before and after: `tools/test --fast` skips them, so a wrong
     answer hides there.
   - Learned on #1772.
+- **`Classes::classes()` is a span over a growing vector: copy it before a loop that calls into
+  `Program`.** #1154 added `Program::base_offsets` calls (a fresh `Sema`, which can analyse and
+  publish classes on demand) to `unit_of`. An existing loop over `classes.classes()` then read a
+  freed buffer and failed `Classes::rec`'s precondition, but only when compiling and linking in
+  one command, and not every time, so it first looked like a stale daemon.
+  - Do: iterate `std::vector<EntityId>(classes.classes().begin(), classes.classes().end())`, as
+    `unit_of`'s first class loop already did. Reproduce a flaky front-end crash with
+    `YCXX_NO_DAEMON=1` in a loop under `lldb -o run -k bt`.
+  - Learned on #1154.

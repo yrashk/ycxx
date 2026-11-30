@@ -987,6 +987,14 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow, bool ig
       direct.push_back(b.virtual_ ? std::int32_t(std::ranges::find(v->virtual_bases, b.cls) - v->virtual_bases.begin()) : -1);
     layout = ast::virtual_base_record_layout(bases, v->nonvirtual, virtuals, direct, places, std::to_underlying(ce),
                                              v->vptr ? &w_->target : nullptr, c.explicit_alignment, limit);
+  } else if (c.dynamic && c.dynamic->primary_base && c.dynamic->primary != 0) {
+    // Itanium §2.4: the primary base first, at offset zero, then the others in declaration order.
+    std::vector<u32> order{c.dynamic->primary};
+    for (u32 i = 0; i < c.bases.size(); ++i)
+      if (i != c.dynamic->primary) order.push_back(i);
+    const std::vector<std::int32_t> direct(c.bases.size(), -1);
+    layout = ast::virtual_base_record_layout(bases, order, {}, direct, places, std::to_underlying(ce), nullptr,
+                                             c.explicit_alignment, limit);
   } else {
     layout = ast::record_layout(bases, places, c.union_, c.pod, std::to_underlying(ce), root, c.explicit_alignment, limit);
   }
