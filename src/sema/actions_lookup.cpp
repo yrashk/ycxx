@@ -3054,6 +3054,7 @@ auto Sema::template_name_arg(std::optional<EntityId> ns, NameId name, std::optio
 auto Sema::templates() -> Templates {
   Templates t(*w_, classes());
   t.compatibility = compatibility();
+  t.unmangled_signature = deduction_guide_result;
   t.class_definition = [this](EntityId c) { return class_rec(c); };
   t.defining_enum_is_scoped = [this](EntityId e) { return q_->defining_enum_is_scoped(e); };
   t.member_type = [this](EntityId c, NameId n) { return member_type(c, n); };

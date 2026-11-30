@@ -1328,6 +1328,9 @@ public:
     return bool_literal(*sat, begin, end);
   }
 
+  // Set while a deduction guide's result type is read: its signature is never mangled (#1781).
+  bool deduction_guide_result = false;
+
   // A concept-id as an expression ([temp.names]/8): whether it is satisfied, a `bool` prvalue;
   // value-dependent while its arguments are.
   Ex concept_id_expr(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 begin, u32 end,
