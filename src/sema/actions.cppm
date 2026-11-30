@@ -949,7 +949,7 @@ public:
       diag(at, Diag::ambiguous_name, name);
       return std::nullopt;
     }
-    return with_template_defaults(*type, found);
+    return with_template_defaults(*type, found, ns);
   }
   // The variable template unqualified lookup finds for `name` ([temp.pre]/1), likewise.
   std::optional<ast::DeclSema> variable_template(NameId name, std::optional<u32> at = std::nullopt,
@@ -969,21 +969,32 @@ public:
   std::optional<ast::DeclSema> named_template(NameId name, ast::DeclKind kind,
                                              std::optional<u32> at = std::nullopt, bool initializer = false);
 
-  // [temp.param] combines default arguments from prior declarations of the same template.
-  ast::DeclSema with_template_defaults(ast::DeclSema found, std::span<const ast::DeclSema> decls) {
+  // [temp.param]/12 combines the default arguments of every declaration of a template reachable
+  // here. A name a using-declaration introduces denotes the template, so the declarations in its
+  // own namespace count too, including those after the using-declaration ([namespace.udecl]/1).
+  // `searched` is the namespace whose members `decls` already are, when there is one.
+  ast::DeclSema with_template_defaults(ast::DeclSema found, std::span<const ast::DeclSema> decls,
+                                       std::optional<EntityId> searched = std::nullopt) {
     std::vector<ast::TemplateParamSema> params = ins().seqs.elements(found.template_params);
     bool merged = false;
-    for (const ast::DeclSema& d : decls) {
-      if (d.entity != found.entity) continue;
-      std::vector<ast::TemplateParamSema> other = ins().seqs.elements(d.template_params);
-      for (std::size_t i = 0; i < params.size() && i < other.size(); ++i)
-        if (!params[i].has_default && other[i].has_default) {
-          params[i].has_default = 1;
-          params[i].default_ = other[i].default_;
-          params[i].rank_type_default = other[i].rank_type_default;
-          merged = true;
-        }
-    }
+    const auto merge = [&](std::span<const ast::DeclSema> from) {
+      for (const ast::DeclSema& d : from) {
+        if (d.entity != found.entity) continue;
+        std::vector<ast::TemplateParamSema> other = ins().seqs.elements(d.template_params);
+        for (std::size_t i = 0; i < params.size() && i < other.size(); ++i)
+          if (!params[i].has_default && other[i].has_default) {
+            params[i].has_default = 1;
+            params[i].default_ = other[i].default_;
+            params[i].rank_type_default = other[i].rank_type_default;
+            merged = true;
+          }
+      }
+    };
+    merge(decls);
+    const EntityRec& rec = w_->entities.rec(found.entity);
+    if (searched != rec.scope && namespace_scoped(found.entity) &&
+        std::ranges::any_of(params, [](const auto& p) { return !p.pack && !p.has_default; }))
+      merge(q_->namespace_members(rec.scope, rec.name));
     if (merged) found.template_params = ins().intern_seq(std::span<const ast::TemplateParamSema>(params));
     return found;
   }
@@ -992,7 +1003,8 @@ public:
   std::optional<ast::DeclSema> namespace_class_template(EntityId ns, NameId name) {
     return namespace_template(ns, name, ast::DeclKind::class_);
   }
-  // The template of kind `kind` named `name` that is a member of namespace `ns`.
+  // The template of kind `kind` named `name` that is a member of namespace `ns`, with the default
+  // arguments of every declaration of it qualified lookup finds ([temp.param]/12).
   std::optional<ast::DeclSema> namespace_template(EntityId ns, NameId name, ast::DeclKind kind,
                                                   std::optional<u32> at = std::nullopt) {
     const auto decls = q_->namespace_members(ns, name);
@@ -1002,7 +1014,7 @@ public:
         diag(*at, Diag::ambiguous_name, name);
         return std::nullopt;
       }
-      return d;
+      return with_template_defaults(d, decls, ns);
     }
     return std::nullopt;
   }
