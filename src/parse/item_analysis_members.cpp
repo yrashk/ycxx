@@ -3104,21 +3104,25 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
   bool skipped = false;          // whether the last mem-initializer was skipped after an error
   // One mem-initializer: false when the list cannot be read further.
   const auto one = [&]() -> bool {
-    if (!ps_.is(Tk::identifier)) {
+    // [class.base.init]/1-2: a mem-initializer-id is an identifier or a class-or-decltype, whose
+    // nested-name-specifier, such as `n::L::facet` or `a::B<T>`, names a base by its qualified name.
+    const bool qualified = ps_.qualified_type_ahead();
+    if (!ps_.is(Tk::identifier) && !qualified) {
       s_.diag(ps_.pos(), Diag::expected_unqualified_id);
       if (r.delegation) r.delegation.emplace();
       return false;
     }
     const bool had_initializer = std::exchange(seen_initializer, true);
     u32 at = ps_.pos();
-    NameId n = ps_.name_of(ps_.tok());
+    NameId n = qualified ? s_.no_name() : ps_.name_of(ps_.tok());
     names_base_pack = false;
     skipped = false;
-    u32 field = 0;
+    // A qualified name names no member: a member's mem-initializer-id is an identifier.
+    u32 field = qualified ? u32(rec.fields.size()) : 0;
     while (field < rec.fields.size() && rec.fields[field].name != n) ++field;
     // A variant member of an anonymous union of the class ([class.base.init]/2).
     std::optional<u32> variant;
-    for (u32 j = 0; field == rec.fields.size() && j < rec.fields.size(); ++j) {
+    for (u32 j = 0; !qualified && field == rec.fields.size() && j < rec.fields.size(); ++j) {
       if (!s_.anonymous_union_field(rec.fields[j])) continue;
       const sema::ClassRec& u = p_->classes_.rec(s_.types().class_of(rec.fields[j].type));
       for (u32 k = 0; k < u.fields.size(); ++k)
@@ -3131,8 +3135,27 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
     std::optional<QualType> named;
     // [class.base.init]/2: a class-or-decltype may be a simple-template-id, such as `B<T>` for
     // a base or, with the class's own template ([temp.local]/1), the constructor's class.
-    const bool template_id = field == rec.fields.size() && ps_.kind(1) == Tk::less && s_.names_type_template(n);
-    if (template_id) {
+    const bool template_id =
+        !qualified && field == rec.fields.size() && ps_.kind(1) == Tk::less && s_.names_type_template(n);
+    if (qualified) {
+      const std::size_t diags = s_.diag_count();
+      auto q = ps_.qualified_type(0, /*checked=*/true);
+      if (!q) {
+        if (s_.diag_count() == diags) s_.diag(at, Diag::expected_type_specifier);
+        // Past the name, to its initializer.
+        while (!ps_.at_end() && !ps_.is(Tk::l_paren) && !ps_.is(Tk::l_brace)) {
+          const u32 k = ps_.is(Tk::less)                                         ? ps_.past_template_args(0)
+                        : ps_.is(Tk::kw_decltype) && ps_.kind(1) == Tk::l_paren ? ps_.past_parentheses(1)
+                                                                                 : 1;
+          for (u32 j = 0; j < std::max(k, 1u); ++j) ps_.bump();
+        }
+        skip_mem_initializer();
+        skipped = true;
+        return true;
+      }
+      named = q->first;
+      ps_.take_qualified(q->second);
+    } else if (template_id) {
       named = ps_.class_template_type();
       if (!named) {
         skip_mem_initializer();
@@ -3152,7 +3175,7 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
       type = rec.fields[field].type;
     } else {
       // [class.base.init]/2: a direct base or the constructor's class, ignoring parameters.
-      if (!template_id) named = s_.class_name(n, false, true, at, /*search_locals=*/false);
+      if (!template_id && !qualified) named = s_.class_name(n, false, true, at, /*search_locals=*/false);
       if (named && s_.types().is_class(*named)) {
         EntityId cls = s_.types().class_of(*named);
         auto base = std::ranges::find(rec.bases, cls, &sema::BaseRec::cls);
@@ -3170,9 +3193,11 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
           // [class.base.init]/2: or a virtual base, which the most derived class initializes (/7).
           type = s_.types().class_type(cls);
           field = u32(rec.fields.size() + rec.bases.size() + (virtual_base - rec.vbase_layout->virtual_bases.begin()));
-        } else if (s_.types().is_dependent(*named)) {
+        } else if (s_.types().is_dependent(*named) || (!inst_ && p_->has_dependent_base_pattern(s_.current_class))) {
           // A dependent specialization, such as `B<T>` for a base `B<T>`, is checked in an
-          // instantiation, where it names its base ([temp.dep.type]).
+          // instantiation, where it names its base ([temp.dep.type]). So is a nondependent class
+          // while the class has a dependent base: `n::B<int>` names the base `n::B<T>` of the
+          // specialization for `int`.
           type = *named;
           dependent_target = true;
         }
@@ -3180,7 +3205,8 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
         type = *named;
         dependent_target = true;
       }
-      if (const ast::TemplateParamSema* p = s_.template_param(n); named && p && p->pack) names_base_pack = true;
+      if (const ast::TemplateParamSema* p = qualified ? nullptr : s_.template_param(n); named && p && p->pack)
+        names_base_pack = true;
     }
     const bool delegates = destination == sema::ConstructorDestination::delegation;
     if (r.delegation || (delegates && had_initializer)) {
@@ -3192,7 +3218,7 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
     }
     if (!type) {
       // A class that is no direct base, such as a pack's element, is named by its type.
-      if (named && s_.types().is_class(*named)) s_.diag(at, Diag::not_direct_base, *named, ct);
+      if (named && (qualified || s_.types().is_class(*named))) s_.diag(at, Diag::not_direct_base, *named, ct);
       else s_.diag(at, Diag::no_member, n, ct);
       skip_mem_initializer();
       skipped = true;

@@ -1786,7 +1786,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   dependent, and each specialization resolves the target among its constructors, constructor
   templates included, with dependent, braced and pack-expanded arguments. Direct self-delegation
   is diagnosed in the instantiation. A mem-initializer-id may now be any simple-template-id
-  (`Base<T>(x)`), checked against the direct bases in each specialization. Constant evaluation
+  (`Base<T>(x)`), checked against the direct bases in each specialization. It may also be a
+  qualified class name (`n::L::facet(r)`, `::G(x)`, `a::B<T>(p)`), whose nested-name-specifier is
+  looked up as usual ([class.base.init]/2); while the class has a dependent base, a nondependent
+  class name (`n::B<int>` for a base `n::B<T>`) is checked in each specialization (#1760). Tests:
+  `tests/own/inherit/qualified-mem-initializer.{run,reject}.cpp`. Constant evaluation
   of delegation is #1110; delegating to an explicitly defaulted default constructor and
   diagnosing indirect cycles are #1750 and #1751.
   Tests: `tests/own/delegating-constructors/template-*` (11: 10 pass, 1 XFAIL on #1110).
