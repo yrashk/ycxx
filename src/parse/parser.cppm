@@ -8033,7 +8033,13 @@ public:
     if (!init.ok() || !(is_constexpr || usable_kind)) return;
     sema::Evaluator evaluator(*s_, questions());
     const bool scalar_record = memberwise && s_->as<ast::InitList>(init).has_value();
-    const bool aggregate = scalar_record || (s_->is_union(t) && (s_->as<ast::InitList>(init) || s_->as<ast::ValueInit>(init)));
+    // An array of scalars' braced list is evaluated element by element, as a static local's
+    // is ([dcl.init.aggr]); `evaluate` returns only what a function can. (Arrays of records:
+    // #1872.)
+    const bool scalar_array = s_->types().is_array(t) && !s_->types().is_class(s_->types().innermost_array_element(t)) &&
+                              s_->as<ast::InitList>(init);
+    const bool aggregate = scalar_record || scalar_array ||
+                           (s_->is_union(t) && (s_->as<ast::InitList>(init) || s_->as<ast::ValueInit>(init)));
     sema::Evaluated v = aggregate ? evaluator.evaluate_initializer(init, /*zero_default=*/false) : evaluator.evaluate(init);
     if (v.value) {
       if (is_constexpr && !evaluator.check_constant_destruction(t, *v.value, init.begin)) return;

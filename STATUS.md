@@ -6323,6 +6323,21 @@ the body. A non-generic lambda body uses its own evaluation context.
   specialization, a member class template, or a union template; requests above 16 bytes.
 - Tests: `tests/own/layout/class-head-alignas/class-template*.cpp` (4), and the
   `TEMPLATE_DEPENDENT` and `TEMPLATE_WEAK` cases in `tests/daemon/compatibility.py`.
+## Block-scope constexpr arrays of scalars (#1860, 2026-11-30)
+
+- A block-scope `constexpr` array of scalars, of any rank, with a braced initializer has a
+  constant initializer ([dcl.constexpr], [dcl.init.aggr]). `Parser::constant_local` evaluates the
+  list element by element (`Evaluator::evaluate_initializer`), as a static local's is. Before, it
+  went through `evaluate`, whose `{ return e; }` thunk cannot return an array, so even
+  `constexpr int a[] = {1, 2};` in a function was "cannot be evaluated yet".
+- Later constant expressions in the same function import the array with its value (`irgen`, as
+  records already were), so it can be indexed, or passed by reference or pointer, in a
+  `static_assert` or another constexpr local. This is libycxx's
+  `basic_format_parse_context::check_dynamic_spec` (`format_base.hpp:339`, `:340`) on the
+  `<iostream>` path (#776).
+- Not yet: arrays of records (#1872), which keep main's rejection.
+- Tests: `tests/own/consteval/local-constexpr-array` (3, agree with Clang and GCC).
+
 ## constexpr variables of const-default-constructible classes without an initializer (#1825, 2026-11-30)
 
 - A `constexpr` variable with no initializer whose type is const-default-constructible is
