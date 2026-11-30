@@ -2647,6 +2647,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   function parameters declared with their substituted types ([temp.deduct.general]/7).
   Argument-dependent lookup for the pattern's dependent calls is at the point of instantiation
   ([temp.dep.candidate]). An invalid type is a substitution failure.
+- Overload ranking now also forms a user-defined conversion sequence through a converting
+  constructor of the parameter's class from an argument of another class (`Y(X)`,
+  [over.best.ics]/4), so the function left after such a failure can be chosen, as in example 9
+  of [temp.deduct.general]/10.
 - Tests: `tests/own/trailing-return-decltype/` (the symbols linked with a Clang peer).
 - Not yet: a pack expansion in the operand (`decltype(h(a...))`, #1115), whose symbol has no
   written form yet; member function templates of classes, whose trailing return types are not

@@ -979,8 +979,15 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
     }
     if (constructor_conversion && !types().is_class(a.type()))
       return constructor_ics(std::span(&a, 1), to, Construction::copy).value_or(Ics{});
-    // A user-defined conversion through a conversion function ([over.best.ics]/2, /4).
-    if (constructor_conversion && select_conversion(a, to, a.begin)) return {true, Ics::user_defined, 0};
+    // A user-defined conversion through a converting constructor of the target from another
+    // class, as `Y(X)` for an `X` argument ([over.best.ics]/4, [over.match.copy]/1.1), or
+    // through a conversion function ([over.best.ics]/2, /4).
+    if (constructor_conversion) {
+      if (const auto by_constructor = constructor_ics(std::span(&a, 1), to, Construction::copy);
+          by_constructor && by_constructor->viable)
+        return *by_constructor;
+      if (select_conversion(a, to, a.begin)) return {true, Ics::user_defined, 0};
+    }
     return {};
   }
   // A glvalue of type std::nullptr_t is one after the lvalue-to-rvalue conversion ([conv.ptr]/1).
