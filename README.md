@@ -516,6 +516,10 @@ Both targets support typed constant addresses and reads within named namespace-s
 arrays of supported scalar types, including arithmetic on saved pointers just past a nested row.
 [#111](https://github.com/yrashk/ycxx/issues/111)
 
+A `constexpr` variable without an initializer is accepted when its class type is
+const-default-constructible, and its value is usable in constant expressions.
+[#1825](https://github.com/yrashk/ycxx/issues/1825)
+
 Both targets support `constexpr` constructors in class definitions and plain out-of-class
 definitions for runtime construction. Ordinary in-class constructor declarations support
 bare `explicit`. Eligible inline constructors link across separate objects on both targets.
