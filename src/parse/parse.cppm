@@ -792,10 +792,18 @@ public:
     }
     return result;
   }
+  // A friend in a non-template class of a namespace, or in a class nested in such classes
+  // ([class.friend]/6-7): its target scope is the innermost enclosing namespace.
   bool namespace_class_friend(u32 item) const {
     u32 parent = items_->items[item].parent;
-    return parent != items::none && items_->items[parent].kind == ItemKind::class_def &&
-           in_global_scope(parent) && items_->items[parent].template_depth == 0;
+    if (parent == items::none || items_->items[parent].kind != ItemKind::class_def) return false;
+    for (u32 p = parent;; p = items_->items[p].parent) {
+      if (items_->items[p].template_depth != 0) return false;
+      if (in_global_scope(p)) return true;
+      const u32 outer = items_->items[p].parent;
+      if (outer == items::none || items_->items[outer].kind != ItemKind::class_def || items_->items[outer].specialization)
+        return false;
+    }
   }
   // A friend in a class template, or a partial specialization, of a namespace ([temp.friend]).
   bool namespace_class_template_friend(u32 item) const {

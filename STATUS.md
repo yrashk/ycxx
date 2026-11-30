@@ -3540,7 +3540,9 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   so where `ordinary_binary_choice` models the conversions; elsewhere the member is tried first
   (#219). A postfix friend can be declared, and called in function notation only (#219). Access
   and deletion are checked for the selected operator. Overloaded compound assignment is not yet
-  sequenced right to left (#1275). A friend function of a nested class is not supported (#1277).
+  sequenced right to left (#1275). A friend function defined in a class nested in non-template classes binds in the innermost
+  enclosing namespace and is found by argument-dependent lookup (#1277); one in a nested class of
+  a class template waits on #1187.
 - **Friends in class templates** ([temp.friend], `templated_friend` in parse.cppm, #259): an
   unqualified friend function definition in a namespace-scope class template (or partial
   specialization) declares, for each specialization, an inline function of the namespace with
