@@ -1131,6 +1131,16 @@ public:
       if (member.is_virtual) ensure_declared(member.entity, end());
     for (const auto& base : record->bases) ensure_virtual_abi_declarations(base.cls);
   }
+  // Whether the template pattern of class `cls` has a dependent or pack-expanded base, which names
+  // its class only in a specialization ([temp.dep.type]).
+  bool has_dependent_base_pattern(EntityId cls) const {
+    const auto item = class_items_.find(std::to_underlying(cls));
+    if (item == class_items_.end()) return false;
+    const auto base = class_base_patterns_.find(item->second);
+    return base != class_base_patterns_.end() && std::ranges::any_of(base->second, [&](const ClassBasePattern& b) {
+      return b.base.is_pack_expansion != 0 || w_->types.is_dependent(b.base.type);
+    });
+  }
   std::optional<ItemId> class_definition_item(EntityId cls) const {
     const auto found = class_items_.find(std::to_underlying(cls));
     return found == class_items_.end() ? std::nullopt : std::optional(id(found->second));

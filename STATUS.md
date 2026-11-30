@@ -1786,7 +1786,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   dependent, and each specialization resolves the target among its constructors, constructor
   templates included, with dependent, braced and pack-expanded arguments. Direct self-delegation
   is diagnosed in the instantiation. A mem-initializer-id may now be any simple-template-id
-  (`Base<T>(x)`), checked against the direct bases in each specialization. Constant evaluation
+  (`Base<T>(x)`), checked against the direct bases in each specialization. It may also be a
+  qualified class name (`n::L::facet(r)`, `::G(x)`, `a::B<T>(p)`), whose nested-name-specifier is
+  looked up as usual ([class.base.init]/2); while the class has a dependent base, a nondependent
+  class name (`n::B<int>` for a base `n::B<T>`) is checked in each specialization (#1760). Tests:
+  `tests/own/inherit/qualified-mem-initializer.{run,reject}.cpp`. Constant evaluation
   of delegation is #1110; delegating to an explicitly defaulted default constructor and
   diagnosing indirect cycles are #1750 and #1751.
   Tests: `tests/own/delegating-constructors/template-*` (11: 10 pass, 1 XFAIL on #1110).
@@ -2761,7 +2765,9 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - **Template-ids** `X<args>` as types (declarations, parameters, template arguments), in
   expressions (`X<int>(…)`, `X<int>{…}`) and in nested-name-specifiers (`X<T>::f`,
   `N::X<int>`); `>>` closes two lists ([temp.names]/4). Arguments are checked and converted
-  against the parameters, with defaults from every declaration ([temp.arg], [temp.param]/12).
+  against the parameters, with defaults from every declaration reachable at the use, however the
+  name is found: unqualified, qualified, through an inline namespace or a using-declaration
+  (`Sema::with_template_defaults`; [temp.arg], [temp.param]/12, [namespace.udecl], #1721).
   `typename T::x` is its own dependent type (`TDepName`: substituted to the member type, a
   non-deduced context, mangled `N T_ 4x E`), and `T::name` is dependent in phase one
   ([temp.res.general]/5, [temp.dep.type]).

@@ -181,12 +181,13 @@ auto Program::declared_in(std::string_view name, const std::string& path, u32 it
       if (auto target = qualified_c_functions_.find({j, n.ordinal});
           target != qualified_c_functions_.end() && target->second != ns)
         continue;
-      // [dcl.meaning.general]: a qualified C++ definition binds in its target scope.
-      if (d && d->entity != EntityId::none && d->kind == ast::DeclKind::function &&
-          !(d->flags & sema::decl_flag::lang_c) &&
-          ((d->flags & sema::decl_flag::member) ||
-           namespace_path(w_->entities.rec(d->entity).scope) != ns))
-        continue;
+      // [dcl.meaning.general]: a qualified C++ definition binds in its target scope, such as
+      // the class of a static data member `O::less` (#1817) or another namespace.
+      if (d && d->entity != EntityId::none && !(d->flags & sema::decl_flag::lang_c)) {
+        const EntityId scope = w_->entities.rec(d->entity).scope;
+        const bool in_class = scope != EntityId::none && w_->entities.rec(scope).kind != sema::EntityKind::namespace_;
+        if ((d->flags & sema::decl_flag::member) || in_class || namespace_path(scope) != ns) continue;
+      }
     }
     if (bound_functions) {
       // A qualified definition can inhabit this namespace while binding its name elsewhere
