@@ -281,6 +281,7 @@ enum class Diag : std::uint32_t {
   throw_class_unsupported [[=message{Severity::error, "constructing a class exception object of type '{0:t}' is not supported yet"}]],
   incomplete_type [[=message{Severity::error, "'{0:t}' is an incomplete type"}]],
   no_member [[=message{Severity::error, "no member named '{0:n}' in '{1:t}'"}]],
+  no_conversion_member [[=message{Severity::error, "no conversion function to '{0:t}' in '{1:t}'"}]],
   // [class.derived], [class.mi]
   base_not_class [[=message{Severity::error, "a base must be a class; '{0:t}' is not one"}]],
   base_substitution [[=message{Severity::error, "substitution could not form the base type '{0:t}'"}]],

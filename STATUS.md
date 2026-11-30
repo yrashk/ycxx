@@ -6210,6 +6210,24 @@ the body. A non-generic lambda body uses its own evaluation context.
 
 
 
+## Conversion-function-ids in member access (#1770, 2026-11-30)
+
+- `Parser` reads `object.operator T` and `object->operator T`, with a conversion-type-id that can
+  be a `::`-qualified template-id, and `Sema::conversion_member` binds the member conversion
+  function whose conversion type is `T` ([class.conv.fct], [expr.ref]), looked up in the class
+  and then its bases, for the call that follows. A dependent object or type gives a dependent
+  expression, so requires-expressions check it on substitution. A missing conversion reports
+  "no conversion function to 'T' in 'X'".
+- This is `__has_string_view_conversion` (`string_view.hpp:25`, [string.view.cons]/12.5) on the
+  `<iostream>` path (#776).
+- Not yet: a conversion function template named by its specialization's type
+  ([temp.deduct.conv]), and the unqualified (`operator T()` in a member function) and qualified
+  (`X::operator T`) id-expression forms.
+- The conversion-type-id's names are looked up where the expression is, not first in the object
+  expression's class ([basic.lookup.unqual]/5). The draft example `basic.lookup.unqual-1` now
+  passes, but it only checks acceptance.
+- Tests: `tests/own/conversion-function-id` (2, agree with Clang 23 and GCC 16); the draft example
+  `basic.lookup.unqual-1` is no longer XFAIL.
 ## Out-of-class definitions of member classes of class templates (#1187, 2026-11-30)
 
 - `template <class T> class O<T>::I { … };` defines a member class that the primary template
