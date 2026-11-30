@@ -3681,7 +3681,7 @@ first; a dependent base is not searched. Redeclaring a hidden parameter's name i
   `base_path`, since `base_depth` answers 0 for a dependent type (#1793). Tests:
   `tests/own/inherit/template-nondependent-base-members.{run,reject}.cpp`.
 
-## The injected-class-name as a template-name (#1567, #1177)
+## The injected-class-name as a template-name (#1567, #1177, #1853)
 
 In a class template, a partial specialization or a specialization, the class's own name followed
 by `<` names the template, so `A<U>` is the specialization `A<U>` ([temp.local]/1). This covers
@@ -3698,6 +3698,11 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   type (without `<`) and as an unqualified template-name (`B<args>` or template template argument) in
   member declarations, member bodies, mem-initializers, nested/local classes, out-of-class member
   definitions, and qualified type lookups (`D::B`, `DT<int>::B`, `D::B(args)`) (#1590).
+- A nested class defined after the enclosing class declares a constructor still finds the
+  enclosing class's injected-class-name (`const B& s;` in `B::N`), in a class or a class template
+  (`Sema::enclosing_prefix_type`, #1853). A data member named as the class still hides it.
+  Tests: `tests/own/classes/nested-class-names-enclosing-after-constructor.run.cpp`,
+  `nested-class-enclosing-data-member-hides.reject.cpp`.
 - Open: a non-dependent other specialization (`A<long>` by value, `A<long>::f()`) in the class's
   own member bodies is still reported incomplete (#1149). A member class template's injected
   name waits for member class templates (#340). Qualified template-ids naming an inherited

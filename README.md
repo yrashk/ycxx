@@ -1202,12 +1202,13 @@ members. [#285](https://github.com/yrashk/ycxx/issues/285)
 **Nested classes.** On arm64 macOS and Linux x86-64, a class defined in an ordinary
 non-template class is a member class: defined in its class, or declared there (`class failure;`) and
 defined later, also out of class (`class O::I : public B { … };`), with members defined as
-`O::I::f`. Its members find the enclosing classes' types, static members and enumerators, and it
-can have virtual functions. Class templates and their specializations support in-class definitions
+`O::I::f`. Its members find the enclosing classes' types, static members and enumerators, and
+the enclosing class's own name, also after that class declares constructors. It can have virtual
+functions. Class templates and their specializations support in-class definitions
 of non-template member classes, and a primary class template's member class can also be defined
 outside it (`template <class T> class O<T>::I { … };`). An implicit instantiation checks the member
 definition when a use requires the member class to be complete.
-[#306](https://github.com/yrashk/ycxx/issues/306) · [#1187](https://github.com/yrashk/ycxx/issues/1187)
+[#306](https://github.com/yrashk/ycxx/issues/306) · [#1187](https://github.com/yrashk/ycxx/issues/1187) · [#1853](https://github.com/yrashk/ycxx/issues/1853)
 
 **Local classes.** A class can be defined in a function body, a lambda, or a member function of
 a class template: named or unnamed, with declarators after it, constructors, a destructor that runs
