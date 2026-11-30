@@ -2337,3 +2337,16 @@ clang = "Same as spec."
 gcc_observed = "Strict GCC 16.2.0 on x86-64 Linux accepts the tested read and write of a later array element from an earlier element's initializer."
 clang_observed = "Strict Clang 23.1.6 on x86-64 Linux and arm64 Darwin rejects both accesses because the element's lifetime has not begun."
 evidence = ["tests/own/consteval/local-scalar-array/06-read-future-element.reject.cpp", "tests/own/consteval/local-scalar-array/07-write-future-element.reject.cpp", "https://github.com/yrashk/ycxx/issues/1140"]
+
+[[divergence]]
+id = "inherited-conversion-ambiguous-base"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[class.member.lookup]/6, [expr.ref]/8, [class.mfct.non.static], [over.match.funcs.general]/4, #1891"
+prior = "Conversion functions of a class with bases were never candidates."
+spec = "Reject a contextual conversion to bool that calls one conversion function found in two non-virtual base class subobjects of the same type."
+gcc = "Same as spec while this compatibility behavior is pending."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts the conversion."
+clang_observed = "Clang 23.1.6 rejects it as an ambiguous conversion from the derived class to the base."
+evidence = ["tests/own/inherited-conversions/ambiguous-base-subobject.reject.cpp"]
