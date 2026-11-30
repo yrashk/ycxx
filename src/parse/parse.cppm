@@ -2326,6 +2326,23 @@ private:
   void bind_destructor_and_defaults(EntityId cls, sema::ClassRec& rec, Result<ast::ClassDef>& out,
                                     std::span<const DeferredNestedClass> deferred = {});
   std::optional<bool> resolve_destructor_exception(ClassCompletion& completion, EntityId cls, sema::Sema* caller, u32 at);
+  // A class completed while a subobject's destructor specification was still deferred to an
+  // enclosing class ([class.mem.general]) has an unknown implicit specification until then.
+  std::set<EntityId> pending_implicit_destructors_;
+  // A class whose virtual destructor check waits for such a specification ([except.spec]/8).
+  struct PendingVirtualCheck {
+    u32 item = items::none;            // where the check reports
+    bool deferred_exception = false;   // the class's own written specification was deferred
+  };
+  std::map<EntityId, PendingVirtualCheck> pending_virtual_destructor_checks_;
+  std::optional<bool> subobject_destructor_noexcept(const sema::ClassRec& rec, ClassCompletion* completion,
+                                                    sema::Sema* caller, u32 at);
+  std::optional<bool> recompute_implicit_destructor(EntityId cls, ClassCompletion* completion, sema::Sema* caller, u32 at);
+  void set_implicit_destructor_noexcept(sema::ClassRec& rec, bool nonthrowing);
+  bool destructor_noexcept_deferred(EntityId cls, const sema::ClassRec& rec) const;
+  // Returns false when the check must wait for a deferred specification.
+  bool check_virtual_destructor(u32 item, EntityId cls, const sema::ClassRec& rec, bool deferred_exception,
+                                std::vector<engine::Diagnostic>& diags, bool allow_wait);
   NodeId resolve_member_default(ClassCompletion& completion, EntityId function, PendingMemberDefault& pending,
                                 sema::Sema* caller, u32 at);
   void bind_member_defaults(EntityId cls, sema::ClassRec& rec, Result<ast::ClassDef>& out,
@@ -2720,8 +2737,16 @@ public:
   }
   std::optional<u32> default_instantiation_point;
   bool is_complete_at_source(EntityId c) override {
-    // The initializer is a complete-class context at its member declaration ([class.mem.general]).
-    if (initializer_source) return p_->is_complete(c, initializer_source->item, true);
+    // The initializer is a complete-class context at its member declaration, and of every
+    // enclosing class ([class.mem.general]/8).
+    if (initializer_source) {
+      if (const EntityId root = completion_root(); root != completing_class && c != completing_class) {
+        for (EntityId s = completing_class; s != EntityId::none && !p_->is_namespace(s);
+             s = p_->world().entities.rec(s).scope)
+          if (s == c) return is_complete_at_item(c);
+      }
+      return p_->is_complete(c, initializer_source->item, true);
+    }
     return is_complete_at_item(c);
   }
   bool class_layout_uncertain(EntityId c) override {
@@ -3166,6 +3191,13 @@ std::optional<NodeId> AtItem::replay_default_member(sema::Sema& caller, EntityId
   }
   replay.push_scope();
   const sema::Sema::DefaultMemberScope nested(replay, true);
+  // [class.mem.general]/8 (CWG1397): the initializer is a complete-class context of each
+  // enclosing class, so it cannot be used while one is still being defined.
+  if (!checking_default_member && arguments == p_->class_args_.end() &&
+      p_->enclosing_unpublished_class(dmi->item) != EntityId::none) {
+    replay.diag(0, Diag::default_member_initializer_before_enclosing, entity.name);
+    return NodeId::none;
+  }
 
   const sema::ClassRec* base = nullptr;
   if (!checking_default_member && required_base != EntityId::none) {
@@ -7007,6 +7039,11 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
     // failure still prevents completion and cannot supply layout or class properties.
     rec.defined = can_complete;
     const EntityId defer_to = nested_class_def(item) ? enclosing_unpublished_class(item) : EntityId::none;
+    // A nested class's default member initializer folded with its member saw only the enclosing
+    // class's earlier members ([class.mem.general]/8): each use replays it instead.
+    if (nested_class_def(item))
+      for (sema::FieldRec& field : rec.fields)
+        if (field.dmi) field.init = ConstId::none;
     if (defer_to != EntityId::none) {
       // An enclosing class is still being declared; publish this nested class's layout and
       // declarations now, and defer its complete-class checks until the enclosing class publishes.
@@ -7120,6 +7157,18 @@ void Program::bind_destructor_and_defaults(EntityId cls, sema::ClassRec& rec, Re
   for (const auto& nested_cls : deferred)
     if (auto* t = completion.target(nested_cls.cls)) finish_target(*t);
   finish_target(*completion.target(cls));
+  // Classes completed while this completion deferred a subobject's specification.
+  for (const EntityId pending : std::vector<EntityId>(pending_implicit_destructors_.begin(), pending_implicit_destructors_.end()))
+    recompute_implicit_destructor(pending, &completion, nullptr, 0);
+  for (const auto& [checked, wait] :
+       std::vector<std::pair<EntityId, PendingVirtualCheck>>(pending_virtual_destructor_checks_.begin(),
+                                                             pending_virtual_destructor_checks_.end())) {
+    const auto* checked_rec = classes_.find(checked);
+    if (!checked_rec) continue;
+    if (check_virtual_destructor(wait.item, checked, *checked_rec, wait.deferred_exception, out.diags,
+                                 completion.outer != nullptr))
+      pending_virtual_destructor_checks_.erase(checked);
+  }
   for (auto& [key, pending] : completion.defaults) *pending.slot = pending.result;
 }
 
@@ -7138,31 +7187,105 @@ std::optional<bool> Program::resolve_destructor_exception(ClassCompletion& compl
         special_member_exception_tokens_.contains(target->record->declared_destructor)) {
       bind_special_member_exception(target->cls, *target->record, *target->out, target->record->declared_destructor);
     } else if (!target->record->destructor_noexcept) {
-      // An implicit or non-annotated destructor whose subobject was a deferred nested class
-      // with a deferred destructor exception specification: resolve subobjects and recompute.
-      const auto decl = destructor_declarations_.find(target->cls);
-      const bool has_written_spec = decl != destructor_declarations_.end() && decl->second.nonthrowing.has_value();
-      if (!has_written_spec) {
-        std::optional<bool> implicit_noexcept = true;
-        auto check_subobject = [&](QualType t) {
-          const QualType elem = w_->types.innermost_array_element(t);
-          if (!w_->types.is_class(elem)) return;
-          const EntityId sub = w_->types.class_of(elem);
-          std::optional<bool> sub_noexcept;
-          if (completion.target(sub)) sub_noexcept = resolve_destructor_exception(completion, sub, caller, at);
-          else if (const auto* r = classes_.find(sub)) sub_noexcept = r->destructor_noexcept;
-          if (sub_noexcept == false) implicit_noexcept = false;
-          else if (!sub_noexcept && implicit_noexcept != false) implicit_noexcept.reset();
-        };
-        for (const auto& base : target->record->bases) check_subobject(w_->types.class_type(base.cls));
-        for (const auto& field : target->record->fields) check_subobject(field.type);
-        target->record->destructor_noexcept = implicit_noexcept;
-        if (decl != destructor_declarations_.end()) decl->second.implicit_nonthrowing = implicit_noexcept;
+      // An implicit or non-annotated destructor whose subobject's specification was deferred to
+      // this completion: resolve the subobjects and recompute.
+      const auto decl = target->record->declared_destructor == EntityId::none
+                            ? destructor_declarations_.end()
+                            : destructor_declarations_.find(target->record->declared_destructor);
+      if (decl == destructor_declarations_.end() || !decl->second.nonthrowing) {
+        pending_implicit_destructors_.erase(cls);
+        if (const auto value = subobject_destructor_noexcept(*target->record, &completion, caller, at))
+          set_implicit_destructor_noexcept(*target->record, *value);
       }
     }
     target->destructor = ReplayState::finished;
   }
   return target->record->destructor_noexcept;
+}
+
+// [except.spec]: the implicit destructor's specification from its subobjects' destructors.
+std::optional<bool> Program::subobject_destructor_noexcept(const sema::ClassRec& rec, ClassCompletion* completion,
+                                                           sema::Sema* caller, u32 at) {
+  std::optional<bool> result = true;
+  auto check_subobject = [&](QualType t) {
+    const QualType elem = w_->types.innermost_array_element(t);
+    if (!w_->types.is_class(elem)) return;
+    const EntityId sub = w_->types.class_of(elem);
+    std::optional<bool> sub_noexcept;
+    if (completion && completion->target(sub)) sub_noexcept = resolve_destructor_exception(*completion, sub, caller, at);
+    else if (pending_implicit_destructors_.contains(sub)) sub_noexcept = recompute_implicit_destructor(sub, completion, caller, at);
+    else if (const auto* r = classes_.find(sub)) sub_noexcept = r->destructor_noexcept;
+    if (sub_noexcept == false) result = false;
+    else if (!sub_noexcept && result != false) result.reset();
+  };
+  for (const auto& base : rec.bases) check_subobject(w_->types.class_type(base.cls));
+  for (const auto& field : rec.fields) check_subobject(field.type);
+  return result;
+}
+
+std::optional<bool> Program::recompute_implicit_destructor(EntityId cls, ClassCompletion* completion,
+                                                           sema::Sema* caller, u32 at) {
+  auto* rec = classes_.find_mut(cls);
+  if (!rec) return std::nullopt;
+  if (!pending_implicit_destructors_.erase(cls)) return rec->destructor_noexcept;
+  if (const auto value = subobject_destructor_noexcept(*rec, completion, caller, at)) {
+    set_implicit_destructor_noexcept(*rec, *value);
+    return value;
+  }
+  pending_implicit_destructors_.insert(cls);  // a still-open enclosing class defers a subobject's
+  return std::nullopt;
+}
+
+void Program::set_implicit_destructor_noexcept(sema::ClassRec& rec, bool nonthrowing) {
+  rec.destructor_noexcept = nonthrowing;
+  if (rec.declared_destructor == EntityId::none) return;
+  const auto decl = destructor_declarations_.find(rec.declared_destructor);
+  if (decl == destructor_declarations_.end()) return;
+  decl->second.implicit_nonthrowing = nonthrowing;
+  if (nonthrowing) return;
+  // A destructor defaulted without a written specification takes the implicit one's.
+  if (auto d = member_declaration(rec.declared_destructor); d && !d->has_written_noexcept) {
+    const auto f = w_->types.rec(d->type);
+    d->type = w_->types.function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, false);
+    special_member_exception_types_[rec.declared_destructor] = d->type;
+    if (auto dd = defaulted_destructors_.find(rec.declared_destructor); dd != defaulted_destructors_.end())
+      dd->second.decl.type = d->type;
+  }
+}
+
+bool Program::destructor_noexcept_deferred(EntityId cls, const sema::ClassRec& rec) const {
+  return !rec.destructor_noexcept &&
+         (pending_implicit_destructors_.contains(cls) ||
+          (rec.declared_destructor != EntityId::none && special_member_exception_tokens_.contains(rec.declared_destructor)));
+}
+
+// Checked against each base with a virtual destructor ([class.virtual], [except.spec]/8).
+bool Program::check_virtual_destructor(u32 item, EntityId cls, const sema::ClassRec& rec, bool deferred_exception,
+                                       std::vector<engine::Diagnostic>& diags, bool allow_wait) {
+  const auto declaration = rec.declared_destructor == EntityId::none
+                               ? destructor_declarations_.end()
+                               : destructor_declarations_.find(rec.declared_destructor);
+  for (const sema::BaseRec& edge : rec.bases) {
+    const sema::ClassRec* base = classes_.find(edge.cls);
+    if (!base || !base->virtual_destructor) continue;
+    const bool unusable = !rec.destructor_usable || !base->destructor_usable;
+    const bool unknown = !base->destructor_noexcept || (!deferred_exception && !rec.destructor_noexcept);
+    // A class completed early inside an enclosing class waits for that class's completion.
+    if (!unusable && unknown && allow_wait &&
+        (destructor_noexcept_deferred(edge.cls, *base) || (!deferred_exception && destructor_noexcept_deferred(cls, rec))))
+      return false;
+    if (unusable || unknown || (!deferred_exception && *base->destructor_noexcept && !*rec.destructor_noexcept)) {
+      auto at = engine::Loc{std::to_underlying(id(item)), 0};
+      if (declaration != destructor_declarations_.end())
+        if (const auto member = member_decl(rec.declared_destructor))
+          at = {std::to_underlying(member->item), declaration->second.at};
+      const auto diag = unusable ? Diag::virtual_unusable_destructor
+                      : unknown ? Diag::virtual_destructor_noexcept : Diag::virtual_override_noexcept;
+      diags.push_back({at, sema::diag_id(diag), {}});
+      break;
+    }
+  }
+  return true;
 }
 
 void Program::bind_special_member_exception(EntityId cls, sema::ClassRec& rec, Result<ast::ClassDef>& out, EntityId entity) {
@@ -8480,23 +8603,15 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     rec.destructor_noexcept = declaration != destructor_declarations_.end() && declaration->second.nonthrowing
                                 ? declaration->second.nonthrowing : implicit_noexcept;
   if (declaration != destructor_declarations_.end()) declaration->second.implicit_nonthrowing = implicit_noexcept;
-  // Checked against each base with a virtual destructor ([class.virtual], [except.spec]/8).
-  for (const sema::BaseRec& edge : rec.bases) {
-    const sema::ClassRec* base = classes_.find(edge.cls);
-    if (!base || !base->virtual_destructor || !class_diags || types.is_dependent(ct)) continue;
-    const bool unusable = !rec.destructor_usable || !base->destructor_usable;
-    const bool unknown = !base->destructor_noexcept || (!deferred_dtor_exception && !rec.destructor_noexcept);
-    if (unusable || unknown || (!deferred_dtor_exception && *base->destructor_noexcept && !*rec.destructor_noexcept)) {
-      auto at = engine::Loc{std::to_underlying(id(item)), 0};
-      if (declaration != destructor_declarations_.end())
-        if (const auto member = member_decl(user_dtor->entity))
-          at = {std::to_underlying(member->item), declaration->second.at};
-      const auto diag = unusable ? Diag::virtual_unusable_destructor
-                      : unknown ? Diag::virtual_destructor_noexcept : Diag::virtual_override_noexcept;
-      class_diags->push_back({at, sema::diag_id(diag), {}});
-      break;
-    }
-  }
+  // A subobject's specification is still deferred to an enclosing class: recompute it then.
+  if (!deferred_dtor_exception && !rec.destructor_noexcept && !rec.closure && !types.is_dependent(ct))
+    pending_implicit_destructors_.insert(cls);
+  else
+    pending_implicit_destructors_.erase(cls);
+  pending_virtual_destructor_checks_.erase(cls);
+  if (class_diags && !types.is_dependent(ct) &&
+      !check_virtual_destructor(item, cls, rec, deferred_dtor_exception, *class_diags, true))
+    pending_virtual_destructor_checks_[cls] = {item, deferred_dtor_exception};
   // [class.copy.ctor]/6: either user-declared move operation deletes the otherwise implicit copy.
   const bool deletes_implicit_copy = user_move || user_move_assignment;
   const bool implicit_copy = !user_copy && !deletes_implicit_copy;

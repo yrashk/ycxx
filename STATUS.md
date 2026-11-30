@@ -5410,8 +5410,12 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   replays count toward the instantiation limit ([temp.inst]/16). Nested classes' complete-class
   contexts (defaults, exception specifications, default member initializers) see all enclosing
   classes complete, deferring completion of nested classes demanded during an enclosing class's
-  member declarations until the outermost enclosing class publishes (#1602).
-- Not yet: lambdas in deferred member defaults (#338); defaults added by an out-of-class
+  member declarations until the outermost enclosing class publishes (#1602). A class completed
+  meanwhile takes its implicit destructor's specification once the deferred one is known, and
+  a nested default member initializer used before the enclosing class is complete is rejected
+  (CWG1397).
+- Not yet: lambdas in deferred member defaults (#338); a class template's destructor
+  specification naming a later member (#1268); defaults added by an out-of-class
   or qualified definition (#354); defaults added after a using-declaration (#362, the oracles disagree).
 - Tests: `tests/own/default-args/` (spec-only, with XFAILs for #354, #357 and #102), including
   `class-template-*` and `function-template-*` for #356.
