@@ -3315,6 +3315,13 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
                       std::ranges::any_of(inner.captures, [&](const Capture& c) { return c.ctx == ctx && c.key == key; });
     if (!capturable && owner.outer_values[key] && !types().is_reference(l.type) && types().is_scalar(l.type))
       return literal(Types::unqualified(l.type), *owner.outer_values[key], ValueCategory::prvalue, begin, end);
+    // In a template's definition such a constant may have a value-dependent initializer (or a
+    // dependent type): its value is known only in each instantiation, which folds it as above.
+    if (!capturable && in_pattern() && (l.flags & local_flag::value_dependent) && !types().is_reference(l.type) &&
+        (types().is_scalar(l.type) || types().is_dependent(l.type))) {
+      if (types().is_dependent(l.type)) return dependent_node({}, begin, end);
+      return dependent_node({}, begin, end, Types::unqualified(l.type));
+    }
   }
   std::optional<u32> field;
   for (u32 j = ctx; j < lambdas_.size(); ++j) {

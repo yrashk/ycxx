@@ -5110,7 +5110,8 @@ checked against Clang 23 and GCC 16 probes).
   parsed inside the enclosing part with its own locals; a name that resolves to an enclosing
   function's local or an init-capture is captured by every lambda between, by copy or by
   reference, explicitly or by the capture-default, outermost first; a constant usable in
-  constant expressions is its value, not a capture. `this` and `*this`, init-captures, `mutable`,
+  constant expressions is its value, not a capture; in a template's definition, one whose
+  initializer is value-dependent stays dependent until each instantiation folds it (#1826). `this` and `*this`, init-captures, `mutable`,
   trailing return types and deduced return types (step 1). Captures are `Member`s of `This` in
   the body, and the lambda-expression is a `Lambda` node of `MemberInit`s. `BodySema::closures`
   keeps each `ClosureDef`.
