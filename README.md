@@ -663,6 +663,9 @@ completed class to resolve scalar defaults.
 [#818](https://github.com/yrashk/ycxx/issues/818)
 Function templates also use the completed-class defaults when initializing eligible ordinary
 scalar aggregate types. [#846](https://github.com/yrashk/ycxx/issues/846)
+Constant aggregates with base classes, such as `inline constexpr` function objects deriving
+from their callable (libycxx's ranges algorithm objects), have their bases and members in
+static storage. [#1874](https://github.com/yrashk/ycxx/issues/1874)
 
 Automatic declarations such as `Point p(3, 4);` can initialize flat aggregates with public
 arithmetic fields. Supplied expressions initialize the fields in declaration order. Omitted
