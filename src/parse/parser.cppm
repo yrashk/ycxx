@@ -105,6 +105,9 @@ struct Declarator {
   bool has_noexcept = false;
   std::optional<Ex> noexcept_condition;
   std::optional<std::pair<u32, u32>> noexcept_tokens;
+  // The tokens of a trailing return type ([dcl.fct]/2), read again for each specialization of a
+  // function template whose return type substitution cannot form (#1884).
+  std::optional<std::pair<u32, u32>> trailing_tokens;
   // `T x[] = {…}`: the outermost array bound is left to the initializer ([dcl.array]/8); `type`
   // is then the element type.
   bool unknown_bound = false;
@@ -576,13 +579,24 @@ public:
     bump();
     int saved = std::exchange(angle_, 0);
     const u32 enclosing_decltype = std::exchange(s_->decltype_unevaluated, ++s_->unevaluated);
+    const bool writing = std::exchange(writing_constraint_atom_, writing_constraint_atom_ || writing_trailing_return_);
     Ex e = expression();
+    const ConstId written_operand = writing_trailing_return_ && e.ok() ? written_atom(e) : ConstId::none;
+    writing_constraint_atom_ = writing;
     s_->decltype_unevaluated = enclosing_decltype;
     --s_->unevaluated;
     angle_ = saved;
     bool closed = expect(Tk::r_paren);
     if (!e.ok() || !closed) return std::nullopt;
     const bool parenthesized = s_->is_parenthesized(e);
+    // A dependent operand with no type yet, in a template's trailing return type: the type keeps
+    // the operand as written, the specialization's symbol's `DT <expression> E`, and each
+    // specialization reads the type again ([temp.deduct.general]/7, #1884).
+    if (written_operand != ConstId::none && s_->dependent(e) && s_->types().is(e.type(), Builtin::dependent) &&
+        !s_->ins().values.is<ast::VDepFnParam>(written_operand)) {
+      ++deferred_argument_checks_;
+      return s_->types().decltype_of_value(written_operand);
+    }
     if (!written_function_parameters_.empty()) {
       const auto reference = written_atom(e);
       if (s_->ins().values.is<ast::VDepFnParam>(reference)) {
@@ -1230,6 +1244,7 @@ public:
     // A value-dependent bound ([temp.dep.constexpr]), kept for the type's pattern.
     std::optional<sema::ConstId> dependent_bound;
     std::optional<QualType> trailing;  // `-> T`: the trailing return type ([dcl.fct]/2)
+    std::optional<std::pair<u32, u32>> trailing_tokens;  // its tokens
     std::optional<u32> explicit_object_at;  // its first parameter's `this` ([dcl.fct]/6)
   };
   struct Level {
@@ -1328,6 +1343,7 @@ public:
       d.has_noexcept = fn->has_noexcept;
       d.noexcept_condition = fn->noexcept_condition;
       d.noexcept_tokens = fn->noexcept_tokens;
+      d.trailing_tokens = fn->trailing_tokens;
       d.explicit_object_at = fn->explicit_object_at;
     } else {
       d.ref_at = d.name_at;
@@ -1920,8 +1936,16 @@ public:
         // ([basic.scope.param]). Bind the adjusted types from the parameter list.
         if (is(Tk::kw_noexcept) || is(Tk::arrow)) {
           s_->push_scope();
-          for (const Param& p : suffix.params)
-            if (p.name != s_->no_name()) s_->declare_local(p.name, p.type, sema::local_flag::parameter, p.at, false);
+          // In a template's trailing return type, a dependent `decltype` operand is kept as
+          // written for the specialization's symbol, its parameters by position (#1884).
+          std::map<u32, ast::VDepFnParam> written_parameters;
+          for (std::size_t i = 0; i < suffix.params.size(); ++i) {
+            const Param& p = suffix.params[i];
+            if (p.name == s_->no_name()) continue;
+            const auto local = s_->declare_local(p.name, p.type, sema::local_flag::parameter, p.at, false);
+            if (s_->types().kind(p.type) != sema::TypeKind::pack_expansion)
+              written_parameters.emplace(local, ast::VDepFnParam{0, u16(i), u8(ast::cv_of(p.type))});
+          }
           // A qualified name redeclares a function whose own declaration has the specification
           // replayed; its condition is compared with that declaration's (`define_member`).
           suffix.deferred_exception = defer_exception && l.named && !l.qualified && l.suffixes.size() == 1;
@@ -1929,7 +1953,15 @@ public:
           const bool has_trailing = accept(Tk::arrow);
           if (has_trailing) {
             TypeAliasCheckScope aliases{*this, l.named && s_->templated(), /*type_default=*/false};
+            const u32 trailing_begin = index();
+            const bool written = l.named && s_->templated() && !s_->instantiating();
+            auto saved_parameters = std::exchange(written_function_parameters_,
+                                                  written ? std::move(written_parameters) : std::map<u32, ast::VDepFnParam>{});
+            const bool saved_writing = std::exchange(writing_trailing_return_, written);
             suffix.trailing = type_id(/*placeholder_ok=*/true);
+            writing_trailing_return_ = saved_writing;
+            written_function_parameters_ = std::move(saved_parameters);
+            suffix.trailing_tokens = std::pair(trailing_begin, index());
             if (suffix.trailing)
               suffix.trailing = retain_type_alias_checks(*suffix.trailing, aliases.checks, aliases.type_default);
           }
@@ -4325,13 +4357,15 @@ public:
                              std::span<const ast::TemplateArg> args = {}) {
     if (!writing_constraint_atom_ || !result.ok()) return;
     EntityId resolved = EntityId::none;
-    if (!template_id) {
+    // A trailing return type's dependent call names its callee as written: overload resolution
+    // waits for the specialization (`cl 1h fp_ E`, Itanium C++ ABI §5.1.6; #1884).
+    if (!template_id && !writing_trailing_return_) {
       if (const auto direct = s_->as<ast::DeclRef>(result); direct && s_->types().is_function(result.type())) {
         resolved = direct->entity;
       } else if (const auto overload = s_->address_set(result)) {
         if (overload->decls->size() == 1 && !(overload->decls->front().flags & sema::decl_flag::template_))
           resolved = overload->decls->front().entity;
-      } else {
+      } else if (!s_->as<ast::DepName>(result)) {  // a name only argument-dependent lookup finds
         return;
       }
     }
@@ -4452,6 +4486,7 @@ public:
   }
 
   bool writing_constraint_atom_ = false;
+  bool writing_trailing_return_ = false;  // a function template's trailing return type (#1884)
   bool defer_member_constraint_layout = false;
   bool normalizing_constraint_atom_ = false;
   bool writing_pack_index_ = false;

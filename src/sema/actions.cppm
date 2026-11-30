@@ -239,6 +239,14 @@ public:
   virtual std::optional<QualType> replay_member_exception(Sema&, const ast::DeclSema&, EntityId, QualType type) {
     return type;
   }
+  // The type `type` of a specialization of function template `tmpl` with `args`, whose trailing
+  // return type substitution left dependent: that return type read again with the arguments
+  // ([temp.deduct.general]/7, #1884). `type` when there are no tokens to read; none on a
+  // substitution failure.
+  virtual std::optional<QualType> replay_trailing_return(Sema&, const ast::DeclSema&, std::span<const TemplateArg>,
+                                                         QualType type) {
+    return type;
+  }
   // Whether function (or function template) `f` has a noexcept condition kept for its
   // specializations' replays.
   virtual bool deferred_exception(EntityId) { return false; }

@@ -950,7 +950,10 @@ written default member initializer are value-initialized.
   namespace-scope alias templates.
   [#1243](https://github.com/yrashk/ycxx/issues/1243)
 - placeholder types: `auto` and `decltype(auto)` variables (`const auto&`, `auto*`, `auto&&`),
-  deduced and trailing return types, in templates too. Ordinary block variables with an
+  deduced and trailing return types, in templates too. A function template's trailing
+  `decltype` can name a dependent call, member call or operator, found by argument-dependent
+  lookup where it is instantiated, with Clang's and GCC's names
+  ([#1884](https://github.com/yrashk/ycxx/issues/1884)). Ordinary block variables with an
   `= expression` initializer can use `Concept auto` with a prior unqualified type concept.
   Abbreviated function templates (`int f(auto x)`, `Concept auto`, `auto... xs`) at namespace
   scope and as member functions, also of class templates, with Clang's and GCC's names.

@@ -405,10 +405,18 @@ class Mangler {
         // `decltype(X)` of a placeholder parameter bound to an expression: `DT <expression> E`, a
         // substitution candidate (§5.1.5.8).
         if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
-        auto e = expression(in_.types.get<ast::TDecltype>(in_.types.canon(bare)).value);
+        const ast::ConstId value = in_.types.get<ast::TDecltype>(in_.types.canon(bare)).value;
+        // A function template's trailing `decltype` as written (#1884): `Dt` for a member access,
+        // `DT` otherwise, and the function's parameters as `fp`, as Clang and GCC both write it.
+        const bool written = in_.values.is<ast::VWrittenOperator>(value) || in_.values.is<ast::VWrittenMember>(value) ||
+                             in_.values.is<ast::VWrittenCallee>(value);
+        const bool saved_written = std::exchange(written_decltype_, written);
+        auto e = expression(value);
+        written_decltype_ = saved_written;
         if (!e) return e;
-        // GCC writes the id-expression form `Dt` (DECISIONS §1.7).
-        inner = (compatibility_ == ast::Compatibility::gcc ? "Dt" : "DT") + *e + "E";
+        // Otherwise GCC writes the id-expression form `Dt` (DECISIONS §1.7).
+        const bool id_form = written ? in_.values.is<ast::VWrittenMember>(value) : compatibility_ == ast::Compatibility::gcc;
+        inner = (id_form ? "Dt" : "DT") + *e + "E";
         candidates_.push_back(full_key(bare));
       } else if (in_.types.is<ast::TPackExpansion>(in_.types.canon(bare))) {
         // A pack expansion `Dp <type>`, a substitution candidate (§5.1.5).
@@ -1260,7 +1268,8 @@ class Mangler {
       return requires_parameter(in_.values.get<ast::VRequiresParameter>(v));
     if (in_.values.is<ast::VDepFnParam>(v)) {
       const auto parameter = in_.values.get<ast::VDepFnParam>(v);
-      const ast::u64 level = requires_depth_ + parameter.depth + (compatibility_ == ast::Compatibility::gcc);
+      const ast::u64 level =
+          requires_depth_ + parameter.depth + (compatibility_ == ast::Compatibility::gcc && !written_decltype_);
       return parameter_encoding(level, parameter.index, ast::Cv(parameter.cv));
     }
     if (in_.values.is<ast::VDepSizeofPack>(v)) {
@@ -1910,6 +1919,7 @@ class Mangler {
   ast::Compatibility compatibility_;
   const ast::Target& target_;
   ast::u32 requires_depth_ = 0;
+  bool written_decltype_ = false;  // in a function template's written trailing `decltype` (#1884)
   bool template_head_constraint_ = false;
   std::vector<std::uint64_t> candidates_;  // in order of completion
 };

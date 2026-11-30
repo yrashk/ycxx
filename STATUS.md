@@ -2632,6 +2632,26 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   none, one or several elements, which hides an enclosing function's pack of the same name
   ([expr.prim.req.general]/2, [temp.variadic]/8). libycxx's `__construct_at_ok` uses it.
 
+## Trailing return types of dependent calls (#1884)
+
+- A function template's trailing `decltype` can name a dependent call, member call, member access
+  or operator: `auto f(T t) -> decltype(g(t))`, `-> decltype(t.m())`, `-> decltype(*p)`. The
+  template's return type keeps the operand as written (`Parser::writing_trailing_return_`, the
+  constraint writer with the function's parameters as `VDepFnParam`s), so the specialization's
+  symbol is `DT <expression> E`, or `Dt` for a member access, with the callee unresolved and the
+  parameters `fp_`, as Clang and GCC both write it in every mode
+  (`trailing_decltype_symbols` in `tests/daemon/compatibility.py`).
+- Forming a specialization's type reads the trailing return type's tokens again when
+  substitution leaves it dependent (`Templates::trailing_return`,
+  `AtItem::replay_trailing_return`): in the template's scope, with its parameters bound and the
+  function parameters declared with their substituted types ([temp.deduct.general]/7).
+  Argument-dependent lookup for the pattern's dependent calls is at the point of instantiation
+  ([temp.dep.candidate]). An invalid type is a substitution failure.
+- Tests: `tests/own/trailing-return-decltype/` (the symbols linked with a Clang peer).
+- Not yet: a pack expansion in the operand (`decltype(h(a...))`, #1115), whose symbol has no
+  written form yet; member function templates of classes, whose trailing return types are not
+  recorded for replay.
+
 ## Operators on value-dependent operands in signatures (#1748)
 
 - A function template's signature can hold a template argument that applies a built-in or
