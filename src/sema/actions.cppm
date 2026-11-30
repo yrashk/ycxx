@@ -2558,8 +2558,8 @@ public:
 
   // [dcl.init.string]/1: the code units, terminating null included, of string literal `e` when it
   // can initialize an array of `elem`: an ordinary literal one of char, signed char or unsigned
-  // char, a UTF-8 literal one of char8_t, char or unsigned char, and UTF-16 and UTF-32 literals
-  // arrays of their respective element types.
+  // char, a UTF-8 literal one of char8_t, char or unsigned char, and UTF-16, UTF-32 and wide
+  // literals arrays of their respective element types.
   std::optional<std::vector<u32>> string_units(QualType elem, Ex e) {
     if (!e.ok() || !types().is_array(e.type())) return std::nullopt;
     auto lit = as<ast::Literal>(e);
@@ -6086,10 +6086,6 @@ public:
 
   // [lex.string]: an lvalue array of const code units, including the terminating null.
   Ex string_literal(const lex::Literal& l, u32 begin, u32 end) {
-    if (l.encoding == lex::Encoding::wide) {
-      diag(begin, Diag::not_supported, lex::Tk::string_lit);
-      return {NodeId::none, begin, end};
-    }
     return string_lvalue(literal_character_type(l.encoding), l.units, begin, end);
   }
 
