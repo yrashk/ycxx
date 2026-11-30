@@ -803,8 +803,14 @@ auto Sema::bit_cast_representation(QualType type, u64 size) -> bool {
     const auto bytes = w_->target[*builtin].size;
     return bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8 ? bytes : 0;
   };
+  // A binary32 or binary64 object is the bits of the unsigned integer of its width.
+  const auto float_size = [&](QualType t) -> u64 {
+    const auto builtin = types().builtin_of(t);
+    if (!builtin || !ast::is_floating(*builtin) || !ast::computes(ast::float_format(ins(), w_->target, t))) return 0;
+    return w_->target[*builtin].size;
+  };
   if (!w_->target.little_endian_unsigned_integers || Types::is_volatile(types().canonical(type))) return false;
-  if (!types().is_class(type)) return size != 0 && unsigned_size(type) == size;
+  if (!types().is_class(type)) return size != 0 && (unsigned_size(type) == size || float_size(type) == size);
   const EntityId cls = types().class_of(type);
   const ClassRec* record = class_rec(cls);
   if (!record || record->union_ || record->polymorphic || !record->bases.empty() ||
@@ -987,6 +993,16 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow, bool ig
       direct.push_back(b.virtual_ ? std::int32_t(std::ranges::find(v->virtual_bases, b.cls) - v->virtual_bases.begin()) : -1);
     layout = ast::virtual_base_record_layout(bases, v->nonvirtual, virtuals, direct, places, std::to_underlying(ce),
                                              v->vptr ? &w_->target : nullptr, c.explicit_alignment, limit);
+  } else if (c.dynamic && c.dynamic->primary_base && c.dynamic->primary != 0) {
+    // Itanium §2.4: the primary base first, at offset zero, then the others in declaration order.
+    std::vector<u32> order;
+    order.reserve(c.bases.size());
+    order.push_back(c.dynamic->primary);
+    for (u32 i = 0; i < c.bases.size(); ++i)
+      if (i != c.dynamic->primary) order.push_back(i);
+    const std::vector<std::int32_t> direct(c.bases.size(), -1);
+    layout = ast::virtual_base_record_layout(bases, order, {}, direct, places, std::to_underlying(ce), nullptr,
+                                             c.explicit_alignment, limit);
   } else {
     layout = ast::record_layout(bases, places, c.union_, c.pod, std::to_underlying(ce), root, c.explicit_alignment, limit);
   }

@@ -53,7 +53,7 @@ bool record_layout_attribute(const pp::Region& region, const items::Item& item, 
   if (item.kind != ItemKind::class_def && item.kind != ItemKind::enum_def)
     return layout_attribute(region, item.begin, item.end, affecting_layout, applied, {}, applied_overlap);
   return layout_attribute(region, item.begin, item.brace_begin, affecting_layout, applied) ||
-         layout_attribute(region, item.brace_end, item.end, leading_affecting_layout);
+         layout_attribute(region, item.brace_end, item.end, leading_affecting_layout, applied);
 }
 
 bool member_has_overlap(const ast::Interners& in, const ast::DeclSema& declaration) {
@@ -792,10 +792,20 @@ public:
     }
     return result;
   }
+  // A friend in a non-template class of a namespace, or in a named class nested in such classes
+  // ([class.friend]/6-7): its target scope is the innermost enclosing namespace. An unnamed
+  // nested class is analysed as part of its enclosing member declaration, so it is not one.
   bool namespace_class_friend(u32 item) const {
     u32 parent = items_->items[item].parent;
-    return parent != items::none && items_->items[parent].kind == ItemKind::class_def &&
-           in_global_scope(parent) && items_->items[parent].template_depth == 0;
+    if (parent == items::none || items_->items[parent].kind != ItemKind::class_def) return false;
+    for (u32 p = parent;; p = items_->items[p].parent) {
+      if (items_->items[p].template_depth != 0) return false;
+      if (in_global_scope(p)) return true;
+      if (!named_nested_class(p)) return false;
+      const u32 outer = items_->items[p].parent;
+      if (outer == items::none || items_->items[outer].kind != ItemKind::class_def || items_->items[outer].specialization)
+        return false;
+    }
   }
   // A friend in a class template, or a partial specialization, of a namespace ([temp.friend]).
   bool namespace_class_template_friend(u32 item) const {
@@ -1059,6 +1069,8 @@ public:
     u32 parent = items_->items[item].parent;
     if (parent != items::none && items_->items[parent].kind == ItemKind::class_def && items_->items[parent].template_depth > 0) {
       const ast::ItemSema& ps = item_sema(parent).value;
+      if (const auto member_class = member_class_heads_.find(parent); member_class != member_class_heads_.end())
+        return {member_class->second};
       if (w_->ins.seqs.size(ps.decls) > 0) {
         ast::DeclSema h = w_->ins.seqs.at(ps.decls, 0);
         if (h.flags & sema::decl_flag::template_) r.push_back(w_->ins.seqs.elements(h.template_params));
@@ -1080,6 +1092,15 @@ public:
       path = path.empty() ? name : name + "::" + path;
     }
     return path;
+  }
+  // Whether item `j` is a member of a class, or a class enclosing it, whose own item is being
+  // analysed: analysing `j` would ask for that item again (its class entity or template heads).
+  // Its analysis reads the member when it needs it.
+  bool in_running_class(u32 j) const {
+    for (u32 p = items_->items[j].parent; p != items::none && items_->items[p].kind == ItemKind::class_def;
+         p = items_->items[p].parent)
+      if (std::ranges::contains(running_, p)) return true;
+    return false;
   }
   // Whether an earlier member of a class that contains item `j` is being analysed: `j`, a friend
   // declaration or a nested class's member, is read once that member is, with its class.
@@ -1103,11 +1124,29 @@ public:
     // namespace enclosing it; a C function may be declared in any ([dcl.link]).
     const std::string path = r.lang == LangLinkage::c ? "*" : enclosing_namespace_path(r.scope);
     ask(Probe::declares, name, path);
+    // A member of a class is declared in its class's definition, or by a qualified declaration at
+    // namespace scope, never by a member of another class ([class.mem.general]). Reading another
+    // class's members would analyse that class out of order (#1835).
+    const auto owner = class_items_.find(std::to_underlying(r.scope));
+    const auto other_class = [&](u32 j) {
+      return owner != class_items_.end() && outer_class(j) != items::none &&
+             !(j > owner->second && j <= last_member(owner->second));
+    };
     for (auto [j, k] : named(name)) {
       if (j > point) break;
-      if (j < scanned || std::ranges::contains(running_, j)) continue;
+      if (j < scanned || std::ranges::contains(running_, j) || other_class(j)) continue;
       // An item is read only where it can declare `e`, so a group depends on no other (#947).
-      if (Program::passes(*ix_, Probe::declares, path, j, k) && !after_running_member(j)) settle(j);
+      if (Program::passes(*ix_, Probe::declares, path, j, k) && !after_running_member(j) && !in_running_class(j)) {
+        // An unnamed class nested in a class is analysed with its enclosing member declaration
+        // (`unnamed_nested_class_member`), which reads its members: that comes first.
+        u32 unnamed = items::none;
+        for (u32 p = items_->items[j].parent; p != items::none && nested_class_def(p) &&
+                                              items_->items[p].unnamed_type_ordinal != items::none;
+             p = items_->items[p].parent)
+          unnamed = p;
+        if (unnamed != items::none) item_sema(unnamed);
+        settle(j);
+      }
     }
     scanned = std::max(scanned, point + 1);
   }
@@ -1739,6 +1778,8 @@ public:
   std::map<EntityId, std::size_t> dynamic_synthesized_;  // synthesized constructors by entity: their `synth_` index
   // A complete class's size, as sema lays it out (`sizeof`).
   std::optional<u64> class_size(EntityId cls);
+  // Its direct bases' offsets, in declaration order (`ast::record_layout`).
+  std::optional<std::vector<u64>> base_offsets(EntityId cls);
   // The implicitly defined default constructor's body ([class.default.ctor]/4).
   ast::BodySema implicit_default_constructor_body(const Synthesized& s);
   // `instantiate_class(spec)` ([temp.inst]/2, §B6.2): the class record of a class template
@@ -1746,6 +1787,18 @@ public:
   // published; none when the template has no definition before `item`, or for a dependent one.
   const sema::ClassRec* instantiate_class(EntityId spec, u32 point);
   const sema::ClassRec* instantiate_member_class(EntityId cls, u32 point);
+  // The item defining member class `cls` of a class template specialization outside the class
+  // template, through its primary's current instantiation ([temp.mem.class]), if one precedes `point`.
+  std::optional<u32> out_of_class_member_class(EntityId cls, u32 point);
+  // Whether `c` is the current instantiation of a class template's primary definition ([temp.dep.type]/1).
+  bool primary_current_instantiation(EntityId c) const {
+    const sema::EntityRec& r = w_->entities.rec(c);
+    if (r.kind != sema::EntityKind::class_ || r.templ == EntityId::none) return false;
+    const auto t = class_templates_.find(std::to_underlying(r.templ));
+    if (t == class_templates_.end()) return false;
+    const auto e = class_entities_.find(t->second);
+    return e != class_entities_.end() && e->second == c;
+  }
   const sema::ClassRec* replay_class(EntityId spec, u32 item, u32 point,
                                      std::span<const ast::TemplateParamSema> params, const sema::Bindings& args);
   bool instantiate_base(EntityId spec, const ClassBasePattern& pattern, u32 item, u32 point,
@@ -1908,6 +1961,8 @@ public:
   std::span<const std::pair<u32, u32>> applied_alignment_specifiers(u32 item) const {
     if (const auto field = field_alignment_specifiers_.find(item); field != field_alignment_specifiers_.end())
       return field->second;
+    if (const auto templ = class_template_alignments_.find(item); templ != class_template_alignments_.end())
+      return templ->second.specifiers;
     const auto found = class_alignments_.find(item);
     if (found == class_alignments_.end()) return {};
     return found->second.specifiers;
@@ -1985,9 +2040,15 @@ private:
     std::vector<std::pair<u32, u32>> specifiers;  // the applied ranges in the region
     std::vector<u32> zeros;  // zero operands that GCC diagnoses, relative to the item
     bool dependent = false;  // a member's alignment is checked again when its class is instantiated
+    bool gnu = false;  // GNU `aligned` after the definition: it raises the alignment, never lowers it
     u64 effective(u64 natural_alignment) const { return value ? value : natural_alignment; }
   };
   std::map<u32, ClassAlignment> class_alignments_;
+  // By class template or partial specialization definition item: its class-head alignment, whose
+  // operands each specialization evaluates again (`instantiate_class_alignment`, [dcl.align]).
+  std::map<u32, ClassAlignment> class_template_alignments_;
+  std::optional<u8> instantiate_class_alignment(EntityId spec, u32 item, u32 point, sema::ClassRec& record,
+                                                std::span<const ast::TemplateParamSema> params, const sema::Bindings& args);
   std::map<u32, std::vector<std::pair<u32, u32>>> field_alignment_specifiers_;
   void validate_class_alignment(u32 item, EntityId cls, sema::ClassRec& record, std::vector<engine::Diagnostic>& diags);
   bool has_unapplied_class_layout(u32 item, const ClassContent& content) const;
@@ -2082,6 +2143,8 @@ private:
   // ([namespace.udecl]), as lookup in its nominated base found them; for a specialization, as
   // its instantiation of the item found them. `introduce_members` filters them.
   std::map<std::pair<u32, u32>, std::vector<sema::MemberDeclRec>> member_usings_;
+  // The enumeration each member using-enum-declaration names, by (item, class) ([enum.udecl]).
+  std::map<std::pair<u32, u32>, EntityId> member_using_enums_;
   // By class template (or partial specialization) entity: the names its using-declarations take
   // from a dependent base, which its definition looks up in each specialization.
   std::map<u32, std::set<NameId>> dependent_member_usings_;
@@ -2356,6 +2419,9 @@ private:
   void check_default_member_initializers(const sema::ClassRec& rec, Result<ast::ClassDef>& out);
   void prepare_move_constructor(u32 item, EntityId cls, sema::ClassRec& rec);
   std::map<u32, std::vector<std::vector<ast::TemplateParamSema>>> outer_heads_;  // by item
+  // By the item of `template<…> class O<…>::I { … }`: its template-head, whose scope its members
+  // are in ([temp.mem.class]).
+  std::map<u32, std::vector<ast::TemplateParamSema>> member_class_heads_;
   std::map<std::pair<u32, u32>, StaticInitializer> static_initializers_;  // by (member item, ordinal)
   std::map<std::pair<EntityId, MemberDemand>, bool> member_layout_demands_;
   std::map<u32, LazyMember> lazy_members_;                 // by member entity
@@ -2798,6 +2864,8 @@ public:
   // A declaration standing for a base member function a using-declaration introduced: its
   // template's, or one built from its record.
   ast::DeclSema introduced_declaration(const sema::MemberDeclRec& f);
+  // A declaration standing for an enumerator a using-enum-declaration introduced ([enum.udecl]).
+  ast::DeclSema introduced_enumerator(EntityId enumerator, QualType type);
   // The same for the members analysed so far of a class template specialization being instantiated.
   std::optional<ast::DeclSema> members_so_far(EntityId spec, ast::NameId name, bool type_only,
                                               std::vector<ast::DeclSema>* functions) {
@@ -4254,8 +4322,9 @@ private:
     return after;
   }
 
-  bool supported_definition_attributes(u32 after) {
-    if (!layout_attribute(p_->region(), it_->brace_end, after, LayoutAttributes::trailing_definition)) return true;
+  bool supported_definition_attributes(u32 after, std::span<const std::pair<u32, u32>> applied = {}) {
+    if (!layout_attribute(p_->region(), it_->brace_end, after, LayoutAttributes::trailing_definition, applied))
+      return true;
     s_.diag(it_->brace_end - it_->begin, Diag::post_definition_layout_attribute);
     return false;
   }
@@ -4530,10 +4599,15 @@ private:
   }
 
   // [dcl.align]: evaluate every specifier, even when another is stricter.
-  std::optional<Program::ClassAlignment> read_alignment(std::vector<ast::AnnotationSema>& annotations, bool field = false);
+  std::optional<Program::ClassAlignment> read_alignment(std::vector<ast::AnnotationSema>& annotations, bool field = false,
+                                                        bool templated = false);
 
   // [dcl.type.elab]: the attribute sequence is allowed on a standalone class declaration.
   void aligned_class_declaration();
+
+  // GNU `__attribute__((aligned(N)))` alone after a class definition's closing brace. False after
+  // a diagnostic; `out` stays empty for any other attributes there.
+  bool trailing_gnu_alignment(std::optional<Program::ClassAlignment>& out);
 
   bool check_class_alignment_redeclaration(u32 cls, const Program::ClassAlignment& alignment);
 
@@ -4997,12 +5071,8 @@ private:
       return false;
     }
     const bool specialized = !s_.template_scopes.empty() || inst_ || p_->items().items[it_->parent].specialization;
-    const bool has_base = !q_.defining_bases(cls).empty() || (inst_ && p_->instantiating_bases_.contains(cls));
-    // A class whose bases are all nonpolymorphic needs a layout outside the dynamic class
-    // rules (#1154); one with a polymorphic or virtual base is checked where it is laid out.
-    const auto dynamic_base = [&](const sema::ClassRec* r) { return r->polymorphic || r->layout_requires_virtual_support; };
-    if ((has_base && std::ranges::none_of(direct_base_records(cls), dynamic_base)) ||
-        !p_->is_namespace(specialized ? s_.world().entities.rec(cls).scope : p_->outermost_class_scope(cls))) {
+    // Its bases' layouts are checked where it is laid out (#1154).
+    if (!p_->is_namespace(specialized ? s_.world().entities.rec(cls).scope : p_->outermost_class_scope(cls))) {
       s_.diag(at, Diag::not_supported, Tk::kw_virtual);
       return false;
     }
@@ -5606,6 +5676,35 @@ void Program::introduce_members(EntityId cls, sema::ClassRec& rec, std::span<con
     return false;
   };
   for (const auto& [m, access] : usings) {
+    if (const auto e = member_using_enums_.find({m, std::to_underlying(cls)}); e != member_using_enums_.end()) {
+      if (std::ranges::contains(rec.using_enums, e->second)) continue;
+      const sema::EnumRec* er = classes_.find_enum(e->second);
+      if (!er) continue;
+      // [basic.scope.scope]/4, [namespace.udecl]/10: an enumerator conflicts with a member or an
+      // earlier using-enum-declaration's enumerator of the same name.
+      const auto enumerator_conflicts = [&](NameId name) {
+        if (conflicts(name) || std::ranges::contains(rec.members, name, &sema::MemberDeclRec::name)) return true;
+        return std::ranges::any_of(rec.using_enums, [&](EntityId other) {
+          const sema::EnumRec* o = classes_.find_enum(other);
+          return o && std::ranges::contains(o->enumerators, name, &sema::EnumeratorRec::name);
+        });
+      };
+      bool ok = true;
+      for (const sema::EnumeratorRec& value : er->enumerators)
+        if (enumerator_conflicts(value.name)) {
+          engine::Diagnostic d{engine::Loc{std::to_underlying(id(m)), 0}, sema::diag_id(sema::Diag::conflicting_declaration),
+                               {{std::to_underlying(value.name), w_->ins.names.fp(value.name)}}};
+          if (!std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
+          ok = false;
+        }
+      if (!ok) continue;
+      rec.using_enums.push_back(e->second);
+      // [namespace.udecl]/16: the enumerators found through the class have the declaration's
+      // access, checked as the enumeration's (`check_access` on `Found::nested_type`). A member
+      // enumeration keeps its own.
+      if (w_->entities.rec(e->second).scope != cls) rec.access.push_back({e->second, access});
+      continue;
+    }
     const auto found = member_usings_.find({m, std::to_underlying(cls)});
     if (found == member_usings_.end()) continue;
     std::set<u32> conflicted;
@@ -6098,16 +6197,17 @@ bool Program::peer_root_destructor_producer(EntityId cls) const {
          destructor_declarations != decls_.end() && destructor_declarations->second.size() == 2;
 }
 
-// Itanium C++ ABI §2.4–2.5 for a polymorphic class with at most one base, which is public,
-// nonvirtual and itself dynamic: its vptr is at offset zero, its own or its primary base's (#309).
-// A class template's specializations are dynamic classes, its pattern is not (#1153). Local classes,
-// internal linkage and other base shapes are #309's follow-ups.
+// Itanium C++ ABI §2.4–2.5 for a polymorphic class whose bases are nonvirtual, each polymorphic
+// one dynamic: its vptr is at offset zero, its own or its first dynamic base's, which is primary
+// (#309); the other dynamic bases' subobjects have secondary tables (#1154). A class template's
+// specializations are dynamic classes, its pattern is not (#1153). Local classes, internal
+// linkage and virtual bases (#1780) are follow-ups.
 std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls, const sema::ClassRec& rec,
                                                         std::span<const ast::MemberRec> members) {
   const auto& head = items_->items[item];
   const auto& entity = w_->entities.rec(cls);
   // A class in an unnamed namespace is TU-local ([basic.link]): its table needs local symbols (#1155).
-  if (w_->types.is_dependent(w_->types.class_type(cls)) || rec.union_ || rec.closure || rec.unapplied_layout || entity.linkage != ast::Linkage::external || unnamed(ns_of(item)) || rec.bases.size() > 1 ||
+  if (w_->types.is_dependent(w_->types.class_type(cls)) || rec.union_ || rec.closure || rec.unapplied_layout || entity.linkage != ast::Linkage::external || unnamed(ns_of(item)) ||
       std::ranges::any_of(rec.bases, &sema::BaseRec::virtual_))
     return std::nullopt;
   for (EntityId scope = entity.scope; !is_namespace(scope); scope = w_->entities.rec(scope).scope) {
@@ -6128,12 +6228,15 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
       return std::nullopt;
   }
   sema::DynamicClass out;
-  if (!rec.bases.empty()) {
-    const sema::BaseRec& edge = rec.bases.front();
-    const sema::ClassRec* base = classes_.find(edge.cls);
-    if (edge.access != ast::Access::public_ || !base || !base->dynamic) return std::nullopt;
+  for (u32 i = 0; i < rec.bases.size(); ++i) {
+    const sema::ClassRec* base = classes_.find(rec.bases[i].cls);
+    if (!base) return std::nullopt;
+    if (!base->polymorphic) continue;
+    if (!base->dynamic) return std::nullopt;
+    if (out.primary_base) continue;
     out.slots = base->dynamic->slots;
     out.primary_base = true;
+    out.primary = i;
   }
   const auto replace_destructor = [&](EntityId destructor, bool pure) {
     bool replaced = false;
@@ -6154,11 +6257,10 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
         out.slots.push_back({m.entity, sema::VirtualSlotKind::complete_destructor, m.is_pure});
         out.slots.push_back({m.entity, sema::VirtualSlotKind::deleting_destructor, m.is_pure});
       }
-    } else if (m.overridden_virtual != EntityId::none) {
-      const auto slot = out.slot_of(m.overridden_virtual);
-      if (!slot) return std::nullopt;
+    } else if (const auto slot = m.overridden_virtual != EntityId::none ? out.slot_of(m.overridden_virtual) : std::nullopt) {
       out.slots[*slot] = {m.entity, sema::VirtualSlotKind::function, m.is_pure};
     } else {
+      // Overriding only a secondary base's function, it has a slot of its own here (§2.5.2).
       out.slots.push_back({m.entity, sema::VirtualSlotKind::function, m.is_pure});
     }
     // The key function: declared in the class, not pure, and not inline there. An implicit
@@ -6171,9 +6273,66 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
       if (!(sem->flags & (definition | inline_ | constexpr_ | consteval_ | deleted))) out.key_function = m.entity;
     }
   }
-  // An implicit destructor overrides a virtual base destructor ([class.dtor]).
+  // An implicit destructor overrides a virtual base destructor ([class.dtor]); one that overrides
+  // only a secondary base's has its entries after the declared functions'.
   if (rec.virtual_destructor && rec.declared_destructor == EntityId::none) {
-    if (rec.destructor == EntityId::none || !replace_destructor(rec.destructor, false)) return std::nullopt;
+    if (rec.destructor == EntityId::none) return std::nullopt;
+    if (!replace_destructor(rec.destructor, false)) {
+      out.slots.push_back({rec.destructor, sema::VirtualSlotKind::complete_destructor, false});
+      out.slots.push_back({rec.destructor, sema::VirtualSlotKind::deleting_destructor, false});
+    }
+  }
+  // The final overrider here of a base's slot: this class's destructor, or its member that has the
+  // slot function's name and parameter-type-list ([class.virtual]/2).
+  const auto own_overrider = [&](const sema::VirtualSlot& slot) -> std::optional<sema::VirtualSlot> {
+    if (slot.kind != sema::VirtualSlotKind::function) {
+      const auto own = std::ranges::find_if(out.slots, [&](const sema::VirtualSlot& s) { return s.kind == slot.kind; });
+      if (own == out.slots.end()) return std::nullopt;
+      return *own;
+    }
+    const auto& function = w_->entities.rec(slot.function);
+    const auto& interner = w_->ins.types;
+    const auto signature = interner.get<ast::TFunction>(w_->types.canonical(function.type));
+    const bool conversion = w_->ins.names.spelling(function.name) == lex::conversion_function_name;
+    for (const sema::MemberDeclRec& m : rec.members) {
+      if (!m.is_virtual || m.is_dtor || m.is_consteval || m.name != function.name) continue;
+      const auto own = interner.get<ast::TFunction>(w_->types.canonical(m.type));
+      if (own.params != signature.params || own.variadic != signature.variadic || own.cv != signature.cv ||
+          own.ref != signature.ref || (conversion && w_->types.canonical(w_->types.rec(m.type).inner) !=
+                                                         w_->types.canonical(w_->types.rec(function.type).inner)))
+        continue;
+      return sema::VirtualSlot{m.entity, sema::VirtualSlotKind::function, m.is_pure};
+    }
+    return std::nullopt;
+  };
+  const auto secondary = [&](std::vector<u32> path, std::span<const sema::VirtualSlot> slots, std::span<const u32> depths) {
+    sema::SecondaryTable table{std::move(path), {}, {}};
+    for (u32 k = 0; k < slots.size(); ++k) {
+      const auto own = own_overrider(slots[k]);
+      table.slots.push_back(own ? *own : slots[k]);
+      table.depths.push_back(own ? 0 : depths[k] + 1);
+    }
+    out.secondaries.push_back(std::move(table));
+  };
+  // Itanium §2.5.2: the secondary tables in inheritance graph preorder, a primary base sharing
+  // its derived class's table.
+  for (u32 i = 0; i < rec.bases.size(); ++i) {
+    const sema::ClassRec* base = classes_.find(rec.bases[i].cls);
+    if (!base->dynamic) continue;
+    if (!out.primary_base || i != out.primary) {
+      const std::vector<u32> zero(base->dynamic->slots.size(), 0);
+      secondary({i}, base->dynamic->slots, zero);
+    }
+    for (const sema::SecondaryTable& inner : base->dynamic->secondaries) {
+      // BOOTSTRAP: -Warray-bounds: reserved and appended. At -O3 GCC 16.2 reports libycxx's
+      // in-place append after a one-element vector as writing past its allocation (#748).
+      // Without the bug: `std::vector<u32> path{i};` and `path.append_range(inner.path);`
+      std::vector<u32> path;
+      path.reserve(1 + inner.path.size());
+      path.push_back(i);
+      path.append_range(inner.path);
+      secondary(std::move(path), inner.slots, inner.depths);
+    }
   }
   return out;
 }
@@ -6202,6 +6361,23 @@ std::optional<u64> Program::class_size(EntityId cls) {
   std::vector<engine::Diagnostic> diags;
   sema::Sema s(*w_, b, q, diags, id(item), 0);
   return s.layout_of(w_->types.class_type(cls), false);
+}
+
+std::optional<std::vector<u64>> Program::base_offsets(EntityId cls) {
+  const u32 key = std::to_underlying(cls);
+  const auto written = class_items_.find(key);
+  const auto pattern = class_patterns_.find(key);
+  if (written == class_items_.end() && pattern == class_patterns_.end()) return std::nullopt;
+  const u32 item = pattern != class_patterns_.end() ? pattern->second : written->second;
+  AtItem q(*this, item, true);
+  q.own_class_complete = true;
+  if (pattern != class_patterns_.end()) q.at_point = end();
+  ast::Builder b(w_->ins, &arena_);
+  std::vector<engine::Diagnostic> diags;
+  sema::Sema s(*w_, b, q, diags, id(item), 0);
+  const auto layout = s.class_layout(cls);
+  if (!layout) return std::nullopt;
+  return layout->base_offsets;
 }
 
 EntityId Program::synthesize_constructor(u32 item, EntityId cls, bool copy, bool nonthrowing, bool const_source) {
@@ -6782,7 +6958,7 @@ void Program::validate_class_alignment(u32 item, EntityId cls, sema::ClassRec& r
     return;
   }
   alignment.natural = layout->align;
-  if (gcc) {
+  if (gcc || alignment.gnu) {
     if (alignment.value > alignment.natural) record.explicit_alignment = alignment.value;
     return;
   }
@@ -9353,15 +9529,40 @@ const sema::ClassRec* Program::instantiate_member_class(EntityId cls, u32 point)
   const u32 key = std::to_underlying(cls);
   if (failed_class_assertions_.contains(cls) || failed_type_trait_instantiations_.contains(cls) ||
       failed_member_class_instantiations_.contains(cls) || classes_instantiating_.contains(key)) return nullptr;
-  const u32 k = class_patterns_.at(key);
+  // Its pattern: the definition in the class template, or one outside it.
+  std::optional<u32> pattern;
+  if (const auto p = class_patterns_.find(key); p != class_patterns_.end()) pattern = p->second;
+  else pattern = out_of_class_member_class(cls, point);
+  if (!pattern) return nullptr;
+  const u32 k = *pattern;
   if (point <= last_member(k)) return nullptr;
   if (classes_instantiated_.contains(key)) return classes_.find(cls);
   if (too_deep(classes_instantiating_.size(), k)) return nullptr;
   const EntityId owner = w_->entities.rec(cls).scope;
   const auto& args = class_args_.at(std::to_underlying(owner));
   class_def(k);
+  if (const auto outside = member_class_heads_.find(k); outside != member_class_heads_.end())
+    return replay_class(cls, k, point, outside->second, args);
   const auto heads = enclosing_heads(k);
   return replay_class(cls, k, point, heads.front(), args);
+}
+
+std::optional<u32> Program::out_of_class_member_class(EntityId cls, u32 point) {
+  const sema::EntityRec& r = w_->entities.rec(cls);
+  if (r.kind != sema::EntityKind::class_ || r.templ != EntityId::none || r.scope == EntityId::none) return std::nullopt;
+  const sema::EntityRec& o = w_->entities.rec(r.scope);
+  if (o.kind != sema::EntityKind::class_ || o.templ == EntityId::none || !class_args_.contains(std::to_underlying(r.scope)))
+    return std::nullopt;
+  // The member of the primary template's current instantiation that it is ([temp.inst]/3).
+  const auto t = class_templates_.find(std::to_underlying(o.templ));
+  if (t == class_templates_.end() || class_patterns_.at(std::to_underlying(r.scope)) != t->second) return std::nullopt;
+  const auto current = class_entities_.find(t->second);
+  if (current == class_entities_.end()) return std::nullopt;
+  const EntityId member = w_->entities.entity({.kind = sema::EntityKind::class_, .name = r.name, .scope = current->second});
+  ensure_declared(member, point);
+  const auto definition = class_items_.find(std::to_underlying(member));
+  if (definition == class_items_.end() || !member_class_heads_.contains(definition->second)) return std::nullopt;
+  return definition->second;
 }
 
 const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
@@ -9491,6 +9692,9 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
     if (built.union_ || !std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
   pure_final_overriders(built, spec);
   complete_virtual_members(k, spec, built, c.members, member_declarations_valid);
+  if (member_declarations_valid && !built.unapplied_layout)
+    if (const auto alignment = instantiate_class_alignment(spec, k, point, built, params, args))
+      built.explicit_alignment = *alignment;
   if (member_declarations_valid && !built.unapplied_layout && compatibility() != ast::Compatibility::clang) {
     ast::Builder dummy(w_->ins);
     std::vector<engine::Diagnostic> layout_diags;

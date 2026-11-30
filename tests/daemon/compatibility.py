@@ -152,6 +152,14 @@ static_assert(alignof(Payload) == 16);
 struct Payload { char value; };
 struct alignas(16) Payload;
 static_assert(alignof(Payload) == 1);
+#elif defined(TEMPLATE_DEPENDENT)
+template <class T> struct alignas(T) Holder { char value; };
+using Payload = Holder<long long>;
+static_assert(alignof(Payload) == 8 && sizeof(Payload) == 8);
+#elif defined(TEMPLATE_WEAK)
+template <class T> struct alignas(T) Holder { long long value; };
+using Payload = Holder<char>;
+static_assert(alignof(Payload) == 8);
 #else
 struct alignas(16) alignas(8) alignas(0) Payload { char value; };
 #ifdef GCC_MODE
@@ -166,7 +174,7 @@ CLASS_HEAD_ALIGNMENT_CASES = {
     'OPAQUE': ('spec', 'gcc'), 'OPAQUE_ZERO': ('spec', 'gcc'), 'MISSING': ('gcc',), 'REPLACE': ('gcc',),
     'FORWARD_CHAIN': ('gcc',), 'ZERO_FIRST': ('gcc', 'clang'),
     'ZERO_ON_DEFINITION': ('spec', 'gcc'), 'ZERO_LATER': ('gcc', 'clang'),
-    'LATE_STRONGER': ('gcc',),
+    'LATE_STRONGER': ('gcc',), 'TEMPLATE_DEPENDENT': ('spec', 'gcc', 'clang'), 'TEMPLATE_WEAK': ('gcc',),
 }
 FUNCTION_LANGUAGE_LINKAGE = '''\
 extern "C" typedef int CFunction(int);
@@ -952,7 +960,7 @@ static_assert(__builtin_memcmp(past, past, 5) == 0);
 ''')
     (world.scope / 'nan.cpp').write_text('constexpr float value = __builtin_nanf("") + 1.0f;\n')
     ctz_fixtures = Path(__file__).with_name('builtin_ctz')
-    ctz_cases = ('zero-literal.cpp', 'zero-parameter.cpp')
+    ctz_cases = ('zero-literal.cpp', 'zero-parameter.cpp', 'zero-ctzll.cpp')
     for case in ctz_cases:
         shutil.copyfile(ctz_fixtures / case, world.scope / case)
     clzll_fixtures = Path(__file__).with_name('builtin_clzll')

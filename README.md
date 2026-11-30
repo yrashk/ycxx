@@ -150,9 +150,10 @@ Constructors and constructor templates, in classes and class templates, can be `
 evaluated after deduction. Constructor templates check their `requires` constraints.
 [#715](https://github.com/yrashk/ycxx/issues/715) [#1398](https://github.com/yrashk/ycxx/issues/1398)
 Mem-initializers can expand packs, as in `value(static_cast<A&&>(args)...)`, `value{args...}`,
-and base-class packs such as `Bs(x)...`, alongside pack expansions in class template
-base-specifier lists (`struct Derived : Bases...`).
+and base-class packs such as `Bs(x)...` or `Leaf<Is, Ts>(x)...`, alongside pack expansions in
+class template base-specifier lists (`struct Derived : Bases...`).
 [#1400](https://github.com/yrashk/ycxx/issues/1400) [#1645](https://github.com/yrashk/ycxx/issues/1645)
+[#1267](https://github.com/yrashk/ycxx/issues/1267)
 
 Class templates deduce their arguments from an initializer: `Box b(3)`, `n::pair p(1, 2.0)`,
 `auto x = Box{4}` and `new Box(5)`. Deduction uses the constructors, the copy deduction candidate
@@ -188,6 +189,11 @@ one instantiates the definition, which every unit that uses it defines as a weak
 and GCC do. A member class's cannot be defined outside the class yet, and a nonconstant initializer
 is not supported yet. [#256](https://github.com/yrashk/ycxx/issues/256)
 [#1187](https://github.com/yrashk/ycxx/issues/1187) [#368](https://github.com/yrashk/ycxx/issues/368)
+A static constexpr or inline array member can take a braced initializer in any class, and its
+bound from that initializer, even one that expands a pack:
+`static constexpr std::size_t sizes[] = {sizeof(Ts)..., 0};`. A declaration without an
+initializer still needs its bound. [#1783](https://github.com/yrashk/ycxx/issues/1783)
+[#1773](https://github.com/yrashk/ycxx/issues/1773)
 
 A class template can grant private access to the class passed as a type argument using
 `friend Authority;`. Each specialization grants access to its own authority.
@@ -516,6 +522,10 @@ Both targets support typed constant addresses and reads within named namespace-s
 arrays of supported scalar types, including arithmetic on saved pointers just past a nested row.
 [#111](https://github.com/yrashk/ycxx/issues/111)
 
+A `constexpr` variable without an initializer is accepted when its class type is
+const-default-constructible, and its value is usable in constant expressions.
+[#1825](https://github.com/yrashk/ycxx/issues/1825)
+
 Both targets support `constexpr` constructors in class definitions and plain out-of-class
 definitions for runtime construction. Ordinary in-class constructor declarations support
 bare `explicit`. Eligible inline constructors link across separate objects on both targets.
@@ -567,9 +577,14 @@ Both targets accept leading `[[…]]` attributes on ordinary data and function m
 [#190](https://github.com/yrashk/ycxx/issues/190)
 
 Ordinary named namespace-scope classes and structs support class-head `alignas` requests up to
-16 bytes. Non-static object members support leading `alignas` in the same range, including
-dependent requests evaluated during class instantiation. The alignment applies to layout and
+16 bytes, and so do namespace-scope class templates and their partial specializations, with
+dependent requests such as `alignas(T)` evaluated for each specialization. Non-static object
+members support leading `alignas` in the same range, including dependent requests evaluated
+during class instantiation. The alignment applies to layout and
 storage on both targets. [#303](https://github.com/yrashk/ycxx/issues/303)
+A lone GNU `__attribute__((aligned(N)))` after such a class's closing brace, as the macOS SDK
+writes it, raises the class's alignment to N and never lowers it.
+[#1830](https://github.com/yrashk/ycxx/issues/1830)
 
 Both targets accept nonempty standalone unnamed enum definitions at namespace scope, including
 fixed underlying types and definitions inside `extern "C"` blocks.
@@ -593,6 +608,8 @@ enumerator replays the full list with that specialization's template arguments.
 [#893](https://github.com/yrashk/ycxx/issues/893)
 Scoped enumerators stay in their enumeration's scope, so class members and class template
 members may reuse their names. [#725](https://github.com/yrashk/ycxx/issues/725)
+A class can bring an enumeration's enumerators in as members with `using enum E;`.
+[#1816](https://github.com/yrashk/ycxx/issues/1816)
 Nested unscoped enumerators conflict with other non-type members regardless of declaration order.
 They can hide an enum name in ordinary lookup while leaving it available as a qualifier.
 [#731](https://github.com/yrashk/ycxx/issues/731)
@@ -737,8 +754,9 @@ written default member initializer are value-initialized.
   [#738](https://github.com/yrashk/ycxx/issues/738)
   GCC mode accepts empty union allocation when the tested variant's nested member or base
   has a usable trivial defaulted constructor. [#1483](https://github.com/yrashk/ycxx/issues/1483)
-- namespace-scope union templates support the same rules for concrete nontrivially destructible
-  variants after instantiation. [#203](https://github.com/yrashk/ycxx/issues/203)
+- namespace-scope union templates, and named unions nested in classes and class templates,
+  support the same rules for concrete nontrivially destructible variants after instantiation.
+  [#203](https://github.com/yrashk/ycxx/issues/203) · [#1756](https://github.com/yrashk/ycxx/issues/1756)
 - classes and unions: data and static members, named data members of unnamed nested class or union type,
   anonymous union members of classes and class templates,
   member functions, constructors including delegation (in class templates too, to a
@@ -747,8 +765,8 @@ written default member initializer are value-initialized.
   code before `main` and destroyed after it, block-scope `static` variables initialized once, passing and returning them by value with
   Clang's calling convention, so ycxx and Clang objects call each other; access control
   (`public`, `protected`, `private`) and friend functions and classes. Unqualified friend
-  definitions in namespace-scope classes and class templates, and friend function templates
-  defined there, are found by argument-dependent lookup or through a matching namespace
+  definitions in namespace-scope classes and class templates, in classes nested in non-template
+  classes, and friend function templates defined there, are found by argument-dependent lookup or through a matching namespace
   declaration. Those a class template defines can have a trailing requires-clause, which overload
   resolution checks for each specialization. A class or class template can befriend a class template
   (`template <class U> friend class X;`), granting access to all its specializations, and a
@@ -817,7 +835,8 @@ written default member initializer are value-initialized.
   partial specializations with substitution checks for dependent type arguments, static constexpr
   members of class templates, member function and
   constructor templates, parameter packs and fold expressions, alias templates, template
-  template parameters, concepts and requires-expressions (including `{ e } noexcept;`) in overload
+  template parameters, concepts and requires-expressions (including `{ e } noexcept;` and
+  parameter packs among their parameters) in overload
   resolution and in choosing partial specializations, including
   explicit trailing type packs in ordinary constrained function overloads. Directly named
   non-dependent primary class specializations with explicit type or value arguments check
@@ -929,7 +948,9 @@ written default member initializer are value-initialized.
 - lambdas in function bodies: captures by copy and by reference, capture-defaults, `this` and
   `*this`, init-captures, `mutable`, conversion to a pointer to function, generic lambdas (`auto`
   parameters) and template lambdas (`[]<class T>`), and closures passed to and called from
-  function templates, with Clang's names for closure types;
+  function templates, with Clang's names for closure types; an enclosing constant named for its
+  value needs no capture, also when its initializer depends on a template parameter
+  ([#1826](https://github.com/yrashk/ycxx/issues/1826));
 - lambdas in the initializers of namespace-scope variables, static data members (of class
   templates too) and variable templates, and in constraints; constexpr lambdas, except captures by
   reference ([#338](https://github.com/yrashk/ycxx/issues/338)); lambdas in `decltype` and other
@@ -1019,6 +1040,11 @@ written default member initializer are value-initialized.
   and counts trailing zero bits as an `int`. [#1479](https://github.com/yrashk/ycxx/issues/1479)
   `__builtin_clzll` converts its argument to `unsigned long long` and counts leading zero bits
   as an `int` in constant expressions and native code. [#1539](https://github.com/yrashk/ycxx/issues/1539)
+  `__builtin_ctzll` does the same for trailing zero bits. [#1564](https://github.com/yrashk/ycxx/issues/1564)
+  `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` classify a `float`,
+  `double` or binary64 `long double` in constant expressions and native code, and
+  `__builtin_bit_cast` converts between those types and the unsigned integers of their width.
+  [#1824](https://github.com/yrashk/ycxx/issues/1824)
   `__builtin_memchr`, `__builtin_memcmp`, `__builtin_memcpy`, `__builtin_memmove`,
   `__builtin_memset`, `__builtin_strchr`, `__builtin_strpbrk`, `__builtin_strrchr` and
   `__builtin_strstr`, used by libycxx's `<cstring>`, string searches and containers, call the
@@ -1139,8 +1165,8 @@ done yet. [#312](https://github.com/yrashk/ycxx/issues/312) · [#1791](https://g
 **Virtual declarations.** Syntax checking accepts virtual members and inline definitions in
 ordinary root classes. Ordinary pure virtual declarations define abstract interfaces through a
 single nonvirtual base at each level. Ordinary virtual members can use `final` to prevent
-further overrides. Ordinary named namespace-scope classes and structs can use class-head `final`
-to prevent derivation. Derived classes also support unqualified base initializers with parentheses
+further overrides. Ordinary named namespace-scope classes and structs, class templates and their
+explicit and partial specializations can use class-head `final` to prevent derivation. Derived classes also support unqualified base initializers with parentheses
 or flat braces. On Linux x86-64 and arm64 macOS,
 pointer and reference consumers can call virtual functions with fixed integer signatures on
 peer-owned objects with an ordinary root, including a derived class with that single public
@@ -1174,8 +1200,9 @@ non-template class is a member class: defined in its class, or declared there (`
 defined later, also out of class (`class O::I : public B { … };`), with members defined as
 `O::I::f`. Its members find the enclosing classes' types, static members and enumerators, and it
 can have virtual functions. Class templates and their specializations support in-class definitions
-of non-template member classes. An implicit instantiation checks the member definition when a use
-requires the member class to be complete.
+of non-template member classes, and a primary class template's member class can also be defined
+outside it (`template <class T> class O<T>::I { … };`). An implicit instantiation checks the member
+definition when a use requires the member class to be complete.
 [#306](https://github.com/yrashk/ycxx/issues/306) · [#1187](https://github.com/yrashk/ycxx/issues/1187)
 
 **Local classes.** A class can be defined in a function body, a lambda, or a member function of
@@ -1188,15 +1215,17 @@ functions are not supported yet.
 [#1155](https://github.com/yrashk/ycxx/issues/1155)
 
 **Virtual functions.** On arm64 macOS and Linux x86-64, ordinary classes and specializations of
-class templates with external linkage and single public nonvirtual inheritance can declare virtual
-functions, virtual destructors and pure virtuals, and programs using them compile and run. Objects are constructed by
+class templates with external linkage and nonvirtual bases (several, nonpublic or nonpolymorphic
+ones included) can declare virtual functions, virtual destructors and pure virtuals, and programs
+using them compile and run. Calls through a secondary base reach the final overrider through
+this-adjusting entries, and descriptors of classes with several bases are `__vmi_class_type_info`. Objects are constructed by
 implicit or written constructors, copied and destroyed; virtual calls dispatch to the final
 overrider, and calls during construction and destruction use the class being built or torn down.
 Virtual members can be defined out of class. The unit defining the key function emits the vtable
 and RTTI, and classes without one get weak tables where they are constructed or destroyed. The objects link and interoperate
 with Clang and GCC objects. A class template can have polymorphic, dependent bases, and each
 specialization's table and virtual members are weak, instantiated where the table is used.
-Internal-linkage and local classes, specializations for them, other base shapes, `delete` through a virtual destructor and `typeid` are not supported
+Internal-linkage and local classes, specializations for them, virtual bases' tables, `delete` through a virtual destructor and `typeid` are not supported
 yet. [#309](https://github.com/yrashk/ycxx/issues/309) · [#1153](https://github.com/yrashk/ycxx/issues/1153) ·
 [#1154](https://github.com/yrashk/ycxx/issues/1154) · [#1155](https://github.com/yrashk/ycxx/issues/1155)
 

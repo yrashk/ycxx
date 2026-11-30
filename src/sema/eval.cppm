@@ -584,6 +584,8 @@ private:
     const auto layout = s_->class_layout(entity);
     if (!layout) return std::nullopt;
     interp::ConstantRecordLayout result{.size = layout->size, .dynamic = true};
+    // The interpreter models one primary base subobject (#1154 does not extend it).
+    if (record->bases.size() > 1) return std::nullopt;
     if (!record->bases.empty()) {
       const EntityId base = record->bases.front().cls;
       const auto base_layout = s_->class_layout(base);

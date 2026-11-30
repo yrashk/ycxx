@@ -949,7 +949,7 @@ public:
       diag(at, Diag::ambiguous_name, name);
       return std::nullopt;
     }
-    return with_template_defaults(*type, found);
+    return with_template_defaults(*type, found, ns);
   }
   // The variable template unqualified lookup finds for `name` ([temp.pre]/1), likewise.
   std::optional<ast::DeclSema> variable_template(NameId name, std::optional<u32> at = std::nullopt,
@@ -969,21 +969,32 @@ public:
   std::optional<ast::DeclSema> named_template(NameId name, ast::DeclKind kind,
                                              std::optional<u32> at = std::nullopt, bool initializer = false);
 
-  // [temp.param] combines default arguments from prior declarations of the same template.
-  ast::DeclSema with_template_defaults(ast::DeclSema found, std::span<const ast::DeclSema> decls) {
+  // [temp.param]/12 combines the default arguments of every declaration of a template reachable
+  // here. A name a using-declaration introduces denotes the template, so the declarations in its
+  // own namespace count too, including those after the using-declaration ([namespace.udecl]/1).
+  // `searched` is the namespace whose members `decls` already are, when there is one.
+  ast::DeclSema with_template_defaults(ast::DeclSema found, std::span<const ast::DeclSema> decls,
+                                       std::optional<EntityId> searched = std::nullopt) {
     std::vector<ast::TemplateParamSema> params = ins().seqs.elements(found.template_params);
     bool merged = false;
-    for (const ast::DeclSema& d : decls) {
-      if (d.entity != found.entity) continue;
-      std::vector<ast::TemplateParamSema> other = ins().seqs.elements(d.template_params);
-      for (std::size_t i = 0; i < params.size() && i < other.size(); ++i)
-        if (!params[i].has_default && other[i].has_default) {
-          params[i].has_default = 1;
-          params[i].default_ = other[i].default_;
-          params[i].rank_type_default = other[i].rank_type_default;
-          merged = true;
-        }
-    }
+    const auto merge = [&](std::span<const ast::DeclSema> from) {
+      for (const ast::DeclSema& d : from) {
+        if (d.entity != found.entity) continue;
+        std::vector<ast::TemplateParamSema> other = ins().seqs.elements(d.template_params);
+        for (std::size_t i = 0; i < params.size() && i < other.size(); ++i)
+          if (!params[i].has_default && other[i].has_default) {
+            params[i].has_default = 1;
+            params[i].default_ = other[i].default_;
+            params[i].rank_type_default = other[i].rank_type_default;
+            merged = true;
+          }
+      }
+    };
+    merge(decls);
+    const EntityRec& rec = w_->entities.rec(found.entity);
+    if (searched != rec.scope && namespace_scoped(found.entity) &&
+        std::ranges::any_of(params, [](const auto& p) { return !p.pack && !p.has_default; }))
+      merge(q_->namespace_members(rec.scope, rec.name));
     if (merged) found.template_params = ins().intern_seq(std::span<const ast::TemplateParamSema>(params));
     return found;
   }
@@ -992,7 +1003,8 @@ public:
   std::optional<ast::DeclSema> namespace_class_template(EntityId ns, NameId name) {
     return namespace_template(ns, name, ast::DeclKind::class_);
   }
-  // The template of kind `kind` named `name` that is a member of namespace `ns`.
+  // The template of kind `kind` named `name` that is a member of namespace `ns`, with the default
+  // arguments of every declaration of it qualified lookup finds ([temp.param]/12).
   std::optional<ast::DeclSema> namespace_template(EntityId ns, NameId name, ast::DeclKind kind,
                                                   std::optional<u32> at = std::nullopt) {
     const auto decls = q_->namespace_members(ns, name);
@@ -1002,7 +1014,7 @@ public:
         diag(*at, Diag::ambiguous_name, name);
         return std::nullopt;
       }
-      return d;
+      return with_template_defaults(d, decls, ns);
     }
     return std::nullopt;
   }
@@ -1157,21 +1169,25 @@ public:
     return true;
   }
 
-  // `using enum E;` in a block ([enum.udecl]): E's enumerators are found in this scope.
-  void using_enum(QualType t, u32 at_, std::optional<NameId> name = std::nullopt) {
+  // The enumeration a using-enum-declarator names ([enum.udecl]/1): a complete enumeration.
+  std::optional<EntityId> using_enum_target(QualType t, u32 at_, std::optional<NameId> name = std::nullopt) {
     if (!types().is_enum(t)) {
       diag(at_, Diag::not_a_type, name.value_or(no_name()));
-      return;
+      return std::nullopt;
     }
     const EntityId enumeration = types().enum_of(t);
-    if (!q_->require_enum_definition(enumeration)) return;
+    if (!q_->require_enum_definition(enumeration)) return std::nullopt;
     const EnumRec* rec = enum_rec(enumeration);
     const bool defining = q_->defining_enum(enumeration) != nullptr;
     if (!rec || !rec->defined || (defining && (compatibility() != ast::Compatibility::gcc || !rec->fixed))) {
       diag(at_, Diag::incomplete_type, t);
-      return;
+      return std::nullopt;
     }
-    using_enums_.push_back({scopes_.size() - 1, enumeration});
+    return enumeration;
+  }
+  // `using enum E;` in a block ([enum.udecl]): E's enumerators are found in this scope.
+  void using_enum(QualType t, u32 at_, std::optional<NameId> name = std::nullopt) {
+    if (const auto enumeration = using_enum_target(t, at_, name)) using_enums_.push_back({scopes_.size() - 1, *enumeration});
   }
   void replay_block_using(NameId name, std::vector<ast::DeclSema> decls, std::optional<std::size_t> type_index) {
     block_usings_.push_back({scopes_.size() - 1, name, std::move(decls), type_index});
@@ -3408,7 +3424,7 @@ public:
     for (const PackRef& r : e.packs) {
       std::size_t m = 0;
       if (r.fn != NameId{}) {
-        auto it = std::ranges::find(param_packs_, r.fn, &ParamPack::name);
+        auto it = find_param_pack(r.fn);
         if (it == param_packs_.end()) return std::nullopt;
         m = it->locals.size();
       } else {
@@ -3438,20 +3454,25 @@ public:
   // A function parameter pack of the function being instantiated: its name, and its parameters'
   // locals, one per element ([temp.variadic]/8).
   void declare_param_pack(NameId name) { param_packs_.push_back({name, {}, u32(lambdas_.size())}); }
-  void declare_pack_element(NameId name, QualType type) {
-    u32 l = declare_local(no_name(), type, local_flag::parameter, 0, false);
+  u32 declare_pack_element(NameId name, QualType type, u16 flags = local_flag::parameter) {
+    u32 l = declare_local(no_name(), type, flags, 0, false);
     locals_[l].name = name;
-    auto it = std::ranges::find(param_packs_, name, &ParamPack::name);
+    auto it = find_param_pack(name);
     if (it == param_packs_.end()) {
       param_packs_.push_back({name, {}, u32(lambdas_.size())});
       it = param_packs_.end() - 1;
     }
     it->locals.push_back(l);
+    return l;
   }
+  // The function parameter packs declared so far; those after `n` leave with their scope (a
+  // requires-expression's parameters, [expr.prim.req.general]).
+  std::size_t param_pack_count() const { return param_packs_.size(); }
+  void discard_param_packs(std::size_t n) { param_packs_.resize(n); }
   // The local a function parameter pack's name stands for here: its element of the innermost
   // expansion naming it; none outside every expansion.
   std::optional<u32> pack_element(NameId name, bool& is_pack, u32* ctx = nullptr) {
-    auto it = std::ranges::find(param_packs_, name, &ParamPack::name);
+    auto it = find_param_pack(name);
     is_pack = it != param_packs_.end();
     if (!is_pack) return std::nullopt;
     if (ctx) *ctx = it->ctx;
@@ -3465,7 +3486,7 @@ public:
   // pack's length, value-dependent until it is bound.
   Ex sizeof_pack(NameId name, u32 begin, u32 end) {
     QualType size_t_ = builtin(Builtin::unsigned_long);
-    auto it = std::ranges::find(param_packs_, name, &ParamPack::name);
+    auto it = find_param_pack(name);
     if (it != param_packs_.end()) return literal(size_t_, w_->values.integer(size_t_, it->locals.size()), ValueCategory::prvalue, begin, end);
     const ast::TemplateParamSema* p = template_param(name);
     if (!p || !p->pack) {
@@ -7960,6 +7981,13 @@ private:
     u32 ctx = 0;  // the context whose locals they are: the function's, or a lambda's
   };
   std::vector<ParamPack> param_packs_;
+  // The innermost function parameter pack named `name`: a requires-expression's can hide the
+  // function's ([basic.scope.block]).
+  std::vector<ParamPack>::iterator find_param_pack(NameId name) {
+    for (auto it = param_packs_.end(); it != param_packs_.begin();)
+      if ((--it)->name == name) return it;
+    return param_packs_.end();
+  }
   std::vector<std::optional<ConstId>> local_values_;  // by local
   std::vector<bool> initialized_;                     // by local (`set_initialized`)
   std::vector<std::pair<std::size_t, u32>> barriers_; // (scope depth, id), `jump_barrier`
