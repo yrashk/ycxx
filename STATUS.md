@@ -2763,7 +2763,9 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - **Template-ids** `X<args>` as types (declarations, parameters, template arguments), in
   expressions (`X<int>(…)`, `X<int>{…}`) and in nested-name-specifiers (`X<T>::f`,
   `N::X<int>`); `>>` closes two lists ([temp.names]/4). Arguments are checked and converted
-  against the parameters, with defaults from every declaration ([temp.arg], [temp.param]/12).
+  against the parameters, with defaults from every declaration reachable at the use, however the
+  name is found: unqualified, qualified, through an inline namespace or a using-declaration
+  (`Sema::with_template_defaults`; [temp.arg], [temp.param]/12, [namespace.udecl], #1721).
   `typename T::x` is its own dependent type (`TDepName`: substituted to the member type, a
   non-deduced context, mangled `N T_ 4x E`), and `T::name` is dependent in phase one
   ([temp.res.general]/5, [temp.dep.type]).

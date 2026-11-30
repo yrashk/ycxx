@@ -819,6 +819,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Clang and GCC disagreed on the mangling there (#777), which made it a decision, not a fix.
   - Learned on #776.
 
+- **Build your own baseline: another worktree's `build/bin/ycxx` may predate its checkout.**
+  #1721 took the `<iostream>` baseline from a sibling worktree whose HEAD was the same `main`
+  commit, but whose binary was built 12 hours earlier, before several merges. Its 251 errors were
+  really 419 at that commit, and a `less<>` ambiguity it lacked looked like a regression of the
+  fix. An hour went to reducing and debugging it before the binary's mtime showed the cause.
+  - Do: measure the baseline with a binary you built from the base yourself. Commit or copy the
+    fix aside, restore the touched file, rebuild incrementally, copy `build/bin/ycxx` to the
+    scratchpad, and restore. Compare against `git log -1 --format=%cd` before trusting any other
+    binary.
+  - Do: debug with `ycxx cxx --no-daemon`. Through the daemon, the compiler's own stderr
+    (temporary prints) never reaches your terminal.
+  - Learned on #1721.
+
 - **A `PEER:` test runs under every oracle, and the peer is always Clang's.** #1778's
   `own/abi/dependent-operator-args.run.cpp` passed with ycxx and Clang. Under `tools/test --cxx gcc`
   the GCC-built test linked against the Clang-built peer, and the `decltype(X)` default (`DT` in
