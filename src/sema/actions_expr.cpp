@@ -989,7 +989,9 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow, bool ig
                                              v->vptr ? &w_->target : nullptr, c.explicit_alignment, limit);
   } else if (c.dynamic && c.dynamic->primary_base && c.dynamic->primary != 0) {
     // Itanium §2.4: the primary base first, at offset zero, then the others in declaration order.
-    std::vector<u32> order{c.dynamic->primary};
+    std::vector<u32> order;
+    order.reserve(c.bases.size());
+    order.push_back(c.dynamic->primary);
     for (u32 i = 0; i < c.bases.size(); ++i)
       if (i != c.dynamic->primary) order.push_back(i);
     const std::vector<std::int32_t> direct(c.bases.size(), -1);

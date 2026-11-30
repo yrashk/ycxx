@@ -1143,7 +1143,9 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
                                         it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_));
   } else if (it->dynamic_primary != 0) {
     // Itanium §2.4: the primary base first, at offset zero, then the others in declaration order.
-    std::vector<std::uint32_t> order{it->dynamic_primary};
+    std::vector<std::uint32_t> order;
+    order.reserve(it->bases.size());
+    order.push_back(it->dynamic_primary);
     for (std::uint32_t i = 0; i < it->bases.size(); ++i)
       if (i != it->dynamic_primary) order.push_back(i);
     const std::vector<std::int32_t> direct(it->bases.size(), -1);

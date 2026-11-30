@@ -5843,7 +5843,7 @@ Each is removed once ycxx compiles itself.
     and `Sema::class_name` (`found`); on macOS arm64 also `Sema::base_path` (`found`, #1752).
   - `-Warray-bounds` through libycxx's in-place `vector` insert: reserved appends in
     `Sema::member_call` (`parameters`), `Sema::call` (`all`) and
-    `Sema::check_placeholder_constraint` (`args`).
+    `Sema::check_placeholder_constraint` (`args`) and `Program::dynamic_class` (`path`).
   - `-Warray-bounds`/`-Wstringop-overflow` through `"literal" + std::string&&`: `std::format` in
     `daemon/connect.cppm` (four messages).
   - `-Wstringop-overflow` on the `sun_path` copy: a copy also bounded by the array in the

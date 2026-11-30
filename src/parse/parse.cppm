@@ -6213,7 +6213,12 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
       secondary({i}, base->dynamic->slots, zero);
     }
     for (const sema::SecondaryTable& inner : base->dynamic->secondaries) {
-      std::vector<u32> path{i};
+      // BOOTSTRAP: -Warray-bounds: reserved and appended. At -O3 GCC 16.2 reports libycxx's
+      // in-place append after a one-element vector as writing past its allocation (#748).
+      // Without the bug: `std::vector<u32> path{i};` and `path.append_range(inner.path);`
+      std::vector<u32> path;
+      path.reserve(1 + inner.path.size());
+      path.push_back(i);
       path.append_range(inner.path);
       secondary(std::move(path), inner.slots, inner.depths);
     }
