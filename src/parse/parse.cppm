@@ -1091,6 +1091,15 @@ public:
     }
     return path;
   }
+  // Whether item `j` is a member of a class, or a class enclosing it, whose own item is being
+  // analysed: analysing `j` would ask for that item again (its class entity or template heads).
+  // Its analysis reads the member when it needs it.
+  bool in_running_class(u32 j) const {
+    for (u32 p = items_->items[j].parent; p != items::none && items_->items[p].kind == ItemKind::class_def;
+         p = items_->items[p].parent)
+      if (std::ranges::contains(running_, p)) return true;
+    return false;
+  }
   // Whether an earlier member of a class that contains item `j` is being analysed: `j`, a friend
   // declaration or a nested class's member, is read once that member is, with its class.
   bool after_running_member(u32 j) const {
@@ -1117,7 +1126,17 @@ public:
       if (j > point) break;
       if (j < scanned || std::ranges::contains(running_, j)) continue;
       // An item is read only where it can declare `e`, so a group depends on no other (#947).
-      if (Program::passes(*ix_, Probe::declares, path, j, k) && !after_running_member(j)) settle(j);
+      if (Program::passes(*ix_, Probe::declares, path, j, k) && !after_running_member(j) && !in_running_class(j)) {
+        // An unnamed class nested in a class is analysed with its enclosing member declaration
+        // (`unnamed_nested_class_member`), which reads its members: that comes first.
+        u32 unnamed = items::none;
+        for (u32 p = items_->items[j].parent; p != items::none && nested_class_def(p) &&
+                                              items_->items[p].unnamed_type_ordinal != items::none;
+             p = items_->items[p].parent)
+          unnamed = p;
+        if (unnamed != items::none) item_sema(unnamed);
+        settle(j);
+      }
     }
     scanned = std::max(scanned, point + 1);
   }
