@@ -6155,4 +6155,8 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Not yet: a conversion function template named by its specialization's type
   ([temp.deduct.conv]), and the unqualified (`operator T()` in a member function) and qualified
   (`X::operator T`) id-expression forms.
-- Tests: `tests/own/conversion-function-id` (2, agree with Clang 23 and GCC 16).
+- The conversion-type-id's names are looked up where the expression is, not first in the object
+  expression's class ([basic.lookup.unqual]/5). The draft example `basic.lookup.unqual-1` now
+  passes, but it only checks acceptance.
+- Tests: `tests/own/conversion-function-id` (2, agree with Clang 23 and GCC 16); the draft example
+  `basic.lookup.unqual-1` is no longer XFAIL.
