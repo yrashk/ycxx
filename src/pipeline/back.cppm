@@ -85,7 +85,8 @@ class Constants {
 // An entity the translation unit declares (or defines): what its symbol is made of.
 // These symbols use special Itanium encodings (§5.1.4.3, §5.1.4.5).
 enum class Special : std::uint8_t {
-  none, constructor, destructor, virtual_table, deleting_destructor, type_info, base_object_destructor, template_parameter_object
+  none, constructor, destructor, virtual_table, deleting_destructor, type_info, base_object_destructor, template_parameter_object,
+  this_adjusting_entry  // `scope` is its target: `Th <offset> _` before the target's encoding (§5.1.4.5)
 };
 struct Entity {
   EntityId id = EntityId::none;
@@ -98,6 +99,7 @@ struct Entity {
   std::optional<ast::Loc> at;  // its first declarator, for diagnostics
   EntityId scope = EntityId::none;  // the enclosing namespace or class
   Special special = Special::none;
+  std::int64_t this_adjustment = 0;  // a this-adjusting entry's (negative: toward the derived object)
   // A function template specialization: its template's function type and its template arguments,
   // which its name encodes (Itanium §5.1.5.7–8).
   std::optional<QualType> template_type{};
@@ -167,6 +169,11 @@ struct FunctionDef {
   EntityId destructor_table = EntityId::none;  // the primary table installed by D1 and D2
   // The primary table a dynamic class's constructor installs after its base subobject (#309).
   EntityId constructor_table = EntityId::none;
+  // The secondary vptrs installed with `constructor_table` or `destructor_table` (#1154).
+  std::vector<irgen::FunctionInput::SecondaryVptr> secondary_vptrs{};
+  // A this-adjusting entry of a secondary table: calls this target with `this` moved (#1154).
+  EntityId adjusted_target = EntityId::none;
+  std::int64_t this_adjustment = 0;
   bool emit_if_referenced = false;  // an eligible immediate definition (#1097)
   // A named namespace-scope immediate function template instance without local statics or closures.
   bool plain_immediate_template = false;
@@ -216,6 +223,7 @@ struct ClassShape {
   sema::PeerVirtualLayout peer_virtual_layout = sema::PeerVirtualLayout::none;
   EntityId peer_automatic_primary_base = EntityId::none;
   bool dynamic_root = false;  // a dynamic class whose own vptr is at offset zero (#309)
+  std::uint32_t dynamic_primary = 0;  // a dynamic class's primary base, allocated first (#1154)
   std::optional<sema::VirtualBaseLayout> vbase_layout{};  // a class with virtual bases (#310)
   std::vector<ast::NameId> field_names{};
   bool plain_ownership_record = false;
@@ -248,10 +256,16 @@ struct OwnedVirtualTable {
 struct DynamicTable {
   EntityId entity;  // the virtual table
   EntityId cls;
-  std::vector<EntityId> slots;
-  EntityId base = EntityId::none;  // the single public primary base, whose RTTI the descriptor names
+  std::vector<EntityId> slots;  // the primary table's, then each secondary table's (#1154)
+  EntityId base = EntityId::none;  // the single public base at offset zero, whose RTTI the descriptor names
   bool weak = false;
   bool rtti_only = false;  // a keyless base's descriptor for a derived one, its table not used here
+  // The secondary tables after the primary one: each one's offset-to-top and number of slots.
+  std::vector<std::pair<std::int64_t, std::uint32_t>> secondaries{};
+  // A `__vmi_class_type_info` descriptor (§2.9.5): its flags and its direct bases' (base, offset_flags).
+  bool vmi = false;
+  std::uint32_t vmi_flags = 0;
+  std::vector<std::pair<EntityId, std::int64_t>> vmi_bases{};
 };
 
 struct AsmHiddenSymbol {
@@ -1127,6 +1141,16 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
                            ? -1 : std::int32_t(std::ranges::find(v->virtual_bases, it->bases[i]) - v->virtual_bases.begin()));
     r = ast::virtual_base_record_layout(bases, v->nonvirtual, virtuals, direct, places, key, v->vptr ? target_ : nullptr,
                                         it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_));
+  } else if (it->dynamic_primary != 0) {
+    // Itanium §2.4: the primary base first, at offset zero, then the others in declaration order.
+    std::vector<std::uint32_t> order;
+    order.reserve(it->bases.size());
+    order.push_back(it->dynamic_primary);
+    for (std::uint32_t i = 0; i < it->bases.size(); ++i)
+      if (i != it->dynamic_primary) order.push_back(i);
+    const std::vector<std::int32_t> direct(it->bases.size(), -1);
+    r = ast::virtual_base_record_layout(bases, order, {}, direct, places, key, nullptr, it->explicit_alignment,
+                                        ast::max_record_bytes(*target_, compatibility_));
   } else {
     r = ast::record_layout(bases, places, it->union_, it->pod, key, root,
                            it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_));
@@ -1420,6 +1444,9 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   input.this_type = d.this_type;
   input.destructor_table = d.destructor_table;
   input.constructor_table = d.constructor_table;
+  input.secondary_vptrs = d.secondary_vptrs;
+  input.adjusted_target = d.adjusted_target;
+  input.this_adjustment = d.this_adjustment;
   const auto& seqs = universe().in->seqs;
   const auto locals = d.body.locals;
   bool needs_nonthrowing = facts.classify(facts.return_type(d.decl.type)) == irgen::TypeClass::record;
@@ -2253,6 +2280,7 @@ constexpr auto rtti_pointer_size = 8;
 constexpr auto rtti_address_point = 2 * rtti_pointer_size;
 constexpr std::string_view class_type_info = "_ZTVN10__cxxabiv117__class_type_infoE";
 constexpr std::string_view si_class_type_info = "_ZTVN10__cxxabiv120__si_class_type_infoE";
+constexpr std::string_view vmi_class_type_info = "_ZTVN10__cxxabiv121__vmi_class_type_infoE";
 
 void emit_rtti_pointer(obj::object& o, std::uint32_t index, std::uint32_t symbol, std::int64_t addend = 0) {
   auto& section = o.sections[index];
@@ -2361,6 +2389,10 @@ struct DynamicTableOut {
   bool weak = false;
   bool emit_type_info = true;
   bool rtti_only = false;
+  std::vector<std::pair<std::int64_t, std::uint32_t>> secondaries{};  // `DynamicTable::secondaries`
+  bool vmi = false;
+  std::uint32_t vmi_flags = 0;
+  std::vector<std::pair<std::string, std::int64_t>> vmi_bases{};  // by type encoding
 };
 
 // Itanium C++ ABI §2.5.2, §2.9.5 and §5.2.3–4 for the general dynamic classes (#309): the table
@@ -2398,7 +2430,7 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     descriptors.emplace(table.type_encoding, table_symbol);
     return;
   }
-  const std::uint64_t table_size = rtti_address_point + rtti_pointer_size * slots.size();
+  const std::uint64_t table_size = rtti_address_point * (1 + table.secondaries.size()) + rtti_pointer_size * slots.size();
   const auto pointers = section(S::data_const);
   o.sections[pointers].align(3);
   auto& symbol = o.symbols[table_symbol];
@@ -2409,10 +2441,18 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
   if (elf && table.weak) o.comdat_groups.push_back({std::string(symbol.name_view()), {pointers}});
   std::optional<std::uint32_t> typeinfo;
   if (table.emit_type_info) typeinfo = named(prefix + "_ZTI" + table.type_encoding);
-  o.sections[pointers].emit64(0);  // offset-to-top
-  if (typeinfo) emit_rtti_pointer(o, pointers, *typeinfo);
-  else o.sections[pointers].emit64(0);
-  for (std::uint32_t slot : slots) emit_rtti_pointer(o, pointers, slot);
+  // The primary table, then the secondary ones (§2.5.2), each with its offset-to-top and RTTI.
+  std::size_t secondary_slots = 0;
+  for (const auto& [offset, count] : table.secondaries) secondary_slots += count;
+  std::size_t next = 0;
+  const auto emit_table = [&](std::int64_t offset_to_top, std::size_t count) {
+    o.sections[pointers].emit64(std::uint64_t(offset_to_top));
+    if (typeinfo) emit_rtti_pointer(o, pointers, *typeinfo);
+    else o.sections[pointers].emit64(0);
+    for (std::size_t i = 0; i < count; ++i) emit_rtti_pointer(o, pointers, slots[next++]);
+  };
+  emit_table(0, slots.size() - secondary_slots);
+  for (const auto& [offset, count] : table.secondaries) emit_table(offset, count);
   if (!typeinfo) return;
   // A descriptor this object already defines (a peer profile's keyless base) is reused.
   if (!o.symbols[*typeinfo].defined()) emit_dynamic_descriptor(o, table, *typeinfo, pointers, descriptors);
@@ -2446,15 +2486,27 @@ void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::
   descriptor.section = descriptor_section;
   descriptor.offset = o.sections[descriptor_section].size();
   descriptor.weak = table.weak;
-  descriptor.object_size = table.base_encoding ? 3 * rtti_pointer_size : 2 * rtti_pointer_size;
+  descriptor.object_size = table.vmi ? 3 * rtti_pointer_size + 2 * rtti_pointer_size * table.vmi_bases.size()
+                         : table.base_encoding ? 3 * rtti_pointer_size : 2 * rtti_pointer_size;
   if (elf && table.weak) o.comdat_groups.push_back({prefix + "_ZTI" + table.type_encoding, {descriptor_section}});
   const auto name_object = emit_type_info_name(o, section(S::rodata), table.type_encoding, bind);
-  const auto runtime_type = table.base_encoding ? si_class_type_info : class_type_info;
+  const auto runtime_type = table.vmi ? vmi_class_type_info : table.base_encoding ? si_class_type_info : class_type_info;
   emit_rtti_pointer(o, descriptor_section, o.reference(prefix + std::string(runtime_type)), rtti_address_point);
   emit_rtti_pointer(o, descriptor_section, name_object, !elf && table.weak ? std::numeric_limits<std::int64_t>::min() : 0);
-  if (const auto& base = table.base_encoding) {
-    const auto found = descriptors.find(*base);
-    emit_rtti_pointer(o, descriptor_section, found != descriptors.end() ? found->second : named(prefix + "_ZTI" + *base));
+  const auto base_descriptor = [&](const std::string& base) {
+    const auto found = descriptors.find(base);
+    emit_rtti_pointer(o, descriptor_section, found != descriptors.end() ? found->second : named(prefix + "_ZTI" + base));
+  };
+  if (table.vmi) {
+    // Itanium §2.9.5: `__flags` and `__base_count`, then each base's descriptor and offset_flags.
+    o.sections[descriptor_section].emit32(table.vmi_flags);
+    o.sections[descriptor_section].emit32(std::uint32_t(table.vmi_bases.size()));
+    for (const auto& [base, offset_flags] : table.vmi_bases) {
+      base_descriptor(base);
+      o.sections[descriptor_section].emit64(std::uint64_t(offset_flags));
+    }
+  } else if (const auto& base = table.base_encoding) {
+    base_descriptor(*base);
   }
 }
 
@@ -3145,8 +3197,13 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   for (const AsmHiddenSymbol& directive : tu.asm_hidden_symbols) asm_names.try_emplace(directive.name, false);
   std::vector<EntityId> asm_hidden;
   std::set<EntityId> template_parameter_objects;
+  std::vector<const Entity*> adjusting_entries;  // named after their targets, below
   for (const Entity& e : tu.entities) {
     if (!used.contains(ir::raw(e.id))) continue;
+    if (e.special == Special::this_adjusting_entry) {
+      adjusting_entries.push_back(&e);
+      continue;
+    }
     if (e.unsupported_class_parameter_signature) {
       errors.push_back({e.at, "native functions with class-valued template arguments require default-visible signature and argument types"});
       continue;
@@ -3182,17 +3239,23 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       if (const auto dynamic = std::ranges::find(tu.dynamic_tables, e.id, &DynamicTable::entity);
           dynamic != tu.dynamic_tables.end() && table != dynamic->rtti_only) {
         std::optional<std::string> base;
-        if (dynamic->base != EntityId::none) {
-          auto base_encoding = mangled_type(in, in.intern_type(ast::TClass{dynamic->base}), names, compatibility, target);
-          if (!base_encoding) {
-            errors.push_back({e.at, std::format("the virtual table's base type name: {} is not supported yet",
-                                                base_encoding.error())});
-            continue;
-          }
-          base = std::move(*base_encoding);
-        }
+        std::vector<std::pair<std::string, std::int64_t>> vmi_bases;
+        bool named_bases = true;
+        const auto base_name = [&](EntityId cls) -> std::optional<std::string> {
+          auto base_encoding = mangled_type(in, in.intern_type(ast::TClass{cls}), names, compatibility, target);
+          if (base_encoding) return std::move(*base_encoding);
+          errors.push_back({e.at, std::format("the virtual table's base type name: {} is not supported yet",
+                                              base_encoding.error())});
+          named_bases = false;
+          return std::nullopt;
+        };
+        if (dynamic->base != EntityId::none) base = base_name(dynamic->base);
+        for (const auto& [cls, offset_flags] : dynamic->vmi_bases)
+          if (auto name = base_name(cls)) vmi_bases.emplace_back(std::move(*name), offset_flags);
+        if (!named_bases) continue;
         dynamic_tables.push_back({e.id, *encoding, dynamic->slots, std::move(base), dynamic->weak, emit_table_type_info,
-                                  dynamic->rtti_only});
+                                  dynamic->rtti_only, dynamic->secondaries, dynamic->vmi, dynamic->vmi_flags,
+                                  std::move(vmi_bases)});
       }
       if (!table && tu.keyless_type_info.contains(e.id)) keyless_type_info.push_back({e.id, std::move(*encoding)});
       continue;
@@ -3249,6 +3312,20 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       base_object_names.emplace(e.id, std::move(*base_name));
     }
     symbols.push_back({e.id, std::move(*name), binding, e.weak_reference});
+  }
+  // Itanium C++ ABI §5.1.4.5: `_ZThn<offset>_` and the target's encoding, of its C++ name.
+  for (const Entity* e : adjusting_entries) {
+    const auto target = mangled.find(ir::raw(e->scope));
+    const auto at = target == mangled.end() ? std::string::npos : target->second.find("_Z");
+    if (at == std::string::npos || e->this_adjustment >= 0) {
+      errors.push_back({e->at, std::format("the this-adjusting entry of '{}' is not supported yet", e->name)});
+      continue;
+    }
+    const auto target_entity = std::ranges::find(tu.entities, e->scope, &Entity::id);
+    const bool hidden = target_entity != tu.entities.end() && target_entity->hidden;
+    symbols.push_back({e->id, std::format("{}_ZThn{}_{}", target->second.substr(0, at), -e->this_adjustment,
+                                          target->second.substr(at + 2)),
+                       hidden ? obj::binding::hidden : obj::binding::global});
   }
   for (const AsmHiddenSymbol& directive : tu.asm_hidden_symbols)
     if (!asm_names.at(directive.name))

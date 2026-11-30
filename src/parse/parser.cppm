@@ -3950,14 +3950,18 @@ public:
     if (qualified_type_ahead()) {
       bool failed_qualifier = false;
       bool terminal_template_id = false;
+      bool dependent_member = false;
       auto q = qualified_type(0, /*checked=*/false, /*type_only=*/false,
-                              template_argument ? &failed_qualifier : nullptr,
-                              template_argument ? &terminal_template_id : nullptr,
-                              template_argument);
+                              template_argument ? &failed_qualifier : nullptr, &terminal_template_id,
+                              template_argument, /*conversion=*/false, &dependent_member);
       if (failed_qualifier) return true;  // let the committed parse diagnose the qualifier
-      // A terminal namespace type-template-id can expand to a dependent member type.
+      // A terminal namespace type-template-id can expand to a dependent member type, and still
+      // names a type: `sizeof(n::R_t<T>)` ([temp.alias], [dcl.ambig.res]/2). Outside a template
+      // argument, `(T::template v<int>) * x` names a member of a dependent class, which is not a
+      // type without `typename` ([temp.res.general]/4).
+      const bool names_type = terminal_template_id && (template_argument || !dependent_member);
       if (!q || (template_argument && kind(q->second) == Tk::l_brace) ||
-          (!terminal_template_id && s_->types().kind(q->first) == sema::TypeKind::dep_name))
+          (!names_type && s_->types().kind(q->first) == sema::TypeKind::dep_name))
         return false;
       return !template_argument || kind(q->second) != Tk::l_paren || function_type_argument_ahead(q->second, trial);
     }
@@ -4595,9 +4599,11 @@ public:
     const bool substituting = s_->instantiating();
     const std::size_t param_diags = s_->diag_count();
     const std::size_t first_local = s_->locals().size();
+    const std::size_t first_pack = s_->param_pack_count();
     auto close_requires_scope = [&] {
       s_->pop_scope();
       s_->discard_local_declarations(first_local);
+      s_->discard_param_packs(first_pack);
       if (writing) {
         written_requires_parameters_.erase(written_requires_parameters_.lower_bound(first_local),
                                           written_requires_parameters_.end());
@@ -4614,12 +4620,19 @@ public:
       ok = ok && s_->diag_count() == param_diags;
       if (writing && (!params.params.empty() || s_->compatibility() != ast::Compatibility::gcc))
         ++written_requires_depth_;
-      for (const Param& p : params.params) {
+      // A function parameter pack instantiated with its elements: its name stands for them in
+      // the requirements' expansions ([temp.variadic]/8), as a function's does.
+      for (NameId pack : params.empty_packs) s_->declare_param_pack(pack);
+      for (std::size_t i = 0; i < params.params.size(); ++i) {
+        const Param& p = params.params[i];
         const u32 index = static_cast<u32>(written_parameters.size());
         if (writing) written_parameters.push_back(ast::without_cv(s_->types().canonical(p.type)));
         if (p.name == s_->no_name()) continue;
-        const u32 local = s_->declare_local(p.name, p.type, sema::local_flag::parameter | ast::local_flag::requires_parameter,
-                                            p.at, false);
+        const u16 flags = sema::local_flag::parameter | ast::local_flag::requires_parameter;
+        if (p.element && (i == 0 || !params.params[i - 1].element || params.params[i - 1].name != p.name))
+          s_->declare_param_pack(p.name);  // its first element
+        const u32 local = p.element ? s_->declare_pack_element(p.name, p.type, flags)
+                                    : s_->declare_local(p.name, p.type, flags, p.at, false);
         if (writing) written_requires_parameters_.emplace(local, ast::VRequiresParameter{outer_depth, index,
                                                                       ast::cv_of(s_->types().canonical(p.type))});
       }
@@ -6435,9 +6448,11 @@ public:
   }
 
   // braced-init-list ([dcl.init.general]): `{ initializer-clause, … }`, or with designators
-  // `{ .m = e, .n{…} }` ([dcl.init.aggr]).
+  // `{ .m = e, .n{…} }` ([dcl.init.aggr]). `*unexpanded` is set when one of its own clauses is a
+  // pack expansion that stays one dependent clause, so the number of clauses is not known yet.
   std::unique_ptr<sema::Braced> braced_init_list(bool* written_expansion = nullptr,
-                                                 std::size_t* written_clauses = nullptr) {
+                                                 std::size_t* written_clauses = nullptr,
+                                                 bool* unexpanded = nullptr) {
     deep_enough();  // nested braced lists
     auto b = std::make_unique<sema::Braced>();
     b->begin = pos();
@@ -6460,7 +6475,7 @@ public:
         c.list = braced_init_list();
       } else if (!c.designated) {
         // An initializer-clause may be a pack expansion ([dcl.init.general]/1).
-        std::vector<Ex> xs = expandable([&] { return assignment_expression(); }, written_expansion);
+        std::vector<Ex> xs = expandable([&] { return assignment_expression(); }, written_expansion, unexpanded);
         for (std::size_t i = 0; i + 1 < xs.size(); ++i) {
           sema::Braced::Clause e;
           e.begin = c.begin;
@@ -8676,6 +8691,10 @@ public:
         init = s_->default_init(d.type, d.name_at, pos());
         if (replay_defaults || s_->as<ast::DefaultInit>(init))
           constant_local(local, d.type, spec.is_constexpr, init, replay_defaults);
+      } else if (spec.is_constexpr && s_->const_default_constructible(d.type)) {
+        // Constant-initialized by its default-initialization ([dcl.constexpr], [expr.const.init]).
+        init = s_->default_init(d.type, d.name_at, pos());
+        if (init.ok()) constant_local(local, d.type, true, init, false);
       } else if (spec.is_constexpr) {
         s_->diag(d.name_at, Diag::constexpr_uninitialized, d.name);
       } else if (sema::Types::is_const(d.type)) {

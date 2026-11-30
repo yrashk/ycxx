@@ -960,7 +960,7 @@ static_assert(__builtin_memcmp(past, past, 5) == 0);
 ''')
     (world.scope / 'nan.cpp').write_text('constexpr float value = __builtin_nanf("") + 1.0f;\n')
     ctz_fixtures = Path(__file__).with_name('builtin_ctz')
-    ctz_cases = ('zero-literal.cpp', 'zero-parameter.cpp')
+    ctz_cases = ('zero-literal.cpp', 'zero-parameter.cpp', 'zero-ctzll.cpp')
     for case in ctz_cases:
         shutil.copyfile(ctz_fixtures / case, world.scope / case)
     clzll_fixtures = Path(__file__).with_name('builtin_clzll')

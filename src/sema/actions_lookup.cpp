@@ -1023,7 +1023,7 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
         }
         break;
       }
-  const auto instance_pack = std::ranges::find(param_packs_, name, &ParamPack::name);
+  const auto instance_pack = find_param_pack(name);
   const ast::TemplateParamSema* p = found_local ? nullptr : template_param(name);
   const bool value_pack = p && p->kind == ast::TemplateArgKind::value && p->pack;
   if (!definition_pack && (found_local || instance_pack == param_packs_.end()) && !value_pack) {
@@ -3315,6 +3315,13 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
                       std::ranges::any_of(inner.captures, [&](const Capture& c) { return c.ctx == ctx && c.key == key; });
     if (!capturable && owner.outer_values[key] && !types().is_reference(l.type) && types().is_scalar(l.type))
       return literal(Types::unqualified(l.type), *owner.outer_values[key], ValueCategory::prvalue, begin, end);
+    // In a template's definition such a constant may have a value-dependent initializer (or a
+    // dependent type): its value is known only in each instantiation, which folds it as above.
+    if (!capturable && in_pattern() && (l.flags & local_flag::value_dependent) && !types().is_reference(l.type) &&
+        (types().is_scalar(l.type) || types().is_dependent(l.type))) {
+      if (types().is_dependent(l.type)) return dependent_node({}, begin, end);
+      return dependent_node({}, begin, end, Types::unqualified(l.type));
+    }
   }
   std::optional<u32> field;
   for (u32 j = ctx; j < lambdas_.size(); ++j) {
@@ -3464,7 +3471,7 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
     if (c.pack) {
       // A pack capture: each element of an instantiation's function parameter pack; in a
       // template's definition, nothing yet.
-      auto it = std::ranges::find(param_packs_, c.name, &ParamPack::name);
+      auto it = find_param_pack(c.name);
       if (it == param_packs_.end()) {
         auto src = capture_source(c.name);
         if (!src || src->second & capture_bit || types().kind(source_type(src->first, src->second)) != TypeKind::pack_expansion) {
