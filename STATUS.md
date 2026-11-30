@@ -2494,8 +2494,8 @@ template's tokens again with the arguments bound.
   specialization leaves the bound unchecked until a completion demand ([dcl.array],
   [expr.sizeof], [temp.dep.constexpr], [temp.inst], [#1191](https://github.com/yrashk/ycxx/issues/1191)).
   Tests: `tests/own/templates/dependent-member-array-bound*`. Not yet: an operator bound in a
-  function signature (`int (&)[M + 1]`), which needs the bound's `VDep*` form (#1748), and a
-  class template's static array member with a braced initializer (#1783).
+  function signature (`int (&)[M + 1]`), which needs the bound's `VDep*` form (#1748). A class
+  template's static array member with a braced initializer is in the #1783 section below.
 - Tests: `tests/own/templates/f1-*` (spec-only, plus ten from the review): 47 of 48 pass; the
   other calls through a function pointer (#24). 9 more draft examples pass ([temp.over], [temp.deduct.general],
   [temp.deduct.partial], [temp.arg.general], [temp.deduct.type]).
@@ -6115,6 +6115,34 @@ the body. A non-generic lambda body uses its own evaluation context.
   `tests/unit/sema/sema_test.cpp`, `tests/unit/items/items_test.cpp`; removed obsolete XFAILs on
   `tests/own/mem-initializer-packs/{base-pack-empty.run,base-pack-unexpanded.reject,mismatched-lengths.reject}.cpp`
   and `tests/draft/class/class.base.init-12.accept.cpp` (all agree with GCC 16.2 and Clang 23.1.5).
+
+## Static array members with braced initializers; template-id base packs as mem-initializers (#1783, #1267, 2026-11-30)
+
+- `ItemAnalysis::member_function_or_static` reads any braced initializer of a static constexpr
+  or inline data member: in a class template, its specializations, a nested class or a class with
+  bases (`[class.static.data]/4`, `[dcl.init.list]`). The template records the list's extent, as
+  it records an expression's, and a specialization instantiates it on use (`Program::member_value`).
+  A character array is evaluated by its elements, from a list or a string literal
+  (`[dcl.init.string]`).
+- An omitted bound comes from the initializer (`[dcl.array]/8`): from the list, with brace
+  elision, or from a string literal. A list that expands a pack, or that may elide braces into a
+  dependent element type, leaves the pattern's bound a value-dependent placeholder
+  (`sizeof...` of an unbound pack, so `sizeof(a)` in the template is value-dependent). Each
+  specialization reads the list again, with its arguments bound, when the class is instantiated,
+  and then gets its own type. GCC 16 does the same, while Clang 23 keeps `T[]` until the member is
+  used (`docs/compatibility.toml`, #1820). `Parser::braced_init_list` reports an unexpanded clause.
+  libycxx `tuple.hpp:678` (`__cat_plan::__sizes`) compiles.
+- A non-static member of unknown bound is still rejected (`[class.mem.general]`). A static
+  member template's unknown bound and a static member of unknown bound without an initializer
+  are not supported yet (#1773). A namespace variable template's bound from a pack expansion
+  takes the pattern's bound (#1818).
+- `BodyAnalysis::mem_initializers` accepts `L<Is, Ts>(…)...` for a base-specifier pack
+  `L<Is, Ts>...`: a dependent simple-template-id whose arguments name the packs
+  (`[class.base.init]/15`, `[temp.variadic]/5`). Each element names its direct base in the
+  instantiation. libycxx `tuple.hpp:63`–`69` (`__tuple_storage`) compiles.
+- Tests: `tests/own/static-member-arrays/deduced-bound.{run,reject}.cpp`,
+  `tests/own/mem-initializer-packs/template-id-{base-pack.run,not-base-pack.reject}.cpp`. GCC 16.2
+  and Clang 23 agree on them, with `-pedantic-errors` for the reject test.
 
 ## Complete-class contexts for ordinary-class member templates and exception specifications (#1607, 2026-11-29)
 

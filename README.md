@@ -150,9 +150,10 @@ Constructors and constructor templates, in classes and class templates, can be `
 evaluated after deduction. Constructor templates check their `requires` constraints.
 [#715](https://github.com/yrashk/ycxx/issues/715) [#1398](https://github.com/yrashk/ycxx/issues/1398)
 Mem-initializers can expand packs, as in `value(static_cast<A&&>(args)...)`, `value{args...}`,
-and base-class packs such as `Bs(x)...`, alongside pack expansions in class template
-base-specifier lists (`struct Derived : Bases...`).
+and base-class packs such as `Bs(x)...` or `Leaf<Is, Ts>(x)...`, alongside pack expansions in
+class template base-specifier lists (`struct Derived : Bases...`).
 [#1400](https://github.com/yrashk/ycxx/issues/1400) [#1645](https://github.com/yrashk/ycxx/issues/1645)
+[#1267](https://github.com/yrashk/ycxx/issues/1267)
 
 Class templates deduce their arguments from an initializer: `Box b(3)`, `n::pair p(1, 2.0)`,
 `auto x = Box{4}` and `new Box(5)`. Deduction uses the constructors, the copy deduction candidate
@@ -188,6 +189,11 @@ one instantiates the definition, which every unit that uses it defines as a weak
 and GCC do. A member class's cannot be defined outside the class yet, and a nonconstant initializer
 is not supported yet. [#256](https://github.com/yrashk/ycxx/issues/256)
 [#1187](https://github.com/yrashk/ycxx/issues/1187) [#368](https://github.com/yrashk/ycxx/issues/368)
+A static constexpr or inline array member can take a braced initializer in any class, and its
+bound from that initializer, even one that expands a pack:
+`static constexpr std::size_t sizes[] = {sizeof(Ts)..., 0};`. A declaration without an
+initializer still needs its bound. [#1783](https://github.com/yrashk/ycxx/issues/1783)
+[#1773](https://github.com/yrashk/ycxx/issues/1773)
 
 A class template can grant private access to the class passed as a type argument using
 `friend Authority;`. Each specialization grants access to its own authority.
