@@ -2741,6 +2741,9 @@ public:
 
   Ex member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at,
             std::optional<NameId> qualifier = {}, bool retain_class_parameter = false);
+  // `object.operator T` / `object->operator T`: the member conversion function named by its
+  // conversion-function-id ([class.conv.fct], [expr.ref]), bound to the object for a call.
+  Ex conversion_member(Ex object, bool arrow, QualType target, u32 end, u32 op_at, u32 name_at);
 
   QualType field_access_type(const FieldRec& field, QualType object) {
     if (types().is_reference(field.type)) return types().referee(field.type);

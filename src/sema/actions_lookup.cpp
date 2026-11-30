@@ -2537,6 +2537,64 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
   return node(ast::Member{info, f.entity, index, arrow ? 1u : 0u, ref ? 1u : 0u, at(object, begin)}, begin, end, info);
 }
 
+auto Sema::conversion_member(Ex object, bool arrow, QualType target, u32 end, u32 op_at, u32 name_at) -> Ex {
+  const u32 begin = object.begin;
+  Ex fail{NodeId::none, begin, end};
+  if (!object.ok()) return fail;
+  // The conversion function is looked up when the template is instantiated ([temp.dep.expr]/5).
+  if (dependent(object) || types().is_dependent(target))
+    return dependent_node({object}, begin, end, std::nullopt, ValueCategory::lvalue);
+  QualType ct = object.type();
+  if (arrow) {
+    object = rvalue(object);
+    if (!types().is_pointer(object.type()) || !types().is_class(types().pointee(object.type()))) {
+      diag(op_at, Diag::arrow_of_non_pointer, object.type());
+      return fail;
+    }
+    ct = types().pointee(object.type());
+  } else if (!types().is_class(ct)) {
+    diag(op_at, Diag::member_of_non_class, ct);
+    return fail;
+  } else if (!object.glvalue()) {
+    object = materialize(object, ct, false);  // [expr.ref]: a class prvalue is materialized
+    if (!object.ok()) return fail;
+  }
+  if (!require_complete(ct, op_at)) return fail;
+  const EntityId naming = types().class_of(ct);
+  const NameId name = ins().names.intern(lex::conversion_function_name);
+  const QualType wanted = types().canonical(target);
+  // [class.conv.fct]/1, [class.member.lookup]: the conversion function whose conversion-type-id
+  // denotes the same type, in the class or else in its bases. A conversion function template is
+  // named only by a specialization's type, which needs deduction ([temp.deduct.conv]).
+  std::vector<EntityId> path{naming};
+  std::vector<const MemberDeclRec*> found;
+  bool templates = false;
+  for (std::size_t i = 0; i < path.size() && found.empty(); ++i) {
+    for (const MemberDeclRec* m : member_functions(path[i], name)) {
+      if (m->is_template) {
+        templates = true;
+        continue;
+      }
+      if (types().canonical(types().rec(m->type).inner) == wanted) found.push_back(m);
+    }
+    if (!found.empty()) {
+      EntityId owner = path[i];
+      if (owner != naming) {
+        object = to_base(object, owner, name_at);
+        if (!object.ok()) return fail;
+      }
+      return bind_members(owner, std::move(found), object, arrow, begin, end, name_at, naming, false,
+                          /*explicit_receiver=*/true);
+    }
+    if (const ClassRec* record = class_rec(path[i]))
+      for (const BaseRec& base : record->bases)
+        if (!std::ranges::contains(path, base.cls)) path.push_back(base.cls);
+  }
+  if (templates) diag(name_at, Diag::not_supported, lex::Tk::kw_operator);
+  else diag(name_at, Diag::no_conversion_member, target, Types::unqualified(ct));
+  return fail;
+}
+
 auto Sema::can_parenthesize_aggregate(QualType t, std::span<const Ex> args, bool allow_base_copy) -> bool {
   const auto arithmetic_record = [&](QualType type, const ClassRec& record) {
     return is_aggregate(type) && !record.union_ && record.destructor_usable &&

@@ -558,6 +558,10 @@ a conversion function's result and explicit conversion function templates are no
 [#339](https://github.com/yrashk/ycxx/issues/339) [#1468](https://github.com/yrashk/ycxx/issues/1468)
 [#1761](https://github.com/yrashk/ycxx/issues/1761) [#340](https://github.com/yrashk/ycxx/issues/340) [#1723](https://github.com/yrashk/ycxx/issues/1723)
 [#1724](https://github.com/yrashk/ycxx/issues/1724)
+A member access can name a non-template conversion function by its conversion-function-id,
+`x.operator T()` or `p->operator T()`, including in a requires-expression with a dependent object
+and a qualified template-id (`d.operator ::std::basic_string_view<C>()`).
+[#1770](https://github.com/yrashk/ycxx/issues/1770)
 
 Both targets accept leading `[[…]]` attributes on ordinary data and function member declarations.
 [#190](https://github.com/yrashk/ycxx/issues/190)

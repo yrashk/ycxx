@@ -5732,6 +5732,15 @@ public:
           e = s_->member(e, arrow, *n, pos(), at, name_at);
           break;
         }
+        // `E.operator T`: a member named by a conversion-function-id ([class.conv.fct]).
+        if (conversion_id_ahead() && !keyword && !member_class) {
+          const u32 name_at = pos();
+          bump();
+          const auto target = conversion_type_id();
+          if (!target) return {NodeId::none, e.begin, pos()};
+          e = s_->conversion_member(e, arrow, *target, pos(), at, name_at);
+          break;
+        }
         if (!is(Tk::identifier)) {
           if (is(Tk::tilde) || is(Tk::coloncolon) || is(Tk::kw_operator))
             s_->diag(pos(), Diag::not_supported, kind());
