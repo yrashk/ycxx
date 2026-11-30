@@ -1639,8 +1639,8 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   directions.
 - GCC mode also permits an unqualified nonstatic member or conversion to overload its
   ref-qualified counterpart. Spec and Clang modes diagnose the corresponding declarations.
-- Ref-qualified virtual calls and joint ranking of ref-qualified member and nonmember operators
-  remain open here. Ref-qualified members of local classes wait for local classes
+- Ref-qualified virtual calls remain open here; ref-qualified member operators are ranked with
+  non-member ones (#1851). Ref-qualified members of local classes wait for local classes
   ([#117](https://github.com/yrashk/ycxx/issues/117)); out-of-class definitions of
   nested-class members of class templates wait for [#1187](https://github.com/yrashk/ycxx/issues/1187).
 
@@ -2327,6 +2327,14 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   the non-members unqualified lookup and argument-dependent lookup find; else the built-in
   operator. `a = b` calls a user-declared member `operator=`. Ranking against the built-in
   candidates, postfix `++`/`--`, `()`, `[]`, `->` and conversion functions are #219.
+- A binary or compound assignment operator ranks the left operand's member candidates and the
+  non-member ones as one set (`Sema::joint_operator_choice`, [over.match.oper]/3, #1851): a
+  member's implicit object parameter (with a derived-to-base conversion for a base's member) and
+  a non-member's first parameter both meet the left operand, `resolve` compares them, and a
+  member template is ordered against a non-member one with a new first parameter for its object
+  ([temp.func.order]/3). Members that are ambiguous among themselves lose to a non-member that
+  beats them all, as `std::cout << "hello "` needs. Static, explicit object and generic lambda
+  members, braced operands and an ambiguous member lookup keep the member-first path.
 - Ordinary constructors support concrete `noexcept` and `noexcept(e)` specifications.
   Out-of-class definitions check the effective specification of the corresponding declaration.
   Omission agrees with `noexcept(false)` on ordinary potentially throwing constructors, and

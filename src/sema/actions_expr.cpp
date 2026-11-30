@@ -1319,6 +1319,78 @@ auto Sema::ordinary_binary_choice(NameId name, std::span<const Ex> operands, std
   return {.ambiguous = true};
 }
 
+auto Sema::joint_operator_choice(NameId name, std::span<const Ex> operands, std::span<const ast::DeclSema> nonmembers,
+                                 u32 op_at) -> JointOperatorChoice {
+  using Kind = JointOperatorChoice::Kind;
+  if (operands.size() != 2 || nonmembers.empty() || std::ranges::any_of(operands, [&](const Ex& e) { return is_braced(e); }))
+    return {};
+  const Ex& object = operands[0];
+  const QualType lt = types().referee(object.type());
+  if (!types().is_class(lt)) return {};
+  const auto found = find_member(types().class_of(lt), name);
+  if (!found || !found->member || !found->member->is_function || found->ambiguous) return {};
+  const std::array shapes{argument_shape(operands[0]), argument_shape(operands[1])};
+  std::vector<Candidate> cands;
+  std::vector<const ast::DeclSema*> decls;  // a non-member candidate's declaration, null for a member
+  std::deque<ast::DeclSema> patterns;
+  Templates t = templates_for_use(op_at);
+  // A function template contributes the specialization deduction gives, if its constraints are
+  // satisfied ([temp.over]/1, [temp.deduct.general]/5).
+  const auto specialize = [&](const ast::DeclSema& td, std::span<const ArgShape> from,
+                              std::span<const NodeId> defaults) -> std::optional<std::pair<EntityId, QualType>> {
+    auto targs = t.deduce_call(td, from, {}, defaults);
+    if (!targs) return std::nullopt;
+    if (td.constraints != ConstId::none) {
+      std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
+      auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
+      auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
+      if (sat && !*sat) return std::nullopt;
+    }
+    auto st = t.specialization_type(td, *targs);
+    if (!st) return std::nullopt;
+    return std::pair{specialization(td, *targs, *st), *st};
+  };
+  for (const MemberDeclRec* m : member_functions(found->owner, name)) {
+    if (m->is_static || m->explicit_object || !m->head.empty()) return {};
+    if (!m->is_template) {
+      if (m->ineligible || !trailing_constraints_satisfied(m->constraints)) continue;
+      cands.push_back({m->entity, m->type, false, m->is_deleted, nullptr, m->defaults});
+      cands.back().constraints = m->constraints;
+      decls.push_back(nullptr);
+      continue;
+    }
+    auto tmpl = q_->template_decl(m->entity);
+    if (!tmpl) return {};
+    const ast::DeclSema& td = patterns.emplace_back(*tmpl);
+    auto s = specialize(td, std::span(shapes).subspan(1), m->defaults);
+    if (!s) continue;
+    cands.push_back({s->first, s->second, false, m->is_deleted, &td, m->defaults});
+    decls.push_back(nullptr);
+  }
+  for (const ast::DeclSema& d : nonmembers) {
+    const bool deleted = (d.flags & decl_flag::deleted) != 0;
+    if (!(d.flags & decl_flag::template_)) {
+      const ConstId constraints = trailing_constraints(d);
+      if (!trailing_constraints_satisfied(constraints)) continue;
+      cands.push_back(non_template_call_candidate(d, false));
+      cands.back().constraints = constraints;
+      decls.push_back(&d);
+      continue;
+    }
+    auto s = specialize(d, shapes, found_defaults(d));
+    if (!s) continue;
+    cands.push_back({s->first, s->second, true, deleted, &d, found_defaults(d)});
+    decls.push_back(&d);
+  }
+  if (cands.empty()) return {Kind::no_viable};
+  const auto chosen = resolve(cands, operands, op_at, name, object_cv(lt), std::nullopt, {},
+                              object.cat() != ValueCategory::lvalue, /*defer_no_viable=*/true, false,
+                              base_depth(lt, types().class_type(found->owner)));
+  if (!chosen) return {chosen.error() == OverloadFailure::no_viable ? Kind::no_viable : Kind::failed};
+  if (!decls[*chosen]) return {Kind::member};
+  return {Kind::nonmember, decls[*chosen]};
+}
+
 auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, u32 end, u32 op_at, bool rank_failed_member) -> std::optional<Ex> {
   auto user_type = [&](const Ex& e) {
     QualType t = types().referee(e.type());
@@ -1343,19 +1415,45 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
         unary_friends |= types().rec(d.type).params.size() == 1;
       });
     }
-  // Compound assignment: rank member and non-member candidates together where
-  // `ordinary_binary_choice` models their conversions. Elsewhere the member comes first (#219).
+  const bool enum_only = std::ranges::none_of(operands, [&](const Ex& operand) {
+    return types().is_class(types().referee(operand.type()));
+  });
+  // The non-member candidates ([over.match.oper]/3.2).
+  auto set = ordinary_operator_nonmembers(name);
+  if (binary) {
+    add_operator_adl(set, name, operands, /*at_instantiation=*/false);
+    const bool ordinary_classes = !enum_only && std::ranges::all_of(operands, [&](const Ex& operand) {
+      const QualType type = types().referee(operand.type());
+      if (!types().is_class(type)) return true;
+      const auto& entity = w_->entities.rec(types().class_of(type));
+      return entity.kind == EntityKind::class_ && entity.templ == EntityId::none;
+    });
+    if (ordinary_classes && q_->dependent_call(op_at))
+      add_operator_adl(set, name, operands, /*at_instantiation=*/true);
+  } else {
+    add_operator_adl(set, name, operands, /*at_instantiation=*/false);
+    if (instantiated) add_operator_adl(set, name, operands, /*at_instantiation=*/true);
+  }
+  // A binary or compound assignment operator: rank member and non-member candidates as one set
+  // ([over.match.oper]/3). Where `joint_operator_choice` does not model the candidates, compound
+  // assignment ranks them where `ordinary_binary_choice` models their conversions, and elsewhere
+  // the member comes first (#219).
   std::optional<ast::DeclSema> compound_choice;
-  if (operands.size() == 2 && !binary && types().is_class(lt) && !member_functions(types().class_of(lt), name).empty()) {
-    auto nonmembers = ordinary_operator_nonmembers(name);
-    add_operator_adl(nonmembers, name, operands, /*at_instantiation=*/false);
-    if (instantiated) add_operator_adl(nonmembers, name, operands, /*at_instantiation=*/true);
-    const auto choice = nonmembers.empty() ? OrdinaryOperatorChoice{} : ordinary_binary_choice(name, operands, nonmembers);
-    if (choice.ambiguous) {
-      diag(op_at, Diag::ambiguous_call, name);
-      return Ex{NodeId::none, begin, end};
+  bool joint_member = false;
+  if (operands.size() == 2 && types().is_class(lt) && !member_functions(types().class_of(lt), name).empty()) {
+    using Kind = JointOperatorChoice::Kind;
+    const auto joint = joint_operator_choice(name, operands, set, op_at);
+    if (joint.kind == Kind::failed) return Ex{NodeId::none, begin, end};
+    if (joint.kind == Kind::nonmember) compound_choice = *joint.nonmember;
+    joint_member = joint.kind == Kind::member;
+    if (joint.kind == Kind::unsupported && !binary && !set.empty()) {
+      const auto choice = ordinary_binary_choice(name, operands, set);
+      if (choice.ambiguous) {
+        diag(op_at, Diag::ambiguous_call, name);
+        return Ex{NodeId::none, begin, end};
+      }
+      if (choice.nonmember) compound_choice = *choice.nonmember;
     }
-    if (choice.nonmember) compound_choice = *choice.nonmember;
   }
   if (types().is_class(lt) && !unary_friends && !compound_choice)
     if (const ClassRec* c = class_rec(types().class_of(lt));
@@ -1365,6 +1463,8 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
                                  })) {
       Ex m = member(operands[0], false, name, operands[0].end, op_at, op_at);
       Ex r = m.ok() ? call(m, std::vector<Ex>(operands.begin() + 1, operands.end()), end, op_at) : m;
+      // The member the joint ranking selected is the best among the members too.
+      if (joint_member) return Ex{r.id, begin, end, r.info};
       if (r.ok()) {
         auto selected = as<ast::MemberCall>(r);
         if (!selected || types().rec(w_->entities.rec(selected->function).type).fn_ref == ast::RefQual::none)
@@ -1382,26 +1482,7 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
         if (!member_only_failure) truncate_diags(n);
       }
     }
-  const bool enum_only = std::ranges::none_of(operands, [&](const Ex& operand) {
-    return types().is_class(types().referee(operand.type()));
-  });
-  auto set = ordinary_operator_nonmembers(name);
-  if (compound_choice) {
-    set.assign(1, *compound_choice);
-  } else if (binary) {
-    add_operator_adl(set, name, operands, /*at_instantiation=*/false);
-    const bool ordinary_classes = !enum_only && std::ranges::all_of(operands, [&](const Ex& operand) {
-      const QualType type = types().referee(operand.type());
-      if (!types().is_class(type)) return true;
-      const auto& entity = w_->entities.rec(types().class_of(type));
-      return entity.kind == EntityKind::class_ && entity.templ == EntityId::none;
-    });
-    if (ordinary_classes && q_->dependent_call(op_at))
-      add_operator_adl(set, name, operands, /*at_instantiation=*/true);
-  } else {
-    add_operator_adl(set, name, operands, /*at_instantiation=*/false);
-    if (instantiated) add_operator_adl(set, name, operands, /*at_instantiation=*/true);
-  }
+  if (compound_choice) set.assign(1, *compound_choice);
   if (unary_friends) {
     auto found = find_member(types().class_of(lt), name);
     if (found && found->ambiguous) {
