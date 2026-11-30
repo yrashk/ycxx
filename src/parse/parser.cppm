@@ -3711,6 +3711,20 @@ public:
     dependent_values_.insert_or_assign(
         result.id, s_->ins().intern_value(ast::VDepOp{op, s_->ins().intern_seq(std::span<const ast::TemplateArg>(args))}));
   }
+  // An unqualified static data member of the current instantiation whose value is dependent
+  // ([temp.dep.constexpr]/2.3, #1775): the member named through its class, as `C::name` is.
+  void record_current_instantiation_member(Ex result, NameId n) {
+    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result)) return;
+    const auto ref = s_->as<ast::DeclRef>(result);
+    if (!ref) return;
+    const auto& member = s_->world().entities.rec(ref->entity);
+    if (member.kind != sema::EntityKind::variable || member.scope == EntityId::none) return;
+    const auto owner = s_->world().entities.rec(member.scope).kind;
+    if (owner != sema::EntityKind::class_ && owner != sema::EntityKind::class_template) return;
+    const QualType cls = s_->types().canonical(s_->types().class_type(member.scope));
+    if (!s_->types().is_dependent(cls) || !templates_structural(cls)) return;
+    dependent_values_.insert_or_assign(result.id, s_->ins().intern_value(ast::VDepMember{cls, n}));
+  }
   // A call through a dependent qualified name (`Q::f(args…)`, #1855), as an operator `VDepOp`
   // whose first operand is the callee.
   void record_dependent_call(Ex result, Ex callee, std::span<const Ex> args) {
@@ -6273,6 +6287,7 @@ public:
       const bool immediate_default_call = callee && in_integral_template_default_ && !s_->unevaluated;
       Ex result = s_->name_expr(n, begin, pos(), callee, immediate_default_call);
       if (callee) record_written_callee(result, n, begin, /*template_id=*/false);
+      else record_current_instantiation_member(result, n);
       return result;
     }
     case Tk::coloncolon:

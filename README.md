@@ -884,7 +884,9 @@ written default member initializer are value-initialized.
   a failed substitution removes the candidate
   [#1748](https://github.com/yrashk/ycxx/issues/1748); also calls through a dependent qualified
   name, as in `bool_constant<(G::min() < G::max())>`
-  [#1855](https://github.com/yrashk/ycxx/issues/1855);
+  [#1855](https://github.com/yrashk/ycxx/issues/1855), and unqualified static members of the
+  current instantiation, as in `constant_wrapper<(value = R::value)>` and a data member of type
+  `__subrange_size<size_type, _StoreSize>` [#1775](https://github.com/yrashk/ycxx/issues/1775);
 - dependent non-type template arguments from parameterless namespace `consteval` function
   templates with explicit type arguments, including fixed namespace-qualified calls. An
   unqualified call to a single ordinary external `consteval` function can also use direct
