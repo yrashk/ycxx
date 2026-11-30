@@ -2217,6 +2217,41 @@ int main() { return plus(C{}).value + linear<5>().value - 14; }
             subprocess.run([scope / 'dependent-operator-link'], cwd=scope, check=True, timeout=20)
 
 
+def trailing_decltype_symbols(world, gxx):
+    # #1884: a function template's trailing `decltype` of a dependent call, member access or
+    # operator. Clang and GCC write the same symbols; every mode follows them, cold and resident.
+    scope = world.scope
+    (scope / 'trailing-decltype.cpp').write_text('''\
+long h(const char* s);
+template <class A> auto by_name(A a) -> decltype(h(a)) { return h(a); }
+namespace n { struct E { int v; }; inline long mk(E e) { return e.v; } }
+template <class T> auto by_adl(T e) -> decltype(mk(e)) { return mk(e); }
+struct S { short x; short m() const; };
+template <class T> auto field(const T& t) -> decltype(t.x) { return t.x; }
+template <class T> auto method(const T& t) -> decltype(t.m()) { return t.m(); }
+template <class T> auto deref(T p) -> decltype(*p) { return *p; }
+long use(S s, int* p) { return by_name("ab") + by_adl(n::E{5}) + field(s) + method(s) + deref(p); }
+''')
+    expected = (
+        '_Z7by_nameIPKcEDTcl1hfp_EET_',
+        '_Z6by_adlIN1n1EEEDTcl2mkfp_EET_',
+        '_Z5fieldI1SEDtdtfp_1xERKT_',
+        '_Z6methodI1SEDTcldtfp_1mEERKT_',
+        '_Z5derefIPiEDTdefp_ET_',
+    )
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            command = [target, '-fcompat=' + mode, '-c', 'trailing-decltype.cpp', '-o', 'trailing-decltype.o']
+            for env in (world.cold, world.daemon):
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                prefix = '_' if target == DARWIN else ''
+                symbols = (scope / 'trailing-decltype.o').read_bytes().split(b'\0')
+                for symbol in expected:
+                    assert (prefix + symbol).encode() in symbols, (mode, target, symbol,
+                                                                   [x for x in symbols if b'DT' in x or b'Dt' in x])
+
+
 def bound_pack_index_symbols(world, gxx):
     scope = world.scope
     signatures = (
@@ -4895,6 +4930,7 @@ def general_template_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
+    trailing_decltype_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)
     concrete_transform_signatures(world)
@@ -4928,6 +4964,7 @@ def general_mode_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
+    trailing_decltype_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)
     concrete_transform_signatures(world)

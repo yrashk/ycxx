@@ -3081,6 +3081,9 @@ auto Sema::templates() -> Templates {
   };
   t.variable_global = [this](EntityId spec) { return q_->global(spec); };
   t.variable_specialization_type = [this](EntityId spec) { return q_->specialization_type(spec); };
+  t.trailing_return = [this](const ast::DeclSema& tmpl, std::span<const TemplateArg> args, QualType type) {
+    return q_->replay_trailing_return(*this, tmpl, args, type);
+  };
   t.array_extent_fits = [this](QualType elem, u64 bound) {
     bool record_overflow = false;
     return array_extent_fits(elem, bound, record_overflow) && !record_overflow;

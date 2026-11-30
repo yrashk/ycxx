@@ -2410,6 +2410,13 @@ private:
     bool dependent_type_traits = false;
   };
   std::map<EntityId, MemberException> member_exceptions_;
+  // A namespace-scope function template's trailing return type tokens, read again for a
+  // specialization whose return type substitution leaves dependent (#1884), and each read's
+  // result by the template and its arguments.
+  std::map<EntityId, MemberException> trailing_returns_;
+  std::map<std::pair<EntityId, u32>, std::optional<QualType>> resolved_trailing_returns_;
+  std::set<std::pair<EntityId, u32>> replaying_trailing_returns_;
+  std::map<EntityId, std::vector<u32>> trailing_return_calls_;  // the pattern's dependent calls
   std::map<u32, std::optional<MemberExceptionPattern>> member_exception_patterns_;
   std::set<EntityId> replaying_member_exceptions_;
   std::map<EntityId, QualType> resolved_member_exceptions_;
@@ -2710,6 +2717,8 @@ public:
   std::optional<bool> replay_destructor_exception(sema::Sema& caller, EntityId cls, u32 at) override;
   std::optional<QualType> replay_member_exception(sema::Sema& caller, const ast::DeclSema& decl,
                                                  EntityId function, QualType type) override;
+  std::optional<QualType> replay_trailing_return(sema::Sema& caller, const ast::DeclSema& tmpl,
+                                                 std::span<const ast::TemplateArg> args, QualType type) override;
   bool deferred_exception(EntityId f) override {
     const auto slot = p_->member_exceptions_.find(f);
     return slot != p_->member_exceptions_.end() && slot->second.condition_tokens.has_value();
@@ -3465,6 +3474,112 @@ std::optional<QualType> AtItem::replay_member_exception(sema::Sema& caller, cons
   return resolved;
 }
 
+// [temp.deduct.general]/7: a trailing return type is substituted with the specialization's
+// arguments. One that names a dependent call or operator (`decltype(f(a))`) has no substitution
+// pattern, so its tokens are read again in the template's scope, with the template parameters
+// bound and the function parameters declared with their substituted types (#1884). An invalid
+// type is a substitution failure: no type.
+std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const ast::DeclSema& tmpl,
+                                                       std::span<const ast::TemplateArg> args, QualType type) {
+  const auto slot = p_->trailing_returns_.find(tmpl.entity);
+  if (slot == p_->trailing_returns_.end() || !slot->second.condition_tokens) return type;
+  auto& ins = p_->world().ins;
+  const auto key = std::pair(tmpl.entity, ins.intern_seq(args).index);
+  if (const auto cached = p_->resolved_trailing_returns_.find(key); cached != p_->resolved_trailing_returns_.end()) {
+    if (!cached->second) return std::nullopt;
+    auto& types = p_->world().types;
+    const auto f = types.rec(type);
+    return types.function(*cached->second, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, f.fn_noexcept);
+  }
+  const u32 item = slot->second.item;
+  const auto tokens = *slot->second.condition_tokens;
+  // The declaration in the item that wrote the tokens, for its parameters' names.
+  ast::DeclSema written = tmpl;
+  for (const ast::DeclSema& d : ins.seqs.elements(p_->item_sema(item).value.decls))
+    if (d.entity == tmpl.entity) written = d;
+  auto head = ins.seqs.elements(written.template_params);
+  if (head.empty()) return type;
+  const u32 item_begin = p_->items().items[item].begin;
+  const sema::u16 depth = head.front().depth;
+  // The calls that were dependent in the pattern: argument-dependent lookup for them is at the
+  // point of instantiation ([temp.dep.candidate]).
+  auto calls = p_->trailing_return_calls_.find(tmpl.entity);
+  if (calls == p_->trailing_return_calls_.end()) {
+    AtItem pattern_source(*p_, item, false);
+    std::vector<engine::Diagnostic> pattern_diagnostics;
+    sema::Sema pattern(p_->world(), caller.builder(), pattern_source, pattern_diagnostics, p_->id(item), 0);
+    pattern.template_scopes = p_->enclosing_heads(item);
+    pattern.template_scopes.push_back(std::vector<ast::TemplateParamSema>(head.begin(), head.end()));
+    pattern.push_scope();
+    for (const auto& param : ins.seqs.elements(written.params)) {
+      if (param.name == pattern.no_name()) continue;
+      if (pattern.types().kind(param.type) == sema::TypeKind::pack_expansion) pattern.declare_param_pack(param.name);
+      else pattern.declare_local(param.name, param.type, sema::local_flag::parameter, 0, false);
+    }
+    Parser pattern_parser(p_->region(), item_begin, tokens.second, pattern);
+    pattern_parser.set_questions(pattern_source);
+    pattern_parser.seek(tokens.first);
+    try {
+      (void)pattern_parser.type_id(/*placeholder_ok=*/true);
+    } catch (const TooDeep&) {
+      return std::nullopt;
+    }
+    calls = p_->trailing_return_calls_.emplace(tmpl.entity, std::move(pattern.dependent_calls)).first;
+  }
+  AtItem source(*p_, item, false);
+  source.at_point = default_instantiation_point.value_or(point());
+  source.instantiation_calls = calls->second;
+  std::vector<engine::Diagnostic> diagnostics;
+  sema::Sema replay(p_->world(), caller.builder(), source, diagnostics, p_->id(item), 0);
+  const auto before = replay.diag_count();
+  auto& active = p_->replaying_trailing_returns_;
+  if (p_->too_deep(active.size(), item, tokens.first - item_begin)) return std::nullopt;
+  if (!active.insert(key).second) return std::nullopt;  // its own return type ([temp.inst]/16)
+  struct EndReplay {
+    std::set<std::pair<EntityId, u32>>& active;
+    std::pair<EntityId, u32> key;
+    ~EndReplay() { active.erase(key); }
+  } end_replay{active, key};
+  replay.template_scopes = p_->enclosing_heads(item);
+  replay.template_scopes.push_back(std::vector<ast::TemplateParamSema>(head.begin(), head.end()));
+  auto bound = sema::Bindings::of(depth, args);
+  replay.template_args.levels.resize(depth + 1);
+  replay.template_args.levels[depth] = std::move(bound.levels[depth]);
+  replay.push_scope();
+  auto t = replay.templates();
+  for (const auto& param : ins.seqs.elements(written.params)) {
+    if (param.name == replay.no_name()) continue;
+    if (replay.types().kind(param.type) == sema::TypeKind::pack_expansion) {
+      replay.declare_param_pack(param.name);
+      auto expansion = t.substitute_expansion(t.type_arg(param.type), replay.template_args);
+      if (!expansion) return std::nullopt;
+      for (const auto& element : *expansion)
+        replay.declare_pack_element(param.name, adjusted_parameter_type(replay.types(), element.type));
+      continue;
+    }
+    auto parameter = t.substitute(param.type, replay.template_args);
+    if (!parameter) return std::nullopt;
+    replay.declare_local(param.name, adjusted_parameter_type(replay.types(), *parameter), sema::local_flag::parameter, 0,
+                         false);
+  }
+  Parser parser(p_->region(), item_begin, tokens.second, replay);
+  parser.set_questions(source);
+  parser.seek(tokens.first);
+  std::optional<QualType> ret;
+  try {
+    ret = parser.type_id(/*placeholder_ok=*/true);
+  } catch (const TooDeep&) {
+    return std::nullopt;
+  }
+  if (!ret || !parser.at_end() || replay.has_error_since(before) || replay.types().is_dependent(*ret)) ret = std::nullopt;
+  else caller.demands.insert(caller.demands.end(), replay.demands.begin(), replay.demands.end());
+  p_->resolved_trailing_returns_.emplace(key, ret);
+  if (!ret) return std::nullopt;
+  auto& types = p_->world().types;
+  const auto f = types.rec(type);
+  return types.function(*ret, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, f.fn_noexcept);
+}
+
 std::optional<bool> AtItem::replay_destructor_exception(sema::Sema& caller, EntityId cls, u32 at) {
   auto* completion = p_->class_completion(cls);
   auto result = completion ? p_->resolve_destructor_exception(*completion, &caller, at) : std::nullopt;
@@ -3771,6 +3886,10 @@ public:
   std::optional<QualType> replay_member_exception(sema::Sema& caller, const ast::DeclSema& decl,
                                                  EntityId function, QualType type) override {
     return at_.replay_member_exception(caller, decl, function, type);
+  }
+  std::optional<QualType> replay_trailing_return(sema::Sema& caller, const ast::DeclSema& tmpl,
+                                                 std::span<const ast::TemplateArg> args, QualType type) override {
+    return at_.replay_trailing_return(caller, tmpl, args, type);
   }
   bool deferred_exception(EntityId f) override { return at_.deferred_exception(f); }
   bool unresolved_special_member_exception(EntityId f) override { return at_.unresolved_special_member_exception(f); }

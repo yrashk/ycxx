@@ -2363,6 +2363,10 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         p_->member_exceptions_.emplace(sem.entity, Program::MemberException{k_, d.noexcept_tokens}).second &&
         d.noexcept_tokens)
       p_->check_function_exception_pattern(sem.entity, s_.template_scopes.front(), params, k_, s_);
+    // Its trailing return type, read again for a specialization whose substitution cannot form
+    // it (#1884).
+    if (fn && template_ && d.trailing_tokens)
+      p_->trailing_returns_.emplace(sem.entity, Program::MemberException{k_, d.trailing_tokens});
     if (fn) {  // for a later declarator of this declaration (`merge_defaults`)
       std::vector<NodeId>& own = s_.own_function_defaults[sem.entity];
       own.clear();
