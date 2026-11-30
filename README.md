@@ -526,6 +526,10 @@ Both targets support typed constant addresses and reads within named namespace-s
 arrays of supported scalar types, including arithmetic on saved pointers just past a nested row.
 [#111](https://github.com/yrashk/ycxx/issues/111)
 
+A block-scope `constexpr` array of scalars can be initialized from a braced list, including a
+pack expansion, and used in later constant expressions of its function.
+[#1860](https://github.com/yrashk/ycxx/issues/1860)
+
 A `constexpr` variable without an initializer is accepted when its class type is
 const-default-constructible, and its value is usable in constant expressions.
 [#1825](https://github.com/yrashk/ycxx/issues/1825)

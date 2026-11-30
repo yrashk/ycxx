@@ -218,6 +218,11 @@ class Gen {
   ir::Ty vty(ast::QualType q) { return ir::Ty::of(ty(q)); }
   static std::uint64_t word(auto h) { return std::to_underlying(h); }
   TypeClass cls(ast::QualType q) { return facts_.classify(q); }
+  // An array whose innermost elements are not records.
+  bool scalar_array(ast::QualType q) {
+    while (cls(q) == TypeClass::array) q = facts_.element(q);
+    return cls(q) != TypeClass::record;
+  }
   bool same_type(ast::QualType a, ast::QualType b) { return facts_.canonical(a) == facts_.canonical(b); }
   bool is_signed(ast::QualType q) { return facts_.integer(q).is_signed; }
   bool is_nullptr(ast::QualType q) { return ast::builtin_of(in_, q) == ast::Builtin::nullptr_t; }
@@ -491,7 +496,10 @@ class Gen {
         slots_[i] = p;
         continue;
       }
-      if (cls(t) == TypeClass::record) {
+      // A record, or an array of scalars, with a known value: a constexpr local of the enclosing
+      // frame ([expr.const]), its elements from that value. (An array of records is not
+      // imported yet: #1872.)
+      if (cls(t) == TypeClass::record || (cls(t) == TypeClass::array && scalar_array(t))) {
         if (i >= fn_.local_values.size() || !fn_.local_values[i]) continue;
         const auto value = *fn_.local_values[i];
         if (!in_.values.is<ast::VAggregate>(value)) continue;
