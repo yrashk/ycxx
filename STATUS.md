@@ -6160,4 +6160,4 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Not yet (#1187): an owner that is a partial specialization (`O<T*>::I`), a member class template
   defined outside its class, and members of the member class defined outside both classes.
 - Tests: `tests/own/templates/nested-record/out-of-class-definition.{run,reject}.cpp` (agree with
-  Clang 23 and GCC 16).
+  Clang 23 and GCC 16); the draft example `class.pre-1` is no longer XFAIL.
