@@ -3369,6 +3369,17 @@ public:
   // each operand being read, innermost last.
   void begin_pattern() { pattern_packs_.emplace_back(); }
   bool pattern_names_pack() const { return !pattern_packs_.back().empty(); }
+  const std::vector<PackRef>& pattern_packs() const { return pattern_packs_.back(); }
+  // A lambda's own template parameter packs are expanded within it ([temp.variadic]/5): none is
+  // a pack of the operand the lambda-expression is part of (#1856).
+  void forget_packs(std::span<const ast::TemplateParamSema> head) {
+    if (pattern_packs_.empty()) return;
+    std::erase_if(pattern_packs_.back(), [&](const PackRef& r) {
+      return r.fn == NameId{} && std::ranges::any_of(head, [&](const ast::TemplateParamSema& p) {
+               return p.pack && p.depth == r.depth && p.index == r.index;
+             });
+    });
+  }
   // After the operand: the packs it names. With `...` they are recorded as an expansion of the
   // definition ([temp.variadic]/5); without, they are the enclosing operand's too.
   // A template argument's expansion is substituted structurally, and not recorded (`record`);

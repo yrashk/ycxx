@@ -913,6 +913,9 @@ written default member initializer are value-initialized.
 - Dependent `alignof(type-id)` and `sizeof(type-id)` arguments to namespace variable templates
   replay when an initializer or a nested record's direct field array bound needs them. This
   includes pack expansions. [#1371](https://github.com/yrashk/ycxx/issues/1371)
+- Pack expansions whose packs appear only inside `decltype`, as in
+  `tuple<decltype(get<I>(u))...>`, in function bodies, generic lambdas and member aliases of class
+  templates. [#1819](https://github.com/yrashk/ycxx/issues/1819)
 - A class template's non-static array member can use any value-dependent constant expression
   as its bound: `sizeof(T)`, a static member constant, `sizeof...`, a conditional or arithmetic,
   as in `C buf[len]` and `int a[sizeof...(A) == 0 ? 1 : sizeof...(A)]`. Each specialization
@@ -973,8 +976,9 @@ written default member initializer are value-initialized.
   [#286](https://github.com/yrashk/ycxx/issues/286)
 - lambdas in function bodies: captures by copy and by reference, capture-defaults, `this` and
   `*this`, init-captures, `mutable`, conversion to a pointer to function, generic lambdas (`auto`
-  parameters) and template lambdas (`[]<class T>`), and closures passed to and called from
-  function templates, with Clang's names for closure types; an enclosing constant named for its
+  parameters) and template lambdas (`[]<class T>`, `[]<class... U>(U... xs)`), and closures passed
+  to and called from function templates, with Clang's names for closure types
+  ([#1856](https://github.com/yrashk/ycxx/issues/1856)); an enclosing constant named for its
   value needs no capture, also when its initializer depends on a template parameter
   ([#1826](https://github.com/yrashk/ycxx/issues/1826));
 - lambdas in the initializers of namespace-scope variables, static data members (of class

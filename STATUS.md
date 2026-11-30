@@ -2985,6 +2985,16 @@ session's.*
   `void()` for `&&`, `||` and `,`. `sizeof...` of a template or function parameter pack. A pack
   named outside every expansion, an expansion naming no pack, and an empty fold over another
   operator are diagnosed. A function parameter pack that is not last is not supported yet (#210).
+- A type template argument whose packs appear only inside `decltype` (`tup<decltype(get<I>(u))...>`,
+  `tup<decltype(I)...>`), whose type cannot keep them, is recorded like an expression's expansion
+  in a function body, a generic lambda's body and a class template's member alias, with a
+  `decltype(I)` placeholder that names the pack; each specialization reads the argument once per
+  element (`Parser::unrepresented_pattern`, `expanded_type_argument`, #1819). Elsewhere, such as
+  in a function template's signature, it is still "names no parameter pack". Tests:
+  `tests/own/templates/decltype-pattern-expansions.{run,reject}.cpp`.
+- A lambda's own template parameter packs are expanded within it, so a lambda with
+  `[]<class... U>(U... xs)` can be a call's argument (`Sema::forget_packs`, #1856). Test:
+  `tests/own/lambda/template-pack-argument.run.cpp`.
 - **Mangling:** `J…E`, `Dp`, `XspT_E`; checked against Clang's symbols.
 - Tests: `tests/own/templates/p4-*`; 7 more draft examples pass. `<cstdio>`: 161 → 78 errors.
 - Not yet: template template parameters (#208); value-dependent expressions as template
