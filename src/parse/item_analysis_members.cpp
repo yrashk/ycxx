@@ -2771,7 +2771,23 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
   // `template<> R X<args>::f(…)`: a member of a class template specialization, defined here
   // instead of instantiated ([temp.expl.spec]/1). Members of the template itself are not
   // supported yet.
-  if (d.qualified) {
+  // `template <> constexpr bool ns::v<X> = true;`: a variable template of the namespace the
+  // nested-name-specifier nominates, specialized from a scope enclosing it ([temp.expl.spec]/2,
+  // [dcl.meaning.general]/2.3).
+  if (d.qualified && !fn && d.scope.ns) {
+    auto tmpl = s_.namespace_template(*d.scope.ns, d.name, ast::DeclKind::variable, d.name_at);
+    if (!tmpl || !d.template_args) {
+      s_.diag(d.name_at, Diag::not_a_template, d.name);
+      return false;
+    }
+    if (!Program::encloses(p_->ns_of(k_), p_->namespace_path(*d.scope.ns))) {
+      s_.diag(d.qualifier_at, Diag::specialization_namespace, d.name);
+      return false;
+    }
+    auto full = s_.template_arguments(*tmpl, given, d.template_args_at);
+    if (!full) return false;
+    sem.entity = s_.variable_specialization(tmpl->entity, *full);
+  } else if (d.qualified) {
     const bool of_specialization = d.scope.type && s_.types().is_class(*d.scope.type) && !d.template_args &&
                                    s_.world().entities.rec(s_.types().class_of(*d.scope.type)).templ != EntityId::none;
     if (!of_specialization) {
@@ -2788,8 +2804,7 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
     if (!define_member(spec, d, sem, fn, definition, has_init)) return false;
     s_.current_class = s_.world().entities.rec(sem.entity).scope;
     return true;
-  }
-  if (fn) {
+  } else if (fn) {
     sema::Templates t = s_.templates();
     std::vector<std::pair<ast::DeclSema, std::vector<ast::TemplateArg>>> found;
     for (DeclId p : q_.visible_decls(d.name))

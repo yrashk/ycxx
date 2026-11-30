@@ -836,7 +836,10 @@ written default member initializer are value-initialized.
   NUL-terminated spelling. A function template includes the canonical arguments of its
   specialization, as needed by libycxx's type comparisons. [#1361](https://github.com/yrashk/ycxx/issues/1361)
 - templates: function, class and variable templates, deduction, partial ordering, explicit and
-  partial specializations with substitution checks for dependent type arguments, static constexpr
+  partial specializations with substitution checks for dependent type arguments (an explicit
+  specialization of a variable template also by a qualified name, as in
+  `template <> constexpr bool ranges::enable_borrowed_range<V> = true;`,
+  [#1854](https://github.com/yrashk/ycxx/issues/1854)), static constexpr
   members of class templates, member function and
   constructor templates, parameter packs and fold expressions, alias templates, template
   template parameters, concepts and requires-expressions (including `{ e } noexcept;` and

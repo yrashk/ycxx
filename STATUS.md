@@ -2889,6 +2889,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   A written nonvirtual destructor can also be explicitly declared and defined on a class template
   specialization. It retains the selected member's identity and gets its inline status from the
   explicit declaration. [#1027](https://github.com/yrashk/ycxx/issues/1027)
+  A variable template can be specialized by a qualified name from its namespace or one enclosing
+  it (`template <> constexpr bool ranges::enable_borrowed_range<V> = true;`, [temp.expl.spec]/2,
+  [dcl.meaning.general]/2.3); a namespace that does not enclose it is diagnosed
+  (`Diag::specialization_namespace`). Tests:
+  `tests/own/templates/qualified-variable-template-specialization.{run,reject}.cpp` (#1854).
 - **Partial specializations** ([temp.spec.partial]) of class and variable templates, declared or
   defined. `Program::choose_partial` matches a specialization against those declared before its
   point by deducing their parameters from its arguments ([temp.spec.partial.match]), picks the
