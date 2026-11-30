@@ -1249,7 +1249,8 @@ functions are not supported yet.
 class templates with external linkage and nonvirtual bases (several, nonpublic or nonpolymorphic
 ones included) can declare virtual functions, virtual destructors and pure virtuals, and programs
 using them compile and run. Calls through a secondary base reach the final overrider through
-this-adjusting entries, and descriptors of classes with several bases are `__vmi_class_type_info`. Objects are constructed by
+this-adjusting entries. Virtual functions can take and return classes by value, through either
+kind of table. Descriptors of classes with several bases are `__vmi_class_type_info`. Objects are constructed by
 implicit or written constructors, copied and destroyed; virtual calls dispatch to the final
 overrider, and calls during construction and destruction use the class being built or torn down.
 Virtual members can be defined out of class. The unit defining the key function emits the vtable
