@@ -2448,6 +2448,20 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   const auto constant_destruction = [&](ConstId initialized, u32 at) {
     return !spec.is_constexpr || sema::Evaluator(s_, q_).check_constant_destruction(d.type, initialized, at);
   };
+  // A constexpr variable without an initializer is constant-initialized when its type is
+  // const-default-constructible ([dcl.constexpr], [expr.const.init], [dcl.init.general]/8):
+  // the value its default-initialization gives it.
+  const auto constexpr_default_init = [&](const Ex& di) {
+    if (!di.ok() || !s_.const_default_constructible(d.type)) return false;
+    const sema::Evaluated v = sema::Evaluator(s_, q_).evaluate_initializer(di);
+    if (!v.value) return false;
+    init = di;
+    if (constant_destruction(*v.value, d.name_at)) {
+      value = *v.value;
+      p_->set_constant(sem.entity, value, k_);
+    }
+    return true;
+  };
   if (fn && has_init && !is_function_def) {
     s_.diag(ps_.pos(), Diag::function_initialized, d.name);
     ps_.skip_to_semi();
@@ -2604,8 +2618,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       const auto tag = trivial && s_.is_defaulted_tag_initializer(init) ? constant_initializer(init) : std::nullopt;
       if (trivial && !tag) {
         // A trivial default constructor does nothing: static storage is zero ([basic.start.static]).
-        if (spec.is_constexpr) s_.diag(d.name_at, Diag::constexpr_uninitialized, d.name);
-        else if (sema::Types::is_const(object) && !s_.const_default_constructible(object))
+        if (spec.is_constexpr && !constexpr_default_init(init)) s_.diag(d.name_at, Diag::constexpr_uninitialized, d.name);
+        else if (!spec.is_constexpr && sema::Types::is_const(object) && !s_.const_default_constructible(object))
           s_.diag(d.name_at, Diag::const_uninitialized, d.name);
       } else if (tag) {
         value = *tag;
@@ -2622,15 +2636,24 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     // Zero-initialization, then the default member initializers ([basic.start.static]), or, if
     // they are not constant, dynamic initialization ([basic.start.dynamic]).
     Ex di = s_.default_init(d.type, d.name_at, ps_.pos());
-    if (auto v = di.ok() ? constant_initializer(di) : std::nullopt) value = *v;
-    else if (di.ok() && dynamic_ok(d.name_at, sema::reason_unsupported)) init = di;
+    if (auto v = di.ok() ? constant_initializer(di) : std::nullopt) {
+      if (constant_destruction(*v, d.name_at)) {
+        value = *v;
+        if (spec.is_constexpr) p_->set_constant(sem.entity, value, k_);
+      }
+    } else if (di.ok() && dynamic_ok(d.name_at, sema::reason_unsupported)) {
+      init = di;
+    }
   } else if (!fn && d.qualified) {
     // [class.static.data]/4: the definition of a member initialized in its class repeats no
     // initializer, and has the class's value.
     if (auto v = p_->constant_value(sem.entity, k_)) value = *v;
     else if (sema::Types::is_const(d.type)) s_.diag(d.name_at, Diag::const_uninitialized, d.name);
   } else if (!fn && spec.is_constexpr) {
-    s_.diag(d.name_at, Diag::constexpr_uninitialized, d.name);
+    const bool constant = definition && !types.is_dependent(d.type) && types.is_class(element_type(d.type)) &&
+                          s_.require_complete(d.type, d.name_at) &&
+                          constexpr_default_init(s_.default_init(d.type, d.name_at, ps_.pos()));
+    if (!constant) s_.diag(d.name_at, Diag::constexpr_uninitialized, d.name);
   } else if (!fn && sema::Types::is_const(d.type) && !effective_extern) {
     s_.diag(d.name_at, Diag::const_uninitialized, d.name);
   }

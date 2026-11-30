@@ -6210,6 +6210,20 @@ the body. A non-generic lambda body uses its own evaluation context.
 
 
 
+## constexpr variables of const-default-constructible classes without an initializer (#1825, 2026-11-30)
+
+- A `constexpr` variable with no initializer whose type is const-default-constructible is
+  constant-initialized by its default-initialization, at namespace and block scope
+  ([dcl.constexpr], [expr.const.init], [dcl.init.general]/8). This covers an empty class, a class
+  whose members all have default member initializers, and a class with a selected defaulted
+  default constructor. `ItemAnalysis::declare` and `Parser` (block scope) record the value, so
+  the variable can be used in constant expressions. A type such as `struct P { int x; }` is
+  still rejected. This is libycxx's `inline constexpr __ignore_type ignore;` (`ignore.hpp:11`) on
+  the `<iostream>` path (#776).
+- A namespace-scope `constexpr` object initialized by default member initializers now records
+  its constant value too (before, `static_assert(w.sum() == 7)` on it failed).
+- Not yet: a block-scope constexpr object's nested class member in a constant expression (#1834).
+- Tests: `tests/own/constexpr-default-init` (2, agree with Clang 23 and GCC 16).
 ## Variant members of unions nested in classes and class templates (#1756, 2026-11-30)
 
 - `ItemAnalysis::variant_member` accepts a variant member of class type with user-declared

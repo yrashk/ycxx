@@ -8691,6 +8691,10 @@ public:
         init = s_->default_init(d.type, d.name_at, pos());
         if (replay_defaults || s_->as<ast::DefaultInit>(init))
           constant_local(local, d.type, spec.is_constexpr, init, replay_defaults);
+      } else if (spec.is_constexpr && s_->const_default_constructible(d.type)) {
+        // Constant-initialized by its default-initialization ([dcl.constexpr], [expr.const.init]).
+        init = s_->default_init(d.type, d.name_at, pos());
+        if (init.ok()) constant_local(local, d.type, true, init, false);
       } else if (spec.is_constexpr) {
         s_->diag(d.name_at, Diag::constexpr_uninitialized, d.name);
       } else if (sema::Types::is_const(d.type)) {
