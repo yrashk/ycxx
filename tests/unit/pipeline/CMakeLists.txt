@@ -110,9 +110,9 @@ if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" AND NOT CMAKE_CR
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/static_member_definitions.py
             $<TARGET_FILE:ycxxc> ${YCXXC_CLANGXX} ${YCXXC_NM} darwin)
 endif()
-# PARITY: #647, #649 for the Darwin counterparts of unit.linux_variadic_definitions and
-# unit.linux_array_delete; the rest by design: they run x86-64 ELF executables, which only Linux
-# can. unit.darwin_virtual runs the virtual tests' fixtures on Mach-O (#650).
+# PARITY: #647 for the Darwin counterpart of unit.linux_variadic_definitions; that of
+# unit.linux_array_delete is tests/own/array-allocation-bounds (#649); the rest by design: they
+# run x86-64 ELF executables, which only Linux can. unit.darwin_virtual runs the virtual tests' fixtures on Mach-O (#650).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
    AND NOT CMAKE_CROSSCOMPILING)
   add_test(NAME unit.policies_ownership_linux

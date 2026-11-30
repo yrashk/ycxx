@@ -156,13 +156,17 @@ struct DeleteObject {
   EntityId destructor = EntityId::none;
 };
 
-// One-dimensional array new ([expr.new]). The bound is converted to size_t, and the
-// initializer describes each element. A validated cookie-free allocation has a call.
+// One-dimensional array new ([expr.new]). The bound is converted to size_t, a literal when sema
+// folded written literal arithmetic, and the initializer describes each element. A cookie-free
+// allocation calls the usual operator new[] `allocation` (none: not supported yet) for bound ×
+// `element_size` bytes, or for SIZE_MAX bytes past that product's range, which no allocation
+// can satisfy ([expr.new]/9).
 struct NewArray {
   ExprInfo info;
   [[=sequenced(0)]] Child bound;
-  [[=sequenced(1)]] Child allocation;
-  [[=sequenced(2)]] Child element_init;
+  [[=sequenced(1)]] Child element_init;
+  EntityId allocation = EntityId::none;
+  u32 element_size = 0;
 };
 
 // Array delete ([expr.delete]) preserves the typed pointer operand and the usual unsized deallocator.

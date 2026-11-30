@@ -3,7 +3,6 @@
 from collections import Counter
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 
@@ -49,13 +48,10 @@ def main():
             run([ycxx, 'cxx', linux, '-std=c++26', '-c', source, '-o', obj], scope, env)
             check_relocations(readelf, obj, scope, env, unsized, observer)
 
-            run([ycxx, 'cxx', darwin, '-std=c++26', '-fsyntax-only', source], scope, env)
-            rejected = f'{name}-darwin.o'
-            command = [ycxx, 'cxx', darwin, '-std=c++26', '-c', source, '-o', rejected]
-            result = subprocess.run(command, cwd=scope, env=env, capture_output=True, text=True, timeout=30)
-            assert result.returncode == 1, (command, result.returncode, result.stdout, result.stderr)
-            assert ': error: function_ir: array deallocation is not supported yet' in result.stderr, result.stderr
-            assert not (scope / rejected).exists(), (command, result.stderr)
+            # Darwin compiles the same source (#649); tests/own/array-allocation-bounds runs it.
+            darwin_object = f'{name}-darwin.o'
+            run([ycxx, 'cxx', darwin, '-std=c++26', '-c', source, '-o', darwin_object], scope, env)
+            assert (scope / darwin_object).exists(), darwin_object
 
         hosted_probe('host_provider', objects, '--require-null-skip')
 

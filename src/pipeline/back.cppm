@@ -1486,9 +1486,6 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     input.cleanup_call = d.cleanup_call;
     input.constructor_cleanup = d.constructor_cleanup;
   }
-  input.native_array_delete = target_is_linux;
-  input.native_array_new = target_is_linux && (d.unwind == UnwindEligibility::cleanup_free ||
-                                     d.unwind == UnwindEligibility::cleanup_free_with_throw);
   auto f = irgen::function_ir(*universe().in, input, facts);
   if (!f) {
     auto error = co_await located_error(cx, k.tu, ast::Loc{d.item, d.body_offset}, std::move(f.error()));

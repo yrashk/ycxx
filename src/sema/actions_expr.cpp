@@ -689,25 +689,23 @@ auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const 
 
   Ex init = braces ? list_init(t, *braces) : args ? value_init(t, end, end) : default_init(t, end, end);
   if (!init.ok()) return fail;
-  Child allocation;
-  if (!unevaluated && !args && !braces && literal_arithmetic_bound &&
-      w_->target.triple == ast::x86_64_linux.triple && arithmetic_array_bound(bound, clang_wide)) {
-    const auto written = as<ast::Literal>(bound);
-    const ConstId value = written && !clang_wide ? written->value : checked.value_or(ConstId::none);
-    if (value != ConstId::none && ins().values.is<ast::VInt>(value)) {
-      // Multiply only after checking the constant size selected by this mode.
-      const auto integer = ins().values.get<ast::VInt>(value);
-      const auto n = integer.bits;
-      if (same_unqualified(integer.type, clang_wide ? size_type : bound.type()) &&
-          n.hi == 0 && n.lo <= max_new_array_count(*size)) {
-        Ex bytes = literal(size_type, w_->values.integer(size_type, n.lo * *size),
-                           ValueCategory::prvalue, bound.begin, bound.end);
-        allocation = at(usual_allocation_call(bytes, begin, /*array=*/true), begin);
-      }
+  // A bound of literal arithmetic becomes its value; any other bound no wider than size_t is
+  // evaluated, since its conversion keeps every bit.
+  EntityId allocation = EntityId::none;
+  if (!unevaluated && !braces && *size <= std::numeric_limits<u32>::max()) {
+    if (literal_arithmetic_bound && checked && arithmetic_array_bound(bound, clang_wide) &&
+        ins().values.is<ast::VInt>(*checked) && ins().values.get<ast::VInt>(*checked).bits.hi == 0) {
+      count = literal(size_type, w_->values.integer(size_type, ins().values.get<ast::VInt>(*checked).bits.lo),
+                      ValueCategory::prvalue, bound.begin, bound.end);
+      allocation = w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity;
+    } else if (!clang_wide && bound_builtin && ast::is_integral(*bound_builtin) &&
+               ast::width_of(w_->target, *bound_builtin) <= ast::width_of(w_->target, w_->target.size_type)) {
+      allocation = w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity;
     }
+    if (allocation != EntityId::none) q_->use_allocation_function(allocation);
   }
   ExprInfo info{pointer, ValueCategory::prvalue, 0};
-  return node(ast::NewArray{info, at(count, begin), allocation, at(init, begin)}, begin, end, info);
+  return node(ast::NewArray{info, at(count, begin), at(init, begin), allocation, u32(*size)}, begin, end, info);
 }
 
 auto Sema::size_of(QualType t, bool align, u32 begin, u32 end) -> Ex {
