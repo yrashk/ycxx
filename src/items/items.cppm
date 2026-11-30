@@ -655,6 +655,17 @@ void Splitter::general(u32 k, u32& unnamed_types) {
     case Tk::l_square:
       j = match(j);
       continue;
+    case Tk::less:
+      // A template argument list in the decl-specifiers or the declarator (`Arr<get()> s{};`): a
+      // call in it is no parameter list, so a following `{` is no function body (#1886). An
+      // unclosed `<` is a comparison (a bit-field's width).
+      if (!initializer && prev == Tk::identifier) {
+        const u32 close = match_angle(j, /*require_close=*/true);
+        j = close == none ? j + 1 : close;
+        continue;
+      }
+      ++j;
+      continue;
     case Tk::kw_operator:
       // `operator=`, `operator()`: the operator's tokens are no `=` and no parameter list.
       if (kind(j + 1) == Tk::l_paren && kind(j + 2) == Tk::r_paren) j += 3;
