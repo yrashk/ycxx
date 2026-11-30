@@ -1011,6 +1011,18 @@ limits = "Covers direct pointer template arguments, including targetless address
 evidence = ["tests/draft/expr/expr.const.imm-2.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 Linux and upstream Clang 23.1.6 Linux and Darwin direct, typed and aggregate template arguments, ordinary address controls, and immediate-escalation probes"]
 
 [[divergence]]
+id = "abbreviated-template-redeclaration"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[dcl.fct]/22 and its example (g1), [temp.over.link], #286"
+prior = "Abbreviated function templates were not supported."
+spec = "An abbreviated function template redeclares the function template whose head has its invented parameters: `int f(auto x) {}` defines an earlier `template <class T> int f(T)`."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "Declares a second function template, so a call `f(1)` is ambiguous."
+evidence = ["tests/own/abbreviated-function-templates/template-redeclaration.run.cpp"]
+
+[[divergence]]
 id = "constexpr-const-cast-volatile-access"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }

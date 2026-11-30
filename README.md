@@ -948,6 +948,8 @@ written default member initializer are value-initialized.
 - placeholder types: `auto` and `decltype(auto)` variables (`const auto&`, `auto*`, `auto&&`),
   deduced and trailing return types, in templates too. Ordinary block variables with an
   `= expression` initializer can use `Concept auto` with a prior unqualified type concept.
+  Abbreviated function templates (`int f(auto x)`, `Concept auto`, `auto... xs`) at namespace
+  scope and as member functions, also of class templates, with Clang's and GCC's names.
   [#286](https://github.com/yrashk/ycxx/issues/286)
 - lambdas in function bodies: captures by copy and by reference, capture-defaults, `this` and
   `*this`, init-captures, `mutable`, conversion to a pointer to function, generic lambdas (`auto`

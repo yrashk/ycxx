@@ -4536,6 +4536,10 @@ private:
       constraints_fp_ = ast::mix(constraints_fp_, s_.world().ins.values.fp(tc));
     }
     c = t.constraint_op(0, c, head_requires_);
+    for (ConstId tc : abbreviated_constraints_) {
+      c = t.constraint_op(0, c, tc);
+      constraints_fp_ = ast::mix(constraints_fp_, s_.world().ins.values.fp(tc));
+    }
     return t.constraint_op(0, c, trailing_requires_);
   }
   // `template<…> concept C = constraint-expression;` ([temp.concept]): C's normal form is its
@@ -5354,6 +5358,24 @@ private:
   bool member_initial_value_ = false;
   // The member declaration being analysed is a member template's ([temp.mem]).
   bool member_template_ = false;
+  // An abbreviated function template's invented parameters' type-constraints ([dcl.fct]/22).
+  std::vector<ConstId> abbreviated_constraints_;
+  // Reads a function declaration's declarator, whose placeholder parameters make it an abbreviated
+  // function template ([dcl.fct]/22): their invented parameters extend the template's own head, or
+  // make one inside the enclosing heads. Returns whether any were invented.
+  template <class Read> bool abbreviated_declarator(bool own_head, Read read, parse::Declarator& d) {
+    Parser::AbbreviatedHead head;
+    head.open = !own_head;
+    struct Reset {
+      Parser& ps;
+      ~Reset() { ps.abbreviated = nullptr; }
+    } reset{ps_};
+    ps_.abbreviated = &head;
+    d = read();
+    ps_.abbreviated = nullptr;
+    abbreviated_constraints_ = std::move(head.constraints);
+    return head.invented > 0;
+  }
   // The declaration has two template-heads: a member template of a class template's definition.
   bool two_heads_ = false;
   bool single_linkage_spec_ = false;  // `extern "C" declaration` without braces
