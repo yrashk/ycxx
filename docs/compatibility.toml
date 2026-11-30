@@ -192,6 +192,21 @@ limits = "Covers concept-ids in dependent class template arguments of function t
 probe = 'namespace a::b { template<class T> concept V = sizeof(T) >= 4; } template<bool> struct Box {}; template<class T> void f(Box<a::b::V<T>>) {}'
 evidence = ["tests/own/abi/dependent-concept-args.run.cpp", "Black-box GCC 16 and Clang 23.1.5 symbol probes on Mach-O (#1589)"]
 
+
+[[divergence]]
+id = "dependent-conditional-symbol"
+status = "partial"
+mode_status = { spec = "pending", gcc = "supported", clang = "pending" }
+reference = "Itanium C++ ABI §5.1.6, [expr.cond], [temp.arg.nontype], #1781, #1589"
+prior = "A value-dependent conditional as a template argument of a declaration was rejected ('template' is not supported yet)."
+spec = "Uses GCC's form, `X qu <condition> <then> <else> E`, with a concept-id condition as dependent-concept-symbol writes it, until #1589 decides the spec form."
+gcc = "Write the conditional `qu` and its operands; a concept-id operand is its <source-name> and <template-args>."
+clang = "Uses GCC's form. Clang's concept-id operand form is pending in #1589."
+gcc_observed = "GCC 16.2 writes `_Z1fIiE1SIT_Xqu1CIS1_ELi1ELi2EEES1_` for `template<class T> S<T, C<T> ? 1 : 2> f(T)`."
+clang_observed = "Apple clang 21 writes the concept-id operand as an expr-primary: `_Z1fIiE1SIT_XquL_Z1CIS1_EELi1ELi2EEES1_`. Upstream Clang 23 was not available for this probe."
+limits = "Covers integral and enumeration alternatives with a concept-id or a disjunction of concept-ids as the condition. A dependent `sizeof` condition, or a concept-id over a `decltype` alias, in a function template signature is still rejected (#1882)."
+probe = 'template<class T> concept C = sizeof(T) == 4; template<class T, int k> struct S {}; template<class T> S<T, C<T> ? 1 : 2> f(T) { return {}; } void g() { f(1); }'
+evidence = ["tests/own/templates/conditional-signature-argument.run.cpp", "Black-box GCC 16.2 and Apple clang 21 symbol probes on Mach-O"]
 [[divergence]]
 id = "dependent-variable-template-redeclaration"
 status = "selectable"

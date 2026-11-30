@@ -6183,9 +6183,29 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Not yet:
   - a `sizeof`/`alignof` default (`int N = sizeof(T)`, `sizeof(T) + 1`): still rejected where it
     is declared, since a dependent layout query in a signature is not substituted (#209);
-  - a conditional as a template argument outside a default, as in `subrange`'s deduction guide
-    at line 313 (#1781);
+  - a conditional as a template argument outside a default: done for deduction guides (#1781);
+    in a function template signature, a dependent `sizeof` condition or a concept-id over a
+    `decltype` alias is still rejected (#1882);
   - defaults of a member class template of a class template (#340).
+
+## Conditional template arguments in deduction guides (#1781, 2026-11-30)
+
+- The item splitter pairs a declarator's `?` with its `:` (`Splitter::general`), so
+  `-> S<T, C<T> ? 1 : 2>;` is no longer cut at a would-be ctor-initializer.
+- `Parser::conditional_rest` keeps a `VDepConditional` for a conditional in a declaration's
+  template argument, mangled `X qu <e> <e> <e> E` as GCC writes it
+  (`dependent-conditional-symbol` in docs/compatibility.toml).
+- A conditional whose alternatives are the parameter's own enumeration's enumerators converts to
+  that enumeration parameter (`Templates::converted_value`).
+- While a deduction guide's result is read (`Sema::deduction_guide_result`), a dependent alias of
+  a `decltype` is a structural operand (`Templates::unmangled_signature`): substitution forms it
+  again from the alias and its arguments, and a guide is never mangled. This is libycxx's
+  `ranges::subrange` guide (`ranges_subrange.hpp:313`), the last front-end error of `<iostream>`
+  hello once the other open #776 PRs are in.
+- Not yet: the same forms in a function template signature (#1882).
+- Tests: `tests/own/deduction-guides/conditional-result-argument.run.cpp`,
+  `conditional-result-wrong-enum.reject.cpp`, `tests/own/templates/conditional-signature-argument.run.cpp`
+  (agree with Clang and GCC).
 
 ## Pack expansions in class template base-specifier lists (#1645, 2026-11-29)
 

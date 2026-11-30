@@ -158,7 +158,9 @@ class template base-specifier lists (`struct Derived : Bases...`).
 Class templates deduce their arguments from an initializer: `Box b(3)`, `n::pair p(1, 2.0)`,
 `auto x = Box{4}` and `new Box(5)`. Deduction uses the constructors, the copy deduction candidate
 and the deduction-guides declared at namespace scope, including `explicit` and constrained ones.
-[#316](https://github.com/yrashk/ycxx/issues/316)
+A guide's result can take a value-dependent conditional argument, such as
+`-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
+[#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
 
 Templates can take values of named flat aggregates with public integral fields as constant
 arguments. On Linux x86-64, equivalent values share a parameter object across translation
