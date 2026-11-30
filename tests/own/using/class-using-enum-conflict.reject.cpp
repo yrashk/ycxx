@@ -6,8 +6,9 @@ struct C {
   using enum e1;
   using enum e2; //! error
 };
-// GCC rejects the class; Clang diagnoses a use of `y` as ambiguous.
+// GCC rejects the class at `y`; Clang accepts it and diagnoses a use of `y` as ambiguous
+// (docs/compatibility.toml, class-using-enum-member-conflict).
 struct D {
-  using enum e1; //! error
-  int y;
+  using enum e1; //! error[ycxx]
+  int y; //! error[gcc]
 };
