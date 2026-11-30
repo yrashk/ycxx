@@ -934,7 +934,9 @@ written default member initializer are value-initialized.
 - lambdas in function bodies: captures by copy and by reference, capture-defaults, `this` and
   `*this`, init-captures, `mutable`, conversion to a pointer to function, generic lambdas (`auto`
   parameters) and template lambdas (`[]<class T>`), and closures passed to and called from
-  function templates, with Clang's names for closure types;
+  function templates, with Clang's names for closure types; an enclosing constant named for its
+  value needs no capture, also when its initializer depends on a template parameter
+  ([#1826](https://github.com/yrashk/ycxx/issues/1826));
 - lambdas in the initializers of namespace-scope variables, static data members (of class
   templates too) and variable templates, and in constraints; constexpr lambdas, except captures by
   reference ([#338](https://github.com/yrashk/ycxx/issues/338)); lambdas in `decltype` and other
