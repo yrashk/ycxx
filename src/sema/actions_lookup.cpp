@@ -3293,6 +3293,12 @@ auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
     xs.push_back(formed_dependent_operand(operand, at));
     if (!xs.back().ok()) return {NodeId::none, at, at};
   }
+  if (op.op == D::op_call) {  // `Q::f(args…)`, called again with the substituted callee (#1855)
+    if (xs.empty()) return {NodeId::none, at, at};
+    Ex callee = xs.front();
+    xs.erase(xs.begin());
+    return call(callee, std::move(xs), at, at);
+  }
   if (ast::is_unary_operator(op.op)) {
     if (xs.size() != 1) return {NodeId::none, at, at};
     constexpr ast::UnaryOp unary_ops[] = {ast::UnaryOp::plus,    ast::UnaryOp::minus,   ast::UnaryOp::not_,

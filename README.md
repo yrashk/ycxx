@@ -882,7 +882,9 @@ written default member initializer are value-initialized.
 - operators on value-dependent operands as template arguments in function template signatures,
   such as `std::constant_wrapper`'s hidden-friend operators returning `constant_wrapper<(+T::value)>`;
   a failed substitution removes the candidate
-  [#1748](https://github.com/yrashk/ycxx/issues/1748);
+  [#1748](https://github.com/yrashk/ycxx/issues/1748); also calls through a dependent qualified
+  name, as in `bool_constant<(G::min() < G::max())>`
+  [#1855](https://github.com/yrashk/ycxx/issues/1855);
 - dependent non-type template arguments from parameterless namespace `consteval` function
   templates with explicit type arguments, including fixed namespace-qualified calls. An
   unqualified call to a single ordinary external `consteval` function can also use direct

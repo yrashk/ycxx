@@ -2648,9 +2648,15 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   Symbols are `X <expression> E` with the operator's <operator-name> (Itanium C++ ABI §5.1.6).
 - Tests: `tests/own/dependent-operators/`, `tests/own/abi/dependent-operator-args.run.cpp` (linked
   with a Clang peer), and `dependent_operator_symbols` in `tests/daemon/compatibility.py`.
+- A call through a dependent qualified name, `Q::f(args…)`, is the `VDepOp` `op_call` whose
+  operands are the callee (`VDepMember`) and the arguments, alone (`ic<G::sq(3)>`) or as an
+  operand (`bc<(G::min() < G::max())>`), in signatures, variable templates, static members,
+  concepts and requires-clauses (`Parser::record_dependent_call`). Substitution calls it again;
+  its symbol is `cl <expression>+ E`, as Clang and GCC write it (#1855). Tests:
+  `tests/own/dependent-operators/qualified-calls.{run,reject}.cpp` (with a Clang peer).
 - Not yet: an unqualified member of the current instantiation as an operand
-  (`constant_wrapper::operator=`, [#1775](https://github.com/yrashk/ycxx/issues/1775)); calls,
-  casts, conditionals and subscripts as operands (#209); the explicit-object pseudo-mutators,
+  (`constant_wrapper::operator=`, [#1775](https://github.com/yrashk/ycxx/issues/1775)); other
+  calls, casts, conditionals and subscripts as operands (#209); the explicit-object pseudo-mutators,
   which need explicit object parameters ([#312](https://github.com/yrashk/ycxx/issues/312)).
 
 ## Enumeration-typed template parameters (#774)
