@@ -2632,14 +2632,16 @@ auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_paramete
   } else if (t.glvalue() != f.glvalue() &&
              (t.cat() == ValueCategory::lvalue || f.cat() == ValueCategory::lvalue) &&
              types().is_class(t.type()) && same_unqualified(t.type(), f.type()) &&
-             object_cv(t.type()) == Cv::none && object_cv(f.type()) == Cv::none) {
-    // [expr.cond]/4: convert the lvalue to the other arm's class prvalue by copy
-    // initialization. The conditional's operand is an ordinary lvalue.
+             cv_within(object_cv(t.type()), Cv::const_) && cv_within(object_cv(f.type()), Cv::const_)) {
+    // [expr.cond]/4.3.1: convert the lvalue to the other arm's class prvalue by copy
+    // initialization. The result is a prvalue of the more cv-qualified arm's type: `c ? cref :
+    // T()` is a `const T`. The conditional's operand is an ordinary lvalue.
     Ex& source = t.glvalue() ? t : f;
     const QualType type = object_unqualified(t.type());
+    const Cv cv = object_cv(t.type()) == Cv::const_ || object_cv(f.type()) == Cv::const_ ? Cv::const_ : Cv::none;
     source = construct(type, {source}, source.begin, source.end, Construction::copy);
     if (!source.ok()) return {NodeId::none, begin, end};
-    info = {type, ValueCategory::prvalue, 0};
+    info = {types().add_cv(type, cv), ValueCategory::prvalue, 0};
   } else {
     const bool unchecked_class_copy = (t.glvalue() && types().is_class(t.type())) ||
                                       (f.glvalue() && types().is_class(f.type()));

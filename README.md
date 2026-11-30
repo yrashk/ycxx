@@ -565,8 +565,9 @@ Both targets construct a class prvalue selected by the built-in conditional or c
 directly into an automatic variable, its ordinary aggregate field, or its fixed-array element.
 The supported nonthrowing initializers keep temporaries alive through later initializer clauses
 and destroy them in reverse order. A native by-value return can construct the result directly
-from a nonthrowing built-in conditional, including a checked copy from a same-class lvalue.
-[#740](https://github.com/yrashk/ycxx/issues/740)
+from a nonthrowing built-in conditional, including a checked copy from a same-class lvalue,
+`const` or not (`c ? cref : T()` is a `const T`).
+[#740](https://github.com/yrashk/ycxx/issues/740), [#1876](https://github.com/yrashk/ycxx/issues/1876)
 
 In-class conversion functions can name a class type alias as their conversion target,
 including a dependent alias in a class template. A named `static_cast` can call a
