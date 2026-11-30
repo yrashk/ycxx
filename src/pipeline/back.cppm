@@ -550,6 +550,11 @@ class QueryLayout {
   ir::TypeLayout type(QualType q) const;
   std::optional<ir::TypeLayout> peer_root_allocation(QualType q) const;
   ir::SubObject step(QualType q, ir::PathStep s) const;
+  // A class's direct base subobjects in declaration order; none for another type.
+  std::vector<ir::SubObject> direct_bases(QualType q) const {
+    auto r = class_layout(universe().in->types.canon(q));
+    return r ? std::move(r->bases) : std::vector<ir::SubObject>{};
+  }
   bool is_class(EntityId e) const { return shape_of(e) != nullptr; }
   bool contains_mutable_field(QualType type) const;
   ir::ConstValue constant(ConstId c) const {
@@ -2203,8 +2208,16 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
     return {};
   }
   if ((l.kind == ir::TypeKind::array || l.kind == ir::TypeKind::record) && in.values.is<ast::VAggregate>(init)) {
-    // [dcl.init.aggr]: each element at its offset.
-    auto elems = in.seqs.elements(in.values.get<ast::VAggregate>(init).elems);
+    // [dcl.init.aggr]: each element at its offset. A class's elements are its direct bases in
+    // declaration order, then its members (/2).
+    const auto all = in.seqs.elements(in.values.get<ast::VAggregate>(init).elems);
+    std::span<const ConstId> elems = all;
+    std::vector<ir::SubObject> bases;
+    if (l.kind == ir::TypeKind::record) bases = layout.direct_bases(type);
+    if (elems.size() < bases.size()) return std::unexpected("a class value without its base subobjects");
+    for (std::uint32_t i = 0; i < bases.size(); ++i)
+      if (auto r = place_value(in, layout, bases[i].type, elems[i], offset + bases[i].offset, out); !r) return r;
+    elems = elems.subspan(bases.size());
     ir::Step step = l.kind == ir::TypeKind::array ? ir::Step::elem : ir::Step::field;
     for (std::uint32_t i = 0; i < elems.size(); ++i) {
       ir::SubObject s = layout.step(type, {step, i});
