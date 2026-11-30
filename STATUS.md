@@ -3458,7 +3458,11 @@ At statement position, `asm volatile("" ::: "memory");` and its implicitly volat
 form give a compiler read and write barrier on x86-64 Linux and arm64 macOS.
 The native back ends preserve memory ordering across the barrier and emit no
 instruction for it. Constant evaluation diagnoses an asm declaration it executes.
-Other extended asm forms remain under [#1121](https://github.com/yrashk/ycxx/issues/1121).
+Input operands `"constraint"(expression)` before the memory clobber, as in libycxx's
+`std::memset_explicit` (`asm volatile("" : : "r"(s) : "memory");`), are evaluated once each, in
+order, as discarded-value expressions before the barrier
+([#1890](https://github.com/yrashk/ycxx/issues/1890)). Output operands, symbolic operand names,
+other clobbers and goto labels remain under [#190](https://github.com/yrashk/ycxx/issues/190).
 
 ## Templates, ζ step 6: concepts and `if constexpr` (#88, 2026-11-18)
 
