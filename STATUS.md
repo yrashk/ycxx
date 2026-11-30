@@ -3894,6 +3894,11 @@ Fable decided the representation (ast.md §6.7); the Opus session wrote the code
   whose effect is unresolved. Both layout consumers apply the validated value to object size,
   array stride, containing records and storage. Darwin diagnoses by-value use when the class or
   a contained value has strengthened alignment.
+- A lone GNU `__attribute__((aligned(N)))` (or `__aligned__`) after the closing brace of such a
+  class definition, as the macOS SDK's `mach/arm/_structs.h` writes it, applies the same way in
+  every mode with GNU's rule: it raises the class's alignment to N and never lowers it (#1830).
+  N must be a power of two up to 16. Other layout attributes there, and this one on templates,
+  unions, member and local classes, keep the post-definition layout diagnostic.
 - A leading `alignas` on a non-static object member accepts requests up to 16 bytes, including
   dependent operands replayed with the class's template arguments. An alignment request applies
   to the field offset and containing record without changing the field's type or array bound.

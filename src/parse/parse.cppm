@@ -53,7 +53,7 @@ bool record_layout_attribute(const pp::Region& region, const items::Item& item, 
   if (item.kind != ItemKind::class_def && item.kind != ItemKind::enum_def)
     return layout_attribute(region, item.begin, item.end, affecting_layout, applied, {}, applied_overlap);
   return layout_attribute(region, item.begin, item.brace_begin, affecting_layout, applied) ||
-         layout_attribute(region, item.brace_end, item.end, leading_affecting_layout);
+         layout_attribute(region, item.brace_end, item.end, leading_affecting_layout, applied);
 }
 
 bool member_has_overlap(const ast::Interners& in, const ast::DeclSema& declaration) {
@@ -1985,6 +1985,7 @@ private:
     std::vector<std::pair<u32, u32>> specifiers;  // the applied ranges in the region
     std::vector<u32> zeros;  // zero operands that GCC diagnoses, relative to the item
     bool dependent = false;  // a member's alignment is checked again when its class is instantiated
+    bool gnu = false;  // GNU `aligned` after the definition: it raises the alignment, never lowers it
     u64 effective(u64 natural_alignment) const { return value ? value : natural_alignment; }
   };
   std::map<u32, ClassAlignment> class_alignments_;
@@ -4254,8 +4255,9 @@ private:
     return after;
   }
 
-  bool supported_definition_attributes(u32 after) {
-    if (!layout_attribute(p_->region(), it_->brace_end, after, LayoutAttributes::trailing_definition)) return true;
+  bool supported_definition_attributes(u32 after, std::span<const std::pair<u32, u32>> applied = {}) {
+    if (!layout_attribute(p_->region(), it_->brace_end, after, LayoutAttributes::trailing_definition, applied))
+      return true;
     s_.diag(it_->brace_end - it_->begin, Diag::post_definition_layout_attribute);
     return false;
   }
@@ -4534,6 +4536,10 @@ private:
 
   // [dcl.type.elab]: the attribute sequence is allowed on a standalone class declaration.
   void aligned_class_declaration();
+
+  // GNU `__attribute__((aligned(N)))` alone after a class definition's closing brace. False after
+  // a diagnostic; `out` stays empty for any other attributes there.
+  bool trailing_gnu_alignment(std::optional<Program::ClassAlignment>& out);
 
   bool check_class_alignment_redeclaration(u32 cls, const Program::ClassAlignment& alignment);
 
@@ -6782,7 +6788,7 @@ void Program::validate_class_alignment(u32 item, EntityId cls, sema::ClassRec& r
     return;
   }
   alignment.natural = layout->align;
-  if (gcc) {
+  if (gcc || alignment.gnu) {
     if (alignment.value > alignment.natural) record.explicit_alignment = alignment.value;
     return;
   }
