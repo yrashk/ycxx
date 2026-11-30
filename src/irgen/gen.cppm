@@ -93,6 +93,17 @@ struct FunctionInput {
   ast::EntityId destructor_table = ast::EntityId::none;
   // The table a dynamic class's constructor installs once its base subobject is initialized (#309).
   ast::EntityId constructor_table = ast::EntityId::none;
+  // The secondary vptrs installed with the primary one, from the same table group (Itanium C++
+  // ABI §2.5.2, #1154): each one's byte offset in the object and its address point's in the group.
+  struct SecondaryVptr {
+    std::uint64_t object_offset = 0;
+    std::uint64_t address_point = 0;
+  };
+  std::span<const SecondaryVptr> secondary_vptrs{};
+  // A this-adjusting entry of a secondary table (Itanium C++ ABI §2.5.2 "thunk", #1154): its body
+  // calls `adjusted_target` with the same arguments, `this` moved by `this_adjustment` bytes.
+  ast::EntityId adjusted_target = ast::EntityId::none;
+  std::int64_t this_adjustment = 0;
   // The initialized prefix of a flat aggregate while evaluating one selected default.
   struct InitializedFields {
     ast::EntityId owner = ast::EntityId::none;
@@ -441,6 +452,7 @@ class Gen {
     if (fn_.this_type) this_ = b_.param(block_, 1);
     if (result_param_) result_ = Place{b_.param(block_, result_param_), rt};
     loc_ = fn_.body_offset;
+    if (fn_.adjusted_target != ast::EntityId::none) return adjusting_entry(first);
     pending_constructor_table_ = this_ ? fn_.constructor_table : ast::EntityId::none;
     push_scope();
     // The parameters are the first body locals (#41), named by `LocalRef` like the others.
@@ -708,6 +720,32 @@ class Gen {
     const auto address_point = pure(ir::Op::ptr_add, table_type, {table, header_size}, {word(ty(byte))});
     const auto vptr = pure(ir::Op::ptr_cast, vptr_type, {*this_}, {word(ty(vptr_type))});
     store({vptr, table_type}, address_point);
+    const auto bytes_type = facts_.pointer_to(byte);
+    const auto bytes = pure(ir::Op::ptr_cast, bytes_type, {*this_}, {word(ty(bytes_type))});
+    for (const FunctionInput::SecondaryVptr& secondary : fn_.secondary_vptrs) {
+      const auto at = int_constant(facts_.ptrdiff_type(), std::int64_t(secondary.object_offset));
+      const auto field = pure(ir::Op::ptr_add, bytes_type, {bytes, at}, {word(ty(byte))});
+      const auto slot = pure(ir::Op::ptr_cast, vptr_type, {field}, {word(ty(vptr_type))});
+      const auto point = int_constant(facts_.ptrdiff_type(), std::int64_t(secondary.address_point));
+      store({slot, table_type}, pure(ir::Op::ptr_add, table_type, {table, point}, {word(ty(byte))}));
+    }
+  }
+
+  // A this-adjusting entry (`FunctionInput::adjusted_target`): the scalar arguments pass through.
+  void adjusting_entry(std::uint32_t first) {
+    if (!this_ || result_param_ || byval_params_) throw Unsupported{"a this-adjusting entry with a class parameter or result"};
+    if (facts_.ellipsis_after(fn_.adjusted_target)) throw Unsupported{"a this-adjusting entry of a variadic function"};
+    const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const auto bytes_type = facts_.pointer_to(byte);
+    const auto bytes = pure(ir::Op::ptr_cast, bytes_type, {*this_}, {word(ty(bytes_type))});
+    const auto by = int_constant(facts_.ptrdiff_type(), fn_.this_adjustment);
+    const auto moved = pure(ir::Op::ptr_add, bytes_type, {bytes, by}, {word(ty(byte))});
+    std::vector<ValueId> args{pure(ir::Op::ptr_cast, *fn_.this_type, {moved}, {word(ty(*fn_.this_type))})};
+    for (std::uint32_t i = 0, n = std::uint32_t(in_.seqs.size(fn_.decl.params)); i < n; ++i)
+      args.push_back(b_.param(block_, first + i));
+    const ast::QualType result = facts_.return_type(fn_.decl.type);
+    const auto value = call_fn(fn_.adjusted_target, result, args, ImplicitObject::constructor_or_destructor);
+    ret_(value);
   }
 
   void stmt(At a) {
@@ -1971,6 +2009,9 @@ class Gen {
       const auto args = ast_.children(b.args);
       switch (b.op) {
         case ast::BuiltinOp::fabs: return pure(ir::Op::fabs, t, {rvalue(child(a, args[0]))});
+        case ast::BuiltinOp::fp_isnan:
+        case ast::BuiltinOp::fp_issignaling:
+        case ast::BuiltinOp::fp_signbit: return float_class(b.op, t, child(a, args[0]));
         case ast::BuiltinOp::ctz:
         case ast::BuiltinOp::ctz_gcc_zero:
         case ast::BuiltinOp::clzll: {
@@ -2088,6 +2129,37 @@ class Gen {
 
   // Sema proved that the fields fill both representations in target byte order. Use
   // ordinary typed reads and initialization so both evaluation paths check the same objects.
+  // GNU `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` of a binary32 or
+  // binary64 operand, as an `int` 0 or 1. The latter two test the operand's bits, so a signaling
+  // NaN is never quieted by an arithmetic operation first (IEEE 754-2019 §6.2.1).
+  ValueId float_class(ast::BuiltinOp op, ast::QualType result, At operand) {
+    const ast::QualType type = info(operand).type;
+    const ValueId x = rvalue(operand);
+    const ast::QualType b = facts_.bool_type();
+    ValueId test;
+    if (op == ast::BuiltinOp::fp_isnan) {
+      test = pure(ir::Op::fcmp, b, {x, x}, {std::to_underlying(ir::Pred::ne)});  // unordered with itself
+    } else {
+      const auto bits_type = facts_.float_bits_type(type, op == ast::BuiltinOp::fp_signbit);
+      if (!bits_type) throw Unsupported{"an extended floating-point format"};
+      const ValueId bits = pure(ir::Op::bit_cast, *bits_type, {x});
+      if (op == ast::BuiltinOp::fp_signbit) {
+        test = pure(ir::Op::icmp, b, {bits, int_constant(*bits_type, 0)}, {std::to_underlying(ir::Pred::slt)});
+      } else {
+        // A signaling NaN has an all-ones exponent, a clear quiet bit and a nonzero rest of the
+        // significand: its magnitude lies strictly between infinity's and the first quiet NaN's.
+        const bool single = facts_.integer(*bits_type).width == 32;
+        const std::int64_t magnitude_mask = single ? 0x7fff'ffff : 0x7fff'ffff'ffff'ffff;
+        const std::int64_t infinity = single ? 0x7f80'0000 : 0x7ff0'0000'0000'0000;
+        const std::int64_t quiet = single ? 0x0040'0000 : 0x0008'0000'0000'0000;
+        const ValueId magnitude = pure(ir::Op::and_, *bits_type, {bits, int_constant(*bits_type, magnitude_mask)});
+        const ValueId above = pure(ir::Op::sub, *bits_type, {magnitude, int_constant(*bits_type, infinity + 1)});
+        test = pure(ir::Op::icmp, b, {above, int_constant(*bits_type, quiet - 1)}, {std::to_underlying(ir::Pred::ult)});
+      }
+    }
+    return pure(ir::Op::iconv, result, {test});
+  }
+
   std::optional<ValueId> bit_cast(At a, std::optional<Place> into = {}) {
     const auto cast = get<ast::BitCast>(a);
     if (!cast.supported || (cls(cast.info.type) == TypeClass::record && !into))
@@ -2111,7 +2183,16 @@ class Gen {
       for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
         add_field(*field, load(subobject(from, ir::Step::field, i, *field)));
     } else {
-      add_field(from_type, is_lvalue(operand) ? load_glvalue(operand, from_type) : rvalue(operand));
+      ValueId value = is_lvalue(operand) ? load_glvalue(operand, from_type) : rvalue(operand);
+      ast::QualType type = from_type;
+      if (cls(from_type) == TypeClass::floating) {
+        // Sema admits binary32 and binary64 scalars: their bits are an unsigned integer's.
+        const auto bits = facts_.float_bits_type(from_type, false);
+        if (!bits) throw Unsupported{"evaluating __builtin_bit_cast with this object representation"};
+        value = pure(ir::Op::bit_cast, *bits, {value});
+        type = *bits;
+      }
+      add_field(type, value);
     }
 
     // Each step consumes a contiguous slice of the current source field. Logical shifts
@@ -2144,6 +2225,11 @@ class Gen {
       return result;
     };
 
+    if (!into && cls(cast.info.type) == TypeClass::floating) {
+      const auto bits = facts_.float_bits_type(cast.info.type, false);
+      if (!bits) throw Unsupported{"evaluating __builtin_bit_cast with this object representation"};
+      return pure(ir::Op::bit_cast, cast.info.type, {result_field(*bits)});
+    }
     if (!into) return result_field(cast.info.type);
     const auto owner = facts_.class_entity(into->type);
     for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)

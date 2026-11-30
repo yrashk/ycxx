@@ -730,6 +730,17 @@ class Lowering {
         return {};
       }
       case Op::fcmp: out(n, 0, emit1(Op2::fcmp, T::i1, {in(n, 0), in(n, 1)}, {imms[0]})); return {};
+      case Op::bit_cast: {
+        // The scalar slice: a binary32 or binary64 value and the integer of its width.
+        auto t = result_type();
+        if (!t) return fail(t.error());
+        const ValueId v = in(n, 0);
+        const T from = b_.peek().type(v);
+        if (l2::is_float(from) == l2::is_float(*t) || l2::bits(from) != l2::bits(*t))
+          return fail("bit_cast other than between a floating value and an integer of its width");
+        out(n, 0, emit1(Op2::bitcast, *t, {v}));
+        return {};
+      }
       case Op::fconv: {
         auto t = result_type();
         if (!t) return fail(t.error());

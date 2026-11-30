@@ -1434,15 +1434,75 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
         return false;
       }
     }
+    using Replay = Parser::TemplateArgumentReplay;
+    const Replay initializer_replay = s_.templated() && !early && (spec.is_inline || spec.is_constexpr)
+                                          ? Replay::static_initializer : Replay::none;
+    // `static constexpr T a[] = {…}`: the bound from the list ([dcl.array]/8, [class.static.data]/4),
+    // read here, before the member is declared with its type. In a class template's definition a
+    // pack expansion, or brace elision into a dependent element type, leaves the bound unknown; each
+    // specialization reads the list again with the arguments bound and gives the member its type.
+    std::unique_ptr<sema::Braced> bounded;
+    auto bounded_form = sema::Construction::copy_list;
+    bool bounded_layout = false;  // whether the list named a dependent layout argument
+    bool dependent_bound = false;
+    if (d.unknown_bound) {
+      d.unknown_bound = false;
+      const bool listed = ps_.is(Tk::l_brace) || (ps_.is(Tk::equal) && ps_.kind(1) == Tk::l_brace);
+      if (!(spec.is_inline || spec.is_constexpr) || early ||
+          !(listed || (ps_.is(Tk::equal) && ps_.kind(1) == Tk::string_lit))) {
+        s_.diag(d.name_at, Diag::not_supported, Tk::l_square);  // a later definition's bound (#1773)
+        return false;
+      }
+      if (!listed) {
+        // `char s[] = "…"`: the bound from the literal, null included ([dcl.init.string]/1); the
+        // initialization below checks the element type.
+        const u64 n = ps_.literal_at(1).units.size() + 1;
+        if (!s_.valid_array_extent(d.type, n, d.name_at)) return false;
+        d.type = types.array(d.type, n);
+      } else {
+        bounded_form = ps_.accept(Tk::equal) ? sema::Construction::copy_list : sema::Construction::direct_list;
+        const Parser::TemplateArgumentReplayScope replay(ps_, initializer_replay);
+        const auto layout_arguments = ps_.dependent_layout_arguments();
+        bool unexpanded = false;
+        bounded = ps_.braced_init_list(nullptr, nullptr, &unexpanded);
+        bounded_layout = ps_.dependent_layout_arguments() != layout_arguments;
+        dependent_bound = unexpanded || types.is_dependent(d.type) ||
+                          (s_.is_aggregate(d.type) && std::ranges::any_of(bounded->clauses, [&](const sema::Braced::Clause& c) {
+                             return !c.list && !c.designated && c.expr.ok() && types.is_dependent(c.expr.type());
+                           }));
+        if (dependent_bound) {
+          // The pattern's bound is a value-dependent placeholder, `sizeof...` of an unbound pack of
+          // the template, so that `sizeof(a)` in the template is value-dependent too
+          // ([temp.dep.constexpr]); no specialization reads it, since each one has its own type.
+          // An element type that is dependent makes the type dependent by itself.
+          std::optional<ConstId> placeholder;
+          for (const auto& head : s_.template_scopes | std::views::reverse)
+            for (const ast::TemplateParamSema& p : head)
+              if (!placeholder && p.pack && !s_.template_args.at(p.depth, p.index))
+                placeholder = s_.ins().intern_value(ast::VDepSizeofPack{p.depth, p.index});
+          d.type = placeholder ? types.array_dependent(d.type, *placeholder) : types.array_unknown(d.type);
+        } else {
+          const u64 n = s_.deduce_bound(d.type, *bounded);
+          if (n == 0) {  // [dcl.init.aggr]/12: an empty list gives no bound
+            s_.diag(bounded->begin, Diag::bound_not_constant);
+            return false;
+          }
+          if (!s_.valid_array_extent(d.type, n, d.name_at)) return false;
+          d.type = types.array(d.type, n);
+        }
+      }
+    }
     sem.type = d.type;
     if (s_.compatibility() == ast::Compatibility::clang && !s_.require_concrete_object(d.type, d.name_at))
       return false;
     if (spec.is_inline || spec.is_constexpr) {
-      // An inline static member defines an object ([class.static.data]).
-      if (!s_.require_complete(d.type, d.name_at) || !s_.require_concrete_object(d.type, d.name_at) ||
-          !s_.require_supported_virtual_layout(d.type, d.name_at) ||
-          !s_.require_valid_object_layout(d.type, d.name_at) ||
-          !s_.check_destructor_access(d.type, d.name_at)) return false;
+      // An inline static member defines an object ([class.static.data]). One whose bound waits
+      // for the template's arguments is checked in each specialization.
+      if (!dependent_bound &&
+          (!s_.require_complete(d.type, d.name_at) || !s_.require_concrete_object(d.type, d.name_at) ||
+           !s_.require_supported_virtual_layout(d.type, d.name_at) ||
+           !s_.require_valid_object_layout(d.type, d.name_at) ||
+           !s_.check_destructor_access(d.type, d.name_at))) return false;
       flags |= sema::decl_flag::definition;
     }
     // A static data member template's specialization: the entity its use named, whose template
@@ -1480,7 +1540,9 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     // [temp.inst]/3: a class template specialization declares its static data members; the
     // initializer of one defined in the class (inline or constexpr) is instantiated when the
     // member is used (`Program::member_value`), from the extent the template's analysis recorded.
-    if (inst_ && !var_ && !early && (spec.is_inline || spec.is_constexpr) && ps_.is(Tk::equal) && member_value_ != ordinal) {
+    // One whose bound came from its list has read the list already, and is initialized from it.
+    if (inst_ && !var_ && !early && !bounded && (spec.is_inline || spec.is_constexpr) &&
+        (ps_.is(Tk::equal) || ps_.is(Tk::l_brace)) && member_value_ != ordinal) {
       if (auto initializer = p_->static_initializer(k_, ordinal)) {
         ps_.seek(initializer->end);
         p_->lazy_member(sem.entity, k_, ordinal, *inst_, initializer->dependent_layout);
@@ -1488,7 +1550,10 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
         return true;
       }
     }
-    if (list_initialization || early || ps_.accept(Tk::equal)) {
+    // Any other braced initializer ([dcl.init.list]): in a class template, a nested class or a
+    // class with bases. Its extent is recorded for the specializations, as an expression's is.
+    const bool other_list = !list_initialization && !early && (bounded || braced);
+    if (list_initialization || early || other_list || ps_.accept(Tk::equal)) {
       const AtItem::RestoreLayoutMemberDemand restore{q_};
       if (member_value_ == ordinal) q_.layout_member_demand = member_layout_demand_;
       u32 at;
@@ -1496,10 +1561,27 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
         const auto form = ps_.accept(Tk::equal) ? sema::Construction::copy_list : sema::Construction::direct_list;
         at = ps_.pos();
         init = ps_.member_initializer(d.type, true, form);
+      } else if (other_list) {
+        auto form = bounded_form;
+        bool layout = bounded_layout;
+        if (!bounded) {
+          form = ps_.accept(Tk::equal) ? sema::Construction::copy_list : sema::Construction::direct_list;
+          const Parser::TemplateArgumentReplayScope replay(ps_, initializer_replay);
+          const auto layout_arguments = ps_.dependent_layout_arguments();
+          bounded = ps_.braced_init_list();
+          layout = ps_.dependent_layout_arguments() != layout_arguments;
+        }
+        if (!inst_) p_->set_static_initializer(k_, ordinal, {ps_.index(), layout});
+        at = bounded->begin;
+        // A bound that waits for the arguments leaves the member's value to each specialization.
+        if (dependent_bound) {
+          p_->value_dependent_member(sem.entity);
+          declare_member(ConstId::none, {});
+          return true;
+        }
+        init = s_.list_init(d.type, *bounded, form, /*extend_reference=*/true);
       } else {
-        using Replay = Parser::TemplateArgumentReplay;
-        const Parser::TemplateArgumentReplayScope replay(ps_, s_.templated() && !early &&
-            (spec.is_inline || spec.is_constexpr) ? Replay::static_initializer : Replay::none);
+        const Parser::TemplateArgumentReplayScope replay(ps_, initializer_replay);
         const auto layout_arguments = ps_.dependent_layout_arguments();
         Ex e = early ? *early : ps_.assignment_expression();
         if (!inst_)
@@ -1532,8 +1614,11 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
       // Scalar lists and aggregate elements use the same constant initializer path ([dcl.init.list]).
       // The general evaluator needs class result storage to return a class value (#25).
       sema::Evaluator evaluator(s_, q_);
-      const bool aggregate = spec.is_constexpr && types.is_class(d.type) && (s_.as<ast::InitList>(init) || s_.as<ast::Lambda>(init));
-      sema::Evaluated v = list_initialization || aggregate ? evaluator.evaluate_initializer(init) : evaluator.evaluate(init);
+      // A character array from a string literal is evaluated by its elements too ([dcl.init.string]).
+      const bool aggregate = spec.is_constexpr && (types.is_class(d.type) || types.is_array(d.type)) &&
+                             (s_.as<ast::InitList>(init) || s_.as<ast::Lambda>(init));
+      sema::Evaluated v = list_initialization || other_list || aggregate ? evaluator.evaluate_initializer(init)
+                                                                         : evaluator.evaluate(init);
       if (!v.value) {
         s_.diag(at, usable ? Diag::not_constant : Diag::nonconstant_initializer, v.reason);
         declare_member(ConstId::none, {});
@@ -3206,6 +3291,11 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
       }
       if (const ast::TemplateParamSema* p = qualified ? nullptr : s_.template_param(n); named && p && p->pack)
         names_base_pack = true;
+      // `L<Is, Ts>(…)...` (or `n::L<Is, Ts>(…)...`) for a base-specifier `L<Is, Ts>...`: a dependent
+      // class name whose template arguments name the packs ([class.base.init]/15,
+      // [temp.variadic]/5). The expansion's packs are checked below, and each element names its
+      // direct base in the instantiation.
+      if ((template_id || qualified) && dependent_target && s_.types().is_dependent(*named)) names_base_pack = true;
     }
     const bool delegates = destination == sema::ConstructorDestination::delegation;
     if (r.delegation || (delegates && had_initializer)) {
