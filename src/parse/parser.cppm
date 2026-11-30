@@ -5214,8 +5214,10 @@ public:
     Ex t = expression();
     expect(Tk::colon);
     Ex f = assignment_expression();
-    Ex result = s_->conditional(cond, t, f, at, structural_member_argument(), dependent_default_conditional());
-    if (dependent_default_conditional()) record_dependent_conditional(result, cond, t, f);
+    // In a default, and in a declaration's template argument (a deduction guide's result, #1781).
+    const bool retain = dependent_default_conditional() || recording_dependent_value();
+    Ex result = s_->conditional(cond, t, f, at, structural_member_argument(), retain);
+    if (retain) record_dependent_conditional(result, cond, t, f);
     if (writing_constraint_atom_) record_written_operator(result, Tk::question, {written_atom(cond), written_atom(t), written_atom(f)});
     return result;
   }
