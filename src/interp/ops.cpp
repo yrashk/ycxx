@@ -251,6 +251,13 @@ struct Ops {
     const Value a = m.operand(f, n, 0);
     const M::Shape& from = m.shape(m.type_of(f, f.fn->operands_of(n)[0]));
     const M::Shape& to = m.shape(m.result_type(f, n));
+    // An x87 value's 16 bytes: its significand, then its sign and exponent, then 6 zero bytes.
+    if (from.kind == M::Kind::floating && from.width == 80 && to.kind == M::Kind::integer && to.width == 128 &&
+        a.kind == VKind::floating)
+      return m.set(f, n, M::of_wide({a.bits, a.hi & 0xffff}, to));
+    if (from.kind == M::Kind::integer && from.width == 128 && to.kind == M::Kind::floating && to.width == 80 &&
+        a.kind == VKind::integer)
+      return m.set(f, n, Value::floating(a.bits, a.hi & 0xffff));
     if (from.width != to.width || (from.width != 32 && from.width != 64)) return m.unsupported(n);
     const u64 mask = from.width == 32 ? 0xffff'ffffu : ~u64{0};
     if (a.kind == VKind::floating && to.kind == M::Kind::integer) return m.set(f, n, M::of_wide({a.bits & mask, 0}, to));
@@ -265,7 +272,10 @@ struct Ops {
     switch (a.kind) {
     case VKind::integer: return m.set(f, n, Value::integer((a.bits | a.hi) != 0));
     case VKind::floating: {
-      u64 magnitude = m.shape(m.type_of(f, f.fn->operands_of(n)[0])).width == 32 ? a.bits & 0x7fff'ffffu : a.bits & ~(u64{1} << 63);
+      const u32 width = m.shape(m.type_of(f, f.fn->operands_of(n)[0])).width;
+      // An x87 zero has a zero significand and exponent; its integer bit is explicit.
+      if (width == 80) return m.set(f, n, Value::integer(a.bits != 0 || (a.hi & 0x7fff) != 0));
+      u64 magnitude = width == 32 ? a.bits & 0x7fff'ffffu : a.bits & ~(u64{1} << 63);
       return m.set(f, n, Value::integer(magnitude != 0));
     }
     case VKind::null: return m.set(f, n, Value::integer(0));

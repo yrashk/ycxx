@@ -178,6 +178,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_scalar_sse
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_scalar_sse.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} "${YCXXC_LIBYCXX_SOURCE_DIR}")
+  # PARITY: by design: x86-64 Linux's x87 long double (#645); Apple arm64's is binary64, which
+  # tests/own/floating covers.
+  add_test(NAME unit.linux_x87
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_x87.py $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
   # PARITY: by design: exercises the System V AMD64 argument convention with native Linux peers.
   add_test(NAME unit.linux_sysv_reference_fields
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_sysv_reference_fields.py

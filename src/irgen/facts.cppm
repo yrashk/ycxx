@@ -40,7 +40,7 @@ concept Facts = requires(F& f, ast::QualType q, ast::ConstId c, ast::EntityId e,
   { f.int_type() } -> std::same_as<ast::QualType>;
   { f.bool_type() } -> std::same_as<ast::QualType>;
   { f.ptrdiff_type() } -> std::same_as<ast::QualType>;  // std::ptrdiff_t ([support.types.layout])
-  // The integer type as wide as a binary32 or binary64 floating type; nullopt for other formats.
+  // The integer type as wide as a binary32, binary64 or x87 floating type; nullopt for other formats.
   { f.float_bits_type(q, bool{}) } -> std::same_as<std::optional<ast::QualType>>;
   { f.int_constant(q, v) } -> std::same_as<ast::ConstId>;  // `v` converted to integral type q
   { f.float_constant(q, d) } -> std::same_as<std::optional<ast::ConstId>>;  // `d` converted to floating type q, if supported

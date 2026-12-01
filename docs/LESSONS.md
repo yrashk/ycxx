@@ -1314,3 +1314,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: after a change that removes errors from a libycxx header or a common language form, run
     `tools/test core` without `--fast` and remove each XPASS row before pushing.
   - Learned on #1868.
+- **A change to what `__has_builtin` answers fails the `compat` CTests, which `--fast` does not
+  run.** #645 made the `long double` built-ins native on x86-64 Linux, so `__has_builtin
+  (__builtin_fabsl)` became 1 there. `tests/daemon/compatibility.py` still expected 0, and CI
+  failed on both hosts after a green local `--fast` gate.
+  - Do: when a change alters a `__has_builtin` answer, a predefined macro or a diagnostic text,
+    grep `tests/daemon/compatibility.py` and the other `tests/**/*.py` for it, and run
+    `ctest --test-dir build -L compat` before pushing.
+  - Learned on #645.
