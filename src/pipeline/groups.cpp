@@ -441,8 +441,25 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         const bool defaulted_nontrivial = std::ranges::any_of(record.members, [&](const sema::MemberDeclRec& m) {
           return m.is_ctor && m.defaulted == sema::CopyState::nontrivial && m.entity != record.defaulted_default_ctor;
         });
+        // A copy constructor deleted on its first declaration with no move constructor declared,
+        // so none is implicitly declared ([class.copy.ctor]/8): no copy or move constructor is
+        // usable, which settles the ABI whatever the members' facts (Itanium C++ ABI §3.1.2.3).
+        const bool written_unmovable = !classes.declared_move(c, record) &&
+            std::ranges::any_of(record.members, [&](const sema::MemberDeclRec& m) {
+              if (!m.is_ctor || m.is_template || !m.is_deleted) return false;
+              const auto function = world.types.rec(m.type);
+              if (function.params.empty() || !world.types.is_reference(function.params.front())) return false;
+              const auto parameter = world.types.rec(function.params.front());
+              if (parameter.rvalue_ref ||
+                  sema::Types::unqualified(world.types.canonical(parameter.inner)) != world.types.class_type(c))
+                return false;
+              // [class.copy.ctor]/2: every parameter after the first has a default argument.
+              for (std::size_t i = 1; i < function.params.size(); ++i)
+                if (i >= m.defaults.size() || m.defaults[i] == ast::NodeId::none) return false;
+              return true;
+            });
         shape.calls_abi_uncertain = !shape.trivial_calls && !gcc_differs && !defaulted_nontrivial && (!known || !nontrivial) &&
-                                    !abstract_result && !(target_is_linux && nontrivial_destructor(c));
+                                    !abstract_result && !written_unmovable && !(target_is_linux && nontrivial_destructor(c));
       }
       // Only a class outside the general dynamic layout lacks a native complete-object type.
       shape.layout_requires_virtual_support = record.virtual_layout_unsupported;

@@ -200,12 +200,12 @@ std::expected<Frame, std::string> layout(const l2::Function& body, ycxx::exec::i
   // A frame over a page is probed page by page in the prologue (`allocate_frame`). The limit
   // matches the AArch64 back end's and keeps every RBP-relative displacement in 32 bits.
   constexpr std::uint64_t max_frame = std::uint64_t{16} << 20;
-  const bool float_result = std::ranges::any_of(body.results, l2::is_float);
   // A class result in memory: `lower` makes its address the first argument (RDI), and the
-  // function returns that address in RAX (AMD64 psABI §3.2.3).
-  if ((body.indirect_result && (body.indirect_result != 1 || !body.results.empty())) ||
-      body.results.size() > (float_result ? 1u : 2u))
-    return std::unexpected("only a scalar SSE result or up to two INTEGER result registers are supported");
+  // function returns that address in RAX (AMD64 psABI §3.2.3). Otherwise up to two eightbytes
+  // return in RAX and RDX, XMM0 and XMM1, or an x87 value alone in ST0.
+  if ((body.indirect_result && (body.indirect_result != 1 || !body.results.empty())) || body.results.size() > 2 ||
+      (body.results.size() > 1 && std::ranges::contains(body.results, Type::f80)))
+    return std::unexpected("only an x87 result or up to two INTEGER and SSE result registers are supported");
   if (std::ranges::contains(body.results, Type::state)) return std::unexpected("unsupported scalar ABI result type");
   auto is_float = [&](ValueId v) { return l2::is_float(body.type(v)); };
 
@@ -277,7 +277,7 @@ std::expected<Frame, std::string> layout(const l2::Function& body, ycxx::exec::i
         // A class result in memory is the first argument (`lower`) and leaves no result value.
         const auto result_in_memory = imms[indirect ? 2 : 3];
         if (result_in_memory > 1 || (result_in_memory && nd.nres > 1) ||
-            nd.nres > (variadic || uses_float_result ? 2u : 3u))
+            nd.nres > (variadic ? 2u : 3u))
           return at_node(n, nd.op, "unsupported ABI result placement");
         for (ValueId arg : args.last(ellipsis)) {
           Type type = body.type(arg);
@@ -651,15 +651,19 @@ class Emitter {
       jump(normal);
       return;
     }
-    if (node.nres > 1) {
-      ValueId result = body_.result(n, 1);
-      if (x87(result)) fstp(result);  // an X87 result returns in ST0
-      else if (l2::is_float(body_.type(result))) e_.store_scalar_xmm(rbp, frame_.slots[raw(result)], 0, home_width(result));
-      else write(result);
-    }
-    if (node.nres > 2) {
-      e_.move(rax, rdx);
-      write(body_.result(n, 2));
+    // The results by class, in eightbyte order: INTEGER in RAX then RDX, SSE in XMM0 then XMM1,
+    // and X87 in ST0 (AMD64 psABI §3.2.3).
+    unsigned integer = 0, sse = 0;
+    for (std::uint32_t i = 1; i < node.nres; ++i) {
+      ValueId result = body_.result(n, i);
+      if (x87(result)) {
+        fstp(result);
+      } else if (l2::is_float(body_.type(result))) {
+        e_.store_scalar_xmm(rbp, frame_.slots[raw(result)], sse++, home_width(result));
+      } else {
+        if (integer++) e_.move(rax, rdx);
+        write(result);
+      }
     }
   }
 
@@ -1044,12 +1048,12 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
     }
     case Op::ret:
       if (body_.indirect_result) read(body_.params_of(BlockId(0))[body_.indirect_result]);
-      if (ops.size() > 2) read(ops[2], rdx);
-      if (ops.size() > 1) {
-        ValueId result = ops[1];
-        if (x87(result)) fld(result);  // an X87 result returns in ST0
-        else if (l2::is_float(body_.type(result))) e_.load_scalar_xmm(0, rbp, frame_.slots[raw(result)], home_width(result));
-        else read(result);
+      // As `call` reads them: INTEGER in RAX then RDX, SSE in XMM0 then XMM1, X87 in ST0.
+      for (unsigned i = 1, integer = 0, sse = 0; i < ops.size(); ++i) {
+        ValueId result = ops[i];
+        if (x87(result)) fld(result);
+        else if (l2::is_float(body_.type(result))) e_.load_scalar_xmm(sse++, rbp, frame_.slots[raw(result)], home_width(result));
+        else read(result, integer++ ? rdx : rax);
       }
       e_.emit({0xc9});  // leave: restore RSP and the caller's RBP
       frame_row(FrameState::entry);

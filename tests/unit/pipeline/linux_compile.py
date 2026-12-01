@@ -310,6 +310,9 @@ system_leaf:
         # Two ycxx objects can both emit Held's implicit destructor as strong (#422).
         integer_aggregate_calls(compile, target, memory_records, scope, cold, cc, 'held-provider', 'held-client',
                                 without_unwind, native_split=False)
+        # SSE and mixed INTEGER/SSE eightbytes, merged unions (#642) and MEMORY arguments (#641).
+        integer_aggregate_calls(compile, target, source_dir / 'linux_sse_aggregates', scope, cold, cc,
+                                'provider', 'client')
         initializer_lists = source_dir / 'linux_initializer_list'
         compile(target, '-isystem', libycxx / 'include', '-nostdlib',
                 initializer_lists / 'direct-reference.cpp', libycxx / 'src/runtime/linkage/static.cpp',
@@ -339,16 +342,14 @@ system_leaf:
         aggregate_parameter = 'unsupported aggregate parameter layout'
         aggregate_result = 'unsupported aggregate result layout'
         cases = (
-            ('struct X { double x; }; auto f() { return X{1.0}; }', aggregate_result),
-            ('struct X { long a, b, c; }; int f(X) { return 1; }', aggregate_parameter),
+            ('struct X { long double x; }; auto f() { return X{1.0}; }', aggregate_result),  # X87 (#1910)
+            ('struct X { long double x; }; int f(X) { return 1; }', aggregate_parameter),
             ('struct X {}; int f(int (*g)(X)) { return g(X{}); }', f'call: {aggregate_parameter}'),
             ('struct X {}; int f(X (*g)()) { X x = g(); return sizeof(x); }', f'call: {aggregate_result}'),
-            ('struct X { double a; int b; }; int f(X x) { return x.b; }', aggregate_parameter),
-            ('struct X { int a[2]; }; int f(X x) { return x.a[0]; }', aggregate_parameter),
-            ('struct M { int a; }; struct X { M m; }; int f(X x) { return x.m.a; }', aggregate_parameter),
-            ('struct B { int a; }; struct X : B { int b; }; int f(X x) { return x.b; }', aggregate_parameter),
-            ('struct X { int a : 3; }; int f(X x) { return x.a; }', aggregate_parameter),
-            ('union X { int a; unsigned b; }; int f(X x) { return x.a; }', aggregate_parameter),
+            ('struct X { int a : 3; }; int f(X x) { return x.a; }', aggregate_parameter),  # #1933
+            ('struct M { int a : 3; }; struct X { M m; double d; }; int f(X x) { return x.m.a; }',
+             aggregate_parameter),
+            ('struct alignas(16) X { long a; }; int f(X x) { return 1; }', aggregate_parameter),  # #1933
             ('struct __attribute__((packed)) X { char a; int b; }; int f(X x) { return x.b; }',
              aggregate_parameter),
             ('struct X [[gnu::packed]];\nstruct X { char a; int b; }; int f(X x) { return x.b; }',
@@ -377,9 +378,10 @@ system_leaf:
             ('template<class T> struct X { char a; T b; };\n'
              'template<class T> struct __attribute__((packed)) X<T*> { char a; int b; };\n'
              'int f(X<int*> x) { return x.b; }', aggregate_parameter),
-            ('struct X { double a; }; int g(X); int f() { return g(X{1.0}); }',
+            ('struct X { long double a; }; int g(X); int f() { return g(X{1.0}); }',
              f'call: {aggregate_parameter}'),
-            ('struct X { long a, b, c; }; long f(X x) { return x.a; }', aggregate_parameter),
+            ('struct __attribute__((packed)) X { char tag; long a, b; }; long f(X x) { return x.a; }',
+             aggregate_parameter),
             # Source packing that native layout does not apply stays out of memory passing (#641).
             ('struct __attribute__((packed)) X { char tag; long a, b; }; X g(); long f() { return g().a; }',
              f'call: {aggregate_result}'),

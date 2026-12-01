@@ -374,12 +374,13 @@ and use a zero typeinfo word. `-frtti` restores the default mode, and the last R
 effect. [#982](https://github.com/yrashk/ycxx/issues/982)
 
 Fixed-prototype calls (free and member functions, lambdas, function templates and calls
-through pointers) support passing and returning nonempty flat records with integral,
-ordinary object-pointer or object lvalue-reference fields by value. The record can occupy up to
-16 bytes and must be trivial for calls. Fixed direct calls also support naturally laid out
-one-byte empty classes as parameters and results, including captureless closure results.
-Larger results and supported classes that are not trivial for calls pass through memory, as
-on macOS.
+through pointers) support passing and returning records trivial for calls by value under the
+System V AMD64 classification: integral, enum, pointer, reference, `float` and `double` members,
+through bases, member classes, arrays and unions, in GPRs and XMM registers. Trivially
+copyable records over 16 bytes pass on the stack and return through memory. Fixed direct calls
+also support naturally laid out one-byte empty classes as parameters and results, including
+captureless closure results. Supported classes that are not trivial for calls pass through
+memory, as on macOS. Records holding `long double` or bit-fields are not supported yet.
 [Linux integer aggregate ABI](docs/design/linux-integer-aggregates.md)
 
 Static x86-64 Linux executables resolve `R_X86_64_GOTPCREL` through GOT slots. A slot for an

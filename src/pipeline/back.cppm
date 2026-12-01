@@ -582,7 +582,11 @@ class QueryLayout {
 
  private:
   std::optional<ClassLayout> class_layout(QualType c) const;
-  std::uint8_t sysv_integer_eightbytes(const ClassShape& shape, const ClassLayout& layout) const;
+  struct SysvEightbytes {
+    std::uint8_t present = 0;  // the eightbytes of class INTEGER or SSE
+    std::uint8_t sse = 0;      // those of class SSE
+  };
+  SysvEightbytes sysv_eightbytes(const ClassShape& shape, const ClassLayout& layout) const;
   ast::Placed placed(QualType t) const;
 
   const ClassShape* shape_of(EntityId e) const { return class_shape(*shapes_, *index_, e); }
@@ -988,7 +992,6 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     l.contains_explicit_alignment = it->explicit_alignment != 0 || !it->field_alignments.empty();
     if (target.triple == ast::x86_64_linux.triple) {
       l.sysv_stack_record = it->gcc_stack_calls && !l.layout_uncertain && !l.empty && l.align <= 16;
-      if (!l.sysv_stack_record) l.sysv_integer_eightbytes = sysv_integer_eightbytes(*it, *r);
       l.sysv_empty_record = l.empty && l.size == 1 && l.align == 1 && l.trivial_calls &&
                             !l.copy_abi_unknown && !l.calls_abi_uncertain && !l.layout_uncertain &&
                             !l.contains_explicit_alignment && !it->union_ && it->bases.empty() && it->fields.empty();
@@ -1033,6 +1036,18 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     if (hfa && count <= 4 && count * bytes == r->size) {
       l.hfa = std::uint8_t(count);
       l.hfa_bytes = bytes;
+    }
+    // System V AMD64, once the members' layout uncertainty is known. MEMORY (psABI §3.2.3): a
+    // class trivial for calls of more than two eightbytes passes by value on the stack and
+    // returns through the hidden pointer (#641). Otherwise its INTEGER and SSE eightbytes.
+    if (target.triple == ast::x86_64_linux.triple && !l.sysv_stack_record && !l.unusable_class_alignment) {
+      l.sysv_stack_record = l.trivial_calls && !l.copy_abi_unknown && !l.calls_abi_uncertain && !l.layout_uncertain &&
+                            !l.empty && l.size > 16 && l.align <= 16;
+      if (!l.sysv_stack_record && !l.layout_uncertain) {
+        const SysvEightbytes classes = sysv_eightbytes(*it, *r);
+        l.sysv_eightbytes = classes.present;
+        l.sysv_sse_eightbytes = classes.sse;
+      }
     }
     if (l.unusable_class_alignment) {
       l.size = 0;
@@ -1081,36 +1096,93 @@ bool QueryLayout::contains_mutable_field(QualType type) const {
   return contains(type);
 }
 
-// System V AMD64 psABI §3.2.3. Flat records of integral or enum values, object pointers or object
-// lvalue references. Enums use their known underlying integer type ([dcl.enum]/8).
-// Padding leaves the corresponding eightbyte class unchanged (initially NO_CLASS).
-std::uint8_t QueryLayout::sysv_integer_eightbytes(const ClassShape& shape, const ClassLayout& l) const {
+// System V AMD64 psABI §3.2.3, for a record of at most two eightbytes. Each scalar it holds,
+// through bases, member classes, arrays and union members, merges its class into the eightbytes
+// its bytes occupy: INTEGER for an integral or enum value, any pointer, reference or pointer to
+// member; SSE for a float or double. INTEGER wins over SSE, and padding leaves NO_CLASS. Enums
+// use their known underlying integer type ([dcl.enum]/8). Bit-fields, x87 values and other
+// floating types leave the record unclassified (#1910).
+QueryLayout::SysvEightbytes QueryLayout::sysv_eightbytes(const ClassShape& shape, const ClassLayout& l) const {
   // Only a 128-bit integer member raises the alignment above 8: an alignment-specifier is refused.
-  if (!shape.trivial_calls || shape.layout_uncertain || shape.union_ || !shape.bases.empty() || !shape.bit_widths.empty() ||
-      l.fields.empty() || l.size > 16 || (l.align > 8 && (shape.explicit_alignment || !shape.field_alignments.empty()))) return 0;
+  if (!shape.trivial_calls || shape.layout_uncertain || l.size == 0 || l.size > 16 ||
+      (l.align > 8 && (shape.explicit_alignment || !shape.field_alignments.empty()))) return {};
   const ast::Interners& in = *universe().in;
-  std::uint64_t end = 0;
-  std::uint8_t mask = 0;
-  for (const ir::SubObject& f : l.fields) {
-    auto builtin = ast::builtin_of(in, f.type);
-    if (in.types.is<ast::TEnum>(f.type)) {
-      const EnumShape* enumeration = enum_of(in.types.get<ast::TEnum>(f.type).entity);
-      if (!enumeration || enumeration->layout_uncertain) return 0;
-      builtin = ast::builtin_of(in, enumeration->underlying);
-    }
-    ast::BuiltinLayout field;
-    if (builtin && ast::is_integral(*builtin))
-      field = (*target_)[*builtin];
-    else if ((ast::is_pointer(in, f.type) && !ast::is_function(in, ast::pointee_of(in, f.type))) ||
-             (in.types.is<ast::TLRef>(f.type) && !ast::is_function(in, in.types.get<ast::TLRef>(f.type).referee)))
-      field = {target_->pointer_size, target_->pointer_align};
-    else return 0;
-    if (!field.size || field.size > 16 || field.align > l.align || f.offset % field.align ||
-        f.offset < end || f.offset + field.size > l.size) return 0;
-    end = f.offset + field.size;
-    mask |= std::uint8_t((1u << (f.offset / 8)) | (1u << ((end - 1) / 8)));
+  enum class Class : std::uint8_t { none, integer, sse };
+  Class classes[2] = {Class::none, Class::none};
+  auto merge = [&](std::uint64_t offset, std::uint64_t size, Class c) {
+    for (std::uint64_t e = offset / 8; e <= (offset + size - 1) / 8; ++e)
+      if (classes[e] != Class::integer) classes[e] = c;
+  };
+  // Each scalar is naturally aligned within the record and ends inside it.
+  auto scalar = [&](std::uint64_t offset, std::uint64_t size, std::uint64_t align, Class c) {
+    if (!size || size > 16 || !align || offset % align || offset + size > l.size) return false;
+    merge(offset, size, c);
+    return true;
+  };
+  auto record = [&](this auto&& record, const ClassShape& s, const ClassLayout& r, std::uint64_t at) -> bool {
+    if (!s.bit_widths.empty() || !s.wide_bit_fields.empty() || s.layout_uncertain) return false;
+    auto object = [&](this auto&& object, QualType t, std::uint64_t offset) -> bool {
+      const QualType c = in.types.canon(t);
+      if (in.types.is<ast::TArray>(c)) {
+        const auto a = in.types.get<ast::TArray>(c);
+        const std::uint64_t n = a.bound == ConstId::none ? 0 : in.values.get<ast::VInt>(a.bound).bits.lo;
+        const std::uint64_t size = type(a.elem).size;
+        if (n && !size) return false;
+        for (std::uint64_t i = 0; i < n; ++i)
+          if (offset + i * size >= l.size || !object(a.elem, offset + i * size)) return false;
+        return true;
+      }
+      if (in.types.is<ast::TClass>(c)) {
+        const ir::TypeLayout m = type(c);
+        const ClassShape* nested = shape_of(in.types.get<ast::TClass>(c).entity);
+        const auto nested_layout = class_layout(c);
+        if (!nested || !nested_layout || m.layout_uncertain || m.unusable_class_alignment || m.copy_abi_unknown ||
+            (m.align > 8 && m.contains_explicit_alignment) || offset % m.align || offset + m.size > l.size)
+          return false;
+        return record(*nested, *nested_layout, offset);
+      }
+      auto builtin = ast::builtin_of(in, c);
+      if (in.types.is<ast::TEnum>(c)) {
+        const EnumShape* enumeration = enum_of(in.types.get<ast::TEnum>(c).entity);
+        if (!enumeration || enumeration->layout_uncertain) return false;
+        builtin = ast::builtin_of(in, enumeration->underlying);
+      }
+      if (builtin && ast::is_integral(*builtin)) {
+        const ast::BuiltinLayout b = (*target_)[*builtin];
+        return scalar(offset, b.size, b.align, Class::integer);
+      }
+      if (builtin == ast::Builtin::float_ || builtin == ast::Builtin::double_) {
+        const ast::BuiltinLayout b = (*target_)[*builtin];
+        return scalar(offset, b.size, b.align, Class::sse);
+      }
+      if (in.types.is<ast::TPointer>(c) || in.types.is<ast::TLRef>(c) || in.types.is<ast::TRRef>(c))
+        return scalar(offset, target_->pointer_size, target_->pointer_align, Class::integer);
+      if (in.types.is<ast::TMemberPtr>(c)) {
+        const ast::BuiltinLayout b =
+            ast::member_pointer_layout(*target_, ast::is_function(in, in.types.get<ast::TMemberPtr>(c).member));
+        return scalar(offset, b.size, b.align, Class::integer);
+      }
+      return false;
+    };
+    for (const ir::SubObject& b : r.bases)
+      if (!object(b.type, at + b.offset)) return false;
+    for (const ir::SubObject& f : r.fields)
+      if (!object(f.type, at + f.offset)) return false;
+    return true;
+  };
+  if (!record(shape, l, 0)) return {};
+  SysvEightbytes out;
+  for (std::uint8_t e = 0; e < 2; ++e) {
+    if (classes[e] != Class::none) out.present |= std::uint8_t(1u << e);
+    if (classes[e] == Class::sse) out.sse |= std::uint8_t(1u << e);
   }
-  return mask;
+  // An SSE eightbyte passes as a float or a double: its bytes in the record are 4 or 8.
+  for (std::uint8_t e = 0; e < 2; ++e)
+    if ((out.sse >> e) & 1) {
+      const std::uint64_t width = std::min<std::uint64_t>(8, l.size - 8 * e);
+      if (width != 4 && width != 8) return {};
+    }
+  return out;
 }
 
 // A class's layout (`ast::record_layout`, the rule sema's `sizeof` reads too). Its members are the
@@ -1635,7 +1707,7 @@ std::string_view linux_signature_error(const ast::Interners& in, const QueryLayo
     if (f.variadic && l.kind == ir::TypeKind::integer && l.size == 16)  // #1172
       return "128-bit integers in variadic functions are unsupported";
     if ((result && l.kind == ir::TypeKind::void_) || linux_integer_scalar(l) ||
-        (allow_aggregates && (l.sysv_integer_eightbytes || l.sysv_stack_record))) return {};
+        (allow_aggregates && (l.sysv_eightbytes || l.sysv_stack_record))) return {};
     if (fixed_direct && l.sysv_empty_record) return {};
     // A class not trivial for calls passes by address and returns through the hidden result
     // pointer; so does any result of more than two eightbytes (MEMORY) (#641).
