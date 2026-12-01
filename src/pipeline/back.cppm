@@ -1668,6 +1668,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   QueryLayout layout(cx, shapes, shape_index, target,
                      source_config ? source_config->compatibility : ast::Compatibility::spec);
   ir::LowerConfig config;
+  config.atomic8 = target.gnu_atomic_width(1);
+  config.atomic16 = target.gnu_atomic_width(2);
   config.atomic32 = target.gnu_atomic_width(4);
   config.atomic64 = target.gnu_atomic_width(8);
   config.darwin_passes_empty_argument =

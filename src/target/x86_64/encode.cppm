@@ -63,18 +63,25 @@ class Encoder {
     memory({std::uint8_t(width == 1 ? 0x88 : 0x89)}, src, base, disp, width == 8);
   }
 
+  // The atomic forms take a 1-, 2-, 4- or 8-byte memory operand. The byte forms use the low byte
+  // of `value`, which must be AL, CL, DL or BL: no REX prefix is added for SPL to DIL.
   // XCHG with memory is implicitly locked (Intel SDM vol. 2).
-  void exchange32(Reg base, Reg value) { memory({0x87}, value, base, 0, false); }
-
-  void atomic_add32(Reg base, Reg value) {
-    emit({0xf0});
-    memory({0x0f, 0xc1}, value, base, 0, false);  // LOCK XADD
+  void exchange(Reg base, Reg value, unsigned width) {
+    if (width == 2) emit({0x66});
+    memory({std::uint8_t(width == 1 ? 0x86 : 0x87)}, value, base, 0, width == 8);
   }
 
-  // EAX compares with memory and receives the observed value on failure.
-  void compare_exchange32(Reg base, Reg desired) {
+  void atomic_add(Reg base, Reg value, unsigned width) {
     emit({0xf0});
-    memory({0x0f, 0xb1}, desired, base, 0, false);  // LOCK CMPXCHG
+    if (width == 2) emit({0x66});
+    memory({0x0f, std::uint8_t(width == 1 ? 0xc0 : 0xc1)}, value, base, 0, width == 8);  // LOCK XADD
+  }
+
+  // AL, AX, EAX or RAX compares with memory and receives the observed value on failure.
+  void compare_exchange(Reg base, Reg desired, unsigned width) {
+    emit({0xf0});
+    if (width == 2) emit({0x66});
+    memory({0x0f, std::uint8_t(width == 1 ? 0xb0 : 0xb1)}, desired, base, 0, width == 8);  // LOCK CMPXCHG
   }
 
   void store_immediate32(Reg base, std::int32_t disp, std::uint32_t value) {

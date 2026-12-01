@@ -97,7 +97,7 @@ under `__llvm__` (their portable path has a local union, which ycxx does not hav
 
 The [GNU atomic builtins](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html)
 work on naturally aligned integer (other than `bool`) and enumeration objects of the widths the
-target accesses natively: 4 bytes on Linux x86-64 (#1293), 4 and 8 bytes on arm64 Darwin (#328).
+target accesses natively: 1, 2, 4 and 8 bytes on Linux x86-64 (#1293) and arm64 Darwin (#328).
 `__atomic_load_n`, `__atomic_store_n`, `__atomic_exchange_n`, and
 `__atomic_compare_exchange_n` are available, along with the `fetch_OP` and
 `OP_fetch` forms of add, subtract, AND, OR, and XOR, and `__atomic_thread_fence`.
@@ -114,14 +114,17 @@ compiler diagnoses illegal order combinations it can prove from fixed
 values. Otherwise it evaluates the order and uses sequentially consistent
 ordering. On arm64 the operations use the FEAT_LSE instructions every arm64 Darwin processor
 has (`LDADD`, `LDCLR`, `LDSET`, `LDEOR`, `SWP`, `CAS`), with acquire and release forms by order,
-`LDAR` and `STLR` for ordered loads and stores, and `DMB` for fences.
+`LDAR` and `STLR` for ordered loads and stores, and `DMB` for fences. On x86-64 they use
+`MOV` loads and stores (`XCHG` for a sequentially consistent store), `XCHG`, `LOCK XADD`,
+`LOCK CMPXCHG` (in a retry loop for AND, OR and XOR) and `MFENCE` for a sequentially consistent
+fence.
 
 `__atomic_always_lock_free` with constant null alignment returns true for a native width and
 false for size 3. The compiler needs to prove the size and null
 value without calling a runtime function. Queries that need values from
 a constexpr function's active frame remain open in #328, along with other
 sizes and non-null alignment arguments. `__has_builtin` reports these builtin names on both
-targets. Other widths, pointers, and the generic GNU builtin forms are tracked in #328.
+targets. 16-byte objects, pointers, and the generic GNU builtin forms are tracked in #328.
 
 The standard `[[…]]` attribute syntax is available on declarations and statements. The parser
 skips unrecognized attributes ([dcl.attr.grammar]/6).
