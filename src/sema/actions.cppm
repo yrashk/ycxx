@@ -6537,16 +6537,47 @@ public:
     const MemberDeclRec* member = nullptr;
     std::vector<TemplateArg> args;  // a conversion function template's deduced arguments
     bool ambiguous = false;
+    // The class whose member `member` is: the source class, or the base it is inherited from.
+    EntityId owner = EntityId::none;
+    // Lookup found the selected function's conversion-function-id in distinct base subobjects.
+    bool ambiguous_lookup = false;
   };
+  // The conversion functions class member lookup finds in `cls` ([class.conv.fct]/9: they are
+  // inherited), one set per conversion-function-id ([class.member.lookup]): a class's own
+  // conversion function hides a base's only when both convert to the same type. A conversion
+  // function template is a set of its own.
+  struct ConversionSet {
+    std::optional<QualType> type;     // the conversion type, canonical; none for a template
+    EntityId templ = EntityId::none;  // the template, for a conversion function template
+    EntityId owner = EntityId::none;
+    EntityId virtual_base = EntityId::none;  // as in Found
+    std::vector<const MemberDeclRec*> members;
+    bool ambiguous = false;
+  };
+  std::vector<ConversionSet> conversion_sets(EntityId cls);
   std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_, bool direct = false);
   // The call of the conversion function `choice` selects on object `e`, converted to `to`.
   Ex call_conversion(Ex e, const ConversionChoice& choice, QualType to, u32 at_) {
+    if (choice.ambiguous_lookup) {
+      diag(at_, Diag::ambiguous_conversion_member, to, Types::unqualified(e.type()));
+      return {NodeId::none, e.begin, e.end};
+    }
     if (choice.ambiguous) {
       diag(at_, Diag::ambiguous_conversion, e.type(), to);
       return {NodeId::none, e.begin, e.end};
     }
     const EntityId cls = types().class_of(e.type());
-    Ex callee = bind_members(cls, {choice.member}, e, false, e.begin, e.end, at_);
+    const EntityId owner = choice.owner == EntityId::none ? cls : choice.owner;
+    // An inherited conversion function's object is the base class subobject, which must be
+    // accessible ([class.mfct.non.static], [class.access.base]/6); a prvalue is materialized
+    // first ([class.temporary]/2). The member call checks the member's own access.
+    Ex object = e;
+    if (owner != cls) {
+      if (!object.glvalue()) object = materialize(object, Types::unqualified(object.type()), false);
+      object = to_base(object, owner, at_);
+      if (!object.ok()) return object;
+    }
+    Ex callee = bind_members(owner, {choice.member}, object, false, e.begin, e.end, at_, cls);
     // A template's specialization is named by the arguments deduction gave (#340).
     if (choice.member->is_template) explicit_args_[std::to_underlying(callee.id)] = choice.args;
     Ex call = member_call(callee, {}, e.end, at_);

@@ -1624,6 +1624,13 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   qualification conversion ([conv.general]/4, [over.match.conv]/1.1); copy-initialization
   excludes them. Tests: `tests/own/explicit-conversions/`. General conversion selection
   remains tracked in #339.
+- Conversion functions are inherited ([class.conv.fct]/9, #1891). `Sema::conversion_sets` looks
+  them up in the class and its bases, one set per conversion-function-id: a class's own
+  conversion function hides a base's only when both convert to the same type, and sets found in
+  distinct base subobjects are ambiguous, as for other members ([class.member.lookup]/6). A
+  conversion function template is a set of its own. An inherited candidate's implicit object
+  parameter is ranked as the derived class's ([over.match.funcs.general]/4), and the call's
+  object is the base subobject, virtual bases included. Tests: `tests/own/inherited-conversions/`.
 - Bodies of member functions are complete-class contexts: class member lookup comes before
   namespace lookup, and their class is complete there. `This` and implicit member access
   (`Member` on `this`), bound member functions (a `Member` of type `bound_member` that only a call
@@ -6517,4 +6524,5 @@ the body. A non-generic lambda body uses its own evaluation context.
   - Functions that both the program and the GCC-built runtime define, and that take an empty class
     by value, can still mix the two conventions (#1899, needs a decision).
   - ycxx emits every inline definition, whether or not it is used (#124).
-  - Input streams: #1891 and #1892.
+  - Input streams: #1892. Streams test as bool through the conversion function inherited from
+    `basic_ios` (#1891, `tests/own/headers/iostream-stream-test.run.cpp`).
