@@ -3181,20 +3181,76 @@ auto Sema::cast_base_to_derived(Ex e, QualType target, bool pointer, u32 at_) ->
   return e;
 }
 
+auto Sema::conversion_sets(EntityId cls) -> std::vector<ConversionSet> {
+  std::vector<ConversionSet> own;
+  const ClassRec* record = class_rec(cls);
+  if (!record) return own;
+  for (const MemberDeclRec* m : member_functions(cls, ins().names.intern(lex::conversion_function_name))) {
+    ConversionSet key;
+    if (m->is_template) key.templ = m->entity;
+    else key.type = types().canonical(types().rec(m->type).inner);
+    auto same = std::ranges::find_if(own, [&](const ConversionSet& s) { return s.type == key.type && s.templ == key.templ; });
+    if (same == own.end()) {
+      key.owner = cls;
+      same = own.insert(own.end(), std::move(key));
+    }
+    same->members.push_back(m);
+  }
+  // [class.member.lookup]/5-6: a set the class declares hides the bases' sets of that
+  // conversion-function-id; the bases' sets merge as for any other name.
+  const auto in_base_of = [&](const ConversionSet& inner, const ConversionSet& outer) {
+    return inner.virtual_base != EntityId::none && inner.owner != outer.owner &&
+           reaches_base(outer.owner, inner.virtual_base).value_or(false);
+  };
+  std::vector<ConversionSet> inherited;
+  for (const BaseRec& b : record->bases) {
+    for (ConversionSet& f : conversion_sets(b.cls)) {
+      const auto hidden = std::ranges::any_of(own, [&](const ConversionSet& s) { return s.type == f.type && s.templ == f.templ; });
+      if (hidden) continue;
+      if (b.virtual_ && f.virtual_base == EntityId::none) f.virtual_base = b.cls;
+      auto r = std::ranges::find_if(inherited, [&](const ConversionSet& s) { return s.type == f.type && s.templ == f.templ; });
+      if (r == inherited.end()) {
+        inherited.push_back(std::move(f));
+        continue;
+      }
+      if (r->ambiguous) continue;
+      if (f.ambiguous) {
+        *r = std::move(f);
+        continue;
+      }
+      const bool shared = r->owner == f.owner && r->virtual_base != EntityId::none && r->virtual_base == f.virtual_base;
+      if (shared || in_base_of(f, *r)) continue;
+      if (in_base_of(*r, f)) *r = std::move(f);
+      else r->ambiguous = true;  // distinct subobjects: conversion functions are never static
+    }
+  }
+  own.append_range(std::move(inherited));
+  return own;
+}
+
 auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct) -> std::optional<ConversionChoice> {
   if (!e.ok() || dependent(e) || types().is_dependent(target) || types().is_reference(target)) return std::nullopt;
   const QualType source = e.type();
   if (!types().is_class(source) || types().is_dependent(source) || !is_complete(source)) return std::nullopt;
   const EntityId cls = types().class_of(source);
-  const ClassRec* record = class_rec(cls);
-  if (!record || !record->bases.empty()) return std::nullopt;
-  const auto members = member_functions(cls, ins().names.intern(lex::conversion_function_name));
+  // [class.conv.fct]/9: conversion functions are inherited. [over.match.funcs.general]/4: an
+  // inherited one's implicit object parameter is ranked as if it were a member of `cls`.
+  struct Found {
+    const MemberDeclRec* member;
+    EntityId owner;
+    bool ambiguous;
+  };
+  std::vector<Found> members;
+  for (const ConversionSet& set : conversion_sets(cls))
+    for (const MemberDeclRec* m : set.members) members.push_back({m, set.owner, set.ambiguous});
   if (members.empty()) return std::nullopt;
   const bool class_target = types().is_class(target);
   const Cv cv = object_cv(source);
   const bool rvalue = e.cat() != ValueCategory::lvalue;
   struct Viable {
     const MemberDeclRec* member;
+    EntityId owner;
+    bool ambiguous_lookup;
     std::vector<TemplateArg> args;
     const ast::DeclSema* pattern;
     QualType type;
@@ -3204,7 +3260,7 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
   std::deque<ast::DeclSema> patterns;
   std::vector<Viable> viable;
   Templates t = templates_for_use(at_);
-  for (const MemberDeclRec* m : members) {
+  for (const auto& [m, owner, ambiguous_lookup] : members) {
     if (m->is_explicit && (!direct || class_target)) continue;
     QualType type = m->type;
     std::vector<TemplateArg> args;
@@ -3248,7 +3304,7 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
     // [over.match.conv]/1.1: an explicit one yields the target type, up to a qualification
     // conversion (an exact-match standard conversion sequence).
     if (m->is_explicit && second.rank != 0) continue;
-    viable.push_back({m, std::move(args), pattern, type, object, second});
+    viable.push_back({m, owner, ambiguous_lookup, std::move(args), pattern, type, object, second});
   }
   if (viable.empty()) return std::nullopt;
   // [over.match.best.general]/2: the implicit object parameter's conversion, then the second
@@ -3284,7 +3340,9 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
     if (wins) best = i;
   }
   if (!best) return ConversionChoice{.member = nullptr, .args = {}, .ambiguous = true};
-  return ConversionChoice{.member = viable[*best].member, .args = std::move(viable[*best].args), .ambiguous = false};
+  Viable& chosen = viable[*best];
+  return ConversionChoice{.member = chosen.member, .args = std::move(chosen.args), .ambiguous = false,
+                          .owner = chosen.owner, .ambiguous_lookup = chosen.ambiguous_lookup};
 }
 
 }  // namespace ycxx::sema

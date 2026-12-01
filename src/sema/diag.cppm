@@ -292,6 +292,7 @@ enum class Diag : std::uint32_t {
   ambiguous_base [[=message{Severity::error, "'{0:t}' is an ambiguous base of '{1:t}'"}]],
   inaccessible_base [[=message{Severity::error, "'{0:t}' is an inaccessible base of '{1:t}'"}]],
   ambiguous_member [[=message{Severity::error, "member '{0:n}' found in more than one base of '{1:t}'"}]],
+  ambiguous_conversion_member [[=message{Severity::error, "conversion function to '{0:t}' found in more than one base of '{1:t}'"}]],
   // [class.access]
   private_member [[=message{Severity::error, "'{0:n}' is a private member of '{1:t}'"}]],
   protected_member [[=message{Severity::error, "'{0:n}' is a protected member of '{1:t}'"}]],
