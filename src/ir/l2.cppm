@@ -184,7 +184,7 @@ export enum class Op : std::uint16_t {
   // Memory: the result's or the stored value's type is the access width.
   load [[=state({S, V}, {V}).imms({alias}).accepts({volatile_})]],
   store [[=state({S, V, V}, {S}).imms({alias}).accepts({volatile_})]],
-  // Native atomics access naturally aligned i32 or i64 objects (the target says which widths).
+  // Native atomics access naturally aligned i8, i16, i32 or i64 objects (the target says which widths).
   atomic_load [[=state({S, V}, {S, V}).imms({order}).accepts({volatile_})]],
   atomic_store [[=state({S, V, V}, {S}).imms({order}).accepts({volatile_})]],
   atomic_rmw [[=state({S, V, V}, {S, V}).imms({rmw, order}).accepts({volatile_})]],
@@ -444,7 +444,7 @@ std::optional<std::string> check_sig(const Function& f, List<Arg, 4> sig, R&& va
 }
 
 // The word a native atomic accesses.
-constexpr bool atomic_word(Type t) { return t == Type::i32 || t == Type::i64; }
+constexpr bool atomic_word(Type t) { return t == Type::i8 || t == Type::i16 || t == Type::i32 || t == Type::i64; }
 
 }  // namespace
 
@@ -562,21 +562,21 @@ std::expected<void, std::string> verify(const Function& f) {
           break;
         case Op::atomic_load:
           if (t(1) != Type::ptr || !atomic_word(f.type(res[1])))
-            return at("atomic load takes a ptr and yields i32 or i64");
+            return at("atomic load takes a ptr and yields an integer of 8 to 64 bits");
           if (!ir::atomic_load_order(ir::MemOrder(imms[0]))) return at("invalid atomic load order");
           break;
         case Op::atomic_store:
-          if (t(1) != Type::ptr || !atomic_word(t(2))) return at("atomic store takes a ptr and i32 or i64");
+          if (t(1) != Type::ptr || !atomic_word(t(2))) return at("atomic store takes a ptr and an integer of 8 to 64 bits");
           if (!ir::atomic_store_order(ir::MemOrder(imms[0]))) return at("invalid atomic store order");
           break;
         case Op::atomic_rmw:
           if (t(1) != Type::ptr || !atomic_word(t(2)) || f.type(res[1]) != t(2))
-            return at("atomic read-modify-write takes a ptr and an i32 or i64 and yields that type");
+            return at("atomic read-modify-write takes a ptr and an integer of 8 to 64 bits and yields that type");
           break;
         case Op::atomic_cmpxchg:
           if (t(1) != Type::ptr || !atomic_word(t(2)) || t(3) != t(2) ||
               f.type(res[1]) != t(2) || f.type(res[2]) != Type::i1)
-            return at("atomic compare-exchange takes a ptr and two i32s or i64s and yields that type and i1");
+            return at("atomic compare-exchange takes a ptr and two integers of one width from 8 to 64 bits and yields that type and i1");
           if (!ir::atomic_failure_order(ir::MemOrder(imms[0]), ir::MemOrder(imms[1])))
             return at("invalid compare-exchange failure order");
           break;

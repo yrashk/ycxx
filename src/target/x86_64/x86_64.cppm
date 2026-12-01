@@ -929,30 +929,34 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
       e_.store(rcx, 0, rax, l2::bytes(body_.type(ops[2])));
       return {};
     case Op::atomic_load:
-      // Aligned 32-bit loads are indivisible. TSO provides acquire ordering, and
+      // Aligned 1-, 2-, 4- and 8-byte loads are indivisible. TSO provides acquire ordering, and
       // the locked sequentially consistent stores prevent reordering across those stores.
       read(ops[1], rcx);
-      e_.load(rax, rcx, 0, 4);
+      e_.load(rax, rcx, 0, l2::bytes(body_.type(body_.result(n, 1))));
       write(body_.result(n, 1));
       return {};
-    case Op::atomic_store:
+    case Op::atomic_store: {
+      const unsigned width = l2::bytes(body_.type(ops[2]));
       read(ops[1], rcx);
       read(ops[2]);
-      if (ir::MemOrder(imms[0]) == ir::MemOrder::seq_cst) e_.exchange32(rcx, rax);
-      else e_.store(rcx, 0, rax, 4);
+      if (ir::MemOrder(imms[0]) == ir::MemOrder::seq_cst) e_.exchange(rcx, rax, width);
+      else e_.store(rcx, 0, rax, width);
       return {};
+    }
     case Op::atomic_rmw: {
+      const unsigned width = l2::bytes(body_.type(ops[2]));
+      const bool wide = width == 8;
       read(ops[1], rcx);
       switch (ir::Rmw(imms[0])) {
         case ir::Rmw::xchg:
           read(ops[2]);
-          e_.exchange32(rcx, rax);
+          e_.exchange(rcx, rax, width);
           break;
         case ir::Rmw::add:
         case ir::Rmw::sub:
           read(ops[2]);
-          if (ir::Rmw(imms[0]) == ir::Rmw::sub) e_.reg({0xf7}, 3, rax, false);  // neg eax
-          e_.atomic_add32(rcx, rax);
+          if (ir::Rmw(imms[0]) == ir::Rmw::sub) e_.reg({0xf7}, 3, rax, wide);  // neg eax or rax
+          e_.atomic_add(rcx, rax, width);
           break;
         case ir::Rmw::and_:
         case ir::Rmw::or_:
@@ -960,12 +964,12 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
           const auto rmw = ir::Rmw(imms[0]);
           const std::uint8_t opcode = rmw == ir::Rmw::and_ ? 0x21 : rmw == ir::Rmw::or_ ? 0x09 : 0x31;
           read(ops[2], rdi);
-          e_.load(rax, rcx, 0, 4);
+          e_.load(rax, rcx, 0, width);
           const auto retry = e_.offset();
-          e_.reg({0x89}, rax, rdx, false);  // mov edx, eax
-          e_.reg({opcode}, rdi, rdx, false);
-          e_.compare_exchange32(rcx, rdx);
-          e_.emit({0x0f, 0x85});  // jne retry, with the newly observed value in EAX
+          e_.reg({0x89}, rax, rdx, wide);  // mov edx, eax (rdx, rax): only the low `width` bytes matter
+          e_.reg({opcode}, rdi, rdx, wide);
+          e_.compare_exchange(rcx, rdx, width);
+          e_.emit({0x0f, 0x85});  // jne retry, with the newly observed value in AL, AX, EAX or RAX
           if (!e_.patch_relative(e_.displacement(), retry))
             return at_node(n, op, "atomic retry branch displacement out of range");
           break;
@@ -979,9 +983,12 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
       read(ops[1], rcx);
       read(ops[2]);
       read(ops[3], rdx);
-      e_.compare_exchange32(rcx, rdx);
-      write(body_.result(n, 1));  // the i32 write preserves ZF
-      e_.emit({0x0f, 0x94, 0xc0});  // sete al
+      e_.compare_exchange(rcx, rdx, l2::bytes(body_.type(ops[2])));
+      // The success flag goes to DL first: writing a narrow result masks it with AND, which
+      // clobbers ZF.
+      e_.emit({0x0f, 0x94, 0xc2});  // sete dl
+      write(body_.result(n, 1));
+      e_.emit({0x0f, 0xb6, 0xc2});  // movzx eax, dl
       write(body_.result(n, 2));
       return {};
     case Op::fence:

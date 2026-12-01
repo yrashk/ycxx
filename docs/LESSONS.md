@@ -415,6 +415,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     /vol/build -G Ninja` and `cmake --build`, not `tools/build`, whose submodule sync cannot see a
     worktree's `.git`. Run CTest fixtures (`ctest -R unit.linux_…`) there. The first build
     took about 25 minutes under Rosetta, and incremental ones take a few.
+  - Do: check the image has `cmake`, `ninja` and `rsync` before a long run. The shared
+    `ycxx-gcc16-amd64` image has none of them. Build your own image `FROM` it with
+    `apt-get install cmake ninja-build rsync python3`; do not retag the shared one. Learned on
+    #390.
   - Do: the test driver calls ycxx without `--target`, and a Linux host still defaults to
     Darwin. Until the driver passes the target, run the own run suite through a wrapper that adds
     `--target=x86_64-pc-linux-gnu -nostdlib` (#646).
@@ -827,6 +831,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **When a test is many times slower on one OS, profile one process launch before tuning
+  the schedule.** Hosted macOS ran `daemon.compatibility` in 1,500 s, against 126 s on Linux.
+  Two scheduling studies (#1230, #1525) moved its start without changing that runtime. The cause
+  turned out to be a fixed tax on every launch. The Mach-O `ycxx` exported about 41k weak C++
+  definitions, and dyld resolved each one by name at launch, about 135 ms per process. The test
+  launches ycxx 5,438 times.
+  - Do: time a trivial invocation (`ycxx --version`) on both hosts. Count the launches by
+    wrapping `subprocess.run`. On macOS, profile the launch (`xcrun xctrace record --template
+    'Time Profiler' --launch -- <exe>`) and count weak binds
+    (`dyld_info -fixups <exe> | grep -c weak-def-coalesce`).
+  - Do: a freshly linked program's first launch on macOS also waits on the system's assessment of
+    it (about 3 s locally, then about 12 ms). Expect that cost per new executable a test runs.
+  - Learned on #1729.
+
 - **Map a header chain past its first wall with an overlay, and check both gates.** Every
   header on `<iostream>`'s path stopped at one line of `move.hpp`, which showed nothing behind it.
   - Do: copy only the blocking libycxx file into a scratch directory, stub the construct there,
@@ -1151,6 +1169,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     by each thing that can come next (a requires-clause, `noexcept`, `->`, `= 0`, `= delete`, a
     body, another member).
   - Rule: AGENTS.md ("While working"). Learned on #211 and #311.
+- **Bound splitter lookahead at the delimiter it classifies.** Two base-clause prototypes in
+  #1454 searched for a matching closing angle. Repeated failures rescanned the suffix, and a
+  false match skipped a real class body and reached a trailing declarator. For the supported
+  braced casts, the tokens immediately before the brace cannot end a valid base-specifier.
+  Restrict the scan to that brace group and stop at another opening brace. Keep a valid class
+  with a relational base argument and a trailing declarator in the recovery checks. Count token
+  reads on repeated unsuccessful comparisons before extending an ambiguous scan.
 - **The Clang oracle is upstream Clang (the driver's toolchain), not `/usr/bin/clang++`.** Apple
   Clang and upstream Clang differ in ABI corners: on arm64 macOS, Apple Clang 21 passes a class
   with a user-provided move constructor in registers, while Clang 23 and GCC pass it by address

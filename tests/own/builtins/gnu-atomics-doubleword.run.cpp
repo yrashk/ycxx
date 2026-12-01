@@ -1,8 +1,6 @@
 // GNU __atomic builtins on naturally aligned 8-byte integers: `size_t` (locale::id's lazily
 // assigned index), `long` (istream's gcount) and `long long`, with each memory order
 // ([atomics.order]; docs/EXTENSIONS.md).
-// REQUIRES: darwin
-// PARITY: #328 x86-64 lowers only 4-byte GNU atomics
 // EXIT: 0
 using size_t = decltype(sizeof 0);
 static_assert(__atomic_always_lock_free(8, nullptr) && __atomic_always_lock_free(sizeof(long), 0));
