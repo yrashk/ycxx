@@ -15,7 +15,7 @@ add_test(NAME unit.driver_queries
 
 set(_unit_subdirs
   hash bench cm ast engine lex ir items irgen interp link obj sema codegen pp pipeline trace
-  build_action daemon lsp)
+  build_action daemon lsp proposals)
 foreach(_dir IN LISTS _unit_subdirs)
   add_subdirectory(${_dir})
   get_directory_property(_sub_tests DIRECTORY ${_dir} TESTS)
