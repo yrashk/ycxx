@@ -211,10 +211,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_function_addresses
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_function_addresses.py
             $<TARGET_FILE:ycxxc> ${CMAKE_C_COMPILER} ${CMAKE_READELF})
-  # PARITY: #328 tracks GNU atomics on other targets.
-  add_test(NAME unit.linux_atomic32
-    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_atomic32.py
-            $<TARGET_FILE:ycxxc>)
+  # PARITY: by design: runs the freestanding ELF counterparts of the own GNU atomic run tests,
+  # which run on Darwin (#646 brings the own run suite to Linux).
+  add_test(NAME unit.linux_gnu_atomics
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_gnu_atomics.py
+            $<TARGET_FILE:ycxxc>
+            ${PROJECT_SOURCE_DIR}/tests/own/builtins/gnu-atomics-word.run.cpp
+            ${PROJECT_SOURCE_DIR}/tests/own/builtins/gnu-atomics-narrow.run.cpp
+            ${PROJECT_SOURCE_DIR}/tests/own/builtins/gnu-atomics-doubleword.run.cpp)
   # PARITY: by design: runs the freestanding ELF counterpart of builtin-line.run.cpp.
   add_test(NAME unit.linux_builtin_line
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_builtin_line.py

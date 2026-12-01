@@ -848,9 +848,10 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   [#196](https://github.com/yrashk/ycxx/issues/196)
 - Naturally aligned GNU atomics on integers and enumerations use stateful L1 and L2 nodes
   for loads, stores, exchange, compare-exchange, additive and bitwise updates, and
-  thread fences: 4-byte words on Linux x86-64, 4- and 8-byte words on arm64 Darwin, where the
-  AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order
-  (`tests/own/builtins/gnu-atomics-*.run.cpp`). Both targets define the six GNU order macros and
+  thread fences, on 1-, 2-, 4- and 8-byte objects on both targets. The x86-64 back end uses
+  plain loads and stores, XCHG, LOCK XADD, and LOCK CMPXCHG (a retry loop for AND, OR and XOR);
+  the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order
+  (`tests/own/builtins/gnu-atomics-*.run.cpp`, run on Linux by `unit.linux_gnu_atomics`). Both targets define the six GNU order macros and
   support the null alignment lock-free query for size 3 and the native widths. See
   [Extensions](docs/EXTENSIONS.md#gnu-atomics).
   [#1293](https://github.com/yrashk/ycxx/issues/1293) · [#328](https://github.com/yrashk/ycxx/issues/328)
