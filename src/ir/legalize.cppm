@@ -45,7 +45,8 @@ export struct Int128Support {
     if (!values) return false;
     switch (op) {
       case l2::Op::const_: case l2::Op::pair: case l2::Op::high: case l2::Op::trunc:
-      case l2::Op::br: case l2::Op::cond_br: case l2::Op::call: case l2::Op::call_ind: case l2::Op::ret: return true;
+      case l2::Op::br: case l2::Op::cond_br: case l2::Op::unwind_br: case l2::Op::call: case l2::Op::call_ind:
+      case l2::Op::ret: return true;
       default: return ops.test(std::to_underlying(op));
     }
   }
@@ -363,7 +364,7 @@ class Legalize {
         ValueId state = emit(Op::store, T::state, {whole(ops[0]), p, v[0]}, {imms[0]}, nd.flags);
         return set(result, emit(Op::store, T::state, {state, upper(p), v[1]}, {imms[0]}, nd.flags));
       }
-      case Op::br: case Op::cond_br: {
+      case Op::br: case Op::cond_br: case Op::unwind_br: {
         std::vector<ValueId> operands;
         for (ValueId v : ops) operands.push_back(whole(v));
         return terminator_or_node(n, {}, operands);

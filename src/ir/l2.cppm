@@ -216,6 +216,12 @@ export enum class Op : std::uint16_t {
   invoke [[=control({S, V}, 2).imms({entity, u32, u32, u32})]],
   // A void direct call, with one cleanup destination and no handler action.
   invoke_cleanup [[=control({S}, 2).imms({entity, u32, u32, u32})]],
+  // The end of a block whose last `call` or `call_ind` may unwind (Itanium C++ ABI §2.5): control
+  // continues at the first successor as `br` takes it, and an exception from that call enters
+  // the second, a landing pad with the implicit parameters (state, unwind header ptr, i64
+  // selector) and no other predecessor. Nodes after the call in the block cannot throw, and an
+  // exceptional path never sees their values.
+  unwind_br [[=control({}, 2)]],
 
   // x86 INT3 can resume at the following instruction.
   int3 [[=state({S}, {S})]],
@@ -409,6 +415,14 @@ export class Builder {
 // matching the target's parameters, and `ret` matching `results`. The first problem is returned.
 export std::expected<void, std::string> verify(const Function& f);
 
+// The call an `unwind_br` ending block `b` protects: its last `call` or `call_ind`.
+export std::optional<NodeId> unwinding_call(const Function& f, BlockId b) {
+  std::optional<NodeId> last;
+  for (NodeId n : f.nodes_of(b))
+    if (f.node(n).op == Op::call || f.node(n).op == Op::call_ind) last = n;
+  return last;
+}
+
 export void print(std::string& out, EntityId name, const Function& f);
 export std::string print(EntityId name, const Function& f) {
   std::string s;
@@ -451,6 +465,11 @@ constexpr bool atomic_word(Type t) { return t == Type::i8 || t == Type::i16 || t
 std::expected<void, std::string> verify(const Function& f) {
   if (f.blocks.empty()) return std::unexpected(std::string("a function needs an entry block"));
   std::optional<NodeId> invoke;
+  struct Unwinding {
+    NodeId call;
+    BlockId landing;
+  };
+  std::vector<Unwinding> unwinding;
   for (BlockId b : f.block_ids()) {
     for (NodeId n : f.nodes_of(b)) {
       const Node& nd = f.node(n);
@@ -599,6 +618,13 @@ std::expected<void, std::string> verify(const Function& f) {
             return at("expected one supported hosted invoke with distinct destinations");
           invoke = n;
           break;
+        case Op::unwind_br: {
+          if (invoke) return at("an unwinding call cannot share a function with a hosted invoke");
+          const auto call = unwinding_call(f, b);
+          if (!call) return at("an unwinding block needs a call");
+          unwinding.push_back({*call, f.succs_of(n)[1].target});
+          break;
+        }
         case Op::ret: {
           if (ops.size() - 1 != f.results.size()) return at("returns the wrong number of values");
           for (std::size_t i = 1; i < ops.size(); ++i)
@@ -611,6 +637,12 @@ std::expected<void, std::string> verify(const Function& f) {
         const ir::Succ& e = f.succs_of(n)[i];
         if (raw(e.target) == 0 || raw(e.target) >= f.blocks.size()) return at("bad successor");
         auto params = f.params_of(e.target);
+        if (nd.op == Op::unwind_br && i == 1) {
+          const Type landing[]{Type::state, Type::ptr, Type::i64};
+          if (e.nargs != 0 || !std::ranges::equal(params, landing, {}, [&](ValueId p) { return f.type(p); }))
+            return at("a landing pad takes only the implicit state, header and selector");
+          continue;
+        }
         if (nd.op == Op::invoke || nd.op == Op::invoke_cleanup) {
           const Type normal[]{Type::state, Type::i32};
           const Type landing[]{Type::state, Type::ptr, Type::i64};
@@ -627,6 +659,38 @@ std::expected<void, std::string> verify(const Function& f) {
           const Value& d = f.value(f.args_of(e)[k]);
           if (!d.param && d.def > raw(n)) return at("a successor argument is used before it is defined");
         }
+      }
+    }
+  }
+  if (invoke && !unwinding.empty())
+    return std::unexpected(std::string("an unwinding call cannot share a function with a hosted invoke"));
+  for (const auto [call, landing] : unwinding) {
+    if (std::ranges::count(f.succs, landing, &ir::Succ::target) != 1)
+      return std::unexpected(std::format("landing pad {} must have exactly one incoming edge", raw(landing)));
+    // The exception leaves the call's block at the call: on the paths from the landing pad, the
+    // call's results and the nodes after it never ran. Those paths may come back through the
+    // block, which defines the values again.
+    const BlockId from{f.node(call).block};
+    std::vector<bool> seen(f.blocks.size());
+    std::vector<BlockId> work{landing};
+    seen[raw(landing)] = true;
+    while (!work.empty()) {
+      const BlockId b = work.back();
+      work.pop_back();
+      for (const NodeId n : f.nodes_of(b)) {
+        auto late = [&](ValueId v) {
+          const Value& d = f.value(v);
+          return !d.param && f.node(NodeId(d.def)).block == raw(from) && d.def >= raw(call);
+        };
+        if (std::ranges::any_of(f.operands_of(n), late) ||
+            std::ranges::any_of(f.succs_of(n), [&](const ir::Succ& e) { return std::ranges::any_of(f.args_of(e), late); }))
+          return std::unexpected(std::format("node {} on the unwind path of node {} uses a value the call did not define",
+                                             raw(n), raw(call)));
+        for (const auto& e : f.succs_of(n))
+          if (e.target != from && !seen[raw(e.target)]) {
+            seen[raw(e.target)] = true;
+            work.push_back(e.target);
+          }
       }
     }
   }

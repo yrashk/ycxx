@@ -313,9 +313,9 @@ export enum class Op : std::uint16_t {
   // ([expr.const]) from falling off the end.
   unreachable [[=control({}, {}, 0).accepts({not_constexpr, explicit_trap, assumed_unreachable})]],
   consteval_br [[=control({}, {}, 2).accepts({observes_context})]],  // consteval, runtime ([stmt.if])
-  // normal, unwind; the u32 as for `call`
-  invoke [[=control({S, Vs}, {S, Vs}, 2).imms({entity, u32}).accepts({not_constexpr})]],
-  invoke_ind [[=control({S, V, Vs}, {S, Vs}, 2).imms({u32}).accepts({not_constexpr})]],
+  // `call` and `call_ind` with an unwind edge: normal, unwind; the immediates and flags as theirs.
+  invoke [[=control({S, Vs}, {S, Vs}, 2).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic})]],
+  invoke_ind [[=control({S, V, Vs}, {S, Vs}, 2).imms({u32, u32, u32}).accepts({not_constexpr, variadic})]],
   throw_ [[=control({S, V}, {}, 0, true).imms({type})]],  // the exception object; optional unwind
   rethrow [[=control({S}, {}, 0, true)]],
   resume [[=control({S, X}, {}, 0, true)]],               // keep unwinding

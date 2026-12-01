@@ -1003,6 +1003,21 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   exceptional-cleanup support remain under #89.
   [#572](https://github.com/yrashk/ycxx/issues/572) · [#89](https://github.com/yrashk/ycxx/issues/89)
   · [#558](https://github.com/yrashk/ycxx/issues/558)
+- On x86-64 Linux, a potentially throwing call, direct or indirect, with pending locals or
+  temporaries that have destructors unwinds to landing pads. The pads destroy those objects
+  newest first and resume with `_Unwind_Resume`. irgen builds the pads from the same scope and
+  full-expression stacks that order normal destruction, and calls with the same pending objects
+  share them. L1 `invoke` lowers to its call and an L2 `unwind_br`, which protects the block's
+  last call. The frame gets an FDE with the `zPLR` CIE and a cleanup-only LSDA with one
+  call-site row per call; this includes weak (inline) definitions. Noexcept functions get no
+  pads, so their exceptions terminate. A function in which something the stacks do not record
+  could throw is generated without pads: constructor and destructor bodies, partly built
+  aggregates and arrays, a class `new`, a guarded static's initializer, or a throwing destructor
+  while other objects end. #1932 tracks modeling these. Frames without pads get unwind
+  information only through the certificate above (#1931), and arm64 Darwin adopts the IR in
+  #1930. `unit.linux_local_unwind` checks nested scopes, temporaries, indirect and member calls,
+  inline functions, loops, range-for and structured bindings against the peer compiler's own
+  build. [#1929](https://github.com/yrashk/ycxx/issues/1929)
 - A host-linked ordinary void function can destroy one initialized aggregate local with a
   nonthrowing destructor when its subsequent direct external `void()` call throws. The normal
   continuation destroys it once as well. The cleanup-only landing pad resumes the original

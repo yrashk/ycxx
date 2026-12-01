@@ -41,7 +41,8 @@
 // α slice (#39) and δ's aggregates (#86): scalars, pointers, string literals and aggregates; no
 // cleanups or exceptions, and no class parameters or results yet.
 // Ordinary calls let exceptions leave the function. A certified hosted handler uses
-// an `invoke` with explicit normal and exceptional continuations.
+// an `invoke` with explicit normal and exceptional continuations, and so does a call with
+// pending local destructors under `FunctionInput::unwind_cleanups` (#1929).
 export module ycxx.irgen:gen;
 
 import std;
@@ -86,6 +87,12 @@ struct FunctionInput {
   ast::NodeId cleanup_call = ast::NodeId::none;  // the certified hosted cleanup call
   ast::EntityId constructor_cleanup = ast::EntityId::none;  // the selected union member's destructor
   UnwindCleanupChecks unwind_cleanup_checks = UnwindCleanupChecks::none;
+  // A potentially throwing call with pending local destructors becomes an `invoke` whose unwind
+  // edge destroys them and resumes (#1929; [except.ctor]/2). A function whose other exceptional
+  // obligations (subobjects, guards, partial aggregates) could also be pending is generated
+  // without this, so its frame gets no unwind information and an exception terminates there.
+  bool unwind_cleanups = false;
+  bool unwind_structor = false;  // a constructor or destructor: its subobjects are not modeled
   bool exceptions_enabled = true;  // native lowering's language mode
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
   ast::EntityId destructor_table = ast::EntityId::none;
@@ -190,10 +197,20 @@ class Gen {
       : in_(in), ast_(in.ast), fn_(fn), facts_(facts), planned_bypasses_(planned_bypasses), capture_(capture) {}
 
   std::expected<FunctionIr, std::string> run() {
+    unwinding_ = fn_.unwind_cleanups && !fn_.thunk && !fn_.unwind_structor && !fn_.hosted_catch &&
+                 fn_.cleanup_call == ast::NodeId::none && fn_.constructor_cleanup == ast::EntityId::none &&
+                 fn_.exceptions_enabled && !noexcept_function();
     try {
       body();
     } catch (const Unsupported& u) {
       return std::unexpected(std::format("function_ir: {} is not supported yet", u.what));
+    }
+    if (unwind_incomplete_) {
+      // An exception could need cleanup that landing pads do not express here: emit the
+      // function without them, as frames with no unwind information.
+      FunctionInput without = fn_;
+      without.unwind_cleanups = false;
+      return Gen(in_, without, facts_, planned_bypasses_, capture_).run();
     }
     // Only functions with actual bypasses need a second emission, with their bindings available
     // from the entry block. Discover them from the same scope transitions used by final emission.
@@ -364,6 +381,7 @@ class Gen {
     scopes_.back().push_back({p, destructor, ir::Storage::automatic, vacuous_local});
   }
   void end_lifetime(const Ending& e) {
+    Cleaning cleaning(*this);
     Place p = e.place;
     if (e.vacuous_local)
       if (auto b = jump_bindings_.find(*e.vacuous_local); b != jump_bindings_.end()) p.ptr = load(b->second);
@@ -665,7 +683,7 @@ class Gen {
     const ValueId arg = argument(child(call_at, ast_.children(call.args).front()));
     const ValueId args[] = {state_, arg};
     const ir::Ty results[] = {ir::Ty::state(), vty(call.info.type)};
-    const std::uint64_t imms[] = {word(call.function), 0};
+    const std::uint64_t imms[] = {word(call.function), 0, 0, 0};
     const ir::SuccRef succs[] = {{normal, {}}, {exceptional, {}}};
     ir::NodeId invoke;
     {
@@ -1065,6 +1083,7 @@ class Gen {
 
   // A class prvalue initializes its result object directly ([dcl.init], [class.copy.elision]).
   void initialize_selection(const Place& p, At e, bool zeroed) {
+    Unmodeled selected(*this);  // its arms' cleanup edges (`selection_unwinds`)
     if (is<ast::OrderedBinary>(e)) {
       const auto comma = get<ast::OrderedBinary>(e);
       discard(child(e, comma.lhs));
@@ -1288,6 +1307,8 @@ class Gen {
   // value-initialized element is already zero.
   void initialize(const Place& p, At e, bool zeroed, bool select_class = false) {
     Position here(*this, e.offset);
+    // An array of class objects can be partly constructed ([except.ctor]/3).
+    Unmodeled elements(*this, cls(p.type) == TypeClass::array && !scalar_array(p.type));
     if (is<ast::Paren>(e)) return initialize(p, child(e, get<ast::Paren>(e).operand), zeroed, select_class);
     if (is<ast::DefaultArg>(e))
       return pinned([&] { initialize(p, child(e, get<ast::DefaultArg>(e).arg), zeroed, select_class); });
@@ -1322,6 +1343,8 @@ class Gen {
       return;
     }
     if (is<ast::InitList>(e)) {
+      // A later element's initializer can throw after an earlier one is complete ([dcl.init.aggr]).
+      Unmodeled elements(*this, ast_.children(get<ast::InitList>(e).elems).size() > 1);
       bool array = cls(p.type) == TypeClass::array;
       // A class's elements are its direct bases, then its members ([dcl.init.aggr]/2).
       ast::EntityId owner = array ? ast::EntityId::none : facts_.class_entity(p.type);
@@ -1376,6 +1399,7 @@ class Gen {
       return;
     }
     if (is<ast::Lambda>(e)) {
+      Unmodeled captures(*this, ast_.children(get<ast::Lambda>(e).inits).size() > 1);
       // A closure object: each capture's member initialized in order ([expr.prim.lambda.capture]/15).
       for (ast::Child c : ast_.children(get<ast::Lambda>(e).inits)) {
         At x = child(e, c);
@@ -1635,11 +1659,13 @@ class Gen {
     cond_br(taken, edge(init_b), edge(join));
     enter(init_b);
     const Place p = static_place(rec);
-    if (s.init.id != NodeId::none && s.value == ast::ConstId::none)
+    if (s.init.id != NodeId::none && s.value == ast::ConstId::none) {
+      Unmodeled guarded(*this);  // an exception would need __cxa_guard_abort (Itanium C++ ABI §3.3.3)
       full_expression([&] {
         initialize(p, child(a, s.init), false);
         return 0;
       });
+    }
     if (s.destructor != ast::EntityId::none) at_exit(p, s.destructor, fn_.atexit, fn_.dso);
     call_fn(fn_.guard_release, facts_.int_type(), guard, ImplicitObject::none, true);
     br(join);
@@ -2022,6 +2048,8 @@ class Gen {
     if (is<ast::AtomicCall>(a)) return atomic_builtin(a);
     if (is<ast::Throw>(a)) {
       if (selecting_initializer_) unsupported(a, "inside a class initializer selection");
+      // A throw expression has no unwind edge to the landing pads.
+      if (unwinding_ && (cleaning_ || unmodeled_ || !pending_cleanups().empty())) unwind_incomplete_ = true;
       auto expr = get<ast::Throw>(a);
       if (expr.operand.id == NodeId::none) {
         ValueId ops[] = {state_};
@@ -2751,10 +2779,10 @@ class Gen {
     At init = child(a, n.init);
     ast::QualType p = n.info.type;
     // A class's constructor may throw, and [expr.new]/28 then calls the deallocation function.
-    // That needs an exceptional edge, which only certified frames get (#1135). A frame with a
-    // new-expression is never certified (the pipeline's unwind proof admits no NewObject), so
-    // the frame has no unwind information and such an exception terminates the program there,
-    // before a caller could observe the unreleased storage.
+    // That needs an exceptional edge no frame gets yet (#1135, #1932). The pipeline's unwind
+    // proof admits no NewObject, and local cleanups (`Unmodeled` below) give up their landing
+    // pads, so the frame has no unwind information and such an exception terminates the program
+    // there, before a caller could observe the unreleased storage.
     if (!fn_.thunk && cls(facts_.pointee(p)) != TypeClass::record && !nonthrowing_initializer(init))
       throw Unsupported{"cleanup for a potentially throwing new-initializer"};
     ValueId storage = rvalue(child(a, n.allocation));
@@ -2773,7 +2801,10 @@ class Gen {
     // Zero it in place: a zero temporary would put the whole object on the stack.
     const bool zeroed = cls(t) == TypeClass::record && value_initializes(init);
     if (zeroed) zero_bytes(storage, allocated_size(child(a, n.allocation)));
-    initialize({object, t}, init, zeroed);
+    {
+      Unmodeled allocated(*this);  // [expr.new]/28 releases the storage if initialization throws
+      initialize({object, t}, init, zeroed);
+    }
     ValueId objects[] = {object};
     std::uint64_t types[] = {word(ty(t))};
     stateful(ir::Op::obj__begin, {}, objects, types);
@@ -2860,6 +2891,7 @@ class Gen {
     if_nonnull(object, [&] {
       // [expr.delete]/6: the destructor ends the object, then its storage is released.
       if (d.destructor != ast::EntityId::none) {
+        Unmodeled released(*this);  // the storage is released even if the destructor throws ([expr.delete])
         ValueId self[] = {object};
         call_fn(d.destructor, facts_.int_type(), self, ImplicitObject::constructor_or_destructor, true);
       }
@@ -2883,10 +2915,127 @@ class Gen {
     });
   }
 
+  // ------------------------------------------------------------------ local unwind cleanups (#1929)
+
+  // Whether a function of type `fn` (a function or pointer-to-function type) may throw ([except.spec]).
+  bool potentially_throwing_type(ast::QualType fn) {
+    const auto function = in_.types.canon(fn);
+    if (!in_.types.is<ast::TFunction>(function)) return true;
+    const auto spec = in_.types.get<ast::TFunction>(function).noexcept_;
+    return spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0;
+  }
+  bool noexcept_function() { return !potentially_throwing_type(fn_.decl.type); }
+
+  // While emitting the end of objects' lifetimes, normally or on an unwind edge, a throwing
+  // destructor would leave the others in an order no landing pad here expresses.
+  struct Cleaning {
+    Gen& gen;
+    explicit Cleaning(Gen& g) : gen(g) { ++gen.cleaning_; }
+    ~Cleaning() { --gen.cleaning_; }
+  };
+  // Code whose partially built objects an exception would also have to destroy or release
+  // ([except.ctor]/3, [expr.new]/28, [stmt.dcl]/3): an aggregate's earlier elements, a new
+  // expression's storage, a static's guard. The stacks do not record them.
+  struct Unmodeled {
+    Gen& gen;
+    bool on;
+    Unmodeled(Gen& g, bool when = true) : gen(g), on(when) { gen.unmodeled_ += on; }
+    ~Unmodeled() { gen.unmodeled_ -= on; }
+  };
+
+  // The objects an exception here must destroy, the oldest first: block locals and extended
+  // temporaries, then the open full-expressions' temporaries. Each is recorded once its
+  // initialization has completed ([except.ctor]/2, [class.temporary]).
+  std::vector<Ending> pending_cleanups() const {
+    std::vector<Ending> out;
+    for (const auto* stack : {&scopes_, &temps_})
+      for (const auto& level : *stack)
+        for (const Ending& e : level)
+          if (e.destructor != ast::EntityId::none) out.push_back(e);
+    return out;
+  }
+
+  // Where an exception from a call that may throw goes: a landing pad that destroys the pending
+  // objects, or nowhere when none is pending and the exception leaves the function.
+  std::optional<ir::BlockId> unwind_destination(bool may_throw) {
+    if (!unwinding_ || !may_throw) return std::nullopt;
+    if (cleaning_ || unmodeled_) {
+      unwind_incomplete_ = true;
+      return std::nullopt;
+    }
+    const auto pending = pending_cleanups();
+    if (pending.empty()) return std::nullopt;
+    return landing_pad(pending);
+  }
+
+  // A landing pad ends the newest pending object, then goes on to the pad of the rest, the last
+  // of which resumes unwinding (Itanium C++ ABI §2.5.3). Calls with the same pending objects
+  // share their pads, which take (!state, !exn).
+  using PadKey = std::tuple<std::uint32_t, std::uint32_t, std::uint8_t, bool, std::int64_t>;
+  static PadKey pad_key(const Ending& e) {
+    return {ir::raw(e.place.ptr), std::to_underlying(e.destructor), std::to_underlying(e.storage), e.conditional,
+            e.vacuous_local ? std::int64_t(*e.vacuous_local) : -1};
+  }
+  ir::BlockId landing_pad(std::span<const Ending> pending) {
+    std::vector<PadKey> key;
+    for (const Ending& e : pending) key.push_back(pad_key(e));
+    if (auto found = pads_.find(key); found != pads_.end()) return found->second;
+    const ir::BlockId rest = pending.size() > 1 ? landing_pad(pending.first(pending.size() - 1)) : resume_pad();
+    const auto saved_block = block_;
+    const auto saved_state = state_;
+    const bool saved_live = live_;
+    const ir::Ty params[] = {ir::Ty::state(), ir::Ty::exn()};
+    const ir::BlockId pad = b_.add_block(params);
+    enter(pad);
+    const ValueId exception = b_.param(pad, 1);
+    const Ending& newest = pending.back();
+    if (newest.conditional) if_nonnull(newest.place.ptr, [&] { end_lifetime(newest); });
+    else end_lifetime(newest);
+    br(rest, {exception});
+    block_ = saved_block;
+    state_ = saved_state;
+    live_ = saved_live;
+    pads_.emplace(std::move(key), pad);
+    return pad;
+  }
+  ir::BlockId resume_pad() {
+    if (resume_pad_) return *resume_pad_;
+    const ir::Ty params[] = {ir::Ty::state(), ir::Ty::exn()};
+    resume_pad_ = b_.add_block(params);
+    const ValueId operands[] = {b_.param(*resume_pad_, 0), b_.param(*resume_pad_, 1)};
+    const auto saved_block = block_;
+    block_ = *resume_pad_;
+    emit(ir::Op::resume, {}, operands);
+    block_ = saved_block;
+    return *resume_pad_;
+  }
+
+  // A call node, or an invoke continuing in a new block when the call may unwind to a pad.
+  ir::NodeId call_node(ir::Op call, ir::Op invoke, std::span<const ir::Ty> extra, std::span<const ValueId> operands,
+                       std::span<const std::uint64_t> imms, ir::Flags flags, bool may_throw) {
+    const auto pad = unwind_destination(may_throw);
+    if (!pad) return stateful(call, extra, operands, imms, flags);
+    std::vector<ir::Ty> results{ir::Ty::state()};
+    results.insert(results.end(), extra.begin(), extra.end());
+    std::vector<ValueId> ops{state_};
+    ops.insert(ops.end(), operands.begin(), operands.end());
+    const auto normal = b_.add_block({});
+    const ir::SuccRef successors[] = {{normal, {}}, {*pad, {}}};
+    const ir::NodeId n = emit(invoke, results, ops, imms, flags, successors);
+    // The normal edge has no arguments and carries the invoke's own results.
+    block_ = normal;
+    state_ = b_.result(n, 0);
+    return n;
+  }
+
   // Whether a potentially throwing call here would need to destroy a local object, which the
   // frame's unwind information cannot do yet.
   bool unwind_cleanup_pending() {
+    if (unwinding_) return false;  // landing pads destroy them, or the function is generated again
+
     const auto checks = fn_.unwind_cleanup_checks;
+    // An exception terminates in a noexcept function ([except.spec]); its locals need no cleanup.
+    if (noexcept_function()) return false;
     const bool check_unwind = checks == UnwindCleanupChecks::all_calls ||
                               (checks == UnwindCleanupChecks::aggregate_defaults && in_aggregate_default_);
     return check_unwind && std::ranges::any_of(scopes_, [](const auto& scope) {
@@ -2917,7 +3066,7 @@ class Gen {
       const auto exceptional = b_.add_block(pending);
       const ValueId args[] = {state_};
       const ir::Ty results[] = {ir::Ty::state()};
-      const std::uint64_t imms[] = {word(c.function), 0};
+      const std::uint64_t imms[] = {word(c.function), 0, 0, 0};
       const ir::SuccRef successors[] = {{normal, {}}, {exceptional, {}}};
       const auto invoke = emit(ir::Op::invoke, results, args, imms, ir::bit(ir::Flag::not_constexpr), successors);
       enter(exceptional);
@@ -3053,7 +3202,8 @@ class Gen {
     std::size_t through_ellipsis = f.variadic && passed > named ? passed - named : 0;
     std::uint64_t imms[] = {through_ellipsis, byval, result_arg};
     ir::Flags flags = f.variadic ? ir::bit(ir::Flag::variadic) : 0;
-    ir::NodeId n = stateful(ir::Op::call_ind, results, args, imms, flags);
+    ir::NodeId n = call_node(ir::Op::call_ind, ir::Op::invoke_ind, results, args, imms, flags,
+                             potentially_throwing_type(fn));
     if (has_value) return b_.result(n, 1);
     return std::nullopt;
   }
@@ -3194,7 +3344,8 @@ class Gen {
     if (object == ImplicitObject::member && !(flags & ir::bit(ir::Flag::not_constexpr)))
       stateful(ir::Op::obj__check_receiver, {}, args.first(1));
     if (named) flags |= ir::bit(ir::Flag::variadic);
-    ir::NodeId n = stateful(ir::Op::call, results, args, imms, flags);
+    ir::NodeId n = call_node(ir::Op::call, ir::Op::invoke, results, args, imms, flags,
+                             !std::ranges::binary_search(fn_.nonthrowing_functions, f));
     if (has_value) return b_.result(n, 1);
     return std::nullopt;
   }
@@ -3481,6 +3632,12 @@ class Gen {
   }
   bool selecting_return_ = false;           // a return selection requires checked class copies
   bool in_aggregate_default_ = false;        // evaluating a selected default member initializer
+  bool unwinding_ = false;                   // calls may unwind to landing pads (FunctionInput)
+  bool unwind_incomplete_ = false;           // and something the pads cannot express may throw
+  int cleaning_ = 0;                         // ending objects' lifetimes (`Cleaning`)
+  int unmodeled_ = 0;                        // building objects the stacks do not record (`Unmodeled`)
+  std::map<std::vector<PadKey>, ir::BlockId> pads_;
+  std::optional<ir::BlockId> resume_pad_;
   int pinned_ = 0;                           // depth inside trees from other items (`Position`)
   uint32_t source_line_ = 0;                 // outermost active default argument's invocation line
   ast::ConstId source_descriptor_ = ast::ConstId::none;  // its descriptor address
