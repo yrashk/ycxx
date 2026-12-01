@@ -11,6 +11,7 @@ add_subdirectory(ast)
 add_subdirectory(engine)
 add_subdirectory(trace)
 add_subdirectory(lex)
+add_subdirectory(proposals)
 add_subdirectory(pp)
 add_subdirectory(ir)
 add_subdirectory(items)
@@ -55,6 +56,7 @@ target_sources(ycxxc_lib PUBLIC FILE_SET CXX_MODULES
     ${CMAKE_CURRENT_BINARY_DIR}/version.cppm
     driver/driver.cppm
     driver/archive.cppm
+    driver/rewrite.cppm
     client/client.cppm)
 target_link_libraries(ycxxc_lib PUBLIC ycxxc_options ycxxc_daemon ycxxc_obj)
 

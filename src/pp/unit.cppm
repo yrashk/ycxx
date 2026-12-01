@@ -34,7 +34,9 @@ export namespace ycxx::pp {
 class Session {
 public:
   explicit Session(Host& host, Config cfg = {})
-      : files(host), build_time(now()), config(std::move(cfg)), config_fp(config.fingerprint()) {}
+      : files(host), build_time(now()), config(std::move(cfg)), config_fp(config.fingerprint()) {
+    files.proposals = config.proposals;
+  }
   Session(const Session&) = delete;
 
   // Held by whoever reads or extends the session (`Pp`, rendering a diagnostic, `-E`), so engine

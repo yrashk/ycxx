@@ -2353,3 +2353,14 @@ clang = "Same as spec."
 gcc_observed = "GCC 16.2 accepts the conversion."
 clang_observed = "Clang 23.1.6 rejects it as an ambiguous conversion from the derived class to the base."
 evidence = ["tests/own/inherited-conversions/ambiguous-base-subobject.reject.cpp"]
+
+[[divergence]]
+id = "proposal-p2688r6"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "P2688R6 (2026-09-22), DECISIONS §1.9, docs/design/p2688-match.md, #1919"
+prior = "No -fproposal=: `match` was only an identifier."
+spec = "Without -fproposal=p2688r6, `match` stays an identifier. With it, match selections, single-pattern tests and pattern conditions are lowered to C++26 before preprocessing."
+gcc = "Same as spec. GCC 16.2 has no P2688 option; it builds the output of `ycxx rewrite -fproposal=p2688r6`."
+clang = "Same as spec. Upstream Clang 23.1 has no P2688 option; it builds the output of `ycxx rewrite`, except the parts that need reflection."
+evidence = ["tests/own/p2688", "tests/unit/proposals"]
