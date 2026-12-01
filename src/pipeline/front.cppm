@@ -2758,6 +2758,17 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     validate_unwind(ins, tu, f, runtime, unwind_provider, unwind_definition, uncertain_layouts,
                     classes_with_unapplied_rtti_abi);
   unwind_through_constructors(tu, unwind_definition);
+  // Other potentially throwing Linux definitions destroy their pending locals and temporaries
+  // when a call unwinds (#1929). irgen decides whether a function needs landing pads, and whether
+  // its unwind information can cover every obligation; a noexcept function's exception
+  // terminates in its frame instead ([except.spec]).
+  if (world.target.triple == ast::x86_64_linux.triple)
+    for (FunctionDef& f : tu.functions) {
+      f.unwind_cleanups = f.unwind == UnwindEligibility::none && f.constructor_cleanup == EntityId::none &&
+                          f.cleanup_call == ast::NodeId::none && !f.hosted_catch &&
+                          f.unwind_through_constructor == EntityId::none && !noexcept_declarations.contains(f.entity);
+      if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
+    }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
                           world.target.triple == ast::x86_64_linux.triple);
   return tu;

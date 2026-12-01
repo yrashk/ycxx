@@ -570,6 +570,12 @@ propagate an exception from its initializer before the member's lifetime begins.
 On both hosts, a system-linked void function can destroy one initialized aggregate local
 on both exits from an external `void()` call and let the original exception reach a peer handler.
 [#663](https://github.com/yrashk/ycxx/issues/663) · [#781](https://github.com/yrashk/ycxx/issues/781)
+On x86-64 Linux, a function's locals and temporaries with destructors are destroyed when a
+call in their scope throws, and the exception continues out of the function. Constructors,
+partly built aggregates and some other constructs still give their functions no unwind
+information, and neither do most functions with nothing to destroy, so an exception through
+them terminates. [#1929](https://github.com/yrashk/ycxx/issues/1929) ·
+[#1931](https://github.com/yrashk/ycxx/issues/1931) · [#1932](https://github.com/yrashk/ycxx/issues/1932)
 
 Both targets support cooked integer user-defined literals through namespace-scope literal
 operators with an `unsigned long long` parameter, including constant evaluation.

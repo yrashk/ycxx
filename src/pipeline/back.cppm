@@ -179,6 +179,9 @@ struct FunctionDef {
   bool plain_immediate_template = false;
   bool private_constexpr = false;  // a candidate for demand-driven inline emission (#1174)
   bool unsupported_class_parameter_abi = false;
+  // A potentially throwing x86-64 Linux definition outside the certified shapes above: its calls
+  // can unwind to landing pads that destroy pending objects (irgen::FunctionInput, #1929).
+  bool unwind_cleanups = false;
 };
 
 // A variable definition at namespace scope with its constant initializer, or `ConstId::none` for
@@ -681,7 +684,8 @@ struct FunctionSource {
   bool declared = false;        // the unit has an entity record for F
   bool specialization = false;  // F is a function template specialization
   EntityId scope = EntityId::none;
-  EntityId cleanup_resume = EntityId::none;  // the unit's, for a hosted cleanup only
+  EntityId cleanup_resume = EntityId::none;  // the unit's, for a hosted or local cleanup only
+  bool structor = false;  // a constructor or destructor
 };
 struct FunctionSourceQ {
   using Key = FnKey;
@@ -1462,8 +1466,11 @@ engine::query_task<FunctionSource> FunctionSourceQ::run(engine::Ctx& cx, FnKey k
     out.declared = true;
     out.specialization = entity.template_type.has_value();
     out.scope = entity.scope;
+    out.structor = entity.special == Special::constructor || entity.special == Special::destructor ||
+                   entity.special == Special::deleting_destructor || entity.special == Special::base_object_destructor;
   }
-  if (out.def.unwind == UnwindEligibility::hosted_cleanup) out.cleanup_resume = tu.cleanup_resume;
+  if (out.def.unwind == UnwindEligibility::hosted_cleanup || out.def.unwind_cleanups)
+    out.cleanup_resume = tu.cleanup_resume;
   co_return out;
 }
 
@@ -1543,7 +1550,9 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     while (facts.classify(type) == irgen::TypeClass::array) type = facts.element(type);
     needs_nonthrowing = facts.classify(type) == irgen::TypeClass::record;
   }
-  if (needs_nonthrowing)
+  input.unwind_cleanups = input.exceptions_enabled && d.unwind_cleanups && src.cleanup_resume != EntityId::none;
+  input.unwind_structor = src.structor;
+  if (needs_nonthrowing || input.unwind_cleanups)
     input.nonthrowing_functions = co_await cx.fetch<UnitNonthrowingFunctions>(k.tu);
   input.guards = d.guards;
   input.guard_acquire = d.guard_acquire;
@@ -1722,7 +1731,7 @@ std::string_view linux_signature_error(const ast::Interners& in, const QueryLayo
 
 std::string_view linux_ellipsis_error(const ast::Interners& in, const QueryLayout& layout,
                                       const ir::Function& body, ir::NodeId call) {
-  const bool indirect = body.node(call).op == ir::Op::call_ind;
+  const bool indirect = body.node(call).op == ir::Op::call_ind || body.node(call).op == ir::Op::invoke_ind;
   auto imms = body.imms_of(call);
   auto ellipsis = imms[indirect ? 0 : 1], byval = imms[indirect ? 1 : 2];
   // The tail values have already undergone the default argument promotions ([expr.call]).
@@ -1812,7 +1821,7 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
             }
           }
         }
-      } else if (op == ir::Op::call_ind) {
+      } else if (op == ir::Op::call_ind || op == ir::Op::invoke_ind) {
         QualType ptr = body.value(body.operands_of(n)[1]).type.type;
         callee = ast::pointee_of(in, ptr);
       } else continue;
@@ -1826,7 +1835,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
         if (definition != tu.functions.end() && definition->body.deduced)
           error = linux_signature_error(in, layout, definition->body.deduced_type, use, ordinary_callee);
       }
-      if (error.empty() && op != ir::Op::invoke) error = linux_ellipsis_error(in, layout, body, n);
+      // A hosted handler's invoke has no ellipsis arguments.
+      if (error.empty() && (op != ir::Op::invoke || def.unwind_cleanups)) error = linux_ellipsis_error(in, layout, body, n);
       if (error.empty()) continue;
       const ir::FunctionDebug& debug = co_await cx.fetch<FunctionDebug>(k);
       auto at = i < debug.loc.size() ? debug.loc[i] : ast::Loc{def.item, def.body_offset};
@@ -1840,6 +1850,13 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       config.throw_runtime = &*tu.throw_runtime;
     if (def.unwind == UnwindEligibility::hosted_catch) config.catch_all = tu.catch_runtime;
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = tu.cleanup_resume;
+    // irgen emits these only for local cleanups when the function's input allowed them.
+    if (def.unwind_cleanups && std::ranges::any_of(body.nodes, [](const ir::Node& node) {
+          return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume;
+        })) {
+      config.unwind_cleanups = true;
+      config.cleanup_resume = tu.cleanup_resume;
+    }
     // Extend outgoing narrow results for interoperability. Lowering truncates incoming results
     // to the declared width, as the System V AMD64 psABI §3.2.3 leaves excess bits unspecified.
     config.min_result_bits = 32;
@@ -2717,7 +2734,8 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
       if (f.cleanup_free_unwind || f.code->unwind_sites) {
         std::optional<std::uint32_t> lsda_anchor;
         if (f.code->unwind_sites) {
-          if (f.weak) return std::unexpected(aarch64::CodegenError{f.entity, "hosted unwind frames require strong definitions"});
+          // A weak definition's copy keeps its own frame and table: both relocate against local
+          // anchors in this object's single text section, whichever copy the linker binds.
           auto lsda = x86_64::exception_lsda(*f.code, f.catch_int);
           if (!lsda) return std::unexpected(aarch64::CodegenError{f.entity, lsda.error()});
           auto& tables = o.sections[*exception_tables];

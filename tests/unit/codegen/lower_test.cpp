@@ -297,6 +297,68 @@ void test_invoke_verification() {
         "reject using a value computed in the normal block on the unwind path");
 }
 
+enum class UnwindGraph { valid, no_call, shared_landing, result_on_unwind, landing_arguments };
+
+// Block 0 calls @7 and ends in `unwind_br` to a normal return and a landing pad that resumes.
+l2::Function unwind_graph(UnwindGraph variant) {
+  using enum l2::Type;
+  using l2::Op;
+  using Edge = l2::Builder::SuccArgs;
+
+  l2::Builder b;
+  constexpr ir::BlockId normal_block{1}, landing_block{2};
+  const l2::Type inputs[] = {state, i32};
+  const l2::Type landing_types[] = {state, ptr, i64};
+
+  auto entry = b.begin_block(inputs);
+  const ir::ValueId arguments[] = {b.param(entry, 0), b.param(entry, 1)};
+  const std::uint64_t imms[] = {7, 0, 0, 0};
+  const l2::Type results[] = {state, i32};
+  ir::ValueId state_after = b.param(entry, 0), result = b.param(entry, 1);
+  if (variant != UnwindGraph::no_call) {
+    const auto call = b.emit(Op::call, results, arguments, imms);
+    state_after = b.peek().result(call);
+    result = b.peek().result(call, 1);
+  }
+  const auto doubled = b.value(Op::add, i32, {result, result});
+  std::vector<ir::ValueId> landing_args;
+  if (variant == UnwindGraph::landing_arguments) landing_args = {state_after, b.value(Op::const_, ptr, {}, {0}),
+                                                                 b.value(Op::const_, i64, {}, {0})};
+  const Edge exits[] = {{normal_block, {state_after, doubled}}, {landing_block, landing_args}};
+  b.emit(Op::unwind_br, {}, {}, {}, 0, exits);
+
+  const l2::Type normal_types[] = {state, i32};
+  auto normal = b.begin_block(normal_types);
+  const ir::ValueId returned[] = {b.param(normal, 0), b.param(normal, 1)};
+  b.emit(Op::ret, {}, returned);
+
+  auto landing = b.begin_block(landing_types);
+  const ir::ValueId header[] = {b.param(landing, 0), b.param(landing, 1)};
+  const std::uint64_t resume[] = {9, 0, 0, 0};
+  const l2::Type resumed[] = {state};
+  b.emit(Op::call, resumed, header, resume);
+  if (variant == UnwindGraph::result_on_unwind) {
+    const ir::ValueId leaked[] = {b.param(landing, 0), doubled};
+    b.emit(Op::ret, {}, leaked);
+  } else if (variant == UnwindGraph::shared_landing) {
+    const Edge again[] = {{landing_block, {b.param(landing, 0), b.param(landing, 1), b.param(landing, 2)}}};
+    b.emit(Op::br, {}, {}, {}, 0, again);
+  } else {
+    b.emit(Op::unreachable, {}, {}, {}, 0, {});
+  }
+  return b.finish({i32});
+}
+
+void test_unwind_br_verification() {
+  auto valid = l2::verify(unwind_graph(UnwindGraph::valid));
+  check(valid.has_value(), valid ? "verify a call that unwinds to its own landing pad" : valid.error());
+  check(!l2::verify(unwind_graph(UnwindGraph::no_call)), "reject unwind_br in a block without a call");
+  check(!l2::verify(unwind_graph(UnwindGraph::shared_landing)), "reject a landing pad with a second predecessor");
+  check(!l2::verify(unwind_graph(UnwindGraph::result_on_unwind)),
+        "reject a value computed after the call on the unwind path");
+  check(!l2::verify(unwind_graph(UnwindGraph::landing_arguments)), "reject explicit arguments to a landing pad");
+}
+
 void test_errors() {
   fails("dynamic", "func @1 {\n^0(%s: !state):\n  %s1: !state, %p: T7 = alloc %s [T1, dynamic, zero]\n  ret %s1\n}",
         "dynamic storage is not in the α subset");
@@ -452,6 +514,7 @@ int main() {
   test_memory();
   test_control();
   test_invoke_verification();
+  test_unwind_br_verification();
   test_errors();
   test_int128();
   return ycxx::unit::result("unit.lower");

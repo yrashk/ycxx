@@ -138,6 +138,9 @@ export struct LowerConfig {
   const ThrowRuntime* throw_runtime = nullptr;
   std::optional<CatchAllRuntime> catch_all{};
   EntityId cleanup_resume = EntityId::none;
+  // Lower every `invoke` and `resume` as a protected call (`l2::Op::unwind_br`) and a call to
+  // `cleanup_resume` (Itanium C++ ABI §2.5.3), for local cleanups on a hosted Itanium target.
+  bool unwind_cleanups = false;
   // For an immediate function whose native body cannot execute, use this L1 origin
   // for a single unreachable terminator after classifying its entry ABI.
   std::optional<NodeId> unreachable_body{};
@@ -268,6 +271,7 @@ class Lowering {
       if (auto e = block(b); !e) return std::unexpected(e.error());
     }
     if (catch_edges_ && !catch_edges_->cleanup) emit_catch_dispatch();
+    emit_landing_pads();
     l2::Function out = b_.finish(results_.value_or(std::vector<l2::Type>{}));
     out.indirect_result = indirect_result_;
     return out;
@@ -313,6 +317,15 @@ class Lowering {
     bool cleanup = false;
   };
   std::optional<CatchEdges> catch_edges_;
+  // `unwind_cleanups`: each invoke's landing pad, an L2 block after those of L1's blocks.
+  struct Landing {
+    BlockId block;   // L2
+    BlockId target;  // the L1 unwind destination
+    NodeId invoke;
+    BlockId normal;  // the L1 normal destination
+  };
+  std::vector<Landing> landings_;
+  std::uint32_t landing_base_ = 0;
   std::optional<std::vector<T>> results_;
   NodeId at_{};                   // the L1 node being lowered
   // The class result: returned in registers from this frame object, or passed indirectly.
@@ -348,6 +361,7 @@ class Lowering {
     std::uint32_t next = 0;
     for (std::uint32_t b = 0; b < f_.blocks.size(); ++b)
       if (seen[b]) block_map_[b] = next++;
+    landing_base_ = next;
   }
 
   std::unexpected<LowerError> fail(std::string why) const { return std::unexpected(LowerError{at_, std::move(why)}); }
@@ -539,7 +553,8 @@ class Lowering {
         l2_of.push_back(std::int64_t(indirect_result_));
         continue;
       }
-      if (catch_edges_ && b == catch_edges_->handler && f_.value(p).type.kind == TyKind::exn) {
+      if (f_.value(p).type.kind == TyKind::exn &&
+          (config_.unwind_cleanups || (catch_edges_ && b == catch_edges_->handler))) {
         l2_of.push_back(std::int64_t(params.size()));
         params.push_back(T::ptr);
         continue;
@@ -610,6 +625,12 @@ class Lowering {
       }
       params = std::move(ordered);
     }
+    // An unwinding invoke's normal block takes the call's state from its edge (`unwind_call`).
+    const auto unwinding_normal = std::ranges::find(landings_, b, &Landing::normal);
+    if (unwinding_normal != landings_.end()) {
+      if (!params.empty()) return fail("an invoke's normal block must be parameterless in L1");
+      params = {T::state};
+    }
     const bool normal_invoke = catch_edges_ && b == catch_edges_->normal;
     if (normal_invoke) {
       if (!params.empty()) return fail("hosted invoke normal block must be parameterless in L1");
@@ -624,6 +645,7 @@ class Lowering {
       return {};
     }
     auto param = [&](std::uint32_t i) { return b_.param(nb, index.empty() ? i : index[i]); };
+    if (unwinding_normal != landings_.end()) out(unwinding_normal->invoke, 0, param(0));
     if (normal_invoke) {
       out(catch_edges_->invoke, 0, param(0));
       if (!catch_edges_->cleanup) out(catch_edges_->invoke, 1, param(1));
@@ -689,6 +711,179 @@ class Lowering {
     const T result[] = {T::state};
     b_.emit(Op2::call, result, args, target, 0, {}, o);
     b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
+  }
+
+  // A call, or an invoke's call (`unwind_call`). Its L2 arguments and results follow the target's
+  // calling convention; a class result in registers is stored to its object after the call.
+  std::expected<void, LowerError> call(NodeId n) {
+    const Node& nd = f_.node(n);
+    auto imms = f_.imms_of(n);
+    const bool ind = nd.op == Op::call_ind || nd.op == Op::invoke_ind;
+    const bool fixed_direct = !ind && !(nd.flags & bit(Flag::variadic));
+    std::vector<ValueId> ops{in(n, 0)};
+    auto l1ops = f_.operands_of(n);
+    if (ind) ops.push_back(in(n, 1));
+    Amd64ArgumentOrder amd64_args;
+    std::uint64_t sext = 0;
+    std::uint64_t byval = imms[ind ? 1 : 2], result_arg = imms[ind ? 2 : 3];
+    bool place_amd64 = config_.sysv_amd64 && byval;
+    for (std::size_t i = ind ? 2 : 1; i < l1ops.size(); ++i)
+      if (in_words(b_.peek().type(map_[raw(l1ops[i])]))) place_amd64 |= config_.sysv_amd64;
+    // L1's last arguments, which the callee's ellipsis matches.
+    const std::size_t named = l1ops.size() - std::size_t(imms[ind ? 0 : 1]);
+    std::uint32_t indirect = 0;           // L2's: 1 + the index of the indirect result's address
+    std::optional<ValueId> result_dst;    // a class result in registers: where it goes
+    ClassPieces result_pieces;
+    ValueId state = in(n, 0);
+    // System V AMD64: a class result in memory goes first, as in `block`.
+    std::optional<std::size_t> sysv_result;
+    if (config_.sysv_amd64 && result_arg) {
+      const std::size_t i = (ind ? 2 : 1) + result_arg - 1;
+      if (i < l1ops.size() && sysv_memory_result(layout(cxx(l1ops[i])).pointee)) {
+        sysv_result = result_arg - 1;
+        if (place_amd64) amd64_args.add(std::uint32_t(ops.size()), T::ptr);
+        ops.push_back(map_[raw(l1ops[i])]);
+        indirect = 1;
+      }
+    }
+    for (std::size_t i = ind ? 2 : 1, k = 0; i < l1ops.size(); ++i, ++k) {
+      if (sysv_result && k == *sysv_result) continue;
+      ValueId v = map_[raw(l1ops[i])];
+      if (k >= 32) return fail("more than 32 arguments are not in the α subset");
+      std::size_t at = ops.size() - (ind ? 2 : 1);  // the argument's L2 index
+      const bool class_arg = (byval >> k) & 1, class_result = k + 1 == result_arg;
+      QualType c{};
+      if (class_arg || class_result) {
+        c = layout(cxx(l1ops[i])).pointee;
+        const TypeLayout object = layout(c);
+        if (object.unusable_class_alignment) return fail(alignment_error);
+        if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
+        if (!config_.sysv_amd64 && object.contains_explicit_alignment)
+          return fail("AArch64 Darwin ABI: explicitly aligned classes by value are not supported yet");
+        // L1 already has an object for the argument or result. Omit only its transport.
+        if (omits_class_transport(object, class_result, fixed_direct)) continue;
+      }
+      if (class_result) {
+        result_pieces = class_pieces(c);
+        if (result_pieces.words) {
+          result_dst = v;
+          continue;
+        }
+        if (config_.sysv_amd64) return fail("unsupported System V AMD64 aggregate result");
+        indirect = std::uint32_t(at + 1);
+      } else if (class_arg) {
+        // A class argument represented by pieces of its caller-owned object.
+        ClassPieces pieces = class_pieces(c, &amd64_args, std::uint32_t(ops.size()));
+        if (config_.sysv_amd64 && !pieces.words && !layout(c).trivial_calls) {
+          // By the address of the caller's object (Itanium C++ ABI §3.1.2.3), below.
+        } else if (pieces.words) {
+          if (!config_.sysv_amd64) {
+            const T piece = pieces.type;
+            std::span<const ValueId> args(ops.begin() + (ind ? 2 : 1), ops.end());
+            pad_registers(used(args, piece, 0, indirect), pieces.words, piece,
+                          [&] { ops.push_back(constant(piece, 0)); });
+            if (piece == T::i64)
+              align_words(ops, ind ? 2 : 1, indirect, pieces.words, layout(c).align,
+                          [&] { return constant(T::i64, 0); });
+          }
+          for (std::uint32_t w = 0; w < pieces.words; ++w)
+            ops.push_back(load_class_piece(state, v, pieces, w));
+          continue;
+        }
+        else if (config_.sysv_amd64) return fail("unsupported System V AMD64 aggregate argument");
+      }
+      if (in_words(b_.peek().type(v))) {
+        if (i >= named) return fail("128-bit variable arguments are not supported yet");  // #1172
+        if (place_amd64)
+          amd64_args.add(std::uint32_t(ops.size()), T::i64, 2, 2, 2);
+        else
+          align_words(ops, ind ? 2 : 1, indirect, 2, 16, [&] { return constant(T::i64, 0); });
+        ops.append_range(words(v));
+        continue;
+      }
+      bool signed_arg = b_.peek().type(v) != T::i1 && b_.peek().type(v) != T::ptr && is_signed(l1ops[i]);
+      if (place_amd64) {
+        auto location = amd64_args.add(std::uint32_t(ops.size()), b_.peek().type(v));
+        if (location.kind == Amd64ArgumentKind::integer && signed_arg)
+          sext |= std::uint64_t{1} << location.index;
+      } else if (at < 32 && signed_arg) {
+        sext |= std::uint64_t{1} << at;
+      }
+      ops.push_back(v);
+    }
+    if (place_amd64) {
+      std::vector<ValueId> ordered(ops.begin(), ops.begin() + (ind ? 2 : 1));
+      for (std::uint32_t i : std::move(amd64_args).order())
+        ordered.push_back(i == none ? constant(T::i64, 0) : ops[i]);
+      ops = std::move(ordered);
+    } else if (ops.size() - (ind ? 2 : 1) > 32) {
+      return fail("more than 32 argument registers are not in the α subset");
+    }
+    std::vector<T> res{T::state};
+    for (std::uint32_t w = 0; w < result_pieces.words; ++w) res.push_back(result_pieces.type_at(w));
+    std::vector<std::optional<T>> narrow;
+    for (std::uint32_t i = 1; i < nd.nres; ++i) {
+      auto t = type_of(cxx(l1_result(n, i)));
+      if (!t) return fail(t.error());
+      if (in_words(*t)) {  // a single result, in two words
+        res.insert(res.end(), 2, T::i64);
+        narrow.push_back(std::nullopt);
+        continue;
+      }
+      auto abi = abi_type(*t);
+      res.push_back(abi.value_or(*t));
+      narrow.push_back(abi ? std::optional(*t) : std::nullopt);
+    }
+    auto o = origin();
+    std::vector<std::uint64_t> im;
+    if (!ind) im.push_back(imms[0]);
+    im.push_back(sext);
+    im.push_back(imms[ind ? 0 : 1]);  // the arguments the ellipsis matches
+    im.push_back(indirect);
+    Flags flags = nd.flags & bit(Flag::variadic);
+    NodeId c = b_.emit(ind ? Op2::call_ind : Op2::call, res, ops, im, flags, {}, o);
+    ValueId after = b_.peek().result(c);
+    if (result_dst) {
+      for (std::uint32_t w = 0; w < result_pieces.words; ++w)
+        after = store_class_piece(after, *result_dst, result_pieces, w, b_.peek().result(c, 1 + w), true);
+      out(n, 0, after);
+      return {};
+    }
+    out(n, 0, after);
+    for (std::uint32_t i = 1; i < nd.nres; ++i) {
+      ValueId v = b_.peek().result(c, i);
+      if (res.size() == nd.nres + 1) v = pair(v, b_.peek().result(c, i + 1));
+      // Only the result's own bits are read: a bool is bit 0, whatever the callee left above it.
+      if (narrow[i - 1]) v = emit1(Op2::trunc, *narrow[i - 1], {v});
+      out(n, i, v);
+    }
+    return {};
+  }
+
+  // An invoke: its call, then `unwind_br` to the normal block and to a landing pad of its own. The
+  // pad receives the machine's unwind header and selector and passes the header to the L1 unwind
+  // block, which other invokes and cleanups can share (`emit_landing_pads`).
+  std::expected<void, LowerError> unwind_call(NodeId n) {
+    const auto edges = f_.succs_of(n);
+    if (edges.size() != 2 || edges[0].nargs || edges[1].nargs) return fail("unsupported invoke successor");
+    if (auto lowered = call(n); !lowered) return lowered;
+    const BlockId landing{landing_base_ + std::uint32_t(landings_.size())};
+    landings_.push_back({landing, edges[1].target, n, edges[0].target});
+    const l2::Builder::SuccArgs paths[] = {{BlockId(block_map_[raw(edges[0].target)]), {map_[raw(l1_result(n))]}},
+                                           {landing, {}}};
+    b_.emit(Op2::unwind_br, {}, {}, {}, 0, paths, origin());
+    return {};
+  }
+
+  void emit_landing_pads() {
+    for (const auto& [landing, target, invoke, normal] : landings_) {
+      at_ = invoke;
+      const T params[] = {T::state, T::ptr, T::i64};
+      const auto block = b_.begin_block(params);
+      contract_assert(block == landing);
+      const l2::Builder::SuccArgs to[] = {{BlockId(block_map_[raw(target)]), {b_.param(block, 0), b_.param(block, 1)}}};
+      b_.emit(Op2::br, {}, {}, {}, 0, to, origin());
+    }
   }
 
   std::expected<void, LowerError> node(NodeId n) {
@@ -1111,148 +1306,8 @@ class Lowering {
                         ? "a constant-evaluated virtual call reached native lowering"
                         : "an immediate virtual call reached native lowering");
       case Op::call:
-      case Op::call_ind: {
-        const bool ind = nd.op == Op::call_ind;
-        const bool fixed_direct = !ind && !(nd.flags & bit(Flag::variadic));
-        std::vector<ValueId> ops{in(n, 0)};
-        auto l1ops = f_.operands_of(n);
-        if (ind) ops.push_back(in(n, 1));
-        Amd64ArgumentOrder amd64_args;
-        std::uint64_t sext = 0;
-        std::uint64_t byval = imms[ind ? 1 : 2], result_arg = imms[ind ? 2 : 3];
-        bool place_amd64 = config_.sysv_amd64 && byval;
-        for (std::size_t i = ind ? 2 : 1; i < l1ops.size(); ++i)
-          if (in_words(b_.peek().type(map_[raw(l1ops[i])]))) place_amd64 |= config_.sysv_amd64;
-        // L1's last arguments, which the callee's ellipsis matches.
-        const std::size_t named = l1ops.size() - std::size_t(imms[ind ? 0 : 1]);
-        std::uint32_t indirect = 0;           // L2's: 1 + the index of the indirect result's address
-        std::optional<ValueId> result_dst;    // a class result in registers: where it goes
-        ClassPieces result_pieces;
-        ValueId state = in(n, 0);
-        // System V AMD64: a class result in memory goes first, as in `block`.
-        std::optional<std::size_t> sysv_result;
-        if (config_.sysv_amd64 && result_arg) {
-          const std::size_t i = (ind ? 2 : 1) + result_arg - 1;
-          if (i < l1ops.size() && sysv_memory_result(layout(cxx(l1ops[i])).pointee)) {
-            sysv_result = result_arg - 1;
-            if (place_amd64) amd64_args.add(std::uint32_t(ops.size()), T::ptr);
-            ops.push_back(map_[raw(l1ops[i])]);
-            indirect = 1;
-          }
-        }
-        for (std::size_t i = ind ? 2 : 1, k = 0; i < l1ops.size(); ++i, ++k) {
-          if (sysv_result && k == *sysv_result) continue;
-          ValueId v = map_[raw(l1ops[i])];
-          if (k >= 32) return fail("more than 32 arguments are not in the α subset");
-          std::size_t at = ops.size() - (ind ? 2 : 1);  // the argument's L2 index
-          const bool class_arg = (byval >> k) & 1, class_result = k + 1 == result_arg;
-          QualType c{};
-          if (class_arg || class_result) {
-            c = layout(cxx(l1ops[i])).pointee;
-            const TypeLayout object = layout(c);
-            if (object.unusable_class_alignment) return fail(alignment_error);
-            if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
-            if (!config_.sysv_amd64 && object.contains_explicit_alignment)
-              return fail("AArch64 Darwin ABI: explicitly aligned classes by value are not supported yet");
-            // L1 already has an object for the argument or result. Omit only its transport.
-            if (omits_class_transport(object, class_result, fixed_direct)) continue;
-          }
-          if (class_result) {
-            result_pieces = class_pieces(c);
-            if (result_pieces.words) {
-              result_dst = v;
-              continue;
-            }
-            if (config_.sysv_amd64) return fail("unsupported System V AMD64 aggregate result");
-            indirect = std::uint32_t(at + 1);
-          } else if (class_arg) {
-            // A class argument represented by pieces of its caller-owned object.
-            ClassPieces pieces = class_pieces(c, &amd64_args, std::uint32_t(ops.size()));
-            if (config_.sysv_amd64 && !pieces.words && !layout(c).trivial_calls) {
-              // By the address of the caller's object (Itanium C++ ABI §3.1.2.3), below.
-            } else if (pieces.words) {
-              if (!config_.sysv_amd64) {
-                const T piece = pieces.type;
-                std::span<const ValueId> args(ops.begin() + (ind ? 2 : 1), ops.end());
-                pad_registers(used(args, piece, 0, indirect), pieces.words, piece,
-                              [&] { ops.push_back(constant(piece, 0)); });
-                if (piece == T::i64)
-                  align_words(ops, ind ? 2 : 1, indirect, pieces.words, layout(c).align,
-                              [&] { return constant(T::i64, 0); });
-              }
-              for (std::uint32_t w = 0; w < pieces.words; ++w)
-                ops.push_back(load_class_piece(state, v, pieces, w));
-              continue;
-            }
-            else if (config_.sysv_amd64) return fail("unsupported System V AMD64 aggregate argument");
-          }
-          if (in_words(b_.peek().type(v))) {
-            if (i >= named) return fail("128-bit variable arguments are not supported yet");  // #1172
-            if (place_amd64)
-              amd64_args.add(std::uint32_t(ops.size()), T::i64, 2, 2, 2);
-            else
-              align_words(ops, ind ? 2 : 1, indirect, 2, 16, [&] { return constant(T::i64, 0); });
-            ops.append_range(words(v));
-            continue;
-          }
-          bool signed_arg = b_.peek().type(v) != T::i1 && b_.peek().type(v) != T::ptr && is_signed(l1ops[i]);
-          if (place_amd64) {
-            auto location = amd64_args.add(std::uint32_t(ops.size()), b_.peek().type(v));
-            if (location.kind == Amd64ArgumentKind::integer && signed_arg)
-              sext |= std::uint64_t{1} << location.index;
-          } else if (at < 32 && signed_arg) {
-            sext |= std::uint64_t{1} << at;
-          }
-          ops.push_back(v);
-        }
-        if (place_amd64) {
-          std::vector<ValueId> ordered(ops.begin(), ops.begin() + (ind ? 2 : 1));
-          for (std::uint32_t i : std::move(amd64_args).order())
-            ordered.push_back(i == none ? constant(T::i64, 0) : ops[i]);
-          ops = std::move(ordered);
-        } else if (ops.size() - (ind ? 2 : 1) > 32) {
-          return fail("more than 32 argument registers are not in the α subset");
-        }
-        std::vector<T> res{T::state};
-        for (std::uint32_t w = 0; w < result_pieces.words; ++w) res.push_back(result_pieces.type_at(w));
-        std::vector<std::optional<T>> narrow;
-        for (std::uint32_t i = 1; i < nd.nres; ++i) {
-          auto t = type_of(cxx(l1_result(n, i)));
-          if (!t) return fail(t.error());
-          if (in_words(*t)) {  // a single result, in two words
-            res.insert(res.end(), 2, T::i64);
-            narrow.push_back(std::nullopt);
-            continue;
-          }
-          auto abi = abi_type(*t);
-          res.push_back(abi.value_or(*t));
-          narrow.push_back(abi ? std::optional(*t) : std::nullopt);
-        }
-        auto o = origin();
-        std::vector<std::uint64_t> im;
-        if (!ind) im.push_back(imms[0]);
-        im.push_back(sext);
-        im.push_back(imms[ind ? 0 : 1]);  // the arguments the ellipsis matches
-        im.push_back(indirect);
-        Flags flags = nd.flags & bit(Flag::variadic);
-        NodeId c = b_.emit(ind ? Op2::call_ind : Op2::call, res, ops, im, flags, {}, o);
-        ValueId after = b_.peek().result(c);
-        if (result_dst) {
-          for (std::uint32_t w = 0; w < result_pieces.words; ++w)
-            after = store_class_piece(after, *result_dst, result_pieces, w, b_.peek().result(c, 1 + w), true);
-          out(n, 0, after);
-          return {};
-        }
-        out(n, 0, after);
-        for (std::uint32_t i = 1; i < nd.nres; ++i) {
-          ValueId v = b_.peek().result(c, i);
-          if (res.size() == nd.nres + 1) v = pair(v, b_.peek().result(c, i + 1));
-          // Only the result's own bits are read: a bool is bit 0, whatever the callee left above it.
-          if (narrow[i - 1]) v = emit1(Op2::trunc, *narrow[i - 1], {v});
-          out(n, i, v);
-        }
-        return {};
-      }
+      case Op::call_ind:
+        return call(n);
 
       case Op::br:
       case Op::cond_br:
@@ -1270,7 +1325,10 @@ class Lowering {
         b_.emit(nd.op == Op::cond_br ? Op2::cond_br : Op2::br, {}, ops, {}, 0, succs, o);
         return {};
       }
-      case Op::invoke: {
+      case Op::invoke:
+      case Op::invoke_ind: {
+        if (config_.unwind_cleanups) return unwind_call(n);
+        if (nd.op == Op::invoke_ind) return fail("unsupported hosted invoke");
         if (config_.cleanup_resume != EntityId::none && !catch_edges_ &&
             nd.nopnd == 1 && nd.nres == 1 && imms[1] == 0) {
           const auto edges = f_.succs_of(n);
@@ -1302,6 +1360,16 @@ class Lowering {
         return {};
       }
       case Op::resume: {
+        if (config_.unwind_cleanups && config_.cleanup_resume != EntityId::none) {
+          // Itanium C++ ABI §2.5.3: a cleanup continues unwinding with the original header.
+          const ValueId args[] = {in(n, 0), in(n, 1)};
+          const std::uint64_t target[] = {raw(config_.cleanup_resume), 0, 0, 0};
+          const T result[] = {T::state};
+          const auto o = origin();
+          b_.emit(Op2::call, result, args, target, 0, {}, o);
+          b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
+          return {};
+        }
         if (!catch_edges_ || !catch_edges_->cleanup || nd.block != raw(catch_edges_->handler))
           return fail("unsupported hosted resume");
         const ValueId args[] = {in(n, 0), in(n, 1)};

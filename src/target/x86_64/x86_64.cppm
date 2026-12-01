@@ -311,6 +311,18 @@ class Emitter {
         landing_ = body_.succs_of(NodeId(n))[1].target;
         out_.unwind_sites.emplace();
       }
+    // `unwind_br` protects its block's last call (l2.cppm).
+    landing_blocks_.assign(body_.blocks.size(), false);
+    for (BlockId b : body_.block_ids()) {
+      const NodeId end = body_.terminator(b);
+      if (body_.node(end).op != Op::unwind_br) continue;
+      const auto call = l2::unwinding_call(body_, b);
+      if (!call) return std::unexpected("an unwinding block needs a call");
+      const BlockId landing = body_.succs_of(end)[1].target;
+      unwinds_to_.emplace(raw(*call), landing);
+      landing_blocks_[raw(landing)] = true;
+      out_.unwind_sites.emplace();
+    }
     e_.emit({0x55});  // push rbp
     frame_row(FrameState::saved_rbp);
     e_.move(rbp, rsp);
@@ -323,7 +335,7 @@ class Emitter {
       // CFI follows byte order. Branches into a block after a return still have a live frame.
       if (out_.frame_rows.back().state == FrameState::entry) frame_row(FrameState::frame_pointer);
       block_offsets_[raw(b)] = e_.offset();
-      if (landing_ == b) {
+      if (landing_ == b || landing_blocks_[raw(b)]) {
         // The personality arrives at the recorded address with these original machine
         // registers. Capture both before an instruction uses them as scratch.
         const auto params = body_.params_of(b);
@@ -343,6 +355,11 @@ class Emitter {
       (*out_.unwind_sites)[*protected_call_].landing_pad =
           static_cast<std::uint32_t>(block_offsets_[raw(*landing_)]);
     }
+    for (const auto [site, landing] : protected_sites_) {
+      auto& row = (*out_.unwind_sites)[site];
+      row.landing_pad = static_cast<std::uint32_t>(block_offsets_[raw(landing)]);
+      row.cleanup_only = true;
+    }
     return std::move(out_);
   }
 
@@ -358,6 +375,9 @@ class Emitter {
   Amd64ArgumentPlan incoming_;
   std::optional<BlockId> landing_;
   std::optional<std::size_t> protected_call_;
+  std::map<std::uint32_t, BlockId> unwinds_to_;  // a protected call's landing pad
+  std::vector<bool> landing_blocks_;
+  std::vector<std::pair<std::size_t, BlockId>> protected_sites_;  // unwind site, landing pad
 
   struct Branch {
     std::size_t at;
@@ -620,6 +640,8 @@ class Emitter {
     const bool invoke = is_invoke(node.op);
     if (out_.unwind_sites) {
       if (invoke) protected_call_ = out_.unwind_sites->size();
+      if (auto pad = unwinds_to_.find(raw(n)); pad != unwinds_to_.end())
+        protected_sites_.emplace_back(out_.unwind_sites->size(), pad->second);
       out_.unwind_sites->push_back({static_cast<std::uint32_t>(call_begin),
                                 static_cast<std::uint32_t>(e_.offset()), 0, node.op == Op::invoke_cleanup});
     }
@@ -1010,6 +1032,7 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
       call(n);
       return {};
     case Op::br:
+    case Op::unwind_br:  // the landing pad is the protected call's unwind site
       edge(body_.succs_of(n)[0]);
       return {};
     case Op::cond_br: {
@@ -1395,22 +1418,32 @@ std::expected<std::vector<std::uint8_t>, std::string> exception_lsda(const Machi
 
   std::vector<std::uint8_t> sites;
   std::uint32_t previous_end = 0;
+  // A hosted handler protects one direct call. Cleanups can protect any number of calls.
   bool protected_call = false;
   bool cleanup_only = false;
+  auto direct_call = [&](const UnwindCallSite& site) {
+    return site.end - site.begin == 5 && code.bytes[site.begin] == 0xe8 &&
+           std::ranges::any_of(code.relocs, [&](const Reloc& r) {
+             return r.offset == site.begin + 1 && r.addend == -4 &&
+                    (r.kind == RelocKind::plt32 || r.kind == RelocKind::pc32);
+           });
+  };
+  auto indirect_call = [&](const UnwindCallSite& site) {  // call r/m64 through a register
+    const auto rex = site.end - site.begin == 3 && code.bytes[site.begin] == 0x41;
+    const auto at = site.begin + (rex ? 1 : 0);
+    return site.end - at == 2 && code.bytes[at] == 0xff && (code.bytes[at + 1] & 0xf8) == 0xd0;
+  };
   for (const UnwindCallSite& site : *code.unwind_sites) {
     if (site.begin < previous_end || site.begin >= site.end || site.end > code.bytes.size())
       return std::unexpected("an unwind call-site range is outside the function or out of order");
     previous_end = site.end;
     if (site.landing_pad != 0) {
-      if (protected_call || site.landing_pad >= code.bytes.size() ||
-          (site.landing_pad >= site.begin && site.landing_pad < site.end))
+      if (site.landing_pad >= code.bytes.size() || (site.landing_pad >= site.begin && site.landing_pad < site.end))
         return std::unexpected("invalid unwind landing pad");
-      if (site.end - site.begin != 5 || code.bytes[site.begin] != 0xe8 ||
-          !std::ranges::any_of(code.relocs, [&](const Reloc& r) {
-            return r.offset == site.begin + 1 && r.addend == -4 &&
-                   (r.kind == RelocKind::plt32 || r.kind == RelocKind::pc32);
-          }))
-        return std::unexpected("the unwind protected range must be one relocated direct call");
+      if (site.cleanup_only ? protected_call && !cleanup_only : protected_call)
+        return std::unexpected("a handler protects exactly one call, apart from cleanups");
+      if (!direct_call(site) && !(site.cleanup_only && indirect_call(site)))
+        return std::unexpected("the unwind protected range must be one call instruction");
       protected_call = true;
       cleanup_only = site.cleanup_only;
     } else if (site.cleanup_only) {

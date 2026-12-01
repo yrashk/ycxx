@@ -419,6 +419,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `ycxx-gcc16-amd64` image has none of them. Build your own image `FROM` it with
     `apt-get install cmake ninja-build rsync python3`; do not retag the shared one. Learned on
     #390.
+  - Do: keep the tools in your build volume rather than in an image of your own. Another
+    session's `docker image prune` removed a freshly built tools image within minutes on #1929.
+    Download the `.deb`s once into the volume (`apt-get install -d`, copy
+    `/var/cache/apt/archives/*.deb`), then `dpkg -i` them at the start of each
+    `ycxx-gcc16-amd64` run.
   - Do: seed a new volume from a finished session's build volume (mount it `:ro`, `cp -a` its
     `src` and `build` into yours), then rsync your tree over it. Ninja rebuilds only what
     changed. On #1914 that took a few minutes instead of the cold build's 25.
