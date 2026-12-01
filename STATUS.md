@@ -320,6 +320,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   - a feature-test table, including `__cpp_pp_embed`;
   - the target's macros, generated from `ast::Target` and checked against Clang on AArch64
     Darwin and x86-64 Linux (`tests/own/pp/predefined-target*.pp.cpp`, #132);
+  - Linux targets define `_GNU_SOURCE` as `1` in every `-fcompat` mode, as GCC and Clang do for
+    C++, so glibc declares its GNU and C23 names (`strfromd`). [#1914](https://github.com/yrashk/ycxx/issues/1914)
   - x86-64 Linux `-fPIC` defines `__PIC__` and `__pic__` as `2`, and `-fpic` as `1`; the last of
     `-fpic`, `-fPIC` and `-fno-pic` wins. arm64 Darwin always defines both as `2` and accepts the
     same options, as Clang does. The compiler and editor include the mode in the source
