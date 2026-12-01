@@ -897,8 +897,11 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   X87). Constant evaluation compares x87 values, converts them exactly from binary32, binary64
   and integers of up to 64 bits, rounds them to binary32 and binary64, and truncates them to
   integers. `unit.linux_x87` checks exact bits against GCC-compiled code in both call
-  directions. Not yet: x87 arithmetic in constant evaluation, `long double` through an ellipsis
-  and `va_arg`, and classes holding one by value ([#645](https://github.com/yrashk/ycxx/issues/645)).
+  directions ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet: x87 arithmetic in
+  constant evaluation ([#1908](https://github.com/yrashk/ycxx/issues/1908)), `long double`
+  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)),
+  classes holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)) and
+  `__builtin_bit_cast` of one ([#1911](https://github.com/yrashk/ycxx/issues/1911)).
 - Fixed-prototype calls support nonempty naturally aligned flat records with integral, ordinary
   object-pointer or object lvalue-reference fields. A record must be trivial for calls and occupy
   up to 16 bytes with alignment up to eight. The AMD64 INTEGER eightbytes follow from the laid-out

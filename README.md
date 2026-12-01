@@ -419,9 +419,10 @@ division and unary negation work for `float` and `double` at their evaluation wi
 support the six comparisons, conversion to `bool`, conversions to and from every integer type,
 `double` to `float`, and `__builtin_fabs`. [#643](https://github.com/yrashk/ycxx/issues/643)
 x87 `long double` does the same with x87 instructions, and its fixed-prototype arguments and
-results pass as GCC's do. A `long double` through an ellipsis or `va_arg`, a class holding one
-by value, and x87 arithmetic in constant expressions are not supported yet.
-[#645](https://github.com/yrashk/ycxx/issues/645)
+results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet: a
+`long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)),
+a class holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)), and x87
+arithmetic in constant expressions ([#1908](https://github.com/yrashk/ycxx/issues/1908)).
 [Linux scalar floating-point ABI](docs/design/linux-scalar-floating-point.md) ·
 [Linux scalar floating-point operations](docs/design/linux-scalar-floating-point.md#runtime-arithmetic) ·
 [Linux scalar variadic floating-point ABI](docs/design/linux-floating-variadic-calls.md) ·

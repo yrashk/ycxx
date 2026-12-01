@@ -35,7 +35,7 @@ def main():
         finally:
             run([ycxx, 'ctl', 'shutdown'], scope, base)
 
-        # A long double through an ellipsis, a va_arg and a class holding one still diagnose.
+        # A long double through an ellipsis (#1909) and a class holding one (#1910) still diagnose.
         cases = (
             ('extern "C" int printf(const char*, ...);\nint f(long double x) { return printf("%Lf", x); }',
              'x87 long double ellipsis arguments are unsupported'),
