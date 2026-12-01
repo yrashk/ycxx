@@ -542,6 +542,10 @@ A block-scope `constexpr` array of scalars can be initialized from a braced list
 pack expansion, and used in later constant expressions of its function.
 [#1860](https://github.com/yrashk/ycxx/issues/1860)
 
+A block-scope `static constexpr` array, and a `constexpr` character array initialized by a string
+literal, can be used in later constant expressions of its function, including from a lambda.
+[#1901](https://github.com/yrashk/ycxx/issues/1901)
+
 A `constexpr` variable without an initializer is accepted when its class type is
 const-default-constructible, and its value is usable in constant expressions.
 [#1825](https://github.com/yrashk/ycxx/issues/1825)

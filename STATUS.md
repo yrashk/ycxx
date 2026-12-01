@@ -6430,6 +6430,24 @@ the body. A non-generic lambda body uses its own evaluation context.
   specialization, a member class template, or a union template; requests above 16 bytes.
 - Tests: `tests/own/layout/class-head-alignas/class-template*.cpp` (4), and the
   `TEMPLATE_DEPENDENT` and `TEMPLATE_WEAK` cases in `tests/daemon/compatibility.py`.
+## Block-scope static constexpr arrays in constant expressions (#1901, 2026-12-01)
+
+- A block-scope `constexpr` character array initialized by a string literal ([dcl.init.string])
+  now has a constant initializer, automatic or static: `Parser::constant_local` and a static
+  local's `variable_node` take the literal's value (`Evaluator::evaluate_initializer`) instead of
+  `evaluate`, whose `{ return e; }` thunk cannot return an array.
+- A static local read through `global()` (from a lambda in a later initializer) is usable in
+  constant expressions exactly when the parser found it so: constexpr, or const integral or
+  enumeration, and constant-initialized ([expr.const]). Before, `global()` checked that the type
+  was const, which an array type never is, so `static constexpr int a[]` read from a lambda was
+  "not usable"; a `static const` record was wrongly usable from one.
+- This is libycxx's `num_get::accumulate` (`locale_num.hpp`, `static constexpr char __src[]` read
+  by the lambda that builds `__atom_of`). With #1891 and #1892 also fixed, `std::cin >> x` for
+  `int`, `long long`, `unsigned`, `double` and `std::string` compiles, links and runs on macOS
+  arm64 (#776).
+- Not yet: a constexpr record with an array member read in a later constant expression (#1906).
+- Tests: `tests/own/consteval/local-static-constexpr-array` (3, agree with Clang and GCC).
+
 ## Block-scope constexpr arrays of scalars (#1860, 2026-11-30)
 
 - A block-scope `constexpr` array of scalars, of any rank, with a braced initializer has a
