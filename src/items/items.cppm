@@ -117,6 +117,7 @@ struct Item {
   ItemKind kind = ItemKind::declaration;
   u32 begin = 0;  // the item's tokens in the region: [begin, end)
   u32 end = 0;
+  u32 gnu_extension_tokens = 0;  // leading declaration markers included in [begin, end)
   // A function's body ([dcl.fct.def.general] function-body: a ctor-initializer and compound
   // statement, a function-try-block, `= default;` or `= delete…;`), or a consteval block's
   // compound statement: [body_begin, body_end). Empty when body_begin == body_end.
@@ -149,6 +150,7 @@ struct Item {
   Fp128 body;         // the body's tokens; zero without a body
   bool operator==(const Item&) const = default;
 
+  u32 declaration_begin() const { return begin + gnu_extension_tokens; }
   bool has_body() const { return body_end > body_begin; }
   // The number of tokens in the declaration part (ast.md §3.1): everything but the body.
   u32 decl_length() const { return end - begin - (body_end - body_begin); }
@@ -236,8 +238,8 @@ private:
   }
 
   // After the group opening at `j`. When a close is required, return `none` on a mismatch
-  // or at eof.
-  u32 match(u32 j, bool require_close = false) const {
+  // or at eof. A lookahead for a simple braced initializer also stops at a nested brace or semicolon.
+  u32 match(u32 j, bool require_close = false, bool stop_at_nested_brace_or_semi = false) const {
     Tk open = kind(j);
     if (!require_close && open == Tk::l_square && kind(j + 1) == Tk::l_square)
       if (auto end = standard_attribute_end(r_, j, u32(r_.tokens.size()))) return *end;
@@ -245,6 +247,7 @@ private:
     std::vector<Tk> stack{close};
     for (++j; kind(j) != Tk::eof; ++j) {
       Tk k = kind(j);
+      if (stop_at_nested_brace_or_semi && (k == Tk::l_brace || k == Tk::semi)) return none;
       if (!require_close && k == Tk::l_square && kind(j + 1) == Tk::l_square)
         if (auto end = standard_attribute_end(r_, j, u32(r_.tokens.size()))) {
           j = *end - 1;
@@ -285,6 +288,23 @@ private:
       }
     }
     return require_close ? none : j;
+  }
+
+  // A complete base cannot end in either of these prefixes before its class body.
+  // Recognize a direct braced conversion at the start of a template argument list.
+  u32 braced_base_argument_end(u32 open) const {
+    if (open < 3) return none;
+    const Tk type = kind(open - 1);
+    const bool direct = (type == Tk::kw_int || type == Tk::identifier) &&
+                        kind(open - 2) == Tk::less && kind(open - 3) == Tk::identifier;
+    const bool qualified = type == Tk::identifier && open >= 6 && kind(open - 2) == Tk::coloncolon &&
+                           kind(open - 3) == Tk::identifier && kind(open - 4) == Tk::kw_typename &&
+                           kind(open - 5) == Tk::less && kind(open - 6) == Tk::identifier;
+    if (!direct && !qualified) return none;
+    // Stopping at the next opening brace keeps successive lookaheads disjoint.
+    const u32 end = match(open, /*require_close=*/true, /*stop_at_nested_brace_or_semi=*/true);
+    const Tk next = kind(end);
+    return next == Tk::greater || next == Tk::greatergreater ? end : none;
   }
 
   u32 item(u32 parent, const std::string& scope, u32& unnamed_types);
@@ -428,6 +448,9 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
   u32 k = add(parent, scope);
   u32 j = i_;
   at(k).begin = j;
+  // GNU `__extension__` before a declaration or member-declaration (docs/EXTENSIONS.md).
+  while (kind(j) == Tk::kw___extension__) ++j;
+  at(k).gnu_extension_tokens = j - i_;
   if (kind(j) == Tk::semi) {
     at(k).kind = ItemKind::empty;
     at(k).end = i_ = j + 1;
@@ -592,6 +615,7 @@ bool begins_declaration_only(Tk t) {
   switch (t) {
   case Tk::kw_struct: case Tk::kw_class: case Tk::kw_union: case Tk::kw_enum: case Tk::kw_namespace:
   case Tk::kw_template: case Tk::kw_using: case Tk::kw_static_assert: case Tk::kw_export:
+  case Tk::kw___extension__:
     return true;
   default: return false;
   }
@@ -667,7 +691,7 @@ void Splitter::general(u32 k, u32& unnamed_types) {
           prev != Tk::kw_static_assert && prev != Tk::kw_asm && prev != Tk::kw_requires && !decay_copy &&
           !(prev == Tk::kw_operator) &&
           // a GNU attribute or asm label, or a type-transforming built-in (docs/EXTENSIONS.md)
-          !(j > at(k).begin && (is_name(j - 1, "__attribute__") || is_name(j - 1, "__asm") || is_name(j - 1, "__asm__") ||
+          !(j > at(k).begin && (is_name(j - 1, "__attribute__") ||
                                 transform_trait(j - 1)))) {
         params = true;
       }
@@ -790,6 +814,12 @@ void Splitter::general(u32 k, u32& unnamed_types) {
         j = match(j);
         continue;
       }
+      if (base_clause && kind(class_key) != Tk::kw_enum) {
+        if (const u32 end = braced_base_argument_end(j); end != none) {
+          j = end;
+          continue;
+        }
+      }
       if (class_key != none && (base_clause || (!params && is_class_head(class_key, j)))) {
         // A class or enum body; declarators may follow it.
         bool is_enum = kind(class_key) == Tk::kw_enum;
@@ -903,17 +933,17 @@ private:
     it.names.push_back({std::move(n), at - it.begin, static_cast<u32>(it.names.size()), flags});
   }
 
-  // The first token after attributes, `export`, `extern "C"` and template-heads.
   // A GNU attribute or asm label, `__attribute__((…))` or `__asm(…)`, which no name is in
   // (docs/EXTENSIONS.md).
   bool gnu_extension(u32 n) const {
     return kind(n + 1) == Tk::l_paren &&
-           (kind(n) == Tk::kw_asm || is_name(n, "__attribute__") || is_name(n, "__asm") || is_name(n, "__asm__"));
+           (kind(n) == Tk::kw_asm || is_name(n, "__attribute__"));
   }
 
+  // The first token after the declaration marker, attributes, linkage and template-heads.
   u32 start_of(u32 k) const {
     const Item& it = out_.items[k];
-    u32 j = it.begin;
+    u32 j = it.declaration_begin();
     for (;;) {
       Tk t = kind(j);
       if (t == Tk::l_square && kind(j + 1) == Tk::l_square) j = match(j);
@@ -935,7 +965,7 @@ private:
   // first in the enclosing namespace.
   void namespace_names(u32 k) {
     Item& it = out_.items[k];
-    for (u32 n = it.begin; n < it.brace_begin; ++n) {
+    for (u32 n = it.declaration_begin(); n < it.brace_begin; ++n) {
       // Past attributes: `[[…]]`, and GNU `__attribute__((…))` (docs/EXTENSIONS.md).
       if (kind(n) == Tk::l_square || (kind(n) == Tk::identifier && kind(n + 1) == Tk::l_paren)) {
         n = match(kind(n) == Tk::l_square ? n : n + 1) - 1;  // the loop steps past the closer

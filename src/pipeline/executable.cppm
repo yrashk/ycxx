@@ -17,8 +17,10 @@ import std;
 import ycxx.ast;
 import ycxx.engine;
 import ycxx.hash;
+import ycxx.obj.elf;
 export import ycxx.link;
 export import ycxx.link.elf;
+export import ycxx.link.elf.hosted;
 import :back;
 import :policies;
 import :policy_objects;
@@ -69,6 +71,20 @@ struct ArchiveLinkInputs {
   std::vector<std::string> undefined = {};  // names referenced from the start (Darwin only)
 };
 
+// A hosted x86-64 Linux link (#390): every operand in link order. A source operand names the
+// translation unit at `index` in `tus`; any other operand is the snapshot at `index` in `files`
+// (the target CRT objects, archives, shared objects and the C++ runtime around the user's
+// operands, with linker scripts already expanded).
+struct HostedLinuxOperand {
+  bool source = false;
+  std::size_t index = 0;
+};
+struct HostedLinuxInputs {
+  std::vector<HostedLinuxOperand> operands;
+  std::vector<link::elf::hosted::input> files;
+  link::elf::hosted::options options;
+};
+
 // Ordinarily, translation units precede disk objects. Archive links carry a positional manifest
 // of all operands and the archive snapshots. Linux dynamic links carry their target interpreter
 // and ordered shared inputs. `identifier` names the Mach-O code signature. A shared SONAME
@@ -85,10 +101,11 @@ struct ProgramInputs {
   OptimizationMode optimization = OptimizationMode::none;
   std::optional<std::string> dylib_install_name = std::nullopt;
   std::vector<DarwinDylibInput> darwin_dylibs = {};
+  std::optional<HostedLinuxInputs> hosted_linux = std::nullopt;
 };
 
 EffectVerification effect_link_verification(const ProgramInputs& in) {
-  if (in.dynamic || in.shared_soname || in.dylib_install_name || !in.darwin_dylibs.empty())
+  if (in.dynamic || in.shared_soname || in.dylib_install_name || !in.darwin_dylibs.empty() || in.hosted_linux)
     return EffectVerification::unavailable;
   if (const auto& archive = in.archive_link;
       archive && (archive->target != obj::target::aarch64_macos ||
@@ -443,6 +460,29 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
         out.errors.push_back(std::format("{}: {}", object.name, *error));
     }
     if (!out.errors.empty()) co_return out;
+  }
+  if (const auto& hosted = in.hosted_linux) {
+    // ycxx's own objects enter the hosted linker as relocatable ELF, like every other operand.
+    std::vector<link::elf::hosted::input> inputs;
+    inputs.reserve(hosted->operands.size());
+    for (const auto [source, index] : hosted->operands) {
+      if (!source) {
+        inputs.push_back(hosted->files[index]);
+        continue;
+      }
+      const obj::object& object = *tus[index].get().object;
+      auto file = obj::elf::write_object(object);
+      if (!file) {
+        out.errors.push_back(std::format("{}: {}", object.name, file.error()));
+        co_return out;
+      }
+      inputs.push_back({link::elf::hosted::input_kind::object,
+                        obj::archive::input(object.name, std::string(file->begin(), file->end()))});
+    }
+    auto image = link::elf::hosted::link(inputs, hosted->options);
+    if (image) out.image = std::move(*image);
+    else out.errors.push_back(std::move(image.error()));
+    co_return out;
   }
   std::vector<obj::object> objects;
   if (const auto& archive_link = in.archive_link) {

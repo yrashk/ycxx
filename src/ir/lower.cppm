@@ -122,7 +122,9 @@ export struct LowerConfig {
   std::uint32_t float_arg_registers = 8;
   // Use the System V AMD64 integer aggregate classification and argument placement.
   bool sysv_amd64 = false;
-  // Whether native atomics access naturally aligned 4-byte and 8-byte integers.
+  // Whether native atomics access naturally aligned 1-, 2-, 4- and 8-byte integers.
+  bool atomic8 = false;
+  bool atomic16 = false;
   bool atomic32 = false;
   bool atomic64 = false;
   bool darwin_passes_empty_argument = false;
@@ -968,11 +970,14 @@ class Lowering {
         }
         T word = T::i32;
         if (op == Op2::fence) {
-          if (!config_.atomic32 && !config_.atomic64) return fail("native atomics are not supported on this target");
+          if (!config_.atomic8 && !config_.atomic16 && !config_.atomic32 && !config_.atomic64)
+            return fail("native atomics are not supported on this target");
         } else {
           const QualType access{std::uint32_t(imms[0])};
           auto value_type = type_of(access);
-          const bool native = value_type && ((*value_type == T::i32 && config_.atomic32) ||
+          const bool native = value_type && ((*value_type == T::i8 && config_.atomic8) ||
+                                             (*value_type == T::i16 && config_.atomic16) ||
+                                             (*value_type == T::i32 && config_.atomic32) ||
                                              (*value_type == T::i64 && config_.atomic64));
           if (!native || layout(access).align < l2::bytes(*value_type))
             return fail("native atomics require a naturally aligned integer access of a width this target supports");

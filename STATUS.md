@@ -26,6 +26,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   - CMake builds `build/bin/ycxx` with GCC 16.2 against libycxx's `import std;`.
   - The preprocessor policy is enforced by `tools/check-policy`.
   - CI runs PR, `main` and nightly tiers on Linux x86_64 and macOS arm64.
+  - On macOS, the static libycxx build of `ycxx` exports only `main` and the allocation table.
+    As a result, dyld does no per-launch weak-symbol binding (#1729).
   - `ycxx --version` works. The fronts (`daemon`, `cxx`, `lsp`, `ctl`) are stubs that exit 2.
 - The bootstrap smoke test (`tests/bootstrap`) passes for modules, reflection, contracts,
   coroutines, `std::execution` and the other C++26 features ycxx relies on.
@@ -828,7 +830,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   layout and code generation. The in-process driver and daemon use the same request parser.
   It defaults to Linux on x86-64 Linux builds and to `arm64-apple-darwin` on arm64 Darwin builds.
   An explicit `--target` overrides the default. Builds with other configurations require one.
-  A native Linux executable link requires `-nostdlib`. [#651](https://github.com/yrashk/ycxx/issues/651)
+  Without `-nostdlib`, a Linux executable link is hosted (#390, below). [#651](https://github.com/yrashk/ycxx/issues/651)
 - The scalar System V AMD64 backend in `src/target/x86_64/` supports `bool` and 8-, 16-, 32- and 64-bit
   integer and enum parameters and results, plus pointers, references and void results. It handles
   direct and indirect calls, stack arguments and RIP-relative data references within a unit.
@@ -855,9 +857,10 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   [#196](https://github.com/yrashk/ycxx/issues/196)
 - Naturally aligned GNU atomics on integers and enumerations use stateful L1 and L2 nodes
   for loads, stores, exchange, compare-exchange, additive and bitwise updates, and
-  thread fences: 4-byte words on Linux x86-64, 4- and 8-byte words on arm64 Darwin, where the
-  AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order
-  (`tests/own/builtins/gnu-atomics-*.run.cpp`). Both targets define the six GNU order macros and
+  thread fences, on 1-, 2-, 4- and 8-byte objects on both targets. The x86-64 back end uses
+  plain loads and stores, XCHG, LOCK XADD, and LOCK CMPXCHG (a retry loop for AND, OR and XOR);
+  the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order
+  (`tests/own/builtins/gnu-atomics-*.run.cpp`, run on Linux by `unit.linux_gnu_atomics`). Both targets define the six GNU order macros and
   support the null alignment lock-free query for size 3 and the native widths. See
   [Extensions](docs/EXTENSIONS.md#gnu-atomics).
   [#1293](https://github.com/yrashk/ycxx/issues/1293) · [#328](https://github.com/yrashk/ycxx/issues/328)
@@ -889,10 +892,12 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   Binary64 to binary32 rounds under MXCSR, and `fabs` clears the sign bit. `unit.linux_scalar_sse`
   compares exact bits with a host compiler's conversions at `-O0` and `-O2` under all four
   rounding directions. [#643](https://github.com/yrashk/ycxx/issues/643)
-- Fixed-prototype calls support nonempty naturally aligned flat records with integral, ordinary
-  object-pointer or object lvalue-reference fields. A record must be trivial for calls and occupy
-  up to 16 bytes with alignment up to eight. The AMD64 INTEGER eightbytes follow from the laid-out
-  fields. If an entire argument cannot
+- Fixed-prototype calls support nonempty naturally aligned flat records with integral, enum,
+  ordinary object-pointer or object lvalue-reference fields. Enum fields use their known
+  underlying integer layout ([dcl.enum]/8). Unapplied enum layout annotations prevent this
+  classification ([#1682](https://github.com/yrashk/ycxx/issues/1682)). A record must be trivial
+  for calls and occupy up to 16 bytes with alignment up to eight. The AMD64 INTEGER eightbytes
+  follow from the laid-out fields. If an entire argument cannot
   fit in the remaining registers, it goes by value on the stack and later arguments can use
   the remaining registers. One- and two-eightbyte results use RAX and RDX. The mixed-object
   tests exercise both directions and check by-value object identity. Source packing and
@@ -1093,6 +1098,18 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   path and ordered shared inputs, including provider content fingerprints, enter the `Link`
   query. Target CRT selection, versioned imports, provider dependencies and library discovery
   remain part of [#390](https://github.com/yrashk/ycxx/issues/390).
+- Hosted Linux x86-64 executables (#390): without `-nostdlib`, a ycxx built on x86-64 Linux links
+  glibc's `crt1.o`/`crti.o`, the operands, libycxx's archives (not with `-nostdlib++`), `libm.so`,
+  libgcc's `libgcc_eh.a` and `libgcc.a`, `libc.so` and `crtn.o`, as the compiler that built ycxx
+  finds them. The driver expands glibc's `GROUP`/`AS_NEEDED` linker scripts. A separate linker,
+  `ycxx.link.elf.hosted`, reads GCC-built relocatable ELF, archives and versioned shared objects. It
+  writes a fixed-address `ET_EXEC` with `PT_INTERP`, eagerly bound PLT/GOT imports, version needs,
+  copy relocations for imported data, local-exec TLS (relaxing local- and general-dynamic
+  sequences), COMDAT selection, `.eh_frame` filtering and a searchable `.eh_frame_hdr`.
+  glibc runs initializers and exit. `unit.linux_hosted` covers C library calls, `atexit`, a copy
+  relocation, `new`/`delete`, a guarded static, an exception unwound by libgcc, archives and
+  `-nostdlib++`. Standard library headers on Linux wait on #1905.
+  [Design](docs/design/linux-hosted-link.md) · [#390](https://github.com/yrashk/ycxx/issues/390)
 - On Linux x86-64, `-shared -nostdlib` produces a leaf `ET_DYN` with a SONAME, SysV dynamic hash,
   and mapped dynamic symbols. The loader uses the program headers, and native and system linkers
   can consume the library. Only strong, default-visible functions are exported. References to
@@ -3432,8 +3449,13 @@ objects of narrow character type, and elements of arrays of them, as `unsigned c
 interpreter's access, lifetime and initialization checks (`Machine::bytes_at`, `read_byte`); any
 other object is `Reason::byte_type`. In spec mode, `memchr` reads in order up to the match and
 `memcmp` checks that both objects hold all `n` bytes before reading up to the first difference.
-GCC mode reads the full range for both, and Clang mode checks bytes as read. The `memchr-*`
-fixtures mark the oracle disagreements, and the compatibility test exercises the selected modes.
+GCC mode reads the full range for both, and Clang mode checks bytes as read. A direct GCC-mode
+`memcmp` in a constant-expression entry checks the row bounds when a written array-row decay
+and a loaded pointer resolve to the first element of an initialized two-dimensional global array
+of narrow characters
+([#1484](https://github.com/yrashk/ycxx/issues/1484)). Identical-pointer folds retain their existing
+behavior. The `memchr-*` fixtures mark the oracle disagreements, and the compatibility test
+exercises the selected modes.
 
 ## Pack expansions in builtin arguments (#1099)
 
@@ -3919,6 +3941,22 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   configured from `compile_commands.json`. Required `#warning` diagnostics, the system-header
   warning rules and errors are unaffected. Direct invocations still reject unsupported
   warning controls. [#1014](https://github.com/yrashk/ycxx/issues/1014)
+
+## GNU declaration marker and alternate keywords in glibc headers (#791, #1904)
+
+- A leading `__extension__`, possibly repeated, is accepted at a declaration or
+  member-declaration boundary in all compatibility modes: `typedef struct`, `extern` functions,
+  declarations in C-linkage blocks, and struct and union members, as glibc's `<stdlib.h>`,
+  `<wchar.h>`, `<strings.h>` and `bits/pthreadtypes.h` write them. The item splitter and parser
+  use the declaration after the marker for lookup, scope and C linkage. The source token remains
+  in the item and its identity (`Item::declaration_begin`).
+- A marker within a declaration or expression is diagnosed. Its expression-operand form is not
+  supported yet (#1913).
+- The lexer reads the GNU alternate spellings `__inline`, `__inline__`, `__const`, `__const__`,
+  `__volatile`, `__volatile__`, `__signed`, `__signed__`, `__asm` and `__asm__` as the keywords
+  they name (`lex::keyword`). See `docs/EXTENSIONS.md`.
+- `'x' is not supported yet` names an identifier rather than printing `''`
+  (`Parser::unsupported`, `Diag::not_supported_name`).
 
 ## GNU pointer qualifiers in glibc declarations (#384)
 
@@ -4712,6 +4750,9 @@ What the process allocates, attributed to the engine's cells, in the trace and t
   are expressions, while `int(&)[3]`, `U(int)` and `int(*(int))` stay types (#1190, #810).
   `bool(S{})` with a conversion function parses, but conversion functions are #339. `R(A...)` with
   a type parameter `R` is #1186.
+- **Braced conversions in class-template bases:** `Base<int{4}>`, `Base<T{4}>`, and
+  `Base<typename T::type{4}>` keep their argument braces inside the template-id
+  in a class-template base clause ([expr.type.conv], [class.derived.general], #1454).
 - **Layout** (`ast::record_layout`, Itanium C++ ABI §2.4):
   - bases first, in declaration order; an empty base at offset 0 unless another subobject of its
     type is there;
@@ -5152,8 +5193,9 @@ static argument tracked in #1301 and #209.
   `template_` argument whose type is `TDepName`'s `template_name` form. Substitution applies Q's
   member alias template once Q is a class (`Templates::member_template_of`); a template template
   parameter bound to `Q::template M` gives `typename Q::template M<args>`.
-  GCC mode accepts the omitted keyword in a terminal member template-id of an explicit
-  `typename` type.
+  Spec and GCC modes allow an omitted `template` in the terminal member template-id of a
+  `typename` type ([temp.names], [temp.res.general]). Clang mode requires it in the tested
+  dependent spelling. [#1466](https://github.com/yrashk/ycxx/issues/1466)
 - **Mangling:** `N <qualifier> <name> I…E E`, the template prefix a candidate, as Clang and GCC;
   `Q::template M` as a template argument follows the selected compatibility mode (DECISIONS §1.7).
 - Access is checked where one is named; it hides a base's member of its name, and an earlier

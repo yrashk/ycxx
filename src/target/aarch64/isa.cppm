@@ -180,7 +180,7 @@ export enum class Form : std::uint16_t {
   LDSET [[=f(0x38203000, Size::mem, {U(rm), D(), U(rn), I(ar)})]],
   SWP [[=f(0x38208000, Size::mem, {U(rm), D(), U(rn), I(ar)})]],
   // Compare and swap (FEAT_LSE; C6.2: CAS): Rs holds the expected value and receives the value
-  // observed in memory, which Rt replaces when they are equal. Only 32- and 64-bit accesses.
+  // observed in memory, which Rt replaces when they are equal. By access size.
   CAS [[=f(0x08A07C00, Size::mem, {U(rm), U(rd), U(rn), I(lo0)})]],
   // Data memory barrier, inner shareable (C6.2: DMB): option 11 orders all accesses (ISH), 9
   // loads before later accesses (ISHLD).

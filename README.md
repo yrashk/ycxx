@@ -276,6 +276,10 @@ A template argument is a type-id only when it parses as one. Functional casts su
 are constant expressions, while `F<int(int)>`, `F<U (&)[3]>` and `F<typename T::type(T)>` stay
 types. [#1190](https://github.com/yrashk/ycxx/issues/1190) · [#810](https://github.com/yrashk/ycxx/issues/810)
 
+A class template's base can use a braced conversion in a template argument, including
+`Base<int{4}>` and `Base<typename T::type{4}>`.
+[#1454](https://github.com/yrashk/ycxx/issues/1454)
+
 Fixed reference and single-pointer arguments can deduce through a unique most-derived
 base that matches a named class-template parameter.
 [#1144](https://github.com/yrashk/ycxx/issues/1144)
@@ -332,6 +336,12 @@ build/bin/ycxx cxx -c example.cpp
 build/bin/ycxx cxx -nostdlib example.o -o example
 ./example
 ```
+
+Without `-nostdlib`, a ycxx built on x86-64 Linux links a hosted executable against glibc and
+libycxx's runtime, so `build/bin/ycxx cxx example.cpp -o example` works there too. The C
+library, `new`, guarded statics and exceptions work at run time. The standard library
+headers do not compile on Linux yet. [#1905](https://github.com/yrashk/ycxx/issues/1905)
+[#390](https://github.com/yrashk/ycxx/issues/390)
 
 `-ffreestanding` defines `__STDC_HOSTED__` as `0` for runtime and library builds. Objects may omit
 an entry point. On x86-64 Linux, `-nostdlib` selects the existing executable startup convention
@@ -868,6 +878,10 @@ written default member initializer are value-initialized.
 - parenthesized direct initialization from functional conversions such as `S b(S(1));` and
   `Holder h(Tag(n), 2);`, including an additive expression inside a grouped operand as in
   `Holder h(Tag(n), Tag(n + 1));`. [#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813)
+- the leading GNU `__extension__` marker on declarations and class members, as glibc writes it
+  on `typedef struct`, `extern` functions, members and C-linkage blocks, and the GNU alternate
+  keyword spellings `__inline`, `__inline__`, `__const`, `__volatile__`, `__signed__`, `__asm__`
+  and their siblings. [#791](https://github.com/yrashk/ycxx/issues/791) · [#1904](https://github.com/yrashk/ycxx/issues/1904)
 - `[[…]]` attributes, the GNU attributes and `asm` labels the macOS SDK's headers use, the
   GNU pointer qualifiers glibc uses, and the type-trait built-ins libycxx's headers use
   (`__is_same`, `__remove_cv`, …), and the 128-bit integer types `__int128` and
@@ -1132,8 +1146,9 @@ written default member initializer are value-initialized.
   function argument. [#327](https://github.com/yrashk/ycxx/issues/327)
   The GNU `__atomic_*` built-ins libycxx's streams and locales use (loads, stores, exchange,
   compare-exchange, add, subtract, AND, OR, XOR and fences, with the `__ATOMIC_*` orders) work
-  on naturally aligned 4- and 8-byte integers and enumerations, as LSE atomics.
-  [#328](https://github.com/yrashk/ycxx/issues/328)
+  on naturally aligned 1-, 2-, 4- and 8-byte integers and enumerations, as LSE atomics on arm64
+  macOS and locked instructions on Linux x86-64.
+  [#328](https://github.com/yrashk/ycxx/issues/328) [#1293](https://github.com/yrashk/ycxx/issues/1293)
 - `extern "C"` functions from libSystem, including `printf` with integers, characters,
   floating values, pointers and strings as arguments, and the SDK `<math.h>`'s built-ins
   (`__builtin_fabs`, `__builtin_inf`, `__builtin_huge_val`, `__builtin_nan`).
