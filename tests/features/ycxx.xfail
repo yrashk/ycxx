@@ -355,10 +355,6 @@ own/local-classes/enclosing-types.run.cpp 'enum' is not supported yet: block-sco
 own/local-classes/implicit-copy.run.cpp defaulted copy assignment of 'Box' is unsupported for this operation (#360)
 own/local-classes/nested-class.run.cpp expected a type specifier: a member class defined in the block (#1443)
 own/local-classes/virtual-functions.run.cpp 'virtual' is not supported yet: local dynamic classes (#1155)
-own/floating/const-compare.accept.cpp@linux-x86_64 x87 long double literals are unsupported #645
 own/floating/conv-arith-types.accept.cpp@linux-x86_64 x87 long double literals are unsupported #645
-own/floating/conv-double-float.accept.cpp@linux-x86_64 x87 long double literals are unsupported #645
 own/floating/conv-narrowing-ok.accept.cpp@linux-x86_64 x87 long double initialization is unsupported #645
-own/floating/conv-static-cast.accept.cpp@linux-x86_64 x87 long double literals are unsupported #645
-own/floating/lit-digit-separators.accept.cpp@linux-x86_64 x87 long double literals are unsupported #645
 own/templates/c2-distinct-types.reject.cpp a namespace-scope reference bound to a variable is not a constant initializer yet, for any class (#367)

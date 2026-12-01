@@ -2305,7 +2305,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
       diag(operand.begin, Diag::builtin_fp_classify_operand, operand.type());
       return invalid;
     }
-    if (!ast::computes(ast::float_format(ins(), w_->target, type))) {
+    if (!ast::native_values(ast::float_format(ins(), w_->target, type))) {
       diag(begin, Diag::extended_float_not_supported);
       return invalid;
     }
@@ -2355,7 +2355,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
   if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return {NodeId::none, begin, end};
   Builtin kind = b.type == 'f' ? Builtin::float_ : b.type == 'l' ? Builtin::long_double : Builtin::double_;
   QualType t = builtin(kind);
-  if (!ast::computes(w_->target[kind].format)) {
+  if (!ast::native_values(w_->target[kind].format)) {
     if (b.function == fabs) {
       const Ex& arg = args.front();
       if (!types().is_dependent(arg.type()) && !ics(arg, t).viable) {
@@ -2413,7 +2413,11 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
         diag(args[0].begin, Diag::builtin_nan_string);
         return {NodeId::none, begin, end};
       }
-      bool single = ast::float_format(ins(), w_->target, t) == ast::FloatFormat::binary32;
+      const ast::FloatFormat format = ast::float_format(ins(), w_->target, t);
+      if (format == ast::FloatFormat::x87_extended)  // the integer and quiet bits, then the payload
+        return literal(t, ast::float_value(ins(), w_->target, t, ast::Bits128{0xc000000000000000u | (*payload & 0x3fffffffffffffffu), 0x7fff}),
+                       ValueCategory::prvalue, begin, end);
+      bool single = format == ast::FloatFormat::binary32;
       u64 bits = single ? 0x7fc00000u | (*payload & 0x3fffffu) : 0x7ff8000000000000u | (*payload & 0x7ffffffffffffu);
       return literal(t, ast::float_value(ins(), w_->target, t, ast::Bits128{bits, 0}), ValueCategory::prvalue, begin, end);
     }

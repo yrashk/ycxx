@@ -935,7 +935,7 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     // std::nullptr_t's object holds a null pointer ([basic.fundamental]/16).
     if (*b == ast::Builtin::nullptr_t) return {pointer, l.size, l.align, false, ast::builtin(in, ast::Builtin::void_)};
     if (ast::is_integral(*b)) return {integer, l.size, l.align, ast::is_signed(target, *b), {}};
-    if (ast::is_floating(*b) && ast::computes(l.format)) return {floating, l.size, l.align, false, {}};
+    if (ast::is_floating(*b) && ast::native_values(l.format)) return {floating, l.size, l.align, false, {}};
     return {other, l.size, l.align, false, {}};
   }
   if (in.types.is<ast::TPointer>(c))
@@ -1241,7 +1241,10 @@ ConstLayout LayoutConstant::run(engine::SyncCtx&, Key key) {
     const ast::Bits128 v = in.values.get<ast::VInt>(c).bits;
     return {std::int64_t(v.lo), std::int64_t(v.hi), {}, {}};
   }
-  if (in.values.is<ast::VFloat>(c)) return {std::int64_t(in.values.get<ast::VFloat>(c).bits.lo), 0, {}, {}};
+  if (in.values.is<ast::VFloat>(c)) {  // an x87 value's sign and exponent are its high bits
+    const ast::Bits128 v = in.values.get<ast::VFloat>(c).bits;
+    return {std::int64_t(v.lo), std::int64_t(v.hi), {}, {}};
+  }
   return {};  // a null pointer, or not a constant `lower` reads: `lower` reports what it cannot use
 }
 
@@ -1612,8 +1615,9 @@ std::string_view linux_signature_error(const ast::Interners& in, const QueryLayo
   const bool allow_aggregates = !f.variadic;
   auto error_for = [&](QualType value, bool result) -> std::string_view {
     auto builtin = ast::builtin_of(in, value);
-    if (builtin == ast::Builtin::long_double) return "x87 long double parameters and results are unsupported";
-    if (builtin == ast::Builtin::float_ || builtin == ast::Builtin::double_) return {};
+    // An x87 long double passes in memory and returns in ST0 (AMD64 psABI §3.2.3, X87 class).
+    if (builtin == ast::Builtin::float_ || builtin == ast::Builtin::double_ || builtin == ast::Builtin::long_double)
+      return {};
     auto l = layout.type(value);
     if (l.unusable_class_alignment) return "a class whose requested alignment has no usable object layout";
     if (l.copy_abi_unknown)
@@ -2201,10 +2205,10 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
     else if (v.bits != 0) return std::unexpected("a pointer initialized with an integer other than zero");
     return {};
   }
-  if (l.kind == ir::TypeKind::floating) {  // its encoding
+  if (l.kind == ir::TypeKind::floating) {  // its encoding; an x87 value's sign and exponent follow its significand
     if (!in.values.is<ast::VFloat>(init)) return std::unexpected("a floating variable's initializer is not floating");
-    std::uint64_t v = in.values.get<ast::VFloat>(init).bits.lo;
-    for (std::uint64_t i = 0; i < l.size; ++i) out.bytes[offset + i] = std::uint8_t(v >> (8 * i));
+    const ast::Bits128 v = in.values.get<ast::VFloat>(init).bits;
+    for (std::uint64_t i = 0; i < l.size; ++i) out.bytes[offset + i] = std::uint8_t((i < 8 ? v.lo : v.hi) >> (8 * (i % 8)));
     return {};
   }
   if (l.kind == ir::TypeKind::integer || l.kind == ir::TypeKind::boolean) {

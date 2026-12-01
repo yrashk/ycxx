@@ -4719,7 +4719,7 @@ int missing_open = __has_builtin 0;
                               for env in (world.cold, world.daemon))
                 assert cold == warm == (0, b'', b''), (mode, target, unit, alias, cold, warm)
             expected_atomic = 1
-            expected_fabsl = 0 if target == LINUX else 1
+            expected_fabsl = 1  # x87 long double has native values on Linux (#645)
             for flag in ('-fsyntax-only', '-E'):
                 command = [*options, f'-DEXPECTED_ATOMIC={expected_atomic}',
                            f'-DEXPECTED_FABSL={expected_fabsl}', flag, 'has-builtin-target.cpp']
