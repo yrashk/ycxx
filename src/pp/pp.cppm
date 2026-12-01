@@ -21,6 +21,7 @@ export module ycxx.pp;
 
 import std;
 import ycxx.engine;
+import ycxx.proposals;
 export import ycxx.lex;
 export import :spell;
 export import :files;
@@ -182,6 +183,7 @@ void serialize_into(engine::Sink& out, const Source& s) {
   if (s.config.pic == 1) modes |= small_pic_bit;
   if (s.config.host_overlay) modes |= host_overlay_bit;
   engine::serialize(out, modes);
+  engine::serialize(out, static_cast<std::uint64_t>(s.config.proposals.bits));
   if (s.config.host_overlay) {
     const auto& files = s.config.host_overlay->files();
     engine::serialize(out, static_cast<std::uint64_t>(files.size()));
@@ -218,6 +220,7 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
   s.config.rtti_enabled = (modes & no_rtti_bit) == 0;
   s.config.pic = (modes & pic_bit) != 0 ? 2 : (modes & small_pic_bit) != 0 ? 1 : 0;
   s.config.compatibility = static_cast<ast::Compatibility>(compatibility);
+  s.config.proposals.bits = static_cast<std::uint32_t>(engine::deserialize<std::uint64_t>(in));
   if (modes & host_overlay_bit) {
     HostOverlay::Files files;
     const auto count = in.length();
@@ -575,6 +578,13 @@ std::expected<bool, std::string> take_option(std::span<const std::string_view> a
     return true;
   }
   if (a == "-fcompat") return std::unexpected("'-fcompat' requires '=spec', '=gcc', or '=clang'");
+  constexpr std::string_view proposal = "-fproposal=";
+  if (a.starts_with(proposal)) {
+    auto set = proposals::parse_list(a.substr(proposal.size()), cfg.proposals);
+    if (!set) return std::unexpected(set.error());
+    cfg.proposals = *set;
+    return true;
+  }
   if (a == "-nostdinc") {
     cfg.nostdinc = true;
     return true;
