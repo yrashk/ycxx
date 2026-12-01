@@ -21,14 +21,14 @@ executable passes its self-check.
 
 ## Status
 
-**Pre-0.1** (as of 2026-11-29). ycxx compiles a substantial subset of C++ (C-like code, classes,
+**Pre-0.1** (as of 2026-12-01). ycxx compiles a substantial subset of C++ (C-like code, classes,
 templates and constant evaluation) on macOS arm64, from source to a signed, running executable,
 with no external compiler, assembler or linker. It also builds static executables from a
 freestanding C++ subset for x86-64 Linux. On macOS arm64, `<iostream>` hello
-(`std::cout << "hello " << 42 << '\n'`) compiles, links with libycxx and runs. Most of the
-standard library is still out of reach, input streams included
-([#1891](https://github.com/yrashk/ycxx/issues/1891),
-[#1892](https://github.com/yrashk/ycxx/issues/1892)); the gaps are mapped in
+(`std::cout << "hello " << 42 << '
+'`) compiles, links with libycxx and runs, and an output stream
+tests as bool (`if (std::cout << x)`). Most of the standard library is still out of reach, input
+streams included ([#1901](https://github.com/yrashk/ycxx/issues/1901)); the gaps are mapped in
 [#776](https://github.com/yrashk/ycxx/issues/776). The plan is in
 [DECISIONS.md](DECISIONS.md), the details of the code in [STATUS.md](STATUS.md), and the work in
 [GitHub issues](https://github.com/yrashk/ycxx/issues) and the
@@ -590,11 +590,14 @@ templates accept bare `explicit`; conditions, `!`, `&&`, `||`, `?:` and `static_
 Copy-initialization (`B b = a;`, `int i = s;`, a call argument) calls the source class's
 non-explicit conversion functions and conversion function templates, including constrained
 and `&`/`&&`-qualified member templates of class templates, deducing the template's arguments
-from the target. Conversion functions inherited from a base class, references bound directly to
-a conversion function's result and explicit conversion function templates are not supported yet.
+from the target. Conversion functions inherited from a base class, virtual bases included, are
+candidates too, so a stream tests as bool through `basic_ios`'s `explicit operator bool`
+(`if (os << x)`, `!os`; input streams still need [#1892](https://github.com/yrashk/ycxx/issues/1892)).
+References bound directly to a conversion function's result and explicit conversion function
+templates are not supported yet.
 [#339](https://github.com/yrashk/ycxx/issues/339) [#1468](https://github.com/yrashk/ycxx/issues/1468)
 [#1761](https://github.com/yrashk/ycxx/issues/1761) [#340](https://github.com/yrashk/ycxx/issues/340) [#1723](https://github.com/yrashk/ycxx/issues/1723)
-[#1724](https://github.com/yrashk/ycxx/issues/1724)
+[#1724](https://github.com/yrashk/ycxx/issues/1724) [#1891](https://github.com/yrashk/ycxx/issues/1891)
 A member access can name a non-template conversion function by its conversion-function-id,
 `x.operator T()` or `p->operator T()`, including in a requires-expression with a dependent object
 and a qualified template-id (`d.operator ::std::basic_string_view<C>()`).

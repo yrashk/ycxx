@@ -383,14 +383,36 @@ private:
     }
     return at;
   }
+  // The `<` that opens the template argument list a qualifier's `>` or `>>` at `close` ends, after
+  // its template name (`O<T>` in `O<T>::I`), or `none`.
+  u32 qualifier_angle_open(u32 close) const {
+    if (kind(close) != Tk::greater && kind(close) != Tk::greatergreater) return none;
+    for (u32 j = close; j >= 2; --j) {
+      const Tk k = kind(j - 1);
+      if (k == Tk::semi || k == Tk::l_brace || k == Tk::r_brace) break;
+      if (k == Tk::less && kind(j - 2) == Tk::identifier && match_angle(j - 1, true) == close + 1) return j - 1;
+    }
+    return none;
+  }
   // The scope a class's members are in: its name, and the template arguments of a specialization
   // (`X<T*>`), so a partial or explicit specialization's members are not its template's.
   std::string class_scope(u32 name, u32 end) const {
     std::string r(r_.name(r_.tokens[name]));
-    // A qualified class-head-name (`O::I`, [class.pre]/3): the members are I's, not those of a
-    // namespace-scope class I.
-    for (u32 n = name; n >= 2 && kind(n - 1) == Tk::coloncolon && kind(n - 2) == Tk::identifier; n -= 2)
-      r = std::string(r_.name(r_.tokens[n - 2])) + "::" + r;
+    // A qualified class-head-name (`O::I`, `O<T>::I`, [class.pre]/3): the members are I's, not
+    // those of a namespace-scope class I nor of another class's member class I (#1892).
+    for (u32 n = name; n >= 2 && kind(n - 1) == Tk::coloncolon;) {
+      if (kind(n - 2) == Tk::identifier) {
+        r = std::string(r_.name(r_.tokens[n - 2])) + "::" + r;
+        n -= 2;
+        continue;
+      }
+      const u32 open = qualifier_angle_open(n - 2);
+      if (open == none) break;
+      std::string args;
+      for (u32 j = open; j < n - 1; ++j) args += r_.spelling(r_.tokens[j]);
+      r = std::string(r_.name(r_.tokens[open - 1])) + args + "::" + r;
+      n = open - 1;
+    }
     if (kind(name + 1) == Tk::less)
       for (u32 n = name + 1, close = match_angle(name + 1); n < close && n < end; ++n) r += r_.spelling(r_.tokens[n]);
     return r;

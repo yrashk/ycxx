@@ -2,8 +2,7 @@
 // conversion function a member of the derived class for lookup, and a derived conversion function
 // to the same type hides it ([namespace.udecl]/1, /11, [class.conv.fct], [over.match.conv]).
 // (#1150)
-// XFAIL: ycxx conversion functions of a class with a base are not considered, and a
-// conversion-function-id is not named in an expression (#339)
+// XFAIL: ycxx an unqualified conversion-function-id is not named in an expression (#339)
 struct B {
   operator bool() const { return true; }
   operator int() const { return 7; }

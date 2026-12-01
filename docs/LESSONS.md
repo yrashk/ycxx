@@ -812,6 +812,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     analyses items in (member items before bodies). Run the `<iostream>` hello program after every
     change to lookup, not only the gate.
   - Learned on #1150.
+- **Two items with the same `ItemId` share one index entry, and nothing reports it.** An item's id
+  hashes its scope path, its declaration-part tokens and an ordinal among its siblings.
+  `Program::make_index` keeps the first item for each id. The splitter's qualifier walk stopped
+  at `>`, so the scope of the members of `basic_istream<C, T>::sentry` was just `sentry`, the same
+  as for `basic_ostream`'s. Alike members such as `~sentry() {}` then mapped back to
+  `basic_ostream`'s items. Every `basic_istream` input function ended in an uncaught
+  `std::map::at` in `Program::instance`. The issue's header-free reductions missed it because
+  their two classes' members were not declared alike.
+  - Do: when a lookup keyed by (member item, class) misses, print the item's parent and the
+    class's own member items. A member that points into a sibling class means colliding ids. Any
+    scope component the splitter drops can cause such a collision.
+  - Learned on #1892.
 
 ## Evidence and tests
 
