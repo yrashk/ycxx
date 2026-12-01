@@ -296,11 +296,18 @@ constexpr detail::poly_target_t<T, S>* poly_cast(std::remove_reference_t<S>& s) 
 #endif
 }
 
+// A guarded case must not move from its subject before its guard succeeds ([P2688R6] §12.2).
+template <class T, class S>
+inline constexpr bool guarded_init_ok =
+    std::is_reference_v<T> || std::is_lvalue_reference_v<S> || std::is_trivially_move_constructible_v<std::remove_cv_t<T>> ||
+    !std::is_class_v<std::remove_cv_t<T>>;
+
 // The object a viable declaration pattern binds: the subject itself, or the result of the
 // polymorphic cast; null when the cast fails. The declaration is initialized from
-// `p2688::forward_like<S>(*p)`.
-template <class T, class S>
+// `forward_like<S>(*p)`. `Guarded`: the case has a guard.
+template <class T, class S, bool Guarded = false>
 constexpr auto decl_ptr(std::remove_reference_t<S>& s) noexcept {
+  static_assert(!Guarded || guarded_init_ok<T, S>, "a guarded declaration pattern must not move from its subject");
   if constexpr (decl_static<T, S>) return std::addressof(s);
   else return poly_cast<T, S>(s);
 }
@@ -312,6 +319,17 @@ inline constexpr bool omitted_init_ok = [] {
   else if constexpr (decl_static<T, S>) return std::is_convertible_v<S, T>;
   else return std::is_convertible_v<copy_cv_t<std::remove_reference_t<S>, std::remove_cv_t<T>>&&, T>;
 }();
+
+// Whether an omitted-name declaration pattern of type T matches `s`: false when it does not
+// apply to S at all.
+template <class T, class S>
+constexpr bool decl_is(std::remove_reference_t<S>& s) noexcept {
+  if constexpr (!decl_viable<T, S>) return false;
+  else {
+    static_assert(omitted_init_ok<T, S>, "the declaration pattern's initialization is ill-formed");
+    return decl_ptr<T, S>(s) != nullptr;
+  }
+}
 
 // A placeholder declaration (`auto&& x`, `std::integral auto x`) applies when the declaration
 // `F` (a lambda with that parameter) accepts the subject: deduction and constraints succeed.
@@ -369,11 +387,6 @@ inline constexpr bool deducible = !std::is_same_v<std::remove_cvref_t<S>, void_v
 template <pform F, class S>
 using deduced_t = typename detail::deduce<F, S>::type;
 
-// A guarded case must not move from its subject before its guard succeeds ([P2688R6] §12.2).
-template <class T, class S>
-inline constexpr bool guarded_init_ok =
-    std::is_reference_v<T> || std::is_lvalue_reference_v<S> || std::is_trivially_move_constructible_v<std::remove_cv_t<T>> ||
-    !std::is_class_v<std::remove_cv_t<T>>;
 
 // ---------------------------------------------------------------------------------------------
 // Alternative types ([P2688R6] §8, §9). A closed model describes the states of a type: their
@@ -677,43 +690,6 @@ inline constexpr int alt_kind = [] {
   else return 0;
 }();
 
-// Ranges for destructuring expansion statements (`template for`), which every implementation of
-// them supports: `index_list<N>` holds integral_constant<size_t, 0> ... <N - 1>, and
-// `value_list<V>` the one integral_constant<int, V>. Their elements convert to their values.
-template <std::size_t N>
-struct index_list {};
-template <int V>
-struct value_list {};
-// A structured binding of the range binds references to these objects, which have static
-// storage duration, so the expansion's `constexpr` declarations are constant expressions.
-template <class T, T V>
-inline constexpr std::integral_constant<T, V> constant{};
-template <std::size_t I, std::size_t N>
-constexpr const std::integral_constant<std::size_t, I>& get(index_list<N>) noexcept {
-  return constant<std::size_t, I>;
-}
-template <std::size_t I, int V>
-constexpr const std::integral_constant<int, V>& get(value_list<V>) noexcept {
-  return constant<int, V>;
-}
-
-// The kind of a subject as a one-element range: the body of a `template for` over it is a
-// templated context, where the branches for other kinds are discarded. The ranges are variables
-// with static storage duration, so that the expansion's structured binding is constant.
-template <class S>
-inline constexpr value_list<alt_kind<S>> kind_range{};
-
-namespace detail {
-template <class S, bool Closed = model_t<S>::closed>
-inline constexpr std::size_t state_count = 0;
-template <class S>
-inline constexpr std::size_t state_count<S, true> = model_t<S>::size;
-}  // namespace detail
-
-// The states of a closed subject (none for another kind `K`).
-template <class S, int K = 1>
-inline constexpr index_list<detail::state_count<S>> state_range{};
-
 template <class S, std::size_t I>
 inline constexpr state_kind kind_of_state = detail::model_t<S>::kinds[I];
 template <class S, std::size_t I>
@@ -747,13 +723,6 @@ using state_type = typename detail::state_type_of<S, I>::type;
 template <class S, int K = 1>
 using discriminator_t = typename detail::discriminator_of<S, K>::type;
 
-// The active state of `s`, or `npos`.
-template <int K, class S>
-constexpr std::size_t active(const S& s) noexcept {
-  if constexpr (K == 1) return detail::model_t<S>::index(s);
-  else return npos;
-}
-
 // The state of a discriminator value, such as a named selector's (`.name`, `.name<I>`).
 template <class S, int K, class V>
 constexpr std::size_t state_number(const V& v) {
@@ -777,19 +746,6 @@ constexpr decltype(auto) project(S&& s) {
 template <class S, std::size_t I>
 using projection_t = decltype(project<I>(std::declval<S>()));
 
-// The open protocol, made dependent on the kind `K` by the caller's `template for`.
-template <class T, int K, class S>
-constexpr auto open_try_cast(S&& s) {
-  return alternative_traits<std::remove_cvref_t<S>>::template try_cast<T>(std::forward<S>(s));
-}
-template <class T, int K, class S>
-constexpr auto open_try_init(S&& s) {
-  return alternative_traits<std::remove_cvref_t<S>>::template try_init<T>(std::forward<S>(s));
-}
-template <int K, class S>
-constexpr bool open_empty(const S& s) {
-  return !static_cast<bool>(alternative_traits<std::remove_cvref_t<S>>::has_value(s));
-}
 template <class S>
 inline constexpr bool open_has_value = requires(const std::remove_cvref_t<S>& s) {
   alternative_traits<std::remove_cvref_t<S>>::has_value(s);
@@ -866,6 +822,13 @@ constexpr bool value_test(std::remove_reference_t<S>& s, F) {
   }
 }
 
+// A value or predicate pattern's test; false when it does not apply to S at all.
+template <class S, class F>
+constexpr bool is(std::remove_reference_t<S>& s, F f) {
+  if constexpr (value_viable<S, F>) return value_test<S>(s, f);
+  else return false;
+}
+
 // A bare name (`case N`) is an omitted-name declaration pattern if `N` is a type, and a value
 // pattern otherwise ([P2688R6] §6.3.2, §6.2): `name<N>(0)` selects the reading.
 template <class T>
@@ -918,6 +881,165 @@ constexpr bool name_test(std::remove_reference_t<S>& s, N n) {
     } else return poly_cast<T, S>(s) != nullptr;
   } else return value_test<S>(s, n);
 }
+
+// A bare name's test; false when it does not apply to S at all.
+template <class S, class N>
+constexpr bool name_is(std::remove_reference_t<S>& s, N n) {
+  if constexpr (name_viable<S, N>) return name_test<S>(s, n);
+  else return false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Alternative patterns ([P2688R6] §8): `template for (constexpr auto I : alternatives<S, Sel>)`
+// runs over the alternatives that the selector `Sel` can match: the states of a closed type, or
+// the single projection of an open type. `alternative<I, Sel>(s)` is then true when `s` is in that
+// alternative, and `*` of it is the projection.
+
+#if YCXX_P2688_FULL  // BOOTSTRAP: alternative patterns need expansion statements, which ycxx lacks (#1924)
+struct project_all {};       // `{ P }`
+template <class T>
+struct project_as {};        // `{ T x }`: on an open type, try_init<T>
+template <class T>
+struct project_type {};      // `{ T: P }`: on an open type, try_cast<T>
+template <auto V>
+struct project_named {};     // `{ .name: P }`
+template <auto V>
+struct select_named {};      // `{ .name }`
+struct select_empty {};      // `{}`
+
+// A structured binding of `alternatives` binds references to these objects, which have static
+// storage duration, so the expansion's `constexpr` declarations are constant expressions.
+template <class T, T V>
+inline constexpr std::integral_constant<T, V> constant{};
+
+template <std::size_t... I>
+struct ilist {};
+template <std::size_t J, std::size_t... I>
+constexpr const std::integral_constant<std::size_t, carray<std::size_t, sizeof...(I)>{I...}[J]>& get(ilist<I...>) noexcept {
+  return constant<std::size_t, carray<std::size_t, sizeof...(I)>{I...}[J]>;
+}
+
+namespace detail {
+// What a selector asks: 0 every projection, 1 one type (`type`), 2 a named state with its
+// projection (`value`), 3 a named state, 4 the empty states. `open` says whether an open type
+// can answer it.
+template <class Sel>
+struct selector {
+  static constexpr int kind = 0;
+  static constexpr bool open = false;
+};
+template <class T>
+struct selector<project_as<T>> {
+  static constexpr int kind = 0;
+  static constexpr bool open = true;
+  using type = T;
+};
+template <class T>
+struct selector<project_type<T>> {
+  static constexpr int kind = 1;
+  static constexpr bool open = true;
+  using type = T;
+};
+template <auto V>
+struct selector<project_named<V>> {
+  static constexpr int kind = 2;
+  static constexpr bool open = false;
+  static constexpr auto value = V;
+};
+template <auto V>
+struct selector<select_named<V>> {
+  static constexpr int kind = 3;
+  static constexpr bool open = false;
+  static constexpr auto value = V;
+};
+template <>
+struct selector<select_empty> {
+  static constexpr int kind = 4;
+  static constexpr bool open = true;
+};
+
+template <class S, class Sel, std::size_t I>
+consteval bool selects() {
+  using M = model_t<S>;
+  using X = selector<Sel>;
+  if constexpr (X::kind == 4) return M::empties[I];
+  else if constexpr (X::kind == 3) return state_number<S, 1>(X::value) == I;
+  else if constexpr (!state_projectable<S, I>) return false;
+  else if constexpr (X::kind == 1) return std::is_same_v<state_type<S, I>, typename X::type>;
+  else if constexpr (X::kind == 2) return state_number<S, 1>(X::value) == I;
+  else if constexpr (requires { typename X::type; }) return decl_viable<typename X::type, projection_t<S, I>>;
+  else return true;
+}
+
+template <class S, class Sel, std::size_t... I>
+consteval bool selects_at(std::size_t i, std::index_sequence<I...>) {
+  return (false || ... || (I == i && selects<S, Sel, I>()));
+}
+// The J-th state that Sel selects.
+template <class S, class Sel, std::size_t J>
+consteval std::size_t selected_state() {
+  std::size_t k = 0;
+  for (std::size_t i = 0;; ++i)
+    if (selects_at<S, Sel>(i, std::make_index_sequence<model_t<S>::size>{}) && k++ == J) return i;
+}
+template <class S, class Sel, std::size_t... J>
+consteval auto pick(std::index_sequence<J...>) {
+  return ilist<selected_state<S, Sel, J>()...>{};
+}
+
+template <class S, class Sel, std::size_t... I>
+consteval auto selected(std::index_sequence<I...>) {
+  constexpr std::size_t n = (0 + ... + (selects<S, Sel, I>() ? 1 : 0));
+  return pick<S, Sel>(std::make_index_sequence<n>{});
+}
+
+template <class S, class Sel>
+consteval auto alternatives_of() {
+  if constexpr (alt_kind<S> == 1) return selected<S, Sel>(std::make_index_sequence<model_t<S>::size>{});
+  else if constexpr (alt_kind<S> == 2 && selector<Sel>::open) {
+    using U = std::remove_cvref_t<S>;
+    if constexpr (std::is_same_v<Sel, select_empty>) {
+      if constexpr (open_has_value<S>) return ilist<0>{};
+      else return ilist<>{};
+    } else if constexpr (selector<Sel>::kind == 0) {
+      // `{ T x }` only where the declaration applies to what try_init gives.
+      using T = typename selector<Sel>::type;
+      using R = decltype(alternative_traits<U>::template try_init<T>(std::declval<S>()));
+      if constexpr (decl_viable<T, decltype(*std::declval<R>())>) return ilist<0>{};
+      else return ilist<>{};
+    } else return ilist<0>{};
+  } else return ilist<>{};
+}
+
+// A closed alternative: true in state I; `*` projects it.
+template <std::size_t I, class S>
+struct state_carrier {
+  std::remove_reference_t<S>* s;
+  bool on;
+  constexpr explicit operator bool() const noexcept { return on; }
+  constexpr decltype(auto) operator*() const { return project<I>(static_cast<S&&>(*s)); }
+};
+struct empty_carrier {
+  bool on;
+  constexpr explicit operator bool() const noexcept { return on; }
+};
+}  // namespace detail
+
+template <class S, class Sel>
+inline constexpr auto alternatives = detail::alternatives_of<S, Sel>();
+
+template <std::size_t I, class Sel, class S>
+constexpr auto alternative(S&& s) {
+  using U = std::remove_cvref_t<S>;
+  if constexpr (alt_kind<S> == 1) return detail::state_carrier<I, S>{std::addressof(s), detail::model_t<S>::index(s) == I};
+  else if constexpr (std::is_same_v<Sel, select_empty>)
+    return detail::empty_carrier{!static_cast<bool>(alternative_traits<U>::has_value(s))};
+  else if constexpr (detail::selector<Sel>::kind == 0)
+    return alternative_traits<U>::template try_init<typename detail::selector<Sel>::type>(std::forward<S>(s));
+  else return alternative_traits<U>::template try_cast<typename detail::selector<Sel>::type>(std::forward<S>(s));
+}
+
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // Decomposition patterns ([P2688R6] §6.6): the structured-binding size of a subject.
@@ -1948,18 +2070,14 @@ inline constexpr std::size_t count_types = sizeof...(T);
 }  // namespace ycxx::p2688
 
 namespace std {
-template <size_t N>
-struct tuple_size<ycxx::p2688::index_list<N>> : integral_constant<size_t, N> {};
-template <size_t I, size_t N>
-struct tuple_element<I, ycxx::p2688::index_list<N>> {
-  using type = const integral_constant<size_t, I>;
+#if YCXX_P2688_FULL
+template <size_t... I>
+struct tuple_size<ycxx::p2688::ilist<I...>> : integral_constant<size_t, sizeof...(I)> {};
+template <size_t J, size_t... I>
+struct tuple_element<J, ycxx::p2688::ilist<I...>> {
+  using type = const integral_constant<size_t, ycxx::p2688::carray<size_t, sizeof...(I)>{I...}[J]>;
 };
-template <int V>
-struct tuple_size<ycxx::p2688::value_list<V>> : integral_constant<size_t, 1> {};
-template <size_t I, int V>
-struct tuple_element<I, ycxx::p2688::value_list<V>> {
-  using type = const integral_constant<int, V>;
-};
+#endif
 template <class... A>
 struct tuple_size<ycxx::p2688::product<A...>> : integral_constant<size_t, sizeof...(A)> {};
 template <size_t I, class... A>
@@ -1967,5 +2085,8 @@ struct tuple_element<I, ycxx::p2688::product<A...>> {
   using type = tuple_element_t<I, tuple<A...>>;
 };
 }  // namespace std
+
+// The short name the generated code uses.
+namespace ycxx_pm = ::ycxx::p2688;
 
 #endif

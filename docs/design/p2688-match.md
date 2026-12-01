@@ -73,21 +73,38 @@ match (roll) {
 }
 ```
 
-becomes, in outline:
+becomes (`ycxx rewrite --no-original`):
 
 ```cpp
-{ auto&& s = roll;
-  static_assert(::ycxx::p2688::analyze<decltype(s), false, …pattern types…>().ok, …);
-  bool done = false;
-  if (!done) { if constexpr (::ycxx::p2688::decomposable<decltype(s), 2>) {
-      auto&& [e1, e2] = static_cast<decltype(s)&&>(s);
-      auto&& v1 = ::ycxx::p2688::element<decltype(s), decltype(e1)>(e1); …
-      if constexpr (::ycxx::p2688::decl_viable<int, decltype(v1)>) {
-        if (auto* q1 = ::ycxx::p2688::decl_ptr<int, decltype(v1)>(v1)) { …
-          int r1 = ::ycxx::p2688::forward_like<decltype(v1)>(*q1); int r2 = …;
-          if (r1 == r2) { done = true; hardways(r1); } } } } }
-  if (!done) { … } }
+{
+  auto&& ycxx_s3 = roll; using ycxx_s3_t = decltype(ycxx_s3);
+  constexpr auto ycxx_check3 = ycxx_pm::analyze<ycxx_s3_t, false, …pattern types…>();
+  static_assert(ycxx_check3.ok, ycxx_check3);
+  bool ycxx_d2 = false;
+  if constexpr (ycxx_pm::decomposable<ycxx_s3_t, 2>) {
+    auto&& [ycxx_e4, ycxx_e5] = static_cast<ycxx_s3_t&&>(ycxx_s3);
+    auto&& ycxx_v6 = ycxx_pm::element<ycxx_s3_t, decltype(ycxx_e4)>(ycxx_e4); using ycxx_v6_t = decltype(ycxx_v6);
+    …
+    if (auto* ycxx_q8 = ycxx_pm::decl_ptr<int, ycxx_v6_t, true>(ycxx_v6)) {
+      if (auto* ycxx_q9 = …) {
+        int r1 = ycxx_pm::forward_like<ycxx_v6_t>(*ycxx_q8);
+        int r2 = …;
+        if (r1 == r2) {
+          ycxx_d2 = true;
+          hardways(r1);
+        }
+      }
+    }
+  }
+  if (!ycxx_d2) {
+    …
+  }
+}
 ```
+
+`ycxx_pm` is the support header's alias of `ycxx::p2688`. Each subject variable `v` has an alias
+`v_t` for its declared type, which carries its value category. A case whose pattern is a single
+test folds the flag into it: `if (!ycxx_d2 && ycxx_pm::is<ycxx_s3_t>(ycxx_s3, [] { return 7; }))`.
 
 - **Tests and declarations** (§12.2). Refutable tests run in source order and short-circuit.
   The declarations a pattern introduces are collected and emitted after the last test, so a
@@ -114,15 +131,21 @@ becomes, in outline:
 - **Decomposition** (§6.6) uses a structured binding of the subject. `element` forwards each
   element with the category the paper wants (§13.6). Packs become structured-binding packs.
   `[Values...]` and `[Types...]` become folds.
-- **Alternative patterns** (§8, §9) become two nested expansion statements. The outer one makes
-  the body a templated context. Inside it, `if constexpr` chooses the closed protocol (pointers,
-  `optional`, `expected`, `variant`, smart pointers, comparison categories, and user
-  `alternative_traits` with `alternatives`, which needs reflection) or the open protocol
-  (`try_cast`, `try_init`, `has_value`: `std::any` and user specializations). The inner one runs
-  over the states, so each state's projection and the rest of the case are instantiated per state
-  (§10.2, case-local instantiation). The active state is computed once per alternative pattern.
-  `break` and `continue` in a handler inside an expansion statement are routed through a
-  control variable to the loop outside.
+- **Alternative patterns** (§8, §9) become one expansion statement,
+  `template for (constexpr auto i : ycxx_pm::alternatives<S, Sel>)`. `Sel` describes the braces:
+  `project_all`, `project_as<T>` for `{ T x }`, `project_type<T>`, `project_named<D::name>`,
+  `select_named<…>` and `select_empty`. The library turns it into the alternatives that can
+  match:
+  - the states of a closed type (pointers, `optional`, `expected`, `variant`, smart pointers,
+    comparison categories, and user `alternative_traits` with `alternatives`, which needs
+    reflection), and for `project_as<T>` only those where the declaration applies;
+  - or the single projection of an open type (`try_init`, `try_cast`, `has_value`: `std::any`
+    and user specializations).
+
+  `if (auto&& r = ycxx_pm::alternative<i, Sel>(s))` tests the alternative and `*std::move(r)`
+  projects it. Each alternative's projection and the rest of the case are instantiated
+  separately (§10.2, case-local instantiation). `break` and `continue` in a handler inside an
+  expansion statement are routed through a control variable to the loop outside.
 - **Several subjects** (§13.9) form `ycxx::p2688::product`, an aggregate of forwarding reference
   members. Its deduction guide keeps each subject's category, and aggregate initialization
   extends the life of temporaries.
@@ -163,8 +186,8 @@ implement user-generated messages yet.
 
 Both oracles build it, each with a difference:
 
-- Expansion statements iterate over `kind_range` and `state_range`. These are variables of
-  tuple-like types whose elements are `integral_constant`s. Clang 23 implements only the
+- Expansion statements iterate over `alternatives<S, Sel>`, a variable of a tuple-like type
+  whose elements are `integral_constant`s. Clang 23 implements only the
   destructuring and enumerating forms, and both compilers need the range to have static
   storage for the expansion's `constexpr` structured binding.
 - Clang 23 cannot deduce a generic lambda's parameter inside an expansion statement. The common

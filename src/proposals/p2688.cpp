@@ -349,7 +349,8 @@ ScopeInfo scan_scopes(const Tokens& T) {
 // ---------------------------------------------------------------------------------------------
 // The rewriter.
 
-constexpr std::string_view lib = "::ycxx::p2688::";
+// The support library, through the short namespace alias the header declares.
+constexpr std::string_view lib = "ycxx_pm::";
 
 class Rewriter {
 public:
@@ -398,6 +399,9 @@ private:
     int expansions = 0;           // enclosing expansion statements of the lowering
     bool constant = false;        // `match constexpr`
     bool guarded = false;         // the case being lowered has a guard
+    bool viable = false;          // the declaration pattern lowered next is known to apply
+    std::string pre;              // a condition to fold into the first test of a value, name or
+                                  // omitted-name declaration pattern lowered next
     std::string ctl;              // the variable that carries break/continue out of expansions
     bool* ctl_used = nullptr;
   };
@@ -412,8 +416,12 @@ private:
 
   std::string fresh(std::string_view what) { return std::format("ycxx_{}{}", what, ++counter_); }
 
+  // A subject held by `auto&& var`, with the alias `var_t` for its decltype, which `bind` declares.
   static Subject subject_of(const std::string& var) {
-    return Subject{var, std::format("decltype({})", var), std::format("static_cast<decltype({0})&&>({0})", var)};
+    return Subject{var, var + "_t", std::format("static_cast<{0}_t&&>({0})", var)};
+  }
+  static std::string bind(const std::string& var, const std::string& init) {
+    return std::format("auto&& {0} = {1}; using {0}_t = decltype({0});\x1f", var, init);
   }
 
   void error(u32 tok, std::string message) {
@@ -1187,43 +1195,43 @@ private:
 
   std::string text_of(const std::string& text, bool dup) const { return dup ? collapse(text) : text; }
 
+  static std::string pre(const Ctx& ctx) { return ctx.pre.empty() ? std::string() : ctx.pre + " && "; }
+  static Ctx plain(const Ctx& ctx) {
+    Ctx c = ctx;
+    c.pre.clear();
+    return c;
+  }
+  // Whether `pre` folds into the pattern's own test.
+  static bool folds(const Pattern& p) {
+    return p.k == Pattern::kind::value || p.k == Pattern::kind::name || (p.k == Pattern::kind::decl && !p.named);
+  }
+
   std::string emit(const Pattern& p, const Subject& s, std::vector<std::string> binds, bool dup, const Ctx& ctx,
                    const Cont& k) {
     const std::string& v = s.var;
     const std::string& S = s.type;
-    const std::string test = ctx.constant ? "if constexpr" : "if";
     switch (p.k) {
       case Pattern::kind::wildcard: return k(binds, dup, ctx);
       case Pattern::kind::paren: return emit(p.kids[0], s, std::move(binds), dup, ctx, k);
-      case Pattern::kind::value: {
-        const std::string f = fresh("f");
-        return std::format("if constexpr (constexpr auto {0} = [] {{ return {1}; }}; {2}value_viable<{3}, decltype({0})>) {{\x1f"
-                           "{4} ({2}value_test<{3}>({5}, {0})) {{\x1f{6}\x1f}}\x1f}}",
-                           f, text_of(p.text, dup), lib, S, test, v, k(binds, dup, ctx));
-      }
-      case Pattern::kind::name: {
-        const std::string n = fresh("n");
-        return std::format("if constexpr (constexpr auto {0} = {2}name<{1}>(0); {2}name_viable<{3}, decltype({0})>) {{\x1f"
-                           "{4} ({2}name_test<{3}>({5}, {0})) {{\x1f{6}\x1f}}\x1f}}",
-                           n, collapse(p.text), lib, S, test, v, k(binds, dup, ctx));
-      }
+      case Pattern::kind::value:
+        return std::format("if ({}{}is<{}>({}, [] {{ return {}; }})) {{\x1f{}\x1f}}", pre(ctx), lib, S, v, text_of(p.text, dup),
+                           k(binds, dup, plain(ctx)));
+      case Pattern::kind::name:
+        return std::format("if ({}{}name_is<{}>({}, {}name<{}>(0))) {{\x1f{}\x1f}}", pre(ctx), lib, S, v, lib, collapse(p.text),
+                           k(binds, dup, plain(ctx)));
       case Pattern::kind::decl: {
-        const std::string q = fresh("q");
         const std::string type = collapse(p.text);
-        std::string inner;
-        if (p.named) {
-          if (ctx.guarded)
-            inner += std::format("static_assert({}guarded_init_ok<{}, {}>, \"a guarded declaration pattern must not move "
-                                 "from its subject\"); ",
-                                 lib, type, S);
-          binds.push_back(std::format("{} = {}forward_like<{}>(*{});", text_of(p.decl, dup), lib, S, q));
-        } else {
-          inner += std::format("static_assert({}omitted_init_ok<{}, {}>, \"the declaration pattern's initialization is "
-                               "ill-formed\"); (void){}; ",
-                               lib, type, S, q);
-        }
-        return std::format("if constexpr ({0}decl_viable<{1}, {2}>) {{\x1fif (auto* {3} = {0}decl_ptr<{1}, {2}>({4})) {{\x1f{5}{6}\x1f}}\x1f}}",
-                           lib, type, S, q, v, inner, k(binds, dup, ctx));
+        if (!p.named)
+          return std::format("if ({}{}decl_is<{}, {}>({})) {{\x1f{}\x1f}}", pre(ctx), lib, type, S, v, k(binds, dup, plain(ctx)));
+        const std::string q = fresh("q");
+        binds.push_back(std::format("{} = {}forward_like<{}>(*{});", text_of(p.decl, dup), lib, S, q));
+        Ctx next = ctx;
+        next.viable = false;
+        const std::string test = std::format("if (auto* {} = {}decl_ptr<{}, {}{}>({})) {{\x1f{}\x1f}}", q, lib, type, S,
+                                             ctx.guarded ? ", true" : "", v, k(binds, dup, next));
+        // Outside templates a declaration that cannot apply is already a static-check error.
+        if (ctx.viable || (!ctx.templated && ctx.expansions == 0)) return test;
+        return std::format("if constexpr ({}decl_viable<{}, {}>) {{\x1f{}\x1f}}", lib, type, S, test);
       }
       case Pattern::kind::placeholder: {
         if (p.named) binds.push_back(std::format("{} = {};", text_of(p.decl, dup), s.fwd));
@@ -1310,7 +1318,7 @@ private:
     for (u32 a = 0; a < p.elems.size(); ++a) {
       if (p.elems[a].k != Element::kind::pattern) continue;
       const std::string v = fresh("v");
-      out += std::format("auto&& {} = {}element<{}, decltype({})>({}); ", v, lib, S, names[a], names[a]);
+      out += bind(v, std::format("{}element<{}, decltype({})>({})", lib, S, names[a], names[a]));
       parts.emplace_back(&p.kids[p.elems[a].pattern], subject_of(v));
     }
     std::function<std::string(std::size_t, std::vector<std::string>, bool, const Ctx&)> chain =
@@ -1323,62 +1331,45 @@ private:
     return out + close;
   }
 
+  // `{ ... }` ([P2688R6] §8): one expansion statement over the alternatives the selector can
+  // match (the library's `alternatives`), each tested and projected by `alternative`.
   std::string emit_alternative(const Pattern& p, const Subject& s, std::vector<std::string> binds, bool dup,
                                const Ctx& ctx, const Cont& k) {
-    const std::string& v = s.var;
     const std::string& S = s.type;
-    const std::string K = fresh("k");
-    const std::string A = fresh("a");
     const std::string I = fresh("i");
+    const std::string r = fresh("r");
+    const std::string name = std::format("{}discriminator_t<{}>::{}{}", lib, S,
+                                         p.sel_text.find('<') != std::string::npos ? "template " : "", p.sel_text);
+    std::string sel;
+    switch (p.sel) {
+      case selector::projection:
+        sel = p.kids[0].k == Pattern::kind::decl ? std::format("{}project_as<{}>", lib, collapse(p.kids[0].text))
+                                                 : std::format("{}project_all", lib);
+        break;
+      case selector::type: sel = std::format("{}project_type<{}>", lib, p.sel_text); break;
+      case selector::constraint: sel = std::format("{}project_all", lib); break;
+      case selector::name: sel = std::format("{}project_named<{}>", lib, name); break;
+      case selector::name_only: sel = std::format("{}select_named<{}>", lib, name); break;
+      case selector::empty: sel = std::format("{}select_empty", lib); break;
+    }
     Ctx inner = ctx;
     inner.expansions += 1;
-    std::string sel;
-    const bool projects = p.sel != selector::name_only && p.sel != selector::empty;
-    const std::string projectable = std::format("{}state_projectable<{}, {}>", lib, S, I);
-    const std::string named = std::format("{0}state_number<{1}, {2}>({0}discriminator_t<{1}, {2}>::{3}{4}) == {5}", lib, S, K,
-                                          p.sel_text.find('<') != std::string::npos ? "template " : "", p.sel_text, I);
-    switch (p.sel) {
-      case selector::projection: sel = projectable; break;
-      case selector::type:
-        sel = std::format("{} && std::is_same_v<{}state_type<{}, {}>, {}>", projectable, lib, S, I, p.sel_text);
-        break;
-      case selector::constraint:
-        sel = std::format("{} && {}<{}state_type<{}, {}>{}>", projectable, p.sel_text, lib, S, I, p.sel_args);
-        break;
-      case selector::name: sel = projectable + " && " + named; break;
-      case selector::name_only: sel = named; break;
-      case selector::empty: sel = std::format("{}state_empty<{}, {}>", lib, S, I); break;
-    }
-    Ctx deeper = inner;
-    deeper.expansions += 1;
     std::string body;
-    if (projects) {
+    if (p.sel == selector::name_only || p.sel == selector::empty) body = k(binds, dup, inner);
+    else {
       const std::string pv = fresh("p");
-      body = std::format("auto&& {} = {}project<{}>({}); {}", pv, lib, I, s.fwd,
-                         emit(p.kids[0], subject_of(pv), binds, dup, deeper, k));
-    } else body = k(binds, dup, deeper);
-    std::string closed = std::format(
-        "const std::size_t {0} = {1}active<{2}>({3}); template for (constexpr auto {4} : {1}state_range<{5}, {2}>) {{\x1f"
-        "if constexpr ({6}) {{\x1fif ({0} == {4}) {{\x1f{7}\x1f}}\x1f}}\x1f}}",
-        A, lib, K, v, I, S, sel, body);
-    // The open protocol ([P2688R6] §9.2).
-    std::string open;
-    const std::string r = fresh("r");
-    const std::string pv = fresh("p");
-    if (p.sel == selector::empty) {
-      open = std::format("if ({}open_empty<{}>({})) {{\x1f{}\x1f}}", lib, K, v, k(binds, dup, inner));
-    } else if (p.sel == selector::type || (p.sel == selector::projection && p.kids[0].k == Pattern::kind::decl)) {
-      const bool cast = p.sel == selector::type;
-      const std::string type = cast ? p.sel_text : collapse(p.kids[0].text);
-      open = std::format("if (auto&& {0} = {1}open_try_{2}<{3}, {4}>({5}); {0}) {{\x1f" "auto&& {6} = *static_cast<decltype({0})&&>({0}); {7}\x1f}}",
-                         r, lib, cast ? "cast" : "init", type, K, s.fwd, pv, emit(p.kids[0], subject_of(pv), binds, dup, inner, k));
-    } else {
-      open = std::format("static_assert({}always_false<{}>, \"this alternative pattern is not available for an open "
-                         "alternative type ([P2688R6] 8.4)\");",
-                         lib, K);
+      body = bind(pv, std::format("*std::move({})", r));
+      // `project_as` selects only the alternatives where the declaration applies.
+      Ctx sub = inner;
+      sub.viable = p.sel == selector::projection && p.kids[0].k == Pattern::kind::decl;
+      std::string rest = emit(p.kids[0], subject_of(pv), binds, dup, sub, k);
+      if (p.sel == selector::constraint)
+        rest = std::format("if constexpr ({}<{}state_type<{}, {}>{}>) {{\x1f{}\x1f}}", p.sel_text, lib, S, I, p.sel_args, rest);
+      body += rest;
     }
-    return std::format("template for (constexpr auto {0} : {1}kind_range<{2}>) {{\x1fif constexpr ({0} == 1) {{\x1f{3}\x1f}} else if constexpr ({0} == 2) {{\x1f{4}\x1f}}\x1f}}",
-                       K, lib, S, closed, open);
+    return std::format("template for (constexpr auto {0} : {1}alternatives<{2}, {3}>) {{\x1f"
+                       "if (auto&& {4} = {1}alternative<{0}, {3}>({5})) {{\x1f{6}\x1f}}\x1f}}",
+                       I, lib, S, sel, r, s.fwd, body);
   }
 
   // -------------------------------------------------------------------------------------------
@@ -1622,16 +1613,17 @@ private:
     const std::string sv = fresh("s");
     if (constant) {
       if (sel.subjects.size() != 1) return "static_assert(false, \"match constexpr takes one subject\"); ";
-      subject = Subject{sv, std::format("decltype(({}))", sv), sv};
-      return std::format("static constexpr auto {} = {}; ", sv, rewrite_sub(sel.subjects[0].first, sel.subjects[0].second));
+      subject = Subject{sv, sv + "_t", sv};
+      return std::format("static constexpr auto {0} = {1}; using {0}_t = decltype(({0}));\x1f", sv,
+                         rewrite_sub(sel.subjects[0].first, sel.subjects[0].second));
     }
     subject = subject_of(sv);
     if (sel.subjects.size() == 1 && !sel.pack)
-      return std::format("auto&& {} = {};\x1f", sv, rewrite_sub(sel.subjects[0].first, sel.subjects[0].second));
+      return bind(sv, rewrite_sub(sel.subjects[0].first, sel.subjects[0].second));
     std::string list;
     for (std::size_t a = 0; a < sel.subjects.size(); ++a)
       list += (a ? ", " : "") + rewrite_sub(sel.subjects[a].first, sel.subjects[a].second);
-    return std::format("{}product {}{{\x1f{}\x1f}}; ", lib, sv, list);
+    return std::format("{0}product {1}{{ {2} }}; using {1}_t = decltype({1});\x1f", lib, sv, list);
   }
 
   std::string rewrite_sub(u32 b, u32 e) {
@@ -1720,11 +1712,14 @@ private:
         for (const std::string& b : binds) body += b + "\x1f";
         const std::string h = reroute_jumps(text_of(handler, dup), c2);
         if (!guard.empty()) body += std::format("if ({}) {{\x1f{} = true;\x1f{}\x1f}}", text_of(guard, dup), D, h);
-        else body += std::format("{{\x1f{} = true;\x1f{}\x1f}}", D, h);
+        else body += std::format("{} = true;\x1f{}", D, h);
         return body;
       };
+      // The first case needs no test of the flag; a simple test takes it in its condition.
+      const bool first = &c == &sel.cases.front();
+      if (!first && folds(c.pattern)) cc.pre = "!" + D;
       std::string test = emit(c.pattern, s, {}, false, cc, k);
-      cases += std::format("if (!{}) {{\x1f{}\x1f}}\x1f", D, test);
+      cases += first || folds(c.pattern) ? test + "\x1f" : std::format("if (!{}) {{\x1f{}\x1f}}\x1f", D, test);
     }
     out += cases;
     if (returns && any_value) out += std::format("{}unmatched();\x1f", lib);
@@ -1832,7 +1827,7 @@ private:
           std::string out = dup ? std::string() : lines;
           for (const std::string& b : binds) out += b + "\x1f";
           if (!guard.empty()) out += std::format("if ({}) {{\x1f{}\x1f}}", text_of(guard, dup), text_of(handler, dup));
-          else out += std::format("{{\x1f{}\x1f}}", text_of(handler, dup));
+          else out += text_of(handler, dup);
           return out;
         };
         body += emit(c.pattern, s, {}, false, cc, k) + "\x1f";
@@ -1985,7 +1980,7 @@ private:
         return out + std::format("if ({}) {{\x1f{}\x1f}}", text_of(rewrite_sub(op.b, op.e), dup), chain(at + 1, {}, dup, c));
       const std::string sv = fresh("s");
       const Subject s = subject_of(sv);
-      out += std::format("{{\x1f" "auto&& {} = {}; ", sv, text_of(rewrite_sub(op.b, op.e), dup));
+      out += "{\x1f" + bind(sv, text_of(rewrite_sub(op.b, op.e), dup));
       out += std::format("static_assert({}viable<{}, {}>, \"the pattern of a pattern condition is not viable for its "
                          "subject\"); ",
                          lib, s.type, describe(op.p));
