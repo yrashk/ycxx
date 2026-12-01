@@ -1396,11 +1396,11 @@ public:
       if (entity->constant_object != ConstId::none)
         return interp::GlobalVar{entity->type, entity->constant_object, true};
     }
-    // A static local: usable in constant expressions when const and constant-initialized
-    // ([expr.const]); reading or writing another is not constant.
+    // A static local: usable in constant expressions when constexpr, or const integral or
+    // enumeration, and constant-initialized ([expr.const]); reading or writing another is not
+    // constant.
     if (auto s = static_locals_.find(std::to_underlying(v)); s != static_locals_.end())
-      return interp::GlobalVar{s->second.first, s->second.second,
-                               s->second.second.has_value() && sema::Types::is_const(s->second.first)};
+      return interp::GlobalVar{s->second.type, s->second.value, s->second.usable};
     variable_instance(v, item, std::nullopt, diag_point);
     std::optional<QualType> declared_type;
     if (auto d = declaration(v, item)) {
@@ -1506,7 +1506,12 @@ public:
     bool invalid = false;
     sema::Construction form = sema::Construction::direct_list;
   };
-  std::map<u32, std::pair<QualType, std::optional<ConstId>>> static_locals_;  // by entity (`global`)
+  struct StaticLocal {
+    QualType type;
+    std::optional<ConstId> value;
+    bool usable = false;  // in constant expressions ([expr.const])
+  };
+  std::map<u32, StaticLocal> static_locals_;  // by entity (`global`)
   void set_dmi(EntityId field, Dmi d) { dmis_[std::to_underlying(field)] = d; }
   // A class's base-clause ([class.derived.general]), recorded when its head is analysed.
   void set_bases(EntityId cls, std::vector<sema::BaseRec> bases) { class_bases_[std::to_underlying(cls)] = std::move(bases); }
@@ -2849,8 +2854,8 @@ public:
     const auto found = p_->dependent_member_usings_.find(std::to_underlying(c));
     return found != p_->dependent_member_usings_.end() && found->second.contains(name);
   }
-  void static_local(EntityId v, QualType t, std::optional<ConstId> value) override {
-    p_->static_locals_[std::to_underlying(v)] = {t, value};
+  void static_local(EntityId v, QualType t, std::optional<ConstId> value, bool usable) override {
+    p_->static_locals_[std::to_underlying(v)] = {t, value, usable};
   }
   std::optional<ast::DeclSema> earlier_member(ast::NameId name, bool type_only = false,
                                             std::vector<ast::DeclSema>* functions = nullptr) override {
@@ -4016,7 +4021,9 @@ public:
   bool use_static_member(EntityId v, bool unevaluated) override {
     return p_->use_member(v, {p_->end()}, unevaluated);
   }
-  void static_local(EntityId v, QualType t, std::optional<ConstId> value) override { p_->static_locals_[std::to_underlying(v)] = {t, value}; }
+  void static_local(EntityId v, QualType t, std::optional<ConstId> value, bool usable) override {
+    p_->static_locals_[std::to_underlying(v)] = {t, value, usable};
+  }
   bool dependent_call(sema::u32 offset) override {
     return p_->dependent_call(item_, offset);
   }
