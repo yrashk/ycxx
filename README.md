@@ -34,6 +34,17 @@ library is still out of reach, and on Linux `<iostream>` does not build yet
 [GitHub issues](https://github.com/yrashk/ycxx/issues) and the
 [roadmap](https://github.com/yrashk/ycxx/issues/12).
 
+The [C++26 feature map](https://github.com/yrashk/ycxx/issues/282) lists every language feature
+with its status on `main`, ranked by how much real code uses it. Its map, below, sizes each
+feature by that use and colors it from missing (red) to done (blue); click it for the table.
+
+<a href="https://github.com/yrashk/ycxx/issues/282">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/yrashk/ycxx/feature-map-assets/feature-map-dark.svg">
+  <img width="640" alt="The C++26 feature map: every feature sized by its use in real code and colored by how complete it is in ycxx" src="https://raw.githubusercontent.com/yrashk/ycxx/feature-map-assets/feature-map-light.svg">
+</picture>
+</a>
+
 ### What you can do today
 
 **Select a compatibility mode.** Pass `ycxx cxx -fcompat=spec|gcc|clang` when compiling a
