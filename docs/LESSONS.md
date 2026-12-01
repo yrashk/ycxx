@@ -419,6 +419,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `ycxx-gcc16-amd64` image has none of them. Build your own image `FROM` it with
     `apt-get install cmake ninja-build rsync python3`; do not retag the shared one. Learned on
     #390.
+  - Do: seed a new volume from a finished session's build volume (mount it `:ro`, `cp -a` its
+    `src` and `build` into yours), then rsync your tree over it. Ninja rebuilds only what
+    changed. On #1914 that took a few minutes instead of the cold build's 25.
   - Do: the test driver calls ycxx without `--target`, and a Linux host still defaults to
     Darwin. Until the driver passes the target, run the own run suite through a wrapper that adds
     `--target=x86_64-pc-linux-gnu -nostdlib` (#646).

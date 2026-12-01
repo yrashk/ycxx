@@ -175,9 +175,14 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
     def("TARGET_OS_OSX", 1);
   }
   if (t.object_format == ast::ObjectFormat::elf) def("__ELF__", 1);
-  if (t.operating_system == ast::OperatingSystem::linux_)
+  if (t.operating_system == ast::OperatingSystem::linux_) {
     for (std::string_view macro : {"__gnu_linux__", "__linux", "__linux__", "__unix", "__unix__"})
       def(macro, 1);
+    // GCC 16 and Clang 23 define it for C++ on Linux, hosted or not, and glibc declares the GNU
+    // and C23 names libycxx's <cstdlib> uses (strfromd) only under it (#1914). Every -fcompat
+    // mode: the name is reserved ([lex.name]), so the draft leaves it to the implementation.
+    def("_GNU_SOURCE", 1);
+  }
   def("__USER_LABEL_PREFIX__", t.object_format == ast::ObjectFormat::macho ? "_" : "");
   if (t.architecture == ast::Architecture::aarch64) {
     def("__aarch64__", 1);
