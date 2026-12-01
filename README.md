@@ -44,6 +44,15 @@ select the implemented GCC 16 and upstream Clang 23 behaviors. Use consistent mo
 when exchanging objects that depend on these ABI differences. The
 [compatibility table](docs/compatibility.toml) tracks support for each divergence by mode.
 
+**Try C++29 pattern matching.** `-fproposal=p2688r6` accepts
+[P2688R6](https://wg21.link/p2688r6)'s `match` selections, `match(x, case P)` tests and
+`if (case P = x)` conditions. ycxx itself compiles value, declaration, wildcard and
+or-patterns, guards and conditions. `ycxx rewrite -fproposal=p2688r6 file.cpp` turns the whole
+proposal into C++26 that GCC 16 and Clang 23 build. Use
+`-I "$(ycxx rewrite --print-support-dir)"`, and with GCC add `-freflection`. Each original
+construct is kept in a comment, and `ycxx rewrite --restore` gives the source back. See the
+[design](docs/design/p2688-match.md).
+
 **Embed the query engine or compiler.** Build the components as static or shared libraries
 with CMake. Choose libycxx or GCC's system libstdc++ for the host build. See the component
 APIs and examples in the [embedder guide](docs/EMBEDDING.md).

@@ -201,6 +201,37 @@ What is true of the code today. Work in progress and its owners are tracked in
     each diagnose their own ill-formed class; qualified enumerators in their own list and classes
     in two units' unnamed namespaces, in either order. All are mutation-checked.
 
+## Proposals: P2688R6 pattern matching (#1919, 2026-12-01)
+
+- `-fproposal=<list>` (DECISIONS §1.9) enables proposals ahead of the draft. `ycxx.proposals`
+  (`src/proposals/`) knows `p2688r6`. The set is part of `pp::Config`, its fingerprint and its
+  serialized form, and `pp::Files` lowers each file's text before preprocessing
+  (`pp::lowered_text`, which the diagnostic line tables also use).
+- The P2688R6 lowering ([design](docs/design/p2688-match.md)) rewrites the following into C++26
+  that uses `resources/common/include/ycxx/proposals/p2688.hpp`:
+  - match selection statements and expressions (`match constexpr`, a trailing return type,
+    guards, a preamble, several subjects);
+  - single-pattern tests and pattern conditions in `if`, `while` and `for`;
+  - every pattern form: wildcard, value, predicate, bare name, declaration (including
+    placeholders, omitted names and structured bindings), parenthesized, or, decomposition with
+    packs, and alternative with type, constraint and named selectors.
+- The header provides the static and polymorphic applicability of declarations, the closed
+  (pointers, smart pointers, `optional`, `expected`, `variant`, comparison categories, user
+  `alternative_traits` through reflection) and open (`any`) protocols, and a compile-time
+  exhaustiveness and usefulness check with example witnesses.
+- Compile mode keeps every line in place. The support include takes over a blank or comment line
+  ahead of the code, or a line between namespace-scope declarations.
+- `ycxx rewrite` writes the lowering for other compilers: standard output, `-i`, `-o`, `--diff`,
+  `--check`, `--keep-lines`, `--support=inline` and `--print-support-dir`. It keeps each
+  original construct in a marked comment, and `--restore` puts the originals back exactly.
+- `tools/test --cxx gcc|clang` rewrites `-fproposal=` tests with `ycxx rewrite --keep-lines`
+  before compiling them. `tests/own/p2688` holds the paper's and its author's post's examples:
+  all pass with GCC 16, and with Clang 23 except the two that need reflection.
+- ycxx compiles the subset in `tests/own/p2688/compiler-subset.accept.cpp`. Under `__ycxx__`
+  the header leaves out the static check, polymorphic patterns, comparison categories and the
+  standard specializations whose headers ycxx cannot compile yet (`BOOTSTRAP`, #1924).
+  Alternative patterns need expansion statements. #1925 lists the differences from the paper.
+
 ## Lexer and directive-free `pp` (#40, 2026-11-18)
 
 - `ycxx.lex` (`src/lex/`): translation phases 1–3, 5 and 6 as functions.
