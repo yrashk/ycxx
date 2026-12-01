@@ -6446,7 +6446,8 @@ the body. A non-generic lambda body uses its own evaluation context.
   `int`, `long long`, `unsigned`, `double` and `std::string` compiles, links and runs on macOS
   arm64 (#776).
 - Not yet: a constexpr record with an array member read in a later constant expression (#1906).
-- Tests: `tests/own/consteval/local-static-constexpr-array` (3, agree with Clang and GCC).
+- Tests: `tests/own/consteval/local-static-constexpr-array` (3, agree with Clang and GCC), and the
+  draft example `tests/draft/expr/expr.const.core-1.accept.cpp` (no longer XFAIL).
 
 ## Block-scope constexpr arrays of scalars (#1860, 2026-11-30)
 
