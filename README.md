@@ -322,6 +322,12 @@ build/bin/ycxx cxx -nostdlib example.o -o example
 ./example
 ```
 
+Without `-nostdlib`, a ycxx built on x86-64 Linux links a hosted executable against glibc and
+libycxx's runtime, so `build/bin/ycxx cxx example.cpp -o example` works there too. The C
+library, `new`, guarded statics and exceptions work at run time. The standard library
+headers do not compile on Linux yet. [#1905](https://github.com/yrashk/ycxx/issues/1905)
+[#390](https://github.com/yrashk/ycxx/issues/390)
+
 `-ffreestanding` defines `__STDC_HOSTED__` as `0` for runtime and library builds. Objects may omit
 an entry point. On x86-64 Linux, `-nostdlib` selects the existing executable startup convention
 described above. [#973](https://github.com/yrashk/ycxx/issues/973)

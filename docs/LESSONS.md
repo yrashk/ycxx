@@ -415,6 +415,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     /vol/build -G Ninja` and `cmake --build`, not `tools/build`, whose submodule sync cannot see a
     worktree's `.git`. Run CTest fixtures (`ctest -R unit.linux_…`) there. The first build
     took about 25 minutes under Rosetta, and incremental ones take a few.
+  - Do: check the image has `cmake`, `ninja` and `rsync` before a long run. The shared
+    `ycxx-gcc16-amd64` image has none of them. Build your own image `FROM` it with
+    `apt-get install cmake ninja-build rsync python3`; do not retag the shared one. Learned on
+    #390.
   - Do: the test driver calls ycxx without `--target`, and a Linux host still defaults to
     Darwin. Until the driver passes the target, run the own run suite through a wrapper that adds
     `--target=x86_64-pc-linux-gnu -nostdlib` (#646).

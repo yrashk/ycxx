@@ -18,4 +18,25 @@ inline const Runtime& darwin_runtime() {
   return runtime;
 }
 
+// What a hosted x86-64 Linux executable links by default (#390), configured from the compiler
+// that built ycxx on an x86-64 Linux host: the target loader, glibc's CRT objects around the
+// operands, libycxx's archives (`-nostdlib++` omits them), then libm, libgcc's unwinder and
+// helpers and libc, as `g++ -static-libgcc` would. Empty on any other build.
+struct LinuxRuntime {
+  std::string interpreter;                  // empty when this build has no hosted Linux runtime
+  std::vector<std::string> startup;         // before the operands
+  std::vector<std::string> cxx;             // libycxx
+  std::vector<std::string> system;          // after libycxx, in link order; may be linker scripts
+  std::vector<std::string> finish;          // last
+  std::vector<std::string> undefined;       // names the link starts with as undefined
+  std::vector<std::string> export_dynamic;  // libycxx definitions the loader may bind other objects to
+};
+
+inline const LinuxRuntime& linux_runtime() {
+  static const LinuxRuntime runtime{"@YCXXC_LINUX_INTERPRETER@", {@YCXXC_LINUX_STARTUP@}, {@YCXXC_LINUX_CXX@},
+                                    {@YCXXC_LINUX_SYSTEM@}, {@YCXXC_LINUX_FINISH@}, {@YCXXC_LINUX_UNDEFINED@},
+                                    {@YCXXC_LINUX_EXPORT_DYNAMIC@}};
+  return runtime;
+}
+
 }  // namespace ycxx::pipeline

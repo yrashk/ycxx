@@ -823,7 +823,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   layout and code generation. The in-process driver and daemon use the same request parser.
   It defaults to Linux on x86-64 Linux builds and to `arm64-apple-darwin` on arm64 Darwin builds.
   An explicit `--target` overrides the default. Builds with other configurations require one.
-  A native Linux executable link requires `-nostdlib`. [#651](https://github.com/yrashk/ycxx/issues/651)
+  Without `-nostdlib`, a Linux executable link is hosted (#390, below). [#651](https://github.com/yrashk/ycxx/issues/651)
 - The scalar System V AMD64 backend in `src/target/x86_64/` supports `bool` and 8-, 16-, 32- and 64-bit
   integer and enum parameters and results, plus pointers, references and void results. It handles
   direct and indirect calls, stack arguments and RIP-relative data references within a unit.
@@ -1089,6 +1089,18 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   path and ordered shared inputs, including provider content fingerprints, enter the `Link`
   query. Target CRT selection, versioned imports, provider dependencies and library discovery
   remain part of [#390](https://github.com/yrashk/ycxx/issues/390).
+- Hosted Linux x86-64 executables (#390): without `-nostdlib`, a ycxx built on x86-64 Linux links
+  glibc's `crt1.o`/`crti.o`, the operands, libycxx's archives (not with `-nostdlib++`), `libm.so`,
+  libgcc's `libgcc_eh.a` and `libgcc.a`, `libc.so` and `crtn.o`, as the compiler that built ycxx
+  finds them. The driver expands glibc's `GROUP`/`AS_NEEDED` linker scripts. A separate linker,
+  `ycxx.link.elf.hosted`, reads GCC-built relocatable ELF, archives and versioned shared objects. It
+  writes a fixed-address `ET_EXEC` with `PT_INTERP`, eagerly bound PLT/GOT imports, version needs,
+  copy relocations for imported data, local-exec TLS (relaxing local- and general-dynamic
+  sequences), COMDAT selection, `.eh_frame` filtering and a searchable `.eh_frame_hdr`.
+  glibc runs initializers and exit. `unit.linux_hosted` covers C library calls, `atexit`, a copy
+  relocation, `new`/`delete`, a guarded static, an exception unwound by libgcc, archives and
+  `-nostdlib++`. Standard library headers on Linux wait on #1905.
+  [Design](docs/design/linux-hosted-link.md) · [#390](https://github.com/yrashk/ycxx/issues/390)
 - On Linux x86-64, `-shared -nostdlib` produces a leaf `ET_DYN` with a SONAME, SysV dynamic hash,
   and mapped dynamic symbols. The loader uses the program headers, and native and system linkers
   can consume the library. Only strong, default-visible functions are exported. References to
