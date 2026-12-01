@@ -82,6 +82,60 @@ int main() { return peer("peer\n") + fputs("ycxx\n", stdout) < 0; }
         relocations = run(readelf, '-rW', 'copy')
         assert 'R_X86_64_COPY' in relocations and 'stdout' in relocations, relocations
 
+        # A copy serves every name glibc gives the object: setenv writes `__environ`, and the
+        # PIE peer reads the copy of `environ`.
+        source('env.c', '#include <string.h>\nextern char **environ;\n'
+               'int has_env(const char *entry) {\n'
+               '  for (char **e = environ; *e; ++e) if (strcmp(*e, entry) == 0) return 1;\n'
+               '  return 0;\n}\n')
+        run(cc, '-O1', '-fPIE', '-c', 'env.c', '-o', 'env.o')
+        source('setenv.cpp', 'extern "C" int setenv(const char*, const char*, int);\n'
+               'extern "C" int has_env(const char*);\n'
+               'int main() { setenv("YCXX_HOSTED", "1", 1); return has_env("YCXX_HOSTED=1") ? 0 : 1; }\n')
+        run(ycxx, 'cxx', 'setenv.cpp', 'env.o', '-o', 'setenv')
+        run('./setenv')
+        assert '__environ' in run(readelf, '--dyn-syms', '-W', 'setenv')
+
+        # A program's own malloc is the one glibc calls too: the executable exports it.
+        source('malloc.cpp', r'''extern "C" {
+char* strdup(const char*);
+int puts(const char*);
+// 16-byte aligned, as malloc's results must be. glibc calls malloc before the program's
+// initializers run, so nothing here needs one.
+static unsigned __int128 heap[1 << 18];
+static unsigned long used = 0;
+static int calls = 0;
+void* malloc(unsigned long n) {
+  ++calls;
+  unsigned long* block = reinterpret_cast<unsigned long*>(reinterpret_cast<unsigned char*>(heap) + used);
+  block[0] = n;
+  used += 16 + ((n + 15) & ~15ul);
+  return block + 2;
+}
+void free(void*) {}
+void* calloc(unsigned long n, unsigned long size) {
+  unsigned char* p = static_cast<unsigned char*>(malloc(n * size));
+  for (unsigned long i = 0; i < n * size; ++i) p[i] = 0;
+  return p;
+}
+void* realloc(void* old, unsigned long n) {
+  unsigned char* p = static_cast<unsigned char*>(malloc(n));
+  if (old) {
+    const unsigned long have = static_cast<unsigned long*>(old)[-2];
+    for (unsigned long i = 0; i < have && i < n; ++i) p[i] = static_cast<unsigned char*>(old)[i];
+  }
+  return p;
+}
+}
+int main() {
+  const int before = calls;
+  puts(strdup("own malloc"));
+  return calls > before ? 0 : 1;
+}
+''')
+        run(ycxx, 'cxx', 'malloc.cpp', '-o', 'malloc')
+        assert run('./malloc') == 'own malloc\n'
+
         # libycxx's runtime without its headers, which wait on #1905: operator new and delete, a
         # guarded static (__cxa_guard_*), and an exception thrown, unwound by libgcc's unwinder
         # through PT_GNU_EH_FRAME, and caught.

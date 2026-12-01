@@ -25,6 +25,9 @@ constexpr std::uint64_t shf_write = 1, shf_alloc = 2, shf_execinstr = 4, shf_inf
                         shf_exclude = 0x80000000;
 constexpr std::uint32_t shn_undef = 0, shn_loreserve = 0xff00, shn_abs = 0xfff1, shn_common = 0xfff2,
                         shn_xindex = 0xffff;
+// A symbol's reserved section index (SHN_ABS, SHN_COMMON) is kept above every real index, so an
+// SHN_XINDEX-extended index of 0xff00 or more is not mistaken for one.
+constexpr std::uint32_t reserved = 0x80000000, sym_abs = reserved | shn_abs, sym_common = reserved | shn_common;
 constexpr std::uint8_t stb_local = 0, stb_global = 1, stb_weak = 2, stb_gnu_unique = 10;
 constexpr std::uint8_t stt_notype = 0, stt_object = 1, stt_func = 2, stt_section = 3, stt_tls = 6, stt_gnu_ifunc = 10;
 constexpr std::uint8_t stv_default = 0, stv_protected = 3;
@@ -219,10 +222,13 @@ std::expected<object, std::string> read_object(byte_view file, std::string name,
     if (s.shndx == shn_xindex) {
       if (xindex.size() < 4 * (i + 1)) return fail("missing ELF extended section index");
       s.shndx = load<std::uint32_t>(xindex, 4 * i);
+      if (s.shndx == shn_undef || s.shndx >= shnum) return fail(std::format("ELF symbol '{}' has an invalid section index", s.name));
+    } else if (s.shndx >= shn_loreserve) {
+      s.shndx |= reserved;
     }
     s.value = load<std::uint64_t>(e, 8);
     s.size = load<std::uint64_t>(e, 16);
-    if (s.shndx != shn_undef && s.shndx < shn_loreserve && s.shndx >= shnum)
+    if (s.shndx != shn_undef && s.shndx < reserved && s.shndx >= shnum)
       return fail(std::format("ELF symbol '{}' has an invalid section index", s.name));
     if ((i < o.first_global) != (s.bind == stb_local))
       return fail(std::format("ELF symbol '{}' is out of local/global order", s.name));
@@ -290,6 +296,7 @@ struct global {
   std::uint64_t address = 0;
   std::int32_t got = -1, tpoff_got = -1, plt = -1, dynsym = -1;
   bool copy = false, dynamic_abs = false, exported = false;
+  bool shadows_shared = false;  // a shared input also exports this name, which the executable defines
   std::string_view first_reference;
 };
 
@@ -536,6 +543,7 @@ class linker {
   std::vector<std::uint32_t> dynsyms_;      // global ids, after the null symbol
   std::vector<dyn_reloc> dyn_relocs_;
   std::vector<std::uint32_t> copies_;       // global ids with copy relocations
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> copy_aliases_;  // alias, copy: one object, two names
   std::vector<std::uint32_t> commons_;      // global ids of common symbols
   std::uint64_t dso_handle_ = 0;            // offset in the synthetic .bss tail
   std::uint64_t bss_tail_ = 0, bss_tail_align_ = 8, bss_tail_offset_ = 0;
@@ -564,7 +572,7 @@ class linker {
   bool symbol_dead(const object& o, std::uint32_t index) const {
     if (index >= o.first_global) return false;
     const auto& s = o.symbols[index];
-    return s.shndx != shn_undef && s.shndx < shn_loreserve && !o.sections[s.shndx].live;
+    return s.shndx != shn_undef && s.shndx < reserved && !o.sections[s.shndx].live;
   }
   std::uint64_t tpoff(std::uint64_t address) const {
     return address - tls_start_ - align_up(tls_size_, tls_align_);
@@ -584,7 +592,7 @@ std::expected<void, std::string> linker::add_object(object o) {
     auto& g = globals_[id];
     if (s.visibility != stv_default && (g.visibility == stv_default || g.visibility == stv_protected))
       g.visibility = s.visibility;
-    const bool in_dead_section = s.shndx != shn_undef && s.shndx < shn_loreserve && !obj.sections[s.shndx].live;
+    const bool in_dead_section = s.shndx != shn_undef && s.shndx < reserved && !obj.sections[s.shndx].live;
     if (in_dead_section) continue;  // a discarded group's copy: the kept group defines the name
     if (s.shndx == shn_undef) {
       g.referenced = true;
@@ -599,9 +607,10 @@ std::expected<void, std::string> linker::add_object(object o) {
     }
     if (s.type == stt_gnu_ifunc)
       return std::unexpected(std::format("{}: ELF IFUNC definition '{}' is unsupported", obj.name, s.name));
-    if (s.shndx == shn_common) {
+    if (s.shndx == sym_common) {
       if (g.st == state::defined) continue;
       if (g.st != state::common) {
+        if (g.st == state::shared) g.shadows_shared = true;
         g.st = state::common;
         g.object = index;
         g.symbol = static_cast<std::uint32_t>(i);
@@ -616,6 +625,7 @@ std::expected<void, std::string> linker::add_object(object o) {
         return std::unexpected(std::format("duplicate symbol '{}' in {} and {}", s.name, objects_[g.object].name, obj.name));
       if (!(g.weak_definition && !weak)) continue;
     }
+    if (g.st == state::shared) g.shadows_shared = true;
     g.st = state::defined;
     g.object = index;
     g.symbol = static_cast<std::uint32_t>(i);
@@ -678,7 +688,10 @@ std::expected<void, std::string> linker::add_shared(const input& in) {
   libraries_.push_back({std::move(*library), in.as_needed, false});
   for (const auto& e : libraries_.back().library.exports) {
     auto& g = globals_[intern(e.name)];
-    if (g.st != state::undefined) continue;
+    if (g.st == state::defined || g.st == state::common) g.shadows_shared = true;
+    // An archive member nothing has fetched has not defined a weakly referenced name.
+    const bool unfetched_weak = g.st == state::lazy && g.referenced && !g.strong_reference;
+    if (g.st != state::undefined && !unfetched_weak) continue;
     g.st = state::shared;
     g.library = index;
     g.shared = &e;
@@ -733,6 +746,13 @@ std::expected<void, std::string> linker::resolve() {
     if (g.st == state::lazy) g.st = state::undefined;
     if (g.st == state::shared && g.referenced) libraries_[g.library].used = true;
     if (g.st == state::common) commons_.push_back(static_cast<std::uint32_t>(&g - globals_.data()));
+  }
+  // The loader binds a library's references to the executable's definition of the same name
+  // only if the executable exports it, as when a program supplies its own malloc.
+  for (auto& g : globals_) {
+    if ((g.st == state::defined || g.st == state::common) && g.shadows_shared &&
+        (g.visibility == stv_default || g.visibility == stv_protected))
+      g.exported = true;
   }
   for (const auto& name : opts_.export_dynamic) {
     const auto found = names_.find(name);
@@ -855,6 +875,31 @@ std::expected<void, std::string> linker::scan() {
             return std::unexpected(std::format("{}: unsupported x86-64 relocation type {}", where(), r.type));
         }
       }
+    }
+  }
+  // One copy serves every name a library gives the same object (environ and __environ), and the
+  // executable exports each, so the library's own references bind to the copy too.
+  std::vector<std::uint32_t> primaries;
+  for (const auto id : copies_) {
+    const auto& g = globals_[id];
+    const auto same = std::ranges::find_if(primaries, [&](std::uint32_t p) {
+      return globals_[p].library == g.library && globals_[p].shared->value == g.shared->value;
+    });
+    if (same == primaries.end()) primaries.push_back(id);
+    else copy_aliases_.emplace_back(id, *same);
+  }
+  copies_ = std::move(primaries);
+  for (const auto primary : copies_) {
+    const auto library = globals_[primary].library;
+    const auto value = globals_[primary].shared->value;
+    for (const auto& e : libraries_[library].library.exports) {
+      if (e.value != value || e.type == stt_func || e.type == stt_gnu_ifunc) continue;
+      const auto id = intern(e.name);
+      auto& alias = globals_[id];
+      if (alias.st != state::shared || alias.library != library || alias.copy) continue;
+      alias.copy = true;
+      copy_aliases_.emplace_back(id, primary);
+      need_dynsym(id);
     }
   }
   for (std::uint32_t id = 0; id < globals_.size(); ++id) {
@@ -1055,11 +1100,12 @@ std::expected<bytes, std::string> linker::emit() {
   // -- Symbol addresses.
   const auto& sections_of = [&](std::uint32_t oi) -> const object& { return objects_[oi]; };
   const auto symbol_address = [&](const object& o, const symbol& s) -> std::uint64_t {
-    if (s.shndx == shn_abs) return s.value;
-    if (s.shndx == shn_undef || s.shndx >= shn_loreserve) return 0;
+    if (s.shndx == sym_abs) return s.value;
+    if (s.shndx == shn_undef || s.shndx >= reserved) return 0;
     return o.sections[s.shndx].address + s.value;
   };
   for (const auto& [id, offset] : tail_offsets) globals_[id].address = bss_tail_offset_ + offset;
+  for (const auto& [alias, copy] : copy_aliases_) globals_[alias].address = globals_[copy].address;
   for (std::uint32_t pi = 0; pi < plt_.size(); ++pi) globals_[plt_[pi]].address = outs_[o_plt].address + pi * plt_entry;
   const auto got_address = outs_[o_got].address;
   const auto dso_handle = bss_tail_offset_ + dso_handle_;
@@ -1180,7 +1226,8 @@ std::expected<bytes, std::string> linker::emit() {
           case r_size32:
           case r_size64: {
             const auto Z = g ? (g->st == state::shared ? g->shared->size
-                                : g->st == state::defined ? objects_[g->object].symbols[g->symbol].size : 0)
+                                : g->st == state::defined ? objects_[g->object].symbols[g->symbol].size
+                                : g->st == state::common ? g->common_size : 0)
                              : o.symbols[r.symbol].size;
             done = put(r.type == r_size32 ? 4 : 8, Z + A, r.type == r_size32 ? 0 : -1);
             break;
@@ -1289,11 +1336,12 @@ std::expected<bytes, std::string> linker::emit() {
   // .dynstr
   std::ranges::copy(dynstr, image.begin() + (outs_[o_dynstr].address - image_base));
   // .dynsym
-  const auto shndx_of = [&](std::uint64_t addr) -> std::uint16_t {
+  const auto shndx_of = [&](std::uint64_t addr, bool tls) -> std::uint16_t {
     std::uint16_t index = 1;
     for (const auto& out : outs_) {
       if (out.size == 0) continue;
-      if (addr >= out.address && addr < out.address + out.size) return index;
+      // .tbss shares its addresses with the RW sections after it.
+      if (addr >= out.address && addr < out.address + out.size && tls == ((out.flags & shf_tls) != 0)) return index;
       ++index;
     }
     return static_cast<std::uint16_t>(shn_abs);
@@ -1302,14 +1350,14 @@ std::expected<bytes, std::string> linker::emit() {
     const auto& g = globals_[dynsyms_[i]];
     const auto at = outs_[o_dynsym].address - image_base + (i + 1) * sym_size;
     store(image, at, 4, dynstr_index.at(g.name));
-    const bool weak = g.st == state::shared ? !g.strong_reference : g.weak_definition;
+    const bool weak = g.copy ? false : g.st == state::shared ? !g.strong_reference : g.weak_definition;
     std::uint8_t type = stt_notype;
     if (g.st == state::shared) type = g.shared->type == stt_gnu_ifunc ? stt_func : g.shared->type;
     else if (g.st == state::defined) type = objects_[g.object].symbols[g.symbol].type;
     image[at + 4] = static_cast<std::uint8_t>(((weak ? stb_weak : stb_global) << 4) | type);
     image[at + 5] = stv_default;
     const bool defined_here = g.copy || g.st == state::defined;
-    store(image, at + 6, 2, defined_here ? shndx_of(g.address) : 0);
+    store(image, at + 6, 2, defined_here ? shndx_of(g.address, type == stt_tls) : 0);
     store(image, at + 8, 8, defined_here ? g.address : 0);
     const auto size = g.st == state::shared ? g.shared->size
                       : g.st == state::defined ? objects_[g.object].symbols[g.symbol].size : 0;
@@ -1553,7 +1601,12 @@ std::expected<std::vector<script_input>, std::string> read_script(std::string_vi
     if (!inputs && command != "OUTPUT_FORMAT")
       return std::unexpected(std::format("unsupported linker script command '{}'", command));
     bool as_needed = false;
-    for (; i < tokens.size() && tokens[i] != ")"; ++i) {
+    for (; i < tokens.size(); ++i) {
+      if (tokens[i] == ")") {
+        if (!as_needed) break;
+        as_needed = false;  // the end of AS_NEEDED ( ... )
+        continue;
+      }
       if (!inputs) continue;
       if (tokens[i] == "AS_NEEDED") {
         if (as_needed || i + 1 >= tokens.size() || tokens[i + 1] != "(")
@@ -1565,10 +1618,6 @@ std::expected<std::vector<script_input>, std::string> read_script(std::string_vi
       if (!tokens[i].starts_with('/'))
         return std::unexpected(std::format("unsupported linker script input '{}'", tokens[i]));
       result.push_back({std::string(tokens[i]), as_needed});
-      if (as_needed && i + 1 < tokens.size() && tokens[i + 1] == ")") {
-        as_needed = false;
-        ++i;
-      }
     }
     if (i >= tokens.size()) return std::unexpected("unterminated linker script command");
     ++i;
