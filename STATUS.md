@@ -946,20 +946,28 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)),
   classes holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)) and
   `__builtin_bit_cast` of one ([#1911](https://github.com/yrashk/ycxx/issues/1911)).
-- Fixed-prototype calls support nonempty naturally aligned flat records with integral, ordinary
-  object-pointer or object lvalue-reference fields. A record must be trivial for calls and occupy
-  up to 16 bytes with alignment up to eight. The AMD64 INTEGER eightbytes follow from the laid-out
-  fields. If an entire argument cannot
-- Fixed-prototype calls support nonempty naturally aligned flat records with integral, enum,
-  ordinary object-pointer or object lvalue-reference fields. Enum fields use their known
-  underlying integer layout ([dcl.enum]/8). Unapplied enum layout annotations prevent this
-  classification ([#1682](https://github.com/yrashk/ycxx/issues/1682)). A record must be trivial
-  for calls and occupy up to 16 bytes with alignment up to eight. The AMD64 INTEGER eightbytes
-  follow from the laid-out fields. If an entire argument cannot
-  fit in the remaining registers, it goes by value on the stack and later arguments can use
-  the remaining registers. One- and two-eightbyte results use RAX and RDX. The mixed-object
-  tests exercise both directions and check by-value object identity. Source packing and
-  alignment directives with uncertain layout exclude the record from this by-value ABI.
+- Fixed-prototype calls pass and return records trivial for calls by value under AMD64 psABI
+  §3.2.3. A record of up to 16 bytes is classified per eightbyte from its scalars, through
+  bases, member classes, arrays and union members: integral and enum values, pointers,
+  references and pointers to members are INTEGER, `float` and `double` are SSE, INTEGER wins
+  over SSE in a shared eightbyte, and padding leaves NO_CLASS ([#642](https://github.com/yrashk/ycxx/issues/642)).
+  Enum fields use their known underlying integer layout ([dcl.enum]/8). Unapplied enum layout
+  annotations prevent this classification ([#1682](https://github.com/yrashk/ycxx/issues/1682)).
+  SSE eightbytes pass in XMM registers (a lone trailing `float` as 4 bytes, two floats as one
+  double's bits) and INTEGER ones in GPRs. An argument goes whole to the stack if either class
+  lacks registers, and later arguments can use the remaining registers. Results use RAX and RDX,
+  XMM0 and XMM1, in eightbyte order. Bit-fields and alignment specifiers above eight
+  ([#1933](https://github.com/yrashk/ycxx/issues/1933)) and `long double` members
+  ([#1910](https://github.com/yrashk/ycxx/issues/1910)) leave a record of up to 16 bytes unsupported.
+  A class with class-type members that is not trivial for calls is accepted only when its copy
+  constructor is deleted as written with no move constructor declared; other such classes wait
+  on their trivial-copyability facts ([#1934](https://github.com/yrashk/ycxx/issues/1934)).
+  A trivially copyable record of more than two eightbytes (MEMORY), with alignment up to 16,
+  passes by value in stack words and returns through the hidden pointer
+  ([#641](https://github.com/yrashk/ycxx/issues/641)). `unit.linux_compile` runs
+  `linux_sse_aggregates` and the INTEGER fixtures in both directions against GCC and checks
+  by-value object identity. Source packing and alignment directives with uncertain layout
+  exclude the record from this by-value ABI.
   Member functions (with `this` first), closure call operators, function template
   specializations and calls through pointers use the same placement as ordinary functions
   ([#640](https://github.com/yrashk/ycxx/issues/640)).
@@ -972,9 +980,8 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   call. The callee still has a distinct parameter object. A result with the same layout,
   including a captureless closure, carries zero ABI value components in a fixed direct call.
   The callee evaluates the return operand and the caller keeps the result object in its own
-  storage when used. Other empty records and trivial stack arguments remain tracked in
-  [#641](https://github.com/yrashk/ycxx/issues/641). SSE records are tracked in
-  [#642](https://github.com/yrashk/ycxx/issues/642). Records with source layout directives
+  storage when used. Other empty records remain tracked in
+  [#641](https://github.com/yrashk/ycxx/issues/641). Records with source layout directives
   native layout does not apply stay out of memory passing, including records that contain
   those layouts as fields, array elements, or bases. A wrapper whose member makes its implicit
   destructor nontrivial uses the indirect result convention even when its copy and move traits
