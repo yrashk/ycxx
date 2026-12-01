@@ -110,9 +110,14 @@ What is true of the code today. Work in progress and its owners are tracked in
   chapters, each with its standard, its uses in a 1.9-million-line corpus (libycxx's 19 real-world
   projects at their pinned commits, libycxx and ycxx), a probe program run with ycxx and checked
   with GCC or Clang, its status and its issue. `feature-map check` (in `tools/check-policy`)
-  fails on an uncited clause or a non-done row without an issue. CI's macOS job runs the probes
-  and `check --probes`, uploads the rendered table as the `feature-map` artifact, and on `main`
-  rewrites #282's body; nothing generated is committed (#366).
+  fails on an uncited clause or a non-done row without an issue, or when the map does not render.
+  CI's macOS job runs the probes and `check --probes` and uploads the rendered table as the
+  `feature-map` artifact. `feature-map svg` draws the map (#1920): a treemap of every feature by
+  chapter, area by its use, color by its coverage (partial rows by their draft-example pass
+  ratio, hatched where unmeasured), headed by impact-weighted coverage. On `main`, a Linux job
+  (tools/ci/feature-map-publish) appends the light and dark maps to the `feature-map-assets`
+  branch and rewrites #282's body with the map embedded by that commit; the README embeds the
+  branch's latest. Nothing generated is committed to `main` (#366).
 - `ycxx.hash` (`src/hash/`): MurmurHash3_x64_128 with the fixed seed `hash_seed`, streaming and
   `constexpr`, checked against an independent implementation's vectors. `fingerprint(v)` derives
   a structural fingerprint by reflection; interned handles supply `hash_into`.
