@@ -366,8 +366,9 @@ public:
   // False when its initializer was in error, which was reported: what uses it says nothing more.
   virtual bool use_static_member(EntityId /*v*/, bool /*unevaluated*/ = false) { return true; }
   // A static local declared ([stmt.dcl]/3), for constant evaluation's questions about it
-  // (`global`): its type, and its constant if constant-initialized.
-  virtual void static_local(EntityId /*v*/, QualType /*type*/, std::optional<ConstId> /*value*/) {}
+  // (`global`): its type, its constant if constant-initialized, and whether it is usable in
+  // constant expressions ([expr.const]).
+  virtual void static_local(EntityId /*v*/, QualType /*type*/, std::optional<ConstId> /*value*/, bool /*usable*/) {}
   // The function type of `f`, whose declared return type holds a placeholder, with the return
   // type its definition deduced: a definition before the current point, or a function template
   // specialization's instantiated here ([dcl.spec.auto.general]/11, [temp.inst]/8). None if
@@ -3171,7 +3172,11 @@ public:
     r.ordinal = ordinal;
     l.entity = w_->entities.entity(std::move(r));
   }
-  void static_value(u32 local, std::optional<ConstId> value) { q_->static_local(locals_[local].entity, locals_[local].type, value); }
+  // A static local's constant initializer, if it has one, and whether it is usable in constant
+  // expressions ([expr.const]): constexpr, or const integral or enumeration.
+  void static_value(u32 local, std::optional<ConstId> value, bool usable) {
+    q_->static_local(locals_[local].entity, locals_[local].type, value, usable);
+  }
   // An array of unknown bound gets its bound from its initializer ([dcl.array]/8).
   void set_local_type(u32 local, QualType t) { locals_[local].type = t; }
   void set_binding_type(u32 local, QualType referenced) {

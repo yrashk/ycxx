@@ -25,10 +25,10 @@ executable passes its self-check.
 templates and constant evaluation) on macOS arm64, from source to a signed, running executable,
 with no external compiler, assembler or linker. It also builds static executables from a
 freestanding C++ subset for x86-64 Linux. On macOS arm64, `<iostream>` hello
-(`std::cout << "hello " << 42 << '
-'`) compiles, links with libycxx and runs, and an output stream
-tests as bool (`if (std::cout << x)`). Most of the standard library is still out of reach, input
-streams included ([#1901](https://github.com/yrashk/ycxx/issues/1901)); the gaps are mapped in
+(`std::cout << "hello " << 42 << '\n'`) compiles, links with libycxx and runs, an output stream
+tests as bool (`if (std::cout << x)`), and `std::cin >> x` reads an `int`. Most of the standard
+library is still out of reach, and on Linux `<iostream>` does not build yet
+([#1905](https://github.com/yrashk/ycxx/issues/1905)); the gaps are mapped in
 [#776](https://github.com/yrashk/ycxx/issues/776). The plan is in
 [DECISIONS.md](DECISIONS.md), the details of the code in [STATUS.md](STATUS.md), and the work in
 [GitHub issues](https://github.com/yrashk/ycxx/issues) and the
@@ -541,6 +541,10 @@ arrays of supported scalar types, including arithmetic on saved pointers just pa
 A block-scope `constexpr` array of scalars can be initialized from a braced list, including a
 pack expansion, and used in later constant expressions of its function.
 [#1860](https://github.com/yrashk/ycxx/issues/1860)
+
+A block-scope `static constexpr` array, and a `constexpr` character array initialized by a string
+literal, can be used in later constant expressions of its function, including from a lambda.
+[#1901](https://github.com/yrashk/ycxx/issues/1901)
 
 A `constexpr` variable without an initializer is accepted when its class type is
 const-default-constructible, and its value is usable in constant expressions.
