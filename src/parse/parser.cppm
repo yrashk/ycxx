@@ -8170,10 +8170,11 @@ public:
     sema::Evaluator evaluator(*s_, questions());
     const bool scalar_record = memberwise && s_->as<ast::InitList>(init).has_value();
     // An array of scalars' braced list is evaluated element by element, as a static local's
-    // is ([dcl.init.aggr]); `evaluate` returns only what a function can. (Arrays of records:
+    // is ([dcl.init.aggr]), and a character array's string literal as its value
+    // ([dcl.init.string]); `evaluate` returns only what a function can. (Arrays of records:
     // #1872.)
     const bool scalar_array = s_->types().is_array(t) && !s_->types().is_class(s_->types().innermost_array_element(t)) &&
-                              s_->as<ast::InitList>(init);
+                              (s_->as<ast::InitList>(init) || s_->as<ast::Literal>(init));
     const bool aggregate = scalar_record || scalar_array ||
                            (s_->is_union(t) && (s_->as<ast::InitList>(init) || s_->as<ast::ValueInit>(init)));
     sema::Evaluated v = aggregate ? evaluator.evaluate_initializer(init, /*zero_default=*/false) : evaluator.evaluate(init);
@@ -8522,7 +8523,11 @@ public:
     ast::ConstId value = ast::ConstId::none;
     if (init.ok() && !s_->dependent(init) && !s_->types().is_dependent(s_->local(local).type)) {
       sema::Evaluator evaluator(*s_, questions());
-      sema::Evaluated v = s_->as<ast::InitList>(init) ? evaluator.evaluate_initializer(init) : evaluator.evaluate(init);
+      // A braced list element by element, and a character array's string literal as its value
+      // ([dcl.init.string]): `evaluate` returns only what a function can.
+      const bool aggregate = s_->as<ast::InitList>(init) ||
+                             (s_->types().is_array(init.type()) && s_->as<ast::Literal>(init));
+      sema::Evaluated v = aggregate ? evaluator.evaluate_initializer(init) : evaluator.evaluate(init);
       if (v.value) value = *v.value;
       else if (spec.is_constinit && !v.dependent && !v.variable_instantiation_failure)
         s_->diag(init.begin, Diag::not_constant, v.reason);
@@ -8540,11 +8545,11 @@ public:
       if (auto entity = s_->immediate_result_entity(value))
         s_->diag(init.begin, Diag::immediate_address, s_->world().entities.rec(*entity).name);
     s_->permit_constant_initializer(dbegin, s_->local(local).type, value);
-    s_->static_value(local, value == ast::ConstId::none ? std::nullopt : std::optional(value));
     const QualType type = s_->types().canonical(s_->local(local).type);
     const bool const_integral_or_enum = sema::Types::is_const(type) && !sema::Types::is_volatile(type) &&
                                         (s_->types().is_integral(type) || s_->types().is_enum(type));
     const bool usable = value != ast::ConstId::none && (spec.is_constexpr || const_integral_or_enum);
+    s_->static_value(local, value == ast::ConstId::none ? std::nullopt : std::optional(value), usable);
     return s_->node(ast::StaticVar{local, sema::Sema::at(init, dbegin), value, dtor, usable}, dbegin, pos());
   }
 
@@ -8862,6 +8867,7 @@ public:
         Ex e = assignment_expression();
         if (s_->types().is_array(d.type)) {
           init = s_->convert(e, d.type, e.begin);  // from a string literal ([dcl.init.string])
+          constant_local(local, d.type, spec.is_constexpr, init, replay_defaults);
         } else if (s_->types().is_reference(d.type)) {
           // A temporary bound to the reference lives as long as it ([class.temporary]/6).
           init = s_->bind_reference(e, d.type, e.begin, true);
