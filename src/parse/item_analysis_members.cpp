@@ -835,7 +835,7 @@ auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, 
     ps_.skip_attributes();
     if (!member_virt_specifiers(overrides)) return bad();
     if (is_virtual && !ps_.at_end() && !ps_.is(Tk::semi)) {
-      s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+      ps_.unsupported(ps_.pos());
       return bad();
     }
     if ((is_virtual || deferred_defaulting) && defaulted) flags |= sema::decl_flag::constexpr_ | sema::decl_flag::inline_;
@@ -1049,7 +1049,7 @@ auto ItemAnalysis::native_virtual_definition(EntityId cls, const sema::ClassRec&
   const auto relative = std::string_view(full).substr(here.empty() ? 0 : here.size() + 2);
   if (written != relative && written != full && written != "::" + full) return false;
   if (std::ranges::any_of(head.members, [&](u32 member) {
-        return region.tokens[p_->items().items[member].begin].kind == Tk::kw_using;
+        return region.tokens[p_->items().items[member].declaration_begin()].kind == Tk::kw_using;
       })) return false;
   // A skipped attribute or an alias in an earlier virtual declaration can change the ABI
   // evidence used to identify the key function and the table entries.
@@ -3115,7 +3115,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       // A failed class keeps its written comparison declaration without completing its body.
       const bool failed_comparison = defaulted && p_->failed_class_assertions_.contains(s_.current_class) &&
           s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "operator==";
-      if (!failed_comparison) s_.diag(ps_.pos(), sema::Diag::not_supported, ps_.kind());
+      if (!failed_comparison) ps_.unsupported(ps_.pos());
     } else {
       ps_.dependent_decay_copy_body = function_template && !inst_;
       root = ps_.compound_statement();

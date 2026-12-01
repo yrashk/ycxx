@@ -263,6 +263,22 @@ constexpr std::optional<Tk> keyword(std::string_view s) {
   }();
   auto it = std::ranges::lower_bound(table, s, {}, &std::pair<std::string_view, Tk>::first);
   if (it != table.end() && it->first == s) return it->second;
+  // GNU alternate spellings of standard keywords, which glibc's headers use (`static __inline`,
+  // `__asm__ __volatile__`). Each is the keyword it names in every mode (docs/EXTENSIONS.md).
+  constexpr std::array<std::pair<std::string_view, Tk>, 10> gnu{{
+      {"__asm", Tk::kw_asm},
+      {"__asm__", Tk::kw_asm},
+      {"__const", Tk::kw_const},
+      {"__const__", Tk::kw_const},
+      {"__inline", Tk::kw_inline},
+      {"__inline__", Tk::kw_inline},
+      {"__signed", Tk::kw_signed},
+      {"__signed__", Tk::kw_signed},
+      {"__volatile", Tk::kw_volatile},
+      {"__volatile__", Tk::kw_volatile},
+  }};
+  for (auto [spelling, k] : gnu)
+    if (spelling == s) return k;
   return std::nullopt;
 }
 

@@ -1756,7 +1756,7 @@ public:
   // as far as their parameters' kinds, packs, depths and non-type parameters' types tell.
   bool equivalent_heads(EntityId own, EntityId base);
   bool class_assertion(u32 member) const {
-    return r_->tokens[items_->items[member].begin].kind == lex::Tk::kw_static_assert;
+    return r_->tokens[items_->items[member].declaration_begin()].kind == lex::Tk::kw_static_assert;
   }
   bool valid_class_assertion(const Result<ast::ItemSema>& member) const;
   sema::PeerVirtualLayout peer_virtual_layout(u32 item, EntityId cls, const sema::ClassRec& rec,
@@ -4727,6 +4727,14 @@ private:
     return Parser::is_class_key(ps_.kind()) && ps_.kind(ps_.past_attributes(1)) == Tk::kw_alignas;
   }
 
+  // `'x' is not supported yet` for the region's token `at`: a keyword or punctuator by its
+  // spelling, an identifier by its name.
+  void unsupported_token(u32 at) {
+    const lex::Tok& t = p_->region().tokens[at];
+    if (t.kind == Tk::identifier) s_.diag(at - it_->begin, Diag::not_supported_name, ps_.name_of(t));
+    else s_.diag(at - it_->begin, Diag::not_supported, t.kind);
+  }
+
   void unsupported_class_alignment() {
     s_.diag(ps_.pos() + ps_.past_attributes(1), Diag::not_supported, Tk::kw_alignas);
     bad();
@@ -5089,7 +5097,7 @@ private:
     if (s_.templated() && ps_.kind(1) == Tk::l_paren) {
       ps_.exception_specifier(fs, ok, /*defer=*/true);
       if (ps_.is(Tk::kw_noexcept) || ps_.is(Tk::kw_throw)) {
-        s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+        ps_.unsupported(ps_.pos());
         ok = false;
       }
       return false;
@@ -5103,7 +5111,7 @@ private:
     s_.this_type = saved_this;
     s_.pop_scope();
     if (ps_.is(Tk::kw_noexcept) || ps_.is(Tk::kw_throw)) {
-      s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+      ps_.unsupported(ps_.pos());
       ok = false;
     }
     return nonthrowing;
@@ -5113,7 +5121,7 @@ private:
   bool finish_member_definition_declarator() {
     ps_.skip_attributes();
     if (ps_.at_end()) return true;
-    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+    ps_.unsupported(ps_.pos());
     return false;
   }
 
@@ -5256,7 +5264,7 @@ private:
       const bool is_final = spelling == "final";
       if (!is_final && spelling != "override") break;
       if (member_template_ || (is_final && !final_at)) {
-        s_.diag(ps_.pos(), Diag::not_supported, Tk::identifier);
+        ps_.unsupported(ps_.pos());
         return false;
       }
       if (is_final) {
@@ -5697,7 +5705,7 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
       continue;
     }
     const ast::ItemSema& ms = sema_of(m);
-    if (r_->tokens[mi.begin].kind == lex::Tk::kw_using) out.usings.push_back({m, access});
+    if (r_->tokens[mi.declaration_begin()].kind == lex::Tk::kw_using) out.usings.push_back({m, access});
     bool inspect_field_layout = !out.unapplied_field_layout;
     // The default member initializers' values, by declaration ordinal.
     std::map<u32, ConstId> inits;
@@ -5908,7 +5916,8 @@ sema::PeerVirtualLayout Program::peer_virtual_layout(u32 item, EntityId cls, con
       return none;
     if (std::ranges::any_of(head.members, [&](u32 m) {
           const auto& source = items_->items[m];
-          return has_attributes(source.begin, source.end) || r_->tokens[source.begin].kind == lex::Tk::kw_using ||
+          return has_attributes(source.begin, source.end) ||
+                 r_->tokens[source.declaration_begin()].kind == lex::Tk::kw_using ||
                  std::ranges::any_of(source.names, [](const items::DeclName& name) {
                    return (name.flags & items::name_flag::type) != 0;
                  });

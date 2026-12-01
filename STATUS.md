@@ -3913,13 +3913,21 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   warning rules and errors are unaffected. Direct invocations still reject unsupported
   warning controls. [#1014](https://github.com/yrashk/ycxx/issues/1014)
 
-## GNU declaration marker in glibc `<strings.h>` (#791)
+## GNU declaration marker and alternate keywords in glibc headers (#791, #1904)
 
-- A leading `__extension__` is accepted at a namespace-scope declaration boundary in all
-  compatibility modes. The item splitter and parser use the declaration after the marker for
-  lookup, scope and C linkage. The source token remains in the item and its identity.
-- A marker within a declaration or expression is diagnosed.
-  See `docs/EXTENSIONS.md`.
+- A leading `__extension__`, possibly repeated, is accepted at a declaration or
+  member-declaration boundary in all compatibility modes: `typedef struct`, `extern` functions,
+  declarations in C-linkage blocks, and struct and union members, as glibc's `<stdlib.h>`,
+  `<wchar.h>`, `<strings.h>` and `bits/pthreadtypes.h` write them. The item splitter and parser
+  use the declaration after the marker for lookup, scope and C linkage. The source token remains
+  in the item and its identity (`Item::declaration_begin`).
+- A marker within a declaration or expression is diagnosed. Its expression-operand form is not
+  supported yet (#1913).
+- The lexer reads the GNU alternate spellings `__inline`, `__inline__`, `__const`, `__const__`,
+  `__volatile`, `__volatile__`, `__signed`, `__signed__`, `__asm` and `__asm__` as the keywords
+  they name (`lex::keyword`). See `docs/EXTENSIONS.md`.
+- `'x' is not supported yet` names an identifier rather than printing `''`
+  (`Parser::unsupported`, `Diag::not_supported_name`).
 
 ## GNU pointer qualifiers in glibc declarations (#384)
 

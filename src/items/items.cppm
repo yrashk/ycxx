@@ -408,10 +408,9 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
   u32 k = add(parent, scope);
   u32 j = i_;
   at(k).begin = j;
-  if (parent == none || at(parent).kind != ItemKind::class_def) {
-    while (kind(j) == Tk::kw___extension__) ++j;
-    at(k).gnu_extension_tokens = j - i_;
-  }
+  // GNU `__extension__` before a declaration or member-declaration (docs/EXTENSIONS.md).
+  while (kind(j) == Tk::kw___extension__) ++j;
+  at(k).gnu_extension_tokens = j - i_;
   if (kind(j) == Tk::semi) {
     at(k).kind = ItemKind::empty;
     at(k).end = i_ = j + 1;
@@ -652,7 +651,7 @@ void Splitter::general(u32 k, u32& unnamed_types) {
           prev != Tk::kw_static_assert && prev != Tk::kw_asm && prev != Tk::kw_requires && !decay_copy &&
           !(prev == Tk::kw_operator) &&
           // a GNU attribute or asm label, or a type-transforming built-in (docs/EXTENSIONS.md)
-          !(j > at(k).begin && (is_name(j - 1, "__attribute__") || is_name(j - 1, "__asm") || is_name(j - 1, "__asm__") ||
+          !(j > at(k).begin && (is_name(j - 1, "__attribute__") ||
                                 transform_trait(j - 1)))) {
         params = true;
       }
@@ -892,7 +891,7 @@ private:
   // (docs/EXTENSIONS.md).
   bool gnu_extension(u32 n) const {
     return kind(n + 1) == Tk::l_paren &&
-           (kind(n) == Tk::kw_asm || is_name(n, "__attribute__") || is_name(n, "__asm") || is_name(n, "__asm__"));
+           (kind(n) == Tk::kw_asm || is_name(n, "__attribute__"));
   }
 
   // The first token after the declaration marker, attributes, linkage and template-heads.

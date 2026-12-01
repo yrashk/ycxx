@@ -383,7 +383,7 @@ auto AtItem::members_before(u32 cls_item, u32 limit, EntityId owner, ast::NameId
   for (u32 m : p_->items().items[cls_item].members) {
     if (m == limit) break;
     if (!type_only && p_->items().items[m].kind != ItemKind::access_spec &&
-        p_->region().tokens[p_->items().items[m].begin].kind == lex::Tk::kw_using)
+        p_->region().tokens[p_->items().items[m].declaration_begin()].kind == lex::Tk::kw_using)
       if (const auto u = p_->member_usings_.find({m, std::to_underlying(owner)}); u != p_->member_usings_.end())
         for (const sema::MemberDeclRec& f : u->second)
           if (f.name == name) introduced.push_back(introduced_declaration(f));
@@ -528,14 +528,14 @@ auto ItemAnalysis::analyse() -> void {
     } else if (member && p_->named_nested_class(k_)) {
       class_definition();
     } else if (member) {
-      s_.diag(0, Diag::not_supported, p_->region().tokens[it_->begin].kind);  // nested classes
+      unsupported_token(it_->declaration_begin());  // nested classes
       bad();
     } else {
       class_definition();
     }
     break;
   default:
-    s_.diag(0, Diag::not_supported, p_->region().tokens[it_->begin].kind);
+    unsupported_token(it_->declaration_begin());
     bad();
     break;
   }
@@ -697,7 +697,7 @@ auto ItemAnalysis::declaration() -> void {
     if (!it_->deduction_guide.empty()) return deduction_guide();
     if (ps_.is(Tk::kw_template) || Parser::is_class_key(key) ||
         ps_.is(Tk::kw_using) || ps_.is(Tk::kw_concept) || (it_->kind != ItemKind::function && !ps_.starts_declaration())) {
-      s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+      ps_.unsupported(ps_.pos());
       return bad();
     }
     template_ = true;
@@ -823,7 +823,7 @@ auto ItemAnalysis::declaration() -> void {
   if (class_head_alignment_ahead()) return aligned_class_declaration();
   if (!ps_.starts_declaration()) {
     if (lex::is_keyword(ps_.kind()) || ps_.is(Tk::l_square) || ps_.is(Tk::coloncolon))
-      s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());  // templates, using, static_assert, …
+      ps_.unsupported(ps_.pos());  // templates, using, static_assert, …
     else
       s_.diag(ps_.pos(), Diag::expected_declaration);
     return bad();
@@ -980,7 +980,7 @@ auto ItemAnalysis::member_using_declarator(EntityId ce) -> bool {
       for (u32 m : p_->items().items[it_->parent].members) {
         if (m == k_) break;
         if (p_->items().items[m].kind == ItemKind::access_spec ||
-            p_->region().tokens[p_->items().items[m].begin].kind != Tk::kw_using)
+            p_->region().tokens[p_->items().items[m].declaration_begin()].kind != Tk::kw_using)
           continue;
         if (!p_->class_patterns_.contains(std::to_underlying(ce)) && !p_->running(m)) p_->item_sema(m);
         const auto earlier = p_->dependent_member_using_keys_.find({m, std::to_underlying(ce)});
@@ -1071,7 +1071,7 @@ auto ItemAnalysis::member_using_declarator(EntityId ce) -> bool {
   for (u32 m : p_->items().items[it_->parent].members) {
     if (m == k_) break;
     if (p_->items().items[m].kind == ItemKind::access_spec ||
-        p_->region().tokens[p_->items().items[m].begin].kind != Tk::kw_using)
+        p_->region().tokens[p_->items().items[m].declaration_begin()].kind != Tk::kw_using)
       continue;
     // A specialization's members are analysed in order; a class's earlier ones on demand.
     if (!p_->class_patterns_.contains(std::to_underlying(ce)) && !p_->running(m)) p_->item_sema(m);
@@ -1310,7 +1310,7 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   std::vector<Program::ClassBasePattern> base_pattern;
   if (ps_.is(Tk::colon) && !specialization_base_clause(key, name, pattern, bases, base_pattern)) return bad();
   if (!ps_.is(Tk::l_brace)) {
-    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+    ps_.unsupported(ps_.pos());
     return bad();
   }
   if (auto prior = p_->declaration(pattern, k_); prior && (prior->flags & sema::decl_flag::definition)) {
@@ -1332,7 +1332,7 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   if (ps_.at_end()) {
     ps_.expect(Tk::semi);  // the `;` is missing ([class.pre]/1)
   } else if (!ps_.accept(Tk::semi)) {
-    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());  // declarators after a partial specialization
+    ps_.unsupported(ps_.pos());  // declarators after a partial specialization
     bad();
   }
 }
@@ -1346,7 +1346,7 @@ auto ItemAnalysis::explicit_class_definition(Tk key, NameId name, u32 name_at) -
   std::vector<Program::ClassBasePattern> no_pattern;  // the class is not a template
   if (ps_.is(Tk::colon) && !specialization_base_clause(key, name, *spec, bases, no_pattern)) return bad();
   if (!ps_.is(Tk::l_brace)) {
-    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+    ps_.unsupported(ps_.pos());
     return bad();
   }
   if (auto prior = p_->declaration(*spec, k_); prior && (prior->flags & sema::decl_flag::definition)) {
@@ -1362,7 +1362,7 @@ auto ItemAnalysis::explicit_class_definition(Tk key, NameId name, u32 name_at) -
   ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
   q_.own_class_complete = true;
   if (!ps_.accept(Tk::semi)) {
-    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());  // declarators after an explicit specialization
+    ps_.unsupported(ps_.pos());  // declarators after an explicit specialization
     bad();
   }
 }
@@ -1830,7 +1830,7 @@ auto ItemAnalysis::class_definition() -> void {
   bool td = ps_.accept(Tk::kw_typedef);  // `typedef class-specifier declarators;` ([dcl.typedef])
   Tk key = ps_.kind();
   if (!Parser::is_class_key(key)) {
-    s_.diag(ps_.pos(), Diag::not_supported, key);  // other specifiers before the class-key
+    ps_.unsupported(ps_.pos());  // other specifiers before the class-key
     return bad();
   }
   ps_.bump();
@@ -1870,7 +1870,7 @@ auto ItemAnalysis::class_definition() -> void {
     if (auto n = typedef_name_after_braces()) named = *n, has_named = true;
   const bool unnamed_local = local && !ps_.is(Tk::identifier);
   if (!ps_.is(Tk::identifier) && !has_named && !unnamed_local) {
-    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());  // unnamed classes, attributes
+    ps_.unsupported(ps_.pos());  // unnamed classes, attributes
     return bad();
   }
   const u32 head_index = ps_.index();
@@ -1901,7 +1901,7 @@ auto ItemAnalysis::class_definition() -> void {
   if (explicit_) return explicit_class_definition(key, name, name_at);
   if (template_ && ps_.is(Tk::less)) return partial_class_definition(key, name, name_at);
   if (key == Tk::kw_union && ps_.is(Tk::identifier) && p_->region().name(ps_.tok()) == "final") {
-    s_.diag(ps_.pos(), Diag::not_supported, Tk::identifier);
+    ps_.unsupported(ps_.pos());
     return bad();
   }
   const std::optional<bool> virt_specifier = class_virt_specifier(ps_, *p_, s_);
@@ -1924,7 +1924,7 @@ auto ItemAnalysis::class_definition() -> void {
     ps_.seek(it_->brace_begin);
   }
   if (!ps_.is(Tk::l_brace)) {
-    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+    ps_.unsupported(ps_.pos());
     return bad();
   }
   const auto read_bases = [&] {
@@ -1934,7 +1934,7 @@ auto ItemAnalysis::class_definition() -> void {
                      (nested || local) && !s_.template_scopes.empty()))
       return false;
     if (!ps_.is(Tk::l_brace)) {
-      s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+      ps_.unsupported(ps_.pos());
       return false;
     }
     return true;
@@ -2278,7 +2278,7 @@ auto ItemAnalysis::unnamed_nested_class_member() -> void {
   const bool is_union = key == Tk::kw_union;
   if (outer.specialization || !Parser::is_class_key(key) || (anonymous && !is_union) ||
       (!is_union && (inst_ || outer.template_depth != 0 || !p_->enclosing_heads(k_).empty()))) {
-    s_.diag(at, Diag::not_supported, key);
+    ps_.unsupported(at);
     return bad();
   }
   ps_.bump();
@@ -2415,7 +2415,7 @@ auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& 
     }
     u32 at = ps_.pos();
     if (template_pattern && !ps_.is(Tk::identifier) && !ps_.is(Tk::coloncolon) && !ps_.is(Tk::kw_decltype)) {
-      s_.diag(at, Diag::not_supported, ps_.kind());  // other base forms (#308)
+      ps_.unsupported(at);  // other base forms (#308)
       return false;
     }
     u32 deferred = ps_.deferred_argument_checks();
@@ -2443,7 +2443,7 @@ auto ItemAnalysis::base_clause(Tk key, NameId name, std::vector<sema::BaseRec>& 
     }
     if (template_pattern) {
       if (!spec.has_type) {
-        s_.diag(pattern_end, Diag::not_supported, ps_.kind());
+        ps_.unsupported(pattern_end);
         return false;
       }
       Tk last = p_->region().tokens[it_->begin + pattern_end - 1].kind;
@@ -2538,7 +2538,7 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
   if (definition && !supported_definition_attributes(after_attributes)) return bad();
   const bool td = cls == EntityId::none && ps_.accept(Tk::kw_typedef);  // `typedef enum … { … } E;`
   if (!ps_.is(Tk::kw_enum)) {
-    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+    ps_.unsupported(ps_.pos());
     return bad();
   }
   ps_.bump();
@@ -2561,7 +2561,7 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
       return bad();
     }
     if (after_attributes < it_->end && p_->region().tokens[after_attributes].kind != Tk::semi) {
-      s_.diag(after_attributes - it_->begin, Diag::not_supported, p_->region().tokens[after_attributes].kind);
+      unsupported_token(after_attributes);
       return bad();
     }
   }
@@ -3334,7 +3334,7 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
         }
         // Implicit copy and move assignment can override a virtual operator= (#309).
         if (s_.ins().names.spelling(d.name) == "operator=") {
-          s_.diag(*final_at, Diag::not_supported, Tk::identifier);
+          s_.diag(*final_at, Diag::not_supported_name, s_.ins().names.intern("final"));
           return bad();
         }
         if (it_->kind == ItemKind::function && !ps_.at_end()) {
