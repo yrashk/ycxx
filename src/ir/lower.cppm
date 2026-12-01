@@ -54,8 +54,10 @@ export struct TypeLayout {
   // the tail padding a derived class's members may occupy when the object is a base subobject.
   std::uint64_t data = 0;
   bool contains_member_pointer = false;  // a scalar member pointer or an aggregate containing one
-  // Records: the bits of each INTEGER eightbyte in the supported AMD64 slice, zero otherwise.
-  std::uint8_t sysv_integer_eightbytes = 0;
+  // Records: the bits of each INTEGER or SSE eightbyte in the supported AMD64 slice, zero
+  // otherwise, and of those the SSE ones (psABI §3.2.3).
+  std::uint8_t sysv_eightbytes = 0;
+  std::uint8_t sysv_sse_eightbytes = 0;
   bool sysv_stack_record = false;  // by-value MEMORY argument and hidden-pointer result
   bool sysv_empty_record = false;  // a call-trivial empty record classified as NO_CLASS
   bool copy_abi_unknown = false;  // records whose defaulted copy has unresolved triviality
@@ -174,6 +176,14 @@ export class Amd64ArgumentPlan {
     return {Amd64ArgumentKind::stack, first};
   }
 
+  // Take `integer` GPRs and `sse` XMM registers together, if both classes have enough left.
+  bool reserve(std::uint32_t integer, std::uint32_t sse) {
+    if (integer_used_ + integer > integer_registers || sse_used_ + sse > sse_registers) return false;
+    integer_used_ += integer;
+    sse_used_ += sse;
+    return true;
+  }
+
   std::uint32_t stack_slots() const { return stack_used_; }
   std::uint32_t used_integer_registers() const { return integer_used_; }
   std::uint32_t used_sse_registers() const { return sse_used_; }
@@ -218,6 +228,20 @@ class Amd64ArgumentOrder {
     return location;
   }
 
+  // A record's `pieces` eightbytes, the SSE ones marked in `sse` by piece: all in registers when
+  // both classes have enough left, else its `stack_words` words whole on the stack, leaving the
+  // registers for later arguments (psABI §3.2.3).
+  bool add_class(std::uint32_t first, std::uint32_t pieces, std::uint8_t sse, std::uint32_t stack_words,
+                 std::uint32_t stack_align_words) {
+    const auto sse_words = std::uint32_t(std::popcount(sse));
+    if (plan_.reserve(pieces - sse_words, sse_words)) {
+      for (std::uint32_t w = 0; w < pieces; ++w) ((sse >> w) & 1 ? sse_ : integer_).push_back(first + w);
+      return true;
+    }
+    add(first, l2::Type::i64, 0, stack_words, stack_align_words);
+    return false;
+  }
+
   std::vector<std::uint32_t> order() && {
     if (!stack_.empty()) integer_.resize(Amd64ArgumentPlan::integer_registers, none);
     integer_.insert(integer_.end(), sse_.begin(), sse_.end());
@@ -259,13 +283,19 @@ class Lowering {
     T type = T::i64;
     std::uint64_t size = 0;
     std::uint8_t sysv_chunks = 0;
+    std::uint8_t sysv_sse = 0;  // of `sysv_chunks`, the SSE eightbytes
 
-    std::uint64_t offset(std::uint32_t word) const {
-      // A single INTEGER eightbyte can follow an initial NO_CLASS eightbyte.
-      return (word + (sysv_chunks == 2 ? 1 : 0)) * l2::bytes(type);
-    }
+    // A single INTEGER or SSE eightbyte can follow an initial NO_CLASS eightbyte.
+    std::uint32_t chunk(std::uint32_t word) const { return word + (sysv_chunks == 2 ? 1 : 0); }
+    std::uint64_t offset(std::uint32_t word) const { return chunk(word) * l2::bytes(type); }
     std::uint64_t width(std::uint32_t word) const {
       return std::min<std::uint64_t>(l2::bytes(type), size - offset(word));
+    }
+    // The L2 type of piece `word`. An SSE eightbyte is a double, or a float when only 4 of its
+    // bytes are the object's; a double carries two floats' bits.
+    T type_at(std::uint32_t word) const {
+      if (!((sysv_sse >> chunk(word)) & 1)) return type;
+      return width(word) == 4 ? T::f32 : T::f64;
     }
   };
 
@@ -549,7 +579,7 @@ class Lowering {
           }
           objects.push_back({p, std::uint32_t(params.size()), false, pieces});
           l2_of.push_back(-1);
-          params.insert(params.end(), pieces.words, pieces.type);
+          for (std::uint32_t w = 0; w < pieces.words; ++w) params.push_back(pieces.type_at(w));
           continue;
         }
         if (result) indirect_result_ = std::uint32_t(params.size());  // 1 + its index past `!state`
@@ -1184,7 +1214,7 @@ class Lowering {
           return fail("more than 32 argument registers are not in the α subset");
         }
         std::vector<T> res{T::state};
-        res.insert(res.end(), result_pieces.words, result_pieces.type);
+        for (std::uint32_t w = 0; w < result_pieces.words; ++w) res.push_back(result_pieces.type_at(w));
         std::vector<std::optional<T>> narrow;
         for (std::uint32_t i = 1; i < nd.nres; ++i) {
           auto t = type_of(cxx(l1_result(n, i)));
@@ -1303,7 +1333,7 @@ class Lowering {
         // A class result in registers: its object's words or HFA members.
         for (std::uint32_t w = 0; w < result_pieces_.words; ++w) {
           ops.push_back(load_class_piece(in(n, 0), *result_object_, result_pieces_, w));
-          types.push_back(result_pieces_.type);
+          types.push_back(result_pieces_.type_at(w));
         }
         for (std::size_t i = 1; i < l1ops.size(); ++i) {
           ValueId v = map_[raw(l1ops[i])];
@@ -1462,14 +1492,14 @@ class Lowering {
         args->add(first, T::i64, 0, words, l.align > 8 ? 2 : 1);
         return {words, T::i64, l.size};
       }
-      std::uint8_t chunks = l.sysv_integer_eightbytes;
+      const std::uint8_t chunks = l.sysv_eightbytes, sse = l.sysv_sse_eightbytes;
       if (!chunks) return {};
       auto registers = std::uint32_t(std::popcount(chunks));
-      if (!args) return {registers, T::i64, l.size, chunks};
-      bool in_registers = args->add(first, T::i64, registers, words, l.align > 8 ? 2 : 1).kind == Amd64ArgumentKind::integer;
-      if (!in_registers) chunks = std::uint8_t((1u << words) - 1);
-      std::uint32_t passed_words = in_registers ? registers : words;
-      return {passed_words, T::i64, l.size, chunks};
+      if (!args) return {registers, T::i64, l.size, chunks, sse};
+      // On the stack, the record's words are integer values in eightbyte slots.
+      if (args->add_class(first, registers, chunks == 2 ? sse >> 1 : sse, words, l.align > 8 ? 2 : 1))
+        return {registers, T::i64, l.size, chunks, sse};
+      return {words, T::i64, l.size, std::uint8_t((1u << words) - 1)};
     }
     if (config_.darwin_passes_empty_argument && l.empty && l.size == 1)
       return {1, T::i8, 1};
@@ -1501,8 +1531,9 @@ class Lowering {
   // Pack a possibly partial AMD64 eightbyte, keeping every access within the object.
   ValueId load_class_piece(ValueId s, ValueId obj, const ClassPieces& pieces, std::uint32_t i) {
     const auto offset = pieces.offset(i);
-    if (!config_.sysv_amd64 || pieces.width(i) == 8)
-      return emit1(Op2::load, pieces.type, {s, add_offset(obj, offset)}, {0});
+    const T type = pieces.type_at(i);
+    if (!config_.sysv_amd64 || pieces.width(i) == 8 || l2::is_float(type))
+      return emit1(Op2::load, type, {s, add_offset(obj, offset)}, {0});
     ValueId word{};
     const auto size = pieces.width(i);
     for (std::uint64_t done = 0; done < size;) {
@@ -1522,7 +1553,7 @@ class Lowering {
   ValueId store_class_piece(ValueId s, ValueId obj, const ClassPieces& pieces, std::uint32_t i, ValueId v,
                             bool bounded) {
     const auto offset = pieces.offset(i);
-    if (pieces.type == T::i64) return store_piece(s, obj, offset, bounded ? pieces.width(i) : 8, v);
+    if (pieces.type_at(i) == T::i64) return store_piece(s, obj, offset, bounded ? pieces.width(i) : 8, v);
     auto o = origin();
     T st[] = {T::state};
     ValueId ops[] = {s, add_offset(obj, offset), v};

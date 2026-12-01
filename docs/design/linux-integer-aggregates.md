@@ -16,7 +16,25 @@ makes that pointer the first L2 argument on both sides, so it takes RDI ahead of
 the emitter returns it in RAX (AMD64 psABI §3.2.3; Itanium C++ ABI §3.1.3). A class argument
 not trivial for calls passes by the address of the caller's object, as on AArch64 (Itanium
 §3.1.2.3). A trivially copyable argument of more than two eightbytes is passed by value on the
-stack (MEMORY), which is not implemented yet.
+stack (MEMORY): its words are integer values in consecutive eightbyte stack slots, aligned to
+two slots for a 16-byte-aligned record, and it uses no register. Records aligned beyond 16
+stay unsupported.
+
+SSE and mixed records (#642). `QueryLayout::sysv_eightbytes` walks a record of up to 16 bytes
+through its bases, member classes, array elements and union members down to scalars, each
+merging its class into the eightbytes its bytes occupy (AMD64 psABI §3.2.3): INTEGER for
+integral and enum values, pointers, references and pointers to members, SSE for `float` and
+`double`. INTEGER wins over SSE, so a union of `long long` and `double` is INTEGER, and an `int`
+sharing an eightbyte with a `float` makes it INTEGER. The layout carries the present eightbytes
+and the SSE ones. `lower` gives each SSE piece the L2 type `f64`, or `f32` when only four of its
+bytes belong to the object (a trailing `float`); two floats travel as one double's bits, which
+no L2 pass reinterprets. A record's INTEGER and SSE eightbytes are reserved together: if either
+class lacks registers, the whole record goes to the stack as integer words, and later arguments
+can still use both register files. The emitter returns results by class in eightbyte order:
+INTEGER in RAX then RDX, SSE in XMM0 then XMM1. Bit-fields, x87 members (#1910) and other
+floating types leave the record unclassified. `tests/unit/pipeline/linux_sse_aggregates`
+exercises each shape, register exhaustion of either class and MEMORY arguments against GCC in
+both directions.
 
 An ordinary empty, naturally laid out one-byte class trivial for calls has only NO_CLASS in a
 fixed direct argument (AMD64 psABI §3.2.3, Itanium C++ ABI §3.1.2.6). L1 evaluates and
