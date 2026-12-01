@@ -102,7 +102,7 @@ int main() {
   // `auto&&` binds the whole subject; braces project its payload ([P2688R6] §8.1).
   std::variant<int, std::string> value = 4;
   match (value) {
-    case { auto&& payload } if (std::holds_alternative<int>(value)) => std::printf("payload:%d ", std::get<int>(value) + 0 * sizeof(payload));
+    case { auto&& payload } if (std::holds_alternative<int>(value)) => std::printf("payload:%d ", *std::get_if<int>(&value) + 0 * static_cast<int>(sizeof(payload)));
     case _ => std::printf("none ");
   }
   std::optional<int> five = 5;

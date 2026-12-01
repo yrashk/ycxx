@@ -549,9 +549,11 @@ struct closed_model<std::variant<Ts...>> {
   template <std::size_t I>
   using type = std::variant_alternative_t<I, std::variant<Ts...>>;
   static constexpr std::size_t index(const std::variant<Ts...>& v) noexcept { return v.index(); }
+  // The language has checked the index, so the projection is unchecked ([P2688R6] §9.3). It
+  // also keeps `bad_variant_access`, which some runtimes lack, out of the program.
   template <std::size_t I, class S>
-  static constexpr decltype(auto) get(S&& s) {
-    return std::get<I>(std::forward<S>(s));
+  static constexpr decltype(auto) get(S&& s) noexcept {
+    return p2688::forward_like<S>(*std::get_if<I>(std::addressof(s)));
   }
 };
 
