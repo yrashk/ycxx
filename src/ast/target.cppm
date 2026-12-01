@@ -61,6 +61,8 @@ enum class NativeOperation : std::uint64_t {
   source_location_descriptor = std::uint64_t{1} << 5,
   gnu_atomic32 = std::uint64_t{1} << 6,  // GNU atomics on naturally aligned 4-byte integers
   gnu_atomic64 = std::uint64_t{1} << 7,  // and on 8-byte ones
+  gnu_atomic8 = std::uint64_t{1} << 8,   // on 1-byte ones
+  gnu_atomic16 = std::uint64_t{1} << 9,  // and on 2-byte ones
   peer_typed_dynamic_cast = std::uint64_t{1} << 1,
   hosted_trivial_class_throw = std::uint64_t{1} << 4,
   namespace_hidden_asm = std::uint64_t{1} << 2,
@@ -107,8 +109,13 @@ struct Target {
 
   // Whether GNU atomics access a naturally aligned integer of `bytes` natively.
   constexpr bool gnu_atomic_width(std::uint64_t bytes) const {
-    return (bytes == 4 && supports(NativeOperation::gnu_atomic32)) ||
-           (bytes == 8 && supports(NativeOperation::gnu_atomic64));
+    switch (bytes) {
+      case 1: return supports(NativeOperation::gnu_atomic8);
+      case 2: return supports(NativeOperation::gnu_atomic16);
+      case 4: return supports(NativeOperation::gnu_atomic32);
+      case 8: return supports(NativeOperation::gnu_atomic64);
+      default: return false;
+    }
   }
 
   constexpr std::optional<BreakpointInstruction> breakpoint_statement_asm(std::span<const std::uint32_t> units) const {
@@ -543,6 +550,8 @@ inline constexpr Target aarch64_darwin{
     .call_triviality = CallTriviality::itanium,
     .apple_calls = true,
     .native_operations = std::to_underlying(NativeOperation::source_location_descriptor) |
+                         std::to_underlying(NativeOperation::gnu_atomic8) |
+                         std::to_underlying(NativeOperation::gnu_atomic16) |
                          std::to_underlying(NativeOperation::gnu_atomic32) |
                          std::to_underlying(NativeOperation::gnu_atomic64),
     .always_pic = true,
@@ -580,7 +589,10 @@ inline constexpr Target x86_64_linux{
                          std::to_underlying(NativeOperation::namespace_hidden_asm) |
                          std::to_underlying(NativeOperation::breakpoint_statement_asm) |
                          std::to_underlying(NativeOperation::source_location_descriptor) |
-                         std::to_underlying(NativeOperation::gnu_atomic32),
+                         std::to_underlying(NativeOperation::gnu_atomic8) |
+                         std::to_underlying(NativeOperation::gnu_atomic16) |
+                         std::to_underlying(NativeOperation::gnu_atomic32) |
+                         std::to_underlying(NativeOperation::gnu_atomic64),
     .little_endian_unsigned_integers = true,
 };
 

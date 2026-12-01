@@ -278,10 +278,10 @@ class Selector {
     emit({Form::STRui, true, 3, 3, {MOp::vreg(a), MOp::vreg(cursor), MOp::imm(0)}});
   }
 
-  // Native atomics on naturally aligned words, with the FEAT_LSE instructions every arm64 Darwin
-  // processor has. Under the Arm memory model (Arm ARM B2.3) LDAR and STLR are sequentially
-  // consistent with each other, so a seq_cst load or store needs nothing more; an
-  // acquire-release read-modify-write is sequentially consistent too.
+  // Native atomics on naturally aligned bytes, halfwords and words, with the FEAT_LSE
+  // instructions every arm64 Darwin processor has. Under the Arm memory model (Arm ARM B2.3) LDAR
+  // and STLR are sequentially consistent with each other, so a seq_cst load or store needs
+  // nothing more; an acquire-release read-modify-write is sequentially consistent too.
   void atomic(NodeId n) {
     using ir::MemOrder;
     const l2::Node& nd = f_.node(n);
@@ -361,7 +361,10 @@ class Selector {
                                                    ordering(acquires(success) || acquires(failure), releases(success))}});
         const std::uint32_t observed = result(1), succeeded = result(2);
         emit(mov(MOp::vreg(observed), exchange));
-        emit({Form::SUBSrr, wide, 3, 3, {MOp::preg(R::zr), MOp::vreg(observed), MOp::vreg(expected)}});
+        // A byte or halfword CAS zero-extends the observed value; the expected one's upper bits
+        // are unspecified, so it is extended to compare them.
+        emit({Form::SUBSrr, wide, 3, 3, {MOp::preg(R::zr), MOp::vreg(observed),
+                                         MOp::vreg(extend(expected, t, 32, false))}});
         emit({Form::CSET, false, 3, 2, {MOp::vreg(succeeded), {MK::cond, std::to_underlying(Cond::eq)}}});
         return;
       }

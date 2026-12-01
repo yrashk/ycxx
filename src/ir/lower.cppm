@@ -122,7 +122,9 @@ export struct LowerConfig {
   std::uint32_t float_arg_registers = 8;
   // Use the System V AMD64 integer aggregate classification and argument placement.
   bool sysv_amd64 = false;
-  // Whether native atomics access naturally aligned 4-byte and 8-byte integers.
+  // Whether native atomics access naturally aligned 1-, 2-, 4- and 8-byte integers.
+  bool atomic8 = false;
+  bool atomic16 = false;
   bool atomic32 = false;
   bool atomic64 = false;
   bool darwin_passes_empty_argument = false;
@@ -148,7 +150,8 @@ export struct Amd64ArgumentLocation {
 
 // AMD64 psABI §3.2.3. Register classes advance independently. A group of INTEGER
 // eightbytes that does not fit uses consecutive stack slots and leaves the GPRs available.
-// A MEMORY argument requests zero register words.
+// A MEMORY argument requests zero register words. An x87 value (class X87 and X87UP) always
+// passes in memory, in two 16-byte-aligned stack words.
 export class Amd64ArgumentPlan {
  public:
   static constexpr std::uint32_t integer_registers = 6;
@@ -156,6 +159,7 @@ export class Amd64ArgumentPlan {
 
   Amd64ArgumentLocation place(l2::Type type, std::uint32_t register_words = 1,
                               std::uint32_t stack_words = 1, std::uint32_t stack_align_words = 1) {
+    if (type == l2::Type::f80) register_words = 0, stack_words = 2, stack_align_words = 2;
     const bool sse = l2::is_float(type);
     auto& used = sse ? sse_used_ : integer_used_;
     const auto limit = sse ? sse_registers : integer_registers;
@@ -202,8 +206,11 @@ class Amd64ArgumentOrder {
                             std::uint32_t stack_words = 1, std::uint32_t stack_align_words = 1) {
     const auto location = plan_.place(type, register_words, stack_words, stack_align_words);
     if (location.kind == Amd64ArgumentKind::stack) {
-      stack_.resize(location.index, none);  // the words that align it
-      for (std::uint32_t w = 0; w < stack_words; ++w) stack_.push_back(first + w);
+      stack_.insert(stack_.end(), location.index - stack_end_, none);  // the words that align it
+      // An f80 is one value in two words; a class's words are values of one word each.
+      const std::uint32_t values = type == l2::Type::f80 ? 1 : stack_words;
+      for (std::uint32_t w = 0; w < values; ++w) stack_.push_back(first + w);
+      stack_end_ = location.index + (type == l2::Type::f80 ? 2 : stack_words);
     } else {
       auto& registers = location.kind == Amd64ArgumentKind::sse ? sse_ : integer_;
       for (std::uint32_t w = 0; w < register_words; ++w) registers.push_back(first + w);
@@ -221,6 +228,7 @@ class Amd64ArgumentOrder {
  private:
   Amd64ArgumentPlan plan_;
   std::vector<std::uint32_t> integer_, sse_, stack_;
+  std::uint32_t stack_end_ = 0;  // the stack words `stack_` covers
 };
 
 template <layout_source L>
@@ -328,6 +336,7 @@ class Lowering {
       case TypeKind::floating:
         if (l.size == 4) return T::f32;
         if (l.size == 8) return T::f64;
+        if (l.size == 16 && config_.sysv_amd64) return T::f80;  // x87 extended, the only 16-byte one
         return std::unexpected(std::format("T{}: no floating type of {} bytes", raw(t), l.size));
       default: return std::unexpected(std::format("T{}: not a scalar type (not in the α subset)", raw(t)));
     }
@@ -363,7 +372,11 @@ class Lowering {
   std::array<ValueId, 2> words(ValueId v) {
     return {emit1(Op2::trunc, T::i64, {v}), emit1(Op2::high, T::i64, {v})};
   }
-  ValueId pair(ValueId low, ValueId high) { return emit1(Op2::pair, T::i128, {low, high}); }
+  ValueId pair(ValueId low, ValueId high, T t = T::i128) { return emit1(Op2::pair, t, {low, high}); }
+  // An x87 value from its encoding: the significand and the sign and exponent.
+  ValueId f80(std::int64_t significand, std::int64_t sign_exponent) {
+    return pair(constant(T::i64, significand), constant(T::i64, sign_exponent & 0xffff), T::f80);
+  }
 
   // Integer `v` of type `from` to type `to`: extended by `sign`, or truncated.
   ValueId resize(ValueId v, T to, bool sign) {
@@ -670,6 +683,8 @@ class Lowering {
         }
         if (*t == T::i128 && c.high != (c.bits < 0 ? -1 : 0))
           out(n, 0, pair(constant(T::i64, c.bits), constant(T::i64, c.high)));
+        else if (*t == T::f80)
+          out(n, 0, f80(c.bits, c.high));
         else
           out(n, 0, constant(*t, c.bits));
         return {};
@@ -731,12 +746,21 @@ class Lowering {
       }
       case Op::fcmp: out(n, 0, emit1(Op2::fcmp, T::i1, {in(n, 0), in(n, 1)}, {imms[0]})); return {};
       case Op::bit_cast: {
-        // The scalar slice: a binary32 or binary64 value and the integer of its width.
+        // The scalar slice: a floating value and the integer of its width; an x87 value's 16
+        // bytes are a 128-bit integer's, the 6 past its encoding zero.
         auto t = result_type();
         if (!t) return fail(t.error());
         const ValueId v = in(n, 0);
         const T from = b_.peek().type(v);
-        if (l2::is_float(from) == l2::is_float(*t) || l2::bits(from) != l2::bits(*t))
+        if (from == T::f80 && *t == T::i128) {
+          out(n, 0, pair(emit1(Op2::trunc, T::i64, {v}), emit1(Op2::high, T::i64, {v})));
+          return {};
+        }
+        if (from == T::i128 && *t == T::f80) {
+          out(n, 0, pair(emit1(Op2::trunc, T::i64, {v}), emit1(Op2::high, T::i64, {v}), T::f80));
+          return {};
+        }
+        if (l2::is_float(from) == l2::is_float(*t) || from == T::f80 || *t == T::f80 || l2::bits(from) != l2::bits(*t))
           return fail("bit_cast other than between a floating value and an integer of its width");
         out(n, 0, emit1(Op2::bitcast, *t, {v}));
         return {};
@@ -746,7 +770,7 @@ class Lowering {
         if (!t) return fail(t.error());
         ValueId v = in(n, 0);
         T from = b_.peek().type(v);
-        if (from != *t) v = emit1(from == T::f32 ? Op2::fpext : Op2::fptrunc, *t, {v});
+        if (from != *t) v = emit1(l2::bits(from) < l2::bits(*t) ? Op2::fpext : Op2::fptrunc, *t, {v});
         out(n, 0, v);
         return {};
       }
@@ -798,7 +822,8 @@ class Lowering {
         if (l2::is_float(b_.peek().type(v))) {  // [conv.bool]: zero of either sign is false, a NaN true
           if (*t != T::i1) return fail("a floating value converts to an integer by `f2i`");
           T ft = b_.peek().type(v);
-          out(n, 0, emit1(Op2::fcmp, T::i1, {v, constant(ft, 0)}, {std::to_underlying(Pred::ne)}));
+          const ValueId zero = ft == T::f80 ? f80(0, 0) : constant(ft, 0);
+          out(n, 0, emit1(Op2::fcmp, T::i1, {v, zero}, {std::to_underlying(Pred::ne)}));
           return {};
         }
         if (b_.peek().type(v) == T::ptr) {
@@ -968,11 +993,14 @@ class Lowering {
         }
         T word = T::i32;
         if (op == Op2::fence) {
-          if (!config_.atomic32 && !config_.atomic64) return fail("native atomics are not supported on this target");
+          if (!config_.atomic8 && !config_.atomic16 && !config_.atomic32 && !config_.atomic64)
+            return fail("native atomics are not supported on this target");
         } else {
           const QualType access{std::uint32_t(imms[0])};
           auto value_type = type_of(access);
-          const bool native = value_type && ((*value_type == T::i32 && config_.atomic32) ||
+          const bool native = value_type && ((*value_type == T::i8 && config_.atomic8) ||
+                                             (*value_type == T::i16 && config_.atomic16) ||
+                                             (*value_type == T::i32 && config_.atomic32) ||
                                              (*value_type == T::i64 && config_.atomic64));
           if (!native || layout(access).align < l2::bytes(*value_type))
             return fail("native atomics require a naturally aligned integer access of a width this target supports");

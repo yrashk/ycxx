@@ -34,6 +34,19 @@ library is still out of reach, and on Linux `<iostream>` does not build yet
 [GitHub issues](https://github.com/yrashk/ycxx/issues) and the
 [roadmap](https://github.com/yrashk/ycxx/issues/12).
 
+The [C++26 feature map](https://github.com/yrashk/ycxx/issues/282) lists every language feature
+with its status on `main`, ranked by how much real code uses it. Its map, below, sizes each
+feature by that use and colors it from missing (red) to done (blue); click it for the table.
+
+<p align="center">
+<a href="https://github.com/yrashk/ycxx/issues/282">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/yrashk/ycxx/feature-map-assets/feature-map-dark.svg">
+  <img width="640" alt="The C++26 feature map: every feature sized by its use in real code and colored by how complete it is in ycxx" src="https://raw.githubusercontent.com/yrashk/ycxx/feature-map-assets/feature-map-light.svg">
+</picture>
+</a>
+</p>
+
 ### What you can do today
 
 **Select a compatibility mode.** Pass `ycxx cxx -fcompat=spec|gcc|clang` when compiling a
@@ -277,6 +290,10 @@ A template argument is a type-id only when it parses as one. Functional casts su
 are constant expressions, while `F<int(int)>`, `F<U (&)[3]>` and `F<typename T::type(T)>` stay
 types. [#1190](https://github.com/yrashk/ycxx/issues/1190) · [#810](https://github.com/yrashk/ycxx/issues/810)
 
+A class template's base can use a braced conversion in a template argument, including
+`Base<int{4}>` and `Base<typename T::type{4}>`.
+[#1454](https://github.com/yrashk/ycxx/issues/1454)
+
 Fixed reference and single-pointer arguments can deduce through a unique most-derived
 base that matches a named class-template parameter.
 [#1144](https://github.com/yrashk/ycxx/issues/1144)
@@ -333,6 +350,12 @@ build/bin/ycxx cxx -c example.cpp
 build/bin/ycxx cxx -nostdlib example.o -o example
 ./example
 ```
+
+Without `-nostdlib`, a ycxx built on x86-64 Linux links a hosted executable against glibc and
+libycxx's runtime, so `build/bin/ycxx cxx example.cpp -o example` works there too. The C
+library, `new`, guarded statics and exceptions work at run time. The standard library
+headers do not compile on Linux yet. [#1905](https://github.com/yrashk/ycxx/issues/1905)
+[#390](https://github.com/yrashk/ycxx/issues/390)
 
 `-ffreestanding` defines `__STDC_HOSTED__` as `0` for runtime and library builds. Objects may omit
 an entry point. On x86-64 Linux, `-nostdlib` selects the existing executable startup convention
@@ -430,6 +453,11 @@ be deduced from `auto` or `decltype(auto)`. Runtime addition, subtraction, multi
 division and unary negation work for `float` and `double` at their evaluation width. Both types
 support the six comparisons, conversion to `bool`, conversions to and from every integer type,
 `double` to `float`, and `__builtin_fabs`. [#643](https://github.com/yrashk/ycxx/issues/643)
+x87 `long double` does the same with x87 instructions, and its fixed-prototype arguments and
+results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet: a
+`long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)),
+a class holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)), and x87
+arithmetic in constant expressions ([#1908](https://github.com/yrashk/ycxx/issues/1908)).
 [Linux scalar floating-point ABI](docs/design/linux-scalar-floating-point.md) ·
 [Linux scalar floating-point operations](docs/design/linux-scalar-floating-point.md#runtime-arithmetic) ·
 [Linux scalar variadic floating-point ABI](docs/design/linux-floating-variadic-calls.md) ·
@@ -869,6 +897,10 @@ written default member initializer are value-initialized.
 - parenthesized direct initialization from functional conversions such as `S b(S(1));` and
   `Holder h(Tag(n), 2);`, including an additive expression inside a grouped operand as in
   `Holder h(Tag(n), Tag(n + 1));`. [#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813)
+- the leading GNU `__extension__` marker on declarations and class members, as glibc writes it
+  on `typedef struct`, `extern` functions, members and C-linkage blocks, and the GNU alternate
+  keyword spellings `__inline`, `__inline__`, `__const`, `__volatile__`, `__signed__`, `__asm__`
+  and their siblings. [#791](https://github.com/yrashk/ycxx/issues/791) · [#1904](https://github.com/yrashk/ycxx/issues/1904)
 - `[[…]]` attributes, the GNU attributes and `asm` labels the macOS SDK's headers use, the
   GNU pointer qualifiers glibc uses, and the type-trait built-ins libycxx's headers use
   (`__is_same`, `__remove_cv`, …), and the 128-bit integer types `__int128` and
@@ -1113,8 +1145,9 @@ written default member initializer are value-initialized.
   as an `int` in constant expressions and native code. [#1539](https://github.com/yrashk/ycxx/issues/1539)
   `__builtin_ctzll` does the same for trailing zero bits. [#1564](https://github.com/yrashk/ycxx/issues/1564)
   `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` classify a `float`,
-  `double` or binary64 `long double` in constant expressions and native code, and
-  `__builtin_bit_cast` converts between those types and the unsigned integers of their width.
+  `double` or `long double` (binary64 or x87) in constant expressions and native code, and
+  `__builtin_bit_cast` converts between the binary32 and binary64 types and the unsigned
+  integers of their width.
   [#1824](https://github.com/yrashk/ycxx/issues/1824)
   It also converts to and from classes whose members are unsigned integers or arrays of them,
   such as `<charconv>`'s byte view of a floating value. [#1875](https://github.com/yrashk/ycxx/issues/1875)
@@ -1133,8 +1166,9 @@ written default member initializer are value-initialized.
   function argument. [#327](https://github.com/yrashk/ycxx/issues/327)
   The GNU `__atomic_*` built-ins libycxx's streams and locales use (loads, stores, exchange,
   compare-exchange, add, subtract, AND, OR, XOR and fences, with the `__ATOMIC_*` orders) work
-  on naturally aligned 4- and 8-byte integers and enumerations, as LSE atomics.
-  [#328](https://github.com/yrashk/ycxx/issues/328)
+  on naturally aligned 1-, 2-, 4- and 8-byte integers and enumerations, as LSE atomics on arm64
+  macOS and locked instructions on Linux x86-64.
+  [#328](https://github.com/yrashk/ycxx/issues/328) [#1293](https://github.com/yrashk/ycxx/issues/1293)
 - `extern "C"` functions from libSystem, including `printf` with integers, characters,
   floating values, pointers and strings as arguments, and the SDK `<math.h>`'s built-ins
   (`__builtin_fabs`, `__builtin_inf`, `__builtin_huge_val`, `__builtin_nan`).
@@ -1362,7 +1396,7 @@ and a peer-owned virtual destructor and RTTI. This is the shape of libycxx's fun
 - Namespace-scope destruction for x86-64 Linux. [#400](https://github.com/yrashk/ycxx/issues/400)
 - Parity between the two native back ends. x86-64 Linux does not yet pass classes with
   floating members by value, trivially copyable classes over 16 bytes as arguments, or x87
-  `long double`. AArch64 macOS does not yet have native `int` throws, unwinding through ycxx
+  `long double` through an ellipsis. AArch64 macOS does not yet have native `int` throws, unwinding through ycxx
   frames or native array `new`, which x86-64 has. The
   full table is [#639](https://github.com/yrashk/ycxx/issues/639).
 

@@ -83,6 +83,7 @@ enum class Diag : std::uint32_t {
   unexpected_token [[=message{Severity::error, "unexpected '{0:k}'"}]],
   unexpected_identifier [[=message{Severity::error, "unexpected identifier '{0:n}'"}]],
   not_supported [[=message{Severity::error, "'{0:k}' is not supported yet"}]],
+  not_supported_name [[=message{Severity::error, "'{0:n}' is not supported yet"}]],
   extended_float_not_supported [[=message{Severity::error, "extended floating-point types are not supported yet"}]],
   float_literal_out_of_range [[=message{Severity::warning, "floating-point literal is out of the range of its type; it is infinity"}]],
   float_literal_underflow_gcc [[=message{Severity::warning, "floating constant truncated to zero", lex::Warning::overflow}]],

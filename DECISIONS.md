@@ -609,8 +609,9 @@ project must survive any session ending.
 9. **The feature map is the source of the roadmap** (#282). It lists every feature of the pinned
    draft at the grain a user names, ranked older and more used first, with its status on `main`
    and its issue. Its data is `tools/feature-map/features.toml`; `tools/feature-map/feature-map`
-   generates the tables. The pinned tracking issue #282 shows them, and CI rewrites its body on
-   every push to `main`.
+   generates the tables and the map. The pinned tracking issue #282 shows them, and CI rewrites
+   its body on every push to `main`; the map's pictures live on the `feature-map-assets` branch,
+   appended to and never force-pushed.
    - **Slices come from its work list,** in rank order, unless a dependency or a milestone (such
      as self-hosting needing modules, reflection, contracts and coroutines, §3.4) says otherwise.
      The roadmap (#12) records each choice.

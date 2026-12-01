@@ -9,6 +9,11 @@ export namespace ycxx::link::elf {
 struct shared_symbol {
   std::string name;
   bool supported_function;
+  // Hosted links (#390) also use the definition's details and its version.
+  std::uint8_t type = 0;  // STT_*
+  bool weak = false;
+  std::uint64_t value = 0, size = 0;
+  std::string version = {};  // the defining version's name; empty for an unversioned or base definition
 };
 
 struct shared_object {
@@ -16,10 +21,14 @@ struct shared_object {
   std::string soname;
   std::vector<shared_symbol> exports;  // sorted by name, including unsupported visible definitions
   Fp128 contents;
+  std::vector<std::string> needed = {};  // hosted reads only: the object's own DT_NEEDED names
 };
 
+// The leaf reader rejects dependencies and symbol versions. A hosted read (#390) accepts both:
+// it records DT_NEEDED and gives each default-version export its version name. Hidden
+// (nondefault) versions are not exported, so only one definition of each name remains.
 std::expected<shared_object, std::string> read_shared_object(std::span<const std::uint8_t> file,
-                                                           std::string_view name);
+                                                           std::string_view name, bool hosted = false);
 
 }  // namespace ycxx::link::elf
 
@@ -151,7 +160,7 @@ std::expected<gnu_hash_table, std::string_view> read_gnu_hash(byte_view bytes,
 
 }  // namespace
 
-std::expected<shared_object, std::string> read_shared_object(byte_view file, std::string_view name) {
+std::expected<shared_object, std::string> read_shared_object(byte_view file, std::string_view name, bool hosted) {
   const auto error = [&](std::string_view message) {
     return std::unexpected(std::format("{}: {}", name.empty() ? "ELF shared input" : name, message));
   };
@@ -175,7 +184,8 @@ std::expected<shared_object, std::string> read_shared_object(byte_view file, std
   for (std::size_t i = 0; i < ph_count; ++i) {
     const auto ph = headers->subspan(i * program_header_size, program_header_size);
     const auto type = field<std::uint32_t>(ph, 0);
-    if (type == pt_interp) return error("a position-independent executable cannot be an ELF shared input");
+    // glibc's libc.so.6 is also runnable and names the loader; the flag below still rejects a PIE.
+    if (type == pt_interp && !hosted) return error("a position-independent executable cannot be an ELF shared input");
     if (type != pt_load && type != pt_dynamic) continue;
     const segment s{field<std::uint64_t>(ph, 16), field<std::uint64_t>(ph, 8), field<std::uint64_t>(ph, 32),
                     field<std::uint32_t>(ph, 4)};
@@ -195,6 +205,7 @@ std::expected<shared_object, std::string> read_shared_object(byte_view file, std
 
   const auto table = file.subspan(dynamic.offset, dynamic.file_size);
   std::map<std::uint64_t, std::uint64_t> tags;
+  std::vector<std::uint64_t> needed;
   bool terminated = false;
   for (std::size_t offset = 0; offset < table.size(); offset += dynamic_size) {
     const auto entry = table.subspan(offset, dynamic_size);
@@ -209,13 +220,21 @@ std::expected<shared_object, std::string> read_shared_object(byte_view file, std
         if ((value & df_1_pie) != 0) return error("a position-independent executable cannot be an ELF shared input");
         break;
       case dt_needed:
+        if (!hosted) return error("ELF shared object dependencies are unsupported");
+        needed.push_back(value);
+        break;
       case dt_auxiliary:
       case dt_filter: return error("ELF shared object dependencies are unsupported");
       case dt_versym:
       case dt_verdef:
       case dt_verdefnum:
+        if (!hosted) return error("versioned ELF shared object symbols are unsupported");
+        if (!tags.try_emplace(tag, value).second) return error("duplicate ELF shared object dynamic table entry");
+        break;
       case dt_verneed:
-      case dt_verneednum: return error("versioned ELF shared object symbols are unsupported");
+      case dt_verneednum:
+        if (!hosted) return error("versioned ELF shared object symbols are unsupported");
+        break;
       case dt_hash:
       case dt_gnu_hash:
       case dt_strtab:
@@ -323,22 +342,69 @@ std::expected<shared_object, std::string> read_shared_object(byte_view file, std
       return error("ELF shared object symbol name is outside the string table");
   }
 
-  shared_object result{std::string(name), std::string(soname), {}, fingerprint128(file)};
-  const auto add_export = [&](byte_view symbol, std::string_view symbol_name) {
+  shared_object result{std::string(name), std::string(soname), {}, fingerprint128(file), {}};
+  for (const auto offset : needed) {
+    if (offset >= strtab.size()) return error("ELF shared object DT_NEEDED is outside the string table");
+    result.needed.emplace_back(string_at(offset));
+  }
+
+  // ELF symbol versioning (LSB, "Symbol Versioning"): DT_VERSYM holds one half-word per dynamic
+  // symbol; bit 15 hides a nondefault version, index 0 is local and index 1 the base definition.
+  byte_view versym;
+  std::map<std::uint16_t, std::string_view> version_names;
+  if (tags.contains(dt_versym)) {
+    const auto table = mapped(tags.at(dt_versym), 2 * symbol_count);
+    if (!table) return error("invalid mapped ELF shared object DT_VERSYM");
+    versym = *table;
+    if (!tags.contains(dt_verdef) || !tags.contains(dt_verdefnum)) return error("ELF shared object DT_VERSYM needs DT_VERDEF");
+    auto address = tags.at(dt_verdef);
+    for (std::uint64_t i = 0; i < tags.at(dt_verdefnum); ++i) {
+      constexpr std::uint64_t verdef_size = 20, verdaux_size = 8;
+      const auto def = mapped(address, verdef_size);
+      if (!def || field<std::uint16_t>(*def, 0) != 1) return error("invalid ELF shared object version definition");
+      const auto flags = field<std::uint16_t>(*def, 2);
+      const auto index = field<std::uint16_t>(*def, 4);
+      const auto aux_offset = field<std::uint32_t>(*def, 12);
+      const auto aux = mapped(address + aux_offset, verdaux_size);
+      if (field<std::uint16_t>(*def, 6) == 0 || !aux || field<std::uint32_t>(*aux, 0) >= strtab.size())
+        return error("invalid ELF shared object version definition name");
+      constexpr std::uint16_t ver_flg_base = 1;
+      if ((flags & ver_flg_base) == 0 && !version_names.try_emplace(index, string_at(field<std::uint32_t>(*aux, 0))).second)
+        return error("duplicate ELF shared object version index");
+      const auto next = field<std::uint32_t>(*def, 16);
+      if (next == 0) break;
+      address += next;
+    }
+  }
+
+  constexpr std::string_view bad_export = "ELF shared object function is outside file-backed executable memory";
+  constexpr std::string_view bad_version = "ELF shared object symbol has an undefined version index";
+  const auto add_export = [&](byte_view symbol, std::string_view symbol_name, std::uint64_t index) -> std::string_view {
     const auto bind = symbol[4] >> 4;
     const auto type = symbol[4] & 0xf;
     const auto visibility = symbol[5] & 3;
     const auto section = field<std::uint16_t>(symbol, 6);
     if (symbol_name.empty() || section == 0 || (bind != stb_global && bind != stb_weak && bind != stb_gnu_unique) ||
-        (visibility != stv_default && visibility != stv_protected)) return true;
+        (visibility != stv_default && visibility != stv_protected)) return {};
+    std::string_view version;
+    if (!versym.empty()) {
+      const auto ver = field<std::uint16_t>(versym, 2 * index);
+      constexpr std::uint16_t hidden = 0x8000;
+      if ((ver & hidden) != 0 || ver == 0) return {};
+      if (ver > 1) {
+        const auto found = version_names.find(ver);
+        if (found == version_names.end()) return bad_version;
+        version = found->second;
+      }
+    }
     const bool function = bind == stb_global && type == stt_func && visibility == stv_default && section < shn_loreserve;
     if (function && !mapped_offset(loads, field<std::uint64_t>(symbol, 8),
                                    std::max<std::uint64_t>(field<std::uint64_t>(symbol, 16), 1), pf_x))
-      return false;
-    result.exports.push_back({std::string(symbol_name), function});
-    return true;
+      return bad_export;
+    result.exports.push_back({std::string(symbol_name), function, static_cast<std::uint8_t>(type), bind == stb_weak,
+                              field<std::uint64_t>(symbol, 8), field<std::uint64_t>(symbol, 16), std::string(version)});
+    return {};
   };
-  constexpr auto bad_export = "ELF shared object function is outside file-backed executable memory";
   if (gnu) {
     const auto bucket_count = gnu->buckets.size() / 4;
     const auto bloom_count = gnu->bloom.size() / 8;
@@ -361,7 +427,7 @@ std::expected<shared_object, std::string> read_shared_object(byte_view file, std
         const auto bloom_word = field<std::uint64_t>(gnu->bloom, 8 * ((digest / 64) & (bloom_count - 1)));
         const auto bits = (std::uint64_t{1} << (digest % 64)) | (std::uint64_t{1} << ((digest >> gnu->bloom_shift) % 64));
         if ((bloom_word & bits) != bits) return error("ELF shared object has missing DT_GNU_HASH Bloom bits");
-        if (!add_export(symbol, symbol_name)) return error(bad_export);
+        if (const auto bad = add_export(symbol, symbol_name, gnu->first_symbol + chain); !bad.empty()) return error(bad);
         ++chain;
         if ((word & 1) != 0) break;
       }
@@ -376,7 +442,7 @@ std::expected<shared_object, std::string> read_shared_object(byte_view file, std
         const auto symbol_name = string_at(field<std::uint32_t>(symbol, 0));
         if (sysv_hash(symbol_name) % sysv_buckets != bucket)
           return error("ELF shared object symbol is in the wrong DT_HASH bucket");
-        if (!add_export(symbol, symbol_name)) return error(bad_export);
+        if (const auto bad = add_export(symbol, symbol_name, index); !bad.empty()) return error(bad);
       }
     }
   }

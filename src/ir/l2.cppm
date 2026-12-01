@@ -36,9 +36,10 @@ export using ir::bit;
 export using ir::none;
 
 // Value types. `i1` is a truth value; `ptr` is 64 bits; `f32` and `f64` are IEEE binary32 and
-// binary64 values. Every target's L2 has `i128`; `legalize` (legalize.cppm) expands the operations
+// binary64 values; `f80` is an x87 extended value (x86-64 Linux's `long double`), 80 bits held in
+// 16 bytes of memory, the encoding's last 6 bytes unused. Every target's L2 has `i128`; `legalize` (legalize.cppm) expands the operations
 // on it that the target lacks.
-export enum class Type : std::uint8_t { state, i1, i8, i16, i32, i64, i128, ptr, f32, f64 };
+export enum class Type : std::uint8_t { state, i1, i8, i16, i32, i64, i128, ptr, f32, f64, f80 };
 
 export constexpr std::uint32_t bits(Type t) {
   switch (t) {
@@ -50,13 +51,14 @@ export constexpr std::uint32_t bits(Type t) {
     case Type::i64:
     case Type::ptr:
     case Type::f64: return 64;
+    case Type::f80: return 80;
     case Type::i128: return 128;
     case Type::state: return 0;
   }
   return 0;
 }
-export constexpr std::uint32_t bytes(Type t) { return t == Type::i1 ? 1 : bits(t) / 8; }
-export constexpr bool is_float(Type t) { return t == Type::f32 || t == Type::f64; }
+export constexpr std::uint32_t bytes(Type t) { return t == Type::i1 ? 1 : t == Type::f80 ? 16 : bits(t) / 8; }
+export constexpr bool is_float(Type t) { return t == Type::f32 || t == Type::f64 || t == Type::f80; }
 export constexpr bool is_int(Type t) { return t != Type::state && t != Type::ptr && !is_float(t); }
 export constexpr std::optional<Type> int_of_bits(std::uint64_t n) {
   switch (n) {
@@ -154,8 +156,8 @@ export enum class Op : std::uint16_t {
   fneg [[=pure({V}, {V})]],
   fabs [[=pure({V}, {V})]],
   fcmp [[=pure({V, V}, {V}).imms({pred})]],  // result i1
-  fpext [[=pure({V}, {V})]],                 // f32 to f64
-  fptrunc [[=pure({V}, {V})]],               // f64 to f32, rounded
+  fpext [[=pure({V}, {V})]],                 // to a wider floating type, exactly
+  fptrunc [[=pure({V}, {V})]],               // to a narrower floating type, rounded
   fptosi [[=pure({V}, {V})]],                // to i32, i64 or i128
   fptoui [[=pure({V}, {V})]],
   sitofp [[=pure({V}, {V})]],                // from i32, i64 or i128, rounded
@@ -167,7 +169,9 @@ export enum class Op : std::uint16_t {
   trunc [[=pure({V}, {V})]],
 
   // The halves of a 128-bit value: `pair` joins two i64, low first; `high` is the upper one (`trunc`
-  // is the lower). `umulh` is the upper half of two i64's unsigned product.
+  // is the lower). `umulh` is the upper half of two i64's unsigned product. An f80's encoding
+  // splits and joins the same way: `trunc` is its significand, `high` its sign and exponent
+  // (zero-extended from 16 bits), and `pair` makes one from them (the high word's low 16 bits).
   pair [[=pure({V, V}, {V})]],
   high [[=pure({V}, {V})]],
   umulh [[=pure({V, V}, {V})]],
@@ -180,7 +184,7 @@ export enum class Op : std::uint16_t {
   // Memory: the result's or the stored value's type is the access width.
   load [[=state({S, V}, {V}).imms({alias}).accepts({volatile_})]],
   store [[=state({S, V, V}, {S}).imms({alias}).accepts({volatile_})]],
-  // Native atomics access naturally aligned i32 or i64 objects (the target says which widths).
+  // Native atomics access naturally aligned i8, i16, i32 or i64 objects (the target says which widths).
   atomic_load [[=state({S, V}, {S, V}).imms({order}).accepts({volatile_})]],
   atomic_store [[=state({S, V, V}, {S}).imms({order}).accepts({volatile_})]],
   atomic_rmw [[=state({S, V, V}, {S, V}).imms({rmw, order}).accepts({volatile_})]],
@@ -413,7 +417,7 @@ export std::string print(EntityId name, const Function& f) {
 }
 
 export std::string_view name_of(Type t) {
-  static constexpr std::string_view names[] = {"!state", "i1", "i8", "i16", "i32", "i64", "i128", "ptr", "f32", "f64"};
+  static constexpr std::string_view names[] = {"!state", "i1", "i8", "i16", "i32", "i64", "i128", "ptr", "f32", "f64", "f80"};
   return names[std::to_underlying(t)];
 }
 
@@ -440,7 +444,7 @@ std::optional<std::string> check_sig(const Function& f, List<Arg, 4> sig, R&& va
 }
 
 // The word a native atomic accesses.
-constexpr bool atomic_word(Type t) { return t == Type::i32 || t == Type::i64; }
+constexpr bool atomic_word(Type t) { return t == Type::i8 || t == Type::i16 || t == Type::i32 || t == Type::i64; }
 
 }  // namespace
 
@@ -497,7 +501,7 @@ std::expected<void, std::string> verify(const Function& f) {
           if (!is_float(r) || t(0) != r) return at("operand and result must be one floating type");
           break;
         case Op::bitcast:
-          if (is_float(r) == is_float(t(0)) || !(is_float(r) || is_int(r)) || !(is_float(t(0)) || is_int(t(0))) ||
+          if (is_float(r) == is_float(t(0)) || r == Type::f80 || t(0) == Type::f80 || !(is_float(r) || is_int(r)) || !(is_float(t(0)) || is_int(t(0))) ||
               bits(r) != bits(t(0)))
             return at("reinterprets an f32 or f64 as the integer of its width, or the reverse");
           break;
@@ -505,10 +509,10 @@ std::expected<void, std::string> verify(const Function& f) {
           if (r != Type::i1 || !is_float(t(0)) || t(0) != t(1)) return at("compares two values of one floating type into i1");
           break;
         case Op::fpext:
-          if (r != Type::f64 || t(0) != Type::f32) return at("extends an f32 to f64");
+          if (!is_float(r) || !is_float(t(0)) || bits(t(0)) >= bits(r)) return at("extends to a wider floating type");
           break;
         case Op::fptrunc:
-          if (r != Type::f32 || t(0) != Type::f64) return at("rounds an f64 to f32");
+          if (!is_float(r) || !is_float(t(0)) || bits(t(0)) <= bits(r)) return at("rounds to a narrower floating type");
           break;
         case Op::fptosi: case Op::fptoui:
           if ((r != Type::i32 && r != Type::i64 && r != Type::i128) || !is_float(t(0)))
@@ -528,13 +532,15 @@ std::expected<void, std::string> verify(const Function& f) {
           if (!is_int(r) || !is_int(t(0)) || bits(t(0)) >= bits(r)) return at("extends to a wider integer");
           break;
         case Op::trunc:
-          if (!is_int(r) || !is_int(t(0)) || bits(t(0)) <= bits(r)) return at("truncates to a narrower integer");
+          if (t(0) == Type::f80 ? r != Type::i64 : !is_int(r) || !is_int(t(0)) || bits(t(0)) <= bits(r))
+            return at("truncates to a narrower integer, or yields an f80's significand");
           break;
         case Op::pair:
-          if (r != Type::i128 || t(0) != Type::i64 || t(1) != Type::i64) return at("joins two i64 into an i128");
+          if ((r != Type::i128 && r != Type::f80) || t(0) != Type::i64 || t(1) != Type::i64)
+            return at("joins two i64 into an i128 or an f80");
           break;
         case Op::high:
-          if (r != Type::i64 || t(0) != Type::i128) return at("yields an i64 from an i128");
+          if (r != Type::i64 || (t(0) != Type::i128 && t(0) != Type::f80)) return at("yields an i64 from an i128 or an f80");
           break;
         case Op::umulh:
           if (r != Type::i64 || t(0) != Type::i64 || t(1) != Type::i64) return at("multiplies two i64");
@@ -556,21 +562,21 @@ std::expected<void, std::string> verify(const Function& f) {
           break;
         case Op::atomic_load:
           if (t(1) != Type::ptr || !atomic_word(f.type(res[1])))
-            return at("atomic load takes a ptr and yields i32 or i64");
+            return at("atomic load takes a ptr and yields an integer of 8 to 64 bits");
           if (!ir::atomic_load_order(ir::MemOrder(imms[0]))) return at("invalid atomic load order");
           break;
         case Op::atomic_store:
-          if (t(1) != Type::ptr || !atomic_word(t(2))) return at("atomic store takes a ptr and i32 or i64");
+          if (t(1) != Type::ptr || !atomic_word(t(2))) return at("atomic store takes a ptr and an integer of 8 to 64 bits");
           if (!ir::atomic_store_order(ir::MemOrder(imms[0]))) return at("invalid atomic store order");
           break;
         case Op::atomic_rmw:
           if (t(1) != Type::ptr || !atomic_word(t(2)) || f.type(res[1]) != t(2))
-            return at("atomic read-modify-write takes a ptr and an i32 or i64 and yields that type");
+            return at("atomic read-modify-write takes a ptr and an integer of 8 to 64 bits and yields that type");
           break;
         case Op::atomic_cmpxchg:
           if (t(1) != Type::ptr || !atomic_word(t(2)) || t(3) != t(2) ||
               f.type(res[1]) != t(2) || f.type(res[2]) != Type::i1)
-            return at("atomic compare-exchange takes a ptr and two i32s or i64s and yields that type and i1");
+            return at("atomic compare-exchange takes a ptr and two integers of one width from 8 to 64 bits and yields that type and i1");
           if (!ir::atomic_failure_order(ir::MemOrder(imms[0]), ir::MemOrder(imms[1])))
             return at("invalid compare-exchange failure order");
           break;

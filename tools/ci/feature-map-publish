@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Publish the feature map (#282, #1920). CI's feature-map job runs it on main, after
+# `tools/feature-map/feature-map svg` wrote build/feature-map/feature-map-{light,dark}.svg.
+#
+# 1. Commit the two pictures to the feature-map-assets branch: appended to it, never force-pushed,
+#    and never on main, where generated files conflict in every pair of PRs (DECISIONS §6.9, #366).
+# 2. Rewrite the tracking issue's body with the map embedded by that commit's raw URL, so that
+#    GitHub's image cache never shows a stale map. (The README embeds the branch's latest.)
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+repo=${GITHUB_REPOSITORY:?set GITHUB_REPOSITORY to owner/name}
+branch=feature-map-assets
+out=build/feature-map
+host=darwin-arm64   # the probes' host: the draft-example ratios count its ycxx.xfail entries
+
+readme=$(mktemp)
+trap 'rm -f "$readme"' EXIT
+cat >"$readme" <<EOF
+# feature-map-assets
+
+The C++26 feature map's pictures, written by CI on every push to \`main\` (tools/ci/feature-map-publish).
+Each commit is the map at one commit of \`main\`; the tracking issue (#282) embeds one by its commit.
+Do not commit here by hand, and never force-push: the issue's history links to older commits.
+EOF
+
+# Append one commit; on a race with another run, start again from the branch's new tip.
+sha=
+for attempt in 1 2 3; do
+  parent=
+  if git fetch -q --depth=1 origin "refs/heads/$branch" 2>/dev/null; then
+    parent=$(git rev-parse FETCH_HEAD)
+  elif git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+    echo "feature-map-publish: cannot fetch $branch" >&2
+    exit 1
+  fi
+  tree=$(printf '100644 blob %s\tREADME.md\n100644 blob %s\tfeature-map-dark.svg\n100644 blob %s\tfeature-map-light.svg\n' \
+    "$(git hash-object -w "$readme")" "$(git hash-object -w "$out/feature-map-dark.svg")" \
+    "$(git hash-object -w "$out/feature-map-light.svg")" | git mktree)
+  if [ -n "$parent" ] && [ "$(git rev-parse "$parent^{tree}")" = "$tree" ]; then
+    sha=$parent   # the map did not change
+    break
+  fi
+  commit=$(git -c user.name='github-actions[bot]' \
+               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+               commit-tree "$tree" ${parent:+-p "$parent"} -m "Feature map at ${GITHUB_SHA:-$(git rev-parse HEAD)}")
+  if git push -q origin "$commit:refs/heads/$branch"; then
+    sha=$commit
+    break
+  fi
+  sleep $((attempt * 5))
+done
+[ -n "$sha" ] || { echo "feature-map-publish: could not push $branch" >&2; exit 1; }
+echo "feature map: https://github.com/$repo/tree/$sha"
+
+tools/feature-map/feature-map issue --host "$host" \
+  --map-base "https://raw.githubusercontent.com/$repo/$sha" >"$out/issue.md"
+for attempt in 1 2 3; do
+  gh issue edit 282 -R "$repo" --body-file "$out/issue.md" && exit 0
+  sleep $((attempt * 10))
+done
+exit 1

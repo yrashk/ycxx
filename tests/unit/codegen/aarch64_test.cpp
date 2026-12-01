@@ -333,6 +333,45 @@ func @1 {
   check(std::ranges::count(machine, '\n') > 0 && !machine.contains(".word"), "every atomic word disassembles:\n" + machine);
 }
 
+// GNU atomics on bytes and halfwords: the byte and halfword forms of each instruction, and a
+// compare-exchange that extends the expected value before comparing it with the observed one.
+void test_narrow_atomics() {
+  auto fs = ir::parse(R"(
+func @1 {
+^0(%s0: !state, %p: T6, %q: T24, %v: T5, %w: T13):
+  %s1: !state, %a: T5 = atomic.load %s0, %p [T5, acquire]
+  %s2: !state, %b: T13 = atomic.load %s1, %q [T13, relaxed]
+  %s3: !state = atomic.store %s2, %p, %v [T5, seq_cst]
+  %s4: !state = atomic.store %s3, %q, %w [T13, relaxed]
+  %s5: !state, %c: T5 = atomic.rmw %s4, %p, %v [T5, add, acq_rel]
+  %s6: !state, %d: T13 = atomic.rmw %s5, %q, %w [T13, sub, relaxed]
+  %s7: !state, %e: T5 = atomic.rmw %s6, %p, %v [T5, and, acquire]
+  %s8: !state, %f: T13 = atomic.rmw %s7, %q, %w [T13, xchg, release]
+  %s9: !state, %g: T5, %h: T2 = atomic.cmpxchg %s8, %p, %v, %a [T5, seq_cst, seq_cst]
+  %s10: !state, %i: T13, %j: T2 = atomic.cmpxchg %s9, %q, %w, %b [T13, relaxed, relaxed]
+  ret %s10, %j
+}
+)");
+  check(fs.has_value(), "the narrow atomic function parses: " + (fs ? std::string() : fs.error().message));
+  if (!fs) return;
+  ir::LowerConfig config;
+  config.atomic32 = config.atomic64 = true;
+  auto refused = ir::lower((*fs)[0].body, (*fs)[0].name, ycxx::unit::TestLayout{}, config);
+  check(!refused, "a target without 1- and 2-byte atomics refuses them");
+  config.atomic8 = config.atomic16 = true;
+  auto l = ir::lower((*fs)[0].body, (*fs)[0].name, ycxx::unit::TestLayout{}, config);
+  check(l.has_value(), "the narrow atomic function lowers: " + (l ? std::string() : l.error().message));
+  if (!l) return;
+  auto code = a64::compile_function(*l, {});
+  check(code.has_value(), "the narrow atomic function encodes: " + (code ? std::string() : code.error()));
+  if (!code) return;
+  const std::string machine = a64::disassemble(*code, [](ir::EntityId) { return std::string(); });
+  for (std::string_view want : {"ldarb w", "ldrh w", "stlrb w", "strh w", "ldaddalb w", "ldaddh w", "ldclrab w",
+                                "swplh w", "casalb w", "cash w", "#0, #7\n", "#0, #15\n"})
+    check(machine.contains(want), std::format("narrow atomic code has `{}`:\n{}", want, machine));
+  check(!machine.contains(".word"), "every narrow atomic instruction disassembles:\n" + machine);
+}
+
 // --- Determinism -------------------------------------------------------------------------------
 
 Program hello() {
@@ -909,6 +948,7 @@ int main(int argc, char** argv) {
   test_patterns();
   test_selection();
   test_atomics();
+  test_narrow_atomics();
   test_determinism();
   test_definitions();
   if (run_dir) {

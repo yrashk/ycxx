@@ -13,15 +13,37 @@ using ir::Op;
 using M = Machine;
 using N = NodeId;
 
+bool Machine::is_initialized_global_row_start(const Value& p) {
+  if (p.kind != VKind::object || p.past || p.bits == 0) return false;
+  const auto& element = paths_[u32(p.bits)];
+  if (element.step != PathStep{ir::Step::elem, 0} || element.parent == 0) return false;
+  const auto& row = paths_[element.parent];
+  if (row.step.step != ir::Step::elem || row.parent != 0) return false;
+
+  const auto& object = objects_[p.ref];
+  if (object.origin != Origin::global || !object.usable) return false;
+  const auto global = global_info_.find(std::to_underlying(object.entity));
+  if (global == global_info_.end() || !global->second || !global->second->value) return false;
+  const Shape array_type = shape(object.type);
+  if (array_type.kind != Kind::array || row.step.index >= array_type.bound) return false;
+  const Shape row_type = shape(array_type.inner);
+  if (row_type.kind != Kind::array || row_type.bound == 0) return false;
+  using enum ast::Builtin;
+  const auto type = ast::builtin_of(*in_, row_type.inner);
+  return type && (*type == char_ || *type == signed_char || *type == unsigned_char || *type == char8_t_);
+}
+
 // BOOTSTRAP: modules: GCC 16.2 cannot read the machine partition built against stock
 // libstdc++ if this definition is in the interface.
 // C's memcmp: both objects must hold the n bytes, which C's memcmp may read in any order. The
 // result is the sign of the first difference.
-Machine::Flow Machine::compare_bytes(const Value& a, const Value& b, u64 n, Value& out) {
+Machine::Flow Machine::compare_bytes(const Value& a, const Value& b, u64 n, bool distinct_row_operands, Value& out) {
   out = Value::integer(0);
   const bool read_full_range = config_.compatibility == ast::Compatibility::gcc;
-  // GCC folds identical addresses before requiring either range to be readable.
-  if (n == 0 || (read_full_range && (a.kind == VKind::object || a.kind == VKind::null) && a == b))
+  // GCC checks the row bounds in a direct comparison of a written array decay with a loaded
+  // pointer, even when resolving the pointers produces the same path. Identical operands still fold.
+  if (n == 0 || (read_full_range && (a.kind == VKind::object || a.kind == VKind::null) && a == b &&
+                 !(distinct_row_operands && is_initialized_global_row_start(a))))
     return Flow::next;
   Bytes left, right;
   if (Flow f = bytes_at(a, left, read_full_range); f != Flow::next) return f;
@@ -229,6 +251,13 @@ struct Ops {
     const Value a = m.operand(f, n, 0);
     const M::Shape& from = m.shape(m.type_of(f, f.fn->operands_of(n)[0]));
     const M::Shape& to = m.shape(m.result_type(f, n));
+    // An x87 value's 16 bytes: its significand, then its sign and exponent, then 6 zero bytes.
+    if (from.kind == M::Kind::floating && from.width == 80 && to.kind == M::Kind::integer && to.width == 128 &&
+        a.kind == VKind::floating)
+      return m.set(f, n, M::of_wide({a.bits, a.hi & 0xffff}, to));
+    if (from.kind == M::Kind::integer && from.width == 128 && to.kind == M::Kind::floating && to.width == 80 &&
+        a.kind == VKind::integer)
+      return m.set(f, n, Value::floating(a.bits, a.hi & 0xffff));
     if (from.width != to.width || (from.width != 32 && from.width != 64)) return m.unsupported(n);
     const u64 mask = from.width == 32 ? 0xffff'ffffu : ~u64{0};
     if (a.kind == VKind::floating && to.kind == M::Kind::integer) return m.set(f, n, M::of_wide({a.bits & mask, 0}, to));
@@ -243,7 +272,10 @@ struct Ops {
     switch (a.kind) {
     case VKind::integer: return m.set(f, n, Value::integer((a.bits | a.hi) != 0));
     case VKind::floating: {
-      u64 magnitude = m.shape(m.type_of(f, f.fn->operands_of(n)[0])).width == 32 ? a.bits & 0x7fff'ffffu : a.bits & ~(u64{1} << 63);
+      const u32 width = m.shape(m.type_of(f, f.fn->operands_of(n)[0])).width;
+      // An x87 zero has a zero significand and exponent; its integer bit is explicit.
+      if (width == 80) return m.set(f, n, Value::integer(a.bits != 0 || (a.hi & 0x7fff) != 0));
+      u64 magnitude = width == 32 ? a.bits & 0x7fff'ffffu : a.bits & ~(u64{1} << 63);
       return m.set(f, n, Value::integer(magnitude != 0));
     }
     case VKind::null: return m.set(f, n, Value::integer(0));
@@ -699,7 +731,11 @@ struct Ops {
     Flow fl = Flow::next;
     switch (fn) {
     case ir::BuiltinFn::memchr: fl = m.find_byte(m.operand(f, n, 1), m.operand(f, n, 2), count.bits, result); break;
-    case ir::BuiltinFn::memcmp: fl = m.compare_bytes(m.operand(f, n, 1), m.operand(f, n, 2), count.bits, result); break;
+    case ir::BuiltinFn::memcmp:
+    case ir::BuiltinFn::memcmp_distinct_row_operands:
+      fl = m.compare_bytes(m.operand(f, n, 1), m.operand(f, n, 2), count.bits,
+                           fn == ir::BuiltinFn::memcmp_distinct_row_operands, result);
+      break;
     default: return m.unsupported(n);
     }
     if (fl != Flow::next) return fl;

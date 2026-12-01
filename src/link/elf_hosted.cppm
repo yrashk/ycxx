@@ -1,0 +1,41 @@
+// Hosted Linux x86-64 executables (#390): ELF relocatable objects, GNU archives and versioned
+// shared objects, as a target C runtime and GCC-built libraries supply them, linked into a
+// fixed-address dynamically linked executable that the target loader and C runtime start.
+// The design is docs/design/linux-hosted-link.md.
+export module ycxx.link.elf.hosted;
+
+import std;
+export import ycxx.obj.archive;
+export import ycxx.link.elf.shared;
+
+export namespace ycxx::link::elf::hosted {
+
+enum class input_kind : std::uint8_t { object, archive, shared };
+
+// One link operand in command-line order, with its bytes snapshotted at driver ingress.
+struct input {
+  input_kind kind;
+  obj::archive::input file;
+  bool as_needed = false;  // a shared object only becomes DT_NEEDED when it resolves a reference
+};
+
+struct options {
+  std::string interpreter;                  // the target loader's absolute path, for PT_INTERP
+  std::vector<std::string> undefined;       // names the link starts with as undefined (`-u`)
+  std::vector<std::string> export_dynamic;  // definitions also exported to the loader
+};
+
+std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const input> inputs, const options& opts);
+
+// The GNU linker scripts glibc installs in place of `libc.so` and `libm.so`: `GROUP`/`INPUT`
+// lists of absolute paths, `AS_NEEDED` sublists and `OUTPUT_FORMAT`, with C comments.
+struct script_input {
+  std::string path;
+  bool as_needed = false;
+};
+std::expected<std::vector<script_input>, std::string> read_script(std::string_view text);
+
+// The kind of a link input by its leading bytes; nullopt for text, such as a linker script.
+std::optional<input_kind> classify(std::string_view bytes);
+
+}  // namespace ycxx::link::elf::hosted

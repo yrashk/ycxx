@@ -249,7 +249,8 @@ struct Options {
   pp::Config pp;  // include paths, macros and target
   WarningOptions warnings;
   bool nostdlib = false;
-  bool nostdlibxx = false;  // `-nostdlib++`: no libycxx runtime in a Darwin link
+  bool nostdlibxx = false;  // `-nostdlib++`: no libycxx runtime in a Darwin or hosted Linux link
+  bool hosted_linux = false;  // an x86-64 Linux executable with the target C runtime (#390)
   bool check_policies = false;
   pipeline::OptimizationMode optimization = pipeline::OptimizationMode::none;
   bool shared = false;
@@ -431,16 +432,22 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     if (name->empty() || name->contains('\0') || (!darwin_shared && name->contains('/')))
       return std::unexpected(darwin_shared ? "invalid Mach-O dylib install name" : "invalid ELF shared object SONAME");
   }
+  // Without '-nostdlib', a Linux executable links the target C runtime (#390).
+  o.hosted_linux = linux_link && !o.nostdlib && !o.shared;
+  if (o.hosted_linux && pipeline::linux_runtime().interpreter.empty())
+    return std::unexpected("hosted Linux linking needs a ycxx built on x86-64 Linux. Use '-nostdlib' for a freestanding executable");
+  if (o.hosted_linux && o.interpreter)
+    return std::unexpected("'--dynamic-linker' requires '-nostdlib'; a hosted Linux link uses the target loader");
   if (!o.archives.empty()) {
     if (!linux_link && !darwin_link) return std::unexpected("archive inputs require an executable link");
-    if (o.interpreter || !o.libraries.empty())
+    if (!o.hosted_linux && (o.interpreter || !o.libraries.empty()))
       return std::unexpected("archive inputs cannot be combined with explicit Linux dynamic linking");
     if (o.sources.empty() && o.objects.empty())
       return std::unexpected("an archive link requires at least one source or ordinary object");
   }
   if (!o.libraries.empty() && !linux_link)
     return std::unexpected("shared object inputs require an x86-64 Linux executable link");
-  if (o.interpreter || !o.libraries.empty()) {
+  if (!o.hosted_linux && (o.interpreter || !o.libraries.empty())) {
     if (!o.nostdlib) return std::unexpected("explicit Linux dynamic linking requires '-nostdlib'");
     if (!o.interpreter || !o.interpreter->starts_with('/') || o.interpreter->contains('\0'))
       return std::unexpected("Linux dynamic linking requires an absolute '--dynamic-linker' path");
@@ -457,8 +464,6 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
       add_operand(Kind::darwin_runtime_archive, o.archives, archive);
     o.undefined = pipeline::darwin_runtime().undefined;
   }
-  if (linux_link && !o.nostdlib)
-    return std::unexpected("hosted Linux linking is not supported. Use '-nostdlib' for a freestanding executable");
   if (o.output && o.stop == Options::Stop::object && o.sources.size() > 1)
     return std::unexpected("cannot specify '-o' with '-c' and several input files");
   if (!o.dependencies && (o.dependency_path || !o.dependency_targets.empty()))
@@ -965,7 +970,53 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     const bool linux_target = config.target == &ast::x86_64_linux;
     // Snapshot disk inputs at ingress, outside the file table (§5.2).
     using Kind = pipeline::LinkOperand::Kind;
+    std::optional<pipeline::HostedLinuxInputs> hosted;
+    if (opts->hosted_linux) {
+      hosted.emplace();
+      const auto& runtime = pipeline::linux_runtime();
+      hosted->options.interpreter = runtime.interpreter;
+      if (!opts->nostdlibxx) {
+        hosted->options.undefined = runtime.undefined;
+        hosted->options.export_dynamic = runtime.export_dynamic;
+      }
+      namespace hl = link::elf::hosted;
+      // A linker script (glibc's libc.so and libm.so) stands for the inputs it lists.
+      const auto add = [&](this const auto& self, const std::string& path, bool configured, bool as_needed,
+                           int depth) -> bool {
+        auto file = read_archive(path, in_cwd(r, path), configured);
+        if (!file) {
+          bad_input = std::format("cannot read '{}'", path);
+          return false;
+        }
+        if (const auto kind = hl::classify(file->bytes())) {
+          hosted->operands.push_back({false, hosted->files.size()});
+          hosted->files.push_back({*kind, std::move(*file), as_needed});
+          return true;
+        }
+        auto listed = hl::read_script(file->bytes());
+        if (!listed || depth > 4) {
+          bad_input = std::format("{}: {}", path, listed ? "linker scripts nest too deeply" : listed.error());
+          return false;
+        }
+        for (const auto& item : *listed)
+          if (!self(item.path, configured, as_needed || item.as_needed, depth + 1)) return false;
+        return true;
+      };
+      bool ok = true;
+      for (const auto& path : runtime.startup) ok = ok && add(path, true, false, 0);
+      for (const auto [kind, index] : opts->operands) {
+        if (!ok) break;
+        if (kind == Kind::source) hosted->operands.push_back({true, index});
+        else ok = add(kind == Kind::object ? opts->objects[index] : opts->archives[index], false, false, 0);
+      }
+      for (const auto& path : opts->libraries) ok = ok && add(path, false, false, 0);
+      if (!opts->nostdlibxx)
+        for (const auto& path : runtime.cxx) ok = ok && add(path, true, false, 0);
+      for (const auto& path : runtime.system) ok = ok && add(path, true, false, 0);
+      for (const auto& path : runtime.finish) ok = ok && add(path, true, false, 0);
+    }
     for (const auto [kind, index] : opts->operands) {
+      if (hosted) break;
       if (kind == Kind::source) continue;
       const bool configured_runtime = kind == Kind::darwin_runtime_archive;
       const bool archive_input = kind == Kind::archive || configured_runtime;
@@ -1031,7 +1082,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       }
     }
     std::optional<pipeline::ArchiveLinkInputs> archive_link;
-    if (!archives.empty())
+    if (!archives.empty() && !hosted)
       archive_link.emplace(pipeline::ArchiveLinkInputs{
           linux_target ? obj::target::x86_64_linux : obj::target::aarch64_macos, std::move(opts->operands),
           std::move(archives), std::move(opts->undefined)});
@@ -1039,7 +1090,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     else key.program = session.program(
         {key.units, std::move(objects), out.filename().native(), std::move(dynamic),
          std::move(archive_link), key.check_policies, std::move(opts->soname), key.optimization,
-         std::move(opts->install_name), std::move(darwin_dylibs)});
+         std::move(opts->install_name), std::move(darwin_dylibs), std::move(hosted)});
   }
   const pipeline::Until until = bad_input ? pipeline::Until::link : key.until;
   pipeline::RunStats rs;

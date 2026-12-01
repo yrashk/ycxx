@@ -1,5 +1,7 @@
 // Baseline System V AMD64 code generation. Put each scalar L2 value in a frame slot and emit
-// instructions in block order, using only caller-saved scratch registers and a saved RBP.
+// instructions in block order, using only caller-saved scratch registers and a saved RBP. An f80
+// value has a 16-byte slot, and its operations load the x87 register stack from slots and leave
+// it empty again, but for a result that returns in ST0.
 export module ycxx.target.x86_64;
 
 import :encode;
@@ -157,9 +159,13 @@ bool supports_float(Op op) {
     case Op::fadd: case Op::fsub: case Op::fmul: case Op::fdiv: case Op::fneg: case Op::fabs: case Op::fcmp:
     case Op::fptosi: case Op::fptoui: case Op::sitofp: case Op::uitofp: case Op::bitcast:
     case Op::call: case Op::call_ind: case Op::ret: case Op::va_arg: return true;
+    case Op::pair: case Op::high: case Op::trunc: return true;  // an f80's encoding
     default: return false;
   }
 }
+
+// An f80 home slot, and a stack word count, is two words.
+std::uint32_t words_of(Type t) { return t == Type::f80 ? 2 : 1; }
 
 bool is_invoke(Op op) { return op == Op::invoke || op == Op::invoke_cleanup; }
 
@@ -211,7 +217,7 @@ std::expected<Frame, std::string> layout(const l2::Function& body, ycxx::exec::i
       if ((i % 256 == 0) && stop.stop_requested()) return std::unexpected("model cancelled");
     Type t = body.values[i].type;
     if (t == Type::state) continue;
-    frame.size += 8;
+    frame.size += 8 * words_of(t);
     if (frame.size > max_frame) return std::unexpected("a frame larger than 16 MiB is not supported");
     frame.slots[i] = -std::int32_t(frame.size);
   }
@@ -227,7 +233,11 @@ std::expected<Frame, std::string> layout(const l2::Function& body, ycxx::exec::i
       return std::unexpected("a block needs a leading state parameter");
     for (ValueId p : params | std::views::drop(1))
       if (body.type(p) == Type::state) return std::unexpected("a block has more than one state parameter");
-    if (raw(b) != 0) scratch_words = std::max(scratch_words, std::uint64_t(block.nparams - 1));
+    if (raw(b) != 0) {
+      std::uint64_t words = 0;
+      for (ValueId p : params | std::views::drop(1)) words += words_of(body.type(p));
+      scratch_words = std::max(scratch_words, words);
+    }
 
     for (NodeId n : body.nodes_of(b)) {
       if constexpr (Poll)
@@ -390,6 +400,35 @@ class Emitter {
     return l2::is_float(type) ? l2::bytes(type) : 8;
   }
 
+  std::int32_t slot(ValueId v) const { return frame_.slots[raw(v)]; }
+  bool x87(ValueId v) const { return body_.type(v) == Type::f80; }
+  // Copies `words` 8-byte words through RAX, as an f80's home slot or stack argument moves.
+  void copy_words(Reg dst, std::int32_t to, Reg src, std::int32_t from, std::uint32_t words) {
+    for (std::int32_t w = 0; w < std::int32_t(words); ++w) {
+      e_.load(rax, src, from + 8 * w, 8);
+      e_.store(dst, to + 8 * w, rax, 8);
+    }
+  }
+  void fld(ValueId v) { e_.x87(0xdb, 5, rbp, slot(v)); }   // FLD m80 pushes the value
+  void fstp(ValueId v) { e_.x87(0xdb, 7, rbp, slot(v)); }  // FSTP m80 pops ST0 into the slot
+  // Pops ST0 truncated toward zero into RAX as a 64-bit integer. FISTP rounds as the control
+  // word's rounding-control field says (Intel SDM vol. 1, §8.1.5), so set it to toward zero (11b)
+  // for the store, then restore it. `scratch` is a home slot of at least 8 bytes; RCX is clobbered.
+  void truncate_st0(std::int32_t scratch) {
+    e_.x87(0xd9, 7, rbp, scratch);            // FNSTCW
+    e_.load(rcx, rbp, scratch, 2);
+    e_.reg({0x89}, rcx, rax, false);          // mov eax, ecx
+    e_.emit({0x0d});                          // or eax, imm32
+    e_.immediate(0x0c00, 4);
+    e_.store(rbp, scratch, rax, 2);
+    e_.x87(0xd9, 5, rbp, scratch);            // FLDCW
+    e_.x87(0xdf, 7, rbp, scratch);            // FISTP m64
+    e_.load(rax, rbp, scratch, 8);
+    e_.store(rbp, scratch, rcx, 2);
+    e_.x87(0xd9, 5, rbp, scratch);            // FLDCW: the caller's control word again
+  }
+  std::expected<void, std::string> x87_node(NodeId n);
+
   void read(ValueId v, Reg dst = rax) { e_.load(dst, rbp, frame_.slots[raw(v)], home_width(v)); }
   void write(ValueId v) {
     Type type = body_.type(v);
@@ -510,6 +549,10 @@ class Emitter {
   void parameters() {
     for (ValueId v : body_.params_of(BlockId(0)) | std::views::drop(1)) {
       auto [kind, index] = incoming_.place(body_.type(v));
+      if (x87(v)) {  // class X87 passes in memory
+        copy_words(rbp, slot(v), rbp, stack_args_base + stack_arg_slot * std::int32_t(index), 2);
+        continue;
+      }
       if (kind == Amd64ArgumentKind::sse) {
         e_.store_scalar_xmm(rbp, frame_.slots[raw(v)], index, home_width(v));
       } else {
@@ -545,6 +588,8 @@ class Emitter {
         e_.load(argument_regs[index], rbp, frame_.slots[raw(arg)], l2::bytes(type), i < 64 && ((signed_args >> i) & 1));
       } else if (kind == Amd64ArgumentKind::sse) {
         e_.load_scalar_xmm(index, rbp, frame_.slots[raw(arg)], l2::bytes(type));
+      } else if (x87(arg)) {
+        copy_words(rsp, 8 * std::int32_t(index), rbp, slot(arg), 2);
       } else {
         read(arg);
         e_.store(rsp, 8 * std::int32_t(index), rax, home_width(arg));
@@ -586,7 +631,8 @@ class Emitter {
     }
     if (node.nres > 1) {
       ValueId result = body_.result(n, 1);
-      if (l2::is_float(body_.type(result))) e_.store_scalar_xmm(rbp, frame_.slots[raw(result)], 0, home_width(result));
+      if (x87(result)) fstp(result);  // an X87 result returns in ST0
+      else if (l2::is_float(body_.type(result))) e_.store_scalar_xmm(rbp, frame_.slots[raw(result)], 0, home_width(result));
       else write(result);
     }
     if (node.nres > 2) {
@@ -604,14 +650,26 @@ class Emitter {
     auto args = body_.args_of(succ);
     auto params = body_.params_of(succ.target);
     // Stage all sources before overwriting any destination, including on loop backedges.
+    std::int32_t word = 0;
     for (std::size_t i = 1; i < args.size(); ++i) {
-      read(args[i]);
-      e_.store(rsp, 8 * std::int32_t(i - 1), rax, home_width(args[i]));
+      if (x87(args[i])) {
+        copy_words(rsp, 8 * word, rbp, slot(args[i]), 2);
+      } else {
+        read(args[i]);
+        e_.store(rsp, 8 * word, rax, home_width(args[i]));
+      }
+      word += std::int32_t(words_of(body_.type(args[i])));
     }
+    word = 0;
     for (std::size_t i = 1; i < args.size(); ++i) {
-      const auto width = home_width(params[i]);
-      e_.load(rax, rsp, 8 * std::int32_t(i - 1), width);
-      e_.store(rbp, frame_.slots[raw(params[i])], rax, width);
+      if (x87(params[i])) {
+        copy_words(rbp, slot(params[i]), rsp, 8 * word, 2);
+      } else {
+        const auto width = home_width(params[i]);
+        e_.load(rax, rsp, 8 * word, width);
+        e_.store(rbp, frame_.slots[raw(params[i])], rax, width);
+      }
+      word += std::int32_t(words_of(body_.type(params[i])));
     }
     jump(succ.target);
   }
@@ -623,6 +681,10 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
   Op op = body_.node(n).op;
   auto ops = body_.operands_of(n);
   auto imms = body_.imms_of(n);
+  const auto& nd = body_.node(n);
+  if (op != Op::call && op != Op::call_ind && !is_invoke(op) && op != Op::ret && op != Op::br && op != Op::cond_br &&
+      ((nd.nres && x87(body_.result(n, nd.nres - 1))) || std::ranges::any_of(ops, [&](ValueId v) { return x87(v); })))
+    return x87_node(n);
   auto two = [&](std::initializer_list<std::uint8_t> opcode) {
     read(ops[0]);
     read(ops[1], rcx);
@@ -867,30 +929,34 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
       e_.store(rcx, 0, rax, l2::bytes(body_.type(ops[2])));
       return {};
     case Op::atomic_load:
-      // Aligned 32-bit loads are indivisible. TSO provides acquire ordering, and
+      // Aligned 1-, 2-, 4- and 8-byte loads are indivisible. TSO provides acquire ordering, and
       // the locked sequentially consistent stores prevent reordering across those stores.
       read(ops[1], rcx);
-      e_.load(rax, rcx, 0, 4);
+      e_.load(rax, rcx, 0, l2::bytes(body_.type(body_.result(n, 1))));
       write(body_.result(n, 1));
       return {};
-    case Op::atomic_store:
+    case Op::atomic_store: {
+      const unsigned width = l2::bytes(body_.type(ops[2]));
       read(ops[1], rcx);
       read(ops[2]);
-      if (ir::MemOrder(imms[0]) == ir::MemOrder::seq_cst) e_.exchange32(rcx, rax);
-      else e_.store(rcx, 0, rax, 4);
+      if (ir::MemOrder(imms[0]) == ir::MemOrder::seq_cst) e_.exchange(rcx, rax, width);
+      else e_.store(rcx, 0, rax, width);
       return {};
+    }
     case Op::atomic_rmw: {
+      const unsigned width = l2::bytes(body_.type(ops[2]));
+      const bool wide = width == 8;
       read(ops[1], rcx);
       switch (ir::Rmw(imms[0])) {
         case ir::Rmw::xchg:
           read(ops[2]);
-          e_.exchange32(rcx, rax);
+          e_.exchange(rcx, rax, width);
           break;
         case ir::Rmw::add:
         case ir::Rmw::sub:
           read(ops[2]);
-          if (ir::Rmw(imms[0]) == ir::Rmw::sub) e_.reg({0xf7}, 3, rax, false);  // neg eax
-          e_.atomic_add32(rcx, rax);
+          if (ir::Rmw(imms[0]) == ir::Rmw::sub) e_.reg({0xf7}, 3, rax, wide);  // neg eax or rax
+          e_.atomic_add(rcx, rax, width);
           break;
         case ir::Rmw::and_:
         case ir::Rmw::or_:
@@ -898,12 +964,12 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
           const auto rmw = ir::Rmw(imms[0]);
           const std::uint8_t opcode = rmw == ir::Rmw::and_ ? 0x21 : rmw == ir::Rmw::or_ ? 0x09 : 0x31;
           read(ops[2], rdi);
-          e_.load(rax, rcx, 0, 4);
+          e_.load(rax, rcx, 0, width);
           const auto retry = e_.offset();
-          e_.reg({0x89}, rax, rdx, false);  // mov edx, eax
-          e_.reg({opcode}, rdi, rdx, false);
-          e_.compare_exchange32(rcx, rdx);
-          e_.emit({0x0f, 0x85});  // jne retry, with the newly observed value in EAX
+          e_.reg({0x89}, rax, rdx, wide);  // mov edx, eax (rdx, rax): only the low `width` bytes matter
+          e_.reg({opcode}, rdi, rdx, wide);
+          e_.compare_exchange(rcx, rdx, width);
+          e_.emit({0x0f, 0x85});  // jne retry, with the newly observed value in AL, AX, EAX or RAX
           if (!e_.patch_relative(e_.displacement(), retry))
             return at_node(n, op, "atomic retry branch displacement out of range");
           break;
@@ -917,9 +983,12 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
       read(ops[1], rcx);
       read(ops[2]);
       read(ops[3], rdx);
-      e_.compare_exchange32(rcx, rdx);
-      write(body_.result(n, 1));  // the i32 write preserves ZF
-      e_.emit({0x0f, 0x94, 0xc0});  // sete al
+      e_.compare_exchange(rcx, rdx, l2::bytes(body_.type(ops[2])));
+      // The success flag goes to DL first: writing a narrow result masks it with AND, which
+      // clobbers ZF.
+      e_.emit({0x0f, 0x94, 0xc2});  // sete dl
+      write(body_.result(n, 1));
+      e_.emit({0x0f, 0xb6, 0xc2});  // movzx eax, dl
       write(body_.result(n, 2));
       return {};
     case Op::fence:
@@ -955,7 +1024,8 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
       if (ops.size() > 2) read(ops[2], rdx);
       if (ops.size() > 1) {
         ValueId result = ops[1];
-        if (l2::is_float(body_.type(result))) e_.load_scalar_xmm(0, rbp, frame_.slots[raw(result)], home_width(result));
+        if (x87(result)) fld(result);  // an X87 result returns in ST0
+        else if (l2::is_float(body_.type(result))) e_.load_scalar_xmm(0, rbp, frame_.slots[raw(result)], home_width(result));
         else read(result);
       }
       e_.emit({0xc9});  // leave: restore RSP and the caller's RBP
@@ -974,6 +1044,161 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
   }
   write(body_.result(n));
   return {};
+}
+
+// The operations with an f80 operand or result but transport (calls, returns and edges).
+std::expected<void, std::string> Emitter::x87_node(NodeId n) {
+  const Op op = body_.node(n).op;
+  const auto ops = body_.operands_of(n);
+  const auto imms = body_.imms_of(n);
+  const ValueId result = body_.node(n).nres ? body_.result(n, body_.node(n).nres - 1) : ValueId(l2::none);
+  const auto patch = [&](std::size_t at) -> std::expected<void, std::string> {
+    if (!e_.patch_relative(at, e_.offset())) return at_node(n, op, "conditional branch displacement out of range");
+    return {};
+  };
+  switch (op) {
+    case Op::load:  // the 10 bytes of the encoding; the slot's padding is zero
+      read(ops[1], rcx);
+      e_.load(rax, rcx, 0, 8);
+      e_.store(rbp, slot(result), rax, 8);
+      e_.load(rax, rcx, 8, 2);
+      e_.store(rbp, slot(result) + 8, rax, 8);
+      return {};
+    case Op::store:  // the 10 bytes of the encoding, as FSTP m80 writes them
+      read(ops[1], rcx);
+      e_.load(rax, rbp, slot(ops[2]), 8);
+      e_.store(rcx, 0, rax, 8);
+      e_.load(rax, rbp, slot(ops[2]) + 8, 2);
+      e_.store(rcx, 8, rax, 2);
+      return {};
+    case Op::select:
+      read(ops[0]);
+      e_.reg({0x85}, rax, rax);  // test condition; the moves below keep the flags
+      for (std::int32_t w = 0; w < 16; w += 8) {
+        e_.load(rax, rbp, slot(ops[2]) + w, 8);
+        e_.load(rcx, rbp, slot(ops[1]) + w, 8);
+        e_.reg({0x0f, 0x45}, rax, rcx);  // cmovne
+        e_.store(rbp, slot(result) + w, rax, 8);
+      }
+      return {};
+    case Op::pair:  // significand, then sign and exponent
+      read(ops[0]);
+      e_.store(rbp, slot(result), rax, 8);
+      read(ops[1]);
+      e_.store(rbp, slot(result) + 8, rax, 8);
+      return {};
+    case Op::trunc:
+      e_.load(rax, rbp, slot(ops[0]), 8);
+      write(result);
+      return {};
+    case Op::high:
+      e_.load(rax, rbp, slot(ops[0]) + 8, 2);
+      write(result);
+      return {};
+    case Op::fadd: case Op::fsub: case Op::fmul: case Op::fdiv:
+      fld(ops[0]);
+      fld(ops[1]);
+      // FADDP, FSUBP, FMULP and FDIVP ST(1), ST(0): ST(1) op ST(0) into ST(1), then pop.
+      e_.emit({0xde, op == Op::fadd ? std::uint8_t(0xc1) : op == Op::fsub ? std::uint8_t(0xe9)
+                     : op == Op::fmul ? std::uint8_t(0xc9) : std::uint8_t(0xf9)});
+      fstp(result);
+      return {};
+    case Op::fneg: case Op::fabs:
+      // Change only the sign bit, bit 7 of the encoding's tenth byte, keeping a NaN's payload.
+      copy_words(rbp, slot(result), rbp, slot(ops[0]), 2);
+      e_.byte_immediate(op == Op::fneg ? 6 : 4, rbp, slot(result) + 9, op == Op::fneg ? 0x80 : 0x7f);
+      return {};
+    case Op::fcmp: {
+      using enum ir::Pred;
+      if (imms[0] > std::to_underlying(ge)) return at_node(n, op, "unknown floating predicate");
+      auto pred = ir::Pred(imms[0]);
+      ValueId lhs = ops[0], rhs = ops[1];
+      switch (pred) {
+        case lt: case le:
+          // As for SSE: reversed, SETA and SETAE reject unordered.
+          std::swap(lhs, rhs);
+          pred = pred == lt ? gt : ge;
+          break;
+        case eq: case ne: case gt: case ge:
+          break;
+        default:
+          return at_node(n, op, "unknown floating predicate");
+      }
+      fld(rhs);
+      fld(lhs);
+      // FUCOMIP ST(0), ST(1) sets ZF, PF and CF as UCOMISD does; FSTP ST(0) pops the other.
+      e_.emit({0xdf, 0xe9, 0xdd, 0xd8});
+      e_.reg({0x0f, *condition(pred)}, 0, rax, false);  // setcc al
+      if (pred == eq) {
+        e_.reg({0x0f, 0x9b}, 0, rdx, false);  // setnp dl
+        e_.reg({0x20}, rdx, rax, false);     // and al, dl
+      } else if (pred == ne) {
+        e_.reg({0x0f, 0x9a}, 0, rdx, false);  // setp dl
+        e_.reg({0x08}, rdx, rax, false);     // or al, dl
+      }
+      write(result);
+      return {};
+    }
+    case Op::fpext:  // exact
+      e_.x87(body_.type(ops[0]) == Type::f32 ? 0xd9 : 0xdd, 0, rbp, slot(ops[0]));  // FLD m32 or m64
+      fstp(result);
+      return {};
+    case Op::fptrunc:  // rounded under the control word: to nearest, ties to even
+      fld(ops[0]);
+      e_.x87(body_.type(result) == Type::f32 ? 0xd9 : 0xdd, 3, rbp, slot(result));  // FSTP m32 or m64
+      return {};
+    case Op::sitofp: case Op::uitofp: {
+      const Type from = body_.type(ops[0]);
+      if (from != Type::i32 && from != Type::i64) return at_node(n, op, "converts only an i32 or i64 to f80");
+      // A u32's home slot holds it zero-extended: its 64-bit signed value is exact.
+      if (op == Op::sitofp && from == Type::i32) e_.x87(0xdb, 0, rbp, slot(ops[0]));  // FILD m32
+      else e_.x87(0xdf, 5, rbp, slot(ops[0]));                                         // FILD m64
+      if (op == Op::uitofp && from == Type::i64) {
+        // A u64 with the top bit set read as signed is 2^64 less; add it back, exactly.
+        read(ops[0]);
+        e_.reg({0x85}, rax, rax);  // test rax, rax
+        e_.emit({0x0f, 0x89});     // jns rel32
+        const auto done = e_.displacement();
+        e_.store_immediate32(rbp, slot(result), 0x5f800000);  // 2^64 as binary32
+        e_.x87(0xd8, 0, rbp, slot(result));                   // FADD m32
+        if (auto r = patch(done); !r) return r;
+      }
+      fstp(result);
+      return {};
+    }
+    case Op::fptosi: case Op::fptoui: {
+      // Values outside the result type are poison (L2), so truncating in 64 bits suffices, but
+      // for a u64 at or above 2^63: convert x - 2^63, exact there, and set the top bit.
+      const Type type = body_.type(result);
+      if (type != Type::i32 && type != Type::i64) return at_node(n, op, "converts an f80 only to i32 or i64");
+      const std::int32_t scratch = slot(result);
+      const bool top = op == Op::fptoui && type == Type::i64;
+      if (top) {
+        e_.store_immediate32(rbp, scratch, 0x5f000000);  // 2^63 as binary32
+        e_.x87(0xd9, 0, rbp, scratch);                   // FLD m32
+      }
+      fld(ops[0]);
+      if (top) {
+        e_.reg({0x31}, rdx, rdx, false);  // xor edx, edx
+        e_.emit({0xdb, 0xe9});            // FUCOMI ST(0), ST(1)
+        e_.emit({0x0f, 0x82});            // jb rel32: below 2^63 (unordered is poison)
+        const auto below = e_.displacement();
+        e_.emit({0xd8, 0xe1});            // FSUB ST(0), ST(1)
+        e_.emit({0xb2, 0x01});            // mov dl, 1
+        if (auto r = patch(below); !r) return r;
+        e_.emit({0xdd, 0xd9});            // FSTP ST(1): drop 2^63
+      }
+      truncate_st0(scratch);
+      if (top) {
+        e_.reg({0xc1}, 4, rdx);  // shl rdx, 63
+        e_.emit({63});
+        e_.reg({0x31}, rdx, rax);  // xor rax, rdx
+      }
+      write(result);
+      return {};
+    }
+    default: return at_node(n, op, "operation is outside the x86-64 x87 subset");
+  }
 }
 
 }  // namespace
