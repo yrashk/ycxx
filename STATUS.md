@@ -872,7 +872,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
 - Binary32 and binary64 comparisons use the scalar SSE unordered comparison instructions.
   Equality and the four relational operators are false for unordered operands. Inequality and
   conversion of NaN to `bool` are true. Both signed zeros convert to false. Strict exception
-  status and x87 values remain [#201](https://github.com/yrashk/ycxx/issues/201), [#645](https://github.com/yrashk/ycxx/issues/645).
+  status remains [#201](https://github.com/yrashk/ycxx/issues/201).
   [Design](docs/design/linux-scalar-floating-point.md#runtime-comparisons)
 - Conversions between binary32 or binary64 and 32- or 64-bit integers use the SSE2 conversion
   instructions; narrower integers and `bool` widen to 32 bits first. Integer-to-floating
@@ -882,6 +882,21 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   Binary64 to binary32 rounds under MXCSR, and `fabs` clears the sign bit. `unit.linux_scalar_sse`
   compares exact bits with a host compiler's conversions at `-O0` and `-O2` under all four
   rounding directions. [#643](https://github.com/yrashk/ycxx/issues/643)
+- x87 `long double` values (L2 `f80`, a 16-byte home slot) load, store, select, flow through
+  block arguments and compute with x87 instructions: `+ - * /` round to nearest under the x87
+  control word, negation and `fabs` change only the sign bit, comparisons use FUCOMIP as the SSE
+  ones use UCOMISD, conversions to and from binary32 and binary64 go through FLD and FSTP, and to
+  and from 32- and 64-bit integers through FILD and a truncating FISTP (128-bit ones call libgcc's
+  `__fixxfti`, `__fixunsxfti`, `__floattixf` and `__floatuntixf`). An L1 `bit_cast` between
+  `long double` and a 128-bit integer reads the encoding through L2's `trunc`, `high` and `pair`,
+  which `__builtin_signbit` and `__builtin_issignaling` use; an encoding with a nonzero exponent
+  and a clear integer bit is signaling, as GCC has it. Fixed-prototype parameters and arguments
+  pass in two 16-byte-aligned stack words and results return in ST0 (AMD64 psABI §3.2.3, class
+  X87). Constant evaluation compares x87 values, converts them exactly from binary32, binary64
+  and integers of up to 64 bits, rounds them to binary32 and binary64, and truncates them to
+  integers. `unit.linux_x87` checks exact bits against GCC-compiled code in both call
+  directions. Not yet: x87 arithmetic in constant evaluation, `long double` through an ellipsis
+  and `va_arg`, and classes holding one by value ([#645](https://github.com/yrashk/ycxx/issues/645)).
 - Fixed-prototype calls support nonempty naturally aligned flat records with integral, ordinary
   object-pointer or object lvalue-reference fields. A record must be trivial for calls and occupy
   up to 16 bytes with alignment up to eight. The AMD64 INTEGER eightbytes follow from the laid-out
@@ -5469,8 +5484,7 @@ values, end to end; results match Clang's bit for bit.
   `__builtin_inf*`, `__builtin_huge_val*` and `__builtin_nan*` (constants). `__has_builtin`
   reports the `long double` forms on targets with a supported value format.
 - On Linux x86-64, a dependent `__builtin_fabsl` call in a template definition keeps its
-  `long double` result type. When instantiation selects the call and the operand is concrete,
-  a well-formed call receives the unsupported x87 value diagnostic ([stmt.if], [temp.inst], #201).
+  `long double` result type. The `long double` forms compute with x87 values there (#645).
 - `__builtin_nansl("")` is recognized as a `long double` prvalue in libycxx's `<limits>`
   template, including when the arm is discarded or the expression is unevaluated. A reached
   constant evaluation or native emission diagnoses the unsupported signaling NaN value.

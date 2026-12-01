@@ -2182,8 +2182,8 @@ class Gen {
 
   // Sema proved that the fields fill both representations in target byte order. Use
   // ordinary typed reads and initialization so both evaluation paths check the same objects.
-  // GNU `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` of a binary32 or
-  // binary64 operand, as an `int` 0 or 1. The latter two test the operand's bits, so a signaling
+  // GNU `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` of a binary32,
+  // binary64 or x87 operand, as an `int` 0 or 1. The latter two test the operand's bits, so a signaling
   // NaN is never quieted by an arithmetic operation first (IEEE 754-2019 §6.2.1).
   ValueId float_class(ast::BuiltinOp op, ast::QualType result, At operand) {
     const ast::QualType type = info(operand).type;
@@ -2195,6 +2195,7 @@ class Gen {
     } else {
       const auto bits_type = facts_.float_bits_type(type, op == ast::BuiltinOp::fp_signbit);
       if (!bits_type) throw Unsupported{"an extended floating-point format"};
+      if (facts_.integer(*bits_type).width == 128) return pure(ir::Op::iconv, result, {x87_class(op, x)});
       const ValueId bits = pure(ir::Op::bit_cast, *bits_type, {x});
       if (op == ast::BuiltinOp::fp_signbit) {
         test = pure(ir::Op::icmp, b, {bits, int_constant(*bits_type, 0)}, {std::to_underlying(ir::Pred::slt)});
@@ -2211,6 +2212,37 @@ class Gen {
       }
     }
     return pure(ir::Op::iconv, result, {test});
+  }
+
+  // `__builtin_signbit` and `__builtin_issignaling` of an x87 value, from its encoding: the
+  // significand (with its explicit integer bit 63) and the sign and exponent above it. As GCC
+  // has it, an encoding with a nonzero exponent and a clear integer bit (a pseudo-NaN,
+  // pseudo-infinity or unnormal) is signaling: x87 arithmetic rejects it as an invalid operand.
+  ValueId x87_class(ast::BuiltinOp op, ValueId x) {
+    ast::Interners& in = facts_.interners();
+    const ast::QualType wide = ast::builtin(in, ast::Builtin::unsigned_int128);
+    const ast::QualType word = ast::builtin(in, ast::Builtin::unsigned_long_long);
+    const ast::QualType sword = ast::builtin(in, ast::Builtin::long_long);
+    const ast::QualType b = facts_.bool_type(), i = facts_.int_type();
+    const auto cmp = [&](ir::Pred p, ast::QualType t, ValueId l, std::int64_t r) {
+      return pure(ir::Op::icmp, b, {l, int_constant(t, r)}, {std::to_underlying(p)});
+    };
+    const ValueId bits = pure(ir::Op::bit_cast, wide, {x});
+    const ValueId high = pure(ir::Op::iconv, word, {pure(ir::Op::lshr, wide, {bits, int_constant(wide, 64)})});
+    if (op == ast::BuiltinOp::fp_signbit) return cmp(ir::Pred::ne, word, pure(ir::Op::and_, word, {high, int_constant(word, 0x8000)}), 0);
+    const ValueId exponent = pure(ir::Op::and_, word, {high, int_constant(word, 0x7fff)});
+    const ValueId significand = pure(ir::Op::iconv, word, {bits});
+    const auto as_int = [&](ValueId t) { return pure(ir::Op::iconv, i, {t}); };
+    // A nonzero exponent with a clear integer bit.
+    const ValueId invalid = pure(ir::Op::and_, i, {as_int(cmp(ir::Pred::ne, word, exponent, 0)),
+                                                  as_int(cmp(ir::Pred::sge, sword, pure(ir::Op::iconv, sword, {significand}), 0))});
+    // A NaN with a clear quiet bit: the fraction below the integer bit lies strictly between
+    // infinity's and the first quiet NaN's.
+    const ValueId fraction = pure(ir::Op::and_, word, {significand, int_constant(word, 0x7fff'ffff'ffff'ffff)});
+    const ValueId below_quiet = cmp(ir::Pred::ult, word, pure(ir::Op::sub, word, {fraction, int_constant(word, 1)}),
+                                    0x3fff'ffff'ffff'ffff);
+    const ValueId signaling = pure(ir::Op::and_, i, {as_int(cmp(ir::Pred::eq, word, exponent, 0x7fff)), as_int(below_quiet)});
+    return cmp(ir::Pred::ne, i, pure(ir::Op::or_, i, {invalid, signaling}), 0);
   }
 
   std::optional<ValueId> bit_cast(At a, std::optional<Place> into = {}) {

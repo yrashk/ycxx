@@ -417,6 +417,10 @@ be deduced from `auto` or `decltype(auto)`. Runtime addition, subtraction, multi
 division and unary negation work for `float` and `double` at their evaluation width. Both types
 support the six comparisons, conversion to `bool`, conversions to and from every integer type,
 `double` to `float`, and `__builtin_fabs`. [#643](https://github.com/yrashk/ycxx/issues/643)
+x87 `long double` does the same with x87 instructions, and its fixed-prototype arguments and
+results pass as GCC's do. A `long double` through an ellipsis or `va_arg`, a class holding one
+by value, and x87 arithmetic in constant expressions are not supported yet.
+[#645](https://github.com/yrashk/ycxx/issues/645)
 [Linux scalar floating-point ABI](docs/design/linux-scalar-floating-point.md) ·
 [Linux scalar floating-point operations](docs/design/linux-scalar-floating-point.md#runtime-arithmetic) ·
 [Linux scalar variadic floating-point ABI](docs/design/linux-floating-variadic-calls.md) ·
@@ -1096,8 +1100,9 @@ written default member initializer are value-initialized.
   as an `int` in constant expressions and native code. [#1539](https://github.com/yrashk/ycxx/issues/1539)
   `__builtin_ctzll` does the same for trailing zero bits. [#1564](https://github.com/yrashk/ycxx/issues/1564)
   `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` classify a `float`,
-  `double` or binary64 `long double` in constant expressions and native code, and
-  `__builtin_bit_cast` converts between those types and the unsigned integers of their width.
+  `double` or `long double` (binary64 or x87) in constant expressions and native code, and
+  `__builtin_bit_cast` converts between the binary32 and binary64 types and the unsigned
+  integers of their width.
   [#1824](https://github.com/yrashk/ycxx/issues/1824)
   It also converts to and from classes whose members are unsigned integers or arrays of them,
   such as `<charconv>`'s byte view of a floating value. [#1875](https://github.com/yrashk/ycxx/issues/1875)
@@ -1345,7 +1350,7 @@ and a peer-owned virtual destructor and RTTI. This is the shape of libycxx's fun
 - Namespace-scope destruction for x86-64 Linux. [#400](https://github.com/yrashk/ycxx/issues/400)
 - Parity between the two native back ends. x86-64 Linux does not yet pass classes with
   floating members by value, trivially copyable classes over 16 bytes as arguments, or x87
-  `long double`. AArch64 macOS does not yet have native `int` throws, unwinding through ycxx
+  `long double` through an ellipsis. AArch64 macOS does not yet have native `int` throws, unwinding through ycxx
   frames or native array `new`, which x86-64 has. The
   full table is [#639](https://github.com/yrashk/ycxx/issues/639).
 

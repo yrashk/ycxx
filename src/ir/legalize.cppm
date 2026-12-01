@@ -9,7 +9,8 @@
 //     amount's bit 6; a comparison reads the low halves when the high ones are equal;
 //   - a load or store is two, low half first (both targets are little-endian);
 //   - division, remainder and the floating conversions call the compiler runtime (compiler-rt,
-//     libgcc), whose functions take and return 128-bit integers in pairs of 64-bit words. A call
+//     libgcc), whose functions take and return 128-bit integers in pairs of 64-bit words (and
+//     x87 values as the target's calling convention passes them). A call
 //     joins the block's `!state` chain where the operation stood.
 // A function without an `i128` value is returned as it is.
 export module ycxx.ir.legalize;
@@ -25,10 +26,12 @@ export enum class Runtime : std::uint8_t {
   sdiv, udiv, srem, urem,
   f32_to_s128, f64_to_s128, f32_to_u128, f64_to_u128,
   s128_to_f32, s128_to_f64, u128_to_f32, u128_to_f64,
+  f80_to_s128, f80_to_u128, s128_to_f80, u128_to_f80,  // x87 (libgcc's XFmode routines)
 };
-export constexpr std::array<std::string_view, 12> runtime_names{
+export constexpr std::array<std::string_view, 16> runtime_names{
     "__divti3",    "__udivti3",   "__modti3",      "__umodti3",     "__fixsfti",     "__fixdfti",
-    "__fixunssfti", "__fixunsdfti", "__floattisf", "__floattidf", "__floatuntisf", "__floatuntidf"};
+    "__fixunssfti", "__fixunsdfti", "__floattisf", "__floattidf", "__floatuntisf", "__floatuntidf",
+    "__fixxfti",   "__fixunsxfti", "__floattixf", "__floatuntixf"};
 static_assert(runtime_names.size() == std::meta::enumerators_of(^^Runtime).size());
 export constexpr std::string_view name_of(Runtime r) { return runtime_names[std::to_underlying(r)]; }
 
@@ -326,19 +329,25 @@ class Legalize {
       case Op::srem: return divide(n, Runtime::srem);
       case Op::urem: return divide(n, Runtime::urem);
       case Op::fptosi: case Op::fptoui: {
-        const bool s = nd.op == Op::fptosi, f32 = f_.type(ops[0]) == T::f32;
+        const bool s = nd.op == Op::fptosi;
+        const T from = f_.type(ops[0]);
         const ValueId args[] = {whole(ops[0])};
         const T words[] = {T::i64, T::i64};
-        auto r = call(f32 ? (s ? Runtime::f32_to_s128 : Runtime::f32_to_u128) : s ? Runtime::f64_to_s128 : Runtime::f64_to_u128,
+        auto r = call(from == T::f32   ? (s ? Runtime::f32_to_s128 : Runtime::f32_to_u128)
+                      : from == T::f80 ? (s ? Runtime::f80_to_s128 : Runtime::f80_to_u128)
+                                       : (s ? Runtime::f64_to_s128 : Runtime::f64_to_u128),
                       args, words);
         if (!r.empty()) set(result, Halves{r[0], r[1]});
         return;
       }
       case Op::sitofp: case Op::uitofp: {
-        const bool s = nd.op == Op::sitofp, f32 = f_.type(result) == T::f32;
+        const bool s = nd.op == Op::sitofp;
+        const T to = f_.type(result);
         Halves a = halves(ops[0]);
-        const T types[] = {f_.type(result)};
-        auto r = call(f32 ? (s ? Runtime::s128_to_f32 : Runtime::u128_to_f32) : s ? Runtime::s128_to_f64 : Runtime::u128_to_f64,
+        const T types[] = {to};
+        auto r = call(to == T::f32   ? (s ? Runtime::s128_to_f32 : Runtime::u128_to_f32)
+                      : to == T::f80 ? (s ? Runtime::s128_to_f80 : Runtime::u128_to_f80)
+                                     : (s ? Runtime::s128_to_f64 : Runtime::u128_to_f64),
                       a, types);
         if (!r.empty()) set(result, r[0]);
         return;

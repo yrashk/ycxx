@@ -140,6 +140,21 @@ class Encoder {
     reg({0x0f, 0x58}, xmm, Reg(xmm), false);
   }
 
+  // An x87 instruction with a memory operand: escape opcode D8–DF and the ModR/M reg field's
+  // extension (Intel SDM vol. 2, FPU instruction encodings). FLD and FSTP of an 80-bit value
+  // are DB /5 and DB /7, of binary64 DD /0 and DD /3, of binary32 D9 /0 and D9 /3; FILD of a
+  // 16-, 32- or 64-bit integer DF /0, DB /0 and DF /5; FISTP of a 64-bit one DF /7; FNSTCW and
+  // FLDCW D9 /7 and D9 /5; FADD of binary32 D8 /0.
+  void x87(std::uint8_t escape, unsigned extension, Reg base, std::int32_t disp) {
+    memory({escape}, extension, base, disp, false);
+  }
+
+  // An instruction with a byte immediate and a memory operand (80 /n ib: AND /4, XOR /6).
+  void byte_immediate(unsigned extension, Reg base, std::int32_t disp, std::uint8_t value) {
+    memory({0x80}, extension, base, disp, false);
+    emit({value});
+  }
+
   // MOVAPS to a 16-byte-aligned variadic register-save slot.
   void store_xmm(Reg base, std::int32_t disp, unsigned xmm) { memory({0x0f, 0x29}, xmm, base, disp, false); }
 

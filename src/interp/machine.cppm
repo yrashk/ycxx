@@ -422,6 +422,7 @@ private:
   Flow float_arith(Frame& f, NodeId n);
   Flow float_compare(Frame& f, NodeId n);
   Flow float_convert(Frame& f, NodeId n);
+  Flow x87_convert(Frame& f, NodeId n, const Shape& to, const Shape& from, const Value& a);
   Flow pointer_index(const Value& p, QualType elem, u32& base_path, i64& index, u64& bound, bool& single);
 
   const ast::Interners* in_;
@@ -1345,6 +1346,76 @@ std::optional<ast::Bits128> truncate_wide(T x, bool is_signed) {
   return t < 0 ? ast::wide::neg(m) : m;
 }
 
+// x87 extended values (x86-64 Linux's `long double`): `bits` holds the significand with its
+// explicit integer bit, `hi` the sign and the 15-bit exponent. Arithmetic on them is not
+// evaluated yet (#645); comparisons and conversions are, exactly or rounded to nearest, ties to
+// even, as x87 hardware does them.
+struct X87 {
+  bool negative;
+  u32 exponent;  // biased, 0 to 0x7fff
+  u64 significand;
+  static X87 of(const Value& v) { return {(v.hi >> 15 & 1) != 0, u32(v.hi & 0x7fff), v.bits}; }
+  Value value() const { return Value::floating(significand, (u64(negative) << 15) | exponent); }
+  // NaNs, and the encodings x87 arithmetic rejects as invalid operands (an integer bit that
+  // disagrees with a nonzero exponent), compare unordered.
+  bool unordered() const {
+    if (exponent == 0x7fff) return significand != u64{1} << 63;
+    return exponent != 0 && !(significand >> 63);
+  }
+  bool zero() const { return exponent == 0 && significand == 0; }
+  // The magnitude's order: a denormal's exponent field 0 scales as 1 does.
+  std::pair<u32, u64> magnitude() const { return {exponent == 0 ? 1 : exponent, significand}; }
+};
+
+constexpr X87 x87_of_integer(u64 magnitude, bool negative) {
+  if (magnitude == 0) return {negative, 0, 0};
+  const auto shift = u32(std::countl_zero(magnitude));
+  return {negative, 16383 + 63 - shift, magnitude << shift};
+}
+
+// An x87 value rounded to nearest, ties to even, in IEEE binary32 (`T` float) or binary64.
+template <class T>
+u64 x87_round(const X87& x) {
+  constexpr u32 precision = std::numeric_limits<T>::digits, width = sizeof(T) * 8;
+  constexpr i64 bias = std::numeric_limits<T>::max_exponent - 1;
+  constexpr u64 fraction_mask = (u64{1} << (precision - 1)) - 1;
+  const u64 sign = u64(x.negative) << (width - 1), infinity = u64(2 * bias + 1) << (precision - 1);
+  if (x.unordered())  // a quiet NaN with the top of the payload
+    return sign | infinity | (u64{1} << (precision - 2)) | ((x.significand & ~(u64{1} << 63)) >> (64 - precision));
+  if (x.exponent == 0x7fff) return sign | infinity;
+  if (x.significand == 0) return sign;
+  const auto lead = u32(std::countl_zero(x.significand));
+  const u64 m = x.significand << lead;
+  i64 e = i64(x.magnitude().first) - 16383 - lead;  // the exponent of m's leading bit
+  // Keep `precision` bits of a normal result, fewer of a subnormal one.
+  const i64 drop = 64 - i64(precision) + std::max<i64>(0, (1 - bias) - e);
+  u64 kept = drop >= 64 ? 0 : m >> drop;
+  const bool half = drop <= 64 && (drop == 64 ? m >> 63 : (m >> (drop - 1)) & 1);
+  const bool rest = drop > 64 ? m != 0 : drop > 1 && (m & ((u64{1} << (drop - 1)) - 1)) != 0;
+  if (half && (rest || (kept & 1))) ++kept;
+  if (e < 1 - bias) return sign | kept;  // a subnormal; a carry makes it the least normal
+  if (kept >> precision) {
+    kept >>= 1;
+    ++e;
+  }
+  if (e > bias) return sign | infinity;
+  return sign | (u64(e + bias) << (precision - 1)) | (kept & fraction_mask);
+}
+
+// An x87 value truncated toward zero to an integer of `width` (at most 64) bits; none when that
+// does not fit ([conv.fpint]).
+std::optional<u64> x87_truncate(const X87& x, u32 width, bool is_signed) {
+  if (x.unordered() || x.exponent == 0x7fff) return std::nullopt;
+  const i64 e = i64(x.magnitude().first) - 16383;  // the exponent of the significand's bit 63
+  if (e < 0 || x.significand == 0) return 0;
+  if (e > 63) return std::nullopt;
+  const u64 m = x.significand >> (63 - e);
+  const u64 limit = is_signed ? (x.negative ? u64{1} << (width - 1) : (u64{1} << (width - 1)) - 1)
+                              : (width == 64 ? ~u64{0} : (u64{1} << width) - 1);
+  if (m > limit || (!is_signed && x.negative && m != 0)) return std::nullopt;
+  return x.negative ? u64(0) - m : m;
+}
+
 Machine::Flow Machine::float_shape(QualType t, const Shape*& s) {
   s = &shape(t);
   if (s->kind != Kind::floating) return fail(Reason::ill_formed);
@@ -1396,9 +1467,33 @@ Machine::Flow Machine::float_arith(Frame& f, NodeId n) {
 Machine::Flow Machine::float_compare(Frame& f, NodeId n) {
   const Shape* s;
   if (Flow fl = float_shape(type_of(f, f.fn->operands_of(n)[0]), s); fl != Flow::next) return fl;
-  if (s->width > 64) return unsupported(n);
   Value a = operand(f, n, 0), b = operand(f, n, 1);
   if (a.kind != VKind::floating || b.kind != VKind::floating) return fail(Reason::ill_formed);
+  if (s->width == 80) {
+    const X87 x = X87::of(a), y = X87::of(b);
+    // -1, 0 or 1, or none when unordered.
+    std::optional<int> order;
+    if (!x.unordered() && !y.unordered()) {
+      if (x.zero() && y.zero()) order = 0;
+      else if (x.negative != y.negative) order = x.negative ? -1 : 1;
+      else {
+        const auto mx = x.magnitude(), my = y.magnitude();
+        order = mx == my ? 0 : (mx < my) != x.negative ? -1 : 1;
+      }
+    }
+    bool r;
+    switch (ir::Pred(f.fn->imms_of(n)[0])) {
+      using enum ir::Pred;
+    case eq: r = order == 0; break;
+    case ne: r = order != 0; break;
+    case lt: r = order && *order < 0; break;
+    case le: r = order && *order <= 0; break;
+    case gt: r = order && *order > 0; break;
+    case ge: r = order && *order >= 0; break;
+    default: return fail(Reason::ill_formed);
+    }
+    return set(f, n, Value::integer(r));
+  }
   auto compare = [&](auto x, auto y) -> Flow {
     bool r;
     switch (ir::Pred(f.fn->imms_of(n)[0])) {
@@ -1424,9 +1519,9 @@ Machine::Flow Machine::float_convert(Frame& f, NodeId n) {
   const ir::Node& nd = f.fn->node(n);
   const Shape& to = shape(result_type(f, n));
   const Shape& from = shape(type_of(f, f.fn->operands_of(n)[0]));
-  if ((to.kind == Kind::floating && to.width > 64) || (from.kind == Kind::floating && from.width > 64))
-    return unsupported(n);
   Value a = operand(f, n, 0);
+  if ((to.kind == Kind::floating && to.width == 80) || (from.kind == Kind::floating && from.width == 80))
+    return x87_convert(f, n, to, from, a);
   switch (nd.op) {
   case Op::fconv: {
     if (to.kind != Kind::floating || from.kind != Kind::floating || a.kind != VKind::floating) return fail(Reason::ill_formed);
@@ -1461,6 +1556,35 @@ Machine::Flow Machine::float_convert(Frame& f, NodeId n) {
   }
   default: return unsupported(n);
   }
+}
+
+// The conversions to and from x87 values: exact from binary32, binary64 and integers of at most
+// 64 bits, rounded to nearest to binary32 and binary64, truncated to integers of at most 64 bits.
+Machine::Flow Machine::x87_convert(Frame& f, NodeId n, const Shape& to, const Shape& from, const Value& a) {
+  const Op op = f.fn->node(n).op;
+  if (op == Op::fconv) {
+    if (to.kind != Kind::floating || from.kind != Kind::floating || a.kind != VKind::floating) return fail(Reason::ill_formed);
+    if (from.width == to.width) return set(f, n, a);
+    if (to.width == 32) return set(f, n, Value::floating(x87_round<float>(X87::of(a))));
+    if (to.width == 64) return set(f, n, Value::floating(x87_round<double>(X87::of(a))));
+    const double v = from.width == 32 ? static_cast<double>(decode<float>(a.bits)) : decode<double>(a.bits);
+    const ast::Bits128 b = ast::x87_of_double(v);
+    return set(f, n, Value::floating(b.lo, b.hi));
+  }
+  if (op == Op::f2i) {
+    if (to.kind != Kind::integer || a.kind != VKind::floating) return fail(Reason::ill_formed);
+    if (to.width > 64) return unsupported(n);
+    const auto r = x87_truncate(X87::of(a), to.width, to.is_signed);
+    if (!r) return fail(Reason::float_to_integer);
+    return set(f, n, Value::integer(norm(*r, to.width, to.is_signed)));
+  }
+  if (op == Op::i2f) {
+    if (from.kind != Kind::integer || a.kind != VKind::integer) return fail(Reason::ill_formed);
+    if (from.width > 64) return unsupported(n);
+    const bool negative = from.is_signed && i64(a.bits) < 0;
+    return set(f, n, x87_of_integer(negative ? u64(0) - a.bits : a.bits, negative).value());
+  }
+  return unsupported(n);
 }
 
 // ------------------------------------------------------------------ pointers
