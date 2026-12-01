@@ -82,3 +82,6 @@ long long use_tagged(Tagged t, long long z) noexcept { return t.kind * 1000 + t.
 long after_memory(Big b, long a, long c, long d, long e, long f, long g, long h) noexcept {
   return b.a + b.b + b.c + a * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 + g * 1000000 + h * 10000000;
 }
+Pinned::Pinned(View x) noexcept : v(x) {}
+Pinned make_pinned(const char* p, unsigned long n) noexcept { return Pinned(View{p, n}); }
+unsigned long take_pinned(Pinned p, long z) noexcept { return p.v.n * 10 + (unsigned long)(p.v.p[0] - 'a') + z * 100; }

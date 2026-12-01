@@ -43,5 +43,8 @@ int main() {
   if (after_memory(Big{1, 2, 3}, 1, 2, 3, 4, 5, 6, 7) != 76543216) return 26;
   // The parameter is a copy: the caller's object is unchanged.
   if (sum_big(big) != 456 || big.a != 4) return 27;
+  Pinned pinned = make_pinned("abc", 3);
+  if (pinned.v.n != 3 || pinned.v.p[1] != 'b') return 28;
+  if (take_pinned(make_pinned("cd", 2), 4) != 422) return 29;
   return 0;
 }

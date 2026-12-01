@@ -77,5 +77,15 @@ double sum_bigf(long a, BigF b, double c) noexcept;
 long sum_wide(int pad, Wide w, long z) noexcept;
 Tagged make_tagged(int kind, long long i) noexcept;
 long long use_tagged(Tagged t, long long z) noexcept;
+// Neither copyable nor movable, holding a class member (libycxx's __fmt_context and
+// __dynamic_format_string shape): not trivial for calls, by the address of the object.
+struct View { const char* p; unsigned long n; };
+struct Pinned {
+  View v;
+  Pinned(View x) noexcept;
+  Pinned(const Pinned&) = delete;
+};
+Pinned make_pinned(const char* p, unsigned long n) noexcept;
+unsigned long take_pinned(Pinned p, long z) noexcept;
 // Registers stay available after a MEMORY argument.
 long after_memory(Big b, long a, long c, long d, long e, long f, long g, long h) noexcept;
