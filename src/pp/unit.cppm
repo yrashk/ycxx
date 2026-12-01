@@ -34,7 +34,9 @@ export namespace ycxx::pp {
 class Session {
 public:
   explicit Session(Host& host, Config cfg = {})
-      : files(host), build_time(now()), config(std::move(cfg)), config_fp(config.fingerprint()) {}
+      : files(host), build_time(now()), config(std::move(cfg)), config_fp(config.fingerprint()) {
+    files.proposals = config.proposals;
+  }
   Session(const Session&) = delete;
 
   // Held by whoever reads or extends the session (`Pp`, rendering a diagnostic, `-E`), so engine
@@ -1542,7 +1544,7 @@ private:
     const bool variadic = lex::va_builtin(name).has_value();
     const auto* function = lex::builtin_function(name);
     const bool ordinary = function && function->advertised && (function->type != 'l' ||
-        ast::computes((*s_->config.target)[ast::Builtin::long_double].format)) &&
+        ast::native_values((*s_->config.target)[ast::Builtin::long_double].format)) &&
         (function->function != lex::BuiltinFunction::source_location ||
          s_->config.target->triple == ast::x86_64_linux.triple) &&
         (function->function != lex::BuiltinFunction::atomic ||

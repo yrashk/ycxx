@@ -612,6 +612,8 @@ template<class Q> using Result = typename Q::Alias<int>;
 static_assert(__is_same(Result<Owner>, int));
 #endif
 ''')
+    (world.scope / 'dependent-template-qualifier.cpp').write_text(
+        'template<class T> using R = typename T::M<int>::type;\n')
     (world.scope / 'alias-identity.cpp').write_text('''\
 template<template<class...> class> struct Identity {};
 template<class T> struct Original {};
@@ -647,6 +649,21 @@ static_assert(!__is_same(Identity<Original>, Selected<Owner>));
 ''')
     (world.scope / 'memchr.cpp').write_text('static_assert(__builtin_memchr("abc", \'a\', 10) != nullptr);\n')
     (world.scope / 'memcmp.cpp').write_text('static_assert(__builtin_memcmp("abc", "bbc", 10) < 0);\n')
+    memcmp_fixtures = Path(__file__).with_name('builtin_memcmp')
+    row_cases = {
+        'row-dereference.cpp': {'gcc'},
+        'row-direct-control.cpp': set(MODES),
+        'authored-row-stored.cpp': {'gcc'},
+        'direct-row-identical.cpp': {'gcc'},
+        'direct-row-stored.cpp': set(),
+        'rebound-direct-cast.cpp': {'gcc'},
+        'rebound-identical.cpp': {'gcc'},
+        'row-memcmp-1.cpp': {'gcc'},
+        'row-memcmp-2.cpp': {'gcc'},
+        'row-memcmp-3.cpp': set(),
+    }
+    for case in row_cases:
+        shutil.copyfile(memcmp_fixtures / case, world.scope / case)
     (world.scope / 'memcmp-identity.cpp').write_text('''\
 #if defined(NULL_ZERO)
 static_assert(__builtin_memcmp(nullptr, nullptr, 0) == 0);
@@ -1289,8 +1306,10 @@ int use() { return transform(7); }
         for case in ('GLOBAL_POINTER', 'GLOBAL_REFERENCE', 'LOCAL_POINTER', 'LOCAL_REFERENCE'):
             invoke(*flags, f'-D{case}', '-fsyntax-only', 'immediate-escape.cpp', status=mode != 'spec')
         invoke(*flags, '-DEXPLICIT_TEMPLATE', '-fsyntax-only', 'dependent-template.cpp')
-        invoke(*flags, '-fsyntax-only', 'dependent-template.cpp', status=mode != 'gcc')
+        invoke(*flags, '-fsyntax-only', 'dependent-template.cpp', status=mode == 'clang')
         invoke(*flags, '-DTEMPLATE_ARGUMENT', '-fsyntax-only', 'dependent-template.cpp', status=1)
+        if mode != 'gcc':
+            invoke(*flags, '-fsyntax-only', 'dependent-template-qualifier.cpp', status=1)
         invoke(*flags, '-fsyntax-only', 'alias-identity.cpp')
         invoke(*flags, '-fsyntax-only', 'memchr.cpp', status=mode == 'gcc')
         invoke(*flags, '-fsyntax-only', 'memcmp.cpp', status=mode != 'clang')
@@ -1304,6 +1323,10 @@ int use() { return transform(7); }
             else:
                 diagnostic = invoke(target, *flags, '-fsyntax-only', clzll_zero, status=1)[2]
                 assert b'counting leading zeros with a zero operand' in diagnostic, diagnostic
+            for case, accepted in row_cases.items():
+                diagnostic = invoke(target, *flags, '-fsyntax-only', case, status=mode not in accepted)[2]
+                if mode == 'gcc' and case in ('direct-row-stored.cpp', 'row-memcmp-3.cpp'):
+                    assert b'pointer past the end of an object' in diagnostic, diagnostic
             invoke(target, *flags, '-DNULL_ZERO', '-fsyntax-only', 'memcmp-identity.cpp')
             for case in ('', 'NULL_RANGE', 'INT_RANGE', 'PAST_END', 'LOCAL'):
                 case_flags = ['-D' + case] if case else []
@@ -4696,7 +4719,7 @@ int missing_open = __has_builtin 0;
                               for env in (world.cold, world.daemon))
                 assert cold == warm == (0, b'', b''), (mode, target, unit, alias, cold, warm)
             expected_atomic = 1
-            expected_fabsl = 0 if target == LINUX else 1
+            expected_fabsl = 1  # x87 long double has native values on Linux (#645)
             for flag in ('-fsyntax-only', '-E'):
                 command = [*options, f'-DEXPECTED_ATOMIC={expected_atomic}',
                            f'-DEXPECTED_FABSL={expected_fabsl}', flag, 'has-builtin-target.cpp']

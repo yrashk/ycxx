@@ -138,6 +138,27 @@ reasoning; do not leave decisions only in issue threads.
    The flag belongs to the translation-unit configuration and affects the daemon and editor
    in the same way as a cold compile.
 
+9. **Proposals ahead of the draft** (decided by the project owner on #1919). ycxx may implement
+   a WG21 proposal before it is adopted, behind `-fproposal=<name>` (a comma-separated list of
+   paper numbers with their revisions, such as `p2688r6`). The first is P2688R6, pattern
+   matching.
+   - **Off by default.** Without the flag, ycxx compiles the pinned draft and nothing else. The
+     flag is part of the translation unit's configuration, like `-fcompat`, and works the same in
+     every mode.
+   - **Lowered, not built into sema.** A proposal is implemented as a source-to-source lowering
+     into C++26 plus a support header (`src/proposals/`,
+     `resources/common/include/ycxx/proposals/`). The compiler applies the lowering to each
+     file's text before preprocessing, keeping lines. `ycxx rewrite` writes the same lowering
+     back as code for any C++26 compiler, keeping the original text in a comment that
+     `ycxx rewrite --restore` reads.
+   - *Reason:* one implementation serves the compiler and code that must build elsewhere. The
+     oracles test it by building the rewritten tests. A proposal that changes does not reach
+     into the front end.
+   - *Rejected:* a proposal inside the parser and sema. It would need its own versions of the
+     C++26 features its lowering uses (expansion statements, reflection), and could not produce
+     portable code.
+   - Design: [docs/design/p2688-match.md](docs/design/p2688-match.md).
+
 ## 2. Provenance
 
 1. **Allowed sources:** the working draft and its LaTeX sources, the CWG and LWG issues lists,
@@ -588,8 +609,9 @@ project must survive any session ending.
 9. **The feature map is the source of the roadmap** (#282). It lists every feature of the pinned
    draft at the grain a user names, ranked older and more used first, with its status on `main`
    and its issue. Its data is `tools/feature-map/features.toml`; `tools/feature-map/feature-map`
-   generates the tables. The pinned tracking issue #282 shows them, and CI rewrites its body on
-   every push to `main`.
+   generates the tables and the map. The pinned tracking issue #282 shows them, and CI rewrites
+   its body on every push to `main`; the map's pictures live on the `feature-map-assets` branch,
+   appended to and never force-pushed.
    - **Slices come from its work list,** in rank order, unless a dependency or a milestone (such
      as self-hosting needing modules, reflection, contracts and coroutines, §3.4) says otherwise.
      The roadmap (#12) records each choice.

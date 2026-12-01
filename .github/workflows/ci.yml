@@ -60,6 +60,14 @@ jobs:
       - name: Standalone YCXX Bench install and external consumer
         run: tools/ci/bench-package 4
 
+      # The oracles build the P2688R6 tests after `ycxx rewrite` lowers them (#1919). The oracles
+      # workflow does not build ycxx, so the tests run here, where it is built.
+      - name: P2688R6 lowering with the oracles (tools/test --cxx gcc|clang own/p2688)
+        run: |
+          tools/test --cxx gcc --require-oracles --no-unsupported own/p2688 -j 4
+          tools/test --cxx clang --require-oracles --no-unsupported own/p2688 -j 4
+
+
       # The driver's fail-fast state (DECISIONS §9.6), keyed as tools/test (#5) expects.
       - name: Restore test state
         uses: actions/cache/restore@v4
@@ -98,11 +106,6 @@ jobs:
   macos-arm64:
     name: macos-arm64 (build & ctest)
     runs-on: macos-15
-    # issues: the feature map's tracking issue (#282) is rewritten on main (DECISIONS §6.9).
-    permissions:
-      contents: read
-      actions: read
-      issues: write
     timeout-minutes: 45
     env:
       TIER: ${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
@@ -130,6 +133,14 @@ jobs:
       - name: Standalone YCXX Bench install and external consumer
         run: tools/ci/bench-package 3
 
+      # The oracles build the P2688R6 tests after `ycxx rewrite` lowers them (#1919). The oracles
+      # workflow does not build ycxx, so the tests run here, where it is built.
+      - name: P2688R6 lowering with the oracles (tools/test --cxx gcc|clang own/p2688)
+        run: |
+          tools/test --cxx gcc --require-oracles --no-unsupported own/p2688 -j 3
+          tools/test --cxx clang --require-oracles --no-unsupported own/p2688 -j 3
+
+
       # The α slice end to end (#39, #43): ycxx compiles, links and runs these programs. It runs
       # before the sharded tier, so a broken pipeline is the first failure reported (DECISIONS §9.2).
       - name: α slice (tools/test --cxx ycxx --no-unsupported core own/slice)
@@ -142,14 +153,6 @@ jobs:
           tools/feature-map/feature-map probe -j 3
           tools/feature-map/feature-map render
           tools/feature-map/feature-map check --probes
-
-      - name: Feature map tracking issue (#282, main only)
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tools/feature-map/feature-map issue > build/feature-map/issue.md
-          gh issue edit 282 -R "$GITHUB_REPOSITORY" --body-file build/feature-map/issue.md
 
       - name: Upload built ycxx binary and runtime for test shards
         uses: actions/upload-artifact@v4
@@ -171,6 +174,31 @@ jobs:
           name: feature-map
           path: build/feature-map/
           if-no-files-found: ignore
+
+  # The feature map's picture and tracking issue (#282, #1920), on main only. A job of its own, so
+  # that a failure here (a 502 from GitHub) cannot skip a test (#1356), and the only job that
+  # writes: it appends the map to the feature-map-assets branch (never to main, DECISIONS §6.9)
+  # and rewrites the issue's body. It needs no build: Linux, counting the draft examples by the
+  # macOS probes' expectations. `feature-map check` in tools/check-policy renders the map on
+  # every PR.
+  feature-map:
+    name: feature map (#282, main only)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Render the map (tools/feature-map/feature-map svg)
+        run: tools/feature-map/feature-map svg --host darwin-arm64
+
+      - name: Publish it and rewrite #282 (tools/ci/feature-map-publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci/feature-map-publish
 
   # Duration-balanced sharding for macos-arm64 language tests (DECISIONS §9.4).
   macos-arm64-tests:

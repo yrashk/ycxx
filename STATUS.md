@@ -26,6 +26,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   - CMake builds `build/bin/ycxx` with GCC 16.2 against libycxx's `import std;`.
   - The preprocessor policy is enforced by `tools/check-policy`.
   - CI runs PR, `main` and nightly tiers on Linux x86_64 and macOS arm64.
+  - On macOS, the static libycxx build of `ycxx` exports only `main` and the allocation table.
+    As a result, dyld does no per-launch weak-symbol binding (#1729).
   - `ycxx --version` works. The fronts (`daemon`, `cxx`, `lsp`, `ctl`) are stubs that exit 2.
 - The bootstrap smoke test (`tests/bootstrap`) passes for modules, reflection, contracts,
   coroutines, `std::execution` and the other C++26 features ycxx relies on.
@@ -110,9 +112,14 @@ What is true of the code today. Work in progress and its owners are tracked in
   chapters, each with its standard, its uses in a 1.9-million-line corpus (libycxx's 19 real-world
   projects at their pinned commits, libycxx and ycxx), a probe program run with ycxx and checked
   with GCC or Clang, its status and its issue. `feature-map check` (in `tools/check-policy`)
-  fails on an uncited clause or a non-done row without an issue. CI's macOS job runs the probes
-  and `check --probes`, uploads the rendered table as the `feature-map` artifact, and on `main`
-  rewrites #282's body; nothing generated is committed (#366).
+  fails on an uncited clause or a non-done row without an issue, or when the map does not render.
+  CI's macOS job runs the probes and `check --probes` and uploads the rendered table as the
+  `feature-map` artifact. `feature-map svg` draws the map (#1920): a treemap of every feature by
+  chapter, area by its use, color by its coverage (partial rows by their draft-example pass
+  ratio, hatched where unmeasured), headed by impact-weighted coverage. On `main`, a Linux job
+  (tools/ci/feature-map-publish) appends the light and dark maps to the `feature-map-assets`
+  branch and rewrites #282's body with the map embedded by that commit; the README embeds the
+  branch's latest. Nothing generated is committed to `main` (#366).
 - `ycxx.hash` (`src/hash/`): MurmurHash3_x64_128 with the fixed seed `hash_seed`, streaming and
   `constexpr`, checked against an independent implementation's vectors. `fingerprint(v)` derives
   a structural fingerprint by reflection; interned handles supply `hash_into`.
@@ -200,6 +207,40 @@ What is true of the code today. Work in progress and its owners are tracked in
     header of classes and enumerations on up to 8 threads, before and after an edit; two units
     each diagnose their own ill-formed class; qualified enumerators in their own list and classes
     in two units' unnamed namespaces, in either order. All are mutation-checked.
+
+## Proposals: P2688R6 pattern matching (#1919, 2026-12-01)
+
+- `-fproposal=<list>` (DECISIONS §1.9) enables proposals ahead of the draft. `ycxx.proposals`
+  (`src/proposals/`) knows `p2688r6`. The set is part of `pp::Config`, its fingerprint and its
+  serialized form, and `pp::Files` lowers each file's text before preprocessing
+  (`pp::lowered_text`, which the diagnostic line tables also use).
+- The P2688R6 lowering ([design](docs/design/p2688-match.md)) rewrites the following into C++26
+  that uses `resources/common/include/ycxx/proposals/p2688.hpp`:
+  - match selection statements and expressions (`match constexpr`, a trailing return type,
+    guards, a preamble, several subjects);
+  - single-pattern tests and pattern conditions in `if`, `while` and `for`;
+  - every pattern form: wildcard, value, predicate, bare name, declaration (including
+    placeholders, omitted names and structured bindings), parenthesized, or, decomposition with
+    packs, and alternative with type, constraint and named selectors.
+- The header provides the static and polymorphic applicability of declarations, the closed
+  (pointers, smart pointers, `optional`, `expected`, `variant`, comparison categories, user
+  `alternative_traits` through reflection) and open (`any`) protocols, and a compile-time
+  exhaustiveness and usefulness check with example witnesses.
+- Compile mode keeps every line in place. The support include takes over a blank or comment line
+  ahead of the code, or a line between namespace-scope declarations.
+- `ycxx rewrite` writes the lowering for other compilers: standard output, `-i`, `-o`, `--diff`,
+  `--check`, `--keep-lines`, `--support=inline` and `--print-support-dir`. It keeps each
+  original construct in a marked comment, and `--restore` puts the originals back exactly.
+- `ycxx build` targets take `compat` (`-fcompat=`, inherited from libraries, one mode per link),
+  `proposals` and a library's `public_proposals` ([build design](docs/design/build.md), test
+  `daemon.project_language_settings`).
+- `tools/test --cxx gcc|clang` rewrites `-fproposal=` tests with `ycxx rewrite --keep-lines`
+  before compiling them. `tests/own/p2688` holds the paper's and its author's post's examples:
+  all pass with GCC 16, and with Clang 23 except the two that need reflection.
+- ycxx compiles the subset in `tests/own/p2688/compiler-subset.accept.cpp`. Under `__ycxx__`
+  the header leaves out the static check, polymorphic patterns, comparison categories and the
+  standard specializations whose headers ycxx cannot compile yet (`BOOTSTRAP`, #1924).
+  Alternative patterns need expansion statements. #1925 lists the differences from the paper.
 
 ## Lexer and directive-free `pp` (#40, 2026-11-18)
 
@@ -877,7 +918,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
 - Binary32 and binary64 comparisons use the scalar SSE unordered comparison instructions.
   Equality and the four relational operators are false for unordered operands. Inequality and
   conversion of NaN to `bool` are true. Both signed zeros convert to false. Strict exception
-  status and x87 values remain [#201](https://github.com/yrashk/ycxx/issues/201), [#645](https://github.com/yrashk/ycxx/issues/645).
+  status remains [#201](https://github.com/yrashk/ycxx/issues/201).
   [Design](docs/design/linux-scalar-floating-point.md#runtime-comparisons)
 - Conversions between binary32 or binary64 and 32- or 64-bit integers use the SSE2 conversion
   instructions; narrower integers and `bool` widen to 32 bits first. Integer-to-floating
@@ -887,10 +928,34 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   Binary64 to binary32 rounds under MXCSR, and `fabs` clears the sign bit. `unit.linux_scalar_sse`
   compares exact bits with a host compiler's conversions at `-O0` and `-O2` under all four
   rounding directions. [#643](https://github.com/yrashk/ycxx/issues/643)
+- x87 `long double` values (L2 `f80`, a 16-byte home slot) load, store, select, flow through
+  block arguments and compute with x87 instructions: `+ - * /` round to nearest under the x87
+  control word, negation and `fabs` change only the sign bit, comparisons use FUCOMIP as the SSE
+  ones use UCOMISD, conversions to and from binary32 and binary64 go through FLD and FSTP, and to
+  and from 32- and 64-bit integers through FILD and a truncating FISTP (128-bit ones call libgcc's
+  `__fixxfti`, `__fixunsxfti`, `__floattixf` and `__floatuntixf`). An L1 `bit_cast` between
+  `long double` and a 128-bit integer reads the encoding through L2's `trunc`, `high` and `pair`,
+  which `__builtin_signbit` and `__builtin_issignaling` use; an encoding with a nonzero exponent
+  and a clear integer bit is signaling, as GCC has it. Fixed-prototype parameters and arguments
+  pass in two 16-byte-aligned stack words and results return in ST0 (AMD64 psABI §3.2.3, class
+  X87). Constant evaluation compares x87 values, converts them exactly from binary32, binary64
+  and integers of up to 64 bits, rounds them to binary32 and binary64, and truncates them to
+  integers. `unit.linux_x87` checks exact bits against GCC-compiled code in both call
+  directions ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet: x87 arithmetic in
+  constant evaluation ([#1908](https://github.com/yrashk/ycxx/issues/1908)), `long double`
+  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)),
+  classes holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)) and
+  `__builtin_bit_cast` of one ([#1911](https://github.com/yrashk/ycxx/issues/1911)).
 - Fixed-prototype calls support nonempty naturally aligned flat records with integral, ordinary
   object-pointer or object lvalue-reference fields. A record must be trivial for calls and occupy
   up to 16 bytes with alignment up to eight. The AMD64 INTEGER eightbytes follow from the laid-out
   fields. If an entire argument cannot
+- Fixed-prototype calls support nonempty naturally aligned flat records with integral, enum,
+  ordinary object-pointer or object lvalue-reference fields. Enum fields use their known
+  underlying integer layout ([dcl.enum]/8). Unapplied enum layout annotations prevent this
+  classification ([#1682](https://github.com/yrashk/ycxx/issues/1682)). A record must be trivial
+  for calls and occupy up to 16 bytes with alignment up to eight. The AMD64 INTEGER eightbytes
+  follow from the laid-out fields. If an entire argument cannot
   fit in the remaining registers, it goes by value on the stack and later arguments can use
   the remaining registers. One- and two-eightbyte results use RAX and RDX. The mixed-object
   tests exercise both directions and check by-value object identity. Source packing and
@@ -3442,8 +3507,13 @@ objects of narrow character type, and elements of arrays of them, as `unsigned c
 interpreter's access, lifetime and initialization checks (`Machine::bytes_at`, `read_byte`); any
 other object is `Reason::byte_type`. In spec mode, `memchr` reads in order up to the match and
 `memcmp` checks that both objects hold all `n` bytes before reading up to the first difference.
-GCC mode reads the full range for both, and Clang mode checks bytes as read. The `memchr-*`
-fixtures mark the oracle disagreements, and the compatibility test exercises the selected modes.
+GCC mode reads the full range for both, and Clang mode checks bytes as read. A direct GCC-mode
+`memcmp` in a constant-expression entry checks the row bounds when a written array-row decay
+and a loaded pointer resolve to the first element of an initialized two-dimensional global array
+of narrow characters
+([#1484](https://github.com/yrashk/ycxx/issues/1484)). Identical-pointer folds retain their existing
+behavior. The `memchr-*` fixtures mark the oracle disagreements, and the compatibility test
+exercises the selected modes.
 
 ## Pack expansions in builtin arguments (#1099)
 
@@ -4738,6 +4808,9 @@ What the process allocates, attributed to the engine's cells, in the trace and t
   are expressions, while `int(&)[3]`, `U(int)` and `int(*(int))` stay types (#1190, #810).
   `bool(S{})` with a conversion function parses, but conversion functions are #339. `R(A...)` with
   a type parameter `R` is #1186.
+- **Braced conversions in class-template bases:** `Base<int{4}>`, `Base<T{4}>`, and
+  `Base<typename T::type{4}>` keep their argument braces inside the template-id
+  in a class-template base clause ([expr.type.conv], [class.derived.general], #1454).
 - **Layout** (`ast::record_layout`, Itanium C++ ABI §2.4):
   - bases first, in declaration order; an empty base at offset 0 unless another subobject of its
     type is there;
@@ -5178,8 +5251,9 @@ static argument tracked in #1301 and #209.
   `template_` argument whose type is `TDepName`'s `template_name` form. Substitution applies Q's
   member alias template once Q is a class (`Templates::member_template_of`); a template template
   parameter bound to `Q::template M` gives `typename Q::template M<args>`.
-  GCC mode accepts the omitted keyword in a terminal member template-id of an explicit
-  `typename` type.
+  Spec and GCC modes allow an omitted `template` in the terminal member template-id of a
+  `typename` type ([temp.names], [temp.res.general]). Clang mode requires it in the tested
+  dependent spelling. [#1466](https://github.com/yrashk/ycxx/issues/1466)
 - **Mangling:** `N <qualifier> <name> I…E E`, the template prefix a candidate, as Clang and GCC;
   `Q::template M` as a template argument follows the selected compatibility mode (DECISIONS §1.7).
 - Access is checked where one is named; it hides a base's member of its name, and an earlier
@@ -5502,8 +5576,7 @@ values, end to end; results match Clang's bit for bit.
   `__builtin_inf*`, `__builtin_huge_val*` and `__builtin_nan*` (constants). `__has_builtin`
   reports the `long double` forms on targets with a supported value format.
 - On Linux x86-64, a dependent `__builtin_fabsl` call in a template definition keeps its
-  `long double` result type. When instantiation selects the call and the operand is concrete,
-  a well-formed call receives the unsupported x87 value diagnostic ([stmt.if], [temp.inst], #201).
+  `long double` result type. The `long double` forms compute with x87 values there (#645).
 - `__builtin_nansl("")` is recognized as a `long double` prvalue in libycxx's `<limits>`
   template, including when the arm is discarded or the expression is unevaluated. A reached
   constant evaluation or native emission diagnoses the unsupported signaling NaN value.

@@ -2229,7 +2229,11 @@ public:
       return template_argument_list(nullptr, &took_closer);
     }();
     u32 after = i_ - saved;
-    bool closed = took_closer && (!scope || (!half_ && kind() == Tk::coloncolon));
+    const bool followed_by_scope = !half_ && kind() == Tk::coloncolon;
+    // The draft's omitted disambiguator applies only to the terminal name.
+    const bool implicit_qualifier = implicit_template && dependent_member && !keyword && followed_by_scope &&
+                                    s_->compatibility() == ast::Compatibility::spec;
+    const bool closed = took_closer && (scope ? followed_by_scope : !implicit_qualifier);
     bool ended_half = half_;  // the list ended in the first half of a `>>`
     const bool constrained_alias = tmpl && tmpl->kind == ast::DeclKind::type_alias && tmpl->constraints != sema::ConstId::none;
     std::optional<QualType> t;
@@ -2314,7 +2318,8 @@ public:
       u32 j = next;
       qualified_half_ = false;
       const u32 first = index() + start;
-      const bool implicit_template = s_->compatibility() == ast::Compatibility::gcc && first != 0 &&
+      // The terminal name of a typename-specifier is type-only ([temp.names], [temp.res.general]).
+      const bool implicit_template = s_->compatibility() != ast::Compatibility::clang && first != 0 &&
                                      r_->tokens[first - 1].kind == Tk::kw_typename;
       if (auto t = template_id_scope(s, j, /*scope=*/false, checked, nullptr, nullptr,
                                      /*conversion=*/false, /*committed_type=*/false, classify_only, implicit_template)) {
@@ -4143,8 +4148,10 @@ public:
   // ([dcl.ambig.res]/2, `tentative_type_argument`).
   bool starts_type_id(bool template_argument = false, bool* trial = nullptr) {
     if (transform_trait_ahead()) return true;
-    if (template_argument && simple_type_keyword(kind()) && kind(1) == Tk::l_paren)
-      return function_type_argument_ahead(1, trial);
+    if (template_argument && simple_type_keyword(kind())) {
+      if (kind(1) == Tk::l_brace) return false;
+      if (kind(1) == Tk::l_paren) return function_type_argument_ahead(1, trial);
+    }
     // `typename N::T{1}` and `typename N::T(2)` are functional casts too ([expr.type.conv]/1).
     if (template_argument && is(Tk::kw_typename)) {
       const u32 next = past_typename_specifier();

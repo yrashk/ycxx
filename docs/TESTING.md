@@ -156,6 +156,9 @@ or reject test with any warning marker must get warnings exactly at its warning 
   `gcc@darwin-arm64` (or `*@linux-x86_64`) limits the expectation to a host (`darwin-arm64`,
   `linux-x86_64`), for an oracle whose answer differs between them.
 - `FLAGS: -O2`, `TIMEOUT: 120` (seconds per command), `TIER: nightly`.
+- Proposal tests: with `FLAGS: -fproposal=<list>`, an oracle compiles the output of
+  `ycxx rewrite --keep-lines` (which keeps lines and names the test in `#line` directives) with
+  `-I` the support headers, and GCC also gets `-freflection` (docs/design/p2688-match.md).
 - Run tests: `EXIT: 3` (default 0); `STDOUT: line` (repeatable), or a `<test>.stdout` file.
   `PEER: name.cpp` (repeatable): the oracle Clang compiles `name.cpp`, next to the test and not a
   test itself, to an object linked with the test: a mixed-object ABI test (DECISIONS §5.4). The

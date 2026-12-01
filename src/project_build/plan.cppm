@@ -11,8 +11,10 @@ import ycxx.build.manifest;
 import ycxx.build.publication;
 import ycxx.build.rule_compilers;
 import ycxx.build.rule_protocol;
+import ycxx.ast.target;
 import ycxx.hash;
 import ycxx.pp;
+import ycxx.proposals;
 
 export namespace ycxx::build {
 
@@ -43,6 +45,10 @@ struct GeneratorPlan {
 struct SourcePlan {
   std::string path;
   std::vector<std::string> includes;
+  // The proposals its translation unit is compiled with (`-fproposal=`, DECISIONS §1.9).
+  proposals::Set proposals = {};
+  // Its compatibility mode (`-fcompat=`, DECISIONS §1.8).
+  ast::Compatibility compatibility = ast::Compatibility::spec;
 };
 
 struct ArtifactOutputPlan {
@@ -342,6 +348,14 @@ struct CxxTargetPlan {
   std::vector<const CxxTargetPlan*> dependencies;
   std::vector<TargetLinkInput> link_inputs;
   bool role_bound_includes = false;
+  // Proposals for the target's own sources, and those its dependents' sources inherit.
+  proposals::Set proposals = {};
+  proposals::Set public_proposals = {};
+  // The compatibility mode of its sources: declared in `compat`, else its libraries' (DECISIONS
+  // §1.8). Modes change the ABI, so a target and its libraries use one mode.
+  ast::Compatibility compatibility = ast::Compatibility::spec;
+  bool compatibility_declared = false;
+  std::string compatibility_from = {};  // the library it was inherited from, or empty
 };
 
 struct CxxTraversal {
@@ -1339,8 +1353,8 @@ class Planner {
     }
   }
 
-  void append_sources(const TargetDecl& decl, const std::vector<std::string>& includes,
-                      std::vector<SourcePlan>& sources, HostExecutablePlan* host, bool emit_facts,
+  void append_sources(const TargetDecl& decl, const std::vector<std::string>& includes, proposals::Set proposal_set,
+                      ast::Compatibility compatibility, std::vector<SourcePlan>& sources, HostExecutablePlan* host, bool emit_facts,
                       bool emit_generated_facts, bool allow_role_bindings) {
     std::set<std::string> source_paths;
     const auto add = [&](std::string path, SourceLocation at, std::string_view origin, bool generated = false) {
@@ -1349,7 +1363,7 @@ class Planner {
         const auto display = display_path(path);
         fact("source", decl, display, display, origin, at);
       }
-      sources.push_back({std::move(path), includes});
+      sources.push_back({std::move(path), includes, proposal_set, compatibility});
     };
     const auto add_glob = [&](const Glob& glob, SourceLocation at) {
       const auto matches = expand_glob(glob, [&](std::string_view dir) {
@@ -1396,7 +1410,7 @@ class Planner {
     const auto existing = std::ranges::find(plan_.host_executables, decl.name, &HostExecutablePlan::name);
     if (existing != plan_.host_executables.end())
       return static_cast<std::size_t>(existing - plan_.host_executables.begin());
-    check_fields(decl, {"sources", "public_include_dirs", "deps", "generated_headers", "link_inputs"});
+    check_fields(decl, {"sources", "public_include_dirs", "deps", "generated_headers", "link_inputs", "proposals", "compat"});
     const auto* host = pp::native_target;
     if (!host) fail(decl.location, "no default native target for this host");
     if (inspection_) {
@@ -1468,7 +1482,7 @@ class Planner {
       fail(decl.location, std::format("dependency cycle at '{}'", decl.name));
     if (kind != Primitive::host_executable)
       check_fields(decl, {"sources", "deps", "public_include_dirs", "generated_headers", "runtime_assets",
-                          "link_inputs", "public_link_inputs"});
+                          "link_inputs", "public_link_inputs", "proposals", "public_proposals", "compat"});
     const auto* assets = field(decl, "runtime_assets");
     if (assets && kind != Primitive::executable) fail(assets->location, "runtime_assets requires an executable target");
     const auto* private_inputs = field(decl, "link_inputs");
@@ -1477,6 +1491,8 @@ class Planner {
     const auto* public_inputs = field(decl, "public_link_inputs");
     if (public_inputs && kind != Primitive::library)
       fail(public_inputs->location, "public_link_inputs requires a library target");
+    if (const auto* exported = field(decl, "public_proposals"); exported && kind != Primitive::library)
+      fail(exported->location, "public_proposals requires a library target");
     // Authored edges and disk facts describe declarations. Generated paths
     // belong to the host or selected-target traversal.
     const bool emit_facts = inspection_ && inspected_cxx_.insert(decl.name).second;
@@ -1504,6 +1520,39 @@ class Planner {
       if (std::ranges::contains(target.paths, path)) return;
       if (inspection_) target.origins.push_back({std::string(origin), location, generated});
       target.paths.push_back(std::move(path));
+    };
+    // Proposals ahead of the draft: `proposals` for the target's own sources, and a library's
+    // `public_proposals` for its own and its dependents' sources (a public header may use them).
+    const auto proposal_list = [&](std::string_view name, bool exported) {
+      const auto* list = field(decl, name);
+      if (!list) return;
+      for (const auto& value : as<List>(*list, "a list of proposal names")) {
+        const auto& text = as<std::string>(value, "a proposal name");
+        const auto proposal = proposals::proposal_named(text);
+        if (!proposal) {
+          std::string known;
+          for (const auto known_name : proposals::proposal_names())
+            known += std::format("{}{}", known.empty() ? "" : ", ", known_name);
+          fail(value.location, std::format("unknown proposal '{}' (known: {})", text, known));
+        }
+        target.proposals.add(*proposal);
+        if (exported) target.public_proposals.add(*proposal);
+        if (emit_facts) fact("proposal", decl, text, text, std::format("declared in {}", name), value.location);
+      }
+    };
+    proposal_list("proposals", false);
+    proposal_list("public_proposals", true);
+    const auto* compat = field(decl, "compat");
+    if (compat) {
+      const auto& mode = as<std::string>(*compat, "a compatibility mode");
+      if (mode == "spec") target.compatibility = ast::Compatibility::spec;
+      else if (mode == "gcc") target.compatibility = ast::Compatibility::gcc;
+      else if (mode == "clang") target.compatibility = ast::Compatibility::clang;
+      else fail(compat->location, std::format("unknown compatibility mode '{}' (expected spec, gcc or clang)", mode));
+      target.compatibility_declared = true;
+    }
+    const auto mode_name = [](ast::Compatibility m) {
+      return m == ast::Compatibility::gcc ? "gcc" : m == ast::Compatibility::clang ? "clang" : "spec";
     };
     try {
       for_each_include_dir(decl, include);
@@ -1533,6 +1582,28 @@ class Planner {
           ++position;
           const auto& inherited = cxx_target(dep, dep_kind, traversal);
           target.dependencies.push_back(&inherited);
+          // One compatibility mode for a target and its libraries.
+          if (target.compatibility_declared || !target.compatibility_from.empty()) {
+            if (inherited.compatibility != target.compatibility) {
+              const auto at = compat ? compat->location : value.location;
+              fail(at, std::format("'{}' uses compatibility mode '{}' and '{}' uses '{}': a target and its libraries "
+                                   "need one mode",
+                                   decl.name, mode_name(target.compatibility), dep.name, mode_name(inherited.compatibility)));
+            }
+          } else if (inherited.compatibility_declared || !inherited.compatibility_from.empty()) {
+            target.compatibility = inherited.compatibility;
+            target.compatibility_from = dep.name;
+          } else if (inherited.compatibility != target.compatibility) {
+            fail(value.location, "libraries with different compatibility modes");
+          }
+          for (const auto name : proposals::proposal_names()) {
+            const auto proposal = *proposals::proposal_named(name);
+            if (!inherited.public_proposals.has(proposal) || target.proposals.has(proposal)) continue;
+            target.proposals.add(proposal);
+            if (kind == Primitive::library) target.public_proposals.add(proposal);
+            if (emit_facts)
+              fact("proposal", decl, name, name, std::format("inherited from {} (public_proposals)", dep.name), value.location);
+          }
           target.role_bound_includes |= inherited.role_bound_includes;
           for (std::size_t i = 0; i < inherited.paths.size(); ++i) {
             if (inspection_) {
@@ -1552,9 +1623,13 @@ class Planner {
     }
 
     append_include_facts(target, kind, traversal.host != nullptr, emit_facts, emit_generated_facts);
+    if (emit_facts && (compat || !target.compatibility_from.empty()))
+      fact("compat", decl, "mode", mode_name(target.compatibility),
+           compat ? std::string("declared in compat") : std::format("inherited from {}", target.compatibility_from),
+           compat ? compat->location : decl.location);
     if (kind == Primitive::host_executable) traversal.host->first_own_source = traversal.sources.size();
-    append_sources(decl, target.paths, traversal.sources, traversal.host, emit_facts, emit_generated_facts,
-                   kind == Primitive::library);
+    append_sources(decl, target.paths, target.proposals, target.compatibility, traversal.sources, traversal.host,
+                   emit_facts, emit_generated_facts, kind == Primitive::library);
     if (assets) {
       std::set<std::string> filenames;
       for (const auto& value : as<List>(*assets, "a list of runtime assets")) {

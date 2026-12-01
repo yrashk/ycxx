@@ -34,6 +34,19 @@ library is still out of reach, and on Linux `<iostream>` does not build yet
 [GitHub issues](https://github.com/yrashk/ycxx/issues) and the
 [roadmap](https://github.com/yrashk/ycxx/issues/12).
 
+The [C++26 feature map](https://github.com/yrashk/ycxx/issues/282) lists every language feature
+with its status on `main`, ranked by how much real code uses it. Its map, below, sizes each
+feature by that use and colors it from missing (red) to done (blue); click it for the table.
+
+<p align="center">
+<a href="https://github.com/yrashk/ycxx/issues/282">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/yrashk/ycxx/feature-map-assets/feature-map-dark.svg">
+  <img width="640" alt="The C++26 feature map: every feature sized by its use in real code and colored by how complete it is in ycxx" src="https://raw.githubusercontent.com/yrashk/ycxx/feature-map-assets/feature-map-light.svg">
+</picture>
+</a>
+</p>
+
 ### What you can do today
 
 **Select a compatibility mode.** Pass `ycxx cxx -fcompat=spec|gcc|clang` when compiling a
@@ -43,6 +56,18 @@ remain available in each mode for system and libycxx headers. The `gcc` and `cla
 select the implemented GCC 16 and upstream Clang 23 behaviors. Use consistent modes
 when exchanging objects that depend on these ABI differences. The
 [compatibility table](docs/compatibility.toml) tracks support for each divergence by mode.
+
+**Try C++29 pattern matching.** `-fproposal=p2688r6` accepts
+[P2688R6](https://wg21.link/p2688r6)'s `match` selections, `match(x, case P)` tests and
+`if (case P = x)` conditions. ycxx itself compiles value, declaration, wildcard and
+or-patterns, guards and conditions. `ycxx rewrite -fproposal=p2688r6 file.cpp` turns the whole
+proposal into C++26 that GCC 16 and Clang 23 build. Use
+`-I "$(ycxx rewrite --print-support-dir)"`, and with GCC add `-freflection`. Each original
+construct is kept in a comment, and `ycxx rewrite --restore` gives the source back. See the
+[design](docs/design/p2688-match.md).
+
+In `ycxx build`, a C++ target takes `compat = "gcc"` (or `"spec"`, `"clang"`) and
+`proposals = ["p2688r6"]`. A library's `public_proposals` also applies to its dependents.
 
 **Embed the query engine or compiler.** Build the components as static or shared libraries
 with CMake. Choose libycxx or GCC's system libstdc++ for the host build. See the component
@@ -265,6 +290,10 @@ A template argument is a type-id only when it parses as one. Functional casts su
 are constant expressions, while `F<int(int)>`, `F<U (&)[3]>` and `F<typename T::type(T)>` stay
 types. [#1190](https://github.com/yrashk/ycxx/issues/1190) · [#810](https://github.com/yrashk/ycxx/issues/810)
 
+A class template's base can use a braced conversion in a template argument, including
+`Base<int{4}>` and `Base<typename T::type{4}>`.
+[#1454](https://github.com/yrashk/ycxx/issues/1454)
+
 Fixed reference and single-pointer arguments can deduce through a unique most-derived
 base that matches a named class-template parameter.
 [#1144](https://github.com/yrashk/ycxx/issues/1144)
@@ -424,6 +453,11 @@ be deduced from `auto` or `decltype(auto)`. Runtime addition, subtraction, multi
 division and unary negation work for `float` and `double` at their evaluation width. Both types
 support the six comparisons, conversion to `bool`, conversions to and from every integer type,
 `double` to `float`, and `__builtin_fabs`. [#643](https://github.com/yrashk/ycxx/issues/643)
+x87 `long double` does the same with x87 instructions, and its fixed-prototype arguments and
+results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet: a
+`long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)),
+a class holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)), and x87
+arithmetic in constant expressions ([#1908](https://github.com/yrashk/ycxx/issues/1908)).
 [Linux scalar floating-point ABI](docs/design/linux-scalar-floating-point.md) ·
 [Linux scalar floating-point operations](docs/design/linux-scalar-floating-point.md#runtime-arithmetic) ·
 [Linux scalar variadic floating-point ABI](docs/design/linux-floating-variadic-calls.md) ·
@@ -1111,8 +1145,9 @@ written default member initializer are value-initialized.
   as an `int` in constant expressions and native code. [#1539](https://github.com/yrashk/ycxx/issues/1539)
   `__builtin_ctzll` does the same for trailing zero bits. [#1564](https://github.com/yrashk/ycxx/issues/1564)
   `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` classify a `float`,
-  `double` or binary64 `long double` in constant expressions and native code, and
-  `__builtin_bit_cast` converts between those types and the unsigned integers of their width.
+  `double` or `long double` (binary64 or x87) in constant expressions and native code, and
+  `__builtin_bit_cast` converts between the binary32 and binary64 types and the unsigned
+  integers of their width.
   [#1824](https://github.com/yrashk/ycxx/issues/1824)
   It also converts to and from classes whose members are unsigned integers or arrays of them,
   such as `<charconv>`'s byte view of a floating value. [#1875](https://github.com/yrashk/ycxx/issues/1875)
@@ -1361,7 +1396,7 @@ and a peer-owned virtual destructor and RTTI. This is the shape of libycxx's fun
 - Namespace-scope destruction for x86-64 Linux. [#400](https://github.com/yrashk/ycxx/issues/400)
 - Parity between the two native back ends. x86-64 Linux does not yet pass classes with
   floating members by value, trivially copyable classes over 16 bytes as arguments, or x87
-  `long double`. AArch64 macOS does not yet have native `int` throws, unwinding through ycxx
+  `long double` through an ellipsis. AArch64 macOS does not yet have native `int` throws, unwinding through ycxx
   frames or native array `new`, which x86-64 has. The
   full table is [#639](https://github.com/yrashk/ycxx/issues/639).
 

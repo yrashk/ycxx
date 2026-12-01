@@ -179,7 +179,7 @@ struct DeleteArray {
 // Built-in functions handled during evaluation (docs/EXTENSIONS.md).
 enum class BuiltinOp : u8 {
   fabs, strlen, trap, unreachable, add_overflow, mul_overflow, ctz, nansl, ctz_gcc_zero, clzll,
-  fp_isnan, fp_issignaling, fp_signbit,  // GNU classification of a binary32 or binary64 operand, as int
+  fp_isnan, fp_issignaling, fp_signbit,  // GNU classification of a binary32, binary64 or x87 operand, as int
 };
 struct BuiltinCall {
   ExprInfo info;

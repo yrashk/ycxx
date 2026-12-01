@@ -46,4 +46,4 @@ target_sources(ycxxc_pp PUBLIC FILE_SET CXX_MODULES
   BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}
   FILES pp.cppm spell.cppm files.cppm region.cppm unit.cppm tu.cppm predefined.cppm cond.cppm
     ${YCXXC_PP_SYSTEM_OS} ${CMAKE_CURRENT_BINARY_DIR}/system.cppm)
-target_link_libraries(ycxxc_pp PUBLIC ycxxc_lex ycxxc_ast ${CMAKE_DL_LIBS})
+target_link_libraries(ycxxc_pp PUBLIC ycxxc_lex ycxxc_proposals ycxxc_ast ${CMAKE_DL_LIBS})
