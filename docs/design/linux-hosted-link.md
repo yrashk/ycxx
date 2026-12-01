@@ -41,10 +41,15 @@ can still fetch from an earlier archive, as in a whole-link group. `libc_nonshar
 after `libc.so.6`, therefore resolves names that `libc.so.6` only exports as hidden
 compatibility versions, such as `atexit`.
 
-A shared object defines a name only when no object or archive has defined it. It takes each
-name's default version and skips hidden (nondefault) versions (LSB "Symbol Versioning"). Its
-own `DT_NEEDED` entries are left to the loader. A non-`AS_NEEDED` shared input is always
-`DT_NEEDED`. An `AS_NEEDED` input is `DT_NEEDED` only when it resolves a reference.
+A shared object defines a name only when no object or archive has defined it. A weakly
+referenced name that only an unfetched archive member indexes counts as undefined. A shared
+object takes each name's default version and skips hidden (nondefault) versions (LSB "Symbol
+Versioning"). Its own `DT_NEEDED` entries are left to the loader. A non-`AS_NEEDED` shared
+input is always `DT_NEEDED`. An `AS_NEEDED` input is `DT_NEEDED` only when it resolves a
+reference.
+
+The executable exports a default-visible definition that a shared input also exports. The
+library's own references then bind to it, as when a program supplies `malloc`.
 
 The linker defines `_GLOBAL_OFFSET_TABLE_`, `_DYNAMIC`, `__dso_handle`, the init, fini and
 preinit array bounds, `__ehdr_start`, `__executable_start`, `_etext`, `_edata`, `__bss_start`,
@@ -85,8 +90,9 @@ All imports are bound eagerly: `DT_FLAGS` has `DF_BIND_NOW` and `DT_FLAGS_1` has
   as `crti.o`'s `__gmon_start__` leaves zero. A shared definition gets `R_X86_64_GLOB_DAT`.
 - `PC32`, `32` and `32S` to shared data allocate a copy in `.bss` with `R_X86_64_COPY`. GCC's
   PIE code accesses external data that way. The executable exports the copy with its version
-  so the library binds to it. The same references to a shared function are rejected. Canonical
-  PLT addresses are not implemented.
+  so the library binds to it. One copy serves every name the library gives that object
+  (`environ`, `__environ` and `_environ`), and the executable exports each of them. The same
+  references to a shared function are rejected. Canonical PLT addresses are not implemented.
 - `R_X86_64_64` to a shared symbol in writable data becomes a dynamic `R_X86_64_64`. In
   read-only data it is rejected.
 - TLS is local-exec for the executable's own block. The TP offset is `S − tls_start −
