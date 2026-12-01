@@ -53,6 +53,9 @@ proposal into C++26 that GCC 16 and Clang 23 build. Use
 construct is kept in a comment, and `ycxx rewrite --restore` gives the source back. See the
 [design](docs/design/p2688-match.md).
 
+In `ycxx build`, a C++ target takes `compat = "gcc"` (or `"spec"`, `"clang"`) and
+`proposals = ["p2688r6"]`. A library's `public_proposals` also applies to its dependents.
+
 **Embed the query engine or compiler.** Build the components as static or shared libraries
 with CMake. Choose libycxx or GCC's system libstdc++ for the host build. See the component
 APIs and examples in the [embedder guide](docs/EMBEDDING.md).

@@ -704,6 +704,12 @@ pipeline::TuId register_project_unit(pipeline::Session& session, const std::stri
   config.host_overlay = std::move(host_overlay);
   for (const auto& include : source.includes) config.angle_dirs.push_back(normalized_include_directory(include));
   config.system_from = config.angle_dirs.size();
+  config.proposals = source.proposals;
+  config.compatibility = source.compatibility;
+  // A proposal's lowering includes its support header and the standard headers that uses, so
+  // a unit that enables one searches ycxx's system directories after its own (#1919).
+  if (!config.proposals.empty() && target)
+    for (std::string& dir : pp::system_dirs(*target)) config.angle_dirs.push_back(std::move(dir));
   return session.unit({source.path, cwd, std::move(config), source.path + ".o"});
 }
 

@@ -224,6 +224,9 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `ycxx rewrite` writes the lowering for other compilers: standard output, `-i`, `-o`, `--diff`,
   `--check`, `--keep-lines`, `--support=inline` and `--print-support-dir`. It keeps each
   original construct in a marked comment, and `--restore` puts the originals back exactly.
+- `ycxx build` targets take `compat` (`-fcompat=`, inherited from libraries, one mode per link),
+  `proposals` and a library's `public_proposals` ([build design](docs/design/build.md), test
+  `daemon.project_language_settings`).
 - `tools/test --cxx gcc|clang` rewrites `-fproposal=` tests with `ycxx rewrite --keep-lines`
   before compiling them. `tests/own/p2688` holds the paper's and its author's post's examples:
   all pass with GCC 16, and with Clang 23 except the two that need reflection.
