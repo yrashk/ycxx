@@ -258,7 +258,7 @@ public:
       bool is_inline = false;
       bool after_namespace = false;
       DeclAttributes attributes;
-      for (u32 t = its[k].begin; t < its[k].brace_begin; ++t) {
+      for (u32 t = its[k].declaration_begin(); t < its[k].brace_begin; ++t) {
         // Past attributes, `[[…]]` and `__attribute__((…))`.
         if (r.tokens[t].kind == lex::Tk::l_square || r.tokens[t].kind == lex::Tk::l_paren) {
           const u32 begin = t;
@@ -324,11 +324,13 @@ public:
       for (auto& [ns, eff] : scopes) eff = home(ns);
     for (u32 k = 0; k < its.size(); ++k) {
       if (x.in_class[k] || its[k].kind != ItemKind::declaration) continue;
-      lex::Tk a = r.tokens[its[k].begin].kind;
-      lex::Tk b = its[k].begin + 1 < its[k].end ? r.tokens[its[k].begin + 1].kind : lex::Tk::eof;
+      const u32 begin = its[k].declaration_begin();
+      if (begin + 1 >= its[k].end) continue;
+      lex::Tk a = r.tokens[begin].kind;
+      lex::Tk b = r.tokens[begin + 1].kind;
       if (a == lex::Tk::kw_using && b == lex::Tk::kw_namespace) x.directives.push_back({k, x.ns_of[k], std::nullopt, std::nullopt});
       if (a == lex::Tk::kw_namespace && b == lex::Tk::identifier)
-        x.directives.push_back({k, x.ns_of[k], w.ins.names.intern(r.name(r.tokens[its[k].begin + 1])), std::nullopt});
+        x.directives.push_back({k, x.ns_of[k], w.ins.names.intern(r.name(r.tokens[begin + 1])), std::nullopt});
     }
     x.name_scoped.assign(items.items.size(), nullptr);
     for (const auto& [k, scopes] : x.name_scopes) x.name_scoped[k] = &scopes;
@@ -1759,7 +1761,7 @@ public:
   // as far as their parameters' kinds, packs, depths and non-type parameters' types tell.
   bool equivalent_heads(EntityId own, EntityId base);
   bool class_assertion(u32 member) const {
-    return r_->tokens[items_->items[member].begin].kind == lex::Tk::kw_static_assert;
+    return r_->tokens[items_->items[member].declaration_begin()].kind == lex::Tk::kw_static_assert;
   }
   bool valid_class_assertion(const Result<ast::ItemSema>& member) const;
   sema::PeerVirtualLayout peer_virtual_layout(u32 item, EntityId cls, const sema::ClassRec& rec,
@@ -4262,7 +4264,7 @@ private:
     for (u32 j = it_->parent; j != items::none; j = p_->items().items[j].parent) {
       const items::Item& outer = p_->items().items[j];
       if (outer.kind == ItemKind::linkage_block)
-        if (auto l = linkage_named(p_->region(), outer.begin + 1)) return *l;
+        if (auto l = linkage_named(p_->region(), outer.declaration_begin() + 1)) return *l;
     }
     return std::nullopt;
   }
@@ -4732,6 +4734,14 @@ private:
     return Parser::is_class_key(ps_.kind()) && ps_.kind(ps_.past_attributes(1)) == Tk::kw_alignas;
   }
 
+  // `'x' is not supported yet` for the region's token `at`: a keyword or punctuator by its
+  // spelling, an identifier by its name.
+  void unsupported_token(u32 at) {
+    const lex::Tok& t = p_->region().tokens[at];
+    if (t.kind == Tk::identifier) s_.diag(at - it_->begin, Diag::not_supported_name, ps_.name_of(t));
+    else s_.diag(at - it_->begin, Diag::not_supported, t.kind);
+  }
+
   void unsupported_class_alignment() {
     s_.diag(ps_.pos() + ps_.past_attributes(1), Diag::not_supported, Tk::kw_alignas);
     bad();
@@ -5094,7 +5104,7 @@ private:
     if (s_.templated() && ps_.kind(1) == Tk::l_paren) {
       ps_.exception_specifier(fs, ok, /*defer=*/true);
       if (ps_.is(Tk::kw_noexcept) || ps_.is(Tk::kw_throw)) {
-        s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+        ps_.unsupported(ps_.pos());
         ok = false;
       }
       return false;
@@ -5108,7 +5118,7 @@ private:
     s_.this_type = saved_this;
     s_.pop_scope();
     if (ps_.is(Tk::kw_noexcept) || ps_.is(Tk::kw_throw)) {
-      s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+      ps_.unsupported(ps_.pos());
       ok = false;
     }
     return nonthrowing;
@@ -5118,7 +5128,7 @@ private:
   bool finish_member_definition_declarator() {
     ps_.skip_attributes();
     if (ps_.at_end()) return true;
-    s_.diag(ps_.pos(), Diag::not_supported, ps_.kind());
+    ps_.unsupported(ps_.pos());
     return false;
   }
 
@@ -5261,7 +5271,7 @@ private:
       const bool is_final = spelling == "final";
       if (!is_final && spelling != "override") break;
       if (member_template_ || (is_final && !final_at)) {
-        s_.diag(ps_.pos(), Diag::not_supported, Tk::identifier);
+        ps_.unsupported(ps_.pos());
         return false;
       }
       if (is_final) {
@@ -5702,7 +5712,7 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
       continue;
     }
     const ast::ItemSema& ms = sema_of(m);
-    if (r_->tokens[mi.begin].kind == lex::Tk::kw_using) out.usings.push_back({m, access});
+    if (r_->tokens[mi.declaration_begin()].kind == lex::Tk::kw_using) out.usings.push_back({m, access});
     bool inspect_field_layout = !out.unapplied_field_layout;
     // The default member initializers' values, by declaration ordinal.
     std::map<u32, ConstId> inits;
@@ -5907,13 +5917,14 @@ sema::PeerVirtualLayout Program::peer_virtual_layout(u32 item, EntityId cls, con
     return decl_sema(*decl);
   };
   if (derived) {
-    const auto key = r_->tokens[head.begin].kind;
+    const auto key = r_->tokens[head.declaration_begin()].kind;
     if ((key != lex::Tk::kw_struct && key != lex::Tk::kw_class) || entity.linkage != ast::Linkage::external ||
         !rec.friends.empty() || !sema::native_virtual_derived_declarations(rec, classes_, w_->types, written_member))
       return none;
     if (std::ranges::any_of(head.members, [&](u32 m) {
           const auto& source = items_->items[m];
-          return has_attributes(source.begin, source.end) || r_->tokens[source.begin].kind == lex::Tk::kw_using ||
+          return has_attributes(source.begin, source.end) ||
+                 r_->tokens[source.declaration_begin()].kind == lex::Tk::kw_using ||
                  std::ranges::any_of(source.names, [](const items::DeclName& name) {
                    return (name.flags & items::name_flag::type) != 0;
                  });
@@ -5989,10 +6000,10 @@ EntityId Program::peer_automatic_primary_base(u32 item, EntityId cls, const sema
 
   const auto class_key = [](lex::Tk k) { return k == kw_struct || k == kw_class; };
   const auto& base_source = items_->items[base_item];
-  const auto base_head = tokens(base_source.begin, base_source.brace_begin);
+  const auto base_head = tokens(base_source.declaration_begin(), base_source.brace_begin);
   if (base_head.size() != 2 || !class_key(base_head[0].kind) || !names(base_head[1], edge.cls)) return EntityId::none;
   const auto& derived_source = items_->items[item];
-  const auto head = tokens(derived_source.begin, derived_source.brace_begin);
+  const auto head = tokens(derived_source.declaration_begin(), derived_source.brace_begin);
   if ((head.size() != 4 && head.size() != 5) || !class_key(head[0].kind) || !names(head[1], cls) ||
       head[2].kind != colon || (head.size() == 5 && head[3].kind != kw_public) || !names(head.back(), edge.cls))
     return EntityId::none;
@@ -6222,7 +6233,7 @@ bool Program::peer_pure_dispatch(EntityId cls) const {
       !is_namespace(owner.scope) || unnamed(namespace_path(owner.scope)) ||
       w_->ins.names.spelling(owner.name).empty() || definition == class_items_.end()) return false;
   const auto& head = items_->items[definition->second];
-  const auto key = r_->tokens[head.begin].kind;
+  const auto key = r_->tokens[head.declaration_begin()].kind;
   if ((key != kw_struct && key != kw_class) || head.template_depth || head.specialization ||
       layout_attribute(*r_, head.brace_end, head.end, LayoutAttributes::any) || !peer_root_vtable_visible(cls)) return false;
 
@@ -6308,7 +6319,7 @@ std::optional<EntityId> Program::peer_root_destructor_key(EntityId cls) const {
       !is_namespace(owner.scope) || unnamed(namespace_path(owner.scope)) ||
       w_->ins.names.spelling(owner.name).empty() || definition == class_items_.end()) return std::nullopt;
   const auto& head = items_->items[definition->second];
-  const auto class_key = r_->tokens[head.begin].kind;
+  const auto class_key = r_->tokens[head.declaration_begin()].kind;
   if ((class_key != kw_struct && class_key != kw_class) || head.template_depth || head.specialization ||
       layout_may_be_packed(*r_, head.begin, head.brace_end) ||
       layout_attribute(*r_, head.brace_end, head.end, LayoutAttributes::any) ||
@@ -6833,7 +6844,7 @@ std::optional<Program::DerivedVirtualDestructor> Program::derived_virtual_destru
         unnamed(namespace_path(entity.scope)) || w_->ins.names.spelling(entity.name).empty() ||
         definition == class_items_.end() || !peer_root_vtable_visible(owner)) return nullptr;
     const auto& head = items_->items[definition->second];
-    const auto key = r_->tokens[head.begin].kind;
+    const auto key = r_->tokens[head.declaration_begin()].kind;
     if ((key != kw_class && key != kw_struct) || head.template_depth || head.specialization ||
         layout_attribute(*r_, head.brace_end, head.end, LayoutAttributes::any) ||
         std::ranges::count_if(head.members, [&](u32 k) {
@@ -6947,7 +6958,8 @@ bool Program::peer_root_destructor_observer(EntityId function, EntityId cls) con
         in_attributed_namespace(item) || decl.hidden_visibility) return false;
     for (u32 parent = source.parent; parent != items::none; parent = items_->items[parent].parent)
       if (items_->items[parent].kind != ItemKind::namespace_def) return false;
-    const auto tokens = std::span(r_->tokens).subspan(source.begin, source.end - source.begin);
+    const u32 begin = source.declaration_begin();
+    const auto tokens = std::span(r_->tokens).subspan(begin, source.end - begin);
     std::size_t at = 0;
     const auto accept = [&](lex::Tk kind) {
       if (at == tokens.size() || tokens[at].kind != kind) return false;

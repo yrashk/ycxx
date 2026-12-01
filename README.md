@@ -857,6 +857,10 @@ written default member initializer are value-initialized.
 - parenthesized direct initialization from functional conversions such as `S b(S(1));` and
   `Holder h(Tag(n), 2);`, including an additive expression inside a grouped operand as in
   `Holder h(Tag(n), Tag(n + 1));`. [#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813)
+- the leading GNU `__extension__` marker on declarations and class members, as glibc writes it
+  on `typedef struct`, `extern` functions, members and C-linkage blocks, and the GNU alternate
+  keyword spellings `__inline`, `__inline__`, `__const`, `__volatile__`, `__signed__`, `__asm__`
+  and their siblings. [#791](https://github.com/yrashk/ycxx/issues/791) · [#1904](https://github.com/yrashk/ycxx/issues/1904)
 - `[[…]]` attributes, the GNU attributes and `asm` labels the macOS SDK's headers use, the
   GNU pointer qualifiers glibc uses, and the type-trait built-ins libycxx's headers use
   (`__is_same`, `__remove_cv`, …), and the 128-bit integer types `__int128` and

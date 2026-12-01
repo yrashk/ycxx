@@ -175,6 +175,12 @@ public:
     return false;
   }
   NameId name_of(const Tok& t) { return s_->ins().names.intern(r_->name(t)); }
+  // `'x' is not supported yet` at `at`, naming the current token: a keyword or punctuator by its
+  // spelling, an identifier by its name.
+  void unsupported(u32 at) {
+    if (is(Tk::identifier)) s_->diag(at, Diag::not_supported_name, name_of(tok()));
+    else s_->diag(at, Diag::not_supported, kind());
+  }
   bool literal_operator_ahead(u32 ahead = 0) const {
     return kind(ahead) == Tk::kw_operator && kind(ahead + 1) == Tk::string_lit;
   }
@@ -1692,8 +1698,8 @@ public:
   // A GNU asm label after a declarator, `asm("…")`, `__asm("…")` or `__asm__("…")`: the
   // string, the symbol's name as the assembler sees it.
   std::string asm_label(bool& ok) {
-    bool keyword = is(Tk::kw_asm) || (is(Tk::identifier) && (name_spelling() == "__asm" || name_spelling() == "__asm__"));
-    if (!keyword || kind(1) != Tk::l_paren) return {};
+    // `__asm` and `__asm__` are lexed as `asm` (lex::keyword).
+    if (!is(Tk::kw_asm) || kind(1) != Tk::l_paren) return {};
     bump();
     bump();
     std::string label;
@@ -1973,7 +1979,7 @@ public:
         }
         // Dynamic exception specifications and repeated qualifiers are unsupported.
         if (is(Tk::amp) || is(Tk::ampamp) || is(Tk::kw_noexcept) || is(Tk::kw_throw) || is(Tk::arrow)) {
-          s_->diag(pos(), Diag::not_supported, kind());
+          unsupported(pos());
           ok = false;
           return l;
         }
@@ -5748,7 +5754,7 @@ public:
     }
     case Tk::kw_co_await:
     case Tk::caretcaret: {
-      s_->diag(begin, Diag::not_supported, kind());
+      unsupported(begin);
       bump();
       cast_expression();
       return {NodeId::none, begin, pos()};
@@ -5966,7 +5972,7 @@ public:
         }
         if (!is(Tk::identifier)) {
           if (is(Tk::tilde) || is(Tk::coloncolon) || is(Tk::kw_operator))
-            s_->diag(pos(), Diag::not_supported, kind());
+            unsupported(pos());
           else
             s_->diag(pos(), Diag::expected_unqualified_id);
           if (!at_end()) bump();
@@ -7236,7 +7242,7 @@ public:
         } else if (accept(Tk::kw_static)) {
           spec.static_ = true;
         } else if (is(Tk::kw_consteval)) {
-          s_->diag(pos(), Diag::not_supported, kind());
+          unsupported(pos());
           return fail();
         } else break;
       }
@@ -7417,7 +7423,7 @@ public:
         expect(Tk::semi);
         return s_->node(ast::ExprStmt{}, begin, pos());
       }
-      s_->diag(begin, Diag::not_supported, kind());
+      unsupported(begin);
       skip_statement();
       return {NodeId::none, begin, pos()};
     case Tk::kw_using:
@@ -7474,7 +7480,7 @@ public:
         expect(Tk::semi);
         return s_->node(ast::ExprStmt{}, begin, pos());
       }
-      s_->diag(begin, Diag::not_supported, kind());
+      unsupported(begin);
       skip_statement();
       return {NodeId::none, begin, pos()};
     case Tk::kw_try: return try_statement();
@@ -7482,7 +7488,7 @@ public:
     case Tk::kw_co_return:
     case Tk::kw_contract_assert:
     case Tk::kw_template:
-      s_->diag(begin, Diag::not_supported, kind());
+      unsupported(begin);
       skip_statement();
       return {NodeId::none, begin, pos()};
     default: break;
@@ -7623,7 +7629,7 @@ public:
     if (is(Tk::kw_consteval) || (is(Tk::exclaim) && kind(1) == Tk::kw_consteval)) return if_consteval(begin);
     if (is(Tk::kw_constexpr)) return if_constexpr(begin);
     if (is(Tk::exclaim)) {
-      s_->diag(pos(), Diag::not_supported, kind());
+      unsupported(pos());
       skip_statement();
       return {NodeId::none, begin, pos()};
     }
