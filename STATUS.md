@@ -956,8 +956,12 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   SSE eightbytes pass in XMM registers (a lone trailing `float` as 4 bytes, two floats as one
   double's bits) and INTEGER ones in GPRs. An argument goes whole to the stack if either class
   lacks registers, and later arguments can use the remaining registers. Results use RAX and RDX,
-  XMM0 and XMM1, in eightbyte order. Bit-fields, `long double` members (#1910) and alignment
-  specifiers above eight leave a record of up to 16 bytes unsupported.
+  XMM0 and XMM1, in eightbyte order. Bit-fields and alignment specifiers above eight
+  ([#1933](https://github.com/yrashk/ycxx/issues/1933)) and `long double` members
+  ([#1910](https://github.com/yrashk/ycxx/issues/1910)) leave a record of up to 16 bytes unsupported.
+  A class with class-type members that is not trivial for calls is accepted only when its copy
+  constructor is deleted as written with no move constructor declared; other such classes wait
+  on their trivial-copyability facts ([#1934](https://github.com/yrashk/ycxx/issues/1934)).
   A trivially copyable record of more than two eightbytes (MEMORY), with alignment up to 16,
   passes by value in stack words and returns through the hidden pointer
   ([#641](https://github.com/yrashk/ycxx/issues/641)). `unit.linux_compile` runs

@@ -31,8 +31,14 @@ bytes belong to the object (a trailing `float`); two floats travel as one double
 no L2 pass reinterprets. A record's INTEGER and SSE eightbytes are reserved together: if either
 class lacks registers, the whole record goes to the stack as integer words, and later arguments
 can still use both register files. The emitter returns results by class in eightbyte order:
-INTEGER in RAX then RDX, SSE in XMM0 then XMM1. Bit-fields, x87 members (#1910) and other
-floating types leave the record unclassified. `tests/unit/pipeline/linux_sse_aggregates`
+INTEGER in RAX then RDX, SSE in XMM0 then XMM1. Bit-fields and alignment specifiers above
+eight (#1933), x87 members (#1910) and other floating types leave the record unclassified.
+
+A class with class-type members has no trivial-copyability facts yet, so a class not trivial
+for calls is normally rejected as uncertain. One shape is settled from its declarations: a copy
+constructor deleted on its first declaration with no move constructor declared leaves no usable
+copy or move constructor ([class.copy.ctor]/8), so the class passes by address and returns
+through the hidden pointer (libycxx's `__fmt_context`). The general case is #1934. `tests/unit/pipeline/linux_sse_aggregates`
 exercises each shape, register exhaustion of either class and MEMORY arguments against GCC in
 both directions.
 
