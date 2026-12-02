@@ -69,16 +69,18 @@ void allocate_slots(MFunction& f, const CallingConvention& cc) {
       std::size_t next = 0, next_fp = 0;
       auto ops = spec_of(in.form).ops.view();
       auto fp = [&](std::uint8_t i) { return l2::is_float(f.vregs[in.ops[i].v]); };
+      // A slot holds 8 bytes, or an f128's 16 (a whole Q register).
+      auto access = [&](std::uint8_t i) { return std::uint8_t(f.vregs[in.ops[i].v] == l2::Type::f128 ? 4 : 3); };
       for (std::uint8_t i = 0; i < in.nops; ++i) {
         if (in.ops[i].kind != MK::vreg || ops[i].role != Role::use) continue;
         R s = fp(i) ? cc.fp_scratch[next_fp++] : cc.scratch[next++];
-        out.push_back({Form::LDRfi, true, 3, 3, {MOp::preg(s), {MK::slot, in.ops[i].v}, MOp::imm(0)}, in.origin});
+        out.push_back({Form::LDRfi, true, access(i), 3, {MOp::preg(s), {MK::slot, in.ops[i].v}, MOp::imm(0)}, in.origin});
         r.ops[i] = MOp::preg(s);
       }
       for (std::uint8_t i = 0; i < in.nops; ++i) {
         if (in.ops[i].kind != MK::vreg || ops[i].role != Role::def) continue;
         R s = fp(i) ? cc.fp_scratch[0] : cc.scratch[0];
-        after.push_back({Form::STRfi, true, 3, 3, {MOp::preg(s), {MK::slot, in.ops[i].v}, MOp::imm(0)}, in.origin});
+        after.push_back({Form::STRfi, true, access(i), 3, {MOp::preg(s), {MK::slot, in.ops[i].v}, MOp::imm(0)}, in.origin});
         r.ops[i] = MOp::preg(s);
       }
       out.push_back(r);
@@ -93,15 +95,19 @@ namespace {
 
 struct Frame {
   std::uint64_t size = 0;  // below the frame record, a multiple of 16
-  std::uint64_t slot0 = 0;
+  std::vector<std::uint64_t> slot;  // each virtual register's, from sp
   std::vector<std::uint64_t> object;
 };
 
 Frame layout(const MFunction& f, const CallingConvention& cc) {
   Frame fr;
   std::uint64_t at = f.outgoing;
-  fr.slot0 = at;
-  at += 8 * f.vregs.size();
+  for (const l2::Type t : f.vregs) {
+    const std::uint64_t size = t == l2::Type::f128 ? 16 : 8;  // an f128's slot is 16-byte aligned too
+    at = (at + size - 1) / size * size;
+    fr.slot.push_back(at);
+    at += size;
+  }
   for (const FrameObject& o : f.objects) {
     std::uint64_t a = std::max<std::uint64_t>(o.align, 1);
     at = (at + a - 1) / a * a;
@@ -196,7 +202,7 @@ class Expander {
   }
 
   std::uint64_t frame_address(const MOp& m) const {
-    if (m.kind == MK::slot) return fr_.slot0 + 8 * std::uint64_t(m.v);
+    if (m.kind == MK::slot) return fr_.slot[std::size_t(m.v)];
     return fr_.object[m.v];
   }
 
@@ -267,7 +273,8 @@ class Expander {
         put(Form::CSINC, in.wide, {reg(op(0)), enc(R::zr), enc(R::zr), std::to_underlying(invert(Cond(op(1).v)))});
         return;
       case Form::MOVrr:
-        if (is_fp(R(op(0).v)) && is_fp(R(op(1).v))) put(Form::FMOVrr, true, {reg(op(0)), reg(op(1))});
+        if (is_fp(R(op(0).v)) && is_fp(R(op(1).v)) && in.access == 4) put(Form::MOVq, true, {reg(op(0)), reg(op(1)), reg(op(1))});
+        else if (is_fp(R(op(0).v)) && is_fp(R(op(1).v))) put(Form::FMOVrr, true, {reg(op(0)), reg(op(1))});
         else if (is_fp(R(op(0).v))) put(Form::FMOVtoF, true, {reg(op(0)), reg(op(1))});
         else if (is_fp(R(op(1).v))) put(Form::FMOVtoI, true, {reg(op(0)), reg(op(1))});
         else if (R(op(0).v) == R::sp || R(op(1).v) == R::sp) put(Form::ADDri, true, {reg(op(0)), reg(op(1)), 0});

@@ -98,6 +98,11 @@ with tempfile.TemporaryDirectory() as directory:
     syntax(narrower, provider, caller, error="effect bound of 'step' exceeds the caller's declared bound")
     wrong_domain = write("wrong_domain.cpp", metadata.replace("&run, Read", "&run, fx::set<net::Read>"))
     syntax(wrong_domain, provider, caller, error="effect bound of 'step' exceeds the caller's declared bound")
+    # Each target checks the bodies in its own semantic world (#1991).
+    for checked in ("--target=arm64-apple-darwin", "--target=x86_64-linux-gnu", "--target=aarch64-unknown-linux-gnu"):
+        invoke([*base, "--no-daemon", checked, "-fsyntax-only", *sources])
+        invoke([*base, "--no-daemon", checked, "-fsyntax-only", narrower, provider, caller],
+               error="effect bound of 'step' exceeds the caller's declared bound")
     conflicting = write("conflicting.cpp", """\
         #include "effects.hpp"
         using CheckedWrite = fx::contract<Write>;
@@ -581,6 +586,10 @@ with tempfile.TemporaryDirectory() as directory:
     verify_effect_tag_exports(darwin, "darwin", sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64"))
     verify_effect_tag_exports([*base, "--no-daemon", "--target=x86_64-linux-gnu", "-nostdlib"], "linux",
                               sys.platform.startswith("linux") and platform.machine() == "x86_64")
+    # PARITY: by design: cross-link AArch64 ELF everywhere and run it only on an arm64 Linux host.
+    aarch64_linux = [*base, "--no-daemon", "--target=aarch64-unknown-linux-gnu", "-nostdlib"]
+    aarch64_linux_host = sys.platform.startswith("linux") and platform.machine() in ("arm64", "aarch64")
+    verify_effect_tag_exports(aarch64_linux, "aarch64-linux", aarch64_linux_host)
     darwin_capability = root / "darwin-capability"
     invoke([*darwin, capability, "-o", darwin_capability])
     assert darwin_capability.read_bytes().startswith(bytes.fromhex("cffaedfe"))
@@ -705,6 +714,10 @@ with tempfile.TemporaryDirectory() as directory:
 
     joint_darwin = root / "joint-darwin"
     verify_joint_proofs(darwin, joint_darwin)
+    joint_aarch64_linux = root / "joint-aarch64-linux"
+    verify_joint_proofs(aarch64_linux, joint_aarch64_linux)
+    if aarch64_linux_host:
+        subprocess.run([joint_aarch64_linux], check=True, timeout=10)
     assert joint_darwin.read_bytes().startswith(bytes.fromhex("cffaedfe"))
     # PARITY: by design: only native arm64 Darwin can execute the Mach-O output.
     if sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64"):

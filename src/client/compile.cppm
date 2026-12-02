@@ -250,7 +250,8 @@ struct Options {
   WarningOptions warnings;
   bool nostdlib = false;
   bool nostdlibxx = false;  // `-nostdlib++`: no libycxx runtime in a Darwin or hosted Linux link
-  bool hosted_linux = false;  // an x86-64 Linux executable with the target C runtime (#390)
+  bool hosted_linux = false;  // a Linux executable with the target C runtime (#390, #1991)
+  std::string sysroot;        // `--sysroot`, as written: the target's libraries too
   bool check_policies = false;
   pipeline::OptimizationMode optimization = pipeline::OptimizationMode::none;
   bool shared = false;
@@ -404,13 +405,8 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
                                        "or '--target=x86_64-pc-linux-gnu'", o.pp.target->triple));
   const bool linux_link = o.pp.target == &ast::x86_64_linux && o.stop == Options::Stop::link;
   const bool darwin_link = o.pp.target == &ast::aarch64_darwin && o.stop == Options::Stop::link;
-  // AArch64 Linux links freestanding static executables only so far (#1991).
   const bool aarch64_linux_link = o.pp.target == &ast::aarch64_linux && o.stop == Options::Stop::link;
-  if (o.check_policies && o.pp.target == &ast::aarch64_linux)
-    return std::unexpected(std::format("'-fcheck-policies' is not supported for '{}' yet (#1991)", o.pp.target->triple));
-  if (aarch64_linux_link && !o.nostdlib)
-    return std::unexpected(std::format("hosted linking for '{}' is not implemented yet (#1991); use '-nostdlib' for a "
-                                       "freestanding executable", o.pp.target->triple));
+  o.sysroot = o.pp.sysroot;
   if (o.dynamiclib && !darwin_link) return std::unexpected("'-dynamiclib' requires an arm64 Darwin link");
   o.shared = o.shared || o.dynamiclib;
   if (o.shared && !linux_link && !darwin_link)
@@ -442,9 +438,12 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     if (name->empty() || name->contains('\0') || (!darwin_shared && name->contains('/')))
       return std::unexpected(darwin_shared ? "invalid Mach-O dylib install name" : "invalid ELF shared object SONAME");
   }
-  // Without '-nostdlib', a Linux executable links the target C runtime (#390).
-  o.hosted_linux = linux_link && !o.nostdlib && !o.shared;
-  if (o.hosted_linux && pipeline::linux_runtime().interpreter.empty())
+  // Without '-nostdlib', a Linux executable links the target C runtime (#390, #1991).
+  o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared;
+  if (o.hosted_linux && linux_link && !o.sysroot.empty())
+    return std::unexpected("'--sysroot' is not supported for hosted x86-64 Linux links yet; their C runtime is the one "
+                           "ycxx was built with");
+  if (o.hosted_linux && linux_link && pipeline::linux_runtime().interpreter.empty())
     return std::unexpected("hosted Linux linking needs a ycxx built on x86-64 Linux. Use '-nostdlib' for a freestanding executable");
   if (o.hosted_linux && o.interpreter)
     return std::unexpected("'--dynamic-linker' requires '-nostdlib'; a hosted Linux link uses the target loader");
@@ -456,8 +455,8 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     if (o.sources.empty() && o.objects.empty())
       return std::unexpected("an archive link requires at least one source or ordinary object");
   }
-  if (!o.libraries.empty() && !linux_link)
-    return std::unexpected("shared object inputs require an x86-64 Linux executable link");
+  if (!o.libraries.empty() && !linux_link && !(aarch64_linux_link && o.hosted_linux))
+    return std::unexpected("shared object inputs require a Linux executable link");
   if (!o.hosted_linux && (o.interpreter || !o.libraries.empty())) {
     if (!o.nostdlib) return std::unexpected("explicit Linux dynamic linking requires '-nostdlib'");
     if (!o.interpreter || !o.interpreter->starts_with('/') || o.interpreter->contains('\0'))
@@ -984,7 +983,14 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     std::optional<pipeline::HostedLinuxInputs> hosted;
     if (opts->hosted_linux) {
       hosted.emplace();
-      const auto& runtime = pipeline::linux_runtime();
+      // AArch64's runtime is found at run time, beside this binary and under the sysroot.
+      const std::string sysroot = opts->sysroot.empty() ? std::string() : in_cwd(r, opts->sysroot);
+      std::expected<pipeline::LinuxRuntime, std::string> found =
+          config.target == &ast::aarch64_linux
+              ? pipeline::aarch64_linux_runtime(pp::detail::executable_path().value_or(""), sysroot)
+              : std::expected<pipeline::LinuxRuntime, std::string>(pipeline::linux_runtime());
+      if (!found) bad_input = found.error();
+      const pipeline::LinuxRuntime runtime = found.value_or(pipeline::LinuxRuntime{});
       hosted->options.interpreter = runtime.interpreter;
       if (!opts->nostdlibxx) {
         hosted->options.undefined = runtime.undefined;
@@ -1009,11 +1015,16 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
           bad_input = std::format("{}: {}", path, listed ? "linker scripts nest too deeply" : listed.error());
           return false;
         }
-        for (const auto& item : *listed)
-          if (!self(item.path, configured, as_needed || item.as_needed, depth + 1)) return false;
+        // A script under the sysroot names the sysroot's files by their paths on the target.
+        for (const auto& item : *listed) {
+          std::string listed_path = item.path;
+          if (!sysroot.empty() && path.starts_with(sysroot) && !listed_path.starts_with(sysroot))
+            listed_path = (std::filesystem::path(sysroot) / std::filesystem::path(listed_path).relative_path()).native();
+          if (!self(listed_path, configured, as_needed || item.as_needed, depth + 1)) return false;
+        }
         return true;
       };
-      bool ok = true;
+      bool ok = !bad_input;
       for (const auto& path : runtime.startup) ok = ok && add(path, true, false, 0);
       for (const auto [kind, index] : opts->operands) {
         if (!ok) break;

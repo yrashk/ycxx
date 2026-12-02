@@ -57,8 +57,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   `__builtin_issignaling`, `__builtin_signbit`, `__builtin_fabsl`, `__builtin_nanl`,
   `__builtin_nansl`, `__builtin_infl` and `__builtin_huge_vall` work on it, `__LDBL_*__` are GCC's,
   and a constant's narrowing to `float` or `double` is decided on its value. Tests:
-  `tests/own/floating/binary128-*` against GCC 14 for aarch64-linux-gnu. Code generation for it
-  (libgcc's `__addtf3` and the rest) is #1991's.
+  `tests/own/floating/binary128-*` against GCC 14 for aarch64-linux-gnu. Code generation for it is
+  below (hosted executables).
 - GNU atomics (#2004): the `__atomic_*` built-ins on 1-, 2-, 4- and 8-byte integers and
   enumerations, the lock-free query, the `__ATOMIC_*` orders and `__GCC_ATOMIC_*_LOCK_FREE`, as on
   the other targets, checked against GCC 14's aarch64-linux-gnu
@@ -71,6 +71,38 @@ What is true of the code today. Work in progress and its owners are tracked in
   of `char` non-type template arguments, which uses Apple's signed `char` (#1998).
 - CI's `linux-arm64` job builds ycxx on `ubuntu-24.04-arm` in the `gcc:16` container and runs
   the smoke CTests, the driver's self-test and `tests/own/targets`.
+
+## AArch64 Linux: hosted executables and binary128 (#1991, slice 3; #2025, 2026-12-02)
+
+- Without `-nostdlib`, an AArch64 Linux link is hosted, in x86-64's order: glibc's `crt1.o` and
+  `crti.o`, the operands, libycxx's archives (`-nostdlib++` omits them), libm, libgcc_eh, libgcc,
+  libc and `crtn.o`, with `/lib/ld-linux-aarch64.so.1` as the loader.
+  `pipeline::aarch64_linux_runtime` finds ycxx's part in `lib/ycxx/aarch64-unknown-linux-gnu/`
+  beside the binary's directory. An arm64 Linux build fills it (`ycxxc_aarch64_linux_runtime`) with
+  libycxx's archives and link options and its GCC's libgcc archives, and `stage-ycxx` copies it into
+  the playground prefix. glibc's part comes from the host or `--sysroot`.
+- `--sysroot=DIR` (#2005): for a Linux target, the C library headers in DIR/usr/include and its
+  multiarch directory, and a hosted AArch64 link's glibc files under DIR (multiarch, lib64 and
+  plain library directories), with the linker scripts' paths mapped into DIR. A hosted x86-64 link
+  refuses it: its C runtime is the one ycxx was built with.
+- The hosted ELF linker takes its machine from its inputs. For AArch64 it applies aaelf64's
+  relocations, with PLT stubs (adrp/ldr/add/br over x16 and x17), GOT slots with GLOB_DAT, COPY
+  relocations for shared data, TLS initial exec, local exec and TLS descriptors relaxed to local
+  exec (variant I), 64 KiB-aligned segments, and `EM_AARCH64` shared objects.
+- binary128 `long double` is L2's `f128`: a Q register, a 16-byte slot, 16-byte loads and stores,
+  passed and returned in v0-v7 and in 16-byte-aligned stack slots, in HFAs, and read by `va_arg`.
+  `legalize` calls libgcc's TFmode routines by their documented names for arithmetic, comparisons
+  and conversions; negation, absolute value and `select` use the two words.
+- Tests: `unit.aarch64_linux`'s hosted part (a C library program, `std::cout` and `printf("%Lf")`,
+  binary128 against the constant evaluator and against GCC both ways, a hosted GCC peer) runs
+  natively on arm64 Linux, or under qemu with `YCXX_AARCH64_LINUX_SYSROOT`. The playground's
+  samples build and run with ycxx (`check-samples` in CI's `playground-ycxx`).
+- `-fcheck-policies` checks syntax, objects and links for the target. Its body queries carry the
+  unit's `obj::target` and read that target's semantic world (`source_target`); a bool once sent
+  every non-x86-64 body to the Darwin world. `unit.policies_ownership_aarch64_linux` and the
+  AArch64 Linux cases of `unit.policies_effects` and `unit.policies_grades` cover it on every host.
+- As on x86-64 Linux: no `try`/`catch` across functions (#89) and no namespace-scope destructors
+  (#400).
 
 ## AArch64 Linux: freestanding static executables (#1991, slice 2, 2026-12-02)
 
@@ -99,10 +131,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   pages by an address bias per segment, given to each input section, file offsets staying 4 KiB-aligned. Dynamic and shared AArch64 links are refused. The pipeline's AArch64 `_start`
   runs `.init_array`, calls `main(argc, argv)` and exits with `svc #0`, x8 = 93.
 - The driver takes `-c` and `-nostdlib` links for the target and reads disk objects and archives
-  as ELF; a link without `-nostdlib` and `-fcheck-policies` are refused for it.
-- Not yet: hosted links, `.eh_frame` and exceptions, binary128 arithmetic at run time,
-  explicitly aligned classes by value (as on Darwin), the outline atomics GCC uses by default
-  (ycxx emits FEAT_LSE instructions), and `-fcheck-policies`.
+  as ELF.
+- Not yet: `.eh_frame` and exceptions, explicitly aligned classes by value (as on Darwin), and the outline atomics GCC uses by default
+  (ycxx emits FEAT_LSE instructions).
 - Tests: `unit.elf_aarch64` and `unit.elf_aarch64_link` (relocation types and patched fields),
   and `unit.aarch64_linux`, which builds and runs `tests/unit/pipeline/aarch64_linux/` natively on
   arm64 Linux or under `qemu-aarch64`, and with a GCC for the target links mixed objects both ways.

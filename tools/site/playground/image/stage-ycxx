@@ -5,10 +5,12 @@
 #   PREFIX/share/ycxx/resources/        the compiler's resource headers (resources/)
 #   PREFIX/share/ycxx/target/include/   libycxx's headers and the ones its build generated
 #   PREFIX/share/ycxx/LICENSE, VERSION  the licence, and what `ycxx --version` printed
+#   PREFIX/lib/ycxx/<triple>/           libycxx's runtime for hosted links (an aarch64 Linux build's)
 #   PREFIX/include/ycxx/                the YCXX Policies headers (packages/ycxx-policies), for
 #                                       the policy samples: -I/opt/ycxx/include, with ycxx and g++
 #
-# ycxx looks for share/ycxx beside its executable first (src/pp/system.cppm.in), so the prefix
+# ycxx looks for share/ycxx and lib/ycxx beside its executable first (src/pp/system.cppm.in,
+# src/pipeline/runtime.cppm.in), so the prefix
 # works wherever it is put: the image has it in /opt/ycxx, with /usr/local/bin/ycxx a link to it.
 # CI's playground-ycxx job stages its Release build and uploads the prefix as the playground-ycxx
 # artifact.
@@ -43,6 +45,10 @@ chmod 755 "$prefix/bin/ycxx"
 cp -R "$root/resources" "$prefix/share/ycxx/resources"
 cp -R "$libycxx/include/." "$generated/." "$prefix/share/ycxx/target/include/"
 cp "$root/LICENSE" "$prefix/share/ycxx/LICENSE"
+if [ -d "$build/lib/ycxx" ]; then
+	mkdir -p "$prefix/lib"
+	cp -R "$build/lib/ycxx" "$prefix/lib/ycxx"
+fi
 cp -R "$root/packages/ycxx-policies/include" "$prefix/include"
 "$prefix/bin/ycxx" --version > "$prefix/share/ycxx/VERSION"
 chmod -R u=rwX,go=rX "$prefix"
@@ -62,4 +68,9 @@ printf '#include <ycxx/ownership/runtime.hpp>\nint main() { ycxx::ownership::aff
 "$prefix/bin/ycxx" cxx -fsyntax-only -I "$prefix/include" "$probe/o.cpp" || ok=0
 rm -rf "$prefix/share/ycxx/target/include/ycxx-stage-probe"
 [ "$ok" = 1 ] || { echo "stage-ycxx: $prefix/bin/ycxx does not compile with the prefix's headers" >&2; exit 1; }
+# A hosted link must find the prefix's runtime: the build tree's is not beside the staged binary.
+if [ -d "$prefix/lib/ycxx" ]; then
+	"$prefix/bin/ycxx" cxx "$probe/t.cpp" -o "$probe/t" && [ "$("$probe/t")" = 42 ] ||
+		{ echo "stage-ycxx: $prefix/bin/ycxx does not link and run a program with the prefix's runtime" >&2; exit 1; }
+fi
 echo "stage-ycxx: $prefix ($(head -1 "$prefix/share/ycxx/VERSION"), $(du -sh "$prefix" | cut -f1))"

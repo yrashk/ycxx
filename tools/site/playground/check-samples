@@ -22,8 +22,8 @@ tools/site/playground/samples/ holds three kinds of sample, each stating its exp
 CI runs this on Linux with the ycxx it built, so the samples the playground image ships work with
 that ycxx; --gcc checks GCC too, the oracle the playground offers beside it.
 --ycxx-syntax-only checks ycxx with `ycxx cxx -fsyntax-only` (projects: each source of the target
-and its libraries) and runs nothing it built: on a host where ycxx does not link executables yet
-(aarch64 Linux, #1991), the samples must pass its front end, and the ones that should not build must
+and its libraries) and runs nothing it built: on a host where ycxx does not link
+executables, the samples must pass its front end, and the ones that should not build must
 fail there; GCC still builds and runs them all.
 The policy headers are --policies-include, by default the `include` beside the ycxx binary's `bin`
 when it holds them (a stage-ycxx prefix: what the image installs), else packages/ycxx-policies.

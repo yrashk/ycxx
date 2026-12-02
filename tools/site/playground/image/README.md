@@ -31,10 +31,10 @@ Two layers, then unkernel's own image build:
 2. **ycxx and the samples**, per commit: CI's `playground-ycxx` job makes a Release build for
    aarch64 Linux, beside `linux-arm64`'s tested Dev build, and stages it as a relocatable
    prefix (`stage-ycxx`: the binary without debug information, the resource headers and libycxx's
-   headers, which ycxx finds beside itself, and the YCXX Policies headers in `include/`), and
-   checks the samples with it and with GCC (`../check-samples --ycxx-syntax-only --gcc g++`:
-   ycxx does not link AArch64 Linux executables yet, #1991). The `linux-x86_64` job builds and
-   runs them in full with its ycxx and GCC 16. `assemble` adds the prefix as `/opt/ycxx` (with
+   headers and libycxx's runtime for hosted links in `lib/ycxx/aarch64-unknown-linux-gnu`, which
+   ycxx finds beside itself, and the YCXX Policies headers in `include/`), and builds and runs the
+   samples with it and with GCC (`../check-samples --gcc g++`). The `linux-x86_64` job does the
+   same with its ycxx and GCC 16. `assemble` adds the prefix as `/opt/ycxx` (with
    `/usr/local/bin/ycxx`) and the samples as `~/samples` to the base's file system: the programs,
    the policy examples in `policies/` and the `ycxx build` projects, each a directory with its
    `build.ycxx`, sources, headers and README.
