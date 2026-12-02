@@ -1,0 +1,91 @@
+name: pages
+
+# Publishes ycxx.org (#1989) to GitHub Pages: tools/site/build writes build/site/ from the
+# repository, the issues and PRs (gh api), and CI's pipeline traces (the site-pipeline-* artifacts
+# of the newest ci run on main). It deploys on pushes to main that change what the site is built
+# from, after each ci run on main (new traces), daily (issues change without commits) and by
+# hand. A pull request that changes those inputs builds the site without deploying it, from the
+# checkout alone, so a broken page shows before the merge. Repository settings: Pages source
+# "GitHub Actions", custom domain ycxx.org (site/CNAME).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'tools/site/**'
+      - 'tools/feature-map/**'
+      - 'README.md'
+      - 'docs/**'
+      - 'tests/draft/**'
+      - 'tests/features/ycxx.xfail'
+      - '.github/workflows/pages.yml'
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'tools/site/**'
+      - 'tools/feature-map/**'
+      - 'README.md'
+      - 'docs/**'
+      - 'tests/draft/**'
+      - 'tests/features/ycxx.xfail'
+      - '.github/workflows/pages.yml'
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  issues: read
+  pull-requests: read
+  actions: read
+
+concurrency:
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: uv and Python for tools/site/build
+        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Build the site (tools/site/build)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            tools/site/build
+          else
+            tools/site/build --fetch
+          fi
+
+      - if: github.event_name != 'pull_request'
+        uses: actions/configure-pages@v5
+
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
