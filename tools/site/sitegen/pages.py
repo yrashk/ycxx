@@ -513,7 +513,29 @@ EXAMPLE_TRACE = [
 ]
 
 
-def home_page(repo, renderer, fm, graph, pipes):
+DEMO_GIF = 'https://raw.githubusercontent.com/yrashk/ycxx/main/docs/media/ycxx-watch-ir-codegen.gif'
+
+
+def demo_section(recorded):
+    """The recorded session (data/demo.cast, played by asciinema-player), else the README's GIF."""
+    if recorded:
+        player = ('<div class="demo" id="demo" data-cast="data/demo.cast" role="img" aria-label="A recorded terminal: '
+                  'vim edits a file while ycxx, resident, rebuilds it and its trace browser shows each function\'s IR"></div>'
+                  '<noscript><img src="' + DEMO_GIF + '" alt="ycxx watch mode with vim"></noscript>')
+        cap = ('Recorded by CI on every push to <code>main</code> with the ycxx of that commit, from '
+               f'<a href="{REPO_URL}/blob/main/tools/site/demo/scenario.toml"><code>tools/site/demo/scenario.toml</code></a>. '
+               '<a href="data/demo.cast">The recording</a> (asciicast).')
+    else:
+        player = f'<img class="demo-gif" src="{DEMO_GIF}" alt="vim and ycxx watch mode: a live error and recovery, L1 and L2 IR, and x86-64 instructions">'
+        cap = 'Vim edits trigger live rebuilds in ycxx\'s interactive trace.'
+    return (f'<section id="watch"><div class="sec-head"><span class="no">Watch</span><h2>Edit, rebuild, inspect</h2></div>'
+            '<p>vim on the left, a shell below it, and <code>ycxx cxx --watch --trace-engine=interactive</code> on the right. '
+            'Saving a file rebuilds it at once, through the daemon. A mistake shows where it starts, and the fix rebuilds only what it reached. '
+            'Each function can be followed from its IR to its machine code.</p>'
+            f'{player}<p class="note">{cap}</p></section>')
+
+
+def home_page(repo, renderer, fm, graph, pipes, demo=False):
     readme = (repo / 'README.md').read_text()
     status = first_paragraph(section(readme, 'Status'))
     goals = section(readme, 'Goals')
@@ -542,6 +564,7 @@ def home_page(repo, renderer, fm, graph, pipes):
   <div><b>{f"{prs:,}" if prs is not None else "—"}</b><span>PRs merged</span><small>{f"{open_} issues open" if open_ is not None else "see GitHub"}</small></div>
   <div><b>0</b><span>compiler sources read</span><small>other compilers are black-box oracles only</small></div>
 </div>
+{demo_section(demo)}
 {contribute_callout(graph)}
 <section id="map">
 <div class="sec-head"><span class="no">01</span><h2>Where it stands</h2><a class="more" href="features/">All features →</a></div>
@@ -580,7 +603,8 @@ def home_page(repo, renderer, fm, graph, pipes):
                     '## How it is written', '', renderer.markdown(written, 'README.md'), '## Relationship to libycxx', '',
                     renderer.markdown(lib, 'README.md')])
     return Page(path='', title='ycxx', description='ycxx is an independent, resident C++26 compiler: from source to a linked executable by itself, recompiling only what an edit affects.',
-                nav='home', body=body, markdown=md, js=['map.js', 'home.js'])
+                nav='home', body=body, markdown=md, css=['vendor/asciinema-player.css'] if demo else [],
+                js=(['vendor/asciinema-player.min.js', 'demo.js'] if demo else []) + ['map.js', 'home.js'])
 
 
 def not_found():

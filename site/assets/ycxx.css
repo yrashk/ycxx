@@ -219,3 +219,10 @@ table.compat td:first-child{font:600 12px/1.5 var(--mono)}
 .cx figure.code code{white-space:pre-wrap}
 .cx p{margin:6px 0}
 @media (max-width:860px){.cms{grid-template-columns:1fr}.cm+.cm{border-left:0;border-top:1px solid var(--rule)}}
+
+/* ---- the recorded demo (asciinema-player) ---- */
+.demo{border-radius:var(--radius);overflow:hidden;border:1px solid var(--rule);margin:8px 0 6px;background:#0d1116}
+.demo-gif{display:block;width:100%;border-radius:var(--radius);border:1px solid var(--rule)}
+.asciinema-player-theme-ycxx{--term-color-foreground:#dce3ea;--term-color-background:#0d1116;
+  --term-color-0:#1f2731;--term-color-1:#ff6b6b;--term-color-2:#5fd08e;--term-color-3:#f0b13c;--term-color-4:#5b9dff;--term-color-5:#c792ea;--term-color-6:#4fd3de;--term-color-7:#c9d1d9;
+  --term-color-8:#5c6773;--term-color-9:#ff8a80;--term-color-10:#8fe3a8;--term-color-11:#ffd166;--term-color-12:#8ab8ff;--term-color-13:#d6a8f5;--term-color-14:#7ee6ef;--term-color-15:#ffffff}

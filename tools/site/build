@@ -41,12 +41,11 @@ from sitegen.md import Linker, Renderer  # noqa: E402
 HOST = 'darwin-arm64'   # whose ycxx.xfail expectations count the draft examples, as CI's feature map
 
 
-def fetch_artifacts(repo, out):
-    """CI's newest pipeline traces from main: the site-pipeline-* artifacts."""
+def fetch_artifacts(repo, out, names):
+    """CI's newest artifacts from main of these names, extracted into `out`."""
     out.mkdir(parents=True, exist_ok=True)
     got = []
-    for host in ('darwin-arm64', 'linux-x86_64'):
-        name = f'site-pipeline-{host}'
+    for name in names:
         try:
             listing = issues.gh(f'repos/{repo}/actions/artifacts?name={name}&per_page=30')
         except subprocess.CalledProcessError as e:
@@ -63,7 +62,7 @@ def fetch_artifacts(repo, out):
         with zipfile.ZipFile(z) as zf:
             zf.extractall(out)
         z.unlink()
-        got.append(host)
+        got.append(name)
     return got
 
 
@@ -139,6 +138,7 @@ def main():
     ap.add_argument('--fetch', action='store_true', help='fetch issues, PRs and CI\'s pipeline traces with gh api')
     ap.add_argument('--issues', help='raw issue data cached by an earlier --fetch')
     ap.add_argument('--pipeline', help='a directory of pipeline-*.json')
+    ap.add_argument('--demo', help='the home page\'s recorded demo (tools/site/demo-record), an asciicast')
     ap.add_argument('--repo', default='yrashk/ycxx')
     args = ap.parse_args()
     out = Path(args.out)
@@ -158,8 +158,14 @@ def main():
     pipe_dir = args.pipeline
     if args.fetch and not pipe_dir:
         pipe_dir = cache / 'pipeline'
-        fetch_artifacts(args.repo, pipe_dir)
+        fetch_artifacts(args.repo, pipe_dir, ['site-pipeline-darwin-arm64', 'site-pipeline-linux-x86_64'])
     pipes = load_pipelines(pipe_dir)
+    demo = Path(args.demo) if args.demo else None
+    if args.fetch and not demo:
+        if fetch_artifacts(args.repo, cache / 'demo', ['site-demo']):
+            demo = cache / 'demo' / 'demo.cast'
+    if demo and not demo.is_file():
+        demo = None
     commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True, text=True).stdout.strip() or 'unknown'
     build = {'commit': commit, 'date': datetime.now(timezone.utc).strftime('%Y-%m-%d')}
 
@@ -177,7 +183,7 @@ def main():
     renderer = Renderer(Linker(REPO, doc_pages))
     nodes = {n['n']: n for n in graph['nodes']} if graph else {}
 
-    site_pages = [pages.home_page(REPO, renderer, fm, graph, pipes)]
+    site_pages = [pages.home_page(REPO, renderer, fm, graph, pipes, demo is not None)]
     site_pages += pages.guide_pages(REPO, renderer, config)
     site_pages += features.pages(fm, nodes, (REPO / 'tools/feature-map/features.toml').read_text())
     draft, draft_data = pages.draft_page(fm)
@@ -207,6 +213,10 @@ def main():
         (data / 'issues.json').write_text(json.dumps(graph, separators=(',', ':')))
         data_files.append(('issues.json', 'every issue and pull request (number, title, status, labels, milestone, dates) and the links '
                            'between them: closes, sub-issue, mention'))
+    if demo:
+        shutil.copy(demo, data / 'demo.cast')
+        data_files.append(('demo.cast', 'the home page\'s recorded terminal session (asciicast v2): vim, a shell and '
+                           '`ycxx cxx --watch --trace-engine=interactive`, recorded by CI on main (tools/site/demo-record)'))
     if pipes:
         (data / 'pipeline.json').write_text(json.dumps(pipes, separators=(',', ':')))
         data_files.append(('pipeline.json', 'per target, the pipeline example\'s source, each function\'s L1 IR, L2 IR and machine code, '
