@@ -26,6 +26,17 @@ extern "C" long ycxx_forward(int n, ...) {
   __builtin_va_end(ap);
   return total;
 }
+float ycxx_stacked_hfa(double, double, double, double, double, double, double, double, F3 s, F2 t) {
+  return s.x + 10 * s.y + 100 * s.z + 1000 * t.x + 10000 * t.y;
+}
+// The register save area keeps all of q0-q7 for the code that reads a forwarded va_list.
+extern "C" unsigned long ycxx_forward_long_double(int n, ...) {
+  __builtin_va_list ap;
+  __builtin_va_start(ap, n);
+  unsigned long high = peer_long_double_high(ap);
+  __builtin_va_end(ap);
+  return high;
+}
 int ycxx_global = 5;
 long* table_entry = &peer_table[2];
 
@@ -44,6 +55,7 @@ int main() {
   if (peer_sum(4, 1, 2.0, 3, 4.0) != 10) return 11;
   if (peer_sum(10, 1, 2.0, 3, 4.0, 5, 6.0, 7, 8.0, 9, 10.0) != 55) return 12;
   if (ycxx_forward(9, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L) != 45) return 15;
+  if (peer_stacked_hfa(0, 0, 0, 0, 0, 0, 0, 0, F3{1, 2, 3}, F2{4, 5}) != 54321.0f) return 16;
   if (peer_global != 7 || peer_text[3] != 'r' || *table_entry != 30) return 13;
   peer_global = 8;
   if (peer_global != 8) return 14;

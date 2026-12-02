@@ -77,6 +77,17 @@ def main():
             run([*ycxx, '-nostdlib', f'{program}.o', '-o', f'{program}-from-object'], scope, env)
             execute(f'{program}-from-object', status)
 
+        # The initializer table can end exactly where the next segment's file bytes start: its end
+        # symbol is in the read-only segment, whatever the data segment's address. A string literal
+        # of each length here moves the end through every 8-byte step around a 4 KiB boundary.
+        for length in range(4056, 4120):
+            (scope / 'boundary.cpp').write_text(
+                'int calls;\nint compute() { return ++calls; }\nint initialized = compute();\n'
+                'int mutable_global = 5;\n'
+                f'int main() {{ const char* text = "{"a" * length}"; return initialized - 1 + (text[0] != 97); }}\n')
+            run([*ycxx, '-nostdlib', 'boundary.cpp', '-o', 'boundary'], scope, env)
+            execute('boundary', 0)
+
         # What this slice does not do is refused, not miscompiled.
         run([*ycxx, 'exit42.cpp', '-o', 'hosted'], scope, env, status=1, error='hosted linking')
         run([*ycxx, '-nostdlib', '-shared', '-fPIC', 'exit42.cpp', '-o', 'shared.so'], scope, env, status=1,
@@ -99,6 +110,12 @@ def main():
                 execute('mixed-ycxx', 0)
                 run([options.peer, '-static', 'mixed.o', 'peer.o', '-o', 'mixed-gcc'], scope, env)
                 execute('mixed-gcc', 0)
+        # GCC's -O2 puts main and initializers in .text.startup.
+        run([options.peer, '-std=c++20', '-fno-exceptions', '-fno-rtti', '-fno-asynchronous-unwind-tables', '-O2', '-c',
+             'peer_main.cpp', '-o', 'peer_main.o'], scope, env)
+        run([*ycxx, '-c', 'value.cpp', '-o', 'value.o'], scope, env)
+        run([*ycxx, '-nostdlib', 'value.o', 'peer_main.o', '-o', 'peer-main'], scope, env)
+        execute('peer-main', 0)
         # GCC's linker applies the relocations of ycxx's objects too.
         for program, status in PROGRAMS.items():
             run([options.peer, '-static', f'{program}.o', '-o', f'{program}-gcc'], scope, env)

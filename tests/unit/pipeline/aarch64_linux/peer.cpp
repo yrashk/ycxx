@@ -27,6 +27,15 @@ extern "C" long peer_vsum(int n, __builtin_va_list ap) {
   for (int i = 0; i < n; ++i) total += __builtin_va_arg(ap, long);
   return total;
 }
+float peer_stacked_hfa(double, double, double, double, double, double, double, double, F3 s, F2 t) {
+  return s.x + 10 * s.y + 100 * s.z + 1000 * t.x + 10000 * t.y;
+}
+extern "C" unsigned long peer_long_double_high(__builtin_va_list ap) {
+  long double v = __builtin_va_arg(ap, long double);
+  unsigned long words[2];
+  __builtin_memcpy(words, &v, sizeof words);
+  return words[1];
+}
 int peer_global = 7;
 const char peer_text[] = "peer";
 long peer_table[4] = {10, 20, 30, 40};
@@ -41,6 +50,9 @@ long peer_calls_back() {
   if (ycxx_empty({}, 9) != 9) return 7;
   if (ycxx_sum(4, 1L, 2.5, 3L, 4.5) != 11.0) return 9;
   if (ycxx_sum(12, 1L, 1.0, 1L, 1.0, 1L, 1.0, 1L, 1.0, 1L, 1.0, 1L, 1.0) != 12.0) return 10;
+  if (ycxx_stacked_hfa(0, 0, 0, 0, 0, 0, 0, 0, F3{1, 2, 3}, F2{4, 5}) != 54321.0f) return 11;
+  // 2.5 in binary128: the high word holds the sign, exponent and the significand's top bits.
+  if (ycxx_forward_long_double(1, 2.5L) != 0x4000400000000000ul) return 12;
   if (ycxx_global != 5) return 8;
   ycxx_global = 6;
   return 0;
