@@ -10,11 +10,20 @@ import { WindowManager } from './wm.js';
 
 const root = document.getElementById('playground');
 const overlay = document.getElementById('pg-boot');
+// The boot screen's step. A step that takes more than 2 s shows its seconds, so that a slow
+// connection (the image's first megabytes, say) never looks like a page that stopped.
+let stepText = overlay?.querySelector('.pg-boot-msg')?.innerHTML ?? '', stepAt = performance.now();
 const say = (html, state) => {
   if (!overlay) return;
+  if (html !== stepText) { stepText = html; stepAt = performance.now(); }
   overlay.querySelector('.pg-boot-msg').innerHTML = html;
   if (state) overlay.dataset.state = state;
 };
+const stepClock = setInterval(() => {
+  if (!overlay || overlay.classList.contains('pg-gone') || overlay.dataset.state === 'error') { clearInterval(stepClock); return; }
+  const s = Math.floor((performance.now() - stepAt) / 1000);
+  if (s >= 2) overlay.querySelector('.pg-boot-msg').innerHTML = `${stepText}<span class="pg-boot-sec">${s} s</span>`;
+}, 500);
 const bar = (fraction) => overlay && overlay.style.setProperty('--p', String(Math.max(0, Math.min(1, fraction))));
 // The boot screen's console: the last lines Linux printed, under the step the page names. Its
 // milestones name the step once the kernel runs: the kernel's start, init, the disks, the shell.
@@ -122,7 +131,9 @@ async function boot() {
         else if (total) { bar(0.7 * Math.min(1, p.loaded / total)); say(`Downloading the kernel… ${mb(p.loaded)} of ${mb(total)} MB`); }
         else say(`Downloading the kernel… ${mb(p.loaded)} MB`);
       }
-      else if (p.stage === 'compiled') { marks.compiled ??= performance.now(); bar(0.78); say(`Kernel ready (compiled in ${Math.round(p.ms)} ms)…`); }
+      // Next the machine opens its disks: on a first visit it reads the image's first megabytes,
+      // which the SDK does not report.
+      else if (p.stage === 'compiled') { marks.compiled ??= performance.now(); bar(0.78); say('Opening the disk image…'); }
       else if (p.stage === 'memory') { bar(0.8); say(`Reserving ${p.mib} MiB of memory for the machine…`); }
       else if (p.stage === 'instantiate') { bar(0.82); say('Loading the kernel into the machine…'); }
       else if (p.stage === 'start') { marks.booting ??= performance.now(); bar(0.85); say('Booting Linux…'); }
