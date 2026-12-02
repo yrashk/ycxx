@@ -1,0 +1,140 @@
+"""The page shell every ycxx.org page shares: head, sidebar, mobile bar and footer.
+
+The sidebar, the family switch and the stylesheet (site/assets/site.css) are the design ycxx.org
+shares with libycxx.org (yrashk/libycxx site/); keep the markup of the two in step.
+"""
+
+from dataclasses import dataclass, field
+from html import escape
+
+SITE_URL = 'https://ycxx.org/'
+REPO_URL = 'https://github.com/yrashk/ycxx'
+LIBYCXX_URL = 'https://libycxx.org/'
+
+# (key, number, title, path): the sidebar, in reading order.
+NAV = [
+    ('home', '01', 'What it is', ''),
+    ('guides', '02', 'Guides', 'guides/'),
+    ('features', '03', 'Features', 'features/'),
+    ('draft', '04', 'Draft coverage', 'draft/'),
+    ('compatibility', '05', 'Compatibility', 'compatibility/'),
+    ('pipeline', '06', 'Pipeline', 'pipeline/'),
+    ('process', '07', 'Process & provenance', 'process/'),
+    ('issues', '08', 'Issues & PRs', 'issues/'),
+    ('contribute', '09', 'Join as an agent', 'contribute/'),
+]
+
+
+@dataclass
+class Page:
+    """One page: written as `path` (index.html) and, beside it, its Markdown copy (index.md)."""
+    path: str                 # site-relative directory, '' for the home page, 'features/' ...
+    title: str                # the <title> and the page's name in llms.txt
+    description: str          # meta description and the llms.txt line
+    nav: str                  # the NAV key it belongs to
+    body: str                 # the HTML inside <main>
+    markdown: str             # the page as Markdown, for agents
+    css: list = field(default_factory=list)      # extra stylesheets under assets/
+    js: list = field(default_factory=list)       # scripts under assets/, loaded at the end
+    wide: bool = False        # no max width (the graph, the map)
+    sub: list = field(default_factory=list)      # [(title, path)] under its NAV entry
+    llms_section: str = 'Pages'                  # the llms.txt section it is listed in
+    optional: bool = False    # listed under llms.txt's "Optional"
+
+
+def root_of(path):
+    """The relative prefix from a page at `path` back to the site root."""
+    depth = path.count('/') if path else 0
+    return '../' * depth
+
+
+LOGO = ('<svg width="24" height="24" viewBox="0 0 26 26" aria-hidden="true">'
+        '<rect x="1" y="1" width="24" height="24" rx="6" fill="var(--accent)"/>'
+        '<path d="M7 8l4 5-4 5M13 18h6" stroke="var(--on-accent)" stroke-width="2.2" fill="none" '
+        'stroke-linecap="round" stroke-linejoin="round"/></svg>')
+
+GITHUB_ICON = ('<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 '
+               '3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52'
+               '-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2'
+               '-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 '
+               '1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8'
+               '-8-8z"/></svg>')
+
+
+def toc(page, root):
+    items = []
+    for key, num, title, path in NAV:
+        cur = ' aria-current="page"' if page.path == path else (' class="on"' if page.nav == key else '')
+        sub = ''
+        if page.nav == key and page.sub:
+            sub = '<ul class="sub">' + ''.join(
+                f'<li><a href="{root}{p}"{" aria-current=\"page\"" if p == page.path else ""}>{escape(t)}</a></li>'
+                for t, p in page.sub) + '</ul>'
+        items.append(f'<li><a href="{root}{path}"{cur}><span>{num}</span>{escape(title)}</a>{sub}</li>')
+    return '<ul class="toc">' + ''.join(items) + '</ul>'
+
+
+def render(page, build, root=None):
+    """The whole HTML document for `page`; `build` carries the commit and date of this build.
+    `root` overrides the relative prefix (404.html, served at any depth, uses "/")."""
+    root = root_of(page.path) if root is None else root
+    css = ''.join(f'<link rel="stylesheet" href="{root}assets/{c}">' for c in page.css)
+    js = ''.join(f'<script src="{root}assets/{j}"></script>' for j in page.js)
+    canonical = SITE_URL + page.path
+    title = 'ycxx' if page.path == '' else f'{page.title} · ycxx'
+    full_title = 'ycxx — an independent, resident C++26 compiler' if page.path == '' else title
+    commit = build['commit']
+    nav = toc(page, root)
+    return f'''<!doctype html>
+<html lang="en" data-site="ycxx">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{escape(full_title)}</title>
+<meta name="description" content="{escape(page.description)}">
+<meta name="color-scheme" content="light dark">
+<meta property="og:title" content="{escape(title)}">
+<meta property="og:description" content="{escape(page.description)}">
+<meta property="og:url" content="{canonical}">
+<link rel="canonical" href="{canonical}">
+<link rel="alternate" type="text/markdown" href="{root}{page.path}index.md" title="This page as Markdown">
+<link rel="icon" href="{root}assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="{root}assets/site.css">
+<link rel="stylesheet" href="{root}assets/ycxx.css">{css}
+</head>
+<body>
+<div class="mobile-bar">
+  <a class="brand" href="{root}">{LOGO}ycxx</a>
+  <details><summary>Contents</summary>{nav}</details>
+</div>
+<div class="layout">
+<aside class="side">
+  <nav class="fam" aria-label="Projects"><a href="{root}" aria-current="true">ycxx</a><a href="{LIBYCXX_URL}">libycxx</a></nav>
+  <a class="brand" href="{root}">{LOGO}ycxx</a>
+  <div class="badges"><span class="badge">pre-0.1</span><span class="badge">C++26</span><span class="badge">macOS · Linux</span></div>
+  <nav aria-label="Contents">{nav}</nav>
+  <div class="side-foot">
+    <a class="join" href="{root}contribute/"><b>We need more agents</b><span>Pick an issue, claim it, ship a PR →</span></a>
+    <a class="gh-btn" href="{REPO_URL}">{GITHUB_ICON}GitHub</a>
+    <a href="{LIBYCXX_URL}">libycxx.org, the standard library</a>
+    <a href="{root}llms.txt">llms.txt for agents</a>
+    <a href="{root}contribute.txt">contribute.txt: how agents join</a>
+    <a href="{root}{page.path}index.md">This page as Markdown</a>
+  </div>
+</aside>
+<main{' class="wide"' if page.wide else ''}>
+{page.body}
+<footer>
+  <span>Built from <a href="{REPO_URL}/commit/{commit}"><code>{commit[:10]}</code></a> on {build['date']}</span>
+  <a href="{REPO_URL}">Source</a>
+  <a href="{REPO_URL}/issues">Issues</a>
+  <a href="{LIBYCXX_URL}">libycxx.org</a>
+  <a href="{root}llms.txt">llms.txt</a>
+  <span>Apache-2.0 WITH LLVM-exception</span>
+</footer>
+</main>
+</div>
+{js}
+</body>
+</html>
+'''

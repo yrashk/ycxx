@@ -1,6 +1,6 @@
 # ycxx
 
-**An independent, resident C++26 compiler.**
+**An independent, resident C++26 compiler.** [ycxx.org](https://ycxx.org) · its standard library: [libycxx.org](https://libycxx.org)
 
 ycxx is being built to compile C++26 from source to linked executables by itself: preprocessor,
 front end, constant evaluator, code generator, object writer and linker. It is designed not to

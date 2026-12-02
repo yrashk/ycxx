@@ -1,0 +1,196 @@
+"""ycxx.org/features/: the feature map's browser and a page per feature (#282, #1989).
+
+The data is `tools/feature-map/feature-map json`: the same ranks, usage and coverage as the map
+in the README and the tracking issue.
+"""
+
+import json
+from html import escape
+
+from .layout import Page, REPO_URL
+from .md import inline
+
+STATUSES = ('done', 'partial', 'missing')
+STANDARDS = ('C++98', 'C++11', 'C++14', 'C++17', 'C++20', 'C++23', 'C++26')
+DRAFT_URL = 'https://eel.is/c++draft/'
+
+
+def plain(text):
+    return text.replace('`', '')
+
+
+def fmt_uses(f):
+    if f['uses'] is None:
+        return 'core' if f['core'] else 'not measured'
+    return f'{f["uses"]:,}'
+
+
+def issue_link(n, issues, root=None):
+    node = issues.get(n) if issues else None
+    state = f' <span class="ist {node["status"]}">{escape(node["status"])}</span>' if node else ''
+    title = f' {escape(node["title"])}' if node else ''
+    return f'<a href="{REPO_URL}/issues/{n}">#{n}</a>{title}{state}'
+
+
+def map_data(fm):
+    """The compact data the treemap draws (inlined in the pages that show it)."""
+    return [{'id': f['id'], 'n': plain(f['name']), 's': f['status'], 'v': round(f['impact'], 4), 'r': f['rank']}
+            for f in fm['features']]
+
+
+def map_figure(fm, root, height, caption=True):
+    data = json.dumps(map_data(fm), separators=(',', ':')).replace('</', '<\\/')
+    counts = {s: sum(f['status'] == s for f in fm['features']) for s in STATUSES}
+    cap = (f'<div class="tm-cap"><span>C++26 feature map · {len(fm["features"])} features · area ∝ usage in real code · '
+           f'click a tile</span><span class="tm-key"><i class="k-done"></i>done {counts["done"]} <i class="k-partial"></i>partial '
+           f'{counts["partial"]} <i class="k-missing"></i>missing {counts["missing"]}</span></div>') if caption else ''
+    return (f'<figure class="tm-fig">{cap}<div class="tm" style="height:{height}px" data-root="{root}" '
+            f'role="img" aria-label="Treemap of the {len(fm["features"])} features, sized by usage and colored by status">'
+            f'<script type="application/json">{data}</script></div></figure>')
+
+
+def rows(fm, groups, root):
+    out = []
+    for f in fm['features']:
+        text = ' '.join([f['id'], plain(f['name']), f['note'], f['ftm'], *f['clauses'], *map(str, f['issues'])]).lower()
+        cl = ''.join(f'<a href="{DRAFT_URL}{escape(c)}">[{escape(c)}]</a>' for c in f['clauses'][:4])
+        more = f'<span>+{len(f["clauses"]) - 4}</span>' if len(f['clauses']) > 4 else ''
+        iss = ''.join(f'<a href="{REPO_URL}/issues/{n}">#{n}</a>' for n in f['issues'][:4])
+        ftm = f'<span>{escape(f["ftm"])}</span>' if f['ftm'] else ''
+        note = f'<div class="note">{inline(f["note"])}</div>' if f['note'] else ''
+        width = 100 if f['uses'] is None else max(2, round(100 * f['impact'] / fm['max_impact']))
+        out.append(
+            f'<div class="fr" id="f-{f["id"]}" data-status="{f["status"]}" data-std="{f["std"]}" data-group="{f["group"]}" '
+            f'data-rank="{f["rank"]}" data-uses="{-1 if f["uses"] is None else f["uses"]}" data-cov="{f["coverage"]:.3f}" '
+            f'data-name="{escape(plain(f["name"]).lower())}" data-text="{escape(text)}">'
+            f'<span class="rk">#{f["rank"]}</span><span class="pill {f["status"]}">{f["status"]}</span>'
+            f'<div class="fx"><a class="nm" href="{root}features/{f["id"]}/">{inline(f["name"])}</a>'
+            f'<div class="meta">{cl}{more}{ftm}{iss}</div>{note}</div>'
+            f'<span class="std">{f["std"]}</span>'
+            f'<span class="use">{fmt_uses(f)}<i style="width:{width}%"></i></span></div>')
+    return '\n'.join(out)
+
+
+def index(fm, root):
+    groups = {g['id']: g['name'] for g in fm['groups']}
+    counts = {s: sum(f['status'] == s for f in fm['features']) for s in STATUSES}
+    gcount = {}
+    for f in fm['features']:
+        gcount[f['group']] = gcount.get(f['group'], 0) + 1
+    cov = fm['coverage']
+    status_chips = ''.join(
+        f'<button type="button" class="chip" data-f="status" data-v="{s}" aria-pressed="false"><i class="k-{s}"></i>{s}<em>{counts[s]}</em></button>'
+        for s in STATUSES)
+    std_chips = ''.join(f'<button type="button" class="chip" data-f="std" data-v="{s}" aria-pressed="false">{s[3:]}</button>' for s in STANDARDS)
+    group_opts = ''.join(f'<option value="{k}">{escape(v)} ({gcount.get(k, 0)})</option>' for k, v in groups.items())
+    n = len(fm['features'])
+    return f'''<div class="label">Features</div>
+<h1>Every C++ language feature, and how far ycxx has come</h1>
+<p class="lede">{n} features of the pinned C++26 draft at the grain a user names them, ranked older and more used
+first, with their status on <code>main</code>: {counts["done"]} done, {counts["partial"]} partial, {counts["missing"]} missing.
+Weighted by how much real code uses each feature, ycxx covers {cov["weighted"]:.0%} (between {cov["low"]:.0%} and
+{cov["high"]:.0%}, depending on the partial rows the draft examples cannot measure).</p>
+{map_figure(fm, root, 300)}
+<div class="fb" id="fb">
+  <aside class="fb-filters">
+    <div><label for="fq" class="h">Search</label><input type="search" id="fq" placeholder="lambda, constexpr, [temp.deduct], #165"></div>
+    <div><span class="h">Status</span><div class="chips">{status_chips}</div></div>
+    <div><span class="h">First standard</span><div class="chips">{std_chips}</div></div>
+    <div><label for="fg" class="h">Chapter</label><select id="fg"><option value="">All chapters ({n})</option>{group_opts}</select></div>
+    <div><label for="fs" class="h">Order</label><select id="fs"><option value="rank">Priority rank</option><option value="uses">Uses in real code</option><option value="cov">Coverage, lowest first</option><option value="name">Name</option></select></div>
+  </aside>
+  <div class="fb-list">
+    <div class="fb-sum" id="fsum" aria-live="polite">{n} features</div>
+    <div class="fr fr-head" aria-hidden="true"><span>rank</span><span>status</span><span>feature · clauses · issues</span><span>since</span><span>uses</span></div>
+    <div id="frows">
+{rows(fm, groups, root)}
+    </div>
+  </div>
+</div>
+<section>
+<div class="sec-head"><span class="no">How to read it</span></div>
+<ul class="compact">
+<li><b>Rank</b>: older and more used first, <code>score = usage + age</code>; the work list follows it (DECISIONS §6.9).</li>
+<li><b>Uses</b>: matches of the feature's detector over {fm["corpus_lines"]:,} lines of {len(fm["corpus"])} projects (libycxx, ycxx and the real-world projects libycxx tests against). <i>core</i>: every program uses it.</li>
+<li><b>Status</b>: judged from a probe program CI compiles and runs, the own tests, the draft examples and the open issues. <i>partial</i> means the common case works.</li>
+<li>The data is <a href="{REPO_URL}/blob/main/tools/feature-map/features.toml"><code>tools/feature-map/features.toml</code></a>; a PR that advances a feature changes its row. Raw: <a href="{root}data/features.json">data/features.json</a>.</li>
+</ul>
+</section>'''
+
+
+def index_md(fm):
+    lines = ['# ycxx features', '',
+             f'Every C++ language feature of the pinned C++26 draft ({fm["draft"][:12]}), ranked older and more used first, '
+             'with its status on main. Status: done, partial (the common case works) or missing. '
+             f'Impact-weighted coverage: {fm["coverage"]["weighted"]:.0%}. Raw data: https://ycxx.org/data/features.json', '',
+             '| Rank | Feature | Status | Since | Uses | Clauses | Issues |', '|---:|---|---|---|---:|---|---|']
+    for f in fm['features']:
+        lines.append(f'| {f["rank"]} | [{f["name"].replace("|", "\\|")}](https://ycxx.org/features/{f["id"]}/index.md) | {f["status"]} | {f["std"]} | '
+                     f'{fmt_uses(f)} | {", ".join(f["clauses"])} | {" ".join(f"#{n}" for n in f["issues"])} |')
+    return '\n'.join(lines) + '\n'
+
+
+def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
+    clauses = fm['clause_examples']
+    cl = ''.join(
+        f'<li><a href="{DRAFT_URL}{escape(c)}">[{escape(c)}]</a>'
+        + (f' <span class="muted">{clauses[c][0]} of {clauses[c][1]} draft examples pass</span>' if clauses.get(c, (0, 0))[1] else '')
+        + f' <a class="muted" href="{root}draft/#c-{escape(c)}">coverage</a></li>' for c in f['clauses'])
+    iss = ''.join(f'<li>{issue_link(n, issues)}</li>' for n in f['issues']) or '<li class="muted">none</li>'
+    ok, total = f['examples']
+    ex = f'{ok} of {total} pass' if total else 'none in the clauses only this feature cites'
+    uses = (f'{f["uses"]:,} matches in {f["projects"]} of {len(fm["corpus"])} projects' if f['uses'] is not None
+            else ('every program uses it' if f['core'] else 'not measured (no reliable detector)'))
+    line = toml_lines.get(f['id'])
+    edit = f'{REPO_URL}/blob/main/tools/feature-map/features.toml' + (f'#L{line}' if line else '')
+    probe = (f'<figure class="code"><figcaption>Probe: a whole program that returns 0 when the feature works. '
+             f'CI compiles and runs it with ycxx on every push.</figcaption><pre><code>{escape(f["probe"].strip())}</code></pre></figure>'
+             if f['probe'] else '<p class="note">No probe program yet.</p>')
+    pn = ''.join([
+        f'<a href="{root}features/{prev_["id"]}/">← #{prev_["rank"]} {inline(prev_["name"])}</a>' if prev_ else '<span></span>',
+        f'<a href="{root}features/{next_["id"]}/">#{next_["rank"]} {inline(next_["name"])} →</a>' if next_ else '<span></span>'])
+    body = f'''<div class="label"><a href="{root}features/">Features</a> · {escape(groups[f["group"]])}</div>
+<h1>{inline(f["name"])}</h1>
+<p class="lede"><span class="pill {f["status"]}">{f["status"]}</span> &nbsp;Priority rank #{f["rank"]} of {len(fm["features"])} · since {f["std"]}</p>
+{f'<p>{inline(f["note"])}</p>' if f['note'] else ''}
+<dl class="facts">
+  <div><dt>Status on main</dt><dd><span class="pill {f["status"]}">{f["status"]}</span></dd></div>
+  <div><dt>Clauses</dt><dd><ul class="plain">{cl}</ul></dd></div>
+  <div><dt>Draft examples</dt><dd>{ex}</dd></div>
+  <div><dt>Used</dt><dd>{uses}</dd></div>
+  <div><dt>Feature-test macro</dt><dd>{f'<code>{escape(f["ftm"])}</code>' if f['ftm'] else '<span class="muted">none</span>'}</dd></div>
+  <div><dt>Issues</dt><dd><ul class="plain">{iss}</ul></dd></div>
+</dl>
+{probe}
+<p class="note"><a href="{edit}">Edit this row</a> in <code>tools/feature-map/features.toml</code> · <a href="index.md">as Markdown</a></p>
+<nav class="pn" aria-label="By rank">{pn}</nav>'''
+    md = '\n'.join([
+        f'# {f["name"]}', '',
+        f'- Status on main: {f["status"]}', f'- Priority rank: {f["rank"]} of {len(fm["features"])}',
+        f'- Chapter: {groups[f["group"]]}', f'- Since: {f["std"]}',
+        f'- Clauses: {", ".join(f"[{c}]({DRAFT_URL}{c})" for c in f["clauses"])}',
+        f'- Draft examples: {ex}', f'- Used: {uses}',
+        f'- Feature-test macro: {f["ftm"] or "none"}',
+        f'- Issues: {", ".join(f"[#{n}]({REPO_URL}/issues/{n})" + (" " + issues[n]["title"] + " (" + issues[n]["status"] + ")" if issues and n in issues else "") for n in f["issues"]) or "none"}',
+        *(['', f'Note: {f["note"]}'] if f['note'] else []),
+        *(['', '## Probe', '', '```cpp', f['probe'].strip(), '```'] if f['probe'] else []), ''])
+    return Page(path=f'features/{f["id"]}/', title=plain(f['name']), description=f'{plain(f["name"])}: {f["status"]} in ycxx on main.',
+                nav='features', body=body, markdown=md, llms_section='Features', optional=True)
+
+
+def pages(fm, issues, toml_text, root_index='../'):
+    fm = dict(fm)
+    fm['max_impact'] = max(f['impact'] for f in fm['features'])
+    fm['clause_examples'] = {c['clause']: c['examples'] for c in fm['clauses']}
+    groups = {g['id']: g['name'] for g in fm['groups']}
+    toml_lines = {}
+    for i, line in enumerate(toml_text.splitlines(), 1):
+        if line.startswith("id = '") or line.startswith('id = "'):
+            toml_lines[line.split("'")[1] if "'" in line else line.split('"')[1]] = i
+    out = [Page(path='features/', title='Features', description='Every C++26 language feature, ranked, with its status in ycxx.',
+                nav='features', body=index(fm, root_index), markdown=index_md(fm), js=['map.js', 'features.js'])]
+    feats = fm['features']
+    for i, f in enumerate(feats):
+        out.append(feature_page(f, fm, groups, issues, '../../', toml_lines,
+                                feats[i - 1] if i else None, feats[i + 1] if i + 1 < len(feats) else None))
+    return out

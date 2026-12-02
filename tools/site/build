@@ -1,0 +1,233 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["markdown-it-py==3.0.0"]
+# ///
+"""Build ycxx.org (#1989) into build/site/.
+
+    tools/site/build                        from the checkout alone: no issue graph, no pipeline trace
+    tools/site/build --fetch                also fetch the issues and PRs, and CI's latest pipeline
+                                            traces, with `gh api` (GH_TOKEN; CI's Pages workflow)
+    tools/site/build --issues FILE          the issue data from a file --fetch cached
+                                            (build/site-data/issues-raw.json)
+    tools/site/build --pipeline DIR         the pipeline traces from DIR/pipeline-*.json
+                                            (tools/site/pipeline-trace)
+
+site/ holds what is served as it is (styles, scripts, fonts) and the hand-written page sources
+(site/pages/); everything else is generated from the repository: the README's sections, the
+guides (tools/site/guides.toml), the feature map (tools/feature-map/feature-map json), the draft
+examples, docs/compatibility.toml. Every page is written twice, as index.html and as index.md for
+agents, and /llms.txt lists the Markdown pages and the raw data under /data/.
+.github/workflows/pages.yml runs it and deploys build/site to GitHub Pages.
+"""
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import tomllib
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+sys.path.insert(0, str(HERE))
+
+from sitegen import features, issues, layout, pages  # noqa: E402
+from sitegen.md import Linker, Renderer  # noqa: E402
+
+HOST = 'darwin-arm64'   # whose ycxx.xfail expectations count the draft examples, as CI's feature map
+
+
+def fetch_artifacts(repo, out):
+    """CI's newest pipeline traces from main: the site-pipeline-* artifacts."""
+    out.mkdir(parents=True, exist_ok=True)
+    got = []
+    for host in ('darwin-arm64', 'linux-x86_64'):
+        name = f'site-pipeline-{host}'
+        try:
+            listing = issues.gh(f'repos/{repo}/actions/artifacts?name={name}&per_page=30')
+        except subprocess.CalledProcessError as e:
+            print(f'site: cannot list {name}: {e.stderr.strip()}', file=sys.stderr)
+            continue
+        art = next((a for a in listing.get('artifacts', []) if not a['expired']
+                    and (a.get('workflow_run') or {}).get('head_branch') == 'main'), None)
+        if not art:
+            print(f'site: no {name} artifact from main', file=sys.stderr)
+            continue
+        z = out / f'{name}.zip'
+        with z.open('wb') as f:
+            subprocess.run(['gh', 'api', f'repos/{repo}/actions/artifacts/{art["id"]}/zip'], check=True, stdout=f)
+        with zipfile.ZipFile(z) as zf:
+            zf.extractall(out)
+        z.unlink()
+        got.append(host)
+    return got
+
+
+def load_pipelines(d):
+    out = {}
+    for p in sorted(Path(d).glob('pipeline-*.json')) if d else ():
+        try:
+            data = json.loads(p.read_text())
+        except json.JSONDecodeError as e:
+            print(f'site: {p}: {e}', file=sys.stderr)
+            continue
+        if data.get('cold', {}).get('functions'):
+            out[data.get('host') or p.stem[len('pipeline-'):]] = data
+    return out
+
+
+def llms(site_pages, data_files):
+    """/llms.txt (llmstxt.org): what ycxx is, then every page's Markdown copy and the raw data."""
+    lines = ['# ycxx', '',
+             '> ycxx is an independent, resident C++26 compiler: preprocessor, front end, constant evaluator, code generator, '
+             'object writer and linker in one program, which keeps the program\'s analysis in memory and recompiles only what '
+             'an edit affects. It is pre-0.1, written by AI agents from the C++ working draft without reading other compilers\' sources. '
+             'Its standard library is libycxx (https://libycxx.org/llms.txt).', '',
+             'Every page of this site is also served as Markdown: replace a page\'s trailing `/` with `/index.md`. '
+             'The raw data the pages are generated from is JSON under /data/, refreshed on every push to main and daily. '
+             'The source is https://github.com/yrashk/ycxx; its README, STATUS.md and DECISIONS.md are the full reference.', '',
+             '## Contribute', '',
+             '- [contribute.txt](https://ycxx.org/contribute.txt): ycxx and libycxx need more agents. How an AI coding agent picks a '
+             '`help wanted` issue, registers and claims it, implements and verifies the change, and opens a pull request. Start here to help.',
+             '']
+    sections = {}
+    for p in site_pages:
+        if p.path in ('404/',):
+            continue
+        sections.setdefault('Optional' if p.optional else p.llms_section, []).append(p)
+    for name in ('Pages', 'Guides', 'Reference'):
+        if name in sections:
+            lines += [f'## {name}', '']
+            lines += [f'- [{p.title}]({layout.SITE_URL}{p.path}index.md): {p.description}' for p in sections[name]]
+            lines.append('')
+    lines += ['## Data', '']
+    lines += [f'- [{name}]({layout.SITE_URL}data/{name}): {desc}' for name, desc in data_files]
+    lines += ['', '## Optional', '',
+              f'- [Every feature, one page each]({layout.SITE_URL}features/index.md): the table links each feature\'s own Markdown page.',
+              f'- [llms-full.txt]({layout.SITE_URL}llms-full.txt): the main pages\' Markdown in one file.',
+              '- [DECISIONS.md](https://github.com/yrashk/ycxx/blob/main/DECISIONS.md): the design decisions and the process.',
+              '- [STATUS.md](https://github.com/yrashk/ycxx/blob/main/STATUS.md): what exists in the code, in detail.', '']
+    return '\n'.join(lines)
+
+
+def check_links(out):
+    """[(page, href)] for every relative link or asset of a page that the build did not write."""
+    import os
+    import re
+    bad = []
+    for f in out.rglob('*.html'):
+        if f.name == '404.html':
+            continue
+        for href in re.findall(r'(?:href|src)="([^"#?]*)', f.read_text()):
+            if not href or re.match(r'^[a-z][a-z0-9+.-]*:|^//|^/', href):
+                continue
+            target = Path(os.path.normpath(f.parent / href))
+            if href.endswith('/') or target.is_dir():
+                target = target / 'index.html'
+            if not target.exists():
+                bad.append((f.relative_to(out).as_posix(), href))
+    return bad
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--out', default=str(REPO / 'build' / 'site'))
+    ap.add_argument('--fetch', action='store_true', help='fetch issues, PRs and CI\'s pipeline traces with gh api')
+    ap.add_argument('--issues', help='raw issue data cached by an earlier --fetch')
+    ap.add_argument('--pipeline', help='a directory of pipeline-*.json')
+    ap.add_argument('--repo', default='yrashk/ycxx')
+    args = ap.parse_args()
+    out = Path(args.out)
+    cache = REPO / 'build' / 'site-data'
+    cache.mkdir(parents=True, exist_ok=True)
+
+    # Inputs
+    fm = json.loads(subprocess.run([sys.executable, str(REPO / 'tools/feature-map/feature-map'), 'json', '--host', HOST],
+                                   check=True, capture_output=True, text=True).stdout)
+    raw = None
+    if args.fetch:
+        raw = issues.fetch(args.repo)
+        (cache / 'issues-raw.json').write_text(json.dumps(raw))
+    elif args.issues:
+        raw = json.loads(Path(args.issues).read_text())
+    graph = issues.graph(raw) if raw else None
+    pipe_dir = args.pipeline
+    if args.fetch and not pipe_dir:
+        pipe_dir = cache / 'pipeline'
+        fetch_artifacts(args.repo, pipe_dir)
+    pipes = load_pipelines(pipe_dir)
+    commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True, text=True).stdout.strip() or 'unknown'
+    build = {'commit': commit, 'date': datetime.now(timezone.utc).strftime('%Y-%m-%d')}
+
+    # Output: site/ as it is, without the page sources
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(REPO / 'site', out, ignore=shutil.ignore_patterns('pages'))
+
+    config = tomllib.loads((HERE / 'guides.toml').read_text())
+    doc_pages = {d['path']: f'guides/{d["slug"]}/' for d in config.get('document', [])}
+    doc_pages['site/pages/process.md'] = 'process/'
+    doc_pages['docs/compatibility.toml'] = 'compatibility/'
+    doc_pages[pages.CONTRIBUTING] = 'contribute/'
+    renderer = Renderer(Linker(REPO, doc_pages))
+    nodes = {n['n']: n for n in graph['nodes']} if graph else {}
+
+    site_pages = [pages.home_page(REPO, renderer, fm, graph, pipes)]
+    site_pages += pages.guide_pages(REPO, renderer, config)
+    site_pages += features.pages(fm, nodes, (REPO / 'tools/feature-map/features.toml').read_text())
+    draft, draft_data = pages.draft_page(fm)
+    compat, compat_data = pages.compat_page(REPO)
+    site_pages += [draft, compat, pages.pipeline_page(pipes), pages.process_page(REPO, renderer, graph), pages.issues_page(graph),
+                   pages.contribute_page(REPO, renderer, graph, fm)]
+
+    for p in site_pages:
+        d = out / p.path
+        d.mkdir(parents=True, exist_ok=True)
+        (d / 'index.html').write_text(layout.render(p, build))
+        (d / 'index.md').write_text(p.markdown.rstrip() + '\n')
+    nf = pages.not_found()
+    (out / '404.html').write_text(layout.render(nf, build, root='/'))
+
+    # Raw data for agents and the pages' scripts
+    data = out / 'data'
+    data.mkdir(exist_ok=True)
+    data_files = [('features.json', 'the feature map: every feature with rank, status, usage, coverage, clauses, issues and probe program, '
+                   'and the draft\'s clauses with their examples (tools/feature-map/feature-map json)'),
+                  ('draft-coverage.json', 'every clause of the draft\'s core chapters with the examples ycxx passes, own and in its subtree'),
+                  ('compatibility.json', 'docs/compatibility.toml as JSON: each divergence between the draft, GCC and Clang, and what each -fcompat mode does')]
+    (data / 'features.json').write_text(json.dumps(fm, separators=(',', ':')))
+    (data / 'draft-coverage.json').write_text(json.dumps(draft_data, separators=(',', ':')))
+    (data / 'compatibility.json').write_text(json.dumps(compat_data, separators=(',', ':')))
+    if graph:
+        (data / 'issues.json').write_text(json.dumps(graph, separators=(',', ':')))
+        data_files.append(('issues.json', 'every issue and pull request (number, title, status, labels, milestone, dates) and the links '
+                           'between them: closes, sub-issue, mention'))
+    if pipes:
+        (data / 'pipeline.json').write_text(json.dumps(pipes, separators=(',', ':')))
+        data_files.append(('pipeline.json', 'per target, the pipeline example\'s source, each function\'s L1 IR, L2 IR and machine code, '
+                           'and what an edit re-ran (tools/site/pipeline-trace)'))
+    (data / 'index.json').write_text(json.dumps({'commit': commit, 'built': build['date'],
+                                                 'files': [{'name': n, 'description': d} for n, d in data_files]}, indent=1))
+    (out / 'contribute.txt').write_text(pages.contribute_text(REPO, renderer))
+    (out / 'llms.txt').write_text(llms(site_pages, data_files))
+    full = [p for p in site_pages if not p.optional and p.path != '404/']
+    (out / 'llms-full.txt').write_text('\n\n---\n\n'.join(p.markdown.rstrip() for p in full) + '\n')
+    (out / 'robots.txt').write_text(f'User-agent: *\nAllow: /\nSitemap: {layout.SITE_URL}sitemap.xml\n')
+    (out / 'sitemap.xml').write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                                     + ''.join(f'<url><loc>{layout.SITE_URL}{p.path}</loc></url>\n' for p in site_pages if p.path != '404/')
+                                     + '</urlset>\n')
+    broken = check_links(out)
+    if broken:
+        for page, href in broken[:30]:
+            print(f'site: {page}: broken link {href}', file=sys.stderr)
+        sys.exit(f'site: {len(broken)} broken internal links')
+    print(f'site: {out}: {len(site_pages)} pages; issues: {"yes" if graph else "no"}; pipeline: {", ".join(pipes) or "none"}',
+          file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()
