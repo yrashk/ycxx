@@ -55,9 +55,10 @@ What is true of the code today. Work in progress and its owners are tracked in
 - Code generation is the arm64 Mach-O back end with `aarch64::aapcs64_linux`: stack arguments in
   8-byte slots, variable arguments placed as named ones, a 4 KiB probe step; x18 stays unused.
   `lower` adds C.8's even register pair for 16-byte-aligned arguments (`__int128`), 8-byte slots
-  in its stack bookkeeping, and passes an empty one-byte class in a register as GCC does
+  in its stack bookkeeping, float HFAs on the stack two members to a slot (their memory image),
+  and passes an empty one-byte class in a register as GCC does
   (`LowerConfig::aapcs64_even_registers`, `eight_byte_stack_slots`, `passes_empty_argument`).
-- Variadic definitions: the selector saves x0-x7 and the low 8 bytes of v0-v7 in a register save
+- Variadic definitions: the selector saves x0-x7 and q0-q7 whole in a register save
   area and `va_start` fills AAPCS64's `va_list` record; `lower` reads it branch-free
   (`LowerConfig::aapcs64_va_list`). A `va_list` passes to and from GCC's code.
 - `aarch64::assemble` writes ELF-flavoured objects for the target: `.init_array`, ELF symbol
@@ -66,11 +67,12 @@ What is true of the code today. Work in progress and its owners are tracked in
 - The ELF writer and reader handle `EM_AARCH64`: ABS64, ABS32, PREL32, PREL64,
   ADR_PREL_PG_HI21, ADD and LDST{8,16,32,64,128}_ABS_LO12_NC (chosen by the instruction under
   `pageoff12`), CALL26 and JUMP26 (by B or BL), ADR_GOT_PAGE and LD64_GOT_LO12_NC. The reader
-  accepts GCC's `.rodata.str*`/`.rodata.cst*`, `.data.rel.local` and section symbols of the dropped
+  accepts GCC's `.rodata.str*`/`.rodata.cst*`, `.data.rel.local`, ungrouped `.text.*` (`-O2`'s
+  `.text.startup`) and section symbols of the dropped
   `.note.GNU-stack` and `.comment`; `ycxx archive` requires members of one machine.
-- The static ELF linker applies those relocations (GOT slots filled at link time), writes
-  `EM_AARCH64`, and aligns load segments to 64 KiB pages by address bias, file offsets staying
-  4 KiB-aligned. Dynamic and shared AArch64 links are refused. The pipeline's AArch64 `_start`
+- The static ELF linker applies those relocations (GOT slots filled at link time; a GOT
+  relocation's nonzero addend is refused), writes `EM_AARCH64`, and aligns load segments to 64 KiB
+  pages by an address bias per segment, given to each input section, file offsets staying 4 KiB-aligned. Dynamic and shared AArch64 links are refused. The pipeline's AArch64 `_start`
   runs `.init_array`, calls `main(argc, argv)` and exits with `svc #0`, x8 = 93.
 - The driver takes `-c` and `-nostdlib` links for the target and reads disk objects and archives
   as ELF; a link without `-nostdlib` and `-fcheck-policies` are refused for it.
