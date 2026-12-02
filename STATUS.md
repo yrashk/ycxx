@@ -1023,8 +1023,10 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   while other objects end. #1932 tracks modeling these. Frames without pads get unwind
   information only through the certificate above (#1931), and arm64 Darwin adopts the IR in
   #1930. `unit.linux_local_unwind` checks nested scopes, temporaries, indirect and member calls,
-  inline functions, loops, range-for and structured bindings against the peer compiler's own
-  build. [#1929](https://github.com/yrashk/ycxx/issues/1929)
+  inline functions, loops, range-for, structured bindings and class initializer selections
+  (`T x = c ? f() : g();`) against the peer compiler's own build. A call still refused is
+  diagnosed at the call, not at the function. [#1929](https://github.com/yrashk/ycxx/issues/1929) ·
+  [#1938](https://github.com/yrashk/ycxx/issues/1938)
 - A host-linked ordinary void function can destroy one initialized aggregate local with a
   nonthrowing destructor when its subsequent direct external `void()` call throws. The normal
   continuation destroys it once as well. The cleanup-only landing pad resumes the original

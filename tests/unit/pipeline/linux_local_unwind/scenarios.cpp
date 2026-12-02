@@ -105,3 +105,20 @@ extern "C" void bindings(int* log) {
     auto [first, second] = Two{{log, 2}, 22};
     raise_at(second);
 }
+
+// With a local of its own, as Thrower::poke.
+Logged named(int* log, int id, int at) {
+    Logged inner{log, 5};
+    raise_at(at);
+    return Logged{log, id};
+}
+
+// The shape of num_put<char>::do_put(..., bool) (#1938): an earlier return, then a class
+// initializer selection whose arms return by value, one through a temporary of its own.
+extern "C" void selection(int* log, int pick) {
+    Logged outer{log, 1};
+    if (pick == 0)
+        return;
+    const Logged chosen = pick > 0 ? named(log, 2, Logged{log, 3}.id + 20) : named(log, 4, 24);
+    raise_at(25);
+}

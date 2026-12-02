@@ -10,6 +10,7 @@ extern "C" void through_inline(int*);
 extern "C" void loop(int*);
 extern "C" void range_for(int*);
 extern "C" void bindings(int*);
+extern "C" void selection(int*, int);
 
 namespace {
 struct Failure final {
@@ -70,6 +71,9 @@ constexpr Case inline_cases[] = {{-1, 12}, {9, 12}};
 constexpr Case loop_cases[] = {{-1, 2221}, {10, 21}, {11, 221}, {12, 2221}};
 constexpr Case range_cases[] = {{-1, 71}, {20, 71}, {21, 71}};
 constexpr Case binding_cases[] = {{-1, 2}, {22, 2}};
+constexpr Case returned_cases[] = {{-1, 1}};
+constexpr Case then_cases[] = {{-1, 5321}, {23, 531}, {25, 5321}};
+constexpr Case else_cases[] = {{-1, 541}, {24, 51}, {25, 541}};
 }
 
 int main() {
@@ -84,5 +88,8 @@ int main() {
     if (int failed = check(80, loop_cases, loop)) return failed;
     if (int failed = check(90, range_cases, range_for)) return failed;
     if (int failed = check(100, binding_cases, bindings)) return failed;
+    if (int failed = check(110, returned_cases, [](int* log) { selection(log, 0); })) return failed;
+    if (int failed = check(120, then_cases, [](int* log) { selection(log, 1); })) return failed;
+    if (int failed = check(130, else_cases, [](int* log) { selection(log, -1); })) return failed;
     return 0;
 }

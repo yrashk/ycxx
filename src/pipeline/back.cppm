@@ -1580,7 +1580,8 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   }
   auto f = irgen::function_ir(*universe().in, input, facts);
   if (!f) {
-    auto error = co_await located_error(cx, k.tu, ast::Loc{d.item, d.body_offset}, std::move(f.error()));
+    auto error = co_await located_error(cx, k.tu, ast::Loc{d.item, f.error().at.value_or(d.body_offset)},
+                                        std::move(f.error().message));
     co_return Generated{std::nullopt, std::move(error)};
   }
   co_return Generated{std::move(*f), std::nullopt};
