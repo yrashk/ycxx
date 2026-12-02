@@ -73,6 +73,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   binary128 against the constant evaluator and against GCC both ways, a hosted GCC peer) runs
   natively on arm64 Linux, or under qemu with `YCXX_AARCH64_LINUX_SYSROOT`. The playground's
   samples build and run with ycxx (`check-samples` in CI's `playground-ycxx`).
+- `-fcheck-policies` checks syntax, objects and links for the target. Its body queries carry the
+  unit's `obj::target` and read that target's semantic world (`source_target`); a bool once sent
+  every non-x86-64 body to the Darwin world. `unit.policies_ownership_aarch64_linux` and the
+  AArch64 Linux cases of `unit.policies_effects` and `unit.policies_grades` cover it on every host.
 - As on x86-64 Linux: no `try`/`catch` across functions (#89) and no namespace-scope destructors
   (#400).
 
@@ -103,9 +107,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   pages by an address bias per segment, given to each input section, file offsets staying 4 KiB-aligned. Dynamic and shared AArch64 links are refused. The pipeline's AArch64 `_start`
   runs `.init_array`, calls `main(argc, argv)` and exits with `svc #0`, x8 = 93.
 - The driver takes `-c` and `-nostdlib` links for the target and reads disk objects and archives
-  as ELF; a link without `-nostdlib` and `-fcheck-policies` are refused for it.
-- Not yet: `.eh_frame` and exceptions, explicitly aligned classes by value (as on Darwin), the outline atomics GCC uses by default
-  (ycxx emits FEAT_LSE instructions), and `-fcheck-policies`.
+  as ELF.
+- Not yet: `.eh_frame` and exceptions, explicitly aligned classes by value (as on Darwin), and the outline atomics GCC uses by default
+  (ycxx emits FEAT_LSE instructions).
 - Tests: `unit.elf_aarch64` and `unit.elf_aarch64_link` (relocation types and patched fields),
   and `unit.aarch64_linux`, which builds and runs `tests/unit/pipeline/aarch64_linux/` natively on
   arm64 Linux or under `qemu-aarch64`, and with a GCC for the target links mixed objects both ways.

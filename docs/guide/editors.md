@@ -15,7 +15,8 @@ file is checked with the flags of its last build, or else with its line in the p
 
 ## Check YCXX Policies
 
-Opt in with `-fcheck-policies` in a syntax check or a build. YCXX:
+Opt in with `-fcheck-policies` in a syntax check or a build, for any target: arm64 macOS, x86-64
+Linux or AArch64 Linux. YCXX:
 
 - checks registered resource policies across branches and loops
 - ends shared borrows after their last reachable use
