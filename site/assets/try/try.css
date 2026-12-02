@@ -258,6 +258,8 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
 .pg-frame{margin:20px 0 8px}
 .pg-under{display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; font-size:13.5px; color:var(--muted)}
 .pg-under kbd{display:inline-block; padding:1px 5px; border-radius:4px; border:1px solid var(--rule); border-bottom-width:2px; font:11.5px/1.3 var(--mono); color:var(--fg); background:var(--bg)}
+.pg-timing{font:12px/1.4 var(--mono); color:var(--muted)}
+.pg-timing[hidden]{display:none}
 .pg-reset{border:1px solid var(--rule); background:var(--bg); color:var(--muted); border-radius:7px; padding:5px 10px; font:500 13px/1 var(--sans); cursor:pointer}
 .pg-reset:hover{color:var(--missing); border-color:color-mix(in srgb,var(--missing) 50%,var(--rule))}
 .steps-list{list-style:none; margin:16px 0 0; padding:0; display:grid; gap:14px}

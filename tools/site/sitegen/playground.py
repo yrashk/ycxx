@@ -83,7 +83,9 @@ def assets(repo, cache, out, image=None):
     built (ycxx.erofs and image.json), or None. Returns what the page needs to know."""
     cfg = load(repo)
     version = unkernel_sdk(cfg['unkernel'], cache, out / 'try' / 'unkernel')
-    info = {'unkernel': version, 'preview': image is None}
+    # Its decoded size: Pages serves it gzipped, without a length the SDK can report progress against.
+    kernel = out / 'try' / 'unkernel' / 'unkernel.wasm'
+    info = {'unkernel': version, 'preview': image is None, 'kernel_bytes': kernel.stat().st_size if kernel.is_file() else 0}
     if image is not None:
         dest = out / 'try' / 'image'
         dest.mkdir(parents=True, exist_ok=True)
@@ -170,7 +172,7 @@ def try_page(repo, info):
 WebAssembly, with ycxx, GCC 16, vim, emacs and tmux on it. Nothing is installed and nothing leaves your browser; the files you
 change are kept here for your next visit.</p>
 {notice}
-<div id="playground" class="pg-frame" data-unkernel="unkernel/web.mjs" data-distro="{escape(info["image"])}" data-memory="1024">
+<div id="playground" class="pg-frame" data-unkernel="unkernel/web.mjs" data-distro="{escape(info["image"])}" data-memory="1024" data-kernel-bytes="{info.get("kernel_bytes", 0)}">
   <div class="pg-root"></div>
   <div id="pg-boot" class="pg-boot"><div class="pg-boot-card"><img class="pg-boot-logo" src="../assets/logo.svg" alt="">
   <div class="pg-boot-bar"></div><div class="pg-boot-msg">Starting…</div>
@@ -179,6 +181,7 @@ change are kept here for your next visit.</p>
 <div class="pg-under">
   <span class="pg-hint-wide">Terminals are windows: drag, resize, snap to an edge, or pick a layout in the dock. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> then <kbd>?</kbd> lists the keys.</span>
   <span class="pg-hint-narrow">Each terminal is a tab. Tap one to type: it fills the screen, and the corner button brings the page back.</span>
+  <span class="pg-timing" id="pg-timing" hidden></span>
   <button type="button" class="pg-reset" id="pg-reset">Reset the machine</button>
 </div>
 <section id="steps">
