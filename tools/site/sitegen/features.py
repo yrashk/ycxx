@@ -78,7 +78,7 @@ def rows(fm, groups, root):
             f'data-rank="{f["rank"]}" data-uses="{-1 if f["uses"] is None else f["uses"]}" data-cov="{f["coverage"]:.3f}" '
             f'data-name="{escape(plain(f["name"]).lower())}" data-text="{escape(text)}">'
             f'<span class="rk">#{f["rank"]}</span><span class="pill {f["status"]}">{f["status"]}</span>'
-            f'<div class="fx"><a class="nm" href="{root}features/{f["id"]}/">{inline(f["name"])}</a>'
+            f'<div class="fx"><a class="nm" href="{root}features/{f["id"]}/">{inline(f["name"], False)}</a>'
             f'<div class="meta">{cl}{more}{ftm}{iss}</div>{note}</div>'
             f'<span class="std">{f["std"]}</span>'
             f'<span class="use">{fmt_uses(f)}<i style="width:{width}%"></i></span></div>')
@@ -161,8 +161,8 @@ def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
              f'CI compiles and runs it with ycxx on every push.</figcaption><pre><code>{cpp(f["probe"].strip())}</code></pre></figure>'
              if f['probe'] else '<p class="note">No probe program yet.</p>')
     pn = ''.join([
-        f'<a href="{root}features/{prev_["id"]}/">← #{prev_["rank"]} {inline(prev_["name"])}</a>' if prev_ else '<span></span>',
-        f'<a href="{root}features/{next_["id"]}/">#{next_["rank"]} {inline(next_["name"])} →</a>' if next_ else '<span></span>'])
+        f'<a href="{root}features/{prev_["id"]}/">← #{prev_["rank"]} {inline(prev_["name"], False)}</a>' if prev_ else '<span></span>',
+        f'<a href="{root}features/{next_["id"]}/">#{next_["rank"]} {inline(next_["name"], False)} →</a>' if next_ else '<span></span>'])
     body = f'''<div class="label"><a href="{root}features/">Features</a> · {escape(groups[f["group"]])}</div>
 <h1>{inline(f["name"])}</h1>
 <p class="lede"><span class="pill {f["status"]}">{f["status"]}</span> &nbsp;Priority rank #{f["rank"]} of {len(fm["features"])} · since {f["std"]}</p>
