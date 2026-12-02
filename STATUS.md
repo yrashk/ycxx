@@ -54,6 +54,13 @@ What is true of the code today. Work in progress and its owners are tracked in
   waits for what a pane shows) into a tmux session of vim, a shell and `ycxx cxx --watch
   --trace-engine=interactive`, and records the terminal as an asciicast. CI records it on main
   with that commit's ycxx and uploads `site-demo`; the home page plays it with asciinema-player.
+- The playground image for `/try/` (#1990, `tools/site/playground/image/`): a GHCR base image
+  (Debian 13 arm64 with unkernel's pinned root file system, GCC 16 from `gcc:16`, vim and emacs
+  set up for C and C++, tmux), tagged by a hash of its definition and rebuilt only when that
+  changes; on main, CI stages the linux-arm64 ycxx as a relocatable prefix (`stage-ycxx`), checks
+  the samples with it (`check-samples --ycxx-syntax-only`) and with GCC, adds both to the base and
+  turns the result into `ycxx.erofs` with unkernel's own Debian build at the pinned commit
+  (`build-image`), boots it once to check it, and uploads the `playground-image` artifact.
 - `.github/workflows/pages.yml` deploys on pushes to main that change the inputs, after each `ci`
   run on main, daily and by hand, and builds without deploying on pull requests.
 - The design (`site/assets/site.css`, Martian Mono and Instrument Sans in `site/fonts/`) is shared
