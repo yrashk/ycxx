@@ -905,7 +905,7 @@ void test_harness(const std::filesystem::path& dir, std::string_view cc) {
 // two. Entities that share a spelling are different definitions.
 void test_definitions() {
   const std::vector<std::uint8_t> ret{0xC0, 0x03, 0x5F, 0xD6};
-  const auto function = [&](std::uint32_t e) { return a64::CompiledFunction{ir::EntityId(e), {ret, {}, {}, {}, {}}}; };
+  const auto function = [&](std::uint32_t e) { return a64::CompiledFunction{ir::EntityId(e), {ret, {}, {}, {}, {}, {}}}; };
   const auto variable = [](std::uint32_t e) {
     return a64::DataDef{ir::EntityId(e), a64::DataKind::data, {1, 0, 0, 0}, 0, 4, {}};
   };

@@ -139,6 +139,6 @@ int main() {
   rejects("unsupported AArch64 relocation", bad);
   bad = o;
   bad.sections.push_back(obj::section::standard(obj::standard_section::gcc_except_table));
-  rejects("AArch64 ELF exception tables are not supported yet", bad);
+  rejects("invalid ELF handler table or frame section", bad);  // an LSDA without frames (#1991)
   return ycxx::unit::result("unit.elf_aarch64");
 }

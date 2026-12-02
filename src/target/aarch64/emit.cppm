@@ -45,9 +45,18 @@ export struct CleanupSite {
   std::uint32_t landing;     // byte offset of its exceptional successor
 };
 
+// A call instruction, and where an exception from it goes: the landing pad's byte offset, or
+// none when it leaves the function (#1991).
+export struct CallSite {
+  std::uint32_t call;                   // byte offset of the BL or BLR
+  std::optional<std::uint32_t> landing;
+  bool handler = false;                 // the landing pad holds a catch clause
+};
+
 export struct Emission {
   std::vector<FrameRow> frame_rows;
   std::optional<CleanupSite> cleanup;
+  std::vector<CallSite> calls;  // in code order
 };
 
 // Appends the function's code to `text` and describes the frame transitions for the Apple frame
@@ -134,6 +143,12 @@ class Expander {
   std::vector<std::uint64_t> label_at;  // instruction index of each label
   std::vector<FrameRow> frame_rows;
   std::optional<std::size_t> cleanup_call;
+  // Each call's instruction index, and the landing pad label of one an `unwinds` entry protects.
+  struct Call {
+    std::size_t at;
+    const UnwindInvoke* unwind;
+  };
+  std::vector<Call> calls;
   std::string error;
 
   void run() {
@@ -147,6 +162,10 @@ class Expander {
       for (const MInst& in : b.insts) {
         if (f_.cleanup && in.form == Form::BL && in.origin == raw(f_.cleanup->call))
           cleanup_call = code.size();
+        if (in.form == Form::BL || in.form == Form::BLR) {
+          const auto unwind = std::ranges::find_if(f_.unwinds, [&](const UnwindInvoke& u) { return raw(u.call) == in.origin; });
+          calls.push_back({code.size(), unwind == f_.unwinds.end() ? nullptr : &*unwind});
+        }
         inst(in);
       }
     }
@@ -344,13 +363,26 @@ emit(const MFunction& f, obj::section& text, std::function_ref<std::uint32_t(ir:
   if (!x.error.empty()) return std::unexpected(x.error);
   if (x.code.size() > std::numeric_limits<std::uint32_t>::max() / 4)
     return std::unexpected("the function exceeds the object offset limit");
-  Emission emission{std::move(x.frame_rows), std::nullopt};
+  Emission emission{std::move(x.frame_rows), std::nullopt, {}};
   if (f.cleanup) {
     const auto label = raw(f.cleanup->landing);
     if (!x.cleanup_call || label >= x.label_at.size() || x.label_at[label] >= x.code.size())
       return std::unexpected("missing hosted cleanup call or landing pad");
     emission.cleanup = CleanupSite{static_cast<std::uint32_t>(*x.cleanup_call * 4),
                                    static_cast<std::uint32_t>(x.label_at[label] * 4)};
+  }
+  for (const UnwindInvoke& u : f.unwinds)
+    if (std::ranges::count(x.calls, &u, &Expander::Call::unwind) != 1)
+      return std::unexpected("a protected call is not one call instruction");
+  for (const auto& [at, unwind] : x.calls) {
+    CallSite site{static_cast<std::uint32_t>(at * 4), std::nullopt, unwind && unwind->handler};
+    if (unwind) {
+      const auto label = raw(unwind->landing);
+      if (label >= x.label_at.size() || x.label_at[label] >= x.code.size())
+        return std::unexpected("a landing pad has no code");
+      site.landing = static_cast<std::uint32_t>(x.label_at[label] * 4);
+    }
+    emission.calls.push_back(site);
   }
   text.align(2);
   for (std::size_t i = 0; i < x.code.size(); ++i) {
