@@ -122,6 +122,9 @@
 
 .pg-body{position:relative; flex:1; min-height:0; padding:8px 4px 4px 10px; border-radius:0 0 10px 10px; background:var(--t-bg); overflow:hidden}
 .pg[data-mode="tabs"] .pg-body{border-radius:0}
+/* ghostty-web makes the terminal's element editable, for phones' keyboards; the browser's own text
+   caret then blinked at its left edge beside the terminal's cursor. */
+.pg-body, .pg-body textarea{caret-color:transparent}
 .pg-body .xterm{height:100%; font-stretch:87.5%}
 .pg-body .xterm-viewport{background:transparent !important; scrollbar-width:thin; scrollbar-color:var(--t-scroll) transparent}
 .pg-body .xterm .xterm-screen{font-stretch:87.5%}
