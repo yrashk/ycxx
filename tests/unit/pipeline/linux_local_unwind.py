@@ -41,10 +41,12 @@ def main():
                                                                             'void may_throw() noexcept;'))
         run([*target, '-c', nonthrowing, '-o', 'nonthrowing.o'], scope, cold)
         assert '.gcc_except_table' not in run([readelf, '--sections', 'nonthrowing.o'], scope, cold)
-        # A destructor that may throw while the others are pending has no landing pad here.
+        # A destructor that may throw while the others are pending has no landing pad here. The
+        # diagnostic is at the call it refuses (#1938).
         source = sources / 'throwing_destructor.cpp'
         run([*target, '-fsyntax-only', source], scope, cold)
-        run([*target, '-c', source, '-o', 'rejected.o'], scope, cold, error='unsupported local unwind cleanup')
+        run([*target, '-c', source, '-o', 'rejected.o'], scope, cold,
+            error='throwing_destructor.cpp:10:5: error: function_ir: a potentially throwing call with an unsupported local unwind cleanup')
         assert not (Path(scope) / 'rejected.o').exists()
 
 

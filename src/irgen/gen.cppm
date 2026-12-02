@@ -152,13 +152,20 @@ bool materializes_temporary(const ast::Ast& ast, ast::NodeId n) {
   return found;
 }
 
+// What IR generation refuses, and where: the function's body unless `at` names the construct's
+// own item-relative offset (as `ast::Loc`'s).
+struct Refusal {
+  std::string message;
+  std::optional<std::uint32_t> at{};
+};
+
 // Fails, naming the construct, on what the α slice does not generate yet.
 template <Facts F>
-std::expected<FunctionIr, std::string> function_ir(const ast::Interners& in, const FunctionInput& fn, F& facts);
+std::expected<FunctionIr, Refusal> function_ir(const ast::Interners& in, const FunctionInput& fn, F& facts);
 
 template <Facts F>
-std::expected<FunctionIr, std::string> constant_byte_capture_ir(const ast::Interners& in, const FunctionInput& fn,
-                                                               F& facts, ConstantByteCapture& capture);
+std::expected<FunctionIr, Refusal> constant_byte_capture_ir(const ast::Interners& in, const FunctionInput& fn,
+                                                           F& facts, ConstantByteCapture& capture);
 
 }  // namespace ycxx::irgen
 
@@ -187,6 +194,7 @@ struct At {
 
 struct Unsupported {
   std::string what;
+  std::optional<uint32_t> at{};  // `Refusal::at`
 };
 
 template <Facts F>
@@ -196,14 +204,14 @@ class Gen {
       const std::set<uint32_t>* planned_bypasses = nullptr, ConstantByteCapture* capture = nullptr)
       : in_(in), ast_(in.ast), fn_(fn), facts_(facts), planned_bypasses_(planned_bypasses), capture_(capture) {}
 
-  std::expected<FunctionIr, std::string> run() {
+  std::expected<FunctionIr, Refusal> run() {
     unwinding_ = fn_.unwind_cleanups && !fn_.thunk && !fn_.unwind_structor && !fn_.hosted_catch &&
                  fn_.cleanup_call == ast::NodeId::none && fn_.constructor_cleanup == ast::EntityId::none &&
                  fn_.exceptions_enabled && !noexcept_function();
     try {
       body();
     } catch (const Unsupported& u) {
-      return std::unexpected(std::format("function_ir: {} is not supported yet", u.what));
+      return std::unexpected(Refusal{std::format("function_ir: {} is not supported yet", u.what), u.at});
     }
     if (unwind_incomplete_) {
       // An exception could need cleanup that landing pads do not express here: emit the
@@ -216,7 +224,7 @@ class Gen {
     // from the entry block. Discover them from the same scope transitions used by final emission.
     if (!bypassed_locals_.empty()) return Gen(in_, fn_, facts_, &bypassed_locals_, capture_).run();
     auto built = b_.finish();
-    if (!built) return std::unexpected("function_ir: " + built.error());
+    if (!built) return std::unexpected(Refusal{"function_ir: " + built.error()});
     if (capture_) capture_->site = built->node_of[ir::raw(capture_->site)];
     FunctionIr out;
     out.debug = debug_.remap(built->node_of, uint32_t(built->function.nodes.size()));
@@ -1082,8 +1090,9 @@ class Gen {
   }
 
   // A class prvalue initializes its result object directly ([dcl.init], [class.copy.elision]).
+  // Landing pads model the arms: each arm's temporaries sit on its own `temps_` level until the
+  // join, and the result object is pending only once its initialization completes ([except.ctor]/2).
   void initialize_selection(const Place& p, At e, bool zeroed) {
-    Unmodeled selected(*this);  // its arms' cleanup edges (`selection_unwinds`)
     if (is<ast::OrderedBinary>(e)) {
       const auto comma = get<ast::OrderedBinary>(e);
       discard(child(e, comma.lhs));
@@ -2862,7 +2871,7 @@ class Gen {
       bytes = pure(ir::Op::select, size_type, {fits, product, int_constant(size_type, -1)});
     }
     // The usual operator new[] is potentially throwing.
-    if (unwind_cleanup_pending()) throw Unsupported{"a potentially throwing call with an unsupported local unwind cleanup"};
+    if (unwind_cleanup_pending()) refuse_unwind_cleanup(a);
     ast::QualType void_pointer = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
     const ValueId storage = *call_fn(n.allocation, void_pointer, std::span(&bytes, 1));
     // Scalar default-initialization leaves the bytes alone; value-initialization zeroes them
@@ -3042,6 +3051,10 @@ class Gen {
       return std::ranges::any_of(scope, [](const Ending& e) { return e.destructor != ast::EntityId::none; });
     });
   }
+  // At the call itself, so that the diagnostic shows which call it refuses.
+  [[noreturn]] void refuse_unwind_cleanup(At call) {
+    throw Unsupported{"a potentially throwing call with an unsupported local unwind cleanup", pinned_ ? loc_ : call.offset};
+  }
   void check_unwind_cleanup(At a, const ast::Call& c) {
     if (unwind_cleanup_pending()) {
       ast::QualType callee = info(child(a, c.callee)).type;
@@ -3050,7 +3063,7 @@ class Gen {
       if (in_.types.is<ast::TFunction>(function)) {
         const auto spec = in_.types.get<ast::TFunction>(function).noexcept_;
         if (spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0)
-          throw Unsupported{"a potentially throwing call with an unsupported local unwind cleanup"};
+          refuse_unwind_cleanup(a);
       }
     }
   }
@@ -3644,7 +3657,7 @@ class Gen {
 };
 
 template <Facts F>
-std::expected<FunctionIr, std::string> function_ir(const ast::Interners& in, const FunctionInput& fn, F& facts) {
+std::expected<FunctionIr, Refusal> function_ir(const ast::Interners& in, const FunctionInput& fn, F& facts) {
   // BOOTSTRAP: contracts: `pre` on a function template is dropped when it is instantiated through
   // an import (STATUS), so the precondition is asserted here. A dependent tree cannot reach IR
   // generation (ast.md §3.7); the check joins this one once #33 has dependent kinds.
@@ -3653,8 +3666,8 @@ std::expected<FunctionIr, std::string> function_ir(const ast::Interners& in, con
 }
 
 template <Facts F>
-std::expected<FunctionIr, std::string> constant_byte_capture_ir(const ast::Interners& in, const FunctionInput& fn,
-                                                               F& facts, ConstantByteCapture& capture) {
+std::expected<FunctionIr, Refusal> constant_byte_capture_ir(const ast::Interners& in, const FunctionInput& fn,
+                                                           F& facts, ConstantByteCapture& capture) {
   contract_assert(fn.thunk && fn.entity == ast::EntityId::none);
   return Gen<F>(in, fn, facts, nullptr, &capture).run();
 }

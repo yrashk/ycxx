@@ -574,8 +574,9 @@ On x86-64 Linux, a function's locals and temporaries with destructors are destro
 call in their scope throws, and the exception continues out of the function. Constructors,
 partly built aggregates and some other constructs still give their functions no unwind
 information, and neither do most functions with nothing to destroy, so an exception through
-them terminates. [#1929](https://github.com/yrashk/ycxx/issues/1929) ·
-[#1931](https://github.com/yrashk/ycxx/issues/1931) · [#1932](https://github.com/yrashk/ycxx/issues/1932)
+them terminates. When ycxx still refuses such a call, the error points at that call.
+[#1929](https://github.com/yrashk/ycxx/issues/1929) · [#1931](https://github.com/yrashk/ycxx/issues/1931) ·
+[#1932](https://github.com/yrashk/ycxx/issues/1932) · [#1938](https://github.com/yrashk/ycxx/issues/1938)
 
 Both targets support cooked integer user-defined literals through namespace-scope literal
 operators with an `unsigned long long` parameter, including constant evaluation.
