@@ -602,8 +602,8 @@ inline constexpr Target x86_64_linux{
 
 // aarch64-linux-gnu (AAPCS64 with the Linux conventions): `char` is unsigned, `wchar_t` and `wint_t`
 // are `unsigned int`, `long double` is binary128 in 16 bytes, and `va_list` is AAPCS64's record.
-// Checked against GCC's aarch64-linux-gnu predefined macros and layouts. No code generation yet:
-// slice 2 of #1991.
+// Checked against GCC's aarch64-linux-gnu predefined macros and layouts. GNU atomics on the widths
+// AArch64 accesses natively, as on arm64 Darwin (#2004). No code generation yet: slice 2 of #1991.
 inline constexpr Target aarch64_linux{
     .triple = "aarch64-unknown-linux-gnu",
     .architecture = Architecture::aarch64,
@@ -627,7 +627,11 @@ inline constexpr Target aarch64_linux{
     .va_list = VaList::aapcs64,
     .call_triviality = CallTriviality::itanium,
     .apple_calls = false,
-    .native_operations = std::to_underlying(NativeOperation::source_location_descriptor),
+    .native_operations = std::to_underlying(NativeOperation::source_location_descriptor) |
+                         std::to_underlying(NativeOperation::gnu_atomic8) |
+                         std::to_underlying(NativeOperation::gnu_atomic16) |
+                         std::to_underlying(NativeOperation::gnu_atomic32) |
+                         std::to_underlying(NativeOperation::gnu_atomic64),
     .little_endian_unsigned_integers = true,
     .code_generation = false,
 };
