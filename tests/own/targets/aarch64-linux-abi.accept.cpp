@@ -1,7 +1,6 @@
 // #1991, AAPCS64 and the Linux conventions for aarch64-linux-gnu: the predefined macros, fundamental types and va_list.
 // FLAGS: --target=aarch64-unknown-linux-gnu
 // XFAIL: gcc GCC selects its target without --target
-// XFAIL: clang Clang's oracle here targets the host, not aarch64-linux-gnu
 
 // Predefined macros (GCC's and Clang's aarch64-linux-gnu conventions).
 #if !defined(__aarch64__) || !defined(__linux__) || !defined(__ELF__) || !defined(__LP64__) || !defined(__CHAR_UNSIGNED__)
@@ -13,7 +12,7 @@
 #define CAT(a, b) a##b
 #define EXPAND_CAT(a, b) CAT(a, b)
 int EXPAND_CAT(__USER_LABEL_PREFIX__, label_probe) = 0;  // prefix is empty
-static_assert(&label_probe != nullptr);
+static_assert(sizeof(label_probe) == sizeof(int));
 
 // AAPCS64 fundamental types.
 static_assert(char(-1) > 0);
