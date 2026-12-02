@@ -26,7 +26,7 @@ const wm = new WindowManager(root.querySelector('.pg-root'), {
 window.playground = wm;
 
 async function boot() {
-  const sdk = await import(root.dataset.unkernel);
+  const sdk = await import(new URL(root.dataset.unkernel, location.href).href);
   const support = await sdk.checkSupport();
   if (!support.ok) {
     say(`<strong>This browser can't run the playground.</strong> ${support.problems.map((p) => `<span>${p}</span>`).join(' ')}
@@ -37,6 +37,8 @@ async function boot() {
   say('Downloading the kernel…', 'boot');
   const instance = await sdk.createKernel({
     distro: new URL(root.dataset.distro, location.href).href,
+    // The visitor's changes, kept in this browser's storage between visits.
+    disks: [{ kind: 'data', template: 'bundled' }],
     memoryMiB: Number(root.dataset.memory) || 1024,
     onProgress: (p) => {
       if (p.stage === 'download' && p.total) { bar(0.7 * p.loaded / p.total); say(`Downloading the kernel… ${(p.loaded / 1048576).toFixed(1)} of ${(p.total / 1048576).toFixed(1)} MB`); }
@@ -59,13 +61,30 @@ boot().catch((err) => {
 });
 wm.start(1);
 
+// Reset: forget the saved disk (unkernel keeps it in IndexedDB databases named kwdisk:…) and the
+// window layout, then start again.
+document.getElementById('pg-reset')?.addEventListener('click', async () => {
+  if (!confirm('Discard every file you changed in the playground and start a fresh machine?')) return;
+  try {
+    const vmNow = await Promise.race([vm, new Promise((r) => setTimeout(() => r(null), 100))]);
+    vmNow?.stop?.();
+  } catch { /* not running */ }
+  try {
+    for (const db of (await indexedDB.databases?.()) || []) if (db.name && db.name.startsWith('kwdisk')) indexedDB.deleteDatabase(db.name);
+  } catch { /* storage unavailable */ }
+  try { localStorage.removeItem('ycxx-playground-layout'); } catch { /* storage unavailable */ }
+  location.reload();
+});
+
 // Copy and run buttons beside the guide's commands.
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-copy],[data-run]');
   if (!b) return;
   const text = b.closest('.cmd')?.querySelector('code')?.textContent ?? '';
   if (b.hasAttribute('data-run')) {
-    root.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    // On a phone the playground covers the screen to show the result; elsewhere it scrolls into view.
+    if (wm.narrow) wm.expand(true);
+    else root.scrollIntoView({ behavior: 'smooth', block: 'center' });
     await wm.paste(text, { run: true });
   } else {
     try { await navigator.clipboard.writeText(text); } catch { return; }

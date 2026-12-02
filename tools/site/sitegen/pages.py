@@ -554,7 +554,7 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
     <p class="lede">An independent C++26 compiler: preprocessor, front end, constant evaluator, code generator,
     object writer and linker in one program, which keeps the whole program's analysis in memory and, when a file
     changes, recomputes only what the change can affect.</p>
-    <div class="cta"><a class="btn pri" href="guides/get-started/">Get started</a><a class="btn" href="features/">Feature map</a><a class="btn" href="{REPO_URL}">GitHub</a></div>
+    <div class="cta"><a class="btn pri" href="try/">Try it in your browser</a><a class="btn" href="guides/get-started/">Get started</a><a class="btn" href="features/">Feature map</a><a class="btn" href="{REPO_URL}">GitHub</a></div>
   </div>
   <div><div class="term" id="term" aria-label="A compile traced by ycxx">{trace}</div><div class="term-cap">{cap}</div></div>
 </div>
@@ -578,6 +578,7 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
 <section id="explore">
 <div class="sec-head"><span class="no">03</span><h2>Explore</h2></div>
 <div class="cards">
+  <a class="card" href="try/"><h3>Try it in your browser</h3><p>A Linux machine in the page with ycxx, GCC 16, vim and emacs: terminals as windows, on a phone too.</p></a>
   <a class="card" href="guides/"><h3>Guides</h3><p>What you can compile and build today, on which platform, with which commands.</p></a>
   <a class="card" href="draft/"><h3>Draft coverage</h3><p>The working draft's own examples as tests, clause by clause.</p></a>
   <a class="card" href="compatibility/"><h3>Compatibility</h3><p>spec, gcc and clang modes: where the compilers differ and what ycxx does.</p></a>

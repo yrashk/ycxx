@@ -35,7 +35,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 
-from sitegen import features, issues, layout, pages  # noqa: E402
+from sitegen import features, issues, layout, pages, playground  # noqa: E402
 from sitegen.md import Linker, Renderer  # noqa: E402
 
 HOST = 'darwin-arm64'   # whose ycxx.xfail expectations count the draft examples, as CI's feature map
@@ -139,6 +139,8 @@ def main():
     ap.add_argument('--issues', help='raw issue data cached by an earlier --fetch')
     ap.add_argument('--pipeline', help='a directory of pipeline-*.json')
     ap.add_argument('--demo', help='the home page\'s recorded demo (tools/site/demo-record), an asciicast')
+    ap.add_argument('--playground-image', help='the playground image CI built (a directory with ycxx.erofs and image.json); '
+                    'without it, /try/ boots unkernel\'s Alpine as a preview')
     ap.add_argument('--repo', default='yrashk/ycxx')
     args = ap.parse_args()
     out = Path(args.out)
@@ -166,6 +168,12 @@ def main():
             demo = cache / 'demo' / 'demo.cast'
     if demo and not demo.is_file():
         demo = None
+    image = Path(args.playground_image) if args.playground_image else None
+    if args.fetch and not image:
+        if fetch_artifacts(args.repo, cache / 'playground-image', ['playground-image']):
+            image = cache / 'playground-image'
+    if image and not (image / 'ycxx.erofs').is_file():
+        image = None
     commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True, text=True).stdout.strip() or 'unknown'
     build = {'commit': commit, 'date': datetime.now(timezone.utc).strftime('%Y-%m-%d')}
 
@@ -173,6 +181,7 @@ def main():
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(REPO / 'site', out, ignore=shutil.ignore_patterns('pages'))
+    play = playground.assets(REPO, cache, out, image)
 
     config = tomllib.loads((HERE / 'guides.toml').read_text())
     doc_pages = {d['path']: f'guides/{d["slug"]}/' for d in config.get('document', [])}
@@ -183,7 +192,7 @@ def main():
     renderer = Renderer(Linker(REPO, doc_pages))
     nodes = {n['n']: n for n in graph['nodes']} if graph else {}
 
-    site_pages = [pages.home_page(REPO, renderer, fm, graph, pipes, demo is not None)]
+    site_pages = [pages.home_page(REPO, renderer, fm, graph, pipes, demo is not None), playground.try_page(REPO, play)]
     site_pages += pages.guide_pages(REPO, renderer, config)
     site_pages += features.pages(fm, nodes, (REPO / 'tools/feature-map/features.toml').read_text())
     draft, draft_data = pages.draft_page(fm)

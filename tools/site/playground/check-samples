@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Check the playground's samples (ycxx.org/try, #1990) against what their headers promise.
+
+    tools/site/playground/check-samples --ycxx build/bin/ycxx [--gcc g++]
+
+Each sample in tools/site/playground/samples/ names what it does in its header comment:
+`// expect-output: TEXT` (it builds, runs, exits 0 and prints TEXT first), `// expect-status: N`
+(it builds and exits N) or `// expect-error: WORD` (it does not build, and the diagnostics name
+WORD). CI runs this on Linux with the ycxx it built, so the samples the playground image ships work
+with that ycxx; --gcc checks GCC too, the oracle the playground offers beside it. Only Python's
+standard library, so it runs in CI's build containers.
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SAMPLES = Path(__file__).resolve().parent / 'samples'
+
+
+def expectation(text):
+    m = re.search(r'^// expect-(output|status|error): (.*)$', text, re.M)
+    if not m:
+        return None
+    return m.group(1), m.group(2).strip()
+
+
+def check(compiler, name, src, kind, want, work):
+    exe = work / f'{src.stem}-{name}'
+    cmd = [compiler, 'cxx', str(src), '-o', str(exe)] if name == 'ycxx' else [compiler, '-std=c++26', str(src), '-o', str(exe)]
+    c = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    diag = (c.stdout + c.stderr).strip()
+    if kind == 'error':
+        if c.returncode == 0:
+            return f'built, but should not: {want}'
+        return None if want in diag else f'did not build, as expected, but the diagnostics do not name {want!r}:\n{diag[:2000]}'
+    if c.returncode != 0:
+        return f'did not build:\n{diag[:2000]}'
+    r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    if kind == 'status':
+        return None if r.returncode == int(want) else f'exited {r.returncode}, not {want}'
+    first = r.stdout.splitlines()[0] if r.stdout else ''
+    if r.returncode != 0:
+        return f'exited {r.returncode}; printed {r.stdout[:200]!r}'
+    return None if first == want else f'printed {first!r}, not {want!r}'
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--ycxx', required=True)
+    ap.add_argument('--gcc', help='also check with this GCC (g++)')
+    args = ap.parse_args()
+    compilers = [('ycxx', str(Path(args.ycxx).resolve()))] + ([('gcc', args.gcc)] if args.gcc else [])
+    failed = 0
+    with tempfile.TemporaryDirectory(prefix='ycxx-samples-') as tmp:
+        for src in sorted(SAMPLES.glob('*.cpp')):
+            exp = expectation(src.read_text())
+            if not exp:
+                print(f'{src.name}: no expect- line', file=sys.stderr)
+                failed += 1
+                continue
+            for name, compiler in compilers:
+                problem = check(compiler, name, src, *exp, Path(tmp))
+                print(f'{src.name} [{name}]: {"ok" if not problem else "FAIL: " + problem}')
+                failed += bool(problem)
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
