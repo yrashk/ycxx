@@ -32,7 +32,8 @@ def issues_page(graph):
     body = f'''<div class="label">Issues &amp; PRs</div>
 <h1>How the work connects</h1>
 <p class="lede">All {len(nodes) - n_pr:,} issues ({n_open} open) and {n_pr:,} pull requests, as of {graph["fetched"][:10]}.
-Circles are issues, squares PRs. A heavy line: a PR or issue closes another ({kinds["closes"]:,}). Dashed: a sub-issue
+Circles are issues, squares PRs; a PR's size is the lines it changes, an issue's the text of its description and
+comments. A heavy line: a PR or issue closes another ({kinds["closes"]:,}). Dashed: a sub-issue
 ({kinds["sub"]:,}). Thin: one mentions the other in its text or comments ({kinds["mention"]:,}), which is how a follow-up
 links back to where it came from (DECISIONS §6.7).</p>
 <div class="ig">
@@ -40,6 +41,8 @@ links back to where it came from (DECISIONS §6.7).</p>
     <div><label class="h" for="gc">Color by</label><select id="gc">
       <option value="status">Status</option><option value="area">Area (pipeline stage)</option><option value="kind">Kind</option>
       <option value="ms">Milestone</option><option value="age">Month opened</option></select></div>
+    <div><label class="h" for="gs">Size by</label><select id="gs">
+      <option value="content">Content</option><option value="links">Links</option></select></div>
     <div><span class="h">Show</span>
       <label class="cb"><input type="checkbox" id="g-open" checked> open issues</label>
       <label class="cb"><input type="checkbox" id="g-closed"> closed issues</label>
@@ -65,7 +68,8 @@ links back to where it came from (DECISIONS §6.7).</p>
         '# ycxx issues and pull requests', '',
         f'{len(nodes) - n_pr} issues ({n_open} open) and {n_pr} pull requests as of {graph["fetched"]}.',
         'The full graph with every link is https://ycxx.org/data/issues.json: `nodes` (n, pr, title, status, areas, kind, labels, '
-        'milestone, created, closed, merged, comments) and `edges` ([from, to, kind], kind one of closes, sub, mention).', '',
+        'milestone, created, closed, merged, comments, text: characters of body and comments, and for PRs lines: [added, deleted] '
+        'and files) and `edges` ([from, to, kind], kind one of closes, sub, mention).', '',
         '## Open issues', '', '| # | Title | Status | Areas | Kind | Milestone |', '|---:|---|---|---|---|---|',
         *[f'| [{n["n"]}]({REPO_URL}/issues/{n["n"]}) | {n["title"].replace("|", "\\|")} | {n["status"]} | {", ".join(n["areas"])} | {n["kind"]} | {n["milestone"]} |'
           for n in nodes if not n['pr'] and n['status'] != 'closed'], ''])
@@ -554,7 +558,7 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
     <p class="lede">An independent C++26 compiler: preprocessor, front end, constant evaluator, code generator,
     object writer and linker in one program, which keeps the whole program's analysis in memory and, when a file
     changes, recomputes only what the change can affect.</p>
-    <div class="cta"><a class="btn pri" href="guides/get-started/">Get started</a><a class="btn" href="features/">Feature map</a><a class="btn" href="{REPO_URL}">GitHub</a></div>
+    <div class="cta"><a class="btn pri" href="try/">Try it in your browser</a><a class="btn" href="guides/get-started/">Get started</a><a class="btn" href="features/">Feature map</a><a class="btn" href="{REPO_URL}">GitHub</a></div>
   </div>
   <div><div class="term" id="term" aria-label="A compile traced by ycxx">{trace}</div><div class="term-cap">{cap}</div></div>
 </div>
@@ -578,6 +582,7 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
 <section id="explore">
 <div class="sec-head"><span class="no">03</span><h2>Explore</h2></div>
 <div class="cards">
+  <a class="card" href="try/"><h3>Try it in your browser</h3><p>A Linux machine in the page with ycxx, GCC 16, vim and emacs: terminals as windows, on a phone too.</p></a>
   <a class="card" href="guides/"><h3>Guides</h3><p>What you can compile and build today, on which platform, with which commands.</p></a>
   <a class="card" href="draft/"><h3>Draft coverage</h3><p>The working draft's own examples as tests, clause by clause.</p></a>
   <a class="card" href="compatibility/"><h3>Compatibility</h3><p>spec, gcc and clang modes: where the compilers differ and what ycxx does.</p></a>

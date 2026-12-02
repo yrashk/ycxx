@@ -61,6 +61,11 @@ jobs:
         with:
           python-version: '3.13'
 
+      # The playground image is built on main by ci (playground-base, playground-image); here its
+      # definition is only checked to parse, in seconds (#1990).
+      - name: Playground image definition (tools/site/playground/image/base check)
+        run: tools/site/playground/image/base check
+
       - name: Build the site (tools/site/build)
         env:
           GH_TOKEN: ${{ github.token }}

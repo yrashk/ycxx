@@ -946,7 +946,11 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     // std::nullptr_t's object holds a null pointer ([basic.fundamental]/16).
     if (*b == ast::Builtin::nullptr_t) return {pointer, l.size, l.align, false, ast::builtin(in, ast::Builtin::void_)};
     if (ast::is_integral(*b)) return {integer, l.size, l.align, ast::is_signed(target, *b), {}};
-    if (ast::is_floating(*b) && ast::native_values(l.format)) return {floating, l.size, l.align, false, {}};
+    if (ast::is_floating(*b) && ast::native_values(l.format)) {
+      ir::TypeLayout layout{floating, l.size, l.align, false, {}};
+      layout.format = l.format;
+      return layout;
+    }
     return {other, l.size, l.align, false, {}};
   }
   if (in.types.is<ast::TPointer>(c))

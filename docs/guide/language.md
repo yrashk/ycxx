@@ -550,10 +550,12 @@ standard unsigned operands and a writable unsigned destination with widths up to
 ### Floating classification and bit casts
 
 `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` classify a `float`, `double`
-or `long double` (binary64 or x87) in constant expressions and native code.
+or `long double` (binary64, x87 or binary128) in constant expressions, and in native code on the
+targets ycxx generates code for.
 
 `__builtin_bit_cast` converts between the binary32 and binary64 types and the unsigned integers
-of their width, and an x87 `long double` to and from a 16-byte class of unsigned members.
+of their width, and an x87 or binary128 `long double` to and from a 16-byte class of unsigned
+members. [#1997](https://github.com/yrashk/ycxx/issues/1997)
 [#1911](https://github.com/yrashk/ycxx/issues/1911)
 [#1824](https://github.com/yrashk/ycxx/issues/1824)
 
@@ -603,8 +605,11 @@ The GNU `__atomic_*` built-ins libycxx's streams and locales use work on natural
 - fences;
 - the `__ATOMIC_*` orders.
 
-They work as LSE atomics on arm64 macOS and as locked instructions on Linux x86-64.
+They work as LSE atomics on arm64 macOS and as locked instructions on Linux x86-64. On arm64
+Linux they are checked the same way, without code generation yet. `__GCC_ATOMIC_*_LOCK_FREE` is
+predefined on every target.
 [#328](https://github.com/yrashk/ycxx/issues/328) [#1293](https://github.com/yrashk/ycxx/issues/1293)
+[#2004](https://github.com/yrashk/ycxx/issues/2004)
 
 ## Structured bindings
 

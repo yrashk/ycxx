@@ -144,6 +144,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: check the nightly in each sweep, and read the failing step and what was skipped after it
     (`gh run view N --json jobs`) before saying what passed. Mark a green PR with a known P0 as a draft.
   - Learned on #1331, #1356 and #1303.
+- **A merge pass cannot see review state, so state it in the PR body.** Asked to merge "green PRs
+  with complete reviews", a pass over 27 open PRs found four with no review on record (#1912,
+  #1917, #1838, #1732), and several Codex PRs whose "review" comments said gates were still pending.
+  Telling these apart took reading every body, review and comment, then running reviews before
+  merging. One of them, #1838, had a P2 that rejects code `main` accepts. Three PRs were merged
+  meanwhile before their reviews came back.
+  - Do: end each PR body with one line that a merger can check at a glance, updated when it changes:
+    `Review: <reviewer>, <sha>, none at P0–P2` or `Review: <reviewer>, <sha>, P1 open (<link>)` or
+    `Review: none yet`. The sha is the head that was reviewed. A later push other than a merge from
+    `main` makes the line stale. A PR without the line has not been reviewed.
+  - Do, when merging: read that line and the head sha, not the green checks. Merge only PRs whose
+    review covers the current head, after a green run on the exact tree (see the draft batch lesson).
+  - Learned merging #1912 through #1474, 2026-12-01.
 - **Changes made after the review carry the next bug.** On #1303 each narrow review of a post-review
   fix found a P0 or P1. One of a hand-resolved merge found a P0 that, by its reading, was there before
   the merge, so earlier reviews had missed it.
@@ -859,6 +872,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: a freshly linked program's first launch on macOS also waits on the system's assessment of
     it (about 3 s locally, then about 12 ms). Expect that cost per new executable a test runs.
   - Learned on #1729.
+
+- **Check libycxx's headers for a cross Linux target through a symlinked include path.** ycxx
+  searches `/usr/include` only for its native target, so `--target=aarch64-unknown-linux-gnu` on
+  an x86-64 host finds no C library, and libycxx's `#include_next <math.h>` fails. An `-isystem`
+  of the cross C library comes before libycxx's own directories, where `#include_next` never
+  looks, and an `-isystem` naming a system directory is searched at the system directory's
+  place, so passing libycxx's directory again changes nothing.
+  - Do: link libycxx's `include` and generated `include` directories and ycxx's
+    `resources/linux/include` under new names (`ln -s`), and pass those, then the cross C library
+    (Debian's `/usr/aarch64-linux-gnu/include`), with `-isystem` in that order. Without the
+    resource directory, libycxx's `<stddef.h>` never reaches the one that declares `max_align_t`,
+    and every header stops at `cstddef.hpp` (#2004). Compare the errors with x86-64 Linux's for
+    the same file.
+  - Learned on #1997 and #2004.
 
 - **Map a header chain past its first wall with an overlay, and check both gates.** Every
   header on `<iostream>`'s path stopped at one line of `move.hpp`, which showed nothing behind it.

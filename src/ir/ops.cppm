@@ -59,8 +59,8 @@ export enum class Init : std::uint8_t { erroneous, indeterminate, zero };
 //     `c` converted to unsigned char, or null; the bytes are read in order up to the match.
 //   - `memcmp` (!state, a, b, n) -> (!state, int): the sign of the first difference between the
 //     n bytes at `a` and at `b`, as unsigned char, or 0; both must hold n bytes.
-//   - `nansl` (!state) -> (!state, long double): the reached operation diagnoses unavailable
-//     signaling NaN value support.
+//   - `nansl` (!state) -> (!state, long double): GCC's `__builtin_nansl("")`, the signaling NaN
+//     of `long double`'s format; native code generation diagnoses it as unsupported.
 export enum class BuiltinFn : std::uint8_t { memchr, memcmp, nansl, memcmp_distinct_row_operands };
 
 // The semantic call forms represented by call_virtual. A qualified ordinary member call is

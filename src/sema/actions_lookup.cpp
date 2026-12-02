@@ -1275,10 +1275,8 @@ auto Sema::unique_object_representations_expr(QualType operand, u32 begin, u32 e
       return bool_literal(true, begin, end);
     if (ast::is_standard_floating(*b)) {
       const ast::FloatFormat format = w_->target[*b].format;
-      // These formats encode positive and negative zero differently.
-      if (format == ast::FloatFormat::binary32 || format == ast::FloatFormat::binary64 ||
-          format == ast::FloatFormat::x87_extended)
-        return bool_literal(false, begin, end);
+      // Each format ycxx holds values of encodes positive and negative zero differently.
+      if (ast::native_values(format)) return bool_literal(false, begin, end);
     }
   }
   return fail(Diag::unique_object_representations_unsupported, operand);
