@@ -24,11 +24,10 @@ executable passes its self-check.
 **Pre-0.1** (as of 2026-12-01). ycxx compiles a substantial subset of C++ (C-like code, classes,
 templates and constant evaluation) on macOS arm64, from source to a signed, running executable,
 with no external compiler, assembler or linker. It also builds static executables from a
-freestanding C++ subset for x86-64 Linux. On macOS arm64, `<iostream>` hello
+freestanding C++ subset for x86-64 Linux. On macOS arm64 and x86-64 Linux, `<iostream>` hello
 (`std::cout << "hello " << 42 << '\n'`) compiles, links with libycxx and runs, an output stream
 tests as bool (`if (std::cout << x)`), and `std::cin >> x` reads an `int`. Most of the standard
-library is still out of reach, and on Linux `<iostream>` does not build yet
-([#1905](https://github.com/yrashk/ycxx/issues/1905)); the gaps are mapped in
+library is still out of reach; the gaps are mapped in
 [#776](https://github.com/yrashk/ycxx/issues/776). The plan is in
 [DECISIONS.md](DECISIONS.md), the details of the code in [STATUS.md](STATUS.md), and the work in
 [GitHub issues](https://github.com/yrashk/ycxx/issues) and the
