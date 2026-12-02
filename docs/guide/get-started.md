@@ -83,8 +83,10 @@ arm64 Linux, and a ycxx built on arm64 Linux uses it by default
   binary128 `long double` and AAPCS64's `va_list`.
 - Compiling to an object or linking stops with "code generation for 'aarch64-unknown-linux-gnu'
   is not implemented yet".
-- `long double` values are not supported yet, so the C++ standard library's headers do not parse
-  for the target ([#1997](https://github.com/yrashk/ycxx/issues/1997)).
+- Binary128 `long double` values work in literals and constant expressions: arithmetic,
+  comparisons, conversions, classification and `__builtin_bit_cast`
+  ([#1997](https://github.com/yrashk/ycxx/issues/1997)). The C++ standard library's headers
+  still fail there for the reasons they fail on x86-64 Linux, and for GNU atomics.
 
 ## Language and runtime switches
 

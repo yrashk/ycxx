@@ -2220,7 +2220,7 @@ class Gen {
   // Sema proved that the fields fill both representations in target byte order. Use
   // ordinary typed reads and initialization so both evaluation paths check the same objects.
   // GNU `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` of a binary32,
-  // binary64 or x87 operand, as an `int` 0 or 1. The latter two test the operand's bits, so a signaling
+  // binary64, x87 or binary128 operand, as an `int` 0 or 1. The latter two test the operand's bits, so a signaling
   // NaN is never quieted by an arithmetic operation first (IEEE 754-2019 §6.2.1).
   ValueId float_class(ast::BuiltinOp op, ast::QualType result, At operand) {
     const ast::QualType type = info(operand).type;
@@ -2232,10 +2232,13 @@ class Gen {
     } else {
       const auto bits_type = facts_.float_bits_type(type, op == ast::BuiltinOp::fp_signbit);
       if (!bits_type) throw Unsupported{"an extended floating-point format"};
-      if (facts_.integer(*bits_type).width == 128) return pure(ir::Op::iconv, result, {x87_class(op, x)});
+      const ast::FloatFormat format = facts_.float_format(type);
+      if (format == ast::FloatFormat::x87_extended) return pure(ir::Op::iconv, result, {x87_class(op, x)});
       const ValueId bits = pure(ir::Op::bit_cast, *bits_type, {x});
       if (op == ast::BuiltinOp::fp_signbit) {
         test = pure(ir::Op::icmp, b, {bits, int_constant(*bits_type, 0)}, {std::to_underlying(ir::Pred::slt)});
+      } else if (format == ast::FloatFormat::binary128) {
+        test = binary128_signaling(bits);
       } else {
         // A signaling NaN has an all-ones exponent, a clear quiet bit and a nonzero rest of the
         // significand: its magnitude lies strictly between infinity's and the first quiet NaN's.
@@ -2249,6 +2252,23 @@ class Gen {
       }
     }
     return pure(ir::Op::iconv, result, {test});
+  }
+
+  // `__builtin_issignaling` of a binary128 value from `bits`, its encoding: as for binary64, with
+  // the high 64 bits, of which the lowest is set when any of the low 64 bits is.
+  ValueId binary128_signaling(ValueId bits) {
+    ast::Interners& in = facts_.interners();
+    const ast::QualType wide = ast::builtin(in, ast::Builtin::unsigned_int128);
+    const ast::QualType word = ast::builtin(in, ast::Builtin::unsigned_long_long);
+    const ast::QualType b = facts_.bool_type();
+    const ValueId high = pure(ir::Op::iconv, word, {pure(ir::Op::lshr, wide, {bits, int_constant(wide, 64)})});
+    const ValueId low = pure(ir::Op::iconv, word, {bits});
+    const ValueId low_set = pure(ir::Op::iconv, word, {pure(ir::Op::icmp, b, {low, int_constant(word, 0)},
+                                                            {std::to_underlying(ir::Pred::ne)})});
+    const ValueId magnitude = pure(ir::Op::or_, word, {pure(ir::Op::and_, word, {high, int_constant(word, 0x7fff'ffff'ffff'ffff)}), low_set});
+    constexpr std::int64_t infinity = 0x7fff'0000'0000'0000, quiet = 0x0000'8000'0000'0000;
+    const ValueId above = pure(ir::Op::sub, word, {magnitude, int_constant(word, infinity + 1)});
+    return pure(ir::Op::icmp, b, {above, int_constant(word, quiet - 1)}, {std::to_underlying(ir::Pred::ult)});
   }
 
   // `__builtin_signbit` and `__builtin_issignaling` of an x87 value, from its encoding: the
@@ -2295,11 +2315,9 @@ class Gen {
     std::vector<FieldValue> source;
     const At operand = child(a, cast.source);
     const auto from_type = info(operand).type;
-    // An x87 representation is its 80-bit encoding, then padding ([bit.cast]/2).
+    // An x87 representation is its 80-bit encoding, then padding ([bit.cast]/2); binary128 has none.
     const auto x87 = [&](ast::QualType type) {
-      if (cls(type) != TypeClass::floating) return false;
-      const auto bits = facts_.float_bits_type(type, false);
-      return bits && facts_.integer(*bits).width == 128;
+      return cls(type) == TypeClass::floating && facts_.float_format(type) == ast::FloatFormat::x87_extended;
     };
     constexpr uint32_t x87_encoding_bits = 80;
     const bool padded_result = x87(cast.info.type), padded_source = x87(from_type);
@@ -2328,7 +2346,7 @@ class Gen {
       ValueId value = is_lvalue(operand) ? load_glvalue(operand, from_type) : rvalue(operand);
       ast::QualType type = from_type;
       if (cls(from_type) == TypeClass::floating) {
-        // Sema admits binary32, binary64 and x87 scalars: their bits are an unsigned integer's.
+        // Sema admits binary32, binary64, x87 and binary128 scalars: their bits are an unsigned integer's.
         const auto bits = facts_.float_bits_type(from_type, false);
         if (!bits) throw Unsupported{"evaluating __builtin_bit_cast with this object representation"};
         value = pure(ir::Op::bit_cast, *bits, {value});

@@ -103,14 +103,17 @@ class TypeFacts {
   ast::QualType int_type() { return ast::builtin(*in_, ast::Builtin::int_); }
   ast::QualType bool_type() { return ast::builtin(*in_, ast::Builtin::bool_); }
   ast::QualType ptrdiff_type() { return ast::builtin(*in_, target_->ptrdiff_type); }
-  // The integer type as wide as floating type `q` when its format is binary32, binary64 or x87
-  // extended (16 bytes): what `bit_cast` reinterprets its object representation as.
+  // The format of floating type `q`.
+  ast::FloatFormat float_format(ast::QualType q) { return ast::float_format(*in_, *target_, canonical(q)); }
+  // The integer type as wide as floating type `q` when its format is binary32, binary64, x87
+  // extended or binary128 (16 bytes): what `bit_cast` reinterprets its object representation as.
   std::optional<ast::QualType> float_bits_type(ast::QualType q, bool is_signed) {
-    switch (ast::float_format(*in_, *target_, canonical(q))) {
+    switch (float_format(q)) {
       case ast::FloatFormat::binary32: return ast::builtin(*in_, is_signed ? ast::Builtin::int_ : ast::Builtin::unsigned_int);
       case ast::FloatFormat::binary64:
         return ast::builtin(*in_, is_signed ? ast::Builtin::long_long : ast::Builtin::unsigned_long_long);
       case ast::FloatFormat::x87_extended:
+      case ast::FloatFormat::binary128:
         return ast::builtin(*in_, is_signed ? ast::Builtin::int128 : ast::Builtin::unsigned_int128);
       default: return std::nullopt;
     }

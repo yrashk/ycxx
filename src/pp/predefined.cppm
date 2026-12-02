@@ -129,18 +129,27 @@ void float_family(std::string& out, std::string_view prefix, FloatFormat f, std:
   const int decimal_dig = static_cast<int>(std::ceil(1 + p * log2));
   const double max_significand = 2.0 - std::ldexp(1.0, 1 - p);
   const int digits = exact ? 0 : decimal_dig;
-  // The x87 limits rounded to 21 significant digits. Host long double can be binary64,
-  // so generate those spellings from the target format without host floating-point conversion.
-  auto limit = [&](double significand, int exponent, std::string_view x87) {
-    if (f == FloatFormat::x87_extended) return std::format("{}{}", x87, suf);
+  // The limits beyond binary64's range, as GCC spells them: rounded to `decimal_dig` significant
+  // digits, x87's to 21 and binary128's to 36. Host long double can be binary64, so they are not
+  // computed with host floating-point conversion.
+  struct Spellings {
+    std::string_view max, min, epsilon, denorm_min;
+  };
+  constexpr Spellings x87{"1.18973149535723176502e+4932", "3.36210314311209350626e-4932", "1.08420217248550443401e-19",
+                          "3.64519953188247460253e-4951"};
+  constexpr Spellings binary128{"1.18973149535723176508575932662800702e+4932", "3.36210314311209350626267781732175260e-4932",
+                                "1.92592994438723585305597794258492732e-34", "6.47517511943802511092443895822764655e-4966"};
+  const Spellings* spelled = f == FloatFormat::x87_extended ? &x87 : f == FloatFormat::binary128 ? &binary128 : nullptr;
+  auto limit = [&](double significand, int exponent, std::string_view Spellings::* name) {
+    if (spelled) return std::format("{}{}", spelled->*name, suf);
     return floating(std::ldexp(significand, exponent), digits, suf);
   };
-  auto max = limit(max_significand, max_exp - 1, "1.18973149535723176502e+4932");
+  auto max = limit(max_significand, max_exp - 1, &Spellings::max);
   auto def = [&](std::string_view name, std::string value) { out += std::format("#define __{}_{}__ {}\n", prefix, name, value); };
   def("DECIMAL_DIG", std::to_string(decimal_dig));
-  def("DENORM_MIN", limit(1.0, min_exp - p, "3.64519953188247460253e-4951"));
+  def("DENORM_MIN", limit(1.0, min_exp - p, &Spellings::denorm_min));
   def("DIG", std::to_string(dig));
-  def("EPSILON", limit(1.0, 1 - p, "1.08420217248550443401e-19"));
+  def("EPSILON", limit(1.0, 1 - p, &Spellings::epsilon));
   def("HAS_DENORM", "1");
   def("HAS_INFINITY", "1");
   def("HAS_QUIET_NAN", "1");
@@ -150,7 +159,7 @@ void float_family(std::string& out, std::string_view prefix, FloatFormat f, std:
   def("MAX", max);
   def("MIN_10_EXP", std::format("({})", static_cast<int>(std::ceil((min_exp - 1) * log2))));
   def("MIN_EXP", std::format("({})", min_exp));
-  def("MIN", limit(1.0, min_exp - 1, "3.36210314311209350626e-4932"));
+  def("MIN", limit(1.0, min_exp - 1, &Spellings::min));
   def("NORM_MAX", max);
 }
 

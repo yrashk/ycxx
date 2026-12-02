@@ -27,8 +27,19 @@ What is true of the code today. Work in progress and its owners are tracked in
 - It is the native default of a ycxx built on arm64 Linux. The target has no code generation
   yet (`Target::code_generation`): `ycxx cxx` and `ycxx build` refuse object and link output for
   it and name #1991; `-fsyntax-only`, `-E` and the driver's queries work.
-- Not yet: binary128 `long double` values (#1997), so libycxx's headers do not parse for the
-  target; the `std::__va_list` mangling AAPCS64 gives `va_list` in C++ signatures, and mangling
+- Binary128 `long double` values (#1997), held in software by `ycxx.fp` (below): literals are
+  rounded exactly, with the out-of-range warning; constant evaluation computes `+ - * /` and
+  unary minus, compares, converts to and from `float`, `double` and the integers up to 128 bits,
+  and bit-casts to and from 16-byte classes (the encoding has no padding). `__builtin_isnan`,
+  `__builtin_issignaling`, `__builtin_signbit`, `__builtin_fabsl`, `__builtin_nanl`,
+  `__builtin_nansl`, `__builtin_infl` and `__builtin_huge_vall` work on it, `__LDBL_*__` are GCC's,
+  and a constant's narrowing to `float` or `double` is decided on its value. Tests:
+  `tests/own/floating/binary128-*` against GCC 14 for aarch64-linux-gnu. Code generation for it
+  (libgcc's `__addtf3` and the rest) is #1991's.
+- libycxx's `<cmath>`, `<cstdlib>`, `<iostream>`, `<limits>` and `<format>` with the C library's
+  aarch64 headers report no `long double` errors; what remains is shared with x86-64 Linux, apart
+  from GNU atomics, which the target does not provide yet.
+- Not yet: the `std::__va_list` mangling AAPCS64 gives `va_list` in C++ signatures, and mangling
   of `char` non-type template arguments, which uses Apple's signed `char` (#1998).
 - CI's `linux-arm64` job builds ycxx on `ubuntu-24.04-arm` in the `gcc:16` container and runs
   the smoke CTests, the driver's self-test and `tests/own/targets`.
@@ -290,6 +301,24 @@ What is true of the code today. Work in progress and its owners are tracked in
   the header leaves out the static check, polymorphic patterns, comparison categories and the
   standard specializations whose headers ycxx cannot compile yet (`BOOTSTRAP`, #1924).
   Alternative patterns need expansion statements. #1925 lists the differences from the paper.
+
+## Software floating point: `ycxx.fp` (#1997, 2026-12-02)
+
+- `src/fp`: IEEE binary formats and x87 extended (`fp::Format`: precision, exponent bits, an
+  explicit leading bit), encoded in up to 128 bits (`fp::Bits`). Classification, the sign-bit
+  operations, comparison, `+ - * /`, conversions between formats and to and from 128-bit
+  integers, and exact literal rounding ([lex.fcon]), all in round-to-nearest-even with IEEE 754's
+  flags. A finite value is unpacked to an integer significand and a power of two, computed on
+  exactly with unbounded integers, and rounded once (`round`). A NaN operand propagates quieted,
+  a signaling one first (IEEE 754 §6.2.3, libgcc's binary128); conversions top-align a NaN's
+  payload.
+- Users: the lexer rounds every `L` literal to x87 extended and binary128 (it replaced
+  `lex:extended_float`); `ast::float_value` converts a `double` to them; the interpreter computes
+  with them (`Machine::soft_*`) and evaluates `__builtin_nansl("")`; sema decides a `long double`
+  constant's narrowing with it; `ast::fp_format` maps an `ast::FloatFormat`.
+- `unit.fp` checks binary32, binary64 and the host's `long double` (x87 extended on x86-64 Linux,
+  binary128 on arm64 Linux) against the host's hardware, 20,000 operand pairs each, and binary128
+  against vectors from GCC 14 for aarch64-linux-gnu.
 
 ## Lexer and directive-free `pp` (#40, 2026-11-18)
 
@@ -987,11 +1016,12 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   which `__builtin_signbit` and `__builtin_issignaling` use; an encoding with a nonzero exponent
   and a clear integer bit is signaling, as GCC has it. Fixed-prototype parameters and arguments
   pass in two 16-byte-aligned stack words and results return in ST0 (AMD64 psABI §3.2.3, class
-  X87). Constant evaluation compares x87 values, converts them exactly from binary32, binary64
-  and integers of up to 64 bits, rounds them to binary32 and binary64, and truncates them to
-  integers. `unit.linux_x87` checks exact bits against GCC-compiled code in both call
-  directions ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet: x87 arithmetic in
-  constant evaluation ([#1908](https://github.com/yrashk/ycxx/issues/1908)), `long double`
+  X87). Constant evaluation computes with x87 values in software (`ycxx.fp`): `+ - * /`,
+  comparisons, and conversions to and from binary32, binary64 and integers of up to 128 bits,
+  rounded to nearest, ties to even; `__builtin_nansl("")` is GCC's signaling NaN.
+  `unit.linux_x87` checks exact bits against GCC-compiled code in both call
+  directions ([#645](https://github.com/yrashk/ycxx/issues/645),
+  [#1908](https://github.com/yrashk/ycxx/issues/1908)). Not yet: `long double`
   through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
   and classes holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)).
   `__builtin_bit_cast` converts a `long double` to and from a 16-byte class of unsigned members
@@ -5632,8 +5662,10 @@ values, end to end; results match Clang's bit for bit.
   promotion, narrowing ([dcl.init.list]/7.1–7.3, with constant values), `static_cast` between
   floating, integer and enumeration types; an enumeration with a floating operand is ill-formed
   ([expr.arith.conv]/1); `%`, shifts, `~` and subscripts reject floating operands.
-- **Constant evaluation:** the interpreter computes in binary32 and binary64 (`float_arith`,
-  `float_compare`, `float_convert`). In constant mode a division by zero, a NaN result and a
+- **Constant evaluation:** the interpreter computes in binary32 and binary64 on the host's
+  `float` and `double` (`float_arith`, `float_compare`, `float_convert`), and in x87 extended and
+  binary128 with `ycxx.fp` (`soft_arith`, `soft_compare`, `soft_convert`; #1997). GCC mode
+  propagates the first NaN operand, quieted, as GCC folds it. In constant mode a division by zero, a NaN result and a
   conversion to an integer that cannot hold the value are not constant in spec and Clang modes.
   Overflow to infinity from finite operands is constant in these modes. GCC mode permits an
   existing NaN operand to propagate and rejects overflow from finite operands.
@@ -5659,9 +5691,9 @@ values, end to end; results match Clang's bit for bit.
   `long double` result type. The `long double` forms compute with x87 values there (#645).
 - `__builtin_nansl("")` is recognized as a `long double` prvalue in libycxx's `<limits>`
   template, including when the arm is discarded or the expression is unevaluated. A reached
-  constant evaluation or native emission diagnoses the unsupported signaling NaN value.
-  `__has_builtin` answers 0 on all targets. x87 signaling NaN values remain in #645, and other
-  GNU builtin payloads remain in #248. [#1397](https://github.com/yrashk/ycxx/issues/1397)
+  constant evaluation gives GCC's signaling NaN of the target's `long double` format (#1997);
+  native emission diagnoses the unsupported value. `__has_builtin` answers 0 on all targets.
+  Other GNU builtin payloads remain in #248. [#1397](https://github.com/yrashk/ycxx/issues/1397)
 - `#include <cmath>`: 4,415 errors before, 4,343 after; it still does not compile (#349).
 - Tests: `tests/own/floating` (84 spec-only, and 4 from the review: literals, conversions, constant evaluation, run
   tests printing with `printf`, mixed-object tests with Clang peers for scalars, many arguments,
@@ -6160,6 +6192,11 @@ Each is removed once ycxx compiles itself.
     struct. `parse::Program::Index` keeps `std::vector<bool>` members without it, so the trigger
     is narrower.
   - Fix: belongs in GCC. Use `std::vector<bool>` once #1705 shows it is safe, or when ycxx compiles itself.
+- **`fp::divide`'s internal long division states its precondition with `contract_assert`**
+  (`src/fp/fp.cpp`, `divide`).
+  - Cause: GCC 16.2 crashes (internal compiler error in `gimple_add_tmp_var`) on a `pre` of a
+    function returning a class by value from a named local.
+  - Fix: belongs in GCC (unreduced). Restore the `pre` when ycxx compiles itself.
 - **The interpreter's byte comparison is defined in its implementation unit** (`src/interp/ops.cpp`).
   - Cause: with stock libstdc++, GCC 16.2 cannot read the `ycxx.interp:machine` partition when
     it contains the body of `Machine::compare_bytes`.

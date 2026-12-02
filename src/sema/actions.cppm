@@ -3085,30 +3085,7 @@ public:
   bool narrows(const Ex& from, QualType to);
 
   // [dcl.init.list]/7.1–7.3 for a conversion from `a` to `b`, one of them floating.
-  bool narrows_floating(const Ex& from, Builtin a, Builtin b) {
-    if (ast::is_integral(b)) return true;  // /7.1: floating to integer (bool is an integer type)
-    auto v = constant_of ? constant_of(from) : std::nullopt;
-    if (ast::is_floating(a)) {
-      // /7.2: to a type of lesser rank, unless the source is constant and either its converted
-      // value is finite and did not overflow, or the values before and after are not finite.
-      if (ast::float_rank_compare(w_->target, b, a) >= 0) return false;
-      if (!v || !ast::computes(w_->target[b].format) || w_->values.rec(*v).kind != ValueKind::floating) return true;
-      double x = w_->values.rec(*v).real;
-      double y = w_->values.rec(w_->values.floating(builtin(b), x)).real;
-      return std::isfinite(x) != std::isfinite(y);
-    }
-    // /7.3: an integer to a floating type, unless the source is constant and its value converts
-    // back unchanged: its significant bits fit the type's precision (the exponent range of every
-    // supported format covers 128-bit integers).
-    if (!v || !ins().values.is<ast::VInt>(*v)) return true;
-    IntShape sa = shape(w_->target, a);
-    if (a == Builtin::bool_) sa = {1, false};
-    ast::Bits128 x = ast::wrap(ast::int_bits(ins(), *v), sa.bits, sa.is_signed);
-    ast::Bits128 magnitude = sa.is_signed && ast::is_negative(x) ? ast::wide::neg(x) : x;
-    if (ast::wide::is_zero(magnitude)) return false;
-    u32 significant = ast::wide::bit_width(magnitude) - ast::wide::countr_zero(magnitude);
-    return significant > ast::shape_of(w_->target[b].format).precision;
-  }
+  bool narrows_floating(const Ex& from, Builtin a, Builtin b);
 
   // ------------------------------------------------------------ scopes and locals (§4.4)
 
@@ -6074,25 +6051,7 @@ public:
 
   // [lex.fcon]: choose the target's representation of `double`, `float` or `long double`.
   // The extended types' suffixes (`f16`, `bf16`, …) have no values yet (#336).
-  Ex float_literal(const lex::Literal& lit, u32 begin, u32 end) {
-    using enum lex::FloatSuffix;
-    lex::FloatSuffix suffix = lit.float_suffix;
-    Builtin k = suffix == f ? Builtin::float_ : suffix == l ? Builtin::long_double : Builtin::double_;
-    ast::FloatFormat want = suffix == f ? ast::FloatFormat::binary32 : ast::FloatFormat::binary64;
-    const bool x87 = suffix == l && w_->target[k].format == ast::FloatFormat::x87_extended;
-    if ((suffix != none && suffix != f && suffix != l) || (!x87 && w_->target[k].format != want)) {
-      diag(begin, Diag::extended_float_not_supported);
-      return {NodeId::none, begin, end};
-    }
-    if (suffix == l && (x87 ? lit.x87_overflow : lit.overflow)) diag(begin, Diag::float_literal_out_of_range);
-    QualType t = builtin(k);
-    const ast::Bits128 bits = x87 ? ast::Bits128{lit.x87[0], lit.x87[1]} : ast::Bits128{lit.value, 0};
-    if (lit.nonzero_float_spelling && bits.lo == 0 && bits.hi == 0) {
-      if (compatibility() == ast::Compatibility::gcc) diag(begin, Diag::float_literal_underflow_gcc);
-      if (compatibility() == ast::Compatibility::clang) diag(begin, Diag::float_literal_underflow_clang, t);
-    }
-    return literal(t, ast::float_value(ins(), w_->target, t, bits), ValueCategory::prvalue, begin, end);
-  }
+  Ex float_literal(const lex::Literal& lit, u32 begin, u32 end);
 
   static constexpr Builtin literal_character_type(lex::Encoding encoding) {
     using enum lex::Encoding;
