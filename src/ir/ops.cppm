@@ -109,9 +109,15 @@ export enum class Flag : std::uint8_t {
   switch_bypassed_lifetime,  // switch dispatch entered the scope of a vacuously initialized local
   observes_context,  // consteval_br of `if consteval`: its edge is the program's observation
   ordered_subobjects,  // alloc selects a named scalar-array aggregate; store initializes a tracked leaf
+  // A `__builtin_bit_cast` leaf whose bits are padding of an x87 representation ([bit.cast]/2). A
+  // load reads a source leaf that only the result's padding receives; a store writes a result leaf
+  // that receives bits of the source's padding. The interpreter applies the -fcompat rule.
+  bit_cast_padding,
 };
-export using Flags = std::uint16_t;
+export using Flags = std::uint32_t;  // one bit per `Flag`
 export constexpr Flags bit(Flag f) { return Flags(1u << std::to_underlying(f)); }
+// A flag past the width of `Flags` would be dropped silently (#1911).
+static_assert(std::meta::enumerators_of(^^Flag).size() <= 8 * sizeof(Flags));
 
 // Traits of the op itself.
 export enum class Trait : std::uint8_t {
@@ -244,8 +250,8 @@ export enum class Op : std::uint16_t {
   })]],
   obj__end [[=state({S, V}, {S})]],
   union__activate [[=state({S, V}, {S}).imms({path})]],
-  load [[=state({S, V}, {V}).imms({type, path}).accepts({volatile_, call_body})]],
-  store [[=state({S, V, V}, {S}).imms({type, path}).accepts({volatile_, call_body, ordered_subobjects})]],
+  load [[=state({S, V}, {V}).imms({type, path}).accepts({volatile_, call_body, bit_cast_padding})]],
+  store [[=state({S, V, V}, {S}).imms({type, path}).accepts({volatile_, call_body, ordered_subobjects, bit_cast_padding})]],
   bit_field_load [[=state({S, V}, {V}).imms({u32}).with({nonconstant})]],  // record pointer and field index
   bit_field_store [[=state({S, V, V}, {S}).imms({u32}).with({nonconstant})]],
   copy [[=state({S, V, V}, {S}).imms({type})]],  // trivial copy of an object: dst, src

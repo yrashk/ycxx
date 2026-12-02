@@ -943,9 +943,10 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   integers. `unit.linux_x87` checks exact bits against GCC-compiled code in both call
   directions ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet: x87 arithmetic in
   constant evaluation ([#1908](https://github.com/yrashk/ycxx/issues/1908)), `long double`
-  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)),
-  classes holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)) and
-  `__builtin_bit_cast` of one ([#1911](https://github.com/yrashk/ycxx/issues/1911)).
+  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
+  and classes holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)).
+  `__builtin_bit_cast` converts a `long double` to and from a 16-byte class of unsigned members
+  ([#1911](https://github.com/yrashk/ycxx/issues/1911)).
 - Fixed-prototype calls pass and return records trivial for calls by value under AMD64 psABI
   §3.2.3. A record of up to 16 bytes is classified per eightbyte from its scalars, through
   bases, member classes, arrays and union members: integral and enum values, pointers,
@@ -3446,8 +3447,14 @@ scalars (#1824), and gap-free flat records described by the target's size, byte 
 member offsets. A record member may be an array of unsigned scalars, read and written element by
 element (#1875). Result storage is
 independent, including when the cast is discarded. Constant evaluation uses the existing
-flat-record storage checks. Evaluated x87, padding and the remaining constant-evaluation
-layouts stay in #330. The pinned x87 template branch parses when discarded.
+flat-record storage checks. An x87 `long double` is its 80-bit encoding, then 6 bytes of
+padding (#1911). Native code writes zeros there. In constant evaluation a result bit from the
+padding is indeterminate ([bit.cast]/2): an `unsigned char` leaf has no value, any other leaf
+fails, and a source leaf that only the result's padding receives is never read. `-fcompat=gcc`
+gives those bytes the value zero and reads every source byte, as GCC 16 does
+(docs/compatibility.toml, `bit-cast-x87-padding`). IR node flags are 32 bits wide, with a
+compile-time check that every `ir::Flag` fits. The remaining constant-evaluation layouts stay in
+#330. The pinned x87 template branch parses when discarded.
 
 ## String length builtin (#531)
 

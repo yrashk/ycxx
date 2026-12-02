@@ -788,6 +788,30 @@ static_assert(__builtin_memchr(&one, 0x3f, sizeof one) != nullptr);
 #endif
 #endif
 ''')
+    (world.scope / 'bit-cast-x87.cpp').write_text('''\
+struct Raw { unsigned long long lo; unsigned short hi; unsigned char pad[6]; };
+struct Bytes { unsigned char b[16]; };
+struct Words { unsigned long long lo, hi; };
+#if defined(RESULT_PADDING)
+constexpr Raw raw = __builtin_bit_cast(Raw, 1.0L);
+static_assert(raw.pad[0] == 0 && __builtin_bit_cast(Bytes, -2.5L).b[15] == 0);
+#elif defined(WORDS)
+static_assert(__builtin_bit_cast(Words, 1.0L).hi == 0x3fff);
+#elif defined(SOURCE_PADDING)
+constexpr long double three() {
+  Bytes b;
+  for (int i = 0; i < 10; ++i) b.b[i] = 0;
+  b.b[7] = 0xc0;
+  b.b[9] = 0x40;
+  return __builtin_bit_cast(long double, b);
+}
+static_assert(three() == 3.0L);
+#else
+constexpr unsigned short exponent(long double x) { return __builtin_bit_cast(Raw, x).hi; }
+static_assert(exponent(1.0L) == 0x3fff && exponent(-2.5L) == 0xc000);
+static_assert(__builtin_bit_cast(long double, Bytes{{0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f}}) == 1.0L);
+#endif
+''')
     (world.scope / 'memory-union-object.cpp').write_text('''\
 union Sample { unsigned char first; unsigned long long second; };
 constexpr Sample value{1}, larger{2}, empty{};
@@ -1344,6 +1368,12 @@ int use() { return transform(7); }
             long_double = ['-DX87'] if target == LINUX else []
             invoke(target, *flags, *long_double, '-DCONTROL', '-fsyntax-only', 'memory-long-double.cpp')
             invoke(target, *flags, *long_double, '-fsyntax-only', 'memory-long-double.cpp', status=mode != 'gcc')
+            if target == LINUX:
+                # #1911: the padding of an x87 long double in __builtin_bit_cast.
+                invoke(target, *flags, '-fsyntax-only', 'bit-cast-x87.cpp')
+                for case in ('RESULT_PADDING', 'WORDS'):
+                    invoke(target, *flags, '-D' + case, '-fsyntax-only', 'bit-cast-x87.cpp', status=mode != 'gcc')
+                invoke(target, *flags, '-DSOURCE_PADDING', '-fsyntax-only', 'bit-cast-x87.cpp', status=mode == 'gcc')
             invoke(target, *flags, '-fsyntax-only', 'memory-union-object.cpp')
             invoke(target, *flags, '-DBYTES', '-fsyntax-only', 'memory-union-object.cpp', status=mode != 'gcc')
             for case in ('LOCAL', 'INACTIVE'):

@@ -469,6 +469,20 @@ limits = "Covers constexpr byte reads of literal-initialized long double objects
 evidence = ["tests/daemon/compatibility.py", "GCC 16.2 and Clang 23.1.6 constexpr byte probes with more than 53 significand bits, hexadecimal exponents and x87 padding"]
 
 [[divergence]]
+id = "bit-cast-x87-padding"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[bit.cast]/2, [basic.indet], [expr.const], SysV AMD64 psABI §3.1.2, #1911"
+prior = "Sema refused __builtin_bit_cast with an x87 long double operand."
+spec = "The 6 bytes past the 80-bit encoding are padding. In constant evaluation a result bit from them is indeterminate: an unsigned char result leaf has no value, and any other leaf fails evaluation. A source leaf that only the result's padding receives is never read, so it may lack a value."
+gcc = "Constant evaluation gives the result's padding bytes the value zero, and fails when a source byte at offsets 10 to 15 has no value."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepted constexpr unsigned char[16], {u64, u16, u8[6]}, {u64, u64} and unsigned __int128 results of 1.0L on x86-64 Linux, with zeros in the padding. It rejected a cast to long double from an unsigned char[16] whose bytes 10 to 15 were uninitialized ('accessing uninitialized byte at offset 10')."
+clang_observed = "Clang 23.1.5 on x86-64 Linux rejected a constexpr result whose padding subobject is unsigned char ('subobject is not initialized'), a {u64, u64} or unsigned __int128 result ('indeterminate value can only initialize an object of type unsigned char or std::byte'), and a read of a padding byte. It accepted reads of the 10 encoding bytes and a cast to long double from a source with uninitialized padding."
+limits = "Native code writes zeros to the padding. Sema admits unsigned integer leaves up to 64 bits, so an unsigned __int128 or std::byte result is not evaluated yet."
+evidence = ["tests/daemon/compatibility.py", "tests/own/builtins/bit-cast-x87.accept.cpp", "tests/own/builtins/bit-cast-x87-padding.reject.cpp", "tests/own/builtins/bit-cast-x87.run.cpp"]
+
+[[divergence]]
 id = "floating-literal-underflow-warning"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

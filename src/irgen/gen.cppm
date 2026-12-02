@@ -2286,15 +2286,28 @@ class Gen {
     std::vector<FieldValue> source;
     const At operand = child(a, cast.source);
     const auto from_type = info(operand).type;
+    // An x87 representation is its 80-bit encoding, then padding ([bit.cast]/2).
+    const auto x87 = [&](ast::QualType type) {
+      if (cls(type) != TypeClass::floating) return false;
+      const auto bits = facts_.float_bits_type(type, false);
+      return bits && facts_.integer(*bits).width == 128;
+    };
+    constexpr uint32_t x87_encoding_bits = 80;
+    const bool padded_result = x87(cast.info.type), padded_source = x87(from_type);
+    uint32_t source_bits = 0;
     auto add_field = [&](ast::QualType type, ValueId value) {
       source.push_back({type, value, facts_.integer(type).width});
+      source_bits += source.back().bits;
     };
     if (cls(from_type) == TypeClass::record) {
       const Place from = is<ast::Materialize>(operand)
           ? materialize(operand, /*select_class=*/true) : lvalue(operand);
       // An array field is its elements in order.
       const auto add_object = [&](this const auto& self, const Place& p, ast::QualType type) -> void {
-        if (cls(type) != TypeClass::array) return add_field(type, load(p));
+        if (cls(type) != TypeClass::array) {
+          const bool padding = padded_result && source_bits >= x87_encoding_bits;
+          return add_field(type, load(p, padding ? ir::bit(ir::Flag::bit_cast_padding) : ir::Flags{0}));
+        }
         const ast::QualType element = facts_.element(type);
         for (std::uint64_t i = 0; i < facts_.bound(type); ++i)
           self(subobject(p, ir::Step::elem, uint32_t(i), element), element);
@@ -2306,7 +2319,7 @@ class Gen {
       ValueId value = is_lvalue(operand) ? load_glvalue(operand, from_type) : rvalue(operand);
       ast::QualType type = from_type;
       if (cls(from_type) == TypeClass::floating) {
-        // Sema admits binary32 and binary64 scalars: their bits are an unsigned integer's.
+        // Sema admits binary32, binary64 and x87 scalars: their bits are an unsigned integer's.
         const auto bits = facts_.float_bits_type(from_type, false);
         if (!bits) throw Unsupported{"evaluating __builtin_bit_cast with this object representation"};
         value = pure(ir::Op::bit_cast, *bits, {value});
@@ -2351,8 +2364,13 @@ class Gen {
       return pure(ir::Op::bit_cast, cast.info.type, {result_field(*bits)});
     }
     if (!into) return result_field(cast.info.type);
+    uint32_t result_bits = 0;
     const auto store_object = [&](this const auto& self, const Place& p, ast::QualType type) -> void {
-      if (cls(type) != TypeClass::array) return store(p, result_field(type));
+      if (cls(type) != TypeClass::array) {
+        result_bits += facts_.integer(type).width;
+        const bool padding = padded_source && result_bits > x87_encoding_bits;
+        return store(p, result_field(type), padding ? ir::bit(ir::Flag::bit_cast_padding) : ir::Flags{0});
+      }
       const ast::QualType element = facts_.element(type);
       for (std::uint64_t i = 0; i < facts_.bound(type); ++i)
         self(subobject(p, ir::Step::elem, uint32_t(i), element), element);
