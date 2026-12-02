@@ -1,7 +1,7 @@
 /* The playground (ycxx.org/try/, #1990): the window manager of wm.js and the page around it.
    Colours come from site.css; the terminal palette is --t-*, which wm.js hands to xterm.js. */
 
-.pg{
+.pg,.pg-layer{
   --t-font:"Martian Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
   --t-bg:#fbfbfa; --t-fg:#1d2127; --t-cursor:#b85800; --t-selection:#f3d6b8; --t-scroll:#d5d9de; --t-scroll-hover:#b5bbc3;
   --t-black:#1d2127; --t-red:#c4312a; --t-green:#1f7a3f; --t-yellow:#a35f00; --t-blue:#2457c5; --t-magenta:#8a3fb0; --t-cyan:#0f7486; --t-white:#cdd2d8;
@@ -14,7 +14,7 @@
   font-family:var(--sans); isolation:isolate; outline:none;
 }
 @media (prefers-color-scheme:dark){
-  :root:not([data-theme="light"]) .pg{
+  :root:not([data-theme="light"]) .pg,:root:not([data-theme="light"]) .pg-layer{
     --t-bg:#0b0f14; --t-fg:#d6dde5; --t-cursor:#ffa23a; --t-selection:#3a2a17; --t-scroll:#26303b; --t-scroll-hover:#3a4654;
     --t-black:#1a2028; --t-red:#ff6b62; --t-green:#5fd08e; --t-yellow:#f0b13c; --t-blue:#6fa8ff; --t-magenta:#d39bf2; --t-cyan:#4fc8da; --t-white:#c5ced8;
     --t-bright-black:#5b6673; --t-bright-red:#ff8a80; --t-bright-green:#7ee0a5; --t-bright-yellow:#ffc85c; --t-bright-blue:#93bdff; --t-bright-magenta:#e2b5ff; --t-bright-cyan:#7adcea; --t-bright-white:#f1f4f7;
@@ -23,7 +23,7 @@
     --pg-bar:#11161d; --pg-bar-focus:#161d26; --pg-chrome-line:#222b36; --pg-dock:#0e1318;
   }
 }
-:root[data-theme="dark"] .pg{
+:root[data-theme="dark"] .pg,:root[data-theme="dark"] .pg-layer{
   --t-bg:#0b0f14; --t-fg:#d6dde5; --t-cursor:#ffa23a; --t-selection:#3a2a17; --t-scroll:#26303b; --t-scroll-hover:#3a4654;
   --t-black:#1a2028; --t-red:#ff6b62; --t-green:#5fd08e; --t-yellow:#f0b13c; --t-blue:#6fa8ff; --t-magenta:#d39bf2; --t-cyan:#4fc8da; --t-white:#c5ced8;
   --t-bright-black:#5b6673; --t-bright-red:#ff8a80; --t-bright-green:#7ee0a5; --t-bright-yellow:#ffc85c; --t-bright-blue:#93bdff; --t-bright-magenta:#e2b5ff; --t-bright-cyan:#7adcea; --t-bright-white:#f1f4f7;
@@ -290,3 +290,26 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
 
 .pg-hint-narrow{display:none}
 @media (max-width:720px){ .pg-hint-wide{display:none} .pg-hint-narrow{display:inline} }
+
+/* ---------------------------------------------------------------- windows pulled out onto the page */
+.pg-layer{position:fixed; inset:0; display:block; height:auto; min-height:0; border:0; border-radius:0; overflow:visible;
+  background:none; z-index:9000; pointer-events:none; isolation:auto}
+.pg-layer > .pg-win{pointer-events:auto}
+.pg-layer.pg-dragging, .pg-layer.pg-dragging *{user-select:none; -webkit-user-select:none}
+.pg-layer.pg-dragging .xterm{pointer-events:none}
+.pg-win[data-kind="detached"]{box-shadow:0 2px 6px rgba(16,20,26,.12),0 28px 70px -14px rgba(16,20,26,.45)}
+.pg-win[data-kind="detached"].pg-focused{outline-color:var(--accent)}
+.pg-win[data-kind="detached"] .pg-buttons{order:4}
+.pg-win[data-kind="detached"] .pg-bar::after{
+  content:"on the page"; margin-left:4px; padding:2px 6px; border-radius:999px; flex:none; order:3;
+  font:500 10px/1.2 var(--mono); color:var(--accent); background:color-mix(in srgb,var(--accent) 12%,transparent)}
+/* Pushing a window against the playground's edge: it strains, and says what more pushing does. */
+.pg-win.pg-straining{
+  outline-color:color-mix(in srgb,var(--accent) calc(var(--strain,0) * 100%),var(--pg-chrome-line));
+  box-shadow:0 0 0 calc(var(--strain,0) * 6px) color-mix(in srgb,var(--accent) 22%,transparent),var(--pg-win-shadow-focus)}
+.pg-win.pg-straining::before{
+  content:"Keep pulling to take it out onto the page"; position:absolute; left:50%; top:46px; transform:translateX(-50%);
+  padding:5px 10px; border-radius:8px; white-space:nowrap; pointer-events:none; z-index:4;
+  background:var(--fg); color:var(--bg); font:500 12px/1.2 var(--sans); opacity:var(--strain,0)}
+/* While a window is dragged, the playground lets it show past its edge, so a pull can be seen. */
+.pg.pg-dragging, .pg.pg-dragging .pg-desk{overflow:visible}

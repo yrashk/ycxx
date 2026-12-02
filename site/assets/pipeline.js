@@ -55,5 +55,48 @@
     // Each function's source lines take its ribbon's color.
     fns.forEach((f, j) => flow.style.setProperty(`--fn${j}`, HUES[j % HUES.length]));
     draw();
+
+    // On a narrow screen the columns stack and there is no room for ribbons, so the flow follows
+    // one function at a time, top to bottom: its source lines, then what each stage made of it,
+    // joined by flowing connectors. Chips above the source (or a tap on a source line) pick it.
+    const STEPS = ['lowered to L1 IR', 'lowered to L2 IR', 'code generated'];
+    cols.slice(1).forEach((c, i) => { c.dataset.step = STEPS[i] || ''; });
+    const pick = document.createElement('div');
+    pick.className = 'flow-pick';
+    pick.setAttribute('role', 'tablist');
+    pick.setAttribute('aria-label', 'Follow a function through the pipeline');
+    const chips = fns.map((f, j) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'flow-chip';
+      b.setAttribute('role', 'tab');
+      b.style.setProperty('--hue', HUES[j % HUES.length]);
+      b.textContent = f.name;
+      b.addEventListener('click', () => choose(j, true));
+      pick.append(b);
+      return b;
+    });
+    flow.before(pick);
+    function choose(j, scroll) {
+      flow.dataset.pick = String(j);
+      flow.style.setProperty('--pick', HUES[j % HUES.length]);
+      for (const el of flow.querySelectorAll('[data-fn]')) el.classList.toggle('pick', el.dataset.fn === String(j));
+      chips.forEach((b, k) => b.setAttribute('aria-selected', String(k === j)));
+      chips[j]?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: scroll ? 'smooth' : 'auto' });
+      // Bring the function's first line into view inside the source block.
+      const first = cols[0].querySelector(`.ln[data-fn="${j}"]`), pre = cols[0].querySelector('pre');
+      if (first && pre) pre.scrollTop = Math.max(0, first.offsetTop - pre.offsetTop - 12);
+    }
+    cols[0].addEventListener('click', e => {
+      const ln = e.target.closest('.ln[data-fn]');
+      if (ln && matchMedia('(max-width: 1100px)').matches) choose(Number(ln.dataset.fn), true);
+    });
+    // Start with the function the edit changed, which the badges are about.
+    const edited = cols[0].querySelector('.ln.edited[data-fn]');
+    choose(edited ? Number(edited.dataset.fn) : 0, false);
+    const bar = document.querySelector('.mobile-bar');
+    const sticky = () => document.documentElement.style.setProperty('--sticky-top', `${bar && bar.offsetHeight ? bar.offsetHeight : 0}px`);
+    sticky();
+    addEventListener('resize', sticky);
   }
 })();

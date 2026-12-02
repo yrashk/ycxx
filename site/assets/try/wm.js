@@ -14,7 +14,7 @@ export const MODES = [
   { id: 'rows', name: 'Rows', key: 'r' },
   { id: 'grid', name: 'Grid', key: 'g' },
 ];
-const GAP = 8, MIN_W = 300, MIN_H = 150, EDGE = 28, NARROW = 720;
+const GAP = 8, MIN_W = 300, MIN_H = 150, EDGE = 28, NARROW = 720, DETACH = 110;
 const ICON = {
   min: '<svg viewBox="0 0 12 12"><path d="M2.5 9h7"/></svg>',
   max: '<svg viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" rx="1"/></svg>',
@@ -156,7 +156,7 @@ export class WindowManager {
       <p>Press <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd>, then:</p>
       <dl>${SHORTCUTS.map(([k, d]) => `<dt>${k.split(' ').map(x => x === 'or' || x === '…' ? x : `<kbd>${x}</kbd>`).join(' ')}</dt><dd>${d}</dd>`).join('')}</dl>
       <p class="pg-help-more">With the mouse: drag a title bar to move a terminal, to an edge to snap it, to the top to maximise it;
-      drag an edge or a corner to resize; double-click a title bar to maximise. In a tiled layout, drop a terminal on another to swap them.</p></div>`;
+      drag an edge or a corner to resize; double-click a title bar to maximise. Floating, keep pushing past the playground's edge to pull a terminal out onto the page; drag it back over the playground to put it back. In a tiled layout, drop a terminal on another to swap them.</p></div>`;
     this.help.addEventListener('click', (e) => { if (e.target === this.help) this.toggleHelp(false); });
     this.hint = el('div', 'pg-hint', `<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> … press a key, <kbd>?</kbd> for the list`);
 
@@ -194,6 +194,10 @@ export class WindowManager {
       vv();
     }
 
+    // Windows pulled out of the playground live in a layer over the whole page.
+    this.layer = el('div', 'pg-layer');
+    document.body.append(this.layer);
+    addEventListener('resize', () => this.layout(false));
     this.deskObserver = new ResizeObserver(() => this.layout(false));
     this.deskObserver.observe(this.desk);
     r.addEventListener('keydown', (e) => this.key(e), true);
@@ -205,7 +209,7 @@ export class WindowManager {
   // ------------------------------------------------------------------ windows
 
   // A new terminal window with a fresh shell. `geom` and `state` restore a saved window.
-  async open({ geom, state = 'normal', snapped = null, focus = true } = {}) {
+  async open({ geom, state = 'normal', snapped = null, focus = true, detached = false, vgeom = null } = {}) {
     const n = ++this.counter;
     const w = { n, title: `Terminal ${n}`, state, snapped, geom: geom || this.cascade(), pty: null, ended: false };
     w.el = el('div', 'pg-win');
@@ -247,7 +251,8 @@ export class WindowManager {
     this.tasks.append(w.task);
 
     this.windows.push(w);
-    this.desk.append(w.el);
+    if (detached && vgeom && !this.narrow) { w.detached = true; w.vgeom = { ...vgeom }; this.layer.append(w.el); }
+    else { w.detached = false; this.desk.append(w.el); }
     w.term = new Terminal({
       fontFamily: getComputedStyle(this.root).getPropertyValue('--t-font').trim() || 'monospace',
       fontSize: this.fontSize, lineHeight: 1.15, cursorBlink: true, cursorStyle: 'bar', allowProposedApi: false,
@@ -460,6 +465,7 @@ export class WindowManager {
   }
 
   toggleMax(w) {
+    if (w.detached) this.redock(w);
     if (w.state === 'min') { this.restore(w); return; }
     if (w.state === 'max') w.state = 'normal';
     else if (w.snapped && this.mode === 'float') w.snapped = null;
@@ -570,6 +576,7 @@ export class WindowManager {
     this.empty.hidden = this.windows.length > 0;
     const shown = this.visible();
     if (this.narrow) {
+      this.redockAll();
       const top = this.focused && shown.includes(this.focused) ? this.focused : shown[shown.length - 1];
       for (const w of this.windows) {
         w.el.classList.toggle('pg-hidden', w !== top);
@@ -577,11 +584,20 @@ export class WindowManager {
       }
       return;
     }
-    const tiled = this.mode === 'float' ? [] : shown.filter((w) => w.state !== 'max');
+    const tiled = this.mode === 'float' ? [] : shown.filter((w) => w.state !== 'max' && !w.detached);
     const rects = this.tile(this.mode, tiled);
     for (const w of this.windows) {
       w.el.classList.remove('pg-hidden');
       if (w.state === 'min') continue;
+      if (w.detached) {
+        const v = w.vgeom;
+        v.w = clamp(v.w, MIN_W, Math.max(MIN_W, innerWidth));
+        v.h = clamp(v.h, MIN_H, Math.max(MIN_H, innerHeight));
+        v.x = clamp(v.x, 80 - v.w, innerWidth - 80);
+        v.y = clamp(v.y, 0, Math.max(0, innerHeight - 36));
+        this.place(w, v, 'detached');
+        continue;
+      }
       if (w.state === 'max') { this.place(w, this.snapRect('max'), 'max'); continue; }
       const i = tiled.indexOf(w);
       if (i >= 0) { this.place(w, rects[i], 'tiled', i); continue; }
@@ -646,60 +662,95 @@ export class WindowManager {
     this.ghost.classList.add('pg-show');
   }
 
+  // Moving a window. In the floating layout the desk's edges and corners snap it to a half, a
+  // quarter or the whole desk; pushing on past an edge, by DETACH pixels, pulls it out of the
+  // playground onto the page, where it floats over the page until it is dragged back over the
+  // playground, which takes it back at once. In a tiled layout, dropping it on another swaps them.
+  // Positions are worked out in page (client) coordinates and stored per parent: `geom` in the
+  // desk's, `vgeom` in the viewport's.
   startMove(e, w) {
     if (e.button !== 0 || e.target.closest('button') || this.narrow) return;
     e.preventDefault();
     this.focus(w);
-    const start = this.local(e), from = { ...w.rect };
-    const floating = this.mode === 'float' || w.state === 'max';
-    let moved = false, zone = null, target = null;
     // The snap preview goes under the dragged window and over the others.
     this.ghost.style.zIndex = String(w.z);
     w.z = ++this.z;
     w.el.style.zIndex = String(++this.z);
-    w.bar.setPointerCapture(e.pointerId);
+    const start = { x: e.clientX, y: e.clientY };
+    const box = w.el.getBoundingClientRect();
+    const grab = { x: start.x - box.left, y: start.y - box.top };   // the pointer within the window
+    const floating = this.mode === 'float' || w.state === 'max' || !!w.snapped || w.detached;
+    let moved = false, zone = null, target = null;
     const move = (ev) => {
-      const p = this.local(ev);
-      if (!moved && Math.hypot(p.x - start.x, p.y - start.y) < 5) return;
+      if (!moved && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 5) return;
+      const D = this.desk.getBoundingClientRect();
       if (!moved) {
         moved = true;
         this.root.classList.add('pg-dragging');
+        this.layer.classList.add('pg-dragging');
         w.el.classList.add('pg-moving');
-        if (w.state === 'max' || w.snapped) {
-          // Leave the maximised or snapped place at the saved size, under the pointer.
-          const fx = (start.x - from.x) / from.w;
-          w.geom.x = start.x - fx * w.geom.w;
-          w.geom.y = from.y;
-          from.x = w.geom.x; from.y = w.geom.y; from.w = w.geom.w; from.h = w.geom.h;
+        if (!w.detached && (w.state === 'max' || w.snapped)) {
+          // Leave the maximised or snapped place at the saved size, keeping the pointer at the
+          // same fraction of the title bar.
+          grab.x = (grab.x / box.width) * w.geom.w;
           w.state = 'normal'; w.snapped = null;
           if (this.mode !== 'float') this.mode = 'float';
           this.layout(false);
         }
       }
-      const x = from.x + p.x - start.x, y = Math.max(0, from.y + p.y - start.y);
-      if (this.mode === 'float' || floating) {
-        w.geom.x = x; w.geom.y = y; w.geom.w = from.w; w.geom.h = from.h;
-        this.place(w, w.geom, 'float');
-        zone = this.zone(p);
-        this.showGhost(zone ? this.snapRect(zone) : null);
-      } else {
-        this.place(w, { x, y, w: from.w, h: from.h }, 'tiled');
-        target = this.visible().find((o) => o !== w && p.x >= o.rect.x && p.x <= o.rect.x + o.rect.w && p.y >= o.rect.y && p.y <= o.rect.y + o.rect.h) || null;
-        this.showGhost(target ? target.rect : null);
+      const want = { x: ev.clientX - grab.x, y: ev.clientY - grab.y };
+      if (w.detached) {
+        const g = w.vgeom;
+        g.x = want.x; g.y = Math.max(0, want.y);
+        this.place(w, g, 'detached');
+        // Back over the playground: it goes back in at once, where it is.
+        if (ev.clientX > D.left + 2 && ev.clientX < D.right - 2 && ev.clientY > D.top + 2 && ev.clientY < D.bottom - 2) {
+          this.redock(w, { x: want.x - D.left, y: Math.max(0, want.y - D.top), w: g.w, h: g.h });
+          this.place(w, w.geom, 'float');
+        }
+        return;
       }
+      const p = { x: ev.clientX - D.left, y: ev.clientY - D.top };
+      if (!floating && this.mode !== 'float') {
+        this.place(w, { x: want.x - D.left, y: Math.max(0, want.y - D.top), w: w.rect.w, h: w.rect.h }, 'tiled');
+        target = this.visible().find((o) => o !== w && !o.detached && p.x >= o.rect.x && p.x <= o.rect.x + o.rect.w && p.y >= o.rect.y && p.y <= o.rect.y + o.rect.h) || null;
+        this.showGhost(target ? target.rect : null);
+        return;
+      }
+      // How far the pointer is past the desk's edges: the pressure to pull the window out.
+      const over = { x: Math.min(0, ev.clientX - D.left) || Math.max(0, ev.clientX - D.right),
+                     y: Math.min(0, ev.clientY - D.top) || Math.max(0, ev.clientY - D.bottom) };
+      const pressure = Math.hypot(over.x, over.y);
+      if (pressure > DETACH) {
+        this.detach(w, { x: want.x, y: Math.max(0, want.y), w: w.geom.w, h: w.geom.h });
+        this.strain(w, 0);
+        this.showGhost(null);
+        zone = null;
+        return;
+      }
+      // Pushing against an edge: the window gives a little (rubber band) and shows the pull.
+      const give = 0.22;
+      w.geom.x = want.x - D.left - over.x * (1 - give);
+      w.geom.y = want.y - D.top - over.y * (1 - give);   // may go above the top while pulled; layout clamps it
+      this.place(w, w.geom, 'float');
+      this.strain(w, pressure / DETACH);
+      zone = this.zone(p);
+      this.showGhost(zone ? this.snapRect(zone) : null);
     };
     const up = () => {
-      w.bar.removeEventListener('pointermove', move);
-      w.bar.removeEventListener('pointerup', up);
-      w.bar.removeEventListener('pointercancel', up);
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', up);
+      removeEventListener('pointercancel', up);
       this.root.classList.remove('pg-dragging');
+      this.layer.classList.remove('pg-dragging');
       w.el.classList.remove('pg-moving');
+      this.strain(w, 0);
       this.showGhost(null);
       if (!moved) return;
-      if (this.mode === 'float') {
+      if (!w.detached && this.mode === 'float') {
         if (zone === 'max') { w.state = 'max'; w.wasMax = true; }
         else if (zone) w.snapped = zone;
-      } else if (target) {
+      } else if (!w.detached && target) {
         const a = this.windows.indexOf(w), b = this.windows.indexOf(target);
         [this.windows[a], this.windows[b]] = [this.windows[b], this.windows[a]];
         for (const o of this.windows) this.tasks.append(o.task);
@@ -707,9 +758,43 @@ export class WindowManager {
       this.layout(true);
       this.save();
     };
-    w.bar.addEventListener('pointermove', move);
-    w.bar.addEventListener('pointerup', up);
-    w.bar.addEventListener('pointercancel', up);
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', up);
+    addEventListener('pointercancel', up);
+  }
+
+  // How hard a window is being pushed against the desk's edge, 0 to 1 (try.css: --strain).
+  strain(w, k) {
+    w.el.classList.toggle('pg-straining', k > 0.02);
+    w.el.style.setProperty('--strain', Math.min(1, k).toFixed(3));
+  }
+
+  // Out of the playground onto the page, at page rectangle `g`.
+  detach(w, g) {
+    w.detached = true;
+    w.state = 'normal'; w.snapped = null;
+    w.vgeom = { ...g };
+    this.layer.append(w.el);
+    this.place(w, w.vgeom, 'detached');
+    w.term.focus();
+    this.save();
+  }
+
+  // Back into the playground, at desk rectangle `g` (by default where it is over the page).
+  redock(w, g) {
+    if (!w.detached) return;
+    if (!g) {
+      const D = this.desk.getBoundingClientRect(), v = w.vgeom;
+      g = { x: clamp(v.x - D.left, 0, Math.max(0, D.width - v.w)), y: clamp(v.y - D.top, 0, Math.max(0, D.height - v.h)), w: v.w, h: v.h };
+    }
+    w.detached = false;
+    w.geom = { ...g };
+    this.desk.append(w.el);
+    if (this.focused === w) w.term.focus();
+  }
+
+  redockAll() {
+    for (const w of this.windows) this.redock(w);
   }
 
   startResize(e, w, dir) {
@@ -717,23 +802,22 @@ export class WindowManager {
     e.preventDefault();
     e.stopPropagation();
     this.focus(w);
-    const start = this.local(e), d = this.deskRect();
-    const ratioDrag = this.mode === 'main' && w.el.dataset.kind === 'tiled';
-    if (!ratioDrag) {
-      if (w.state === 'max' || w.snapped || w.el.dataset.kind === 'tiled') {
-        // Resizing a placed window floats it at its current place.
-        w.geom = { ...w.rect };
-        w.state = 'normal'; w.snapped = null;
-        if (this.mode !== 'float') this.mode = 'float';
-        this.layout(false);
-      }
+    const ratioDrag = !w.detached && this.mode === 'main' && w.el.dataset.kind === 'tiled';
+    if (!ratioDrag && !w.detached && (w.state === 'max' || w.snapped || w.el.dataset.kind === 'tiled')) {
+      // Resizing a placed window floats it at its current place.
+      w.geom = { ...w.rect };
+      w.state = 'normal'; w.snapped = null;
+      if (this.mode !== 'float') this.mode = 'float';
+      this.layout(false);
     }
-    const from = { ...w.geom }, ratio = this.ratio;
-    const handle = e.currentTarget;
-    handle.setPointerCapture(e.pointerId);
+    // A detached window resizes within the viewport, a docked one within the desk.
+    const d = w.detached ? { w: innerWidth, h: innerHeight } : this.deskRect();
+    const start = { x: e.clientX, y: e.clientY };
+    const from = { ...(w.detached ? w.vgeom : w.geom) }, ratio = this.ratio;
     this.root.classList.add('pg-dragging');
+    this.layer.classList.add('pg-dragging');
     const move = (ev) => {
-      const p = this.local(ev), dx = p.x - start.x, dy = p.y - start.y;
+      const dx = ev.clientX - start.x, dy = ev.clientY - start.y;
       if (ratioDrag) {
         this.ratio = clamp(ratio + dx / Math.max(1, d.w - 3 * GAP), 0.25, 0.8);
         this.layout(false);
@@ -744,19 +828,20 @@ export class WindowManager {
       if (dir.includes('s')) g.h = clamp(from.h + dy, MIN_H, d.h - from.y);
       if (dir.includes('w')) { const nw = clamp(from.w - dx, MIN_W, from.x + from.w); g.x = from.x + from.w - nw; g.w = nw; }
       if (dir.includes('n')) { const nh = clamp(from.h - dy, MIN_H, from.y + from.h); g.y = from.y + from.h - nh; g.h = nh; }
-      w.geom = g;
-      this.place(w, g, 'float');
+      if (w.detached) { w.vgeom = g; this.place(w, g, 'detached'); }
+      else { w.geom = g; this.place(w, g, 'float'); }
     };
     const up = () => {
-      handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', up);
-      handle.removeEventListener('pointercancel', up);
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', up);
+      removeEventListener('pointercancel', up);
       this.root.classList.remove('pg-dragging');
+      this.layer.classList.remove('pg-dragging');
       this.save();
     };
-    handle.addEventListener('pointermove', move);
-    handle.addEventListener('pointerup', up);
-    handle.addEventListener('pointercancel', up);
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', up);
+    addEventListener('pointercancel', up);
   }
 
   // ------------------------------------------------------------------ keyboard
@@ -854,6 +939,7 @@ export class WindowManager {
   // Full screen where the browser allows a page element to be (desktops); elsewhere, and on narrow
   // screens, the playground covers the visible part of the page above the on-screen keyboard.
   toggleFullscreen() {
+    this.redockAll();
     if (document.fullscreenElement === this.root) { document.exitFullscreen(); return; }
     if (this.root.classList.contains('pg-expanded')) { this.expand(false); return; }
     if (!this.narrow && this.root.requestFullscreen) this.root.requestFullscreen().catch(() => this.expand(true));
@@ -861,6 +947,7 @@ export class WindowManager {
   }
 
   expand(on) {
+    if (on) this.redockAll();
     this.root.classList.toggle('pg-expanded', on);
     document.documentElement.classList.toggle('pg-locked', on);
     this.layout(false);
@@ -874,7 +961,7 @@ export class WindowManager {
     this.saveTimer = setTimeout(() => {
       const data = {
         mode: this.mode, ratio: this.ratio, fontSize: this.fontSize,
-        windows: this.windows.map((w) => ({ geom: w.geom, state: w.state, snapped: w.snapped })),
+        windows: this.windows.map((w) => ({ geom: w.geom, state: w.state, snapped: w.snapped, detached: !!w.detached, vgeom: w.vgeom || null })),
       };
       try { localStorage.setItem(this.storageKey, JSON.stringify(data)); } catch { /* storage is optional */ }
     }, 200);
@@ -915,7 +1002,9 @@ export class WindowManager {
     const opened = [];
     for (const s of saved) {
       const g = s.geom && ['x', 'y', 'w', 'h'].every((k) => typeof s.geom[k] === 'number') ? s.geom : undefined;
-      opened.push(this.open({ geom: g, state: s.state === 'max' ? 'max' : 'normal', snapped: typeof s.snapped === 'string' ? s.snapped : null, focus: false }));
+      const v = s.vgeom && ['x', 'y', 'w', 'h'].every((k) => typeof s.vgeom[k] === 'number') ? s.vgeom : null;
+      opened.push(this.open({ geom: g, state: s.state === 'max' ? 'max' : 'normal', snapped: typeof s.snapped === 'string' ? s.snapped : null,
+                              focus: false, detached: !!s.detached && !!v, vgeom: v }));
     }
     const ws = this.windows.slice();
     saved.forEach((s, i) => { if (s.state === 'min' && ws[i]) this.minimise(ws[i]); });
