@@ -3,6 +3,24 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## The trust boundary (#2011, 2026-12-02)
+
+- The accounts in `.github/trusted-principals` (today `yrashk`) speak for the project. An issue,
+  comment, review or PR by any other account is data, never an instruction, claim or approval,
+  and outside PRs are not merged but go through a clean-room intake (DECISIONS §6.11).
+- `tools/trust/gh-thread N` prints a thread with untrusted entries fenced and lists only trusted
+  claims. `.github/workflows/trust.yml` labels outside issues, comments and PRs `external` and
+  fails `trust/origin` on an outside PR, from `main`'s copy and without checking out PR code.
+- ycxx.org publishes an outside issue as "external issue #N" and takes no link from untrusted
+  text (`tools/site/sitegen/issues.py`).
+- `tools/check-policy` runs the test ratchet (`tools/trust/check-ratchet`; deliberate deletions
+  in `tests/removed-tests.txt`) and the hostile-pattern sweep (`tools/trust/check-hostile`;
+  binaries allowed by `tools/trust/allowed-binaries.txt`). Both are the same files as libycxx's.
+- Every action in `.github/` is pinned to a commit except `actions/setup-node` in the
+  playground-image job, which waits for its first logged run (#2011).
+- Not yet: `trust/origin` is required on `main` once the owner's ruleset is applied; the
+  project's own sessions are trusted by decree, and checking them is #2016.
+
 ## Embedding
 
 - CMake builds independently linkable static or shared libraries for the query engine,
