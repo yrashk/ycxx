@@ -152,9 +152,11 @@ def main():
                                    check=True, capture_output=True, text=True).stdout)
     raw = None
     if args.fetch:
-        old = cache / 'issues-raw.json'
-        cached = json.loads(old.read_text()).get('pr_sizes') if old.is_file() else None
+        # PR sizes persist between builds (pages.yml caches build/site-data/pr-sizes.json).
+        sizes_file = cache / 'pr-sizes.json'
+        cached = json.loads(sizes_file.read_text()) if sizes_file.is_file() else None
         raw = issues.fetch(args.repo, cached)
+        sizes_file.write_text(json.dumps(raw['pr_sizes']))
         (cache / 'issues-raw.json').write_text(json.dumps(raw))
     elif args.issues:
         raw = json.loads(Path(args.issues).read_text())
