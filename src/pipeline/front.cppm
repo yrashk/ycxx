@@ -1480,6 +1480,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   part.peer_classes = peer_virtual_classes(program, world);
   part.peer_attributes = program.unapplied_declaration_attributes();
   const bool target_is_linux = world.target.triple == ast::x86_64_linux.triple;
+  // The Linux targets whose back ends emit Itanium unwind tables with landing pads (#1991).
+  const bool linux_unwind = target_is_linux || world.target.triple == ast::aarch64_linux.triple;
   const bool exceptions_enabled = program.exceptions_enabled();
   std::set<std::uint32_t> seen;
   std::set<EntityId> inline_declarations;
@@ -2098,12 +2100,12 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       }
       // A written ordinary body starts at '{'. Other starts include a function-try-block and a
       // constructor initializer. Synthetic bodies and instantiations never enter this path.
-      if (target_is_linux && entity.kind == sema::EntityKind::constructor) {
+      if (linux_unwind && entity.kind == sema::EntityKind::constructor) {
         if (exceptions_enabled) hosted_union_constructor(program, tu.functions.back());
       } else if (!member && tu.main != d.entity && !it.specialization &&
                  program.region().tokens[it.body_begin].kind == lex::Tk::l_brace) {
         auto& f = tu.functions.back();
-        if (target_is_linux && exceptions_enabled) {
+        if (linux_unwind && exceptions_enabled) {
           f.hosted_catch = hosted_catch(program, d, body);
           f.unwind = f.hosted_catch ? UnwindEligibility::hosted_catch : cleanup_free_definition(program, d, body);
         } else if (cleanup_free_definition(program, d, body) == UnwindEligibility::cleanup_free) {
@@ -2112,7 +2114,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         if (exceptions_enabled && f.unwind == UnwindEligibility::none) {
           f.cleanup_call = hosted_cleanup_call(program, d, body);
           if (f.cleanup_call != ast::NodeId::none) f.unwind = UnwindEligibility::hosted_cleanup;
-          else if (target_is_linux) f.unwind_through_constructor = hosted_union_constructor_caller(program, d, body);
+          else if (linux_unwind) f.unwind_through_constructor = hosted_union_constructor_caller(program, d, body);
         }
       }
       coalesce_inline_function(tu.functions.back(), member);
@@ -2763,7 +2765,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
   // when a call unwinds (#1929). irgen decides whether a function needs landing pads, and whether
   // its unwind information can cover every obligation; a noexcept function's exception
   // terminates in its frame instead ([except.spec]).
-  if (world.target.triple == ast::x86_64_linux.triple)
+  if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple)
     for (FunctionDef& f : tu.functions) {
       f.unwind_cleanups = f.unwind == UnwindEligibility::none && f.constructor_cleanup == EntityId::none &&
                           f.cleanup_call == ast::NodeId::none && !f.hosted_catch &&

@@ -102,10 +102,18 @@ ycxx built on arm64 Linux uses it by default
   comparisons and conversions call libgcc's routines. In constant expressions, `ycxx.fp`
   computes it ([#1997](https://github.com/yrashk/ycxx/issues/1997),
   [#2025](https://github.com/yrashk/ycxx/issues/2025)).
-- Not yet: shared libraries, `try`/`catch` across functions and namespace-scope destructors (as on
-  x86-64 Linux, [#89](https://github.com/yrashk/ycxx/issues/89),
-  [#400](https://github.com/yrashk/ycxx/issues/400)), unwind tables for ycxx's own code, and
-  explicitly aligned classes passed by value.
+- Exceptions work as on x86-64 Linux (see
+  [Exceptions and unwinding with hosted code](linking.md#exceptions-and-unwinding-with-hosted-code)),
+  and ycxx's functions have unwind information, so GCC's exceptions pass through ycxx's frames and
+  ycxx's through GCC's. An exception that reaches a noexcept function or a destructor calls
+  `std::terminate`, as does one that reaches a constructor calling a throwing function, whose
+  frame has no unwind information yet. A `-nostdlib` link has no
+  unwinder, so build freestanding code that destroys objects when a call throws with
+  `-fno-exceptions` ([#1991](https://github.com/yrashk/ycxx/issues/1991)).
+- Not yet: shared libraries, `try`/`catch` beyond that subset and namespace-scope destructors (as
+  on x86-64 Linux, [#89](https://github.com/yrashk/ycxx/issues/89),
+  [#400](https://github.com/yrashk/ycxx/issues/400)), and explicitly aligned classes passed by
+  value.
 - The GNU `__atomic_*` built-ins and their macros are accepted as on the other targets
   ([#2004](https://github.com/yrashk/ycxx/issues/2004)). The C++ standard library's headers that
   fail there fail for the reasons they fail on x86-64 Linux.

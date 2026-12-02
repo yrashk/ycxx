@@ -125,6 +125,13 @@ struct FunctionInput {
 struct FunctionIr {
   ir::Function body;
   ir::FunctionDebug debug;  // keyed by `body`'s node ids
+  // The body has landing pads for every object a potentially throwing call would leave pending
+  // (`FunctionInput::unwind_cleanups`, #1929): an exception may leave the frame where no pad
+  // takes it.
+  bool unwinds = false;
+  // The function is noexcept, its destructor's implicit specification included, and the unit has
+  // exceptions: an exception reaching its frame calls std::terminate ([except.spec]/5).
+  bool terminates = false;
 };
 
 // A constant-evaluation thunk binds one receiver while computing the byte range.
@@ -231,6 +238,8 @@ class Gen {
     out.body = std::move(built->function);
     out.body.byval_params = byval_params_;
     out.body.result_param = result_param_;
+    out.unwinds = unwinding_;
+    out.terminates = fn_.exceptions_enabled && noexcept_function();
     return out;
   }
 

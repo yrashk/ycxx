@@ -77,10 +77,26 @@ class Selector {
   std::expected<MFunction, std::string> run() {
     const auto cleanup = std::ranges::find(f_.nodes, l2::Op::invoke_cleanup, &l2::Node::op);
     if (cleanup != f_.nodes.end()) {
-      if (auto valid = l2::verify(f_); !valid) return std::unexpected(valid.error());
       const NodeId call{static_cast<std::uint32_t>(cleanup - f_.nodes.begin())};
       m_.cleanup = CleanupInvoke{call, f_.succs_of(call)[1].target};
     }
+    // The landing pads: an invoke's second successor, and that of each block whose `unwind_br`
+    // protects its last call (l2.cppm).
+    for (std::uint32_t i = 0; i < f_.nodes.size(); ++i) {
+      const NodeId n{i};
+      const l2::Op op = f_.node(n).op;
+      if (op == l2::Op::invoke || op == l2::Op::invoke_cleanup)
+        m_.unwinds.push_back({n, f_.succs_of(n)[1].target, op == l2::Op::invoke});
+    }
+    for (BlockId b : f_.block_ids()) {
+      const NodeId end = f_.terminator(b);
+      if (f_.node(end).op != l2::Op::unwind_br) continue;
+      const auto call = l2::unwinding_call(f_, b);
+      if (!call) return std::unexpected("an unwinding block needs a call");
+      m_.unwinds.push_back({*call, f_.succs_of(end)[1].target, false});
+    }
+    if (!m_.unwinds.empty())
+      if (auto valid = l2::verify(f_); !valid) return std::unexpected(valid.error());
     analyse();
     m_.labels = std::uint32_t(f_.blocks.size());
     for (BlockId b : f_.block_ids())
@@ -93,8 +109,8 @@ class Selector {
       cur_ = raw(b);
       origin_ = nil;
       if (raw(b) == 0) params();
-      if (m_.cleanup && m_.cleanup->landing == b) {
-        // The Darwin unwinder installs the exception header and selector in X0 and X1.
+      if (std::ranges::contains(m_.unwinds, b, &UnwindInvoke::landing)) {
+        // The personality installs the exception header and selector in X0 and X1.
         const auto landing = f_.params_of(b);
         emit(mov(MOp::vreg(vreg_of_[raw(landing[1])]), MOp::preg(R::x0)));
         emit(mov(MOp::vreg(vreg_of_[raw(landing[2])]), MOp::preg(R::x1)));
@@ -434,6 +450,24 @@ class Selector {
         call(n);
         const auto normal = f_.succs_of(n)[0].target;
         emit({Form::B, true, 3, 1, {{MK::label, raw(normal)}}});
+        return;
+      }
+      case l2::Op::invoke: {
+        // The hosted handler's call: its `int` result is the normal successor's parameter.
+        call(n);
+        const auto normal = f_.succs_of(n)[0].target;
+        const auto params = f_.params_of(normal);
+        if (params.size() != 2 || f_.type(params[1]) == Type::state || l2::is_float(f_.type(params[1])))
+          return fail("an invoke's normal successor takes its integer result");
+        emit(mov(MOp::vreg(vreg_of_[raw(params[1])]), MOp::preg(result_regs(f_.type(params[1]))[0])));
+        emit({Form::B, true, 3, 1, {{MK::label, raw(normal)}}});
+        return;
+      }
+      case l2::Op::unwind_br: {
+        // Its first successor as `br` takes it; the second is the protected call's landing pad.
+        const ir::Succ& s = f_.succs_of(n)[0];
+        copies(s);
+        if (raw(s.target) != cur_ + 1) emit({Form::B, true, 3, 1, {{MK::label, raw(s.target)}}});
         return;
       }
       case l2::Op::ret: ret(n); return;

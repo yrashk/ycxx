@@ -281,8 +281,13 @@ std::optional<std::uint32_t> int_type_entry(std::span<const std::uint8_t> tables
 }
 
 // The first handler profile uses one ungrouped table and one frame section. The ordinary
-// code-only input subset has no LSDA and retains its existing relocation rules.
+// code-only input subset has no LSDA and retains its existing relocation rules. The CIEs differ
+// between the machines only in the return-address column, and the PC-relative words in their
+// relocation type.
 std::optional<std::string_view> handler_frame_error(const object& o) {
+  const bool aarch64 = o.arch == target::aarch64_linux;
+  const std::uint8_t return_address = aarch64 ? 30 : 16;
+  const auto pc_relative = aarch64 ? reloc_kind::prel32 : reloc_kind::x86_64_pc32;
   const auto tables = std::ranges::find_if(o.sections, &section::is_gcc_except_table);
   if (tables == o.sections.end()) return std::nullopt;
   const auto frames = std::ranges::find_if(o.sections, &section::is_eh_frame);
@@ -294,14 +299,14 @@ std::optional<std::string_view> handler_frame_error(const object& o) {
       !valid_unwind_section(8, frames->size()) || frames->align_log2 != 3)
     return "invalid ELF handler table or frame section";
 
-  constexpr std::uint8_t ordinary_cie[]{1, 'z', 'R', 0, 1, 0x78, 16, 1, 0x1b};
-  constexpr std::uint8_t handler_cie[]{1, 'z', 'P', 'L', 'R', 0, 1, 0x78, 16, 7, 0x9b};
+  const std::uint8_t ordinary_cie[]{1, 'z', 'R', 0, 1, 0x78, return_address, 1, 0x1b};
+  const std::uint8_t handler_cie[]{1, 'z', 'P', 'L', 'R', 0, 1, 0x78, return_address, 7, 0x9b};
   std::map<std::uint32_t, bool> cies;
   using Relocations = std::map<std::uint32_t, const reloc*>;
   Relocations frame_relocs, table_relocs;
   auto collect_relocs = [&](const section& sec, Relocations& relocs) {
     return std::ranges::all_of(sec.relocs, [&](const reloc& r) {
-      return r.kind == reloc_kind::x86_64_pc32 && r.addend == 0 && !r.minus && r.symbol < o.symbols.size() &&
+      return r.kind == pc_relative && r.addend == 0 && !r.minus && r.symbol < o.symbols.size() &&
              relocs.emplace(r.offset, &r).second;
     });
   };
@@ -424,11 +429,7 @@ std::expected<bytes, std::string> write_object(const object& o) {
   const machine* m = machine_of(o.arch);
   if (!m) return fail("expected an x86-64 or AArch64 Linux object");
   if (o.elf_x86_feature_1_and) return fail("ELF GNU property notes are unsupported for relocatable output");
-  if (o.arch == target::x86_64_linux) {
-    if (auto error = handler_frame_error(o)) return fail(std::string(*error));
-  } else if (std::ranges::any_of(o.sections, &section::is_gcc_except_table)) {
-    return fail("AArch64 ELF exception tables are not supported yet");
-  }
+  if (auto error = handler_frame_error(o)) return fail(std::string(*error));
 
   // The null section, .note.GNU-stack, .symtab, .strtab and .shstrtab are always present.
   const std::size_t count = 5 + o.comdat_groups.size() + o.sections.size() +
@@ -810,8 +811,6 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
       return fail("invalid ELF .eh_frame group, alignment or size");
     if (mapping->kind == standard_section::gcc_except_table && owner != 0)
       return fail("ELF handler tables cannot be grouped");
-    if (mapping->kind == standard_section::gcc_except_table && arch != target::x86_64_linux)
-      return fail("AArch64 ELF exception tables are not supported yet");
     auto s = section::standard(mapping->kind);
     s.align_log2 = static_cast<std::uint8_t>(std::countr_zero(h.align == 0 ? std::uint64_t{1} : h.align));
     if (h.type == sht_nobits) s.zerofill_size = h.size;
@@ -949,8 +948,7 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
     }
   }
 
-  if (arch == target::x86_64_linux)
-    if (auto error = handler_frame_error(o)) return fail(*error);
+  if (auto error = handler_frame_error(o)) return fail(*error);
   o.name = std::move(name);
   return o;
 }

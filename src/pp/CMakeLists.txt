@@ -9,7 +9,7 @@ set(YCXXC_NATIVE_TARGET "nullptr")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND YCXXC_HOST_PROCESSOR MATCHES "^(x86_64|amd64)$")
   set(YCXXC_NATIVE_TARGET "&ast::x86_64_linux")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND YCXXC_HOST_PROCESSOR MATCHES "^(aarch64|arm64)$")
-  # Analysed but not yet compiled to code (#1991): a build on arm64 Linux defaults to it.
+  # A build on arm64 Linux defaults to it (#1991).
   set(YCXXC_NATIVE_TARGET "&ast::aarch64_linux")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND YCXXC_HOST_PROCESSOR MATCHES "^(arm64|aarch64)$")
   set(YCXXC_NATIVE_TARGET "&ast::aarch64_darwin")

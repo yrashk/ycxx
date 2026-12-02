@@ -1,6 +1,7 @@
-// Hosted Linux x86-64 executables (#390): ELF relocatable objects, GNU archives and versioned
-// shared objects, as a target C runtime and GCC-built libraries supply them, linked into a
-// fixed-address dynamically linked executable that the target loader and C runtime start.
+// Hosted Linux x86-64 (#390) and AArch64 (#1991) executables: ELF relocatable objects, GNU
+// archives and versioned shared objects, as a target C runtime and GCC-built libraries supply
+// them, linked into a fixed-address dynamically linked executable that the target loader and C
+// runtime start, with the inputs' `.eh_frame` merged and a `.eh_frame_hdr` for the unwinder.
 // The design is docs/design/linux-hosted-link.md.
 export module ycxx.link.elf.hosted;
 

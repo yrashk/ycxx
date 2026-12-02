@@ -128,6 +128,8 @@ or `--sysroot`. The relocations are aaelf64's:
 - TLS initial exec uses GOT slots. Local exec is applied directly, and TLS descriptor sequences
   relax to local exec (`movz`, `movk`, `nop`, `nop`). Thread pointer offsets follow variant I,
   past the 16-byte thread control block.
+- `.eh_frame` pointers, ycxx's and GCC's, are PREL32 words, and the personality and type cells
+  they reach ABS64 words. `.eh_frame` is filtered and gets `.eh_frame_hdr` as on x86-64.
 
 Segments start on 64 KiB boundaries, so that 4, 16 and 64 KiB page kernels load the image.
 
