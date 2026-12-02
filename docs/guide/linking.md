@@ -1,0 +1,357 @@
+# Objects, linking and the ABI
+
+This guide covers the objects, executables and libraries ycxx produces on arm64 macOS and x86-64
+Linux, the calling conventions it follows, and how its code links and unwinds together with code
+built by GCC, Clang and the system tools.
+
+## Mach-O executables and dylibs (arm64 macOS)
+
+The arm64 Mach-O linker preserves supported cleanup-free and cleanup-only DWARF frames from input
+objects. It resolves PC-relative GOT words at nonzero offsets in independently assembled objects.
+[Mach-O unwind support #72](https://github.com/yrashk/ycxx/issues/72) ·
+[#782](https://github.com/yrashk/ycxx/issues/782)
+
+### Build a leaf dylib
+
+On arm64 macOS, `ycxx cxx -shared -fPIC -nostdlib leaf.cpp -o libleaf.dylib` builds a signed
+freestanding dylib with strong function exports. It can be loaded by a platform executable or the
+ycxx rule worker. Set its install name with `-Wl,-install_name,<name>`.
+[Leaf dylib support](../design/darwin-shared-output.md)
+
+### Link against a dylib
+
+Link a native arm64 executable against a leaf dylib with
+`ycxx cxx main.cpp staging/libprovider.dylib -o app`. The loader uses the provider's recorded
+install name. [Explicit dylib inputs](../design/darwin-dylib-input.md)
+
+## Static ELF executables and archives (x86-64 Linux)
+
+Static x86-64 Linux executables resolve `R_X86_64_GOTPCREL` through GOT slots. A slot for an
+unresolved weak symbol contains zero. [#979](https://github.com/yrashk/ycxx/issues/979)
+
+- Static links of explicit x86-64 ELF objects keep the first COMDAT group for each signature,
+  including its code, data and relocations. [#422](https://github.com/yrashk/ycxx/issues/422)
+- Static x86-64 ELF links accept supported objects and selected archive members with GNU IBT and
+  SHSTK properties when the inputs have no such feature in common.
+  [#1367](https://github.com/yrashk/ycxx/issues/1367)
+- ycxx ELF objects record function types and code sizes. The ELF linker accepts supported
+  system-assembled objects with function symbols and the GNU-built libycxx static linkage-marker
+  object. Symbol names can share suffixes in an input string table.
+  [#428](https://github.com/yrashk/ycxx/issues/428), [#419](https://github.com/yrashk/ycxx/issues/419),
+  [#484](https://github.com/yrashk/ycxx/issues/484)
+- For mixed Linux objects, the pinned libycxx `<cstddef>` byte operator uses the same Itanium
+  linkage name in ycxx, GCC and Clang. [#64](https://github.com/yrashk/ycxx/issues/64)
+
+### Package Linux objects into a static library
+
+`ycxx archive -o libexample.a example.o` creates or replaces a deterministic indexed GNU archive
+from supported x86-64 ELF objects. Static links accept these archives and compatible archives
+from system `ar`.
+
+- Place an archive after the inputs that reference its members, and include at least one source
+  or ordinary object.
+- Resident links reread explicit archives on each request.
+
+[#389](https://github.com/yrashk/ycxx/issues/389), [#388](https://github.com/yrashk/ycxx/issues/388),
+[#951](https://github.com/yrashk/ycxx/issues/951)
+
+## Position-independent code, dynamic links and shared libraries
+
+### Position-independent code
+
+- For x86-64 Linux, `-fPIC` selects explicit position-independent object mode and defines
+  `__PIC__` and `__pic__` as `2`, and `-fpic` defines them as `1`.
+- arm64 Darwin code is always position independent: both are always `2`, and the PIC options
+  change nothing, as with Clang.
+- The last of `-fpic`, `-fPIC` and `-fno-pic` wins.
+
+[#983](https://github.com/yrashk/ycxx/issues/983), [#1089](https://github.com/yrashk/ycxx/issues/1089)
+
+### Explicit dynamic links
+
+An explicit dynamic link uses ycxx's startup and the target loader. Supply the absolute target
+interpreter path and explicit, self-contained shared objects with GNU or SysV hash tables and
+slash-free SONAMEs. The executable can directly call their exported, unversioned functions. The
+loader must be able to find each SONAME when the executable runs.
+[#390](https://github.com/yrashk/ycxx/issues/390)
+
+```sh
+build/bin/ycxx cxx --target=x86_64-pc-linux-gnu -nostdlib --dynamic-linker="$target_loader" \
+  example.cpp "$target_library" -o example
+```
+
+### Shared libraries (x86-64 Linux)
+
+On x86-64 Linux, `-shared` emits a loadable leaf shared library from position-independent C++ or
+supported ELF object inputs. Its strong, default-visible function definitions are available to
+`dlopen` callers and to native and system linkers. The SONAME defaults to the output basename.
+Use `-Wl,-soname,NAME` to specify a different one. [#391](https://github.com/yrashk/ycxx/issues/391)
+
+```sh
+build/bin/ycxx cxx --target=x86_64-pc-linux-gnu -shared -fPIC -nostdlib provider.cpp -o libprovider.so
+```
+
+## Calling conventions on Linux
+
+### Integers, pointers and variadic calls
+
+Linux objects pass and return:
+
+- `bool`
+- 8-, 16-, 32- and 64-bit integers and enums
+- pointers and references
+
+Direct and function-pointer variadic calls accept promoted integer and pointer arguments.
+Ordinary free variadic definitions with scalar INTEGER and SSE signatures support `<cstdarg>`,
+including `va_arg(ap, double)`. A System V `va_list` can be passed between ycxx and separately
+compiled code.
+
+Use the host linker to link these objects with libc.
+[#417](https://github.com/yrashk/ycxx/issues/417), [#412](https://github.com/yrashk/ycxx/issues/412),
+[#399](https://github.com/yrashk/ycxx/issues/399), [#196](https://github.com/yrashk/ycxx/issues/196)
+
+### Floating point
+
+Fixed-prototype definitions and direct calls on x86-64 Linux also move `float` and `double`
+arguments and results, directly and through function pointers. Variadic calls support the same
+scalar floating values and promote an unnamed `float` to `double`. Direct call result types can
+be deduced from `auto` or `decltype(auto)`.
+
+`float` and `double` support:
+
+- runtime addition, subtraction, multiplication, division and unary negation at their evaluation
+  width
+- the six comparisons
+- conversion to `bool`
+- conversions to and from every integer type
+- `double` to `float`
+- `__builtin_fabs`
+
+[#643](https://github.com/yrashk/ycxx/issues/643)
+
+x87 `long double` does the same with x87 instructions, and its fixed-prototype arguments and
+results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet:
+
+- a `long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
+- a class holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910))
+- x87 arithmetic in constant expressions ([#1908](https://github.com/yrashk/ycxx/issues/1908))
+
+See also:
+
+- [Linux scalar floating-point ABI](../design/linux-scalar-floating-point.md)
+- [Linux scalar floating-point operations](../design/linux-scalar-floating-point.md#runtime-arithmetic)
+- [Linux scalar variadic floating-point ABI](../design/linux-floating-variadic-calls.md)
+- [#441](https://github.com/yrashk/ycxx/issues/441)
+
+### Aggregates
+
+Fixed-prototype calls support passing and returning records trivial for calls by value under the
+System V AMD64 classification. This covers free and member functions, lambdas, function templates
+and calls through pointers. Supported records have:
+
+- integral, enum, pointer, reference, `float` and `double` members
+- members reached through bases, member classes, arrays and unions
+
+These records pass in GPRs and XMM registers. Trivially copyable records over 16 bytes pass on
+the stack and return through memory.
+
+- Fixed direct calls also support naturally laid out one-byte empty classes as parameters and
+  results, including captureless closure results.
+- Supported classes that are not trivial for calls pass through memory, as on macOS.
+- Records holding `long double` or bit-fields are not supported yet.
+
+[Linux integer aggregate ABI](../design/linux-integer-aggregates.md)
+
+### Indirect results
+
+On x86-64 Linux, the System V indirect result convention also covers an ownership wrapper whose
+by-value member makes its implicit destructor nontrivial. The returned object is constructed in
+the caller's storage. [#661](https://github.com/yrashk/ycxx/issues/661)
+
+## Data, addresses and initializers across translation units
+
+- ELF and Mach-O objects support static pointer initializers naming variables, array elements, or
+  functions. The referenced symbol may be defined in a separate translation unit.
+  [#101](https://github.com/yrashk/ycxx/issues/101)
+- Ordinary namespace-scope references to supported scalar and array storage can bind at compile
+  time or during ordered startup initialization. On Linux, generated code can access bindings and
+  referents with internal linkage. [#367](https://github.com/yrashk/ycxx/issues/367)
+- Linux x86-64 programs can read and write data and take the address of data and ordinary
+  functions defined in another translation unit. Native static executables and host-linked
+  objects support those addresses. [#414](https://github.com/yrashk/ycxx/issues/414) ·
+  [#407](https://github.com/yrashk/ycxx/issues/407)
+
+## Inline and template entities across translation units
+
+On both targets, direct calls and saved pointers across translation units share one address for
+simple external inline functions, with ycxx's linker or the system's. Ordinary namespace-scope
+functions can use GNU hidden visibility, including coalesced inline and `constexpr` definitions.
+Ordinary external non-inline namespace variables also preserve GNU hidden visibility across
+declarations.
+[#422](https://github.com/yrashk/ycxx/issues/422) · [#602](https://github.com/yrashk/ycxx/issues/602) ·
+[#124](https://github.com/yrashk/ycxx/issues/124) · [#936](https://github.com/yrashk/ycxx/issues/936) ·
+[#1085](https://github.com/yrashk/ycxx/issues/1085)
+
+### Class-template members
+
+- Both targets also link eligible in-class nonvirtual functions of namespace-scope class-template
+  specializations across objects. Members of a specialization with a translation-unit-local type
+  argument keep their code local. [#1051](https://github.com/yrashk/ycxx/issues/1051)
+- On both native targets, class-template members can use the address of a named namespace object
+  or an ordinary static data member as a template argument. Pointers to translation-unit-local
+  objects give each translation unit its own specialization.
+  [#1055](https://github.com/yrashk/ycxx/issues/1055)
+- A fixed pointer parameter can also take a whole-object address converted to cv `void*` or the
+  address of an array completed after its first declaration.
+  [#1070](https://github.com/yrashk/ycxx/issues/1070)
+
+### Destructors
+
+Both targets link eligible nonthrowing, nonvirtual in-class and implicit destructors across
+separate objects. A class-template destructor's explicit specialization can coalesce when its own
+declaration is inline. Specializations naming translation-unit-local types retain local
+destructor symbols.
+[#1025](https://github.com/yrashk/ycxx/issues/1025) · [#1040](https://github.com/yrashk/ycxx/issues/1040)
+
+### Shared variables and static data members
+
+- External inline namespace variables and in-class static constexpr members of ordinary
+  namespace-scope classes share one object across translation units on both targets when their
+  initial values need no relocations or runtime work. On Linux this lets two freestanding units
+  using libycxx `<cstddef>` link with the pinned static library.
+  [#432](https://github.com/yrashk/ycxx/issues/432) · [#903](https://github.com/yrashk/ycxx/issues/903)
+- Constant-initialized arithmetic `static constexpr` data members of namespace-scope class
+  templates have one address per externally linked specialization across translation units.
+  Members of a specialization with an unnamed-namespace template argument keep their storage
+  local. [#1038](https://github.com/yrashk/ycxx/issues/1038)
+
+## Weak symbols, visibility and asm directives
+
+### Weak symbols
+
+- On both targets, an ordinary external namespace-scope function can use GNU `weak` so a strong
+  definition in another object takes precedence. This covers the pinned libycxx debugger
+  provider. [#937](https://github.com/yrashk/ycxx/issues/937) ·
+  [#1085](https://github.com/yrashk/ycxx/issues/1085)
+- On Linux x86-64, an ordinary external object declaration can use GNU `weak` for an undefined
+  ELF reference, as in the pinned allocator's marker test.
+  [#984](https://github.com/yrashk/ycxx/issues/984)
+
+### Visibility
+
+- On both targets, an ordinary external non-inline function can inherit GNU visibility from its
+  enclosing namespace declaration and use it at an out-of-line definition.
+  [#940](https://github.com/yrashk/ycxx/issues/940) · [#1085](https://github.com/yrashk/ycxx/issues/1085)
+- On Linux x86-64, namespace-scope `asm((expression));` can apply one `.hidden` directive to an
+  ordinary ELF symbol. The expression supplies constant-evaluated `size()` and `data()`
+  accessors. [#974](https://github.com/yrashk/ycxx/issues/974)
+
+### asm statements
+
+- On Linux x86-64, statement-position `asm("int3");` and `asm volatile("int3");` emit a
+  breakpoint that can resume at the next instruction.
+  [#950](https://github.com/yrashk/ycxx/issues/950)
+- On x86-64 Linux and arm64 macOS, GNU `asm volatile("" ::: "memory");` and the form without
+  `volatile` give a compiler memory barrier that emits no instruction.
+  [#1121](https://github.com/yrashk/ycxx/issues/1121)
+- Input operands before the clobber, as in `asm volatile("" : : "r"(p) : "memory");`, are
+  evaluated first, so `<cstring>` compiles. [#1890](https://github.com/yrashk/ycxx/issues/1890)
+
+## Exceptions and unwinding with hosted code
+
+### Unwinding through ycxx functions
+
+On x86-64 Linux and arm64 macOS, an exception thrown by hosted peer code can unwind through
+eligible cleanup-free ycxx functions with fixed scalar parameters and reach a handler in peer
+code. This includes:
+
+- calls through function pointers with fixed scalar prototypes
+- calls in selected default member initializers of automatic scalar aggregates
+- calls while producing trivial scalar aggregate results through the target's supported ABI
+
+[#572](https://github.com/yrashk/ycxx/issues/572) · [#737](https://github.com/yrashk/ycxx/issues/737) ·
+[#849](https://github.com/yrashk/ycxx/issues/849) · [#851](https://github.com/yrashk/ycxx/issues/851) ·
+[#853](https://github.com/yrashk/ycxx/issues/853)
+
+### Throwing and catching
+
+On x86-64 Linux, an eligible ycxx function can also throw an `int` to a hosted peer's handler. A
+hosted GCC or Clang handler can also catch by const reference a named trivial record thrown by a
+ycxx ELF object when the record is initialized explicitly and has one public `int` field. This
+works with either producer RTTI flag. [#1237](https://github.com/yrashk/ycxx/issues/1237)
+
+A host-linked ycxx function can use one `catch (...)` to return an integer literal when a direct
+call on its parameter to an externally defined `int(int)` function throws. It can also use one
+`catch (int value)` to return the caught integer and let exceptions of other types reach the
+hosted caller.
+
+A supported union constructor can destroy its active member when its body call throws and
+propagate an exception from its initializer before the member's lifetime begins.
+[#578](https://github.com/yrashk/ycxx/issues/578) · [#583](https://github.com/yrashk/ycxx/issues/583) ·
+[#919](https://github.com/yrashk/ycxx/issues/919) · [#738](https://github.com/yrashk/ycxx/issues/738)
+
+### Cleanups during unwinding
+
+On both hosts, a system-linked void function can destroy one initialized aggregate local on both
+exits from an external `void()` call and let the original exception reach a peer handler.
+[#663](https://github.com/yrashk/ycxx/issues/663) · [#781](https://github.com/yrashk/ycxx/issues/781)
+
+On x86-64 Linux, a function's locals and temporaries with destructors are destroyed when a call
+in their scope throws, and the exception continues out of the function.
+
+Constructors, partly built aggregates and some other constructs still give their functions no unwind information, and neither do most functions with nothing to destroy, so an
+exception through them terminates. When ycxx still refuses such a call, the error points at that
+call.
+[#1929](https://github.com/yrashk/ycxx/issues/1929) · [#1931](https://github.com/yrashk/ycxx/issues/1931) ·
+[#1932](https://github.com/yrashk/ycxx/issues/1932) · [#1938](https://github.com/yrashk/ycxx/issues/1938)
+
+## Runtime casts with borrowed objects on Linux
+
+`dynamic_cast<cv void*>(p)` accepts a pointer to an admitted peer-owned polymorphic root. The
+cast preserves the pointee's qualifiers, returns null for a null operand, and recovers the
+most-derived address from a live subobject.
+
+On Linux x86-64, `dynamic_cast<D*>(p)` also supports these shapes:
+
+- A fieldless root `B` and its fieldless derived class `D` with one public nonvirtual base `B`.
+  Each class declares one public virtual `int` member with no arguments, and `D` overrides that
+  member. The hosted C++ peer defines both key functions and links the consumer with their RTTI
+  and the cast runtime.
+- A keyless `B` with one public pure `int f()` and a `D` with its public override and one public
+  `int` field. The consumer emits weak base RTTI, and the hosted peer supplies the derived key,
+  its RTTI, and the cast runtime.
+
+[#294](https://github.com/yrashk/ycxx/issues/294) · [#930](https://github.com/yrashk/ycxx/issues/930)
+
+## Virtual tables and RTTI emission
+
+### Key definitions
+
+On Linux x86-64 and arm64 macOS, a translation unit with the key definition emits the vtable and
+RTTI for an ordinary root with one public integral field and two fixed integer virtual
+signatures. A peer supplies the second virtual.
+
+Both targets also support ordinary automatic default initialization (`Root root;`) for that shape
+with an implicit default constructor, a trivial destructor and no field initializer. The local
+object's vptr uses the same table whether the key definition is in this translation unit or a
+peer.
+
+A plain automatic derived object can also use a table from the same unit or a peer when its
+public abstract base has one pure `int f()` and the derived class has one public `int` field and
+one override. The unit defining the override out of class emits the derived table and both RTTI
+descriptors. The caller can bind the base reference and expose it to the peer.
+
+On macOS the base class's RTTI follows Apple's arm64 convention for non-unique type names.
+[#309](https://github.com/yrashk/ycxx/issues/309) · [#650](https://github.com/yrashk/ycxx/issues/650)
+
+### Virtual destructors
+
+Both targets emit all three virtual destructor entries for a fieldless, baseless root when a peer
+defines its earlier key function. Complete and base destruction restore the root's vptr before
+calling the nonthrowing observer. The deleting entry then uses global sized `operator delete`.
+[#136](https://github.com/yrashk/ycxx/issues/136)
+
+On Linux x86-64, an empty out-of-line virtual destructor can own the derived table and RTTI for a
+class with one public nonvirtual base and no added fields. The base has one pointer field and a
+peer-owned virtual destructor and RTTI. This is the shape of libycxx's fundamental `type_info`
+configure probe. [#999](https://github.com/yrashk/ycxx/issues/999)
