@@ -58,8 +58,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   libycxx's archives and link options and its GCC's libgcc archives, and `stage-ycxx` copies it into
   the playground prefix. glibc's part comes from the host or `--sysroot`.
 - `--sysroot=DIR` (#2005): for a Linux target, the C library headers in DIR/usr/include and its
-  multiarch directory, and a hosted link's glibc files under DIR, with the linker scripts' paths
-  mapped into DIR.
+  multiarch directory, and a hosted AArch64 link's glibc files under DIR (multiarch, lib64 and
+  plain library directories), with the linker scripts' paths mapped into DIR. A hosted x86-64 link
+  refuses it: its C runtime is the one ycxx was built with.
 - The hosted ELF linker takes its machine from its inputs. For AArch64 it applies aaelf64's
   relocations, with PLT stubs (adrp/ldr/add/br over x16 and x17), GOT slots with GLOB_DAT, COPY
   relocations for shared data, TLS initial exec, local exec and TLS descriptors relaxed to local

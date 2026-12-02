@@ -442,6 +442,9 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   }
   // Without '-nostdlib', a Linux executable links the target C runtime (#390, #1991).
   o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared;
+  if (o.hosted_linux && linux_link && !o.sysroot.empty())
+    return std::unexpected("'--sysroot' is not supported for hosted x86-64 Linux links yet; their C runtime is the one "
+                           "ycxx was built with");
   if (o.hosted_linux && linux_link && pipeline::linux_runtime().interpreter.empty())
     return std::unexpected("hosted Linux linking needs a ycxx built on x86-64 Linux. Use '-nostdlib' for a freestanding executable");
   if (o.hosted_linux && o.interpreter)

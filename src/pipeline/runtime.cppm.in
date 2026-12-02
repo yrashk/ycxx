@@ -44,7 +44,7 @@ inline const LinuxRuntime& linux_runtime() {
 // `executable`, as an arm64 Linux build fills it and a staged prefix carries it: libycxx's
 // archives (`cxx`, which `-nostdlib++` omits), libgcc's, and libycxx's link options. glibc's CRT
 // objects, libc and libm are found under `sysroot` (empty: the system's own) in the multiarch
-// directories and the plain ones. An error names what is missing.
+// directories, then the lib64 ones, then the plain ones. An error names what is missing.
 inline std::expected<LinuxRuntime, std::string> aarch64_linux_runtime(std::string_view executable,
                                                                     std::string_view sysroot) {
   namespace fs = std::filesystem;
@@ -58,7 +58,7 @@ inline std::expected<LinuxRuntime, std::string> aarch64_linux_runtime(std::strin
   runtime.interpreter = "/lib/ld-linux-aarch64.so.1";  // the loader glibc installs for AArch64
   const fs::path root = sysroot.empty() ? fs::path("/") : fs::path(sysroot);
   const auto find = [&](std::string_view name) -> std::expected<std::string, std::string> {
-    for (const char* dir : {"usr/lib/aarch64-linux-gnu", "lib/aarch64-linux-gnu", "usr/lib", "lib"})
+    for (const char* dir : {"usr/lib/aarch64-linux-gnu", "lib/aarch64-linux-gnu", "usr/lib64", "lib64", "usr/lib", "lib"})
       if (const auto path = root / dir / name; fs::is_regular_file(path, ec)) return path.native();
     return std::unexpected(std::format("hosted AArch64 Linux linking cannot find glibc's '{}' under '{}'", name,
                                        root.native()));
