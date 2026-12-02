@@ -65,6 +65,7 @@ export struct TypeLayout {
   bool layout_uncertain = false;     // records whose source layout directives are not applied
   bool contains_explicit_alignment = false;  // a class-head requirement raises this object or a subobject's alignment
   bool unusable_class_alignment = false;  // no native object layout under the selected compatibility mode
+  ast::FloatFormat format = ast::FloatFormat::none;  // floating: the value's format, not its size
 };
 
 export struct SubObject {
@@ -378,10 +379,13 @@ class Lowering {
         if (auto i = l2::int_of_bits(l.size * 8); i && *i != T::i1) return *i;
         return std::unexpected(std::format("T{}: no integer type of {} bytes", raw(t), l.size));
       case TypeKind::floating:
-        if (l.size == 4) return T::f32;
-        if (l.size == 8) return T::f64;
-        if (l.size == 16 && config_.sysv_amd64) return T::f80;  // x87 extended, the only 16-byte one
-        return std::unexpected(std::format("T{}: no floating type of {} bytes", raw(t), l.size));
+        // By format: x86-64's `__float128` and aarch64 Linux's `long double` are binary128 in 16
+        // bytes too, which no back end lowers yet (#1991).
+        if (l.format == ast::FloatFormat::binary32) return T::f32;
+        if (l.format == ast::FloatFormat::binary64) return T::f64;
+        if (l.format == ast::FloatFormat::x87_extended && config_.sysv_amd64) return T::f80;
+        return std::unexpected(std::format("T{}: no code generation for a floating type of {} bytes in this format",
+                                           raw(t), l.size));
       default: return std::unexpected(std::format("T{}: not a scalar type (not in the α subset)", raw(t)));
     }
   }
