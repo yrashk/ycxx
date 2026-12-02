@@ -22,8 +22,8 @@ size = 4046848
 # tools/site/playground/samples has one; the site build fails otherwise), and [[group]]s hold the
 # [[group.step]]s, numbered through the page. A command's `needs`:
 #   "image"    the playground image (ycxx, GCC, the samples in ~/samples)
-#   "aarch64"  ycxx linking AArch64 Linux executables (#1991); until then ycxx checks and traces
-#              the samples but leaves linking to GCC
+#   "aarch64"  what ycxx cannot do on AArch64 Linux yet (#1991), shown as "soon"; no step needs
+#              it since hosted AArch64 links (slice 3), and it stays for the next such step
 
 [[sample]]
 path = "hello.cpp"
@@ -82,8 +82,8 @@ commands = [
 title = "Build and run"
 text = "`ycxx cxx` compiles, links and writes an executable by itself: front end, constant evaluator, code generator and linker are one program."
 commands = [
-  { cmd = "cd ~/samples && ycxx cxx hello.cpp -o hello && ./hello", needs = "aarch64" },
-  { cmd = "ycxx cxx concepts.cpp -o concepts && ./concepts", needs = "aarch64" },
+  { cmd = "cd ~/samples && ycxx cxx hello.cpp -o hello && ./hello", needs = "image" },
+  { cmd = "ycxx cxx concepts.cpp -o concepts && ./concepts", needs = "image" },
   { cmd = "ycxx cxx -fsyntax-only concepts.cpp && echo checked", needs = "image" },
 ]
 
@@ -120,7 +120,7 @@ text = "`--watch` keeps ycxx attached: each save rebuilds only what the edit rea
 title = "Edit while it rebuilds"
 text = "In one terminal, ycxx watches `shapes.cpp` and shows its trace. In the other, change `3 * square(c.r)` in vim and save: `area(Circle)` is compiled again, and nothing else."
 commands = [
-  { cmd = "cd ~/samples && ycxx cxx --watch --trace-engine=interactive shapes.cpp -o shapes", needs = "aarch64" },
+  { cmd = "cd ~/samples && ycxx cxx --watch --trace-engine=interactive shapes.cpp -o shapes", needs = "image" },
   { cmd = "cd ~/samples && vim shapes.cpp", needs = "image" },
 ]
 
@@ -128,7 +128,7 @@ commands = [
 title = "A bigger program"
 text = "`calc.cpp` is a thousand lines and 75 functions. Change the format in `print_listing` and save: of about 7,500 cells in the trace, 17 run again, for that one function and the link. Its first lines list more edits to try; `geometry.cpp` and `life.cpp` have their own."
 commands = [
-  { cmd = "cd ~/samples && ycxx cxx --watch --trace-engine=interactive calc.cpp -o calc", needs = "aarch64" },
+  { cmd = "cd ~/samples && ycxx cxx --watch --trace-engine=interactive calc.cpp -o calc", needs = "image" },
   { cmd = "cd ~/samples && vim calc.cpp", needs = "image" },
 ]
 
@@ -150,7 +150,7 @@ title = "A library and a program"
 text = "`roman` declares a library, which exports its `include/`, and a program that uses it. The program's exit status is the value of the numeral it is given."
 commands = [
   { cmd = "cd ~/samples/roman && cat build.ycxx", needs = "image" },
-  { cmd = "ycxx build app && .ycxx/out/app XIV; echo $?", needs = "aarch64" },
+  { cmd = "ycxx build app && .ycxx/out/app XIV; echo $?", needs = "image" },
   { cmd = "g++ -std=c++26 -Iinclude lib/roman.cpp src/main.cpp -o app-gcc && ./app-gcc XIV; echo $?", needs = "image" },
 ]
 
@@ -159,8 +159,8 @@ title = "A workspace"
 text = "`calendar` has three libraries, a program and its tests, whose exit status is the number of failed checks. Watch the tests and edit `easter/easter.cpp`: one function is compiled again before the link. Edit `is_leap` in `date/include/date.h`: each of the four sources that include it compiles that function again, and nothing else."
 commands = [
   { cmd = "cd ~/samples/calendar && ycxx show --targets", needs = "image" },
-  { cmd = "ycxx build tests && .ycxx/out/tests; echo \"$? failed\"", needs = "aarch64" },
-  { cmd = "ycxx build tests --watch --trace-engine=interactive", needs = "aarch64" },
+  { cmd = "ycxx build tests && .ycxx/out/tests; echo \"$? failed\"", needs = "image" },
+  { cmd = "ycxx build tests --watch --trace-engine=interactive", needs = "image" },
 ]
 
 [[group]]

@@ -1792,6 +1792,7 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   config.aapcs64_even_registers = aapcs64_linux;
   config.eight_byte_stack_slots = aapcs64_linux;
   config.aapcs64_va_list = aapcs64_linux;
+  config.binary128 = aapcs64_linux;
   if (f.body) {
     const auto checked = std::ranges::find_if(f.body->nodes, [](ir::Op op) {
       return op == ir::Op::sadd_overflow || op == ir::Op::smul_overflow;

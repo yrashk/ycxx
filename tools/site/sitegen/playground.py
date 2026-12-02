@@ -148,9 +148,7 @@ def try_page(repo, info):
         built = escape(meta.get('commit', '')[:10])
         notice = ('<div class="notice ok">The image was built by CI from '
                   f'<a href="{REPO_URL}/commit/{escape(meta.get("commit", ""))}"><code>{built}</code></a>'
-                  f'{" on " + escape(meta["date"]) if meta.get("date") else ""}, with the samples checked against its ycxx. '
-                  f'ycxx links AArch64 Linux executables once <a href="{REPO_URL}/issues/1991">#1991</a> lands; until then it '
-                  'checks and traces, and GCC links.</div>')
+                  f'{" on " + escape(meta["date"]) if meta.get("date") else ""}, with the samples built and run by its ycxx.</div>')
     groups, nav, n = [], [], 0
     for g in cfg['group']:
         steps = []

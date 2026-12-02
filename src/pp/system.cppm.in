@@ -168,9 +168,11 @@ std::string resource_include_dir(const ast::Target& target, std::string_view res
 
 // `sdkroot` is the request's absolute Darwin SDK override. An empty value uses the configured SDK.
 // Non-empty `resource_dir` and `target_include_dir` override the default compiler resource root
-// and target libycxx include directory.
+// and target libycxx include directory. A Linux target's C library headers are the host's for the
+// native target, or those under `sysroot` (`--sysroot`, #2005) for any Linux target.
 std::vector<std::string> system_dirs(const ast::Target& target, std::string_view sdkroot = {}, bool include_libycxx = true,
-                                     std::string_view resource_dir = {}, std::string_view target_include_dir = {}) {
+                                     std::string_view resource_dir = {}, std::string_view target_include_dir = {},
+                                     std::string_view sysroot = {}) {
   const DefaultPaths& defaults = default_paths();
   std::vector<std::string> dirs;
   if (include_libycxx) {
@@ -186,8 +188,12 @@ std::vector<std::string> system_dirs(const ast::Target& target, std::string_view
   dirs.push_back(primary_resource);
   if (primary_resource != common_resource) dirs.push_back(common_resource);
   if (target.operating_system == ast::OperatingSystem::linux_) {
+    if (!sysroot.empty()) {
+      const fs::path root(sysroot);
+      if (!target.multiarch.empty()) dirs.push_back(normalize_dir(root / "usr/include" / target.multiarch));
+      dirs.push_back(normalize_dir(root / "usr/include"));
     // Use the host C library only for the configured native target.
-    if (const auto* host = native_target; host && host->triple == target.triple) {
+    } else if (const auto* host = native_target; host && host->triple == target.triple) {
       if (!target.multiarch.empty())
         dirs.push_back(std::format("/usr/include/{}", target.multiarch));
       dirs.push_back("/usr/include");

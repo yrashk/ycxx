@@ -593,6 +593,16 @@ std::expected<bool, std::string> take_option(std::span<const std::string_view> a
     cfg.nostdincxx = true;
     return true;
   }
+  if (a == "--sysroot" || a.starts_with("--sysroot=")) {
+    if (a == "--sysroot") {
+      if (i + 1 == args.size()) return std::unexpected("argument to '--sysroot' is missing");
+      cfg.sysroot = args[++i];
+    } else {
+      cfg.sysroot = a.substr(std::string_view("--sysroot=").size());
+    }
+    if (cfg.sysroot.empty()) return std::unexpected("'--sysroot' requires a directory");
+    return true;
+  }
   for (std::string_view opt : {"-isystem", "-iquote", "-I", "-D", "-U"}) {
     if (!a.starts_with(opt)) continue;
     std::string value(a.substr(opt.size()));
@@ -642,10 +652,12 @@ Config with_system_dirs(Config cfg, std::string_view cwd, std::string_view sdkro
   const bool include_libycxx = !std::exchange(cfg.nostdincxx, false);
   std::string resource_dir = std::exchange(cfg.resource_dir, {});
   std::string target_include_dir = std::exchange(cfg.target_include_dir, {});
+  std::string sysroot = std::exchange(cfg.sysroot, {});
+  if (!sysroot.empty()) sysroot = normal(sysroot);
   if (!resource_dir.empty()) resource_dir = normal(resource_dir);
   if (!target_include_dir.empty()) target_include_dir = normal(target_include_dir);
   if (!std::exchange(cfg.nostdinc, false))
-    dirs = system_dirs(*cfg.target, sdkroot, include_libycxx, resource_dir, target_include_dir);
+    dirs = system_dirs(*cfg.target, sdkroot, include_libycxx, resource_dir, target_include_dir, sysroot);
   auto system = dirs | std::views::transform(normal) | std::ranges::to<std::vector>();
   // A `-I` or `-isystem` directory that is a system directory is searched at the system
   // directory's place only. -isystem directories are system directories too: a `-I` directory

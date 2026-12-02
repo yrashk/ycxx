@@ -64,6 +64,7 @@ constexpr std::uint8_t log2_bytes(Type t) {
     case 1: return 0;
     case 2: return 1;
     case 4: return 2;
+    case 16: return 4;  // an f128 in a Q register
     default: return 3;
   }
 }
@@ -212,8 +213,10 @@ class Selector {
     in.origin = origin_;
     out_->push_back(in);
   }
+  // A copy; of an f128, the whole Q register (`access` 4).
   MInst mov(MOp d, MOp s) {
-    MInst in{Form::MOVrr, true, 3, 2, {d, s}};
+    const auto quad = [&](MOp m) { return m.kind == MK::vreg && m_.vregs[m.v] == Type::f128; };
+    MInst in{Form::MOVrr, true, std::uint8_t(quad(d) || quad(s) ? 4 : 3), 2, {d, s}};
     return in;
   }
 
@@ -230,7 +233,8 @@ class Selector {
 
   // Where the i-th stack argument of `type` goes, from the start of the argument area.
   std::uint32_t stack_slot(std::uint32_t& at, Type type) const {
-    std::uint32_t size = cc_.natural_stack_args ? l2::bytes(type) : 8;
+    // A 16-byte value takes a 16-byte-aligned slot of its size either way (AAPCS64 C.14, C.16).
+    std::uint32_t size = cc_.natural_stack_args || l2::bytes(type) > 8 ? l2::bytes(type) : 8;
     at = (at + size - 1) / size * size;
     std::uint32_t here = at;
     at += size;
@@ -630,9 +634,32 @@ class Selector {
     return false;
   }
 
+  // An f128's words: `pair` builds it in a Q register (FMOV writes the low doubleword and clears
+  // the rest, INS the upper), `high` reads its upper doubleword; `trunc`, its low one, is a copy
+  // the table selects. v20 is outside the allocator's registers, so it holds the value between.
+  bool binary128(NodeId n, std::uint32_t d) {
+    const l2::Node& nd = f_.node(n);
+    auto ops = f_.operands_of(n);
+    if (nd.op == l2::Op::pair && f_.type(f_.result(n)) == Type::f128) {
+      const MOp q = MOp::preg(R::v20);
+      emit(mov(q, MOp::vreg(vreg(ops[0]))));
+      emit({Form::INSd1, true, 3, 2, {q, MOp::vreg(vreg(ops[1]))}});
+      MInst copy = mov(MOp::vreg(d), q);
+      copy.access = 4;
+      emit(copy);
+      return true;
+    }
+    if (nd.op == l2::Op::high && f_.type(ops[0]) == Type::f128) {
+      emit({Form::UMOVd1, true, 3, 2, {MOp::vreg(d), MOp::vreg(vreg(ops[0]))}});
+      return true;
+    }
+    return false;
+  }
+
   // Selects the tree rooted at `n` into `d` (nil for a node without a value).
   void munch(NodeId n, std::uint32_t d) {
     const l2::Node& nd = f_.node(n);
+    if (binary128(n, d)) return;
     const Pattern* best = nullptr;
     Binds best_b{};
     for (const Pattern& p : t_.patterns) {

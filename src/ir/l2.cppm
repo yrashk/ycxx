@@ -37,9 +37,10 @@ export using ir::none;
 
 // Value types. `i1` is a truth value; `ptr` is 64 bits; `f32` and `f64` are IEEE binary32 and
 // binary64 values; `f80` is an x87 extended value (x86-64 Linux's `long double`), 80 bits held in
-// 16 bytes of memory, the encoding's last 6 bytes unused. Every target's L2 has `i128`; `legalize` (legalize.cppm) expands the operations
-// on it that the target lacks.
-export enum class Type : std::uint8_t { state, i1, i8, i16, i32, i64, i128, ptr, f32, f64, f80 };
+// 16 bytes of memory, the encoding's last 6 bytes unused; `f128` is IEEE binary128 (AArch64 Linux's
+// `long double`), whose arithmetic `legalize` turns into runtime calls. Every target's L2 has
+// `i128`; `legalize` (legalize.cppm) expands the operations on it that the target lacks.
+export enum class Type : std::uint8_t { state, i1, i8, i16, i32, i64, i128, ptr, f32, f64, f80, f128 };
 
 export constexpr std::uint32_t bits(Type t) {
   switch (t) {
@@ -52,13 +53,14 @@ export constexpr std::uint32_t bits(Type t) {
     case Type::ptr:
     case Type::f64: return 64;
     case Type::f80: return 80;
+    case Type::f128: return 128;
     case Type::i128: return 128;
     case Type::state: return 0;
   }
   return 0;
 }
 export constexpr std::uint32_t bytes(Type t) { return t == Type::i1 ? 1 : t == Type::f80 ? 16 : bits(t) / 8; }
-export constexpr bool is_float(Type t) { return t == Type::f32 || t == Type::f64 || t == Type::f80; }
+export constexpr bool is_float(Type t) { return t == Type::f32 || t == Type::f64 || t == Type::f80 || t == Type::f128; }
 export constexpr bool is_int(Type t) { return t != Type::state && t != Type::ptr && !is_float(t); }
 export constexpr std::optional<Type> int_of_bits(std::uint64_t n) {
   switch (n) {
@@ -169,7 +171,8 @@ export enum class Op : std::uint16_t {
   trunc [[=pure({V}, {V})]],
 
   // The halves of a 128-bit value: `pair` joins two i64, low first; `high` is the upper one (`trunc`
-  // is the lower). `umulh` is the upper half of two i64's unsigned product. An f80's encoding
+  // is the lower). `umulh` is the upper half of two i64's unsigned product. An f128's encoding
+  // splits and joins as an i128's. An f80's encoding
   // splits and joins the same way: `trunc` is its significand, `high` its sign and exponent
   // (zero-extended from 16 bits), and `pair` makes one from them (the high word's low 16 bits).
   pair [[=pure({V, V}, {V})]],
@@ -431,7 +434,7 @@ export std::string print(EntityId name, const Function& f) {
 }
 
 export std::string_view name_of(Type t) {
-  static constexpr std::string_view names[] = {"!state", "i1", "i8", "i16", "i32", "i64", "i128", "ptr", "f32", "f64", "f80"};
+  static constexpr std::string_view names[] = {"!state", "i1", "i8", "i16", "i32", "i64", "i128", "ptr", "f32", "f64", "f80", "f128"};
   return names[std::to_underlying(t)];
 }
 
@@ -520,7 +523,8 @@ std::expected<void, std::string> verify(const Function& f) {
           if (!is_float(r) || t(0) != r) return at("operand and result must be one floating type");
           break;
         case Op::bitcast:
-          if (is_float(r) == is_float(t(0)) || r == Type::f80 || t(0) == Type::f80 || !(is_float(r) || is_int(r)) || !(is_float(t(0)) || is_int(t(0))) ||
+          if (is_float(r) == is_float(t(0)) || r == Type::f80 || t(0) == Type::f80 || r == Type::f128 ||
+              t(0) == Type::f128 || !(is_float(r) || is_int(r)) || !(is_float(t(0)) || is_int(t(0))) ||
               bits(r) != bits(t(0)))
             return at("reinterprets an f32 or f64 as the integer of its width, or the reverse");
           break;
@@ -551,15 +555,16 @@ std::expected<void, std::string> verify(const Function& f) {
           if (!is_int(r) || !is_int(t(0)) || bits(t(0)) >= bits(r)) return at("extends to a wider integer");
           break;
         case Op::trunc:
-          if (t(0) == Type::f80 ? r != Type::i64 : !is_int(r) || !is_int(t(0)) || bits(t(0)) <= bits(r))
-            return at("truncates to a narrower integer, or yields an f80's significand");
+          if (t(0) == Type::f80 || t(0) == Type::f128 ? r != Type::i64 : !is_int(r) || !is_int(t(0)) || bits(t(0)) <= bits(r))
+            return at("truncates to a narrower integer, or yields an f80's significand or an f128's low word");
           break;
         case Op::pair:
-          if ((r != Type::i128 && r != Type::f80) || t(0) != Type::i64 || t(1) != Type::i64)
-            return at("joins two i64 into an i128 or an f80");
+          if ((r != Type::i128 && r != Type::f80 && r != Type::f128) || t(0) != Type::i64 || t(1) != Type::i64)
+            return at("joins two i64 into an i128, an f80 or an f128");
           break;
         case Op::high:
-          if (r != Type::i64 || (t(0) != Type::i128 && t(0) != Type::f80)) return at("yields an i64 from an i128 or an f80");
+          if (r != Type::i64 || (t(0) != Type::i128 && t(0) != Type::f80 && t(0) != Type::f128))
+            return at("yields an i64 from an i128, an f80 or an f128");
           break;
         case Op::umulh:
           if (r != Type::i64 || t(0) != Type::i64 || t(1) != Type::i64) return at("multiplies two i64");

@@ -114,6 +114,32 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
     endif()
   endif()
 endif()
+# The runtime hosted AArch64 Linux executables link (#1991) that ycxx supplies itself, in
+# lib/ycxx/aarch64-unknown-linux-gnu/ beside bin/: libycxx's archives and their link options, and
+# libgcc's unwinder and helpers from the compiler that built them. ycxx looks for the directory
+# relative to its own binary, so a staged prefix carries it (tools/site/playground/image/stage-ycxx);
+# glibc's part comes from the system, or from `--sysroot`. Built on arm64 Linux hosts only.
+set(_aarch64_linux_runtime_dir "${PROJECT_BINARY_DIR}/lib/ycxx/aarch64-unknown-linux-gnu")
+set(_aarch64_linux_runtime FALSE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$"
+   AND NOT CMAKE_CROSSCOMPILING AND TARGET ycxx AND TARGET ycxx_abi AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  set(_aarch64_linux_runtime TRUE)
+  file(MAKE_DIRECTORY "${_aarch64_linux_runtime_dir}")
+  foreach(_file libgcc.a libgcc_eh.a)
+    execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=${_file}
+                    OUTPUT_VARIABLE _path OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT IS_ABSOLUTE "${_path}" OR NOT EXISTS "${_path}")
+      message(FATAL_ERROR "ycxx: ${CMAKE_CXX_COMPILER} does not provide ${_file}, which hosted AArch64 Linux links need")
+    endif()
+    configure_file("${_path}" "${_aarch64_linux_runtime_dir}/${_file}" COPYONLY)
+  endforeach()
+  get_target_property(_libycxx_dir ycxx BINARY_DIR)
+  configure_file("${_libycxx_dir}/ycxx-link-options" "${_aarch64_linux_runtime_dir}/link-options" COPYONLY)
+  add_custom_target(ycxxc_aarch64_linux_runtime
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:ycxx> $<TARGET_FILE:ycxx_abi> "${_aarch64_linux_runtime_dir}"
+    DEPENDS ycxx ycxx_abi
+    COMMENT "libycxx's runtime for hosted AArch64 Linux executables")
+endif()
 configure_file(runtime.cppm.in ${CMAKE_CURRENT_BINARY_DIR}/runtime.cppm @ONLY)
 
 add_library(ycxxc_pipeline ${YCXXC_COMPONENT_TYPE})
@@ -137,6 +163,10 @@ target_link_libraries(ycxxc_pipeline PUBLIC ycxxc_parse ycxxc_irgen ycxxc_aarch6
 # The programs ycxx links on x86-64 Linux need the runtime archives built (see above).
 if(_linux_runtime_archives)
   add_dependencies(ycxxc_pipeline ycxx ycxx_abi)
+endif()
+# The programs ycxx links on arm64 Linux need the runtime directory filled (see above).
+if(_aarch64_linux_runtime)
+  add_dependencies(ycxxc_pipeline ycxxc_aarch64_linux_runtime)
 endif()
 # The programs ycxx links on arm64 macOS need the runtime archives built (see above).
 if(YCXXC_DARWIN_RUNTIME_ARCHIVES)

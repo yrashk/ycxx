@@ -741,6 +741,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A target picked by a bool sends every new target to the other branch.** The policy body
+  queries chose their semantic world with `linux_target ? x86_64_linux : aarch64_darwin`. On
+  #1991, AArch64 Linux bodies were read in the Darwin world: effect checks aborted on a missing
+  entity and ownership checks gave a wrong finding, so slice 2 refused `-fcheck-policies`.
+  - Do: key a target-dependent query by `obj::target` and map it with `source_target`, or pass
+    the `ast::Target`. When adding a target, grep for `x86_64_linux :` and `? ast::` ternaries.
+
 - **A replay skips what the template's analysis measured; it does not re-scan tokens.** On #340,
   a class template specialization skipped a static data member template's initializer by
   balancing `()[]{}` up to `;` or `,`, so `P<N, 1>::value` ended at the comma (a review P0). The
