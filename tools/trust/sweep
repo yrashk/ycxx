@@ -177,7 +177,11 @@ def digest(args, trusted):
     errors, warnings, watched = check_commits(root, commits)
     for c in commits:
         if len(parents(root, c)) == 1:
-            prs = [p for p in gh(f'repos/{args.repo}/commits/{c}/pulls') if p.get('merged_at')]
+            try:
+                prs = [p for p in gh(f'repos/{args.repo}/commits/{c}/pulls') if p.get('merged_at')]
+            except RuntimeError as e:
+                warnings.append(f'{c[:10]}: could not look up its PR ({str(e)[-80:]})')
+                continue
             if not prs:
                 errors.append(f'{c[:10]}: reached the default branch without a PR')
     events = pages(f'repos/{args.repo}/issues/events', limit=500)
