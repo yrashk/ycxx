@@ -60,6 +60,22 @@ jobs:
       - name: Standalone YCXX Bench install and external consumer
         run: tools/ci/bench-package 4
 
+      # ycxx.org's pipeline page (#1989): the example traced, run, edited and traced again, on
+      # main only. The Pages workflow downloads the artifact; a failure here never fails the run.
+      - name: Site pipeline trace (tools/site/pipeline-trace)
+        if: github.event_name == 'push'
+        continue-on-error: true
+        run: tools/site/pipeline-trace --ycxx build/bin/ycxx --host linux-x86_64 --out build/site-data/pipeline-linux-x86_64.json
+
+      - name: Site pipeline trace file
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-pipeline-linux-x86_64
+          path: build/site-data/pipeline-linux-x86_64.json
+          if-no-files-found: ignore
+          retention-days: 30
+
       # The oracles build the P2688R6 tests after `ycxx rewrite` lowers them (#1919). The oracles
       # workflow does not build ycxx, so the tests run here, where it is built.
       - name: P2688R6 lowering with the oracles (tools/test --cxx gcc|clang own/p2688)
@@ -153,6 +169,22 @@ jobs:
           tools/feature-map/feature-map probe -j 3
           tools/feature-map/feature-map render
           tools/feature-map/feature-map check --probes
+
+      # ycxx.org's pipeline page (#1989): the example traced, run, edited and traced again, on
+      # main only. The Pages workflow downloads the artifact; a failure here never fails the run.
+      - name: Site pipeline trace (tools/site/pipeline-trace)
+        if: github.event_name == 'push'
+        continue-on-error: true
+        run: tools/site/pipeline-trace --ycxx build/bin/ycxx --host darwin-arm64 --out build/site-data/pipeline-darwin-arm64.json
+
+      - name: Site pipeline trace file
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-pipeline-darwin-arm64
+          path: build/site-data/pipeline-darwin-arm64.json
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Upload built ycxx binary and runtime for test shards
         uses: actions/upload-artifact@v4
