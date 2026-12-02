@@ -605,8 +605,11 @@ The GNU `__atomic_*` built-ins libycxx's streams and locales use work on natural
 - fences;
 - the `__ATOMIC_*` orders.
 
-They work as LSE atomics on arm64 macOS and as locked instructions on Linux x86-64.
+They work as LSE atomics on arm64 macOS and as locked instructions on Linux x86-64. On arm64
+Linux they are checked the same way, without code generation yet. `__GCC_ATOMIC_*_LOCK_FREE` is
+predefined on every target.
 [#328](https://github.com/yrashk/ycxx/issues/328) [#1293](https://github.com/yrashk/ycxx/issues/1293)
+[#2004](https://github.com/yrashk/ycxx/issues/2004)
 
 ## Structured bindings
 

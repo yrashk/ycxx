@@ -99,7 +99,8 @@ under `__llvm__` (their portable path has a local union, which ycxx does not hav
 
 The [GNU atomic builtins](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html)
 work on naturally aligned integer (other than `bool`) and enumeration objects of the widths the
-target accesses natively: 1, 2, 4 and 8 bytes on Linux x86-64 (#1293) and arm64 Darwin (#328).
+target accesses natively: 1, 2, 4 and 8 bytes on Linux x86-64 (#1293), arm64 Darwin (#328) and
+arm64 Linux (#2004, checked and constant-evaluated; its code generation is #1991's).
 `__atomic_load_n`, `__atomic_store_n`, `__atomic_exchange_n`, and
 `__atomic_compare_exchange_n` are available, along with the `fetch_OP` and
 `OP_fetch` forms of add, subtract, AND, OR, and XOR, and `__atomic_thread_fence`.
@@ -110,8 +111,12 @@ that pointer. The arithmetic forms wrap at the object width. Each access
 requires naturally aligned storage, including accesses through a cast or
 to a packed field.
 
-Both targets predefine the six `__ATOMIC_*` order constants from relaxed (0)
-through sequentially consistent (5). Consume has acquire ordering. The
+Every target predefines the six `__ATOMIC_*` order constants from relaxed (0)
+through sequentially consistent (5), and `__GCC_ATOMIC_*_LOCK_FREE` for `bool`, the character
+types, the standard integer types and pointers: 2 when `__atomic_always_lock_free` is true for the
+type's size, which it is for all of them on the three targets. `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_*`
+and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` are not defined, since ycxx has no `__sync_*` built-ins and
+no `__atomic_test_and_set` (docs/compatibility.toml). Consume has acquire ordering. The
 compiler diagnoses illegal order combinations it can prove from fixed
 values. Otherwise it evaluates the order and uses sequentially consistent
 ordering. On arm64 the operations use the FEAT_LSE instructions every arm64 Darwin processor
@@ -125,8 +130,8 @@ fence.
 false for size 3. The compiler needs to prove the size and null
 value without calling a runtime function. Queries that need values from
 a constexpr function's active frame remain open in #328, along with other
-sizes and non-null alignment arguments. `__has_builtin` reports these builtin names on both
-targets. 16-byte objects, pointers, and the generic GNU builtin forms are tracked in #328.
+sizes and non-null alignment arguments. `__has_builtin` reports these builtin names on every
+target. 16-byte objects, pointers, and the generic GNU builtin forms are tracked in #328.
 
 The standard `[[…]]` attribute syntax is available on declarations and statements. The parser
 skips unrecognized attributes ([dcl.attr.grammar]/6).
