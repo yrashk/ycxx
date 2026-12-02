@@ -195,6 +195,11 @@ export enum class Form : std::uint16_t {
   FNEG [[=f(0x1E214000, Size::ftype, {DV(), UV(rn)})]],
   FABS [[=f(0x1E20C000, Size::ftype, {DV(), UV(rn)})]],
   FMOVrr [[=f(0x1E204000, Size::ftype, {DV(), UV(rn)})]],     // FMOV (register)
+  // A whole 128-bit SIMD&FP register (a binary128 value), and its upper doubleword (C7.2: ORR
+  // (vector, register) as MOV Vd.16B, INS (general), UMOV).
+  MOVq [[=f(0x4EA01C00, Size::fixed, {DV(), UV(rn), UV(rm)})]],  // ORR Vd.16B, Vn.16B, Vm.16B
+  INSd1 [[=f(0x4E181C00, Size::fixed, {UV(rd), U(rn)})]],        // INS Vd.D[1], Xn
+  UMOVd1 [[=f(0x4E183C00, Size::fixed, {D(), UV(rn)})]],         // UMOV Xd, Vn.D[1]
   FCMP [[=f(0x1E202000, Size::ftype, {UV(rn), UV(rm)})]],
   FCSEL [[=f(0x1E200C00, Size::ftype, {DV(), UV(rn), UV(rm), C(cc)})]],
   FCVTsd [[=f(0x1E22C000, Size::fixed, {DV(), UV(rn)})]],     // FCVT Dd, Sn
