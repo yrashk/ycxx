@@ -51,7 +51,11 @@ async function engine() {
 const wm = new WindowManager(root.querySelector('.pg-root'), {
   engine: await engine(),
   spawn: async ({ cols, rows }) => {
-    const pty = await (await vm).spawn(undefined, undefined, { cols, rows, env: { YCXX_PLAYGROUND: '1' } });
+    // MC_SKIN: Midnight Commander's default skin draws with the terminal's 16 colours, and the
+    // light palette's cyan on mc's blue was unreadable; this one keeps the terminal's background
+    // and brings its own 256 colours, so it reads in both themes.
+    const env = { YCXX_PLAYGROUND: '1', MC_SKIN: 'modarin256-defbg' };
+    const pty = await (await vm).spawn(undefined, undefined, { cols, rows, env });
     if (bootMarks && !bootMarks.shell) { bootMarks.shell = performance.now(); timing(bootMarks); }
     return pty;
   },
