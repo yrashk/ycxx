@@ -40,9 +40,11 @@ constexpr long double third = 1.0L / 3;
 static_assert(third * 3 == 1.0L);
 static_assert(-(-3.0L) == 3 && 2.5L * 4 == 10 && 7.0L / 2 == 3.5L && 1e4000L * 1e-4000L > 0.99L);
 
-// [conv.fpint]: to and from the 128-bit integers.
-static_assert((long double)(unsigned __int128)-1 == 0x1p128L && (unsigned __int128)0x1p100L == (unsigned __int128)1 << 100);
-static_assert((__int128)-0x1.fffffffffffffffep126L == -(((__int128)0xffffffffffffffff) << 63));
+// [conv.fpint]: to and from the 128-bit integers (an extension, so spelled through __extension__).
+__extension__ typedef __int128 i128;
+__extension__ typedef unsigned __int128 u128;
+static_assert((long double)(u128)-1 == 0x1p128L && (u128)0x1p100L == (u128)1 << 100);
+static_assert((i128)-0x1.fffffffffffffffep126L == -(((i128)0xffffffffffffffff) << 63));
 
 // GCC's `__builtin_nansl("")`: a signaling NaN.
 static_assert(encodes(__builtin_nansl(""), 0xa000000000000000, 0x7fff) && __builtin_issignaling(__builtin_nansl("")));
