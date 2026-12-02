@@ -144,6 +144,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: check the nightly in each sweep, and read the failing step and what was skipped after it
     (`gh run view N --json jobs`) before saying what passed. Mark a green PR with a known P0 as a draft.
   - Learned on #1331, #1356 and #1303.
+- **A merge pass cannot see review state, so state it in the PR body.** Asked to merge "green PRs
+  with complete reviews", a pass over 27 open PRs found four with no review on record (#1912,
+  #1917, #1838, #1732), and several Codex PRs whose "review" comments said gates were still pending.
+  Telling these apart took reading every body, review and comment, then running reviews before
+  merging. One of them, #1838, had a P2 that rejects code `main` accepts. Three PRs were merged
+  meanwhile before their reviews came back.
+  - Do: end each PR body with one line that a merger can check at a glance, updated when it changes:
+    `Review: <reviewer>, <sha>, none at P0–P2` or `Review: <reviewer>, <sha>, P1 open (<link>)` or
+    `Review: none yet`. The sha is the head that was reviewed. A later push other than a merge from
+    `main` makes the line stale. A PR without the line has not been reviewed.
+  - Do, when merging: read that line and the head sha, not the green checks. Merge only PRs whose
+    review covers the current head, after a green run on the exact tree (see the draft batch lesson).
+  - Learned merging #1912 through #1474, 2026-12-01.
 - **Changes made after the review carry the next bug.** On #1303 each narrow review of a post-review
   fix found a P0 or P1. One of a hand-resolved merge found a P0 that, by its reading, was there before
   the merge, so earlier reviews had missed it.
