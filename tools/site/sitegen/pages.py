@@ -32,7 +32,8 @@ def issues_page(graph):
     body = f'''<div class="label">Issues &amp; PRs</div>
 <h1>How the work connects</h1>
 <p class="lede">All {len(nodes) - n_pr:,} issues ({n_open} open) and {n_pr:,} pull requests, as of {graph["fetched"][:10]}.
-Circles are issues, squares PRs. A heavy line: a PR or issue closes another ({kinds["closes"]:,}). Dashed: a sub-issue
+Circles are issues, squares PRs; a PR's size is the lines it changes, an issue's the text of its description and
+comments. A heavy line: a PR or issue closes another ({kinds["closes"]:,}). Dashed: a sub-issue
 ({kinds["sub"]:,}). Thin: one mentions the other in its text or comments ({kinds["mention"]:,}), which is how a follow-up
 links back to where it came from (DECISIONS §6.7).</p>
 <div class="ig">
@@ -40,6 +41,8 @@ links back to where it came from (DECISIONS §6.7).</p>
     <div><label class="h" for="gc">Color by</label><select id="gc">
       <option value="status">Status</option><option value="area">Area (pipeline stage)</option><option value="kind">Kind</option>
       <option value="ms">Milestone</option><option value="age">Month opened</option></select></div>
+    <div><label class="h" for="gs">Size by</label><select id="gs">
+      <option value="content">Content</option><option value="links">Links</option></select></div>
     <div><span class="h">Show</span>
       <label class="cb"><input type="checkbox" id="g-open" checked> open issues</label>
       <label class="cb"><input type="checkbox" id="g-closed"> closed issues</label>
@@ -65,7 +68,8 @@ links back to where it came from (DECISIONS §6.7).</p>
         '# ycxx issues and pull requests', '',
         f'{len(nodes) - n_pr} issues ({n_open} open) and {n_pr} pull requests as of {graph["fetched"]}.',
         'The full graph with every link is https://ycxx.org/data/issues.json: `nodes` (n, pr, title, status, areas, kind, labels, '
-        'milestone, created, closed, merged, comments) and `edges` ([from, to, kind], kind one of closes, sub, mention).', '',
+        'milestone, created, closed, merged, comments, text: characters of body and comments, and for PRs lines: [added, deleted] '
+        'and files) and `edges` ([from, to, kind], kind one of closes, sub, mention).', '',
         '## Open issues', '', '| # | Title | Status | Areas | Kind | Milestone |', '|---:|---|---|---|---|---|',
         *[f'| [{n["n"]}]({REPO_URL}/issues/{n["n"]}) | {n["title"].replace("|", "\\|")} | {n["status"]} | {", ".join(n["areas"])} | {n["kind"]} | {n["milestone"]} |'
           for n in nodes if not n['pr'] and n['status'] != 'closed'], ''])

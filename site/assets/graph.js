@@ -94,7 +94,23 @@
         `<div><i style="background:${pal.map[x]}"></i>${esc(pal.names[x])}<em>${c[x]}</em></div>`).join('');
       $('gcount').textContent = `${vis.size} shown of ${nodes.length}`;
     }
-    const r = n => 2.2 + Math.sqrt(n.deg) * 1.1 + (n.kind === 'epic' ? 2.5 : 0);
+    // A node's radius. By content: a PR by the lines it changes, an issue by the characters of its
+    // description and comments, on a square-root scale so that area follows size. By links: its degree.
+    const lines = n => n.lines ? n.lines[0] + n.lines[1] : null;
+    const bySize = n => {
+      const l = lines(n);
+      const v = n.pr && l != null ? 2 + 0.5 * Math.sqrt(l / 10) : 2 + 0.55 * Math.sqrt((n.text || 0) / 100);
+      return Math.min(16, Math.max(2.2, v));
+    };
+    const byLinks = n => 2.2 + Math.sqrt(n.deg) * 1.1 + (n.kind === 'epic' ? 2.5 : 0);
+    let sizing = $('gs') ? $('gs').value : 'content';
+    const r = n => (sizing === 'links' ? byLinks(n) : bySize(n));
+    const human = v => v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : v >= 1e4 ? Math.round(v / 1e3) + 'k' : v >= 1e3 ? (v / 1e3).toFixed(1) + 'k' : String(v);
+    const sizeText = n => {
+      const l = lines(n);
+      return n.pr && l != null ? `+${human(n.lines[0])} −${human(n.lines[1])} lines, ${n.files} file${n.files === 1 ? '' : 's'}`
+                               : `${human(n.text || 0)} characters of text`;
+    };
     const forceLinks = links.filter(l => l.k !== 'mention' || (l.source.deg < 60 && l.target.deg < 60));
     const sim = d3.forceSimulation(nodes)
       .force('link', d3.forceLink(forceLinks).distance(l => l.k === 'mention' ? 34 : 20).strength(l => l.k === 'mention' ? 0.2 : 0.6))
@@ -161,7 +177,7 @@
         `<b>${pinned ? `<a href="${url(n)}" target="_blank" rel="noopener">${n.pr ? 'PR ' : ''}#${n.n} ↗</a>` : `${n.pr ? 'PR ' : ''}#${n.n}`}</b> ${esc(n.title)}<div class="lb"><span>${esc(n.status)}</span>` +
         `<span>opened ${esc(n.created)}</span>${n.merged ? `<span>merged ${esc(n.merged)}</span>` : n.closed ? `<span>closed ${esc(n.closed)}</span>` : ''}` +
         n.labels.map(l => `<span>${esc(l)}</span>`).join('') + (n.milestone ? `<span>${esc(n.milestone)}</span>` : '') +
-        `<span>${nb.get(n).size} linked · ${n.comments} comments</span></div>` +
+        `<span>${nb.get(n).size} linked · ${n.comments} comments</span><span>${sizeText(n)}</span></div>` +
         (pinned ? `<div class="rels">${groups || '<p class="note">No links.</p>'}</div>` : '<div class="note">Click to pin and list its links.</div>');
     }
     tip.addEventListener('click', e => {
@@ -206,6 +222,12 @@
     $('zfit').addEventListener('click', () => { k = 0.7; tx = ty = 0; draw(); });
     const changed = () => { refilter(); pal = palette(); legend(); sim.alpha(0.2).restart(); draw(); };
     for (const id of ['gc', 'g-open', 'g-closed', 'g-pr', 'g-iso', 'ga', 'l-closes', 'l-sub', 'l-mention']) $(id).addEventListener('change', changed);
+    $('gs')?.addEventListener('change', () => {
+      sizing = $('gs').value;
+      sim.force('collide').radius(n => r(n) + 0.8);
+      sim.alpha(0.35).restart();
+      draw();
+    });
     $('gq').addEventListener('input', () => { const s = q(); const n = /^\d+$/.test(s) && byN.get(+s); if (n && vis.has(n)) pinTo(n); else draw(); });
     matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { pal = palette(); legend(); draw(); });
     new ResizeObserver(resize).observe(wrap);

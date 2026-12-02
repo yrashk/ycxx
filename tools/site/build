@@ -152,7 +152,9 @@ def main():
                                    check=True, capture_output=True, text=True).stdout)
     raw = None
     if args.fetch:
-        raw = issues.fetch(args.repo)
+        old = cache / 'issues-raw.json'
+        cached = json.loads(old.read_text()).get('pr_sizes') if old.is_file() else None
+        raw = issues.fetch(args.repo, cached)
         (cache / 'issues-raw.json').write_text(json.dumps(raw))
     elif args.issues:
         raw = json.loads(Path(args.issues).read_text())
