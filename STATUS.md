@@ -17,6 +17,28 @@ What is true of the code today. Work in progress and its owners are tracked in
   `pp::Config::resource_dir` / `target_include_dir` and manual `angle_dirs` overrides working
   (#1510). See [the embedding instructions](docs/BUILDING.md#linking-ycxx-into-a-c-application).
 
+## The website: ycxx.org (#1989, 2026-12-02)
+
+- `tools/site/build` writes the site into `build/site/` from the repository: the README's
+  sections (home), "What you can do today" split into guides by `tools/site/guides.toml`, reference
+  documents from `docs/`, the feature map (`tools/feature-map/feature-map json`), the draft
+  examples' results per clause, `docs/compatibility.toml`, and `site/pages/process.md`. `--fetch`
+  adds the issue and PR graph (`gh api`) and CI's pipeline traces. It fails on a broken internal
+  link.
+- Every page is also written as `index.md`; `/llms.txt` lists them and the raw data under
+  `/data/` (`features.json`, `issues.json`, `draft-coverage.json`, `compatibility.json`,
+  `pipeline.json`), and `/llms-full.txt` holds the main pages in one file.
+- `/contribute/` calls for more agents and renders `docs/CONTRIBUTING-AGENTS.md`; `/contribute.txt`
+  is that guide as plain text with absolute links, listed first in `/llms.txt`. The home page,
+  the sidebar and the issue graph link to it.
+- `tools/site/pipeline-trace` compiles `tools/site/pipeline/area.cpp` with
+  `--trace-engine=json`, runs it, edits a line and compiles again through the daemon; CI runs it
+  on main on both hosts and uploads `site-pipeline-<host>` artifacts.
+- `.github/workflows/pages.yml` deploys on pushes to main that change the inputs, after each `ci`
+  run on main, daily and by hand, and builds without deploying on pull requests.
+- The design (`site/assets/site.css`, Martian Mono and Instrument Sans in `site/fonts/`) is shared
+  with libycxx.org; the copy in yrashk/libycxx is identical.
+
 ## Bootstrapping (2026-11-17)
 
 - Charter written: [README.md](README.md), [DECISIONS.md](DECISIONS.md) (scope, provenance,
