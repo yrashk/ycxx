@@ -18,12 +18,59 @@ url = "https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef7
 sha256 = "b7f5c84d35dbcb999a8b59e57928fc3411e5f153d7cbf8422dd8efee60da15af"
 size = 4046848
 
-# The guide beside the terminals. A command's `needs`:
+# The guide beside the terminals: [[sample]] rows describe what is in ~/samples (every sample in
+# tools/site/playground/samples has one; the site build fails otherwise), and [[group]]s hold the
+# [[group.step]]s, numbered through the page. A command's `needs`:
 #   "image"    the playground image (ycxx, GCC, the samples in ~/samples)
 #   "aarch64"  ycxx linking AArch64 Linux executables (#1991); until then ycxx checks and traces
 #              the samples but leaves linking to GCC
 
-[[step]]
+[[sample]]
+path = "hello.cpp"
+shows = "The first program: build it with ycxx and with GCC."
+
+[[sample]]
+path = "concepts.cpp"
+shows = "Concepts, variadic templates, fold expressions and `consteval`, checked at compile time."
+
+[[sample]]
+path = "oops.cpp"
+shows = "A mistake, to compare ycxx's diagnostic with GCC's."
+
+[[sample]]
+path = "shapes.cpp"
+shows = "A small file to edit while `--watch` rebuilds it."
+
+[[sample]]
+path = "calc.cpp"
+shows = "A small language: lexer, parser, bytecode compiler and stack machine, running four programs."
+
+[[sample]]
+path = "geometry.cpp"
+shows = "Vectors and matrices over any scalar, a fixed-point type, a convex hull, an ASCII drawing; `consteval` sine tables."
+
+[[sample]]
+path = "life.cpp"
+shows = "The Game of Life with a glider gun; patterns parsed and checked at compile time."
+
+[[sample]]
+path = "roman/"
+shows = "A `ycxx build` project: a library and the program that uses it."
+
+[[sample]]
+path = "calendar/"
+shows = "A workspace: three libraries, a program and its tests."
+
+[[sample]]
+path = "policies/"
+shows = "YCXX Policies: `payment.cpp`, `quota.cpp` and `pure.cpp`, each with a violation."
+
+[[group]]
+id = "basics"
+title = "Basics"
+text = "Small programs through ycxx and through GCC 16, side by side."
+
+[[group.step]]
 title = "Look around"
 text = "The home directory holds the samples, CI-checked against the ycxx in the image. GCC 16 is installed beside ycxx, to compare with."
 commands = [
@@ -31,7 +78,7 @@ commands = [
   { cmd = "ycxx --version && g++ --version | head -1", needs = "image" },
 ]
 
-[[step]]
+[[group.step]]
 title = "Build and run"
 text = "`ycxx cxx` compiles, links and writes an executable by itself: front end, constant evaluator, code generator and linker are one program."
 commands = [
@@ -40,14 +87,15 @@ commands = [
   { cmd = "ycxx cxx -fsyntax-only concepts.cpp && echo checked", needs = "image" },
 ]
 
-[[step]]
+[[group.step]]
 title = "Compare with GCC"
 text = "The same programs through GCC 16, the oracle ycxx is tested against."
 commands = [
   { cmd = "cd ~/samples && g++ -std=c++26 hello.cpp -o hello-gcc && ./hello-gcc", needs = "image" },
+  { cmd = "g++ -std=c++26 calc.cpp -o calc-gcc && ./calc-gcc", needs = "image" },
 ]
 
-[[step]]
+[[group.step]]
 title = "Read a mistake"
 text = "`oops.cpp` calls a constrained function with the wrong type. See what ycxx says, then what GCC says, then fix it in vim."
 commands = [
@@ -55,18 +103,85 @@ commands = [
   { cmd = "g++ -std=c++26 -fsyntax-only oops.cpp", needs = "image" },
 ]
 
-[[step]]
-title = "Edit while it rebuilds"
-text = "Open a second terminal (`+`). In one, ycxx watches `shapes.cpp` and shows its trace: every cell of the query engine, what ran and what was reused. In the other, edit the file in vim and save: only what the edit reaches runs again."
-commands = [
-  { cmd = "cd ~/samples && ycxx cxx --watch --trace-engine=interactive shapes.cpp -o shapes", needs = "aarch64" },
-  { cmd = "cd ~/samples && vim shapes.cpp", needs = "image" },
-]
-
-[[step]]
+[[group.step]]
 title = "Your own tools"
 text = "vim and emacs come with C and C++ highlighting; tmux splits one terminal into panes. Files you change stay in this browser until you reset the machine."
 commands = [
   { cmd = "emacs -nw ~/samples/concepts.cpp", needs = "image" },
   { cmd = "tmux", needs = "image" },
+]
+
+[[group]]
+id = "watch"
+title = "Watch and rebuild"
+text = "`--watch` keeps ycxx attached: each save rebuilds only what the edit reaches, and `--trace-engine=interactive` shows every query the engine ran or reused. Open a second terminal (`+`) to edit in."
+
+[[group.step]]
+title = "Edit while it rebuilds"
+text = "In one terminal, ycxx watches `shapes.cpp` and shows its trace. In the other, change `3 * square(c.r)` in vim and save: `area(Circle)` is compiled again, and nothing else."
+commands = [
+  { cmd = "cd ~/samples && ycxx cxx --watch --trace-engine=interactive shapes.cpp -o shapes", needs = "aarch64" },
+  { cmd = "cd ~/samples && vim shapes.cpp", needs = "image" },
+]
+
+[[group.step]]
+title = "A bigger program"
+text = "`calc.cpp` is a thousand lines and 75 functions. Change the format in `print_listing` and save: of about 7,500 cells in the trace, 17 run again, for that one function and the link. Its first lines list more edits to try; `geometry.cpp` and `life.cpp` have their own."
+commands = [
+  { cmd = "cd ~/samples && ycxx cxx --watch --trace-engine=interactive calc.cpp -o calc", needs = "aarch64" },
+  { cmd = "cd ~/samples && vim calc.cpp", needs = "image" },
+]
+
+[[group.step]]
+title = "Check as you save"
+text = "Without linking, the watcher checks each save, static_asserts included. In `geometry.cpp`, make `sine` sum fewer terms (`n < 4`) and save: the checks on its table fail at once. Undo, and it is clean again."
+commands = [
+  { cmd = "cd ~/samples && ycxx cxx --watch -fsyntax-only geometry.cpp", needs = "image" },
+  { cmd = "cd ~/samples && vim +/^consteval geometry.cpp", needs = "image" },
+]
+
+[[group]]
+id = "projects"
+title = "Projects"
+text = "`ycxx build` builds the targets a `build.ycxx` declares, through the same resident engine. It links freestanding programs for now, without the C library, so these answer with their exit status."
+
+[[group.step]]
+title = "A library and a program"
+text = "`roman` declares a library, which exports its `include/`, and a program that uses it. The program's exit status is the value of the numeral it is given."
+commands = [
+  { cmd = "cd ~/samples/roman && cat build.ycxx", needs = "image" },
+  { cmd = "ycxx build app && .ycxx/out/app XIV; echo $?", needs = "aarch64" },
+  { cmd = "g++ -std=c++26 -Iinclude lib/roman.cpp src/main.cpp -o app-gcc && ./app-gcc XIV; echo $?", needs = "image" },
+]
+
+[[group.step]]
+title = "A workspace"
+text = "`calendar` has three libraries, a program and its tests, whose exit status is the number of failed checks. Watch the tests and edit `easter/easter.cpp`: one function is compiled again before the link. Edit `is_leap` in `date/include/date.h`: each of the four sources that include it compiles that function again, and nothing else."
+commands = [
+  { cmd = "cd ~/samples/calendar && ycxx show --targets", needs = "image" },
+  { cmd = "ycxx build tests && .ycxx/out/tests; echo \"$? failed\"", needs = "aarch64" },
+  { cmd = "ycxx build tests --watch --trace-engine=interactive", needs = "aarch64" },
+]
+
+[[group]]
+id = "policies"
+title = "YCXX Policies"
+text = "`-fcheck-policies` checks ownership, effect and usage rules written with the YCXX Policies headers, in `/opt/ycxx/include`. They are plain C++ to GCC, and their run-time guards catch what they can when the program runs."
+
+[[group.step]]
+title = "A payment left unsettled"
+text = "A `Payment` must be captured or refunded on every path, and one path forgets. ycxx names it when it checks. The GCC build runs two orders and traps on the third, the one that takes that path."
+commands = [
+  { cmd = "cd ~/samples/policies && ycxx cxx -fcheck-policies -fsyntax-only -I/opt/ycxx/include payment.cpp", needs = "image" },
+  { cmd = "g++ -std=c++26 -I/opt/ycxx/include payment.cpp -o payment && ./payment", needs = "image" },
+]
+
+[[group.step]]
+title = "What a function may do"
+text = "`quota.cpp` makes three requests where its contract allows two: ycxx counts them when it checks, and the GCC build traps on the third. `pure.cpp` writes to the log from a function declared pure: ycxx rejects it, and the GCC build runs as if nothing were wrong."
+commands = [
+  { cmd = "cd ~/samples/policies && ycxx cxx -fcheck-policies -fsyntax-only -I/opt/ycxx/include quota.cpp", needs = "image" },
+  { cmd = "g++ -std=c++26 -I/opt/ycxx/include quota.cpp -o quota && ./quota", needs = "image" },
+  { cmd = "ycxx cxx -fcheck-policies -fsyntax-only -I/opt/ycxx/include pure.cpp", needs = "image" },
+  { cmd = "g++ -std=c++26 -I/opt/ycxx/include pure.cpp -o pure && ./pure", needs = "image" },
 ]

@@ -7,8 +7,11 @@ ycxx and the samples added, as the gzipped tar unkernel's Debian build takes (DE
 BASE.tar is `base export`'s (owners and modes as in the image); YCXX-PREFIX is stage-ycxx's.
 Added, with their owners in the tar (no root needed):
   /opt/ycxx/                 the prefix, root's; /usr/local/bin/ycxx links to its bin/ycxx
-  /home/user/samples/        the samples (tools/site/playground/samples), the user's (uid 1000,
-                             which unkernel's build creates; /home/user is 0700 as it makes it)
+  /home/user/samples/        the samples (tools/site/playground/samples): the programs, the
+                             policy examples in policies/ and the ycxx build projects, each a
+                             directory with its build.ycxx, without any .ycxx build state; the
+                             user's (uid 1000, which unkernel's build creates; /home/user is 0700
+                             as it makes it)
   /usr/share/ycxx-playground/image.json   --info, what the image was built from
 Every mtime is clamped to that of /etc/apt/sources.list.d/debian.sources, the Debian root's
 date: unkernel's build dates the files it adds by the newest mtime in this tar and checks that
@@ -45,10 +48,10 @@ def entry(name, mode, uid_gid, mtime, kind=tarfile.REGTYPE, size=0, link=''):
     return i
 
 
-def add_tree(out, src, dest, owner, mtime, file_mode=None):
-    """src's files under dest, in path order, parents first."""
+def add_tree(out, src, dest, owner, mtime, file_mode=None, skip=()):
+    """src's files under dest, in path order, parents first, without the directories named in skip."""
     for dirpath, dirnames, filenames in os.walk(src):
-        dirnames.sort()
+        dirnames[:] = sorted(d for d in dirnames if d not in skip)
         rel = os.path.relpath(dirpath, src)
         d = dest if rel == '.' else f'{dest}/{rel}'
         out.addfile(entry(d, 0o755, owner, mtime, tarfile.DIRTYPE))
@@ -109,7 +112,7 @@ def main():
         add_tree(out, ycxx, 'opt/ycxx', root, clamp)
         out.addfile(entry('usr/local/bin/ycxx', 0o777, root, clamp, tarfile.SYMTYPE, link='/opt/ycxx/bin/ycxx'))
         out.addfile(entry('home/user', 0o700, USER, clamp, tarfile.DIRTYPE))
-        add_tree(out, Path(args.samples), 'home/user/samples', USER, clamp, file_mode=0o644)
+        add_tree(out, Path(args.samples), 'home/user/samples', USER, clamp, file_mode=0o644, skip={'.ycxx'})
         if args.info:
             out.addfile(entry('usr/share/ycxx-playground', 0o755, root, clamp, tarfile.DIRTYPE))
             data = Path(args.info).read_bytes()

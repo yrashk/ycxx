@@ -7,14 +7,15 @@
 # BASE.tar is `base export`'s, YCXX-PREFIX stage-ycxx's (built for aarch64 Linux). OUT-DIR gets
 # ycxx.erofs and image.json, the playground-image artifact tools/site/build --fetch takes.
 #
-#  1. assemble: the base's file system, ycxx in /opt/ycxx, the samples in /home/user/samples;
+#  1. assemble: the base's file system, ycxx in /opt/ycxx (with the YCXX Policies headers in its
+#     include/), the samples in /home/user/samples;
 #  2. unkernel's guest/build.sh distro debian on it (DEBIAN_TARBALL), at the commit of
 #     tools/site/playground/playground.toml, with the kernel bundle of the SDK version pinned there
 #     (the npm tarball, checked against its integrity), so the image's ABI is the page's. It adds
 #     what an unkernel Debian has (kw-init, the user, sudo, apt's lists and cache, the boot-ordered
 #     erofs layout with its header) and boots the image to make apt's cache;
 #  3. the image booted once more, the way the page boots it, to check it: as the user, ycxx and
-#     g++ on a sample, the editors (check-editors), tmux, sudo.
+#     g++ on a sample, ycxx with the policy headers, the editors (check-editors), tmux, sudo.
 #
 # Needs: node 24 or later, zig 0.16 (ZIG, else on PATH; unkernel builds its pinned mkfs.erofs
 # with it), python3, curl, git, xz, zstd, gzip. No root, no docker, any host architecture.
@@ -108,6 +109,9 @@ ycxx --version
 g++ --version | head -1
 ycxx cxx -fsyntax-only hello.cpp
 echo \"ycxx: hello.cpp checked\"
+ycxx cxx -fsyntax-only -I/opt/ycxx/include policies/payment.cpp
+echo \"ycxx: the policy headers found\"
+test -f calendar/build.ycxx
 g++ -std=c++26 hello.cpp -o /tmp/hello-gcc
 /tmp/hello-gcc
 tmux -V
