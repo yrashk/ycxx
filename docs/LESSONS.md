@@ -860,6 +860,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     it (about 3 s locally, then about 12 ms). Expect that cost per new executable a test runs.
   - Learned on #1729.
 
+- **Check libycxx's headers for a cross Linux target through a symlinked include path.** ycxx
+  searches `/usr/include` only for its native target, so `--target=aarch64-unknown-linux-gnu` on
+  an x86-64 host finds no C library, and libycxx's `#include_next <math.h>` fails. An `-isystem`
+  of the cross C library comes before libycxx's own directories, where `#include_next` never
+  looks, and an `-isystem` naming a system directory is searched at the system directory's
+  place, so passing libycxx's directory again changes nothing.
+  - Do: link libycxx's `include` and generated `include` directories under new names (`ln -s`),
+    and pass those, then the cross C library (Debian's `/usr/aarch64-linux-gnu/include`), with
+    `-isystem` in that order. Compare the errors with x86-64 Linux's for the same file, since the
+    hosted headers do not compile there either.
+  - Learned on #1997.
+
 - **Map a header chain past its first wall with an overlay, and check both gates.** Every
   header on `<iostream>`'s path stopped at one line of `move.hpp`, which showed nothing behind it.
   - Do: copy only the blocking libycxx file into a scratch directory, stub the construct there,

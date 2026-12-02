@@ -137,8 +137,8 @@ Each area's detail is in its user guide in [`docs/guide/`](docs/guide/), also pu
   gap per PR in priority order.
 - AArch64 Linux, for the [ycxx.org](https://ycxx.org) playground
   ([#1991](https://github.com/yrashk/ycxx/issues/1991)): ycxx builds on arm64 Linux and checks code
-  for `aarch64-unknown-linux-gnu`; binary128 `long double`
-  ([#1997](https://github.com/yrashk/ycxx/issues/1997)) and code generation come next.
+  for `aarch64-unknown-linux-gnu`, binary128 `long double` included
+  ([#1997](https://github.com/yrashk/ycxx/issues/1997)); code generation comes next.
 
 Next come exceptions ([#89](https://github.com/yrashk/ycxx/issues/89)).
 
