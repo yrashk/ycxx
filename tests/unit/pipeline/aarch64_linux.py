@@ -1,9 +1,11 @@
-"""Freestanding static AArch64 Linux executables (#1991, slice 2): build programs with
-`--target=aarch64-unknown-linux-gnu -nostdlib`, check the image, and run them, natively on an
-arm64 Linux host or under an emulator. With a GCC for the target, exchange calls with its objects
-and link both ways: ycxx links GCC's objects, and GCC links ycxx's (DECISIONS §5.4).
+"""AArch64 Linux executables (#1991): build programs with `--target=aarch64-unknown-linux-gnu`,
+check the image, and run them, natively on an arm64 Linux host or under an emulator. Freestanding
+static ones (`-nostdlib`) always; hosted ones, dynamically linked against glibc and libycxx's
+runtime, when ycxx has that runtime beside it and the target's glibc is the host's or a sysroot's.
+With a GCC for the target, exchange calls with its objects and link both ways: ycxx links GCC's
+objects, and GCC links ycxx's (DECISIONS §5.4).
 
-    aarch64_linux.py YCXX SOURCES [--emulator EXE] [--peer CXX]
+    aarch64_linux.py YCXX SOURCES [--emulator EXE] [--peer CXX] [--sysroot DIR]
 """
 
 import argparse
@@ -53,8 +55,13 @@ def main():
     parser.add_argument('sources', type=Path)
     parser.add_argument('--emulator', default='')
     parser.add_argument('--peer', default='')
+    parser.add_argument('--sysroot', default='')
     options = parser.parse_args()
     emulator = [options.emulator] if options.emulator else []
+    # A hosted program's loader and C library are the sysroot's.
+    hosted_emulator = [*emulator, '-L', options.sysroot] if emulator and options.sysroot else emulator
+    runtime = Path(options.ycxx).resolve().parent.parent / 'lib/ycxx/aarch64-unknown-linux-gnu'
+    hosted = runtime.is_dir() and (not emulator or options.sysroot)
     env = {key: value for key, value in os.environ.items() if key not in ('YCXX_DAEMON', 'YCXX_ROOT')}
     env.update(LC_ALL='C', YCXX_NO_DAEMON='1', YCXX_THREADS='2')
 
@@ -64,9 +71,19 @@ def main():
             (scope / source.name).write_bytes(source.read_bytes())
         ycxx = [options.ycxx, 'cxx', TARGET, '-std=c++26']
 
-        def execute(program, status):
-            result = subprocess.run([*emulator, f'./{program}'], cwd=scope, env=env, capture_output=True, timeout=60)
+        def execute(program, status, stdout=None, through=emulator):
+            result = subprocess.run([*through, f'./{program}'], cwd=scope, env=env, capture_output=True, timeout=60)
             assert result.returncode == status, f'{program} exited {result.returncode}, expected {status}'
+            assert stdout is None or result.stdout == stdout, f'{program} printed {result.stdout!r}, expected {stdout!r}'
+
+        if hosted:
+            print('Checking hosted executables', flush=True)
+            sysroot = [f'--sysroot={options.sysroot}'] if options.sysroot else []
+            run([*ycxx, *sysroot, 'hosted.cpp', '-o', 'hosted'], scope, env)
+            execute('hosted', 0, b'hello 5\ngoodbye\n', hosted_emulator)
+        else:
+            print('No libycxx runtime for aarch64-unknown-linux-gnu beside ycxx, or no sysroot for the emulator: '
+                  'the hosted checks are skipped', flush=True)
 
         for program, status in PROGRAMS.items():
             run([*ycxx, '-nostdlib', f'{program}.cpp', '-o', program], scope, env)
@@ -89,7 +106,6 @@ def main():
             execute('boundary', 0)
 
         # What this slice does not do is refused, not miscompiled.
-        run([*ycxx, 'exit42.cpp', '-o', 'hosted'], scope, env, status=1, error='hosted linking')
         run([*ycxx, '-nostdlib', '-shared', '-fPIC', 'exit42.cpp', '-o', 'shared.so'], scope, env, status=1,
             error="'-shared' requires")
         run([*ycxx, '-nostdlib', '-fcheck-policies', 'exit42.cpp', '-o', 'checked'], scope, env, status=1,
@@ -116,6 +132,11 @@ def main():
         run([*ycxx, '-c', 'value.cpp', '-o', 'value.o'], scope, env)
         run([*ycxx, '-nostdlib', 'value.o', 'peer_main.o', '-o', 'peer-main'], scope, env)
         execute('peer-main', 0)
+        if hosted:
+            # A hosted link with a GCC object that calls the C library.
+            run([options.peer, '-std=c++20', '-O2', '-c', 'hosted_peer.cpp', '-o', 'hosted_peer.o'], scope, env)
+            run([*ycxx, *sysroot, 'hosted_mixed.cpp', 'hosted_peer.o', '-o', 'hosted-mixed'], scope, env)
+            execute('hosted-mixed', 0, b'peer 3\n', hosted_emulator)
         # GCC's linker applies the relocations of ycxx's objects too.
         for program, status in PROGRAMS.items():
             run([options.peer, '-static', f'{program}.o', '-o', f'{program}-gcc'], scope, env)
