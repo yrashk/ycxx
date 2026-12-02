@@ -1,5 +1,5 @@
 // Linking a program (#43) through ycxx's linkers. x86-64 Linux produces an ELF executable
-// or a leaf shared library (#391).
+// or a leaf shared library (#391), AArch64 Linux a static ELF executable (#1991).
 // arm64 macOS produces a signed Mach-O executable or a freestanding leaf dylib (#393).
 // Executable imports use the SDK's `usr/lib/libSystem.B.tbd` and explicit leaf dylibs (#392).
 // The SDK is `$SDKROOT`, else what `xcrun --show-sdk-path` prints, else the Command Line Tools'
@@ -262,8 +262,54 @@ obj::object linux_startup(std::int64_t init_array_size, bool dynamic) {
   return startup;
 }
 
+// The AArch64 counterpart, for a static executable. The Linux initial stack holds argc at sp and
+// argv after it (the ELF auxiliary vector layout the kernel builds), and sp is 16-byte aligned.
+// x19 to x21 are callee-saved (AAPCS64 §6.1.1), so the initializers preserve the saved stack
+// pointer and the table cursor. The instruction words are from the Arm ARM's encodings.
+obj::object aarch64_linux_startup(std::int64_t init_array_size) {
+  obj::object startup;
+  startup.name = "<ycxx Linux startup>";
+  startup.arch = obj::target::aarch64_linux;
+  const auto text = startup.add_section(obj::standard_section::text);
+  std::optional<std::uint32_t> init_end;
+  if (init_array_size != 0) {
+    const auto marker = startup.add_section(obj::standard_section::init_array);
+    init_end = startup.define("__ycxx_init_array_end", obj::binding::local, marker);
+  }
+  startup.define("_start", obj::binding::hidden, text);
+  auto& code = startup.sections[text];
+  code.emit32(0xaa1f03fd);  // mov x29, xzr: the outermost frame record
+  code.emit32(0xaa1f03fe);  // mov x30, xzr
+  code.emit32(0x910003f3);  // mov x19, sp
+  if (init_end) {
+    // The table is contiguous and this object's empty .init_array marks its end.
+    code.emit32(0x90000014);  // adrp x20, begin
+    code.relocate(obj::reloc_kind::page21, *init_end, -init_array_size);
+    code.emit32(0x91000294);  // add x20, x20, :lo12:begin
+    code.relocate(obj::reloc_kind::pageoff12, *init_end, -init_array_size);
+    code.emit32(0x90000015);  // adrp x21, end
+    code.relocate(obj::reloc_kind::page21, *init_end);
+    code.emit32(0x910002b5);  // add x21, x21, :lo12:end
+    code.relocate(obj::reloc_kind::pageoff12, *init_end);
+    code.emit32(0xeb15029f);  // loop: cmp x20, x21
+    code.emit32(0x54000080);  // b.eq done (+16)
+    code.emit32(0xf8408690);  // ldr x16, [x20], #8
+    code.emit32(0xd63f0200);  // blr x16
+    code.emit32(0x17fffffc);  // b loop (-16)
+  }
+  // Initializers may clobber argument registers. Set them just before calling main.
+  code.emit32(0xb9400260);  // done: ldr w0, [x19]: argc
+  code.emit32(0x91002261);  // add x1, x19, #8: argv
+  code.emit32(0x94000000);  // bl main
+  code.relocate(obj::reloc_kind::branch26, startup.reference("main"));
+  code.emit32(0xd2800ba8);  // mov x8, #93 (Linux exit); main's result is in w0
+  code.emit32(0xd4000001);  // svc #0
+  return startup;
+}
+
 std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_linux_executable(
     std::span<const obj::object> objects, const link::elf::dynamic_options* dynamic) {
+  const bool aarch64 = !objects.empty() && objects.front().arch == obj::target::aarch64_linux;
   const auto link_elf = [&](std::string_view entry, std::optional<obj::object> startup = std::nullopt) {
     return link::elf::link(objects, entry, dynamic, std::move(startup)).transform_error([](std::string message) {
       return std::vector<link::error>{{std::move(message)}};
@@ -308,6 +354,7 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_linux_ex
     return link_elf("main");
 
   // The object model only describes the code symbol. The source caller checks main's type.
+  if (aarch64) return link_elf("_start", aarch64_linux_startup(static_cast<std::int64_t>(init_array_size)));
   return link_elf("_start", linux_startup(static_cast<std::int64_t>(init_array_size), dynamic != nullptr));
 }
 
@@ -337,13 +384,13 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
   const auto target = objects.empty() ? (dynamic ? obj::target::x86_64_linux : obj::target::aarch64_macos)
                                       : objects.front().arch;
   for (const auto& object : objects) {
-    if (object.arch != obj::target::aarch64_macos && object.arch != obj::target::x86_64_linux)
+    if (object.arch != obj::target::aarch64_macos && !obj::is_elf(object.arch))
       return std::unexpected(std::vector<link::error>{{std::format("{}: unsupported executable object target", object.name)}});
     if (object.arch != target)
       return std::unexpected(std::vector<link::error>{{
-          std::format("{}: cannot mix arm64 Mach-O and x86-64 Linux objects", object.name)}});
+          std::format("{}: cannot mix objects of arm64 Mach-O, x86-64 Linux and AArch64 Linux", object.name)}});
   }
-  if (target == obj::target::x86_64_linux) {
+  if (obj::is_elf(target)) {
     if (!darwin_dylibs.empty())
       return std::unexpected(std::vector<link::error>{{"Mach-O dylib inputs require an arm64 Darwin executable link"}});
     if (std::ranges::none_of(objects, [](const obj::object& o) { return !o.comdat_groups.empty(); }))
@@ -353,7 +400,7 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
       return std::unexpected(std::vector<link::error>{{std::move(selection.error())}});
     return link_linux_executable(selected, dynamic);
   }
-  if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require x86-64 Linux objects"}});
+  if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require Linux objects"}});
 
   link::options opts;
   opts.dylibs = {libsystem()};
@@ -504,7 +551,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
           break;
       }
     }
-    auto selected = archive_link->target == obj::target::x86_64_linux ? link::elf::select_archive_members(operands)
+    auto selected = obj::is_elf(archive_link->target) ? link::elf::select_archive_members(operands)
                                                                        : link::select_archive_members(operands, archive_link->undefined);
     if (!selected) {
       out.errors.push_back(std::move(selected.error()));
@@ -544,7 +591,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
     for (const link::error& e : image.error()) out.errors.push_back(e.message);
     co_return out;
   }
-  if (!objects.empty() && objects.front().arch == obj::target::x86_64_linux &&
+  if (!objects.empty() && obj::is_elf(objects.front().arch) &&
       !std::ranges::any_of(objects, [](const obj::object& o) { return defines_symbol(o, "_start"); })) {
     for (std::size_t i = 0; i < in.tus.size(); ++i) {
       if (!defines_symbol(*tus[i].get().object, "main")) continue;

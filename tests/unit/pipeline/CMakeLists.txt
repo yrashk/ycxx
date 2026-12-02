@@ -366,3 +366,33 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
     COMMAND ${CMAKE_COMMAND} -DPIPELINE=$<TARGET_FILE:unit_pipeline_elf_executable>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/elf_executable_run.cmake)
 endif()
+
+# Freestanding static AArch64 Linux executables (#1991, slice 2), run natively on an arm64 Linux
+# host and under qemu-aarch64 on another Linux host; with a GCC for the target they also link
+# with its objects both ways.
+# PARITY: by design: runs Linux executables, which macOS cannot; its build checks run everywhere.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+  set(aarch64_linux_args)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+      list(APPEND aarch64_linux_args --peer ${CMAKE_CXX_COMPILER})
+    endif()
+    set(aarch64_linux_runs TRUE)
+  else()
+    find_program(YCXX_QEMU_AARCH64 qemu-aarch64)
+    find_program(YCXX_AARCH64_LINUX_GXX aarch64-linux-gnu-g++)
+    set(aarch64_linux_runs FALSE)
+    if(YCXX_QEMU_AARCH64)
+      list(APPEND aarch64_linux_args --emulator ${YCXX_QEMU_AARCH64})
+      set(aarch64_linux_runs TRUE)
+      if(YCXX_AARCH64_LINUX_GXX)
+        list(APPEND aarch64_linux_args --peer ${YCXX_AARCH64_LINUX_GXX})
+      endif()
+    endif()
+  endif()
+  if(aarch64_linux_runs)
+    add_test(NAME unit.aarch64_linux
+      COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/aarch64_linux.py $<TARGET_FILE:ycxxc>
+              ${CMAKE_CURRENT_SOURCE_DIR}/aarch64_linux ${aarch64_linux_args})
+  endif()
+endif()

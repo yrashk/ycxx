@@ -404,6 +404,13 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
                                        "or '--target=x86_64-pc-linux-gnu'", o.pp.target->triple));
   const bool linux_link = o.pp.target == &ast::x86_64_linux && o.stop == Options::Stop::link;
   const bool darwin_link = o.pp.target == &ast::aarch64_darwin && o.stop == Options::Stop::link;
+  // AArch64 Linux links freestanding static executables only so far (#1991).
+  const bool aarch64_linux_link = o.pp.target == &ast::aarch64_linux && o.stop == Options::Stop::link;
+  if (o.check_policies && o.pp.target == &ast::aarch64_linux)
+    return std::unexpected(std::format("'-fcheck-policies' is not supported for '{}' yet (#1991)", o.pp.target->triple));
+  if (aarch64_linux_link && !o.nostdlib)
+    return std::unexpected(std::format("hosted linking for '{}' is not implemented yet (#1991); use '-nostdlib' for a "
+                                       "freestanding executable", o.pp.target->triple));
   if (o.dynamiclib && !darwin_link) return std::unexpected("'-dynamiclib' requires an arm64 Darwin link");
   o.shared = o.shared || o.dynamiclib;
   if (o.shared && !linux_link && !darwin_link)
@@ -442,7 +449,8 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   if (o.hosted_linux && o.interpreter)
     return std::unexpected("'--dynamic-linker' requires '-nostdlib'; a hosted Linux link uses the target loader");
   if (!o.archives.empty()) {
-    if (!linux_link && !darwin_link) return std::unexpected("archive inputs require an executable link");
+    if (!linux_link && !darwin_link && !aarch64_linux_link)
+      return std::unexpected("archive inputs require an executable link");
     if (!o.hosted_linux && (o.interpreter || !o.libraries.empty()))
       return std::unexpected("archive inputs cannot be combined with explicit Linux dynamic linking");
     if (o.sources.empty() && o.objects.empty())
@@ -456,7 +464,7 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
       return std::unexpected("Linux dynamic linking requires an absolute '--dynamic-linker' path");
     if (o.libraries.empty()) return std::unexpected("Linux dynamic linking requires an explicit shared object");
   }
-  if (o.pp.target != &ast::x86_64_linux && !darwin_shared && o.nostdlib)
+  if (o.pp.target != &ast::x86_64_linux && o.pp.target != &ast::aarch64_linux && !darwin_shared && o.nostdlib)
     return std::unexpected("unsupported option '-nostdlib'");
   if (o.pp.call_triviality == ast::CallTriviality::apple && !o.pp.target->apple_calls)
     return std::unexpected("invalid value in '-fclass-call-abi=apple'");
@@ -970,7 +978,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   if (key.until == pipeline::Until::link) {
     std::vector<obj::object> objects;
     std::vector<obj::archive::input> archives;
-    const bool linux_target = config.target == &ast::x86_64_linux;
+    const bool linux_target = config.target->object_format == ast::ObjectFormat::elf;
     // Snapshot disk inputs at ingress, outside the file table (§5.2).
     using Kind = pipeline::LinkOperand::Kind;
     std::optional<pipeline::HostedLinuxInputs> hosted;
@@ -1087,7 +1095,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     std::optional<pipeline::ArchiveLinkInputs> archive_link;
     if (!archives.empty() && !hosted)
       archive_link.emplace(pipeline::ArchiveLinkInputs{
-          linux_target ? obj::target::x86_64_linux : obj::target::aarch64_macos, std::move(opts->operands),
+          pipeline::object_target(*config.target), std::move(opts->operands),
           std::move(archives), std::move(opts->undefined)});
     if (bad_input) key.until = pipeline::Until::object;
     else key.program = session.program(
@@ -1140,7 +1148,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         }
         output.dependency_file = std::move(*dep);
       }
-      if (u.object->arch == obj::target::x86_64_linux) {
+      if (obj::is_elf(u.object->arch)) {
         auto bytes = obj::elf::write_object(*u.object);
         if (!bytes) {
           render.file_level(bytes.error());
