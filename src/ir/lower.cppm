@@ -149,6 +149,7 @@ export struct LowerConfig {
   // convention). Unset for a calling
   // convention with 128-bit registers, which takes the `i128` itself.
   bool int128_in_words = true;
+  // The Itanium C++ ABI runtime of a hosted Linux target's `throw` and handlers (x86-64, AArch64).
   const ThrowRuntime* throw_runtime = nullptr;
   std::optional<CatchAllRuntime> catch_all{};
   EntityId cleanup_resume = EntityId::none;
@@ -1410,7 +1411,7 @@ class Lowering {
           b_.emit(Op2::invoke_cleanup, {}, args, target, 0, paths, origin());
           return {};
         }
-        if (!config_.sysv_amd64 || !config_.catch_all || catch_edges_ || nd.nopnd != 2 || nd.nres != 2 ||
+        if (!config_.catch_all || catch_edges_ || nd.nopnd != 2 || nd.nres != 2 ||
             imms[1] != 0 || b_.peek().type(in(n, 1)) != T::i32)
           return fail("unsupported hosted invoke");
         const auto edges = f_.succs_of(n);
@@ -1493,7 +1494,7 @@ class Lowering {
         return {};
       }
       case Op::throw_: {
-        if (!config_.sysv_amd64 || !config_.throw_runtime || nd.nsucc != 0)
+        if (!config_.throw_runtime || nd.nsucc != 0)
           return fail("`throw` is not in the α subset");
         const auto& abi = *config_.throw_runtime;
         const auto type = QualType(std::uint32_t(imms[0]));

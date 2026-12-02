@@ -730,6 +730,7 @@ struct FunctionGen {
 struct FunctionIrValue {
   std::optional<ir::Function> body;
   std::optional<BackError> error;
+  bool unwinds = false;  // irgen::FunctionIr::unwinds
 };
 struct FunctionIr {
   using Key = FnKey;
@@ -1681,7 +1682,7 @@ std::string Optimized::show(const Machine& m) {
 engine::query_task<FunctionIrValue> FunctionIr::run(engine::Ctx& cx, FnKey k) {
   const Generated& g = co_await cx.fetch<FunctionGen>(k);
   if (!g.ir) co_return FunctionIrValue{std::nullopt, g.error};
-  co_return FunctionIrValue{g.ir->body, std::nullopt};
+  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds};
 }
 
 engine::query_task<ir::FunctionDebug> FunctionDebug::run(engine::Ctx& cx, FnKey k) {
@@ -1886,6 +1887,21 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     // Extend outgoing narrow results for interoperability. Lowering truncates incoming results
     // to the declared width, as the System V AMD64 psABI §3.2.3 leaves excess bits unspecified.
     config.min_result_bits = 32;
+  } else if (aapcs64_linux && !config.unreachable_body) {
+    // The same certified throws, handlers and cleanups as x86-64 Linux, with AAPCS64's calls (#1991).
+    const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
+    const FunctionDef& def = src.def;
+    const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
+    if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
+      config.throw_runtime = &*tu.throw_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
+    if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, [](const ir::Node& node) {
+          return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume;
+        })) {
+      config.unwind_cleanups = true;
+      config.cleanup_resume = tu.cleanup_resume;
+    }
   } else if (!config.unreachable_body && std::ranges::contains(f.body->nodes, ir::Op::invoke, &ir::Node::op)) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
@@ -3510,6 +3526,15 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     errors.push_back({ast::Loc{def.item, def.body_offset}, "codegen: " + ms[i].get().error});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
+  // AArch64 Linux describes every frame (#1991). An exception may leave one without a landing
+  // pad when the unit has no exceptions, the definition was certified, or irgen gave it pads
+  // for every pending object; any other frame terminates it ([except.spec], [except.terminate]).
+  std::vector<bool> unwinds(fns.size(), true);
+  if (arch == obj::target::aarch64_linux && (!config || config->exceptions_enabled)) {
+    const auto irs = co_await cx.par_map<FunctionIr>(fns);
+    for (std::size_t i = 0; i < fns.size(); ++i)
+      unwinds[i] = definitions[i]->unwind != UnwindEligibility::none || irs[i].get().unwinds;
+  }
   const auto weak_definition = [&](const FunctionDef& def) {
     if (def.coalesced || def.explicit_weak) return true;
     if (!unreachable_immediate.contains(def.entity) || def.decl.contracts != ast::NodeId::none ||
@@ -3540,7 +3565,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       const auto& def = *definitions[i];
       code.push_back({.entity = fns[i].fn, .code = *ms[i].get().code,
                       .cleanup_free_unwind = def.unwind == UnwindEligibility::cleanup_free,
-                      .weak = weak_definition(def)});
+                      .weak = weak_definition(def), .unwinds = unwinds[i],
+                      .catch_int = def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value()});
     }
     auto o = aarch64::assemble(tu.name, code, data, symbols, arch);
     if (!o) return o;
