@@ -6,15 +6,28 @@ A link is directed, from the item whose text names the other:
 - `sub`: GitHub's sub-issues, parent to child;
 - `mention`: any other reference in a body or a comment. Follow-ups are recorded this way
   (DECISIONS §6.7: the source links to the issue a follow-up went to).
+
+Only trusted authors' text reaches the site (DECISIONS §6.11): an issue or PR by an account not
+in `.github/trusted-principals` is published as "external issue #N" without its title, and no
+link is taken from its body or from any untrusted comment. An item or comment without a recorded
+author (a cache from before authors were kept) counts as untrusted.
 """
 
 import json
+import pathlib
 import re
 import subprocess
 from datetime import datetime, timezone
 
+PRINCIPALS = pathlib.Path(__file__).resolve().parents[3] / '.github' / 'trusted-principals'
+
 REF = re.compile(r'(?:(?<![\w/#])#|\byrashk/ycxx#|https://github\.com/yrashk/ycxx/(?:issues|pull)/)(\d{1,5})\b')
 CLOSING = re.compile(r'\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(?:yrashk/ycxx)?#(\d{1,5})\b', re.I)
+
+
+def trusted_principals(path=PRINCIPALS):
+    """The trusted logins, lower-cased (one per line, `#` comments)."""
+    return {line.split('#', 1)[0].strip().lower() for line in path.read_text().splitlines()} - {''}
 
 
 def gh(path):
@@ -43,15 +56,19 @@ def fetch(repo):
         if (i.get('sub_issues_summary') or {}).get('total'):
             subs[i['number']] = [s['number'] for s in pages(f'repos/{repo}/issues/{i["number"]}/sub_issues')]
     keep_item = ('number', 'title', 'state', 'state_reason', 'created_at', 'closed_at', 'comments', 'body')
+    def author(x):
+        return (x.get('user') or {}).get('login') or ''
+
     return {
         'fetched': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         'repo': repo,
-        'items': [{**{k: i.get(k) for k in keep_item},
+        'items': [{**{k: i.get(k) for k in keep_item}, 'author': author(i),
                    'labels': [l['name'] for l in i['labels']],
                    'milestone': (i.get('milestone') or {}).get('title', ''),
                    'pr': 'pull_request' in i,
                    'merged_at': (i.get('pull_request') or {}).get('merged_at')} for i in items],
-        'comments': [{'issue': int(c['issue_url'].rsplit('/', 1)[1]), 'body': c.get('body') or ''} for c in comments],
+        'comments': [{'issue': int(c['issue_url'].rsplit('/', 1)[1]), 'author': author(c),
+                      'body': c.get('body') or ''} for c in comments],
         'subs': {str(k): v for k, v in subs.items()},
     }
 
@@ -68,8 +85,13 @@ def status_of(i):
     return 'open'
 
 
-def graph(raw):
-    """The site's data/issues.json: nodes and directed, typed links."""
+def graph(raw, trusted=None):
+    """The site's data/issues.json: nodes and directed, typed links, from trusted text only."""
+    trusted = trusted_principals() if trusted is None else trusted
+
+    def is_trusted(x):
+        return (x.get('author') or '').lower() in trusted
+
     items = {i['number']: i for i in raw['items']}
     edges = {}
 
@@ -81,12 +103,12 @@ def graph(raw):
             edges[(a, b)] = kind
 
     for n, i in items.items():
-        body = i.get('body') or ''
+        body = (i.get('body') or '') if is_trusted(i) else ''
         closes = {int(x) for x in CLOSING.findall(body)}
         for r in {int(x) for x in REF.findall(body)}:
             link(n, r, 'closes' if r in closes else 'mention')
     for c in raw['comments']:
-        if c['issue'] in items:
+        if c['issue'] in items and is_trusted(c):
             for r in {int(x) for x in REF.findall(c['body'])}:
                 link(c['issue'], r, 'mention')
     for parent, children in raw['subs'].items():
@@ -96,7 +118,8 @@ def graph(raw):
     nodes = []
     for n, i in sorted(items.items()):
         nodes.append({
-            'n': n, 'pr': i['pr'], 'title': i['title'], 'status': status_of(i),
+            'n': n, 'pr': i['pr'], 'status': status_of(i), 'external': not is_trusted(i),
+            'title': i['title'] if is_trusted(i) else f'external {"PR" if i["pr"] else "issue"} #{n}',
             'areas': [l[5:] for l in i['labels'] if l.startswith('area:')],
             'kind': next((l[5:] for l in i['labels'] if l.startswith('kind:')), ''),
             'labels': i['labels'], 'milestone': i['milestone'],
