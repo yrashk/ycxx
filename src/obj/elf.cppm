@@ -782,9 +782,13 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
     // constants, which are kept whole.
     const bool mergeable = (section_name.starts_with(".rodata.str") || section_name.starts_with(".rodata.cst")) &&
                            owner == 0 && h.type == sht_progbits && (h.flags & shf_merge) != 0;
+    // GCC's -O2 places main and initializers in `.text.startup`, and other code in `.text.hot`,
+    // `.text.unlikely` and `.text.exit`: ungrouped, they are ordinary code.
+    const bool text_part = section_name.starts_with(".text.") && owner == 0 && h.type == sht_progbits;
     const auto canonical_name = section_name == ".data.rel.ro.local" ? std::string_view(".data.rel.ro")
                               : section_name == ".data.rel.local" || section_name == ".data.rel" ? std::string_view(".data")
                               : mergeable ? std::string_view(".rodata")
+                              : text_part ? std::string_view(".text")
                                           : section_name;
     const auto flags = mergeable ? h.flags & ~(shf_merge | shf_strings) : h.flags;
     const auto mapping = std::ranges::find_if(standard_sections, [&](const section_mapping& candidate) {
