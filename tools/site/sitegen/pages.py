@@ -1,6 +1,7 @@
 """The pages of ycxx.org other than the features (features.py): home, guides, draft coverage,
 compatibility, pipeline, process & provenance, and the issue graph."""
 
+import json
 import re
 import tomllib
 from html import escape
@@ -8,6 +9,7 @@ from html import escape
 from .layout import Page, REPO_URL, LIBYCXX_URL
 from .md import section, first_paragraph, inline
 from .features import map_figure, DRAFT_URL
+from .highlight import cpp
 
 
 def gh(path):
@@ -217,6 +219,70 @@ behavior a translation unit gets. <code>spec</code>, the default, follows the pi
 
 # ---- pipeline ------------------------------------------------------------------------------------
 
+STAGE_OF = {'FunctionIr': 'l1', 'FunctionGen': 'l1', 'Lower': 'l2', 'Codegen': 'code', 'Optimized': 'code'}
+STAGES = (('l1', 'L1 IR'), ('l2', 'L2 IR'), ('code', 'Machine code'))
+
+
+def ir(text):
+    """L1 and L2 IR and the instruction listing, lightly colored: values, numbers, labels and
+    opcodes, the listing's offsets and words."""
+    out = []
+    for line in text.splitlines():
+        m = re.match(r'^(\s*)([0-9a-f]+:)(\s+)([0-9a-f]{8}(?: [0-9a-f]{2})*)(\s+)(\S+)(.*)$', line)
+        if m:   # an instruction: offset, words, mnemonic, operands
+            out.append(f'{m.group(1)}<span class="t-c">{escape(m.group(2))}</span>{m.group(3)}<span class="t-c">{escape(m.group(4))}</span>'
+                       f'{m.group(5)}<span class="t-k">{escape(m.group(6))}</span>{_operands(m.group(7))}')
+            continue
+        out.append(_operands(line, opcode=True))
+    return '\n'.join(out)
+
+
+def _operands(text, opcode=False):
+    s = escape(text)
+    s = re.sub(r'(%\d+|\^\d+|@\d+)', r'<span class="t-v">\1</span>', s)
+    s = re.sub(r'(?<![\w%^@#x])(-?\d+)(?![\w])', r'<span class="t-n">\1</span>', s)
+    if opcode:
+        s = re.sub(r'(=\s*)([a-z][\w.]*)', r'\1<span class="t-k">\2</span>', s, count=1)
+        s = re.sub(r'^(\s*)(ret|br|jmp|call|store|func)\b', r'\1<span class="t-k">\2</span>', s)
+    return s
+
+
+def flow(p, h):
+    """The source beside each function's L1 IR, L2 IR and machine code, joined by ribbons
+    (assets/pipeline.js draws them from the functions' source spans)."""
+    cold, rb = p.get('cold', {}), p.get('rebuild', {})
+    fns = sorted(cold.get('functions', []), key=lambda f: (f['line'], f['name']))
+    owner = {}
+    for j, f in enumerate(fns):
+        for ln in range(f['line'], (f['end_line'] or f['line']) + 1):
+            owner.setdefault(ln, j)
+    again = {}
+    for x in rb.get('reran', []):
+        st = STAGE_OF.get(x['kind'])
+        if st:
+            prev = again.get((x['key'], st))
+            again[(x['key'], st)] = 'executed' if 'executed' in (prev, x['outcome']) else x['outcome']
+    edit_line = p['edit']['line']
+    src = ''.join(
+        f'<span class="ln{" fl-" + str(owner[i]) if i in owner else ""}{" edited" if i == edit_line else ""}" data-l="{i}"'
+        + (f' data-fn="{owner[i]}"' if i in owner else '') + f'><i>{i}</i>{cpp(line) or " "}</span>'
+        for i, line in enumerate(p['source'].rstrip('\n').split('\n'), 1))
+    cols = [f'<div class="fcol fcol-src"><h4>Source</h4><pre><code>{src}</code></pre></div>']
+    for k, title in STAGES:
+        blocks = []
+        for j, f in enumerate(fns):
+            o = again.get((f['name'], k))
+            badge = ('<em class="ag ran">ran again</em>' if o == 'executed' else
+                     '<em class="ag cut">cut off</em>' if o == 'cutoff' else '<em class="ag kept">reused</em>')
+            blocks.append(f'<div class="blk fl-{j}" data-fn="{j}"><header><b>{escape(f["name"])}</b>{badge}</header>'
+                          f'<pre>{ir(f.get(k, "") or "—")}</pre></div>')
+        cols.append(f'<div class="fcol"><h4>{title}</h4>{"".join(blocks)}</div>')
+    spans = json.dumps([{'name': f['name'], 'line': f['line'], 'end': f['end_line'] or f['line']} for f in fns])
+    return (f'<div class="flow" data-fns="{escape(spans)}"><svg class="flow-svg" aria-hidden="true"></svg>{"".join(cols)}</div>'
+            '<p class="note">Ribbons join each function\'s source to what each stage made of it; hover one to follow it. '
+            'Badges: what the edit on the highlighted line made the engine do for that function at that stage.</p>')
+
+
 def pipeline_page(pipes):
     """`pipes`: {host: the JSON tools/site/pipeline-trace wrote}, possibly empty."""
     stages = ('<div class="stages">'
@@ -271,7 +337,7 @@ def pipeline_page(pipes):
 <ul class="compact">{rerun_list or '<li class="muted">nothing recorded</li>'}</ul>
 {f'<p class="note">{len(cut)} queries ran again but produced the value they had, so nothing that read them ran (early cutoff).</p>' if cut else ''}
 <h3>Each function, stage by stage</h3>
-{"".join(fns) or '<p class="unavailable">The trace carried no function values.</p>'}
+{flow(p, h) if fns else '<p class="unavailable">The trace carried no function values.</p>'}
 </div>''')
         md += [f'## {p.get("target", h)}', '', f'- ycxx: {p.get("version", "")}', f'- Commit: {p.get("commit", "")}',
                f'- Cold build: {s.get("executed", 0)} queries executed, exit {cold.get("exit")}',
@@ -284,15 +350,15 @@ def pipeline_page(pipes):
 <h1>From source to machine code, in one program</h1>
 <p class="lede">ycxx does every step itself, from preprocessing to the linked executable, as queries of one resident engine.
 On every push to <code>main</code>, CI compiles the program below with <code>--trace-engine=json</code>, runs it, edits one line
-and compiles again. This page shows what each stage produced and what the edit made the engine redo.</p>
+and compiles again. This page shows what each stage produced and what the edit made the engine redo.
+The source is <a href="{gh("tools/site/pipeline/area.cpp")}"><code>tools/site/pipeline/area.cpp</code></a>.</p>
 {stages}
-<figure class="code"><figcaption>tools/site/pipeline/area.cpp</figcaption><pre><code>{escape(src)}</code></pre></figure>
 {tabs}
 {"".join(panels)}
 <p class="note">Raw: <a href="../data/pipeline.json">data/pipeline.json</a>. The trace's format: <a href="../guides/trace-format/">The engine trace's JSON Lines</a>.</p>'''
     md[4:4] = ['```cpp', src.rstrip(), '```', '']
     return Page(path='pipeline/', title='Pipeline', description='One program followed through ycxx from source to machine code.',
-                nav='pipeline', body=body, markdown='\n'.join(md), js=['tabs.js'])
+                nav='pipeline', body=body, markdown='\n'.join(md), js=['tabs.js', 'pipeline.js'], wide=True)
 
 
 # ---- guides --------------------------------------------------------------------------------------

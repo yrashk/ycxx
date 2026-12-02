@@ -10,6 +10,7 @@ from pathlib import Path
 
 from markdown_it import MarkdownIt
 
+from .highlight import fence
 from .layout import REPO_URL, SITE_URL
 
 ABSOLUTE = re.compile(r'^(?:[a-z][a-z0-9+.-]*:|//|#)', re.I)
@@ -72,7 +73,7 @@ def _rewrite_html_attrs(html, fix):
 class Renderer:
     def __init__(self, linker):
         self.linker = linker
-        self.md = MarkdownIt('commonmark', {'html': True}).enable('table').enable('strikethrough')
+        self.md = MarkdownIt('commonmark', {'html': True, 'highlight': fence}).enable('table').enable('strikethrough')
 
     def html(self, text, source, root, shift=0, ids=None):
         """`text` (Markdown from repository file `source`) as HTML for a page whose root prefix is
