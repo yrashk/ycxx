@@ -6,8 +6,9 @@
 
 // The terminal engine is the page's choice (playground.js): Ghostty's emulator compiled to
 // WebAssembly (ghostty-web), or xterm.js. Both offer xterm.js's API; `engine` is {Terminal, FitAddon,
-// handlerBlocks, wantsText, wholeCells}: whether a custom key handler's true means "block this key",
-// whether the terminal should be written text rather than bytes, and whether its cells are whole pixels.
+// handlerBlocks, wantsText, wholeCells, keepClosedMemory}: whether a custom key handler's true means
+// "block this key", whether the terminal should be written text rather than bytes, whether its cells
+// are whole pixels, and whether a closed terminal's memory must stay allocated (see close()).
 
 export const MODES = [
   { id: 'float', name: 'Floating', key: 'f' },
@@ -420,6 +421,10 @@ export class WindowManager {
     this.windows.splice(i, 1);
     w.observer.disconnect();
     if (w.pty && !w.ended) w.pty.close().catch(() => {});
+    // ghostty-web 0.4.0 gives the memory a closed terminal frees to the next one without clearing
+    // it: a terminal opened after another closed showed stray characters at the ends of its rows.
+    // A closed terminal's WebAssembly side (its screen and scrollback) stays allocated instead.
+    if (this.engine.keepClosedMemory && w.term.wasmTerm) w.term.wasmTerm.free = () => {};
     w.term.dispose();
     w.el.remove();
     w.task.remove();

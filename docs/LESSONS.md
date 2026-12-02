@@ -1371,3 +1371,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     grep `tests/daemon/compatibility.py` and the other `tests/**/*.py` for it, and run
     `ctest --test-dir build -L compat` before pushing.
   - Learned on #645.
+- **A bug that reproduces only on the phone can be the order of events, not the device.** The
+  playground's terminals showed stray characters after one was closed and another opened (#1990).
+  Desktop runs were clean, so the first guesses were touch input and screen sizes. The trigger was
+  closing a terminal and opening one while the page was expanded, which only phones do: ghostty-web
+  0.4.0 hands memory a closed terminal frees to the next one without clearing it. Checking the
+  terminal's own buffer, rather than the pixels, and then a run with WebAssembly frees disabled,
+  settled it in two steps.
+  - Do: reproduce the user's exact sequence (`tap`, close, new) in Playwright with the device
+    emulated. Compare the text written to the terminal with the terminal's buffer before suspecting
+    input or fonts.
+  - Learned on #1990.
