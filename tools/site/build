@@ -170,6 +170,7 @@ def main():
 
     config = tomllib.loads((HERE / 'guides.toml').read_text())
     doc_pages = {d['path']: f'guides/{d["slug"]}/' for d in config.get('document', [])}
+    doc_pages.update({g['path']: f'guides/{g["slug"]}/' for g in config['guide'] if 'path' in g})
     doc_pages['site/pages/process.md'] = 'process/'
     doc_pages['docs/compatibility.toml'] = 'compatibility/'
     doc_pages[pages.CONTRIBUTING] = 'contribute/'

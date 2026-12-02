@@ -1,7 +1,7 @@
 // Filters a table (ycxx.org/compatibility/): status chips and a search over each row's
 // data-status and data-text.
 (() => {
-  const rows = [...document.querySelectorAll('#crows tr')];
+  const rows = [...document.querySelectorAll('#crows .cd')];
   if (!rows.length) return;
   const q = document.getElementById('cq'), sum = document.getElementById('csum');
   const on = new Set();

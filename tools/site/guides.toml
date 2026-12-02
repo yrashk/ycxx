@@ -1,54 +1,60 @@
-# ycxx.org's guides (tools/site/build, #1989): README.md's "What you can do today", split by its
-# bold-lead paragraphs ("**Build a small project.** ..."), so the README stays the one source.
-# A lead no guide names goes to a "More" guide; a lead named here that the README lost fails the
-# build. `readme_sections` adds whole README sections; `documents` links reference pages.
+# ycxx.org's guides (tools/site/build, #1989). Each [[guide]] is a user guide in docs/guide/
+# (DECISIONS §6.8), rendered as it is; its title is the file's "# " heading. A guide may instead
+# be made of README sections (readme_sections). `documents` links reference pages.
+# Every docs/guide/*.md file must be listed here; the build fails on one that is not.
 
 [[guide]]
 slug = 'get-started'
-title = 'Get started'
-summary = 'Build ycxx, then compile and run programs on macOS arm64 and x86-64 Linux.'
-leads = ['Compile and run programs on macOS', 'Compile for x86-64 Linux']
+path = 'docs/guide/get-started.md'
+summary = 'Compile and run programs on macOS arm64 and x86-64 Linux, and the driver options.'
 documents = ['docs/BUILDING.md']
 
 [[guide]]
 slug = 'projects'
-title = 'Build projects'
-summary = '`ycxx build` and `build.ycxx` workspaces, and static libraries.'
-leads = ['Build a small project', 'Package Linux objects into a static library']
+path = 'docs/guide/projects.md'
+summary = '`ycxx build` and `build.ycxx` workspaces: targets, generators, host tools, modules.'
 
 [[guide]]
 slug = 'language'
-title = 'The language today'
-summary = 'Which C++ ycxx compiles, construct by construct, and how preprocessing works.'
-leads = ['Language on macOS', 'Preprocessing', 'Preprocess binary resources', 'Pointer-to-member declarations',
-         'Virtual declarations', 'Linux borrowed runtime casts', 'Structured bindings', 'Nested classes',
-         'Local classes', 'Virtual functions', 'Virtual tables']
+path = 'docs/guide/language.md'
+summary = 'Types, declarations, expressions, constant evaluation and preprocessing.'
+
+[[guide]]
+slug = 'classes'
+path = 'docs/guide/classes.md'
+summary = 'Classes, special members, inheritance, virtual functions, enumerations.'
+
+[[guide]]
+slug = 'templates'
+path = 'docs/guide/templates.md'
+summary = 'Templates, deduction, template arguments and the type-trait built-ins.'
+
+[[guide]]
+slug = 'linking'
+path = 'docs/guide/linking.md'
+summary = 'Objects, static and dynamic links, calling conventions, and mixing ycxx objects with GCC and Clang ones.'
 
 [[guide]]
 slug = 'resident'
-title = 'Resident and incremental'
+path = 'docs/guide/resident.md'
 summary = 'The daemon, watch mode, shared source preparation and the engine trace.'
-leads = ['Incremental builds through a resident daemon', 'Share source preparation across builders', 'See what the engine does']
 documents = ['docs/TRACE.md', 'docs/engine-storage.md']
 
 [[guide]]
 slug = 'modes'
-title = 'Compatibility modes and proposals'
+path = 'docs/guide/modes.md'
 summary = '`-fcompat=spec|gcc|clang`, and C++29 pattern matching with `-fproposal=p2688r6`.'
-leads = ['Select a compatibility mode', 'Try C++29 pattern matching']
 documents = ['docs/EXTENSIONS.md']
 
 [[guide]]
 slug = 'editors'
-title = 'Editors and policies'
+path = 'docs/guide/editors.md'
 summary = 'The language server, and checking YCXX Policies.'
-leads = ['Editor support', 'Check YCXX Policies']
 
 [[guide]]
 slug = 'embedding'
-title = 'Embedding'
+path = 'docs/guide/embedding.md'
 summary = 'The query engine and the compiler as libraries in your own program.'
-leads = ['Embed the query engine or compiler']
 documents = ['docs/EMBEDDING.md']
 
 [[guide]]
@@ -57,7 +63,7 @@ title = 'Not yet, and in progress'
 summary = 'What ycxx does not do yet, and the slices being worked on.'
 readme_sections = ['Not yet', 'In progress']
 
-# Whole documents rendered as reference pages; a README link to one of them points here.
+# Whole documents rendered as reference pages; a link to one of them points here.
 [[document]]
 slug = 'building'
 path = 'docs/BUILDING.md'

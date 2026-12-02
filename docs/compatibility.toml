@@ -19,6 +19,9 @@ sources = ["DECISIONS.md", "STATUS.md", "docs/LESSONS.md", "docs/design", "tests
 # The spec/gcc/clang fields describe current ycxx behavior. The *_observed fields record
 # additional oracle observations. Mode status applies to the case described by the entry.
 # For unavailable modes, these fields state the oracle behavior to implement.
+# An optional `example` holds a short program (a multi-line string) that shows the divergence:
+# what it does in each mode is what the spec/gcc/clang fields say. ycxx.org's compatibility page
+# shows it, with the `probe` and the evidence's tests/own files, in the entry's foldout.
 [mode_status_values]
 supported = "ycxx follows the mode's oracle or a documented shared policy for this case."
 partial = "ycxx follows the mode's oracle for part of this case. See limits."

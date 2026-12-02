@@ -172,6 +172,27 @@ ENTRY_STATUS = {
 }
 
 
+MODES = ('spec', 'gcc', 'clang')
+EXAMPLE_LINES = 80   # an own test longer than this is linked, not shown
+
+
+def compat_examples(repo, d):
+    """[(title, code, source)]: the entry's curated `example`, its `probe` and the own tests in
+    its evidence (tests/own/), each a program CI compiles in the modes the entry covers."""
+    out = []
+    if d.get('example'):
+        out.append(('Example', d['example'].strip(), None))
+    if d.get('probe'):
+        out.append(('Probe', d['probe'].strip(), None))
+    for e in d.get('evidence', []):
+        f = repo / e
+        if e.startswith('tests/own/') and f.is_file():
+            text = f.read_text()
+            if len(text.splitlines()) <= EXAMPLE_LINES:
+                out.append((e.rsplit('/', 1)[-1], text.rstrip(), e))
+    return out
+
+
 def compat_page(repo):
     data = tomllib.loads((repo / 'docs/compatibility.toml').read_text())
     divs = data['divergence']
@@ -180,19 +201,30 @@ def compat_page(repo):
     rows = []
     for d in divs:
         modes = ''.join(
-            f'<td><span class="ms {escape(d["mode_status"].get(m, ""))}">{escape(d["mode_status"].get(m, ""))}</span> {inline(d.get(m, ""))}'
-            + (f'<div class="note">Observed: {inline(d[m + "_observed"])}</div>' if d.get(m + '_observed') else '') + '</td>'
-            for m in ('spec', 'gcc', 'clang'))
+            f'<div class="cm"><h4>{m} <span class="ms {escape(d["mode_status"].get(m, ""))}">{escape(d["mode_status"].get(m, ""))}</span></h4>'
+            f'<p>{inline(d.get(m, ""))}</p>'
+            + (f'<p class="note">Observed: {inline(d[m + "_observed"])}</p>' if d.get(m + '_observed') else '') + '</div>'
+            for m in MODES)
+        examples = compat_examples(repo, d)
+        ex = ''
+        if examples:
+            ex = (f'<details class="cx"><summary>{"Example" if len(examples) == 1 else f"{len(examples)} examples"}</summary>'
+                  + ''.join(f'<figure class="code"><figcaption>{escape(t)}'
+                            + (f' · <a href="{gh(src)}">{escape(src)}</a>' if src else '') + '</figcaption>'
+                            f'<pre><code>{cpp(code)}</code></pre></figure>' for t, code, src in examples) + '</details>')
         extra = ''
         if d.get('limits') or d.get('prior') or d.get('evidence'):
-            ev = ', '.join(f'<a href="{gh(e)}"><code>{escape(e)}</code></a>' if '/' in e or '.' in e else escape(e) for e in d.get('evidence', []))
-            extra = ('<details><summary class="note">Details</summary>'
+            ev = ', '.join(f'<a href="{gh(e)}"><code>{escape(e)}</code></a>' if re.match(r'^[\w.-]+(/[\w.+-]+)+$', e) else inline(e)
+                           for e in d.get('evidence', []))
+            extra = ('<details class="cx"><summary>Details</summary>'
                      + (f'<p class="note"><b>Before:</b> {inline(d["prior"])}</p>' if d.get('prior') else '')
                      + (f'<p class="note"><b>Limits:</b> {inline(d["limits"])}</p>' if d.get('limits') else '')
                      + (f'<p class="note"><b>Evidence:</b> {ev}</p>' if ev else '') + '</details>')
-        text = ' '.join(str(d.get(k, '')) for k in ('id', 'reference', 'spec', 'gcc', 'clang', 'limits')).lower()
-        rows.append(f'<tr id="{escape(d["id"])}" data-status="{d["status"]}" data-text="{escape(text)}"><td>{escape(d["id"])}'
-                    f'<div class="note">{escape(d["status"])}</div></td><td>{inline(d["reference"])}{extra}</td>{modes}</tr>')
+        text = ' '.join(str(d.get(k, '')) for k in ('id', 'reference', 'spec', 'gcc', 'clang', 'limits', 'probe')).lower()
+        rows.append(f'<article class="cd" id="{escape(d["id"])}" data-status="{d["status"]}" data-text="{escape(text)}">'
+                    f'<header><a class="cid" href="#{escape(d["id"])}">{escape(d["id"])}</a><span class="ms es">{escape(d["status"])}</span>'
+                    f'<span class="cref">{inline(d["reference"])}</span></header>'
+                    f'<div class="cms">{modes}</div>{ex}{extra}</article>')
     body = f'''<div class="label">Compatibility</div>
 <h1>One compiler, three dialects</h1>
 <p class="lede">Where GCC and Clang disagree with the draft or the ABI, <code>-fcompat=spec|gcc|clang</code> picks whose
@@ -201,8 +233,7 @@ behavior a translation unit gets. <code>spec</code>, the default, follows the pi
 {len(divs)} known divergences are recorded in <a href="{gh("docs/compatibility.toml")}"><code>docs/compatibility.toml</code></a>.</p>
 <div class="cf"><div class="chips" id="cchips">{chips}</div><input type="search" id="cq" placeholder="Search: __LINE__, tail padding, [cpp.predefined]" aria-label="Search the divergences"></div>
 <p class="note" id="csum"></p>
-<div class="table-wrap"><table class="data compat"><thead><tr><th>Divergence</th><th>Reference</th><th>spec</th><th>gcc</th><th>clang</th></tr></thead>
-<tbody id="crows">{"".join(rows)}</tbody></table></div>
+<div id="crows">{"".join(rows)}</div>
 <dl class="facts">{"".join(f'<div><dt>{escape(k)}</dt><dd>{escape(v)}</dd></div>' for k, v in ENTRY_STATUS.items())}
 {"".join(f'<div><dt>{escape(k)}</dt><dd>{escape(v)}</dd></div>' for k, v in data["mode_status_values"].items())}</dl>
 <p class="note">Raw: <a href="../data/compatibility.json">data/compatibility.json</a>. The extensions available in every mode are in <a href="../guides/extensions/">Extensions</a>.</p>'''
@@ -211,8 +242,10 @@ behavior a translation unit gets. <code>spec</code>, the default, follows the pi
           f'{len(divs)} divergences. Raw data: https://ycxx.org/data/compatibility.json', '']
     for d in divs:
         md += [f'## {d["id"]}', '', f'- Status: {d["status"]}', f'- Reference: {d["reference"]}',
-               *[f'- {m} ({d["mode_status"].get(m, "")}): {d.get(m, "")}' for m in ('spec', 'gcc', 'clang')],
+               *[f'- {m} ({d["mode_status"].get(m, "")}): {d.get(m, "")}' for m in MODES],
                *([f'- Limits: {d["limits"]}'] if d.get('limits') else []), '']
+        for t, code, src in compat_examples(repo, d):
+            md += [f'{t}' + (f' ({src})' if src else '') + ':', '', '```cpp', code, '```', '']
     return Page(path='compatibility/', title='Compatibility', description='How ycxx follows the draft, GCC or Clang where they differ.',
                 nav='compatibility', body=body, markdown='\n'.join(md), js=['filter.js']), data
 
@@ -363,56 +396,39 @@ The source is <a href="{gh("tools/site/pipeline/area.cpp")}"><code>tools/site/pi
 
 # ---- guides --------------------------------------------------------------------------------------
 
-def readme_leads(text):
-    """[(lead, markdown)] of README's "What you can do today": its bold-lead paragraphs, each up to
-    the next one, and its ### subsections after it."""
-    body = section(text, 'What you can do today')
-    out, cur, buf = [], None, []
-    for line in body.splitlines():
-        m = re.match(r'^\*\*(.+?)\.?\*\*', line)
-        if m:
-            if cur:
-                out.append((cur, '\n'.join(buf).strip()))
-            cur, buf = m.group(1).rstrip('.'), [line]
-        elif cur:
-            buf.append(line)
-    if cur:
-        out.append((cur, '\n'.join(buf).strip()))
-    return out
-
-
 def guide_pages(repo, renderer, config):
+    """The guides: each a file in docs/guide/ (DECISIONS §6.8) rendered as it is, or README
+    sections; then the reference documents."""
     readme = (repo / 'README.md').read_text()
-    leads = dict(readme_leads(readme))
-    used = set()
+    listed = {g['path'] for g in config['guide'] if 'path' in g}
+    unlisted = sorted(p.relative_to(repo).as_posix() for p in (repo / 'docs/guide').glob('*.md')
+                      if p.relative_to(repo).as_posix() not in listed)
+    if unlisted:
+        raise SystemExit(f'tools/site/guides.toml: list {", ".join(unlisted)} as a [[guide]]')
     guides = []
     for g in config['guide']:
-        parts = []
-        for lead in g.get('leads', []):
-            if lead not in leads:
-                raise SystemExit(f'tools/site/guides.toml: guide {g["slug"]}: README.md has no paragraph "**{lead}.**"')
-            parts.append(leads[lead])
-            used.add(lead)
-        for sec in g.get('readme_sections', []):
-            parts.append(f'## {sec}\n\n' + section(readme, sec))
-        guides.append((g, parts))
-    rest = [k for k in leads if k not in used]
-    if rest:
-        guides.append(({'slug': 'more', 'title': 'More', 'summary': 'Other things you can do today.'}, [leads[k] for k in rest]))
+        if 'path' in g:
+            text = (repo / g['path']).read_text()
+            m = re.match(r'# (.*)\n', text)
+            g = {**g, 'title': g.get('title') or (m.group(1) if m else g['slug'])}
+            guides.append((g, re.sub(r'\A# .*\n', '', text), g['path']))
+        else:
+            parts = [f'## {sec}\n\n' + section(readme, sec) for sec in g.get('readme_sections', [])]
+            guides.append((g, '\n\n'.join(parts), 'README.md'))
     pages_ = []
-    sub = [(g['title'], f'guides/{g["slug"]}/') for g, _ in guides]
+    sub = [(g['title'], f'guides/{g["slug"]}/') for g, _, _ in guides]
     sub_docs = [(d['title'], f'guides/{d["slug"]}/') for d in config.get('document', [])]
-    for g, parts in guides:
-        text = '\n\n'.join(parts)
+    for g, text, source in guides:
         docs = ''
         for path in g.get('documents', []):
             doc = next(d for d in config['document'] if d['path'] == path)
             docs += f'<p class="note">Reference: <a href="../{doc["slug"]}/">{escape(doc["title"])}</a></p>'
         body = (f'<div class="label"><a href="../">Guides</a></div><h1>{escape(g["title"])}</h1>'
-                f'<p class="lede">{inline(g["summary"])}</p><div class="prose">{renderer.html(text, "README.md", "../../")}</div>{docs}'
-                f'<p class="note">From the README\'s <a href="{REPO_URL}#what-you-can-do-today">What you can do today</a>, which this page is generated from.</p>')
+                f'<p class="lede">{inline(g["summary"])}</p><div class="prose">{renderer.html(text, source, "../../")}</div>{docs}'
+                f'<p class="note">This page is <a href="{gh(source)}"><code>{escape(source)}</code></a>; '
+                'a change to what ycxx can do updates it (DECISIONS §6.8).</p>')
         pages_.append(Page(path=f'guides/{g["slug"]}/', title=g['title'], description=g['summary'], nav='guides', body=body,
-                           markdown=f'# {g["title"]}\n\n{g["summary"]}\n\n' + renderer.markdown(text, 'README.md'),
+                           markdown=f'# {g["title"]}\n\n{g["summary"]}\n\n' + renderer.markdown(text, source),
                            sub=sub + sub_docs, llms_section='Guides'))
     for d in config.get('document', []):
         text = (repo / d['path']).read_text()
@@ -423,13 +439,13 @@ def guide_pages(repo, renderer, config):
         pages_.append(Page(path=f'guides/{d["slug"]}/', title=d['title'], description=d['summary'], nav='guides', body=body,
                            markdown=f'# {d["title"]}\n\n' + renderer.markdown(text, d['path']), sub=sub + sub_docs,
                            llms_section='Reference'))
-    cards = ''.join(f'<a class="card" href="{g["slug"]}/"><h3>{escape(g["title"])}</h3><p>{inline(g["summary"])}</p></a>' for g, _ in guides)
+    cards = ''.join(f'<a class="card" href="{g["slug"]}/"><h3>{escape(g["title"])}</h3><p>{inline(g["summary"])}</p></a>' for g, _, _ in guides)
     refs = ''.join(f'<a class="card" href="{d["slug"]}/"><h3>{escape(d["title"])}</h3><p>{inline(d["summary"])}</p></a>' for d in config.get('document', []))
     body = (f'<div class="label">Guides</div><h1>What you can do with ycxx today</h1>'
             '<p class="lede">ycxx is pre-0.1: it compiles a substantial subset of C++ on macOS arm64 and x86-64 Linux, '
             'without any other compiler, assembler or linker. These guides say exactly what works, by topic.</p>'
             f'<div class="cards">{cards}</div><section><div class="sec-head"><span class="no">Reference</span></div><div class="cards">{refs}</div></section>')
-    md = ['# ycxx guides', ''] + [f'- [{g["title"]}](https://ycxx.org/guides/{g["slug"]}/index.md): {g["summary"]}' for g, _ in guides] + \
+    md = ['# ycxx guides', ''] + [f'- [{g["title"]}](https://ycxx.org/guides/{g["slug"]}/index.md): {g["summary"]}' for g, _, _ in guides] + \
         ['', '## Reference', ''] + [f'- [{d["title"]}](https://ycxx.org/guides/{d["slug"]}/index.md): {d["summary"]}' for d in config.get('document', [])]
     pages_.insert(0, Page(path='guides/', title='Guides', description='What ycxx can do today, by topic.', nav='guides', body=body,
                           markdown='\n'.join(md) + '\n', sub=sub + sub_docs))
