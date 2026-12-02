@@ -7,10 +7,12 @@ Fails, because each is precise and has no ordinary use here:
   hold them raw says `TRUST-ALLOW: invisible #N` somewhere in it.
 - a new binary file outside the places tools/trust/allowed-binaries.txt lists; allowing one is a
   line there that names its issue;
-- a new executable file that is not a script (no `#!` line): a built program in the tree.
+- a new executable file that is not a script (no `#!` line): a built program in the tree;
+- a GitHub Actions step that uses another repository's action by a tag or branch instead of a
+  full commit hash, which its owner could move.
 
 Warns, without failing, because each has ordinary uses and is for a reader to judge:
-- a file in src/ or resources/ that starts using a capability it did not use on the base:
+- a file in src/, resources/ or include/ that starts using a capability it did not use on the base:
   network, processes, the environment, the clock and the build date, or URLs;
 - added lines in the rule files (AGENTS.md, CLAUDE.md, DECISIONS.md, docs/LESSONS.md) that name a
   host the file did not name, or speak of credentials, force-pushing, skipping or bypassing
@@ -35,7 +37,7 @@ from trustlib import git, resolve_base, show  # noqa: E402
 INVISIBLE = re.compile('[­؜​-‏‪-‮⁠-⁤⁦-⁩﻿]')
 ALLOW_INVISIBLE = re.compile(r'TRUST-ALLOW: invisible #\d+')
 ALLOWED_BINARIES = pathlib.Path(__file__).resolve().parent / 'allowed-binaries.txt'
-CAPABILITY_SCOPE = re.compile(r'^(src|resources)/')
+CAPABILITY_SCOPE = re.compile(r'^(src|resources|include)/')
 CAPABILITIES = {
     # A compiler has its own bind(), accept() and connect(); only the C library's count.
     'network': re.compile(r'::(socket|connect|bind|listen|accept4?|send|recv)\s*\('
@@ -47,6 +49,7 @@ CAPABILITIES = {
                                       r'|\b(time|clock_gettime|gettimeofday|localtime|gmtime)\s*\('),
     'URLs': re.compile(r'\bhttps?://'),
 }
+UNPINNED = re.compile(r'^\s*-?\s*uses:\s*([\w.-]+/[\w./-]+)@(?![0-9a-f]{40}\b)(\S+)')
 RULE_FILES = ('AGENTS.md', 'CLAUDE.md', 'DECISIONS.md', 'docs/LESSONS.md')
 PRINCIPALS = '.github/trusted-principals'
 HOST = re.compile(r'\bhttps?://([\w.-]+)')
@@ -102,6 +105,11 @@ def check(root, base, head='HEAD'):
                     fails.append(f'{path}: invisible or bidirectional character ({chars}) in '
                                  f'`{INVISIBLE.sub("?", line.strip())[:80]}`')
                     break
+        if path.startswith('.github/') and path.endswith(('.yml', '.yaml')):
+            for line in added:
+                m = UNPINNED.match(line)
+                if m:
+                    fails.append(f'{path}: `{m[1]}@{m[2]}` is not pinned to a commit hash')
         if CAPABILITY_SCOPE.match(path):
             before = show(root, base, path) or ''
             for name, rx in CAPABILITIES.items():
@@ -162,10 +170,13 @@ def selftest():
         write('assets/logo.bin', b'\x00\x01\x03')                                   # no issue
         write('prog', b'\xcf\xfa\xed\xfe\x00', 0o755)                              # executable
         write('tools/run.sh', '#!/bin/sh\necho ok\n', 0o755)                        # a script
+        write('.github/workflows/ci.yml', 'steps:\n  - uses: actions/checkout@v4\n'
+              '  - uses: actions/cache/save@' + 'a' * 40 + ' # v4\n  - uses: ./.github/actions/setup\n')
         g('add', '-A')
         g('commit', '-qm', 'head')
         fails, warns = check(root, base)
-        assert sorted(f.split(':')[0] for f in fails) == ['assets/logo.bin', 'prog', 'prog',
+        assert sorted(f.split(':')[0] for f in fails) == ['.github/workflows/ci.yml', 'assets/logo.bin',
+                                                          'prog', 'prog',
                                                           'src/sema/name.cpp', 'tools/blob.dat'], fails
         assert any('U+202E' in f for f in fails), fails
         want = ['src/sema/check.cpp: starts using network', 'src/sema/check.cpp: starts using clock',
