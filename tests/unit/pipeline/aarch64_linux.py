@@ -81,6 +81,9 @@ def main():
             sysroot = [f'--sysroot={options.sysroot}'] if options.sysroot else []
             run([*ycxx, *sysroot, 'hosted.cpp', '-o', 'hosted'], scope, env)
             execute('hosted', 0, b'hello 5\ngoodbye\n', hosted_emulator)
+            # libycxx's iostreams and printf with a binary128 long double.
+            run([*ycxx, *sysroot, 'print.cpp', '-o', 'print'], scope, env)
+            execute('print', 0, b'hello 42 2.5\n7.5000 0.0025\n', hosted_emulator)
         else:
             print('No libycxx runtime for aarch64-unknown-linux-gnu beside ycxx, or no sysroot for the emulator: '
                   'the hosted checks are skipped', flush=True)
@@ -137,6 +140,15 @@ def main():
             run([options.peer, '-std=c++20', '-O2', '-c', 'hosted_peer.cpp', '-o', 'hosted_peer.o'], scope, env)
             run([*ycxx, *sysroot, 'hosted_mixed.cpp', 'hosted_peer.o', '-o', 'hosted-mixed'], scope, env)
             execute('hosted-mixed', 0, b'peer 3\n', hosted_emulator)
+            # binary128 long double: its runtime routines, and calls with GCC's code both ways,
+            # linked by ycxx and by GCC.
+            for level in ('-O0', '-O2'):
+                run([options.peer, '-std=c++20', level, '-c', 'binary128_peer.cpp', '-o', 'binary128_peer.o'], scope, env)
+                run([*ycxx, *sysroot, 'binary128.cpp', 'binary128_peer.o', '-o', 'binary128'], scope, env)
+                execute('binary128', 0, through=hosted_emulator)
+            run([*ycxx, *sysroot, '-c', 'binary128.cpp', '-o', 'binary128.o'], scope, env)
+            run([options.peer, '-static', 'binary128.o', 'binary128_peer.o', '-o', 'binary128-gcc'], scope, env)
+            execute('binary128-gcc', 0)
         # GCC's linker applies the relocations of ycxx's objects too.
         for program, status in PROGRAMS.items():
             run([options.peer, '-static', f'{program}.o', '-o', f'{program}-gcc'], scope, env)
