@@ -1,5 +1,6 @@
 // Linking a program (#43) through ycxx's linkers. x86-64 Linux produces an ELF executable
-// or a leaf shared library (#391), AArch64 Linux a static ELF executable (#1991).
+// or a leaf shared library (#391), AArch64 Linux a static ELF executable (#1991); hosted
+// executables of both come from the hosted linker (`ycxx.link.elf.hosted`).
 // arm64 macOS produces a signed Mach-O executable or a freestanding leaf dylib (#393).
 // Executable imports use the SDK's `usr/lib/libSystem.B.tbd` and explicit leaf dylibs (#392).
 // The SDK is `$SDKROOT`, else what `xcrun --show-sdk-path` prints, else the Command Line Tools'
@@ -71,7 +72,7 @@ struct ArchiveLinkInputs {
   std::vector<std::string> undefined = {};  // names referenced from the start (Darwin only)
 };
 
-// A hosted x86-64 Linux link (#390): every operand in link order. A source operand names the
+// A hosted Linux link (#390, #1991): every operand in link order. A source operand names the
 // translation unit at `index` in `tus`; any other operand is the snapshot at `index` in `files`
 // (the target CRT objects, archives, shared objects and the C++ runtime around the user's
 // operands, with linker scripts already expanded).

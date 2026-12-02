@@ -321,7 +321,7 @@ constexpr bool computes(FloatFormat f) { return f == FloatFormat::binary32 || f 
 // Whether ycxx holds values of format `f`: constant evaluation converts, compares, classifies and
 // computes with them, the formats it `computes` with on the host's types and x87 extended and
 // binary128 in software (ycxx.fp). Native code holds them where the target's code generation
-// does: x87 extended on x86-64 Linux; binary128 on aarch64 Linux has none yet (#1991).
+// does: x87 extended on x86-64 Linux, binary128 on AArch64 Linux (#1991, #2025).
 constexpr bool native_values(FloatFormat f) {
   return computes(f) || f == FloatFormat::x87_extended || f == FloatFormat::binary128;
 }

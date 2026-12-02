@@ -383,6 +383,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **GNU ld reads `.rela.eh_frame` in offset order.** On #1991, GCC's link of ycxx's AArch64
+  objects printed `error in frames.o(.eh_frame); no .eh_frame_hdr table will be created` for the
+  objects with a `zPLR` CIE, and still linked and ran. The CIE's personality relocation had been
+  added after the first FDE's initial-location relocation, so it came out of order.
+  - Do: add an unwind record's relocations in the order of their fields: the CIE's personality,
+    then each FDE's initial location and LSDA. When a peer links ycxx's objects, check its
+    linker's stderr for `.eh_frame`, since that warning does not fail the link.
+
 - **`until ! pgrep -f 'tools/build …'` never ends.** The loop's own shell has the pattern in its
   command line, so `pgrep` always finds it. Three such waits ran on after the build had finished.
   - Do: wait for a line the command writes, such as `echo rc=$? >> log` after it and

@@ -604,7 +604,7 @@ inline constexpr Target x86_64_linux{
 // are `unsigned int`, `long double` is binary128 in 16 bytes, and `va_list` is AAPCS64's record.
 // Checked against GCC's aarch64-linux-gnu predefined macros and layouts. GNU atomics on the widths
 // AArch64 accesses natively, as on arm64 Darwin (#2004). Code generation covers freestanding static
-// executables (`-nostdlib`, slice 2 of #1991); hosted links come with slice 3.
+// executables (`-nostdlib`) and hosted ones, with exceptions (#1991).
 inline constexpr Target aarch64_linux{
     .triple = "aarch64-unknown-linux-gnu",
     .architecture = Architecture::aarch64,

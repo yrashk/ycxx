@@ -78,6 +78,44 @@ What is true of the code today. Work in progress and its owners are tracked in
 - CI's `linux-arm64` job builds ycxx on `ubuntu-24.04-arm` in the `gcc:16` container and runs
   the smoke CTests, the driver's self-test and `tests/own/targets`.
 
+## AArch64 Linux: exceptions and unwind tables (#1991, 2026-12-02)
+
+- Every function in an AArch64 ELF object has an FDE in `.eh_frame` (LSB format, DWARF §6.4 CFI):
+  the CFA is sp + 0 at entry and after the epilogue, sp + 16 once `stp x29, x30` has pushed the frame
+  record and x29 + 16 once x29 points at it, with x29 and x30 at CFA - 16 and CFA - 8 in between.
+  The back end saves no other callee-saved register. CIEs `zR` and `zPLR` (code alignment 1, data
+  alignment -8, return address column 30); every pointer is DW_EH_PE_pcrel | sdata4 with
+  R_AARCH64_PREL32. The personality is indirect: an 8-byte cell in the object's `.data.rel.ro`
+  holds `__gxx_personality_v0` (R_AARCH64_ABS64), as on x86-64 Linux; a `catch (int)` type entry
+  reaches `_ZTIi` through a cell the same way. `.rela.eh_frame` is in offset order (GNU ld reads it
+  with the records).
+- LSDAs in `.gcc_except_table` (LPStart omitted, ULEB128 call sites, one row per BL or BLR) for the
+  x86-64 Linux subset: `throw` of an `int` or a certified record, landing pads that destroy
+  pending locals and temporaries and resume (#1929), the hosted `catch (int)` and `catch (...)`
+  around one call, and the single-cleanup and union-constructor profiles (#663, #738).
+  `pipeline::front` and `Lower` give AArch64 Linux the same eligibility and `LowerConfig` as x86-64
+  Linux; `lower` no longer ties `throw` and handlers to `sysv_amd64`. The selector takes x0 and x1
+  into each landing pad's header and selector, lowers `unwind_br` and the handler's `invoke`, and
+  `emit` reports every call with its landing pad (`CallSite`).
+- A frame an exception may not leave gets an LSDA with no call sites, so the personality calls
+  std::terminate there: a noexcept function, and a function irgen could not give pads for every
+  pending object (constructors, destructors, `irgen::FunctionIr::unwinds` false), when it makes
+  calls. Without exceptions (`-fno-exceptions`) every FDE is plain.
+- The ELF writer and reader check the handler profile for AArch64 as for x86-64 (return-address
+  column and PREL32 aside). The hosted linker already merged `.eh_frame` and wrote `.eh_frame_hdr`
+  and `PT_GNU_EH_FRAME` for AArch64. The static (`-nostdlib`) linker keeps AArch64 LSDAs as
+  read-only data beside `.eh_frame`, and an undefined `__gxx_personality_v0` leaves the
+  personality cell zero, since no unwinder is linked; landing pads still need `_Unwind_Resume`, so
+  code with them builds with `-fno-exceptions` there, and the error says so. No `.eh_frame_hdr`
+  in static links, as on x86-64.
+- Tests: `unit.aarch64_linux` checks that every function starts an FDE, the executable's sorted
+  `.eh_frame_hdr`, and runs throws caught across frames with local destructors, `catch (...)`,
+  GCC's exceptions through ycxx's frames and ycxx's through GCC's (both linked by ycxx and by
+  GCC), a rethrow in GCC's handler, libycxx's `std::runtime_error` and `std::out_of_range` caught
+  by reference in GCC's code, and std::terminate for an uncaught exception and at a noexcept frame.
+- Not yet, as on x86-64 Linux: `try`/`catch` beyond the hosted profile and class exceptions from
+  ycxx's code (#89), namespace-scope destructors (#400).
+
 ## AArch64 Linux: hosted executables and binary128 (#1991, slice 3; #2025, 2026-12-02)
 
 - Without `-nostdlib`, an AArch64 Linux link is hosted, in x86-64's order: glibc's `crt1.o` and
@@ -107,8 +145,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   unit's `obj::target` and read that target's semantic world (`source_target`); a bool once sent
   every non-x86-64 body to the Darwin world. `unit.policies_ownership_aarch64_linux` and the
   AArch64 Linux cases of `unit.policies_effects` and `unit.policies_grades` cover it on every host.
-- As on x86-64 Linux: no `try`/`catch` across functions (#89) and no namespace-scope destructors
-  (#400).
+- As on x86-64 Linux: no namespace-scope destructors (#400). Exceptions are above.
 
 ## AArch64 Linux: freestanding static executables (#1991, slice 2, 2026-12-02)
 
@@ -124,8 +161,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   area and `va_start` fills AAPCS64's `va_list` record; `lower` reads it branch-free
   (`LowerConfig::aapcs64_va_list`). A `va_list` passes to and from GCC's code.
 - `aarch64::assemble` writes ELF-flavoured objects for the target: `.init_array`, ELF symbol
-  names (no `_`, `.L` locals), weak zero data in `.bss`, ELF COMDAT for vague-linkage tables. It
-  writes no unwind tables, and an exception cleanup is an error.
+  names (no `_`, `.L` locals), weak zero data in `.bss`, ELF COMDAT for vague-linkage tables, and
+  unwind tables (see the exceptions section above).
 - The ELF writer and reader handle `EM_AARCH64`: ABS64, ABS32, PREL32, PREL64,
   ADR_PREL_PG_HI21, ADD and LDST{8,16,32,64,128}_ABS_LO12_NC (chosen by the instruction under
   `pageoff12`), CALL26 and JUMP26 (by B or BL), ADR_GOT_PAGE and LD64_GOT_LO12_NC. The reader
@@ -138,7 +175,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   runs `.init_array`, calls `main(argc, argv)` and exits with `svc #0`, x8 = 93.
 - The driver takes `-c` and `-nostdlib` links for the target and reads disk objects and archives
   as ELF.
-- Not yet: `.eh_frame` and exceptions, explicitly aligned classes by value (as on Darwin), and the outline atomics GCC uses by default
+- Not yet: explicitly aligned classes by value (as on Darwin), and the outline atomics GCC uses by default
   (ycxx emits FEAT_LSE instructions).
 - Tests: `unit.elf_aarch64` and `unit.elf_aarch64_link` (relocation types and patched fields),
   and `unit.aarch64_linux`, which builds and runs `tests/unit/pipeline/aarch64_linux/` natively on
