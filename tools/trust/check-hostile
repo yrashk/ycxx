@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Patterns a hostile change hides behind, in what a change adds (DECISIONS §6.11, #2011).
+"""Patterns a hostile change hides behind, in what a change adds (DECISIONS §6.11 in
+ycxx, §6.10 in libycxx; yrashk/ycxx#2011).
 
 Fails, because each is precise and has no ordinary use here:
 - invisible or bidirectional-control characters in added text (Trojan Source: they make code

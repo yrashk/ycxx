@@ -1,5 +1,6 @@
 """Shared by tools/trust/check-ratchet and check-hostile: git, and the base a change is compared
-with (DECISIONS §6.11, #2011). ycxx and libycxx carry the same file; change both."""
+with (DECISIONS §6.11 in ycxx, §6.10 in libycxx; yrashk/ycxx#2011). ycxx and libycxx carry the
+same file; change both."""
 import subprocess
 
 
