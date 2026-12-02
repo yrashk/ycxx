@@ -5,6 +5,8 @@
 #   PREFIX/share/ycxx/resources/        the compiler's resource headers (resources/)
 #   PREFIX/share/ycxx/target/include/   libycxx's headers and the ones its build generated
 #   PREFIX/share/ycxx/LICENSE, VERSION  the licence, and what `ycxx --version` printed
+#   PREFIX/include/ycxx/                the YCXX Policies headers (packages/ycxx-policies), for
+#                                       the policy samples: -I/opt/ycxx/include, with ycxx and g++
 #
 # ycxx looks for share/ycxx beside its executable first (src/pp/system.cppm.in), so the prefix
 # works wherever it is put: the image has it in /opt/ycxx, with /usr/local/bin/ycxx a link to it.
@@ -41,6 +43,7 @@ chmod 755 "$prefix/bin/ycxx"
 cp -R "$root/resources" "$prefix/share/ycxx/resources"
 cp -R "$libycxx/include/." "$generated/." "$prefix/share/ycxx/target/include/"
 cp "$root/LICENSE" "$prefix/share/ycxx/LICENSE"
+cp -R "$root/packages/ycxx-policies/include" "$prefix/include"
 "$prefix/bin/ycxx" --version > "$prefix/share/ycxx/VERSION"
 chmod -R u=rwX,go=rX "$prefix"
 
@@ -55,6 +58,8 @@ printf '#include <ycxx-stage-probe/probe.h>\nstatic_assert(ycxx_stage_probe == 1
 ok=1
 "$prefix/bin/ycxx" cxx -fsyntax-only "$probe/t.cpp" || ok=0
 "$prefix/bin/ycxx" cxx -fsyntax-only "$probe/p.cpp" || ok=0
+printf '#include <ycxx/ownership/runtime.hpp>\nint main() { ycxx::ownership::affine_state s; }\n' > "$probe/o.cpp"
+"$prefix/bin/ycxx" cxx -fsyntax-only -I "$prefix/include" "$probe/o.cpp" || ok=0
 rm -rf "$prefix/share/ycxx/target/include/ycxx-stage-probe"
 [ "$ok" = 1 ] || { echo "stage-ycxx: $prefix/bin/ycxx does not compile with the prefix's headers" >&2; exit 1; }
 echo "stage-ycxx: $prefix ($(head -1 "$prefix/share/ycxx/VERSION"), $(du -sh "$prefix" | cut -f1))"

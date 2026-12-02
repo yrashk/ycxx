@@ -128,6 +128,10 @@ class Selector {
   std::vector<MBlock> edges_;
   std::uint32_t cur_ = 0, origin_ = nil;
   std::uint32_t incoming_stack_ = 0;  // bytes of named arguments the caller put on the stack
+  // AAPCS64's register save area of a variadic definition (a frame object), and the general and
+  // floating argument registers its named parameters take.
+  std::optional<std::uint32_t> save_area_;
+  std::array<std::uint32_t, 2> named_registers_{};
   std::string error_;
 
   static bool leaf(l2::Op op) { return op == l2::Op::const_ || op == l2::Op::symbol || op == l2::Op::alloca; }
@@ -263,12 +267,30 @@ class Selector {
       ++i;
     }
     incoming_stack_ = stack;
+    if (!cc_.variadic_slot && std::ranges::contains(f_.nodes, l2::Op::va_start, &l2::Node::op)) save_registers(next);
+  }
+
+  // AAPCS64 §B.4: a variadic definition saves the argument registers its named parameters leave
+  // to `va_arg`, x0-x7 in 8 bytes each, then q0-q7 in 16 each, whole, so a `va_list` passed on
+  // to other code serves its 16-byte arguments too.
+  static constexpr std::uint32_t general_save = 8 * 8, save_size = general_save + 8 * 16;
+  void save_registers(std::array<std::uint32_t, 2> taken) {
+    save_area_ = std::uint32_t(m_.objects.size());
+    m_.objects.push_back({save_size, 16});
+    const MOp area{MK::frame, *save_area_};
+    for (std::uint32_t c = 0; c < 2; ++c) {
+      named_registers_[c] = std::min<std::uint32_t>(taken[c], 8);
+      for (std::uint32_t r = named_registers_[c]; r < 8; ++r) {
+        const R reg = c ? cc_.fp_args[r] : cc_.int_args[r];
+        emit({Form::STRfi, true, std::uint8_t(c ? 4 : 3), 3, {MOp::preg(reg), area, MOp::imm(c ? general_save + 16 * r : 8 * r)}});
+      }
+    }
   }
 
   // Apple arm64: the arguments an ellipsis matches follow the named stack arguments, each in an
   // 8-byte slot of its own (as `call` places them), so `va_start` stores the first slot's address.
   void va_start(NodeId n) {
-    if (!cc_.variadic_slot) return fail("va_start needs a convention with variadic stack slots");
+    if (!cc_.variadic_slot) return va_start_aapcs64(n);
     const std::uint32_t slot = cc_.variadic_slot;
     const std::uint32_t first = cc_.frame_record + (incoming_stack_ + slot - 1) / slot * slot;
     if (first >= 4096) return fail("the first variadic argument is too far from the frame record");
@@ -276,6 +298,33 @@ class Selector {
     std::uint32_t a = new_vreg(Type::ptr);
     emit({Form::ADDri, true, 3, 3, {MOp::vreg(a), MOp::preg(R::fp), MOp::imm(first)}});
     emit({Form::STRui, true, 3, 3, {MOp::vreg(a), MOp::vreg(cursor), MOp::imm(0)}});
+  }
+
+  // AAPCS64 §B.4: `va_list` is {__stack, __gr_top, __vr_top, __gr_offs, __vr_offs}: the first
+  // variable argument on the stack, the ends of the save area's general and floating parts, and
+  // the negative offsets from those ends of the first registers the named parameters left.
+  void va_start_aapcs64(NodeId n) {
+    if (!save_area_) return fail("va_start without a register save area");
+    const std::uint32_t first = cc_.frame_record + (incoming_stack_ + 7) / 8 * 8;
+    if (first >= 4096) return fail("the first variadic argument is too far from the frame record");
+    const std::uint32_t list = vreg(f_.operands_of(n)[1]);
+    const MOp area{MK::frame, *save_area_};
+    const auto store = [&](std::uint32_t value, std::uint32_t offset, std::uint8_t access) {
+      emit({Form::STRui, true, access, 3, {MOp::vreg(value), MOp::vreg(list), MOp::imm(offset)}});
+    };
+    std::uint32_t stack = new_vreg(Type::ptr), general = new_vreg(Type::ptr), floating = new_vreg(Type::ptr);
+    emit({Form::ADDri, true, 3, 3, {MOp::vreg(stack), MOp::preg(R::fp), MOp::imm(first)}});
+    emit({Form::ADDfi, true, 3, 3, {MOp::vreg(general), area, MOp::imm(general_save)}});
+    emit({Form::ADDfi, true, 3, 3, {MOp::vreg(floating), area, MOp::imm(save_size)}});
+    store(stack, 0, 3);
+    store(general, 8, 3);
+    store(floating, 16, 3);
+    for (std::uint32_t c = 0; c < 2; ++c) {
+      const std::uint32_t offset = new_vreg(Type::i32);
+      const std::int64_t left = 8 - std::int64_t(named_registers_[c]);
+      emit({Form::MOVi, false, 3, 2, {MOp::vreg(offset), MOp::imm(c ? -16 * left : -8 * left)}});
+      store(offset, c ? 28 : 24, 2);
+    }
   }
 
   // Native atomics on naturally aligned bytes, halfwords and words, with the FEAT_LSE

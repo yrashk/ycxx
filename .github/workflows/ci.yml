@@ -60,6 +60,12 @@ jobs:
       - name: Standalone YCXX Bench install and external consumer
         run: tools/ci/bench-package 4
 
+      # ycxx.org/try's samples (#1990), built and run in full here, where ycxx links: the programs,
+      # the YCXX Policies examples and the ycxx build projects, with ycxx and with GCC 16. The
+      # playground-ycxx job checks them on arm64 with ycxx's front end only (#1991).
+      - name: Playground samples (tools/site/playground/check-samples)
+        run: tools/site/playground/check-samples --ycxx build/bin/ycxx --gcc g++
+
       # ycxx.org's pipeline page (#1989): the example traced, run, edited and traced again, on
       # main only. The Pages workflow downloads the artifact; a failure here never fails the run.
       - name: Site pipeline trace (tools/site/pipeline-trace)
@@ -361,9 +367,10 @@ jobs:
   # Release (-O3 -DNDEBUG) compile-only, Linux only: GCC's warnings under -Werror and its crashes
   # differ by optimization level, and the test job builds Dev (#726). macOS runners are shared
   # across repositories (LESSONS), so macOS builds Release only in the nightly tier.
-  # ycxx on an aarch64 Linux host (#1991, slice 1): the build and its smoke tests, the driver's
-  # self-test, and the aarch64-linux-gnu target's front-end tests. PARITY: #1991 brings code
-  # generation for the target (slice 2); until then the language suites run on the other hosts.
+  # ycxx on an aarch64 Linux host (#1991): the build and its smoke tests, the driver's self-test,
+  # the aarch64-linux-gnu target's front-end tests, and its freestanding executables, run natively
+  # and linked with GCC's objects both ways. PARITY: #1991 brings hosted links (slice 3) and the
+  # own suite (slice 4); until then the language suites run on the other hosts.
   linux-arm64:
     name: linux-arm64 (build & front end)
     runs-on: ubuntu-24.04-arm
@@ -391,9 +398,12 @@ jobs:
       - name: The aarch64-linux-gnu target (tools/test own/targets)
         run: tools/test own/targets -j 4
 
+      - name: AArch64 ELF objects, links and freestanding executables
+        run: ctest --test-dir build -R '^unit\.(elf_aarch64|elf_aarch64_link|aarch64_linux|elf|elf_link)$' --output-on-failure
+
   # ycxx.org/try's ycxx (#1990): a Release build for aarch64 Linux, staged as the playground image
   # installs it (tools/site/playground/image/stage-ycxx), with the samples checked by it (front end
-  # only: ycxx links no AArch64 Linux executables yet, #1991) and by GCC 16. It runs beside
+  # only: ycxx links no hosted AArch64 Linux executables yet, #1991) and by GCC 16. It runs beside
   # linux-arm64, whose Dev build is the one tested, so the image adds no time to the run. Main only;
   # a failure never fails the run, and the page keeps the last image.
   playground-ycxx:

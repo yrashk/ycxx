@@ -35,8 +35,8 @@ async function boot() {
   }
   const t0 = performance.now();
   say('Downloading the kernel…', 'boot');
-  const instance = await sdk.createKernel({
-    distro: new URL(root.dataset.distro, location.href).href,
+  const options = (distro) => ({
+    distro,
     // The visitor's changes, kept in this browser's storage between visits.
     disks: [{ kind: 'data', template: 'bundled' }],
     memoryMiB: Number(root.dataset.memory) || 1024,
@@ -47,6 +47,19 @@ async function boot() {
       else if (p.stage === 'start') { bar(0.95); say('Booting Linux…'); }
     },
   });
+  const distro = new URL(root.dataset.distro, location.href);
+  let instance;
+  try {
+    instance = await sdk.createKernel(options(distro.href));
+  } catch (err) {
+    // unkernel reads the image by byte ranges. A browser that holds the whole image in its cache
+    // can answer a range request with the whole file (200, not 206), and unkernel then refuses
+    // the server; GitHub Pages itself serves ranges. Once more past the browser's cache:
+    if (!/range/i.test(String(err && err.message))) throw err;
+    say('Starting again…');
+    distro.searchParams.set('fresh', String(Date.now()));
+    instance = await sdk.createKernel(options(distro.href));
+  }
   root.dataset.bootMs = String(Math.round(performance.now() - t0));
   bar(1);
   overlay?.classList.add('pg-gone');

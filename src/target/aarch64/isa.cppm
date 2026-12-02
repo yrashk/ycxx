@@ -308,7 +308,12 @@ export std::expected<std::uint32_t, std::string> encode(const Encodable& in) {
     case Size::fixed: break;
     case Size::sf: if (in.wide) w |= 1u << 31; break;
     case Size::sfn: if (in.wide) w |= 1u << 31 | 1u << 22; break;
-    case Size::mem: w |= std::uint32_t(in.access) << 30; break;
+    // A 16-byte access is a SIMD&FP form's Q register: size 00 with opc's high bit (C7.2).
+    case Size::mem:
+      if (in.access == 4 && (s.bits & 1u << 26)) w |= 1u << 23;
+      else if (in.access > 3) return std::unexpected(std::format("{}: no {}-byte access", info(in.form).name, 1 << in.access));
+      else w |= std::uint32_t(in.access) << 30;
+      break;
     case Size::ftype: if (in.wide) w |= 1u << 22; break;
     case Size::sfft: if (in.wide) w |= 1u << 31 | 1u << 22; break;
   }

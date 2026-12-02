@@ -49,9 +49,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   `va_list` record (`__va_list`), the Linux predefined macros and resource headers. Checked
   against GCC's aarch64-linux-gnu predefined macros and layouts
   (`tests/own/targets/aarch64-linux-abi.accept.cpp`).
-- It is the native default of a ycxx built on arm64 Linux. The target has no code generation
-  yet (`Target::code_generation`): `ycxx cxx` and `ycxx build` refuse object and link output for
-  it and name #1991; `-fsyntax-only`, `-E` and the driver's queries work.
+- It is the native default of a ycxx built on arm64 Linux. Code generation covers freestanding
+  static executables (below); `ycxx build` refuses the target, since its projects link hosted.
 - Binary128 `long double` values (#1997), held in software by `ycxx.fp` (below): literals are
   rounded exactly, with the out-of-range warning; constant evaluation computes `+ - * /` and
   unary minus, compares, converts to and from `float`, `double` and the integers up to 128 bits,
@@ -64,8 +63,8 @@ What is true of the code today. Work in progress and its owners are tracked in
 - GNU atomics (#2004): the `__atomic_*` built-ins on 1-, 2-, 4- and 8-byte integers and
   enumerations, the lock-free query, the `__ATOMIC_*` orders and `__GCC_ATOMIC_*_LOCK_FREE`, as on
   the other targets, checked against GCC 14's aarch64-linux-gnu
-  (`tests/own/targets/aarch64-linux-atomics.accept.cpp`). Their lowering arrives with the target's
-  code generation (#1991).
+  (`tests/own/targets/aarch64-linux-atomics.accept.cpp`). They lower to FEAT_LSE instructions, as
+  on arm64 Darwin.
 - With the C library's aarch64 headers, libycxx's `<ios>`, `<istream>`, `<iostream>`, `<cstdlib>`
   and `<limits>` report no errors, and `<cmath>`, `<format>`, `<atomic>` and `<locale>` only those
   they report on x86-64 Linux (`<locale>` stops at glibc's unnamed bit-fields, #307).
@@ -73,6 +72,41 @@ What is true of the code today. Work in progress and its owners are tracked in
   of `char` non-type template arguments, which uses Apple's signed `char` (#1998).
 - CI's `linux-arm64` job builds ycxx on `ubuntu-24.04-arm` in the `gcc:16` container and runs
   the smoke CTests, the driver's self-test and `tests/own/targets`.
+
+## AArch64 Linux: freestanding static executables (#1991, slice 2, 2026-12-02)
+
+- `obj::target::aarch64_linux`; `obj::is_elf` and `obj::is_aarch64` say what the x86-64 checks
+  used to mean. `pipeline::object_target` maps the source target to it.
+- Code generation is the arm64 Mach-O back end with `aarch64::aapcs64_linux`: stack arguments in
+  8-byte slots, variable arguments placed as named ones, a 4 KiB probe step; x18 stays unused.
+  `lower` adds C.8's even register pair for 16-byte-aligned arguments (`__int128`), 8-byte slots
+  in its stack bookkeeping, float HFAs on the stack two members to a slot (their memory image),
+  and passes an empty one-byte class in a register as GCC does
+  (`LowerConfig::aapcs64_even_registers`, `eight_byte_stack_slots`, `passes_empty_argument`).
+- Variadic definitions: the selector saves x0-x7 and q0-q7 whole in a register save
+  area and `va_start` fills AAPCS64's `va_list` record; `lower` reads it branch-free
+  (`LowerConfig::aapcs64_va_list`). A `va_list` passes to and from GCC's code.
+- `aarch64::assemble` writes ELF-flavoured objects for the target: `.init_array`, ELF symbol
+  names (no `_`, `.L` locals), weak zero data in `.bss`, ELF COMDAT for vague-linkage tables. It
+  writes no unwind tables, and an exception cleanup is an error.
+- The ELF writer and reader handle `EM_AARCH64`: ABS64, ABS32, PREL32, PREL64,
+  ADR_PREL_PG_HI21, ADD and LDST{8,16,32,64,128}_ABS_LO12_NC (chosen by the instruction under
+  `pageoff12`), CALL26 and JUMP26 (by B or BL), ADR_GOT_PAGE and LD64_GOT_LO12_NC. The reader
+  accepts GCC's `.rodata.str*`/`.rodata.cst*`, `.data.rel.local`, ungrouped `.text.*` (`-O2`'s
+  `.text.startup`) and section symbols of the dropped
+  `.note.GNU-stack` and `.comment`; `ycxx archive` requires members of one machine.
+- The static ELF linker applies those relocations (GOT slots filled at link time; a GOT
+  relocation's nonzero addend is refused), writes `EM_AARCH64`, and aligns load segments to 64 KiB
+  pages by an address bias per segment, given to each input section, file offsets staying 4 KiB-aligned. Dynamic and shared AArch64 links are refused. The pipeline's AArch64 `_start`
+  runs `.init_array`, calls `main(argc, argv)` and exits with `svc #0`, x8 = 93.
+- The driver takes `-c` and `-nostdlib` links for the target and reads disk objects and archives
+  as ELF; a link without `-nostdlib` and `-fcheck-policies` are refused for it.
+- Not yet: hosted links, `.eh_frame` and exceptions, binary128 arithmetic at run time,
+  explicitly aligned classes by value (as on Darwin), the outline atomics GCC uses by default
+  (ycxx emits FEAT_LSE instructions), and `-fcheck-policies`.
+- Tests: `unit.elf_aarch64` and `unit.elf_aarch64_link` (relocation types and patched fields),
+  and `unit.aarch64_linux`, which builds and runs `tests/unit/pipeline/aarch64_linux/` natively on
+  arm64 Linux or under `qemu-aarch64`, and with a GCC for the target links mixed objects both ways.
 
 ## The website: ycxx.org (#1989, 2026-12-02)
 

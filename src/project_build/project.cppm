@@ -1937,6 +1937,10 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   if (!native_target->code_generation)
     return fail(std::format("code generation for '{}' is not implemented yet (#1991); select another target with '--target'",
                             native_target->triple));
+  // The target compiles only freestanding programs linked with '-nostdlib' so far.
+  if (native_target == &ast::aarch64_linux)
+    return fail(std::format("project builds for '{}' need hosted linking, which is not implemented yet (#1991); "
+                            "select another target with '--target'", native_target->triple));
   // A witness can now observe different inputs for different target triples. Its
   // logical export is scoped by triple, while action receipts still key actual inputs.
   const auto value_scope = fingerprint(std::tie(workspace_path, native_target->triple));
