@@ -69,7 +69,7 @@ jobs:
       # The issue graph's PR sizes, kept between builds: a merged PR's size does not change, and
       # where GraphQL is unavailable the build asks REST for at most 200 missing ones a run.
       - if: github.event_name != 'pull_request'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build/site-data/pr-sizes.json
           key: site-pr-sizes-${{ github.run_id }}
