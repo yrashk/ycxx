@@ -80,11 +80,11 @@ Bits abs(Format f, Bits x);
 
 Bits zero(Format f, bool negative);
 Bits infinity(Format f, bool negative);
-// A positive NaN whose significand below the quiet bit holds `payload` in its low bits, as far as
-// it fits: GCC's `__builtin_nan*` and `__builtin_nans*`. A signaling NaN needs a nonzero payload,
-// so payload 0 sets the bit below the quiet bit.
-Bits quiet_nan(Format f, u64 payload);
-Bits signaling_nan(Format f, u64 payload);
+// A positive NaN whose significand below the quiet bit holds the low bits of `payload`, those
+// that fit: GCC's `__builtin_nan*` and `__builtin_nans*`. A signaling NaN needs a nonzero payload,
+// so a payload of 0 there sets the bit below the quiet bit.
+Bits quiet_nan(Format f, Bits payload);
+Bits signaling_nan(Format f, Bits payload);
 // NaN `x` with its quiet bit set, its sign and payload kept.
 Bits quiet(Format f, Bits x);
 

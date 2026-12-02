@@ -741,7 +741,7 @@ struct Ops {
       // bit set.
       const auto format = (*m.target_)[ast::Builtin::long_double].format;
       if (!ast::native_values(format)) return m.fail(Reason::nansl_unsupported);
-      const fp::Bits nan = fp::signaling_nan(ast::fp_format(format), 0);
+      const fp::Bits nan = fp::signaling_nan(ast::fp_format(format), {});
       return m.set(f, n, Value::floating(nan.lo, nan.hi), 1);
     }
     if (!constant(m) || f.fn->operands_of(n).size() != 4) return m.unsupported(n);

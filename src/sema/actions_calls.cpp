@@ -2395,26 +2395,36 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case huge_val:
       return literal(t, w_->values.floating(t, std::numeric_limits<double>::infinity()), ValueCategory::prvalue, begin, end);
     case nan: {
-      // The payload is a string literal's contents read as `strtoull` reads them: decimal, octal
-      // after `0`, hexadecimal after `0x`; empty is 0. It fills the significand below the quiet bit.
+      // The payload is a string literal's contents read as an unsigned integer: decimal, octal
+      // after `0`, hexadecimal after `0x`; empty is 0. Its low bits, as many as fit, fill the
+      // significand below the quiet bit, as GCC's do.
       Ex a = args[0];
       while (auto p = as<ast::Paren>(a)) a = {p->operand.id, a.begin + p->operand.at, a.end};
       auto lit = as<ast::Literal>(a);
-      std::optional<u64> payload;
+      std::optional<ast::Bits128> payload;
       if (auto text = lit ? w_->values.narrow_string(lit->value) : std::nullopt) {
         std::string_view s = *text;
         if (s.ends_with('\0')) s.remove_suffix(1);
-        int base = s.starts_with("0x") || s.starts_with("0X") ? 16 : s.starts_with('0') ? 8 : 10;
+        const u64 base = s.starts_with("0x") || s.starts_with("0X") ? 16 : s.starts_with('0') ? 8 : 10;
         if (base == 16) s.remove_prefix(2);
-        u64 v = 0;
-        auto r = std::from_chars(s.data(), s.data() + s.size(), v, base);
-        if (s.empty() || (r.ec == std::errc{} && r.ptr == s.data() + s.size())) payload = v;
+        ast::Bits128 v{};
+        bool digits = true;
+        for (const char c : s) {
+          const char lower = char(c | 0x20);
+          const u64 d = c >= '0' && c <= '9' ? u64(c - '0') : lower >= 'a' && lower <= 'f' ? u64(lower - 'a' + 10) : base;
+          if (d >= base) {
+            digits = false;
+            break;
+          }
+          v = ast::wide::add(ast::wide::mul(v, ast::bits_of(base)), ast::bits_of(d));  // modulo 2^128
+        }
+        if (digits) payload = v;
       }
       if (!payload) {
         diag(args[0].begin, Diag::builtin_nan_string);
         return {NodeId::none, begin, end};
       }
-      const fp::Bits bits = fp::quiet_nan(ast::fp_format(ast::float_format(ins(), w_->target, t)), *payload);
+      const fp::Bits bits = fp::quiet_nan(ast::fp_format(ast::float_format(ins(), w_->target, t)), ast::fp_bits(*payload));
       return literal(t, ast::float_value(ins(), w_->target, t, ast::bits_of(bits)), ValueCategory::prvalue, begin, end);
     }
     case fabs: return builtin_value_call(ast::BuiltinOp::fabs, t, t, args[0], begin, end);

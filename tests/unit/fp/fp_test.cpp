@@ -197,13 +197,13 @@ void binary128_vectors();
 
 void special_values() {
   for (const fp::Format f : {fp::binary32, fp::binary64, fp::x87_extended, fp::binary128}) {
-    const fp::Bits q = fp::quiet_nan(f, 0x123), s = fp::signaling_nan(f, 0), one = fp::from_integer(f, {1, 0}, false).bits;
+    const fp::Bits q = fp::quiet_nan(f, {0x123, 0}), s = fp::signaling_nan(f, {}), one = fp::from_integer(f, {1, 0}, false).bits;
     const fp::Bits inf = fp::infinity(f, false);
     check(fp::classify(f, q) == fp::Class::quiet_nan && fp::classify(f, s) == fp::Class::signaling_nan, "NaN classes");
     check(fp::classify(f, inf) == fp::Class::infinity && fp::classify(f, fp::negate(f, inf)) == fp::Class::infinity, "infinities");
     check(fp::classify(f, fp::zero(f, true)) == fp::Class::zero && fp::sign(f, fp::zero(f, true)), "negative zero");
     // IEEE 754 §6.2.3: the first NaN operand propagates, a signaling one before a quiet one, quieted.
-    const fp::Bits q2 = fp::negate(f, fp::quiet_nan(f, 0x456));
+    const fp::Bits q2 = fp::negate(f, fp::quiet_nan(f, {0x456, 0}));
     check(fp::add(f, q, q2).bits == q && fp::multiply(f, q2, q).bits == q2, "quiet NaN propagation");
     const auto r = fp::add(f, q, s);
     check(fp::classify(f, r.bits) == fp::Class::quiet_nan && r.flags.invalid && fp::add(f, q, s).bits != q, "signaling NaN propagation");
@@ -217,10 +217,15 @@ void special_values() {
     check(fp::compare(f, q, q) == std::partial_ordering::unordered, "NaN unordered");
   }
   // GCC's encodings of `__builtin_nansl("")` and `__builtin_nanl("")`.
-  check(fp::signaling_nan(fp::binary128, 0) == fp::Bits{0, 0x7fff'4000'0000'0000}, "binary128 nans");
-  check(fp::quiet_nan(fp::binary128, 0x123) == fp::Bits{0x123, 0x7fff'8000'0000'0000}, "binary128 nan");
-  check(fp::signaling_nan(fp::x87_extended, 0) == fp::Bits{0xa000'0000'0000'0000, 0x7fff}, "x87 nans");
-  check(fp::quiet_nan(fp::x87_extended, 0) == fp::Bits{0xc000'0000'0000'0000, 0x7fff}, "x87 nan");
+  check(fp::signaling_nan(fp::binary128, {}) == fp::Bits{0, 0x7fff'4000'0000'0000}, "binary128 nans");
+  check(fp::quiet_nan(fp::binary128, {0x123, 0}) == fp::Bits{0x123, 0x7fff'8000'0000'0000}, "binary128 nan");
+  check(fp::signaling_nan(fp::x87_extended, {}) == fp::Bits{0xa000'0000'0000'0000, 0x7fff}, "x87 nans");
+  check(fp::quiet_nan(fp::x87_extended, {}) == fp::Bits{0xc000'0000'0000'0000, 0x7fff}, "x87 nan");
+  // A payload wider than the field keeps its low bits, as GCC's do (GCC 14 for aarch64-linux-gnu).
+  check(fp::quiet_nan(fp::binary128, {1, 1}) == fp::Bits{1, 0x7fff'8000'0000'0001}, "binary128 nan, 65-bit payload");
+  check(fp::quiet_nan(fp::binary128, {5, u64{1} << 63}) == fp::Bits{5, 0x7fff'8000'0000'0000}, "binary128 nan, 128-bit payload");
+  check(fp::signaling_nan(fp::binary128, {0, u64{1} << 47}) == fp::Bits{0, 0x7fff'4000'0000'0000}, "binary128 nans, payload beyond the field");
+  check(fp::quiet_nan(fp::binary64, {1, 1}) == fp::Bits{0x7ff8'0000'0000'0001, 0}, "binary64 nan, 65-bit payload");
   // x87's invalid encodings are signaling NaNs; a pseudo-denormal is normal.
   check(fp::classify(fp::x87_extended, {0x4000'0000'0000'0000, 0x3fff}) == fp::Class::signaling_nan, "unnormal");
   check(fp::classify(fp::x87_extended, {0, 0x7fff}) == fp::Class::signaling_nan, "pseudo-infinity");

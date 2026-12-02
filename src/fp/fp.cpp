@@ -257,7 +257,7 @@ Result round(Format f, bool negative, Natural m, i64 e, bool sticky = false) {
   return {encode(f, negative, u64(biased), significand), flags};
 }
 
-Bits default_nan(Format f) { return quiet_nan(f, 0); }
+Bits default_nan(Format f) { return quiet_nan(f, {}); }
 
 // IEEE 754 §6.2.3: a NaN operand propagates, quieted.
 Bits quieted(Format f, Bits x) {
@@ -326,9 +326,9 @@ Bits infinity(Format f, bool negative) {
   return encode(f, negative, f.max_biased(), f.explicit_leading ? bit(f.precision - 1) : Bits{});
 }
 Bits quiet(Format f, Bits x) { return quieted(f, x); }
-Bits quiet_nan(Format f, u64 payload) { return quieted(f, encode(f, false, f.max_biased(), Bits{payload, 0} & low_bits(quiet_bit(f)))); }
-Bits signaling_nan(Format f, u64 payload) {
-  Bits fraction = Bits{payload, 0} & low_bits(quiet_bit(f));
+Bits quiet_nan(Format f, Bits payload) { return quieted(f, encode(f, false, f.max_biased(), payload & low_bits(quiet_bit(f)))); }
+Bits signaling_nan(Format f, Bits payload) {
+  Bits fraction = payload & low_bits(quiet_bit(f));
   if (none(fraction)) fraction = bit(quiet_bit(f) - 1);
   if (f.explicit_leading) fraction = fraction | bit(f.precision - 1);
   return encode(f, false, f.max_biased(), fraction);

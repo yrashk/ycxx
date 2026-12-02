@@ -24,6 +24,11 @@ static_assert(is(infinity, 0x7fff000000000000, 0) && is(__builtin_huge_vall(), 0
 static_assert(is(quiet, 0x7fff800000000000, 0) && is(payload, 0x7fff800000000000, 0x123));
 static_assert(is(__builtin_nanl("0xffffffffffffffff"), 0x7fff800000000000, ~0ull) && is(__builtin_nanl("010"), 0x7fff800000000000, 8));
 static_assert(is(signaling, 0x7fff400000000000, 0) && is(negative_quiet, 0xffff800000000000, 0));
+// A payload wider than the significand below the quiet bit keeps its low bits, as GCC's does.
+static_assert(is(__builtin_nanl("0x10000000000000001"), 0x7fff800000000001, 1) && is(__builtin_nanl("18446744073709551617"), 0x7fff800000000001, 1));
+static_assert(is(__builtin_nanl("0x10000000000000000000000000001"), 0x7fff800000000000, 1));
+static_assert(is(__builtin_nanl("0x80000000000000000000000000000005"), 0x7fff800000000000, 5));
+static_assert(__builtin_bit_cast(unsigned long long, __builtin_nan("0x10000000000000001")) == 0x7ff8000000000001);
 
 static_assert(!__builtin_isnan(zero) && !__builtin_isnan(least) && !__builtin_isnan(largest) && !__builtin_isnan(-infinity));
 static_assert(__builtin_isnan(quiet) && __builtin_isnan(signaling) && __builtin_isnan(negative_quiet));
