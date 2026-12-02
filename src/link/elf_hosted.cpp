@@ -1058,7 +1058,9 @@ std::expected<void, std::string> linker::apply_aarch64(bytes& image, std::uint32
     const got_key key = local ? got_key{kind + 1, oi, r.symbol} : got_key{kind, id, 0};
     return got_address + got_entry * got_index_.at(key);
   };
-  const auto overflow = [&] { return std::unexpected(std::format("{}: relocation type {} overflows", where(), r.type)); };
+  const auto overflow = [&] {
+    return std::unexpected(std::format("{}: the value of relocation type {} does not fit its field", where(), r.type));
+  };
   if (at + (r.type == a64::abs64 || r.type == a64::prel64 ? 8 : 4) > image.size())
     return std::unexpected(std::format("{}: relocation outside the image", where()));
   const auto insn = load<std::uint32_t>(image, at);
@@ -1088,7 +1090,10 @@ std::expected<void, std::string> linker::apply_aarch64(bytes& image, std::uint32
   switch (r.type) {
     case a64::none: return {};
     case a64::abs64:
-      if (g && g->dynamic_abs && (g->st == state::shared)) {
+      // As the scan decided, by the symbol and this section: a function's address, or any in
+      // writable data, the loader writes; read-only data holds the copy's address.
+      if (g && g->st == state::shared &&
+          (g->shared->type == stt_func || g->shared->type == stt_gnu_ifunc || (s.flags & shf_write) != 0)) {
         // The loader writes S + A; the count of these matches the scan's order.
         auto it = std::ranges::find_if(dyn_relocs_, [&](const dyn_reloc& d) {
           return d.type == m_->absolute && d.address == 0 && d.dynsym == static_cast<std::uint32_t>(g->dynsym) && d.addend == r.addend;
@@ -1181,23 +1186,41 @@ std::expected<void, std::string> linker::apply_aarch64(bytes& image, std::uint32
       set(*word);
       return {};
     }
-    case a64::movw_uabs_g0: case a64::movw_uabs_g0_nc: set(movw(S + A, 0)); return {};
-    case a64::movw_uabs_g1: case a64::movw_uabs_g1_nc: set(movw(S + A, 16)); return {};
-    case a64::movw_uabs_g2: case a64::movw_uabs_g2_nc: set(movw(S + A, 32)); return {};
+    // The forms without _NC check that the value fits the bits they place (aaelf64 §5.7): below
+    // 2^16, 2^32 or 2^48 for the MOVW groups G0, G1 and G2, below 2^12 for the low 12 bits a TLS
+    // offset's ADD or load or store takes whole.
+    case a64::movw_uabs_g0: case a64::movw_uabs_g1: case a64::movw_uabs_g2:
+    case a64::tlsle_movw_tprel_g0: case a64::tlsle_movw_tprel_g1: case a64::tlsle_movw_tprel_g2: {
+      const bool tls = r.type >= a64::tlsle_movw_tprel_g2;
+      const unsigned group = tls ? (r.type == a64::tlsle_movw_tprel_g0 ? 0 : r.type == a64::tlsle_movw_tprel_g1 ? 1 : 2)
+                                 : (r.type == a64::movw_uabs_g0 ? 0 : r.type == a64::movw_uabs_g1 ? 1 : 2);
+      const auto x = tls ? TP() : S + A;
+      if (x >= (std::uint64_t{1} << (16 * (group + 1)))) return overflow();
+      set(movw(x, 16 * group));
+      return {};
+    }
+    case a64::movw_uabs_g0_nc: set(movw(S + A, 0)); return {};
+    case a64::movw_uabs_g1_nc: set(movw(S + A, 16)); return {};
+    case a64::movw_uabs_g2_nc: set(movw(S + A, 32)); return {};
     case a64::movw_uabs_g3: set(movw(S + A, 48)); return {};
     // Local-exec TLS: the thread pointer's offset of the variable, a link-time constant.
-    case a64::tlsle_movw_tprel_g2: set(movw(TP(), 32)); return {};
-    case a64::tlsle_movw_tprel_g1: case a64::tlsle_movw_tprel_g1_nc: set(movw(TP(), 16)); return {};
-    case a64::tlsle_movw_tprel_g0: case a64::tlsle_movw_tprel_g0_nc: set(movw(TP(), 0)); return {};
+    case a64::tlsle_movw_tprel_g1_nc: set(movw(TP(), 16)); return {};
+    case a64::tlsle_movw_tprel_g0_nc: set(movw(TP(), 0)); return {};
     case a64::tlsle_add_tprel_hi12:
       if (TP() >= (std::uint64_t{1} << 24)) return overflow();
       set(imm12(TP() >> 12));
       return {};
     case a64::tlsle_add_tprel_lo12:
+      if (TP() >= (std::uint64_t{1} << 12)) return overflow();
+      set(imm12(TP()));
+      return {};
     case a64::tlsle_add_tprel_lo12_nc: set(imm12(TP())); return {};
-    case a64::tlsle_ldst8_tprel_lo12: case a64::tlsle_ldst8_tprel_lo12_nc: case a64::tlsle_ldst16_tprel_lo12:
-    case a64::tlsle_ldst16_tprel_lo12_nc: case a64::tlsle_ldst32_tprel_lo12: case a64::tlsle_ldst32_tprel_lo12_nc:
-    case a64::tlsle_ldst64_tprel_lo12: case a64::tlsle_ldst64_tprel_lo12_nc: {
+    case a64::tlsle_ldst8_tprel_lo12: case a64::tlsle_ldst16_tprel_lo12: case a64::tlsle_ldst32_tprel_lo12:
+    case a64::tlsle_ldst64_tprel_lo12:
+      if (TP() >= (std::uint64_t{1} << 12)) return overflow();
+      [[fallthrough]];
+    case a64::tlsle_ldst8_tprel_lo12_nc: case a64::tlsle_ldst16_tprel_lo12_nc: case a64::tlsle_ldst32_tprel_lo12_nc:
+    case a64::tlsle_ldst64_tprel_lo12_nc: {
       auto word = scaled(TP());
       if (!word) return std::unexpected(word.error());
       set(*word);
