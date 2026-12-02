@@ -3,10 +3,13 @@
 
 .pg,.pg-layer{
   --t-font:"Martian Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
-  --t-bg:#fbfbfa; --t-fg:#1d2127; --t-cursor:#b85800; --t-selection:#f3d6b8; --t-scroll:#d5d9de; --t-scroll-hover:#b5bbc3;
+  --t-bg:#fbfbfa; --t-fg:#1d2127; --t-cursor:#b85800; --t-selection:#b7d0f5; --t-scroll:#d5d9de; --t-scroll-hover:#b5bbc3;
   --t-black:#1d2127; --t-red:#c4312a; --t-green:#1f7a3f; --t-yellow:#a35f00; --t-blue:#2457c5; --t-magenta:#8a3fb0; --t-cyan:#0f7486; --t-white:#cdd2d8;
   --t-bright-black:#5c6570; --t-bright-red:#e04b3f; --t-bright-green:#2a9a52; --t-bright-yellow:#c27a00; --t-bright-blue:#3b73e0; --t-bright-magenta:#a457cc; --t-bright-cyan:#1592a8; --t-bright-white:#eef0f2;
-  --pg-desk:#eceef1; --pg-dots:rgba(20,23,28,.07); --pg-win-shadow:0 1px 2px rgba(16,20,26,.08),0 10px 30px -8px rgba(16,20,26,.22);
+  --pg-desk:#eceef1; --pg-dots:rgba(20,23,28,.07);
+  --pg-wall:linear-gradient(165deg,#fbf7f1 0%,#f4ede4 48%,#ebe6e0 100%);
+  --pg-wall-glow:radial-gradient(closest-side,rgba(255,154,60,.30),rgba(255,154,60,.10) 55%,transparent);
+  --pg-wall-lattice:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='51.96' height='90' viewBox='0 0 51.96 90'%3E%3Cpath d='M25.98 0.00 51.96 15.00 51.96 45.00 25.98 60.00 -0.00 45.00 -0.00 15.00ZM25.98 30 -0.00 15.00M25.98 30 51.96 15.00M25.98 30V60M0.00 45.00 25.98 60.00 25.98 90.00 0.00 105.00 -25.98 90.00 -25.98 60.00ZM0 75 -25.98 60.00M0 75 25.98 60.00M0 75V105M51.96 45.00 77.94 60.00 77.94 90.00 51.96 105.00 25.98 90.00 25.98 60.00ZM51.96 75 25.98 60.00M51.96 75 77.94 60.00M51.96 75V105M0.00 -45.00 25.98 -30.00 25.98 0.00 0.00 15.00 -25.98 0.00 -25.98 -30.00ZM0 -15 -25.98 -30.00M0 -15 25.98 -30.00M0 -15V15M51.96 -45.00 77.94 -30.00 77.94 0.00 51.96 15.00 25.98 0.00 25.98 -30.00ZM51.96 -15 25.98 -30.00M51.96 -15 77.94 -30.00M51.96 -15V15' fill='none' stroke='rgba%28150%2C80%2C10%2C0.06%29' stroke-width='1'/%3E%3C/svg%3E"); --pg-wall-logo:url(/assets/try/wallpaper-logo-light.svg); --pg-win-shadow:0 1px 2px rgba(16,20,26,.08),0 10px 30px -8px rgba(16,20,26,.22);
   --pg-win-shadow-focus:0 1px 2px rgba(16,20,26,.1),0 18px 44px -10px rgba(16,20,26,.34);
   --pg-bar:#f4f5f7; --pg-bar-focus:#ffffff; --pg-chrome-line:#dfe3e8; --pg-dock:#f7f8fa;
   position:relative; display:flex; flex-direction:column; height:min(76vh,820px); min-height:420px;
@@ -15,19 +18,25 @@
 }
 @media (prefers-color-scheme:dark){
   :root:not([data-theme="light"]) .pg,:root:not([data-theme="light"]) .pg-layer{
-    --t-bg:#0b0f14; --t-fg:#d6dde5; --t-cursor:#ffa23a; --t-selection:#3a2a17; --t-scroll:#26303b; --t-scroll-hover:#3a4654;
+    --t-bg:#0b0f14; --t-fg:#d6dde5; --t-cursor:#ffa23a; --t-selection:#24466f; --t-scroll:#26303b; --t-scroll-hover:#3a4654;
     --t-black:#1a2028; --t-red:#ff6b62; --t-green:#5fd08e; --t-yellow:#f0b13c; --t-blue:#6fa8ff; --t-magenta:#d39bf2; --t-cyan:#4fc8da; --t-white:#c5ced8;
     --t-bright-black:#5b6673; --t-bright-red:#ff8a80; --t-bright-green:#7ee0a5; --t-bright-yellow:#ffc85c; --t-bright-blue:#93bdff; --t-bright-magenta:#e2b5ff; --t-bright-cyan:#7adcea; --t-bright-white:#f1f4f7;
-    --pg-desk:#080b0f; --pg-dots:rgba(220,227,234,.06); --pg-win-shadow:0 1px 2px rgba(0,0,0,.5),0 12px 32px -8px rgba(0,0,0,.7);
+    --pg-desk:#080b0f; --pg-dots:rgba(220,227,234,.06);
+    --pg-wall:linear-gradient(165deg,#121821 0%,#0b0f15 50%,#07090d 100%);
+    --pg-wall-glow:radial-gradient(closest-side,rgba(255,140,30,.22),rgba(255,140,30,.06) 55%,transparent);
+    --pg-wall-lattice:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='51.96' height='90' viewBox='0 0 51.96 90'%3E%3Cpath d='M25.98 0.00 51.96 15.00 51.96 45.00 25.98 60.00 -0.00 45.00 -0.00 15.00ZM25.98 30 -0.00 15.00M25.98 30 51.96 15.00M25.98 30V60M0.00 45.00 25.98 60.00 25.98 90.00 0.00 105.00 -25.98 90.00 -25.98 60.00ZM0 75 -25.98 60.00M0 75 25.98 60.00M0 75V105M51.96 45.00 77.94 60.00 77.94 90.00 51.96 105.00 25.98 90.00 25.98 60.00ZM51.96 75 25.98 60.00M51.96 75 77.94 60.00M51.96 75V105M0.00 -45.00 25.98 -30.00 25.98 0.00 0.00 15.00 -25.98 0.00 -25.98 -30.00ZM0 -15 -25.98 -30.00M0 -15 25.98 -30.00M0 -15V15M51.96 -45.00 77.94 -30.00 77.94 0.00 51.96 15.00 25.98 0.00 25.98 -30.00ZM51.96 -15 25.98 -30.00M51.96 -15 77.94 -30.00M51.96 -15V15' fill='none' stroke='rgba%28255%2C170%2C90%2C0.055%29' stroke-width='1'/%3E%3C/svg%3E"); --pg-wall-logo:url(/assets/try/wallpaper-logo-dark.svg); --pg-win-shadow:0 1px 2px rgba(0,0,0,.5),0 12px 32px -8px rgba(0,0,0,.7);
     --pg-win-shadow-focus:0 1px 2px rgba(0,0,0,.6),0 20px 48px -10px rgba(0,0,0,.85);
     --pg-bar:#11161d; --pg-bar-focus:#161d26; --pg-chrome-line:#222b36; --pg-dock:#0e1318;
   }
 }
 :root[data-theme="dark"] .pg,:root[data-theme="dark"] .pg-layer{
-  --t-bg:#0b0f14; --t-fg:#d6dde5; --t-cursor:#ffa23a; --t-selection:#3a2a17; --t-scroll:#26303b; --t-scroll-hover:#3a4654;
+  --t-bg:#0b0f14; --t-fg:#d6dde5; --t-cursor:#ffa23a; --t-selection:#24466f; --t-scroll:#26303b; --t-scroll-hover:#3a4654;
   --t-black:#1a2028; --t-red:#ff6b62; --t-green:#5fd08e; --t-yellow:#f0b13c; --t-blue:#6fa8ff; --t-magenta:#d39bf2; --t-cyan:#4fc8da; --t-white:#c5ced8;
   --t-bright-black:#5b6673; --t-bright-red:#ff8a80; --t-bright-green:#7ee0a5; --t-bright-yellow:#ffc85c; --t-bright-blue:#93bdff; --t-bright-magenta:#e2b5ff; --t-bright-cyan:#7adcea; --t-bright-white:#f1f4f7;
-  --pg-desk:#080b0f; --pg-dots:rgba(220,227,234,.06); --pg-win-shadow:0 1px 2px rgba(0,0,0,.5),0 12px 32px -8px rgba(0,0,0,.7);
+  --pg-desk:#080b0f; --pg-dots:rgba(220,227,234,.06);
+  --pg-wall:linear-gradient(165deg,#121821 0%,#0b0f15 50%,#07090d 100%);
+  --pg-wall-glow:radial-gradient(closest-side,rgba(255,140,30,.22),rgba(255,140,30,.06) 55%,transparent);
+  --pg-wall-lattice:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='51.96' height='90' viewBox='0 0 51.96 90'%3E%3Cpath d='M25.98 0.00 51.96 15.00 51.96 45.00 25.98 60.00 -0.00 45.00 -0.00 15.00ZM25.98 30 -0.00 15.00M25.98 30 51.96 15.00M25.98 30V60M0.00 45.00 25.98 60.00 25.98 90.00 0.00 105.00 -25.98 90.00 -25.98 60.00ZM0 75 -25.98 60.00M0 75 25.98 60.00M0 75V105M51.96 45.00 77.94 60.00 77.94 90.00 51.96 105.00 25.98 90.00 25.98 60.00ZM51.96 75 25.98 60.00M51.96 75 77.94 60.00M51.96 75V105M0.00 -45.00 25.98 -30.00 25.98 0.00 0.00 15.00 -25.98 0.00 -25.98 -30.00ZM0 -15 -25.98 -30.00M0 -15 25.98 -30.00M0 -15V15M51.96 -45.00 77.94 -30.00 77.94 0.00 51.96 15.00 25.98 0.00 25.98 -30.00ZM51.96 -15 25.98 -30.00M51.96 -15 77.94 -30.00M51.96 -15V15' fill='none' stroke='rgba%28255%2C170%2C90%2C0.055%29' stroke-width='1'/%3E%3C/svg%3E"); --pg-wall-logo:url(/assets/try/wallpaper-logo-dark.svg); --pg-win-shadow:0 1px 2px rgba(0,0,0,.5),0 12px 32px -8px rgba(0,0,0,.7);
   --pg-win-shadow-focus:0 1px 2px rgba(0,0,0,.6),0 20px 48px -10px rgba(0,0,0,.85);
   --pg-bar:#11161d; --pg-bar-focus:#161d26; --pg-chrome-line:#222b36; --pg-dock:#0e1318;
 }
@@ -36,10 +45,19 @@
 /* ---------------------------------------------------------------- the desk */
 .pg-desk{
   position:relative; flex:1; min-height:0; overflow:hidden;
-  background-image:radial-gradient(var(--pg-dots) 1px,transparent 1.2px); background-size:18px 18px;
+  /* The wallpaper: the logo, upsized, on a glow, over a faint lattice of the logo's cube, over a
+     gradient. Windows cover it in the tiling layouts; it shows around floating ones. */
+  --pg-wall-size:clamp(104px,24vmin,232px);
+  background:
+    var(--pg-wall-logo) center / var(--pg-wall-size) no-repeat,
+    var(--pg-wall-glow) center / calc(var(--pg-wall-size) * 3.2) calc(var(--pg-wall-size) * 3.2) no-repeat,
+    var(--pg-wall-lattice) center / 51.96px 90px,
+    var(--pg-wall);
 }
+/* The empty desk's note and button sit under the logo. */
+.pg-desk .pg-empty{padding-top:calc(var(--pg-wall-size) * 1.15 + 24px)}
 .pg-dragging, .pg-dragging *{user-select:none; -webkit-user-select:none}
-.pg-dragging .xterm{pointer-events:none}
+.pg-dragging .pg-body > *{pointer-events:none}
 .pg-ghost{
   position:absolute; z-index:5000; border-radius:10px; pointer-events:none; opacity:0;
   background:color-mix(in srgb,var(--accent) 9%,transparent); border:1.5px solid color-mix(in srgb,var(--accent) 70%,transparent);
@@ -258,6 +276,8 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
 .pg-frame{margin:20px 0 8px}
 .pg-under{display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; font-size:13.5px; color:var(--muted)}
 .pg-under kbd{display:inline-block; padding:1px 5px; border-radius:4px; border:1px solid var(--rule); border-bottom-width:2px; font:11.5px/1.3 var(--mono); color:var(--fg); background:var(--bg)}
+.pg-timing{font:12px/1.4 var(--mono); color:var(--muted)}
+.pg-timing[hidden]{display:none}
 .pg-reset{border:1px solid var(--rule); background:var(--bg); color:var(--muted); border-radius:7px; padding:5px 10px; font:500 13px/1 var(--sans); cursor:pointer}
 .pg-reset:hover{color:var(--missing); border-color:color-mix(in srgb,var(--missing) 50%,var(--rule))}
 .steps-list{list-style:none; margin:16px 0 0; padding:0; display:grid; gap:14px}
@@ -318,7 +338,7 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
   background:none; z-index:9000; pointer-events:none; isolation:auto}
 .pg-layer > .pg-win{pointer-events:auto}
 .pg-layer.pg-dragging, .pg-layer.pg-dragging *{user-select:none; -webkit-user-select:none}
-.pg-layer.pg-dragging .xterm{pointer-events:none}
+.pg-layer.pg-dragging .pg-body > *{pointer-events:none}
 .pg-win[data-kind="detached"]{box-shadow:0 2px 6px rgba(16,20,26,.12),0 28px 70px -14px rgba(16,20,26,.45)}
 .pg-win[data-kind="detached"].pg-focused{outline-color:var(--accent)}
 .pg-win[data-kind="detached"] .pg-buttons{order:4}
@@ -335,3 +355,5 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
   background:var(--fg); color:var(--bg); font:500 12px/1.2 var(--sans); opacity:var(--strain,0)}
 /* While a window is dragged, the playground lets it show past its edge, so a pull can be seen. */
 .pg.pg-dragging, .pg.pg-dragging .pg-desk{overflow:visible}
+/* ghostty-web draws on a canvas inside its own container: fill the window body. */
+.pg[data-term] .pg-body > div:not(.xterm){width:100%;height:100%}

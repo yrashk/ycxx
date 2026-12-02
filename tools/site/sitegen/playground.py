@@ -83,7 +83,9 @@ def assets(repo, cache, out, image=None):
     built (ycxx.erofs and image.json), or None. Returns what the page needs to know."""
     cfg = load(repo)
     version = unkernel_sdk(cfg['unkernel'], cache, out / 'try' / 'unkernel')
-    info = {'unkernel': version, 'preview': image is None}
+    # Its decoded size: Pages serves it gzipped, without a length the SDK can report progress against.
+    kernel = out / 'try' / 'unkernel' / 'unkernel.wasm'
+    info = {'unkernel': version, 'preview': image is None, 'kernel_bytes': kernel.stat().st_size if kernel.is_file() else 0}
     if image is not None:
         dest = out / 'try' / 'image'
         dest.mkdir(parents=True, exist_ok=True)
@@ -168,7 +170,7 @@ def try_page(repo, info):
 WebAssembly, with ycxx, GCC 16, vim, emacs and tmux on it. Nothing is installed and nothing leaves your browser; the files you
 change are kept here for your next visit.</p>
 {notice}
-<div id="playground" class="pg-frame" data-unkernel="unkernel/web.mjs" data-distro="{escape(info["image"])}" data-memory="1024">
+<div id="playground" class="pg-frame" data-unkernel="unkernel/web.mjs" data-distro="{escape(info["image"])}" data-memory="1024" data-kernel-bytes="{info.get("kernel_bytes", 0)}">
   <div class="pg-root"></div>
   <div id="pg-boot" class="pg-boot"><div class="pg-boot-card"><img class="pg-boot-logo" src="../assets/logo.svg" alt="">
   <div class="pg-boot-bar"></div><div class="pg-boot-msg">Starting…</div>
@@ -177,6 +179,7 @@ change are kept here for your next visit.</p>
 <div class="pg-under">
   <span class="pg-hint-wide">Terminals are windows: drag, resize, snap to an edge, or pick a layout in the dock. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> then <kbd>?</kbd> lists the keys.</span>
   <span class="pg-hint-narrow">Each terminal is a tab. Tap one to type: it fills the screen, and the corner button brings the page back.</span>
+  <span class="pg-timing" id="pg-timing" hidden></span>
   <button type="button" class="pg-reset" id="pg-reset">Reset the machine</button>
 </div>
 <section id="steps">
@@ -208,7 +211,8 @@ what they promise: the output, the exit status, the error, or the policy that yc
   Linux compiled to WebAssembly, with an AArch64 CPU emulated in the page; the playground uses its SDK {escape(info["unkernel"])} as published on npm.
   The SDK is MIT-licensed and the kernel GPL-2.0; <a href="unkernel/LICENSE">its licences</a> and <a href="unkernel/THIRD-PARTY.md">third-party notices</a> are served beside it.
   The playground's windows follow the example of unkernel.dev's own desktop.</li>
-  <li><a href="https://xtermjs.org/">xterm.js</a> draws the terminals (MIT).</li>
+  <li><a href="https://github.com/coder/ghostty-web">ghostty-web</a> by Coder draws the terminals: <a href="https://ghostty.org/">Ghostty</a>'s terminal emulator compiled to WebAssembly (MIT).
+  <a href="https://xtermjs.org/">xterm.js</a> (MIT) takes over where it does not start, or with <a href="?term=xterm"><code>?term=xterm</code></a>.</li>
   <li>The image is <a href="https://www.debian.org/">Debian</a> with <a href="https://gcc.gnu.org/">GCC 16</a>, vim, emacs and tmux, built by CI
   from <a href="{REPO_URL}/tree/main/tools/site/playground"><code>tools/site/playground</code></a>.</li>
 </ul>
@@ -229,7 +233,7 @@ what they promise: the output, the exit status, the error, or the policy that yc
                     '', ('Status: preview. The playground image is not published yet; the page boots unkernel\'s Alpine without ycxx (#1990).'
                          if preview else f'Image built from commit {meta.get("commit", "")}.'), '', '## Things to try', '', *md_steps,
                     '## Credits', '', f'- unkernel ({cfg["unkernel"]["repository"]}), SDK {info["unkernel"]}: MIT (SDK) and GPL-2.0 (kernel).',
-                    '- xterm.js (MIT).', '- Debian, GCC 16, vim, emacs, tmux.'])
+                    '- ghostty-web (MIT), Ghostty\'s terminal emulator in WebAssembly; xterm.js (MIT) as the fallback, or with ?term=xterm.', '- Debian, GCC 16, vim, emacs, tmux.'])
     return Page(path='try/', title='Try it in your browser', description='Run ycxx in your browser: a Linux machine in the page, with ycxx, GCC 16, vim, emacs and tmux, and terminals as windows.',
                 nav='try', body=body, markdown=md, css=['vendor/xterm/xterm.css', 'try/try.css'], js=[], wide=False,
                 module_js=['try/playground.js'])

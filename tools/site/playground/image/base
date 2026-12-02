@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The playground base image (#1990): Debian 13 arm64, GCC 16, vim, emacs, tmux; no ycxx.
+# The playground base image (#1990): Debian 13 arm64, GCC 16, vim, emacs, tmux, mc; no ycxx.
 #
 #   base tag              the image's tag: a hash of its definition (the files below and the
 #                         unkernel commit of tools/site/playground/playground.toml)

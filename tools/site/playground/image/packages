@@ -13,7 +13,8 @@ make
 vim
 emacs-nox
 
-# The terminal tools the guide uses.
+# The terminal tools the guide uses, and Midnight Commander for looking around.
 tmux
+mc
 less
 sudo

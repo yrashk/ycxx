@@ -4,8 +4,10 @@
 // pty ({cols, rows} → {output, write, resize, close, ended, pts}); the page gives it unkernel's
 // vm.spawn (playground.js), and tests a stand-in.
 
-import { Terminal } from '../vendor/xterm/xterm.mjs';
-import { FitAddon } from '../vendor/xterm/addon-fit.mjs';
+// The terminal engine is the page's choice (playground.js): Ghostty's emulator compiled to
+// WebAssembly (ghostty-web), or xterm.js. Both offer xterm.js's API; `engine` is {Terminal, FitAddon,
+// handlerBlocks, wantsText, wholeCells}: whether a custom key handler's true means "block this key",
+// whether the terminal should be written text rather than bytes, and whether its cells are whole pixels.
 
 export const MODES = [
   { id: 'float', name: 'Floating', key: 'f' },
@@ -85,7 +87,8 @@ function describeEnd(end) {
 export class WindowManager {
   // `root`: an empty element the playground fills. `spawn({cols, rows})`: a pty. `storageKey`: where
   // the layout is remembered (localStorage, best effort).
-  constructor(root, { spawn, storageKey = 'ycxx-playground-layout', fontSize = 13 } = {}) {
+  constructor(root, { spawn, engine, storageKey = 'ycxx-playground-layout', fontSize = 13 } = {}) {
+    this.engine = engine;
     this.root = root;
     this.spawn = spawn;
     this.storageKey = storageKey;
@@ -253,22 +256,26 @@ export class WindowManager {
     this.windows.push(w);
     if (detached && vgeom && !this.narrow) { w.detached = true; w.vgeom = { ...vgeom }; this.layer.append(w.el); }
     else { w.detached = false; this.desk.append(w.el); }
-    w.term = new Terminal({
-      fontFamily: getComputedStyle(this.root).getPropertyValue('--t-font').trim() || 'monospace',
-      fontSize: this.fontSize, lineHeight: 1.15, cursorBlink: true, cursorStyle: 'bar', allowProposedApi: false,
+    const fontFamily = getComputedStyle(this.root).getPropertyValue('--t-font').trim() || 'monospace';
+    w.term = new this.engine.Terminal({
+      fontFamily, fontSize: this.cellFontSize(fontFamily), lineHeight: 1.15, cursorBlink: true, cursorStyle: 'block', allowProposedApi: false,
       scrollback: 5000, theme: theme(this.root), macOptionIsMeta: true, rightClickSelectsWord: true,
     });
-    w.fit = new FitAddon();
+    w.fit = new this.engine.FitAddon();
     w.term.loadAddon(w.fit);
     w.term.open(w.body);
     w.term.onTitleChange((t) => this.retitle(w, t));
     w.term.onData((d) => this.input(w, d));
-    w.term.onBinary((d) => w.pty && !w.ended && w.pty.write(Uint8Array.from(d, (c) => c.charCodeAt(0))));
+    w.term.onBinary?.((d) => w.pty && !w.ended && w.pty.write(Uint8Array.from(d, (c) => c.charCodeAt(0))));
     w.term.onResize(({ cols, rows }) => {
       if (w.pty && !w.ended) w.pty.resize(cols, rows);
       this.showSize(w);
     });
-    w.term.attachCustomKeyEventHandler((e) => this.termKey(w, e));
+    // xterm.js processes a key when the handler returns true; ghostty-web blocks it then.
+    w.term.attachCustomKeyEventHandler((e) => {
+      const process = this.termKey(w, e);
+      return this.engine.handlerBlocks ? !process : process;
+    });
     let pending = 0;
     w.observer = new ResizeObserver(() => {
       cancelAnimationFrame(pending);
@@ -307,13 +314,16 @@ export class WindowManager {
     if (w.pty.cols !== w.term.cols || w.pty.rows !== w.term.rows) w.pty.resize(w.term.cols, w.term.rows);
     const pty = w.pty;
     const reader = pty.output.getReader();
+    const text = this.engine.wantsText ? new TextDecoder() : null;
     (async () => {
       try {
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
-          // Read on only once xterm.js has taken the chunk in: the guest program waits meanwhile.
-          await new Promise((resolve) => w.term.write(value, resolve));
+          // ghostty-web sees title sequences (OSC 0 and 2) only in text, so it gets the bytes decoded.
+          const chunk = text ? text.decode(value, { stream: true }) : value;
+          // Read on only once the terminal has taken the chunk in: the guest program waits meanwhile.
+          await new Promise((resolve) => w.term.write(chunk, resolve));
         }
       } catch { /* the session failed; `ended` says how */ }
     })();
@@ -366,7 +376,8 @@ export class WindowManager {
       return;
     }
     // Cursor keys follow the terminal's mode: vim and less switch to application cursor keys.
-    const app = w.term.modes.applicationCursorKeysMode;
+    // DECCKM (mode 1): xterm.js reports it in `modes`, ghostty-web through getMode().
+    const app = w.term.modes ? w.term.modes.applicationCursorKeysMode : !!w.term.getMode?.(1);
     const csi = (c) => (app ? '\x1bO' : '\x1b[') + c;
     const seq = {
       esc: '\x1b', tab: '\t', left: csi('D'), right: csi('C'), up: csi('A'), down: csi('B'),
@@ -436,7 +447,7 @@ export class WindowManager {
     }
     w.z = ++this.z;
     w.el.style.zIndex = w.z;
-    if (keyboard && document.activeElement !== w.term.textarea) w.term.focus();
+    if (keyboard && (!w.term.textarea || document.activeElement !== w.term.textarea)) w.term.focus();
   }
 
   minimise(w) {
@@ -497,7 +508,7 @@ export class WindowManager {
 
   setFont(size) {
     this.fontSize = clamp(size, 9, 24);
-    for (const w of this.windows) w.term.options.fontSize = this.fontSize;
+    for (const w of this.windows) w.term.options.fontSize = this.cellFontSize(w.term.options.fontFamily);
     this.fontLabel.textContent = `${this.fontSize}px`;
     for (const w of this.windows) this.fit(w);
     this.save();
@@ -851,6 +862,17 @@ export class WindowManager {
   }
 
   // xterm.js sees every key the window manager does not take.
+  // ghostty-web rounds its cell width up to a whole pixel: 13px Martian Mono (9.1px) would get 10px
+  // cells, a tenth wider than the text. It gets the size, a little under this.fontSize, whose glyphs
+  // are a whole pixel wide; xterm.js uses fractional cells and keeps this.fontSize.
+  cellFontSize(family) {
+    if (!this.engine.wholeCells) return this.fontSize;
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.font = `${this.fontSize}px ${family}`;
+    const advance = ctx.measureText('M').width;
+    return advance > 1 ? Math.floor(advance) * this.fontSize / advance : this.fontSize;
+  }
+
   termKey(w, e) {
     if (e.type !== 'keydown') return true;
     if (this.isPrefix(e) || this.armed) return false;

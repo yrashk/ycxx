@@ -105,10 +105,11 @@ commands = [
 
 [[group.step]]
 title = "Your own tools"
-text = "vim and emacs come with C and C++ highlighting; tmux splits one terminal into panes. Files you change stay in this browser until you reset the machine."
+text = "vim and emacs come with C and C++ highlighting; tmux splits one terminal into panes; Midnight Commander (`mc`) browses the files. Files you change stay in this browser until you reset the machine."
 commands = [
   { cmd = "emacs -nw ~/samples/concepts.cpp", needs = "image" },
   { cmd = "tmux", needs = "image" },
+  { cmd = "mc ~/samples", needs = "image" },
 ]
 
 [[group]]

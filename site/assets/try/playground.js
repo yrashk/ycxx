@@ -3,6 +3,7 @@
 //   data-unkernel  the SDK's browser entry (web.mjs, with unkernel.wasm beside it)
 //   data-distro    the root image (an erofs image unkernel reads lazily by range requests)
 //   data-memory    guest memory in MiB (default 1024)
+//   data-kernel-bytes  unkernel.wasm's size, for the download's progress (Pages serves it gzipped)
 // Copy buttons ([data-copy]) copy a command; run buttons ([data-run]) type it into the focused terminal.
 
 import { WindowManager } from './wm.js';
@@ -16,12 +17,44 @@ const say = (html, state) => {
 };
 const bar = (fraction) => overlay && overlay.style.setProperty('--p', String(Math.max(0, Math.min(1, fraction))));
 
-let vmReady;
+let vmReady, bootMarks = null;
 const vm = new Promise((resolve, reject) => { vmReady = { resolve, reject }; });
 vm.catch(() => {});
 
+// The terminals: Ghostty's emulator (ghostty-web, WebAssembly) by default, xterm.js with ?term=xterm
+// or where Ghostty's module does not start.
+async function engine() {
+  // A canvas does not make the browser load a web font, and Ghostty measures its cells once, when a
+  // terminal opens: load the terminal font (regular and bold) first, or wait no longer than 3 s.
+  const font = getComputedStyle(root.querySelector('.pg-root')).getPropertyValue('--t-font').trim();
+  if (font && document.fonts) {
+    await Promise.race([
+      Promise.all([document.fonts.load(`13px ${font}`), document.fonts.load(`bold 13px ${font}`)]).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
+  }
+  if (new URLSearchParams(location.search).get('term') !== 'xterm') {
+    try {
+      const g = await import('../vendor/ghostty/ghostty-web.js');
+      await g.init();
+      root.dataset.term = 'ghostty';
+      return { Terminal: g.Terminal, FitAddon: g.FitAddon, handlerBlocks: true, wantsText: true, wholeCells: true };
+    } catch (err) {
+      console.warn('ghostty-web did not start; using xterm.js', err);
+    }
+  }
+  const [x, f] = await Promise.all([import('../vendor/xterm/xterm.mjs'), import('../vendor/xterm/addon-fit.mjs')]);
+  root.dataset.term = 'xterm';
+  return { Terminal: x.Terminal, FitAddon: f.FitAddon };
+}
+
 const wm = new WindowManager(root.querySelector('.pg-root'), {
-  spawn: async ({ cols, rows }) => (await vm).spawn(undefined, undefined, { cols, rows, env: { YCXX_PLAYGROUND: '1' } }),
+  engine: await engine(),
+  spawn: async ({ cols, rows }) => {
+    const pty = await (await vm).spawn(undefined, undefined, { cols, rows, env: { YCXX_PLAYGROUND: '1' } });
+    if (bootMarks && !bootMarks.shell) { bootMarks.shell = performance.now(); timing(bootMarks); }
+    return pty;
+  },
 });
 window.playground = wm;
 
@@ -34,6 +67,13 @@ async function boot() {
     throw new Error('unsupported');
   }
   const t0 = performance.now();
+  // Where the start-up's time goes, shown under the machine once it runs: the kernel's download
+  // (from the browser's cache after the first visit), turning its WebAssembly into machine code,
+  // and starting the machine. compileStreaming does the first two at once, so `compile` arrives
+  // before the download's progress: the stage the page names follows the download.
+  const marks = bootMarks = { start: t0 };
+  const kernelBytes = Number(root.dataset.kernelBytes) || 0;
+  const mb = (n) => (n / 1048576).toFixed(1);
   say('Downloading the kernel…', 'boot');
   const options = (distro) => ({
     distro,
@@ -41,9 +81,14 @@ async function boot() {
     disks: [{ kind: 'data', template: 'bundled' }],
     memoryMiB: Number(root.dataset.memory) || 1024,
     onProgress: (p) => {
-      if (p.stage === 'download' && p.total) { bar(0.7 * p.loaded / p.total); say(`Downloading the kernel… ${(p.loaded / 1048576).toFixed(1)} of ${(p.total / 1048576).toFixed(1)} MB`); }
-      else if (p.stage === 'compile' || p.stage === 'compiled') { bar(0.75); say('Compiling the kernel…'); }
-      else if (p.stage === 'instantiate' || p.stage === 'memory') { bar(0.85); say('Starting…'); }
+      if (p.stage === 'download' && p.what === 'kernel') {
+        const total = p.total || kernelBytes;
+        if (p.done) { marks.downloaded ??= performance.now(); bar(0.7); say('Preparing the kernel…'); }
+        else if (total) { bar(0.7 * Math.min(1, p.loaded / total)); say(`Downloading the kernel… ${mb(p.loaded)} of ${mb(total)} MB`); }
+        else say(`Downloading the kernel… ${mb(p.loaded)} MB`);
+      }
+      else if (p.stage === 'compiled') { marks.compiled ??= performance.now(); bar(0.8); say('Starting the machine…'); }
+      else if (p.stage === 'instantiate' || p.stage === 'memory') { bar(0.85); say('Starting the machine…'); }
       else if (p.stage === 'start') { bar(0.95); say('Booting Linux…'); }
     },
   });
@@ -60,12 +105,30 @@ async function boot() {
     distro.searchParams.set('fresh', String(Date.now()));
     instance = await sdk.createKernel(options(distro.href));
   }
-  root.dataset.bootMs = String(Math.round(performance.now() - t0));
+  marks.ready = performance.now();
+  root.dataset.bootMs = String(Math.round(marks.ready - t0));
+  timing(marks);
   bar(1);
   overlay?.classList.add('pg-gone');
   vmReady.resolve(instance);
   instance.exited?.then?.((e) => say(`The machine stopped (${e && e.reason || 'exit'}). Reload the page to start it again.`, 'error'));
   return instance;
+}
+
+// The start-up's stages under the machine, e.g. "Started in 2.1 s: kernel download 1.4 s,
+// preparing 0.3 s, machine 0.2 s, first shell 0.2 s".
+function timing(m) {
+  const el = document.getElementById('pg-timing');
+  if (!el) return;
+  const s = (a, b) => `${((b - a) / 1000).toFixed(1)} s`;
+  const parts = [];
+  if (m.downloaded) parts.push(`kernel download ${s(m.start, m.downloaded)}`);
+  if (m.downloaded && m.compiled) parts.push(`preparing ${s(m.downloaded, m.compiled)}`);
+  if (m.compiled) parts.push(`machine ${s(m.compiled, m.ready)}`);
+  if (m.shell) parts.push(`first shell ${s(m.ready, m.shell)}`);
+  const end = m.shell || m.ready;
+  el.textContent = `Started in ${s(m.start, end)}${parts.length ? `: ${parts.join(', ')}` : ''}.`;
+  el.hidden = false;
 }
 
 boot().catch((err) => {

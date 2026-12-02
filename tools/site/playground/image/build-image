@@ -15,7 +15,7 @@
 #     what an unkernel Debian has (kw-init, the user, sudo, apt's lists and cache, the boot-ordered
 #     erofs layout with its header) and boots the image to make apt's cache;
 #  3. the image booted once more, the way the page boots it, to check it: as the user, ycxx and
-#     g++ on a sample, ycxx with the policy headers, the editors (check-editors), tmux, sudo.
+#     g++ on a sample, ycxx with the policy headers, the editors (check-editors), tmux, mc, sudo.
 #
 # Needs: node 24 or later, zig 0.16 (ZIG, else on PATH; unkernel builds its pinned mkfs.erofs
 # with it), python3, curl, git, xz, zstd, gzip. No root, no docker, any host architecture.
@@ -115,6 +115,7 @@ test -f calendar/build.ycxx
 g++ -std=c++26 hello.cpp -o /tmp/hello-gcc
 /tmp/hello-gcc
 tmux -V
+mc --version | head -1
 sudo -n true
 echo \"sudo: ok\"
 /tmp/check-editors
