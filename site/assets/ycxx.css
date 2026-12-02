@@ -64,16 +64,30 @@ ul.plain{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;g
 .ig .tip .lb{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
 .ig .tip .lb span{font:10.5px var(--mono);border:1px solid var(--rule);border-radius:999px;padding:2px 7px;color:var(--muted)}
 .ig .tip .note{margin:6px 0 0;font-size:12px}
-.ig .tip.pinned{pointer-events:auto;max-height:min(60%,420px);overflow:auto;padding-right:36px}
+.ig .tip.pinned{pointer-events:auto;max-width:760px;max-height:min(64%,460px);overflow:auto;padding-right:36px}
 .ig .tip .x{position:absolute;top:6px;right:8px;width:26px;height:26px;border:1px solid var(--rule);border-radius:6px;background:var(--bg);color:var(--muted);cursor:pointer;font-size:16px;line-height:1}
 .ig .tip .rels{margin-top:10px;display:flex;flex-direction:column;gap:10px}
 .ig .tip .rel .h{display:block;font:600 10px/1 var(--mono);text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:4px}
 .ig .tip .rel .h em{font-style:normal;color:var(--faint)}
-.ig .tip .rel ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}
-.ig .tip .rel li{font-size:13px;line-height:1.4}
-.ig .tip .rel li a{font:600 11.5px var(--mono)}
-.ig .tip .rel .st{font:10px var(--mono);color:var(--faint)}
-.ig .tip .go{border:0;background:none;color:var(--accent);cursor:pointer;font-size:13px;padding:0 2px}
+.ig .tip .rel ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;border-top:1px solid var(--rule)}
+.ig .tip .rel li{display:grid;grid-template-columns:22px 74px 74px minmax(0,1fr) auto;align-items:center;gap:0 8px;
+  min-height:28px;padding:2px 4px 2px 0;border-bottom:1px solid var(--rule);font-size:13px;line-height:1.3}
+.ig .tip .rel li:hover{background:color-mix(in srgb,var(--accent) 6%,transparent)}
+.ig .tip .rel .num{font:600 11.5px/1 var(--mono);white-space:nowrap;font-variant-numeric:tabular-nums}
+.ig .tip .rel .num i{font-style:normal;font-weight:500;font-size:9.5px;letter-spacing:.04em;color:var(--muted);margin-right:4px}
+.ig .tip .rel .st{justify-self:start;padding:2px 7px;border-radius:999px;font:500 10px/1.2 var(--mono);white-space:nowrap;
+  color:var(--muted);background:color-mix(in srgb,var(--fg) 7%,transparent)}
+.ig .tip .rel .st.open{color:var(--done);background:color-mix(in srgb,var(--done) 12%,transparent)}
+.ig .tip .rel .st.claimed{color:var(--partial);background:color-mix(in srgb,var(--partial) 14%,transparent)}
+.ig .tip .rel .st.needs-decision,.ig .tip .rel .st.blocked{color:var(--missing);background:color-mix(in srgb,var(--missing) 12%,transparent)}
+.ig .tip .rel .st.merged{color:#8957e5;background:color-mix(in srgb,#8957e5 13%,transparent)}
+.ig .tip .rel .st.pr-open{color:var(--ok);background:color-mix(in srgb,var(--ok) 13%,transparent)}
+.ig .tip .rel .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ig .tip .rel .sz{font:11px/1 var(--mono);color:var(--faint);white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.ig .tip .rel .sz b{font-weight:500;color:var(--ok)}
+.ig .tip .rel .sz s{text-decoration:none;color:var(--missing)}
+.ig .tip .go{display:grid;place-items:center;width:22px;height:22px;border:0;border-radius:6px;background:none;color:var(--accent);cursor:pointer;font-size:14px;padding:0}
+.ig .tip .go:hover{background:color-mix(in srgb,var(--accent) 14%,transparent)}
 .ig .hint{position:absolute;top:10px;right:12px;font:10.5px var(--mono);color:var(--faint);background:var(--bg);padding:3px 6px;border-radius:4px}
 .ig .zoom{position:absolute;top:10px;left:12px;display:flex;gap:4px}
 .ig .zoom button{font:600 13px/1 var(--mono);width:28px;height:28px;border:1px solid var(--rule);border-radius:6px;background:var(--bg);color:var(--fg);cursor:pointer}

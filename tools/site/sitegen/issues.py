@@ -49,26 +49,48 @@ PR_SIZES = '''query($owner: String!, $name: String!, $after: String) {
 }'''
 
 
-def pr_sizes(repo, cached=None):
-    """{number: [additions, deletions, changed files]} for every PR of `repo`, from GraphQL; on
-    failure, `cached` (an earlier build's sizes), so a build never fails for want of them."""
+def pr_sizes(repo, cached=None, rest_limit=200):
+    """{number: [additions, deletions, changed files]} for every PR of `repo`. GraphQL gives 100 a
+    call; where it fails, `cached` (an earlier build's sizes) is kept and the PRs it lacks are
+    asked one by one over REST, newest first and at most `rest_limit` a build, so a token's hourly
+    limit is never reached and the cache fills over a few builds. A merged or closed PR's size
+    does not change, so a cached one is kept."""
     owner, name = repo.split('/')
     sizes, after = {}, None
     try:
         while True:
-            cmd = ['gh', 'api', 'graphql', '-f', f'query={PR_SIZES}', '-f', f'owner={owner}', '-f', f'name={name}']
+            cmd = ['gh', 'api', 'graphql', '-f', f'query={PR_SIZES}', '-F', f'owner={owner}', '-F', f'name={name}']
             if after:
-                cmd += ['-f', f'after={after}']
-            page = json.loads(subprocess.run(cmd, check=True, capture_output=True, text=True).stdout)
+                cmd += ['-F', f'after={after}']
+            p = subprocess.run(cmd, capture_output=True, text=True)
+            if p.returncode != 0:
+                raise RuntimeError((p.stderr or p.stdout).strip()[:500])
+            page = json.loads(p.stdout)
+            if page.get('errors'):
+                raise RuntimeError(json.dumps(page['errors'])[:500])
             prs = page['data']['repository']['pullRequests']
             for n in prs['nodes']:
                 sizes[str(n['number'])] = [n['additions'], n['deletions'], n['changedFiles']]
             if not prs['pageInfo']['hasNextPage']:
                 return sizes
             after = prs['pageInfo']['endCursor']
-    except (subprocess.CalledProcessError, KeyError, TypeError, json.JSONDecodeError) as e:
-        print(f'site: no PR sizes from GraphQL ({type(e).__name__}); using {len(cached or {})} cached', file=sys.stderr)
-        return dict(cached or {})
+    except (RuntimeError, KeyError, TypeError, json.JSONDecodeError) as e:
+        print(f'site: no PR sizes from GraphQL: {e}', file=sys.stderr)
+    return None
+
+
+def fill_pr_sizes(repo, numbers, cached, rest_limit=200):
+    """The sizes of the PRs `numbers` that `cached` lacks, over REST, newest first, at most
+    `rest_limit` of them; returns the cache with them added."""
+    sizes = dict(cached or {})
+    missing = sorted((n for n in numbers if str(n) not in sizes), reverse=True)[:rest_limit]
+    for n in missing:
+        p = subprocess.run(['gh', 'api', f'repos/{repo}/pulls/{n}', '--jq', '[.additions, .deletions, .changed_files]'],
+                           capture_output=True, text=True)
+        if p.returncode == 0:
+            sizes[str(n)] = json.loads(p.stdout)
+    print(f'site: PR sizes over REST: {len(missing)} fetched, {len(sizes)} known', file=sys.stderr)
+    return sizes
 
 
 def fetch(repo, cached_sizes=None):
@@ -90,7 +112,8 @@ def fetch(repo, cached_sizes=None):
                    'merged_at': (i.get('pull_request') or {}).get('merged_at')} for i in items],
         'comments': [{'issue': int(c['issue_url'].rsplit('/', 1)[1]), 'body': c.get('body') or ''} for c in comments],
         'subs': {str(k): v for k, v in subs.items()},
-        'pr_sizes': pr_sizes(repo, cached_sizes),
+        'pr_sizes': (pr_sizes(repo) or
+                     fill_pr_sizes(repo, [i['number'] for i in items if 'pull_request' in i], cached_sizes)),
     }
 
 

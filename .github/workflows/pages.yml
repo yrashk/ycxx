@@ -66,6 +66,15 @@ jobs:
       - name: Playground image definition (tools/site/playground/image/base check)
         run: tools/site/playground/image/base check
 
+      # The issue graph's PR sizes, kept between builds: a merged PR's size does not change, and
+      # where GraphQL is unavailable the build asks REST for at most 200 missing ones a run.
+      - if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: build/site-data/pr-sizes.json
+          key: site-pr-sizes-${{ github.run_id }}
+          restore-keys: site-pr-sizes-
+
       - name: Build the site (tools/site/build)
         env:
           GH_TOKEN: ${{ github.token }}
