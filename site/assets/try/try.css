@@ -312,6 +312,18 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
 .step-nav{display:flex; flex-wrap:wrap; gap:8px; margin:14px 0 4px}
 .step-nav a{padding:5px 11px; border:1px solid var(--rule); border-radius:999px; font:500 13px/1.3 var(--sans); color:var(--muted); text-decoration:none; background:var(--bg)}
 .step-nav a:hover{color:var(--accent); border-color:color-mix(in srgb,var(--accent) 45%,var(--rule))}
+.step-count{display:inline-grid; place-items:center; min-width:19px; height:19px; margin-left:7px; padding:0 5px; border-radius:999px;
+  background:color-mix(in srgb,var(--fg) 8%,transparent); color:var(--muted); font:600 11px/1 var(--mono)}
+/* As tabs (playground.js marks the section): one group at a time, its tab filled. */
+.steps-tabbed .step-nav{position:sticky; top:var(--sticky-top,0px); z-index:3; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none;
+  margin:14px -4px 0; padding:8px 4px; background:var(--bg)}
+.steps-tabbed .step-nav::-webkit-scrollbar{display:none}
+.steps-tabbed .step-nav a{flex:none; padding:7px 14px; font-size:14px}
+.steps-tabbed .step-nav a[aria-selected="true"]{background:var(--accent); border-color:var(--accent); color:var(--on-accent)}
+.steps-tabbed .step-nav a[aria-selected="true"] .step-count{background:color-mix(in srgb,var(--on-accent) 22%,transparent); color:var(--on-accent)}
+.steps-tabbed .step-group{margin-top:12px}
+.steps-tabbed .step-group[hidden]{display:none}
+.steps-tabbed .step-group > h3{display:none}
 .step-group{margin-top:26px; scroll-margin-top:72px}
 .step-group > h3{margin:0 0 4px; font:600 19px/1.3 var(--display)}
 .step-group > p{margin:0; color:var(--muted); font-size:15px; line-height:1.55; max-width:72ch}

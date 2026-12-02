@@ -174,6 +174,48 @@ boot().catch((err) => {
 });
 wm.start(1);
 
+// The steps as tabs: one group at a time. A link to #steps-<group> opens its tab, the arrow keys
+// move between tabs, and the last tab is remembered. Without this script every group shows.
+(function stepTabs() {
+  const section = document.getElementById('steps');
+  const tabs = [...(section?.querySelectorAll('.step-nav [role="tab"]') || [])];
+  if (!tabs.length) return;
+  const panel = (tab) => document.getElementById(tab.getAttribute('aria-controls'));
+  const select = (tab, { focus = false, remember = true } = {}) => {
+    for (const t of tabs) {
+      const on = t === tab;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      panel(t).hidden = !on;
+    }
+    if (focus) tab.focus();
+    tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (remember) try { localStorage.setItem('ycxx-playground-steps', tab.id); } catch { /* optional */ }
+  };
+  const fromHash = () => tabs.find((t) => `#${t.getAttribute('aria-controls')}` === location.hash);
+  let saved = null;
+  try { saved = document.getElementById(localStorage.getItem('ycxx-playground-steps') || ''); } catch { /* optional */ }
+  section.classList.add('steps-tabbed');
+  // On phones the site's bar stays at the top; the tabs stick under it.
+  const bar = document.querySelector('.mobile-bar');
+  const sticky = () => document.documentElement.style.setProperty('--sticky-top', `${bar && bar.offsetHeight ? bar.offsetHeight : 0}px`);
+  sticky();
+  window.addEventListener('resize', sticky);
+  select(fromHash() || (tabs.includes(saved) ? saved : tabs[0]), { remember: false });
+  for (const t of tabs) {
+    t.addEventListener('click', (e) => { e.preventDefault(); select(t); history.replaceState(null, '', t.getAttribute('href')); });
+    t.addEventListener('keydown', (e) => {
+      const i = tabs.indexOf(t), step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const next = tabs[(i + step + tabs.length) % tabs.length];
+      select(next, { focus: true });
+      history.replaceState(null, '', next.getAttribute('href'));
+    });
+  }
+  window.addEventListener('hashchange', () => { const t = fromHash(); if (t) { select(t); section.scrollIntoView({ block: 'start' }); } });
+})();
+
 // Reset: forget the saved disk (unkernel keeps it in IndexedDB databases named kwdisk:…) and the
 // window layout, then start again.
 document.getElementById('pg-reset')?.addEventListener('click', async () => {
