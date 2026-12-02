@@ -837,6 +837,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     scope component the splitter drops can cause such a collision.
   - Learned on #1892.
 
+- **A new `ir::Flag` past the width of `ir::Flags` was dropped without a word.** On #1911 the
+  17th flag, `bit_cast_padding`, was bit 16 of a 16-bit `Flags`: `bit()` returned 0, IR
+  generation set it, and the interpreter never saw it. Tracing the store from irgen to the
+  interpreter took half an hour.
+  - Do: `ir::Flags` is now 32 bits with a `static_assert` that every `Flag` fits. When a flag
+    seems to vanish between IR generation and evaluation, print `node.flags` at both ends first.
+
 ## Evidence and tests
 
 - **When a test is many times slower on one OS, profile one process launch before tuning

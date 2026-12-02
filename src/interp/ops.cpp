@@ -577,10 +577,19 @@ struct Ops {
       return fl;
     const auto kind = m.shape(t).kind;
     if (pl.ncells != 1 || kind == M::Kind::array || kind == M::Kind::other) return m.unsupported(n);
+    // [bit.cast]/2: a source bit that only the result's padding receives need not have a value.
+    // GCC reads every byte of the source.
+    if (has(f, n, ir::Flag::bit_cast_padding) && padding_rule(m) && m.cells_[pl.cell0].fill != M::Fill::value &&
+        m.cells_[pl.cell0].fill != M::Fill::constant)
+      return m.set(f, n, Value::integer(0));
     Value value;
     if (Flow fl = m.read_cell(t, pl.cell0, value); fl != Flow::next) return fl;
     return m.set(f, n, value);
   }
+
+  // Whether constant evaluation applies [bit.cast]/2 to the padding of an x87 representation. GCC
+  // treats those 6 bytes as zeros (docs/compatibility.toml, `bit-cast-x87-padding`).
+  static bool padding_rule(M& m) { return constant(m) && m.config_.compatibility != ast::Compatibility::gcc; }
 
   static Flow store(M& m, Frame& f, N n) {
     QualType t = imm_type(f, n);
@@ -598,6 +607,13 @@ struct Ops {
         (!m.objects_[pl.obj].orders_subobject_initialization() || !m.pending_subobject(pl)))
       return m.unsupported(n);
     M::Cell& c = m.cells_[pl.cell0];
+    // [bit.cast]/2: a result bit from the source's padding is indeterminate. That leaves an
+    // `unsigned char` indeterminate and any other object undefined.
+    if (has(f, n, ir::Flag::bit_cast_padding) && padding_rule(m)) {
+      if (m.shape(t).integer_type != ast::Builtin::unsigned_char) return m.fail(Reason::bit_cast_indeterminate);
+      c.fill = M::Fill::indeterminate;
+      return Flow::next;
+    }
     c.fill = M::Fill::value;
     c.v = v;
     return Flow::next;

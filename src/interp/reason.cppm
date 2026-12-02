@@ -31,6 +31,7 @@ enum class Reason : std::uint8_t {
   // Objects ([basic.life], [basic.indet], [basic.lval], [dcl.type.cv]).
   read_indeterminate [[=says{"read of an object with an indeterminate value"}]],
   read_erroneous [[=says{"read of an object with an erroneous value"}]],
+  bit_cast_indeterminate [[=says{"'__builtin_bit_cast' gives an indeterminate bit to an object of type other than 'unsigned char' or 'std::byte'"}]],
   outside_lifetime [[=says{"access to an object outside its lifetime"}]],
   storage_ended [[=says{"access to an object whose storage has ended"}]],
   null_access [[=says{"access through a null pointer"}]],
