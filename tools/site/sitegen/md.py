@@ -13,6 +13,7 @@ from markdown_it import MarkdownIt
 from .highlight import fence
 from .layout import REPO_URL, SITE_URL
 
+ISSUE = re.compile(r'(?<![\w&/#])#(\d{1,5})\b')
 ABSOLUTE = re.compile(r'^(?:[a-z][a-z0-9+.-]*:|//|#)', re.I)
 
 
@@ -91,13 +92,22 @@ class Renderer:
                     t.attrSet('id', slug(text_, seen))
             if t.type == 'html_block':
                 t.content = _rewrite_html_attrs(t.content, media)
+            depth = 0
             for c in t.children or []:
                 if c.type == 'link_open':
                     c.attrSet('href', fix(c.attrGet('href') or ''))
+                    depth += 1
+                elif c.type == 'link_close':
+                    depth -= 1
                 elif c.type == 'image':
                     c.attrSet('src', media(c.attrGet('src') or ''))
                 elif c.type == 'html_inline':
                     c.content = _rewrite_html_attrs(c.content, media)
+                elif c.type == 'text' and depth == 0 and ISSUE.search(c.content):
+                    # A bare issue reference ("#123", "(#45, #67)") links to the issue.
+                    c.type = 'html_inline'
+                    c.content = ISSUE.sub(lambda m: f'<a href="{REPO_URL}/issues/{m.group(1)}">#{m.group(1)}</a>',
+                                          escape(c.content))
         return self.md.renderer.render(tokens, self.md.options, {})
 
     def media(self, href, source, root):
@@ -146,8 +156,14 @@ def first_paragraph(text):
     return text.strip().split('\n\n', 1)[0]
 
 
-def inline(text):
-    """`code` spans and **bold** in a short text from TOML or a title, escaped."""
+def inline(text, issues=True):
+    """`code` spans, **bold** and bare issue references (#123) in a short text from TOML or a
+    title, escaped. issues=False where the text sits inside a link already."""
     s = escape(text)
-    s = re.sub(r'`([^`]+)`', r'<code>\1</code>', s)
-    return re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', s)
+    parts = re.split(r'(`[^`]+`)', s)
+    for i, part in enumerate(parts):
+        if part.startswith('`') and part.endswith('`') and len(part) > 1:
+            parts[i] = f'<code>{part[1:-1]}</code>'
+        elif issues:
+            parts[i] = ISSUE.sub(lambda m: f'<a href="{REPO_URL}/issues/{m.group(1)}">#{m.group(1)}</a>', part)
+    return re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', ''.join(parts))

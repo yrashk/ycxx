@@ -125,7 +125,7 @@ def draft_page(fm):
 
         def walk(c):
             a, b = tot[c['clause']]
-            owners = ', '.join(f'<a href="../features/{f}/">{inline(feat_names[f])}</a>' for f in c['features'] if f in feat_names)
+            owners = ', '.join(f'<a href="../features/{f}/">{inline(feat_names[f], False)}</a>' for f in c['features'] if f in feat_names)
             bar = f'<div class="bar"><i style="width:{100 * a / b:.0f}%"></i></div>' if b else ''
             rows.append(f'<tr class="l{c["level"]}" id="c-{escape(c["clause"])}"><td><a href="{DRAFT_URL}{escape(c["clause"])}">[{escape(c["clause"])}]</a></td>'
                         f'<td>{escape(c["title"])}</td><td class="num">{f"{a}/{b}" if b else "—"}</td><td class="r">{bar}</td><td>{owners}</td></tr>')

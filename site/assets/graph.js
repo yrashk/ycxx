@@ -40,6 +40,15 @@
     links.forEach(l => { l.source.deg++; l.target.deg++; });
     const nb = new Map(nodes.map(n => [n, new Set()]));
     links.forEach(l => { nb.get(l.source).add(l.target); nb.get(l.target).add(l.source); });
+    // Each item's links by direction and kind, for the pinned panel: [kind, outgoing?, label].
+    const REL = [['closes', true, 'Closes'], ['closes', false, 'Closed by'], ['sub', true, 'Sub-issues'], ['sub', false, 'Parent'],
+      ['mention', true, 'Mentions'], ['mention', false, 'Mentioned by']];
+    const rel = new Map(nodes.map(n => [n, REL.map(() => [])]));
+    links.forEach(l => REL.forEach(([kind, out], i) => {
+      if (l.k !== kind) return;
+      rel.get(out ? l.source : l.target)[i].push(out ? l.target : l.source);
+    }));
+    const url = n => `https://github.com/yrashk/ycxx/${n.pr ? 'pull' : 'issues'}/${n.n}`;
     const areas = [...new Set(nodes.flatMap(n => n.areas))].sort();
     $('ga').insertAdjacentHTML('beforeend', areas.map(a => `<option>${esc(a)}</option>`).join(''));
     const ms = [...new Set(nodes.map(n => n.milestone))].sort();
@@ -138,13 +147,31 @@
       return best && Math.sqrt(bd) < r(best) + 6 / k ? best : null;
     }
     function show(n) {
-      if (!n) { tip.hidden = true; return; }
+      if (!n) { tip.hidden = true; tip.classList.remove('pinned'); return; }
       tip.hidden = false;
-      tip.innerHTML = `<b>${n.pr ? 'PR ' : ''}#${n.n}</b> ${esc(n.title)}<div class="lb"><span>${esc(n.status)}</span>` +
+      const pinned = n === pin;
+      tip.classList.toggle('pinned', pinned);
+      const groups = pinned ? REL.map(([, , label], i) => {
+        const items = rel.get(n)[i].sort((a, b) => b.n - a.n);
+        return items.length ? `<div class="rel"><span class="h">${label} <em>${items.length}</em></span><ul>` + items.map(m =>
+          `<li><a href="${url(m)}" target="_blank" rel="noopener">${m.pr ? 'PR ' : ''}#${m.n}</a> <span class="st ${esc(m.status)}">${esc(m.status)}</span> ` +
+          `${esc(m.title)} <button type="button" class="go" data-n="${m.n}" aria-label="Show #${m.n} in the graph">◎</button></li>`).join('') + '</ul></div>' : '';
+      }).join('') : '';
+      tip.innerHTML = (pinned ? `<button type="button" class="x" aria-label="Unpin">×</button>` : '') +
+        `<b>${pinned ? `<a href="${url(n)}" target="_blank" rel="noopener">${n.pr ? 'PR ' : ''}#${n.n} ↗</a>` : `${n.pr ? 'PR ' : ''}#${n.n}`}</b> ${esc(n.title)}<div class="lb"><span>${esc(n.status)}</span>` +
         `<span>opened ${esc(n.created)}</span>${n.merged ? `<span>merged ${esc(n.merged)}</span>` : n.closed ? `<span>closed ${esc(n.closed)}</span>` : ''}` +
         n.labels.map(l => `<span>${esc(l)}</span>`).join('') + (n.milestone ? `<span>${esc(n.milestone)}</span>` : '') +
-        `<span>${nb.get(n).size} linked · ${n.comments} comments</span></div>`;
+        `<span>${nb.get(n).size} linked · ${n.comments} comments</span></div>` +
+        (pinned ? `<div class="rels">${groups || '<p class="note">No links.</p>'}</div>` : '<div class="note">Click to pin and list its links.</div>');
     }
+    tip.addEventListener('click', e => {
+      if (e.target.closest('.x')) { pinTo(null); return; }
+      const b = e.target.closest('button.go'); if (!b) return;
+      const m = byN.get(+b.dataset.n);
+      if (!vis.has(m)) { if (m.pr) $('g-pr').checked = true; else if (m.status === 'closed') $('g-closed').checked = true; else $('g-open').checked = true;
+        $('g-iso').checked = true; $('ga').value = ''; refilter(); pal = palette(); legend(); }
+      tx = -m.x * k; ty = -m.y * k; pinTo(m);
+    });
     function pinTo(n) { pin = n; show(pin || hover); history.replaceState(null, '', pin ? '#' + pin.n : location.pathname); draw(); }
     // pan and zoom
     let drag = null, moved = false;

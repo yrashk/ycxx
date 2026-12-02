@@ -63,6 +63,17 @@ ul.plain{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;g
 .ig .tip b{font-family:var(--mono);font-size:12px}
 .ig .tip .lb{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
 .ig .tip .lb span{font:10.5px var(--mono);border:1px solid var(--rule);border-radius:999px;padding:2px 7px;color:var(--muted)}
+.ig .tip .note{margin:6px 0 0;font-size:12px}
+.ig .tip.pinned{pointer-events:auto;max-height:min(60%,420px);overflow:auto;padding-right:36px}
+.ig .tip .x{position:absolute;top:6px;right:8px;width:26px;height:26px;border:1px solid var(--rule);border-radius:6px;background:var(--bg);color:var(--muted);cursor:pointer;font-size:16px;line-height:1}
+.ig .tip .rels{margin-top:10px;display:flex;flex-direction:column;gap:10px}
+.ig .tip .rel .h{display:block;font:600 10px/1 var(--mono);text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:4px}
+.ig .tip .rel .h em{font-style:normal;color:var(--faint)}
+.ig .tip .rel ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}
+.ig .tip .rel li{font-size:13px;line-height:1.4}
+.ig .tip .rel li a{font:600 11.5px var(--mono)}
+.ig .tip .rel .st{font:10px var(--mono);color:var(--faint)}
+.ig .tip .go{border:0;background:none;color:var(--accent);cursor:pointer;font-size:13px;padding:0 2px}
 .ig .hint{position:absolute;top:10px;right:12px;font:10.5px var(--mono);color:var(--faint);background:var(--bg);padding:3px 6px;border-radius:4px}
 .ig .zoom{position:absolute;top:10px;left:12px;display:flex;gap:4px}
 .ig .zoom button{font:600 13px/1 var(--mono);width:28px;height:28px;border:1px solid var(--rule);border-radius:6px;background:var(--bg);color:var(--fg);cursor:pointer}
