@@ -112,6 +112,28 @@ def command(c, preview):
             f'aria-label="Run in the playground">{RUN_ICON}{DONE_ICON}</button></div>')
 
 
+def samples_list(repo, cfg):
+    """The [[sample]] rows of playground.toml, with each sample's size. Every sample in the samples
+    directory needs a row, and every row a sample: the build fails otherwise."""
+    root = Path(repo) / 'tools/site/playground/samples'
+    present = {p.name for p in root.iterdir() if p.suffix == '.cpp' or (p.is_dir() and not p.name.startswith('.'))}
+    listed = {x['path'].rstrip('/') for x in cfg['sample']}
+    if present != listed:
+        raise SystemExit(f'playground.toml: samples without a [[sample]] row: {sorted(present - listed)}; '
+                         f'rows without a sample: {sorted(listed - present)}')
+    rows = []
+    for x in cfg['sample']:
+        p = root / x['path']
+        if p.is_dir():
+            files = [f for f in p.rglob('*') if f.is_file() and '.ycxx' not in f.parts]
+            size = f'{len(files)} files'
+        else:
+            size = f'{len(p.read_text().splitlines())} lines'
+        rows.append(f'<li><code>{escape(x["path"])}</code><span class="sample-size">{size}</span>'
+                    f'<span class="sample-what">{inline(x["shows"])}</span></li>')
+    return ''.join(rows)
+
+
 def try_page(repo, info):
     cfg = load(repo)
     preview = info['preview']
@@ -127,11 +149,19 @@ def try_page(repo, info):
                   f'{" on " + escape(meta["date"]) if meta.get("date") else ""}, with the samples checked against its ycxx. '
                   f'ycxx links AArch64 Linux executables once <a href="{REPO_URL}/issues/1991">#1991</a> lands; until then it '
                   'checks and traces, and GCC links.</div>')
-    steps = []
-    for i, s in enumerate(cfg['step'], 1):
-        cmds = ''.join(command(c, preview) for c in s['commands'])
-        steps.append(f'<li class="step"><div class="step-n">{i}</div><div class="step-b"><h3>{escape(s["title"])}</h3>'
-                     f'<p>{inline(s["text"])}</p>{cmds}</div></li>')
+    groups, nav, n = [], [], 0
+    for g in cfg['group']:
+        steps = []
+        for s in g['step']:
+            n += 1
+            cmds = ''.join(command(c, preview) for c in s['commands'])
+            steps.append(f'<li class="step"><div class="step-n">{n}</div><div class="step-b"><h4>{escape(s["title"])}</h4>'
+                         f'<p>{inline(s["text"])}</p>{cmds}</div></li>')
+        first = n - len(g['step']) + 1
+        nav.append(f'<a href="#steps-{escape(g["id"])}">{escape(g["title"])}</a>')
+        groups.append(f'<div class="step-group" id="steps-{escape(g["id"])}"><h3>{escape(g["title"])}</h3>'
+                      f'<p>{inline(g["text"])}</p><ol class="steps-list" start="{first}">{"".join(steps)}</ol></div>')
+    nav.append('<a href="#samples">The samples</a>')
     body = f'''<div class="label">Try it</div>
 <h1>ycxx in your browser</h1>
 <p class="lede">A Linux machine runs in this page: <a href="{UNKERNEL_SITE}">unkernel</a> boots an AArch64 Linux kernel compiled to
@@ -152,7 +182,14 @@ change are kept here for your next visit.</p>
 <section id="steps">
 <div class="sec-head"><span class="no">Steps</span><h2>Things to try</h2></div>
 <p>Each command has a copy button and a run button, which types it into the focused terminal.</p>
-<ol class="steps-list">{"".join(steps)}</ol>
+<nav class="step-nav" aria-label="Steps">{"".join(nav)}</nav>
+{"".join(groups)}
+</section>
+<section id="samples">
+<div class="sec-head"><span class="no">Samples</span><h2>What is in <code>~/samples</code></h2></div>
+<p>Each sample's first lines say what it shows and what to try. CI builds and runs them all with ycxx and with GCC 16, and checks
+what they promise: the output, the exit status, the error, or the policy that ycxx reports.</p>
+<ul class="samples-list">{samples_list(repo, cfg)}</ul>
 </section>
 <section id="using">
 <div class="sec-head"><span class="no">Use</span><h2>Using the playground</h2></div>
@@ -176,11 +213,15 @@ change are kept here for your next visit.</p>
   from <a href="{REPO_URL}/tree/main/tools/site/playground"><code>tools/site/playground</code></a>.</li>
 </ul>
 </section>'''
-    md_steps = []
-    for i, s in enumerate(cfg['step'], 1):
-        md_steps += [f'{i}. **{s["title"]}.** {s["text"]}', '']
-        md_steps += [f'   ```sh\n   {c["cmd"]}\n   ```' + (f'\n   ({NEEDS[c["needs"]][1]})' if c.get('needs') == 'aarch64' else '') for c in s['commands']]
-        md_steps.append('')
+    md_steps, n = [], 0
+    for g in cfg['group']:
+        md_steps += [f'### {g["title"]}', '', g['text'], '']
+        for s in g['step']:
+            n += 1
+            md_steps += [f'{n}. **{s["title"]}.** {s["text"]}', '']
+            md_steps += [f'   ```sh\n   {c["cmd"]}\n   ```' + (f'\n   ({NEEDS[c["needs"]][1]})' if c.get('needs') == 'aarch64' else '') for c in s['commands']]
+            md_steps.append('')
+    md_steps += ['## The samples', '', *(f'- `{x["path"]}`: {x["shows"]}' for x in cfg['sample']), '']
     md = '\n'.join(['# Try ycxx in your browser', '',
                     'https://ycxx.org/try/ boots a Linux machine in the page with unkernel (Linux compiled to WebAssembly, AArch64 emulated), '
                     'with ycxx, GCC 16, vim, emacs and tmux installed and the samples of tools/site/playground/samples in ~/samples. '
