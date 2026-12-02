@@ -39,4 +39,59 @@ inline const LinuxRuntime& linux_runtime() {
   return runtime;
 }
 
+// What a hosted AArch64 Linux executable links by default (#1991), in the same order as on
+// x86-64. ycxx's part is the directory lib/ycxx/aarch64-unknown-linux-gnu/ beside the directory of
+// `executable`, as an arm64 Linux build fills it and a staged prefix carries it: libycxx's
+// archives (`cxx`, which `-nostdlib++` omits), libgcc's, and libycxx's link options. glibc's CRT
+// objects, libc and libm are found under `sysroot` (empty: the system's own) in the multiarch
+// directories and the plain ones. An error names what is missing.
+inline std::expected<LinuxRuntime, std::string> aarch64_linux_runtime(std::string_view executable,
+                                                                    std::string_view sysroot) {
+  namespace fs = std::filesystem;
+  const fs::path own = fs::path(executable).parent_path().parent_path() / "lib/ycxx/aarch64-unknown-linux-gnu";
+  std::error_code ec;
+  if (executable.empty() || !fs::is_directory(own, ec))
+    return std::unexpected(std::format("hosted linking for 'aarch64-unknown-linux-gnu' needs libycxx's runtime for it "
+                                       "in '{}', which an arm64 Linux build of ycxx provides; use '-nostdlib' for a "
+                                       "freestanding executable", own.native()));
+  LinuxRuntime runtime;
+  runtime.interpreter = "/lib/ld-linux-aarch64.so.1";  // the loader glibc installs for AArch64
+  const fs::path root = sysroot.empty() ? fs::path("/") : fs::path(sysroot);
+  const auto find = [&](std::string_view name) -> std::expected<std::string, std::string> {
+    for (const char* dir : {"usr/lib/aarch64-linux-gnu", "lib/aarch64-linux-gnu", "usr/lib", "lib"})
+      if (const auto path = root / dir / name; fs::is_regular_file(path, ec)) return path.native();
+    return std::unexpected(std::format("hosted AArch64 Linux linking cannot find glibc's '{}' under '{}'", name,
+                                       root.native()));
+  };
+  const auto owned = [&](std::string_view name) -> std::expected<std::string, std::string> {
+    if (const auto path = own / name; fs::is_regular_file(path, ec)) return path.native();
+    return std::unexpected(std::format("libycxx's AArch64 Linux runtime has no '{}' in '{}'", name, own.native()));
+  };
+  for (std::string_view name : {"crt1.o", "crti.o"}) {
+    auto path = find(name);
+    if (!path) return std::unexpected(path.error());
+    runtime.startup.push_back(std::move(*path));
+  }
+  for (std::string_view name : {"libycxx.a", "libycxx-abi.a"}) {
+    auto path = owned(name);
+    if (!path) return std::unexpected(path.error());
+    runtime.cxx.push_back(std::move(*path));
+  }
+  for (std::string_view name : {"libm.so", "libgcc_eh.a", "libgcc.a", "libc.so"}) {
+    auto path = name.starts_with("libgcc") ? owned(name) : find(name);
+    if (!path) return std::unexpected(path.error());
+    runtime.system.push_back(std::move(*path));
+  }
+  auto finish = find("crtn.o");
+  if (!finish) return std::unexpected(finish.error());
+  runtime.finish.push_back(std::move(*finish));
+  // libycxx writes its link options for programs one per line (cmake/ycxx-link.cmake).
+  std::ifstream options(own / "link-options");
+  for (std::string line; std::getline(options, line);) {
+    if (line.starts_with("-Wl,-u,")) runtime.undefined.push_back(line.substr(7));
+    else if (line.starts_with("-Wl,--export-dynamic-symbol=")) runtime.export_dynamic.push_back(line.substr(28));
+  }
+  return runtime;
+}
+
 }  // namespace ycxx::pipeline
