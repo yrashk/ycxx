@@ -17,6 +17,22 @@ What is true of the code today. Work in progress and its owners are tracked in
   `pp::Config::resource_dir` / `target_include_dir` and manual `angle_dirs` overrides working
   (#1510). See [the embedding instructions](docs/BUILDING.md#linking-ycxx-into-a-c-application).
 
+## AArch64 Linux: host and front-end target (#1991, 2026-12-02)
+
+- `ast::aarch64_linux` (`aarch64-unknown-linux-gnu`, also `aarch64-linux-gnu`): unsigned `char`,
+  `unsigned int` `wchar_t` and `wint_t`, binary128 `long double` (16 bytes), AAPCS64's 32-byte
+  `va_list` record (`__va_list`), the Linux predefined macros and resource headers. Checked
+  against GCC's aarch64-linux-gnu predefined macros and layouts
+  (`tests/own/targets/aarch64-linux-abi.accept.cpp`).
+- It is the native default of a ycxx built on arm64 Linux. The target has no code generation
+  yet (`Target::code_generation`): `ycxx cxx` and `ycxx build` refuse object and link output for
+  it and name #1991; `-fsyntax-only`, `-E` and the driver's queries work.
+- Not yet: binary128 `long double` values (#1997), so libycxx's headers do not parse for the
+  target; the `std::__va_list` mangling AAPCS64 gives `va_list` in C++ signatures, and mangling
+  of `char` non-type template arguments, which uses Apple's signed `char` (#1998).
+- CI's `linux-arm64` job builds ycxx on `ubuntu-24.04-arm` in the `gcc:16` container and runs
+  the smoke CTests, the driver's self-test and `tests/own/targets`.
+
 ## The website: ycxx.org (#1989, 2026-12-02)
 
 - `tools/site/build` writes the site into `build/site/` from the repository: the README's
