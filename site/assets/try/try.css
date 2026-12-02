@@ -122,6 +122,9 @@
 
 .pg-body{position:relative; flex:1; min-height:0; padding:8px 4px 4px 10px; border-radius:0 0 10px 10px; background:var(--t-bg); overflow:hidden}
 .pg[data-mode="tabs"] .pg-body{border-radius:0}
+/* ghostty-web makes the terminal's element editable, for phones' keyboards; the browser's own text
+   caret then blinked at its left edge beside the terminal's cursor. */
+.pg-body, .pg-body textarea{caret-color:transparent}
 .pg-body .xterm{height:100%; font-stretch:87.5%}
 .pg-body .xterm-viewport{background:transparent !important; scrollbar-width:thin; scrollbar-color:var(--t-scroll) transparent}
 .pg-body .xterm .xterm-screen{font-stretch:87.5%}
@@ -218,6 +221,11 @@
 
 /* ---------------------------------------------------------------- the page around it */
 .pg-frame{position:relative}
+/* The frame holds the machine's final height from the first paint: the window manager builds the
+   desk only once the terminal engine and the fonts have loaded, and the page used to grow then. */
+.pg-frame{min-height:max(420px,min(76vh,820px))}
+@media (max-width:720px){ .pg-frame{min-height:max(380px,min(72vh,640px))} }
+.pg-boot-sec{margin-left:6px; font:12px/1 var(--mono); color:var(--faint)}
 .pg-boot{
   --p:0; position:absolute; left:1px; right:1px; top:1px; bottom:47px; z-index:8000; display:grid; place-items:center; padding:24px;
   border-radius:11px 11px 0 0; background:color-mix(in srgb,var(--bg) 86%,transparent); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px);
