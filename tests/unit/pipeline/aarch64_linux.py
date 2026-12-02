@@ -1,0 +1,109 @@
+"""Freestanding static AArch64 Linux executables (#1991, slice 2): build programs with
+`--target=aarch64-unknown-linux-gnu -nostdlib`, check the image, and run them, natively on an
+arm64 Linux host or under an emulator. With a GCC for the target, exchange calls with its objects
+and link both ways: ycxx links GCC's objects, and GCC links ycxx's (DECISIONS §5.4).
+
+    aarch64_linux.py YCXX SOURCES [--emulator EXE] [--peer CXX]
+"""
+
+import argparse
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+TARGET = '--target=aarch64-unknown-linux-gnu'
+# Each program's exit status when it passes; any other names the failed check.
+PROGRAMS = {'exit42': 42, 'calls': 0, 'data': 0, 'arguments': 0, 'variadic': 0, 'initializers': 0, 'floating': 0,
+            'destructors': 0}
+
+
+def run(args, cwd, env, status=0, error=None):
+    result = subprocess.run([str(a) for a in args], cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
+    if result.returncode != status or (error is not None and error not in result.stderr):
+        raise AssertionError(f'{args} exited {result.returncode}, expected {status}'
+                             f'{"" if error is None else f" with {error!r}"}\n{result.stdout}{result.stderr}')
+    return result
+
+
+def check_image(path):
+    """An ET_EXEC for EM_AARCH64 whose load segments are aligned to 64 KiB pages and do not share
+    one, so that it loads on 4, 16 and 64 KiB page kernels."""
+    data = path.read_bytes()
+    assert data[:6] == b'\x7fELF\x02\x01', f'{path}: not a little-endian ELF64 file'
+    kind, machine = struct.unpack_from('<HH', data, 16)
+    assert (kind, machine) == (2, 183), f'{path}: e_type {kind}, e_machine {machine}'
+    phoff, = struct.unpack_from('<Q', data, 32)
+    phentsize, phnum = struct.unpack_from('<HH', data, 54)
+    previous_end = 0
+    for i in range(phnum):
+        p_type, _, offset, vaddr, _, filesz, memsz, align = struct.unpack_from('<IIQQQQQQ', data, phoff + i * phentsize)
+        if p_type != 1:
+            continue
+        assert align == 0x10000 and offset % align == vaddr % align, f'{path}: segment {i} alignment'
+        assert vaddr // align > previous_end // align or previous_end == 0, f'{path}: segment {i} shares a 64 KiB page'
+        assert filesz <= memsz and offset + filesz <= len(data), f'{path}: segment {i} size'
+        previous_end = vaddr + memsz - 1
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('ycxx')
+    parser.add_argument('sources', type=Path)
+    parser.add_argument('--emulator', default='')
+    parser.add_argument('--peer', default='')
+    options = parser.parse_args()
+    emulator = [options.emulator] if options.emulator else []
+    env = {key: value for key, value in os.environ.items() if key not in ('YCXX_DAEMON', 'YCXX_ROOT')}
+    env.update(LC_ALL='C', YCXX_NO_DAEMON='1', YCXX_THREADS='2')
+
+    with tempfile.TemporaryDirectory(prefix='ycxx-aarch64-linux-') as temporary:
+        scope = Path(temporary)
+        for source in options.sources.iterdir():
+            (scope / source.name).write_bytes(source.read_bytes())
+        ycxx = [options.ycxx, 'cxx', TARGET, '-std=c++26']
+
+        def execute(program, status):
+            result = subprocess.run([*emulator, f'./{program}'], cwd=scope, env=env, capture_output=True, timeout=60)
+            assert result.returncode == status, f'{program} exited {result.returncode}, expected {status}'
+
+        for program, status in PROGRAMS.items():
+            run([*ycxx, '-nostdlib', f'{program}.cpp', '-o', program], scope, env)
+            check_image(scope / program)
+            execute(program, status)
+            # Through a relocatable ELF object, which the linker reads back.
+            run([*ycxx, '-c', f'{program}.cpp', '-o', f'{program}.o'], scope, env)
+            run([*ycxx, '-nostdlib', f'{program}.o', '-o', f'{program}-from-object'], scope, env)
+            execute(f'{program}-from-object', status)
+
+        # What this slice does not do is refused, not miscompiled.
+        run([*ycxx, 'exit42.cpp', '-o', 'hosted'], scope, env, status=1, error='hosted linking')
+        run([*ycxx, '-nostdlib', '-shared', '-fPIC', 'exit42.cpp', '-o', 'shared.so'], scope, env, status=1,
+            error="'-shared' requires")
+        run([*ycxx, '-nostdlib', '-fcheck-policies', 'exit42.cpp', '-o', 'checked'], scope, env, status=1,
+            error="'-fcheck-policies' is not supported")
+        run([*ycxx, '-nostdlib', 'refused.cpp', '-o', 'refused'], scope, env, status=1,
+            error='namespace-scope destruction is not supported on AArch64 Linux')
+
+        if not options.peer:
+            print('No GCC for aarch64-linux-gnu: the mixed-object checks are skipped', flush=True)
+            return
+        peer = [options.peer, '-std=c++20', '-fno-exceptions', '-fno-rtti', '-ffreestanding']
+        run([*ycxx, '-c', 'mixed.cpp', '-o', 'mixed.o'], scope, env)
+        for level in ('-O0', '-O2'):
+            for unwind in ('-fno-asynchronous-unwind-tables', '-fasynchronous-unwind-tables'):
+                print(f'Checking mixed objects with {options.peer} {level} {unwind}', flush=True)
+                run([*peer, level, unwind, '-c', 'peer.cpp', '-o', 'peer.o'], scope, env)
+                run([*ycxx, '-nostdlib', 'mixed.o', 'peer.o', '-o', 'mixed-ycxx'], scope, env)
+                execute('mixed-ycxx', 0)
+                run([options.peer, '-static', 'mixed.o', 'peer.o', '-o', 'mixed-gcc'], scope, env)
+                execute('mixed-gcc', 0)
+        # GCC's linker applies the relocations of ycxx's objects too.
+        for program, status in PROGRAMS.items():
+            run([options.peer, '-static', f'{program}.o', '-o', f'{program}-gcc'], scope, env)
+            execute(f'{program}-gcc', status)
+
+
+if __name__ == '__main__':
+    main()
