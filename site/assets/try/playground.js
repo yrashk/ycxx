@@ -16,6 +16,32 @@ const say = (html, state) => {
   if (state) overlay.dataset.state = state;
 };
 const bar = (fraction) => overlay && overlay.style.setProperty('--p', String(Math.max(0, Math.min(1, fraction))));
+// The boot screen's console: the last lines Linux printed, under the step the page names. Its
+// milestones name the step once the kernel runs: the kernel's start, init, the disks, the shell.
+const consoleLines = [];
+let consolePartial = '';
+const MILESTONES = [
+  [/Run \/init as init process/, 'Starting init…', 0.9],
+  [/EXT4-fs \(\w+\): mounted/, 'Mounting your saved files…', 0.92],
+  [/erofs .*mounted/, 'Mounting the image…', 0.94],
+  [/^Welcome to /, 'Starting a shell…', 0.97],
+];
+function bootConsole(bytes) {
+  if (!overlay || overlay.classList.contains('pg-gone')) return;
+  const text = consolePartial + new TextDecoder().decode(bytes).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
+  const lines = text.split('\n');
+  consolePartial = lines.pop();
+  for (const raw of lines) {
+    const line = raw.replace(/^\[\s*([0-9.]+)\]\s*/, (m, t) => `${Number(t).toFixed(2)}  `).trimEnd();
+    if (!line) continue;
+    consoleLines.push(line);
+    const hit = MILESTONES.find(([re]) => re.test(raw.replace(/^\[[^\]]*\]\s*/, '')));
+    if (hit) { say(hit[1]); bar(hit[2]); }
+  }
+  consoleLines.splice(0, Math.max(0, consoleLines.length - 6));
+  const box = overlay.querySelector('.pg-boot-log');
+  if (box) { box.textContent = consoleLines.join('\n'); box.hidden = false; }
+}
 
 let vmReady, bootMarks = null;
 const vm = new Promise((resolve, reject) => { vmReady = { resolve, reject }; });
@@ -56,7 +82,12 @@ const wm = new WindowManager(root.querySelector('.pg-root'), {
     // and brings its own 256 colours, so it reads in both themes.
     const env = { YCXX_PLAYGROUND: '1', MC_SKIN: 'modarin256-defbg' };
     const pty = await (await vm).spawn(undefined, undefined, { cols, rows, env });
-    if (bootMarks && !bootMarks.shell) { bootMarks.shell = performance.now(); timing(bootMarks); }
+    if (bootMarks && !bootMarks.shell) {
+      bootMarks.shell = performance.now();
+      timing(bootMarks);
+      bar(1);
+      overlay?.classList.add('pg-gone');
+    }
     return pty;
   },
 });
@@ -91,10 +122,12 @@ async function boot() {
         else if (total) { bar(0.7 * Math.min(1, p.loaded / total)); say(`Downloading the kernel… ${mb(p.loaded)} of ${mb(total)} MB`); }
         else say(`Downloading the kernel… ${mb(p.loaded)} MB`);
       }
-      else if (p.stage === 'compiled') { marks.compiled ??= performance.now(); bar(0.8); say('Starting the machine…'); }
-      else if (p.stage === 'instantiate' || p.stage === 'memory') { bar(0.85); say('Starting the machine…'); }
-      else if (p.stage === 'start') { bar(0.95); say('Booting Linux…'); }
+      else if (p.stage === 'compiled') { marks.compiled ??= performance.now(); bar(0.78); say(`Kernel ready (compiled in ${Math.round(p.ms)} ms)…`); }
+      else if (p.stage === 'memory') { bar(0.8); say(`Reserving ${p.mib} MiB of memory for the machine…`); }
+      else if (p.stage === 'instantiate') { bar(0.82); say('Loading the kernel into the machine…'); }
+      else if (p.stage === 'start') { marks.booting ??= performance.now(); bar(0.85); say('Booting Linux…'); }
     },
+    onOutput: bootConsole,
   });
   const distro = new URL(root.dataset.distro, location.href);
   let instance;
@@ -112,15 +145,15 @@ async function boot() {
   marks.ready = performance.now();
   root.dataset.bootMs = String(Math.round(marks.ready - t0));
   timing(marks);
-  bar(1);
-  overlay?.classList.add('pg-gone');
   vmReady.resolve(instance);
+  // The boot screen stays until a terminal has its shell (or 20 s pass), showing Linux's boot.
+  setTimeout(() => overlay?.classList.add('pg-gone'), 20000);
   instance.exited?.then?.((e) => say(`The machine stopped (${e && e.reason || 'exit'}). Reload the page to start it again.`, 'error'));
   return instance;
 }
 
 // The start-up's stages under the machine, e.g. "Started in 2.1 s: kernel download 1.4 s,
-// preparing 0.3 s, machine 0.2 s, first shell 0.2 s".
+// preparing 0.3 s, machine set-up 0.1 s, Linux boot to a shell 0.3 s".
 function timing(m) {
   const el = document.getElementById('pg-timing');
   if (!el) return;
@@ -128,8 +161,8 @@ function timing(m) {
   const parts = [];
   if (m.downloaded) parts.push(`kernel download ${s(m.start, m.downloaded)}`);
   if (m.downloaded && m.compiled) parts.push(`preparing ${s(m.downloaded, m.compiled)}`);
-  if (m.compiled) parts.push(`machine ${s(m.compiled, m.ready)}`);
-  if (m.shell) parts.push(`first shell ${s(m.ready, m.shell)}`);
+  if (m.compiled && m.booting) parts.push(`machine set-up ${s(m.compiled, m.booting)}`);
+  if (m.booting && m.shell) parts.push(`Linux boot to a shell ${s(m.booting, m.shell)}`);
   const end = m.shell || m.ready;
   el.textContent = `Started in ${s(m.start, end)}${parts.length ? `: ${parts.join(', ')}` : ''}.`;
   el.hidden = false;
@@ -140,6 +173,48 @@ boot().catch((err) => {
   if (String(err && err.message) !== 'unsupported') say(`<strong>The machine did not start.</strong> ${String(err && err.message || err)}`, 'error');
 });
 wm.start(1);
+
+// The steps as tabs: one group at a time. A link to #steps-<group> opens its tab, the arrow keys
+// move between tabs, and the last tab is remembered. Without this script every group shows.
+(function stepTabs() {
+  const section = document.getElementById('steps');
+  const tabs = [...(section?.querySelectorAll('.step-nav [role="tab"]') || [])];
+  if (!tabs.length) return;
+  const panel = (tab) => document.getElementById(tab.getAttribute('aria-controls'));
+  const select = (tab, { focus = false, remember = true } = {}) => {
+    for (const t of tabs) {
+      const on = t === tab;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      panel(t).hidden = !on;
+    }
+    if (focus) tab.focus();
+    tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (remember) try { localStorage.setItem('ycxx-playground-steps', tab.id); } catch { /* optional */ }
+  };
+  const fromHash = () => tabs.find((t) => `#${t.getAttribute('aria-controls')}` === location.hash);
+  let saved = null;
+  try { saved = document.getElementById(localStorage.getItem('ycxx-playground-steps') || ''); } catch { /* optional */ }
+  section.classList.add('steps-tabbed');
+  // On phones the site's bar stays at the top; the tabs stick under it.
+  const bar = document.querySelector('.mobile-bar');
+  const sticky = () => document.documentElement.style.setProperty('--sticky-top', `${bar && bar.offsetHeight ? bar.offsetHeight : 0}px`);
+  sticky();
+  window.addEventListener('resize', sticky);
+  select(fromHash() || (tabs.includes(saved) ? saved : tabs[0]), { remember: false });
+  for (const t of tabs) {
+    t.addEventListener('click', (e) => { e.preventDefault(); select(t); history.replaceState(null, '', t.getAttribute('href')); });
+    t.addEventListener('keydown', (e) => {
+      const i = tabs.indexOf(t), step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const next = tabs[(i + step + tabs.length) % tabs.length];
+      select(next, { focus: true });
+      history.replaceState(null, '', next.getAttribute('href'));
+    });
+  }
+  window.addEventListener('hashchange', () => { const t = fromHash(); if (t) { select(t); section.scrollIntoView({ block: 'start' }); } });
+})();
 
 // Reset: forget the saved disk (unkernel keeps it in IndexedDB databases named kwdisk:…) and the
 // window layout, then start again.
