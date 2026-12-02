@@ -48,10 +48,10 @@ def root_of(path):
     return '../' * depth
 
 
-LOGO = ('<svg width="24" height="24" viewBox="0 0 26 26" aria-hidden="true">'
-        '<rect x="1" y="1" width="24" height="24" rx="6" fill="var(--accent)"/>'
-        '<path d="M7 8l4 5-4 5M13 18h6" stroke="var(--on-accent)" stroke-width="2.2" fill="none" '
-        'stroke-linecap="round" stroke-linejoin="round"/></svg>')
+LOGO = ('<svg width="24" height="24" viewBox="0 0 80 80" aria-hidden="true">'
+        '<rect x="2" y="2" width="76" height="76" rx="14" fill="var(--accent)"/>'
+        '<path d="M40 16 60.8 28 60.8 52 40 64 19.2 52 19.2 28Z" fill="#fff" stroke="#fff" stroke-width="5" stroke-linejoin="round"/>'
+        '<path d="M40 40 14 25M40 40 66 25M40 40V70" fill="none" stroke="var(--accent)" stroke-width="5"/></svg>')
 
 GITHUB_ICON = ('<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 '
                '3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52'
