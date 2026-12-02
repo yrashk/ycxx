@@ -352,8 +352,9 @@ jobs:
           path: build/shard-states
 
       - name: Merge shard states
+        # A cancelled run's shards upload no states, so the directory may not exist (#2017).
         run: |
-          dirs=$(find build/shard-states -mindepth 1 -maxdepth 1 -type d)
+          dirs=$([ -d build/shard-states ] && find build/shard-states -mindepth 1 -maxdepth 1 -type d || true)
           if [ -n "$dirs" ]; then
             tools/test --state build/test-state --merge-state $dirs
           fi
