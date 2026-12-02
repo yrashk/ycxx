@@ -10,6 +10,15 @@
 #error wrong GNU memory-order macros
 #endif
 
+// libycxx's ATOMIC_*_LOCK_FREE: every type is always lock free, as GCC's aarch64-linux-gnu says.
+#if __GCC_ATOMIC_BOOL_LOCK_FREE != 2 || __GCC_ATOMIC_CHAR_LOCK_FREE != 2 || __GCC_ATOMIC_CHAR8_T_LOCK_FREE != 2 || \
+    __GCC_ATOMIC_CHAR16_T_LOCK_FREE != 2 || __GCC_ATOMIC_CHAR32_T_LOCK_FREE != 2 ||                            \
+    __GCC_ATOMIC_WCHAR_T_LOCK_FREE != 2 || __GCC_ATOMIC_SHORT_LOCK_FREE != 2 || __GCC_ATOMIC_INT_LOCK_FREE != 2 || \
+    __GCC_ATOMIC_LONG_LOCK_FREE != 2 || __GCC_ATOMIC_LLONG_LOCK_FREE != 2 || __GCC_ATOMIC_POINTER_LOCK_FREE != 2
+#error wrong GNU lock-free macros
+#endif
+static_assert(__GCC_ATOMIC_INT_LOCK_FREE == 2 && __atomic_always_lock_free(sizeof(int), nullptr));
+
 // The widths AArch64 accesses natively are always lock free; size 3 is not.
 static_assert(__atomic_always_lock_free(1, nullptr) && __atomic_always_lock_free(2, nullptr));
 static_assert(__atomic_always_lock_free(4, nullptr) && __atomic_always_lock_free(8, nullptr));

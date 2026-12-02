@@ -340,6 +340,19 @@ std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast
     def("__ATOMIC_RELEASE", 3);
     def("__ATOMIC_ACQ_REL", 4);
     def("__ATOMIC_SEQ_CST", 5);
+    // GCC's and Clang's answers for libycxx's ATOMIC_*_LOCK_FREE: 2 where
+    // `__atomic_always_lock_free` is true for the type's size, 0 otherwise. Not
+    // `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_*` or `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`, which promise
+    // built-ins ycxx does not have (`__sync_*`, `__atomic_test_and_set`; docs/compatibility.toml).
+    auto lock_free = [&](std::string_view name, std::uint64_t size) {
+      def(std::format("__GCC_ATOMIC_{}_LOCK_FREE", name), t.gnu_atomic_width(size) ? 2 : 0);
+    };
+    for (auto [name, b] : {std::pair{"BOOL", Builtin::bool_}, {"CHAR", Builtin::char_}, {"CHAR8_T", Builtin::char8_t_},
+                           {"CHAR16_T", Builtin::char16_t_}, {"CHAR32_T", Builtin::char32_t_},
+                           {"WCHAR_T", Builtin::wchar_t_}, {"SHORT", Builtin::short_}, {"INT", Builtin::int_},
+                           {"LONG", Builtin::long_}, {"LLONG", Builtin::long_long}})
+      lock_free(name, t[b].size);
+    lock_free("POINTER", t.pointer_size);
   }
   // [cpp.predefined]/1 and config.tex at tests/draft/PINS. GCC 16 and Clang 23 use 202400L.
   def("__cplusplus", compatibility == ast::Compatibility::spec ? "202603L" : "202400L");
