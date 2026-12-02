@@ -205,7 +205,7 @@ struct FunctionVisibility {
 // The attributes of the unit's symbols, from every declaration in it.
 void apply_symbol_attributes(TranslationUnit& tu, const std::set<EntityId>& hidden_declarations,
                              const std::set<EntityId>& inline_declarations, const std::set<EntityId>& weak_declarations,
-                             const std::map<EntityId, FunctionVisibility>& function_visibility, bool target_is_linux) {
+                             const std::map<EntityId, FunctionVisibility>& function_visibility, bool elf) {
   if (!inline_declarations.empty())
     for (Variable& v : tu.variables) v.inline_definition = inline_declarations.contains(v.entity);
   if (!inline_declarations.empty())
@@ -214,7 +214,7 @@ void apply_symbol_attributes(TranslationUnit& tu, const std::set<EntityId>& hidd
   using Visibility = ast::GnuVisibility;
   for (Entity& e : tu.entities) {
     const bool inline_entity = inline_declarations.contains(e.id);
-    e.weak_reference = target_is_linux && !e.is_function && !inline_entity && weak_declarations.contains(e.id);
+    e.weak_reference = elf && !e.is_function && !inline_entity && weak_declarations.contains(e.id);
     // An inline variable falls outside the ordinary data visibility profile.
     e.hidden = hidden_declarations.contains(e.id) && (e.is_function || !inline_entity);
     if (!e.is_function || inline_entity) continue;
@@ -2553,7 +2553,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     if (!tu.virtual_base_emission) tu.virtual_base_emission = ast::Loc{f.item, f.body_offset};
     return false;
   });
-  apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility, target_is_linux);
+  apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
+                          world.target.object_format == ast::ObjectFormat::elf);
   part.attributed_members = std::move(attributed_members);
   part.classes_with_unapplied_rtti_abi = std::move(classes_with_unapplied_rtti_abi);
   part.inline_declarations = std::move(inline_declarations);
@@ -2770,7 +2771,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
     }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
-                          world.target.triple == ast::x86_64_linux.triple);
+                          world.target.object_format == ast::ObjectFormat::elf);
   return tu;
 }
 
