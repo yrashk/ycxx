@@ -683,6 +683,13 @@ project must survive any session ending.
       - `.github/workflows/trust.yml` labels outside issues and PRs `external` and fails the
         `trust/origin` check on an outside PR;
       - the site publishes only trusted authors' issue titles and links.
+    - **Mechanical checks apply to every change, the project's own included.** The test
+      ratchet (`tools/trust/check-ratchet`, in `tools/check-policy`) fails when a test that
+      exists on the base gains an `XFAIL:` for another compiler, a `REQUIRES:` or a higher
+      `TIMEOUT:`, gets a `tests/features/ycxx.xfail` entry, or is deleted or re-kinded, unless an
+      issue says why: `#N` on the directive's or entry's line, or a `<path> #N <reason>` line in
+      `tests/removed-tests.txt`. New tests that land as expected failures are not flagged. Over
+      the 400 merges before it, it would have stopped 8, each for deleted or re-kinded tests.
     - *Reason:* a comment reading "Claimed by …" makes a session back off whoever wrote it; the
       site republished every issue's title on pages written for agents to read; and every session
       reads the rule files as instructions, so one planted line would steer all later work.
