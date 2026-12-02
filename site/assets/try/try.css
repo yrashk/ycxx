@@ -3,7 +3,7 @@
 
 .pg,.pg-layer{
   --t-font:"Martian Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
-  --t-bg:#fbfbfa; --t-fg:#1d2127; --t-cursor:#b85800; --t-selection:#f3d6b8; --t-scroll:#d5d9de; --t-scroll-hover:#b5bbc3;
+  --t-bg:#fbfbfa; --t-fg:#1d2127; --t-cursor:#b85800; --t-selection:#b7d0f5; --t-scroll:#d5d9de; --t-scroll-hover:#b5bbc3;
   --t-black:#1d2127; --t-red:#c4312a; --t-green:#1f7a3f; --t-yellow:#a35f00; --t-blue:#2457c5; --t-magenta:#8a3fb0; --t-cyan:#0f7486; --t-white:#cdd2d8;
   --t-bright-black:#5c6570; --t-bright-red:#e04b3f; --t-bright-green:#2a9a52; --t-bright-yellow:#c27a00; --t-bright-blue:#3b73e0; --t-bright-magenta:#a457cc; --t-bright-cyan:#1592a8; --t-bright-white:#eef0f2;
   --pg-desk:#eceef1; --pg-dots:rgba(20,23,28,.07); --pg-win-shadow:0 1px 2px rgba(16,20,26,.08),0 10px 30px -8px rgba(16,20,26,.22);
@@ -15,7 +15,7 @@
 }
 @media (prefers-color-scheme:dark){
   :root:not([data-theme="light"]) .pg,:root:not([data-theme="light"]) .pg-layer{
-    --t-bg:#0b0f14; --t-fg:#d6dde5; --t-cursor:#ffa23a; --t-selection:#3a2a17; --t-scroll:#26303b; --t-scroll-hover:#3a4654;
+    --t-bg:#0b0f14; --t-fg:#d6dde5; --t-cursor:#ffa23a; --t-selection:#24466f; --t-scroll:#26303b; --t-scroll-hover:#3a4654;
     --t-black:#1a2028; --t-red:#ff6b62; --t-green:#5fd08e; --t-yellow:#f0b13c; --t-blue:#6fa8ff; --t-magenta:#d39bf2; --t-cyan:#4fc8da; --t-white:#c5ced8;
     --t-bright-black:#5b6673; --t-bright-red:#ff8a80; --t-bright-green:#7ee0a5; --t-bright-yellow:#ffc85c; --t-bright-blue:#93bdff; --t-bright-magenta:#e2b5ff; --t-bright-cyan:#7adcea; --t-bright-white:#f1f4f7;
     --pg-desk:#080b0f; --pg-dots:rgba(220,227,234,.06); --pg-win-shadow:0 1px 2px rgba(0,0,0,.5),0 12px 32px -8px rgba(0,0,0,.7);
@@ -24,7 +24,7 @@
   }
 }
 :root[data-theme="dark"] .pg,:root[data-theme="dark"] .pg-layer{
-  --t-bg:#0b0f14; --t-fg:#d6dde5; --t-cursor:#ffa23a; --t-selection:#3a2a17; --t-scroll:#26303b; --t-scroll-hover:#3a4654;
+  --t-bg:#0b0f14; --t-fg:#d6dde5; --t-cursor:#ffa23a; --t-selection:#24466f; --t-scroll:#26303b; --t-scroll-hover:#3a4654;
   --t-black:#1a2028; --t-red:#ff6b62; --t-green:#5fd08e; --t-yellow:#f0b13c; --t-blue:#6fa8ff; --t-magenta:#d39bf2; --t-cyan:#4fc8da; --t-white:#c5ced8;
   --t-bright-black:#5b6673; --t-bright-red:#ff8a80; --t-bright-green:#7ee0a5; --t-bright-yellow:#ffc85c; --t-bright-blue:#93bdff; --t-bright-magenta:#e2b5ff; --t-bright-cyan:#7adcea; --t-bright-white:#f1f4f7;
   --pg-desk:#080b0f; --pg-dots:rgba(220,227,234,.06); --pg-win-shadow:0 1px 2px rgba(0,0,0,.5),0 12px 32px -8px rgba(0,0,0,.7);
@@ -39,7 +39,7 @@
   background-image:radial-gradient(var(--pg-dots) 1px,transparent 1.2px); background-size:18px 18px;
 }
 .pg-dragging, .pg-dragging *{user-select:none; -webkit-user-select:none}
-.pg-dragging .xterm{pointer-events:none}
+.pg-dragging .pg-body > *{pointer-events:none}
 .pg-ghost{
   position:absolute; z-index:5000; border-radius:10px; pointer-events:none; opacity:0;
   background:color-mix(in srgb,var(--accent) 9%,transparent); border:1.5px solid color-mix(in srgb,var(--accent) 70%,transparent);
@@ -318,7 +318,7 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
   background:none; z-index:9000; pointer-events:none; isolation:auto}
 .pg-layer > .pg-win{pointer-events:auto}
 .pg-layer.pg-dragging, .pg-layer.pg-dragging *{user-select:none; -webkit-user-select:none}
-.pg-layer.pg-dragging .xterm{pointer-events:none}
+.pg-layer.pg-dragging .pg-body > *{pointer-events:none}
 .pg-win[data-kind="detached"]{box-shadow:0 2px 6px rgba(16,20,26,.12),0 28px 70px -14px rgba(16,20,26,.45)}
 .pg-win[data-kind="detached"].pg-focused{outline-color:var(--accent)}
 .pg-win[data-kind="detached"] .pg-buttons{order:4}
@@ -335,3 +335,5 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
   background:var(--fg); color:var(--bg); font:500 12px/1.2 var(--sans); opacity:var(--strain,0)}
 /* While a window is dragged, the playground lets it show past its edge, so a pull can be seen. */
 .pg.pg-dragging, .pg.pg-dragging .pg-desk{overflow:visible}
+/* ghostty-web draws on a canvas inside its own container: fill the window body. */
+.pg[data-term] .pg-body > div:not(.xterm){width:100%;height:100%}

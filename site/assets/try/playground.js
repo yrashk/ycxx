@@ -20,7 +20,35 @@ let vmReady;
 const vm = new Promise((resolve, reject) => { vmReady = { resolve, reject }; });
 vm.catch(() => {});
 
+// The terminals: Ghostty's emulator (ghostty-web, WebAssembly) by default, xterm.js with ?term=xterm
+// or where Ghostty's module does not start.
+async function engine() {
+  // A canvas does not make the browser load a web font, and Ghostty measures its cells once, when a
+  // terminal opens: load the terminal font (regular and bold) first, or wait no longer than 3 s.
+  const font = getComputedStyle(root.querySelector('.pg-root')).getPropertyValue('--t-font').trim();
+  if (font && document.fonts) {
+    await Promise.race([
+      Promise.all([document.fonts.load(`13px ${font}`), document.fonts.load(`bold 13px ${font}`)]).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
+  }
+  if (new URLSearchParams(location.search).get('term') !== 'xterm') {
+    try {
+      const g = await import('../vendor/ghostty/ghostty-web.js');
+      await g.init();
+      root.dataset.term = 'ghostty';
+      return { Terminal: g.Terminal, FitAddon: g.FitAddon, handlerBlocks: true, wantsText: true, wholeCells: true };
+    } catch (err) {
+      console.warn('ghostty-web did not start; using xterm.js', err);
+    }
+  }
+  const [x, f] = await Promise.all([import('../vendor/xterm/xterm.mjs'), import('../vendor/xterm/addon-fit.mjs')]);
+  root.dataset.term = 'xterm';
+  return { Terminal: x.Terminal, FitAddon: f.FitAddon };
+}
+
 const wm = new WindowManager(root.querySelector('.pg-root'), {
+  engine: await engine(),
   spawn: async ({ cols, rows }) => (await vm).spawn(undefined, undefined, { cols, rows, env: { YCXX_PLAYGROUND: '1' } }),
 });
 window.playground = wm;
