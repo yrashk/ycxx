@@ -22,8 +22,8 @@ size = 4046848
 # tools/site/playground/samples has one; the site build fails otherwise), and [[group]]s hold the
 # [[group.step]]s, numbered through the page. A command's `needs`:
 #   "image"    the playground image (ycxx, GCC, the samples in ~/samples)
-#   "aarch64"  ycxx linking AArch64 Linux executables (#1991); until then ycxx checks and traces
-#              the samples but leaves linking to GCC
+#   "aarch64"  what ycxx cannot do on AArch64 Linux yet (#1991), shown as "soon"; no step needs
+#              it since hosted AArch64 links (slice 3), and it stays for the next such step
 
 [[sample]]
 path = "hello.cpp"
@@ -150,7 +150,7 @@ title = "A library and a program"
 text = "`roman` declares a library, which exports its `include/`, and a program that uses it. The program's exit status is the value of the numeral it is given."
 commands = [
   { cmd = "cd ~/samples/roman && cat build.ycxx", needs = "image" },
-  { cmd = "ycxx build app && .ycxx/out/app XIV; echo $?", needs = "aarch64" },
+  { cmd = "ycxx build app && .ycxx/out/app XIV; echo $?", needs = "image" },
   { cmd = "g++ -std=c++26 -Iinclude lib/roman.cpp src/main.cpp -o app-gcc && ./app-gcc XIV; echo $?", needs = "image" },
 ]
 
@@ -159,8 +159,8 @@ title = "A workspace"
 text = "`calendar` has three libraries, a program and its tests, whose exit status is the number of failed checks. Watch the tests and edit `easter/easter.cpp`: one function is compiled again before the link. Edit `is_leap` in `date/include/date.h`: each of the four sources that include it compiles that function again, and nothing else."
 commands = [
   { cmd = "cd ~/samples/calendar && ycxx show --targets", needs = "image" },
-  { cmd = "ycxx build tests && .ycxx/out/tests; echo \"$? failed\"", needs = "aarch64" },
-  { cmd = "ycxx build tests --watch --trace-engine=interactive", needs = "aarch64" },
+  { cmd = "ycxx build tests && .ycxx/out/tests; echo \"$? failed\"", needs = "image" },
+  { cmd = "ycxx build tests --watch --trace-engine=interactive", needs = "image" },
 ]
 
 [[group]]
