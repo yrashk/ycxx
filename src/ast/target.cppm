@@ -603,7 +603,8 @@ inline constexpr Target x86_64_linux{
 // aarch64-linux-gnu (AAPCS64 with the Linux conventions): `char` is unsigned, `wchar_t` and `wint_t`
 // are `unsigned int`, `long double` is binary128 in 16 bytes, and `va_list` is AAPCS64's record.
 // Checked against GCC's aarch64-linux-gnu predefined macros and layouts. GNU atomics on the widths
-// AArch64 accesses natively, as on arm64 Darwin (#2004). No code generation yet: slice 2 of #1991.
+// AArch64 accesses natively, as on arm64 Darwin (#2004). Code generation covers freestanding static
+// executables (`-nostdlib`, slice 2 of #1991); hosted links come with slice 3.
 inline constexpr Target aarch64_linux{
     .triple = "aarch64-unknown-linux-gnu",
     .architecture = Architecture::aarch64,
@@ -633,7 +634,6 @@ inline constexpr Target aarch64_linux{
                          std::to_underlying(NativeOperation::gnu_atomic32) |
                          std::to_underlying(NativeOperation::gnu_atomic64),
     .little_endian_unsigned_integers = true,
-    .code_generation = false,
 };
 
 constexpr const Target* target_for_triple(std::string_view triple) {

@@ -21,7 +21,7 @@ executable passes its self-check.
 
 ## Status
 
-**Pre-0.1** (as of 2026-12-01). ycxx compiles a substantial subset of C++ (C-like code, classes,
+**Pre-0.1** (as of 2026-12-02). ycxx compiles a substantial subset of C++ (C-like code, classes,
 templates and constant evaluation) on macOS arm64, from source to a signed, running executable,
 with no external compiler, assembler or linker. It also builds static executables from a
 freestanding C++ subset for x86-64 Linux. On macOS arm64, `<iostream>` hello
@@ -55,7 +55,7 @@ Each area's detail is in its user guide in [`docs/guide/`](docs/guide/), also pu
 
 - **Compile and run programs.** `ycxx cxx a.cpp -o a` builds an executable with ycxx's own front
   end, IR, code generator and linker: Mach-O on arm64 macOS, ELF on x86-64 Linux, freestanding
-  with `-nostdlib` or hosted against glibc.
+  with `-nostdlib` or hosted against glibc, and freestanding ELF on AArch64 Linux.
   [Get started](docs/guide/get-started.md)
 - **The language.** C-like code, classes with inheritance and virtual functions, templates with
   deduction, constant evaluation on ycxx's own interpreter, and all of preprocessing. The
@@ -136,9 +136,9 @@ Each area's detail is in its user guide in [`docs/guide/`](docs/guide/), also pu
 - x86-64 ↔ AArch64 back-end parity ([#639](https://github.com/yrashk/ycxx/issues/639)), one
   gap per PR in priority order.
 - AArch64 Linux, for the [ycxx.org](https://ycxx.org) playground
-  ([#1991](https://github.com/yrashk/ycxx/issues/1991)): ycxx builds on arm64 Linux and checks code
-  for `aarch64-unknown-linux-gnu`, binary128 `long double` included
-  ([#1997](https://github.com/yrashk/ycxx/issues/1997)); code generation comes next.
+  ([#1991](https://github.com/yrashk/ycxx/issues/1991)): ycxx builds on arm64 Linux and compiles
+  for `aarch64-unknown-linux-gnu` into freestanding static executables (`-nostdlib`); hosted links
+  against glibc come next.
 
 Next come exceptions ([#89](https://github.com/yrashk/ycxx/issues/89)).
 

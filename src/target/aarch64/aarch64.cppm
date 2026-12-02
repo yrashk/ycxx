@@ -95,7 +95,9 @@ export std::expected<MachineCode, std::string> compile_function(const l2::Functi
                                                                 const CallingConvention& cc = apple_arm64);
 
 // The object of compiled functions and data, in the order given: defined symbols first, functions
-// then data, then undefined ones in order of first use (query-engine design §A5.3).
+// then data, then undefined ones in order of first use (query-engine design §A5.3). An AArch64
+// Linux object (`arch`) lists its initializers in `.init_array` and has no unwind tables yet:
+// cleanup-free functions get no frame description, and a cleanup is an error (#1991).
 export struct CompiledFunction {
   ir::EntityId entity{};
   MachineCode code;
@@ -103,7 +105,8 @@ export struct CompiledFunction {
   bool weak = false;
 };
 export std::expected<obj::object, CodegenError> assemble(std::string name, std::span<const CompiledFunction> functions,
-                                                         std::span<const DataDef> data, std::span<const Symbol> symbols);
+                                                         std::span<const DataDef> data, std::span<const Symbol> symbols,
+                                                         obj::target arch = obj::target::aarch64_macos);
 
 // An entity among an object's definitions that is there twice. Its references could name only one of
 // them, so both object formats refuse it. Different entities may share a spelling: an asm label's
@@ -111,7 +114,8 @@ export std::expected<obj::object, CodegenError> assemble(std::string name, std::
 export std::optional<CodegenError> repeated_definition(std::vector<ir::EntityId> defined);
 
 // The whole unit, functions and variables in entity-id order.
-export std::expected<obj::object, CodegenError> codegen(const Unit& unit, const CallingConvention& cc = apple_arm64);
+export std::expected<obj::object, CodegenError> codegen(const Unit& unit, const CallingConvention& cc = apple_arm64,
+                                                        obj::target arch = obj::target::aarch64_macos);
 
 }  // namespace ycxx::aarch64
 
@@ -301,7 +305,13 @@ std::optional<CodegenError> repeated_definition(std::vector<ir::EntityId> define
 }
 
 std::expected<obj::object, CodegenError> assemble(std::string name, std::span<const CompiledFunction> functions,
-                                                  std::span<const DataDef> data, std::span<const Symbol> symbols) {
+                                                  std::span<const DataDef> data, std::span<const Symbol> symbols,
+                                                  obj::target arch) {
+  const bool elf = obj::is_elf(arch);
+  if (elf)
+    for (const CompiledFunction& f : functions)
+      if (f.code.cleanup)
+        return std::unexpected(CodegenError{f.entity, "exception cleanups are not supported on AArch64 Linux yet (#1991)"});
   std::vector<ir::EntityId> definitions;
   for (const CompiledFunction& f : functions) definitions.push_back(f.entity);
   for (const DataDef& d : data) definitions.push_back(d.entity);
@@ -316,6 +326,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
 
   obj::object o;
   o.name = std::move(name);
+  o.arch = arch;
   std::map<std::uint32_t, std::uint32_t> symbol_of;  // entity → symbol index
 
   // Sections in a fixed order, only those with content.
@@ -330,6 +341,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
                               : k == DataKind::data_const ? obj::standard_section::data_const
                               : k == DataKind::data   ? obj::standard_section::data
                               : k == DataKind::bss    ? obj::standard_section::bss
+                              : elf                   ? obj::standard_section::init_array
                                                       : obj::standard_section::mod_init_func;
     sections[k] = o.add_section(s);
   }
@@ -337,12 +349,12 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
     return f.code.cleanup.has_value();
   });
   std::optional<std::uint32_t> frames, tables;
-  if (has_cleanup || std::ranges::any_of(functions, &CompiledFunction::cleanup_free_unwind)) {
+  if (!elf && (has_cleanup || std::ranges::any_of(functions, &CompiledFunction::cleanup_free_unwind))) {
     frames = o.add_section(obj::standard_section::eh_frame);
     o.sections[*frames].flags = obj::section_flags::coalesced | obj::section_flags::no_toc |
                                 obj::section_flags::strip_static_syms | obj::section_flags::live_support;
   }
-  if (has_cleanup)
+  if (has_cleanup && !elf)
     tables = o.add_section(obj::section{"__TEXT", "__gcc_except_tab", obj::section_flags::regular, 2, {}, 0, {}});
 
   // Defined symbols first, functions then variables, at offsets filled in as they are emitted.
@@ -360,7 +372,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
   }
   const auto frame_base = frames ? o.define("ltmp_eh_frame", obj::binding::local, *frames) : 0;
   std::optional<std::uint32_t> personality;
-  if (has_cleanup) personality = o.reference("___gxx_personality_v0");
+  if (has_cleanup && !elf) personality = o.reference("___gxx_personality_v0");
   EhFrameCies cies;
   std::optional<CodegenError> missing;
   auto symbol = [&](ir::EntityId e) -> std::uint32_t {
@@ -442,7 +454,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
   return o;
 }
 
-std::expected<obj::object, CodegenError> codegen(const Unit& unit, const CallingConvention& cc) {
+std::expected<obj::object, CodegenError> codegen(const Unit& unit, const CallingConvention& cc, obj::target arch) {
   auto by_entity = [](const auto& x) { return ir::raw(x.entity); };
   std::vector<const FunctionDef*> functions;
   for (const auto& f : unit.functions) functions.push_back(&f);
@@ -461,7 +473,7 @@ std::expected<obj::object, CodegenError> codegen(const Unit& unit, const Calling
     if (!m) return std::unexpected(CodegenError{f->entity, m.error()});
     compiled.push_back({f->entity, std::move(*m)});
   }
-  return assemble(unit.name, compiled, data, unit.symbols);
+  return assemble(unit.name, compiled, data, unit.symbols, arch);
 }
 
 }  // namespace ycxx::aarch64
@@ -545,7 +557,8 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
     const FormSpec& s = fi.spec;
     const std::string_view form = fi.name;
     const bool wide = s.size == Size::sf || s.size == Size::sfn ? (w >> 31) != 0 : true;
-    const std::uint32_t access = s.size == Size::mem ? w >> 30 : 3;
+    const bool q = s.size == Size::mem && (w >> 26 & 1) && (w >> 23 & 1) && (w >> 30) == 0;
+    const std::uint32_t access = s.size == Size::mem ? (q ? 4 : w >> 30) : 3;
     const bool atomic = form == "LDAR" || form == "STLR" || form == "LDADD" || form == "LDCLR" || form == "LDEOR" ||
                         form == "LDSET" || form == "SWP" || form == "CAS";
     const bool memory = atomic || form.starts_with("LDR") || form.starts_with("STR") || form.starts_with("LDP") ||
@@ -559,7 +572,7 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
     };
     // A SIMD&FP register's view: by the precision bit, the access size, or the form's name.
     const auto fp_view = [&](const Opnd& o) {
-      if (s.size == Size::mem) return "bhsd"[access];
+      if (s.size == Size::mem) return "bhsdq"[access];
       if (s.size == Size::ftype || s.size == Size::sfft) return (w >> 22) & 1 ? 'd' : 's';
       if (form == "FCVTsd") return o.role == Role::def ? 'd' : 's';
       if (form == "FCVTds") return o.role == Role::def ? 's' : 'd';
