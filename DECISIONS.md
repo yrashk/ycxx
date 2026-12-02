@@ -690,6 +690,14 @@ project must survive any session ending.
       issue says why: `#N` on the directive's or entry's line, or a `<path> #N <reason>` line in
       `tests/removed-tests.txt`. New tests that land as expected failures are not flagged. Over
       the 400 merges before it, it would have stopped 8, each for deleted or re-kinded tests.
+    - **The hostile-pattern sweep** (`tools/trust/check-hostile`, in `tools/check-policy`)
+      fails on what a change adds that has no ordinary use here: invisible or bidirectional
+      characters (written as escapes instead), a binary file outside the places
+      `tools/trust/allowed-binaries.txt` lists with their issues, and an executable that is not
+      a script. It warns, without failing, when a file in `src/` or `resources/` starts using
+      the network, processes, the environment or the clock, when a rule file gains a new host or
+      talk of credentials, force-pushing or skipping checks, and when the trusted list changes.
+      Over the 400 merges before it, it failed none and warned on 7, each a real new capability.
     - *Reason:* a comment reading "Claimed by …" makes a session back off whoever wrote it; the
       site republished every issue's title on pages written for agents to read; and every session
       reads the rule files as instructions, so one planted line would steer all later work.

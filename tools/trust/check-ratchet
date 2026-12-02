@@ -24,9 +24,11 @@ changes are compared.
 import argparse
 import pathlib
 import re
-import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from trustlib import git, resolve_base, show  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TESTS = 'tests/'
@@ -36,28 +38,6 @@ DIRECTIVE = re.compile(r'^\s*(?://|#|;)\s*(XFAIL|REQUIRES|TIMEOUT|PARITY):\s*(.*
 ISSUE = re.compile(r'#\d+\b')
 KIND = re.compile(r'\.(accept|reject|run|compile|link|fail|pass|error)\.[^./]+$')
 SKIP = re.compile(r'(^|/)(__pycache__|fixtures)(/|$)|\.pyc$')
-
-
-def git(root, *args, check=True):
-    p = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True)
-    if check and p.returncode:
-        raise RuntimeError(f'git {" ".join(args)}: {p.stderr.strip()}')
-    return p.stdout if p.returncode == 0 else None
-
-
-def resolve_base(root, base):
-    if base:
-        return git(root, 'rev-parse', '--verify', base).strip(), base
-    mb = git(root, 'merge-base', 'HEAD', 'origin/main', check=False)
-    if mb:
-        return mb.strip(), 'merge-base with origin/main'
-    if git(root, 'rev-parse', '--verify', '--quiet', 'HEAD^2', check=False):
-        return git(root, 'rev-parse', 'HEAD^1').strip(), 'HEAD^1 (a merge)'
-    return None, None
-
-
-def show(root, rev, path):
-    return git(root, 'show', f'{rev}:{path}', check=False)
 
 
 def directives(text):
