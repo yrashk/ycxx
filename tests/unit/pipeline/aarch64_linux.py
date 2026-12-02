@@ -108,11 +108,16 @@ def main():
             run([*ycxx, '-nostdlib', 'boundary.cpp', '-o', 'boundary'], scope, env)
             execute('boundary', 0)
 
+        # A checked link: the policy checks read this target's semantic world and ELF objects.
+        run([*ycxx, '-nostdlib', '-fcheck-policies', 'exit42.cpp', '-o', 'checked'], scope, env)
+        execute('checked', 42)
+        run([*ycxx, '-fcheck-policies', '-c', 'exit42.cpp', '-o', 'checked.o'], scope, env)
+        run([*ycxx, '-nostdlib', '-fcheck-policies', 'checked.o', '-o', 'checked-from-object'], scope, env)
+        execute('checked-from-object', 42)
+
         # What this slice does not do is refused, not miscompiled.
         run([*ycxx, '-nostdlib', '-shared', '-fPIC', 'exit42.cpp', '-o', 'shared.so'], scope, env, status=1,
             error="'-shared' requires")
-        run([*ycxx, '-nostdlib', '-fcheck-policies', 'exit42.cpp', '-o', 'checked'], scope, env, status=1,
-            error="'-fcheck-policies' is not supported")
         run([*ycxx, '-nostdlib', 'refused.cpp', '-o', 'refused'], scope, env, status=1,
             error='namespace-scope destruction is not supported on AArch64 Linux')
 

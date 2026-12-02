@@ -406,8 +406,6 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   const bool linux_link = o.pp.target == &ast::x86_64_linux && o.stop == Options::Stop::link;
   const bool darwin_link = o.pp.target == &ast::aarch64_darwin && o.stop == Options::Stop::link;
   const bool aarch64_linux_link = o.pp.target == &ast::aarch64_linux && o.stop == Options::Stop::link;
-  if (o.check_policies && o.pp.target == &ast::aarch64_linux)
-    return std::unexpected(std::format("'-fcheck-policies' is not supported for '{}' yet (#1991)", o.pp.target->triple));
   o.sysroot = o.pp.sysroot;
   if (o.dynamiclib && !darwin_link) return std::unexpected("'-dynamiclib' requires an arm64 Darwin link");
   o.shared = o.shared || o.dynamiclib;
