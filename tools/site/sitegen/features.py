@@ -9,6 +9,7 @@ from html import escape
 
 from .layout import Page, REPO_URL
 from .md import inline
+from .highlight import cpp
 
 STATUSES = ('done', 'partial', 'missing')
 STANDARDS = ('C++98', 'C++11', 'C++14', 'C++17', 'C++20', 'C++23', 'C++26')
@@ -32,9 +33,21 @@ def issue_link(n, issues, root=None):
     return f'<a href="{REPO_URL}/issues/{n}">#{n}</a>{title}{state}'
 
 
+def summary(text, limit=220):
+    text = plain(text).strip()
+    return text if len(text) <= limit else text[:limit].rsplit(' ', 1)[0] + '…'
+
+
 def map_data(fm):
-    """The compact data the treemap draws (inlined in the pages that show it)."""
-    return [{'id': f['id'], 'n': plain(f['name']), 's': f['status'], 'v': round(f['impact'], 4), 'r': f['rank']}
+    """The compact data the treemap draws and its tooltips show (inlined in the pages that show
+    it): id, name, status, size (the map's usage impact), rank, coverage (the map's: done 1,
+    missing 0, a partial row its draft-example pass ratio in [0.1, 0.9]), whether that coverage
+    is measured, the standard, uses and projects, draft examples, chapter and the note."""
+    groups = {g['id']: g['name'] for g in fm['groups']}
+    return [{'id': f['id'], 'n': plain(f['name']), 's': f['status'], 'v': round(f['impact'], 4), 'r': f['rank'],
+             'c': round(f['coverage'], 3), 'm': 1 if f['measured'] else 0, 'std': f['std'],
+             'u': -1 if f['uses'] is None else f['uses'], 'p': f['projects'] or 0, 'x': f['examples'],
+             'g': groups[f['group']], 't': summary(f['note'])}
             for f in fm['features']]
 
 
@@ -42,8 +55,9 @@ def map_figure(fm, root, height, caption=True):
     data = json.dumps(map_data(fm), separators=(',', ':')).replace('</', '<\\/')
     counts = {s: sum(f['status'] == s for f in fm['features']) for s in STATUSES}
     cap = (f'<div class="tm-cap"><span>C++26 feature map · {len(fm["features"])} features · area ∝ usage in real code · '
-           f'click a tile</span><span class="tm-key"><i class="k-done"></i>done {counts["done"]} <i class="k-partial"></i>partial '
-           f'{counts["partial"]} <i class="k-missing"></i>missing {counts["missing"]}</span></div>') if caption else ''
+           f'hover for a summary, click for the feature</span><span class="tm-key">missing {counts["missing"]} '
+           f'<i class="tm-ramp" aria-hidden="true"></i> done {counts["done"]} · {counts["partial"]} partial, by draft examples passed '
+           f'<i class="tm-hatch" aria-hidden="true"></i> not measured</span></div>') if caption else ''
     return (f'<figure class="tm-fig">{cap}<div class="tm" style="height:{height}px" data-root="{root}" '
             f'role="img" aria-label="Treemap of the {len(fm["features"])} features, sized by usage and colored by status">'
             f'<script type="application/json">{data}</script></div></figure>')
@@ -144,7 +158,7 @@ def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
     line = toml_lines.get(f['id'])
     edit = f'{REPO_URL}/blob/main/tools/feature-map/features.toml' + (f'#L{line}' if line else '')
     probe = (f'<figure class="code"><figcaption>Probe: a whole program that returns 0 when the feature works. '
-             f'CI compiles and runs it with ycxx on every push.</figcaption><pre><code>{escape(f["probe"].strip())}</code></pre></figure>'
+             f'CI compiles and runs it with ycxx on every push.</figcaption><pre><code>{cpp(f["probe"].strip())}</code></pre></figure>'
              if f['probe'] else '<p class="note">No probe program yet.</p>')
     pn = ''.join([
         f'<a href="{root}features/{prev_["id"]}/">← #{prev_["rank"]} {inline(prev_["name"])}</a>' if prev_ else '<span></span>',

@@ -20,8 +20,8 @@ What is true of the code today. Work in progress and its owners are tracked in
 ## The website: ycxx.org (#1989, 2026-12-02)
 
 - `tools/site/build` writes the site into `build/site/` from the repository: the README's
-  sections (home), "What you can do today" split into guides by `tools/site/guides.toml`, reference
-  documents from `docs/`, the feature map (`tools/feature-map/feature-map json`), the draft
+  sections (home), the user guides in `docs/guide/` (listed in `tools/site/guides.toml`; the build
+  fails on an unlisted one), reference documents from `docs/`, the feature map (`tools/feature-map/feature-map json`), the draft
   examples' results per clause, `docs/compatibility.toml`, and `site/pages/process.md`. `--fetch`
   adds the issue and PR graph (`gh api`) and CI's pipeline traces. It fails on a broken internal
   link.
