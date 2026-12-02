@@ -416,9 +416,10 @@ class Session {
   ast::Interners ins_;
   sema::World world_{ins_};
   sema::World linux_world_{ins_, ast::x86_64_linux};
+  sema::World aarch64_linux_world_{ins_, ast::aarch64_linux};
   ValueConstants consts_{world_};
   UnitStore units_;
-  Universe universe_{&ins_, &consts_, &ast::aarch64_darwin, &world_, &units_, &linux_world_};
+  Universe universe_{&ins_, &consts_, &ast::aarch64_darwin, &world_, &units_, &linux_world_, &aarch64_linux_world_};
   engine::Db db_;
   engine::Pool* pool_ = nullptr;
   BuildCheckpoint checkpoint_;

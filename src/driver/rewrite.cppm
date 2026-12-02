@@ -76,7 +76,7 @@ bool write_file(const std::string& path, std::string_view text) {
 
 // The directory that holds `ycxx/proposals/p2688.hpp` among ycxx's system include directories.
 std::optional<std::string> support_dir() {
-  for (const ast::Target* target : {&ast::x86_64_linux, &ast::aarch64_darwin})
+  for (const ast::Target* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const std::string& dir : pp::system_dirs(*target, {}, false)) {
       std::error_code ec;
       if (std::filesystem::is_regular_file(std::filesystem::path(dir) / proposals::p2688_support_header, ec)) return dir;

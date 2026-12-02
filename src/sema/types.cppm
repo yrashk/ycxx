@@ -1517,6 +1517,9 @@ struct World {
     if (target.va_list == ast::VaList::sysv_x86_64)
       sysv_va_list_tag_ = entities.entity({.kind = EntityKind::class_, .name = ins.names.intern("__va_list_tag"),
                                           .head = ast::seed("ycxx.sema.builtin.sysv_va_list_tag")});
+    if (target.va_list == ast::VaList::aapcs64)
+      sysv_va_list_tag_ = entities.entity({.kind = EntityKind::class_, .name = ins.names.intern("__va_list"),
+                                          .head = ast::seed("ycxx.sema.builtin.aapcs64_va_list")});
     types.class_name = [this](EntityId e) {
       const EntityRec& r = entities.rec(e);
       if (r.unnamed_type_ordinal) return std::string("(unnamed class)");
@@ -1684,14 +1687,16 @@ struct World {
     switch (target.va_list) {
     case ast::VaList::char_pointer: return types.pointer(types.builtin(Builtin::char_));
     case ast::VaList::sysv_x86_64: return types.array(types.class_type(sysv_va_list_tag_), 1);
+    case ast::VaList::aapcs64: return types.class_type(sysv_va_list_tag_);
     }
     std::unreachable();
   }
 
   void install_builtin_classes(Classes& classes) {
     if (sysv_va_list_tag_ == EntityId::none) return;
-    // System V AMD64 psABI §3.5.7. The record is complete in every Linux translation unit and
-    // has no namespace declaration. Its ordinary class layout gives the array's size and alignment.
+    // System V AMD64 psABI §3.5.7, or AAPCS64's appendix "Variable argument lists". The record is
+    // complete in every translation unit and has no namespace declaration. Its ordinary class
+    // layout gives the va_list's size and alignment (24 or 32 bytes, 8-aligned).
     ClassRec rec;
     rec.defined = true;
     rec.move_usable = true;
@@ -1705,10 +1710,18 @@ struct World {
                                          .scope = sysv_va_list_tag_});
       rec.fields.push_back({name, type, entity});
     };
-    field("gp_offset", offset);
-    field("fp_offset", offset);
-    field("overflow_arg_area", area);
-    field("reg_save_area", area);
+    if (target.va_list == ast::VaList::aapcs64) {
+      field("__stack", area);
+      field("__gr_top", area);
+      field("__vr_top", area);
+      field("__gr_offs", types.builtin(Builtin::int_));
+      field("__vr_offs", types.builtin(Builtin::int_));
+    } else {
+      field("gp_offset", offset);
+      field("fp_offset", offset);
+      field("overflow_arg_area", area);
+      field("reg_save_area", area);
+    }
     rec.member_declarations_valid = true;
     classes.publish(sysv_va_list_tag_, std::move(rec));
   }

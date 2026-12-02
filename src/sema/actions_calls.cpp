@@ -2456,7 +2456,8 @@ auto Sema::va_call(lex::VaBuiltin builtin_op, Ex cursor, std::optional<Ex> sourc
   // Apple arm64: the va_list is itself a `char*`, and each operation takes the address of the
   // variable that holds it, so the cursor is a pointer to a `char*` either way.
   const QualType va_list = w_->builtin_va_list();
-  const bool pointer_list = w_->target.va_list == ast::VaList::char_pointer;
+  // AAPCS64: the va_list is a record the operations take by address, as Apple's `char*`.
+  const bool pointer_list = w_->target.va_list != ast::VaList::sysv_x86_64;
   const QualType pointer = types().pointer(pointer_list ? va_list : types().rec(va_list).inner);
   auto normalize = [&](Ex e) {
     if (dependent(e)) return e;

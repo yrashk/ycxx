@@ -399,6 +399,9 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   if (!o.pp.target)
     return std::unexpected("no default target for this build. Use '--target=x86_64-pc-linux-gnu' or '--target=arm64-apple-darwin'");
   if (o.query != Options::Query::none) return o;
+  if (!o.pp.target->code_generation && (o.stop == Options::Stop::link || o.stop == Options::Stop::object))
+    return std::unexpected(std::format("code generation for '{}' is not implemented yet (#1991); use '-fsyntax-only' or '-E', "
+                                       "or '--target=x86_64-pc-linux-gnu'", o.pp.target->triple));
   const bool linux_link = o.pp.target == &ast::x86_64_linux && o.stop == Options::Stop::link;
   const bool darwin_link = o.pp.target == &ast::aarch64_darwin && o.stop == Options::Stop::link;
   if (o.dynamiclib && !darwin_link) return std::unexpected("'-dynamiclib' requires an arm64 Darwin link");

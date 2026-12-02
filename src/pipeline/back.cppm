@@ -406,9 +406,12 @@ struct Universe {
   sema::World* world = nullptr;
   UnitStore* units = nullptr;
   sema::World* linux_world = nullptr;
+  sema::World* aarch64_linux_world = nullptr;
 
   sema::World* world_for(const ast::Target& t) const {
-    return t.triple == ast::x86_64_linux.triple ? linux_world : world;
+    if (t.triple == ast::x86_64_linux.triple) return linux_world;
+    if (t.triple == ast::aarch64_linux.triple) return aarch64_linux_world;
+    return world;
   }
 };
 Universe& universe();
@@ -1336,6 +1339,7 @@ std::string entity_name(EntityId e) {
   std::string out;
   const sema::World* w = universe().world;
   if (universe().linux_world && (!w || !w->entities.find(e))) w = universe().linux_world;
+  if (universe().aarch64_linux_world && (!w || !w->entities.find(e))) w = universe().aarch64_linux_world;
   const auto name = [&](this const auto& self, EntityId x, int depth) -> void {
     const sema::EntityRec* r = w ? w->entities.find(x) : nullptr;
     if (!r) {
