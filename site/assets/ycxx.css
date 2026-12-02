@@ -211,7 +211,29 @@ table.compat td:first-child{font:600 12px/1.5 var(--mono)}
 .blk.fl-6{border-top:3px solid var(--fn6)}
 .fcol-src .ln.fl-7{border-left-color:var(--fn7)}
 .blk.fl-7{border-top:3px solid var(--fn7)}
-@media (max-width:1100px){.flow{grid-template-columns:1fr;gap:16px}.flow-svg{display:none}.flow.hl .blk:not(.on),.flow.hl .ln[data-fn]:not(.on){opacity:1}}
+.flow-pick{display:none}
+@media (max-width:1100px){.flow{grid-template-columns:1fr;gap:0}.flow-svg{display:none}.flow.hl .blk:not(.on),.flow.hl .ln[data-fn]:not(.on){opacity:1}
+  /* One function at a time, top to bottom (pipeline.js). */
+  .flow-pick{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;position:sticky;top:var(--sticky-top,0px);z-index:4;
+    margin:8px 0 0;padding:8px 0;background:var(--bg)}
+  .flow-pick::-webkit-scrollbar{display:none}
+  .flow-chip{flex:none;padding:6px 12px;border:1px solid var(--rule);border-radius:999px;background:var(--bg);color:var(--muted);
+    font:600 12.5px/1.2 var(--mono);white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent}
+  .flow-chip::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--hue);margin-right:7px;vertical-align:1px}
+  .flow-chip[aria-selected="true"]{color:var(--fg);border-color:var(--hue);background:color-mix(in srgb,var(--hue) 10%,var(--bg))}
+  .flow[data-pick] .blk:not(.pick){display:none}
+  .flow[data-pick] .ln[data-fn]:not(.pick){opacity:.38}
+  .flow[data-pick] .ln.pick{background:color-mix(in srgb,var(--pick) 12%,transparent)}
+  .flow[data-pick] .blk.pick{border-color:color-mix(in srgb,var(--pick) 55%,var(--rule))}
+  .flow .fcol:not(.fcol-src){position:relative;padding-top:58px}
+  .flow .fcol:not(.fcol-src)::before{content:"";position:absolute;left:22px;top:6px;width:3px;height:44px;border-radius:2px;
+    background:repeating-linear-gradient(to bottom,var(--pick,var(--accent)) 0 7px,transparent 7px 13px);background-size:3px 13px;
+    animation:flow-down .9s linear infinite}
+  .flow .fcol:not(.fcol-src)::after{content:attr(data-step) " ↓";position:absolute;left:36px;top:21px;
+    font:600 11.5px/1 var(--mono);letter-spacing:.02em;color:var(--pick,var(--accent))}
+  @keyframes flow-down{to{background-position:0 13px}}
+}
+@media (max-width:1100px) and (prefers-reduced-motion:reduce){.flow .fcol:not(.fcol-src)::before{animation:none}}
 
 /* ---- compatibility cards ---- */
 .cf{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin:0 0 6px}
