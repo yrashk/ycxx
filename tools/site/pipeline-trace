@@ -96,6 +96,36 @@ def reran(events, source_name):
     return out
 
 
+LISTING = re.compile(r'^\s*[0-9a-f]+:\s+[0-9a-f]{8}\s', re.M)
+
+
+def disassemble(obj, functions):
+    """Fill in the machine code of functions whose trace value is only a size (x86-64: #1994)
+    from `objdump -d` of the object ycxx compiled (an executable ycxx links has no symbol table).
+    Disassembling ycxx's own output with any tool is allowed (DECISIONS §2.3). Returns whether
+    any function was filled in."""
+    wanted = [f for f in functions if f.get('code') and not LISTING.search(f['code'])]
+    if not wanted or not shutil.which('objdump'):
+        return False
+    code, so, _ = run(['objdump', '-d', '-C', '--no-show-raw-insn', '--no-addresses', str(obj)], obj.parent)
+    if code != 0:
+        return False
+    blocks = {}
+    for m in re.finditer(r'^<(.+?)>:\n(.*?)(?=\n\n|\Z)', so, re.M | re.S):
+        blocks.setdefault(m.group(1), m.group(2))
+    filled = False
+    for f in wanted:
+        # A trace key is the function's name ("area", "square<int>"); objdump -C gives its
+        # signature ("area(Circle)", "int square<int>(int)"). Overloads share a key: take them all.
+        names = [n for n in blocks if n == f['name'] or re.search(r'(^|\s|::)' + re.escape(f['name']) + r'\(', n)]
+        if names:
+            listing = '\n\n'.join(f'<{n}>:\n' + '\n'.join(line.strip() for line in blocks[n].splitlines()) for n in names)
+            f['code'] = f['code'].rstrip() + '\n' + listing
+            f['code_from'] = 'objdump'
+            filled = True
+    return filled
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--ycxx', required=True)
@@ -121,6 +151,12 @@ def main():
         out['cold'] = {'exit': code, 'summary': summary, 'diagnostics': result.get('diagnostics', ''),
                        'outcomes': outcomes(events), 'functions': functions(events, 'area.cpp'), 'events': len(events)}
         if code == 0 and (work / 'area').exists():
+            # In-process, so that the daemon's state for the edit below is the cold build's.
+            env = {**os.environ, 'YCXX_NO_DAEMON': '1'}
+            obj = subprocess.run([ycxx, 'cxx', '-c', 'area.cpp', '-o', 'area.o'], cwd=work, env=env,
+                                 capture_output=True, text=True, timeout=300)
+            if obj.returncode == 0 and disassemble(work / 'area.o', out['cold']['functions']):
+                out['code_from'] = 'objdump -d of the object ycxx compiled'
             rc, so, se = run([str(work / 'area')], work, timeout=30)
             out['run'] = {'exit': rc, 'stdout': so[-2000:], 'stderr': se[-2000:]}
         (work / 'area.cpp').write_text(edited)

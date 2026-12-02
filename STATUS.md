@@ -50,6 +50,10 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `tools/site/pipeline-trace` compiles `tools/site/pipeline/area.cpp` with
   `--trace-engine=json`, runs it, edits a line and compiles again through the daemon; CI runs it
   on main on both hosts and uploads `site-pipeline-<host>` artifacts.
+- `tools/site/demo-record` plays `tools/site/demo/scenario.toml` (steps of keys, typed text and
+  waits for what a pane shows) into a tmux session of vim, a shell and `ycxx cxx --watch
+  --trace-engine=interactive`, and records the terminal as an asciicast. CI records it on main
+  with that commit's ycxx and uploads `site-demo`; the home page plays it with asciinema-player.
 - `.github/workflows/pages.yml` deploys on pushes to main that change the inputs, after each `ci`
   run on main, daily and by hand, and builds without deploying on pull requests.
 - The design (`site/assets/site.css`, Martian Mono and Instrument Sans in `site/fonts/`) is shared

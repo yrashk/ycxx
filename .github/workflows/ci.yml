@@ -76,6 +76,25 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+      # ycxx.org's home-page demo (#1989): vim, a shell and the resident ycxx with its interactive
+      # trace in tmux, played from tools/site/demo/scenario.toml and recorded as an asciicast. Main
+      # only; the Pages workflow downloads it. A failure here never fails the run.
+      - name: Site demo recording (tools/site/demo-record)
+        if: github.event_name == 'push'
+        continue-on-error: true
+        run: |
+          apt-get install -y -qq tmux vim >/dev/null
+          tools/site/demo-record --ycxx build/bin/ycxx --out build/site-data/demo/demo.cast
+
+      - name: Site demo file
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-demo
+          path: build/site-data/demo/demo.cast
+          if-no-files-found: ignore
+          retention-days: 30
+
       # The oracles build the P2688R6 tests after `ycxx rewrite` lowers them (#1919). The oracles
       # workflow does not build ycxx, so the tests run here, where it is built.
       - name: P2688R6 lowering with the oracles (tools/test --cxx gcc|clang own/p2688)
