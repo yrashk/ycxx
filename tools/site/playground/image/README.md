@@ -1,7 +1,7 @@
 # The playground image
 
 ycxx.org/try (#1990) boots this image in the browser with [unkernel](https://github.com/pithings/unkernel):
-Debian 13 arm64 with GCC 16, vim, emacs, tmux, sudo, the ycxx of the newest `main`, and the
+Debian 13 arm64 with GCC 16, vim, emacs, tmux, Midnight Commander (`mc`), sudo, the ycxx of the newest `main`, and the
 samples in `~/samples`. The user is `user` (uid 1000, home `/home/user`), with sudo and no
 password.
 
