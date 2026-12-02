@@ -9,9 +9,8 @@ Each sample in tools/site/playground/samples/ names what it does in its header c
 WORD). CI runs this on Linux with the ycxx it built, so the samples the playground image ships work
 with that ycxx; --gcc checks GCC too, the oracle the playground offers beside it.
 --ycxx-syntax-only checks ycxx with `ycxx cxx -fsyntax-only` and runs nothing it built: on a host
-where ycxx does not link executables yet (aarch64 Linux, #1991), the samples that should build
-must pass its front end and the one that should not must fail there, naming WORD; GCC still builds
-and runs them all. Only Python's standard library, so it runs in CI's build containers.
+where ycxx does not link executables, the samples that should build must pass its front end and
+the one that should not must fail there, naming WORD; GCC still builds and runs them all. Only Python's standard library, so it runs in CI's build containers.
 """
 
 import argparse

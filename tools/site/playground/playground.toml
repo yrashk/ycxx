@@ -35,8 +35,8 @@ commands = [
 title = "Build and run"
 text = "`ycxx cxx` compiles, links and writes an executable by itself: front end, constant evaluator, code generator and linker are one program."
 commands = [
-  { cmd = "cd ~/samples && ycxx cxx hello.cpp -o hello && ./hello", needs = "aarch64" },
-  { cmd = "ycxx cxx concepts.cpp -o concepts && ./concepts", needs = "aarch64" },
+  { cmd = "cd ~/samples && ycxx cxx hello.cpp -o hello && ./hello", needs = "image" },
+  { cmd = "ycxx cxx concepts.cpp -o concepts && ./concepts", needs = "image" },
   { cmd = "ycxx cxx -fsyntax-only concepts.cpp && echo checked", needs = "image" },
 ]
 
@@ -59,7 +59,7 @@ commands = [
 title = "Edit while it rebuilds"
 text = "Open a second terminal (`+`). In one, ycxx watches `shapes.cpp` and shows its trace: every cell of the query engine, what ran and what was reused. In the other, edit the file in vim and save: only what the edit reaches runs again."
 commands = [
-  { cmd = "cd ~/samples && ycxx cxx --watch --trace-engine=interactive shapes.cpp -o shapes", needs = "aarch64" },
+  { cmd = "cd ~/samples && ycxx cxx --watch --trace-engine=interactive shapes.cpp -o shapes", needs = "image" },
   { cmd = "cd ~/samples && vim shapes.cpp", needs = "image" },
 ]
 

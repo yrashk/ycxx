@@ -84,19 +84,28 @@ ycxx built on arm64 Linux uses it by default
 
 - `-fsyntax-only`, `-E` and the target queries work, with the target's types: unsigned `char`,
   binary128 `long double` and AAPCS64's `va_list`.
+- `ycxx cxx hello.cpp -o hello` links a hosted executable against glibc and libycxx's runtime,
+  as on x86-64 Linux, so `std::cout` and `printf` work. The executable is dynamically linked and
+  runs on 4, 16 and 64 KiB page kernels. A ycxx built on arm64 Linux finds the runtime it needs in
+  `lib/ycxx/aarch64-unknown-linux-gnu/` beside its `bin/`, so an installed prefix works wherever
+  it is put.
+- From another host, `--sysroot=DIR` names an aarch64 Linux root file system: its C library
+  headers, CRT objects, libc and libm. The libycxx runtime still has to come from an arm64 build.
+  Run the result with `qemu-aarch64 -L DIR`.
 - `-c` writes an AArch64 ELF object, and `-nostdlib` links sources, ycxx's objects and GCC's
   freestanding objects into a static executable, with the startup described in
-  [Static executables with `-nostdlib`](#static-executables-with--nostdlib). It runs on 4, 16 and
-  64 KiB page kernels, and under `qemu-aarch64` on other hosts.
+  [Static executables with `-nostdlib`](#static-executables-with--nostdlib).
 - Calls follow AAPCS64 as Linux has it, so objects exchange calls with GCC's both ways: 8-byte
   stack slots, the even register pair of `__int128`, variable arguments placed as named ones and
   read through AAPCS64's `va_list`, and empty classes passed in a register.
-- Not yet: hosted links against glibc, shared libraries, exceptions and unwind tables, binary128
-  `long double` arithmetic at run time, and explicitly aligned classes passed by value. A link
-  without `-nostdlib` stops with "hosted linking ... is not implemented yet".
-- Binary128 `long double` values work in literals and constant expressions: arithmetic,
-  comparisons, conversions, classification and `__builtin_bit_cast`
-  ([#1997](https://github.com/yrashk/ycxx/issues/1997)).
+- Binary128 `long double` works at run time: it passes in Q registers, and its arithmetic,
+  comparisons and conversions call libgcc's routines. In constant expressions, `ycxx.fp`
+  computes it ([#1997](https://github.com/yrashk/ycxx/issues/1997),
+  [#2025](https://github.com/yrashk/ycxx/issues/2025)).
+- Not yet: shared libraries, `try`/`catch` across functions and namespace-scope destructors (as on
+  x86-64 Linux, [#89](https://github.com/yrashk/ycxx/issues/89),
+  [#400](https://github.com/yrashk/ycxx/issues/400)), unwind tables for ycxx's own code, and
+  explicitly aligned classes passed by value.
 - The GNU `__atomic_*` built-ins and their macros are accepted as on the other targets
   ([#2004](https://github.com/yrashk/ycxx/issues/2004)). The C++ standard library's headers that
   fail there fail for the reasons they fail on x86-64 Linux.

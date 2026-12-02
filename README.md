@@ -55,7 +55,7 @@ Each area's detail is in its user guide in [`docs/guide/`](docs/guide/), also pu
 
 - **Compile and run programs.** `ycxx cxx a.cpp -o a` builds an executable with ycxx's own front
   end, IR, code generator and linker: Mach-O on arm64 macOS, ELF on x86-64 Linux, freestanding
-  with `-nostdlib` or hosted against glibc, and freestanding ELF on AArch64 Linux.
+  with `-nostdlib` or hosted against glibc, on x86-64 and AArch64 Linux.
   [Get started](docs/guide/get-started.md)
 - **The language.** C-like code, classes with inheritance and virtual functions, templates with
   deduction, constant evaluation on ycxx's own interpreter, and all of preprocessing. The
@@ -136,9 +136,9 @@ Each area's detail is in its user guide in [`docs/guide/`](docs/guide/), also pu
 - x86-64 ↔ AArch64 back-end parity ([#639](https://github.com/yrashk/ycxx/issues/639)), one
   gap per PR in priority order.
 - AArch64 Linux, for the [ycxx.org](https://ycxx.org) playground
-  ([#1991](https://github.com/yrashk/ycxx/issues/1991)): ycxx builds on arm64 Linux and compiles
-  for `aarch64-unknown-linux-gnu` into freestanding static executables (`-nostdlib`); hosted links
-  against glibc come next.
+  ([#1991](https://github.com/yrashk/ycxx/issues/1991)): ycxx builds on arm64 Linux and links
+  hosted and freestanding executables for `aarch64-unknown-linux-gnu`; its own test suite on the
+  target comes next.
 
 Next come exceptions ([#89](https://github.com/yrashk/ycxx/issues/89)).
 
