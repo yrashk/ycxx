@@ -1,0 +1,89 @@
+# ycxx.org's guides (tools/site/build, #1989): README.md's "What you can do today", split by its
+# bold-lead paragraphs ("**Build a small project.** ..."), so the README stays the one source.
+# A lead no guide names goes to a "More" guide; a lead named here that the README lost fails the
+# build. `readme_sections` adds whole README sections; `documents` links reference pages.
+
+[[guide]]
+slug = 'get-started'
+title = 'Get started'
+summary = 'Build ycxx, then compile and run programs on macOS arm64 and x86-64 Linux.'
+leads = ['Compile and run programs on macOS', 'Compile for x86-64 Linux']
+documents = ['docs/BUILDING.md']
+
+[[guide]]
+slug = 'projects'
+title = 'Build projects'
+summary = '`ycxx build` and `build.ycxx` workspaces, and static libraries.'
+leads = ['Build a small project', 'Package Linux objects into a static library']
+
+[[guide]]
+slug = 'language'
+title = 'The language today'
+summary = 'Which C++ ycxx compiles, construct by construct, and how preprocessing works.'
+leads = ['Language on macOS', 'Preprocessing', 'Preprocess binary resources', 'Pointer-to-member declarations',
+         'Virtual declarations', 'Linux borrowed runtime casts', 'Structured bindings', 'Nested classes',
+         'Local classes', 'Virtual functions', 'Virtual tables']
+
+[[guide]]
+slug = 'resident'
+title = 'Resident and incremental'
+summary = 'The daemon, watch mode, shared source preparation and the engine trace.'
+leads = ['Incremental builds through a resident daemon', 'Share source preparation across builders', 'See what the engine does']
+documents = ['docs/TRACE.md', 'docs/engine-storage.md']
+
+[[guide]]
+slug = 'modes'
+title = 'Compatibility modes and proposals'
+summary = '`-fcompat=spec|gcc|clang`, and C++29 pattern matching with `-fproposal=p2688r6`.'
+leads = ['Select a compatibility mode', 'Try C++29 pattern matching']
+documents = ['docs/EXTENSIONS.md']
+
+[[guide]]
+slug = 'editors'
+title = 'Editors and policies'
+summary = 'The language server, and checking YCXX Policies.'
+leads = ['Editor support', 'Check YCXX Policies']
+
+[[guide]]
+slug = 'embedding'
+title = 'Embedding'
+summary = 'The query engine and the compiler as libraries in your own program.'
+leads = ['Embed the query engine or compiler']
+documents = ['docs/EMBEDDING.md']
+
+[[guide]]
+slug = 'roadmap'
+title = 'Not yet, and in progress'
+summary = 'What ycxx does not do yet, and the slices being worked on.'
+readme_sections = ['Not yet', 'In progress']
+
+# Whole documents rendered as reference pages; a README link to one of them points here.
+[[document]]
+slug = 'building'
+path = 'docs/BUILDING.md'
+title = 'Building ycxx'
+summary = 'Toolchain, CMake configurations, and the test driver.'
+
+[[document]]
+slug = 'trace-format'
+path = 'docs/TRACE.md'
+title = 'The engine trace'
+summary = 'The JSON Lines format of `--trace-engine=json`, and the interactive browser.'
+
+[[document]]
+slug = 'engine-storage'
+path = 'docs/engine-storage.md'
+title = 'Engine storage'
+summary = 'Shared source snapshots and file-backed query arenas.'
+
+[[document]]
+slug = 'extensions'
+path = 'docs/EXTENSIONS.md'
+title = 'Extensions'
+summary = 'The extensions available in every mode, which system and libycxx headers rely on.'
+
+[[document]]
+slug = 'embedding-reference'
+path = 'docs/EMBEDDING.md'
+title = 'Embedder guide'
+summary = 'The component libraries and their APIs.'
