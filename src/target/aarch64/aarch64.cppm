@@ -557,7 +557,8 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
     const FormSpec& s = fi.spec;
     const std::string_view form = fi.name;
     const bool wide = s.size == Size::sf || s.size == Size::sfn ? (w >> 31) != 0 : true;
-    const std::uint32_t access = s.size == Size::mem ? w >> 30 : 3;
+    const bool q = s.size == Size::mem && (w >> 26 & 1) && (w >> 23 & 1) && (w >> 30) == 0;
+    const std::uint32_t access = s.size == Size::mem ? (q ? 4 : w >> 30) : 3;
     const bool atomic = form == "LDAR" || form == "STLR" || form == "LDADD" || form == "LDCLR" || form == "LDEOR" ||
                         form == "LDSET" || form == "SWP" || form == "CAS";
     const bool memory = atomic || form.starts_with("LDR") || form.starts_with("STR") || form.starts_with("LDP") ||
@@ -571,7 +572,7 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
     };
     // A SIMD&FP register's view: by the precision bit, the access size, or the form's name.
     const auto fp_view = [&](const Opnd& o) {
-      if (s.size == Size::mem) return "bhsd"[access];
+      if (s.size == Size::mem) return "bhsdq"[access];
       if (s.size == Size::ftype || s.size == Size::sfft) return (w >> 22) & 1 ? 'd' : 's';
       if (form == "FCVTsd") return o.role == Role::def ? 'd' : 's';
       if (form == "FCVTds") return o.role == Role::def ? 's' : 'd';

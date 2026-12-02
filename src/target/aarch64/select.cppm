@@ -271,8 +271,8 @@ class Selector {
   }
 
   // AAPCS64 §B.4: a variadic definition saves the argument registers its named parameters leave
-  // to `va_arg`, x0-x7 in 8 bytes each, then v0-v7 in 16 each. Only a floating register's low 8
-  // bytes are kept: a binary128 `long double` variable argument is not supported yet.
+  // to `va_arg`, x0-x7 in 8 bytes each, then q0-q7 in 16 each, whole, so a `va_list` passed on
+  // to other code serves its 16-byte arguments too.
   static constexpr std::uint32_t general_save = 8 * 8, save_size = general_save + 8 * 16;
   void save_registers(std::array<std::uint32_t, 2> taken) {
     save_area_ = std::uint32_t(m_.objects.size());
@@ -282,7 +282,7 @@ class Selector {
       named_registers_[c] = std::min<std::uint32_t>(taken[c], 8);
       for (std::uint32_t r = named_registers_[c]; r < 8; ++r) {
         const R reg = c ? cc_.fp_args[r] : cc_.int_args[r];
-        emit({Form::STRfi, true, 3, 3, {MOp::preg(reg), area, MOp::imm(c ? general_save + 16 * r : 8 * r)}});
+        emit({Form::STRfi, true, std::uint8_t(c ? 4 : 3), 3, {MOp::preg(reg), area, MOp::imm(c ? general_save + 16 * r : 8 * r)}});
       }
     }
   }

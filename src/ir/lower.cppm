@@ -601,8 +601,9 @@ class Lowering {
         if (byval && pieces.words) {
           if (!config_.sysv_amd64) {
             const T piece = pieces.type;
-            pad_registers(used(params, piece, 1, indirect_result_), pieces.words, piece,
-                          [&] { params.push_back(piece); });
+            const auto taken = used(params, piece, 1, indirect_result_);
+            pad_registers(taken, pieces.words, piece, [&] { params.push_back(piece); });
+            pieces = stacked_hfa(pieces, taken);
             if (piece == T::i64)
               align_words(params, 1, indirect_result_, pieces.words, object.align, [] { return T::i64; });
           }
@@ -794,8 +795,9 @@ class Lowering {
           if (!config_.sysv_amd64) {
             const T piece = pieces.type;
             std::span<const ValueId> args(ops.begin() + (ind ? 2 : 1), ops.end());
-            pad_registers(used(args, piece, 0, indirect), pieces.words, piece,
-                          [&] { ops.push_back(constant(piece, 0)); });
+            const auto taken = used(args, piece, 0, indirect);
+            pad_registers(taken, pieces.words, piece, [&] { ops.push_back(constant(piece, 0)); });
+            pieces = stacked_hfa(pieces, taken);
             if (piece == T::i64)
               align_words(ops, ind ? 2 : 1, indirect, pieces.words, layout(c).align,
                           [&] { return constant(T::i64, 0); });
@@ -1541,6 +1543,19 @@ class Lowering {
     }
   }
 
+  // AAPCS64 C.3, C.16: an HFA the floating registers cannot hold is copied to the stack as its
+  // memory image, rounded up to 8 bytes. In 8-byte slots (AAPCS64 as Linux has it) its `float`
+  // members share them two by two, as System V's SSE eightbytes do: a double's bits carry two
+  // floats, and a last lone float takes the low half of its slot. Apple's packed stack arguments
+  // already lay out the members as in memory.
+  ClassPieces stacked_hfa(const ClassPieces& p, std::size_t used) const {
+    if (!config_.eight_byte_stack_slots || p.type != T::f32 || p.words < 2 ||
+        used + p.words <= config_.float_arg_registers)
+      return p;
+    const auto words = std::uint32_t((p.size + 7) / 8);
+    const auto mask = std::uint8_t((1u << words) - 1);
+    return {words, T::f64, p.size, mask, mask};
+  }
   // AAPCS64 C.3, C.11: when `n` registers of `piece`'s class are wanted after `used` and fewer are
   // left, those left are skipped, `add` filling each with a value no one reads.
   template <class Add>
