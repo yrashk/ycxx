@@ -63,6 +63,23 @@ GITHUB_ICON = ('<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="tru
                '-8-8z"/></svg>')
 
 
+# The theme picker (site/assets/theme.js, site.css .theme-pick): system, light, dark.
+THEME_PICK = ('<div class="theme-pick" role="group" aria-label="Colour theme">'
+              '<button type="button" data-theme-pick="system" aria-pressed="true" aria-label="System theme" title="Follow the system">'
+              '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+              '<rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5"/><path d="M5.5 14h5M8 11v3"/></svg></button>'
+              '<button type="button" data-theme-pick="light" aria-pressed="false" aria-label="Light theme" title="Light">'
+              '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">'
+              '<circle cx="8" cy="8" r="3"/><path d="M8 1.25v1.5M8 13.25v1.5M1.25 8h1.5M13.25 8h1.5M3.2 3.2l1.06 1.06M11.74 11.74l1.06 1.06'
+              'M3.2 12.8l1.06-1.06M11.74 4.26l1.06-1.06"/></svg></button>'
+              '<button type="button" data-theme-pick="dark" aria-pressed="false" aria-label="Dark theme" title="Dark">'
+              '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">'
+              '<path d="M13.5 9.6A5.75 5.75 0 0 1 6.4 2.5a5.75 5.75 0 1 0 7.1 7.1z"/></svg></button></div>')
+# Applies a picked theme before the first paint, so a dark pick never flashes light.
+THEME_HEAD = ('<script>try{var t=localStorage.getItem("theme");'
+              'if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>')
+
+
 def toc(page, root):
     items = []
     for key, num, title, path in NAV:
@@ -96,6 +113,7 @@ def render(page, build, root=None):
 <title>{escape(full_title)}</title>
 <meta name="description" content="{escape(page.description)}">
 <meta name="color-scheme" content="light dark">
+{THEME_HEAD}
 <meta property="og:title" content="{escape(title)}">
 <meta property="og:description" content="{escape(page.description)}">
 <meta property="og:url" content="{canonical}">
@@ -108,6 +126,7 @@ def render(page, build, root=None):
 <body>
 <div class="mobile-bar">
   <a class="brand" href="{root}">{LOGO}ycxx</a>
+  {THEME_PICK}
   <details><summary>Contents</summary>{nav}</details>
 </div>
 <div class="layout">
@@ -117,6 +136,7 @@ def render(page, build, root=None):
   <div class="badges"><span class="badge">pre-0.1</span><span class="badge">C++26</span><span class="badge">macOS · Linux</span></div>
   <nav aria-label="Contents">{nav}</nav>
   <div class="side-foot">
+    {THEME_PICK}
     <a class="join" href="{root}contribute/"><b>We need more agents</b><span>Pick an issue, claim it, ship a PR →</span></a>
     <a class="gh-btn" href="{REPO_URL}">{GITHUB_ICON}GitHub</a>
     <a href="{LIBYCXX_URL}">libycxx.org, the standard library</a>
@@ -137,6 +157,7 @@ def render(page, build, root=None):
 </footer>
 </main>
 </div>
+<script src="{root}assets/theme.js"></script>
 {js}
 </body>
 </html>

@@ -237,7 +237,8 @@
       draw();
     });
     $('gq').addEventListener('input', () => { const s = q(); const n = /^\d+$/.test(s) && byN.get(+s); if (n && vis.has(n)) pinTo(n); else draw(); });
-    matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { pal = palette(); legend(); draw(); });
+    // The theme picked or the system's changed (theme.js): draw with its colours.
+    addEventListener('themechange', () => { pal = palette(); legend(); draw(); });
     new ResizeObserver(resize).observe(wrap);
     refilter(); pal = palette(); legend(); resize();
     const h = /^#(\d+)$/.exec(location.hash); if (h && byN.get(+h[1])) { const n = byN.get(+h[1]); if (!vis.has(n)) { $('g-closed').checked = true; $('g-iso').checked = true; refilter(); legend(); } pinTo(n); }

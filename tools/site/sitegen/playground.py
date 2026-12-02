@@ -160,20 +160,23 @@ def try_page(repo, info):
             steps.append(f'<li class="step"><div class="step-n">{n}</div><div class="step-b"><h4>{escape(s["title"])}</h4>'
                          f'<p>{inline(s["text"])}</p>{cmds}</div></li>')
         first = n - len(g['step']) + 1
-        nav.append(f'<a href="#steps-{escape(g["id"])}">{escape(g["title"])}</a>')
-        groups.append(f'<div class="step-group" id="steps-{escape(g["id"])}"><h3>{escape(g["title"])}</h3>'
+        gid = escape(g['id'])
+        nav.append(f'<a href="#steps-{gid}" id="tab-{gid}" role="tab" aria-controls="steps-{gid}">{escape(g["title"])}'
+                   f'<span class="step-count">{len(g["step"])}</span></a>')
+        groups.append(f'<div class="step-group" id="steps-{gid}" role="tabpanel" aria-labelledby="tab-{gid}"><h3>{escape(g["title"])}</h3>'
                       f'<p>{inline(g["text"])}</p><ol class="steps-list" start="{first}">{"".join(steps)}</ol></div>')
-    nav.append('<a href="#samples">The samples</a>')
     body = f'''<div class="label">Try it</div>
 <h1>ycxx in your browser</h1>
 <p class="lede">A Linux machine runs in this page: <a href="{UNKERNEL_SITE}">unkernel</a> boots an AArch64 Linux kernel compiled to
 WebAssembly, with ycxx, GCC 16, vim, emacs and tmux on it. Nothing is installed and nothing leaves your browser; the files you
 change are kept here for your next visit.</p>
 {notice}
+<div class="pg-zone">
+<div class="pg-stage">
 <div id="playground" class="pg-frame" data-unkernel="unkernel/web.mjs" data-distro="{escape(info["image"])}" data-memory="1024" data-kernel-bytes="{info.get("kernel_bytes", 0)}">
   <div class="pg-root"></div>
   <div id="pg-boot" class="pg-boot"><div class="pg-boot-card"><img class="pg-boot-logo" src="../assets/logo.svg" alt="">
-  <div class="pg-boot-bar"></div><div class="pg-boot-msg">Starting…</div>
+  <div class="pg-boot-bar"></div><div class="pg-boot-msg">Starting…</div><pre class="pg-boot-log" hidden></pre>
   <noscript>The playground needs JavaScript.</noscript></div></div>
 </div>
 <div class="pg-under">
@@ -182,12 +185,14 @@ change are kept here for your next visit.</p>
   <span class="pg-timing" id="pg-timing" hidden></span>
   <button type="button" class="pg-reset" id="pg-reset">Reset the machine</button>
 </div>
+</div>
 <section id="steps">
 <div class="sec-head"><span class="no">Steps</span><h2>Things to try</h2></div>
 <p>Each command has a copy button and a run button, which types it into the focused terminal.</p>
-<nav class="step-nav" aria-label="Steps">{"".join(nav)}</nav>
+<nav class="step-nav" aria-label="Groups of steps" role="tablist">{"".join(nav)}</nav>
 {"".join(groups)}
 </section>
+</div>
 <section id="samples">
 <div class="sec-head"><span class="no">Samples</span><h2>What is in <code>~/samples</code></h2></div>
 <p>Each sample's first lines say what it shows and what to try. CI builds and runs them all with ycxx and with GCC 16, and checks
