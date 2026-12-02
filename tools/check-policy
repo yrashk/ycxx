@@ -3,11 +3,18 @@
 # and CI run this before building; a new check added here runs everywhere. Today: the
 # preprocessor policy (tools/check-preprocessor), one-OS test gates (tools/check-os-gates, #659),
 # back-end parity (tools/check-parity, DECISIONS §6.10), and the feature map's consistency
-# (tools/feature-map/feature-map check, DECISIONS §6.9). Formatting and the provenance leak
-# check join when they exist.
+# (tools/feature-map/feature-map check, DECISIONS §6.9), and the trust tools (tools/trust/,
+# DECISIONS §6.11): their self-tests, the test ratchet and the hostile-pattern sweep. Formatting and the
+# provenance leak check join when they exist.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 python3 "$root/tools/check-preprocessor"
 python3 "$root/tools/check-os-gates"
 python3 "$root/tools/check-parity"
+python3 "$root/tools/trust/gh-thread" --selftest
+python3 "$root/tools/site/test_issues.py"
+python3 "$root/tools/trust/check-ratchet" --selftest
+python3 "$root/tools/trust/check-ratchet" --root "$root"
+python3 "$root/tools/trust/check-hostile" --selftest
+python3 "$root/tools/trust/check-hostile" --root "$root"
 exec python3 "$root/tools/feature-map/feature-map" check
