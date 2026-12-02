@@ -325,6 +325,7 @@ Bits zero(Format f, bool negative) { return encode(f, negative, 0, {}); }
 Bits infinity(Format f, bool negative) {
   return encode(f, negative, f.max_biased(), f.explicit_leading ? bit(f.precision - 1) : Bits{});
 }
+Bits quiet(Format f, Bits x) { return quieted(f, x); }
 Bits quiet_nan(Format f, u64 payload) { return quieted(f, encode(f, false, f.max_biased(), Bits{payload, 0} & low_bits(quiet_bit(f)))); }
 Bits signaling_nan(Format f, u64 payload) {
   Bits fraction = Bits{payload, 0} & low_bits(quiet_bit(f));

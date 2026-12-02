@@ -5,6 +5,7 @@ module ycxx.interp;
 
 import std;
 import ycxx.ast;
+import ycxx.fp;
 import ycxx.ir;
 
 namespace ycxx::interp {
@@ -244,20 +245,22 @@ struct Ops {
   static Flow fconv(M& m, Frame& f, N n) { return m.float_convert(f, n); }
   static Flow f2i(M& m, Frame& f, N n) { return m.float_convert(f, n); }
   static Flow i2f(M& m, Frame& f, N n) { return m.float_convert(f, n); }
-  // The bits of a binary32 or binary64 value as the integer of its width, or the reverse: what
+  // The bits of a floating value as the integer of its width, or the reverse: what
   // `__builtin_bit_cast` of scalars and the GNU classification builtins read. A NaN keeps its
-  // payload and its quiet bit ([bit.cast]/2).
+  // payload and its quiet bit ([bit.cast]/2). An x87 or binary128 value is a 128-bit integer.
   static Flow bit_cast(M& m, Frame& f, N n) {
     const Value a = m.operand(f, n, 0);
     const M::Shape& from = m.shape(m.type_of(f, f.fn->operands_of(n)[0]));
     const M::Shape& to = m.shape(m.result_type(f, n));
-    // An x87 value's 16 bytes: its significand, then its sign and exponent, then 6 zero bytes.
-    if (from.kind == M::Kind::floating && from.width == 80 && to.kind == M::Kind::integer && to.width == 128 &&
+    // An x87 value's 16 bytes are its significand, then its sign and exponent, then 6 zero bytes;
+    // binary128's are its encoding.
+    const auto encoding = [](const M::Shape& s) { return s.width == 128 ? ~u64{0} : (u64{1} << (s.width - 64)) - 1; };
+    if (from.kind == M::Kind::floating && from.width > 64 && to.kind == M::Kind::integer && to.width == 128 &&
         a.kind == VKind::floating)
-      return m.set(f, n, M::of_wide({a.bits, a.hi & 0xffff}, to));
-    if (from.kind == M::Kind::integer && from.width == 128 && to.kind == M::Kind::floating && to.width == 80 &&
+      return m.set(f, n, M::of_wide({a.bits, a.hi & encoding(from)}, to));
+    if (from.kind == M::Kind::integer && from.width == 128 && to.kind == M::Kind::floating && to.width > 64 &&
         a.kind == VKind::integer)
-      return m.set(f, n, Value::floating(a.bits, a.hi & 0xffff));
+      return m.set(f, n, Value::floating(a.bits, a.hi & encoding(to)));
     if (from.width != to.width || (from.width != 32 && from.width != 64)) return m.unsupported(n);
     const u64 mask = from.width == 32 ? 0xffff'ffffu : ~u64{0};
     if (a.kind == VKind::floating && to.kind == M::Kind::integer) return m.set(f, n, M::of_wide({a.bits & mask, 0}, to));
@@ -272,11 +275,8 @@ struct Ops {
     switch (a.kind) {
     case VKind::integer: return m.set(f, n, Value::integer((a.bits | a.hi) != 0));
     case VKind::floating: {
-      const u32 width = m.shape(m.type_of(f, f.fn->operands_of(n)[0])).width;
-      // An x87 zero has a zero significand and exponent; its integer bit is explicit.
-      if (width == 80) return m.set(f, n, Value::integer(a.bits != 0 || (a.hi & 0x7fff) != 0));
-      u64 magnitude = width == 32 ? a.bits & 0x7fff'ffffu : a.bits & ~(u64{1} << 63);
-      return m.set(f, n, Value::integer(magnitude != 0));
+      const fp::Format format = ast::fp_format(m.shape(m.type_of(f, f.fn->operands_of(n)[0])).format);
+      return m.set(f, n, Value::integer(fp::classify(format, {a.bits, a.hi}) != fp::Class::zero));
     }
     case VKind::null: return m.set(f, n, Value::integer(0));
     case VKind::object:
@@ -737,8 +737,12 @@ struct Ops {
   static Flow builtin(M& m, Frame& f, N n) {
     const auto fn = ir::BuiltinFn(imms(f, n)[0]);
     if (fn == ir::BuiltinFn::nansl) {
+      // GCC's `__builtin_nansl("")`: the positive signaling NaN with only the bit below the quiet
+      // bit set.
       const auto format = (*m.target_)[ast::Builtin::long_double].format;
-      return m.fail(format == ast::FloatFormat::x87_extended ? Reason::nansl_x87_unsupported : Reason::nansl_unsupported);
+      if (!ast::native_values(format)) return m.fail(Reason::nansl_unsupported);
+      const fp::Bits nan = fp::signaling_nan(ast::fp_format(format), 0);
+      return m.set(f, n, Value::floating(nan.lo, nan.hi), 1);
     }
     if (!constant(m) || f.fn->operands_of(n).size() != 4) return m.unsupported(n);
     const Value count = m.operand(f, n, 3);

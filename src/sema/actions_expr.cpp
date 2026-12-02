@@ -5,11 +5,64 @@ module ycxx.sema;
 import std;
 import ycxx.ast;
 import ycxx.engine;
+import ycxx.fp;
 import ycxx.ir;
 import ycxx.interp;
 import ycxx.lex;
 
 namespace ycxx::sema {
+
+// [dcl.init.list]/7.1–7.3 for a conversion from `a` to `b`, one of them floating.
+bool Sema::narrows_floating(const Ex& from, Builtin a, Builtin b) {
+  if (ast::is_integral(b)) return true;  // /7.1: floating to integer (bool is an integer type)
+  auto v = constant_of ? constant_of(from) : std::nullopt;
+  if (ast::is_floating(a)) {
+    // /7.2: to a type of lesser rank, unless the source is constant and either its converted
+    // value is finite and did not overflow, or the values before and after are not finite.
+    if (ast::float_rank_compare(w_->target, b, a) >= 0) return false;
+    const ast::FloatFormat fa = w_->target[a].format, fb = w_->target[b].format;
+    if (!v || !ins().values.is<ast::VFloat>(*v) || !ast::native_values(fa) || !ast::native_values(fb)) return true;
+    const fp::Bits x = ast::fp_bits(ins().values.get<ast::VFloat>(*v).bits);
+    const fp::Bits y = fp::convert(ast::fp_format(fb), ast::fp_format(fa), x).bits;
+    return fp::is_finite(fp::classify(ast::fp_format(fa), x)) != fp::is_finite(fp::classify(ast::fp_format(fb), y));
+  }
+  // /7.3: an integer to a floating type, unless the source is constant and its value converts
+  // back unchanged: its significant bits fit the type's precision (the exponent range of every
+  // supported format covers 128-bit integers).
+  if (!v || !ins().values.is<ast::VInt>(*v)) return true;
+  IntShape sa = shape(w_->target, a);
+  if (a == Builtin::bool_) sa = {1, false};
+  ast::Bits128 x = ast::wrap(ast::int_bits(ins(), *v), sa.bits, sa.is_signed);
+  ast::Bits128 magnitude = sa.is_signed && ast::is_negative(x) ? ast::wide::neg(x) : x;
+  if (ast::wide::is_zero(magnitude)) return false;
+  u32 significant = ast::wide::bit_width(magnitude) - ast::wide::countr_zero(magnitude);
+  return significant > ast::shape_of(w_->target[b].format).precision;
+}
+
+// [lex.fcon]: the lexer rounded a `long double` literal to each extended format a target can
+// give that type; an infinity there is out of range.
+auto Sema::float_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
+  using enum lex::FloatSuffix;
+  const lex::FloatSuffix suffix = lit.float_suffix;
+  const Builtin k = suffix == f ? Builtin::float_ : suffix == l ? Builtin::long_double : Builtin::double_;
+  const ast::FloatFormat want = suffix == f ? ast::FloatFormat::binary32 : ast::FloatFormat::binary64;
+  const ast::FloatFormat format = w_->target[k].format;
+  const bool extended = suffix == l && (format == ast::FloatFormat::x87_extended || format == ast::FloatFormat::binary128);
+  if ((suffix != none && suffix != f && suffix != l) || (!extended && format != want)) {
+    diag(begin, Diag::extended_float_not_supported);
+    return {NodeId::none, begin, end};
+  }
+  const auto encoding = format == ast::FloatFormat::x87_extended ? lit.x87 : lit.binary128;
+  const ast::Bits128 bits = extended ? ast::Bits128{encoding[0], encoding[1]} : ast::Bits128{lit.value, 0};
+  const bool overflow = extended ? fp::classify(ast::fp_format(format), ast::fp_bits(bits)) == fp::Class::infinity : lit.overflow;
+  if (suffix == l && overflow) diag(begin, Diag::float_literal_out_of_range);
+  const QualType t = builtin(k);
+  if (lit.nonzero_float_spelling && bits.lo == 0 && bits.hi == 0) {
+    if (compatibility() == ast::Compatibility::gcc) diag(begin, Diag::float_literal_underflow_gcc);
+    if (compatibility() == ast::Compatibility::clang) diag(begin, Diag::float_literal_underflow_clang, t);
+  }
+  return literal(t, ast::float_value(ins(), w_->target, t, bits), ValueCategory::prvalue, begin, end);
+}
 
 auto Sema::exact_conversion_call(Ex object, QualType target, u32 at_, bool allow_explicit) -> std::optional<Ex> {
   const EntityId cls = types().class_of(object.type());

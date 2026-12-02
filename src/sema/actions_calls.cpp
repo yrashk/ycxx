@@ -5,6 +5,7 @@ module ycxx.sema;
 import std;
 import ycxx.ast;
 import ycxx.engine;
+import ycxx.fp;
 import ycxx.ir;
 import ycxx.interp;
 import ycxx.lex;
@@ -2413,13 +2414,8 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
         diag(args[0].begin, Diag::builtin_nan_string);
         return {NodeId::none, begin, end};
       }
-      const ast::FloatFormat format = ast::float_format(ins(), w_->target, t);
-      if (format == ast::FloatFormat::x87_extended)  // the integer and quiet bits, then the payload
-        return literal(t, ast::float_value(ins(), w_->target, t, ast::Bits128{0xc000000000000000u | (*payload & 0x3fffffffffffffffu), 0x7fff}),
-                       ValueCategory::prvalue, begin, end);
-      bool single = format == ast::FloatFormat::binary32;
-      u64 bits = single ? 0x7fc00000u | (*payload & 0x3fffffu) : 0x7ff8000000000000u | (*payload & 0x7ffffffffffffu);
-      return literal(t, ast::float_value(ins(), w_->target, t, ast::Bits128{bits, 0}), ValueCategory::prvalue, begin, end);
+      const fp::Bits bits = fp::quiet_nan(ast::fp_format(ast::float_format(ins(), w_->target, t)), *payload);
+      return literal(t, ast::float_value(ins(), w_->target, t, ast::bits_of(bits)), ValueCategory::prvalue, begin, end);
     }
     case fabs: return builtin_value_call(ast::BuiltinOp::fabs, t, t, args[0], begin, end);
   }

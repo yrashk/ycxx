@@ -85,6 +85,8 @@ Bits infinity(Format f, bool negative);
 // so payload 0 sets the bit below the quiet bit.
 Bits quiet_nan(Format f, u64 payload);
 Bits signaling_nan(Format f, u64 payload);
+// NaN `x` with its quiet bit set, its sign and payload kept.
+Bits quiet(Format f, Bits x);
 
 // IEEE 754 §5.11: unordered when either operand is a NaN; the zeros are equal.
 std::partial_ordering compare(Format f, Bits x, Bits y);
