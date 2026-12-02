@@ -189,7 +189,9 @@ wm.start(1);
       panel(t).hidden = !on;
     }
     if (focus) tab.focus();
-    tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    // Bring the tab into the strip's view; scrollIntoView would scroll the page as well.
+    const strip = tab.parentElement, x = tab.offsetLeft - strip.offsetLeft;
+    if (x < strip.scrollLeft || x + tab.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = Math.max(0, x - 8);
     if (remember) try { localStorage.setItem('ycxx-playground-steps', tab.id); } catch { /* optional */ }
   };
   const fromHash = () => tabs.find((t) => `#${t.getAttribute('aria-controls')}` === location.hash);
@@ -214,6 +216,40 @@ wm.start(1);
     });
   }
   window.addEventListener('hashchange', () => { const t = fromHash(); if (t) { select(t); section.scrollIntoView({ block: 'start' }); } });
+})();
+
+// Docked steps on wide screens: once the machine reaches the top of the window, it stays there,
+// widened, and the steps attach on its right with their own scroll (try.css, .pg-docked). A window
+// further both scroll away; back above the machine, the page is as before. The zone's top
+// does not move between the two layouts, so neither jumps.
+(function dock() {
+  const zone = document.querySelector('.pg-zone');
+  if (!zone) return;
+  const wide = matchMedia('(min-width: 1180px)');
+  let docked = false;
+  const place = () => {
+    zone.style.removeProperty('--dock-left');
+    zone.style.removeProperty('--dock-width');
+    const left = zone.getBoundingClientRect().left, width = document.documentElement.clientWidth;
+    zone.style.setProperty('--dock-left', `${-left}px`);
+    zone.style.setProperty('--dock-width', `${width}px`);
+  };
+  const set = (on) => {
+    if (on === docked) return;
+    docked = on;
+    if (on) place();
+    zone.classList.toggle('pg-docked', on);
+  };
+  const update = () => {
+    if (!wide.matches || document.fullscreenElement) { set(false); return; }
+    const top = zone.getBoundingClientRect().top + scrollY;
+    if (!docked && scrollY >= top - 12) set(true);
+    else if (docked && scrollY < top - 80) set(false);
+  };
+  addEventListener('scroll', update, { passive: true });
+  addEventListener('resize', () => { if (docked) { zone.classList.remove('pg-docked'); place(); zone.classList.add('pg-docked'); } update(); });
+  wide.addEventListener('change', update);
+  update();
 })();
 
 // Reset: forget the saved disk (unkernel keeps it in IndexedDB databases named kwdisk:…) and the

@@ -171,6 +171,8 @@ def try_page(repo, info):
 WebAssembly, with ycxx, GCC 16, vim, emacs and tmux on it. Nothing is installed and nothing leaves your browser; the files you
 change are kept here for your next visit.</p>
 {notice}
+<div class="pg-zone">
+<div class="pg-stage">
 <div id="playground" class="pg-frame" data-unkernel="unkernel/web.mjs" data-distro="{escape(info["image"])}" data-memory="1024" data-kernel-bytes="{info.get("kernel_bytes", 0)}">
   <div class="pg-root"></div>
   <div id="pg-boot" class="pg-boot"><div class="pg-boot-card"><img class="pg-boot-logo" src="../assets/logo.svg" alt="">
@@ -183,12 +185,14 @@ change are kept here for your next visit.</p>
   <span class="pg-timing" id="pg-timing" hidden></span>
   <button type="button" class="pg-reset" id="pg-reset">Reset the machine</button>
 </div>
+</div>
 <section id="steps">
 <div class="sec-head"><span class="no">Steps</span><h2>Things to try</h2></div>
 <p>Each command has a copy button and a run button, which types it into the focused terminal.</p>
 <nav class="step-nav" aria-label="Groups of steps" role="tablist">{"".join(nav)}</nav>
 {"".join(groups)}
 </section>
+</div>
 <section id="samples">
 <div class="sec-head"><span class="no">Samples</span><h2>What is in <code>~/samples</code></h2></div>
 <p>Each sample's first lines say what it shows and what to try. CI builds and runs them all with ycxx and with GCC 16, and checks

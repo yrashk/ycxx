@@ -374,3 +374,29 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
 .pg.pg-dragging, .pg.pg-dragging .pg-desk{overflow:visible}
 /* ghostty-web draws on a canvas inside its own container: fill the window body. */
 .pg[data-term] .pg-body > div:not(.xterm){width:100%;height:100%}
+
+/* ---------------------------------------------------------------- docked steps (wide screens)
+   Scrolled to the machine, the window belongs to it: the machine at the top, nearly as wide as the
+   window, and the steps attached on its right as a slim column with its own scroll. Both stay for
+   a window of scrolling more, then scroll away together; back above the machine, the page is
+   as before (playground.js, dock()). */
+@media (min-width:1180px){
+  .pg-zone.pg-docked{position:relative; z-index:6; box-sizing:border-box; display:grid;
+    grid-template-columns:minmax(0,1fr) clamp(340px,27vw,420px); gap:20px; align-items:start;
+    width:var(--dock-width,auto); margin-left:var(--dock-left,0px); padding:0 24px; min-height:200vh; background:var(--bg)}
+  .pg-zone.pg-docked .pg-stage{position:sticky; top:12px; min-width:0}
+  .pg-zone.pg-docked .pg{height:calc(100vh - 24px); min-height:0}
+  .pg-zone.pg-docked .pg-under{display:none}
+  .pg-zone.pg-docked #steps{position:sticky; top:12px; max-height:calc(100vh - 24px); overflow-y:auto; margin:0; padding:0 6px 0 0;
+    min-width:0; scrollbar-width:thin}
+  .pg-zone.pg-docked #steps > .sec-head{margin-top:0}
+  .pg-zone.pg-docked #steps > .sec-head h2{font-size:20px}
+  .pg-zone.pg-docked #steps > p{font-size:13.5px; margin:6px 0 0}
+  .pg-zone.pg-docked .step-nav{top:0; flex-wrap:wrap; margin:10px 0 0; padding:8px 0}
+  .pg-zone.pg-docked .step-nav a{padding:5px 10px; font-size:13px}
+  .pg-zone.pg-docked .step-group > p{font-size:13.5px}
+  .pg-zone.pg-docked .step{grid-template-columns:1fr; gap:8px; padding:12px}
+  .pg-zone.pg-docked .step-n{width:24px; height:24px; font-size:12px}
+  .pg-zone.pg-docked .steps-list{gap:10px; padding-bottom:24px}
+  .pg-zone.pg-docked .cmd-needs{display:none}
+}
