@@ -1,6 +1,7 @@
 # The trust boundary (DECISIONS §6.11, #2011): issues, comments, reviews and PRs by accounts not in
 # .github/trusted-principals are labelled `external`, and a PR by such an account fails the
-# `trust/origin` check and gets a note on the clean-room intake.
+# `trust/origin` check and gets a note on the clean-room intake. libycxx carries the same
+# workflow; change both.
 #
 # Hardening: no job checks out any code, so a PR's own files never run here. The trusted list is
 # read from the default branch through the API, so a branch cannot widen it for itself, and

@@ -8,6 +8,8 @@ never counts it as a claim.
 
 The trusted list is read from the repository's `main` (`--ref`), not from the checkout, so a
 branch cannot widen it for itself. The checkout's copy is used only when `main` has none yet.
+The repository defaults to the checkout's `origin` on GitHub. ycxx and libycxx carry the same
+file; change both.
 
   tools/trust/gh-thread [-R OWNER/REPO] [--ref REF] [--json] N
   tools/trust/gh-thread --selftest
@@ -29,6 +31,14 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LIST = '.github/trusted-principals'
 CLAIM = re.compile(r'^\s*Claimed by (?P<session>.+?) \((?P<branch>[^)\s]+)\)', re.M)
+
+
+def origin_repo():
+    """OWNER/REPO of the checkout's origin remote, or yrashk/ycxx."""
+    url = subprocess.run(['git', '-C', str(ROOT), 'remote', 'get-url', 'origin'],
+                         capture_output=True, text=True).stdout.strip()
+    m = re.search(r'github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$', url)
+    return m[1] if m else 'yrashk/ycxx'
 
 
 def parse_principals(text):
@@ -153,7 +163,7 @@ def selftest():
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('number', nargs='?', type=int)
-    ap.add_argument('-R', '--repo', default='yrashk/ycxx')
+    ap.add_argument('-R', '--repo', help='OWNER/REPO (default: the checkout\'s origin)')
     ap.add_argument('--ref', default='main', help='where the trusted list is read (default main)')
     ap.add_argument('--json', action='store_true', help='print the analysed thread as JSON')
     ap.add_argument('--selftest', action='store_true')
@@ -162,6 +172,7 @@ def main():
         return selftest()
     if args.number is None:
         ap.error('an issue or PR number is required')
+    args.repo = args.repo or origin_repo()
     trusted, source = principals(args.repo, args.ref)
     items, claims, ignored = analyse(fetch(args.repo, args.number), trusted)
     if args.json:
