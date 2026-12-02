@@ -80,7 +80,7 @@ What is true of the code today. Work in progress and its owners are tracked in
 
 ## AArch64 Linux: exceptions and unwind tables (#1991, 2026-12-02)
 
-- Every function in an AArch64 ELF object has an FDE in `.eh_frame` (LSB format, DWARF §6.4 CFI):
+- AArch64 ELF objects describe their functions' frames in `.eh_frame` (LSB format, DWARF §6.4 CFI):
   the CFA is sp + 0 at entry and after the epilogue, sp + 16 once `stp x29, x30` has pushed the frame
   record and x29 + 16 once x29 points at it, with x29 and x30 at CFA - 16 and CFA - 8 in between.
   The back end saves no other callee-saved register. CIEs `zR` and `zPLR` (code alignment 1, data
@@ -93,14 +93,20 @@ What is true of the code today. Work in progress and its owners are tracked in
   x86-64 Linux subset: `throw` of an `int` or a certified record, landing pads that destroy
   pending locals and temporaries and resume (#1929), the hosted `catch (int)` and `catch (...)`
   around one call, and the single-cleanup and union-constructor profiles (#663, #738).
-  `pipeline::front` and `Lower` give AArch64 Linux the same eligibility and `LowerConfig` as x86-64
-  Linux; `lower` no longer ties `throw` and handlers to `sysv_amd64`. The selector takes x0 and x1
+  `pipeline::front`, the union-constructor gate in `parse` and `Lower` give AArch64 Linux the
+  same eligibility and `LowerConfig` as x86-64 Linux, and irgen refuses the same calls
+  (`UnwindCleanupChecks::all_calls`); `lower` no longer ties `throw` and handlers to `sysv_amd64`. The selector takes x0 and x1
   into each landing pad's header and selector, lowers `unwind_br` and the handler's `invoke`, and
   `emit` reports every call with its landing pad (`CallSite`).
-- A frame an exception may not leave gets an LSDA with no call sites, so the personality calls
-  std::terminate there: a noexcept function, and a function irgen could not give pads for every
-  pending object (constructors, destructors, `irgen::FunctionIr::unwinds` false), when it makes
-  calls. Without exceptions (`-fno-exceptions`) every FDE is plain.
+- `aarch64::FrameUnwind` says how a frame meets an exception, or a forced unwind
+  (`pthread_exit`), that no landing pad takes. It passes through a frame with nothing left to
+  destroy, a certified one, or one compiled without exceptions. A noexcept function, destructors
+  included, gets an LSDA without rows for its other calls, so the personality calls std::terminate,
+  as for GCC's code ([except.spec]). A frame irgen could not give pads for every pending object (a
+  constructor's subobjects, a partly built aggregate, a `new` expression, a static's initializer)
+  gets no FDE when it makes calls, as on x86-64 Linux: an exception terminates in `__cxa_throw`
+  and a forced unwind ends the thread there. An empty LSDA would terminate the forced unwind too.
+  Mach-O objects refuse any landing pad but the single cleanup's (#1930).
 - The ELF writer and reader check the handler profile for AArch64 as for x86-64 (return-address
   column and PREL32 aside). The hosted linker already merged `.eh_frame` and wrote `.eh_frame_hdr`
   and `PT_GNU_EH_FRAME` for AArch64. The static (`-nostdlib`) linker keeps AArch64 LSDAs as
@@ -108,11 +114,14 @@ What is true of the code today. Work in progress and its owners are tracked in
   personality cell zero, since no unwinder is linked; landing pads still need `_Unwind_Resume`, so
   code with them builds with `-fno-exceptions` there, and the error says so. No `.eh_frame_hdr`
   in static links, as on x86-64.
-- Tests: `unit.aarch64_linux` checks that every function starts an FDE, the executable's sorted
-  `.eh_frame_hdr`, and runs throws caught across frames with local destructors, `catch (...)`,
-  GCC's exceptions through ycxx's frames and ycxx's through GCC's (both linked by ycxx and by
-  GCC), a rethrow in GCC's handler, libycxx's `std::runtime_error` and `std::out_of_range` caught
-  by reference in GCC's code, and std::terminate for an uncaught exception and at a noexcept frame.
+- Tests: `unit.aarch64_linux` checks which functions start an FDE, that LSDA rows cover every
+  BL and BLR of their frames, the executable's sorted `.eh_frame_hdr`, and the refused calls. It
+  runs throws caught across frames with local destructors, `catch (...)`, GCC's exceptions through
+  ycxx's frames and ycxx's through GCC's (linked by ycxx, and by GCC statically and as a PIE), a
+  rethrow in GCC's handler, libycxx's `std::runtime_error` and `std::out_of_range` caught by
+  reference in GCC's code, a union constructor's cleanup, `pthread_exit` through a constructor's
+  and a partly built aggregate's frames, and std::terminate's message for an uncaught exception
+  and at a noexcept frame. `unit.aarch64` checks Mach-O's refusal.
 - Not yet, as on x86-64 Linux: `try`/`catch` beyond the hosted profile and class exceptions from
   ycxx's code (#89), namespace-scope destructors (#400).
 

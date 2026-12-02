@@ -104,9 +104,10 @@ ycxx built on arm64 Linux uses it by default
   [#2025](https://github.com/yrashk/ycxx/issues/2025)).
 - Exceptions work as on x86-64 Linux (see
   [Exceptions and unwinding with hosted code](linking.md#exceptions-and-unwinding-with-hosted-code)),
-  and every function has unwind information, so GCC's exceptions pass through ycxx's frames and
-  ycxx's through GCC's. An exception that reaches a noexcept function, or a constructor or
-  destructor that calls a throwing function, calls `std::terminate`. A `-nostdlib` link has no
+  and ycxx's functions have unwind information, so GCC's exceptions pass through ycxx's frames and
+  ycxx's through GCC's. An exception that reaches a noexcept function or a destructor calls
+  `std::terminate`, as does one that reaches a constructor calling a throwing function, whose
+  frame has no unwind information yet. A `-nostdlib` link has no
   unwinder, so build freestanding code that destroys objects when a call throws with
   `-fno-exceptions` ([#1991](https://github.com/yrashk/ycxx/issues/1991)).
 - Not yet: shared libraries, `try`/`catch` beyond that subset and namespace-scope destructors (as

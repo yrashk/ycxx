@@ -272,7 +272,7 @@ code. This includes:
 [#849](https://github.com/yrashk/ycxx/issues/849) · [#851](https://github.com/yrashk/ycxx/issues/851) ·
 [#853](https://github.com/yrashk/ycxx/issues/853)
 
-On AArch64 Linux, every ycxx function has unwind information, so an exception passes through any
+On AArch64 Linux, ycxx's functions have unwind information, so an exception passes through any
 ycxx frame that has nothing to destroy. [#1991](https://github.com/yrashk/ycxx/issues/1991)
 
 ### Throwing and catching
@@ -302,8 +302,7 @@ On x86-64 and AArch64 Linux, a function's locals and temporaries with destructor
 when a call in their scope throws, and the exception continues out of the function.
 
 Constructors, partly built aggregates and some other constructs still give their functions no unwind information, and neither do most functions with nothing to destroy, so an
-exception through them terminates. On AArch64 Linux such a function has unwind information that
-terminates the exception in its frame. When ycxx still refuses such a call, the error points at that
+exception through them terminates. On AArch64 Linux, only those functions lack it. When ycxx still refuses such a call, the error points at that
 call.
 [#1929](https://github.com/yrashk/ycxx/issues/1929) · [#1931](https://github.com/yrashk/ycxx/issues/1931) ·
 [#1932](https://github.com/yrashk/ycxx/issues/1932) · [#1938](https://github.com/yrashk/ycxx/issues/1938)

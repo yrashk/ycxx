@@ -383,6 +383,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **An LSDA without a call-site row terminates `pthread_exit` too.** On #1991, frames whose cleanups
+  ycxx does not model (constructors, partly built aggregates) got an LSDA with no rows so that an
+  exception would terminate there. GCC's personality terminates forced unwinding the same way, so
+  a thread that called `pthread_exit` through such a frame aborted with "terminate called without
+  an active exception". GCC itself does this only for noexcept functions, where the standard asks
+  for it.
+  - Do: give a terminating LSDA only to noexcept functions and destructors. Leave the other
+    undescribed frames without an FDE, as x86-64 Linux does. A test that only throws does not catch
+    this, so test `pthread_exit` through any frame kind you change.
+
 - **GNU ld reads `.rela.eh_frame` in offset order.** On #1991, GCC's link of ycxx's AArch64
   objects printed `error in frames.o(.eh_frame); no .eh_frame_hdr table will be created` for the
   objects with a `zPLR` CIE, and still linked and ran. The CIE's personality relocation had been
