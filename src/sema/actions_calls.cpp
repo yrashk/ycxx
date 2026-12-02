@@ -2448,9 +2448,12 @@ auto Sema::va_call(lex::VaBuiltin builtin_op, Ex cursor, std::optional<Ex> sourc
     result = Types::unqualified(types().canonical(*fetch));
     if (!types().is_dependent(result) && !types().is_pointer(result)) {
       auto b = types().builtin_of(result);
+      // AAPCS64's va_list also reads a binary128 long double, from a floating register or a
+      // 16-byte stack slot (#1991).
+      const bool quad = b == Builtin::long_double && w_->target.va_list == ast::VaList::aapcs64;
       if (b != Builtin::int_ && b != Builtin::unsigned_int && b != Builtin::long_ &&
           b != Builtin::unsigned_long && b != Builtin::long_long && b != Builtin::unsigned_long_long &&
-          b != Builtin::double_) {
+          b != Builtin::double_ && !quad) {
         diag(begin, Diag::va_arg_type, *fetch);
         return invalid;
       }
