@@ -38,7 +38,7 @@ async function engine() {
       const g = await import('../vendor/ghostty/ghostty-web.js');
       await g.init();
       root.dataset.term = 'ghostty';
-      return { Terminal: g.Terminal, FitAddon: g.FitAddon, handlerBlocks: true, wantsText: true, wholeCells: true };
+      return { Terminal: g.Terminal, FitAddon: g.FitAddon, handlerBlocks: true, wantsText: true, wholeCells: true, keepClosedMemory: true };
     } catch (err) {
       console.warn('ghostty-web did not start; using xterm.js', err);
     }
