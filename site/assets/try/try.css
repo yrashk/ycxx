@@ -230,6 +230,11 @@
 @keyframes pg-bob{50%{transform:translateY(-4px)}}
 .pg-boot-msg{font:500 14px/1.5 var(--sans); color:var(--muted)}
 .pg-boot-msg strong{color:var(--fg)}
+/* The last lines Linux printed while it boots: faint, newest at the bottom, the oldest fading. */
+.pg-boot-log{margin:10px 0 0; width:min(460px,82vw); height:calc(6 * 1.45em); overflow:hidden; text-align:left;
+  font:11px/1.45 var(--mono); color:var(--muted); white-space:pre; text-overflow:ellipsis;
+  -webkit-mask-image:linear-gradient(to bottom,transparent,#000 45%); mask-image:linear-gradient(to bottom,transparent,#000 45%)}
+.pg-boot-log[hidden]{display:none}
 .pg-boot-msg span{display:block; font:12px/1.5 var(--mono); color:var(--missing)}
 .pg-boot-bar{width:240px; height:4px; border-radius:4px; background:var(--rule); overflow:hidden}
 .pg-boot-bar::after{content:""; display:block; height:100%; width:calc(var(--p) * 100%); background:var(--accent); transition:width .25s}

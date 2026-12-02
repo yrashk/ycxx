@@ -173,7 +173,7 @@ change are kept here for your next visit.</p>
 <div id="playground" class="pg-frame" data-unkernel="unkernel/web.mjs" data-distro="{escape(info["image"])}" data-memory="1024" data-kernel-bytes="{info.get("kernel_bytes", 0)}">
   <div class="pg-root"></div>
   <div id="pg-boot" class="pg-boot"><div class="pg-boot-card"><img class="pg-boot-logo" src="../assets/logo.svg" alt="">
-  <div class="pg-boot-bar"></div><div class="pg-boot-msg">Starting…</div>
+  <div class="pg-boot-bar"></div><div class="pg-boot-msg">Starting…</div><pre class="pg-boot-log" hidden></pre>
   <noscript>The playground needs JavaScript.</noscript></div></div>
 </div>
 <div class="pg-under">
