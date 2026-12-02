@@ -621,10 +621,10 @@ status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[expr.pre], [expr.const], #336"
 prior = "Allow a finite operation to overflow to an IEEE infinity, as Clang does."
-spec = "Allow the infinity on the supported IEEE floating types."
+spec = "Allow the infinity on the supported IEEE floating types, x87 and binary128 long double included."
 gcc = "Reject an infinity newly produced by arithmetic on finite operands in constant evaluation."
 clang = "Same as spec."
-evidence = ["tests/own/floating/run-infinity.run.cpp", "tests/daemon/compatibility.py"]
+evidence = ["tests/own/floating/run-infinity.run.cpp", "tests/own/floating/binary128-arithmetic.accept.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "constexpr-ctz-zero"
@@ -658,12 +658,14 @@ evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_clzll/oracle-
 id = "constexpr-nan-operand"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "[expr.pre], [expr.const], #336"
+reference = "[expr.pre], [expr.const], #336, #1997"
 prior = "Reject arithmetic producing a NaN in constant evaluation, even with a NaN operand."
 spec = "Reject the NaN result of binary floating arithmetic."
-gcc = "Permit propagation of an existing NaN operand and reject arithmetic that generates one from non-NaN operands."
+gcc = "Permit propagation of an existing NaN operand and reject arithmetic that generates one from non-NaN operands. With x87 and binary128 long double, the result is the first NaN operand, quieted, even when the second is signaling."
 clang = "Same as spec."
-evidence = ["tests/own/floating/const-nan.reject.cpp", "tests/own/floating/review-nan-sign.accept.cpp", "tests/daemon/compatibility.py"]
+gcc_observed = "GCC 14 for aarch64-linux-gnu folded (1.0L + __builtin_nanl(\"0x5\")) + a signaling NaN with payload 0x77 to the quiet NaN with payload 5; the same sum computed at run time by libgcc gives payload 0x77."
+clang_observed = "Clang 18.1 for aarch64-unknown-linux-gnu rejected __builtin_nanl(\"\") + 1.0L as producing a NaN."
+evidence = ["tests/own/floating/const-nan.reject.cpp", "tests/own/floating/review-nan-sign.accept.cpp", "tests/own/floating/binary128-const.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "template-argument-alias-identity"
