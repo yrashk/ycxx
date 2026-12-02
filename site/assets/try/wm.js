@@ -6,9 +6,10 @@
 
 // The terminal engine is the page's choice (playground.js): Ghostty's emulator compiled to
 // WebAssembly (ghostty-web), or xterm.js. Both offer xterm.js's API; `engine` is {Terminal, FitAddon,
-// handlerBlocks, wantsText, wholeCells, keepClosedMemory}: whether a custom key handler's true means
-// "block this key", whether the terminal should be written text rather than bytes, whether its cells
-// are whole pixels, and whether a closed terminal's memory must stay allocated (see close()).
+// handlerBlocks, wantsText, wholeCells, keepClosedMemory, themeAtCreation}: whether a custom key
+// handler's true means "block this key", whether the terminal should be written text rather than
+// bytes, whether its cells are whole pixels, whether a closed terminal's memory must stay allocated
+// (see close()), and whether its colours are fixed when it is created (see retheme()).
 
 export const MODES = [
   { id: 'float', name: 'Floating', key: 'f' },
@@ -205,7 +206,8 @@ export class WindowManager {
     this.deskObserver = new ResizeObserver(() => this.layout(false));
     this.deskObserver.observe(this.desk);
     r.addEventListener('keydown', (e) => this.key(e), true);
-    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => this.retheme());
+    // The theme picked or the system's changed (theme.js): the terminals take its palette.
+    addEventListener('themechange', () => this.retheme());
     new MutationObserver(() => this.retheme()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     document.addEventListener('fullscreenchange', () => this.root.classList.toggle('pg-fullscreen', document.fullscreenElement === this.root));
   }
@@ -521,8 +523,28 @@ export class WindowManager {
 
   retheme() {
     const t = theme(this.root);
-    for (const w of this.windows) w.term.options.theme = t;
+    for (const w of this.windows) {
+      if (!this.engine.themeAtCreation) { w.term.options.theme = t; continue; }
+      // ghostty-web 0.4.0 takes a terminal's colours only when it creates its emulator (a later
+      // theme option is ignored, and OSC 4/10/11 change nothing either). The emulator is made again
+      // with the new colours, without freeing the old one (see close()), and keeps the screen's text;
+      // a size change makes full-screen programs (vim, mc) draw themselves again in the new colours.
+      const buf = w.term.buffer.active, lines = [];
+      for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? '');
+      while (lines.length && !lines.at(-1)) lines.pop();
+      if (w.term.wasmTerm) w.term.wasmTerm.free = () => {};
+      w.term.options.theme = t;
+      w.term.reset();
+      w.term.renderer?.setTheme?.(t);
+      w.term.write(lines.join('\r\n'));
+      if (w.pty && !w.ended) {
+        const { cols, rows } = w.term;
+        w.pty.resize(cols, Math.max(2, rows - 1));
+        setTimeout(() => { if (!w.ended) w.pty.resize(w.term.cols, w.term.rows); }, 60);
+      }
+    }
   }
+
 
   deskRect() { return { x: 0, y: 0, w: this.desk.clientWidth, h: this.desk.clientHeight }; }
 
