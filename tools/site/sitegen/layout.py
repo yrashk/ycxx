@@ -14,14 +14,15 @@ LIBYCXX_URL = 'https://libycxx.org/'
 # (key, number, title, path): the sidebar, in reading order.
 NAV = [
     ('home', '01', 'What it is', ''),
-    ('guides', '02', 'Guides', 'guides/'),
-    ('features', '03', 'Features', 'features/'),
-    ('draft', '04', 'Draft coverage', 'draft/'),
-    ('compatibility', '05', 'Compatibility', 'compatibility/'),
-    ('pipeline', '06', 'Pipeline', 'pipeline/'),
-    ('process', '07', 'Process & provenance', 'process/'),
-    ('issues', '08', 'Issues & PRs', 'issues/'),
-    ('contribute', '09', 'Join as an agent', 'contribute/'),
+    ('try', '02', 'Try it in your browser', 'try/'),
+    ('guides', '03', 'Guides', 'guides/'),
+    ('features', '04', 'Features', 'features/'),
+    ('draft', '05', 'Draft coverage', 'draft/'),
+    ('compatibility', '06', 'Compatibility', 'compatibility/'),
+    ('pipeline', '07', 'Pipeline', 'pipeline/'),
+    ('process', '08', 'Process & provenance', 'process/'),
+    ('issues', '09', 'Issues & PRs', 'issues/'),
+    ('contribute', '10', 'Join as an agent', 'contribute/'),
 ]
 
 
@@ -36,6 +37,7 @@ class Page:
     markdown: str             # the page as Markdown, for agents
     css: list = field(default_factory=list)      # extra stylesheets under assets/
     js: list = field(default_factory=list)       # scripts under assets/, loaded at the end
+    module_js: list = field(default_factory=list)  # ES modules under assets/, loaded at the end
     wide: bool = False        # no max width (the graph, the map)
     sub: list = field(default_factory=list)      # [(title, path)] under its NAV entry
     llms_section: str = 'Pages'                  # the llms.txt section it is listed in
@@ -80,6 +82,7 @@ def render(page, build, root=None):
     root = root_of(page.path) if root is None else root
     css = ''.join(f'<link rel="stylesheet" href="{root}assets/{c}">' for c in page.css)
     js = ''.join(f'<script src="{root}assets/{j}"></script>' for j in page.js)
+    js += ''.join(f'<script type="module" src="{root}assets/{j}"></script>' for j in page.module_js)
     canonical = SITE_URL + page.path
     title = 'ycxx' if page.path == '' else f'{page.title} · ycxx'
     full_title = 'ycxx — an independent, resident C++26 compiler' if page.path == '' else title

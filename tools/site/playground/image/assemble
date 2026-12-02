@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""The playground image's root file system (#1990): the base image's file system with a commit's
+ycxx and the samples added, as the gzipped tar unkernel's Debian build takes (DEBIAN_TARBALL).
+
+    assemble BASE.tar YCXX-PREFIX OUT.tar.gz [--samples DIR] [--info FILE]
+
+BASE.tar is `base export`'s (owners and modes as in the image); YCXX-PREFIX is stage-ycxx's.
+Added, with their owners in the tar (no root needed):
+  /opt/ycxx/                 the prefix, root's; /usr/local/bin/ycxx links to its bin/ycxx
+  /home/user/samples/        the samples (tools/site/playground/samples), the user's (uid 1000,
+                             which unkernel's build creates; /home/user is 0700 as it makes it)
+  /usr/share/ycxx-playground/image.json   --info, what the image was built from
+Every mtime is clamped to that of /etc/apt/sources.list.d/debian.sources, the Debian root's
+date: unkernel's build dates the files it adds by the newest mtime in this tar and checks that
+apt's source cache it makes is as old as debian.sources, and the clamp keeps rebuilds identical.
+The base's ownership is checked on two files whose owners matter (sudo, /etc/shadow), so a lossy
+export fails here rather than in the browser. Only Python's standard library.
+"""
+
+import argparse
+import io
+import os
+import stat
+import sys
+import tarfile
+from pathlib import Path
+
+SAMPLES = Path(__file__).resolve().parent.parent / 'samples'
+SOURCES = 'etc/apt/sources.list.d/debian.sources'
+USER = (1000, 1000)
+SKIP = {'.dockerenv'}   # docker export's marker, not the image's
+
+
+def norm(name):
+    while name.startswith('./'):
+        name = name[2:]
+    return name.strip('/')
+
+
+def entry(name, mode, uid_gid, mtime, kind=tarfile.REGTYPE, size=0, link=''):
+    i = tarfile.TarInfo(name)
+    i.type, i.mode, i.size, i.linkname, i.mtime = kind, mode, size, link, mtime
+    i.uid, i.gid = uid_gid
+    i.uname = i.gname = ''
+    return i
+
+
+def add_tree(out, src, dest, owner, mtime, file_mode=None):
+    """src's files under dest, in path order, parents first."""
+    for dirpath, dirnames, filenames in os.walk(src):
+        dirnames.sort()
+        rel = os.path.relpath(dirpath, src)
+        d = dest if rel == '.' else f'{dest}/{rel}'
+        out.addfile(entry(d, 0o755, owner, mtime, tarfile.DIRTYPE))
+        for f in sorted(filenames):
+            p = os.path.join(dirpath, f)
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                out.addfile(entry(f'{d}/{f}', 0o777, owner, mtime, tarfile.SYMTYPE, link=os.readlink(p)))
+                continue
+            mode = file_mode if file_mode is not None else (0o755 if st.st_mode & 0o111 else 0o644)
+            with open(p, 'rb') as fh:
+                out.addfile(entry(f'{d}/{f}', mode, owner, mtime, size=st.st_size), fh)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('base')
+    ap.add_argument('ycxx')
+    ap.add_argument('out')
+    ap.add_argument('--samples', default=str(SAMPLES))
+    ap.add_argument('--info', help='image.json to install as /usr/share/ycxx-playground/image.json')
+    args = ap.parse_args()
+    ycxx = Path(args.ycxx)
+    if not (ycxx / 'bin/ycxx').is_file() or not (ycxx / 'share/ycxx/resources').is_dir():
+        sys.exit(f'assemble: {ycxx} is not a staged ycxx prefix (stage-ycxx)')
+
+    # The clamp, from a first pass over the base.
+    clamp = None
+    with tarfile.open(args.base) as t:
+        for m in t:
+            if norm(m.name) == SOURCES:
+                clamp = m.mtime
+                break
+    if clamp is None:
+        sys.exit(f'assemble: {args.base} has no {SOURCES}')
+
+    seen = {}
+    tmp = args.out + '.part'
+    with tarfile.open(args.base) as t, tarfile.open(tmp, 'w:gz', compresslevel=3, format=tarfile.PAX_FORMAT) as out:
+        for m in t:
+            n = norm(m.name)
+            if n in SKIP or n == 'opt/ycxx' or n.startswith(('opt/ycxx/', 'home/user/', 'usr/share/ycxx-playground/')) \
+                    or n in ('home/user', 'usr/local/bin/ycxx', 'usr/share/ycxx-playground'):
+                continue
+            seen[n] = m
+            m.mtime = min(m.mtime, clamp)
+            m.pax_headers = {k: v for k, v in m.pax_headers.items() if k not in ('mtime', 'atime', 'ctime')}
+            out.addfile(m, t.extractfile(m) if m.isreg() else None)
+        for n in ('opt', 'home', 'usr/local/bin', 'usr/share'):
+            if n not in seen or not seen[n].isdir():
+                sys.exit(f'assemble: the base has no /{n} directory')
+        sudo, shadow = seen.get('usr/bin/sudo'), seen.get('etc/shadow')
+        if not sudo or not sudo.mode & stat.S_ISUID or sudo.uid != 0 or not shadow or shadow.gid == 0:
+            sys.exit('assemble: the base has no setuid-root /usr/bin/sudo or an /etc/shadow of group root: '
+                     'its export lost owners or modes')
+
+        root = (0, 0)
+        add_tree(out, ycxx, 'opt/ycxx', root, clamp)
+        out.addfile(entry('usr/local/bin/ycxx', 0o777, root, clamp, tarfile.SYMTYPE, link='/opt/ycxx/bin/ycxx'))
+        out.addfile(entry('home/user', 0o700, USER, clamp, tarfile.DIRTYPE))
+        add_tree(out, Path(args.samples), 'home/user/samples', USER, clamp, file_mode=0o644)
+        if args.info:
+            out.addfile(entry('usr/share/ycxx-playground', 0o755, root, clamp, tarfile.DIRTYPE))
+            data = Path(args.info).read_bytes()
+            out.addfile(entry('usr/share/ycxx-playground/image.json', 0o644, root, clamp, size=len(data)), io.BytesIO(data))
+    os.replace(tmp, args.out)
+    print(f'assemble: {args.out} ({os.path.getsize(args.out) / 1048576:.1f} MiB; mtimes clamped to {clamp})')
+
+
+if __name__ == '__main__':
+    main()

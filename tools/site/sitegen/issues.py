@@ -6,11 +6,16 @@ A link is directed, from the item whose text names the other:
 - `sub`: GitHub's sub-issues, parent to child;
 - `mention`: any other reference in a body or a comment. Follow-ups are recorded this way
   (DECISIONS §6.7: the source links to the issue a follow-up went to).
+
+The page sizes a PR by the lines it changes and an issue by the text of its body and comments.
+GitHub's list endpoints do not give a PR's size, so `pr_sizes` asks GraphQL for 100 PRs a call;
+where GraphQL is unavailable it keeps the sizes an earlier build cached.
 """
 
 import json
 import re
 import subprocess
+import sys
 from datetime import datetime, timezone
 
 REF = re.compile(r'(?:(?<![\w/#])#|\byrashk/ycxx#|https://github\.com/yrashk/ycxx/(?:issues|pull)/)(\d{1,5})\b')
@@ -34,8 +39,40 @@ def pages(path):
         n += 1
 
 
-def fetch(repo):
-    """The raw items, comments and sub-issue lists of `repo`, as tools/site/build caches them."""
+PR_SIZES = '''query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { number additions deletions changedFiles }
+    }
+  }
+}'''
+
+
+def pr_sizes(repo, cached=None):
+    """{number: [additions, deletions, changed files]} for every PR of `repo`, from GraphQL; on
+    failure, `cached` (an earlier build's sizes), so a build never fails for want of them."""
+    owner, name = repo.split('/')
+    sizes, after = {}, None
+    try:
+        while True:
+            cmd = ['gh', 'api', 'graphql', '-f', f'query={PR_SIZES}', '-f', f'owner={owner}', '-f', f'name={name}']
+            if after:
+                cmd += ['-f', f'after={after}']
+            page = json.loads(subprocess.run(cmd, check=True, capture_output=True, text=True).stdout)
+            prs = page['data']['repository']['pullRequests']
+            for n in prs['nodes']:
+                sizes[str(n['number'])] = [n['additions'], n['deletions'], n['changedFiles']]
+            if not prs['pageInfo']['hasNextPage']:
+                return sizes
+            after = prs['pageInfo']['endCursor']
+    except (subprocess.CalledProcessError, KeyError, TypeError, json.JSONDecodeError) as e:
+        print(f'site: no PR sizes from GraphQL ({type(e).__name__}); using {len(cached or {})} cached', file=sys.stderr)
+        return dict(cached or {})
+
+
+def fetch(repo, cached_sizes=None):
+    """The raw items, comments, sub-issue lists and PR sizes of `repo`, as tools/site/build caches them."""
     items = pages(f'repos/{repo}/issues?state=all')
     comments = pages(f'repos/{repo}/issues/comments?sort=created&direction=asc')
     subs = {}
@@ -53,6 +90,7 @@ def fetch(repo):
                    'merged_at': (i.get('pull_request') or {}).get('merged_at')} for i in items],
         'comments': [{'issue': int(c['issue_url'].rsplit('/', 1)[1]), 'body': c.get('body') or ''} for c in comments],
         'subs': {str(k): v for k, v in subs.items()},
+        'pr_sizes': pr_sizes(repo, cached_sizes),
     }
 
 
@@ -93,6 +131,13 @@ def graph(raw):
         for ch in children:
             link(int(parent), ch, 'sub')
 
+    # An item's text: its body and every comment on it, in characters.
+    text = {n: len(i.get('body') or '') for n, i in items.items()}
+    for c in raw['comments']:
+        if c['issue'] in text:
+            text[c['issue']] += len(c['body'])
+    sizes = raw.get('pr_sizes', {})
+
     nodes = []
     for n, i in sorted(items.items()):
         nodes.append({
@@ -101,8 +146,11 @@ def graph(raw):
             'kind': next((l[5:] for l in i['labels'] if l.startswith('kind:')), ''),
             'labels': i['labels'], 'milestone': i['milestone'],
             'created': (i['created_at'] or '')[:10], 'closed': (i['closed_at'] or '')[:10],
-            'merged': (i['merged_at'] or '')[:10], 'comments': i['comments'],
+            'merged': (i['merged_at'] or '')[:10], 'comments': i['comments'], 'text': text[n],
         })
+        if i['pr'] and str(n) in sizes:
+            nodes[-1]['lines'] = sizes[str(n)][:2]   # [added, deleted]
+            nodes[-1]['files'] = sizes[str(n)][2]
     # A PR without area labels takes those of the issues it closes, for coloring by area.
     by = {x['n']: x for x in nodes}
     for (a, b), kind in edges.items():

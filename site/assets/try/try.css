@@ -1,0 +1,292 @@
+/* The playground (ycxx.org/try/, #1990): the window manager of wm.js and the page around it.
+   Colours come from site.css; the terminal palette is --t-*, which wm.js hands to xterm.js. */
+
+.pg{
+  --t-font:"Martian Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --t-bg:#fbfbfa; --t-fg:#1d2127; --t-cursor:#b85800; --t-selection:#f3d6b8; --t-scroll:#d5d9de; --t-scroll-hover:#b5bbc3;
+  --t-black:#1d2127; --t-red:#c4312a; --t-green:#1f7a3f; --t-yellow:#a35f00; --t-blue:#2457c5; --t-magenta:#8a3fb0; --t-cyan:#0f7486; --t-white:#cdd2d8;
+  --t-bright-black:#5c6570; --t-bright-red:#e04b3f; --t-bright-green:#2a9a52; --t-bright-yellow:#c27a00; --t-bright-blue:#3b73e0; --t-bright-magenta:#a457cc; --t-bright-cyan:#1592a8; --t-bright-white:#eef0f2;
+  --pg-desk:#eceef1; --pg-dots:rgba(20,23,28,.07); --pg-win-shadow:0 1px 2px rgba(16,20,26,.08),0 10px 30px -8px rgba(16,20,26,.22);
+  --pg-win-shadow-focus:0 1px 2px rgba(16,20,26,.1),0 18px 44px -10px rgba(16,20,26,.34);
+  --pg-bar:#f4f5f7; --pg-bar-focus:#ffffff; --pg-chrome-line:#dfe3e8; --pg-dock:#f7f8fa;
+  position:relative; display:flex; flex-direction:column; height:min(76vh,820px); min-height:420px;
+  border:1px solid var(--rule); border-radius:12px; overflow:hidden; background:var(--pg-desk);
+  font-family:var(--sans); isolation:isolate; outline:none;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]) .pg{
+    --t-bg:#0b0f14; --t-fg:#d6dde5; --t-cursor:#ffa23a; --t-selection:#3a2a17; --t-scroll:#26303b; --t-scroll-hover:#3a4654;
+    --t-black:#1a2028; --t-red:#ff6b62; --t-green:#5fd08e; --t-yellow:#f0b13c; --t-blue:#6fa8ff; --t-magenta:#d39bf2; --t-cyan:#4fc8da; --t-white:#c5ced8;
+    --t-bright-black:#5b6673; --t-bright-red:#ff8a80; --t-bright-green:#7ee0a5; --t-bright-yellow:#ffc85c; --t-bright-blue:#93bdff; --t-bright-magenta:#e2b5ff; --t-bright-cyan:#7adcea; --t-bright-white:#f1f4f7;
+    --pg-desk:#080b0f; --pg-dots:rgba(220,227,234,.06); --pg-win-shadow:0 1px 2px rgba(0,0,0,.5),0 12px 32px -8px rgba(0,0,0,.7);
+    --pg-win-shadow-focus:0 1px 2px rgba(0,0,0,.6),0 20px 48px -10px rgba(0,0,0,.85);
+    --pg-bar:#11161d; --pg-bar-focus:#161d26; --pg-chrome-line:#222b36; --pg-dock:#0e1318;
+  }
+}
+:root[data-theme="dark"] .pg{
+  --t-bg:#0b0f14; --t-fg:#d6dde5; --t-cursor:#ffa23a; --t-selection:#3a2a17; --t-scroll:#26303b; --t-scroll-hover:#3a4654;
+  --t-black:#1a2028; --t-red:#ff6b62; --t-green:#5fd08e; --t-yellow:#f0b13c; --t-blue:#6fa8ff; --t-magenta:#d39bf2; --t-cyan:#4fc8da; --t-white:#c5ced8;
+  --t-bright-black:#5b6673; --t-bright-red:#ff8a80; --t-bright-green:#7ee0a5; --t-bright-yellow:#ffc85c; --t-bright-blue:#93bdff; --t-bright-magenta:#e2b5ff; --t-bright-cyan:#7adcea; --t-bright-white:#f1f4f7;
+  --pg-desk:#080b0f; --pg-dots:rgba(220,227,234,.06); --pg-win-shadow:0 1px 2px rgba(0,0,0,.5),0 12px 32px -8px rgba(0,0,0,.7);
+  --pg-win-shadow-focus:0 1px 2px rgba(0,0,0,.6),0 20px 48px -10px rgba(0,0,0,.85);
+  --pg-bar:#11161d; --pg-bar-focus:#161d26; --pg-chrome-line:#222b36; --pg-dock:#0e1318;
+}
+.pg.pg-fullscreen{height:100vh; border-radius:0; border:0}
+
+/* ---------------------------------------------------------------- the desk */
+.pg-desk{
+  position:relative; flex:1; min-height:0; overflow:hidden;
+  background-image:radial-gradient(var(--pg-dots) 1px,transparent 1.2px); background-size:18px 18px;
+}
+.pg-dragging, .pg-dragging *{user-select:none; -webkit-user-select:none}
+.pg-dragging .xterm{pointer-events:none}
+.pg-ghost{
+  position:absolute; z-index:5000; border-radius:10px; pointer-events:none; opacity:0;
+  background:color-mix(in srgb,var(--accent) 9%,transparent); border:1.5px solid color-mix(in srgb,var(--accent) 70%,transparent);
+  box-shadow:inset 0 0 0 4px color-mix(in srgb,var(--accent) 8%,transparent);
+  transition:opacity .12s, left .12s, top .12s, width .12s, height .12s;
+}
+.pg-ghost.pg-show{opacity:1}
+.pg-empty{position:absolute; inset:0; display:grid; place-content:center; justify-items:center; gap:12px; color:var(--muted); font-size:.95rem}
+.pg-empty[hidden]{display:none}
+.pg-empty p{margin:0}
+
+/* ---------------------------------------------------------------- a window */
+.pg-win{
+  position:absolute; display:flex; flex-direction:column; min-width:0; min-height:0;
+  border-radius:10px; overflow:visible; background:var(--t-bg);
+  box-shadow:var(--pg-win-shadow); outline:1px solid var(--pg-chrome-line); outline-offset:-1px;
+  transition:box-shadow .15s, outline-color .15s, opacity .18s, transform .18s;
+}
+.pg-anim .pg-win:not(.pg-moving){transition:left .22s cubic-bezier(.2,.8,.2,1), top .22s cubic-bezier(.2,.8,.2,1), width .22s cubic-bezier(.2,.8,.2,1), height .22s cubic-bezier(.2,.8,.2,1), box-shadow .15s, opacity .18s, transform .18s}
+.pg-win.pg-focused{box-shadow:var(--pg-win-shadow-focus); outline-color:color-mix(in srgb,var(--accent) 55%,var(--pg-chrome-line))}
+.pg-win.pg-moving{cursor:grabbing; box-shadow:var(--pg-win-shadow-focus)}
+.pg-win.pg-minimised{opacity:0; transform:translateY(24px) scale(.96); pointer-events:none}
+.pg-win.pg-hidden{display:none}
+.pg-win[data-kind="max"], .pg-win[data-kind="tab"]{border-radius:8px}
+.pg[data-mode="tabs"] .pg-win{border-radius:0; outline:0; box-shadow:none}
+
+.pg-bar{
+  position:relative; display:flex; align-items:center; gap:8px; height:34px; padding:0 6px 0 12px; flex:none;
+  background:var(--pg-bar); border-bottom:1px solid var(--pg-chrome-line); border-radius:10px 10px 0 0;
+  cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none;
+}
+.pg-focused .pg-bar{background:var(--pg-bar-focus)}
+.pg-focused .pg-bar::before{
+  content:""; position:absolute; left:10px; right:10px; top:0; height:2px; border-radius:0 0 2px 2px;
+  background:linear-gradient(90deg,transparent,var(--accent) 18%,var(--accent) 82%,transparent);
+}
+.pg[data-mode="tabs"] .pg-bar{border-radius:0; cursor:default}
+.pg-icon{display:grid; place-items:center; color:var(--faint); flex:none}
+.pg-focused .pg-icon{color:var(--accent)}
+.pg-icon svg{width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round}
+.pg-dot{width:7px; height:7px; border-radius:50%; background:var(--ok); flex:none; box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 18%,transparent)}
+.pg-starting .pg-dot{background:var(--partial); box-shadow:0 0 0 3px color-mix(in srgb,var(--partial) 18%,transparent); animation:pg-pulse 1s ease-in-out infinite}
+.pg-ended .pg-dot{background:var(--faint); box-shadow:none}
+@keyframes pg-pulse{50%{opacity:.35}}
+.pg-title{
+  flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font:500 12px/1 var(--mono); font-stretch:87.5%; color:var(--muted); letter-spacing:-.01em;
+}
+.pg-focused .pg-title{color:var(--fg)}
+.pg-info{font:11px/1 var(--mono); font-stretch:87.5%; color:var(--faint); white-space:nowrap; flex:none}
+.pg-buttons{display:flex; gap:2px; flex:none; margin-left:2px}
+.pg-wb{
+  display:grid; place-items:center; width:28px; height:24px; padding:0; border:0; border-radius:6px;
+  background:transparent; color:var(--muted); cursor:pointer;
+}
+.pg-wb svg{width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round}
+.pg-wb:hover{background:color-mix(in srgb,var(--fg) 9%,transparent); color:var(--fg)}
+.pg-wb:active{background:color-mix(in srgb,var(--fg) 15%,transparent)}
+.pg-close:hover{background:#d9473b; color:#fff}
+.pg-wb:focus-visible, .pg-btn:focus-visible, .pg-task:focus-visible{outline:2px solid var(--accent); outline-offset:1px}
+.pg[data-mode="tabs"] .pg-min, .pg[data-mode="tabs"] .pg-max{display:none}
+
+.pg-body{position:relative; flex:1; min-height:0; padding:8px 4px 4px 10px; border-radius:0 0 10px 10px; background:var(--t-bg); overflow:hidden}
+.pg[data-mode="tabs"] .pg-body{border-radius:0}
+.pg-body .xterm{height:100%; font-stretch:87.5%}
+.pg-body .xterm-viewport{background:transparent !important; scrollbar-width:thin; scrollbar-color:var(--t-scroll) transparent}
+.pg-body .xterm .xterm-screen{font-stretch:87.5%}
+.pg-size{
+  position:absolute; left:50%; top:50%; transform:translate(-50%,-50%) scale(.96); z-index:3; pointer-events:none;
+  padding:6px 12px; border-radius:8px; background:color-mix(in srgb,var(--fg) 82%,transparent); color:var(--bg);
+  font:600 13px/1 var(--mono); font-stretch:87.5%; opacity:0; transition:opacity .15s, transform .15s;
+}
+.pg-size.pg-show{opacity:1; transform:translate(-50%,-50%) scale(1)}
+
+/* Resize handles: a band along each edge, a square at each corner. */
+.pg-rz{position:absolute; z-index:2; touch-action:none}
+.pg-rz-n{top:-4px; left:10px; right:10px; height:8px; cursor:ns-resize}
+.pg-rz-s{bottom:-4px; left:10px; right:10px; height:8px; cursor:ns-resize}
+.pg-rz-e{right:-4px; top:10px; bottom:10px; width:8px; cursor:ew-resize}
+.pg-rz-w{left:-4px; top:10px; bottom:10px; width:8px; cursor:ew-resize}
+.pg-rz-ne{top:-5px; right:-5px; width:14px; height:14px; cursor:nesw-resize}
+.pg-rz-sw{bottom:-5px; left:-5px; width:14px; height:14px; cursor:nesw-resize}
+.pg-rz-nw{top:-5px; left:-5px; width:14px; height:14px; cursor:nwse-resize}
+.pg-rz-se{bottom:-5px; right:-5px; width:14px; height:14px; cursor:nwse-resize}
+/* A tiled window resizes only the main/stack split; maximised and tab windows not at all. */
+.pg-win[data-kind="tiled"] .pg-rz, .pg-win[data-kind="max"] .pg-rz, .pg-win[data-kind="tab"] .pg-rz{display:none}
+.pg-win[data-main="true"] .pg-rz-e, .pg-win[data-stack="true"] .pg-rz-w{display:block; cursor:col-resize}
+
+/* ---------------------------------------------------------------- the dock */
+.pg-dock{
+  display:flex; align-items:center; gap:8px; height:46px; padding:0 8px; flex:none;
+  background:var(--pg-dock); border-top:1px solid var(--rule);
+}
+.pg-btn{
+  display:inline-flex; align-items:center; justify-content:center; gap:6px; height:30px; min-width:30px; padding:0 7px;
+  border:1px solid transparent; border-radius:7px; background:transparent; color:var(--muted);
+  font:500 13px/1 var(--sans); cursor:pointer; white-space:nowrap;
+}
+.pg-btn svg{width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; flex:none}
+.pg-btn:hover{background:color-mix(in srgb,var(--fg) 7%,transparent); color:var(--fg)}
+.pg-btn.pg-on{background:var(--bg); color:var(--accent); border-color:var(--rule); box-shadow:0 1px 2px rgba(16,20,26,.06)}
+.pg-new{background:var(--accent); color:var(--on-accent); padding:0 10px}
+.pg-new:hover{background:color-mix(in srgb,var(--accent) 88%,#000); color:var(--on-accent)}
+.pg-empty-new{background:var(--accent); color:var(--on-accent); padding:0 14px; height:36px}
+.pg-empty-new:hover{background:color-mix(in srgb,var(--accent) 88%,#000); color:var(--on-accent)}
+.pg-tasks{display:flex; gap:4px; flex:1; min-width:0; overflow-x:auto; scrollbar-width:none; padding:2px 0}
+.pg-tasks::-webkit-scrollbar{display:none}
+.pg-task{
+  display:inline-flex; align-items:center; gap:7px; height:30px; max-width:220px; padding:0 10px 0 6px; flex:none;
+  border:1px solid var(--rule); border-radius:7px; background:var(--bg); color:var(--muted);
+  font:12px/1 var(--mono); font-stretch:87.5%; cursor:pointer; position:relative;
+}
+.pg-task:hover{color:var(--fg); border-color:color-mix(in srgb,var(--fg) 22%,var(--rule))}
+.pg-task-n{
+  display:grid; place-items:center; width:18px; height:18px; border-radius:5px; flex:none;
+  background:var(--surface); color:var(--faint); font-weight:600; font-size:11px;
+}
+.pg-task-t{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.pg-task-on{color:var(--fg); border-color:color-mix(in srgb,var(--accent) 60%,var(--rule))}
+.pg-task-on .pg-task-n{background:var(--accent); color:var(--on-accent)}
+.pg-task-on::after{content:""; position:absolute; left:10px; right:10px; bottom:-5px; height:2px; border-radius:2px; background:var(--accent)}
+.pg-task-min{opacity:.6; border-style:dashed}
+.pg-task-ended .pg-task-t{text-decoration:line-through; text-decoration-color:var(--faint)}
+.pg-tools{display:flex; align-items:center; gap:6px; flex:none}
+.pg-modes, .pg-text{display:flex; align-items:center; gap:2px; padding:2px; border-radius:9px; background:color-mix(in srgb,var(--fg) 5%,transparent)}
+.pg-modes .pg-btn svg{width:20px}
+.pg-font{min-width:36px; text-align:center; font:12px/1 var(--mono); font-stretch:87.5%; color:var(--muted)}
+.pg[data-mode="tabs"] .pg-modes{display:none}
+@media (max-width:560px){ .pg-text, .pg-tools > .pg-btn[aria-label="Keyboard shortcuts"]{display:none} }
+
+/* ---------------------------------------------------------------- overlays */
+.pg-hint{
+  position:absolute; left:50%; bottom:58px; z-index:6000; transform:translate(-50%,8px); opacity:0; pointer-events:none;
+  padding:8px 12px; border-radius:9px; background:var(--fg); color:var(--bg); font-size:13px;
+  box-shadow:0 8px 24px rgba(0,0,0,.25); transition:opacity .12s, transform .12s;
+}
+.pg-hint.pg-show{opacity:1; transform:translate(-50%,0)}
+.pg-hint kbd{background:color-mix(in srgb,var(--bg) 18%,transparent); color:var(--bg); border-color:transparent}
+.pg kbd{
+  display:inline-block; min-width:1.5em; padding:2px 6px; border-radius:5px; border:1px solid var(--rule); border-bottom-width:2px;
+  background:var(--bg); color:var(--fg); font:500 11.5px/1.2 var(--mono); font-stretch:87.5%; text-align:center;
+}
+.pg-help{
+  position:absolute; inset:0; z-index:7000; display:grid; place-items:center; padding:16px;
+  background:color-mix(in srgb,var(--pg-desk) 70%,transparent); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px);
+  opacity:0; pointer-events:none; transition:opacity .15s;
+}
+.pg-help.pg-show{opacity:1; pointer-events:auto}
+.pg-help-card{
+  max-width:560px; max-height:100%; overflow:auto; padding:20px 24px; border-radius:12px;
+  background:var(--bg); border:1px solid var(--rule); box-shadow:var(--pg-win-shadow-focus); font-size:14px;
+}
+.pg-help-card h3{margin:0 0 6px; font:600 15px/1.3 var(--display)}
+.pg-help-card dl{display:grid; grid-template-columns:auto 1fr; gap:8px 18px; margin:14px 0}
+.pg-help-card dt{white-space:nowrap; color:var(--muted)}
+.pg-help-card dd{margin:0}
+.pg-help-more{color:var(--muted); font-size:13px; margin:0}
+
+/* ---------------------------------------------------------------- the page around it */
+.pg-frame{position:relative}
+.pg-boot{
+  --p:0; position:absolute; left:1px; right:1px; top:1px; bottom:47px; z-index:8000; display:grid; place-items:center; padding:24px;
+  border-radius:11px 11px 0 0; background:color-mix(in srgb,var(--bg) 86%,transparent); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px);
+  transition:opacity .35s; text-align:center;
+}
+.pg-boot.pg-gone{opacity:0; pointer-events:none}
+.pg-boot-card{display:grid; justify-items:center; gap:14px; max-width:460px}
+.pg-boot-logo{width:44px; height:44px; animation:pg-bob 1.6s ease-in-out infinite}
+.pg-boot[data-state="error"] .pg-boot-logo{animation:none; filter:grayscale(1); opacity:.6}
+@keyframes pg-bob{50%{transform:translateY(-4px)}}
+.pg-boot-msg{font:500 14px/1.5 var(--sans); color:var(--muted)}
+.pg-boot-msg strong{color:var(--fg)}
+.pg-boot-msg span{display:block; font:12px/1.5 var(--mono); color:var(--missing)}
+.pg-boot-bar{width:240px; height:4px; border-radius:4px; background:var(--rule); overflow:hidden}
+.pg-boot-bar::after{content:""; display:block; height:100%; width:calc(var(--p) * 100%); background:var(--accent); transition:width .25s}
+.pg-boot[data-state="error"] .pg-boot-bar{display:none}
+
+/* ---------------------------------------------------------------- phones */
+.pg-keys{
+  display:none; gap:5px; padding:5px 6px; flex:none; overflow-x:auto; scrollbar-width:none; -webkit-overflow-scrolling:touch;
+  background:var(--pg-dock); border-top:1px solid var(--rule);
+}
+.pg-keys::-webkit-scrollbar{display:none}
+.pg[data-mode="tabs"] .pg-keys{display:flex}
+@media (pointer:coarse){ .pg-keys{display:flex} }
+.pg-key{
+  flex:none; min-width:40px; height:34px; padding:0 10px; border:1px solid var(--rule); border-bottom-width:2px; border-radius:7px;
+  background:var(--bg); color:var(--fg); font:500 13px/1 var(--mono); font-stretch:87.5%;
+  touch-action:manipulation; -webkit-tap-highlight-color:transparent; cursor:pointer; user-select:none; -webkit-user-select:none;
+}
+.pg-key:active{transform:translateY(1px); border-bottom-width:1px; background:var(--surface)}
+.pg-key.pg-mod.pg-on{background:var(--accent); color:var(--on-accent); border-color:var(--accent)}
+
+/* The narrow layout: one terminal at a time, the dock's chips are its tabs. */
+.pg[data-mode="tabs"] .pg-bar{height:30px; padding-left:10px}
+.pg[data-mode="tabs"] .pg-body{padding:4px 2px 2px 6px}
+.pg[data-mode="tabs"] .pg-dock{gap:6px; height:44px; padding:0 6px}
+.pg[data-mode="tabs"] .pg-task{max-width:150px; height:32px}
+.pg[data-mode="tabs"] .pg-task-on::after{bottom:-4px}
+.pg[data-mode="tabs"] .pg-text, .pg[data-mode="tabs"] .pg-tools > .pg-btn[aria-label="Keyboard shortcuts"]{display:none}
+.pg[data-mode="tabs"] .pg-btn, .pg[data-mode="tabs"] .pg-task{touch-action:manipulation; -webkit-tap-highlight-color:transparent}
+.pg[data-mode="tabs"] .pg-new, .pg[data-mode="tabs"] .pg-tools .pg-btn{min-width:38px; height:34px}
+@media (max-width:720px){ .pg{height:min(72vh,640px); min-height:380px} }
+
+/* Expanded: over the page, sized to the visible viewport (the part above an on-screen keyboard). */
+.pg.pg-expanded{
+  position:fixed; left:0; right:0; top:var(--vv-top,0px); height:var(--vv-h,100vh); min-height:0; z-index:10000;
+  border-radius:0; border:0;
+}
+html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
+
+/* ---------------------------------------------------------------- the Try page */
+.notice{margin:18px 0; padding:12px 16px; border-radius:10px; border:1px solid color-mix(in srgb,var(--partial) 45%,var(--rule));
+  background:color-mix(in srgb,var(--partial) 9%,var(--bg)); font-size:14.5px; line-height:1.55}
+.notice.ok{border-color:color-mix(in srgb,var(--ok) 40%,var(--rule)); background:color-mix(in srgb,var(--ok) 7%,var(--bg))}
+.pg-frame{margin:20px 0 8px}
+.pg-under{display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; font-size:13.5px; color:var(--muted)}
+.pg-under kbd{display:inline-block; padding:1px 5px; border-radius:4px; border:1px solid var(--rule); border-bottom-width:2px; font:11.5px/1.3 var(--mono); color:var(--fg); background:var(--bg)}
+.pg-reset{border:1px solid var(--rule); background:var(--bg); color:var(--muted); border-radius:7px; padding:5px 10px; font:500 13px/1 var(--sans); cursor:pointer}
+.pg-reset:hover{color:var(--missing); border-color:color-mix(in srgb,var(--missing) 50%,var(--rule))}
+.steps-list{list-style:none; margin:16px 0 0; padding:0; display:grid; gap:14px}
+.step{display:grid; grid-template-columns:34px 1fr; gap:12px; padding:16px; border:1px solid var(--rule); border-radius:12px; background:var(--bg)}
+.step-n{display:grid; place-items:center; width:30px; height:30px; border-radius:8px; background:var(--accent-soft); color:var(--accent); font:600 14px/1 var(--display)}
+.step-b{min-width:0}
+.step h3{margin:3px 0 4px; font:600 16px/1.3 var(--sans)}
+.step p{margin:0 0 10px; color:var(--muted); font-size:14.5px; line-height:1.55}
+.cmd{display:flex; align-items:center; gap:8px; margin-top:6px; padding:5px 5px 5px 12px; border-radius:9px;
+  background:var(--code-bg); border:1px solid var(--rule); min-width:0}
+.cmd-p{color:var(--faint); font:13px/1 var(--mono); flex:none; user-select:none}
+.cmd code{flex:1; min-width:0; overflow-x:auto; white-space:pre; font:13px/1.6 var(--mono); background:none; border:0; padding:0; border-radius:0; overflow-wrap:normal; scrollbar-width:thin}
+.cmd-needs{flex:none; padding:3px 7px; border-radius:999px; font:600 11px/1 var(--sans); letter-spacing:.02em;
+  color:var(--muted); background:color-mix(in srgb,var(--fg) 7%,transparent); cursor:help}
+.cmd-b{flex:none; display:grid; place-items:center; width:30px; height:30px; padding:0; border:1px solid transparent; border-radius:7px;
+  background:transparent; color:var(--muted); cursor:pointer}
+.cmd-b svg{width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round}
+.cmd-b svg:last-child{display:none}
+.cmd-b.done svg:first-child{display:none}
+.cmd-b.done svg:last-child{display:block; color:var(--ok)}
+.cmd-b:hover{background:var(--bg); border-color:var(--rule); color:var(--fg)}
+.cmd-run{color:var(--accent)}
+.cmd-run svg:first-child{fill:currentColor; stroke:none}
+.prose-list{margin:12px 0 0; padding-left:20px; display:grid; gap:8px; font-size:15px; line-height:1.6}
+@media (max-width:720px){
+  .step{grid-template-columns:1fr; padding:14px}
+  .step-n{width:26px; height:26px; font-size:13px}
+  .cmd code{font-size:12px}
+}
+
+.pg-hint-narrow{display:none}
+@media (max-width:720px){ .pg-hint-wide{display:none} .pg-hint-narrow{display:inline} }

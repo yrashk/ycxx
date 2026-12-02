@@ -1,0 +1,72 @@
+# ycxx.org/try (#1990): the playground's pinned parts and its guide. tools/site/build reads it.
+
+[unkernel]
+# The SDK's browser build: unkernel.wasm and its loader, served from /try/unkernel/. The build
+# downloads the npm tarball and checks it against `integrity` (npm's dist.integrity).
+version = "0.3.0-261130-3ef745b"
+integrity = "sha512-ukgZqrvkXCq6Z1vEx1c6lbxme8D87pvbTHEXZ9eAPqklg2GkoA6joi2IBydoV/2Z4MgYwPIJV8uOQY3FwDLIPA=="
+# The playground image is built with the guest scripts of the same unkernel commit: an image's
+# ABI follows the kernel bundle's (distros.json `abi`, `base`).
+repository = "https://github.com/pithings/unkernel"
+commit = "3ef745b6d1bbe3c0af1f96cb0ed5591bf7ea2d56"
+
+[preview]
+# Until CI publishes the playground image, the page boots unkernel's own Alpine image, which has
+# no ycxx and no GCC: the terminals, the layouts and the keys can be tried, the steps cannot.
+name = "alpine"
+url = "https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/alpine.erofs"
+sha256 = "b7f5c84d35dbcb999a8b59e57928fc3411e5f153d7cbf8422dd8efee60da15af"
+size = 4046848
+
+# The guide beside the terminals. A command's `needs`:
+#   "image"    the playground image (ycxx, GCC, the samples in ~/samples)
+#   "aarch64"  ycxx linking AArch64 Linux executables (#1991); until then ycxx checks and traces
+#              the samples but leaves linking to GCC
+
+[[step]]
+title = "Look around"
+text = "The home directory holds the samples, CI-checked against the ycxx in the image. GCC 16 is installed beside ycxx, to compare with."
+commands = [
+  { cmd = "ls ~/samples", needs = "image" },
+  { cmd = "ycxx --version && g++ --version | head -1", needs = "image" },
+]
+
+[[step]]
+title = "Build and run"
+text = "`ycxx cxx` compiles, links and writes an executable by itself: front end, constant evaluator, code generator and linker are one program."
+commands = [
+  { cmd = "cd ~/samples && ycxx cxx hello.cpp -o hello && ./hello", needs = "aarch64" },
+  { cmd = "ycxx cxx concepts.cpp -o concepts && ./concepts", needs = "aarch64" },
+  { cmd = "ycxx cxx -fsyntax-only concepts.cpp && echo checked", needs = "image" },
+]
+
+[[step]]
+title = "Compare with GCC"
+text = "The same programs through GCC 16, the oracle ycxx is tested against."
+commands = [
+  { cmd = "cd ~/samples && g++ -std=c++26 hello.cpp -o hello-gcc && ./hello-gcc", needs = "image" },
+]
+
+[[step]]
+title = "Read a mistake"
+text = "`oops.cpp` calls a constrained function with the wrong type. See what ycxx says, then what GCC says, then fix it in vim."
+commands = [
+  { cmd = "cd ~/samples && ycxx cxx -fsyntax-only oops.cpp", needs = "image" },
+  { cmd = "g++ -std=c++26 -fsyntax-only oops.cpp", needs = "image" },
+]
+
+[[step]]
+title = "Edit while it rebuilds"
+text = "Open a second terminal (`+`). In one, ycxx watches `shapes.cpp` and shows its trace: every cell of the query engine, what ran and what was reused. In the other, edit the file in vim and save: only what the edit reaches runs again."
+commands = [
+  { cmd = "cd ~/samples && ycxx cxx --watch --trace-engine=interactive shapes.cpp -o shapes", needs = "aarch64" },
+  { cmd = "cd ~/samples && vim shapes.cpp", needs = "image" },
+]
+
+[[step]]
+title = "Your own tools"
+text = "vim and emacs come with C and C++ highlighting; tmux splits one terminal into panes. Files you change stay in this browser until you reset the machine."
+commands = [
+  { cmd = "emacs -nw ~/samples/concepts.cpp", needs = "image" },
+  { cmd = "tmux", needs = "image" },
+]
