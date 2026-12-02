@@ -31,11 +31,19 @@ def issues_page(graph):
     kinds = {k: sum(1 for e in graph['edges'] if e[2] == k) for k in ('closes', 'sub', 'mention')}
     body = f'''<div class="label">Issues &amp; PRs</div>
 <h1>How the work connects</h1>
-<p class="lede">All {len(nodes) - n_pr:,} issues ({n_open} open) and {n_pr:,} pull requests, as of {graph["fetched"][:10]}.
-Circles are issues, squares PRs; a PR's size is the lines it changes, an issue's the text of its description and
-comments. A heavy line: a PR or issue closes another ({kinds["closes"]:,}). Dashed: a sub-issue
-({kinds["sub"]:,}). Thin: one mentions the other in its text or comments ({kinds["mention"]:,}), which is how a follow-up
-links back to where it came from (DECISIONS §6.7).</p>
+<p class="lede">All {len(nodes) - n_pr:,} issues ({n_open} open) and {n_pr:,} pull requests, as of {graph["fetched"][:10]}.</p>
+<div class="gkey" aria-label="How to read the graph">
+  <div class="gk"><span class="gk-h">Items</span><span class="gk-l">
+    <span class="gk-i"><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" class="gk-node"/></svg>issue</span>
+    <span class="gk-i"><svg viewBox="0 0 14 14"><rect x="2" y="2" width="10" height="10" class="gk-node"/></svg>pull request</span></span></div>
+  <div class="gk"><span class="gk-h">Size</span><span class="gk-l">
+    <span class="gk-i"><svg viewBox="0 0 34 14" class="gk-wide"><circle cx="3.5" cy="9" r="2.5" class="gk-node"/><circle cx="12" cy="8" r="4" class="gk-node"/><circle cx="25" cy="7" r="6.5" class="gk-node"/></svg>
+    text of an issue, lines a PR changes</span></span></div>
+  <div class="gk"><span class="gk-h">Links</span><span class="gk-l">
+    <span class="gk-i" title="a closing keyword in the source's description"><svg viewBox="0 0 26 14" class="gk-wide"><line x1="1" y1="7" x2="25" y2="7" class="gk-closes"/></svg>closes <em>{kinds["closes"]:,}</em></span>
+    <span class="gk-i" title="GitHub's sub-issues, parent to child"><svg viewBox="0 0 26 14" class="gk-wide"><line x1="1" y1="7" x2="25" y2="7" class="gk-sub"/></svg>sub-issue <em>{kinds["sub"]:,}</em></span>
+    <span class="gk-i" title="one names the other in its text or comments: how a follow-up links back to where it came from (DECISIONS §6.7)"><svg viewBox="0 0 26 14" class="gk-wide"><line x1="1" y1="7" x2="25" y2="7" class="gk-mention"/></svg>mentions <em>{kinds["mention"]:,}</em></span></span></div>
+</div>
 <div class="ig">
   <aside>
     <div><label class="h" for="gc">Color by</label><select id="gc">

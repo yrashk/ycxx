@@ -106,6 +106,11 @@
     let sizing = $('gs') ? $('gs').value : 'content';
     const r = n => (sizing === 'links' ? byLinks(n) : bySize(n));
     const human = v => v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : v >= 1e4 ? Math.round(v / 1e3) + 'k' : v >= 1e3 ? (v / 1e3).toFixed(1) + 'k' : String(v);
+    const shortSize = n => {
+      const l = lines(n);
+      if (n.pr) return l != null ? `<span title="lines added and deleted"><b>+${human(n.lines[0])}</b> <s>−${human(n.lines[1])}</s></span>` : '';
+      return n.text ? `<span title="characters in the description and comments">${human(n.text)}</span>` : '';
+    };
     const sizeText = n => {
       const l = lines(n);
       return n.pr && l != null ? `+${human(n.lines[0])} −${human(n.lines[1])} lines, ${n.files} file${n.files === 1 ? '' : 's'}`
@@ -169,9 +174,12 @@
       tip.classList.toggle('pinned', pinned);
       const groups = pinned ? REL.map(([, , label], i) => {
         const items = rel.get(n)[i].sort((a, b) => b.n - a.n);
+        // One row per item, as a table: focus, number, status, title (one line, full on hover), size.
         return items.length ? `<div class="rel"><span class="h">${label} <em>${items.length}</em></span><ul>` + items.map(m =>
-          `<li><a href="${url(m)}" target="_blank" rel="noopener">${m.pr ? 'PR ' : ''}#${m.n}</a> <span class="st ${esc(m.status)}">${esc(m.status)}</span> ` +
-          `${esc(m.title)} <button type="button" class="go" data-n="${m.n}" aria-label="Show #${m.n} in the graph">◎</button></li>`).join('') + '</ul></div>' : '';
+          `<li><button type="button" class="go" data-n="${m.n}" title="Show #${m.n} in the graph" aria-label="Show #${m.n} in the graph">◎</button>` +
+          `<a class="num" href="${url(m)}" target="_blank" rel="noopener">${m.pr ? '<i>PR</i>' : ''}#${m.n}</a>` +
+          `<span class="st ${esc(m.status)}">${esc(m.status.replace('pr-', ''))}</span>` +
+          `<span class="t" title="${esc(m.title)}">${esc(m.title)}</span><span class="sz">${shortSize(m)}</span></li>`).join('') + '</ul></div>' : '';
       }).join('') : '';
       tip.innerHTML = (pinned ? `<button type="button" class="x" aria-label="Unpin">×</button>` : '') +
         `<b>${pinned ? `<a href="${url(n)}" target="_blank" rel="noopener">${n.pr ? 'PR ' : ''}#${n.n} ↗</a>` : `${n.pr ? 'PR ' : ''}#${n.n}`}</b> ${esc(n.title)}<div class="lb"><span>${esc(n.status)}</span>` +
