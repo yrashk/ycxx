@@ -140,6 +140,9 @@ export struct LowerConfig {
   // `va_arg` reads AAPCS64's `va_list` record (§B.4), which `va_start` fills from the register
   // save area code generation keeps for a variadic definition.
   bool aapcs64_va_list = false;
+  // A binary128 floating type (AArch64 Linux's `long double`) is an `f128`, passed in a floating
+  // register as AAPCS64 has it, with its arithmetic left to the runtime (`legalize`).
+  bool binary128 = false;
   // A 128-bit integer passes and returns as two 64-bit integer words, low first: in registers
   // when two are left, else whole in 16-byte-aligned stack (AMD64 psABI §3.2.3; AAPCS64 C.9,
   // and C.8's even-numbered register where `aapcs64_even_registers` asks for it, not on Apple's
@@ -389,9 +392,10 @@ class Lowering {
         if (auto i = l2::int_of_bits(l.size * 8); i && *i != T::i1) return *i;
         return std::unexpected(std::format("T{}: no integer type of {} bytes", raw(t), l.size));
       case TypeKind::floating:
-        // By format: x86-64's `__float128` and aarch64 Linux's `long double` are binary128 in 16
-        // bytes too, which no back end lowers yet (#1991).
+        // By format: x86-64's `__float128` is binary128 in 16 bytes too, which its back end does not
+        // lower yet.
         if (l.format == ast::FloatFormat::binary32) return T::f32;
+        if (l.format == ast::FloatFormat::binary128 && config_.binary128) return T::f128;
         if (l.format == ast::FloatFormat::binary64) return T::f64;
         if (l.format == ast::FloatFormat::x87_extended && config_.sysv_amd64) return T::f80;
         return std::unexpected(std::format("T{}: no code generation for a floating type of {} bytes in this format",
@@ -926,6 +930,8 @@ class Lowering {
           out(n, 0, pair(constant(T::i64, c.bits), constant(T::i64, c.high)));
         else if (*t == T::f80)
           out(n, 0, f80(c.bits, c.high));
+        else if (*t == T::f128)
+          out(n, 0, pair(constant(T::i64, c.bits), constant(T::i64, c.high), T::f128));
         else
           out(n, 0, constant(*t, c.bits));
         return {};
@@ -1001,7 +1007,13 @@ class Lowering {
           out(n, 0, pair(emit1(Op2::trunc, T::i64, {v}), emit1(Op2::high, T::i64, {v}), T::f80));
           return {};
         }
-        if (l2::is_float(from) == l2::is_float(*t) || from == T::f80 || *t == T::f80 || l2::bits(from) != l2::bits(*t))
+        // A binary128 value's 16 bytes are a 128-bit integer's.
+        if ((from == T::f128 && *t == T::i128) || (from == T::i128 && *t == T::f128)) {
+          out(n, 0, pair(emit1(Op2::trunc, T::i64, {v}), emit1(Op2::high, T::i64, {v}), *t));
+          return {};
+        }
+        if (l2::is_float(from) == l2::is_float(*t) || from == T::f80 || *t == T::f80 || from == T::f128 ||
+            *t == T::f128 || l2::bits(from) != l2::bits(*t))
           return fail("bit_cast other than between a floating value and an integer of its width");
         out(n, 0, emit1(Op2::bitcast, *t, {v}));
         return {};
@@ -1063,7 +1075,9 @@ class Lowering {
         if (l2::is_float(b_.peek().type(v))) {  // [conv.bool]: zero of either sign is false, a NaN true
           if (*t != T::i1) return fail("a floating value converts to an integer by `f2i`");
           T ft = b_.peek().type(v);
-          const ValueId zero = ft == T::f80 ? f80(0, 0) : constant(ft, 0);
+          const ValueId zero = ft == T::f80 ? f80(0, 0)
+                               : ft == T::f128 ? pair(constant(T::i64, 0), constant(T::i64, 0), T::f128)
+                                               : constant(ft, 0);
           out(n, 0, emit1(Op2::fcmp, T::i1, {v, zero}, {std::to_underlying(Pred::ne)}));
           return {};
         }
@@ -1275,15 +1289,24 @@ class Lowering {
           // of a general register's class is at __gr_top + __gr_offs while that offset is
           // negative (it counts up by 8 to zero), a floating one at __vr_top + __vr_offs (by 16);
           // after the registers, at __stack, in an 8-byte slot. Both are read in their low bytes
-          // (little-endian), and the stack pointer only moves for a value read from it.
+          // (little-endian), and the stack pointer only moves for a value read from it. A binary128
+          // value takes a whole floating register's 16 bytes, or a 16-byte-aligned stack slot.
           auto fetch = type_of(cxx(f_.results_of(n)[1]));
           if (!fetch) return fail(fetch.error());
-          if (l2::bytes(*fetch) > 8) return fail("AAPCS64: variable arguments wider than 8 bytes are not supported yet");
+          if (l2::bytes(*fetch) > 8 && *fetch != T::f128)
+            return fail("AAPCS64: variable arguments wider than 8 bytes are not supported yet");
           const bool floating = l2::is_float(*fetch);
           const std::uint64_t top_field = floating ? 16 : 8, offset_field = floating ? 28 : 24;
           ValueId state = in(n, 0), list = in(n, 1);
           ValueId offset = emit1(Op2::load, T::i32, {state, add_offset(list, offset_field)}, {0});
-          ValueId stack = emit1(Op2::load, T::ptr, {state, list}, {0});
+          const ValueId original = emit1(Op2::load, T::ptr, {state, list}, {0});
+          ValueId stack = original;
+          if (*fetch == T::f128) {
+            const ValueId address = emit1(Op2::ptr2int, T::i64, {stack});
+            const ValueId aligned = emit1(Op2::and_, T::i64, {emit1(Op2::add, T::i64, {address, constant(T::i64, 15)}),
+                                                             constant(T::i64, -16)});
+            stack = emit1(Op2::int2ptr, T::ptr, {aligned});
+          }
           ValueId top = emit1(Op2::load, T::ptr, {state, add_offset(list, top_field)}, {0});
           ValueId in_registers =
               emit1(Op2::icmp, T::i1, {offset, constant(T::i32, 0)}, {std::to_underlying(Pred::slt)});
@@ -1292,7 +1315,8 @@ class Lowering {
           ValueId value = emit1(Op2::load, *fetch, {state, at}, {0});
           ValueId next_offset = emit1(Op2::select, T::i32, {in_registers,
                                       emit1(Op2::add, T::i32, {offset, constant(T::i32, floating ? 16 : 8)}), offset});
-          ValueId next_stack = emit1(Op2::select, T::ptr, {in_registers, stack, add_offset(stack, 8)});
+          ValueId next_stack =
+              emit1(Op2::select, T::ptr, {in_registers, original, add_offset(stack, l2::bytes(*fetch) > 8 ? 16 : 8)});
           state = emit1(Op2::store, T::state, {state, add_offset(list, offset_field), next_offset}, {0});
           state = emit1(Op2::store, T::state, {state, list, next_stack}, {0});
           out(n, 0, state);
@@ -1633,7 +1657,7 @@ class Lowering {
     }
     if (config_.passes_empty_argument && l.empty && l.size == 1)
       return {1, T::i8, 1};
-    if (l.hfa) return {l.hfa, l.hfa_bytes == 4 ? T::f32 : T::f64, l.size};
+    if (l.hfa) return {l.hfa, l.hfa_bytes == 4 ? T::f32 : l.hfa_bytes == 16 && config_.binary128 ? T::f128 : T::f64, l.size};
     if (l.size > config_.composite_in_registers) return {};
     return {words, T::i64, l.size};
   }
