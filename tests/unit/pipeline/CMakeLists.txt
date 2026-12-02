@@ -16,6 +16,11 @@ set(ownership_include ${PROJECT_SOURCE_DIR}/packages/ycxx-policies/include)
 add_test(NAME unit.policies_ownership
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/policies_ownership.py
           $<TARGET_FILE:ycxxc> ${PROJECT_SOURCE_DIR}/examples/affine ${ownership_include} --target=arm64-apple-darwin)
+# It compiles without running, so the AArch64 Linux target's world is checked on every host (#1991).
+add_test(NAME unit.policies_ownership_aarch64_linux
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/policies_ownership.py
+          $<TARGET_FILE:ycxxc> ${PROJECT_SOURCE_DIR}/examples/affine ${ownership_include}
+          --target=aarch64-unknown-linux-gnu)
 add_test(NAME unit.policies_contracts
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/policies_contracts.py
           $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${ownership_include} ${PROJECT_SOURCE_DIR}/examples/affine)
