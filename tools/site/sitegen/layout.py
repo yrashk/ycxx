@@ -75,8 +75,13 @@ THEME_PICK = ('<div class="theme-pick" role="group" aria-label="Colour theme">'
               '<button type="button" data-theme-pick="dark" aria-pressed="false" aria-label="Dark theme" title="Dark">'
               '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">'
               '<path d="M13.5 9.6A5.75 5.75 0 0 1 6.4 2.5a5.75 5.75 0 1 0 7.1 7.1z"/></svg></button></div>')
-# Applies a picked theme before the first paint, so a dark pick never flashes light.
-THEME_HEAD = ('<script>try{var t=localStorage.getItem("theme");'
+# Applies a picked theme before the first paint, so a dark pick never flashes light. A link from
+# the sister site carries its pick (?theme=, theme.js): saved here, then dropped from the address.
+THEME_HEAD = ('<script>try{var q=new URLSearchParams(location.search),t=q.get("theme");'
+              'if(t==="light"||t==="dark"||t==="system"){if(t==="system")localStorage.removeItem("theme");'
+              'else localStorage.setItem("theme",t);q.delete("theme");q=q.toString();'
+              'history.replaceState(history.state,"",location.pathname+(q?"?"+q:"")+location.hash)}'
+              't=localStorage.getItem("theme");'
               'if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>')
 
 
