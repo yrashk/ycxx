@@ -1934,6 +1934,9 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   const auto* host_target = pp::native_target;
   if (!host_target) return fail("project building is unavailable on this host");
   const auto* native_target = selected_target ? selected_target : host_target;
+  if (!native_target->code_generation)
+    return fail(std::format("code generation for '{}' is not implemented yet (#1991); select another target with '--target'",
+                            native_target->triple));
   // A witness can now observe different inputs for different target triples. Its
   // logical export is scoped by triple, while action receipts still key actual inputs.
   const auto value_scope = fingerprint(std::tie(workspace_path, native_target->triple));

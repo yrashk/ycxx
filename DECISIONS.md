@@ -18,6 +18,10 @@ reasoning; do not leave decisions only in issue threads.
 3. **Targets, in order:** AArch64 Mach-O (macOS), x86-64 ELF (Linux), AArch64 ELF (Linux). Each
    target has to be fully supported, including its object format, linker, unwind tables and DWARF,
    before the next one starts.
+   - *Exception (2026-12-02, the maintainer's decision):* AArch64 Linux starts before x86-64 ELF
+     is complete, because ycxx.org's playground (#1990) runs Linux arm64 binaries in the browser.
+     It proceeds in slices (#1991): the host and the front-end target, then freestanding static
+     executables, then hosted links. Work on x86-64 ELF continues alongside.
    - The first Linux x86-64 [dynamic link](docs/design/linux-dynamic-executable.md) uses
      explicit shared objects, the target interpreter and a fixed-address executable. Native
      direct function imports use eager GOT relocations. Provider discovery uses GNU hash when
@@ -227,7 +231,8 @@ reasoning; do not leave decisions only in issue threads.
    feature merely because it is new is not allowed.
 3. **Bootstrap compiler: GCC 16.2 with `-freflection -fcontracts`.** It supports more of C++26
    than Clang 23, which has neither reflection nor contracts (`deps/libycxx/STATUS.md`). GCC
-   16.2 runs on both development hosts: macOS arm64 and Linux x86_64. Clang 23 is not a
+   16.2 runs on the development hosts: macOS arm64 and Linux x86_64, and Linux arm64 (#1991; CI
+   builds there, the front end targets it, code generation for it comes in slices). Clang 23 is not a
    bootstrap compiler. It stays a black-box oracle (§2.3) and the default compiler of the
    *programs* in differential tests.
    - Either GCC or Clang is an acceptable bootstrap compiler. The one that allows the most of

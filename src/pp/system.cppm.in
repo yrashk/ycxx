@@ -130,8 +130,9 @@ const DefaultPaths& default_paths() {
 }
 
 bool uses_linux_resource_dir(const ast::Target& target) {
-  // The Linux resource directory includes the AMD64 definition of max_align_t.
-  return target.operating_system == ast::OperatingSystem::linux_ && target.architecture == ast::Architecture::x86_64;
+  // The Linux resource directory's max_align_t (a 16-byte-aligned record of 32 bytes) is the
+  // AMD64 psABI's and AAPCS64's on Linux alike.
+  return target.operating_system == ast::OperatingSystem::linux_;
 }
 
 }  // namespace
@@ -204,8 +205,9 @@ std::vector<std::string> system_dirs(const ast::Target& target, std::string_view
 // A daemon can serve either target. These roots get toolchain durability and initial watches.
 std::vector<std::string> all_system_dirs(std::string_view sdkroot) {
   auto dirs = system_dirs(ast::aarch64_darwin, sdkroot);
-  for (std::string& dir : system_dirs(ast::x86_64_linux))
-    if (!std::ranges::contains(dirs, dir)) dirs.push_back(std::move(dir));
+  for (const ast::Target* linux_target : {&ast::x86_64_linux, &ast::aarch64_linux})
+    for (std::string& dir : system_dirs(*linux_target))
+      if (!std::ranges::contains(dirs, dir)) dirs.push_back(std::move(dir));
   return dirs;
 }
 

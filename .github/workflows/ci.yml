@@ -361,6 +361,36 @@ jobs:
   # Release (-O3 -DNDEBUG) compile-only, Linux only: GCC's warnings under -Werror and its crashes
   # differ by optimization level, and the test job builds Dev (#726). macOS runners are shared
   # across repositories (LESSONS), so macOS builds Release only in the nightly tier.
+  # ycxx on an aarch64 Linux host (#1991, slice 1): the build and its smoke tests, the driver's
+  # self-test, and the aarch64-linux-gnu target's front-end tests. PARITY: #1991 brings code
+  # generation for the target (slice 2); until then the language suites run on the other hosts.
+  linux-arm64:
+    name: linux-arm64 (build & front end)
+    runs-on: ubuntu-24.04-arm
+    container: 'gcc:16'
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Trust the checkout in the Linux container
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/deps/libycxx"
+
+      - name: Toolchain (GCC 16)
+        uses: ./.github/actions/setup
+
+      - name: Test driver self-test
+        run: python3 -m unittest -q tests.driver.selftest
+
+      - name: Build and smoke CTests (tools/build)
+        run: tools/build -j 4
+
+      - name: The aarch64-linux-gnu target (tools/test own/targets)
+        run: tools/test own/targets -j 4
+
   release-build:
     name: linux-x86_64-release-build
     runs-on: ubuntu-24.04
@@ -401,7 +431,7 @@ jobs:
         run: python3 tests/unit/pipeline/policies_package.py cmake "$CXX" packages/ycxx-policies
 
   wall-time:
-    needs: [test, macos-arm64, macos-arm64-tests, release-build, policies-package]
+    needs: [test, linux-arm64, macos-arm64, macos-arm64-tests, release-build, policies-package]
     if: always()
     runs-on: ubuntu-24.04
     steps:
