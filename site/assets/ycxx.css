@@ -240,3 +240,19 @@ table.compat td:first-child{font:600 12px/1.5 var(--mono)}
 .ap-player.asciinema-player-theme-ycxx,.asciinema-player-theme-ycxx .ap-player{--term-color-foreground:#dce3ea;--term-color-background:#0d1116;
   --term-color-0:#1f2731;--term-color-1:#ff6b6b;--term-color-2:#5fd08e;--term-color-3:#f0b13c;--term-color-4:#5b9dff;--term-color-5:#c792ea;--term-color-6:#4fd3de;--term-color-7:#c9d1d9;
   --term-color-8:#5c6773;--term-color-9:#ff8a80;--term-color-10:#8fe3a8;--term-color-11:#ffd166;--term-color-12:#8ab8ff;--term-color-13:#d6a8f5;--term-color-14:#7ee6ef;--term-color-15:#ffffff}
+
+/* The issue graph's key: what shapes, sizes and lines mean. */
+.gkey{display:flex;flex-wrap:wrap;gap:10px 28px;margin:6px 0 18px;padding:12px 16px;border:1px solid var(--rule);border-radius:var(--radius);background:var(--surface)}
+.gk{display:flex;align-items:baseline;gap:6px 12px}
+.gk-l{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px}
+.gk-h{flex:none;width:44px;font:600 10px/1 var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.gk-i{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;color:var(--fg);white-space:nowrap}
+.gk-i em{font:500 11.5px/1 var(--mono);font-style:normal;color:var(--faint)}
+.gk-i svg{width:14px;height:14px;flex:none;overflow:visible}
+.gk-i svg.gk-wide{width:auto;height:14px}
+.gk-i svg.gk-wide[viewBox="0 0 34 14"]{width:34px}
+.gk-i svg.gk-wide[viewBox="0 0 26 14"]{width:26px}
+.gk-node{fill:var(--done)}
+.gk-closes{stroke:var(--muted);stroke-width:2.2}
+.gk-sub{stroke:var(--muted);stroke-width:1.8;stroke-dasharray:4 3}
+.gk-mention{stroke:var(--faint);stroke-width:1;opacity:.8}
