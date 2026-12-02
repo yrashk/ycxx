@@ -19,6 +19,9 @@ extern "C" long double ycxx_vsum(int n, ...) {
   return total;
 }
 
+bool ycxx_is_third(long double v) { return v == 1.0L / 3; }
+long double ycxx_third(long double v) { return v / 3; }
+
 template <class T>
 T opaque(T v) {
   volatile T copy = v;
@@ -89,6 +92,9 @@ int main() {
   if (h.a != 3 || h.b != 0.75L) return 64;
   if (peer_vsum(4, 1.5L, 2.0, 3.25L, 4.0) != 10.75L) return 65;
   if (peer_vsum(12, 1.0L, 1.0, 1.0L, 1.0, 1.0L, 1.0, 1.0L, 1.0, 1.0L, 1.0, 1.0L, 1.0) != 12) return 66;
+  if (!peer_is_third(opaque(1.0L) / 3) || peer_third(opaque(1.0L)) != 1.0L / 3) return 67;
+  L2 thirds = peer_thirds(1);
+  if (thirds.a != 1.0L / 3 || thirds.b != 2.0L / 3) return 68;
   if (int failed = peer_calls_back()) return 70 + failed;
   return 0;
 }

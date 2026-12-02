@@ -146,6 +146,27 @@ def main():
                 run([options.peer, '-std=c++20', level, '-c', 'binary128_peer.cpp', '-o', 'binary128_peer.o'], scope, env)
                 run([*ycxx, *sysroot, 'binary128.cpp', 'binary128_peer.o', '-o', 'binary128'], scope, env)
                 execute('binary128', 0, through=hosted_emulator)
+            # The C library's data from GCC's position-dependent and position-independent code:
+            # COPY relocations, and its addresses in writable and read-only data.
+            for model in ('-fno-pie', '-fPIE'):
+                run([options.peer, '-std=c++20', '-O2', model, '-c', 'data_peer.cpp', '-o', 'data_peer.o'], scope, env)
+                run([*ycxx, *sysroot, 'data_hosted.cpp', 'data_peer.o', '-o', 'data-hosted'], scope, env)
+                execute('data-hosted', 0, b'data ok\n', hosted_emulator)
+            # GCC's thread-locals with 32- and 64-byte alignment: the offsets ycxx's link gives them are
+            # those GCC's link of the same objects gives.
+            run([options.peer, '-std=c++20', '-O2', '-fno-pie', '-c', 'tls_peer.cpp', '-o', 'tls_peer.o'], scope, env)
+            run([*ycxx, *sysroot, '-c', 'tls.cpp', '-o', 'tls.o'], scope, env)
+            run([*ycxx, *sysroot, 'tls.o', 'tls_peer.o', '-o', 'tls'], scope, env)
+            run([options.peer, *sysroot, 'tls.o', 'tls_peer.o', '-o', 'tls-gcc'], scope, env)
+            offsets = subprocess.run([*hosted_emulator, './tls-gcc'], cwd=scope, env=env, capture_output=True, timeout=60)
+            assert offsets.returncode == 0 and offsets.stdout.startswith(b'0 '), f'GCC printed {offsets.stdout!r}'
+            execute('tls', 0, offsets.stdout, hosted_emulator)
+            # A 12-bit TLS offset that does not fit is refused, as GCC's linker refuses it.
+            run([options.peer, '-std=c++20', '-fno-pie', '-c', 'tls_range_peer_big.cpp', '-o', 'tls_big.o'], scope, env)
+            run([options.peer, '-std=c++20', '-fno-pie', '-mtls-size=12', '-c', 'tls_range_peer_after.cpp',
+                 '-o', 'tls_after.o'], scope, env)
+            run([*ycxx, *sysroot, 'tls_range.cpp', 'tls_big.o', 'tls_after.o', '-o', 'tls-range'], scope, env,
+                status=1, error='does not fit its field')
             run([*ycxx, *sysroot, '-c', 'binary128.cpp', '-o', 'binary128.o'], scope, env)
             run([options.peer, '-static', 'binary128.o', 'binary128_peer.o', '-o', 'binary128-gcc'], scope, env)
             execute('binary128-gcc', 0)

@@ -18,7 +18,12 @@ extern "C" long double peer_vsum(int n, ...) {
   return total;
 }
 
+bool peer_is_third(long double v) { return v == 1.0L / 3; }
+long double peer_third(long double v) { return v / 3; }
+L2 peer_thirds(long double v) { return {v / 3, 2 * v / 3}; }
+
 int peer_calls_back() {
+  if (!ycxx_is_third(1.0L / 3) || ycxx_third(2) != 2.0L / 3) return 7;
   if (ycxx_add(1.25L, 2.5L) != 3.75L) return 1;
   if (ycxx_stacked(1, 1, 1, 1, 1, 1, 1, 1, 2, 3) != 328) return 2;
   if (ycxx_hfa({7.5L, 0.5L}) != 7.0L) return 3;
