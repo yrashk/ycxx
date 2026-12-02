@@ -106,7 +106,9 @@ def command(c, preview):
     if needs == 'aarch64' or (needs == 'image' and preview):
         label, why = NEEDS['aarch64' if needs == 'aarch64' else 'image']
         badge = f'<span class="cmd-needs" title="{escape(why)}">{label}</span>'
-    return (f'<div class="cmd"><span class="cmd-p" aria-hidden="true">$</span><code>{escape(c["cmd"])}</code>{badge}'
+    # Lines break between words, never at a word's own hyphens (`--watch`, `-I/opt/...`).
+    words = ' '.join(f'<span class="w">{escape(w)}</span>' for w in c['cmd'].split(' '))
+    return (f'<div class="cmd"><span class="cmd-p" aria-hidden="true">$</span><code>{words}</code>{badge}'
             f'<button type="button" class="cmd-b" data-copy title="Copy" aria-label="Copy">{COPY_ICON}{DONE_ICON}</button>'
             f'<button type="button" class="cmd-b cmd-run" data-run title="Type it into the focused terminal and run it" '
             f'aria-label="Run in the playground">{RUN_ICON}{DONE_ICON}</button></div>')
