@@ -391,21 +391,42 @@ jobs:
       - name: The aarch64-linux-gnu target (tools/test own/targets)
         run: tools/test own/targets -j 4
 
-      # ycxx.org/try's image (#1990): this build as the playground installs it, and the samples
-      # checked with it (front end only: ycxx links no AArch64 Linux executables yet, #1991) and
-      # with GCC 16. Main only; the playground-image job puts it into the image. A failure here
-      # never fails the run: the page keeps the last image.
-      - name: Playground ycxx (tools/site/playground/image/stage-ycxx)
-        id: playground
-        if: github.event_name == 'push'
-        continue-on-error: true
+  # ycxx.org/try's ycxx (#1990): a Release build for aarch64 Linux, staged as the playground image
+  # installs it (tools/site/playground/image/stage-ycxx), with the samples checked by it (front end
+  # only: ycxx links no AArch64 Linux executables yet, #1991) and by GCC 16. It runs beside
+  # linux-arm64, whose Dev build is the one tested, so the image adds no time to the run. Main only;
+  # a failure never fails the run, and the page keeps the last image.
+  playground-ycxx:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04-arm
+    container: 'gcc:16'
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Trust the checkout in the Linux container
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/deps/libycxx"
+
+      - name: Toolchain (GCC 16)
+        uses: ./.github/actions/setup
+
+      - name: Release build (tools/build --no-smoke)
+        env:
+          YCXX_BUILD_TYPE: Release
+        run: tools/build -j 4 --no-smoke
+
+      - name: Stage it and check the samples (stage-ycxx, check-samples)
         run: |
           tools/site/playground/image/stage-ycxx build build/playground/ycxx
           tools/site/playground/check-samples --ycxx build/playground/ycxx/bin/ycxx --ycxx-syntax-only --gcc g++
           tar -C build/playground -czf build/playground/ycxx.tar.gz ycxx
 
       - name: Playground ycxx files
-        if: steps.playground.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: playground-ycxx
@@ -433,13 +454,13 @@ jobs:
       - name: Build and push unless the tag exists (tools/site/playground/image/base build --push)
         run: tools/site/playground/image/base build --push
 
-  # The playground image: the base with the ycxx of linux-arm64 and the samples, turned into the
+  # The playground image: the base with the ycxx of playground-ycxx and the samples, turned into the
   # root image unkernel boots by unkernel's own Debian build at the pinned commit
   # (tools/site/playground/image/build-image), booted once to check it, and uploaded as the
   # playground-image artifact that the pages workflow's --fetch serves at ycxx.org/try. Main only;
   # a failure never fails the run, and the page keeps the last image.
   playground-image:
-    needs: [linux-arm64, playground-base]
+    needs: [playground-ycxx, playground-base]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -450,7 +471,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: The ycxx of linux-arm64
+      - name: The ycxx of playground-ycxx
         uses: actions/download-artifact@v4
         with:
           name: playground-ycxx

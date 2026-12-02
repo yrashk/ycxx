@@ -24,8 +24,12 @@ Two layers, then unkernel's own image build:
 
    The tag is a hash of those files and the unkernel commit (`base tag`), and CI builds the base
    only when GHCR has no image of that tag: a change to the definition costs one build of about
-   ten minutes, every other run seconds.
-2. **ycxx and the samples**, per commit: CI's `linux-arm64` job stages its build as a relocatable
+   ten minutes, every other run seconds. The package is public, like the repository it is linked
+   to (`org.opencontainers.image.source`), so anyone can rebuild the image from it. GHCR makes a
+   new package private, and its visibility is set once in the package's settings: the REST API
+   cannot change it.
+2. **ycxx and the samples**, per commit: CI's `playground-ycxx` job makes a Release build for
+   aarch64 Linux, beside `linux-arm64`'s tested Dev build, and stages it as a relocatable
    prefix (`stage-ycxx`: the binary without debug information, the resource headers and libycxx's
    headers; ycxx finds them beside itself), and checks the samples with it and with GCC
    (`../check-samples --ycxx-syntax-only --gcc g++`: ycxx does not link AArch64 Linux executables
@@ -48,7 +52,8 @@ built, never copied into this repository.
 
 - Pull requests that touch `tools/site/` run `base check` (in `pages.yml`): the pin and the
   package list, and that every script here parses. Seconds.
-- Pushes to `main` (`ci.yml`): `linux-arm64` stages ycxx and checks the samples;
+- Pushes to `main` (`ci.yml`): `playground-ycxx` builds ycxx in Release, stages it and checks the
+  samples, in parallel with the tested builds;
   `playground-base` builds and pushes the base when its tag is new; `playground-image` builds the
   image from both (about 15 minutes on `ubuntu-24.04-arm`) and uploads it. None of these fails the
   run: the page keeps the last image until a new one is built.

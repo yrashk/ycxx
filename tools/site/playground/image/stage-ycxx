@@ -8,7 +8,8 @@
 #
 # ycxx looks for share/ycxx beside its executable first (src/pp/system.cppm.in), so the prefix
 # works wherever it is put: the image has it in /opt/ycxx, with /usr/local/bin/ycxx a link to it.
-# CI's linux-arm64 job stages its build and uploads the prefix as the playground-ycxx artifact.
+# CI's playground-ycxx job stages its Release build and uploads the prefix as the playground-ycxx
+# artifact.
 #
 #   tools/site/playground/image/stage-ycxx [BUILD-DIR [PREFIX]]
 #
