@@ -934,6 +934,22 @@ void test_definitions() {
   check(repeated && repeated->entity == ir::EntityId(3), "a repeated definition is found whatever the order");
 }
 
+// A landing pad Mach-O's tables cannot describe is refused, not dropped (#1930); the ELF tables
+// describe it (#1991). The code is a frame record, a BL at 8, and a pad at 12.
+void test_landing_pads() {
+  const std::vector<std::uint8_t> code{0xFD, 0x7B, 0xBF, 0xA9, 0xFD, 0x03, 0x00, 0x91, 0x00, 0x00, 0x00, 0x94,
+                                       0xBF, 0x03, 0x00, 0x91, 0xFD, 0x7B, 0xC1, 0xA8, 0xC0, 0x03, 0x5F, 0xD6};
+  a64::CompiledFunction f{ir::EntityId(1), {code, {{8, obj::reloc_kind::branch26, 0, 0, std::nullopt}},
+                                            {ir::EntityId(2)}, {{4, a64::FrameState::saved_pair},
+                                            {8, a64::FrameState::frame_pointer}, {20, a64::FrameState::entry}},
+                                            std::nullopt, {{8, 12, false}}}};
+  const std::vector<a64::Symbol> names{{ir::EntityId(1), "f"}, {ir::EntityId(2), "g"}};
+  const auto darwin = a64::assemble("pads.o", std::span(&f, 1), {}, names);
+  check(!darwin && darwin.error().message.contains("not supported on arm64 Darwin"), "Mach-O refuses a local landing pad");
+  const auto elf = a64::assemble("pads.o", std::span(&f, 1), {}, names, obj::target::aarch64_linux);
+  check(elf && std::ranges::any_of(elf->sections, &obj::section::is_gcc_except_table), "ELF describes it in an LSDA");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -951,6 +967,7 @@ int main(int argc, char** argv) {
   test_narrow_atomics();
   test_determinism();
   test_definitions();
+  test_landing_pads();
   if (run_dir) {
     test_programs(*run_dir);
     if (cc) test_harness(*run_dir, *cc);

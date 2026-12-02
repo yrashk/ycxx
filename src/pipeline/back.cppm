@@ -730,7 +730,8 @@ struct FunctionGen {
 struct FunctionIrValue {
   std::optional<ir::Function> body;
   std::optional<BackError> error;
-  bool unwinds = false;  // irgen::FunctionIr::unwinds
+  bool unwinds = false;     // irgen::FunctionIr::unwinds
+  bool terminates = false;  // irgen::FunctionIr::terminates
 };
 struct FunctionIr {
   using Key = FnKey;
@@ -1584,7 +1585,10 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     input.hosted_catch = true;
     input.catch_int_binding = d.hosted_catch->int_binding;
   }
-  const bool target_is_linux = facts.target().triple == ast::x86_64_linux.triple;
+  // The Linux targets refuse a call whose exception would need a cleanup the landing pads cannot
+  // express (#1929, #1991).
+  const bool target_is_linux = facts.target().triple == ast::x86_64_linux.triple ||
+                               facts.target().triple == ast::aarch64_linux.triple;
   if (input.exceptions_enabled) {
     if (target_is_linux) input.unwind_cleanup_checks = irgen::UnwindCleanupChecks::all_calls;
     else if (facts.target().triple == ast::aarch64_darwin.triple)
@@ -1682,7 +1686,7 @@ std::string Optimized::show(const Machine& m) {
 engine::query_task<FunctionIrValue> FunctionIr::run(engine::Ctx& cx, FnKey k) {
   const Generated& g = co_await cx.fetch<FunctionGen>(k);
   if (!g.ir) co_return FunctionIrValue{std::nullopt, g.error};
-  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds};
+  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates};
 }
 
 engine::query_task<ir::FunctionDebug> FunctionDebug::run(engine::Ctx& cx, FnKey k) {
@@ -3526,14 +3530,21 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     errors.push_back({ast::Loc{def.item, def.body_offset}, "codegen: " + ms[i].get().error});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
-  // AArch64 Linux describes every frame (#1991). An exception may leave one without a landing
-  // pad when the unit has no exceptions, the definition was certified, or irgen gave it pads
-  // for every pending object; any other frame terminates it ([except.spec], [except.terminate]).
-  std::vector<bool> unwinds(fns.size(), true);
+  // How an AArch64 Linux frame meets an exception no landing pad takes (#1991,
+  // aarch64::FrameUnwind): it lets it through when the unit has no exceptions, the definition was
+  // certified, or irgen gave it pads for every pending object; a noexcept function terminates it
+  // ([except.spec]); any other frame is left undescribed, as x86-64 Linux leaves it.
+  std::vector<aarch64::FrameUnwind> unwinds(fns.size(), aarch64::FrameUnwind::through);
   if (arch == obj::target::aarch64_linux && (!config || config->exceptions_enabled)) {
     const auto irs = co_await cx.par_map<FunctionIr>(fns);
-    for (std::size_t i = 0; i < fns.size(); ++i)
-      unwinds[i] = definitions[i]->unwind != UnwindEligibility::none || irs[i].get().unwinds;
+    for (std::size_t i = 0; i < fns.size(); ++i) {
+      // The entity's record has a destructor's implicit exception specification too.
+      const auto entity = by_id.find(ir::raw(definitions[i]->entity));
+      const bool nonthrowing = irs[i].get().terminates || (entity != by_id.end() && entity->second->nonthrowing);
+      unwinds[i] = definitions[i]->unwind != UnwindEligibility::none || irs[i].get().unwinds
+                       ? aarch64::FrameUnwind::through
+                       : nonthrowing ? aarch64::FrameUnwind::terminates : aarch64::FrameUnwind::undescribed;
+    }
   }
   const auto weak_definition = [&](const FunctionDef& def) {
     if (def.coalesced || def.explicit_weak) return true;
@@ -3565,7 +3576,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       const auto& def = *definitions[i];
       code.push_back({.entity = fns[i].fn, .code = *ms[i].get().code,
                       .cleanup_free_unwind = def.unwind == UnwindEligibility::cleanup_free,
-                      .weak = weak_definition(def), .unwinds = unwinds[i],
+                      .weak = weak_definition(def), .unwind = unwinds[i],
                       .catch_int = def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value()});
     }
     auto o = aarch64::assemble(tu.name, code, data, symbols, arch);

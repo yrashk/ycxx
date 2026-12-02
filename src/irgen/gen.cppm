@@ -129,6 +129,9 @@ struct FunctionIr {
   // (`FunctionInput::unwind_cleanups`, #1929): an exception may leave the frame where no pad
   // takes it.
   bool unwinds = false;
+  // The function is noexcept, its destructor's implicit specification included, and the unit has
+  // exceptions: an exception reaching its frame calls std::terminate ([except.spec]/5).
+  bool terminates = false;
 };
 
 // A constant-evaluation thunk binds one receiver while computing the byte range.
@@ -236,6 +239,7 @@ class Gen {
     out.body.byval_params = byval_params_;
     out.body.result_param = result_param_;
     out.unwinds = unwinding_;
+    out.terminates = fn_.exceptions_enabled && noexcept_function();
     return out;
   }
 

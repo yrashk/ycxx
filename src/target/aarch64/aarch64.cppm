@@ -99,19 +99,28 @@ export std::expected<MachineCode, std::string> compile_function(const l2::Functi
 // then data, then undefined ones in order of first use (query-engine design §A5.3).
 //
 // A Mach-O object describes the frames of the functions marked `cleanup_free_unwind` and of those
-// with a cleanup. An AArch64 Linux object (`arch`) lists its initializers in `.init_array` and
-// describes every function's frame in `.eh_frame` (#1991): its landing pads in an LSDA in
-// `.gcc_except_table`, and, for a function that is not `unwinds` and makes calls, an LSDA without
-// call sites, so that an exception reaching it calls std::terminate.
+// with a single cleanup; any other landing pad is refused there (#1930). An AArch64 Linux object
+// (`arch`) lists its initializers in `.init_array` and describes frames in `.eh_frame` by each
+// function's `FrameUnwind` (#1991), with its landing pads in an LSDA in `.gcc_except_table`.
+//
+// How an exception, or a forced unwind (`pthread_exit`), meets an ELF frame where no landing pad
+// takes it:
+//   - `through`: it leaves the frame, which has nothing to destroy there or was compiled without
+//     exceptions;
+//   - `terminates`: the function is noexcept, so the personality calls std::terminate, as for
+//     GCC's code ([except.spec]/5): an LSDA has rows for the landing pads only;
+//   - `undescribed`: the frame may hold objects the landing pads do not destroy (a constructor's
+//     subobjects, a partly built aggregate). A function that makes calls gets no FDE, as on
+//     x86-64 Linux: the unwinder finds no frame there, so an exception terminates in __cxa_throw
+//     and a forced unwind ends the thread at this frame. One without calls gets a plain FDE.
+export enum class FrameUnwind : std::uint8_t { through, terminates, undescribed };
+
 export struct CompiledFunction {
   ir::EntityId entity{};
   MachineCode code;
   bool cleanup_free_unwind = false;
   bool weak = false;
-  // ELF: an exception may leave through this frame where no landing pad takes it: the frame has
-  // nothing to destroy there, or it was compiled without exceptions. Otherwise ([except.spec],
-  // or cleanups the landing pads do not describe) it terminates.
-  bool unwinds = true;
+  FrameUnwind unwind = FrameUnwind::through;  // ELF
   bool catch_int = false;  // ELF: its handler catches `int`; otherwise it is a catch (...)
 };
 export std::expected<obj::object, CodegenError> assemble(std::string name, std::span<const CompiledFunction> functions,
@@ -387,18 +396,28 @@ std::expected<ElfFrameFields, std::string> append_elf_eh_frame(obj::section& sec
   return fields;
 }
 
-// Whether a function needs an LSDA: it has a landing pad, or an exception reaching it must
-// terminate and one can, from a call.
+bool has_landing_pads(const MachineCode& code) {
+  return std::ranges::any_of(code.calls, [](const CallSite& c) { return c.landing.has_value(); });
+}
+
+// Whether an ELF function's frame is described: not an undescribed one that makes calls and has
+// no landing pad.
+bool described(const CompiledFunction& f) {
+  return f.unwind != FrameUnwind::undescribed || f.code.calls.empty() || has_landing_pads(f.code);
+}
+
+// Whether a described function needs an LSDA: it has a landing pad, or an exception reaching it
+// must terminate and one can, from a call.
 bool needs_lsda(const CompiledFunction& f) {
-  return std::ranges::any_of(f.code.calls, [](const CallSite& c) { return c.landing.has_value(); }) ||
-         (!f.unwinds && !f.code.calls.empty());
+  return described(f) && (has_landing_pads(f.code) || (f.unwind == FrameUnwind::terminates && !f.code.calls.empty()));
 }
 
 // The LSDA (Itanium C++ ABI §2.5, the GCC `.gcc_except_table` format libycxx's personality reads):
 // LPStart omitted (the function's start), one ULEB128 call-site row per call with a landing pad,
-// and per call without one where the frame `unwinds`, and, for a hosted handler, one action (type
-// filter 1, no next) and its one type entry, the PC-relative word in the last four bytes: `_ZTIi`'s
-// cell, or zero for catch (...). The personality terminates an exception from a call without a row.
+// and per call without one where the frame lets an exception through, and, for a hosted handler,
+// one action (type filter 1, no next) and its one type entry, the PC-relative word in the last
+// four bytes: `_ZTIi`'s cell, or zero for catch (...). The personality terminates an exception
+// from a call without a row.
 std::expected<std::vector<std::uint8_t>, std::string> elf_lsda(const CompiledFunction& f) {
   const MachineCode& code = f.code;
   const auto size = code.bytes.size();
@@ -406,7 +425,7 @@ std::expected<std::vector<std::uint8_t>, std::string> elf_lsda(const CompiledFun
   std::size_t handlers = 0;
   std::uint32_t previous = 0;
   for (const CallSite& c : code.calls) {
-    if (!c.landing && !f.unwinds) continue;
+    if (!c.landing && f.unwind != FrameUnwind::through) continue;
     const auto word = c.call + 4 <= size ? obj::macho::load32(code.bytes, c.call) : 0;
     if (c.call % 4 || c.call + 4 > size || c.call < previous ||
         ((word & 0xfc000000) != 0x94000000 && (word & 0xfffffc1f) != 0xd63f0000))
@@ -457,6 +476,14 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
                                                   std::span<const DataDef> data, std::span<const Symbol> symbols,
                                                   obj::target arch) {
   const bool elf = obj::is_elf(arch);
+  // Mach-O's tables describe one cleanup's call site; the selector also lowers handlers and the
+  // landing pads of local cleanups, which only the ELF tables describe yet (#648, #1930).
+  if (!elf)
+    for (const CompiledFunction& f : functions)
+      for (const CallSite& c : f.code.calls)
+        if (c.landing && (!f.code.cleanup || f.code.cleanup->call != c.call))
+          return std::unexpected(CodegenError{f.entity, "landing pads other than a single cleanup's are not supported "
+                                                        "on arm64 Darwin yet (#1930)"});
   std::vector<ir::EntityId> definitions;
   for (const CompiledFunction& f : functions) definitions.push_back(f.entity);
   for (const DataDef& d : data) definitions.push_back(d.entity);
@@ -504,7 +531,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
   // ELF: every function's frame, and the personality and `int` type cells the LSDAs use.
   std::optional<std::uint32_t> personality_cell, int_type_cell;
   const bool lsdas = elf && std::ranges::any_of(functions, needs_lsda);
-  if (elf && !functions.empty()) frames = o.add_section(obj::standard_section::eh_frame);
+  if (elf && std::ranges::any_of(functions, described)) frames = o.add_section(obj::standard_section::eh_frame);
   if (lsdas) {
     tables = o.add_section(obj::standard_section::gcc_except_table);
     if (!sections.contains(DataKind::data_const)) sections[DataKind::data_const] = o.add_section(obj::standard_section::data_const);
@@ -594,7 +621,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
       r.symbol = symbol(f.code.targets[r.symbol]);
       sec.relocs.push_back(r);
     }
-    if (elf) {
+    if (elf && described(f)) {
       const bool lsda = needs_lsda(f);
       auto& unwind = o.sections[*frames];
       auto fields = append_elf_eh_frame(unwind, elf_cies, f.code, lsda);
@@ -614,7 +641,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
         if (f.catch_int) section.relocate(obj::reloc_kind::prel32, *int_type_cell);
         unwind.relocate(obj::reloc_kind::prel32, anchor, 0, *fields->lsda);
       }
-    } else if (frames && (f.cleanup_free_unwind || f.code.cleanup)) {
+    } else if (!elf && frames && (f.cleanup_free_unwind || f.code.cleanup)) {
       auto& unwind = o.sections[*frames];
       auto fields = append_eh_frame(unwind, cies, f.code, personality);
       if (!fields) return std::unexpected(CodegenError{f.entity, fields.error()});
