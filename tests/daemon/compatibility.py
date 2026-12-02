@@ -1000,6 +1000,32 @@ static_assert(__builtin_memcmp(past, past, 5) == 0);
 #endif
 ''')
     (world.scope / 'nan.cpp').write_text('constexpr float value = __builtin_nanf("") + 1.0f;\n')
+    # The same rules for long double held in software: x87 on x86-64 Linux, binary128 on
+    # aarch64 Linux (#1997).
+    (world.scope / 'nan-long-double.cpp').write_text('constexpr long double value = __builtin_nanl("") + 1.0L;\n')
+    (world.scope / 'overflow-long-double.cpp').write_text('constexpr long double value = __LDBL_MAX__ * 2.0L;\n')
+    # GCC 14 for aarch64-linux-gnu folds to the first NaN operand, quieted, before a signaling one.
+    (world.scope / 'nan-payload-binary128.cpp').write_text('''\
+struct Words { unsigned long long lo, hi; };
+constexpr long double signaling = __builtin_bit_cast(long double, Words{0x77, 0x7fff000000000000});
+constexpr long double value = (1.0L + __builtin_nanl("0x5")) + signaling;
+static_assert(__builtin_bit_cast(Words, value).lo == 5 && __builtin_bit_cast(Words, value).hi == 0x7fff800000000000);
+static_assert(__builtin_bit_cast(Words, signaling + 1.0L).lo == 0x77);
+''')
+    # A NaN quieted from __builtin_nansl("") keeps its encoding's payload bit in every mode, as at
+    # run time; GCC folds it to the default NaN (docs/compatibility.toml, constexpr-nans-payload).
+    (world.scope / 'nans-quieted.cpp').write_text('''\
+struct Words { unsigned long long lo, hi; };
+static_assert(__builtin_bit_cast(unsigned long long, (double)__builtin_nansl("")) == 0x7ffc000000000000);
+#ifdef ARITHMETIC
+constexpr Words sum = __builtin_bit_cast(Words, __builtin_nansl("") + 1.0L);
+#ifdef X87
+static_assert(sum.lo == 0xe000000000000000 && (sum.hi & 0xffff) == 0x7fff);
+#else
+static_assert(sum.lo == 0 && sum.hi == 0x7fffc00000000000);
+#endif
+#endif
+''')
     ctz_fixtures = Path(__file__).with_name('builtin_ctz')
     ctz_cases = ('zero-literal.cpp', 'zero-parameter.cpp', 'zero-ctzll.cpp')
     for case in ctz_cases:
@@ -1417,6 +1443,14 @@ int use() { return transform(7); }
         if mode == 'clang':
             invoke(*flags, '-DREAD_PREVIOUS', '-fsyntax-only', 'void-cast.cpp')
         invoke(*flags, '-fsyntax-only', 'overflow.cpp', status=mode == 'gcc')
+        for target in (LINUX, '--target=aarch64-unknown-linux-gnu'):
+            invoke(target, *flags, '-fsyntax-only', 'nan-long-double.cpp', status=mode != 'gcc')
+            invoke(target, *flags, '-fsyntax-only', 'overflow-long-double.cpp', status=mode == 'gcc')
+        invoke('--target=aarch64-unknown-linux-gnu', *flags, '-fsyntax-only', 'nan-payload-binary128.cpp',
+               status=mode != 'gcc')
+        for target, x87 in ((LINUX, ['-DX87']), ('--target=aarch64-unknown-linux-gnu', [])):
+            invoke(target, *flags, *x87, '-fsyntax-only', 'nans-quieted.cpp')
+            invoke(target, *flags, *x87, '-DARITHMETIC', '-fsyntax-only', 'nans-quieted.cpp', status=mode != 'gcc')
         diagnostic = invoke(*flags, '-Wno-all', '-fsyntax-only', 'warning.cpp')[2]
         assert (b'warning:' in diagnostic) == (mode == 'gcc'), diagnostic
         invoke(*flags, '-fsyntax-only', 'macro.cpp', status=mode == 'clang')

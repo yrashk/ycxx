@@ -616,15 +616,28 @@ clang = "Same as spec."
 evidence = ["tests/daemon/warning_options.py", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "constexpr-nans-payload"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[bit.cast], [expr.const], #1397, #1997"
+prior = "__builtin_nansl was not evaluated."
+spec = "A NaN is its encoding. __builtin_nansl(\"\") is the signaling NaN with only the bit below the quiet bit set, and quieting it or converting it keeps that bit, as the target's code does at run time: (double)__builtin_nansl(\"\") is 0x7ffc000000000000 on x87 and binary128 long double."
+gcc = "Same as spec. Matching GCC would need to track how a NaN was made, since GCC gives a bit-cast NaN with the same encoding the payload it keeps."
+clang = "Same as spec."
+gcc_observed = "GCC 14 for aarch64-linux-gnu and GCC 16 for x86-64 Linux take __builtin_nansl(\"\")'s payload as 0 when they fold a quieting operation: (double)__builtin_nansl(\"\") is 0x7ff8000000000000, and __builtin_nansl(\"\") + 1.0L the quiet NaN with payload 0. The same encoding made by __builtin_bit_cast keeps the bit, and the run-time operations keep it too."
+limits = "Observable only through a quieted NaN's bits: the conversion in every mode, arithmetic in -fcompat=gcc, where a NaN operand may propagate."
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "constexpr-float-overflow"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[expr.pre], [expr.const], #336"
 prior = "Allow a finite operation to overflow to an IEEE infinity, as Clang does."
-spec = "Allow the infinity on the supported IEEE floating types."
+spec = "Allow the infinity on the supported IEEE floating types, x87 and binary128 long double included."
 gcc = "Reject an infinity newly produced by arithmetic on finite operands in constant evaluation."
 clang = "Same as spec."
-evidence = ["tests/own/floating/run-infinity.run.cpp", "tests/daemon/compatibility.py"]
+evidence = ["tests/own/floating/run-infinity.run.cpp", "tests/own/floating/binary128-arithmetic.accept.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "constexpr-ctz-zero"
@@ -658,12 +671,14 @@ evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_clzll/oracle-
 id = "constexpr-nan-operand"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "[expr.pre], [expr.const], #336"
+reference = "[expr.pre], [expr.const], #336, #1997"
 prior = "Reject arithmetic producing a NaN in constant evaluation, even with a NaN operand."
 spec = "Reject the NaN result of binary floating arithmetic."
-gcc = "Permit propagation of an existing NaN operand and reject arithmetic that generates one from non-NaN operands."
+gcc = "Permit propagation of an existing NaN operand and reject arithmetic that generates one from non-NaN operands. With x87 and binary128 long double, the result is the first NaN operand, quieted, even when the second is signaling. Quieting keeps the operand's encoding, which differs from GCC for a NaN made by __builtin_nansl (constexpr-nans-payload)."
 clang = "Same as spec."
-evidence = ["tests/own/floating/const-nan.reject.cpp", "tests/own/floating/review-nan-sign.accept.cpp", "tests/daemon/compatibility.py"]
+gcc_observed = "GCC 14 for aarch64-linux-gnu folded (1.0L + __builtin_nanl(\"0x5\")) + a signaling NaN with payload 0x77 to the quiet NaN with payload 5; the same sum computed at run time by libgcc gives payload 0x77."
+clang_observed = "Clang 18.1 for aarch64-unknown-linux-gnu rejected __builtin_nanl(\"\") + 1.0L as producing a NaN."
+evidence = ["tests/own/floating/const-nan.reject.cpp", "tests/own/floating/review-nan-sign.accept.cpp", "tests/own/floating/binary128-const.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "template-argument-alias-identity"

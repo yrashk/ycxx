@@ -134,7 +134,6 @@ results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). No
 
 - a `long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
 - a class holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910))
-- x87 arithmetic in constant expressions ([#1908](https://github.com/yrashk/ycxx/issues/1908))
 
 See also:
 

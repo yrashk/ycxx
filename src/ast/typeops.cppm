@@ -14,6 +14,7 @@ import ycxx.ast.types;
 import ycxx.ast.values;
 import ycxx.ast.target;
 import ycxx.ast.interner;
+import ycxx.fp;
 
 export namespace ycxx::ast {
 
@@ -313,29 +314,25 @@ ConstId convert_integral(Interners& in, const Target& t, ConstId c, QualType to)
 
 // ---------------------------------------------------------------- floating constants
 
-// Whether ycxx computes with values of format `f`: those of the host's `float` and `double`, IEEE
-// binary32 and binary64, in round-to-nearest-even. Values of the other formats are not supported
-// yet (#336).
+// Whether ycxx computes with values of format `f` on the host's `float` and `double`: IEEE
+// binary32 and binary64, in round-to-nearest-even, and readable as a `double` (`float_double`).
 constexpr bool computes(FloatFormat f) { return f == FloatFormat::binary32 || f == FloatFormat::binary64; }
 
-// Whether native code holds values of format `f`: loads, stores, converts, compares, classifies
-// and computes with them. The x87 extended format of x86-64 Linux's `long double` is native
-// there, while constant evaluation of its arithmetic is not supported yet (#645).
-constexpr bool native_values(FloatFormat f) { return computes(f) || f == FloatFormat::x87_extended; }
-
-// The x87 extended encoding of binary64 value `v`, which it holds exactly: the significand with its
-// explicit integer bit in `lo`, the sign and the 15-bit exponent in the low 16 bits of `hi`. A NaN
-// keeps its quiet bit and payload.
-constexpr Bits128 x87_of_double(double v) {
-  const u64 b = std::bit_cast<u64>(v);
-  const u64 sign = (b >> 63) << 15, fraction = b & ((u64{1} << 52) - 1);
-  const auto exponent = u32((b >> 52) & 0x7ff);
-  if (exponent == 0x7ff) return {(u64{1} << 63) | (fraction << 11), sign | 0x7fff};
-  if (exponent != 0) return {(u64{1} << 63) | (fraction << 11), sign | (exponent - 1023 + 16383)};
-  if (fraction == 0) return {0, sign};
-  const auto shift = u32(std::countl_zero(fraction));  // a subnormal is normal in the wider exponent range
-  return {fraction << shift, sign | (16383 + 63 - 1074 - shift)};
+// Whether ycxx holds values of format `f`: constant evaluation converts, compares, classifies and
+// computes with them, the formats it `computes` with on the host's types and x87 extended and
+// binary128 in software (ycxx.fp). Native code holds them where the target's code generation
+// does: x87 extended on x86-64 Linux; binary128 on aarch64 Linux has none yet (#1991).
+constexpr bool native_values(FloatFormat f) {
+  return computes(f) || f == FloatFormat::x87_extended || f == FloatFormat::binary128;
 }
+
+// Format `f` as ycxx.fp describes it; `f` is not `none`.
+constexpr fp::Format fp_format(FloatFormat f) {
+  const FloatShape shape = shape_of(f);
+  return {shape.precision, shape.exponent, f == FloatFormat::x87_extended};
+}
+constexpr fp::Bits fp_bits(Bits128 b) { return {b.lo, b.hi}; }
+constexpr Bits128 bits_of(fp::Bits b) { return {b.lo, b.hi}; }
 
 // The format of floating type `q` on target `t`.
 FloatFormat float_format(const Interners& in, const Target& t, QualType q) {
@@ -358,7 +355,8 @@ ConstId float_value(Interners& in, const Target& t, QualType q, Bits128 bits) {
 ConstId float_value(Interners& in, const Target& t, QualType q, double v) {
   FloatFormat f = float_format(in, t, q);
   contract_assert(native_values(f));
-  if (f == FloatFormat::x87_extended) return float_value(in, t, q, x87_of_double(v));
+  if (!computes(f))
+    return float_value(in, t, q, bits_of(fp::convert(fp_format(f), fp::binary64, {std::bit_cast<u64>(v), 0}).bits));
   u64 bits = f == FloatFormat::binary32 ? std::bit_cast<std::uint32_t>(static_cast<float>(v)) : std::bit_cast<u64>(v);
   return float_value(in, t, q, Bits128{bits, 0});
 }

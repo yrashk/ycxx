@@ -5,6 +5,7 @@
 add_subdirectory(execution)
 add_subdirectory(memory)
 add_subdirectory(hash)
+add_subdirectory(fp)
 add_subdirectory(cm)
 add_subdirectory(stack)
 add_subdirectory(ast)

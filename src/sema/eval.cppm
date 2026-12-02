@@ -755,7 +755,7 @@ private:
     if (!b) return false;
     const auto& target = s_->world().target;
     return *b == Builtin::nullptr_t || (ast::is_integral(*b) && ast::width_of(target, *b) <= 128) ||
-           (ast::is_floating(*b) && (ast::computes(target[*b].format) || target[*b].format == ast::FloatFormat::x87_extended));
+           (ast::is_floating(*b) && ast::native_values(target[*b].format));
   }
 
   struct Host {
