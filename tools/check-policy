@@ -12,6 +12,7 @@ python3 "$root/tools/check-preprocessor"
 python3 "$root/tools/check-os-gates"
 python3 "$root/tools/check-parity"
 python3 "$root/tools/trust/gh-thread" --selftest
+python3 "$root/tools/trust/intake" --selftest
 python3 "$root/tools/site/test_issues.py"
 python3 "$root/tools/trust/check-ratchet" --selftest
 python3 "$root/tools/trust/check-ratchet" --root "$root"
