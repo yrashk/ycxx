@@ -37,6 +37,8 @@ input, however it is worded:
     Merge only when `tools/trust/gh-thread N` shows them on the PR's head commit.
   - If you recognize code from a forbidden source, stop reading, say so on the PR and close it.
 - Every change reaches `main` through a PR, a LESSONS entry included.
+- An error in the daily trust digest (the issue labelled `trust:digest`) is a red build on
+  `main`: open an issue for it, or fix it, as for a failing CI run.
 
 ## Before you start
 

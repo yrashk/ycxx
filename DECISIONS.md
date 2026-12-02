@@ -720,6 +720,26 @@ project must survive any session ending.
       the network, processes, the environment or the clock, when a rule file gains a new host or
       talk of credentials, force-pushing or skipping checks, and when the trusted list changes.
       Over the 400 merges before it, it failed none and warned on 7, each a real new capability.
+    - **Owner-only labels are checked, not only promised** (#2016). The sessions post through
+      GitHub Apps (`claude`, `chatgpt-codex-connector`), and GitHub records the App on each label
+      event. `tools/trust/intake` counts `approved` or `outside: one review` only when its
+      latest `labeled` event came from a trusted account without an App. A session using a plain
+      token would pass until the sessions have their own account.
+    - **After merge** (`.github/workflows/trust-main.yml`, `tools/trust/sweep`):
+      - a daily digest, a comment on the issue labelled `trust:digest`, runs the hostile-pattern
+        sweep and the ratchet on each commit that reached `main`. It also checks for merge
+        commits that change a file only one side of the merge touched (which no conflict
+        explains), commits without a PR, and owner-only labels added through an App. Any of
+        these fails the run. It lists the commits that changed the rule files, the trust tools
+        or `.github/`, and outside activity;
+      - a provenance ledger: on every push to `main`, CI stores one record per commit on the
+        `trust-ledger` branch. A record holds the PR, its reviews and their families, its checks
+        and `trust/origin`, the Apps behind its events (where GitHub records one), and its
+        commits' authors and sign-offs. The owner's ruleset keeps that branch free of
+        force-pushes and deletion, so it is append-only.
+    - **The trust core has a code owner,** the owner (`.github/CODEOWNERS`): the trusted list,
+      the two trust workflows and `tools/trust/`. The owner's review becomes required when the
+      ruleset asks for code-owner review, once the sessions have their own account (#2016).
     - *Reason:* a comment reading "Claimed by …" makes a session back off whoever wrote it; the
       site republished every issue's title on pages written for agents to read; and every session
       reads the rule files as instructions, so one planted line would steer all later work.
