@@ -370,6 +370,7 @@ def pipeline_page(pipes):
 <ul class="compact">{rerun_list or '<li class="muted">nothing recorded</li>'}</ul>
 {f'<p class="note">{len(cut)} queries ran again but produced the value they had, so nothing that read them ran (early cutoff).</p>' if cut else ''}
 <h3>Each function, stage by stage</h3>
+{f'<p class="note">The trace gives this target\'s machine code by size only (<a href="https://github.com/yrashk/ycxx/issues/1994">#1994</a>); the listing below each size is <code>{escape(p["code_from"])}</code>.</p>' if p.get("code_from") else ''}
 {flow(p, h) if fns else '<p class="unavailable">The trace carried no function values.</p>'}
 </div>''')
         md += [f'## {p.get("target", h)}', '', f'- ycxx: {p.get("version", "")}', f'- Commit: {p.get("commit", "")}',
