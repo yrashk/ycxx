@@ -64,6 +64,9 @@ build/bin/ycxx cxx -nostdlib example.o -o example
 ./example
 ```
 
+The same works for AArch64 Linux with `--target=aarch64-unknown-linux-gnu`, on any host; run the
+result under `qemu-aarch64` where the host is not arm64 Linux.
+
 ### Hosted executables
 
 Without `-nostdlib`, a ycxx built on x86-64 Linux links a hosted executable against glibc and
@@ -73,16 +76,24 @@ The C library, `new`, guarded statics and exceptions work at run time. The stand
 headers do not compile on Linux yet. [#1905](https://github.com/yrashk/ycxx/issues/1905)
 [#390](https://github.com/yrashk/ycxx/issues/390)
 
-## AArch64 Linux (front end only)
+## AArch64 Linux
 
-`--target=aarch64-unknown-linux-gnu` (or `aarch64-linux-gnu`) checks and preprocesses code for
-arm64 Linux, and a ycxx built on arm64 Linux uses it by default
+`--target=aarch64-unknown-linux-gnu` (or `aarch64-linux-gnu`) compiles for arm64 Linux, and a
+ycxx built on arm64 Linux uses it by default
 ([#1991](https://github.com/yrashk/ycxx/issues/1991)):
 
 - `-fsyntax-only`, `-E` and the target queries work, with the target's types: unsigned `char`,
   binary128 `long double` and AAPCS64's `va_list`.
-- Compiling to an object or linking stops with "code generation for 'aarch64-unknown-linux-gnu'
-  is not implemented yet".
+- `-c` writes an AArch64 ELF object, and `-nostdlib` links sources, ycxx's objects and GCC's
+  freestanding objects into a static executable, with the startup described in
+  [Static executables with `-nostdlib`](#static-executables-with--nostdlib). It runs on 4, 16 and
+  64 KiB page kernels, and under `qemu-aarch64` on other hosts.
+- Calls follow AAPCS64 as Linux has it, so objects exchange calls with GCC's both ways: 8-byte
+  stack slots, the even register pair of `__int128`, variable arguments placed as named ones and
+  read through AAPCS64's `va_list`, and empty classes passed in a register.
+- Not yet: hosted links against glibc, shared libraries, exceptions and unwind tables, binary128
+  `long double` arithmetic at run time, and explicitly aligned classes passed by value. A link
+  without `-nostdlib` stops with "hosted linking ... is not implemented yet".
 - Binary128 `long double` values work in literals and constant expressions: arithmetic,
   comparisons, conversions, classification and `__builtin_bit_cast`
   ([#1997](https://github.com/yrashk/ycxx/issues/1997)).
@@ -95,7 +106,7 @@ arm64 Linux, and a ycxx built on arm64 Linux uses it by default
 ### `-ffreestanding`
 
 `-ffreestanding` defines `__STDC_HOSTED__` as `0` for runtime and library builds. Objects may omit
-an entry point. On x86-64 Linux, `-nostdlib` selects the existing executable startup convention
+an entry point. On Linux, `-nostdlib` selects the existing executable startup convention
 described in [Static executables with `-nostdlib`](#static-executables-with--nostdlib).
 [#973](https://github.com/yrashk/ycxx/issues/973)
 
