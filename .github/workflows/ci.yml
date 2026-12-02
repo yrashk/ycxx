@@ -60,6 +60,12 @@ jobs:
       - name: Standalone YCXX Bench install and external consumer
         run: tools/ci/bench-package 4
 
+      # ycxx.org/try's samples (#1990), built and run in full here, where ycxx links: the programs,
+      # the YCXX Policies examples and the ycxx build projects, with ycxx and with GCC 16. The
+      # playground-ycxx job checks them on arm64 with ycxx's front end only (#1991).
+      - name: Playground samples (tools/site/playground/check-samples)
+        run: tools/site/playground/check-samples --ycxx build/bin/ycxx --gcc g++
+
       # ycxx.org's pipeline page (#1989): the example traced, run, edited and traced again, on
       # main only. The Pages workflow downloads the artifact; a failure here never fails the run.
       - name: Site pipeline trace (tools/site/pipeline-trace)

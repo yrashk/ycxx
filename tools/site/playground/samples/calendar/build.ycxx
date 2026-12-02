@@ -1,0 +1,35 @@
+# ycxx.org/try: a workspace of three libraries and two programs (see README.md).
+# expect-status app: 36
+# expect-status tests: 0
+
+# Days, dates and weekdays on the proleptic Gregorian calendar.
+cpp.library "date" {
+    sources = ["date/date.cpp"]
+    public_include_dirs = ["date/include"]
+}
+
+# The date of Easter, computed from the year.
+cpp.library "easter" {
+    sources = ["easter/easter.cpp"]
+    public_include_dirs = ["easter/include"]
+    deps = ["date"]
+}
+
+# Working days, with the holidays that move with Easter.
+cpp.library "workdays" {
+    sources = ["workdays/workdays.cpp"]
+    public_include_dirs = ["workdays/include"]
+    deps = ["date", "easter"]
+}
+
+# The program: every source in app/ but the tests.
+cpp.executable "app" {
+    sources = glob("app/*.cpp", exclude = ["app/*_test.cpp"])
+    deps = ["workdays"]
+}
+
+# The tests: one program, its exit status the number of failed checks.
+cpp.executable "tests" {
+    sources = ["app/calendar_test.cpp"]
+    deps = ["workdays"]
+}

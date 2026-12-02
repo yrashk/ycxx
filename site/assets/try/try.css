@@ -264,13 +264,16 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
 .step{display:grid; grid-template-columns:34px 1fr; gap:12px; padding:16px; border:1px solid var(--rule); border-radius:12px; background:var(--bg)}
 .step-n{display:grid; place-items:center; width:30px; height:30px; border-radius:8px; background:var(--accent-soft); color:var(--accent); font:600 14px/1 var(--display)}
 .step-b{min-width:0}
-.step h3{margin:3px 0 4px; font:600 16px/1.3 var(--sans)}
+.step h4{margin:3px 0 4px; font:600 16px/1.3 var(--sans)}
 .step p{margin:0 0 10px; color:var(--muted); font-size:14.5px; line-height:1.55}
-.cmd{display:flex; align-items:center; gap:8px; margin-top:6px; padding:5px 5px 5px 12px; border-radius:9px;
+.cmd{display:flex; align-items:flex-start; gap:8px; margin-top:6px; padding:5px 5px 5px 12px; border-radius:9px;
   background:var(--code-bg); border:1px solid var(--rule); min-width:0}
-.cmd-p{color:var(--faint); font:13px/1 var(--mono); flex:none; user-select:none}
-.cmd code{flex:1; min-width:0; overflow-x:auto; white-space:pre; font:13px/1.6 var(--mono); background:none; border:0; padding:0; border-radius:0; overflow-wrap:normal; scrollbar-width:thin}
-.cmd-needs{flex:none; padding:3px 7px; border-radius:999px; font:600 11px/1 var(--sans); letter-spacing:.02em;
+/* The command wraps rather than scrolls, so all of it is readable; the prompt and the first line
+   share a baseline, and both are as tall as the buttons. */
+.cmd-p{color:var(--faint); font:13px/1.6 var(--mono); padding:5px 0; flex:none; user-select:none}
+.cmd code{flex:1; min-width:0; overflow-x:auto; padding:5px 0; white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.6 var(--mono); background:none; border:0; border-radius:0}
+.cmd code .w{white-space:nowrap}
+.cmd-needs{flex:none; margin-top:7px; padding:3px 7px; border-radius:999px; font:600 11px/1 var(--sans); letter-spacing:.02em;
   color:var(--muted); background:color-mix(in srgb,var(--fg) 7%,transparent); cursor:help}
 .cmd-b{flex:none; display:grid; place-items:center; width:30px; height:30px; padding:0; border:1px solid transparent; border-radius:7px;
   background:transparent; color:var(--muted); cursor:pointer}
@@ -281,11 +284,30 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
 .cmd-b:hover{background:var(--bg); border-color:var(--rule); color:var(--fg)}
 .cmd-run{color:var(--accent)}
 .cmd-run svg:first-child{fill:currentColor; stroke:none}
+.step-nav{display:flex; flex-wrap:wrap; gap:8px; margin:14px 0 4px}
+.step-nav a{padding:5px 11px; border:1px solid var(--rule); border-radius:999px; font:500 13px/1.3 var(--sans); color:var(--muted); text-decoration:none; background:var(--bg)}
+.step-nav a:hover{color:var(--accent); border-color:color-mix(in srgb,var(--accent) 45%,var(--rule))}
+.step-group{margin-top:26px; scroll-margin-top:72px}
+.step-group > h3{margin:0 0 4px; font:600 19px/1.3 var(--display)}
+.step-group > p{margin:0; color:var(--muted); font-size:15px; line-height:1.55; max-width:72ch}
+.samples-list{list-style:none; margin:16px 0 0; padding:0; border:1px solid var(--rule); border-radius:12px; overflow:hidden}
+.samples-list li{display:grid; grid-template-columns:minmax(9.5em,auto) 1fr auto; gap:4px 16px; align-items:baseline; padding:10px 16px; border-top:1px solid var(--rule); font-size:14.5px; line-height:1.5}
+.samples-list li:first-child{border-top:0}
+.samples-list li > code{font:600 13.5px/1.5 var(--mono); color:var(--fg); background:none; border:0; padding:0; white-space:nowrap}
+.sample-what{grid-column:2; grid-row:1; color:var(--muted)}
+.sample-size{grid-column:3; grid-row:1; color:var(--faint); font:12px/1.5 var(--mono); white-space:nowrap}
 .prose-list{margin:12px 0 0; padding-left:20px; display:grid; gap:8px; font-size:15px; line-height:1.6}
 @media (max-width:720px){
   .step{grid-template-columns:1fr; padding:14px}
+  .samples-list li{grid-template-columns:1fr auto; padding:10px 14px}
+  .sample-what{grid-column:1 / -1; grid-row:2}
+  .sample-size{grid-column:2}
   .step-n{width:26px; height:26px; font-size:13px}
-  .cmd code{font-size:12px}
+  /* The command on its own row, the badge and buttons on the next, at the right. */
+  .cmd{flex-wrap:wrap; row-gap:2px}
+  .cmd-p, .cmd code{font-size:12px}
+  .cmd code{flex:1 1 calc(100% - 24px)}
+  .cmd code + *{margin-left:auto}
 }
 
 .pg-hint-narrow{display:none}
