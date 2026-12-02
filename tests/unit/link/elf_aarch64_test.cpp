@@ -168,6 +168,9 @@ int main() {
   bad[0].sections[0].relocs[1].offset = 0;
   rejects(bad, "the instruction is not B or BL");
   bad = objects;
+  bad[0].sections[0].relocs[3].addend = 8;  // GDAT(values + 8): a slot per symbol and addend
+  rejects(bad, "with a nonzero addend is unsupported");
+  bad = objects;
   bad[1].arch = obj::target::x86_64_linux;
   rejects(bad, "compute.o: expected an AArch64 Linux object");
   bad = objects;

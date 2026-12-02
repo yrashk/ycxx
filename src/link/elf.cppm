@@ -899,6 +899,13 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
   constexpr auto data = std::pair{group::data, pf_r | pf_w};
   const auto load_groups = dynamic ? std::array{read_only, text, data} : std::array{text, read_only, data};
   std::vector<load_segment> loads;
+  // Each input section's address bias, its segment's (AArch64). Addresses are given by section,
+  // never by file offset: a symbol at the end of a section that ends where the next segment's
+  // file bytes start belongs to its own segment.
+  std::vector<std::vector<std::uint64_t>> biases;
+  biases.reserve(objects.size());
+  for (const auto& o : objects) biases.emplace_back(o.sections.size());
+  std::uint64_t got_bias = 0;
   for (const auto& [kind, flags] : load_groups) {
     if (!dynamic && ((kind == group::read_only && !has_read_only) || (kind == group::data && !has_data))) continue;
     const auto begin = loads.empty() ? 0 : align_up(file_end, page_size);
@@ -939,17 +946,20 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       if (*memory + bias > image_size_limit) return std::unexpected("ELF load segment exceeds the image address limit");
     }
     loads.push_back({flags, begin, file_end - begin, *memory - begin, bias});
+    auto in_segment = [&](std::span<const section_ref> inputs) {
+      for (const auto [oi, si] : inputs) biases[oi][si] = bias;
+    };
+    in_segment(sections[std::to_underlying(kind)]);
+    if (kind == group::read_only) {
+      in_segment(init_array);
+      got_bias = bias;
+    }
+    if (kind == group::data) in_segment(bss);
   }
 
-  // The address of the byte at `offset` in the image: in the last segment that starts at or
-  // before it (zero-fill lies past the file, at the end of the last segment).
-  auto vaddr = [&](std::uint64_t offset) {
-    std::uint64_t bias = 0;
-    for (const auto& l : loads)
-      if (l.offset <= offset) bias = l.bias;
-    return image_base + offset + bias;
-  };
-  auto address = [&](definition d) { return vaddr(offsets[d.object][*d.symbol->section] + d.symbol->offset); };
+  auto section_address = [&](std::size_t oi, std::size_t si) { return image_base + offsets[oi][si] + biases[oi][si]; };
+  auto address = [&](definition d) { return section_address(d.object, *d.symbol->section) + d.symbol->offset; };
+  auto got_address = [&](std::size_t index) { return image_base + got_start + got_bias + index * slot_size; };
 
   std::vector<patch> patches;
   std::vector<std::uint8_t> import_has_call(imports.size());
@@ -975,10 +985,17 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
           if (is_init_array && !def) return section_error(o, s, ".init_array relocation has no defined target");
           // An undefined weak symbol without a definition has value zero (ELF gABI, Symbol Binding).
           auto target = def ? address(*def) : 0;
-          if (is_got_address(r.kind))
-            target = vaddr(got_start + got_slots.at(slot_key(oi, r.symbol, symbol)).index * slot_size);
+          if (is_got_address(r.kind)) {
+            // aaelf64 gives a GOT relocation GDAT(S + A), a slot per symbol and addend. GCC and
+            // ycxx emit A = 0, the only form slots keyed by symbol hold.
+            if (r.addend != 0)
+              return section_error(o, s, std::format("{} for '{}' with a nonzero addend is unsupported", relocation,
+                                                     symbol.name_view()));
+            target = got_address(got_slots.at(slot_key(oi, r.symbol, symbol)).index);
+          }
           const bool undefined_call = !def && r.kind == reloc_kind::branch26;
-          auto value = aarch64_patch(s, r, target + static_cast<std::uint64_t>(r.addend), vaddr(offset), undefined_call);
+          auto value = aarch64_patch(s, r, target + static_cast<std::uint64_t>(r.addend), section_address(oi, si) + r.offset,
+                                     undefined_call);
           if (!value)
             return section_error(o, s, std::format("{} for '{}' at {:#x}: {}", relocation, symbol.name_view(),
                                                    r.offset, value.error()));
@@ -1028,7 +1045,7 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
         auto target = def ? address(*def) : 0;
         if (plain_got || (got_load && !def)) {
           const auto& slot = got_slots.at(slot_key(oi, r.symbol, symbol));
-          target = vaddr(got_start + slot.index * slot_size);
+          target = got_address(slot.index);
         }
         if (imported != imports.end()) {
           const auto index = imported->second;
@@ -1037,7 +1054,7 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
         }
         auto value = target + static_cast<std::uint64_t>(r.addend);  // R_X86_64_64: S + A modulo 2^64
         if (!absolute) {
-          const auto delta = displacement(target, vaddr(offset), r.addend);
+          const auto delta = displacement(target, section_address(oi, si) + r.offset, r.addend);
           if (!delta) {
             const auto kind = got_load ? "R_X86_64_REX_GOTPCRELX"
                             : plain_got ? "R_X86_64_GOTPCREL"
