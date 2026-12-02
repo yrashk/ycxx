@@ -36,9 +36,14 @@ What is true of the code today. Work in progress and its owners are tracked in
   and a constant's narrowing to `float` or `double` is decided on its value. Tests:
   `tests/own/floating/binary128-*` against GCC 14 for aarch64-linux-gnu. Code generation for it
   (libgcc's `__addtf3` and the rest) is #1991's.
-- libycxx's `<cmath>`, `<cstdlib>`, `<iostream>`, `<limits>` and `<format>` with the C library's
-  aarch64 headers report no `long double` errors; what remains is shared with x86-64 Linux, apart
-  from GNU atomics, which the target does not provide yet.
+- GNU atomics (#2004): the `__atomic_*` built-ins on 1-, 2-, 4- and 8-byte integers and
+  enumerations, the lock-free query, the `__ATOMIC_*` orders and `__GCC_ATOMIC_*_LOCK_FREE`, as on
+  the other targets, checked against GCC 14's aarch64-linux-gnu
+  (`tests/own/targets/aarch64-linux-atomics.accept.cpp`). Their lowering arrives with the target's
+  code generation (#1991).
+- With the C library's aarch64 headers, libycxx's `<ios>`, `<istream>`, `<iostream>`, `<cstdlib>`
+  and `<limits>` report no errors, and `<cmath>`, `<format>`, `<atomic>` and `<locale>` only those
+  they report on x86-64 Linux (`<locale>` stops at glibc's unnamed bit-fields, #307).
 - Not yet: the `std::__va_list` mangling AAPCS64 gives `va_list` in C++ signatures, and mangling
   of `char` non-type template arguments, which uses Apple's signed `char` (#1998).
 - CI's `linux-arm64` job builds ycxx on `ubuntu-24.04-arm` in the `gcc:16` container and runs
@@ -975,7 +980,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   plain loads and stores, XCHG, LOCK XADD, and LOCK CMPXCHG (a retry loop for AND, OR and XOR);
   the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order
   (`tests/own/builtins/gnu-atomics-*.run.cpp`, run on Linux by `unit.linux_gnu_atomics`). Both targets define the six GNU order macros and
-  support the null alignment lock-free query for size 3 and the native widths. See
+  `__GCC_ATOMIC_*_LOCK_FREE` (2 for every type, #2004), and support the null alignment lock-free
+  query for size 3 and the native widths. aarch64-linux-gnu accepts the same, without code
+  generation yet. See
   [Extensions](docs/EXTENSIONS.md#gnu-atomics).
   [#1293](https://github.com/yrashk/ycxx/issues/1293) · [#328](https://github.com/yrashk/ycxx/issues/328)
 - Fixed-prototype definitions and direct calls also transport `float` and `double` constants,

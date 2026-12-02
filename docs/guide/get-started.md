@@ -85,8 +85,10 @@ arm64 Linux, and a ycxx built on arm64 Linux uses it by default
   is not implemented yet".
 - Binary128 `long double` values work in literals and constant expressions: arithmetic,
   comparisons, conversions, classification and `__builtin_bit_cast`
-  ([#1997](https://github.com/yrashk/ycxx/issues/1997)). The C++ standard library's headers
-  still fail there for the reasons they fail on x86-64 Linux, and for GNU atomics.
+  ([#1997](https://github.com/yrashk/ycxx/issues/1997)).
+- The GNU `__atomic_*` built-ins and their macros are accepted as on the other targets
+  ([#2004](https://github.com/yrashk/ycxx/issues/2004)). The C++ standard library's headers that
+  fail there fail for the reasons they fail on x86-64 Linux.
 
 ## Language and runtime switches
 
