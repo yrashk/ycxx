@@ -8,7 +8,7 @@ integrity = "sha512-ukgZqrvkXCq6Z1vEx1c6lbxme8D87pvbTHEXZ9eAPqklg2GkoA6joi2IBydo
 # The playground image is built with the guest scripts of the same unkernel commit: an image's
 # ABI follows the kernel bundle's (distros.json `abi`, `base`).
 repository = "https://github.com/pithings/unkernel"
-commit = "3ef745b"
+commit = "3ef745b6d1bbe3c0af1f96cb0ed5591bf7ea2d56"
 
 [preview]
 # Until CI publishes the playground image, the page boots unkernel's own Alpine image, which has
