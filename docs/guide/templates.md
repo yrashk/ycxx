@@ -140,6 +140,10 @@ On macOS, programs can use these dependent forms in template arguments:
   such as `std::constant_wrapper`'s hidden-friend operators returning
   `constant_wrapper<(+T::value)>`. A failed substitution removes the candidate.
   [#1748](https://github.com/yrashk/ycxx/issues/1748)
+- A dependent `sizeof(T)` or `alignof(T)` as a template argument in a function template
+  signature, directly, in an operator (`S<(sizeof(T) > 2)>`) or through an alias template, and
+  as a non-type template parameter's default (`int N = sizeof(T) + 1`).
+  [#209](https://github.com/yrashk/ycxx/issues/209)
 - Calls through a dependent qualified name, as in `bool_constant<(G::min() < G::max())>`.
   [#1855](https://github.com/yrashk/ycxx/issues/1855)
 - Any value-dependent template argument inside a concept's definition, a requires-clause or a

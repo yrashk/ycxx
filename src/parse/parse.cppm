@@ -10404,6 +10404,12 @@ const Program::Instance* Program::instance(EntityId spec, u32 point) {
   t.call_constant = [&parameter_sema](EntityId templ, std::span<const ast::TemplateArg> args) {
     return parameter_sema.evaluate_dependent_call(templ, args, 0);
   };
+  // An operator or a `sizeof`/`alignof` argument in a parameter's type is evaluated, as the
+  // call's deduction did ([temp.deduct.general]/7).
+  t.operator_constant = [&parameter_sema](ConstId op) { return parameter_sema.evaluate_dependent_operator(op, 0); };
+  t.layout_constant = [&parameter_sema](sema::QualType type, bool align) {
+    return parameter_sema.evaluate_layout_query(type, align, 0);
+  };
   // A deferred alias in a parameter's type is read again with the bound arguments ([temp.alias]/2).
   t.alias_type = [&parameter_sema](const ast::DeclSema& alias, std::span<const ast::TemplateArg> args,
                                    const sema::Bindings& b, sema::AliasSubstitution use) {

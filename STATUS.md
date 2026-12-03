@@ -6865,12 +6865,26 @@ the body. A non-generic lambda body uses its own evaluation context.
   to 0, and `algo_mutate.hpp`'s drop from 14 to 2. They were knock-on errors from `subrange`
   not being declared.
 - Not yet:
-  - a `sizeof`/`alignof` default (`int N = sizeof(T)`, `sizeof(T) + 1`): still rejected where it
-    is declared, since a dependent layout query in a signature is not substituted (#209);
   - a conditional as a template argument outside a default: done for deduction guides (#1781);
     in a function template signature, a dependent `sizeof` condition or a concept-id over a
     `decltype` alias is still rejected (#1882);
   - defaults of a member class template of a class template (#340).
+
+## Dependent `sizeof` and `alignof` in signatures (#209 slice, 2026-12-03)
+
+- A function template's signature, a non-type template parameter's default and an alias
+  template keep a dependent `sizeof(T)` or `alignof(T)` template argument as its `VDepOp`
+  (`Parser::dependent_values_`), alone or as an operand of #1748's operators:
+  `V f(S<sizeof(V)>)`, `S<(sizeof(T) > 2)> g(T)`, `int N = sizeof(T) + 1`, and
+  `template <class V> using rep = typename S<sizeof(V)>::type;` named in a signature, as
+  libycxx's `__atomic_from_rep` does. Symbols are `X st <type> E` and `X at <type> E` (Itanium
+  §5.1.6), as GCC and Clang write them.
+- Substitution evaluates the query once its operand is concrete (`Templates::layout_constant`,
+  `Sema::evaluate_layout_query`); a type without a size is a deduction failure
+  ([temp.deduct.general]/8). A function template specialization's parameters are substituted
+  with the operator and layout evaluators too, so its body sees `S<4>`, not a dependent type.
+- Tests: `tests/own/templates/signature-layout-query-mangling.run.cpp` (linked with an oracle
+  peer), `tests/own/templates/signature-layout-query-mismatch.reject.cpp`.
 
 ## Conditional template arguments in deduction guides (#1781, 2026-11-30)
 

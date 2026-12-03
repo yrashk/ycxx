@@ -845,7 +845,11 @@ public:
       case ast::DepOp::alignof_type:
       case ast::DepOp::sizeof_type: {
         auto operand = substitute_arg(ins().seqs.at(op.operands, 0), b);
-        if (!operand || !types().is_dependent(operand->type)) return std::nullopt;
+        if (!operand) return std::nullopt;
+        // A concrete operand: the query's value, or none for an operand without a size or an
+        // alignment, a deduction failure ([temp.deduct.general]/8).
+        if (!types().is_dependent(operand->type))
+          return layout_constant ? layout_constant(operand->type, op.op == ast::DepOp::alignof_type) : std::nullopt;
         const std::array operands{*operand};
         return ins().intern_value(ast::VDepOp{op.op, ins().intern_seq(std::span<const TemplateArg>(operands))});
       }
@@ -2736,6 +2740,10 @@ private:
         auto s = substitute_arg(a, b);
         if (!s) return std::nullopt;
         a = *s;
+        // A `sizeof`/`alignof` operand, recorded without a type, is a `size_t` once evaluated.
+        if (a.kind == TemplateArgKind::value && types().is(a.type, Builtin::dependent) &&
+            ins().values.is<ast::VInt>(a.value))
+          a.type = ins().values.get<ast::VInt>(a.value).type;
       }
     }
     op.operands = ins().intern_seq(std::span<const TemplateArg>(operands));
@@ -3035,6 +3043,9 @@ public:
   // The value and type of an operator `VDepOp` whose operands no longer depend on a template
   // parameter (#1748); none when the expression it forms is invalid or not a constant.
   std::function<std::optional<TemplateArg>(ConstId)> operator_constant;
+  // The value of `sizeof(type)` or, with `align`, `alignof(type)` for a concrete type; none when
+  // the type has no size or alignment.
+  std::function<std::optional<ConstId>(QualType, bool align)> layout_constant;
   // A directly used default gets converted to its parameter's type with diagnostics at the use.
   std::function<std::optional<TemplateArg>(EntityId, std::span<const TemplateArg>, QualType)> immediate_default_constant;
   // A signature that is never mangled (a deduction guide's): a dependent alias whose expansion

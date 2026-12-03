@@ -3680,6 +3680,11 @@ public:
       // aliases of a class template replay with their arguments bound ([temp.alias]/2). A
       // dependent value whose expression has no representation can wait until replay,
       // provided it contains no pack that an expansion needs to retain.
+      // An alias template's `sizeof(T)` or `alignof(T)` keeps its form, so a function template
+      // signature that names the alias has an `st`/`at` expression to mangle (§5.1.6).
+      if (namespace_alias_type)
+        if (auto formed = recorded_dependent_value(e); formed && dependent_layout_value(formed->value))
+          return formed->value;
       const bool replayed = class_template_base || in_type_requirement_ || namespace_alias_type ||
                             replayed_member_alias_type || replayed_member_array_bound_;
       // A member array's bound is read outside any template argument's pattern.
@@ -3889,8 +3894,11 @@ public:
   bool dependent_layout_argument(Ex e) {
     while (auto paren = s_->as<ast::Paren>(e)) e.id = paren->operand.id;
     auto lit = s_->as<ast::Literal>(e);
-    if (!lit || !s_->ins().values.is<ast::VDepOp>(lit->value)) return false;
-    const auto op = s_->ins().values.get<ast::VDepOp>(lit->value).op;
+    return lit && dependent_layout_value(lit->value);
+  }
+  bool dependent_layout_value(ConstId v) {
+    if (!s_->ins().values.is<ast::VDepOp>(v)) return false;
+    const auto op = s_->ins().values.get<ast::VDepOp>(v).op;
     return op == ast::DepOp::alignof_type || op == ast::DepOp::sizeof_type;
   }
 
@@ -5718,6 +5726,10 @@ public:
               if (layout_argument_at_ == begin) return s_->dependent_layout_query(*t, align, begin, pos());
             }
             Ex r = s_->size_of(*t, align, begin, pos());
+            // A declaration's value-dependent argument keeps its `st`/`at` form (§5.1.6), which
+            // substitution evaluates once the operand is concrete ([temp.dep.constexpr]/3).
+            if (r.ok() && recording_dependent_value() && s_->types().is_dependent(*t) && templates_structural(*t))
+              dependent_values_.insert_or_assign(r.id, s_->layout_query_value(*t, align));
             if ((writing_constraint_atom_ || writing_pack_index_) && r.ok() &&
                 (!writing_constraint_atom_ || !fold_written_layout(r, align))) {
               if (const auto spelling = written_decltypes_.find(type_at); spelling != written_decltypes_.end())

@@ -3576,6 +3576,7 @@ public:
       return evaluate_dependent_call(templ, args, at);
     };
     t.operator_constant = [this, at](ConstId op) { return evaluate_dependent_operator(op, at); };
+    t.layout_constant = [this, at](QualType type, bool align) { return evaluate_layout_query(type, align, at); };
     t.alias_type = [this, at](const ast::DeclSema& alias, std::span<const TemplateArg> args, const Bindings& b,
                             AliasSubstitution use) {
       return substitute_alias(alias, args, b, at, use);
@@ -3709,6 +3710,10 @@ public:
   // fails ([temp.deduct.general]/8).
   std::optional<TemplateArg> evaluate_dependent_operator(ConstId op, u32 at);
   Ex formed_dependent_operand(const TemplateArg& a, u32 at);
+  // `sizeof(type)` or `alignof(type)` of a concrete type substituted into a `st`/`at` argument
+  // ([temp.dep.constexpr]/3): its value, or none without a diagnostic when the type has no size
+  // or alignment, since substitution fails ([temp.deduct.general]/8).
+  std::optional<ConstId> evaluate_layout_query(QualType type, bool align, u32 at);
 
   std::optional<TemplateArg> evaluate_immediate_template_default(EntityId function, std::span<const TemplateArg> args,
                                                                  QualType target, u32 at) {

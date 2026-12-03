@@ -3073,6 +3073,7 @@ auto Sema::templates() -> Templates {
     return evaluate_dependent_call(templ, args, 0);
   };
   t.operator_constant = [this](ConstId op) { return evaluate_dependent_operator(op, 0); };
+  t.layout_constant = [this](QualType type, bool align) { return evaluate_layout_query(type, align, 0); };
   t.alias_type = [this](const ast::DeclSema& alias, std::span<const TemplateArg> args, const Bindings& b,
                         AliasSubstitution use) {
     return substitute_alias(alias, args, b, 0, use);
@@ -3325,6 +3326,17 @@ auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
                                   BinOp::arrow_star};
   static_assert(std::size(binary_ops) == std::size_t(D::op_assign) - std::size_t(D::op_mul));
   return binary(binary_ops[std::size_t(op.op) - std::size_t(D::op_mul)], xs[0], xs[1], at);
+}
+
+auto Sema::evaluate_layout_query(QualType type, bool align, u32 at) -> std::optional<ConstId> {
+  const auto before = diag_count();
+  Ex query = size_of(type, align, at, at);
+  const auto value = query.ok() ? as<ast::Literal>(query) : std::nullopt;
+  if (!value || has_error_since(before) || !ins().values.is<ast::VInt>(value->value)) {
+    drop_failures(before);
+    return std::nullopt;
+  }
+  return value->value;
 }
 
 auto Sema::evaluate_dependent_operator(ConstId op, u32 at) -> std::optional<TemplateArg> {
