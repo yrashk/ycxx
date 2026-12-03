@@ -1524,10 +1524,16 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     return a.glvalue() ? convert_node(a, ast::ConversionKind::lvalue_to_rvalue, ut) : a;
   }
   const auto supplied = args.size();
-  for (std::size_t i = supplied; i < fr.params.size() && i < k.defaults.size(); ++i) {
-    auto a = default_argument(k.defaults[i], end, DefaultArgumentOrigin::interned, k.entity, fr.params[i], begin);
+  for (std::size_t i = supplied; i < fr.params.size() && i < k.defaults.size() && k.defaults[i] != NodeId::none; ++i) {
+    auto a = default_argument(k.defaults[i], end, DefaultArgumentOrigin::interned, k.entity, fr.params[i], begin,
+                              std::nullopt, i);
     if (!a) return fail;
     args.push_back(*a);
+  }
+  if (args.size() < fr.params.size()) {
+    if (q_->defaults_pending(k.entity, args.size())) diag(end, Diag::default_arg_not_yet_defined);
+    else diag(end, Diag::too_few_arguments, u64(fr.params.size()), u64(args.size()));
+    return fail;
   }
   std::vector<Child> cs;
   for (std::size_t i = 0; i < args.size(); ++i) {

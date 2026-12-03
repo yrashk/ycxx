@@ -1168,6 +1168,10 @@ public:
   {
     return *find(c);
   }
+  ClassRec* find_mut(EntityId c) {
+    auto it = recs_.find(std::to_underlying(c));
+    return it == recs_.end() ? nullptr : &it->second;
+  }
   const EnumRec* find_enum(EntityId e) const {
     auto it = enums_.find(std::to_underlying(e));
     return it == enums_.end() ? nullptr : &it->second;

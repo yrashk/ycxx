@@ -232,6 +232,9 @@ public:
   // Whether the default argument of parameter `parameter` of function `f` still waits for its
   // class to be complete ([class.mem.general]), so a call before then cannot take it.
   virtual bool defaults_pending(EntityId, std::size_t) { return false; }
+  // Whether calling function `f` omitting parameter `parameter` is allowed at the current
+  // complete-class default-argument site (diagnosing forward non-template defaults).
+  virtual bool check_member_default_order(Sema&, EntityId, std::size_t, u32) { return true; }
   // The effective specification of a written trivial destructor whose class is being completed.
   virtual std::optional<bool> replay_destructor_exception(Sema&, EntityId, u32) { return std::nullopt; }
   // A selected specialization's exception specification ([except.spec]/13): of a member template,
@@ -7810,7 +7813,10 @@ public:
   std::optional<Ex> default_argument(NodeId d, u32 at_, DefaultArgumentOrigin origin = DefaultArgumentOrigin::interned,
                                      EntityId function = EntityId::none, QualType parameter = {},
                                      std::optional<u32> invocation = std::nullopt,
-                                     std::optional<u32> descriptor_invocation = std::nullopt) {
+                                     std::optional<u32> descriptor_invocation = std::nullopt,
+                                     std::optional<std::size_t> param_index = std::nullopt) {
+    if (function != EntityId::none && param_index && !q_->check_member_default_order(*this, function, *param_index, at_))
+      return std::nullopt;
     const bool in_builder = origin == DefaultArgumentOrigin::current_item;
     // An earlier declarator's inherited defaults are already adopted by this builder.
     const NodeId interned = in_builder ? b_->adopted_node(d) : d;
@@ -7953,7 +7959,7 @@ public:
       // call's beginning and __builtin_LINE uses a written member name when present.
       const bool gcc = q_->compatibility() == ast::Compatibility::gcc;
       auto a = default_argument(defaults[i], paren_at, origin, default_source, params[i],
-                                gcc ? paren_at : invocation_at, gcc ? paren_at : begin);
+                                gcc ? paren_at : invocation_at, gcc ? paren_at : begin, i);
       if (!a) return std::nullopt;
       args.push_back(*a);
     }
