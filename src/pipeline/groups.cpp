@@ -418,8 +418,10 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       shape.clang_weak_alignment = record.clang_weak_alignment;
       for (const sema::BaseRec& b : record.bases) shape.bases.push_back(b.cls);
       const auto call_rule = unit_source.config.calls();
+      // GCC's rule for a copy deleted by a class subobject; not its trivial template move (#2079).
       const bool gcc_differs = classes.trivial_for_calls(c, ast::CallTriviality::gcc) &&
-                               !classes.trivial_for_calls(c, ast::CallTriviality::itanium);
+                               !classes.trivial_for_calls(c, ast::CallTriviality::itanium) &&
+                               !record.move_template_nontrivial;
       shape.trivial_calls = classes.trivial_for_calls(c, call_rule);
       shape.gcc_stack_calls = target_is_linux && call_rule == ast::CallTriviality::gcc && gcc_differs;
       shape.layout_uncertain = uncertain.contains(c);
@@ -429,7 +431,9 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         // non-trivial destructor or copy or move constructor, or neither constructor usable.
         using enum sema::CopyOperation;
         // One of them proved nontrivial settles it, whatever the others are.
-        const sema::TrivialCopyability& t = record.trivial_copyability;
+        // GCC's facts under its call rule (#2079).
+        const sema::TrivialCopyability& t =
+            call_rule == ast::CallTriviality::gcc ? record.gcc_copyability : record.trivial_copyability;
         const bool nontrivial = t.destructor == eligible_nontrivial || t.copy_constructor == eligible_nontrivial ||
                                 t.move_constructor == eligible_nontrivial ||
                                 (t.copy_constructor == ineligible && t.move_constructor == ineligible);

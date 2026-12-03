@@ -1628,6 +1628,26 @@ clang_observed = "Reports such a class as not trivially copyable, as the draft s
 evidence = ["tests/own/member-requires/no-eligible-copy.accept.cpp"]
 
 [[divergence]]
+id = "trivially-copyable-template-selection"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "[class.prop]/1, [class.copy.ctor]/11, [class.copy.assign]/9, [over.match.best], [over.ics.rank], Itanium C++ ABI §3.1.2.3, #2079"
+prior = "A member's or base's constructor or assignment template that could beat the copy an implicit move falls back to left the class's facts unknown: __is_trivially_copyable was unsupported, the class passed in registers on x86-64 Linux, and moving it copied the representation without calling the template."
+spec = "Overload resolution selects the subobject's operation. When the template's specialization wins, as `template <class T> C(T&&)` does for an xvalue `C` whose class has only a defaulted copy constructor, the implicit move constructor or move assignment operator is not trivial. The enclosing class, and classes that contain it, are not trivially copyable and are not trivial for calls, so they pass and return by address."
+gcc = "An implicitly declared special member selects no constructor or assignment template for these facts: the classes are trivially copyable and trivial for calls, so they pass in registers, as GCC 16 does. A written special member, even defaulted on its first declaration, keeps the draft's selection, as with GCC. Moving the classes still selects the template."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 passes such a class in registers. Its __is_trivially_copyable answers true until the class's move constructor is used in the translation unit, and false after. ycxx answers true regardless of earlier uses, so the answer does not depend on the order of the program."
+clang_observed = "Same as spec in every context (Clang 23.1.5): passed in memory, and not trivially copyable."
+limits = "Moving such a class is diagnosed as unsupported in every mode until ycxx defines implicit move constructors that call a subobject's constructor (#244). A mutable member whose copy selects a template is passed by address in spec and clang modes and is refused by value under -fcompat=gcc (#2077). __is_constructible and the other traits that build the move report it as unsupported (#244)."
+example = '''
+struct C { int v; C(const C&) = default; template <class T> C(T&&); };
+struct W { C c; };
+static_assert(!__is_trivially_copyable(W));  // spec, clang; true under -fcompat=gcc
+int take(W w);                               // W by address; in registers under -fcompat=gcc
+'''
+evidence = ["tests/own/builtins/trivially-copyable-member-template-selected.accept.cpp", "tests/own/abi/template-move.run.cpp", "tests/own/classes/implicit-move-member-template.run.cpp", "tests/daemon/compatibility.py", "tests/unit/pipeline/linux_compile.py"]
+
+[[divergence]]
 id = "member-declarator-requires-clause"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
