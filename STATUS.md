@@ -7145,3 +7145,17 @@ the body. A non-generic lambda body uses its own evaluation context.
   - ycxx emits every inline definition, whether or not it is used (#124).
   - Input streams: #1892. Streams test as bool through the conversion function inherited from
     `basic_ios` (#1891, `tests/own/headers/iostream-stream-test.run.cpp`).
+
+## Member calls in replayed initializers' template arguments (#2133, 2026-12-03)
+
+- A value-dependent template argument with no dependent form of its own, such as the member call
+  in `bc<!value<T>.stop_possible()>::value`, is accepted in an initializer each specialization
+  reads again: a variable template's, a static member template's, and a class template's static
+  data member's, lambdas and pack expansions in them included. The definition keeps a placeholder
+  argument and each specialization evaluates the argument as written
+  (`tests/own/templates/initializer-member-call-argument.run.cpp`).
+- Not yet:
+  - The same arguments in a function template's signature, which needs the member call's
+    dependent form (#209).
+  - The concept atom `requires bc<(!value<T>.stop_possible())>::value` waits for PR #2111.
+  - libycxx's `unstoppable_token` also calls a member on an object of unknown value (P2280, #2140).

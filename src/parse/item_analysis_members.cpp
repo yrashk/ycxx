@@ -1601,6 +1601,8 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
         init = s_.list_init(d.type, *bounded, form, /*extend_reference=*/true);
       } else {
         const Parser::TemplateArgumentReplayScope replay(ps_, initializer_replay);
+        // Each specialization reads a const member's initializer again, too.
+        const Parser::ReplayedInitializerScope replayed(ps_, s_.templated() && !early);
         const auto layout_arguments = ps_.dependent_layout_arguments();
         Ex e = early ? *early : ps_.assignment_expression();
         if (!inst_)
