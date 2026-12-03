@@ -194,7 +194,7 @@ public:
   // A use of a global allocation function that may lack a written declaration in the unit.
   // An aligned signature also brings its parameter's enum shape into the unit.
   virtual void use_allocation_function(EntityId, bool = false) {}
-  // A call of a C library function a builtin lowers to (`World::string_function`).
+  // A call of a C library function a builtin lowers to (`World::library_function`).
   virtual void use_library_function(EntityId) {}
   // The static object denoted by a class-valued template parameter ([temp.param]).
   virtual void use_template_parameter_object(EntityId) {}
@@ -232,6 +232,9 @@ public:
   // Whether the default argument of parameter `parameter` of function `f` still waits for its
   // class to be complete ([class.mem.general]), so a call before then cannot take it.
   virtual bool defaults_pending(EntityId, std::size_t) { return false; }
+  // Whether calling function `f` omitting parameter `parameter` is allowed at the current
+  // complete-class default-argument site (diagnosing forward non-template defaults).
+  virtual bool check_member_default_order(Sema&, EntityId, std::size_t, u32) { return true; }
   // The effective specification of a written trivial destructor whose class is being completed.
   virtual std::optional<bool> replay_destructor_exception(Sema&, EntityId, u32) { return std::nullopt; }
   // A selected specialization's exception specification ([except.spec]/13): of a member template,
@@ -5769,10 +5772,10 @@ public:
   }
 
   // A builtin that is a C library function: a call of its implicit declaration, whose arguments
-  // are copy-initialized parameters as in any call ([expr.call]/7). The call carries the
-  // function's `constant`, so that constant evaluation reads the bytes itself (`ir::BuiltinFn`).
-  Ex builtin_library_call(const StringFunction& f, std::vector<Ex> args, u32 begin, u32 end) {
-    const ast::DeclSema d = w_->string_function(f, compatibility());
+  // use ordinary implicit conversions ([expr.call]/7). The `constant` field selects a separate
+  // interpreter implementation for library builtins that provide one.
+  Ex builtin_library_call(const LibraryFunction& f, std::vector<Ex> args, u32 begin, u32 end) {
+    const ast::DeclSema d = w_->library_function(f, compatibility());
     const auto& signature = types().rec(d.type);
     if (!builtin_arity(signature.params.size(), args.size(), begin)) return {NodeId::none, begin, end};
     if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return {NodeId::none, begin, end};
@@ -5780,7 +5783,11 @@ public:
     if (std::ranges::any_of(args, [&](const Ex& a) { return dependent(a); })) return dependent_node(args, begin, end, result);
     std::vector<Child> converted;
     for (std::size_t i = 0; i < args.size(); ++i) {
-      const Ex arg = convert(args[i], signature.params[i], args[i].begin);
+      const QualType param = signature.params[i];
+      Ex arg = args[i];
+      if (f.params[i] == CType::float_ && types().is_class(arg.type()))
+        arg = exact_conversion_call(arg, param, arg.begin, /*allow_explicit=*/false).value_or(arg);
+      arg = convert(arg, param, arg.begin);
       if (!arg.ok()) return {NodeId::none, begin, end};
       converted.push_back(at(arg, begin));
     }
@@ -5816,9 +5823,9 @@ public:
     if (entity.kind != EntityKind::function || entity.lang != LangLinkage::c || entity.scope != EntityId::none ||
         entity.linkage != ast::Linkage::external) return none;
     const NameId name = entity.name;
-    const auto* library = string_function_named(ins().names.spelling(name));
+    const auto* library = library_function_named(ins().names.spelling(name));
     if (!library || library->constant == none) return none;
-    const auto expected = types().rec(w_->string_function(*library, compatibility()).type);
+    const auto expected = types().rec(w_->library_function(*library, compatibility()).type);
     if (expected.params != signature.params ||
         (expected.inner != signature.inner && (library->constant != memchr ||
          signature.inner != types().pointer(types().add_cv(builtin(Builtin::void_), Cv::const_)))))
@@ -7806,7 +7813,10 @@ public:
   std::optional<Ex> default_argument(NodeId d, u32 at_, DefaultArgumentOrigin origin = DefaultArgumentOrigin::interned,
                                      EntityId function = EntityId::none, QualType parameter = {},
                                      std::optional<u32> invocation = std::nullopt,
-                                     std::optional<u32> descriptor_invocation = std::nullopt) {
+                                     std::optional<u32> descriptor_invocation = std::nullopt,
+                                     std::optional<std::size_t> param_index = std::nullopt) {
+    if (function != EntityId::none && param_index && !q_->check_member_default_order(*this, function, *param_index, at_))
+      return std::nullopt;
     const bool in_builder = origin == DefaultArgumentOrigin::current_item;
     // An earlier declarator's inherited defaults are already adopted by this builder.
     const NodeId interned = in_builder ? b_->adopted_node(d) : d;
@@ -7949,7 +7959,7 @@ public:
       // call's beginning and __builtin_LINE uses a written member name when present.
       const bool gcc = q_->compatibility() == ast::Compatibility::gcc;
       auto a = default_argument(defaults[i], paren_at, origin, default_source, params[i],
-                                gcc ? paren_at : invocation_at, gcc ? paren_at : begin);
+                                gcc ? paren_at : invocation_at, gcc ? paren_at : begin, i);
       if (!a) return std::nullopt;
       args.push_back(*a);
     }

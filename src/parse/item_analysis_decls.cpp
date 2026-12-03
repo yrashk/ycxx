@@ -3036,20 +3036,30 @@ auto ItemAnalysis::member_declaration() -> void {
   // which instantiates them when a call uses them ([temp.inst]/12). A local class's in a templated
   // function bind at once.
   if (s_.template_scopes.empty() ? !inst_ : p_->local_class_item(k_) == items::none)
-    ps_.member_template_name = [this](NameId name) -> std::optional<bool> {
+    ps_.member_template_name = [this](NameId name, EntityId target) -> std::optional<bool> {
       std::string_view spelling = p_->world().ins.names.spelling(name);
-      bool found = false;
-      p_->ask(Program::Probe::class_members, spelling, p_->ns_of(k_));
-      for (auto [item, ordinal] : p_->named(spelling)) {
-        if (!Program::passes(*p_->ix_, Program::Probe::class_members, p_->ns_of(k_), item, ordinal)) continue;
-        const auto& member = p_->items().items[item];
-        if (member.parent != it_->parent) continue;
-        const auto& n = member.names[ordinal];
-        if (n.member_elaborated_candidate || (n.flags & (items::name_flag::friend_ | items::name_flag::specialization))) continue;
-        if (n.flags & items::name_flag::template_) return true;
-        found = true;
+      for (u32 cls_item = it_->parent;
+           cls_item != items::none && p_->items().items[cls_item].kind == ItemKind::class_def;
+           cls_item = p_->items().items[cls_item].parent) {
+        if (target != EntityId::none) {
+          const EntityId e = (inst_ && cls_item == it_->parent) ? inst_->spec : p_->class_entity(cls_item);
+          if (e != target && p_->world().entities.rec(target).templ != e) continue;
+        }
+        bool found = false;
+        const auto scope_ns = p_->ns_of(cls_item);
+        p_->ask(Program::Probe::class_members, spelling, scope_ns);
+        for (auto [item, ordinal] : p_->named(spelling)) {
+          if (!Program::passes(*p_->ix_, Program::Probe::class_members, scope_ns, item, ordinal)) continue;
+          const auto& member = p_->items().items[item];
+          if (member.parent != cls_item) continue;
+          const auto& n = member.names[ordinal];
+          if (n.member_elaborated_candidate || (n.flags & (items::name_flag::friend_ | items::name_flag::specialization))) continue;
+          if (n.flags & items::name_flag::template_) return true;
+          found = true;
+        }
+        if (found) return false;
+        if (target != EntityId::none) return std::nullopt;
       }
-      if (found) return false;
       return std::nullopt;
     };
   const u32 ctor_at = constructor_start();

@@ -616,6 +616,34 @@ clang = "Same as spec."
 evidence = ["tests/daemon/warning_options.py", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "constexpr-builtin-acosf"
+status = "partial"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[expr.const], GNU built-in library functions, #1615"
+prior = "The builtin spelling was undeclared."
+spec = "Call the implicit C library function at run time. An evaluated implicit call fails constant evaluation, and the dependent libycxx folding probe is false."
+gcc = "Same as spec in this slice."
+gcc_observed = "GCC 16.2 on x86-64 Linux accepts __builtin_acosf(0.5f) as a constant initializer and accepts the corresponding dependent folding probe."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.6 on x86-64 Linux and arm64 Darwin rejects the constant initializer and reports false for the corresponding dependent folding probe."
+limits = "The GNU spelling is separate from the public constexpr std::acos overload, for which libycxx can select its software fallback. GCC-compatible folding remains pending."
+probe = 'constexpr float v = __builtin_acosf(0.5f);'
+evidence = ["https://github.com/yrashk/ycxx/issues/1615", "https://gcc.gnu.org/onlinedocs/gcc/Library-Builtins.html"]
+
+[[divergence]]
+id = "darwin-builtin-acosf-noexcept"
+status = "partial"
+mode_status = { spec = "supported", gcc = "unverified", clang = "pending" }
+reference = "[expr.unary.noexcept], [dcl.link], #1615"
+spec = "The implicit library call uses the exception specification of the declared C function. On arm64 Darwin it is potentially throwing."
+gcc = "Same as spec. GCC on arm64 Darwin has not been checked."
+clang = "Same as spec for the implicit declaration in this slice."
+clang_observed = "Clang 23.1.6 reports noexcept(__builtin_acosf(0.5f)) as true for arm64 Darwin."
+limits = "This discrepancy is specific to the GNU builtin spelling on arm64 Darwin. On x86-64 Linux both observed peers report true, matching the glibc C declaration."
+probe = 'static_assert(noexcept(__builtin_acosf(0.5f)));'
+evidence = ["https://github.com/yrashk/ycxx/issues/1615", "https://github.com/apple-oss-distributions/Libm/blob/17a5f9daa3f5679f7536b26f133b40cc078753c3/Source/ARM/math.h#L209"]
+
+[[divergence]]
 id = "constexpr-nans-payload"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
@@ -1111,6 +1139,35 @@ clang = "Same as spec."
 gcc_observed = "Accepts the tested read and write through non-volatile glvalues."
 clang_observed = "Rejects both accesses."
 evidence = ["tests/own/casts/const-cast-constexpr.accept.cpp", "tests/own/casts/const-cast-constexpr-volatile.reject.cpp"]
+
+[[divergence]]
+id = "nested-implicit-destructor-deferred-virtual-base"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "partial" }
+reference = "[class.mem.general]/8, [except.spec]/8, [except.spec]/11, #1602"
+prior = "The nested class was completed before its base's deferred specification and rejected as unknown."
+spec = "Take the implicit destructor's specification from the base's once the enclosing class is complete, and diagnose a potentially-throwing implicit override of a non-throwing virtual destructor."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "Accepts the potentially-throwing implicit override, and reports the implicit destructor of a nested class derived from the base as potentially throwing when the base's later-named specification is non-throwing."
+clang_observed = "Rejects the potentially-throwing override by a nested class and reports the non-throwing case as non-throwing. Accepts the override when the derived class is a class template specialization completed inside the enclosing class."
+probe = 'struct O { struct B { virtual ~B() noexcept(ok); }; struct D : B {}; D d; static constexpr bool ok = true; }; static_assert(noexcept(O::D()));'
+limits = "Clang mode follows the draft for the class template specialization form."
+evidence = ["tests/own/named-noexcept/nested-deferred-destructor.accept.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor.reject.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor-unrelated.reject.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor-template.reject.cpp"]
+
+[[divergence]]
+id = "nested-dmi-in-enclosing-complete-class-context"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
+reference = "[class.mem.general]/8, CWG1397, #1602"
+prior = "The nested initializer was folded with only the enclosing class's earlier members visible."
+spec = "Accept a nested class's default member initializer used in an enclosing class's default argument or exception specification, both complete-class contexts of the enclosing class, and give it the complete enclosing class's value. Reject a use from a non-complete-class context before the enclosing class is complete."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "Rejects both uses: default member initializer required before the end of its enclosing class."
+clang_observed = "Rejects both uses: default member initializer needed within definition of enclosing class outside of member functions."
+probe = 'struct O { struct N { int v = later; }; constexpr int f(N n = N()) const { return n.v; } static constexpr int later = 6; }; static_assert(O().f() == 6);'
+evidence = ["tests/own/classes/nested/dmi-in-enclosing-default.accept.cpp", "tests/own/classes/nested/dmi-before-enclosing-end.reject.cpp"]
 
 [[divergence]]
 id = "constexpr-const-record-array-member-write"

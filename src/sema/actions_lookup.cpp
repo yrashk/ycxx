@@ -3113,11 +3113,14 @@ auto Sema::is_template_name(NameId name) -> bool {
   // A member template of the class whose member is being analysed ([temp.mem]).
   // A static data member template of the class, a base or an enclosing class ([temp.mem]).
   if (unqualified_member_variable_template(name)) return true;
-  // Of a complete class, the member its lookup finds, perhaps in a base ([class.member.lookup]).
-  if (current_class != EntityId::none && class_rec(current_class))
-    if (auto member = find_member(current_class, name, /*unqualified=*/true);
-        member && !member->ambiguous && member->member && member->member->is_template)
-      return true;
+  // Of a complete class or enclosing class, the member its lookup finds, perhaps in a base ([class.member.lookup]).
+  for (EntityId cls = current_class; cls != EntityId::none; cls = enclosing_class(cls)) {
+    if (!class_rec(cls)) continue;
+    if (auto member = find_member(cls, name, /*unqualified=*/true)) {
+      if (!member->ambiguous && member->member && member->member->is_template) return true;
+      break;
+    }
+  }
   if (names_member(name)) {
     if (class_has_member_template(current_class, name)) return true;
     const auto bases = class_prefix_bases(current_class);

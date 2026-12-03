@@ -3764,9 +3764,9 @@ non-floating operand is diagnosed, as Clang and GCC do. libycxx's `cmath_exact.h
 `__builtin_strstr` are direct calls of the C library's function of the same name, as libycxx's
 `<cstring>`, its run-time string helpers (`include/ycxx/core/mem_builtins.hpp`) and the run-time
 paths of its containers use them. Each is one `lex::BuiltinFunction::library` entry, and its C
-signature is a row of `sema::string_functions`; the searches return `char*`, as Clang's and GCC's
+signature is a row of `sema::library_functions`; the searches return `char*`, as Clang's and GCC's
 do. Sema converts the arguments to the C signature and calls an implicit `extern "C"` declaration
-with the target's `<string.h>` exception specification (`World::string_function`), so a written
+with the target's `<string.h>` exception specification (`World::library_function`), so a written
 declaration or definition that matches the target's header is the same entity. One with another
 exception specification is a second entity (whether it should be is #1114), but in both object
 writers an entity the object does not define shares the symbol of its name: the definition of
@@ -3797,6 +3797,19 @@ of narrow characters
 ([#1484](https://github.com/yrashk/ycxx/issues/1484)). Identical-pointer folds retain their existing
 behavior. The `memchr-*` fixtures mark the oracle disagreements, and the compatibility test
 exercises the selected modes.
+
+## GNU float inverse cosine builtin (#1615)
+
+`__builtin_acosf(x)` uses the same implicit C library declaration with signature
+`float acosf(float)`. The argument converts to `float` once and the result is a
+`float` prvalue. Class arguments can use the existing exact non-explicit `operator float()`
+path. General conversion function resolution remains #219. Dependent calls are checked
+again at instantiation. The declaration has glibc's `noexcept` on Linux and the ordinary
+potentially throwing C type on Darwin.
+Native code references `acosf` for the link to resolve. The implicit runtime call is
+unavailable in constant evaluation, which lets the pinned libycxx carrier select its
+software fallback. The compatibility table records GCC folding and Clang's Darwin
+builtin-specific exception specification.
 
 ## Pack expansions in builtin arguments (#1099)
 
@@ -5991,10 +6004,15 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   replay in `replay_function_default` with the class's arguments at the enclosing levels. In a
   template's definition, a call that selects a dependent default is value-dependent (`call`).
   A specialization does not replay a default its definition failed to analyse. Nested
-  replays count toward the instantiation limit ([temp.inst]/16).
-- Not yet: lambdas in deferred member defaults (#338); a nested class's defaults naming later
-  members of the enclosing class (#1602); later members in an ordinary class's member template
-  defaults (#1607); defaults added by an out-of-class
+  replays count toward the instantiation limit ([temp.inst]/16). Nested classes' complete-class
+  contexts (defaults, exception specifications, default member initializers) see all enclosing
+  classes complete, deferring completion of nested classes demanded during an enclosing class's
+  member declarations until the outermost enclosing class publishes (#1602). A class completed
+  meanwhile takes its implicit destructor's specification once the deferred one is known, and
+  a nested default member initializer used before the enclosing class is complete is rejected
+  (CWG1397).
+- Not yet: lambdas in deferred member defaults (#338); a class template's destructor
+  specification naming a later member (#1268); defaults added by an out-of-class
   or qualified definition (#354); defaults added after a using-declaration (#362, the oracles disagree).
 - Tests: `tests/own/default-args/` (spec-only, with XFAILs for #354, #357 and #102), including
   `class-template-*` and `function-template-*` for #356.
