@@ -325,6 +325,7 @@ private:
 
   const Shape& shape(QualType q);
   bool similar(QualType a, QualType b);
+  std::optional<QualType> referee_of(QualType t) const;
   bool accessible_as(QualType object, QualType glvalue);
 
   // ------------------------------------------------------------ paths
@@ -524,13 +525,6 @@ const Machine::Shape& Machine::shape(QualType q) {
     s.inner = in_->types.get<ast::TPointer>(c).pointee;
     s.leaves = 1;
     s.size = target_->pointer_size;
-  } else if (in_->types.is<ast::TLRef>(c) || in_->types.is<ast::TRRef>(c)) {
-    // A reference member's cell holds the address of the object it refers to, as a
-    // pointer's does ([dcl.ref]); its initialization stores that address.
-    s.kind = Kind::pointer;
-    s.inner = in_->types.is<ast::TLRef>(c) ? in_->types.get<ast::TLRef>(c).referee : in_->types.get<ast::TRRef>(c).referee;
-    s.leaves = 1;
-    s.size = target_->pointer_size;
   } else if (in_->types.is<ast::TArray>(c)) {
     auto a = in_->types.get<ast::TArray>(c);
     s.kind = Kind::array;
@@ -559,10 +553,23 @@ bool Machine::similar(QualType a, QualType b) {
   return false;
 }
 
+std::optional<QualType> Machine::referee_of(QualType t) const {
+  const QualType c = in_->canonical(t);
+  if (in_->types.is<ast::TLRef>(c)) return in_->types.get<ast::TLRef>(c).referee;
+  if (in_->types.is<ast::TRRef>(c)) return in_->types.get<ast::TRRef>(c).referee;
+  return std::nullopt;
+}
+
 // [basic.lval]/11: an object is accessed through a glvalue of a similar type or, outside constant
 // evaluation, of its signed or unsigned counterpart.
 bool Machine::accessible_as(QualType object, QualType glvalue) {
   if (similar(object, glvalue)) return true;
+  // A reference member's initialization stores its referent's address in the member's
+  // pointer cell ([dcl.init.ref]).
+  if (const auto referee = referee_of(glvalue)) {
+    const Shape& pointer = shape(object);
+    return pointer.kind == Kind::pointer && !pointer.is_nullptr && similar(pointer.inner, *referee);
+  }
   if (config_.mode == Mode::constant) return false;
   auto a = ast::builtin_of(*in_, object), b = ast::builtin_of(*in_, glvalue);
   if (!a || !b || *a == ast::Builtin::bool_ || *b == ast::Builtin::bool_) return false;

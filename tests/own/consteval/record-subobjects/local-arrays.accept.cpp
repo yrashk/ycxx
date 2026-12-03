@@ -53,3 +53,10 @@ consteval int calls() {
   return cs[0].twice() + cs[1].twice();
 }
 static_assert(calls() == 8);
+
+// An element or object initialized from a conditional prvalue with a value-initialized arm.
+struct Entry { int key; int value; };
+constexpr int pick(bool b) { Entry e = b ? Entry() : Entry{9, 1}; return e.key; }
+static_assert(pick(false) == 9 && pick(true) == 0);
+consteval int pick_element(bool b) { const Entry table[] = {b ? Entry() : Entry{9, 1}, {2, 3}}; return table[0].key; }
+static_assert(pick_element(false) == 9 && pick_element(true) == 0);

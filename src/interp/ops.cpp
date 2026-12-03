@@ -611,7 +611,8 @@ struct Ops {
     if (Flow fl = m.locate(m.operand(f, n, 1), imm_path(f, n, 1), t, use, has(f, n, ir::Flag::volatile_), pl);
         fl != Flow::next)
       return fl;
-    const auto kind = m.shape(t).kind;
+    // A reference member's cell is its pointer-typed field's.
+    const auto kind = m.shape(m.referee_of(t) ? pl.type : t).kind;
     if (pl.ncells != 1 || kind == M::Kind::array || kind == M::Kind::other) return m.unsupported(n);
     if (use == M::Use::initialize &&
         (!m.objects_[pl.obj].orders_subobject_initialization() || !m.pending_subobject(pl)))

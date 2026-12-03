@@ -45,6 +45,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: `git fetch origin` and `git switch -c X origin/main`. Then check that
     `git merge-base HEAD origin/main` is the commit you meant.
   - Learned on #1825.
+  - `origin/main` moves too: another worktree's `git fetch` updates it while you work. Squashing
+    with `git reset --soft origin/main` then made a commit that reverted the PR merged in between
+    (#1535, while working on #1140). Squash onto the commit you branched from
+    (`git merge-base HEAD origin/main` before fetching), then merge or rebase onto `origin/main`,
+    and check `git diff --stat origin/main HEAD` lists only your files.
 - **Force-push may be blocked in a session**, so rebasing a pushed branch onto `main` fails.
   - Do: merge `main` into the branch instead. History stays readable, and nobody has to approve
     a force-push.

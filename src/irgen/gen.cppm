@@ -1463,6 +1463,15 @@ class Gen {
         }
         return;
       }
+      // A flat record element's integral fields are initialized one at a time, in order.
+      if constexpr (F::evaluating_constants) {
+        if (p.subobject_init == SubobjectInit::flat_record) {
+          const auto owner = facts_.class_entity(p.type);
+          for (uint32_t i = 0; auto type = facts_.field_type(owner, i); ++i)
+            store_initializer(subobject(p, ir::Step::field, i, *type), zero(*type));
+          return;
+        }
+      }
       if (cls(p.type) == TypeClass::record || cls(p.type) == TypeClass::array) zero_fill(p);
       else store_initializer(p, zero(p.type));
       return;

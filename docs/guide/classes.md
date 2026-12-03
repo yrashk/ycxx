@@ -174,8 +174,7 @@ in definition order. [#118](https://github.com/yrashk/ycxx/issues/118)
 
 An array member of scalars with a constant default member initializer, such as `T w[N] = {};` in
 a class template or an ordinary class, is initialized by `S s;`, `S{}`, `new S` and aggregate
-initialization that omits it, with omitted elements zero. Constant evaluation of an object with
-an array member is not supported yet.
+initialization that omits it, with omitted elements zero, in constant evaluation too.
 [#1418](https://github.com/yrashk/ycxx/issues/1418) · [#1140](https://github.com/yrashk/ycxx/issues/1140)
 
 Lookup and checking of default member initializers:
