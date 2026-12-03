@@ -66,8 +66,9 @@ class Templates {
   const Bindings* constraint_bindings_ = nullptr;
   std::map<u32, std::optional<ConstId>> constraint_memo_;
   // `substitute_for_satisfaction` is running: an operand that decides its conjunction or
-  // disjunction ends it.
-  bool satisfaction_order_ = false;
+  // disjunction ends it. `substitute_member_constraint`: only an unsatisfied conjunct does.
+  enum class SatisfactionOrder : u8 { none, conjunctions, both };
+  SatisfactionOrder satisfaction_order_ = SatisfactionOrder::none;
 
 public:
   // `classes` is the unit's class records (#115), which a dependent name's lookup reads.
@@ -1040,9 +1041,20 @@ public:
   // [temp.constr.op] checks the operands in order, an operand that decides a conjunction or a
   // disjunction stands for it.
   std::optional<ConstId> substitute_for_satisfaction(ConstId c, const Bindings& b) {
+    return substitute_in_order(c, b, SatisfactionOrder::both);
+  }
+  // A non-template member's requires-clause when its class template is instantiated: substituted
+  // whole, except after a conjunct that is not satisfied, which then stands for its conjunction
+  // (#2170). The member is not viable, so nothing compares that form, and a later conjunct's
+  // mapping is not instantiated with the class ([temp.inst]/17, [temp.constr.op]/2). A form that
+  // can still be satisfied is the whole one, which subsumption compares ([temp.constr.order]).
+  std::optional<ConstId> substitute_member_constraint(ConstId c, const Bindings& b) {
+    return substitute_in_order(c, b, SatisfactionOrder::conjunctions);
+  }
+  std::optional<ConstId> substitute_in_order(ConstId c, const Bindings& b, SatisfactionOrder order) {
     auto saved_memo = std::exchange(constraint_memo_, {});
     const Bindings* outer = std::exchange(constraint_bindings_, &b);
-    const bool saved_order = std::exchange(satisfaction_order_, true);
+    const auto saved_order = std::exchange(satisfaction_order_, order);
     auto r = substitute_constraint(c, b);
     satisfaction_order_ = saved_order;
     constraint_bindings_ = outer;
@@ -1136,7 +1148,9 @@ public:
         // [temp.constr.op]/2,3: an unsatisfied operand of a conjunction (a satisfied one of a
         // disjunction) decides it, and the later operands' mappings are not substituted, where
         // an instantiation could be ill-formed (#2156).
-        if (satisfaction_order_ && satisfied_constraint && !constraint_dependent(*s))
+        const bool decides = satisfaction_order_ == SatisfactionOrder::both ||
+                             (satisfaction_order_ == SatisfactionOrder::conjunctions && v.op == 0);
+        if (decides && satisfied_constraint && !constraint_dependent(*s))
           if (const auto decided = satisfied_constraint(*s); decided && *decided == (v.op == 1)) return *s;
       }
       return ins().intern_value(ast::VConstraint{v.op, ins().intern_seq(std::span<const ConstId>(ops))});
