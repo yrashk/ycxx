@@ -641,7 +641,8 @@ addressable data members, including array and reference members.
 
 - Tuple-like types bind through `std::tuple_size`, `std::tuple_element` and `get`: a member `get`
   template first, otherwise `get<i>(e)` found by argument-dependent lookup. This covers
-  `std::pair` and `std::array`. `std::tuple` ([#2106](https://github.com/yrashk/ycxx/issues/2106)),
+  `std::pair` and `std::array`. `std::tuple` ([#329](https://github.com/yrashk/ycxx/issues/329),
+  [#340](https://github.com/yrashk/ycxx/issues/340)),
   `std::map` and `std::unordered_map` ([#203](https://github.com/yrashk/ycxx/issues/203)) do not
   compile yet.
 - A range-based `for` can declare bindings: `for (auto& [key, value] : pairs)`.
