@@ -144,6 +144,10 @@ On macOS, programs can use these dependent forms in template arguments:
   signature, directly, in an operator (`S<(sizeof(T) > 2)>`) or through an alias template, and
   as a non-type template parameter's default (`int N = sizeof(T) + 1`).
   [#209](https://github.com/yrashk/ycxx/issues/209)
+- Conditionals as template arguments in function template signatures, such as `<span>`'s
+  `span<const byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>`, and value-dependent
+  array bounds of static data members of class templates (`T a[sizeof...(E) + 1]`).
+  [#209](https://github.com/yrashk/ycxx/issues/209)
 - Calls through a dependent qualified name, as in `bool_constant<(G::min() < G::max())>`.
   [#1855](https://github.com/yrashk/ycxx/issues/1855)
 - Any value-dependent template argument inside a concept's definition, a requires-clause or a

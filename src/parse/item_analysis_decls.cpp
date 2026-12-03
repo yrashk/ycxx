@@ -3233,7 +3233,8 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
     else if (member_template_) exception = member_template;
     else if (!inst_ && s_.template_scopes.empty()) exception = deferred_class_member;
     auto array_bounds = Parser::MemberArrayBounds::none;
-    if (!spec.is_static && !member_template_ && !conversion && s_.templated())
+    // A static data member's bound too (`<mdspan>`'s `__statics[sizeof...(E) + 1]`, #209).
+    if (!member_template_ && !conversion && s_.templated())
       array_bounds = p_->named_nested_class(it_->parent) ? Parser::MemberArrayBounds::nested_layout
                                                        : Parser::MemberArrayBounds::sizeof_type;
     parse::Declarator d;
