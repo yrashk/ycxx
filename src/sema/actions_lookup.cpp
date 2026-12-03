@@ -3348,6 +3348,10 @@ auto Sema::inaccessible_local(const ast::LocalRec& local, std::optional<ConstId>
   const bool value_dependent = in_pattern() && (local.flags & local_flag::value_dependent);
   if (referent != EntityId::none) {
     result = node(ast::DeclRef{info, referent}, begin, end, info);
+  } else if (!value && value_dependent && !types().is_reference(declared) && types().is_scalar(declared)) {
+    // A scalar whose value each instantiation knows: a prvalue of its type until then, folded
+    // when the body is analysed again (#1826).
+    return dependent_node({}, begin, end, Types::unqualified(declared));
   } else if (!types().is_reference(declared) && !types().is_dependent(declared) && (value || value_dependent)) {
     has_enclosing_locals_ = true;
     result = node(ast::EnclosingLocal{info, local.name, value.value_or(ConstId::none), local_class}, begin, end, info);

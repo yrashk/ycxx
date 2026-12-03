@@ -4482,11 +4482,18 @@ public:
   bool check_enclosing_locals(NodeId root, u32 offset, bool* pending_read = nullptr) {
     if (!has_enclosing_locals_ || root == NodeId::none) return true;
     bool valid = true;
+    // A dependent expression's operands are analysed again in each instantiation, where the
+    // enclosing constant has its value: only that analysis can tell an odr-use (#1826).
+    std::size_t dependent_depth = 0;
     auto check = [&](this const auto& self, const ast::Red& node) -> void {
       if (node.is<ast::EnclosingLocal>()) {
-        auto local = node.get<ast::EnclosingLocal>();
-        diag(node.offset(), local.local_class ? Diag::local_class_odr_use : Diag::not_captured, local.name);
-        valid = false;
+        if (dependent_depth > 0) {
+          if (pending_read) *pending_read = true;
+        } else {
+          auto local = node.get<ast::EnclosingLocal>();
+          diag(node.offset(), local.local_class ? Diag::local_class_odr_use : Diag::not_captured, local.name);
+          valid = false;
+        }
       }
       if (pending_read && !*pending_read) {
         if (node.is<ast::Dependent>())
@@ -4496,7 +4503,10 @@ public:
         else if (node.is<ast::Call>())
           *pending_read = pending_enclosing_read_calls_.contains(node.get<ast::Call>().function);
       }
+      const bool dependent = node.is<ast::Dependent>();
+      dependent_depth += dependent;
       node.for_each_child(self);
+      dependent_depth -= dependent;
     };
     check(ast::Red(ins().ast, root, offset));
     return valid;
