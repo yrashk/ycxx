@@ -11,6 +11,19 @@ import ycxx.lex;
 
 namespace ycxx::sema {
 
+bool Sema::is_function_pack_pattern(NameId name) {
+  auto src = capture_source(name);
+  if (!src) return false;
+  auto [ctx, key] = *src;
+  if (key & capture_bit) {
+    const u32 field = key & ~capture_bit;
+    return ctx > 0 && field < lambdas_[ctx - 1].fields.size() &&
+           types().kind(lambdas_[ctx - 1].fields[field].type) == TypeKind::pack_expansion;
+  }
+  const ast::LocalRec& l = ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key];
+  return types().kind(l.type) == TypeKind::pack_expansion;
+}
+
 auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<u32> type_at, bool search_locals, std::optional<EntityId>* qualifier_namespace) -> std::optional<QualType> {
   // Innermost block first: a block-scope typedef-name, block using-declaration, or a local that hides the type.
   for (std::size_t d = search_locals ? scopes_.size() : 0; d-- > 0;) {

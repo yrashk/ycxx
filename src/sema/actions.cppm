@@ -3517,13 +3517,9 @@ public:
     return std::ranges::any_of(scopes_, [&](const auto& sc) { return std::ranges::any_of(sc, [&](const auto& p) { return p.first == name; }); });
   }
   // Whether `name` is a function parameter pack of the definition being analysed (its type a pack
-  // expansion), in phase one.
-  bool is_function_pack_pattern(NameId name) {
-    for (std::size_t d = scopes_.size(); d-- > 0;)
-      for (auto p = scopes_[d].rbegin(); p != scopes_[d].rend(); ++p)
-        if (p->first == name) return types().kind(locals_[p->second].type) == TypeKind::pack_expansion;
-    return false;
-  }
+  // expansion), in phase one. In a lambda's body the name can be an enclosing context's local, kept
+  // in that context's table, or an init-capture ([expr.prim.lambda.capture]).
+  bool is_function_pack_pattern(NameId name);
   // The pack expansions this definition has (phase one), for its instantiations.
   std::vector<Expansion> expansions;
   // Whether a type or argument names a parameter pack, as a pack expansion's pattern must
