@@ -86,10 +86,10 @@ def external_data_addresses(compile, target, source_dir, scope, cold, cc, readel
 
 
 def integer_aggregate_calls(compile, target, sources, scope, cold, cc, provider, client,
-                            host_flags=(), *, native_split=True, host_libraries=()):
+                            host_flags=(), *, native_split=True, host_libraries=(), ycxx_flags=()):
     for part, name in (('provider', provider), ('client', client)):
         source = sources / f'{name}.cpp'
-        compile(target, '-c', source, '-o', f'aggregate-{part}.o')
+        compile(target, *ycxx_flags, '-c', source, '-o', f'aggregate-{part}.o')
         run([cc, '-std=c++26', '-O2', '-fno-pie', *host_flags, '-c', source, '-o', f'host-{part}.o'], scope, cold)
     if native_split:
         compile(target, '-nostdlib', 'aggregate-provider.o', 'aggregate-client.o', '-o', 'aggregate-native')
@@ -333,6 +333,10 @@ system_leaf:
         # The tables of a dynamic class name the C++ runtime's type information.
         integer_aggregate_calls(compile, target, member_calls, scope, cold, cc, 'dynamic-provider', 'dynamic-client',
                                 without_unwind, native_split=False, host_libraries=('-lstdc++',))
+        # A member's constructor template selected for the implicit move: GCC passes these classes
+        # in registers, and -fcompat=gcc does too (#2079; the other modes are in daemon.compatibility).
+        integer_aggregate_calls(compile, target, member_calls, scope, cold, cc, 'template-provider',
+                                'template-client', without_unwind, ycxx_flags=('-fcompat=gcc',))
         initializer_lists = source_dir / 'linux_initializer_list'
         compile(target, '-isystem', libycxx / 'include', '-nostdlib',
                 initializer_lists / 'direct-reference.cpp', libycxx / 'src/runtime/linkage/static.cpp',

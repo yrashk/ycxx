@@ -833,7 +833,7 @@ auto Sema::bit_cast_operand(QualType type, u32 at_, bool destination) -> bool {
     // Virtual functions and a nontrivial destructor disprove copyability even
     // for a record whose other special-member facts are incomplete ([class.prop]).
     if (record && (record->polymorphic || record->destructor != EntityId::none ||
-                   record->trivially_copyable() == false)) {
+                   record->trivially_copyable(compatibility()) == false)) {
       diag(at_, Diag::bit_cast_nontrivial, element);
       return false;
     }
@@ -867,7 +867,7 @@ auto Sema::bit_cast_representation(QualType type, u64 size) -> bool {
   const EntityId cls = types().class_of(type);
   const ClassRec* record = class_rec(cls);
   if (!record || record->union_ || record->polymorphic || !record->bases.empty() ||
-      record->trivially_copyable() != true) return false;
+      record->trivially_copyable(compatibility()) != true) return false;
   const auto layout = class_layout(cls);
   if (!layout || layout->offsets.size() != record->fields.size()) return false;
   u64 offset = 0;
