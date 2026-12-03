@@ -2902,19 +2902,24 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   default-constructor rule also covers named unions and classes with a member of their type. The
   pinned draft's trivial union members (P3074) are #203 (`docs/compatibility.toml`,
   `trivial-union-special-members`).
+- A variant member can also have a nontrivial copy or move constructor or assignment (#2146), as
+  `std::map<std::string, …>`'s nodes need. It deletes the union's matching implicit operation
+  ([class.copy.ctor]/10, [class.copy.assign]/7). An enclosing class that does not write its own
+  copy loses its implicit one with the anonymous union's, and one that writes it copies the
+  active member itself. This holds in named unions too.
 - Not yet: pointers to variant members (`&S::x`), anonymous unions at namespace and block scope,
-  and anonymous structs (#1755); variant members with a nontrivial copy or move constructor
-  (#2146); a default member initializer on a nontrivial variant of an anonymous union (#203
-  item 1); and changing the active member in constant evaluation (#25). `std::construct_at` on a
+  and anonymous structs (#1755); a default member initializer on a nontrivial variant of an
+  anonymous union (#203 item 1); and changing the active member in constant evaluation (#25). `std::construct_at` on a
   variant member in constant evaluation is #321.
 - Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout),
-  `tests/own/unions/nontrivial-default-deleted.reject.cpp` and `daemon.compatibility`
+  `tests/own/unions/nontrivial-default-deleted.reject.cpp`,
+  `tests/own/unions/nontrivial-copy-variant.{run,reject}.cpp` and `daemon.compatibility`
   (`anonymous_union_nested_types`).
 
 ## Nontrivial union members with a written destructor (#203)
 
-- An ordinary named union can contain a nontrivially destructible member with a trivial or
-  deleted copy constructor if the union declares a destructor. Braced aggregate initialization
+- An ordinary named union can contain a nontrivially destructible member if the union declares a
+  destructor. A member's nontrivial copy deletes the union's copy (#2146). Braced aggregate initialization
   can initialize the first member. A written constructor initializes its chosen member or
   leaves the union without an active member. Initializing two members is ill-formed.
 - A union destructor runs its own body and leaves variant members to explicit lifetime
@@ -2937,7 +2942,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 ## Concrete nontrivial members of union templates (#203)
 
 - A namespace-scope union template with a written destructor can instantiate nontrivially
-  destructible variants with trivial or deleted copy constructors. Nonthrowing constructors
+  destructible variants, whose nontrivial copies delete the union's (#2146). Nonthrowing constructors
   select the active member, and the union destructor leaves variant cleanup explicit.
 - The instantiation checks the concrete variant types and the completed destructor declaration.
   Tests select both members of a union specialized on a noncopyable resource and diagnose
@@ -3252,6 +3257,19 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - Tests: `tests/own/templates/concept-id-alias-argument.{accept,reject}.cpp`,
   `tests/own/templates/dependent-comparison-alias-{argument,identity}.accept.cpp`,
   `tests/own/abi/dependent-concept-args.run.cpp` (linked with a Clang peer).
+
+## Overloaded `operator->` (#2150)
+
+- `x->` on an object of class type is `(x.operator->())->` ([over.ref]). `Sema::arrow_object`
+  (`src/sema/actions_lookup.cpp`) runs before the parser's member access, so data members,
+  member calls and member templates, `x->operator T()` and `x->~T()` all see the final pointer. It
+  finds `operator->` by class member lookup, with bases, and calls it through `member_call`, so
+  overload resolution picks the const or non-const one, and a template, deleted or inaccessible
+  one is handled as for any member call. A class result calls its own `operator->` again.
+- A chain that meets the same object type twice never yields a pointer and is an error. A dependent
+  operand waits for instantiation. A class without `operator->` keeps the built-in operator's
+  diagnostic.
+- Tests: `tests/own/operators/arrow-overloaded{.run,.reject,-constant.accept}.cpp`.
 
 ## Subscript expression-lists and static subscript and call operators (#296)
 

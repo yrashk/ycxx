@@ -1780,15 +1780,9 @@ auto ItemAnalysis::variant_member(const parse::Declarator& d) -> bool {
     s_.diag(d.name_at, Diag::union_reference, d.name);
     return false;
   }
-  QualType et = d.type;
-  while (types.is_array(et)) et = types.rec(et).inner;
   // A named union, at namespace scope, nested in a class, or a member of a class template, or an
   // anonymous union ([class.union.general], [class.union.anon]); its special members follow from
-  // its variant members either way.
-  if (q_.classes().copy_of(et).first) {
-    s_.diag(d.name_at, Diag::not_supported, Tk::kw_union);
-    return false;
-  }
+  // its variant members either way. A variant's nontrivial copy or move deletes the union's (#2146).
   bool earlier = std::ranges::any_of(s_.own, [](const auto& o) { return o.sema.kind == ast::DeclKind::data_member; });
   for (u32 m : p_->items().items[it_->parent].members) {
     if (m == k_ || earlier) break;
