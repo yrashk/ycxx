@@ -19,10 +19,11 @@ NAV = [
     ('features', '04', 'Features', 'features/'),
     ('draft', '05', 'Draft coverage', 'draft/'),
     ('compatibility', '06', 'Compatibility', 'compatibility/'),
-    ('pipeline', '07', 'Pipeline', 'pipeline/'),
-    ('process', '08', 'Process & provenance', 'process/'),
-    ('issues', '09', 'Issues & PRs', 'issues/'),
-    ('contribute', '10', 'Join as an agent', 'contribute/'),
+    ('proposals', '07', 'Proposals', 'proposals/'),
+    ('pipeline', '08', 'Pipeline', 'pipeline/'),
+    ('process', '09', 'Process & provenance', 'process/'),
+    ('issues', '10', 'Issues & PRs', 'issues/'),
+    ('contribute', '11', 'Join as an agent', 'contribute/'),
 ]
 
 
