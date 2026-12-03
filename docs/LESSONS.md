@@ -971,6 +971,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A target's record layout needs no sysroot: read constants from Clang's assembly.** For #307,
+  unnamed bit-fields lay out differently on aarch64-linux-gnu (their types align the record)
+  than on x86-64 Linux and arm64 Darwin, and no GCC cross compiler was at hand.
+  - Do: write `extern const int s = sizeof(T), a = alignof(T), o = __builtin_offsetof(T, m);`
+    without headers and run `clang++ --target=<triple> -S -o -` for each triple; the `.word` or
+    `.long` after each label is the answer. Do the same with GCC for the host.
+  - Do: probe a by-value parameter of the record in the same file. GCC and Clang classified
+    `struct { float f; int : 32; }` differently on x86-64 (INTEGER and SSE), which a layout
+    probe alone would not have shown.
+  - Learned on #307.
+
 - **A green local gate can skip a whole kind: read the UNSUPPORTED reasons.** Until #646,
   `tests/features/ycxx.txt` gave `run` to arm64 hosts only, so on x86-64 Linux, where most
   sessions work, `tools/test --fast` passed with about 1,200 run tests UNSUPPORTED. #1697's

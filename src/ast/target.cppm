@@ -104,6 +104,9 @@ struct Target {
   // Whether ycxx generates code for the target. A target without it is analysed (syntax checks,
   // preprocessing, the driver's queries) but not compiled to objects or linked (#1991).
   bool code_generation = true;
+  // Whether an unnamed bit-field's declared type raises the alignment of its record ([class.bit]),
+  // as on aarch64-linux-gnu. Elsewhere only one wider than its type does (`Placed::wide_bit_width`).
+  bool unnamed_bit_field_alignment = false;
 
   constexpr BuiltinLayout operator[](Builtin b) const { return layout[std::to_underlying(b)]; }
   constexpr bool has(Builtin b) const { return (*this)[b].size != 0; }
@@ -266,6 +269,10 @@ struct Placed {
   u8 wide_bit_width = 0;  // storage extent for a field wider than its declared type
   u8 wide_bit_alignment = 0;
   bool overflow = false;
+  // An unnamed bit-field ([class.bit]/2): not a member, so it gets no offset, but it takes its
+  // bits, or with width zero moves the next field to its type's next allocation unit.
+  bool unnamed_bit_field = false;
+  bool unnamed_alignment = false;  // its type's alignment counts for the record's (`Target`)
 };
 
 constexpr u8 over_width_bit_field_alignment(const Target& target, Compatibility mode, u8 width) {
@@ -279,6 +286,16 @@ constexpr u8 over_width_bit_field_alignment(const Target& target, Compatibility 
     if (layout.size && layout.size * 8 <= width) alignment = std::max(alignment, layout.align);
   }
   return alignment;
+}
+// An unnamed bit-field of a type placed as `type` ([class.bit]/2), `width` bits wide (zero for
+// `T : 0`), or `wide` bits when that is more than its type has.
+constexpr Placed unnamed_bit_field_placed(Placed type, const Target& target, Compatibility mode, u8 width, u8 wide) {
+  type.bit_width = width;
+  type.wide_bit_width = wide;
+  if (wide) type.wide_bit_alignment = over_width_bit_field_alignment(target, mode, wide);
+  type.unnamed_bit_field = true;
+  type.unnamed_alignment = target.unnamed_bit_field_alignment;
+  return type;
 }
 // A scalar, pointer or reference member's.
 constexpr Placed scalar_placed(std::uint64_t size, std::uint64_t align) { return {size, align, size, align, false, {}}; }
@@ -402,10 +419,22 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
   u8 next_rem = 0;
   for (const Placed& f : fields) {
     if (f.overflow) return fail();
-    if (f.bit_width != 0) {
+    if (f.bit_width != 0 || f.unnamed_bit_field) {
       // Itanium §2.4 and the target C psABI: keep a bit-field in one aligned allocation unit of
       // its declared type. An ordinary member can start at the first whole byte after it.
       const auto field_alignment = f.wide_bit_width ? std::uint64_t(f.wide_bit_alignment) : f.align;
+      const bool aligns_record = !f.unnamed_bit_field || f.unnamed_alignment || f.wide_bit_width;
+      if (f.bit_width == 0) {  // `T : 0` starts a new allocation unit of T ([class.bit]/2)
+        if (next_rem != 0) {
+          if (!checked_add_u64(next_byte, 1, next_byte)) return fail();
+          next_rem = 0;
+        }
+        if (!checked_align_up_u64(next_byte, field_alignment, next_byte) || next_byte > max_bytes) return fail();
+        dsize = std::max(dsize, next_byte);
+        size = std::max(size, dsize);
+        if (aligns_record) align = std::max(align, field_alignment);
+        continue;
+      }
       const std::uint64_t unit_bit = (next_byte % field_alignment) * 8 + next_rem;
       if (f.wide_bit_width || unit_bit + f.bit_width > f.size * 8) {
         if (next_rem != 0) {
@@ -414,14 +443,16 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
         }
         if (!checked_align_up_u64(next_byte, field_alignment, next_byte) || next_byte > max_bytes) return fail();
       }
-      out.offsets.push_back(next_byte);
-      out.bit_fields.push_back({next_rem, f.bit_width});
+      if (!f.unnamed_bit_field) {
+        out.offsets.push_back(next_byte);
+        out.bit_fields.push_back({next_rem, f.bit_width});
+      }
       const std::uint64_t total_bits = std::uint64_t(next_rem) + (f.wide_bit_width ? f.wide_bit_width : f.bit_width);
       if (!checked_add_u64(next_byte, total_bits / 8, next_byte)) return fail();
       next_rem = u8(total_bits % 8);
       if (!checked_add_u64(next_byte, next_rem ? 1 : 0, dsize) || dsize > max_bytes) return fail();
       size = std::max(size, dsize);
-      align = std::max(align, field_alignment);
+      if (aligns_record) align = std::max(align, field_alignment);
       continue;
     }
     out.bit_fields.push_back({});
@@ -441,7 +472,10 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
     next_rem = 0;
   }
   const bool empty = !polymorphic_root && std::ranges::all_of(bases, &Placed::empty) &&
-      std::ranges::all_of(fields, [](const Placed& field) { return field.potentially_overlapping && field.empty; });
+      std::ranges::all_of(fields, [](const Placed& field) {
+        // Itanium §1.1: a zero-width unnamed bit-field leaves a class empty.
+        return (field.potentially_overlapping && field.empty) || (field.unnamed_bit_field && field.bit_width == 0);
+      });
   std::uint64_t nvsize = size;
   const std::uint64_t nvalign = std::max(align, std::uint64_t(explicit_alignment));
   // Itanium §2.4: the virtual bases follow, in inheritance graph order, by the rules for bases.
@@ -636,6 +670,7 @@ inline constexpr Target aarch64_linux{
                          std::to_underlying(NativeOperation::gnu_atomic32) |
                          std::to_underlying(NativeOperation::gnu_atomic64),
     .little_endian_unsigned_integers = true,
+    .unnamed_bit_field_alignment = true,
 };
 
 constexpr const Target* target_for_triple(std::string_view triple) {

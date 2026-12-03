@@ -213,6 +213,7 @@ struct ClassShape {
   bool gcc_stack_calls = false;  // GCC's System V MEMORY class for an implicit deletion
   std::vector<std::uint8_t> bit_widths{};  // parallel to fields, empty for ordinary records
   std::vector<std::pair<std::uint8_t, std::uint8_t>> wide_bit_fields{};  // extent and alignment
+  std::vector<sema::UnnamedBitFieldRec> unnamed_bit_fields{};  // [class.bit]/2, layout only
   std::vector<std::uint32_t> overlapping_fields{};  // [[no_unique_address]] ([intro.object])
   bool layout_uncertain = false;  // source packing or alignment that native layout does not apply
   bool copy_abi_unknown = false;   // no ABI classification for this defaulted copy
@@ -1141,7 +1142,9 @@ QueryLayout::SysvEightbytes QueryLayout::sysv_eightbytes(const ClassShape& shape
     return true;
   };
   auto record = [&](this auto&& record, const ClassShape& s, const ClassLayout& r, std::uint64_t at) -> bool {
-    if (!s.bit_widths.empty() || !s.wide_bit_fields.empty() || s.layout_uncertain) return false;
+    // GCC classifies an unnamed bit-field's eightbyte INTEGER and Clang leaves it to the others.
+    if (!s.bit_widths.empty() || !s.wide_bit_fields.empty() || !s.unnamed_bit_fields.empty() || s.layout_uncertain)
+      return false;
     auto object = [&](this auto&& object, QualType t, std::uint64_t offset) -> bool {
       const QualType c = in.types.canon(t);
       if (in.types.is<ast::TArray>(c)) {
@@ -1229,7 +1232,14 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
     else
       bases.push_back(placed(in.intern_type(ast::TClass{b})));
   }
+  auto unnamed = it->unnamed_bit_fields.begin();
+  auto unnamed_before = [&](std::size_t before) {
+    for (; unnamed != it->unnamed_bit_fields.end() && unnamed->before == before; ++unnamed)
+      places.push_back(ast::unnamed_bit_field_placed(placed(in.canonical(unnamed->type)), *target_, compatibility_,
+                                                     unnamed->bit_width, unnamed->wide_bit_width));
+  };
   for (std::size_t i = 0; i < it->fields.size(); ++i) {
+    unnamed_before(i);
     ast::Placed f = placed(in.canonical(it->fields[i]));
     f.potentially_overlapping = std::ranges::binary_search(it->overlapping_fields, std::uint32_t(i));
     if (!it->bit_widths.empty()) f.bit_width = it->bit_widths[i];
@@ -1240,6 +1250,7 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
     if (!it->field_alignments.empty()) f.align = std::max(f.align, std::uint64_t(it->field_alignments[i]));
     places.push_back(std::move(f));
   }
+  unnamed_before(it->fields.size());
   const ast::Target* root = it->peer_virtual_layout == sema::PeerVirtualLayout::root || it->dynamic_root ? target_ : nullptr;
   ast::RecordLayout r;
   if (const auto& v = it->vbase_layout) {

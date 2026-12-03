@@ -305,6 +305,28 @@ void bit_field_layout() {
   }
 }
 
+// #307: unnamed bit-fields get no offsets; on aarch64-linux-gnu their types align the record.
+void unnamed_bit_field_layout() {
+  for (const Target& target : {aarch64_darwin, x86_64_linux, aarch64_linux}) {
+    const bool aapcs64 = target.unnamed_bit_field_alignment;
+    auto integer = scalar_placed(target[Builtin::int_].size, target[Builtin::int_].align);
+    auto character = scalar_placed(1, 1);
+    auto unnamed = [&](u8 width) { return unnamed_bit_field_placed(integer, target, Compatibility::spec, width, 0); };
+    auto three = record_layout({}, std::array{character, unnamed(3), character}, false, true, 0);
+    check(three.offsets == std::vector<std::uint64_t>{0, 2} && three.bit_fields.size() == 2 &&
+              three.align == (aapcs64 ? 4u : 1u) && three.size == (aapcs64 ? 4u : 3u),
+          "an unnamed bit-field takes its bits but no offset");
+    auto zero = record_layout({}, std::array{character, unnamed(0), character}, false, true, 0);
+    check(zero.offsets == std::vector<std::uint64_t>{0, 4} && zero.size == (aapcs64 ? 8u : 5u),
+          "a zero-width bit-field moves the next field to its type's next allocation unit");
+    auto trailing = record_layout({}, std::array{character, unnamed(0)}, false, false, 0);
+    check(trailing.size == 4 && trailing.dsize == 4, "a trailing zero-width bit-field ends the data at that unit");
+    auto empty = record_layout({}, std::array{unnamed(0)}, false, true, 0);
+    check(empty.placed.empty && empty.size == (aapcs64 ? 4u : 1u), "only zero-width unnamed bit-fields leave a class empty");
+    check(!record_layout({}, std::array{unnamed(3)}, false, true, 0).placed.empty, "a nonzero one does not");
+  }
+}
+
 void compaction() {
   // Lists held only by types survive compaction and are rewritten in place.
   Interners in;
@@ -379,6 +401,7 @@ int main() {
   arithmetic();
   constants();
   bit_field_layout();
+  unnamed_bit_field_layout();
   compaction();
   object_size_limits_and_overflow();
   return ycxx::unit::result("ast.types");

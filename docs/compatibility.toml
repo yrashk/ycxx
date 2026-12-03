@@ -142,6 +142,31 @@ probe = 'struct Base { unsigned int field : 40; };'
 evidence = ["tests/daemon/compatibility.py", "GCC 16.2 Linux and upstream Clang 23.1.6 Linux and Darwin diagnostics with default, suppressed, promoted, and pedantic warning settings"]
 
 [[divergence]]
+id = "unnamed-bit-field-cv"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.bit]/2, CWG2229"
+prior = "Unnamed bit-fields were not parsed (#307)."
+spec = "Reject a cv-qualified unnamed bit-field. Accept a mutable one, as both compilers do."
+gcc = "Accept it and drop its qualifiers. Warn when its width exceeds its type, naming it 'C::<anonymous>'."
+clang = "Same as spec. No excess-width warning for an unnamed bit-field."
+probe = 'struct Record { const int : 3; unsigned : 40; };'
+evidence = ["tests/daemon/compatibility.py", "tests/own/classes/unnamed-bit-fields/cv.reject.cpp"]
+
+[[divergence]]
+id = "unnamed-bit-field-sysv-class"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
+reference = "[class.bit]/2, System V AMD64 psABI §3.2.3"
+prior = "Unnamed bit-fields were not parsed (#307)."
+spec = "A record with an unnamed bit-field has no native System V classification, like one with a named bit-field (#1910)."
+gcc = "Same as spec. GCC 16.2 counts the unnamed bit-field's bytes as INTEGER: struct { float f; int : 32; } passes in a general register."
+clang = "Same as spec. Clang 23.1 classifies only the named members: the same record passes in an SSE register."
+limits = "Layout follows both compilers on every target: on x86-64 Linux and arm64 Darwin an unnamed bit-field raises the record's alignment only when it is wider than its type; on aarch64-linux-gnu its declared type always does. AAPCS64 homogeneous aggregates count only the named members, so a nonzero unnamed bit-field leaves the record non-homogeneous by its size."
+probe = 'struct Record { float f; int : 32; }; float first(Record r) { return r.f; }'
+evidence = ["tests/own/classes/unnamed-bit-fields/layout.run.cpp", "tests/own/classes/unnamed-bit-fields/aarch64-linux-layout.accept.cpp", "GCC 16.2 and Clang 23.1.5 x86-64 Linux assembly probes"]
+
+[[divergence]]
 id = "class-tail-padding-overlapping-member"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
