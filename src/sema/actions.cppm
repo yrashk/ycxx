@@ -7671,16 +7671,24 @@ public:
   // [expr.call]: a call to a named function or through a pointer to function. Each argument
   // copy-initializes its parameter; arguments matching a C-style ellipsis get the default
   // argument promotions.
-  // A call that takes a default still dependent in a template's definition has a value only
-  // its instantiation knows ([temp.dep.constexpr]): its type stays, its value is dependent.
+  // A call that takes a default still dependent in a template's definition, or that calls a
+  // static member function of the current instantiation, has a value only its instantiation
+  // knows ([temp.dep.constexpr]): its type stays, its value is dependent.
   Ex call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, std::optional<u32> lookup_at = std::nullopt,
           bool enum_operator = false) {
     const bool outer = std::exchange(dependent_default_, false);
     Ex r = resolved_call(callee, std::move(args), end, paren_at, lookup_at, enum_operator);
     const bool used = std::exchange(dependent_default_, outer);
-    if (used && r.ok() && !dependent(r)) return dependent_node({r}, r.begin, r.end, r.type(), r.info.category);
+    if (r.ok() && !dependent(r) && (used || current_instantiation_static_call(r)))
+      return dependent_node({r}, r.begin, r.end, r.type(), r.info.category);
     return r;
   }
+  // `call` calls a static member function of the current instantiation in its template's
+  // definition ([temp.dep.constexpr]/2, [temp.dep.type]).
+  bool current_instantiation_static_call(Ex call);
+  // The bound member set `callee` names a member of the current instantiation declared with a
+  // dependent type, in its template's definition ([temp.dep.expr]/3).
+  bool dependent_member_set(const Ex& callee);
   Ex resolved_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, std::optional<u32> lookup_at,
                    bool enum_operator) {
     u32 begin = callee.begin;
@@ -7690,7 +7698,11 @@ public:
     // A member function called with a dependent argument is resolved when the template is
     // instantiated ([temp.dep.expr]).
     bool dependent_args = any_dependent(args);
-    if (is_bound_member(callee) && !dependent_args) return member_call(callee, std::move(args), end, paren_at);
+    // So is one whose member set has a dependent type ([temp.dep.expr]/3).
+    if (is_bound_member(callee) && !dependent_args) {
+      if (!dependent_member_set(callee)) return member_call(callee, std::move(args), end, paren_at);
+      dependent_args = true;
+    }
     // [temp.dep.candidate]: an unqualified call with a type-dependent argument is resolved when the
     // template is instantiated, among what lookup finds at the definition and argument-dependent
     // lookup finds at the point of instantiation.
