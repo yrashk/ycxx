@@ -834,6 +834,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **`ClassRec::fields` holds unnamed bit-fields too.** A `: 5` or `: 0` is a `FieldRec` with an
+  empty name, and so is an anonymous struct or union member, which has class type. Neither is a
+  member ([class.bit]), but code that walks `fields` for value bits counts the bit-field's bits
+  unless it checks. `__has_unique_object_representations` and `__builtin_clear_padding` both did
+  at first (#328); the bug was caught only by reading where defaulted comparison skips them.
+  - Do: skip a field whose name is empty and whose type is not a class (`unnamed_bit_field` in
+    `Sema`) wherever fields stand for members or value bits.
+  - Learned on #328.
+
 - **A class's destructor facts are already in `trivial_copyability.destructor`.** For #218's
   destructibility traits, `destructor_usable` looked like the answer, but it is false for a
   user-provided destructor whose subobject's destructor is deleted (GCC and Clang call that class
