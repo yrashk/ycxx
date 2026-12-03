@@ -6411,8 +6411,19 @@ for calls and for selection against a static function-pointer target.
   subobject unless every candidate is static.
 - Checks: the nominated class is a base (/3), the member exists and each function is accessible
   (/14), and a declarator is not repeated in its class.
-- Not yet: member types, data members and enumerators (#1425); inheriting constructors and pack
-  expansions `using Fs::operator()...;` (#308). Conversions do not consider a class with bases
+- Member types, data members, static data members and enumerators (#1425): a member type
+  (`using typename base::size_type;`, `using B::X;`) is declared as a member alias of the type
+  would be, so a dependent one names the type in each specialization ([temp.res.general]/4). The
+  others go to `Program::member_using_values_` and from there, through `introduce_members`, to
+  `ClassRec::using_members` (name and nominated base): `direct_member` finds them in the base,
+  marking the result `Found::via` so that access is checked as the using-declaration's (/16). A
+  repeated declaration (/8) and a member or another using-declarator's declaration of the same
+  name (/10) are diagnosed. `offsetof` does not reach them, as it does not reach other base
+  members.
+- Not yet: inheriting constructors and pack expansions `using Fs::operator()...;` (#308); member
+  templates named by a using-declarator, an enumerator of a non-base enumeration
+  (`using button::up;`), and elaborated type specifiers naming a member type a using-declarator
+  introduced (`struct D::X`) (#1425). Conversions do not consider a class with bases
   (#339). Operator expressions do not find a base's member operators (#1426). Access to an inherited injected-class-name is not checked (#1427).
 
 ## Pointer-to-member types and declarators (#238)

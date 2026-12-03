@@ -387,6 +387,13 @@ auto AtItem::members_before(u32 cls_item, u32 limit, EntityId owner, ast::NameId
       if (const auto u = p_->member_usings_.find({m, std::to_underlying(owner)}); u != p_->member_usings_.end())
         for (const sema::MemberDeclRec& f : u->second)
           if (f.name == name) introduced.push_back(introduced_declaration(f));
+    // An earlier using-declaration's enumerator is a member (#1425); a base's data member is
+    // found in the base.
+    if (!type_only && p_->items().items[m].kind != ItemKind::access_spec)
+      if (const auto u = p_->member_using_values_.find({m, std::to_underlying(owner)}); u != p_->member_using_values_.end())
+        for (const Program::UsingValue& v : u->second)
+          if (v.name == name && p_->world().entities.rec(v.declaration).kind == sema::EntityKind::enumerator)
+            r = introduced_enumerator(v.declaration, p_->world().types.enum_type(p_->world().entities.rec(v.declaration).scope));
     // An earlier using-enum-declaration's enumerators are members ([enum.udecl]/2).
     if (!type_only && p_->items().items[m].kind != ItemKind::access_spec)
       if (const auto u = p_->member_using_enums_.find({m, std::to_underlying(owner)}); u != p_->member_using_enums_.end())
@@ -932,18 +939,78 @@ auto ItemAnalysis::declaration() -> void {
   }
 }
 
-auto ItemAnalysis::member_using_declarator(EntityId ce) -> bool {
+auto ItemAnalysis::member_using_declarator(const ast::DeclSema& c, EntityId ce, u32 declarator) -> bool {
   sema::Types& types = s_.types();
-  if (ps_.is(Tk::kw_typename)) {  // a member type (#1425)
-    s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_typename);
-    return false;
-  }
+  // [temp.res.general]/4: with `typename`, the name is a typedef-name for the member type.
+  const bool typename_ = ps_.accept(Tk::kw_typename);
   const sema::Sema::ClassPrefixScope prefix(s_, ce);
+  const u32 start = ps_.index();
   u32 next = 0;
   auto sc = ps_.nested_name(0, next);
   if (!sc || !(ps_.lookup_id_ahead(next) || ps_.kind(next) == Tk::kw_operator)) {
     s_.diag(ps_.pos(), Diag::not_a_namespace, ps_.is(Tk::identifier) ? ps_.name_of(ps_.tok()) : s_.no_name());
     return false;
+  }
+  // [namespace.udecl]/3: the nested-name-specifier names a base class. Whether a concrete class is
+  // one cannot be decided before instantiation when the class has a dependent base ([temp.dep]).
+  enum class Nominated { base, deferred, invalid };
+  const auto nominated = [&](u32 at) -> Nominated {
+    if (!sc->type || !types.is_class(*sc->type)) {
+      s_.diag(at, Diag::using_not_base, sc->type ? *sc->type : s_.builtin(sema::Builtin::void_), types.class_type(ce));
+      return Nominated::invalid;
+    }
+    const EntityId b = types.class_of(*sc->type);
+    if (b == ce) {
+      s_.diag(at, Diag::using_not_base, *sc->type, types.class_type(ce));
+      return Nominated::invalid;
+    }
+    // A direct base, or a base of one: the class is not complete yet, so its base-clause's.
+    std::vector<EntityId> direct;
+    for (const sema::BaseRec& x : q_.defining_base_records(ce)) direct.push_back(x.cls);
+    if (const auto own = p_->instantiating_bases_.find(ce); own != p_->instantiating_bases_.end())
+      for (const sema::BaseRec& x : own->second)
+        if (!std::ranges::contains(direct, x.cls)) direct.push_back(x.cls);
+    if (std::ranges::any_of(direct, [&](EntityId d) {
+          int paths = 0;
+          return d == b || s_.base_path(d, b, paths).has_value();
+        }))
+      return Nominated::base;
+    if (has_dependent_base()) return Nominated::deferred;
+    s_.diag(at, Diag::using_not_base, *sc->type, types.class_type(ce));
+    return Nominated::invalid;
+  };
+  // A member type: the declarator declares its name as a member alias of the type would, with the
+  // using-declaration's access ([namespace.udecl]/16), and a dependent one names the type in each
+  // specialization (#1425).
+  const auto member_type = [&](NameId name, u32 at) -> bool {
+    ps_.seek(start);
+    const auto diags = s_.diag_count();
+    ps_.member_alias_type = true;  // as a member alias-declaration's type-id is parsed
+    ps_.replayed_member_alias_type = !s_.template_scopes.empty();
+    const auto type = ps_.qualified_type(0, /*checked=*/true);
+    ps_.replayed_member_alias_type = false;
+    ps_.member_alias_type = false;
+    if (!type) {
+      if (!s_.has_error_since(diags)) s_.diag(at, Diag::not_a_type, name);
+      return false;
+    }
+    ps_.take_qualified(type->second);
+    while (decls_.size() < declarator) decls_.push_back(empty_declaration());
+    return member_alias(c, name, at, type->first);
+  };
+  if (typename_) {
+    const u32 at = ps_.pos() + next;
+    if (ps_.kind(next) != Tk::identifier) {
+      s_.diag(at, Diag::expected_type_specifier);
+      return false;
+    }
+    const NameId name = ps_.name_of(ps_.tok(next));
+    if (sc->ns) {
+      s_.diag(at, Diag::using_namespace_member, name);
+      return false;
+    }
+    if (sc->type && !types.is_dependent(*sc->type) && nominated(at) == Nominated::invalid) return false;
+    return member_type(name, at);
   }
   for (u32 j = 0; j < next; ++j) ps_.bump();
   const u32 at = ps_.pos();
@@ -997,32 +1064,12 @@ auto ItemAnalysis::member_using_declarator(EntityId ce) -> bool {
   if (sc->type && (types.is_dependent(*sc->type) || (conversion && types.is_dependent(*conversion)))) {
     return defer_dependent_using();
   }
-  if (!sc->type || !types.is_class(*sc->type)) {
-    s_.diag(at, Diag::using_not_base, sc->type ? *sc->type : s_.builtin(sema::Builtin::void_), types.class_type(ce));
-    return false;
+  switch (nominated(at)) {
+    case Nominated::invalid: return false;
+    case Nominated::deferred: return defer_dependent_using();
+    case Nominated::base: break;
   }
   const EntityId b = types.class_of(*sc->type);
-  // A direct base, or a base of one: the class is not complete yet, so its base-clause's.
-  std::vector<EntityId> direct;
-  for (const sema::BaseRec& x : q_.defining_base_records(ce)) direct.push_back(x.cls);
-  if (const auto own = p_->instantiating_bases_.find(ce); own != p_->instantiating_bases_.end())
-    for (const sema::BaseRec& x : own->second)
-      if (!std::ranges::contains(direct, x.cls)) direct.push_back(x.cls);
-  const bool is_base = std::ranges::any_of(direct, [&](EntityId d) {
-    int paths = 0;
-    return d == b || s_.base_path(d, b, paths).has_value();
-  });
-  if (b == ce) {
-    s_.diag(at, Diag::using_not_base, *sc->type, types.class_type(ce));
-    return false;
-  }
-  if (!is_base) {
-    // [namespace.udecl]/3, [temp.dep], [temp.inst]: when the class has a dependent base,
-    // whether a concrete class is a base cannot be decided until instantiation.
-    if (has_dependent_base()) return defer_dependent_using();
-    s_.diag(at, Diag::using_not_base, *sc->type, types.class_type(ce));
-    return false;
-  }
   // An inheriting constructor (#308) names the base's constructors.
   if (*name == s_.world().entities.rec(b).name) {
     s_.diag(at, Diag::not_supported, Tk::kw_using);
@@ -1038,10 +1085,50 @@ auto ItemAnalysis::member_using_declarator(EntityId ce) -> bool {
     s_.diag(at, Diag::ambiguous_member, *name, *sc->type);
     return false;
   }
-  // A data member, member type or enumerator (#1425).
-  if (!found->member || !found->member->is_function) {
-    s_.diag(at, Diag::not_supported, Tk::kw_using);
+  // [namespace.udecl]/8, [basic.scope.scope]/4, [class.mem.general]/5: a member using-declarator
+  // cannot repeat a declaration already named in the same class scope (earlier in the same
+  // using-declarator-list or in a preceding using-declaration).
+  const auto repeated_using = [&](auto& usings, auto&& named) {
+    if (named(usings[{k_, std::to_underlying(ce)}])) return true;
+    for (u32 m : p_->items().items[it_->parent].members) {
+      if (m == k_) break;
+      if (p_->items().items[m].kind == ItemKind::access_spec ||
+          p_->region().tokens[p_->items().items[m].declaration_begin()].kind != Tk::kw_using)
+        continue;
+      // A specialization's members are analysed in order; a class's earlier ones on demand.
+      if (!p_->class_patterns_.contains(std::to_underlying(ce)) && !p_->running(m)) p_->item_sema(m);
+      if (const auto earlier = usings.find({m, std::to_underlying(ce)}); earlier != usings.end() && named(earlier->second))
+        return true;
+    }
     return false;
+  };
+  // A member type, data member or enumerator (#1425).
+  if (!found->member || !found->member->is_function) {
+    if (found->nested_type != EntityId::none && found->enumerator == EntityId::none) {
+      // A member template is named with its template arguments; a using-declarator naming one
+      // is not supported yet (#1425).
+      const auto kind = s_.world().entities.rec(found->nested_type).kind;
+      if (kind == sema::EntityKind::class_template || kind == sema::EntityKind::alias_template) {
+        s_.diag(at, Diag::not_supported, Tk::kw_using);
+        return false;
+      }
+      return member_type(*name, at);
+    }
+    // [namespace.udecl]/14: the declaration it names is accessible here.
+    const bool accessible =
+        found->via != EntityId::none          ? s_.check_access(found->via, found->access_entity(), *name, at, b)
+        : found->enumerator != EntityId::none ? s_.check_access(found->owner, found->nested_type, *name, at, b)
+                                              : s_.check_access(found->owner, found->access_entity(), *name, at, b);
+    if (!accessible) return false;
+    const EntityId declaration = found->entity();
+    if (repeated_using(p_->member_using_values_, [&](const std::vector<Program::UsingValue>& list) {
+          return std::ranges::contains(list, declaration, &Program::UsingValue::declaration);
+        })) {
+      s_.diag(at, Diag::redeclared_member, *name);
+      return false;
+    }
+    p_->member_using_values_[{k_, std::to_underlying(ce)}].push_back({*name, b, declaration, found->access_entity()});
+    return true;
   }
   std::vector<const sema::MemberDeclRec*> functions = s_.member_functions(found->owner, *name);
   if (conversion)
@@ -1055,33 +1142,15 @@ auto ItemAnalysis::member_using_declarator(EntityId ce) -> bool {
   // [namespace.udecl]/14: each declaration it names is accessible here.
   for (const sema::MemberDeclRec* f : functions)
     if (!s_.check_access(found->owner, f->entity, *name, at, b)) return false;
-  // [namespace.udecl]/8, [basic.scope.scope]/4, [class.mem.general]/5: a member using-declarator
-  // cannot repeat a declaration already named in the same class scope (earlier in the same
-  // using-declarator-list or in a preceding using-declaration).
-  auto already_introduced = [&](const std::vector<sema::MemberDeclRec>& list) {
-    return std::ranges::any_of(functions, [&](const sema::MemberDeclRec* f) {
-      return std::ranges::contains(list, f->entity, &sema::MemberDeclRec::entity);
-    });
-  };
-  std::vector<sema::MemberDeclRec>& introduced = p_->member_usings_[{k_, std::to_underlying(ce)}];
-  if (already_introduced(introduced)) {
+  if (repeated_using(p_->member_usings_, [&](const std::vector<sema::MemberDeclRec>& list) {
+        return std::ranges::any_of(functions, [&](const sema::MemberDeclRec* f) {
+          return std::ranges::contains(list, f->entity, &sema::MemberDeclRec::entity);
+        });
+      })) {
     s_.diag(at, Diag::redeclared_member, *name);
     return false;
   }
-  for (u32 m : p_->items().items[it_->parent].members) {
-    if (m == k_) break;
-    if (p_->items().items[m].kind == ItemKind::access_spec ||
-        p_->region().tokens[p_->items().items[m].declaration_begin()].kind != Tk::kw_using)
-      continue;
-    // A specialization's members are analysed in order; a class's earlier ones on demand.
-    if (!p_->class_patterns_.contains(std::to_underlying(ce)) && !p_->running(m)) p_->item_sema(m);
-    const auto earlier = p_->member_usings_.find({m, std::to_underlying(ce)});
-    if (earlier == p_->member_usings_.end()) continue;
-    if (already_introduced(earlier->second)) {
-      s_.diag(at, Diag::redeclared_member, *name);
-      return false;
-    }
-  }
+  std::vector<sema::MemberDeclRec>& introduced = p_->member_usings_[{k_, std::to_underlying(ce)}];
   for (const sema::MemberDeclRec* f : functions)
     if (!std::ranges::contains(introduced, f->entity, &sema::MemberDeclRec::entity)) introduced.push_back(*f);
   return true;
@@ -2973,8 +3042,9 @@ auto ItemAnalysis::member_declaration() -> void {
   // A using-declaration ([namespace.udecl]) naming members of a base class.
   if (ps_.is(Tk::kw_using) && ps_.kind(1) != Tk::kw_namespace && ps_.kind(1) != Tk::kw_enum) {
     ps_.bump();
+    u32 declarator = 0;
     do {
-      if (!member_using_declarator(ce)) {
+      if (!member_using_declarator(c, ce, declarator++)) {
         bad();
         ps_.skip_to_semi();
         return;
