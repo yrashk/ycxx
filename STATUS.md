@@ -3066,6 +3066,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - A braced argument for a selected class reference parameter binds to a single reference-related
   expression or list-initializes a temporary of the referenced class. The temporary lives until
   the end of the full-expression containing the call ([dcl.init.list], [class.temporary], #503).
+  Any other reference initialized from a list that is not one element binds a list-initialized
+  temporary of its referenced type: `const int& r = {}` and `f({})` for `f(const int&)` read 0,
+  and `const int (&a)[2] = {4, 5}` binds an array ([dcl.init.list]/3.10). A call argument used to
+  read a missing object here.
 - A class whose list-initialization selects an initializer-list constructor ([over.match.list]/1.1,
   `Sema::initializer_list_candidates`) takes a braced argument by a user-defined sequence, whatever
   its other constructors and constructor templates are: `f({1, 2, 3})` picks `f(std::vector<int>)`
@@ -3076,9 +3080,17 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   nested lists by their own sequences ([over.ics.list]/8). Brace elision into a field and a
   class-valued clause of a scalar field remain unsupported. A scalar parameter takes `{e}` of any
   scalar type but a member pointer (/10).
+- A function template takes a braced argument ([temp.deduct.call]/1). The list is a non-deduced
+  context, except that a `std::initializer_list<P'>` parameter deduces `P'` from each element.
+  Elements must agree, and `{}` or nested lists deduce nothing. The specialization then ranks the
+  list as a non-template would, so `take<T>({})` in libycxx's `<tuple>` constraint and
+  `count({1, 2, 3})` work. A `std::initializer_list<X>` parameter takes the worst element
+  conversion to `X` ([over.ics.list]/5). A reference to a scalar takes `{}` as a temporary and
+  `{e}` as `e` binds (/9, /10). `std::max({...})` reaches the comparator gap of #1893.
 - Constructor templates of a class without a viable initializer-list constructor (`f({"a", "b"})`
-  against `std::vector<int>`'s iterator pair), template deduction, class-valued clauses, and array
-  cases remain under #231. Braced arguments in member calls are #1786.
+  against `std::vector<int>`'s iterator pair), deducing an array bound and element from a list,
+  class-valued clauses, and array cases remain under #231. Braced arguments in member calls are
+  #1786.
 - Tests: `tests/own/braced-overloads/`.
 
 ## `std::initializer_list` backing array (#329)
