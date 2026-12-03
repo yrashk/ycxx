@@ -2921,7 +2921,9 @@ auto Sema::with_adl(Ex callee, NameId name, std::span<const Ex> args, bool depen
 
 auto Sema::initializer_list_argument(QualType t, const Braced& list) -> std::optional<Ex> {
   const auto element = initializer_list_element(t);
-  if (element != builtin(Builtin::int_)) return std::nullopt;
+  if (!element) return std::nullopt;
+  // An empty list has no backing array: the list's default constructor makes it empty.
+  if (list.clauses.empty()) return value_init(Types::unqualified(t), list.begin, list.end);
 
   const QualType const_element = types().add_cv(*element, Cv::const_);
   const QualType pointer = types().pointer(const_element);
@@ -2946,6 +2948,78 @@ auto Sema::initializer_list_argument(QualType t, const Braced& list) -> std::opt
     return node(ast::CtorCall{info, constructor, 0, b_->list(args)}, list.begin, list.end, info);
   }
   return std::nullopt;
+}
+
+auto Sema::initializer_list_construction(QualType t, const Braced& list, Construction form) -> std::optional<Ex> {
+  if (std::ranges::any_of(list.clauses, &Braced::Clause::designated)) return std::nullopt;
+  const ClassRec* record = class_rec(types().class_of(t));
+  if (!record) return std::nullopt;
+  // Each initializer-list constructor's std::initializer_list<E>, with the worst of the
+  // elements' conversions to E, which ranks the list ([over.ics.list]/5).
+  struct Viable {
+    QualType list_type;
+    Ics worst;
+  };
+  std::vector<Viable> viable;
+  bool default_constructor = false;
+  for (const MemberDeclRec& member : record->members) {
+    if (!member.is_ctor) continue;
+    const TypeRec fn = types().rec(member.type);
+    const Candidate candidate{member.entity, member.type, true, member.is_deleted, nullptr, member.defaults};
+    const std::size_t required = candidate.required(fn.params.size());
+    if (required == 0) default_constructor = true;
+    // BOOTSTRAP: a constructor template whose first parameter deduces from the list's elements
+    // (`template <class U> X(std::initializer_list<U>)`) is not a candidate here yet (#329).
+    if (member.is_template || fn.params.empty() || required > 1) continue;
+    if (member.ineligible || !trailing_constraints_satisfied(member.constraints)) continue;
+    const QualType parameter = fn.params.front();
+    const QualType list_type = Types::unqualified(types().canonical(types().referee(parameter)));
+    const auto element = initializer_list_element(list_type);
+    if (!element) continue;
+    // The argument is a prvalue: a non-const lvalue reference cannot bind it ([dcl.init.ref]/5).
+    if (types().is_reference(parameter) && !types().rec(parameter).rvalue_ref &&
+        object_cv(types().referee(parameter)) != Cv::const_)
+      continue;
+    std::optional<Ics> worst = Ics{true};
+    for (const Braced::Clause& clause : list.clauses) {
+      Ics conversion;
+      if (clause.list) {
+        const auto ranked = list_ics(*clause.list, *element, false);
+        conversion = ranked ? *ranked
+                     : trial_initialization([&] { return list_init(*element, *clause.list, Construction::copy_list); }) ==
+                             PointerConversion::yes
+                         ? Ics{true, Ics::user_defined}
+                         : Ics{};
+      } else if (clause.expr.ok()) {
+        conversion = ics(clause.expr, *element);
+      }
+      if (!conversion.viable) {
+        worst.reset();
+        break;
+      }
+      if (*worst < conversion) worst = conversion;
+    }
+    if (worst && std::ranges::none_of(viable, [&](const Viable& v) { return v.list_type == list_type; }))
+      viable.push_back({list_type, *worst});
+  }
+  // [dcl.init.list]/3.5: `{}` value-initializes a class with a default constructor.
+  if (viable.empty() || (list.clauses.empty() && default_constructor)) return std::nullopt;
+  // Constructors that take the same std::initializer_list<E> are ranked by `construct`; distinct
+  // lists by their elements' worst conversions.
+  const Viable* best = &viable.front();
+  for (const Viable& v : viable)
+    if (v.worst < best->worst) best = &v;
+  for (const Viable& v : viable)
+    if (&v != best && !(best->worst < v.worst)) {
+      diag(list.begin, Diag::ambiguous_constructor, Types::unqualified(t));
+      return Ex{NodeId::none, list.begin, list.end};
+    }
+  // [dcl.init.list]/5: a backing array of const E, copy-initialized from the elements, which
+  // checks narrowing ([dcl.init.list]/3.7): a narrowing element makes the program ill-formed.
+  auto argument = initializer_list_argument(best->list_type, list);
+  if (!argument) return std::nullopt;
+  if (!argument->ok()) return argument;
+  return construct(t, {*argument}, list.begin, list.end, form);
 }
 
 auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at, bool unqualified, bool callee, std::optional<u32> address_at) -> std::optional<Ex> {

@@ -92,6 +92,14 @@ templates, support the same rules for concrete nontrivially destructible variant
 instantiation.
 [#203](https://github.com/yrashk/ycxx/issues/203) · [#1756](https://github.com/yrashk/ycxx/issues/1756)
 
+On arm64 macOS and Linux x86-64, an anonymous union member of a class or class template can hold
+a variant with a nontrivial constructor or destructor. The class's own constructor and
+destructor neither construct nor destroy it, so you manage it with a mem-initializer, placement
+new and an explicit destructor call. As in GCC and Clang, such a variant deletes the implicit
+default constructor or destructor of the union and of a class that does not write its own. The
+variant's copy constructor must still be trivial or deleted.
+[#2135](https://github.com/yrashk/ycxx/issues/2135) · [#2146](https://github.com/yrashk/ycxx/issues/2146)
+
 ## Bit-fields and alignment
 
 On macOS, programs can use named `int` and `unsigned int` bit-fields of width 1 through 32 in
