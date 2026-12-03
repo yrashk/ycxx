@@ -22,7 +22,12 @@ inline and all template arguments are builtin types. The primary template's spec
 set a full specialization's inline status. This admits the pinned libycxx floating-format
 records for `float`, `double`, and `long double`. [C++ draft temp.expl.spec](https://eel.is/c++draft/temp.expl.spec)
 
-Dynamic inline initialization remains separate. COMDAT group emission and selection, local
-statics, general variable-template instantiations, and broader inline variable definitions
-remain in the ELF follow-up. [#368](https://github.com/yrashk/ycxx/issues/368)
-· [#422](https://github.com/yrashk/ycxx/issues/422) · [#432](https://github.com/yrashk/ycxx/issues/432)
+Since #1928 every inline variable and static data member of any type, every variable template
+specialization and every class template specialization's static data member is weak when its
+symbol is external, also with relocations in its initial value. On ELF each is the only member
+of a COMDAT group keyed by its name, with its relocations, as GCC and Clang emit them. An
+explicit specialization is weak only when its own declarations make it inline. A runtime
+initializer or destructor still keeps a namespace-scope definition strong: it needs a guard
+variable, and dynamic inline initialization is refused before then (#368).
+[#368](https://github.com/yrashk/ycxx/issues/368) · [#422](https://github.com/yrashk/ycxx/issues/422)
+· [#432](https://github.com/yrashk/ycxx/issues/432) · [#1928](https://github.com/yrashk/ycxx/issues/1928)

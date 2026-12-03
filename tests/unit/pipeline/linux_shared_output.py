@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from host_loader import libc_free_run_env
+
 
 PROVIDER = '''
 static int adjustment = BIAS;
@@ -126,6 +128,7 @@ def main():
         system_headers = run(readelf, '-lW', 'system-client').stdout
         interpreter = re.search(r'\[Requesting program interpreter:\s*(/[^\]]+)\]', system_headers)
         assert interpreter, system_headers
+        native_env = dict(loader_env, **libc_free_run_env(cc, interpreter.group(1), scope, base))
         source('native.cpp', 'extern "C" int score(int); int main() { return score(35); }')
         cold(target, '-nostdlib', f'--dynamic-linker={interpreter.group(1)}', 'native.cpp', staged,
              '-o', 'native-client')
@@ -133,8 +136,8 @@ def main():
         # The runtime loader resolves the SONAME independently of the original link-time path.
         installed = f'installed/{soname}'
         (scope / staged).rename(scope / installed)
-        for client in ('system-client', 'native-client'):
-            run(f'./{client}', status=42, env=loader_env)
+        run('./system-client', status=42, env=loader_env)
+        run('./native-client', status=42, env=native_env)
 
         def reject(*options, error):
             cold(*options, '-o', 'rejected.so', status=1, error=error)
