@@ -2294,7 +2294,12 @@ public:
       }
       return value_arg(t, w_->values.aggregate(t, canonical));
     }
-    if (is_projection(a.value) && !types().is_dependent(t) && !types().is_integral(t)) return std::nullopt;
+    // A value-dependent conditional whose alternatives are enumerators of the parameter's own
+    // enumeration has that type ([temp.arg.nontype]/2, [expr.cond]/7, #1781).
+    const bool same_enum_conditional = ins().values.is<ast::VDepConditional>(a.value) && types().is_enum(t) &&
+                                       types().canonical(ins().values.get<ast::VDepConditional>(a.value).type) == t;
+    if (is_projection(a.value) && !types().is_dependent(t) && !types().is_integral(t) && !same_enum_conditional)
+      return std::nullopt;
     // Predicate conversions to non-bool destinations need a dependent conversion (#209).
     // Dependent size queries convert once the concrete value is known.
     ConstId pattern = is_expansion(a) ? pattern_of(a).value : a.value;
@@ -2418,9 +2423,16 @@ public:
   }
 
   // The type of a specialization's declaration: the template's function type with `args`.
+  // A trailing return type whose substitution stays dependent, such as `decltype(f(a))` with a
+  // dependent call, is read again with the arguments ([temp.deduct.general]/7, #1884).
   std::optional<QualType> specialization_type(const ast::DeclSema& tmpl, std::span<const TemplateArg> args) {
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(tmpl.template_params);
-    return substitute(tmpl.type, Bindings::of(params.empty() ? 0 : params[0].depth, args), tmpl.has_trailing_return);
+    auto type = substitute(tmpl.type, Bindings::of(params.empty() ? 0 : params[0].depth, args), tmpl.has_trailing_return);
+    if (!type || !tmpl.has_trailing_return || !trailing_return || !types().is_function(*type) ||
+        !types().is_dependent(types().rec(*type).inner) ||
+        std::ranges::any_of(args, [&](const TemplateArg& a) { return w_->arg_dependent(a); }))
+      return type;
+    return trailing_return(tmpl, args, *type);
   }
 
   // ------------------------------------------------------------ partial specializations ([temp.spec.partial])
@@ -2900,7 +2912,8 @@ public:
     switch (r.kind) {
     case TypeKind::builtin: return false;  // Builtin::dependent
     case TypeKind::class_: return all_args(w_->entities.rec(r.entity).args);
-    case TypeKind::deferred_alias: return structural_operand(r.inner) && all_args(ins().seqs.elements(r.args));
+    case TypeKind::deferred_alias:
+      return (unmangled_signature || structural_operand(r.inner)) && all_args(ins().seqs.elements(r.args));
     case TypeKind::dep_spec:
     case TypeKind::builtin_spec: return all_args(ins().seqs.elements(r.args));
     case TypeKind::array: return structural_operand(r.inner) && structural_value(r.bound_value);
@@ -3024,10 +3037,17 @@ public:
   std::function<std::optional<TemplateArg>(ConstId)> operator_constant;
   // A directly used default gets converted to its parameter's type with diagnostics at the use.
   std::function<std::optional<TemplateArg>(EntityId, std::span<const TemplateArg>, QualType)> immediate_default_constant;
+  // A signature that is never mangled (a deduction guide's): a dependent alias whose expansion
+  // has no representation yet, such as a `decltype` of an expression, is still a structural
+  // operand, since substitution forms it again from the alias and its arguments (#1781).
+  bool unmangled_signature = false;
   std::function<std::optional<QualType>(const ast::DeclSema&, std::span<const TemplateArg>,
                                         const Bindings&, AliasSubstitution)> alias_type;
   std::function<std::optional<interp::GlobalVar>(EntityId)> variable_global;
   std::function<std::optional<QualType>(EntityId)> variable_specialization_type;
+  // A function template specialization's type `type` with its trailing return type read again
+  // with `args` (`Questions::replay_trailing_return`); none on a substitution failure.
+  std::function<std::optional<QualType>(const ast::DeclSema&, std::span<const TemplateArg>, QualType)> trailing_return;
   std::function<void(EntityId, QualType)> demand_variable;
   std::function<bool(QualType, u64)> array_extent_fits;
 

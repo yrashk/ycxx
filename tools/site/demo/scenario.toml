@@ -1,0 +1,125 @@
+# The home page's demo, recorded by tools/site/demo-record on every push to main (#1989): ycxx
+# resident in one tmux pane, vim in another, a shell in a third. Edit the steps as ycxx gains what
+# is worth showing; CI records the new version on the next push.
+#
+# Panes: `vim` (top left), `shell` (bottom left), `trace` (right: ycxx cxx --watch
+# --trace-engine=interactive). A step acts on one pane:
+#   keys  = ["7G", "Escape", "Enter"]   tmux key names, sent one by one
+#   type  = "text"                      typed character by character, like a person
+#   until = "text"                      wait (up to `timeout` seconds) until the pane shows it
+#   wait  = 1.5                         then pause this many seconds
+#   zoom  = true                        zoom the pane to the whole window first (false: unzoom)
+# A key written `Key*N` is sent N times (`BSpace*20` clears a prompt).
+# `note` is for whoever edits this file; it is not shown.
+
+width = 160
+height = 44
+title = "ycxx: edit in vim, rebuild while resident, inspect each function"
+files = ["shapes.cpp"]
+watch = "ycxx cxx --watch --trace-engine=interactive shapes.cpp -o shapes"
+
+[[step]]
+note = "The first build fills the trace browser."
+pane = "trace"
+until = "request(build 1) executed"
+timeout = 90
+wait = 2.5
+
+[[step]]
+note = "Run the program ycxx built."
+pane = "shell"
+type = "./shapes; echo \"exit $?\""
+keys = ["Enter"]
+wait = 2
+
+[[step]]
+note = "Break area(Circle): rename the member it reads."
+pane = "vim"
+keys = ["7G", "f.", "l"]
+wait = 0.8
+
+[[step]]
+pane = "vim"
+keys = ["c", "w"]
+type = "radius"
+wait = 0.5
+
+[[step]]
+pane = "vim"
+keys = ["Escape"]
+type = ":w"
+wait = 0.4
+
+[[step]]
+note = "Saving rebuilds at once; the error shows where it starts."
+pane = "vim"
+keys = ["Enter"]
+wait = 0.2
+
+[[step]]
+pane = "trace"
+until = "error"
+timeout = 30
+wait = 1.5
+
+[[step]]
+note = "Jump to the error in the trace, full width."
+pane = "trace"
+zoom = true
+keys = ["x"]
+wait = 4.5
+
+[[step]]
+pane = "trace"
+zoom = false
+wait = 0.5
+
+[[step]]
+note = "Undo and save: the rebuild runs only what the edit reached."
+pane = "vim"
+keys = ["u"]
+type = ":w"
+wait = 0.4
+
+[[step]]
+pane = "vim"
+keys = ["Enter"]
+wait = 3.5
+
+[[step]]
+note = "Follow area through its stages, full width: its L1 IR..."
+pane = "trace"
+zoom = true
+keys = ["/", "BSpace*30"]
+type = "functionir area"
+wait = 0.4
+
+[[step]]
+pane = "trace"
+keys = ["Enter", "G"]
+wait = 4.5
+
+[[step]]
+note = "...then lowered to L2."
+pane = "trace"
+keys = ["/", "BSpace*30"]
+type = "lower area"
+wait = 0.4
+
+[[step]]
+pane = "trace"
+keys = ["Enter", "G"]
+wait = 4.5
+
+[[step]]
+pane = "trace"
+zoom = false
+keys = ["/", "BSpace*30", "Enter"]
+wait = 1
+
+[[step]]
+note = "The same instructions in the object ycxx writes."
+pane = "shell"
+type = "ycxx cxx -c shapes.cpp -o shapes.o && objdump -d -C --no-show-raw-insn shapes.o | grep -A12 '<area(Circle)>'"
+keys = ["Enter"]
+wait = 5

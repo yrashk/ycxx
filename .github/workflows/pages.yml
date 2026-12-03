@@ -1,0 +1,105 @@
+name: pages
+
+# Publishes ycxx.org (#1989) to GitHub Pages: tools/site/build writes build/site/ from the
+# repository, the issues and PRs (gh api), and CI's pipeline traces (the site-pipeline-* artifacts
+# of the newest ci run on main). It deploys on pushes to main that change what the site is built
+# from, after each ci run on main (new traces), daily (issues change without commits) and by
+# hand. A pull request that changes those inputs builds the site without deploying it, from the
+# checkout alone, so a broken page shows before the merge. Repository settings: Pages source
+# "GitHub Actions", custom domain ycxx.org (site/CNAME).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'tools/site/**'
+      - 'tools/feature-map/**'
+      - 'README.md'
+      - 'docs/**'
+      - 'tests/draft/**'
+      - 'tests/features/ycxx.xfail'
+      - '.github/workflows/pages.yml'
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'tools/site/**'
+      - 'tools/feature-map/**'
+      - 'README.md'
+      - 'docs/**'
+      - 'tests/draft/**'
+      - 'tests/features/ycxx.xfail'
+      - '.github/workflows/pages.yml'
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  issues: read
+  pull-requests: read
+  actions: read
+
+concurrency:
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: uv and Python for tools/site/build
+        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        with:
+          python-version: '3.13'
+
+      # The playground image is built on main by ci (playground-base, playground-image); here its
+      # definition is only checked to parse, in seconds (#1990).
+      - name: Playground image definition (tools/site/playground/image/base check)
+        run: tools/site/playground/image/base check
+
+      # The issue graph's PR sizes, kept between builds: a merged PR's size does not change, and
+      # where GraphQL is unavailable the build asks REST for at most 200 missing ones a run.
+      - if: github.event_name != 'pull_request'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/site-data/pr-sizes.json
+          key: site-pr-sizes-${{ github.run_id }}
+          restore-keys: site-pr-sizes-
+
+      - name: Build the site (tools/site/build)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            tools/site/build
+          else
+            tools/site/build --fetch
+          fi
+
+      - if: github.event_name != 'pull_request'
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: build/site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

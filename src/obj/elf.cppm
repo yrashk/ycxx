@@ -1,4 +1,5 @@
-// ELF64 relocatable objects for x86-64, from the ELF gABI and the System V AMD64 psABI.
+// ELF64 relocatable objects for x86-64 and AArch64, from the ELF gABI, the System V AMD64 psABI
+// and ELF for the Arm 64-bit Architecture (aaelf64).
 export module ycxx.obj.elf;
 
 export import ycxx.obj;
@@ -6,14 +7,16 @@ import std;
 
 export namespace ycxx::obj::elf {
 
-// The standard code and data sections, symbols and explicit-addend relocations for x86-64.
+// The standard code and data sections, symbols and explicit-addend relocations for x86-64 or
+// AArch64, by the object's `arch`.
 // A COMDAT group has one read-only payload and a named weak object. A .data.rel.ro payload
 // also groups its generated RELA section for named-symbol ABS64 relocations.
 // Returns a diagnostic if the in-memory object uses a feature outside this subset.
 std::expected<std::vector<std::uint8_t>, std::string> write_object(const object& o);
 
-// Read the x86-64 ELF64 relocatable subset emitted by write_object and the GNU forms
-// used by libycxx's static linkage marker. Preserve types and sizes for defined functions
+// Read the x86-64 or AArch64 ELF64 relocatable subset emitted by write_object and the GNU forms
+// used by libycxx's static linkage marker and by GCC's freestanding objects. The machine sets
+// the object's `arch`. Preserve types and sizes for defined functions
 // and for objects in COMDAT payloads.
 // Retained sections and symbols keep file order. Preserve COMDAT signatures and member sections.
 // A supported GNU property note contributes its x86 FEATURE_1_AND mask to the object.
@@ -24,7 +27,7 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
 namespace ycxx::obj::elf {
 namespace {
 
-constexpr std::uint16_t et_rel = 1, em_x86_64 = 62, shn_loreserve = 0xff00;
+constexpr std::uint16_t et_rel = 1, em_x86_64 = 62, em_aarch64 = 183, shn_loreserve = 0xff00;
 constexpr std::uint16_t shn_abs = 0xfff1;
 constexpr std::uint16_t header_size = 64, section_header_size = 64;
 constexpr std::uint64_t symbol_size = 24, rela_size = 24;
@@ -75,6 +78,75 @@ constexpr std::array relocations{
     relocation_mapping{reloc_kind::x86_64_rex_gotpcrelx, 42, 4},  // R_X86_64_REX_GOTPCRELX
 };
 constexpr std::uint32_t r_x86_64_32 = 10;  // only needed in discarded DWARF sections
+
+// aaelf64 §5.7. `pageoff12` is one abstract kind: the instruction under it (ADD, or a load or
+// store of 1 to 16 bytes) selects the ELF type, and `branch26` is CALL26 under BL, JUMP26 under B.
+namespace aarch64_type {
+constexpr std::uint32_t abs64 = 257, abs32 = 258, prel64 = 260, prel32 = 261, adr_prel_pg_hi21 = 275,
+                        add_abs_lo12_nc = 277, ldst8_abs_lo12_nc = 278, jump26 = 282, call26 = 283,
+                        ldst16_abs_lo12_nc = 284, ldst32_abs_lo12_nc = 285, ldst64_abs_lo12_nc = 286,
+                        ldst128_abs_lo12_nc = 299, adr_got_page = 311, ld64_got_lo12_nc = 312;
+}  // namespace aarch64_type
+
+constexpr std::array aarch64_relocations{
+    relocation_mapping{reloc_kind::abs64, aarch64_type::abs64, 8},
+    relocation_mapping{reloc_kind::abs32, aarch64_type::abs32, 4},
+    relocation_mapping{reloc_kind::prel64, aarch64_type::prel64, 8},
+    relocation_mapping{reloc_kind::prel32, aarch64_type::prel32, 4},
+    relocation_mapping{reloc_kind::page21, aarch64_type::adr_prel_pg_hi21, 4},
+    relocation_mapping{reloc_kind::pageoff12, aarch64_type::add_abs_lo12_nc, 4},
+    relocation_mapping{reloc_kind::pageoff12, aarch64_type::ldst8_abs_lo12_nc, 4},
+    relocation_mapping{reloc_kind::pageoff12, aarch64_type::ldst16_abs_lo12_nc, 4},
+    relocation_mapping{reloc_kind::pageoff12, aarch64_type::ldst32_abs_lo12_nc, 4},
+    relocation_mapping{reloc_kind::pageoff12, aarch64_type::ldst64_abs_lo12_nc, 4},
+    relocation_mapping{reloc_kind::pageoff12, aarch64_type::ldst128_abs_lo12_nc, 4},
+    relocation_mapping{reloc_kind::branch26, aarch64_type::jump26, 4},
+    relocation_mapping{reloc_kind::branch26, aarch64_type::call26, 4},
+    relocation_mapping{reloc_kind::got_page21, aarch64_type::adr_got_page, 4},
+    relocation_mapping{reloc_kind::got_pageoff12, aarch64_type::ld64_got_lo12_nc, 4},
+};
+
+std::uint32_t word_at(std::span<const std::uint8_t> bytes, std::size_t at) {
+  return bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16 | std::uint32_t(bytes[at + 3]) << 24;
+}
+
+// The ELF type of an AArch64 relocation of `kind` on the instruction `insn` (Arm ARM C4.1: ADD
+// (immediate), B and BL, and the loads and stores with an unsigned scaled offset).
+std::optional<std::uint32_t> aarch64_instruction_type(reloc_kind kind, std::uint32_t insn) {
+  using namespace aarch64_type;
+  if (kind == reloc_kind::branch26) {
+    if ((insn & 0xfc000000) == 0x94000000) return call26;
+    if ((insn & 0xfc000000) == 0x14000000) return jump26;
+    return std::nullopt;
+  }
+  if (kind != reloc_kind::pageoff12) return std::nullopt;
+  if ((insn & 0x7f800000) == 0x11000000) return add_abs_lo12_nc;
+  if ((insn & 0x3b000000) != 0x39000000) return std::nullopt;
+  const std::uint32_t size = insn >> 30;
+  const bool simd = (insn >> 26) & 1, opc_high = (insn >> 23) & 1;
+  if (simd && opc_high && size == 0) return ldst128_abs_lo12_nc;  // a Q register
+  return std::array{ldst8_abs_lo12_nc, ldst16_abs_lo12_nc, ldst32_abs_lo12_nc, ldst64_abs_lo12_nc}[size];
+}
+
+struct machine {
+  std::uint16_t number;
+  std::span<const relocation_mapping> relocations;
+  std::uint32_t unwind_type;  // of .eh_frame
+  std::uint32_t debug_word;   // the 32-bit absolute type that discarded DWARF sections may use
+  std::string_view name;
+};
+
+constexpr machine x86_64_machine{em_x86_64, relocations, sht_x86_64_unwind, r_x86_64_32, "x86-64"};
+constexpr machine aarch64_machine{em_aarch64, aarch64_relocations, sht_progbits, aarch64_type::abs32, "AArch64"};
+
+const machine* machine_of(target t) {
+  switch (t) {
+    case target::x86_64_linux: return &x86_64_machine;
+    case target::aarch64_linux: return &aarch64_machine;
+    case target::aarch64_macos: return nullptr;
+  }
+  return nullptr;
+}
 
 constexpr std::array<std::uint8_t, 9> elf_ident{0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0};
 
@@ -209,8 +281,13 @@ std::optional<std::uint32_t> int_type_entry(std::span<const std::uint8_t> tables
 }
 
 // The first handler profile uses one ungrouped table and one frame section. The ordinary
-// code-only input subset has no LSDA and retains its existing relocation rules.
+// code-only input subset has no LSDA and retains its existing relocation rules. The CIEs differ
+// between the machines only in the return-address column, and the PC-relative words in their
+// relocation type.
 std::optional<std::string_view> handler_frame_error(const object& o) {
+  const bool aarch64 = o.arch == target::aarch64_linux;
+  const std::uint8_t return_address = aarch64 ? 30 : 16;
+  const auto pc_relative = aarch64 ? reloc_kind::prel32 : reloc_kind::x86_64_pc32;
   const auto tables = std::ranges::find_if(o.sections, &section::is_gcc_except_table);
   if (tables == o.sections.end()) return std::nullopt;
   const auto frames = std::ranges::find_if(o.sections, &section::is_eh_frame);
@@ -222,14 +299,14 @@ std::optional<std::string_view> handler_frame_error(const object& o) {
       !valid_unwind_section(8, frames->size()) || frames->align_log2 != 3)
     return "invalid ELF handler table or frame section";
 
-  constexpr std::uint8_t ordinary_cie[]{1, 'z', 'R', 0, 1, 0x78, 16, 1, 0x1b};
-  constexpr std::uint8_t handler_cie[]{1, 'z', 'P', 'L', 'R', 0, 1, 0x78, 16, 7, 0x9b};
+  const std::uint8_t ordinary_cie[]{1, 'z', 'R', 0, 1, 0x78, return_address, 1, 0x1b};
+  const std::uint8_t handler_cie[]{1, 'z', 'P', 'L', 'R', 0, 1, 0x78, return_address, 7, 0x9b};
   std::map<std::uint32_t, bool> cies;
   using Relocations = std::map<std::uint32_t, const reloc*>;
   Relocations frame_relocs, table_relocs;
   auto collect_relocs = [&](const section& sec, Relocations& relocs) {
     return std::ranges::all_of(sec.relocs, [&](const reloc& r) {
-      return r.kind == reloc_kind::x86_64_pc32 && r.addend == 0 && !r.minus && r.symbol < o.symbols.size() &&
+      return r.kind == pc_relative && r.addend == 0 && !r.minus && r.symbol < o.symbols.size() &&
              relocs.emplace(r.offset, &r).second;
     });
   };
@@ -324,11 +401,11 @@ std::string_view name_at(std::string_view table, std::uint32_t offset) {
   return tail.substr(0, tail.find('\0'));
 }
 
-void write_header(bytes& file, std::uint64_t shoff, std::uint16_t shnum, std::uint16_t shstrndx) {
+void write_header(bytes& file, std::uint16_t machine, std::uint64_t shoff, std::uint16_t shnum, std::uint16_t shstrndx) {
   bytes header(elf_ident.begin(), elf_ident.end());  // ELFCLASS64, ELFDATA2LSB, EV_CURRENT, ELFOSABI_NONE
   header.resize(16, 0);
   append(header, et_rel);
-  append(header, em_x86_64);
+  append(header, machine);
   append(header, std::uint32_t{1});            // e_version
   append(header, std::uint64_t{0});            // e_entry
   append(header, std::uint64_t{0});            // e_phoff
@@ -349,7 +426,8 @@ std::expected<bytes, std::string> write_object(const object& o) {
   auto fail = [&](std::string reason) {
     return std::unexpected(std::format("{}: {}", o.name.empty() ? "ELF object" : o.name, reason));
   };
-  if (o.arch != target::x86_64_linux) return fail("expected an x86-64 Linux object");
+  const machine* m = machine_of(o.arch);
+  if (!m) return fail("expected an x86-64 or AArch64 Linux object");
   if (o.elf_x86_feature_1_and) return fail("ELF GNU property notes are unsupported for relocatable output");
   if (auto error = handler_frame_error(o)) return fail(std::string(*error));
 
@@ -429,7 +507,8 @@ std::expected<bytes, std::string> write_object(const object& o) {
                            !valid_unwind_section(std::uint64_t{1} << s.align_log2, s.size())))
       return fail("invalid ELF .eh_frame flags, alignment or size");
     section_names.push_back(mapping->name);
-    add_section(mapping->name, {.type = mapping->type, .flags = mapping->flags | (grouped ? shf_group : 0), .size = s.size(),
+    const auto type = mapping->type == sht_x86_64_unwind ? m->unwind_type : mapping->type;
+    add_section(mapping->name, {.type = type, .flags = mapping->flags | (grouped ? shf_group : 0), .size = s.size(),
                                 .align = std::uint64_t{1} << s.align_log2, .entsize = init_array ? 8u : 0u}, s.bytes);
   }
 
@@ -497,11 +576,17 @@ std::expected<bytes, std::string> write_object(const object& o) {
     bytes rela;
     std::optional<std::uint32_t> previous_offset;
     for (const reloc& r : s.relocs) {
-      const auto mapping = std::ranges::find(relocations, r.kind, &relocation_mapping::kind);
-      if (mapping == relocations.end() || r.minus)
-        return fail(std::format("unsupported x86-64 relocation in section {}", section_names[i]));
+      const auto mapping = std::ranges::find(m->relocations, r.kind, &relocation_mapping::kind);
+      if (mapping == m->relocations.end() || r.minus)
+        return fail(std::format("unsupported {} relocation in section {}", m->name, section_names[i]));
       if (r.offset > s.size() || mapping->width > s.size() - r.offset)
         return fail(std::format("relocation outside section {}", section_names[i]));
+      auto type = mapping->type;
+      if (r.kind == reloc_kind::branch26 || (r.kind == reloc_kind::pageoff12 && o.arch == target::aarch64_linux)) {
+        const auto chosen = s.is_zerofill() ? std::nullopt : aarch64_instruction_type(r.kind, word_at(s.bytes, r.offset));
+        if (!chosen) return fail(std::format("AArch64 relocation on an unexpected instruction in section {}", section_names[i]));
+        type = *chosen;
+      }
       if (r.symbol >= symbol_indices.size()) return fail(std::format("invalid relocation symbol in section {}", section_names[i]));
       const auto& target = o.symbols[r.symbol];
       if (grouped && (r.kind != reloc_kind::abs64 || target.name_view().empty() || target.bind == binding::local))
@@ -511,7 +596,7 @@ std::expected<bytes, std::string> write_object(const object& o) {
       if (target.bind == binding::local && target.section && group_of[*target.section] != 0)
         return fail(std::format("relocation in section {} references a local ELF COMDAT symbol", section_names[i]));
       append(rela, std::uint64_t{r.offset});
-      append(rela, std::uint64_t{symbol_indices[r.symbol]} << 32 | mapping->type);
+      append(rela, std::uint64_t{symbol_indices[r.symbol]} << 32 | type);
       append(rela, static_cast<std::uint64_t>(r.addend));
     }
     add_section(std::format(".rela{}", section_names[i]),
@@ -531,7 +616,7 @@ std::expected<bytes, std::string> write_object(const object& o) {
   const auto shoff = (file.size() + 7) & ~std::uint64_t{7};
   file.resize(shoff);
   for (const section_header& header : sections) header.write(file);
-  write_header(file, shoff, static_cast<std::uint16_t>(sections.size()), static_cast<std::uint16_t>(sections.size() - 1));
+  write_header(file, m->number, shoff, static_cast<std::uint16_t>(sections.size()), static_cast<std::uint16_t>(sections.size() - 1));
   return file;
 }
 
@@ -546,8 +631,11 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
   if (file.size() > std::numeric_limits<std::ptrdiff_t>::max()) return fail("ELF file is too large");
   if (!std::ranges::equal(file.first(elf_ident.size()), elf_ident))
     return fail("expected a little-endian ELF64 object with the System V ABI");
-  if (load<std::uint16_t>(file, 16) != et_rel || load<std::uint16_t>(file, 18) != em_x86_64)
-    return fail("expected an x86-64 relocatable ELF object (ET_REL)");
+  const auto machine_number = load<std::uint16_t>(file, 18);
+  const target arch = machine_number == em_aarch64 ? target::aarch64_linux : target::x86_64_linux;
+  const machine* m = machine_of(arch);
+  if (load<std::uint16_t>(file, 16) != et_rel || machine_number != m->number)
+    return fail("expected an x86-64 or AArch64 relocatable ELF object (ET_REL)");
   if (load<std::uint32_t>(file, 20) != 1 || load<std::uint16_t>(file, 52) != header_size ||
       load<std::uint16_t>(file, 58) != section_header_size)
     return fail("invalid ELF version or header size");
@@ -634,7 +722,7 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
   };
 
   object o;
-  o.arch = target::x86_64_linux;
+  o.arch = arch;
   // Keep section-header identities until group flags and the relocation domain are validated.
   std::vector<std::uint32_t> group_owners(shnum);
   std::vector<bool> signature_symbols(symbol_count);
@@ -663,7 +751,7 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
     }
   }
   std::vector<std::optional<std::uint32_t>> sections(shnum);
-  std::vector<bool> debug_sections(shnum);
+  std::vector<bool> debug_sections(shnum), dropped_sections(shnum);
   std::optional<std::uint32_t> gnu_property_section;
   for (std::uint32_t i = 1; i < shnum; ++i) {
     const auto& h = headers[i];
@@ -682,12 +770,28 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
       return fail(std::format("ELF section {} has SHF_GROUP without a group", i));
     if (i == shstrndx || i == symtab_index || i == symtab.link || h.type == sht_rela || h.type == sht_group) continue;
     if (section_name == ".note.GNU-stack" && h.type == sht_progbits && h.flags == 0 &&
-        h.size == 0 && h.link == 0 && h.info == 0 && h.entsize == 0) continue;
-    if ((section_name.starts_with(".debug_") || section_name == ".comment") && plain_metadata(h)) {
-      debug_sections[i] = section_name.starts_with(".debug_");
+        h.size == 0 && h.link == 0 && h.info == 0 && h.entsize == 0) {
+      dropped_sections[i] = true;
       continue;
     }
-    const auto canonical_name = section_name == ".data.rel.ro.local" ? ".data.rel.ro" : section_name;
+    if ((section_name.starts_with(".debug_") || section_name == ".comment") && plain_metadata(h)) {
+      debug_sections[i] = section_name.starts_with(".debug_");
+      dropped_sections[i] = !debug_sections[i];
+      continue;
+    }
+    // GCC's spellings of the standard sections: relocated local data, and mergeable strings and
+    // constants, which are kept whole.
+    const bool mergeable = (section_name.starts_with(".rodata.str") || section_name.starts_with(".rodata.cst")) &&
+                           owner == 0 && h.type == sht_progbits && (h.flags & shf_merge) != 0;
+    // GCC's -O2 places main and initializers in `.text.startup`, and other code in `.text.hot`,
+    // `.text.unlikely` and `.text.exit`: ungrouped, they are ordinary code.
+    const bool text_part = section_name.starts_with(".text.") && owner == 0 && h.type == sht_progbits;
+    const auto canonical_name = section_name == ".data.rel.ro.local" ? std::string_view(".data.rel.ro")
+                              : section_name == ".data.rel.local" || section_name == ".data.rel" ? std::string_view(".data")
+                              : mergeable ? std::string_view(".rodata")
+                              : text_part ? std::string_view(".text")
+                                          : section_name;
+    const auto flags = mergeable ? h.flags & ~(shf_merge | shf_strings) : h.flags;
     const auto mapping = std::ranges::find_if(standard_sections, [&](const section_mapping& candidate) {
       return canonical_name == candidate.name ||
              (owner != 0 && candidate.type != sht_init_array && candidate.type != sht_x86_64_unwind &&
@@ -696,9 +800,10 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
     });
     // Accept the ABI section type and the same ungrouped section spelled SHT_PROGBITS.
     const bool unwind = mapping != standard_sections.end() && mapping->type == sht_x86_64_unwind;
-    if (mapping == standard_sections.end() || (h.type != mapping->type && !(unwind && h.type == sht_progbits)) ||
-        (h.flags & ~shf_group) != mapping->flags ||
-        h.link != 0 || h.info != 0 || (h.entsize != 0 && !(h.type == sht_init_array && h.entsize == 8)))
+    const auto type = unwind ? m->unwind_type : mapping == standard_sections.end() ? 0 : mapping->type;
+    if (mapping == standard_sections.end() || (h.type != type && !(unwind && h.type == sht_progbits)) ||
+        (flags & ~shf_group) != mapping->flags || h.link != 0 || h.info != 0 ||
+        (h.entsize != 0 && !(h.type == sht_init_array && h.entsize == 8) && !mergeable))
       return fail(std::format("unsupported ELF section '{}'", section_name));
     if (h.type == sht_init_array && (h.align != 8 || h.size % 8 != 0))
       return fail("invalid ELF .init_array alignment or size");
@@ -756,6 +861,9 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
         symbols[i].debug = true;
         continue;
       }
+      // GCC's AArch64 objects name every section, the dropped stack marker and comments too. A
+      // relocation against one finds no retained symbol and is refused below.
+      if (index < shnum && dropped_sections[index]) continue;
     }
     if (gnu_property_section == index) return fail("ELF GNU property notes cannot define symbols");
     if (index == 0) {
@@ -777,6 +885,7 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
   }
 
   const bool has_handler_tables = std::ranges::any_of(o.sections, &section::is_gcc_except_table);
+  const auto frame_kind = arch == target::x86_64_linux ? reloc_kind::x86_64_pc32 : reloc_kind::prel32;
   std::vector<bool> has_relocations(shnum);
   for (std::uint32_t i = 1; i < shnum; ++i) {
     const auto& h = headers[i];
@@ -802,27 +911,31 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
       const auto site = load<std::uint64_t>(record, 0);
       const auto type = load<std::uint32_t>(record, 8);
       const auto symbol = load<std::uint32_t>(record, 12);
-      const auto mapping = std::ranges::find(relocations, type, &relocation_mapping::type);
-      if (mapping == relocations.end() && !(debug && type == r_x86_64_32))
-        return fail(std::format("unsupported x86-64 relocation type {}", type));
+      const auto mapping = std::ranges::find(m->relocations, type, &relocation_mapping::type);
+      if (mapping == m->relocations.end() && !(debug && type == m->debug_word))
+        return fail(std::format("unsupported {} relocation type {}", m->name, type));
       if (symbol >= symbol_count || (!symbols[symbol].retained && !(debug && symbols[symbol].debug)))
         return fail("invalid ELF relocation symbol");
       if (symbols[symbol].local_group != 0 && symbols[symbol].local_group != group_owners[i])
         return fail(std::format("ELF relocation section {} references a local symbol in a different group", i));
       if (site > std::numeric_limits<std::uint32_t>::max()) return fail("ELF relocation offset exceeds 32 bits");
-      const auto width = mapping == relocations.end() ? 4u : mapping->width;
+      const auto width = mapping == m->relocations.end() ? 4u : mapping->width;
       if (site > target_header.size || width > target_header.size - site)
         return fail("ELF relocation lies outside its section");
       if (site == previous_offset) return fail("composed ELF relocations are unsupported");
       previous_offset = site;
       if (debug) continue;
       auto& relocated = o.sections[*sections[h.info]];
+      if (mapping->kind == reloc_kind::branch26 || (arch == target::aarch64_linux && mapping->kind == reloc_kind::pageoff12)) {
+        if (relocated.is_zerofill() || aarch64_instruction_type(mapping->kind, word_at(relocated.bytes, site)) != type)
+          return fail(std::format("AArch64 relocation type {} on an instruction of another kind", type));
+      }
       const auto anchor = *symbols[symbol].retained;
       const auto addend = std::bit_cast<std::int64_t>(load<std::uint64_t>(record, 16));
       if (relocated.is_eh_frame() && !has_handler_tables) {
         const auto& s = o.symbols[anchor];
-        if (mapping->kind != reloc_kind::x86_64_pc32 || site % 4 != 0 || s.bind != binding::local || !s.section)
-          return fail("ELF .eh_frame requires aligned PC32 relocations to local code");
+        if (mapping->kind != frame_kind || site % 4 != 0 || s.bind != binding::local || !s.section)
+          return fail("ELF .eh_frame requires aligned PC-relative 32-bit relocations to local code");
         const auto& code = o.sections[*s.section];
         const auto delta = static_cast<std::uint64_t>(addend);
         // Bound S + A in its original code section without unsigned wrap.

@@ -83,6 +83,7 @@ enum class Diag : std::uint32_t {
   unexpected_token [[=message{Severity::error, "unexpected '{0:k}'"}]],
   unexpected_identifier [[=message{Severity::error, "unexpected identifier '{0:n}'"}]],
   not_supported [[=message{Severity::error, "'{0:k}' is not supported yet"}]],
+  not_supported_name [[=message{Severity::error, "'{0:n}' is not supported yet"}]],
   extended_float_not_supported [[=message{Severity::error, "extended floating-point types are not supported yet"}]],
   float_literal_out_of_range [[=message{Severity::warning, "floating-point literal is out of the range of its type; it is infinity"}]],
   float_literal_underflow_gcc [[=message{Severity::warning, "floating constant truncated to zero", lex::Warning::overflow}]],
@@ -281,6 +282,7 @@ enum class Diag : std::uint32_t {
   throw_class_unsupported [[=message{Severity::error, "constructing a class exception object of type '{0:t}' is not supported yet"}]],
   incomplete_type [[=message{Severity::error, "'{0:t}' is an incomplete type"}]],
   no_member [[=message{Severity::error, "no member named '{0:n}' in '{1:t}'"}]],
+  no_conversion_member [[=message{Severity::error, "no conversion function to '{0:t}' in '{1:t}'"}]],
   // [class.derived], [class.mi]
   base_not_class [[=message{Severity::error, "a base must be a class; '{0:t}' is not one"}]],
   base_substitution [[=message{Severity::error, "substitution could not form the base type '{0:t}'"}]],
@@ -291,6 +293,7 @@ enum class Diag : std::uint32_t {
   ambiguous_base [[=message{Severity::error, "'{0:t}' is an ambiguous base of '{1:t}'"}]],
   inaccessible_base [[=message{Severity::error, "'{0:t}' is an inaccessible base of '{1:t}'"}]],
   ambiguous_member [[=message{Severity::error, "member '{0:n}' found in more than one base of '{1:t}'"}]],
+  ambiguous_conversion_member [[=message{Severity::error, "conversion function to '{0:t}' found in more than one base of '{1:t}'"}]],
   // [class.access]
   private_member [[=message{Severity::error, "'{0:n}' is a private member of '{1:t}'"}]],
   protected_member [[=message{Severity::error, "'{0:n}' is a protected member of '{1:t}'"}]],
@@ -302,6 +305,7 @@ enum class Diag : std::uint32_t {
   braces_for_scalar [[=message{Severity::error, "too many braces around the initializer of '{0:t}'"}]],
   bad_designator [[=message{Severity::error, "designator '{0:n}' does not name a later member of '{1:t}'"}]],
   not_a_type [[=message{Severity::error, "'{0:n}' does not name a class"}]],
+  using_enum_dependent [[=message{Severity::error, "a using-enum-declarator cannot name dependent type '{0:t}'"}]],
   const_member_assign [[=message{Severity::error, "'{0:t}' has a const member, so its copy assignment is deleted"}]],
   unsupported_copy_assignment [[=message{Severity::error, "defaulted copy assignment of '{0:t}' is unsupported for this operation"}]],
   defaulted_copy_assignment_declaration [[=message{Severity::error, "a defaulted assignment operator of this class takes a reference to it and returns an lvalue reference to it"}]],
@@ -393,6 +397,8 @@ enum class Diag : std::uint32_t {
   copy_list_explicit_constructor [[=message{Severity::error, "copy-list-initialization of '{0:t}' selects an explicit constructor"}]],
   constructor_namespace [[=message{Severity::error, "constructor definition is outside a namespace enclosing its class"}]],
   member_class_namespace [[=message{Severity::error, "definition of class '{0:n}' is outside a namespace enclosing its class"}]],
+  // [temp.expl.spec]/2, [dcl.meaning.general]/2.3: a qualified explicit specialization.
+  specialization_namespace [[=message{Severity::error, "explicit specialization of '{0:n}' is outside a namespace enclosing it"}]],
   no_member_declared [[=message{Severity::error, "'{1:t}' declares no member '{0:n}' with this type"}]],
   cv_on_non_member [[=message{Severity::error, "only a non-static member function can have a cv-qualifier"}]],
   // [dcl.fct]/6
@@ -462,6 +468,7 @@ enum class Diag : std::uint32_t {
   builtin_overflow_unsigned_operand [[=message{Severity::error, "checked unsigned integer builtin requires a standard unsigned integer operand up to 64 bits, got '{0:t}'"}]],
   builtin_overflow_unsigned_result [[=message{Severity::error, "checked integer builtin requires a pointer to a writable standard unsigned integer up to 64 bits, got '{0:t}'"}]],
   builtin_ctzg_operand [[=message{Severity::error, "the supported form of '__builtin_ctzg' requires an 'unsigned int' operand but got '{0:t}'"}]],
+  builtin_fp_classify_operand [[=message{Severity::error, "floating-point classification requires an operand of floating-point type but got '{0:t}'"}]],
   builtin_allocation_not_replaceable [[=message{Severity::error, "call to '{0:n}' does not select a replaceable global allocation function"}]],
   builtin_ctzg_fallback [[=message{Severity::error, "'__builtin_ctzg' with a fallback argument is not supported yet"}]],
   builtin_atomic_target [[=message{Severity::error, "GNU atomics are not supported on this target"}]],
@@ -485,6 +492,7 @@ enum class Diag : std::uint32_t {
   class_alignment_not_constant [[=message{Severity::error, "a class alignment requires an integral constant expression or a type"}]],
   class_alignment_invalid [[=message{Severity::error, "a class alignment must be zero or a positive power of two"}]],
   class_alignment_unsupported [[=message{Severity::error, "class alignment greater than 16 bytes is not supported yet"}]],
+  gnu_alignment_invalid [[=message{Severity::error, "the requested alignment must be a positive power of two"}]],
   class_alignment_weak [[=message{Severity::error, "the requested alignment is weaker than the class's natural alignment"}]],
   class_alignment_mismatch [[=message{Severity::error, "the class is redeclared with a different alignment requirement"}]],
   class_alignment_missing [[=message{Severity::error, "the class definition must specify alignment when a declaration specifies it"}]],

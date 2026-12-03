@@ -1,0 +1,1 @@
+ycxxc_unit_test(proposals proposals_test.cpp ycxxc_proposals)

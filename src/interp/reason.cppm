@@ -31,6 +31,7 @@ enum class Reason : std::uint8_t {
   // Objects ([basic.life], [basic.indet], [basic.lval], [dcl.type.cv]).
   read_indeterminate [[=says{"read of an object with an indeterminate value"}]],
   read_erroneous [[=says{"read of an object with an erroneous value"}]],
+  bit_cast_indeterminate [[=says{"'__builtin_bit_cast' gives an indeterminate bit to an object of type other than 'unsigned char' or 'std::byte'"}]],
   outside_lifetime [[=says{"access to an object outside its lifetime"}]],
   storage_ended [[=says{"access to an object whose storage has ended"}]],
   null_access [[=says{"access through a null pointer"}]],
@@ -75,7 +76,6 @@ enum class Reason : std::uint8_t {
   virtual_dispatch_phase [[=says{"a virtual call during construction or destruction is not supported yet"}]],
   float_overflow [[=says{"floating-point arithmetic overflows"}]],
   nansl_unsupported [[=says{"evaluating __builtin_nansl is not supported yet"}]],
-  nansl_x87_unsupported [[=says{"evaluating __builtin_nansl for x87 long double is not supported yet"}]],
 };
 
 consteval auto reason_enumerators() { return std::define_static_array(std::meta::enumerators_of(^^Reason)); }

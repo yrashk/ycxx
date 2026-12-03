@@ -121,6 +121,8 @@ def changed_files(repo, base):
 AREA_TESTS = (
     ('src/pp/', ('own/pp/', 'own/headers/', 'own/smoke/')),
     ('src/lex/', ('own/pp/', 'own/cooked-literals/', 'own/unicode-strings/', 'own/smoke/')),
+    ('src/proposals/', ('own/p2688/', 'own/smoke/')),
+    ('resources/common/include/ycxx/proposals/', ('own/p2688/',)),
     ('src/items/', ('own/smoke/', 'own/decls/', 'own/syntax/', 'own/classes/')),
     ('src/interp/', ('own/consteval/', 'own/smoke/')),
     ('src/ir/', ('own/slice/', 'own/smoke/', 'own/abi/', 'own/layout/', 'own/runtime/')),
@@ -141,6 +143,7 @@ AREA_TESTS = (
     ('src/engine/', ('own/smoke/',)),
     ('src/ast/', ('own/smoke/', 'own/slice/')),
     ('src/hash/', ('own/smoke/',)),
+    ('src/fp/', ('own/floating/', 'own/targets/', 'own/smoke/')),
     ('src/cm/', ('own/smoke/',)),
     ('src/memory/', ('own/smoke/',)),
     ('src/execution/', ('own/smoke/',)),
@@ -149,9 +152,11 @@ AREA_TESTS = (
 AREA_CTEST_LABELS = (
     ('src/pp/', ('area:pp',)),
     ('src/lex/', ('area:lex',)),
+    ('src/proposals/', ('area:proposals',)),
     ('src/ast/', ('area:ast',)),
     ('src/engine/', ('area:engine',)),
     ('src/hash/', ('area:hash',)),
+    ('src/fp/', ('area:fp', 'area:lex', 'area:interp')),
     ('src/cm/', ('area:cm',)),
     ('src/ir/', ('area:ir', 'area:codegen')),
     ('src/items/', ('area:items',)),

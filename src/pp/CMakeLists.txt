@@ -8,6 +8,9 @@ string(TOLOWER "${YCXXC_HOST_PROCESSOR}" YCXXC_HOST_PROCESSOR)
 set(YCXXC_NATIVE_TARGET "nullptr")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND YCXXC_HOST_PROCESSOR MATCHES "^(x86_64|amd64)$")
   set(YCXXC_NATIVE_TARGET "&ast::x86_64_linux")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND YCXXC_HOST_PROCESSOR MATCHES "^(aarch64|arm64)$")
+  # A build on arm64 Linux defaults to it (#1991).
+  set(YCXXC_NATIVE_TARGET "&ast::aarch64_linux")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND YCXXC_HOST_PROCESSOR MATCHES "^(arm64|aarch64)$")
   set(YCXXC_NATIVE_TARGET "&ast::aarch64_darwin")
 endif()
@@ -46,4 +49,4 @@ target_sources(ycxxc_pp PUBLIC FILE_SET CXX_MODULES
   BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}
   FILES pp.cppm spell.cppm files.cppm region.cppm unit.cppm tu.cppm predefined.cppm cond.cppm
     ${YCXXC_PP_SYSTEM_OS} ${CMAKE_CURRENT_BINARY_DIR}/system.cppm)
-target_link_libraries(ycxxc_pp PUBLIC ycxxc_lex ycxxc_ast ${CMAKE_DL_LIBS})
+target_link_libraries(ycxxc_pp PUBLIC ycxxc_lex ycxxc_proposals ycxxc_ast ${CMAKE_DL_LIBS})

@@ -152,6 +152,14 @@ static_assert(alignof(Payload) == 16);
 struct Payload { char value; };
 struct alignas(16) Payload;
 static_assert(alignof(Payload) == 1);
+#elif defined(TEMPLATE_DEPENDENT)
+template <class T> struct alignas(T) Holder { char value; };
+using Payload = Holder<long long>;
+static_assert(alignof(Payload) == 8 && sizeof(Payload) == 8);
+#elif defined(TEMPLATE_WEAK)
+template <class T> struct alignas(T) Holder { long long value; };
+using Payload = Holder<char>;
+static_assert(alignof(Payload) == 8);
 #else
 struct alignas(16) alignas(8) alignas(0) Payload { char value; };
 #ifdef GCC_MODE
@@ -166,7 +174,7 @@ CLASS_HEAD_ALIGNMENT_CASES = {
     'OPAQUE': ('spec', 'gcc'), 'OPAQUE_ZERO': ('spec', 'gcc'), 'MISSING': ('gcc',), 'REPLACE': ('gcc',),
     'FORWARD_CHAIN': ('gcc',), 'ZERO_FIRST': ('gcc', 'clang'),
     'ZERO_ON_DEFINITION': ('spec', 'gcc'), 'ZERO_LATER': ('gcc', 'clang'),
-    'LATE_STRONGER': ('gcc',),
+    'LATE_STRONGER': ('gcc',), 'TEMPLATE_DEPENDENT': ('spec', 'gcc', 'clang'), 'TEMPLATE_WEAK': ('gcc',),
 }
 FUNCTION_LANGUAGE_LINKAGE = '''\
 extern "C" typedef int CFunction(int);
@@ -604,6 +612,8 @@ template<class Q> using Result = typename Q::Alias<int>;
 static_assert(__is_same(Result<Owner>, int));
 #endif
 ''')
+    (world.scope / 'dependent-template-qualifier.cpp').write_text(
+        'template<class T> using R = typename T::M<int>::type;\n')
     (world.scope / 'alias-identity.cpp').write_text('''\
 template<template<class...> class> struct Identity {};
 template<class T> struct Original {};
@@ -639,6 +649,21 @@ static_assert(!__is_same(Identity<Original>, Selected<Owner>));
 ''')
     (world.scope / 'memchr.cpp').write_text('static_assert(__builtin_memchr("abc", \'a\', 10) != nullptr);\n')
     (world.scope / 'memcmp.cpp').write_text('static_assert(__builtin_memcmp("abc", "bbc", 10) < 0);\n')
+    memcmp_fixtures = Path(__file__).with_name('builtin_memcmp')
+    row_cases = {
+        'row-dereference.cpp': {'gcc'},
+        'row-direct-control.cpp': set(MODES),
+        'authored-row-stored.cpp': {'gcc'},
+        'direct-row-identical.cpp': {'gcc'},
+        'direct-row-stored.cpp': set(),
+        'rebound-direct-cast.cpp': {'gcc'},
+        'rebound-identical.cpp': {'gcc'},
+        'row-memcmp-1.cpp': {'gcc'},
+        'row-memcmp-2.cpp': {'gcc'},
+        'row-memcmp-3.cpp': set(),
+    }
+    for case in row_cases:
+        shutil.copyfile(memcmp_fixtures / case, world.scope / case)
     (world.scope / 'memcmp-identity.cpp').write_text('''\
 #if defined(NULL_ZERO)
 static_assert(__builtin_memcmp(nullptr, nullptr, 0) == 0);
@@ -761,6 +786,30 @@ static_assert(sizeof(one) == 8);
 static_assert(__builtin_memcmp(&one, &two, sizeof one) > 0);
 static_assert(__builtin_memchr(&one, 0x3f, sizeof one) != nullptr);
 #endif
+#endif
+''')
+    (world.scope / 'bit-cast-x87.cpp').write_text('''\
+struct Raw { unsigned long long lo; unsigned short hi; unsigned char pad[6]; };
+struct Bytes { unsigned char b[16]; };
+struct Words { unsigned long long lo, hi; };
+#if defined(RESULT_PADDING)
+constexpr Raw raw = __builtin_bit_cast(Raw, 1.0L);
+static_assert(raw.pad[0] == 0 && __builtin_bit_cast(Bytes, -2.5L).b[15] == 0);
+#elif defined(WORDS)
+static_assert(__builtin_bit_cast(Words, 1.0L).hi == 0x3fff);
+#elif defined(SOURCE_PADDING)
+constexpr long double three() {
+  Bytes b;
+  for (int i = 0; i < 10; ++i) b.b[i] = 0;
+  b.b[7] = 0xc0;
+  b.b[9] = 0x40;
+  return __builtin_bit_cast(long double, b);
+}
+static_assert(three() == 3.0L);
+#else
+constexpr unsigned short exponent(long double x) { return __builtin_bit_cast(Raw, x).hi; }
+static_assert(exponent(1.0L) == 0x3fff && exponent(-2.5L) == 0xc000);
+static_assert(__builtin_bit_cast(long double, Bytes{{0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f}}) == 1.0L);
 #endif
 ''')
     (world.scope / 'memory-union-object.cpp').write_text('''\
@@ -951,8 +1000,34 @@ static_assert(__builtin_memcmp(past, past, 5) == 0);
 #endif
 ''')
     (world.scope / 'nan.cpp').write_text('constexpr float value = __builtin_nanf("") + 1.0f;\n')
+    # The same rules for long double held in software: x87 on x86-64 Linux, binary128 on
+    # aarch64 Linux (#1997).
+    (world.scope / 'nan-long-double.cpp').write_text('constexpr long double value = __builtin_nanl("") + 1.0L;\n')
+    (world.scope / 'overflow-long-double.cpp').write_text('constexpr long double value = __LDBL_MAX__ * 2.0L;\n')
+    # GCC 14 for aarch64-linux-gnu folds to the first NaN operand, quieted, before a signaling one.
+    (world.scope / 'nan-payload-binary128.cpp').write_text('''\
+struct Words { unsigned long long lo, hi; };
+constexpr long double signaling = __builtin_bit_cast(long double, Words{0x77, 0x7fff000000000000});
+constexpr long double value = (1.0L + __builtin_nanl("0x5")) + signaling;
+static_assert(__builtin_bit_cast(Words, value).lo == 5 && __builtin_bit_cast(Words, value).hi == 0x7fff800000000000);
+static_assert(__builtin_bit_cast(Words, signaling + 1.0L).lo == 0x77);
+''')
+    # A NaN quieted from __builtin_nansl("") keeps its encoding's payload bit in every mode, as at
+    # run time; GCC folds it to the default NaN (docs/compatibility.toml, constexpr-nans-payload).
+    (world.scope / 'nans-quieted.cpp').write_text('''\
+struct Words { unsigned long long lo, hi; };
+static_assert(__builtin_bit_cast(unsigned long long, (double)__builtin_nansl("")) == 0x7ffc000000000000);
+#ifdef ARITHMETIC
+constexpr Words sum = __builtin_bit_cast(Words, __builtin_nansl("") + 1.0L);
+#ifdef X87
+static_assert(sum.lo == 0xe000000000000000 && (sum.hi & 0xffff) == 0x7fff);
+#else
+static_assert(sum.lo == 0 && sum.hi == 0x7fffc00000000000);
+#endif
+#endif
+''')
     ctz_fixtures = Path(__file__).with_name('builtin_ctz')
-    ctz_cases = ('zero-literal.cpp', 'zero-parameter.cpp')
+    ctz_cases = ('zero-literal.cpp', 'zero-parameter.cpp', 'zero-ctzll.cpp')
     for case in ctz_cases:
         shutil.copyfile(ctz_fixtures / case, world.scope / case)
     clzll_fixtures = Path(__file__).with_name('builtin_clzll')
@@ -1281,8 +1356,10 @@ int use() { return transform(7); }
         for case in ('GLOBAL_POINTER', 'GLOBAL_REFERENCE', 'LOCAL_POINTER', 'LOCAL_REFERENCE'):
             invoke(*flags, f'-D{case}', '-fsyntax-only', 'immediate-escape.cpp', status=mode != 'spec')
         invoke(*flags, '-DEXPLICIT_TEMPLATE', '-fsyntax-only', 'dependent-template.cpp')
-        invoke(*flags, '-fsyntax-only', 'dependent-template.cpp', status=mode != 'gcc')
+        invoke(*flags, '-fsyntax-only', 'dependent-template.cpp', status=mode == 'clang')
         invoke(*flags, '-DTEMPLATE_ARGUMENT', '-fsyntax-only', 'dependent-template.cpp', status=1)
+        if mode != 'gcc':
+            invoke(*flags, '-fsyntax-only', 'dependent-template-qualifier.cpp', status=1)
         invoke(*flags, '-fsyntax-only', 'alias-identity.cpp')
         invoke(*flags, '-fsyntax-only', 'memchr.cpp', status=mode == 'gcc')
         invoke(*flags, '-fsyntax-only', 'memcmp.cpp', status=mode != 'clang')
@@ -1296,6 +1373,10 @@ int use() { return transform(7); }
             else:
                 diagnostic = invoke(target, *flags, '-fsyntax-only', clzll_zero, status=1)[2]
                 assert b'counting leading zeros with a zero operand' in diagnostic, diagnostic
+            for case, accepted in row_cases.items():
+                diagnostic = invoke(target, *flags, '-fsyntax-only', case, status=mode not in accepted)[2]
+                if mode == 'gcc' and case in ('direct-row-stored.cpp', 'row-memcmp-3.cpp'):
+                    assert b'pointer past the end of an object' in diagnostic, diagnostic
             invoke(target, *flags, '-DNULL_ZERO', '-fsyntax-only', 'memcmp-identity.cpp')
             for case in ('', 'NULL_RANGE', 'INT_RANGE', 'PAST_END', 'LOCAL'):
                 case_flags = ['-D' + case] if case else []
@@ -1313,6 +1394,12 @@ int use() { return transform(7); }
             long_double = ['-DX87'] if target == LINUX else []
             invoke(target, *flags, *long_double, '-DCONTROL', '-fsyntax-only', 'memory-long-double.cpp')
             invoke(target, *flags, *long_double, '-fsyntax-only', 'memory-long-double.cpp', status=mode != 'gcc')
+            if target == LINUX:
+                # #1911: the padding of an x87 long double in __builtin_bit_cast.
+                invoke(target, *flags, '-fsyntax-only', 'bit-cast-x87.cpp')
+                for case in ('RESULT_PADDING', 'WORDS'):
+                    invoke(target, *flags, '-D' + case, '-fsyntax-only', 'bit-cast-x87.cpp', status=mode != 'gcc')
+                invoke(target, *flags, '-DSOURCE_PADDING', '-fsyntax-only', 'bit-cast-x87.cpp', status=mode == 'gcc')
             invoke(target, *flags, '-fsyntax-only', 'memory-union-object.cpp')
             invoke(target, *flags, '-DBYTES', '-fsyntax-only', 'memory-union-object.cpp', status=mode != 'gcc')
             for case in ('LOCAL', 'INACTIVE'):
@@ -1356,6 +1443,14 @@ int use() { return transform(7); }
         if mode == 'clang':
             invoke(*flags, '-DREAD_PREVIOUS', '-fsyntax-only', 'void-cast.cpp')
         invoke(*flags, '-fsyntax-only', 'overflow.cpp', status=mode == 'gcc')
+        for target in (LINUX, '--target=aarch64-unknown-linux-gnu'):
+            invoke(target, *flags, '-fsyntax-only', 'nan-long-double.cpp', status=mode != 'gcc')
+            invoke(target, *flags, '-fsyntax-only', 'overflow-long-double.cpp', status=mode == 'gcc')
+        invoke('--target=aarch64-unknown-linux-gnu', *flags, '-fsyntax-only', 'nan-payload-binary128.cpp',
+               status=mode != 'gcc')
+        for target, x87 in ((LINUX, ['-DX87']), ('--target=aarch64-unknown-linux-gnu', [])):
+            invoke(target, *flags, *x87, '-fsyntax-only', 'nans-quieted.cpp')
+            invoke(target, *flags, *x87, '-DARITHMETIC', '-fsyntax-only', 'nans-quieted.cpp', status=mode != 'gcc')
         diagnostic = invoke(*flags, '-Wno-all', '-fsyntax-only', 'warning.cpp')[2]
         assert (b'warning:' in diagnostic) == (mode == 'gcc'), diagnostic
         invoke(*flags, '-fsyntax-only', 'macro.cpp', status=mode == 'clang')
@@ -2207,6 +2302,41 @@ int main() { return plus(C{}).value + linear<5>().value - 14; }
             subprocess.run([gxx, 'dependent-operator-native.o', 'dependent-operator-consumer.o', '-o', 'dependent-operator-link'],
                            cwd=scope, check=True, capture_output=True, timeout=40)
             subprocess.run([scope / 'dependent-operator-link'], cwd=scope, check=True, timeout=20)
+
+
+def trailing_decltype_symbols(world, gxx):
+    # #1884: a function template's trailing `decltype` of a dependent call, member access or
+    # operator. Clang and GCC write the same symbols; every mode follows them, cold and resident.
+    scope = world.scope
+    (scope / 'trailing-decltype.cpp').write_text('''\
+long h(const char* s);
+template <class A> auto by_name(A a) -> decltype(h(a)) { return h(a); }
+namespace n { struct E { int v; }; inline long mk(E e) { return e.v; } }
+template <class T> auto by_adl(T e) -> decltype(mk(e)) { return mk(e); }
+struct S { short x; short m() const; };
+template <class T> auto field(const T& t) -> decltype(t.x) { return t.x; }
+template <class T> auto method(const T& t) -> decltype(t.m()) { return t.m(); }
+template <class T> auto deref(T p) -> decltype(*p) { return *p; }
+long use(S s, int* p) { return by_name("ab") + by_adl(n::E{5}) + field(s) + method(s) + deref(p); }
+''')
+    expected = (
+        '_Z7by_nameIPKcEDTcl1hfp_EET_',
+        '_Z6by_adlIN1n1EEEDTcl2mkfp_EET_',
+        '_Z5fieldI1SEDtdtfp_1xERKT_',
+        '_Z6methodI1SEDTcldtfp_1mEERKT_',
+        '_Z5derefIPiEDTdefp_ET_',
+    )
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            command = [target, '-fcompat=' + mode, '-c', 'trailing-decltype.cpp', '-o', 'trailing-decltype.o']
+            for env in (world.cold, world.daemon):
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                prefix = '_' if target == DARWIN else ''
+                symbols = (scope / 'trailing-decltype.o').read_bytes().split(b'\0')
+                for symbol in expected:
+                    assert (prefix + symbol).encode() in symbols, (mode, target, symbol,
+                                                                   [x for x in symbols if b'DT' in x or b'Dt' in x])
 
 
 def bound_pack_index_symbols(world, gxx):
@@ -4653,7 +4783,7 @@ int missing_open = __has_builtin 0;
                               for env in (world.cold, world.daemon))
                 assert cold == warm == (0, b'', b''), (mode, target, unit, alias, cold, warm)
             expected_atomic = 1
-            expected_fabsl = 0 if target == LINUX else 1
+            expected_fabsl = 1  # x87 long double has native values on Linux (#645)
             for flag in ('-fsyntax-only', '-E'):
                 command = [*options, f'-DEXPECTED_ATOMIC={expected_atomic}',
                            f'-DEXPECTED_FABSL={expected_fabsl}', flag, 'has-builtin-target.cpp']
@@ -4887,6 +5017,7 @@ def general_template_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
+    trailing_decltype_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)
     concrete_transform_signatures(world)
@@ -4920,6 +5051,7 @@ def general_mode_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
+    trailing_decltype_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)
     concrete_transform_signatures(world)

@@ -246,6 +246,37 @@ func @1 {
     std::string t = a64::print(*n);
     check(t.find("LDRui") < t.find("STRui"), "the load stays before the store:\n" + t);
   }
+
+  // A memory barrier prevents folding a preceding load into the return. Both barriers
+  // survive as separate L2 state changes and emit no instructions.
+  auto with_barriers = selected(R"(
+func @1 {
+^0(%s0: !state, %p: T7):
+  %v: T1 = load %s0, %p [T1, /]
+  %s1: !state = compiler_memory_barrier %s0
+  %s2: !state = compiler_memory_barrier %s1
+  ret %s2, %v
+}
+)");
+  auto without_barriers = selected(R"(
+func @1 {
+^0(%s0: !state, %p: T7):
+  %v: T1 = load %s0, %p [T1, /]
+  ret %s0, %v
+}
+)");
+  check(with_barriers && without_barriers, "both memory barrier controls select");
+  if (with_barriers && without_barriers) {
+    const auto& with = with_barriers->blocks.front().insts;
+    const auto& without = without_barriers->blocks.front().insts;
+    const auto load_with = std::ranges::find(with, a64::Form::LDRui, &a64::MInst::form);
+    const auto load_without = std::ranges::find(without, a64::Form::LDRui, &a64::MInst::form);
+    check(load_with != with.end() && load_with->origin == 0, "the load stays before the memory barriers");
+    check(load_without != without.end() && load_without->origin == 1, "the control load folds into the return");
+    check(!with.empty() && with.back().origin == 3, "both barriers survive in L2 before the return");
+    check(std::ranges::none_of(with, [](const a64::MInst& i) { return i.origin == 1 || i.origin == 2; }),
+          "the memory barriers emit no instruction");
+  }
 }
 
 // GNU atomics on 4- and 8-byte words: each order picks plain, acquire or release instructions,
@@ -300,6 +331,45 @@ func @1 {
                                 "ldsetl x", "ldeoral w", "swpal x", "casl w", "casal x", "dmb ishld", "dmb ish\n"})
     check(machine.contains(want), std::format("atomic code has `{}`:\n{}", want, machine));
   check(std::ranges::count(machine, '\n') > 0 && !machine.contains(".word"), "every atomic word disassembles:\n" + machine);
+}
+
+// GNU atomics on bytes and halfwords: the byte and halfword forms of each instruction, and a
+// compare-exchange that extends the expected value before comparing it with the observed one.
+void test_narrow_atomics() {
+  auto fs = ir::parse(R"(
+func @1 {
+^0(%s0: !state, %p: T6, %q: T24, %v: T5, %w: T13):
+  %s1: !state, %a: T5 = atomic.load %s0, %p [T5, acquire]
+  %s2: !state, %b: T13 = atomic.load %s1, %q [T13, relaxed]
+  %s3: !state = atomic.store %s2, %p, %v [T5, seq_cst]
+  %s4: !state = atomic.store %s3, %q, %w [T13, relaxed]
+  %s5: !state, %c: T5 = atomic.rmw %s4, %p, %v [T5, add, acq_rel]
+  %s6: !state, %d: T13 = atomic.rmw %s5, %q, %w [T13, sub, relaxed]
+  %s7: !state, %e: T5 = atomic.rmw %s6, %p, %v [T5, and, acquire]
+  %s8: !state, %f: T13 = atomic.rmw %s7, %q, %w [T13, xchg, release]
+  %s9: !state, %g: T5, %h: T2 = atomic.cmpxchg %s8, %p, %v, %a [T5, seq_cst, seq_cst]
+  %s10: !state, %i: T13, %j: T2 = atomic.cmpxchg %s9, %q, %w, %b [T13, relaxed, relaxed]
+  ret %s10, %j
+}
+)");
+  check(fs.has_value(), "the narrow atomic function parses: " + (fs ? std::string() : fs.error().message));
+  if (!fs) return;
+  ir::LowerConfig config;
+  config.atomic32 = config.atomic64 = true;
+  auto refused = ir::lower((*fs)[0].body, (*fs)[0].name, ycxx::unit::TestLayout{}, config);
+  check(!refused, "a target without 1- and 2-byte atomics refuses them");
+  config.atomic8 = config.atomic16 = true;
+  auto l = ir::lower((*fs)[0].body, (*fs)[0].name, ycxx::unit::TestLayout{}, config);
+  check(l.has_value(), "the narrow atomic function lowers: " + (l ? std::string() : l.error().message));
+  if (!l) return;
+  auto code = a64::compile_function(*l, {});
+  check(code.has_value(), "the narrow atomic function encodes: " + (code ? std::string() : code.error()));
+  if (!code) return;
+  const std::string machine = a64::disassemble(*code, [](ir::EntityId) { return std::string(); });
+  for (std::string_view want : {"ldarb w", "ldrh w", "stlrb w", "strh w", "ldaddalb w", "ldaddh w", "ldclrab w",
+                                "swplh w", "casalb w", "cash w", "#0, #7\n", "#0, #15\n"})
+    check(machine.contains(want), std::format("narrow atomic code has `{}`:\n{}", want, machine));
+  check(!machine.contains(".word"), "every narrow atomic instruction disassembles:\n" + machine);
 }
 
 // --- Determinism -------------------------------------------------------------------------------
@@ -835,7 +905,7 @@ void test_harness(const std::filesystem::path& dir, std::string_view cc) {
 // two. Entities that share a spelling are different definitions.
 void test_definitions() {
   const std::vector<std::uint8_t> ret{0xC0, 0x03, 0x5F, 0xD6};
-  const auto function = [&](std::uint32_t e) { return a64::CompiledFunction{ir::EntityId(e), {ret, {}, {}, {}, {}}}; };
+  const auto function = [&](std::uint32_t e) { return a64::CompiledFunction{ir::EntityId(e), {ret, {}, {}, {}, {}, {}}}; };
   const auto variable = [](std::uint32_t e) {
     return a64::DataDef{ir::EntityId(e), a64::DataKind::data, {1, 0, 0, 0}, 0, 4, {}};
   };
@@ -864,6 +934,22 @@ void test_definitions() {
   check(repeated && repeated->entity == ir::EntityId(3), "a repeated definition is found whatever the order");
 }
 
+// A landing pad Mach-O's tables cannot describe is refused, not dropped (#1930); the ELF tables
+// describe it (#1991). The code is a frame record, a BL at 8, and a pad at 12.
+void test_landing_pads() {
+  const std::vector<std::uint8_t> code{0xFD, 0x7B, 0xBF, 0xA9, 0xFD, 0x03, 0x00, 0x91, 0x00, 0x00, 0x00, 0x94,
+                                       0xBF, 0x03, 0x00, 0x91, 0xFD, 0x7B, 0xC1, 0xA8, 0xC0, 0x03, 0x5F, 0xD6};
+  a64::CompiledFunction f{ir::EntityId(1), {code, {{8, obj::reloc_kind::branch26, 0, 0, std::nullopt}},
+                                            {ir::EntityId(2)}, {{4, a64::FrameState::saved_pair},
+                                            {8, a64::FrameState::frame_pointer}, {20, a64::FrameState::entry}},
+                                            std::nullopt, {{8, 12, false}}}};
+  const std::vector<a64::Symbol> names{{ir::EntityId(1), "f"}, {ir::EntityId(2), "g"}};
+  const auto darwin = a64::assemble("pads.o", std::span(&f, 1), {}, names);
+  check(!darwin && darwin.error().message.contains("not supported on arm64 Darwin"), "Mach-O refuses a local landing pad");
+  const auto elf = a64::assemble("pads.o", std::span(&f, 1), {}, names, obj::target::aarch64_linux);
+  check(elf && std::ranges::any_of(elf->sections, &obj::section::is_gcc_except_table), "ELF describes it in an LSDA");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -878,8 +964,10 @@ int main(int argc, char** argv) {
   test_patterns();
   test_selection();
   test_atomics();
+  test_narrow_atomics();
   test_determinism();
   test_definitions();
+  test_landing_pads();
   if (run_dir) {
     test_programs(*run_dir);
     if (cc) test_harness(*run_dir, *cc);

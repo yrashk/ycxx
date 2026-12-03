@@ -242,6 +242,14 @@ public:
   virtual std::optional<QualType> replay_member_exception(Sema&, const ast::DeclSema&, EntityId, QualType type) {
     return type;
   }
+  // The type `type` of a specialization of function template `tmpl` with `args`, whose trailing
+  // return type substitution left dependent: that return type read again with the arguments
+  // ([temp.deduct.general]/7, #1884). `type` when there are no tokens to read; none on a
+  // substitution failure.
+  virtual std::optional<QualType> replay_trailing_return(Sema&, const ast::DeclSema&, std::span<const TemplateArg>,
+                                                         QualType type) {
+    return type;
+  }
   // Whether function (or function template) `f` has a noexcept condition kept for its
   // specializations' replays.
   virtual bool deferred_exception(EntityId) { return false; }
@@ -361,8 +369,9 @@ public:
   // False when its initializer was in error, which was reported: what uses it says nothing more.
   virtual bool use_static_member(EntityId /*v*/, bool /*unevaluated*/ = false) { return true; }
   // A static local declared ([stmt.dcl]/3), for constant evaluation's questions about it
-  // (`global`): its type, and its constant if constant-initialized.
-  virtual void static_local(EntityId /*v*/, QualType /*type*/, std::optional<ConstId> /*value*/) {}
+  // (`global`): its type, its constant if constant-initialized, and whether it is usable in
+  // constant expressions ([expr.const]).
+  virtual void static_local(EntityId /*v*/, QualType /*type*/, std::optional<ConstId> /*value*/, bool /*usable*/) {}
   // The function type of `f`, whose declared return type holds a placeholder, with the return
   // type its definition deduced: a definition before the current point, or a function template
   // specialization's instantiated here ([dcl.spec.auto.general]/11, [temp.inst]/8). None if
@@ -952,7 +961,7 @@ public:
       diag(at, Diag::ambiguous_name, name);
       return std::nullopt;
     }
-    return with_template_defaults(*type, found);
+    return with_template_defaults(*type, found, ns);
   }
   // The variable template unqualified lookup finds for `name` ([temp.pre]/1), likewise.
   std::optional<ast::DeclSema> variable_template(NameId name, std::optional<u32> at = std::nullopt,
@@ -972,21 +981,32 @@ public:
   std::optional<ast::DeclSema> named_template(NameId name, ast::DeclKind kind,
                                              std::optional<u32> at = std::nullopt, bool initializer = false);
 
-  // [temp.param] combines default arguments from prior declarations of the same template.
-  ast::DeclSema with_template_defaults(ast::DeclSema found, std::span<const ast::DeclSema> decls) {
+  // [temp.param]/12 combines the default arguments of every declaration of a template reachable
+  // here. A name a using-declaration introduces denotes the template, so the declarations in its
+  // own namespace count too, including those after the using-declaration ([namespace.udecl]/1).
+  // `searched` is the namespace whose members `decls` already are, when there is one.
+  ast::DeclSema with_template_defaults(ast::DeclSema found, std::span<const ast::DeclSema> decls,
+                                       std::optional<EntityId> searched = std::nullopt) {
     std::vector<ast::TemplateParamSema> params = ins().seqs.elements(found.template_params);
     bool merged = false;
-    for (const ast::DeclSema& d : decls) {
-      if (d.entity != found.entity) continue;
-      std::vector<ast::TemplateParamSema> other = ins().seqs.elements(d.template_params);
-      for (std::size_t i = 0; i < params.size() && i < other.size(); ++i)
-        if (!params[i].has_default && other[i].has_default) {
-          params[i].has_default = 1;
-          params[i].default_ = other[i].default_;
-          params[i].rank_type_default = other[i].rank_type_default;
-          merged = true;
-        }
-    }
+    const auto merge = [&](std::span<const ast::DeclSema> from) {
+      for (const ast::DeclSema& d : from) {
+        if (d.entity != found.entity) continue;
+        std::vector<ast::TemplateParamSema> other = ins().seqs.elements(d.template_params);
+        for (std::size_t i = 0; i < params.size() && i < other.size(); ++i)
+          if (!params[i].has_default && other[i].has_default) {
+            params[i].has_default = 1;
+            params[i].default_ = other[i].default_;
+            params[i].rank_type_default = other[i].rank_type_default;
+            merged = true;
+          }
+      }
+    };
+    merge(decls);
+    const EntityRec& rec = w_->entities.rec(found.entity);
+    if (searched != rec.scope && namespace_scoped(found.entity) &&
+        std::ranges::any_of(params, [](const auto& p) { return !p.pack && !p.has_default; }))
+      merge(q_->namespace_members(rec.scope, rec.name));
     if (merged) found.template_params = ins().intern_seq(std::span<const ast::TemplateParamSema>(params));
     return found;
   }
@@ -995,7 +1015,8 @@ public:
   std::optional<ast::DeclSema> namespace_class_template(EntityId ns, NameId name) {
     return namespace_template(ns, name, ast::DeclKind::class_);
   }
-  // The template of kind `kind` named `name` that is a member of namespace `ns`.
+  // The template of kind `kind` named `name` that is a member of namespace `ns`, with the default
+  // arguments of every declaration of it qualified lookup finds ([temp.param]/12).
   std::optional<ast::DeclSema> namespace_template(EntityId ns, NameId name, ast::DeclKind kind,
                                                   std::optional<u32> at = std::nullopt) {
     const auto decls = q_->namespace_members(ns, name);
@@ -1005,7 +1026,7 @@ public:
         diag(*at, Diag::ambiguous_name, name);
         return std::nullopt;
       }
-      return d;
+      return with_template_defaults(d, decls, ns);
     }
     return std::nullopt;
   }
@@ -1160,21 +1181,25 @@ public:
     return true;
   }
 
-  // `using enum E;` in a block ([enum.udecl]): E's enumerators are found in this scope.
-  void using_enum(QualType t, u32 at_, std::optional<NameId> name = std::nullopt) {
+  // The enumeration a using-enum-declarator names ([enum.udecl]/1): a complete enumeration.
+  std::optional<EntityId> using_enum_target(QualType t, u32 at_, std::optional<NameId> name = std::nullopt) {
     if (!types().is_enum(t)) {
       diag(at_, Diag::not_a_type, name.value_or(no_name()));
-      return;
+      return std::nullopt;
     }
     const EntityId enumeration = types().enum_of(t);
-    if (!q_->require_enum_definition(enumeration)) return;
+    if (!q_->require_enum_definition(enumeration)) return std::nullopt;
     const EnumRec* rec = enum_rec(enumeration);
     const bool defining = q_->defining_enum(enumeration) != nullptr;
     if (!rec || !rec->defined || (defining && (compatibility() != ast::Compatibility::gcc || !rec->fixed))) {
       diag(at_, Diag::incomplete_type, t);
-      return;
+      return std::nullopt;
     }
-    using_enums_.push_back({scopes_.size() - 1, enumeration});
+    return enumeration;
+  }
+  // `using enum E;` in a block ([enum.udecl]): E's enumerators are found in this scope.
+  void using_enum(QualType t, u32 at_, std::optional<NameId> name = std::nullopt) {
+    if (const auto enumeration = using_enum_target(t, at_, name)) using_enums_.push_back({scopes_.size() - 1, *enumeration});
   }
   void replay_block_using(NameId name, std::vector<ast::DeclSema> decls, std::optional<std::size_t> type_index) {
     block_usings_.push_back({scopes_.size() - 1, name, std::move(decls), type_index});
@@ -1314,6 +1339,9 @@ public:
     if (!sat) return dependent_node({}, begin, end, boolean);
     return bool_literal(*sat, begin, end);
   }
+
+  // Set while a deduction guide's result type is read: its signature is never mangled (#1781).
+  bool deduction_guide_result = false;
 
   // A concept-id as an expression ([temp.names]/8): whether it is satisfied, a `bool` prvalue;
   // value-dependent while its arguments are.
@@ -2545,8 +2573,8 @@ public:
 
   // [dcl.init.string]/1: the code units, terminating null included, of string literal `e` when it
   // can initialize an array of `elem`: an ordinary literal one of char, signed char or unsigned
-  // char, a UTF-8 literal one of char8_t, char or unsigned char, and UTF-16 and UTF-32 literals
-  // arrays of their respective element types.
+  // char, a UTF-8 literal one of char8_t, char or unsigned char, and UTF-16, UTF-32 and wide
+  // literals arrays of their respective element types.
   std::optional<std::vector<u32>> string_units(QualType elem, Ex e) {
     if (!e.ok() || !types().is_array(e.type())) return std::nullopt;
     auto lit = as<ast::Literal>(e);
@@ -2744,6 +2772,9 @@ public:
 
   Ex member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at,
             std::optional<NameId> qualifier = {}, bool retain_class_parameter = false);
+  // `object.operator T` / `object->operator T`: the member conversion function named by its
+  // conversion-function-id ([class.conv.fct], [expr.ref]), bound to the object for a call.
+  Ex conversion_member(Ex object, bool arrow, QualType target, u32 end, u32 op_at, u32 name_at);
 
   QualType field_access_type(const FieldRec& field, QualType object) {
     if (types().is_reference(field.type)) return types().referee(field.type);
@@ -3057,30 +3088,7 @@ public:
   bool narrows(const Ex& from, QualType to);
 
   // [dcl.init.list]/7.1–7.3 for a conversion from `a` to `b`, one of them floating.
-  bool narrows_floating(const Ex& from, Builtin a, Builtin b) {
-    if (ast::is_integral(b)) return true;  // /7.1: floating to integer (bool is an integer type)
-    auto v = constant_of ? constant_of(from) : std::nullopt;
-    if (ast::is_floating(a)) {
-      // /7.2: to a type of lesser rank, unless the source is constant and either its converted
-      // value is finite and did not overflow, or the values before and after are not finite.
-      if (ast::float_rank_compare(w_->target, b, a) >= 0) return false;
-      if (!v || !ast::computes(w_->target[b].format) || w_->values.rec(*v).kind != ValueKind::floating) return true;
-      double x = w_->values.rec(*v).real;
-      double y = w_->values.rec(w_->values.floating(builtin(b), x)).real;
-      return std::isfinite(x) != std::isfinite(y);
-    }
-    // /7.3: an integer to a floating type, unless the source is constant and its value converts
-    // back unchanged: its significant bits fit the type's precision (the exponent range of every
-    // supported format covers 128-bit integers).
-    if (!v || !ins().values.is<ast::VInt>(*v)) return true;
-    IntShape sa = shape(w_->target, a);
-    if (a == Builtin::bool_) sa = {1, false};
-    ast::Bits128 x = ast::wrap(ast::int_bits(ins(), *v), sa.bits, sa.is_signed);
-    ast::Bits128 magnitude = sa.is_signed && ast::is_negative(x) ? ast::wide::neg(x) : x;
-    if (ast::wide::is_zero(magnitude)) return false;
-    u32 significant = ast::wide::bit_width(magnitude) - ast::wide::countr_zero(magnitude);
-    return significant > ast::shape_of(w_->target[b].format).precision;
-  }
+  bool narrows_floating(const Ex& from, Builtin a, Builtin b);
 
   // ------------------------------------------------------------ scopes and locals (§4.4)
 
@@ -3144,7 +3152,11 @@ public:
     r.ordinal = ordinal;
     l.entity = w_->entities.entity(std::move(r));
   }
-  void static_value(u32 local, std::optional<ConstId> value) { q_->static_local(locals_[local].entity, locals_[local].type, value); }
+  // A static local's constant initializer, if it has one, and whether it is usable in constant
+  // expressions ([expr.const]): constexpr, or const integral or enumeration.
+  void static_value(u32 local, std::optional<ConstId> value, bool usable) {
+    q_->static_local(locals_[local].entity, locals_[local].type, value, usable);
+  }
   // An array of unknown bound gets its bound from its initializer ([dcl.array]/8).
   void set_local_type(u32 local, QualType t) { locals_[local].type = t; }
   void set_binding_type(u32 local, QualType referenced) {
@@ -3353,6 +3365,17 @@ public:
   // each operand being read, innermost last.
   void begin_pattern() { pattern_packs_.emplace_back(); }
   bool pattern_names_pack() const { return !pattern_packs_.back().empty(); }
+  const std::vector<PackRef>& pattern_packs() const { return pattern_packs_.back(); }
+  // A lambda's own template parameter packs are expanded within it ([temp.variadic]/5): none is
+  // a pack of the operand the lambda-expression is part of (#1856).
+  void forget_packs(std::span<const ast::TemplateParamSema> head) {
+    if (pattern_packs_.empty()) return;
+    std::erase_if(pattern_packs_.back(), [&](const PackRef& r) {
+      return r.fn == NameId{} && std::ranges::any_of(head, [&](const ast::TemplateParamSema& p) {
+               return p.pack && p.depth == r.depth && p.index == r.index;
+             });
+    });
+  }
   // After the operand: the packs it names. With `...` they are recorded as an expansion of the
   // definition ([temp.variadic]/5); without, they are the enclosing operand's too.
   // A template argument's expansion is substituted structurally, and not recorded (`record`);
@@ -3408,7 +3431,7 @@ public:
     for (const PackRef& r : e.packs) {
       std::size_t m = 0;
       if (r.fn != NameId{}) {
-        auto it = std::ranges::find(param_packs_, r.fn, &ParamPack::name);
+        auto it = find_param_pack(r.fn);
         if (it == param_packs_.end()) return std::nullopt;
         m = it->locals.size();
       } else {
@@ -3438,20 +3461,25 @@ public:
   // A function parameter pack of the function being instantiated: its name, and its parameters'
   // locals, one per element ([temp.variadic]/8).
   void declare_param_pack(NameId name) { param_packs_.push_back({name, {}, u32(lambdas_.size())}); }
-  void declare_pack_element(NameId name, QualType type) {
-    u32 l = declare_local(no_name(), type, local_flag::parameter, 0, false);
+  u32 declare_pack_element(NameId name, QualType type, u16 flags = local_flag::parameter) {
+    u32 l = declare_local(no_name(), type, flags, 0, false);
     locals_[l].name = name;
-    auto it = std::ranges::find(param_packs_, name, &ParamPack::name);
+    auto it = find_param_pack(name);
     if (it == param_packs_.end()) {
       param_packs_.push_back({name, {}, u32(lambdas_.size())});
       it = param_packs_.end() - 1;
     }
     it->locals.push_back(l);
+    return l;
   }
+  // The function parameter packs declared so far; those after `n` leave with their scope (a
+  // requires-expression's parameters, [expr.prim.req.general]).
+  std::size_t param_pack_count() const { return param_packs_.size(); }
+  void discard_param_packs(std::size_t n) { param_packs_.resize(n); }
   // The local a function parameter pack's name stands for here: its element of the innermost
   // expansion naming it; none outside every expansion.
   std::optional<u32> pack_element(NameId name, bool& is_pack, u32* ctx = nullptr) {
-    auto it = std::ranges::find(param_packs_, name, &ParamPack::name);
+    auto it = find_param_pack(name);
     is_pack = it != param_packs_.end();
     if (!is_pack) return std::nullopt;
     if (ctx) *ctx = it->ctx;
@@ -3465,7 +3493,7 @@ public:
   // pack's length, value-dependent until it is bound.
   Ex sizeof_pack(NameId name, u32 begin, u32 end) {
     QualType size_t_ = builtin(Builtin::unsigned_long);
-    auto it = std::ranges::find(param_packs_, name, &ParamPack::name);
+    auto it = find_param_pack(name);
     if (it != param_packs_.end()) return literal(size_t_, w_->values.integer(size_t_, it->locals.size()), ValueCategory::prvalue, begin, end);
     const ast::TemplateParamSema* p = template_param(name);
     if (!p || !p->pack) {
@@ -5007,6 +5035,7 @@ public:
                            !m.ineligible && member_functions(c, name).size() == 1)) {
       if (m.is_function && !check_access(c, m.entity, name, name_at, naming)) return fail;
       if (!m.is_function) return static_member(c, m.entity, m.type, begin, end);
+      if (m.is_deleted) deleted_.insert(std::to_underlying(m.entity));  // [dcl.fct.def.delete]
       auto mt = deduced_function(m.entity, m.type, begin);
       if (!mt) return fail;
       ExprInfo info{*mt, ValueCategory::lvalue, 0};
@@ -5328,6 +5357,30 @@ public:
                    cv_bits(function.fn_cv) - cv_bits(object_cv));
   }
 
+  // [temp.func.order]/3: member function template `m` of a class `A`, as partial ordering with
+  // the non-member template `other` sees it: with a new first parameter, an rvalue reference to cv
+  // `A` when `m` is `&&`-qualified, or unqualified and `other`'s first parameter is an rvalue
+  // reference, else an lvalue reference to cv `A`, cv being `m`'s. None if `m` is not a member.
+  std::optional<ast::DeclSema> member_template_as_nonmember(const ast::DeclSema& m, const ast::DeclSema& other) {
+    const EntityId owner = w_->entities.rec(m.entity).scope;
+    if (owner == EntityId::none || w_->entities.rec(owner).kind != EntityKind::class_) return std::nullopt;
+    const TypeRec fn = types().rec(m.type);
+    const TypeRec other_fn = types().rec(other.type);
+    const QualType object = types().add_cv(types().class_type(owner), fn.fn_cv);
+    const bool rvalue = fn.fn_ref == ast::RefQual::rvalue ||
+                        (fn.fn_ref == ast::RefQual::none && !other_fn.params.empty() &&
+                         types().is_reference(other_fn.params.front()) && types().rec(other_fn.params.front()).rvalue_ref);
+    // BOOTSTRAP: -Warray-bounds: reserved and appended, as `parameters` in `member_call` (#748).
+    // Without the bug: `std::vector<QualType> params{first};`, `params.append_range(fn.params);`
+    std::vector<QualType> params;
+    params.reserve(1 + fn.params.size());
+    params.push_back(rvalue ? types().rvalue_ref(object) : types().lvalue_ref(object));
+    params.append_range(fn.params);
+    ast::DeclSema r = m;
+    r.type = types().function(fn.inner, params, fn.variadic, fn.linkage, Cv::none, ast::RefQual::none, fn.fn_noexcept);
+    return r;
+  }
+
   // No answer when the conversion sequences are indistinguishable, so the caller
   // can apply candidate tie-breaks ([over.match.best.general]).
   static std::optional<bool> better_conversions(std::span<const Ics> left, std::span<const Ics> right) {
@@ -5345,15 +5398,25 @@ public:
   // The best viable candidate for `args` ([over.match.best]). Only the absence of a viable
   // candidate can be deferred to another initialization rule. `object_cv` is the implicit
   // object's, for non-static member functions.
+  // With `operator_object` the call is an operator expression's ([over.match.oper]/3): `args` are
+  // its operands, a member candidate's implicit object parameter meets the first and its
+  // parameters the rest, and a non-member candidate's parameters meet them all. Its value is the
+  // derived-to-base distance from the first operand's class to the members' class.
   std::expected<std::size_t, OverloadFailure> resolve(
-      std::span<const Candidate> cands, std::span<const Ex> args, u32 at, NameId name,
+      std::span<const Candidate> cands, std::span<const Ex> all_args, u32 at, NameId name,
       std::optional<Cv> object_cv, std::optional<QualType> ctor_of = std::nullopt,
       std::span<const Braced* const> lists = {}, bool object_rvalue = false, bool defer_no_viable = false,
-      bool scalar_list_arguments = false) {
+      bool scalar_list_arguments = false, std::optional<int> operator_object = std::nullopt) {
+    contract_assert(!operator_object || (lists.empty() && !all_args.empty()));
     std::vector<std::pair<std::size_t, std::vector<Ics>>> viable;
     const Braced* first_list = lists.empty() ? nullptr : *std::ranges::find_if(lists, [](const Braced* list) { return list; });
     const Braced* unsupported = nullptr;
+    // The arguments candidate `i`'s parameters meet.
+    const auto arguments_of = [&](std::size_t i) {
+      return operator_object && !cands[i].no_object ? all_args.subspan(1) : all_args;
+    };
     for (std::size_t i = 0; i < cands.size(); ++i) {
+      const std::span<const Ex> args = arguments_of(i);
       TypeRec fr = types().rec(cands[i].type);
       const bool template_list = first_list && cands[i].pattern;
       const bool pack = template_list && !fr.params.empty() && types().kind(fr.params.back()) == TypeKind::pack_expansion;
@@ -5362,10 +5425,14 @@ public:
       std::vector<Ics> seq;
       // The implicit object parameter, first: the object must not be more cv-qualified.
       if (!cands[i].no_object && object_cv) {
-        const Ics object = implicit_object_rank(fr, *object_cv, object_rvalue);
+        Ics object = implicit_object_rank(fr, *object_cv, object_rvalue);
         if (!object.viable) continue;
+        if (operator_object && *operator_object) {
+          object.rank = 2;  // a derived-to-base conversion ([over.best.ics]/6)
+          object.base_depth = *operator_object;
+        }
         seq.push_back(object);
-      } else {
+      } else if (!operator_object) {
         seq.push_back({true, 0, 0});
       }
       bool ok = true;
@@ -5425,6 +5492,19 @@ public:
       const Candidate& f1 = cands[viable[a].first];
       const Candidate& f2 = cands[viable[b].first];
       if (!f1.pattern && f2.pattern) return true;
+      // [temp.func.order]/3: a member template ordered with a non-member one has a new first
+      // parameter for its object.
+      if (operator_object && f1.pattern && f2.pattern && f1.no_object != f2.no_object) {
+        const ast::DeclSema& m = f1.no_object ? *f2.pattern : *f1.pattern;
+        const ast::DeclSema& other = f1.no_object ? *f1.pattern : *f2.pattern;
+        auto transformed = member_template_as_nonmember(m, other);
+        if (!transformed) return false;
+        Templates t = templates();
+        auto [a12, a21] = f1.no_object ? t.ordering(*f1.pattern, *transformed, all_args.size())
+                                       : t.ordering(*transformed, *f2.pattern, all_args.size());
+        return a12 && !a21;
+      }
+      const std::size_t nargs = arguments_of(viable[a].first).size();
       // [over.match.best.general]/2.6: of non-template functions with the same parameter-type-lists,
       // the more constrained ([temp.constr.order]).
       if (!f1.pattern && !f2.pattern && (f1.constraints != ConstId::none || f2.constraints != ConstId::none) &&
@@ -5434,7 +5514,7 @@ public:
       }
       if (f1.pattern && f2.pattern) {
         Templates t = templates();
-        auto [a12, a21] = t.ordering(*f1.pattern, *f2.pattern, args.size());
+        auto [a12, a21] = t.ordering(*f1.pattern, *f2.pattern, nargs);
         if (a12 != a21) return a12;
         // [temp.func.order]/6: equally specialized templates with equivalent heads and parameters:
         // the more constrained ([temp.constr.order]).
@@ -5974,25 +6054,7 @@ public:
 
   // [lex.fcon]: choose the target's representation of `double`, `float` or `long double`.
   // The extended types' suffixes (`f16`, `bf16`, …) have no values yet (#336).
-  Ex float_literal(const lex::Literal& lit, u32 begin, u32 end) {
-    using enum lex::FloatSuffix;
-    lex::FloatSuffix suffix = lit.float_suffix;
-    Builtin k = suffix == f ? Builtin::float_ : suffix == l ? Builtin::long_double : Builtin::double_;
-    ast::FloatFormat want = suffix == f ? ast::FloatFormat::binary32 : ast::FloatFormat::binary64;
-    const bool x87 = suffix == l && w_->target[k].format == ast::FloatFormat::x87_extended;
-    if ((suffix != none && suffix != f && suffix != l) || (!x87 && w_->target[k].format != want)) {
-      diag(begin, Diag::extended_float_not_supported);
-      return {NodeId::none, begin, end};
-    }
-    if (suffix == l && (x87 ? lit.x87_overflow : lit.overflow)) diag(begin, Diag::float_literal_out_of_range);
-    QualType t = builtin(k);
-    const ast::Bits128 bits = x87 ? ast::Bits128{lit.x87[0], lit.x87[1]} : ast::Bits128{lit.value, 0};
-    if (lit.nonzero_float_spelling && bits.lo == 0 && bits.hi == 0) {
-      if (compatibility() == ast::Compatibility::gcc) diag(begin, Diag::float_literal_underflow_gcc);
-      if (compatibility() == ast::Compatibility::clang) diag(begin, Diag::float_literal_underflow_clang, t);
-    }
-    return literal(t, ast::float_value(ins(), w_->target, t, bits), ValueCategory::prvalue, begin, end);
-  }
+  Ex float_literal(const lex::Literal& lit, u32 begin, u32 end);
 
   static constexpr Builtin literal_character_type(lex::Encoding encoding) {
     using enum lex::Encoding;
@@ -6014,10 +6076,6 @@ public:
 
   // [lex.string]: an lvalue array of const code units, including the terminating null.
   Ex string_literal(const lex::Literal& l, u32 begin, u32 end) {
-    if (l.encoding == lex::Encoding::wide) {
-      diag(begin, Diag::not_supported, lex::Tk::string_lit);
-      return {NodeId::none, begin, end};
-    }
     return string_lvalue(literal_character_type(l.encoding), l.units, begin, end);
   }
 
@@ -6446,16 +6504,47 @@ public:
     const MemberDeclRec* member = nullptr;
     std::vector<TemplateArg> args;  // a conversion function template's deduced arguments
     bool ambiguous = false;
+    // The class whose member `member` is: the source class, or the base it is inherited from.
+    EntityId owner = EntityId::none;
+    // Lookup found the selected function's conversion-function-id in distinct base subobjects.
+    bool ambiguous_lookup = false;
   };
+  // The conversion functions class member lookup finds in `cls` ([class.conv.fct]/9: they are
+  // inherited), one set per conversion-function-id ([class.member.lookup]): a class's own
+  // conversion function hides a base's only when both convert to the same type. A conversion
+  // function template is a set of its own.
+  struct ConversionSet {
+    std::optional<QualType> type;     // the conversion type, canonical; none for a template
+    EntityId templ = EntityId::none;  // the template, for a conversion function template
+    EntityId owner = EntityId::none;
+    EntityId virtual_base = EntityId::none;  // as in Found
+    std::vector<const MemberDeclRec*> members;
+    bool ambiguous = false;
+  };
+  std::vector<ConversionSet> conversion_sets(EntityId cls);
   std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_, bool direct = false);
   // The call of the conversion function `choice` selects on object `e`, converted to `to`.
   Ex call_conversion(Ex e, const ConversionChoice& choice, QualType to, u32 at_) {
+    if (choice.ambiguous_lookup) {
+      diag(at_, Diag::ambiguous_conversion_member, to, Types::unqualified(e.type()));
+      return {NodeId::none, e.begin, e.end};
+    }
     if (choice.ambiguous) {
       diag(at_, Diag::ambiguous_conversion, e.type(), to);
       return {NodeId::none, e.begin, e.end};
     }
     const EntityId cls = types().class_of(e.type());
-    Ex callee = bind_members(cls, {choice.member}, e, false, e.begin, e.end, at_);
+    const EntityId owner = choice.owner == EntityId::none ? cls : choice.owner;
+    // An inherited conversion function's object is the base class subobject, which must be
+    // accessible ([class.mfct.non.static], [class.access.base]/6); a prvalue is materialized
+    // first ([class.temporary]/2). The member call checks the member's own access.
+    Ex object = e;
+    if (owner != cls) {
+      if (!object.glvalue()) object = materialize(object, Types::unqualified(object.type()), false);
+      object = to_base(object, owner, at_);
+      if (!object.ok()) return object;
+    }
+    Ex callee = bind_members(owner, {choice.member}, object, false, e.begin, e.end, at_, cls);
     // A template's specialization is named by the arguments deduction gave (#340).
     if (choice.member->is_template) explicit_args_[std::to_underlying(callee.id)] = choice.args;
     Ex call = member_call(callee, {}, e.end, at_);
@@ -7168,6 +7257,19 @@ public:
   // exact class and arithmetic arguments, including arithmetic conversions by value.
   OrdinaryOperatorChoice ordinary_binary_choice(NameId name, std::span<const Ex> operands,
                                                  std::span<const ast::DeclSema> nonmembers);
+
+  // [over.match.oper]/3, [over.match.best.general]: the member candidates of the left operand's
+  // class and the non-member candidates `nonmembers` of a binary operator, ranked as one set.
+  // `unsupported` leaves the choice to the member-first path: a braced operand, a static,
+  // explicit object or generic lambda member, or an ambiguous member lookup. `no_viable` leaves
+  // it to the built-in candidates; `failed` was diagnosed (ambiguous or deleted).
+  struct JointOperatorChoice {
+    enum class Kind : u8 { unsupported, no_viable, failed, member, nonmember };
+    Kind kind = Kind::unsupported;
+    const ast::DeclSema* nonmember = nullptr;
+  };
+  JointOperatorChoice joint_operator_choice(NameId name, std::span<const Ex> operands,
+                                            std::span<const ast::DeclSema> nonmembers, u32 op_at);
 
   static void add_operator_nonmember(std::vector<ast::DeclSema>& set, const ast::DeclSema& declaration) {
     if (declaration.kind == ast::DeclKind::function && declaration.entity != EntityId::none &&
@@ -7963,6 +8065,13 @@ private:
     u32 ctx = 0;  // the context whose locals they are: the function's, or a lambda's
   };
   std::vector<ParamPack> param_packs_;
+  // The innermost function parameter pack named `name`: a requires-expression's can hide the
+  // function's ([basic.scope.block]).
+  std::vector<ParamPack>::iterator find_param_pack(NameId name) {
+    for (auto it = param_packs_.end(); it != param_packs_.begin();)
+      if ((--it)->name == name) return it;
+    return param_packs_.end();
+  }
   std::vector<std::optional<ConstId>> local_values_;  // by local
   std::vector<bool> initialized_;                     // by local (`set_initialized`)
   std::vector<std::pair<std::size_t, u32>> barriers_; // (scope depth, id), `jump_barrier`

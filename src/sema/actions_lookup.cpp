@@ -392,7 +392,10 @@ auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, s
 
 auto Sema::enclosing_prefix_type(EntityId cls, NameId name, std::optional<u32> at, bool type_only, bool aliases)
     -> ClassBodyType {
-  if (auto member = q_->enclosing_earlier_member(cls, name, type_only)) {
+  // A constructor has no name ([class.ctor.general]/1): the class's own name still finds its
+  // injected-class-name ([class.pre]/2, #1853).
+  if (auto member = q_->enclosing_earlier_member(cls, name, type_only);
+      member && !(member->kind == ast::DeclKind::function && w_->entities.rec(cls).name == name)) {
     if (member->kind == ast::DeclKind::type_alias && !aliases) return {true, std::nullopt};
     const bool names_type = is_type(member->kind) && !(member->flags & decl_flag::template_);
     return {true, names_type ? std::optional{member->type} : std::nullopt};
@@ -1023,7 +1026,7 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
         }
         break;
       }
-  const auto instance_pack = std::ranges::find(param_packs_, name, &ParamPack::name);
+  const auto instance_pack = find_param_pack(name);
   const ast::TemplateParamSema* p = found_local ? nullptr : template_param(name);
   const bool value_pack = p && p->kind == ast::TemplateArgKind::value && p->pack;
   if (!definition_pack && (found_local || instance_pack == param_packs_.end()) && !value_pack) {
@@ -1272,10 +1275,8 @@ auto Sema::unique_object_representations_expr(QualType operand, u32 begin, u32 e
       return bool_literal(true, begin, end);
     if (ast::is_standard_floating(*b)) {
       const ast::FloatFormat format = w_->target[*b].format;
-      // These formats encode positive and negative zero differently.
-      if (format == ast::FloatFormat::binary32 || format == ast::FloatFormat::binary64 ||
-          format == ast::FloatFormat::x87_extended)
-        return bool_literal(false, begin, end);
+      // Each format ycxx holds values of encodes positive and negative zero differently.
+      if (ast::native_values(format)) return bool_literal(false, begin, end);
     }
   }
   return fail(Diag::unique_object_representations_unsupported, operand);
@@ -2537,6 +2538,64 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
   return node(ast::Member{info, f.entity, index, arrow ? 1u : 0u, ref ? 1u : 0u, at(object, begin)}, begin, end, info);
 }
 
+auto Sema::conversion_member(Ex object, bool arrow, QualType target, u32 end, u32 op_at, u32 name_at) -> Ex {
+  const u32 begin = object.begin;
+  Ex fail{NodeId::none, begin, end};
+  if (!object.ok()) return fail;
+  // The conversion function is looked up when the template is instantiated ([temp.dep.expr]/5).
+  if (dependent(object) || types().is_dependent(target))
+    return dependent_node({object}, begin, end, std::nullopt, ValueCategory::lvalue);
+  QualType ct = object.type();
+  if (arrow) {
+    object = rvalue(object);
+    if (!types().is_pointer(object.type()) || !types().is_class(types().pointee(object.type()))) {
+      diag(op_at, Diag::arrow_of_non_pointer, object.type());
+      return fail;
+    }
+    ct = types().pointee(object.type());
+  } else if (!types().is_class(ct)) {
+    diag(op_at, Diag::member_of_non_class, ct);
+    return fail;
+  } else if (!object.glvalue()) {
+    object = materialize(object, ct, false);  // [expr.ref]: a class prvalue is materialized
+    if (!object.ok()) return fail;
+  }
+  if (!require_complete(ct, op_at)) return fail;
+  const EntityId naming = types().class_of(ct);
+  const NameId name = ins().names.intern(lex::conversion_function_name);
+  const QualType wanted = types().canonical(target);
+  // [class.conv.fct]/1, [class.member.lookup]: the conversion function whose conversion-type-id
+  // denotes the same type, in the class or else in its bases. A conversion function template is
+  // named only by a specialization's type, which needs deduction ([temp.deduct.conv]).
+  std::vector<EntityId> path{naming};
+  std::vector<const MemberDeclRec*> found;
+  bool templates = false;
+  for (std::size_t i = 0; i < path.size() && found.empty(); ++i) {
+    for (const MemberDeclRec* m : member_functions(path[i], name)) {
+      if (m->is_template) {
+        templates = true;
+        continue;
+      }
+      if (types().canonical(types().rec(m->type).inner) == wanted) found.push_back(m);
+    }
+    if (!found.empty()) {
+      EntityId owner = path[i];
+      if (owner != naming) {
+        object = to_base(object, owner, name_at);
+        if (!object.ok()) return fail;
+      }
+      return bind_members(owner, std::move(found), object, arrow, begin, end, name_at, naming, false,
+                          /*explicit_receiver=*/true);
+    }
+    if (const ClassRec* record = class_rec(path[i]))
+      for (const BaseRec& base : record->bases)
+        if (!std::ranges::contains(path, base.cls)) path.push_back(base.cls);
+  }
+  if (templates) diag(name_at, Diag::not_supported, lex::Tk::kw_operator);
+  else diag(name_at, Diag::no_conversion_member, target, Types::unqualified(ct));
+  return fail;
+}
+
 auto Sema::can_parenthesize_aggregate(QualType t, std::span<const Ex> args, bool allow_base_copy) -> bool {
   const auto arithmetic_record = [&](QualType type, const ClassRec& record) {
     return is_aggregate(type) && !record.union_ && record.destructor_usable &&
@@ -2993,6 +3052,7 @@ auto Sema::template_name_arg(std::optional<EntityId> ns, NameId name, std::optio
 auto Sema::templates() -> Templates {
   Templates t(*w_, classes());
   t.compatibility = compatibility();
+  t.unmangled_signature = deduction_guide_result;
   t.class_definition = [this](EntityId c) { return class_rec(c); };
   t.defining_enum_is_scoped = [this](EntityId e) { return q_->defining_enum_is_scoped(e); };
   t.member_type = [this](EntityId c, NameId n) { return member_type(c, n); };
@@ -3019,6 +3079,9 @@ auto Sema::templates() -> Templates {
   };
   t.variable_global = [this](EntityId spec) { return q_->global(spec); };
   t.variable_specialization_type = [this](EntityId spec) { return q_->specialization_type(spec); };
+  t.trailing_return = [this](const ast::DeclSema& tmpl, std::span<const TemplateArg> args, QualType type) {
+    return q_->replay_trailing_return(*this, tmpl, args, type);
+  };
   t.array_extent_fits = [this](QualType elem, u64 bound) {
     bool record_overflow = false;
     return array_extent_fits(elem, bound, record_overflow) && !record_overflow;
@@ -3235,6 +3298,12 @@ auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
     xs.push_back(formed_dependent_operand(operand, at));
     if (!xs.back().ok()) return {NodeId::none, at, at};
   }
+  if (op.op == D::op_call) {  // `Q::f(args…)`, called again with the substituted callee (#1855)
+    if (xs.empty()) return {NodeId::none, at, at};
+    Ex callee = xs.front();
+    xs.erase(xs.begin());
+    return call(callee, std::move(xs), at, at);
+  }
   if (ast::is_unary_operator(op.op)) {
     if (xs.size() != 1) return {NodeId::none, at, at};
     constexpr ast::UnaryOp unary_ops[] = {ast::UnaryOp::plus,    ast::UnaryOp::minus,   ast::UnaryOp::not_,
@@ -3318,6 +3387,13 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
                       std::ranges::any_of(inner.captures, [&](const Capture& c) { return c.ctx == ctx && c.key == key; });
     if (!capturable && owner.outer_values[key] && !types().is_reference(l.type) && types().is_scalar(l.type))
       return literal(Types::unqualified(l.type), *owner.outer_values[key], ValueCategory::prvalue, begin, end);
+    // In a template's definition such a constant may have a value-dependent initializer (or a
+    // dependent type): its value is known only in each instantiation, which folds it as above.
+    if (!capturable && in_pattern() && (l.flags & local_flag::value_dependent) && !types().is_reference(l.type) &&
+        (types().is_scalar(l.type) || types().is_dependent(l.type))) {
+      if (types().is_dependent(l.type)) return dependent_node({}, begin, end);
+      return dependent_node({}, begin, end, Types::unqualified(l.type));
+    }
   }
   std::optional<u32> field;
   for (u32 j = ctx; j < lambdas_.size(); ++j) {
@@ -3467,7 +3543,7 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
     if (c.pack) {
       // A pack capture: each element of an instantiation's function parameter pack; in a
       // template's definition, nothing yet.
-      auto it = std::ranges::find(param_packs_, c.name, &ParamPack::name);
+      auto it = find_param_pack(c.name);
       if (it == param_packs_.end()) {
         auto src = capture_source(c.name);
         if (!src || src->second & capture_bit || types().kind(source_type(src->first, src->second)) != TypeKind::pack_expansion) {

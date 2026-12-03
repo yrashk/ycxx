@@ -5,11 +5,64 @@ module ycxx.sema;
 import std;
 import ycxx.ast;
 import ycxx.engine;
+import ycxx.fp;
 import ycxx.ir;
 import ycxx.interp;
 import ycxx.lex;
 
 namespace ycxx::sema {
+
+// [dcl.init.list]/7.1–7.3 for a conversion from `a` to `b`, one of them floating.
+bool Sema::narrows_floating(const Ex& from, Builtin a, Builtin b) {
+  if (ast::is_integral(b)) return true;  // /7.1: floating to integer (bool is an integer type)
+  auto v = constant_of ? constant_of(from) : std::nullopt;
+  if (ast::is_floating(a)) {
+    // /7.2: to a type of lesser rank, unless the source is constant and either its converted
+    // value is finite and did not overflow, or the values before and after are not finite.
+    if (ast::float_rank_compare(w_->target, b, a) >= 0) return false;
+    const ast::FloatFormat fa = w_->target[a].format, fb = w_->target[b].format;
+    if (!v || !ins().values.is<ast::VFloat>(*v) || !ast::native_values(fa) || !ast::native_values(fb)) return true;
+    const fp::Bits x = ast::fp_bits(ins().values.get<ast::VFloat>(*v).bits);
+    const fp::Bits y = fp::convert(ast::fp_format(fb), ast::fp_format(fa), x).bits;
+    return fp::is_finite(fp::classify(ast::fp_format(fa), x)) != fp::is_finite(fp::classify(ast::fp_format(fb), y));
+  }
+  // /7.3: an integer to a floating type, unless the source is constant and its value converts
+  // back unchanged: its significant bits fit the type's precision (the exponent range of every
+  // supported format covers 128-bit integers).
+  if (!v || !ins().values.is<ast::VInt>(*v)) return true;
+  IntShape sa = shape(w_->target, a);
+  if (a == Builtin::bool_) sa = {1, false};
+  ast::Bits128 x = ast::wrap(ast::int_bits(ins(), *v), sa.bits, sa.is_signed);
+  ast::Bits128 magnitude = sa.is_signed && ast::is_negative(x) ? ast::wide::neg(x) : x;
+  if (ast::wide::is_zero(magnitude)) return false;
+  u32 significant = ast::wide::bit_width(magnitude) - ast::wide::countr_zero(magnitude);
+  return significant > ast::shape_of(w_->target[b].format).precision;
+}
+
+// [lex.fcon]: the lexer rounded a `long double` literal to each extended format a target can
+// give that type; an infinity there is out of range.
+auto Sema::float_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
+  using enum lex::FloatSuffix;
+  const lex::FloatSuffix suffix = lit.float_suffix;
+  const Builtin k = suffix == f ? Builtin::float_ : suffix == l ? Builtin::long_double : Builtin::double_;
+  const ast::FloatFormat want = suffix == f ? ast::FloatFormat::binary32 : ast::FloatFormat::binary64;
+  const ast::FloatFormat format = w_->target[k].format;
+  const bool extended = suffix == l && (format == ast::FloatFormat::x87_extended || format == ast::FloatFormat::binary128);
+  if ((suffix != none && suffix != f && suffix != l) || (!extended && format != want)) {
+    diag(begin, Diag::extended_float_not_supported);
+    return {NodeId::none, begin, end};
+  }
+  const auto encoding = format == ast::FloatFormat::x87_extended ? lit.x87 : lit.binary128;
+  const ast::Bits128 bits = extended ? ast::Bits128{encoding[0], encoding[1]} : ast::Bits128{lit.value, 0};
+  const bool overflow = extended ? fp::classify(ast::fp_format(format), ast::fp_bits(bits)) == fp::Class::infinity : lit.overflow;
+  if (suffix == l && overflow) diag(begin, Diag::float_literal_out_of_range);
+  const QualType t = builtin(k);
+  if (lit.nonzero_float_spelling && bits.lo == 0 && bits.hi == 0) {
+    if (compatibility() == ast::Compatibility::gcc) diag(begin, Diag::float_literal_underflow_gcc);
+    if (compatibility() == ast::Compatibility::clang) diag(begin, Diag::float_literal_underflow_clang, t);
+  }
+  return literal(t, ast::float_value(ins(), w_->target, t, bits), ValueCategory::prvalue, begin, end);
+}
 
 auto Sema::exact_conversion_call(Ex object, QualType target, u32 at_, bool allow_explicit) -> std::optional<Ex> {
   const EntityId cls = types().class_of(object.type());
@@ -689,25 +742,23 @@ auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const 
 
   Ex init = braces ? list_init(t, *braces) : args ? value_init(t, end, end) : default_init(t, end, end);
   if (!init.ok()) return fail;
-  Child allocation;
-  if (!unevaluated && !args && !braces && literal_arithmetic_bound &&
-      w_->target.triple == ast::x86_64_linux.triple && arithmetic_array_bound(bound, clang_wide)) {
-    const auto written = as<ast::Literal>(bound);
-    const ConstId value = written && !clang_wide ? written->value : checked.value_or(ConstId::none);
-    if (value != ConstId::none && ins().values.is<ast::VInt>(value)) {
-      // Multiply only after checking the constant size selected by this mode.
-      const auto integer = ins().values.get<ast::VInt>(value);
-      const auto n = integer.bits;
-      if (same_unqualified(integer.type, clang_wide ? size_type : bound.type()) &&
-          n.hi == 0 && n.lo <= max_new_array_count(*size)) {
-        Ex bytes = literal(size_type, w_->values.integer(size_type, n.lo * *size),
-                           ValueCategory::prvalue, bound.begin, bound.end);
-        allocation = at(usual_allocation_call(bytes, begin, /*array=*/true), begin);
-      }
+  // A bound of literal arithmetic becomes its value; any other bound no wider than size_t is
+  // evaluated, since its conversion keeps every bit.
+  EntityId allocation = EntityId::none;
+  if (!unevaluated && !braces && *size <= std::numeric_limits<u32>::max()) {
+    if (literal_arithmetic_bound && checked && arithmetic_array_bound(bound, clang_wide) &&
+        ins().values.is<ast::VInt>(*checked) && ins().values.get<ast::VInt>(*checked).bits.hi == 0) {
+      count = literal(size_type, w_->values.integer(size_type, ins().values.get<ast::VInt>(*checked).bits.lo),
+                      ValueCategory::prvalue, bound.begin, bound.end);
+      allocation = w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity;
+    } else if (!clang_wide && bound_builtin && ast::is_integral(*bound_builtin) &&
+               ast::width_of(w_->target, *bound_builtin) <= ast::width_of(w_->target, w_->target.size_type)) {
+      allocation = w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity;
     }
+    if (allocation != EntityId::none) q_->use_allocation_function(allocation);
   }
   ExprInfo info{pointer, ValueCategory::prvalue, 0};
-  return node(ast::NewArray{info, at(count, begin), allocation, at(init, begin)}, begin, end, info);
+  return node(ast::NewArray{info, at(count, begin), at(init, begin), allocation, u32(*size)}, begin, end, info);
 }
 
 auto Sema::size_of(QualType t, bool align, u32 begin, u32 end) -> Ex {
@@ -803,8 +854,16 @@ auto Sema::bit_cast_representation(QualType type, u64 size) -> bool {
     const auto bytes = w_->target[*builtin].size;
     return bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8 ? bytes : 0;
   };
+  // A binary32 or binary64 object is the bits of the unsigned integer of its width. An x87
+  // object is the 128 bits of its storage: the 80-bit encoding, then padding ([bit.cast]/2).
+  const auto float_size = [&](QualType t) -> u64 {
+    const auto builtin = types().builtin_of(t);
+    if (!builtin || !ast::is_floating(*builtin) || !ast::native_values(ast::float_format(ins(), w_->target, t)))
+      return 0;
+    return w_->target[*builtin].size;
+  };
   if (!w_->target.little_endian_unsigned_integers || Types::is_volatile(types().canonical(type))) return false;
-  if (!types().is_class(type)) return size != 0 && unsigned_size(type) == size;
+  if (!types().is_class(type)) return size != 0 && (unsigned_size(type) == size || float_size(type) == size);
   const EntityId cls = types().class_of(type);
   const ClassRec* record = class_rec(cls);
   if (!record || record->union_ || record->polymorphic || !record->bases.empty() ||
@@ -812,9 +871,16 @@ auto Sema::bit_cast_representation(QualType type, u64 size) -> bool {
   const auto layout = class_layout(cls);
   if (!layout || layout->offsets.size() != record->fields.size()) return false;
   u64 offset = 0;
+  // An array of them is its elements in order, without padding between them ([dcl.array]).
+  const auto unsigned_array_size = [&](this const auto& self, QualType t) -> u64 {
+    if (!types().is_array(t)) return unsigned_size(t);
+    const TypeRec array = types().rec(t);
+    const u64 element = self(array.inner);
+    return array.bound != 0 && element ? element * array.bound : 0;
+  };
   for (std::size_t i = 0; i < record->fields.size(); ++i) {
     const FieldRec& field = record->fields[i];
-    const u64 bytes = unsigned_size(field.type);
+    const u64 bytes = unsigned_array_size(field.type);
     if (!bytes || field.bit_width || field.no_unique_address || layout->offsets[i] != offset) return false;
     offset += bytes;
   }
@@ -987,6 +1053,16 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow, bool ig
       direct.push_back(b.virtual_ ? std::int32_t(std::ranges::find(v->virtual_bases, b.cls) - v->virtual_bases.begin()) : -1);
     layout = ast::virtual_base_record_layout(bases, v->nonvirtual, virtuals, direct, places, std::to_underlying(ce),
                                              v->vptr ? &w_->target : nullptr, c.explicit_alignment, limit);
+  } else if (c.dynamic && c.dynamic->primary_base && c.dynamic->primary != 0) {
+    // Itanium §2.4: the primary base first, at offset zero, then the others in declaration order.
+    std::vector<u32> order;
+    order.reserve(c.bases.size());
+    order.push_back(c.dynamic->primary);
+    for (u32 i = 0; i < c.bases.size(); ++i)
+      if (i != c.dynamic->primary) order.push_back(i);
+    const std::vector<std::int32_t> direct(c.bases.size(), -1);
+    layout = ast::virtual_base_record_layout(bases, order, {}, direct, places, std::to_underlying(ce), nullptr,
+                                             c.explicit_alignment, limit);
   } else {
     layout = ast::record_layout(bases, places, c.union_, c.pod, std::to_underlying(ce), root, c.explicit_alignment, limit);
   }
@@ -1303,6 +1379,78 @@ auto Sema::ordinary_binary_choice(NameId name, std::span<const Ex> operands, std
   return {.ambiguous = true};
 }
 
+auto Sema::joint_operator_choice(NameId name, std::span<const Ex> operands, std::span<const ast::DeclSema> nonmembers,
+                                 u32 op_at) -> JointOperatorChoice {
+  using Kind = JointOperatorChoice::Kind;
+  if (operands.size() != 2 || nonmembers.empty() || std::ranges::any_of(operands, [&](const Ex& e) { return is_braced(e); }))
+    return {};
+  const Ex& object = operands[0];
+  const QualType lt = types().referee(object.type());
+  if (!types().is_class(lt)) return {};
+  const auto found = find_member(types().class_of(lt), name);
+  if (!found || !found->member || !found->member->is_function || found->ambiguous) return {};
+  const std::array shapes{argument_shape(operands[0]), argument_shape(operands[1])};
+  std::vector<Candidate> cands;
+  std::vector<const ast::DeclSema*> decls;  // a non-member candidate's declaration, null for a member
+  std::deque<ast::DeclSema> patterns;
+  Templates t = templates_for_use(op_at);
+  // A function template contributes the specialization deduction gives, if its constraints are
+  // satisfied ([temp.over]/1, [temp.deduct.general]/5).
+  const auto specialize = [&](const ast::DeclSema& td, std::span<const ArgShape> from,
+                              std::span<const NodeId> defaults) -> std::optional<std::pair<EntityId, QualType>> {
+    auto targs = t.deduce_call(td, from, {}, defaults);
+    if (!targs) return std::nullopt;
+    if (td.constraints != ConstId::none) {
+      std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
+      auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
+      auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
+      if (sat && !*sat) return std::nullopt;
+    }
+    auto st = t.specialization_type(td, *targs);
+    if (!st) return std::nullopt;
+    return std::pair{specialization(td, *targs, *st), *st};
+  };
+  for (const MemberDeclRec* m : member_functions(found->owner, name)) {
+    if (m->is_static || m->explicit_object || !m->head.empty()) return {};
+    if (!m->is_template) {
+      if (m->ineligible || !trailing_constraints_satisfied(m->constraints)) continue;
+      cands.push_back({m->entity, m->type, false, m->is_deleted, nullptr, m->defaults});
+      cands.back().constraints = m->constraints;
+      decls.push_back(nullptr);
+      continue;
+    }
+    auto tmpl = q_->template_decl(m->entity);
+    if (!tmpl) return {};
+    const ast::DeclSema& td = patterns.emplace_back(*tmpl);
+    auto s = specialize(td, std::span(shapes).subspan(1), m->defaults);
+    if (!s) continue;
+    cands.push_back({s->first, s->second, false, m->is_deleted, &td, m->defaults});
+    decls.push_back(nullptr);
+  }
+  for (const ast::DeclSema& d : nonmembers) {
+    const bool deleted = (d.flags & decl_flag::deleted) != 0;
+    if (!(d.flags & decl_flag::template_)) {
+      const ConstId constraints = trailing_constraints(d);
+      if (!trailing_constraints_satisfied(constraints)) continue;
+      cands.push_back(non_template_call_candidate(d, false));
+      cands.back().constraints = constraints;
+      decls.push_back(&d);
+      continue;
+    }
+    auto s = specialize(d, shapes, found_defaults(d));
+    if (!s) continue;
+    cands.push_back({s->first, s->second, true, deleted, &d, found_defaults(d)});
+    decls.push_back(&d);
+  }
+  if (cands.empty()) return {Kind::no_viable};
+  const auto chosen = resolve(cands, operands, op_at, name, object_cv(lt), std::nullopt, {},
+                              object.cat() != ValueCategory::lvalue, /*defer_no_viable=*/true, false,
+                              base_depth(lt, types().class_type(found->owner)));
+  if (!chosen) return {chosen.error() == OverloadFailure::no_viable ? Kind::no_viable : Kind::failed};
+  if (!decls[*chosen]) return {Kind::member};
+  return {Kind::nonmember, decls[*chosen]};
+}
+
 auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, u32 end, u32 op_at, bool rank_failed_member) -> std::optional<Ex> {
   auto user_type = [&](const Ex& e) {
     QualType t = types().referee(e.type());
@@ -1327,19 +1475,45 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
         unary_friends |= types().rec(d.type).params.size() == 1;
       });
     }
-  // Compound assignment: rank member and non-member candidates together where
-  // `ordinary_binary_choice` models their conversions. Elsewhere the member comes first (#219).
+  const bool enum_only = std::ranges::none_of(operands, [&](const Ex& operand) {
+    return types().is_class(types().referee(operand.type()));
+  });
+  // The non-member candidates ([over.match.oper]/3.2).
+  auto set = ordinary_operator_nonmembers(name);
+  if (binary) {
+    add_operator_adl(set, name, operands, /*at_instantiation=*/false);
+    const bool ordinary_classes = !enum_only && std::ranges::all_of(operands, [&](const Ex& operand) {
+      const QualType type = types().referee(operand.type());
+      if (!types().is_class(type)) return true;
+      const auto& entity = w_->entities.rec(types().class_of(type));
+      return entity.kind == EntityKind::class_ && entity.templ == EntityId::none;
+    });
+    if (ordinary_classes && q_->dependent_call(op_at))
+      add_operator_adl(set, name, operands, /*at_instantiation=*/true);
+  } else {
+    add_operator_adl(set, name, operands, /*at_instantiation=*/false);
+    if (instantiated) add_operator_adl(set, name, operands, /*at_instantiation=*/true);
+  }
+  // A binary or compound assignment operator: rank member and non-member candidates as one set
+  // ([over.match.oper]/3). Where `joint_operator_choice` does not model the candidates, compound
+  // assignment ranks them where `ordinary_binary_choice` models their conversions, and elsewhere
+  // the member comes first (#219).
   std::optional<ast::DeclSema> compound_choice;
-  if (operands.size() == 2 && !binary && types().is_class(lt) && !member_functions(types().class_of(lt), name).empty()) {
-    auto nonmembers = ordinary_operator_nonmembers(name);
-    add_operator_adl(nonmembers, name, operands, /*at_instantiation=*/false);
-    if (instantiated) add_operator_adl(nonmembers, name, operands, /*at_instantiation=*/true);
-    const auto choice = nonmembers.empty() ? OrdinaryOperatorChoice{} : ordinary_binary_choice(name, operands, nonmembers);
-    if (choice.ambiguous) {
-      diag(op_at, Diag::ambiguous_call, name);
-      return Ex{NodeId::none, begin, end};
+  bool joint_member = false;
+  if (operands.size() == 2 && types().is_class(lt) && !member_functions(types().class_of(lt), name).empty()) {
+    using Kind = JointOperatorChoice::Kind;
+    const auto joint = joint_operator_choice(name, operands, set, op_at);
+    if (joint.kind == Kind::failed) return Ex{NodeId::none, begin, end};
+    if (joint.kind == Kind::nonmember) compound_choice = *joint.nonmember;
+    joint_member = joint.kind == Kind::member;
+    if (joint.kind == Kind::unsupported && !binary && !set.empty()) {
+      const auto choice = ordinary_binary_choice(name, operands, set);
+      if (choice.ambiguous) {
+        diag(op_at, Diag::ambiguous_call, name);
+        return Ex{NodeId::none, begin, end};
+      }
+      if (choice.nonmember) compound_choice = *choice.nonmember;
     }
-    if (choice.nonmember) compound_choice = *choice.nonmember;
   }
   if (types().is_class(lt) && !unary_friends && !compound_choice)
     if (const ClassRec* c = class_rec(types().class_of(lt));
@@ -1349,6 +1523,8 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
                                  })) {
       Ex m = member(operands[0], false, name, operands[0].end, op_at, op_at);
       Ex r = m.ok() ? call(m, std::vector<Ex>(operands.begin() + 1, operands.end()), end, op_at) : m;
+      // The member the joint ranking selected is the best among the members too.
+      if (joint_member) return Ex{r.id, begin, end, r.info};
       if (r.ok()) {
         auto selected = as<ast::MemberCall>(r);
         if (!selected || types().rec(w_->entities.rec(selected->function).type).fn_ref == ast::RefQual::none)
@@ -1366,26 +1542,7 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
         if (!member_only_failure) truncate_diags(n);
       }
     }
-  const bool enum_only = std::ranges::none_of(operands, [&](const Ex& operand) {
-    return types().is_class(types().referee(operand.type()));
-  });
-  auto set = ordinary_operator_nonmembers(name);
-  if (compound_choice) {
-    set.assign(1, *compound_choice);
-  } else if (binary) {
-    add_operator_adl(set, name, operands, /*at_instantiation=*/false);
-    const bool ordinary_classes = !enum_only && std::ranges::all_of(operands, [&](const Ex& operand) {
-      const QualType type = types().referee(operand.type());
-      if (!types().is_class(type)) return true;
-      const auto& entity = w_->entities.rec(types().class_of(type));
-      return entity.kind == EntityKind::class_ && entity.templ == EntityId::none;
-    });
-    if (ordinary_classes && q_->dependent_call(op_at))
-      add_operator_adl(set, name, operands, /*at_instantiation=*/true);
-  } else {
-    add_operator_adl(set, name, operands, /*at_instantiation=*/false);
-    if (instantiated) add_operator_adl(set, name, operands, /*at_instantiation=*/true);
-  }
+  if (compound_choice) set.assign(1, *compound_choice);
   if (unary_friends) {
     auto found = find_member(types().class_of(lt), name);
     if (found && found->ambiguous) {
@@ -2535,14 +2692,16 @@ auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_paramete
   } else if (t.glvalue() != f.glvalue() &&
              (t.cat() == ValueCategory::lvalue || f.cat() == ValueCategory::lvalue) &&
              types().is_class(t.type()) && same_unqualified(t.type(), f.type()) &&
-             object_cv(t.type()) == Cv::none && object_cv(f.type()) == Cv::none) {
-    // [expr.cond]/4: convert the lvalue to the other arm's class prvalue by copy
-    // initialization. The conditional's operand is an ordinary lvalue.
+             cv_within(object_cv(t.type()), Cv::const_) && cv_within(object_cv(f.type()), Cv::const_)) {
+    // [expr.cond]/4.3.1: convert the lvalue to the other arm's class prvalue by copy
+    // initialization. The result is a prvalue of the more cv-qualified arm's type: `c ? cref :
+    // T()` is a `const T`. The conditional's operand is an ordinary lvalue.
     Ex& source = t.glvalue() ? t : f;
     const QualType type = object_unqualified(t.type());
+    const Cv cv = object_cv(t.type()) == Cv::const_ || object_cv(f.type()) == Cv::const_ ? Cv::const_ : Cv::none;
     source = construct(type, {source}, source.begin, source.end, Construction::copy);
     if (!source.ok()) return {NodeId::none, begin, end};
-    info = {type, ValueCategory::prvalue, 0};
+    info = {types().add_cv(type, cv), ValueCategory::prvalue, 0};
   } else {
     const bool unchecked_class_copy = (t.glvalue() && types().is_class(t.type())) ||
                                       (f.glvalue() && types().is_class(f.type()));
@@ -2553,6 +2712,19 @@ auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_paramete
       info = {ta, ValueCategory::prvalue, unchecked_class_copy ? unchecked_copy : u8{0}};
     } else if (types().is_void(ta) && types().is_void(tb)) {
       info = {ta, ValueCategory::prvalue, 0};
+    } else if ((is_unscoped_enum(ta) && (types().is_integral(tb) || types().is_enum(tb))) ||
+               (is_unscoped_enum(tb) && types().is_integral(ta))) {
+      // [expr.cond]/7.2: arithmetic or enumeration operands take the usual arithmetic
+      // conversions, where an unscoped enumeration is promoted ([expr.arith.conv]/1.3). Two
+      // different enumerations do not mix (/1.2, P2864); neither do one and a floating type.
+      if (types().is_enum(ta) && types().is_enum(tb)) {
+        diag(q_at, Diag::incompatible_operands, t.type(), f.type());
+        return {NodeId::none, begin, end};
+      }
+      if (types().is_enum(ta)) a = promote(a);
+      if (types().is_enum(tb)) b = promote(b);
+      if (!a.ok() || !b.ok()) return {NodeId::none, begin, end};
+      info = {arithmetic_conversions(a, b), ValueCategory::prvalue, 0};
     } else if (types().is_arithmetic(ta) && types().is_arithmetic(tb)) {
       info = {arithmetic_conversions(a, b), ValueCategory::prvalue, 0};
     } else if (types().is_pointer(ta) && (tb == ta || is_null_pointer_constant(f))) {

@@ -71,13 +71,13 @@ void copy(const Wrapper& source) { Wrapper destination(source); }
 ''')
         compile(linux, '-fsyntax-only', 'repeated-leaf.cpp')
 
-        # It is trivial for calls on both targets. The x86-64 back end does not lower a nested
-        # record parameter yet, whatever its members.
+        # It is trivial for calls on both targets, so it passes in registers: the nested record's
+        # INTEGER eightbyte on x86-64 (#642).
         (scope / 'volatile-abi.cpp').write_text(
             (dependency % 'volatile int value') + 'int read(Wrapper object) { return object.leaf.value; }\n')
         compile(darwin, '-c', 'volatile-abi.cpp', '-o', 'darwin.o')
         compile(linux, '-fsyntax-only', 'volatile-abi.cpp')
-        compile(linux, '-c', 'volatile-abi.cpp', status=1, error='unsupported aggregate parameter layout')
+        compile(linux, '-c', 'volatile-abi.cpp', '-o', 'linux.o')
 
         for name in ('copy-abi', 'volatile-abi'):
             for part in ('main', 'peer'):
