@@ -79,12 +79,10 @@ export constexpr bool atomic_store_order(MemOrder order) {
   return order == MemOrder::relaxed || order == MemOrder::release || order == MemOrder::seq_cst;
 }
 
-// A compare-exchange failure is a load. It cannot be stronger than the read side of success.
-export constexpr bool atomic_failure_order(MemOrder success, MemOrder failure) {
-  if (success == MemOrder::release) success = MemOrder::relaxed;
-  if (success == MemOrder::acq_rel) success = MemOrder::acquire;
-  return atomic_load_order(failure) && failure <= success;
-}
+// A compare-exchange failure is a load, so neither release nor acq_rel ([atomics.types.operations]).
+// Since P0418R2 it may be stronger than the success order, as GCC and Clang accept: the code
+// orders the operation by both (`acquires(success) || acquires(failure)` on AArch64).
+export constexpr bool atomic_failure_order(MemOrder, MemOrder failure) { return atomic_load_order(failure); }
 
 // One step of a typed access path ([basic.lval], [class.mem]): the i-th non-static data member,
 // direct base, virtual base, or array element with a constant index. Union members are fields.
