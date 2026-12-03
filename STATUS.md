@@ -4334,6 +4334,14 @@ A type inherited from a nondependent base takes precedence over the template par
 ([temp.local]).
 [#689](https://github.com/yrashk/ycxx/issues/689)
 
+A class-key followed by a simple-template-id names that specialization of a class template or
+template template parameter ([dcl.type.elab]/1). This works in a friend declaration
+(`friend struct hash<vector>;`, `<vector>`'s `vector_bool.hpp:256`) and in any other
+declaration (`struct Box<int>* p;`). `Parser::decl_specifiers` reads it, and the class-key must
+agree with the template's (/4). The item splitter's declared names
+(`src/items/items.cppm`) take `struct X<args>` as a specialization's head only before `;`,
+`:`, `{` or `final`; otherwise its declarators follow (#2096).
+
 ## Class scope before the template parameter scope (#800)
 
 Unqualified lookup in a class template, and in a definition of its member outside it, searches

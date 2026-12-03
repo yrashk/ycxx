@@ -48,6 +48,9 @@ On macOS, classes and class templates can also befriend templates and dependent 
 - A class or class template can befriend a class template (`template <class U> friend class X;`),
   granting access to all its specializations.
 - A class template can befriend classes, including ones that depend on its arguments.
+- A class or class template can befriend one specialization of a class template with a class-key
+  (`friend struct hash<vector>;`). The same `struct X<args>` form names that class in any
+  declaration.
 
 [#259](https://github.com/yrashk/ycxx/issues/259)
 
