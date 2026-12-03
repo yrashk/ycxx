@@ -1385,7 +1385,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
 - Explicit native static links keep the first input ELF COMDAT group for each signature. The reader
   validates group membership, including relocation sections, and selection precedes startup and
   layout. `unit.linux_elf_comdat` checks whole-group selection, retained references, startup and
-  same-path daemon changes to the signature. Broader group emission, archive and dynamic linking stay in
+  same-path daemon changes to the signature. Archive links apply the same rule in load order, and
+  a reference that only a losing group made still loads an archive member, as in GNU ld and LLD.
+  `ycxx archive` copies grouped objects unchanged. Dynamic linking stays in
   [#422](https://github.com/yrashk/ycxx/issues/422). [Design](docs/design/linux-elf-comdat-input.md)
 - The ELF writer can group one `.data.rel.ro` section and its generated relocation section by a
   weak data symbol. The relocation section holds named nonlocal `R_X86_64_64` references.
@@ -1410,12 +1412,20 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
 - Static x86-64 ELF links resolve `R_X86_64_GOTPCREL` through read-only GOT slots. Canonical
   `R_X86_64_REX_GOTPCRELX` loads for unresolved weak symbols use the same slots with value zero.
   [#979](https://github.com/yrashk/ycxx/issues/979) · [Design](docs/design/linux-static-got.md)
-- Simple external inline function definitions use weak ELF symbols. The unit combines inline
-  flags from reachable declarations, including `constexpr` functions and ordinary members
-  defined in their class. Calls and statically initialized pointers in different units resolve
-  to one definition. `unit.linux_inline` checks symbol bindings, address identity, archive
-  extraction, and both operand orders with the native and host linkers.
+- Every definition with vague linkage (Itanium C++ ABI §5.2) is weak, decided once per unit by
+  `front`'s `vague_linkage`: inline and `constexpr` functions (the unit combines inline flags from
+  reachable declarations), function template instantiations, closure members, implicitly
+  defined special members, the inline variables and variable template and class-template
+  static member instantiations of any type, and an inline function's static locals and guard
+  variables, which become weak external `_ZZ`/`_ZGVZ` symbols. On ELF (x86-64 and AArch64) each
+  such variable is the only member of a COMDAT group keyed by its name, as GCC and Clang emit it;
+  functions stay weak in `.text`. Calls, statically initialized pointers, and a static local's
+  one initialization agree across units. `unit.linux_inline` and `unit.linux_vague_linkage` check
+  symbol bindings and groups, address identity, both operand orders with the native and host
+  linkers, GCC objects for either unit, and two units including `<string>` and `<compare>`.
+  An inline variable initialized by code is still refused (#368).
   [Design](docs/design/linux-inline-functions.md) · [#422](https://github.com/yrashk/ycxx/issues/422)
+  · [#1928](https://github.com/yrashk/ycxx/issues/1928) · [#2051](https://github.com/yrashk/ycxx/issues/2051)
 - Explicit GNU `visibility("hidden")` follows ordinary external namespace-scope functions across
   redeclarations. On x86-64 ELF, inline definitions combine `STB_WEAK` with `STV_HIDDEN`.
   Ordinary non-inline definitions and referenced declarations combine their symbol binding
@@ -1456,12 +1466,11 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   follows the same rules, with hidden as private external.
   [Design](docs/design/linux-namespace-visibility.md) ·
   [#940](https://github.com/yrashk/ycxx/issues/940) · [#1085](https://github.com/yrashk/ycxx/issues/1085)
-- Constant-initialized and zero-initialized external inline namespace variables use weak ELF
-  definitions when their initial values need no relocations. This includes explicitly inline
-  full variable-template specializations with builtin type arguments. Static addresses and
-  writes in multiple units resolve to the same object. The two-unit `<cstddef>` probe links
-  through the pinned GNU `libycxx.a`. Group emission and dynamic inline initialization remain
-  tracked separately. [Design](docs/design/linux-inline-variables.md)
+- Constant-initialized and zero-initialized external inline variables use weak ELF
+  definitions in COMDAT groups, also when their initial values need relocations, and so do
+  variable template specializations. Static addresses and writes in multiple units resolve to
+  the same object. The two-unit `<cstddef>` probe links through the pinned GNU `libycxx.a`.
+  Dynamic inline initialization remains #368. [Design](docs/design/linux-inline-variables.md)
   · [#432](https://github.com/yrashk/ycxx/issues/432) · [#422](https://github.com/yrashk/ycxx/issues/422)
   · [#368](https://github.com/yrashk/ycxx/issues/368)
 - The ELF reader accepts the GNU-built libycxx static linkage-marker object. It reads sized
@@ -4383,8 +4392,8 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   declares them; the in-class initializer of one defined in the class (constexpr or inline) is
   instantiated only when the member is used ([temp.inst]/3, `Program::member_value`), from the
   extent the template's analysis recorded, under the nesting limit ([temp.inst]/16). Only the
-  members used are defined in the unit (`Program::used_members`); as with variable templates,
-  the definitions are not yet coalesced across units (#124).
+  members used are defined in the unit (`Program::used_members`), with vague linkage as
+  variable templates' (#1928).
 - In the template, a static member whose initializer is value-dependent is value-dependent
   ([temp.dep.constexpr]/2.3); one whose initializer is not is a constant there. `static const T k
   = 5;` is checked again in each specialization.
@@ -4630,9 +4639,21 @@ Fable decided the representation (ast.md §6.7); the Opus session wrote the code
 - A leading `alignas` on a non-static object member accepts requests up to 16 bytes, including
   dependent operands replayed with the class's template arguments. An alignment request applies
   to the field offset and containing record without changing the field's type or array bound.
-  Other placements, packs, wider requests and further ABI cases remain in
+- Named member classes and local classes accept class-head `alignas` too. An ordinary one is
+  checked when it is completed (`validate_class_alignment`); one in a templated entity (a member
+  class of a class template, a local class of a function template) keeps its specifiers in
+  `class_template_alignments_`, and `replay_class` evaluates them for each instantiation
+  (`instantiate_class_alignment`). A specialization's replay of the enclosing class skips them.
+- An alignment-specifier's operand can be a pack expansion, `alignas(T...)` or `alignas(N...)`
+  ([dcl.align]/4, [temp.variadic]/5): `read_alignment_operand` reads it once per element when its
+  packs are bound, and keeps it dependent otherwise. GCC mode applies its last-nonzero class-head
+  rule to the elements in order.
+- Variables, static data members, unnamed member classes, member class templates and forward
+  member class declarations with `alignas`, wider requests and further ABI cases remain in
   [#303](https://github.com/yrashk/ycxx/issues/303).
-- Tests: `tests/own/classes/s7-sizeof-class.accept.cpp` (padding, nesting, arrays, unions,
+- Tests: `tests/own/layout/alignas/` (member, local and pack alignments, the item splitter's
+  class-head followers, a run test and a Clang peer),
+  `tests/own/classes/s7-sizeof-class.accept.cpp` (padding, nesting, arrays, unions,
   references, empty and template classes), `s7-sizeof-incomplete.reject.cpp`,
   `s7-sizeof-deep.run.cpp` (22 levels of nesting), `tests/own/abi/sizeof-class.run.cpp` (agrees
   with Clang's sizes and member offsets).
@@ -5672,6 +5693,20 @@ cover the body boundary, key changes, and restoration. [#1248](https://github.co
   The fixtures cover named and braced values, specialization identity, direct address and
   mutable-field rejection in `tests/own/templates/`. Floating-point arguments, richer
   structural forms and the remaining dependent and visibility cases stay in #317.
+- A class declared in a namespace with an attribute, like libycxx's
+  `[[__gnu__::__visibility__]]` blocks, is a parameter type too (#468, `<ratio>`). GCC and Clang
+  make the symbols that name its values hidden, which native output does not model. It refuses
+  those functions, parameter objects, variables and tables (`unit_of`), not the parameter. A
+  coalesced variable that names such a value is emitted only when the unit refers to it. See
+  `class-valued-parameter-attributed-*.run.cpp`.
+- A record-valued immediate producer can take concrete integral arguments and any number of
+  fixed parameters (`__ratio_add_of<_R1, _R2, false>()`). In a template's definition (a body,
+  a signature or a requires-clause, as in `chrono_base.hpp:142`), an alias over such a call
+  takes dependent arguments as a deferred alias type. Substituting it replays the alias and
+  checks the call. An unmangleable constraint keeps the token-keyed vendor name
+  (`Qu…__ycxx_constraint_…E`), and a signature naming the call is refused in native output (#317).
+- `(void)` and `static_cast<void>` of any class prvalue materialize it, so constant evaluation
+  and native code construct and destroy the temporary ([expr.static.cast]/6).
 
 Ordinary member aliases can project a structural parameter's public integral fields into
 scalar template arguments. A guarded conditional uses its typed selected operand, so the
@@ -6366,8 +6401,19 @@ for calls and for selection against a static function-pointer target.
   subobject unless every candidate is static.
 - Checks: the nominated class is a base (/3), the member exists and each function is accessible
   (/14), and a declarator is not repeated in its class.
-- Not yet: member types, data members and enumerators (#1425); inheriting constructors and pack
-  expansions `using Fs::operator()...;` (#308). Conversions do not consider a class with bases
+- Member types, data members, static data members and enumerators (#1425): a member type
+  (`using typename base::size_type;`, `using B::X;`) is declared as a member alias of the type
+  would be, so a dependent one names the type in each specialization ([temp.res.general]/4). The
+  others go to `Program::member_using_values_` and from there, through `introduce_members`, to
+  `ClassRec::using_members` (name and nominated base): `direct_member` finds them in the base,
+  marking the result `Found::via` so that access is checked as the using-declaration's (/16). A
+  repeated declaration (/8) and a member or another using-declarator's declaration of the same
+  name (/10) are diagnosed. `offsetof` does not reach them, as it does not reach other base
+  members.
+- Not yet: inheriting constructors and pack expansions `using Fs::operator()...;` (#308); member
+  templates named by a using-declarator, an enumerator of a non-base enumeration
+  (`using button::up;`), and elaborated type specifiers naming a member type a using-declarator
+  introduced (`struct D::X`) (#1425). Conversions do not consider a class with bases
   (#339). Operator expressions do not find a base's member operators (#1426). Access to an inherited injected-class-name is not checked (#1427).
 
 ## Pointer-to-member types and declarators (#238)
@@ -7012,6 +7058,7 @@ the body. A non-generic lambda body uses its own evaluation context.
   `<iostream>` path (#776).
 - Not yet (#303): `alignas` on a class template's forward declaration, an explicit
   specialization, a member class template, or a union template; requests above 16 bytes.
+  Member classes of class templates are supported (see the layout section).
 - Tests: `tests/own/layout/class-head-alignas/class-template*.cpp` (4), and the
   `TEMPLATE_DEPENDENT` and `TEMPLATE_WEAK` cases in `tests/daemon/compatibility.py`.
 ## Block-scope static constexpr arrays in constant expressions (#1901, 2026-12-01)

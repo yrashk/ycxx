@@ -906,7 +906,6 @@ public:
       if (const auto* record = defining_enum(e)) return record->scoped;
       return std::nullopt;
     };
-    t.plain_class_template_type = [this](EntityId c) { return plain_class_template_type(c); };
     t.template_decl = [this](EntityId e) { return declaration(e, end()); };
     t.variable_constant = [this](EntityId spec) { return constant_value(spec, end()); };
     t.variable_global = [this](EntityId spec) { return global(spec, end()); };
@@ -2187,6 +2186,16 @@ private:
   // ([namespace.udecl]), as lookup in its nominated base found them; for a specialization, as
   // its instantiation of the item found them. `introduce_members` filters them.
   std::map<std::pair<u32, u32>, std::vector<sema::MemberDeclRec>> member_usings_;
+  // By (member item, class entity): the base data members, static data members and enumerators
+  // a member using-declaration names (#1425), with the nominated base and the declaration lookup
+  // found there (`Found::access_entity`). `introduce_members` makes them members of the class.
+  struct UsingValue {
+    NameId name{};
+    EntityId base = EntityId::none;
+    EntityId declaration = EntityId::none;  // `Found::entity`, which a repeat names again (/8)
+    EntityId accessed = EntityId::none;     // `Found::access_entity`
+  };
+  std::map<std::pair<u32, u32>, std::vector<UsingValue>> member_using_values_;
   // The enumeration each member using-enum-declaration names, by (item, class) ([enum.udecl]).
   std::map<std::pair<u32, u32>, EntityId> member_using_enums_;
   // By class template (or partial specialization) entity: the names its using-declarations take
@@ -2781,7 +2790,6 @@ public:
   void use_template_parameter_object(EntityId e) override {
     if (!std::ranges::contains(p_->template_parameter_objects_, e)) p_->template_parameter_objects_.push_back(e);
   }
-  bool plain_class_template_type(EntityId c) override { return p_->plain_class_template_type(c); }
   interp::Callee function_ir(EntityId f, bool& diagnosed_failure) override {
     if (special_member_exception) {
       if (const EntityId root = completion_root(); root != EntityId::none) {
@@ -4121,7 +4129,6 @@ public:
   void use_allocation_function(EntityId f, bool aligned) override { at_.use_allocation_function(f, aligned); }
   void use_library_function(EntityId f) override { at_.use_library_function(f); }
   void use_template_parameter_object(EntityId e) override { at_.use_template_parameter_object(e); }
-  bool plain_class_template_type(EntityId c) override { return at_.plain_class_template_type(c); }
   interp::Callee function_ir(EntityId f, bool& diagnosed_failure) override {
     return p_->function_ir(f, p_->end(), &diagnosed_failure);
   }
@@ -4442,11 +4449,13 @@ private:
   // [dcl.fct.def.general]), possibly after `extern "C"` ([dcl.link]).
   void declaration();
 
-  // One using-declarator of a member using-declaration of class `ce` ([namespace.udecl]/3): it
-  // names a member of a base class, here a member function or a set of them, which become
-  // members of `ce` for lookup (`Program::introduce_members`). A base that is dependent is named
-  // again in each specialization's analysis of the item ([temp.dep.type]).
-  bool member_using_declarator(EntityId ce);
+  // One using-declarator, the `declarator`th, of a member using-declaration of class `ce` (its
+  // declaration `c`) ([namespace.udecl]/3): it names a member of a base class. A member function
+  // or a set of them, a data member or an enumerator become members of `ce` for lookup
+  // (`Program::introduce_members`); a member type is declared as a member alias would be
+  // ([temp.res.general]/4, #1425). A base that is dependent is named again in each
+  // specialization's analysis of the item ([temp.dep.type]).
+  bool member_using_declarator(const ast::DeclSema& c, EntityId ce, u32 declarator);
 
   // One using-declarator at namespace scope: `N::x` or `::x` ([namespace.udecl]).
   bool using_declarator();
@@ -6001,7 +6010,9 @@ void Program::introduce_members(EntityId cls, sema::ClassRec& rec, std::span<con
           return m.name == name && !m.is_function;
         }))
       return true;
-    if (std::ranges::contains(rec.alias_templates, name, &sema::NestedType::name)) return true;
+    if (std::ranges::contains(rec.alias_templates, name, &sema::NestedType::name) ||
+        std::ranges::contains(rec.using_members, name, &sema::ClassRec::UsingMember::name))
+      return true;
     for (const sema::NestedType& nt : rec.types) {
       if (nt.name == name) {
         const auto kind = w_->entities.rec(nt.entity).kind;
@@ -6045,6 +6056,23 @@ void Program::introduce_members(EntityId cls, sema::ClassRec& rec, std::span<con
       if (w_->entities.rec(e->second).scope != cls) rec.access.push_back({e->second, access});
       continue;
     }
+    if (const auto values = member_using_values_.find({m, std::to_underlying(cls)}); values != member_using_values_.end())
+      for (const UsingValue& v : values->second) {
+        // [namespace.udecl]/10, [basic.scope.scope]/4: a member of the class, or a declaration
+        // another using-declarator names, of the same name conflicts with it.
+        if (conflicts(v.name) || std::ranges::contains(rec.introduced, v.name, &sema::MemberDeclRec::name) ||
+            std::ranges::any_of(rec.members, [&](const sema::MemberDeclRec& own) { return own.name == v.name && !own.is_ctor && !own.is_dtor; })) {
+          u32 offset = 0;
+          for (const items::DeclName& n : items_->items[m].names)
+            if (n.name == w_->ins.names.spelling(v.name)) offset = n.offset;
+          engine::Diagnostic d{engine::Loc{std::to_underlying(id(m)), offset}, sema::diag_id(sema::Diag::conflicting_declaration),
+                               {{std::to_underlying(v.name), w_->ins.names.fp(v.name)}}};
+          if (!std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
+          continue;
+        }
+        rec.using_members.push_back({v.name, v.base});
+        rec.access.push_back({v.accessed, access});
+      }
     const auto found = member_usings_.find({m, std::to_underlying(cls)});
     if (found == member_usings_.end()) continue;
     std::set<u32> conflicted;

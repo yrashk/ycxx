@@ -250,7 +250,8 @@ int main() { return g() - 2; }
             run(ycxx, 'cxx', *order, '-o', 'program')
             assert symbols('program')['__Z1fi'] == weak, (order, symbols('program')['__Z1fi'])
 
-        # Not yet coalesced on Mach-O (#124): they stay strong rather than become wrongly weak.
+        # Inline functions with statics or closures and instantiations are weak, with their statics
+        # (#1928, #2051); an explicit specialization not declared inline and an asm label stay strong.
         (Path(temp) / 'stays-strong.cpp').write_text('''
 inline int with_static() { static int n = 0; return ++n; }
 inline int with_lambda(int x) { return [x] { return x + 1; }(); }
@@ -262,11 +263,13 @@ int use() { return with_static() + with_lambda(1) + twice(2) + int(twice(2L)) + 
 ''')
         compile('stays-strong.cpp', 'stays-strong.o')
         table = symbols('stays-strong.o')
-        for name in ('__Z11with_staticv', '__Z11with_lambdai', '__Z5twiceIiET_S0_', '__Z5twiceIlET_S0_', '_renamed'):
+        for name in ('__Z11with_staticv', '__ZZ11with_staticvE1n', '__Z11with_lambdai', '__Z5twiceIiET_S0_'):
+            assert table.get(name) == weak, (name, table.get(name))
+        for name in ('__Z5twiceIlET_S0_', '_renamed'):
             assert table.get(name) == strong, (name, table.get(name))
 
-        # Controls: ordinary definitions stay strong and collide; ineligible inline variables
-        # (internal, relocated, explicitly specialized without `inline`) are not weak.
+        # Controls: ordinary definitions stay strong and collide; internal inline variables are
+        # local, and one explicitly specialized without `inline` is strong.
         for name in ('strong1', 'strong2'):
             text = 'int ordinary(int value) { return value; }\n'
             if name == 'strong1':
@@ -276,11 +279,11 @@ int use() { return with_static() + with_lambda(1) + twice(2) + int(twice(2L)) + 
         run(ycxx, 'cxx', 'strong1.o', 'strong2.o', '-o', 'program', status=1, error='duplicate symbol __Z8ordinaryi')
         compile(data / 'bindings.cpp', 'data-controls.o')
         table = symbols('data-controls.o')
-        assert table['__ZN6Public6scalarE'] == weak, table['__ZN6Public6scalarE']
+        for name in ('__ZN6Public6scalarE', '_relocated', '__Z11specializedI9NamedTypeE'):
+            assert table[name] == weak, (name, table[name])
         for name in ('_ordinary_constant', '_local_inline', '__ZN6Public1pE', '__ZN6Public1kE'):
             assert table[name] == ('non-external', True), (name, table[name])
-        for name in ('_external_constant', '_backing', '_relocated', '__ZN8Ordinary5valueE',
-                     '__Z11specializedIiE', '__Z11specializedI9NamedTypeE'):
+        for name in ('_external_constant', '_backing', '__ZN8Ordinary5valueE', '__Z11specializedIiE'):
             assert table[name] == strong, (name, table[name])
         # Without a weak definition the object makes no claim about splitting its sections.
         flags = run('otool', '-hv', 'strong2.o').splitlines()[-1]
