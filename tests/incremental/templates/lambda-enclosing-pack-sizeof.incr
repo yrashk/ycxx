@@ -1,0 +1,27 @@
+// ACTION: syntax
+// `sizeof...` of the enclosing function template's pack in a lambda ([expr.sizeof]/5,
+// [expr.prim.lambda.capture]): the template's body changes between a lambda naming the function
+// parameter pack, one naming the template parameter pack, and a non-pack local; each state
+// behaves as a cold build of it.
+--- main.cpp
+#include "count.h"
+static_assert(count(1, 2, 3) == 3);
+--- count.h
+template<class... Args> constexpr unsigned long count(Args... args) { return [&] { return sizeof...(args); }(); }
+=== edit
+--- count.h
+template<class... Args> constexpr unsigned long count(Args... args) { return [] { return sizeof...(Args) + 1; }(); }
+--- main.cpp
+#include "count.h"
+static_assert(count(1, 2, 3) == 4);
+=== edit
+--- count.h
+template<class... Args> constexpr unsigned long count(Args... args) { int x = 0; return [&] { return sizeof...(x); }(); } //! error
+--- main.cpp
+#include "count.h"
+=== edit
+--- count.h
+template<class... Args> constexpr unsigned long count(Args... args) { return [=] { return [&] { return sizeof...(args); }(); }(); }
+--- main.cpp
+#include "count.h"
+static_assert(count(1, 2, 3) == 3);
