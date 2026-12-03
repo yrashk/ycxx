@@ -1711,7 +1711,7 @@ template<class Fn> struct D : Fn { using Fn::operator(); int operator()() const 
 int main() { S s; return s(3) + s.g(1) + s.g(1L) + D<F>{}(5) + D<F>{}() - 15; }
 '''
 issues = [1425, 308, 339]
-note = 'Member functions, operators and conversion functions of ordinary, nondependent and dependent bases. Member types, data members and enumerators (#1425), inheriting constructors and pack expansions (#308) remain; conversions do not yet consider a class with bases (#339).'
+note = 'Member functions, operators, conversion functions, member types, data members and enumerators of ordinary, nondependent and dependent bases. Member templates and enumerators of non-base enumerations (#1425), inheriting constructors and pack expansions (#308) remain; conversions do not yet consider a class with bases (#339).'
 
 [[feature]]
 id = 'class-nsdmi'
