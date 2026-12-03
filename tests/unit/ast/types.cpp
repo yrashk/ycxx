@@ -320,6 +320,51 @@ void compaction() {
   check(function_type(in, i, ps) == f, "re-interning finds the same type");
 }
 
+void object_size_limits_and_overflow() {
+  const std::uint64_t spec_max = max_array_bytes(x86_64_linux, Compatibility::spec);
+  const std::uint64_t clang_max = max_array_bytes(x86_64_linux, Compatibility::clang);
+  check(spec_max == (std::uint64_t{1} << 63) - 1, "LP64 spec max array bytes is PTRDIFF_MAX");
+  check(clang_max == (std::uint64_t{1} << 61) - 1, "LP64 clang max array bytes is 2^61 - 1");
+
+  const Placed row = array_placed(scalar_placed(1, 1), std::uint64_t{1} << 32, spec_max);
+  check(!row.overflow && row.size == (std::uint64_t{1} << 32), "2^32 byte row fits");
+  const Placed wrapped = array_placed(row, std::uint64_t{1} << 32, spec_max);
+  check(wrapped.overflow, "2^64 byte array reports overflow instead of wrapping");
+
+  const Placed big_valid = array_placed(row, (std::uint64_t{1} << 31) - 1, spec_max);
+  check(!big_valid.overflow && big_valid.size == ((std::uint64_t{1} << 31) - 1) * (std::uint64_t{1} << 32),
+        "2^63 - 2^32 byte array fits in spec");
+
+  // Record overflow from adding 1 byte past PTRDIFF_MAX.
+  const Placed near_max = array_placed(scalar_placed(1, 1), spec_max, spec_max);
+  const std::array<Placed, 2> rec_fields{near_max, scalar_placed(1, 1)};
+  const RecordLayout rec_over = record_layout({}, rec_fields, false, true, 1, nullptr, 0, spec_max);
+  check(rec_over.overflow, "record exceeding PTRDIFF_MAX reports overflow");
+
+  // Bit-field after a 2^62 byte array does not wrap bit offsets.
+  const Placed huge_arr = array_placed(scalar_placed(1, 1), std::uint64_t{1} << 62, spec_max);
+  Placed bf = scalar_placed(4, 4);
+  bf.bit_width = 3;
+  const std::array<Placed, 2> bf_fields{huge_arr, bf};
+  const RecordLayout bf_layout = record_layout({}, bf_fields, false, true, 2, nullptr, 0, spec_max);
+  check(!bf_layout.overflow && bf_layout.offsets.size() == 2 &&
+            bf_layout.offsets[1] == (std::uint64_t{1} << 62) &&
+            bf_layout.size == (std::uint64_t{1} << 62) + 4,
+        "bit-field after 2^62 array does not wrap");
+
+  // Compact strided EmptyPlacement handles 2^28 empty elements without O(n) memory/time.
+  const RecordLayout empty_rec = record_layout({}, {}, false, true, 10, nullptr, 0, spec_max);
+  const Placed empty_arr = array_placed(empty_rec.placed, std::uint64_t{1} << 28, spec_max);
+  Placed tail = empty_rec.placed;
+  tail.potentially_overlapping = true;
+  const std::array<Placed, 2> empty_fields{empty_arr, tail};
+  const RecordLayout empty_host = record_layout({}, empty_fields, false, false, 11, nullptr, 0, spec_max);
+  check(!empty_host.overflow && empty_host.offsets.size() == 2 &&
+            empty_host.offsets[1] == (std::uint64_t{1} << 28) &&
+            empty_host.size == (std::uint64_t{1} << 28) + 1,
+        "strided EmptyPlacement places trailing empty member after 2^28 array");
+}
+
 }  // namespace
 
 int main() {
@@ -335,5 +380,6 @@ int main() {
   constants();
   bit_field_layout();
   compaction();
+  object_size_limits_and_overflow();
   return ycxx::unit::result("ast.types");
 }

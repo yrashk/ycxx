@@ -1,7 +1,6 @@
 // A default argument of a member function template of an ordinary class is a complete-class
 // context ([class.mem.general], [temp.mem], [dcl.fct.default]): it names members declared
 // later in the class.
-// XFAIL: ycxx an ordinary class's member template defaults are analysed at their declaration (#1607)
 // EXIT: 0
 struct Plain {
   int v;

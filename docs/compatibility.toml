@@ -19,6 +19,9 @@ sources = ["DECISIONS.md", "STATUS.md", "docs/LESSONS.md", "docs/design", "tests
 # The spec/gcc/clang fields describe current ycxx behavior. The *_observed fields record
 # additional oracle observations. Mode status applies to the case described by the entry.
 # For unavailable modes, these fields state the oracle behavior to implement.
+# An optional `example` holds a short program (a multi-line string) that shows the divergence:
+# what it does in each mode is what the spec/gcc/clang fields say. ycxx.org's compatibility page
+# shows it, with the `probe` and the evidence's tests/own files, in the entry's foldout.
 [mode_status_values]
 supported = "ycxx follows the mode's oracle or a documented shared policy for this case."
 partial = "ycxx follows the mode's oracle for part of this case. See limits."
@@ -192,6 +195,21 @@ limits = "Covers concept-ids in dependent class template arguments of function t
 probe = 'namespace a::b { template<class T> concept V = sizeof(T) >= 4; } template<bool> struct Box {}; template<class T> void f(Box<a::b::V<T>>) {}'
 evidence = ["tests/own/abi/dependent-concept-args.run.cpp", "Black-box GCC 16 and Clang 23.1.5 symbol probes on Mach-O (#1589)"]
 
+
+[[divergence]]
+id = "dependent-conditional-symbol"
+status = "partial"
+mode_status = { spec = "pending", gcc = "supported", clang = "pending" }
+reference = "Itanium C++ ABI §5.1.6, [expr.cond], [temp.arg.nontype], #1781, #1589"
+prior = "A value-dependent conditional as a template argument of a declaration was rejected ('template' is not supported yet)."
+spec = "Uses GCC's form, `X qu <condition> <then> <else> E`, with a concept-id condition as dependent-concept-symbol writes it, until #1589 decides the spec form."
+gcc = "Write the conditional `qu` and its operands; a concept-id operand is its <source-name> and <template-args>."
+clang = "Uses GCC's form. Clang's concept-id operand form is pending in #1589."
+gcc_observed = "GCC 16.2 writes `_Z1fIiE1SIT_Xqu1CIS1_ELi1ELi2EEES1_` for `template<class T> S<T, C<T> ? 1 : 2> f(T)`."
+clang_observed = "Apple clang 21 writes the concept-id operand as an expr-primary: `_Z1fIiE1SIT_XquL_Z1CIS1_EELi1ELi2EEES1_`. Upstream Clang 23 was not available for this probe."
+limits = "Covers integral and enumeration alternatives with a concept-id or a disjunction of concept-ids as the condition. A dependent `sizeof` condition, or a concept-id over a `decltype` alias, in a function template signature is still rejected (#1882)."
+probe = 'template<class T> concept C = sizeof(T) == 4; template<class T, int k> struct S {}; template<class T> S<T, C<T> ? 1 : 2> f(T) { return {}; } void g() { f(1); }'
+evidence = ["tests/own/templates/conditional-signature-argument.run.cpp", "Black-box GCC 16.2 and Apple clang 21 symbol probes on Mach-O"]
 [[divergence]]
 id = "dependent-variable-template-redeclaration"
 status = "selectable"
@@ -367,17 +385,18 @@ evidence = ["tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "constexpr-memcmp-equal-address-distinct-paths"
-status = "selectable"
-mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "[expr.const], [basic.compound]"
-prior = "Apply the byte-access checks to an equal address reached through different subobject paths."
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "[expr.const], [basic.compound], #1484, #1489"
+prior = "Apply byte-access checks to equal addresses reached through distinct subobject paths. A next-row cast can make the paths identical and incorrectly skip the check."
 spec = "Reject the tested invalid reads. A count of zero needs no reads."
-gcc = "Fold a scalar array's address and the address of its first element to zero at any count. At the common boundary of two nested char rows, use the following row's length. Comparing a complete nested array to its first row or first byte uses the row's length."
+gcc = "Use the following row's length at the common boundary of two nested character rows. Comparing a complete nested array to its first row or first byte also uses the row's length. The scalar-array shortcut folds the array address and its first element. In a directly evaluated constant expression, check the range when a named array's written row decay and a loaded pointer denote the same first element of an initialized two-dimensional global character array, including a pointer rebound from the prior row's one-past position."
 clang = "Same as spec."
-gcc_observed = "For the equal addresses at the end of one char row and the beginning of the next, accepts comparison counts of one and two in either argument order and rejects counts three through five. An array of scalars and its first element compare equal even at larger counts. The complete nested array address and its first row or first byte compare equal only for one and two bytes in the probes. Equal addresses across adjacent record fields or reached by moving back from a row's start are rejected."
+gcc_observed = "At the bare boundary between two nested character rows, GCC accepts counts one and two in either argument order and rejects counts three through five. After a next-row cast, a rebound pointer compared with the written row decay accepts counts one and two and rejects three. The tested identical forms still fold. A scalar array address compared with direct array decay folds at larger counts. An explicit first-element address instead uses the bounds. A complete nested array compared with its first row or first byte folds only through the row length in the probes. Equal addresses across adjacent record fields or reached by moving back from a row's start are rejected."
 clang_observed = "Rejects the tested positive counts and accepts zero on Linux x86-64 and Darwin arm64."
-probe = 'constexpr char a[2][2] = {{1, 2}, {3, 4}}; static_assert(__builtin_memcmp(a[0] + 2, a[1], 2) == 0);'
-evidence = ["tests/daemon/compatibility.py", "Black-box GCC 16.2 and Clang 23.1.6 -std=c++2c -pedantic-errors -fsyntax-only probes with counts zero through five"]
+limits = "Equal byte offsets alone do not determine the GCC fold. The direct constant-expression check recognizes transparent pointer casts and literal zero offsets. Authored function bodies, forwarded pointers and other operand forms remain partial. The scalar-array shortcut currently also folds an explicit first-element address where GCC checks bounds."
+probe = 'constexpr char a[2][2] = {{1, 2}, {3, 4}}; constexpr const char* row = static_cast<const char*>(static_cast<const void*>(a[0] + 2)); static_assert(__builtin_memcmp(a[0] + 2, a[1], 2) == 0); static_assert(__builtin_memcmp(row, a[1], 2) == 0);'
+evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_memcmp/row-memcmp-2.cpp", "tests/daemon/builtin_memcmp/row-memcmp-3.cpp", "Black-box GCC 16.2 and Clang 23.1.6 -std=c++2c -pedantic-errors -fsyntax-only probes with counts zero through five"]
 
 [[divergence]]
 id = "constexpr-memory-array-object-pointer"
@@ -453,6 +472,20 @@ limits = "Covers constexpr byte reads of literal-initialized long double objects
 evidence = ["tests/daemon/compatibility.py", "GCC 16.2 and Clang 23.1.6 constexpr byte probes with more than 53 significand bits, hexadecimal exponents and x87 padding"]
 
 [[divergence]]
+id = "bit-cast-x87-padding"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[bit.cast]/2, [basic.indet], [expr.const], SysV AMD64 psABI §3.1.2, #1911"
+prior = "Sema refused __builtin_bit_cast with an x87 long double operand."
+spec = "The 6 bytes past the 80-bit encoding are padding. In constant evaluation a result bit from them is indeterminate: an unsigned char result leaf has no value, and any other leaf fails evaluation. A source leaf that only the result's padding receives is never read, so it may lack a value."
+gcc = "Constant evaluation gives the result's padding bytes the value zero, and fails when a source byte at offsets 10 to 15 has no value."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepted constexpr unsigned char[16], {u64, u16, u8[6]}, {u64, u64} and unsigned __int128 results of 1.0L on x86-64 Linux, with zeros in the padding. It rejected a cast to long double from an unsigned char[16] whose bytes 10 to 15 were uninitialized ('accessing uninitialized byte at offset 10')."
+clang_observed = "Clang 23.1.5 on x86-64 Linux rejected a constexpr result whose padding subobject is unsigned char ('subobject is not initialized'), a {u64, u64} or unsigned __int128 result ('indeterminate value can only initialize an object of type unsigned char or std::byte'), and a read of a padding byte. It accepted reads of the 10 encoding bytes and a cast to long double from a source with uninitialized padding."
+limits = "Native code writes zeros to the padding. Sema admits unsigned integer leaves up to 64 bits, so an unsigned __int128 or std::byte result is not evaluated yet."
+evidence = ["tests/daemon/compatibility.py", "tests/own/builtins/bit-cast-x87.accept.cpp", "tests/own/builtins/bit-cast-x87-padding.reject.cpp", "tests/own/builtins/bit-cast-x87.run.cpp"]
+
+[[divergence]]
 id = "floating-literal-underflow-warning"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -501,6 +534,20 @@ spec = "Use the ycxx identity, header compatibility macros, and feature probes f
 gcc = "Same as spec."
 clang = "Same as spec."
 evidence = ["tests/own/pp/predefined-gnuc.pp.cpp", "tests/own/pp/predefined-target-linux.pp.cpp"]
+
+[[divergence]]
+id = "linux-gnu-source"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.predefined]/1 and [lex.name]/3 (reserved names), #1914"
+prior = "No _GNU_SOURCE on any target, so glibc hid strfromd, strfromf and strfroml from libycxx's <cstdlib>."
+spec = "Predefine _GNU_SOURCE as 1 for Linux targets, hosted or freestanding, and not for Darwin. The draft leaves reserved names to the implementation, and glibc and libycxx need the macro."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 on Linux x86-64 defines _GNU_SOURCE 1 for C++, including with -ffreestanding and -nostdinc, and not for C. -U_GNU_SOURCE removes it, and a later #define _GNU_SOURCE 1 is accepted silently."
+clang_observed = "Clang 23.1.5 with --target=x86_64-pc-linux-gnu or aarch64-linux-gnu defines _GNU_SOURCE 1 for C++, including with -ffreestanding, and not for C. With --target=arm64-apple-macos it leaves it undefined."
+probe = 'echo | g++ -std=c++26 -dM -E -x c++ - | grep _GNU_SOURCE'
+evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
 
 [[divergence]]
 id = "preprocessor-text-format"
@@ -569,29 +616,42 @@ clang = "Same as spec."
 evidence = ["tests/daemon/warning_options.py", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "constexpr-nans-payload"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[bit.cast], [expr.const], #1397, #1997"
+prior = "__builtin_nansl was not evaluated."
+spec = "A NaN is its encoding. __builtin_nansl(\"\") is the signaling NaN with only the bit below the quiet bit set, and quieting it or converting it keeps that bit, as the target's code does at run time: (double)__builtin_nansl(\"\") is 0x7ffc000000000000 on x87 and binary128 long double."
+gcc = "Same as spec. Matching GCC would need to track how a NaN was made, since GCC gives a bit-cast NaN with the same encoding the payload it keeps."
+clang = "Same as spec."
+gcc_observed = "GCC 14 for aarch64-linux-gnu and GCC 16 for x86-64 Linux take __builtin_nansl(\"\")'s payload as 0 when they fold a quieting operation: (double)__builtin_nansl(\"\") is 0x7ff8000000000000, and __builtin_nansl(\"\") + 1.0L the quiet NaN with payload 0. The same encoding made by __builtin_bit_cast keeps the bit, and the run-time operations keep it too."
+limits = "Observable only through a quieted NaN's bits: the conversion in every mode, arithmetic in -fcompat=gcc, where a NaN operand may propagate."
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "constexpr-float-overflow"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[expr.pre], [expr.const], #336"
 prior = "Allow a finite operation to overflow to an IEEE infinity, as Clang does."
-spec = "Allow the infinity on the supported IEEE floating types."
+spec = "Allow the infinity on the supported IEEE floating types, x87 and binary128 long double included."
 gcc = "Reject an infinity newly produced by arithmetic on finite operands in constant evaluation."
 clang = "Same as spec."
-evidence = ["tests/own/floating/run-infinity.run.cpp", "tests/daemon/compatibility.py"]
+evidence = ["tests/own/floating/run-infinity.run.cpp", "tests/own/floating/binary128-arithmetic.accept.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "constexpr-ctz-zero"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "GNU bit operation builtins: __builtin_ctz, [expr.const], #1479"
-prior = "The ordinary GNU spelling was unavailable."
+reference = "GNU bit operation builtins: __builtin_ctz, __builtin_ctzll, [expr.const], #1479, #1564"
+prior = "The ordinary GNU spellings were unavailable."
 spec = "A reached zero operand fails constant evaluation."
-gcc = "A reached zero operand yields the width of unsigned int during constant evaluation."
+gcc = "A reached zero operand yields the width of the parameter type (unsigned int, unsigned long long) during constant evaluation."
 clang = "Same as spec."
-gcc_observed = "GCC 16.2 returned 32 on x86-64 Linux for both a literal zero and a zero function argument."
-clang_observed = "Clang 23.1 rejected both forms on x86-64 Linux and arm64 Darwin."
+gcc_observed = "GCC 16.2 returned 32 on x86-64 Linux for both a literal zero and a zero function argument. For __builtin_ctzll(0ULL) it returned 64 on arm64 Darwin."
+clang_observed = "Clang 23.1 rejected both forms on x86-64 Linux and arm64 Darwin. Apple Clang 21 rejected __builtin_ctzll(0ULL) on arm64 Darwin."
 limits = "Runtime zero has undefined behavior. Unary __builtin_ctzg retains its existing constant-evaluation policy."
-evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_ctz/zero-literal.cpp", "tests/daemon/builtin_ctz/zero-parameter.cpp"]
+evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_ctz/zero-literal.cpp", "tests/daemon/builtin_ctz/zero-parameter.cpp", "tests/daemon/builtin_ctz/zero-ctzll.cpp", "tests/own/builtins/builtin-ctzll-zero.reject.cpp"]
 
 [[divergence]]
 id = "constexpr-clzll-zero"
@@ -611,12 +671,14 @@ evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_clzll/oracle-
 id = "constexpr-nan-operand"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "[expr.pre], [expr.const], #336"
+reference = "[expr.pre], [expr.const], #336, #1997"
 prior = "Reject arithmetic producing a NaN in constant evaluation, even with a NaN operand."
 spec = "Reject the NaN result of binary floating arithmetic."
-gcc = "Permit propagation of an existing NaN operand and reject arithmetic that generates one from non-NaN operands."
+gcc = "Permit propagation of an existing NaN operand and reject arithmetic that generates one from non-NaN operands. With x87 and binary128 long double, the result is the first NaN operand, quieted, even when the second is signaling. Quieting keeps the operand's encoding, which differs from GCC for a NaN made by __builtin_nansl (constexpr-nans-payload)."
 clang = "Same as spec."
-evidence = ["tests/own/floating/const-nan.reject.cpp", "tests/own/floating/review-nan-sign.accept.cpp", "tests/daemon/compatibility.py"]
+gcc_observed = "GCC 14 for aarch64-linux-gnu folded (1.0L + __builtin_nanl(\"0x5\")) + a signaling NaN with payload 0x77 to the quiet NaN with payload 5; the same sum computed at run time by libgcc gives payload 0x77."
+clang_observed = "Clang 18.1 for aarch64-unknown-linux-gnu rejected __builtin_nanl(\"\") + 1.0L as producing a NaN."
+evidence = ["tests/own/floating/const-nan.reject.cpp", "tests/own/floating/review-nan-sign.accept.cpp", "tests/own/floating/binary128-const.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "template-argument-alias-identity"
@@ -692,6 +754,19 @@ gcc = "Retain the tested sizeof type and expression operands, including a string
 clang = "Same as spec for the tested type and string operands."
 probe = 'template<class T> requires (sizeof("a\0b\0") >= 1 && sizeof(T) > 0) int f(T);'
 evidence = ["tests/daemon/compatibility.py", "GCC 16.2 primary ELF and upstream Clang 23.1.6 ELF and Mach-O symbols, including both string padding and nonzero byte controls"]
+
+[[divergence]]
+id = "explicit-object-friend"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.fct]/6, [class.friend], #312"
+prior = "Reject every explicit object parameter as unsupported syntax."
+spec = "Reject an explicit object parameter in a friend function declaration, which declares no member function."
+gcc = "Same as spec, under the shared policy: the declaration violates a diagnosable rule."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts `struct S { friend int f(this S); };` without a diagnostic, also with -pedantic-errors."
+probe = 'struct S { friend int f(this S); };'
+evidence = ["tests/own/explicit-object/reject-friend.reject.cpp"]
 
 [[divergence]]
 id = "alignof-expression-extension"
@@ -920,14 +995,13 @@ evidence = ["tests/own/builtins/virtual-base-of-same-incomplete.reject.cpp", "te
 
 [[divergence]]
 id = "virtual-base-trait-nonvirtual-ancestor"
-status = "recorded"
-mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[meta.rel], [class.mi], #218, #310"
-prior = "The recorded graph query considers only edges written with a virtual base-specifier. The parser rejects virtual base-specifiers."
+prior = "The parser rejected virtual base-specifiers, so no class had a virtual base."
 spec = "In the tested graph, only Direct is a virtual base of Child."
-gcc = "Treat both Direct and Parent as virtual bases of Child."
+gcc = "Treat both Direct and Parent as virtual bases of Child: a base reached through a virtual base-specifier."
 clang = "Same as spec."
-limits = "ycxx rejects the virtual base-specifier in every mode. Virtual inheritance support (#310) is required before the compatibility behavior can be selected."
 probe = '''
 struct Parent {};
 struct Direct : Parent {};
@@ -935,7 +1009,7 @@ struct Child : virtual Direct {};
 static_assert(__builtin_is_virtual_base_of(Direct, Child));
 static_assert(!__builtin_is_virtual_base_of(Parent, Child));
 '''
-evidence = ["docs/EXTENSIONS.md", "https://github.com/yrashk/ycxx/issues/310", "GCC 16.2 and upstream Clang 23.1.6 syntax probes, with both result assertions and both Clang targets"]
+evidence = ["tests/own/virtual-bases/virtual-base-of-virtual-ancestor.accept.cpp", "tests/daemon/compatibility.py", "docs/EXTENSIONS.md", "https://github.com/yrashk/ycxx/issues/310", "GCC 16.2 and upstream Clang 23.1.6 syntax probes, with both result assertions and both Clang targets"]
 
 [[divergence]]
 id = "layout-compatible-member-alignment"
@@ -997,6 +1071,18 @@ probe = 'consteval int id(int x) { return x; } template<auto F> constexpr auto a
 gcc_observed = "GCC accepts the tested direct function-reference template argument as well. Both peers reject a class-valued argument that stores the immediate address."
 limits = "Covers direct pointer template arguments, including targetless address deduction. GCC and Clang both accept a direct call and a targetless address for the same specialization when id is constexpr."
 evidence = ["tests/draft/expr/expr.const.imm-2.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 Linux and upstream Clang 23.1.6 Linux and Darwin direct, typed and aggregate template arguments, ordinary address controls, and immediate-escalation probes"]
+
+[[divergence]]
+id = "abbreviated-template-redeclaration"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[dcl.fct]/22 and its example (g1), [temp.over.link], #286"
+prior = "Abbreviated function templates were not supported."
+spec = "An abbreviated function template redeclares the function template whose head has its invented parameters: `int f(auto x) {}` defines an earlier `template <class T> int f(T)`."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "Declares a second function template, so a call `f(1)` is ambiguous."
+evidence = ["tests/own/abbreviated-function-templates/template-redeclaration.run.cpp"]
 
 [[divergence]]
 id = "constexpr-const-cast-volatile-access"
@@ -1075,7 +1161,7 @@ gcc_observed = "GCC 16.2 accepts comparing pointers formed before the start or b
 clang_observed = "Clang 23.1.6 rejects the five address formation probes and the dereference probe on Linux x86-64 and Darwin arm64."
 limits = "An out-of-bounds pointer cannot access storage, even if its byte address matches a valid element of another row. The modeled byte offset is limited to the target's signed pointer difference width."
 probe = 'constexpr int a[] = {1, 2}; static_assert(a + 3 == a + 3);'
-evidence = ["tests/daemon/compatibility.py", "Black-box -std=c++2c -pedantic-errors -fsyntax-only probes on GCC 16.2 and Clang 23.1.6 (Linux x86-64 and Darwin arm64)"]
+evidence = ["tests/daemon/compatibility.py", "tests/own/consteval/local-scalar-array/12-form-beyond-one-past.reject.cpp", "Black-box -std=c++2c -pedantic-errors -fsyntax-only probes on GCC 16.2 and Clang 23.1.6 (Linux x86-64 and Darwin arm64)"]
 
 [[divergence]]
 id = "structured-binding-array-cv"
@@ -1279,12 +1365,12 @@ status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[dcl.align]/4–6, #303, Itanium C++ ABI §2.2"
 prior = "Check the strictest of repeated class-head alignments and require consistent defining and nondefining declarations."
-spec = "Use the strictest nonzero alignment, diagnose weaker-than-natural alignment, and require equivalence with the definition. Distinct opaque declarations may both precede a definition."
-gcc = "Use the last nonzero class-head alignment and respect natural alignment as a minimum. An omitted or zero definition alignment inherits the latest nonzero forward alignment. A later aligned declaration leaves a complete class's layout unchanged."
+spec = "Use the strictest nonzero alignment, diagnose weaker-than-natural alignment, and require equivalence with the definition. Distinct opaque declarations may both precede a definition. A class template's or partial specialization's definition applies the same rules to each specialization, with dependent operands evaluated when it is instantiated."
+gcc = "Use the last nonzero class-head alignment and respect natural alignment as a minimum. An omitted or zero definition alignment inherits the latest nonzero forward alignment. A later aligned declaration leaves a complete class's layout unchanged. A class template's specializations follow the same rules."
 clang = "Use the strictest nonzero alignment. Diagnose different alignments even on two opaque declarations. Check a zero-only redeclaration according to whether it appears before, on, or after the definition."
 clang_observed = "On x86-64 Linux and AArch64 Darwin, accepts a leading alignas(0) on a forward declaration followed by a definition with a different request. A zero-only definition mismatches a preceding request greater than one. A zero-only redeclaration after an aligned definition is accepted. A zero and a nonzero request on successive opaque declarations cause a compiler failure. ycxx diagnoses the mismatch."
 probe = "struct alignas(16) alignas(8) alignas(0) X { char value; }; static_assert(alignof(X) == 8);"
-evidence = ["tests/own/layout/class-head-alignas/class-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-missing-definition-alignment.reject.cpp", "tests/own/layout/class-head-alignas/class-opaque-alignments.accept.cpp", "tests/daemon/compatibility.py"]
+evidence = ["tests/own/layout/class-head-alignas/class-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-missing-definition-alignment.reject.cpp", "tests/own/layout/class-head-alignas/class-opaque-alignments.accept.cpp", "tests/own/layout/class-head-alignas/class-template-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-template-too-weak.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "class-head-zero-forward-weaken"
@@ -1348,13 +1434,15 @@ evidence = ["tests/own/classes/pure-abstract/call-return.reject.cpp", "tests/own
 id = "dependent-template-disambiguator"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "[temp.names], #340"
-prior = "Require template for the supported dependent member alias template spelling."
-spec = "Require the syntactically applicable disambiguator."
-gcc = "Allow the omitted keyword in the terminal member template-id of an explicit typename-type, as in typename T::M<int>."
-clang = "Same as spec."
-limits = "Both reject omission when T::M is used as a template-template argument."
-probe = 'struct A { template<class U> using M = U; }; template<class T> using X = typename T::M<int>; static_assert(__is_same(X<A>, int));'
+reference = "[temp.names], [temp.res.general], #340, #1466"
+prior = "Only GCC mode allowed the omitted keyword in the tested terminal typename-specifier."
+spec = "Allow template to be omitted in the terminal member template-id of a typename-specifier."
+gcc = "Same as spec for this terminal spelling."
+clang = "Require template for the tested dependent member template-id."
+gcc_observed = "Accepts the terminal typename-specifier without template."
+clang_observed = "Requires template in the tested terminal typename-specifier."
+limits = "The terminal rule excludes nested-name-specifiers. All modes reject the tested dependent template-template argument without template."
+probe = 'template<class T> using X = typename T::M<int>;'
 evidence = ["STATUS.md", "tests/own/templates/member-alias-template-mangling.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
@@ -1369,6 +1457,19 @@ clang = "Convert a wider integer constant to the target's size_t before checking
 limits = "Native array allocation is available for supported x86-64 Linux forms. Syntax checking covers both targets."
 probe = 'char* f() { return new char[((__int128)1 << 64) + 1]; }'
 evidence = ["tests/own/int128/new-bound.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "pack-index-expression-symbol"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.prim.pack.index], [temp.type], Itanium C++ ABI §5.1.6, #297"
+prior = "A pack-index-expression of a non-type template parameter pack in a signature was not supported."
+spec = "Encode `Vs...[I]` as `sy <template-param> <expression>` with a literal index converted to std::size_t (`syT_Lm0E`), and a bound pack as `J <args> E`, as for the `Dy` type form."
+gcc = "Same as spec."
+clang = "Encode a literal index with its written type (`syT_Li0E`), and a class's pack that a member template indexes, bound before the index, as the pack's parameter (`syT_T_`, where GCC writes `syJLi3ELi4EET_`). A parameter index (`syT0_T_`) and `sizeof...` arithmetic (`syT_misZT_Li1E`) agree with GCC."
+limits = "Covers non-type template parameter packs as template arguments. `decltype(t...[I])` of a function parameter pack is encoded as the type it names, not `DT sy fp_ <index> E` (#1802)."
+probe = 'template<int... V> struct vx {}; template<int... V> int value_index(vx<V...[0]>) { return 9; } int use() { return value_index<1>(vx<1>{}); }'
+evidence = ["tests/daemon/compatibility.py", "tests/own/abi/pack-index-values.run.cpp", "GCC 16.2 and upstream Clang 23.1.5 primary symbols on Mach-O"]
 
 [[divergence]]
 id = "pack-index-named-expression-symbol"
@@ -1494,6 +1595,43 @@ clang = "Same as spec."
 evidence = ["tests/own/casts/reinterpret-pointer-integral-discarded.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 probes for discarded, retained and effectful operands"]
 
 [[divergence]]
+id = "constexpr-reinterpret-identity"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.const], [expr.reinterpret.cast]/2,11, #199"
+prior = "A reinterpret_cast to the operand's own type was not supported."
+spec = "Reject a reached reinterpret_cast to the operand's own type in constant evaluation, including a glvalue cast."
+gcc = "Fold a cast to the operand's own type, cv-qualifiers included, into its operand, so constant evaluation accepts the tested integer, pointer and glvalue casts. A cast that adds cv-qualifiers still fails."
+clang = "Same as spec."
+evidence = ["tests/own/casts/reinterpret-identity-constexpr.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.5 constant-evaluation probes for identity, qualification-adding and glvalue casts"]
+
+[[divergence]]
+id = "constexpr-reinterpret-glvalue-address"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[expr.const], [expr.reinterpret.cast]/11, #199, #1702"
+prior = "A glvalue reinterpret_cast was not supported."
+spec = "Reject a reached glvalue reinterpret_cast in constant evaluation even when nothing is accessed through its result."
+gcc = "Same as spec while this compatibility behavior is pending."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts a reference bound to the cast of a global and a local cast whose result only has its address taken, and rejects a read through the cast glvalue."
+clang_observed = "Clang 23.1.5 rejects every reached reinterpret_cast."
+evidence = ["tests/own/casts/reinterpret-glvalue-constexpr.reject.cpp"]
+
+[[divergence]]
+id = "reinterpret-object-function-pointer-qualifiers"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[expr.reinterpret.cast]/8, [expr.const.cast]/7, #199, #1702"
+prior = "Conversions between object and function pointers were not supported."
+spec = "Reject converting a pointer to a cv-qualified object type or cv void to a function pointer, which casts away the pointee's qualifiers."
+gcc = "Same as spec while this compatibility behavior is pending."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts reinterpret_cast<int (*)(int)>(const void*)."
+clang_observed = "Clang 23.1.5 rejects it as casting away qualifiers."
+evidence = ["tests/own/casts/reinterpret-function-pointer-qualifiers.reject.cpp"]
+
+[[divergence]]
 id = "elaborated-injected-base-access"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -1503,6 +1641,17 @@ spec = "Use type-only lookup and enforce base access."
 gcc = "Same as spec."
 clang = "Accept the tested private base's injected type in a qualified elaborated type specifier, including through an intermediate class. Ordinary qualified use and a declared private nested class still fail."
 evidence = ["tests/own/inherit/elaborated-injected-base-access.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 qualified lookup probes"]
+
+[[divergence]]
+id = "unqualified-elaborated-injected-base-access"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[basic.lookup.elab], [class.access.general], [class.access.base]/5, #1590"
+prior = "Unqualified elaborated lookup did not resolve an inherited base class template specialization's injected-class-name."
+spec = "Use type-only lookup and enforce base access on the inheritance path to the base specialization's injected-class-name."
+gcc = "Accept an unqualified elaborated type specifier naming a private base's injected-class-name through an intermediate class, while still rejecting qualified elaborated lookup."
+clang = "Accept both unqualified and qualified elaborated type specifiers naming a private base's injected-class-name through an intermediate class."
+evidence = ["tests/own/inherit/unqualified-elaborated-injected-base-access.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and Clang 23.1.5 unqualified elaborated lookup probes"]
 
 [[divergence]]
 id = "aggregate-element-private-destructor"
@@ -1604,7 +1753,7 @@ spec = "Reject a member default that calls a later member of the same class temp
 gcc = "Accept the tested static member function and member template defaults that take a later member's default. ycxx rejects them, as in spec mode."
 clang = "Reject them, as spec mode does. Accept a later member template's default."
 probe = 'template<class U> struct S { static constexpr int f(int x = g()) { return x; } static constexpr int g(int y = sizeof(U)) { return y; } }; static_assert(S<long>::f() == 8);'
-limits = "Ordinary classes reject the same uses in every mode. An ordinary class's member template default cannot name a later member yet (#1607)."
+limits = "Ordinary classes reject the same non-template later-default uses in every mode; member templates of ordinary classes now use complete-class lookup (#1607)."
 evidence = ["GCC 16.2 and upstream Clang 23.1.5 later-default probes from the #356 review"]
 
 [[divergence]]
@@ -1817,6 +1966,37 @@ probe = 'bool f(int* p, unsigned* expected) { return __atomic_compare_exchange_n
 evidence = ["docs/compatibility.toml", "docs/EXTENSIONS.md"]
 
 [[divergence]]
+id = "gnu-atomic-sync-predefined-macros"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "unavailable", clang = "unavailable" }
+reference = "[cpp.predefined], DECISIONS §1.5, GNU __sync and __atomic built-ins, #2004, #328"
+prior = "ycxx predefined only the six `__ATOMIC_*` orders."
+spec = "Predefine `__GCC_ATOMIC_*_LOCK_FREE` from the target's native GNU atomic widths (2 for every type on aarch64-linux-gnu, x86_64-linux-gnu and arm64 Darwin). Leave `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N` and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` undefined, because ycxx has no `__sync_*` built-ins and no `__atomic_test_and_set`."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on Linux x86-64 defines `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1`, `_2`, `_4` and `_8` and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` as 1. GCC 14.2.0 for aarch64-linux-gnu also defines `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16`. Both give every `__GCC_ATOMIC_*_LOCK_FREE` as 2, as ycxx does."
+clang_observed = "Clang 18.1 for aarch64-linux-gnu, x86_64-linux-gnu and arm64-apple-darwin defines the same macros as GCC for the target, `_16` included on both AArch64 targets. Not yet rechecked with Clang 23.1."
+limits = "The macros arrive with the `__sync_*` built-ins and `__atomic_test_and_set` (#328)."
+probe = '''#if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4) && __GCC_ATOMIC_TEST_AND_SET_TRUEVAL == 1
+int sync_macros = 1;
+#endif'''
+evidence = ["tests/own/targets/aarch64-linux-atomics.accept.cpp", "tests/own/pp/predefined-target.h", "src/pp/predefined.cppm"]
+
+[[divergence]]
+id = "gnu-atomic-always-lock-free-16-aarch64"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "pending", clang = "pending" }
+reference = "GNU __atomic_always_lock_free, #2004, #328"
+spec = "Diagnose `__atomic_always_lock_free(16, nullptr)` on every target: the query answers only size 3 and the native widths 1, 2, 4 and 8, and ycxx has no 16-byte GNU atomics."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 14.2.0 for aarch64-linux-gnu returns false, although it defines `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16`."
+clang_observed = "Clang 18.1 returns true for aarch64-linux-gnu and arm64-apple-darwin and false for x86_64-linux-gnu. Not yet rechecked with Clang 23.1."
+limits = "Answering size 16 (false in GCC mode, Clang's target answer in Clang mode) is #328's, with the other sizes."
+probe = 'constexpr bool quad_is_lock_free = __atomic_always_lock_free(16, nullptr);'
+evidence = ["docs/compatibility.toml", "docs/EXTENSIONS.md"]
+
+[[divergence]]
 id = "constexpr-flat-record-array-future-read"
 status = "recorded"
 mode_status = { spec = "unverified", gcc = "pending", clang = "unverified" }
@@ -1841,3 +2021,423 @@ gcc_observed = "Strict GCC 16.2.0 x86-64 Linux accepts three probes. The future 
 clang_observed = "Strict Clang 23.1.6 rejects each assignment as outside the object's lifetime on x86-64 Linux and arm64 Darwin."
 limits = "The observations concern ordinary scalar assignment during fixed-bound automatic flat aggregate array initialization. Valid writes to earlier initialized mutable members are shared across peers."
 evidence = ["tests/daemon/compatibility.py", "tests/daemon/flat_record_array/flat-record-array-write-future-direct.cpp", "tests/daemon/flat_record_array/flat-record-array-write-future-helper.cpp", "tests/daemon/flat_record_array/flat-record-array-write-current.cpp", "tests/own/consteval/flat-record-array/flat-record-array-write-earlier.accept.cpp", "https://github.com/yrashk/ycxx/issues/1642"]
+
+[[divergence]]
+id = "builtin-operator-new-constant-evaluation"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "[expr.const.core], [allocator.members], [new.delete.single], #1681, #321"
+prior = "__builtin_operator_new and __builtin_operator_delete were undeclared identifiers."
+spec = "A call outside constant evaluation calls the selected replaceable global function. In constant evaluation the draft allows allocation only through new-expressions and std::allocator<T>::allocate, so a direct untyped __builtin_operator_new is not a constant expression."
+gcc = "Accept untyped __builtin_operator_new storage in constant evaluation when std::construct_at begins each object's lifetime and __builtin_operator_delete releases it before the evaluation ends."
+clang = "Same as spec: reject untyped storage from a direct call, accepting the builtins only as the typed allocation of std::allocator<T>::allocate."
+limits = "ycxx has no dynamic allocation in constant evaluation (#321), so a constant evaluation that reaches either builtin fails in every mode. Run-time calls are supported in every mode."
+probe = '''
+constexpr void* operator new(decltype(sizeof 0), void* p) noexcept { return p; }
+namespace std { template <class T, class... A> constexpr T* construct_at(T* p, A... a) { return ::new (static_cast<void*>(p)) T(a...); } }
+constexpr int f() {
+  int* p = static_cast<int*>(__builtin_operator_new(sizeof(int)));
+  std::construct_at(p, 42);
+  int r = *p;
+  __builtin_operator_delete(p);
+  return r;
+}
+static_assert(f() == 42);
+'''
+evidence = ["tests/own/builtins/builtin-operator-new-constant.reject.cpp", "tests/own/builtins/builtin-operator-new.run.cpp", "tests/own/builtins/builtin-operator-new-selection.reject.cpp", "docs/EXTENSIONS.md", "https://github.com/yrashk/ycxx/issues/321", "GCC 16.2.0 accepts the probe and upstream Clang 23.1.5 rejects it (strict C++26, arm64 Darwin); both agree with <memory>'s std::construct_at in place of the probe's"]
+
+[[divergence]]
+id = "has-builtin-macro-operand"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "docs/EXTENSIONS.md, Clang feature-checking macros, GCC __has_builtin, #1626"
+prior = "Evaluate __has_builtin only in #if/#elif constant-expression scanning without macro-expanding the operand."
+spec = "Expand the built-in __has_builtin(name) macro in phase 4 across ordinary preprocessing tokens, #if conditions, and #embed/__has_embed parameters by reading unexpanded parentheses and operand tokens."
+gcc = "Read macro-expanded tokens for the '(' delimiter, operand, and ')' delimiter before checking for a single identifier or keyword token, without #if-only defined operator recognition."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 macro-expands tokens following __has_builtin in both #if conditions and ordinary C++ expressions, so macro-supplied parentheses or aliases naming __builtin_memcmp yield 1 and a macro redefining __builtin_strlen to an unknown identifier yields 0."
+clang_observed = "Clang 23.1.5 reads unexpanded parentheses and operand tokens in both #if conditions and ordinary C++ expressions, so macro-supplied parentheses are rejected, a macro alias yields 0, and a macro-redefined __builtin_strlen still yields 1."
+probe = '#define ALIAS __builtin_memcmp\n#define __builtin_strlen shadowed_strlen\nconstexpr int a = __has_builtin(ALIAS);\nconstexpr int b = __has_builtin(__builtin_strlen);'
+evidence = ["tests/daemon/compatibility.py", "tests/unit/pp/pp_test.cpp", "tests/own/pp/has-builtin-expr.accept.cpp", "tests/own/pp/has-builtin-expr.pp.cpp", "tests/own/pp/has-builtin-malformed.reject.cpp"]
+
+[[divergence]]
+id = "using-enum-type-only-lookup"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[enum.udecl]/1, CWG 2877, [basic.lookup.elab], #1695"
+prior = "Unqualified `using enum` in a block skipped block `using`-declarations and did not model GCC's non-type hiding."
+spec = "Perform type-only lookup for an unqualified `using enum E;` operand, ignoring non-type declarations (such as same-scope or inner-block variables, non-type block `using`-declarations, and namespace aliases) while resolving block-imported enumerations and aliases."
+gcc = "Perform ordinary lookup for `using enum E;`, so a non-type declaration in the same or an enclosing block hides an enumeration of the same name."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 rejects `using Library::Kind; int Kind = 1; using enum Kind;` with `'Kind' is not a type`, while accepting `enum Kind` elaborated-type-specifiers."
+clang_observed = "Clang 23.1.5 accepts `using Library::Kind; int Kind = 1; using enum Kind;` by ignoring the local variable during type-only lookup."
+probe = '''
+namespace Library { enum class Kind { Small = 4 }; }
+constexpr int f() {
+  using Library::Kind;
+  int Kind = 1;
+  (void)Kind;
+  using enum Kind;
+  return static_cast<int>(Small);
+}
+static_assert(f() == 4);
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/using/block-using-enum.accept.cpp", "tests/own/using/block-using-enum.reject.cpp", "tests/draft/dcl/enum.udecl-1.accept.cpp", "tests/draft/DISAGREEMENTS.md"]
+
+[[divergence]]
+id = "using-enum-defining-fixed"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[enum.udecl]/2, [dcl.enum]/6, #1695"
+prior = "`using enum` accepted an enumeration whose definition was still in progress."
+spec = "Reject `using enum E;` while `E` is still being defined (before its closing `}`), even when `E` has a fixed underlying type, because `E` is still incomplete."
+gcc = "Accept `using enum E;` inside `E`'s own enumerator-list when `E` has a fixed underlying type, while rejecting an unfixed enumeration whose underlying type is not yet determined."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 accepts `enum class ScopedSelf : int { A = 1, B = noexcept([] { using enum ScopedSelf; return A; }()) };` and rejects `enum UnscopedSelf { A = 1, B = noexcept([] { using enum UnscopedSelf; return A; }()) };`."
+clang_observed = "Clang 23.1.5 rejects both with `enumeration '...' is incomplete`."
+probe = '''
+enum class ScopedSelf : int {
+  A = 1,
+  B = noexcept([] { using enum ScopedSelf; return A; }())
+};
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/using/block-using-enum.reject.cpp"]
+
+[[divergence]]
+id = "class-using-enum-member-conflict"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[enum.udecl]/2, [namespace.udecl]/10, [basic.scope.scope]/4, #1816"
+prior = "Class-scope `using enum` was not supported."
+spec = "Reject a class whose using-enum-declaration introduces an enumerator with the name of a member of the class or of another using-enum-declaration's enumerator, at the using-enum-declaration."
+gcc = "Same as spec (GCC diagnoses the later declaration)."
+clang = "Accept the class and diagnose a use of the name as ambiguous."
+gcc_observed = "GCC 16.2.0 rejects `enum class e1 { x, y }; struct D { using enum e1; int y; };` with `'int D::y' conflicts with a previous declaration`."
+clang_observed = "Clang 23.1.5 accepts that class and rejects `int f(D d) { return d.y; }` with `reference to 'y' is ambiguous`. It rejects two using-enum-declarations with a common enumerator name in one class."
+probe = '''
+enum class e1 { x, y };
+struct D { using enum e1; int y; };
+'''
+evidence = ["tests/own/using/class-using-enum-conflict.reject.cpp"]
+
+[[divergence]]
+id = "member-using-base-tag-and-fn"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[basic.lookup.general]/3, [namespace.udecl]/1, [basic.scope.scope]/4, #1554"
+prior = "Derived class tags were rejected whenever a member using-declaration named a base function of the same name."
+spec = "When a base class declares both a nested tag `struct f` and a member function `f(...)`, ordinary lookup for `using B::f;` finds only the function (the tag is hidden in `B`), so `using B::f;` may coexist with a derived nested tag `struct f`."
+gcc = "Same as spec."
+clang = "Reject `using B::f;` in `struct D : B { struct f {}; using B::f; };` when `B` also declares `struct f` alongside `f(...)`, diagnosing a conflict with `D::f`."
+gcc_observed = "GCC 16.2.0 accepts `struct B { struct f { char c[1]; }; static constexpr int f(int) { return 1; } }; struct D : B { struct f { char c[8]; }; using B::f; };`."
+clang_observed = "Clang 23.1.5 rejects `using B::f;` with `target of using declaration conflicts with declaration already in scope`."
+probe = '''
+struct B {
+  struct f { char c[1]; };
+  static constexpr int f(int) { return 1; }
+};
+struct D : B {
+  struct f { char c[8]; };
+  using B::f;
+};
+static_assert(D::f(0) == 1 && sizeof(struct D::f) == 8);
+'''
+evidence = ["tests/own/using-member/tag-and-ordinary-conflicts.accept.cpp"]
+
+[[divergence]]
+id = "array-object-size-limit"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.array], [implimits], #1650"
+prior = "Array byte extents multiplied in 64-bit unsigned arithmetic without overflow checks, allowing 2^64-byte arrays to wrap."
+spec = "Reject arrays whose total byte extent exceeds the target's `ptrdiff_t` maximum (`2^63 - 1` on LP64 targets)."
+gcc = "Same as spec (`2^63 - 1` on LP64 targets)."
+clang = "Reject arrays whose total byte extent is at least `2^61` bytes on LP64 Linux x86-64 and arm64 Darwin."
+gcc_observed = "GCC 16.2.0 accepts `using Row = unsigned char[1ULL << 32]; Row data[(1ULL << 31) - 1];` and rejects `Row data[1ULL << 31];`."
+clang_observed = "Clang 23.1.5 accepts `Row data[(1ULL << 29) - 1];` and rejects `Row data[1ULL << 29];` (`array is too large`) on both Linux x86-64 and arm64 Darwin."
+probe = '''
+using Row = unsigned char[1ULL << 32];
+Row ok[(1ULL << 29) - 1];
+Row large[(1ULL << 31) - 1];
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/decls/array-extent-overflow.reject.cpp", "tests/own/decls/array-extent-in-range.accept.cpp"]
+
+[[divergence]]
+id = "record-object-size-limit"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.mem], [implimits], Itanium C++ ABI §2.4, #1650"
+prior = "Record layout could wrap 64-bit offsets and sizes when member extents exceeded target limits."
+spec = "Reject complete class definitions whose total byte size exceeds the target's `ptrdiff_t` maximum (`2^63 - 1` on LP64 targets), checked at class completion."
+gcc = "Same as spec (eagerly rejected at class completion even when unused)."
+clang = "Allow unused class definitions up to the array limit in syntax-only mode, and reject when layout is demanded (`sizeof`, `alignof`, `offsetof`, variable definitions, or codegen) if the record size reaches `2^60` bytes."
+gcc_observed = "GCC 16.2.0 accepts `struct S { unsigned char a[1ULL << 60]; }; static_assert(sizeof(S) == (1ULL << 60));` and rejects `struct Over { char a[(1ULL << 63) - 1]; char b; };` even when unused."
+clang_observed = "Clang 23.1.5 accepts unused `struct S { unsigned char a[1ULL << 60]; };` in `-fsyntax-only` and rejects `sizeof(S)` with `structure 'S' is too large, which exceeds maximum allowed size of 1152921504606846976 bytes`."
+probe = '''
+struct S {
+  unsigned char a[1ULL << 60];
+};
+static_assert(sizeof(S) == (1ULL << 60));
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/decls/array-extent-in-range.accept.cpp"]
+
+[[divergence]]
+id = "new-array-object-size-limit"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.new]/8, #1650"
+prior = "Constant array `new` bounds used `ptrdiff_t` maximum in every mode."
+spec = "Allow constant array `new` allocations up to `ptrdiff_t` maximum (`2^63 - 1` bytes on LP64 targets)."
+gcc = "Reserve `sizeof(std::size_t) - 1` bytes from `ptrdiff_t` maximum (`2^63 - 8` bytes on LP64 targets)."
+clang = "Limit constant array `new` allocations to `(1ULL << 61) - 1` bytes on LP64 targets."
+gcc_observed = "GCC 16.2.0 accepts `new char[(1ULL << 63) - 8]` and rejects `new char[(1ULL << 63) - 1]`."
+clang_observed = "Clang 23.1.5 accepts `new char[(1ULL << 61) - 1]` and rejects `new char[1ULL << 61]`."
+probe = '''
+char* p = new char[(1ULL << 63) - 1];
+'''
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "new-array-runtime-bound-overflow"
+status = "partial"
+mode_status = { spec = "pending", gcc = "pending", clang = "supported" }
+reference = "[expr.new]/9, #649, #1878"
+prior = "A new-expression with a bound evaluated at run time was not supported yet."
+spec = "Call operator new[] with SIZE_MAX bytes when the bound times the element size exceeds SIZE_MAX or the bound is negative, as Clang does. Pending: throw std::bad_array_new_length without calling the allocator (#1878)."
+gcc = "Same as spec. Pending: GCC's std::bad_array_new_length (#1878)."
+clang = "Call operator new[] with SIZE_MAX bytes, which throws std::bad_alloc."
+gcc_observed = "GCC 16.2.0 throws std::bad_array_new_length for `new int[~0ul / 2]` without calling operator new[], and std::bad_alloc for `new char[-1L]`."
+clang_observed = "Clang 23.1.5 calls a replacement operator new[] with SIZE_MAX for `new int[~0ul / 2]` and `new char[-1L]`; the library allocator then throws std::bad_alloc."
+limits = "Scalar elements only; ycxx has no array cookies yet."
+evidence = ["tests/own/array-allocation-bounds/overflow.run.cpp"]
+
+[[divergence]]
+id = "anonymous-union-nested-unnamed-type"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.union.anon]/1 at the draft pin, #1747"
+prior = "Anonymous union members of classes were rejected as unsupported."
+spec = "Reject a type declared within an anonymous union, including an unnamed union or class, as the draft's nested-type rule requires."
+gcc = "Accept an unnamed union or class declared within an anonymous union, whose members are named as the enclosing class's; reject a named class or enumeration."
+clang = "Same as gcc: Clang accepts the unnamed form as an extension (`-Wnested-anon-types`, an error only with `-pedantic-errors`) and rejects a named type."
+gcc_observed = "GCC 16.2.0 accepts `struct S { union { union { int a; }; int b; }; };` even with `-pedantic-errors`, and rejects `struct S { union { struct N { int z; } n; int q; }; };` (an anonymous union may only have public non-static data members)."
+clang_observed = "Apple clang 21 on arm64 Darwin accepts the unnamed form, reports `anonymous types declared in an anonymous union are an extension` under `-pedantic-errors`, and rejects the named form with `types cannot be declared in an anonymous union`. Upstream Clang 23 was not available on the probing host; CI's oracle runs tests/own/unions/anonymous-nested-type.reject.cpp."
+probe = '''
+struct S { union { union { int a; }; int b; }; };
+int main() { S s; s.a = 1; return s.a - 1; }
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/unions/anonymous-nested-type.reject.cpp"]
+
+[[divergence]]
+id = "dependent-operator-decltype-symbol"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.arg.nontype]/1, [dcl.type.decltype], [temp.over.link]/5, Itanium C++ ABI §5.1.5.8 and §5.1.6, #1748"
+prior = "A value-dependent operator expression as a template argument in a function template's signature was rejected as unsupported."
+spec = "A placeholder parameter's default `decltype(X)`, with X bound to an operator on dependent operands, stays the expression's decltype and is written `DT <expression> E`, also when the expression's type is known (`N * 2 + 1`), as for an instantiation-dependent decltype."
+gcc = "Write `Dt <expression> E`, and use the expression's type when it is known: `cw<N * 2 + 1>` has the default `int`."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on arm64 Darwin: `template <auto X, class = decltype(X)> struct cw; template <class T> cw<(+T::value)> plus(T);` is `_Z4plusI1CE2cwIXpssrT_5valueEDtpssrS2_5valueEES2_`, and `template <int N> cw<N * 2 + 1> linear();` is `_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEiEv`."
+clang_observed = "Upstream Clang 23.1.5 and Apple Clang 21 on arm64 Darwin: `_Z4plusI1CE2cwIXpssrT_5valueEDTpssrS2_5valueEES2_` and `_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEDTplmlT_Li2ELi1EEEv`. The template argument itself (`X <expression> E`) is the same in both oracles."
+limits = "An unqualified member of the current instantiation (`value` inside a class template) as an operand is not represented, so `constant_wrapper::operator=` still reports it unsupported (#1775). Operands are qualified names, template parameters, literals and named variables; calls, casts, conditionals and subscripts are not (#209)."
+probe = '''
+template <auto X, class = decltype(X)> struct cw { static constexpr auto value = X; };
+struct C { static constexpr int value = 3; };
+template <class T> cw<(+T::value)> plus(T) { return {}; }
+template <int N> cw<N * 2 + 1> linear() { return {}; }
+int use() { return plus(C{}).value + linear<5>().value; }
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/abi/dependent-operator-args.run.cpp", "tests/own/dependent-operators/signature-arguments.run.cpp"]
+
+[[divergence]]
+id = "subscript-expression-list"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.sub]/1–2, [over.sub]/1, [diff.cpp20.expr], #296"
+prior = "Parse the brackets as one expression, so `a[1, 2]` was a comma expression, and reject every class operand of a subscript."
+spec = "A subscript's expression-list is the argument list of a class object's `operator[]`. The built-in operator takes exactly one initializer-clause that is not a braced-init-list, so `a[1, 2]`, `p[]`, `a[{1}]` and a pack of other than one element are ill-formed."
+gcc = "Read the operands of a built-in subscript with a top-level comma as a comma expression and warn. `p[]`, `a[{1}]` and class operands follow spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on arm64 Darwin accepts `int a[4]; int f() { return a[1, 2]; }` with `-Wcomma-subscript` (\"top-level comma expression in array subscript changed meaning in C++23\"), which `-pedantic-errors` makes an error. The same applies to an expanded pack `a[i...]` of two elements."
+clang_observed = "Upstream Clang 23.1.5 on arm64 Darwin: \"built-in subscript operator for type 'int[4]' expects exactly one argument\"."
+limits = "A class operand without `operator[]` that converts to a pointer has no built-in candidate yet (#219). Braced arguments of a class's `operator[]` are #1786."
+probe = 'int a[4]; int f() { return a[1, 2]; }'
+evidence = ["tests/daemon/compatibility.py", "tests/own/operators/subscript-builtin-arguments.reject.cpp", "tests/own/operators/subscript-expression-list.run.cpp"]
+
+[[divergence]]
+id = "subscript-index-list-symbol"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.sub]/1, [temp.over.link]/5, Itanium C++ ABI §5.1.6 (`ix`), #296"
+prior = "A written subscript in a constraint had exactly one index, encoded `ix <expression> <expression>`."
+spec = "The published grammar gives `ix` exactly two operands. A subscript with other than one index follows `ix` with the object and each index, as Clang does: `t[1, 2]` is `ixfp_Li1ELi2E` and `t[]` is `ixfp_`."
+gcc = "Encode the indices as a call of `operator[]` after the object: `t[1, 2]` is `ixfL0p_clonixLi1ELi2EE` and `t[]` is `ixfL0p_clonixE`. A single index is `ix <object> <index>` in every mode."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on arm64 Darwin: `template <class T> void f(T t) requires requires { t[1, 2]; } {}` for `f<M>` is `_Z1fI1MEvT_QrqXixfL0p_clonixLi1ELi2EEE`, and a trailing `decltype(t[a...])` is `DTixfp_clonixspfp0_EE`."
+clang_observed = "Upstream Clang 23.1.5 on arm64 Darwin: `_Z1fI1MEvT_QrqXixfp_Li1ELi2EE`, and `DTixfp_spfp0_E` for the trailing `decltype(t[a...])`."
+limits = "Covers written subscripts in constraints. A pack expansion among the indices still uses the vendor fingerprint, as for calls (#1789). A subscript in a trailing `decltype` is not represented (#209)."
+probe = 'struct M { int operator[](int, int) const; }; template <class T> void f(T t) requires requires { t[1, 2]; } {} void g() { f(M{}); }'
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "later-variable-template-definition"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "supported", clang = "pending" }
+reference = "[temp.inst]/7, [temp.point]/5, [expr.const], #1595, #1784"
+prior = "Taking the address of an undefined variable template specialization failed with an internal IR error."
+spec = "A variable template specialization whose definition appears later in the translation unit than an earlier point of instantiation is governed by [temp.inst]/7 and [temp.point]/5."
+gcc = "Accept a later constant read (`*p == 5`) after the variable template's defining redeclaration appears."
+clang = "Reject a later constant read (`*p == 5`), treating the specialization as having an unknown initializer frozen at the earlier point of instantiation."
+gcc_observed = "GCC 16.2.0 accepts `template<class T> extern const int w; constexpr const int* p = &w<int>; template<class T> constexpr int w = 5; static_assert(*p == 5);`."
+clang_observed = "Clang 23.1.5 rejects `static_assert(*p == 5);` with `read of variable whose value is not known`."
+limits = "ycxx currently matches GCC in every mode because `Program::global` evaluates at the demand item (#1784 tracks `-fcompat=clang` point-of-instantiation freezing)."
+probe = '''
+template <class T> extern const int w;
+constexpr const int* p = &w<int>;
+template <class T> constexpr int w = 5;
+static_assert(*p == 5);
+'''
+evidence = ["https://github.com/yrashk/ycxx/issues/1784", "tests/unit/sema/sema_test.cpp", "tests/incremental/templates/undefined-variable-template.incr"]
+
+[[divergence]]
+id = "parenthesized-scalar-multi-clause-pack"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.init.general]/16, [temp.variadic]/4, #1596"
+prior = "Pack expansions in declaration parenthesized initializers were rejected in every mode."
+spec = "Defer scalar/reference arity checking for a multi-clause parenthesized initializer containing a pack expansion (such as `int x(args..., 5);`) to instantiation; accept when the pack expands to empty."
+gcc = "Reject a multi-clause parenthesized scalar/reference initializer (`int x(args..., 5);`) eagerly in the template definition even when the pack expands to empty."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 rejects `template<class... A> constexpr int f(A... args) { int x(args..., 5); return x; }` in the template definition with `expression list treated as compound expression in initializer`."
+clang_observed = "Clang 23.1.5 accepts `f()` with `static_assert(f() == 5)` and rejects `f(1)` with `excess elements in scalar initializer`."
+probe = '''
+template <class... A>
+constexpr int f(A... args) {
+  int x(args..., 5);
+  return x;
+}
+static_assert(f() == 5);
+'''
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "auto-and-init-capture-multi-clause-pack"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[expr.prim.lambda.capture]/6, [dcl.type.auto.deduct]/2, [temp.variadic]/4, #1596, #1807"
+prior = "Pack expansions in lambda init-captures and parenthesized auto initializers were rejected in every mode."
+spec = "Reject multi-clause lambda init-captures (`[x(args..., 1)]`, `[x{args..., 1}]`) and braced `auto` declarations (`auto x{args..., 1}`) eagerly when more than one clause is written."
+gcc = "Accept `[x(args..., 1)]`, `[x{args..., 1}]`, and `auto x{args..., 1}` when `args...` expands to empty at instantiation."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 accepts `template<class... A> constexpr int f(A... args) { auto lam = [x(args..., 1)]() { return x; }; return lam(); } static_assert(f() == 1);`."
+clang_observed = "Clang 23.1.5 rejects `[x(args..., 1)]`, `[x{args..., 1}]`, and `auto x{args..., 1}` eagerly in the template definition."
+limits = "ycxx currently matches spec and Clang in every mode (#1807 tracks `-fcompat=gcc` deferral)."
+probe = '''
+template <class... A>
+constexpr int f(A... args) {
+  auto lam = [x(args..., 1)]() { return x; };
+  return lam();
+}
+static_assert(f() == 1);
+'''
+evidence = ["https://github.com/yrashk/ycxx/issues/1807"]
+
+[[divergence]]
+id = "base-pack-erased-alias-dependence"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[temp.dep.type], [temp.res.general], #1645, #1811"
+prior = "Pack expansions in class template base-specifier lists were rejected in every mode."
+spec = "Treat a base-specifier pack expansion using a pack-erasing alias (`Erase<Ts>...`) as a dependent base: reject unqualified base member lookup in the template definition and accept an empty-pack instantiation even if the aliased class has a `final` virtual function."
+gcc = "Same as spec."
+clang = "Treat `Erase<Ts>...` as a non-dependent base in the template definition."
+gcc_observed = "GCC 16.2.0 rejects unqualified `a` in `template<class... Ts> struct Top : Erase<Ts>... { int f() { return a; } };` and accepts `D<>` when `EraseVF` aliases a class with `virtual int g() final`."
+clang_observed = "Clang 23.1.5 accepts unqualified `a` in `Top::f()` and rejects `D<>` as overriding `final` `VFinal::g()`."
+limits = "ycxx currently matches spec and GCC in every mode (#1811 tracks `-fcompat=clang` non-dependent treatment)."
+probe = '''
+struct Base { int a = 1; };
+template <class X> using Erase = Base;
+template <class... Ts>
+struct Top : Erase<Ts>... {
+  int f() { return a; }
+};
+'''
+evidence = ["https://github.com/yrashk/ycxx/issues/1811", "tests/own/inherit/template-base-pack.accept.cpp"]
+
+[[divergence]]
+id = "forward-member-noexcept"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[class.mem.general]/7, [except.spec], #1607, #1813"
+prior = "Ordinary class member function noexcept(...) specifiers were evaluated eagerly at their declarations."
+spec = "Resolve a later member's deferred parenthesized noexcept-specifier on demand during complete-class finalization so `void f() noexcept(noexcept(g()))` observes `static void g() noexcept(true)`."
+gcc = "Same as spec for `noexcept(true)`."
+clang = "Reject `noexcept(g())` before the end of the class definition with `exception specification is not available until end of class definition`."
+gcc_observed = "GCC 16.2.0 accepts `struct S { void f() noexcept(noexcept(g())) {} static void g() noexcept(true) {} }; static_assert(noexcept(S{}.f()));`."
+clang_observed = "Clang 23.1.5 rejects `noexcept(g())` with `exception specification is not available until end of class definition`."
+limits = "ycxx currently matches spec and GCC in every mode (#1813 tracks `-fcompat=clang` rejection)."
+probe = '''
+struct S {
+  void f() noexcept(noexcept(g())) {}
+  static void g() noexcept(true) {}
+};
+static_assert(noexcept(S{}.f()));
+'''
+evidence = ["https://github.com/yrashk/ycxx/issues/1813", "tests/own/named-noexcept/forward-member-noexcept.accept.cpp"]
+
+[[divergence]]
+id = "static-member-array-deduced-bound-instantiation"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "supported", clang = "pending" }
+reference = "[temp.inst]/3, [temp.inst]/8, [dcl.array]/8, [class.static.data]/4, #1783, #1820"
+prior = "A static data member of unknown bound was rejected as if it were non-static."
+spec = "The bound comes from the initializer. A class template specialization reads the list with its arguments bound when the class is instantiated, so the member's type is complete wherever the specialization is."
+gcc = "Same as ycxx's current behavior: `decltype(S<int>::z)` of an unused member is a complete array type."
+clang = "Keep the instantiated declaration's type `const T[]` until a reference to the member instantiates its definition; `sizeof(decltype(S<int>::z))` is then an incomplete type."
+gcc_observed = "GCC 16.2.0 accepts the probe."
+clang_observed = "Clang 23.1.6 rejects the last assertion with `invalid application of 'sizeof' to an incomplete type 'A'`."
+limits = "ycxx completes the type at class instantiation in every mode (#1820 tracks the `-fcompat=clang` reading). Whether [temp.inst]/8 makes the definition's existence affect `decltype` is not settled here."
+probe = '''
+template <class... Ts> struct S { static constexpr unsigned long z[] = {sizeof(Ts)..., 0}; };
+static_assert(sizeof(S<int, char>::z) == 3 * sizeof(unsigned long));
+using A = decltype(S<int>::z);
+static_assert(sizeof(A) == 2 * sizeof(unsigned long));
+int main() {}
+'''
+evidence = ["https://github.com/yrashk/ycxx/issues/1820", "tests/own/static-member-arrays/deduced-bound.run.cpp"]
+
+[[divergence]]
+id = "constexpr-local-scalar-array-subobject-lifetime"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "pending", clang = "unverified" }
+reference = "[dcl.init.aggr], [basic.life], [expr.const.core], #1140"
+spec = "Reject reads and ordinary writes before the scalar array element's initializer completes, including through a reference parameter. Permit accesses to earlier initialized elements."
+gcc = "Preserve the draft rejection in this slice. The observed GCC acceptance is pending."
+clang = "Same as spec."
+gcc_observed = "Strict GCC 16.2.0 on x86-64 Linux accepts the tested read and write of a later array element from an earlier element's initializer."
+clang_observed = "Strict Clang 23.1.6 on x86-64 Linux and arm64 Darwin rejects both accesses because the element's lifetime has not begun."
+evidence = ["tests/own/consteval/local-scalar-array/06-read-future-element.reject.cpp", "tests/own/consteval/local-scalar-array/07-write-future-element.reject.cpp", "https://github.com/yrashk/ycxx/issues/1140"]
+
+[[divergence]]
+id = "inherited-conversion-ambiguous-base"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[class.member.lookup]/6, [expr.ref]/8, [class.mfct.non.static], [over.match.funcs.general]/4, #1891"
+prior = "Conversion functions of a class with bases were never candidates."
+spec = "Reject a contextual conversion to bool that calls one conversion function found in two non-virtual base class subobjects of the same type."
+gcc = "Same as spec while this compatibility behavior is pending."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts the conversion."
+clang_observed = "Clang 23.1.6 rejects it as an ambiguous conversion from the derived class to the base."
+evidence = ["tests/own/inherited-conversions/ambiguous-base-subobject.reject.cpp"]
+
+[[divergence]]
+id = "proposal-p2688r6"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "P2688R6 (2026-09-22), DECISIONS §1.9, docs/design/p2688-match.md, #1919"
+prior = "No -fproposal=: `match` was only an identifier."
+spec = "Without -fproposal=p2688r6, `match` stays an identifier. With it, match selections, single-pattern tests and pattern conditions are lowered to C++26 before preprocessing."
+gcc = "Same as spec. GCC 16.2 has no P2688 option; it builds the output of `ycxx rewrite -fproposal=p2688r6`."
+clang = "Same as spec. Upstream Clang 23.1 has no P2688 option; it builds the output of `ycxx rewrite`, except the parts that need reflection."
+evidence = ["tests/own/p2688", "tests/unit/proposals"]

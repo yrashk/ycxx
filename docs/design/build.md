@@ -51,6 +51,46 @@ their rule. The local runner uses an explicit host executable and a private
 working directory. The coordinator rechecks the action identity before
 admitting a result. Broader project layouts are tracked in #1259.
 
+### Language settings: `compat` and `proposals` (#1919)
+
+C++ targets carry the two translation-unit settings of `ycxx cxx`.
+
+```text
+cpp.library "core" {
+    sources = ["core.cc"]
+    public_include_dirs = ["include"]
+    compat = "gcc"
+    public_proposals = ["p2688r6"]
+}
+
+cpp.executable "app" {
+    sources = ["main.cc"]
+    deps = ["core"]
+    proposals = ["p2688r6"]
+}
+```
+
+- **`compat`** is `-fcompat=` (DECISIONS §1.8): `"spec"` (the default), `"gcc"` or `"clang"`.
+  - A target without one takes its libraries' mode.
+  - Modes change the ABI (which classes pass in registers, symbols), so a target and its libraries
+    need one mode. A different one is an error at the field, and so is a target whose libraries
+    differ.
+- **`proposals`** is `-fproposal=` (DECISIONS §1.9) for the target's own sources.
+  - A library's `public_proposals` also applies to its dependents' sources, for public headers
+    that use a proposal.
+  - An unknown name is an error that lists the known ones.
+  - A source with a proposal also searches ycxx's system directories after its own, for the
+    proposal's support header.
+
+Both apply to host executables too (`public_proposals` only to libraries). They become part of
+each source's `pp::Config`, and so of its fingerprint. Changing either recompiles the affected
+sources. `ycxx show` reports `compat` and `proposal` facts, declared or inherited, at their
+fields.
+
+On Linux x86-64 a project build cannot yet link a program that includes the standard headers a
+proposal's support header uses, because hosted Linux linking is unsupported. Two sources that
+include `<compare>` also fail to link until #1928.
+
 ### Generated static archives (#1339)
 
 A C++ library can export an ordered list of static archives from named

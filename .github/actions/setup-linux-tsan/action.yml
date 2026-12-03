@@ -47,7 +47,7 @@ runs:
         cmake --version
     - uses: ./.github/actions/setup-linux-oracle
     - id: gcc-cache
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ~/.local/share/ycxx/toolchains/gcc-16.2.0
         key: ycxx-gcc-16.2.0-sanitizers-${{ runner.os }}-${{ runner.arch }}-glibc-${{ steps.glibc.outputs.version }}-${{ hashFiles('deps/libycxx/tools/toolchain/provision') }}
@@ -58,7 +58,7 @@ runs:
         toolchains=${YCXX_TOOLCHAINS:-${XDG_DATA_HOME:-$HOME/.local/share}/ycxx/toolchains}
         grep -E '^YCXX_(GXX|CLANGXX)=' "$toolchains/toolchains.env" >> "$GITHUB_ENV"
     - if: steps.gcc-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ~/.local/share/ycxx/toolchains/gcc-16.2.0
         key: ${{ steps.gcc-cache.outputs.cache-primary-key }}

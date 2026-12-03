@@ -1,0 +1,18 @@
+#!/bin/sh
+# GCC 16 for the playground image (#1990): the official gcc:16 image's /usr/local, which also has
+# Fortran and Go (about 230 MiB of the 520), less those, lto-dump and the translated messages.
+# C and C++ stay whole: the drivers, cc1, cc1plus, lto1 and the plugin, libstdc++, the
+# sanitizers, libgomp and libatomic.
+#
+#   prune-gcc PREFIX      PREFIX: the copy of gcc:16's /usr/local
+set -eu
+p=${1:?usage: prune-gcc PREFIX}
+[ -x "$p/bin/g++" ] || { echo "prune-gcc: no $p/bin/g++" >&2; exit 1; }
+for t in "$p"/bin/*gccgo "$p"/bin/*gfortran "$p/bin/go" "$p/bin/gofmt" "$p/bin/lto-dump"; do
+	rm -f "$t"
+done
+for d in "$p"/libexec/gcc/*/*/; do
+	rm -f "$d/f951" "$d/go1" "$d/cgo" "$d/buildid" "$d/test2json" "$d/vet"
+done
+rm -rf "$p"/lib*/libgo.* "$p"/lib*/libgobegin.a "$p"/lib*/libgolibbegin.a "$p"/lib*/libgfortran.* \
+	"$p"/lib*/go "$p"/lib/gcc/*/*/finclude "$p"/share/locale "$p"/share/info "$p"/share/man

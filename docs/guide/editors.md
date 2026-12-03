@@ -1,0 +1,35 @@
+# Editors and policies
+
+This guide covers the ycxx language server for editors and the opt-in YCXX Policies checks.
+
+## Editor support
+
+`ycxx lsp` is a language server. It:
+
+- reports ycxx's errors as you type, including those in the headers a file includes
+- goes to the definition of a name used in a function body
+
+It works through the [daemon](./resident.md), without unsaved text ever reaching a build. Each
+file is checked with the flags of its last build, or else with its line in the project's
+`compile_commands.json`.
+
+## Check YCXX Policies
+
+Opt in with `-fcheck-policies` in a syntax check or a build, for any target: arm64 macOS, x86-64
+Linux or AArch64 Linux. YCXX:
+
+- checks registered resource policies across branches and loops
+- ends shared borrows after their last reachable use
+- verifies declared effect bounds and usage grades across direct calls in checked sources and
+  explicit objects
+
+Applications can compose typed C++ declarations and reflection annotations.
+
+The standalone C++20 package provides these for GCC and Clang builds:
+
+- runtime ownership guards
+- scoped capability tokens
+- effect budgets
+- scoped handlers
+
+See the [YCXX Policies package](../../packages/ycxx-policies/README.md).

@@ -1,0 +1,31 @@
+// ACTION: syntax
+// #1595: incremental transitions for undefined and defined variable template specializations.
+--- main.cpp
+template <class T>
+extern const int w;
+static_assert(&w<int> != nullptr);
+=== edit
+--- main.cpp
+template <class T>
+extern const int w;
+static_assert(w<int> == 8); //! error
+=== edit
+--- main.cpp
+template <class T>
+constexpr int w = 8;
+static_assert(w<int> == 8);
+=== edit
+--- main.cpp
+template <class T>
+extern const int w;
+template <class T>
+extern const int w<T*>;
+constexpr const int* p = &w<int*>;
+template <class T>
+constexpr int w<T*> = 7;
+static_assert(*p == 7);
+=== edit
+--- main.cpp
+template <class T>
+extern const int w;
+static_assert(w<int> == 8); //! error

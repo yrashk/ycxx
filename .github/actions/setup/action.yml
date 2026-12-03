@@ -17,7 +17,7 @@ runs:
       shell: bash
       run: |
         apt-get update -qq
-        apt-get install -y -qq ninja-build cmake python3 git >/dev/null
+        apt-get install -y -qq ninja-build cmake python3 git lld >/dev/null
     - if: runner.os == 'Linux' && inputs.oracle == 'true'
       uses: ./.github/actions/setup-linux-oracle
     - if: runner.os == 'macOS'
@@ -33,7 +33,7 @@ runs:
           "$cmake_dir/$cmake_archive.tar.gz" | shasum -a 256 -c -
         tar -xzf "$cmake_dir/$cmake_archive.tar.gz" -C "$cmake_dir"
         echo "$cmake_dir/$cmake_archive/CMake.app/Contents/bin" >> "$GITHUB_PATH"
-    - uses: actions/cache@v4
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ~/.local/share/ycxx/toolchains
         key: ycxx-toolchains-${{ runner.os }}-${{ runner.arch }}-gcc-16.2.0${{ inputs.oracle == 'true' && '-llvm-23.1.5' || '' }}-${{ hashFiles('deps/libycxx/tools/toolchain/provision') }}

@@ -21,12 +21,14 @@ export module ycxx.pp;
 
 import std;
 import ycxx.engine;
+import ycxx.proposals;
 export import ycxx.lex;
 export import :spell;
 export import :files;
 export import :region;
 export import :unit;
 export import :tu;
+export import :system_os;
 export import :system;
 export import :predefined;
 export import :cond;
@@ -181,6 +183,7 @@ void serialize_into(engine::Sink& out, const Source& s) {
   if (s.config.pic == 1) modes |= small_pic_bit;
   if (s.config.host_overlay) modes |= host_overlay_bit;
   engine::serialize(out, modes);
+  engine::serialize(out, static_cast<std::uint64_t>(s.config.proposals.bits));
   if (s.config.host_overlay) {
     const auto& files = s.config.host_overlay->files();
     engine::serialize(out, static_cast<std::uint64_t>(files.size()));
@@ -217,6 +220,7 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
   s.config.rtti_enabled = (modes & no_rtti_bit) == 0;
   s.config.pic = (modes & pic_bit) != 0 ? 2 : (modes & small_pic_bit) != 0 ? 1 : 0;
   s.config.compatibility = static_cast<ast::Compatibility>(compatibility);
+  s.config.proposals.bits = static_cast<std::uint32_t>(engine::deserialize<std::uint64_t>(in));
   if (modes & host_overlay_bit) {
     HostOverlay::Files files;
     const auto count = in.length();
@@ -574,12 +578,29 @@ std::expected<bool, std::string> take_option(std::span<const std::string_view> a
     return true;
   }
   if (a == "-fcompat") return std::unexpected("'-fcompat' requires '=spec', '=gcc', or '=clang'");
+  constexpr std::string_view proposal = "-fproposal=";
+  if (a.starts_with(proposal)) {
+    auto set = proposals::parse_list(a.substr(proposal.size()), cfg.proposals);
+    if (!set) return std::unexpected(set.error());
+    cfg.proposals = *set;
+    return true;
+  }
   if (a == "-nostdinc") {
     cfg.nostdinc = true;
     return true;
   }
   if (a == "-nostdinc++") {
     cfg.nostdincxx = true;
+    return true;
+  }
+  if (a == "--sysroot" || a.starts_with("--sysroot=")) {
+    if (a == "--sysroot") {
+      if (i + 1 == args.size()) return std::unexpected("argument to '--sysroot' is missing");
+      cfg.sysroot = args[++i];
+    } else {
+      cfg.sysroot = a.substr(std::string_view("--sysroot=").size());
+    }
+    if (cfg.sysroot.empty()) return std::unexpected("'--sysroot' requires a directory");
     return true;
   }
   for (std::string_view opt : {"-isystem", "-iquote", "-I", "-D", "-U"}) {
@@ -629,7 +650,14 @@ Config with_system_dirs(Config cfg, std::string_view cwd, std::string_view sdkro
   };
   std::vector<std::string> dirs;
   const bool include_libycxx = !std::exchange(cfg.nostdincxx, false);
-  if (!std::exchange(cfg.nostdinc, false)) dirs = system_dirs(*cfg.target, sdkroot, include_libycxx);
+  std::string resource_dir = std::exchange(cfg.resource_dir, {});
+  std::string target_include_dir = std::exchange(cfg.target_include_dir, {});
+  std::string sysroot = std::exchange(cfg.sysroot, {});
+  if (!sysroot.empty()) sysroot = normal(sysroot);
+  if (!resource_dir.empty()) resource_dir = normal(resource_dir);
+  if (!target_include_dir.empty()) target_include_dir = normal(target_include_dir);
+  if (!std::exchange(cfg.nostdinc, false))
+    dirs = system_dirs(*cfg.target, sdkroot, include_libycxx, resource_dir, target_include_dir, sysroot);
   auto system = dirs | std::views::transform(normal) | std::ranges::to<std::vector>();
   // A `-I` or `-isystem` directory that is a system directory is searched at the system
   // directory's place only. -isystem directories are system directories too: a `-I` directory

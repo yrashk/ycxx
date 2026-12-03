@@ -54,8 +54,10 @@ export struct TypeLayout {
   // the tail padding a derived class's members may occupy when the object is a base subobject.
   std::uint64_t data = 0;
   bool contains_member_pointer = false;  // a scalar member pointer or an aggregate containing one
-  // Records: the bits of each INTEGER eightbyte in the supported AMD64 slice, zero otherwise.
-  std::uint8_t sysv_integer_eightbytes = 0;
+  // Records: the bits of each INTEGER or SSE eightbyte in the supported AMD64 slice, zero
+  // otherwise, and of those the SSE ones (psABI §3.2.3).
+  std::uint8_t sysv_eightbytes = 0;
+  std::uint8_t sysv_sse_eightbytes = 0;
   bool sysv_stack_record = false;  // by-value MEMORY argument and hidden-pointer result
   bool sysv_empty_record = false;  // a call-trivial empty record classified as NO_CLASS
   bool copy_abi_unknown = false;  // records whose defaulted copy has unresolved triviality
@@ -63,6 +65,7 @@ export struct TypeLayout {
   bool layout_uncertain = false;     // records whose source layout directives are not applied
   bool contains_explicit_alignment = false;  // a class-head requirement raises this object or a subobject's alignment
   bool unusable_class_alignment = false;  // no native object layout under the selected compatibility mode
+  ast::FloatFormat format = ast::FloatFormat::none;  // floating: the value's format, not its size
 };
 
 export struct SubObject {
@@ -122,15 +125,37 @@ export struct LowerConfig {
   std::uint32_t float_arg_registers = 8;
   // Use the System V AMD64 integer aggregate classification and argument placement.
   bool sysv_amd64 = false;
-  bool darwin_passes_empty_argument = false;
+  // Whether native atomics access naturally aligned 1-, 2-, 4- and 8-byte integers.
+  bool atomic8 = false;
+  bool atomic16 = false;
+  bool atomic32 = false;
+  bool atomic64 = false;
+  // An empty one-byte class argument takes an integer register as any one-byte class does, as
+  // GCC passes it (on arm64 Darwin, and on AArch64 Linux); Apple's Darwin convention omits it.
+  bool passes_empty_argument = false;
+  // AAPCS64 as Linux has it, without Apple's deviations: a 16-byte-aligned argument starts at an
+  // even-numbered register (C.8), and each stack argument takes an 8-byte slot (C.16).
+  bool aapcs64_even_registers = false;
+  bool eight_byte_stack_slots = false;
+  // `va_arg` reads AAPCS64's `va_list` record (§B.4), which `va_start` fills from the register
+  // save area code generation keeps for a variadic definition.
+  bool aapcs64_va_list = false;
+  // A binary128 floating type (AArch64 Linux's `long double`) is an `f128`, passed in a floating
+  // register as AAPCS64 has it, with its arithmetic left to the runtime (`legalize`).
+  bool binary128 = false;
   // A 128-bit integer passes and returns as two 64-bit integer words, low first: in registers
   // when two are left, else whole in 16-byte-aligned stack (AMD64 psABI §3.2.3; AAPCS64 C.9,
-  // without C.8's even-numbered register, as Apple's convention has it). Unset for a calling
+  // and C.8's even-numbered register where `aapcs64_even_registers` asks for it, not on Apple's
+  // convention). Unset for a calling
   // convention with 128-bit registers, which takes the `i128` itself.
   bool int128_in_words = true;
+  // The Itanium C++ ABI runtime of a hosted Linux target's `throw` and handlers (x86-64, AArch64).
   const ThrowRuntime* throw_runtime = nullptr;
   std::optional<CatchAllRuntime> catch_all{};
   EntityId cleanup_resume = EntityId::none;
+  // Lower every `invoke` and `resume` as a protected call (`l2::Op::unwind_br`) and a call to
+  // `cleanup_resume` (Itanium C++ ABI §2.5.3), for local cleanups on a hosted Itanium target.
+  bool unwind_cleanups = false;
   // For an immediate function whose native body cannot execute, use this L1 origin
   // for a single unreachable terminator after classifying its entry ABI.
   std::optional<NodeId> unreachable_body{};
@@ -145,7 +170,8 @@ export struct Amd64ArgumentLocation {
 
 // AMD64 psABI §3.2.3. Register classes advance independently. A group of INTEGER
 // eightbytes that does not fit uses consecutive stack slots and leaves the GPRs available.
-// A MEMORY argument requests zero register words.
+// A MEMORY argument requests zero register words. An x87 value (class X87 and X87UP) always
+// passes in memory, in two 16-byte-aligned stack words.
 export class Amd64ArgumentPlan {
  public:
   static constexpr std::uint32_t integer_registers = 6;
@@ -153,6 +179,7 @@ export class Amd64ArgumentPlan {
 
   Amd64ArgumentLocation place(l2::Type type, std::uint32_t register_words = 1,
                               std::uint32_t stack_words = 1, std::uint32_t stack_align_words = 1) {
+    if (type == l2::Type::f80) register_words = 0, stack_words = 2, stack_align_words = 2;
     const bool sse = l2::is_float(type);
     auto& used = sse ? sse_used_ : integer_used_;
     const auto limit = sse ? sse_registers : integer_registers;
@@ -165,6 +192,14 @@ export class Amd64ArgumentPlan {
     const auto first = stack_used_;
     stack_used_ += stack_words;
     return {Amd64ArgumentKind::stack, first};
+  }
+
+  // Take `integer` GPRs and `sse` XMM registers together, if both classes have enough left.
+  bool reserve(std::uint32_t integer, std::uint32_t sse) {
+    if (integer_used_ + integer > integer_registers || sse_used_ + sse > sse_registers) return false;
+    integer_used_ += integer;
+    sse_used_ += sse;
+    return true;
   }
 
   std::uint32_t stack_slots() const { return stack_used_; }
@@ -199,13 +234,30 @@ class Amd64ArgumentOrder {
                             std::uint32_t stack_words = 1, std::uint32_t stack_align_words = 1) {
     const auto location = plan_.place(type, register_words, stack_words, stack_align_words);
     if (location.kind == Amd64ArgumentKind::stack) {
-      stack_.resize(location.index, none);  // the words that align it
-      for (std::uint32_t w = 0; w < stack_words; ++w) stack_.push_back(first + w);
+      stack_.insert(stack_.end(), location.index - stack_end_, none);  // the words that align it
+      // An f80 is one value in two words; a class's words are values of one word each.
+      const std::uint32_t values = type == l2::Type::f80 ? 1 : stack_words;
+      for (std::uint32_t w = 0; w < values; ++w) stack_.push_back(first + w);
+      stack_end_ = location.index + (type == l2::Type::f80 ? 2 : stack_words);
     } else {
       auto& registers = location.kind == Amd64ArgumentKind::sse ? sse_ : integer_;
       for (std::uint32_t w = 0; w < register_words; ++w) registers.push_back(first + w);
     }
     return location;
+  }
+
+  // A record's `pieces` eightbytes, the SSE ones marked in `sse` by piece: all in registers when
+  // both classes have enough left, else its `stack_words` words whole on the stack, leaving the
+  // registers for later arguments (psABI §3.2.3).
+  bool add_class(std::uint32_t first, std::uint32_t pieces, std::uint8_t sse, std::uint32_t stack_words,
+                 std::uint32_t stack_align_words) {
+    const auto sse_words = std::uint32_t(std::popcount(sse));
+    if (plan_.reserve(pieces - sse_words, sse_words)) {
+      for (std::uint32_t w = 0; w < pieces; ++w) ((sse >> w) & 1 ? sse_ : integer_).push_back(first + w);
+      return true;
+    }
+    add(first, l2::Type::i64, 0, stack_words, stack_align_words);
+    return false;
   }
 
   std::vector<std::uint32_t> order() && {
@@ -218,6 +270,7 @@ class Amd64ArgumentOrder {
  private:
   Amd64ArgumentPlan plan_;
   std::vector<std::uint32_t> integer_, sse_, stack_;
+  std::uint32_t stack_end_ = 0;  // the stack words `stack_` covers
 };
 
 template <layout_source L>
@@ -233,6 +286,7 @@ class Lowering {
       if (auto e = block(b); !e) return std::unexpected(e.error());
     }
     if (catch_edges_ && !catch_edges_->cleanup) emit_catch_dispatch();
+    emit_landing_pads();
     l2::Function out = b_.finish(results_.value_or(std::vector<l2::Type>{}));
     out.indirect_result = indirect_result_;
     return out;
@@ -248,13 +302,19 @@ class Lowering {
     T type = T::i64;
     std::uint64_t size = 0;
     std::uint8_t sysv_chunks = 0;
+    std::uint8_t sysv_sse = 0;  // of `sysv_chunks`, the SSE eightbytes
 
-    std::uint64_t offset(std::uint32_t word) const {
-      // A single INTEGER eightbyte can follow an initial NO_CLASS eightbyte.
-      return (word + (sysv_chunks == 2 ? 1 : 0)) * l2::bytes(type);
-    }
+    // A single INTEGER or SSE eightbyte can follow an initial NO_CLASS eightbyte.
+    std::uint32_t chunk(std::uint32_t word) const { return word + (sysv_chunks == 2 ? 1 : 0); }
+    std::uint64_t offset(std::uint32_t word) const { return chunk(word) * l2::bytes(type); }
     std::uint64_t width(std::uint32_t word) const {
       return std::min<std::uint64_t>(l2::bytes(type), size - offset(word));
+    }
+    // The L2 type of piece `word`. An SSE eightbyte is a double, or a float when only 4 of its
+    // bytes are the object's; a double carries two floats' bits.
+    T type_at(std::uint32_t word) const {
+      if (!((sysv_sse >> chunk(word)) & 1)) return type;
+      return width(word) == 4 ? T::f32 : T::f64;
     }
   };
 
@@ -272,6 +332,15 @@ class Lowering {
     bool cleanup = false;
   };
   std::optional<CatchEdges> catch_edges_;
+  // `unwind_cleanups`: each invoke's landing pad, an L2 block after those of L1's blocks.
+  struct Landing {
+    BlockId block;   // L2
+    BlockId target;  // the L1 unwind destination
+    NodeId invoke;
+    BlockId normal;  // the L1 normal destination
+  };
+  std::vector<Landing> landings_;
+  std::uint32_t landing_base_ = 0;
   std::optional<std::vector<T>> results_;
   NodeId at_{};                   // the L1 node being lowered
   // The class result: returned in registers from this frame object, or passed indirectly.
@@ -307,6 +376,7 @@ class Lowering {
     std::uint32_t next = 0;
     for (std::uint32_t b = 0; b < f_.blocks.size(); ++b)
       if (seen[b]) block_map_[b] = next++;
+    landing_base_ = next;
   }
 
   std::unexpected<LowerError> fail(std::string why) const { return std::unexpected(LowerError{at_, std::move(why)}); }
@@ -323,9 +393,14 @@ class Lowering {
         if (auto i = l2::int_of_bits(l.size * 8); i && *i != T::i1) return *i;
         return std::unexpected(std::format("T{}: no integer type of {} bytes", raw(t), l.size));
       case TypeKind::floating:
-        if (l.size == 4) return T::f32;
-        if (l.size == 8) return T::f64;
-        return std::unexpected(std::format("T{}: no floating type of {} bytes", raw(t), l.size));
+        // By format: x86-64's `__float128` is binary128 in 16 bytes too, which its back end does not
+        // lower yet.
+        if (l.format == ast::FloatFormat::binary32) return T::f32;
+        if (l.format == ast::FloatFormat::binary128 && config_.binary128) return T::f128;
+        if (l.format == ast::FloatFormat::binary64) return T::f64;
+        if (l.format == ast::FloatFormat::x87_extended && config_.sysv_amd64) return T::f80;
+        return std::unexpected(std::format("T{}: no code generation for a floating type of {} bytes in this format",
+                                           raw(t), l.size));
       default: return std::unexpected(std::format("T{}: not a scalar type (not in the α subset)", raw(t)));
     }
   }
@@ -360,7 +435,11 @@ class Lowering {
   std::array<ValueId, 2> words(ValueId v) {
     return {emit1(Op2::trunc, T::i64, {v}), emit1(Op2::high, T::i64, {v})};
   }
-  ValueId pair(ValueId low, ValueId high) { return emit1(Op2::pair, T::i128, {low, high}); }
+  ValueId pair(ValueId low, ValueId high, T t = T::i128) { return emit1(Op2::pair, t, {low, high}); }
+  // An x87 value from its encoding: the significand and the sign and exponent.
+  ValueId f80(std::int64_t significand, std::int64_t sign_exponent) {
+    return pair(constant(T::i64, significand), constant(T::i64, sign_exponent & 0xffff), T::f80);
+  }
 
   // Integer `v` of type `from` to type `to`: extended by `sign`, or truncated.
   ValueId resize(ValueId v, T to, bool sign) {
@@ -493,7 +572,8 @@ class Lowering {
         l2_of.push_back(std::int64_t(indirect_result_));
         continue;
       }
-      if (catch_edges_ && b == catch_edges_->handler && f_.value(p).type.kind == TyKind::exn) {
+      if (f_.value(p).type.kind == TyKind::exn &&
+          (config_.unwind_cleanups || (catch_edges_ && b == catch_edges_->handler))) {
         l2_of.push_back(std::int64_t(params.size()));
         params.push_back(T::ptr);
         continue;
@@ -507,7 +587,7 @@ class Lowering {
         if (object.unusable_class_alignment) return fail(alignment_error);
         if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
         if (!config_.sysv_amd64 && object.contains_explicit_alignment)
-          return fail("AArch64 Darwin ABI: explicitly aligned classes by value are not supported yet");
+          return fail("AAPCS64: explicitly aligned classes by value are not supported yet");
         if (omits_class_transport(object, result)) {  // the parameter or result still has an object in this frame
           objects.push_back({p, 0, result, {}});
           l2_of.push_back(-1);
@@ -526,14 +606,15 @@ class Lowering {
         if (byval && pieces.words) {
           if (!config_.sysv_amd64) {
             const T piece = pieces.type;
-            pad_registers(used(params, piece, 1, indirect_result_), pieces.words, piece,
-                          [&] { params.push_back(piece); });
+            const auto taken = used(params, piece, 1, indirect_result_);
+            pad_registers(taken, pieces.words, piece, [&] { params.push_back(piece); });
+            pieces = stacked_hfa(pieces, taken);
             if (piece == T::i64)
               align_words(params, 1, indirect_result_, pieces.words, object.align, [] { return T::i64; });
           }
           objects.push_back({p, std::uint32_t(params.size()), false, pieces});
           l2_of.push_back(-1);
-          params.insert(params.end(), pieces.words, pieces.type);
+          for (std::uint32_t w = 0; w < pieces.words; ++w) params.push_back(pieces.type_at(w));
           continue;
         }
         if (result) indirect_result_ = std::uint32_t(params.size());  // 1 + its index past `!state`
@@ -564,6 +645,12 @@ class Lowering {
       }
       params = std::move(ordered);
     }
+    // An unwinding invoke's normal block takes the call's state from its edge (`unwind_call`).
+    const auto unwinding_normal = std::ranges::find(landings_, b, &Landing::normal);
+    if (unwinding_normal != landings_.end()) {
+      if (!params.empty()) return fail("an invoke's normal block must be parameterless in L1");
+      params = {T::state};
+    }
     const bool normal_invoke = catch_edges_ && b == catch_edges_->normal;
     if (normal_invoke) {
       if (!params.empty()) return fail("hosted invoke normal block must be parameterless in L1");
@@ -578,6 +665,7 @@ class Lowering {
       return {};
     }
     auto param = [&](std::uint32_t i) { return b_.param(nb, index.empty() ? i : index[i]); };
+    if (unwinding_normal != landings_.end()) out(unwinding_normal->invoke, 0, param(0));
     if (normal_invoke) {
       out(catch_edges_->invoke, 0, param(0));
       if (!catch_edges_->cleanup) out(catch_edges_->invoke, 1, param(1));
@@ -645,6 +733,180 @@ class Lowering {
     b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
   }
 
+  // A call, or an invoke's call (`unwind_call`). Its L2 arguments and results follow the target's
+  // calling convention; a class result in registers is stored to its object after the call.
+  std::expected<void, LowerError> call(NodeId n) {
+    const Node& nd = f_.node(n);
+    auto imms = f_.imms_of(n);
+    const bool ind = nd.op == Op::call_ind || nd.op == Op::invoke_ind;
+    const bool fixed_direct = !ind && !(nd.flags & bit(Flag::variadic));
+    std::vector<ValueId> ops{in(n, 0)};
+    auto l1ops = f_.operands_of(n);
+    if (ind) ops.push_back(in(n, 1));
+    Amd64ArgumentOrder amd64_args;
+    std::uint64_t sext = 0;
+    std::uint64_t byval = imms[ind ? 1 : 2], result_arg = imms[ind ? 2 : 3];
+    bool place_amd64 = config_.sysv_amd64 && byval;
+    for (std::size_t i = ind ? 2 : 1; i < l1ops.size(); ++i)
+      if (in_words(b_.peek().type(map_[raw(l1ops[i])]))) place_amd64 |= config_.sysv_amd64;
+    // L1's last arguments, which the callee's ellipsis matches.
+    const std::size_t named = l1ops.size() - std::size_t(imms[ind ? 0 : 1]);
+    std::uint32_t indirect = 0;           // L2's: 1 + the index of the indirect result's address
+    std::optional<ValueId> result_dst;    // a class result in registers: where it goes
+    ClassPieces result_pieces;
+    ValueId state = in(n, 0);
+    // System V AMD64: a class result in memory goes first, as in `block`.
+    std::optional<std::size_t> sysv_result;
+    if (config_.sysv_amd64 && result_arg) {
+      const std::size_t i = (ind ? 2 : 1) + result_arg - 1;
+      if (i < l1ops.size() && sysv_memory_result(layout(cxx(l1ops[i])).pointee)) {
+        sysv_result = result_arg - 1;
+        if (place_amd64) amd64_args.add(std::uint32_t(ops.size()), T::ptr);
+        ops.push_back(map_[raw(l1ops[i])]);
+        indirect = 1;
+      }
+    }
+    for (std::size_t i = ind ? 2 : 1, k = 0; i < l1ops.size(); ++i, ++k) {
+      if (sysv_result && k == *sysv_result) continue;
+      ValueId v = map_[raw(l1ops[i])];
+      if (k >= 32) return fail("more than 32 arguments are not in the α subset");
+      std::size_t at = ops.size() - (ind ? 2 : 1);  // the argument's L2 index
+      const bool class_arg = (byval >> k) & 1, class_result = k + 1 == result_arg;
+      QualType c{};
+      if (class_arg || class_result) {
+        c = layout(cxx(l1ops[i])).pointee;
+        const TypeLayout object = layout(c);
+        if (object.unusable_class_alignment) return fail(alignment_error);
+        if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
+        if (!config_.sysv_amd64 && object.contains_explicit_alignment)
+          return fail("AAPCS64: explicitly aligned classes by value are not supported yet");
+        // L1 already has an object for the argument or result. Omit only its transport.
+        if (omits_class_transport(object, class_result, fixed_direct)) continue;
+      }
+      if (class_result) {
+        result_pieces = class_pieces(c);
+        if (result_pieces.words) {
+          result_dst = v;
+          continue;
+        }
+        if (config_.sysv_amd64) return fail("unsupported System V AMD64 aggregate result");
+        indirect = std::uint32_t(at + 1);
+      } else if (class_arg) {
+        // A class argument represented by pieces of its caller-owned object.
+        ClassPieces pieces = class_pieces(c, &amd64_args, std::uint32_t(ops.size()));
+        if (config_.sysv_amd64 && !pieces.words && !layout(c).trivial_calls) {
+          // By the address of the caller's object (Itanium C++ ABI §3.1.2.3), below.
+        } else if (pieces.words) {
+          if (!config_.sysv_amd64) {
+            const T piece = pieces.type;
+            std::span<const ValueId> args(ops.begin() + (ind ? 2 : 1), ops.end());
+            const auto taken = used(args, piece, 0, indirect);
+            pad_registers(taken, pieces.words, piece, [&] { ops.push_back(constant(piece, 0)); });
+            pieces = stacked_hfa(pieces, taken);
+            if (piece == T::i64)
+              align_words(ops, ind ? 2 : 1, indirect, pieces.words, layout(c).align,
+                          [&] { return constant(T::i64, 0); });
+          }
+          for (std::uint32_t w = 0; w < pieces.words; ++w)
+            ops.push_back(load_class_piece(state, v, pieces, w));
+          continue;
+        }
+        else if (config_.sysv_amd64) return fail("unsupported System V AMD64 aggregate argument");
+      }
+      if (in_words(b_.peek().type(v))) {
+        if (i >= named) return fail("128-bit variable arguments are not supported yet");  // #1172
+        if (place_amd64)
+          amd64_args.add(std::uint32_t(ops.size()), T::i64, 2, 2, 2);
+        else
+          align_words(ops, ind ? 2 : 1, indirect, 2, 16, [&] { return constant(T::i64, 0); });
+        ops.append_range(words(v));
+        continue;
+      }
+      bool signed_arg = b_.peek().type(v) != T::i1 && b_.peek().type(v) != T::ptr && is_signed(l1ops[i]);
+      if (place_amd64) {
+        auto location = amd64_args.add(std::uint32_t(ops.size()), b_.peek().type(v));
+        if (location.kind == Amd64ArgumentKind::integer && signed_arg)
+          sext |= std::uint64_t{1} << location.index;
+      } else if (at < 32 && signed_arg) {
+        sext |= std::uint64_t{1} << at;
+      }
+      ops.push_back(v);
+    }
+    if (place_amd64) {
+      std::vector<ValueId> ordered(ops.begin(), ops.begin() + (ind ? 2 : 1));
+      for (std::uint32_t i : std::move(amd64_args).order())
+        ordered.push_back(i == none ? constant(T::i64, 0) : ops[i]);
+      ops = std::move(ordered);
+    } else if (ops.size() - (ind ? 2 : 1) > 32) {
+      return fail("more than 32 argument registers are not in the α subset");
+    }
+    std::vector<T> res{T::state};
+    for (std::uint32_t w = 0; w < result_pieces.words; ++w) res.push_back(result_pieces.type_at(w));
+    std::vector<std::optional<T>> narrow;
+    for (std::uint32_t i = 1; i < nd.nres; ++i) {
+      auto t = type_of(cxx(l1_result(n, i)));
+      if (!t) return fail(t.error());
+      if (in_words(*t)) {  // a single result, in two words
+        res.insert(res.end(), 2, T::i64);
+        narrow.push_back(std::nullopt);
+        continue;
+      }
+      auto abi = abi_type(*t);
+      res.push_back(abi.value_or(*t));
+      narrow.push_back(abi ? std::optional(*t) : std::nullopt);
+    }
+    auto o = origin();
+    std::vector<std::uint64_t> im;
+    if (!ind) im.push_back(imms[0]);
+    im.push_back(sext);
+    im.push_back(imms[ind ? 0 : 1]);  // the arguments the ellipsis matches
+    im.push_back(indirect);
+    Flags flags = nd.flags & bit(Flag::variadic);
+    NodeId c = b_.emit(ind ? Op2::call_ind : Op2::call, res, ops, im, flags, {}, o);
+    ValueId after = b_.peek().result(c);
+    if (result_dst) {
+      for (std::uint32_t w = 0; w < result_pieces.words; ++w)
+        after = store_class_piece(after, *result_dst, result_pieces, w, b_.peek().result(c, 1 + w), true);
+      out(n, 0, after);
+      return {};
+    }
+    out(n, 0, after);
+    for (std::uint32_t i = 1; i < nd.nres; ++i) {
+      ValueId v = b_.peek().result(c, i);
+      if (res.size() == nd.nres + 1) v = pair(v, b_.peek().result(c, i + 1));
+      // Only the result's own bits are read: a bool is bit 0, whatever the callee left above it.
+      if (narrow[i - 1]) v = emit1(Op2::trunc, *narrow[i - 1], {v});
+      out(n, i, v);
+    }
+    return {};
+  }
+
+  // An invoke: its call, then `unwind_br` to the normal block and to a landing pad of its own. The
+  // pad receives the machine's unwind header and selector and passes the header to the L1 unwind
+  // block, which other invokes and cleanups can share (`emit_landing_pads`).
+  std::expected<void, LowerError> unwind_call(NodeId n) {
+    const auto edges = f_.succs_of(n);
+    if (edges.size() != 2 || edges[0].nargs || edges[1].nargs) return fail("unsupported invoke successor");
+    if (auto lowered = call(n); !lowered) return lowered;
+    const BlockId landing{landing_base_ + std::uint32_t(landings_.size())};
+    landings_.push_back({landing, edges[1].target, n, edges[0].target});
+    const l2::Builder::SuccArgs paths[] = {{BlockId(block_map_[raw(edges[0].target)]), {map_[raw(l1_result(n))]}},
+                                           {landing, {}}};
+    b_.emit(Op2::unwind_br, {}, {}, {}, 0, paths, origin());
+    return {};
+  }
+
+  void emit_landing_pads() {
+    for (const auto& [landing, target, invoke, normal] : landings_) {
+      at_ = invoke;
+      const T params[] = {T::state, T::ptr, T::i64};
+      const auto block = b_.begin_block(params);
+      contract_assert(block == landing);
+      const l2::Builder::SuccArgs to[] = {{BlockId(block_map_[raw(target)]), {b_.param(block, 0), b_.param(block, 1)}}};
+      b_.emit(Op2::br, {}, {}, {}, 0, to, origin());
+    }
+  }
+
   std::expected<void, LowerError> node(NodeId n) {
     const Node& nd = f_.node(n);
     auto imms = f_.imms_of(n);
@@ -667,6 +929,10 @@ class Lowering {
         }
         if (*t == T::i128 && c.high != (c.bits < 0 ? -1 : 0))
           out(n, 0, pair(constant(T::i64, c.bits), constant(T::i64, c.high)));
+        else if (*t == T::f80)
+          out(n, 0, f80(c.bits, c.high));
+        else if (*t == T::f128)
+          out(n, 0, pair(constant(T::i64, c.bits), constant(T::i64, c.high), T::f128));
         else
           out(n, 0, constant(*t, c.bits));
         return {};
@@ -727,12 +993,38 @@ class Lowering {
         return {};
       }
       case Op::fcmp: out(n, 0, emit1(Op2::fcmp, T::i1, {in(n, 0), in(n, 1)}, {imms[0]})); return {};
+      case Op::bit_cast: {
+        // The scalar slice: a floating value and the integer of its width; an x87 value's 16
+        // bytes are a 128-bit integer's, the 6 past its encoding zero.
+        auto t = result_type();
+        if (!t) return fail(t.error());
+        const ValueId v = in(n, 0);
+        const T from = b_.peek().type(v);
+        if (from == T::f80 && *t == T::i128) {
+          out(n, 0, pair(emit1(Op2::trunc, T::i64, {v}), emit1(Op2::high, T::i64, {v})));
+          return {};
+        }
+        if (from == T::i128 && *t == T::f80) {
+          out(n, 0, pair(emit1(Op2::trunc, T::i64, {v}), emit1(Op2::high, T::i64, {v}), T::f80));
+          return {};
+        }
+        // A binary128 value's 16 bytes are a 128-bit integer's.
+        if ((from == T::f128 && *t == T::i128) || (from == T::i128 && *t == T::f128)) {
+          out(n, 0, pair(emit1(Op2::trunc, T::i64, {v}), emit1(Op2::high, T::i64, {v}), *t));
+          return {};
+        }
+        if (l2::is_float(from) == l2::is_float(*t) || from == T::f80 || *t == T::f80 || from == T::f128 ||
+            *t == T::f128 || l2::bits(from) != l2::bits(*t))
+          return fail("bit_cast other than between a floating value and an integer of its width");
+        out(n, 0, emit1(Op2::bitcast, *t, {v}));
+        return {};
+      }
       case Op::fconv: {
         auto t = result_type();
         if (!t) return fail(t.error());
         ValueId v = in(n, 0);
         T from = b_.peek().type(v);
-        if (from != *t) v = emit1(from == T::f32 ? Op2::fpext : Op2::fptrunc, *t, {v});
+        if (from != *t) v = emit1(l2::bits(from) < l2::bits(*t) ? Op2::fpext : Op2::fptrunc, *t, {v});
         out(n, 0, v);
         return {};
       }
@@ -784,7 +1076,10 @@ class Lowering {
         if (l2::is_float(b_.peek().type(v))) {  // [conv.bool]: zero of either sign is false, a NaN true
           if (*t != T::i1) return fail("a floating value converts to an integer by `f2i`");
           T ft = b_.peek().type(v);
-          out(n, 0, emit1(Op2::fcmp, T::i1, {v, constant(ft, 0)}, {std::to_underlying(Pred::ne)}));
+          const ValueId zero = ft == T::f80 ? f80(0, 0)
+                               : ft == T::f128 ? pair(constant(T::i64, 0), constant(T::i64, 0), T::f128)
+                                               : constant(ft, 0);
+          out(n, 0, emit1(Op2::fcmp, T::i1, {v, zero}, {std::to_underlying(Pred::ne)}));
           return {};
         }
         if (b_.peek().type(v) == T::ptr) {
@@ -795,7 +1090,8 @@ class Lowering {
         out(n, 0, resize(v, *t, is_signed(f_.operands_of(n)[0])));
         return {};
       }
-      case Op::ptr_cast: out(n, 0, in(n, 0)); return {};
+      case Op::ptr_cast:
+      case Op::ptr_reinterpret: out(n, 0, in(n, 0)); return {};
       case Op::ptr_to_int: {
         auto t = result_type();
         if (!t) return fail(t.error());
@@ -943,7 +1239,6 @@ class Lowering {
       case Op::atomic__rmw:
       case Op::atomic__cmpxchg:
       case Op::fence: {
-        if (!config_.sysv_amd64) return fail("native atomics require System V AMD64");
         Op2 op = Op2::fence;
         switch (nd.op) {
           case Op::atomic__load: op = Op2::atomic_load; break;
@@ -952,15 +1247,24 @@ class Lowering {
           case Op::atomic__cmpxchg: op = Op2::atomic_cmpxchg; break;
           default: break;
         }
-        if (op != Op2::fence) {
+        T word = T::i32;
+        if (op == Op2::fence) {
+          if (!config_.atomic8 && !config_.atomic16 && !config_.atomic32 && !config_.atomic64)
+            return fail("native atomics are not supported on this target");
+        } else {
           const QualType access{std::uint32_t(imms[0])};
           auto value_type = type_of(access);
-          if (!value_type || *value_type != T::i32 || layout(access).align < 4)
-            return fail("native atomics require a naturally aligned 32-bit integer access");
+          const bool native = value_type && ((*value_type == T::i8 && config_.atomic8) ||
+                                             (*value_type == T::i16 && config_.atomic16) ||
+                                             (*value_type == T::i32 && config_.atomic32) ||
+                                             (*value_type == T::i64 && config_.atomic64));
+          if (!native || layout(access).align < l2::bytes(*value_type))
+            return fail("native atomics require a naturally aligned integer access of a width this target supports");
+          word = *value_type;
         }
         if (op == Op2::atomic_rmw && imms[1] > std::to_underlying(Rmw::xor_))
           return fail("unsupported atomic read-modify-write operation");
-        const T result_types[]{T::state, T::i32, T::i1};
+        const T result_types[]{T::state, word, T::i1};
         for (std::uint32_t i = 1; i < nd.nres; ++i) {
           auto actual = type_of(cxx(f_.results_of(n)[i]));
           if (!actual || *actual != result_types[i]) return fail("atomic result has the wrong type");
@@ -980,6 +1284,45 @@ class Lowering {
           auto fetch = type_of(cxx(f_.results_of(n)[1]));
           if (!fetch) return fail(fetch.error());
           if (*fetch == T::i128) return fail("128-bit variable arguments are not supported yet");  // #1172
+        }
+        if (config_.aapcs64_va_list && nd.op == Op::va_arg) {
+          // AAPCS64 §B.4: `va_list` is {__stack, __gr_top, __vr_top, __gr_offs, __vr_offs}. A value
+          // of a general register's class is at __gr_top + __gr_offs while that offset is
+          // negative (it counts up by 8 to zero), a floating one at __vr_top + __vr_offs (by 16);
+          // after the registers, at __stack, in an 8-byte slot. Both are read in their low bytes
+          // (little-endian), and the stack pointer only moves for a value read from it. A binary128
+          // value takes a whole floating register's 16 bytes, or a 16-byte-aligned stack slot.
+          auto fetch = type_of(cxx(f_.results_of(n)[1]));
+          if (!fetch) return fail(fetch.error());
+          if (l2::bytes(*fetch) > 8 && *fetch != T::f128)
+            return fail("AAPCS64: variable arguments wider than 8 bytes are not supported yet");
+          const bool floating = l2::is_float(*fetch);
+          const std::uint64_t top_field = floating ? 16 : 8, offset_field = floating ? 28 : 24;
+          ValueId state = in(n, 0), list = in(n, 1);
+          ValueId offset = emit1(Op2::load, T::i32, {state, add_offset(list, offset_field)}, {0});
+          const ValueId original = emit1(Op2::load, T::ptr, {state, list}, {0});
+          ValueId stack = original;
+          if (*fetch == T::f128) {
+            const ValueId address = emit1(Op2::ptr2int, T::i64, {stack});
+            const ValueId aligned = emit1(Op2::and_, T::i64, {emit1(Op2::add, T::i64, {address, constant(T::i64, 15)}),
+                                                             constant(T::i64, -16)});
+            stack = emit1(Op2::int2ptr, T::ptr, {aligned});
+          }
+          ValueId top = emit1(Op2::load, T::ptr, {state, add_offset(list, top_field)}, {0});
+          ValueId in_registers =
+              emit1(Op2::icmp, T::i1, {offset, constant(T::i32, 0)}, {std::to_underlying(Pred::slt)});
+          ValueId saved = emit1(Op2::ptradd, T::ptr, {top, emit1(Op2::sext, T::i64, {offset})});
+          ValueId at = emit1(Op2::select, T::ptr, {in_registers, saved, stack});
+          ValueId value = emit1(Op2::load, *fetch, {state, at}, {0});
+          ValueId next_offset = emit1(Op2::select, T::i32, {in_registers,
+                                      emit1(Op2::add, T::i32, {offset, constant(T::i32, floating ? 16 : 8)}), offset});
+          ValueId next_stack =
+              emit1(Op2::select, T::ptr, {in_registers, original, add_offset(stack, l2::bytes(*fetch) > 8 ? 16 : 8)});
+          state = emit1(Op2::store, T::state, {state, add_offset(list, offset_field), next_offset}, {0});
+          state = emit1(Op2::store, T::state, {state, list, next_stack}, {0});
+          out(n, 0, state);
+          out(n, 1, value);
+          return {};
         }
         if (!config_.sysv_amd64 && nd.op == Op::va_arg) {
           // Apple arm64: the cursor holds the address of the next argument, each in an 8-byte
@@ -1033,148 +1376,8 @@ class Lowering {
                         ? "a constant-evaluated virtual call reached native lowering"
                         : "an immediate virtual call reached native lowering");
       case Op::call:
-      case Op::call_ind: {
-        const bool ind = nd.op == Op::call_ind;
-        const bool fixed_direct = !ind && !(nd.flags & bit(Flag::variadic));
-        std::vector<ValueId> ops{in(n, 0)};
-        auto l1ops = f_.operands_of(n);
-        if (ind) ops.push_back(in(n, 1));
-        Amd64ArgumentOrder amd64_args;
-        std::uint64_t sext = 0;
-        std::uint64_t byval = imms[ind ? 1 : 2], result_arg = imms[ind ? 2 : 3];
-        bool place_amd64 = config_.sysv_amd64 && byval;
-        for (std::size_t i = ind ? 2 : 1; i < l1ops.size(); ++i)
-          if (in_words(b_.peek().type(map_[raw(l1ops[i])]))) place_amd64 |= config_.sysv_amd64;
-        // L1's last arguments, which the callee's ellipsis matches.
-        const std::size_t named = l1ops.size() - std::size_t(imms[ind ? 0 : 1]);
-        std::uint32_t indirect = 0;           // L2's: 1 + the index of the indirect result's address
-        std::optional<ValueId> result_dst;    // a class result in registers: where it goes
-        ClassPieces result_pieces;
-        ValueId state = in(n, 0);
-        // System V AMD64: a class result in memory goes first, as in `block`.
-        std::optional<std::size_t> sysv_result;
-        if (config_.sysv_amd64 && result_arg) {
-          const std::size_t i = (ind ? 2 : 1) + result_arg - 1;
-          if (i < l1ops.size() && sysv_memory_result(layout(cxx(l1ops[i])).pointee)) {
-            sysv_result = result_arg - 1;
-            if (place_amd64) amd64_args.add(std::uint32_t(ops.size()), T::ptr);
-            ops.push_back(map_[raw(l1ops[i])]);
-            indirect = 1;
-          }
-        }
-        for (std::size_t i = ind ? 2 : 1, k = 0; i < l1ops.size(); ++i, ++k) {
-          if (sysv_result && k == *sysv_result) continue;
-          ValueId v = map_[raw(l1ops[i])];
-          if (k >= 32) return fail("more than 32 arguments are not in the α subset");
-          std::size_t at = ops.size() - (ind ? 2 : 1);  // the argument's L2 index
-          const bool class_arg = (byval >> k) & 1, class_result = k + 1 == result_arg;
-          QualType c{};
-          if (class_arg || class_result) {
-            c = layout(cxx(l1ops[i])).pointee;
-            const TypeLayout object = layout(c);
-            if (object.unusable_class_alignment) return fail(alignment_error);
-            if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
-            if (!config_.sysv_amd64 && object.contains_explicit_alignment)
-              return fail("AArch64 Darwin ABI: explicitly aligned classes by value are not supported yet");
-            // L1 already has an object for the argument or result. Omit only its transport.
-            if (omits_class_transport(object, class_result, fixed_direct)) continue;
-          }
-          if (class_result) {
-            result_pieces = class_pieces(c);
-            if (result_pieces.words) {
-              result_dst = v;
-              continue;
-            }
-            if (config_.sysv_amd64) return fail("unsupported System V AMD64 aggregate result");
-            indirect = std::uint32_t(at + 1);
-          } else if (class_arg) {
-            // A class argument represented by pieces of its caller-owned object.
-            ClassPieces pieces = class_pieces(c, &amd64_args, std::uint32_t(ops.size()));
-            if (config_.sysv_amd64 && !pieces.words && !layout(c).trivial_calls) {
-              // By the address of the caller's object (Itanium C++ ABI §3.1.2.3), below.
-            } else if (pieces.words) {
-              if (!config_.sysv_amd64) {
-                const T piece = pieces.type;
-                std::span<const ValueId> args(ops.begin() + (ind ? 2 : 1), ops.end());
-                pad_registers(used(args, piece, 0, indirect), pieces.words, piece,
-                              [&] { ops.push_back(constant(piece, 0)); });
-                if (piece == T::i64)
-                  align_words(ops, ind ? 2 : 1, indirect, pieces.words, layout(c).align,
-                              [&] { return constant(T::i64, 0); });
-              }
-              for (std::uint32_t w = 0; w < pieces.words; ++w)
-                ops.push_back(load_class_piece(state, v, pieces, w));
-              continue;
-            }
-            else if (config_.sysv_amd64) return fail("unsupported System V AMD64 aggregate argument");
-          }
-          if (in_words(b_.peek().type(v))) {
-            if (i >= named) return fail("128-bit variable arguments are not supported yet");  // #1172
-            if (place_amd64)
-              amd64_args.add(std::uint32_t(ops.size()), T::i64, 2, 2, 2);
-            else
-              align_words(ops, ind ? 2 : 1, indirect, 2, 16, [&] { return constant(T::i64, 0); });
-            ops.append_range(words(v));
-            continue;
-          }
-          bool signed_arg = b_.peek().type(v) != T::i1 && b_.peek().type(v) != T::ptr && is_signed(l1ops[i]);
-          if (place_amd64) {
-            auto location = amd64_args.add(std::uint32_t(ops.size()), b_.peek().type(v));
-            if (location.kind == Amd64ArgumentKind::integer && signed_arg)
-              sext |= std::uint64_t{1} << location.index;
-          } else if (at < 32 && signed_arg) {
-            sext |= std::uint64_t{1} << at;
-          }
-          ops.push_back(v);
-        }
-        if (place_amd64) {
-          std::vector<ValueId> ordered(ops.begin(), ops.begin() + (ind ? 2 : 1));
-          for (std::uint32_t i : std::move(amd64_args).order())
-            ordered.push_back(i == none ? constant(T::i64, 0) : ops[i]);
-          ops = std::move(ordered);
-        } else if (ops.size() - (ind ? 2 : 1) > 32) {
-          return fail("more than 32 argument registers are not in the α subset");
-        }
-        std::vector<T> res{T::state};
-        res.insert(res.end(), result_pieces.words, result_pieces.type);
-        std::vector<std::optional<T>> narrow;
-        for (std::uint32_t i = 1; i < nd.nres; ++i) {
-          auto t = type_of(cxx(l1_result(n, i)));
-          if (!t) return fail(t.error());
-          if (in_words(*t)) {  // a single result, in two words
-            res.insert(res.end(), 2, T::i64);
-            narrow.push_back(std::nullopt);
-            continue;
-          }
-          auto abi = abi_type(*t);
-          res.push_back(abi.value_or(*t));
-          narrow.push_back(abi ? std::optional(*t) : std::nullopt);
-        }
-        auto o = origin();
-        std::vector<std::uint64_t> im;
-        if (!ind) im.push_back(imms[0]);
-        im.push_back(sext);
-        im.push_back(imms[ind ? 0 : 1]);  // the arguments the ellipsis matches
-        im.push_back(indirect);
-        Flags flags = nd.flags & bit(Flag::variadic);
-        NodeId c = b_.emit(ind ? Op2::call_ind : Op2::call, res, ops, im, flags, {}, o);
-        ValueId after = b_.peek().result(c);
-        if (result_dst) {
-          for (std::uint32_t w = 0; w < result_pieces.words; ++w)
-            after = store_class_piece(after, *result_dst, result_pieces, w, b_.peek().result(c, 1 + w), true);
-          out(n, 0, after);
-          return {};
-        }
-        out(n, 0, after);
-        for (std::uint32_t i = 1; i < nd.nres; ++i) {
-          ValueId v = b_.peek().result(c, i);
-          if (res.size() == nd.nres + 1) v = pair(v, b_.peek().result(c, i + 1));
-          // Only the result's own bits are read: a bool is bit 0, whatever the callee left above it.
-          if (narrow[i - 1]) v = emit1(Op2::trunc, *narrow[i - 1], {v});
-          out(n, i, v);
-        }
-        return {};
-      }
+      case Op::call_ind:
+        return call(n);
 
       case Op::br:
       case Op::cond_br:
@@ -1192,7 +1395,10 @@ class Lowering {
         b_.emit(nd.op == Op::cond_br ? Op2::cond_br : Op2::br, {}, ops, {}, 0, succs, o);
         return {};
       }
-      case Op::invoke: {
+      case Op::invoke:
+      case Op::invoke_ind: {
+        if (config_.unwind_cleanups) return unwind_call(n);
+        if (nd.op == Op::invoke_ind) return fail("unsupported hosted invoke");
         if (config_.cleanup_resume != EntityId::none && !catch_edges_ &&
             nd.nopnd == 1 && nd.nres == 1 && imms[1] == 0) {
           const auto edges = f_.succs_of(n);
@@ -1205,7 +1411,7 @@ class Lowering {
           b_.emit(Op2::invoke_cleanup, {}, args, target, 0, paths, origin());
           return {};
         }
-        if (!config_.sysv_amd64 || !config_.catch_all || catch_edges_ || nd.nopnd != 2 || nd.nres != 2 ||
+        if (!config_.catch_all || catch_edges_ || nd.nopnd != 2 || nd.nres != 2 ||
             imms[1] != 0 || b_.peek().type(in(n, 1)) != T::i32)
           return fail("unsupported hosted invoke");
         const auto edges = f_.succs_of(n);
@@ -1224,6 +1430,16 @@ class Lowering {
         return {};
       }
       case Op::resume: {
+        if (config_.unwind_cleanups && config_.cleanup_resume != EntityId::none) {
+          // Itanium C++ ABI §2.5.3: a cleanup continues unwinding with the original header.
+          const ValueId args[] = {in(n, 0), in(n, 1)};
+          const std::uint64_t target[] = {raw(config_.cleanup_resume), 0, 0, 0};
+          const T result[] = {T::state};
+          const auto o = origin();
+          b_.emit(Op2::call, result, args, target, 0, {}, o);
+          b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
+          return {};
+        }
         if (!catch_edges_ || !catch_edges_->cleanup || nd.block != raw(catch_edges_->handler))
           return fail("unsupported hosted resume");
         const ValueId args[] = {in(n, 0), in(n, 1)};
@@ -1255,7 +1471,7 @@ class Lowering {
         // A class result in registers: its object's words or HFA members.
         for (std::uint32_t w = 0; w < result_pieces_.words; ++w) {
           ops.push_back(load_class_piece(in(n, 0), *result_object_, result_pieces_, w));
-          types.push_back(result_pieces_.type);
+          types.push_back(result_pieces_.type_at(w));
         }
         for (std::size_t i = 1; i < l1ops.size(); ++i) {
           ValueId v = map_[raw(l1ops[i])];
@@ -1278,7 +1494,7 @@ class Lowering {
         return {};
       }
       case Op::throw_: {
-        if (!config_.sysv_amd64 || !config_.throw_runtime || nd.nsucc != 0)
+        if (!config_.throw_runtime || nd.nsucc != 0)
           return fail("`throw` is not in the α subset");
         const auto& abi = *config_.throw_runtime;
         const auto type = QualType(std::uint32_t(imms[0]));
@@ -1323,6 +1539,9 @@ class Lowering {
         b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
         return {};
       }
+      case Op::compiler_memory_barrier:
+        out(n, 0, emit1(Op2::compiler_memory_barrier, T::state, {in(n, 0)}));
+        return {};
       case Op::asm_: {
         const ConstId text{std::uint32_t(imms[0])};
         if constexpr (requires { layout_.breakpoint_statement_asm(text); }) {
@@ -1349,6 +1568,19 @@ class Lowering {
     }
   }
 
+  // AAPCS64 C.3, C.16: an HFA the floating registers cannot hold is copied to the stack as its
+  // memory image, rounded up to 8 bytes. In 8-byte slots (AAPCS64 as Linux has it) its `float`
+  // members share them two by two, as System V's SSE eightbytes do: a double's bits carry two
+  // floats, and a last lone float takes the low half of its slot. Apple's packed stack arguments
+  // already lay out the members as in memory.
+  ClassPieces stacked_hfa(const ClassPieces& p, std::size_t used) const {
+    if (!config_.eight_byte_stack_slots || p.type != T::f32 || p.words < 2 ||
+        used + p.words <= config_.float_arg_registers)
+      return p;
+    const auto words = std::uint32_t((p.size + 7) / 8);
+    const auto mask = std::uint8_t((1u << words) - 1);
+    return {words, T::f64, p.size, mask, mask};
+  }
   // AAPCS64 C.3, C.11: when `n` registers of `piece`'s class are wanted after `used` and fewer are
   // left, those left are skipped, `add` filling each with a value no one reads.
   template <class Add>
@@ -1371,12 +1603,16 @@ class Lowering {
     }
     return n;
   }
-  // Apple's arm64 convention: `n` integer words of a 16-byte-aligned value go to consecutive
-  // registers, or else on the stack at its alignment, which a `word` no one reads, appended to
-  // `vals`, reaches. The words before, from index `first`, are packed by their natural sizes.
+  // `n` integer words of a 16-byte-aligned value go to consecutive registers, from an even one
+  // on AAPCS64 as Linux has it (C.8), or else on the stack at its alignment, which a `word` no
+  // one reads, appended to `vals`, reaches. The words before, from index `first`, are packed by
+  // their natural sizes (Apple), or take 8-byte slots.
   template <class V, class Word>
   void align_words(std::vector<V>& vals, std::size_t first, std::uint32_t indirect, std::uint32_t n, std::uint32_t align,
                    Word&& word) {
+    if (const auto taken = used(vals, T::i64, first, indirect);
+        config_.aapcs64_even_registers && align > 8 && taken % 2 != 0 && taken < config_.int_arg_registers)
+      vals.push_back(word());
     pad_registers(used(vals, T::i64, first, indirect), n, T::i64, [&] { vals.push_back(word()); });
     if (align <= 8) return;
     std::uint32_t ints = 0, floats = 0, stack = 0;
@@ -1386,7 +1622,7 @@ class Lowering {
       else t = b_.peek().type(vals[i]);
       if (t == T::state || i - first + 1 == indirect) continue;
       if (l2::is_float(t) ? floats++ < config_.float_arg_registers : ints++ < config_.int_arg_registers) continue;
-      const std::uint32_t size = l2::bytes(t);
+      const std::uint32_t size = config_.eight_byte_stack_slots ? 8 : l2::bytes(t);
       stack = (stack + size - 1) / size * size + size;
     }
     if (ints >= config_.int_arg_registers && (stack + 7) / 8 * 8 % align != 0) vals.push_back(word());
@@ -1411,18 +1647,18 @@ class Lowering {
         args->add(first, T::i64, 0, words, l.align > 8 ? 2 : 1);
         return {words, T::i64, l.size};
       }
-      std::uint8_t chunks = l.sysv_integer_eightbytes;
+      const std::uint8_t chunks = l.sysv_eightbytes, sse = l.sysv_sse_eightbytes;
       if (!chunks) return {};
       auto registers = std::uint32_t(std::popcount(chunks));
-      if (!args) return {registers, T::i64, l.size, chunks};
-      bool in_registers = args->add(first, T::i64, registers, words, l.align > 8 ? 2 : 1).kind == Amd64ArgumentKind::integer;
-      if (!in_registers) chunks = std::uint8_t((1u << words) - 1);
-      std::uint32_t passed_words = in_registers ? registers : words;
-      return {passed_words, T::i64, l.size, chunks};
+      if (!args) return {registers, T::i64, l.size, chunks, sse};
+      // On the stack, the record's words are integer values in eightbyte slots.
+      if (args->add_class(first, registers, chunks == 2 ? sse >> 1 : sse, words, l.align > 8 ? 2 : 1))
+        return {registers, T::i64, l.size, chunks, sse};
+      return {words, T::i64, l.size, std::uint8_t((1u << words) - 1)};
     }
-    if (config_.darwin_passes_empty_argument && l.empty && l.size == 1)
+    if (config_.passes_empty_argument && l.empty && l.size == 1)
       return {1, T::i8, 1};
-    if (l.hfa) return {l.hfa, l.hfa_bytes == 4 ? T::f32 : T::f64, l.size};
+    if (l.hfa) return {l.hfa, l.hfa_bytes == 4 ? T::f32 : l.hfa_bytes == 16 && config_.binary128 ? T::f128 : T::f64, l.size};
     if (l.size > config_.composite_in_registers) return {};
     return {words, T::i64, l.size};
   }
@@ -1439,7 +1675,7 @@ class Lowering {
   bool omits_class_transport(const TypeLayout& l, bool result, bool fixed_direct = true) const {
     if (config_.sysv_amd64) return fixed_direct && l.sysv_empty_record;
     return l.kind == TypeKind::record && l.trivial_calls && l.empty &&
-           (result || !config_.darwin_passes_empty_argument || l.size != 1);
+           (result || !config_.passes_empty_argument || l.size != 1);
   }
   // An ABI-local class object. AAPCS64 rounds it up to permit full-word accesses.
   ValueId frame_object(const TypeLayout& l) {
@@ -1450,8 +1686,9 @@ class Lowering {
   // Pack a possibly partial AMD64 eightbyte, keeping every access within the object.
   ValueId load_class_piece(ValueId s, ValueId obj, const ClassPieces& pieces, std::uint32_t i) {
     const auto offset = pieces.offset(i);
-    if (!config_.sysv_amd64 || pieces.width(i) == 8)
-      return emit1(Op2::load, pieces.type, {s, add_offset(obj, offset)}, {0});
+    const T type = pieces.type_at(i);
+    if (!config_.sysv_amd64 || pieces.width(i) == 8 || l2::is_float(type))
+      return emit1(Op2::load, type, {s, add_offset(obj, offset)}, {0});
     ValueId word{};
     const auto size = pieces.width(i);
     for (std::uint64_t done = 0; done < size;) {
@@ -1471,7 +1708,7 @@ class Lowering {
   ValueId store_class_piece(ValueId s, ValueId obj, const ClassPieces& pieces, std::uint32_t i, ValueId v,
                             bool bounded) {
     const auto offset = pieces.offset(i);
-    if (pieces.type == T::i64) return store_piece(s, obj, offset, bounded ? pieces.width(i) : 8, v);
+    if (pieces.type_at(i) == T::i64) return store_piece(s, obj, offset, bounded ? pieces.width(i) : 8, v);
     auto o = origin();
     T st[] = {T::state};
     ValueId ops[] = {s, add_offset(obj, offset), v};

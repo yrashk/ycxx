@@ -1,7 +1,6 @@
 // #1417 (the triviality checks of eligible-more-constrained.run.cpp) [special], [class.prop], [temp.constr.order], [over.match.best.general]: when two
 // default constructors are both satisfied, the less constrained one is not eligible; the more
 // constrained `= default` one is selected and makes the class trivially default constructible.
-// XFAIL: ycxx type-trait built-ins do not classify class template specializations yet (#218)
 template<class T> concept Small = sizeof(T) <= 4;
 template<class T> concept SmallSigned = Small<T> && (T(-1) < T(0));
 

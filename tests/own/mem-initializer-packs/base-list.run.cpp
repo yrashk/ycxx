@@ -4,7 +4,7 @@
 // parameter pack, and an ordinary member initializer beside the expansion. Bases are initialized
 // in declaration order, then members, whatever the order of the mem-initializers
 // ([class.base.init]).
-// XFAIL: ycxx needs a pack expansion in a class template's base-specifier-list (#308)
+// XFAIL: ycxx needs qualified class member access (paren.B<2>::got, mixed.First::got) (#1136)
 // EXIT: 0
 int trace;
 int mark(int id) { trace = trace * 10 + id; return id; }
