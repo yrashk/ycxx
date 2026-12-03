@@ -841,6 +841,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A union's special members are decided in three places that must agree.** On #2146, lifting
+  the variant-member gate let `special_members` (`src/parse/parse.cppm`) synthesize a memberwise
+  copy constructor for a union. `class_trivial_copyability` (`src/parse/special_member_facts.cpp`)
+  already called that copy deleted, and `declare_copy_assignment` called the assignment
+  unsupported.
+  - Do: when you change which variant members a union accepts, check the implicit copy and move
+    in `special_members`, the assignment in `declare_copy_assignment` and the facts in
+    `class_trivial_copyability`. Also check `classify_special_member`'s union branch, which
+    handles defaulted ones.
+  - Learned on #2146.
+
 - **"The interpreter does not evaluate 'alloc'" can mean the record has no constant layout.** On
   #2135, a constexpr function that only declared a local of a class holding an anonymous union
   failed with this message. Nothing allocated: `constant_record_layout` (`src/sema/eval.cppm`)
