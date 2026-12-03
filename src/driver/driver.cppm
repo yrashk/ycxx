@@ -9,10 +9,11 @@ import ycxx.version;
 import ycxx.daemon;
 import ycxx.client;
 import ycxx.driver.archive;
+import ycxx.driver.rewrite;
 
 namespace ycxx::driver {
 
-enum class front { daemon, cxx, build, show, lsp, ctl, archive };
+enum class front { daemon, cxx, build, show, lsp, ctl, archive, rewrite };
 
 int run_front(front f, std::span<const std::string_view> args) {
   switch (f) {
@@ -23,6 +24,7 @@ int run_front(front f, std::span<const std::string_view> args) {
     case front::lsp: return client::lsp(args);
     case front::ctl: return client::control(args);
     case front::archive: return run_archive(args);
+    case front::rewrite: return run_rewrite(args);
   }
   std::unreachable();
 }
@@ -41,6 +43,7 @@ void usage(std::ostream& out) {
   }
   std::println(out);
   std::println(out, "C++ compatibility: -fcompat=spec|gcc|clang (default: spec)");
+  std::println(out, "Proposals ahead of the draft: -fproposal=p2688r6 (rewrite them into C++26: ycxx rewrite --help)");
 }
 
 export int run(std::span<const std::string_view> argv)

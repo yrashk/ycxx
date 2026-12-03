@@ -1,7 +1,5 @@
 // Using-declarations of conversion functions in class templates, from a nondependent base and
 // from a dependent one ([namespace.udecl]/1, [class.conv.fct], [temp.dep.type]). (#1150)
-// XFAIL: ycxx conversion functions of a class with a base are not considered (#339); an explicit
-// conversion function in a class template (#715)
 struct B {
   explicit operator bool() const { return true; }
 };

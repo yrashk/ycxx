@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+<!-- The playground desk's wallpaper logo (#1990): site/assets/logo.svg with room for its shadow, and a gloss. -->
+<defs>
+<linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c2650f"/><stop offset="1" stop-color="#ad5300"/></linearGradient>
+<linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<filter id="shadow" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="#8a4200" flood-opacity=".38"/><feDropShadow dx="0" dy="1.5" stdDeviation="1.2" flood-color="#000" flood-opacity=".18"/></filter>
+<clipPath id="hex"><path transform="translate(40 40) scale(1.14) translate(-40 -40)" d="M40 16 60.8 28 60.8 52 40 64 19.2 52 19.2 28Z"/></clipPath>
+</defs>
+<g transform="translate(20 16)">
+<rect x="2" y="2" width="76" height="76" rx="14" fill="url(#face)" filter="url(#shadow)"/>
+<rect x="2" y="2" width="76" height="76" rx="14" fill="url(#gloss)"/>
+<rect x="2.5" y="2.5" width="75" height="75" rx="13.5" fill="none" stroke="#fff" stroke-opacity=".22"/>
+<path d="M40 16 60.8 28 60.8 52 40 64 19.2 52 19.2 28Z" fill="#fff" stroke="#fff" stroke-width="5" stroke-linejoin="round"/>
+<path d="M40 40 14 25M40 40 66 25M40 40V70" fill="none" stroke="#b85800" stroke-width="5" clip-path="url(#hex)"/>
+</g>
+</svg>

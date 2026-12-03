@@ -1,6 +1,5 @@
 // #1418 [class.mem.general], [dcl.init.aggr], [expr.const]: a dependent-bound array member's
 // default member initializer in constant evaluation.
-// XFAIL: ycxx the interpreter does not evaluate an object with an array member (#1140)
 // EXIT: 0
 
 template <int N> struct Wd { unsigned long long w[N] = {}; };

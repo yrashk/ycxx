@@ -1,0 +1,20 @@
+# The playground base image's Debian packages (#1990), installed by setup-base with their
+# dependencies, without recommends. unkernel's Debian build adds its own list
+# (unkernel-packages, fetched by `base context`): curl, sudo, tmux, vim-tiny and the like.
+
+# GCC 16 (gcc:16's /usr/local) needs Debian's assembler, linker and C library headers; cc1 and
+# cc1plus link libzstd.
+binutils
+libc6-dev
+libzstd1
+make
+
+# The editors, terminal builds: vim (vim-tiny has no syntax files) and emacs without X.
+vim
+emacs-nox
+
+# The terminal tools the guide uses, and Midnight Commander for looking around.
+tmux
+mc
+less
+sudo

@@ -63,18 +63,25 @@ class Encoder {
     memory({std::uint8_t(width == 1 ? 0x88 : 0x89)}, src, base, disp, width == 8);
   }
 
+  // The atomic forms take a 1-, 2-, 4- or 8-byte memory operand. The byte forms use the low byte
+  // of `value`, which must be AL, CL, DL or BL: no REX prefix is added for SPL to DIL.
   // XCHG with memory is implicitly locked (Intel SDM vol. 2).
-  void exchange32(Reg base, Reg value) { memory({0x87}, value, base, 0, false); }
-
-  void atomic_add32(Reg base, Reg value) {
-    emit({0xf0});
-    memory({0x0f, 0xc1}, value, base, 0, false);  // LOCK XADD
+  void exchange(Reg base, Reg value, unsigned width) {
+    if (width == 2) emit({0x66});
+    memory({std::uint8_t(width == 1 ? 0x86 : 0x87)}, value, base, 0, width == 8);
   }
 
-  // EAX compares with memory and receives the observed value on failure.
-  void compare_exchange32(Reg base, Reg desired) {
+  void atomic_add(Reg base, Reg value, unsigned width) {
     emit({0xf0});
-    memory({0x0f, 0xb1}, desired, base, 0, false);  // LOCK CMPXCHG
+    if (width == 2) emit({0x66});
+    memory({0x0f, std::uint8_t(width == 1 ? 0xc0 : 0xc1)}, value, base, 0, width == 8);  // LOCK XADD
+  }
+
+  // AL, AX, EAX or RAX compares with memory and receives the observed value on failure.
+  void compare_exchange(Reg base, Reg desired, unsigned width) {
+    emit({0xf0});
+    if (width == 2) emit({0x66});
+    memory({0x0f, std::uint8_t(width == 1 ? 0xb0 : 0xb1)}, desired, base, 0, width == 8);  // LOCK CMPXCHG
   }
 
   void store_immediate32(Reg base, std::int32_t disp, std::uint32_t value) {
@@ -138,6 +145,21 @@ class Encoder {
   void double_xmm(unsigned xmm, unsigned float_width) {
     emit({std::uint8_t(float_width == 4 ? 0xf3 : 0xf2)});
     reg({0x0f, 0x58}, xmm, Reg(xmm), false);
+  }
+
+  // An x87 instruction with a memory operand: escape opcode D8–DF and the ModR/M reg field's
+  // extension (Intel SDM vol. 2, FPU instruction encodings). FLD and FSTP of an 80-bit value
+  // are DB /5 and DB /7, of binary64 DD /0 and DD /3, of binary32 D9 /0 and D9 /3; FILD of a
+  // 16-, 32- or 64-bit integer DF /0, DB /0 and DF /5; FISTP of a 64-bit one DF /7; FNSTCW and
+  // FLDCW D9 /7 and D9 /5; FADD of binary32 D8 /0.
+  void x87(std::uint8_t escape, unsigned extension, Reg base, std::int32_t disp) {
+    memory({escape}, extension, base, disp, false);
+  }
+
+  // An instruction with a byte immediate and a memory operand (80 /n ib: AND /4, XOR /6).
+  void byte_immediate(unsigned extension, Reg base, std::int32_t disp, std::uint8_t value) {
+    memory({0x80}, extension, base, disp, false);
+    emit({value});
   }
 
   // MOVAPS to a 16-byte-aligned variadic register-save slot.

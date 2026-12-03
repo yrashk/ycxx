@@ -152,6 +152,14 @@ static_assert(alignof(Payload) == 16);
 struct Payload { char value; };
 struct alignas(16) Payload;
 static_assert(alignof(Payload) == 1);
+#elif defined(TEMPLATE_DEPENDENT)
+template <class T> struct alignas(T) Holder { char value; };
+using Payload = Holder<long long>;
+static_assert(alignof(Payload) == 8 && sizeof(Payload) == 8);
+#elif defined(TEMPLATE_WEAK)
+template <class T> struct alignas(T) Holder { long long value; };
+using Payload = Holder<char>;
+static_assert(alignof(Payload) == 8);
 #else
 struct alignas(16) alignas(8) alignas(0) Payload { char value; };
 #ifdef GCC_MODE
@@ -166,7 +174,7 @@ CLASS_HEAD_ALIGNMENT_CASES = {
     'OPAQUE': ('spec', 'gcc'), 'OPAQUE_ZERO': ('spec', 'gcc'), 'MISSING': ('gcc',), 'REPLACE': ('gcc',),
     'FORWARD_CHAIN': ('gcc',), 'ZERO_FIRST': ('gcc', 'clang'),
     'ZERO_ON_DEFINITION': ('spec', 'gcc'), 'ZERO_LATER': ('gcc', 'clang'),
-    'LATE_STRONGER': ('gcc',),
+    'LATE_STRONGER': ('gcc',), 'TEMPLATE_DEPENDENT': ('spec', 'gcc', 'clang'), 'TEMPLATE_WEAK': ('gcc',),
 }
 FUNCTION_LANGUAGE_LINKAGE = '''\
 extern "C" typedef int CFunction(int);
@@ -392,6 +400,9 @@ template<bool> struct Box { int n; };
 namespace N { template<class, int = 7> constexpr bool value = true; }
 template<class T> int variable(Box<N::value<T>>) { return 1; }
 template<class... Ts> int index(Ts...[0]) { return 2; }
+template<int... V> struct vx {};
+template<int... V> int value_index(vx<V...[0]>) { return 9; }
+template<int... V> struct bv { template<int I> static int at(vx<V...[I]>) { return 1; } };
 template<class T, T V> int typed() { return V; }
 template<class T, T... V> int empty_values() { return sizeof...(V); }
 template<auto V> int placeholder() { return V; }
@@ -411,7 +422,7 @@ int use() {
   return variable<int>(Box<true>{0}) + index<int>(0) + typed<int, 4>()
        + member<int>(Use<Y<int>::apply>{}) + empty_values<int>() + different_head<Two>()
        + placeholder<4>() + empty_placeholders<>() + pn::scoped<4>() + auto_head<pw>() + int_head<pw>()
-       + pack_head<pp>();
+       + pack_head<pp>() + value_index<1>(vx<1>{}) + bv<3, 4>::at<1>(vx<4>{});
 }
 int target() noexcept { return 4; }
 using Signature = int (*)();
@@ -427,6 +438,8 @@ int closure(int x) {
 SYMBOLS = {
     'variable': ('_Z8variableIiEi3BoxIXsr1NE5valueIT_EEE', '_Z8variableIiEi3BoxIX5valueIT_Li7EEEE'),
     'index': ('_Z5indexIJiEEiDyT_Lm0E', '_Z5indexIJiEEiDyT_Li0E'),
+    'value-index': ('_Z11value_indexIJLi1EEEi2vxIJXsyT_Lm0EEEE', '_Z11value_indexIJLi1EEEi2vxIJXsyT_Li0EEEE'),
+    'bound-value-index': ('_ZN2bvIJLi3ELi4EEE2atILi1EEEi2vxIJXsyJLi3ELi4EET_EEE', '_ZN2bvIJLi3ELi4EEE2atILi1EEEi2vxIJXsyT_T_EEE'),
     'typed': ('_Z5typedIiTnT_Li4EEiv', '_Z5typedIiLi4EEiv'),
     'empty-values': ('_Z12empty_valuesIiTpTnT_JEEiv', '_Z12empty_valuesIiJEEiv'),
     'empty-placeholders': ('_Z18empty_placeholdersITpTnDaJEEiv', '_Z18empty_placeholdersIJEEiv'),
@@ -599,6 +612,8 @@ template<class Q> using Result = typename Q::Alias<int>;
 static_assert(__is_same(Result<Owner>, int));
 #endif
 ''')
+    (world.scope / 'dependent-template-qualifier.cpp').write_text(
+        'template<class T> using R = typename T::M<int>::type;\n')
     (world.scope / 'alias-identity.cpp').write_text('''\
 template<template<class...> class> struct Identity {};
 template<class T> struct Original {};
@@ -634,6 +649,21 @@ static_assert(!__is_same(Identity<Original>, Selected<Owner>));
 ''')
     (world.scope / 'memchr.cpp').write_text('static_assert(__builtin_memchr("abc", \'a\', 10) != nullptr);\n')
     (world.scope / 'memcmp.cpp').write_text('static_assert(__builtin_memcmp("abc", "bbc", 10) < 0);\n')
+    memcmp_fixtures = Path(__file__).with_name('builtin_memcmp')
+    row_cases = {
+        'row-dereference.cpp': {'gcc'},
+        'row-direct-control.cpp': set(MODES),
+        'authored-row-stored.cpp': {'gcc'},
+        'direct-row-identical.cpp': {'gcc'},
+        'direct-row-stored.cpp': set(),
+        'rebound-direct-cast.cpp': {'gcc'},
+        'rebound-identical.cpp': {'gcc'},
+        'row-memcmp-1.cpp': {'gcc'},
+        'row-memcmp-2.cpp': {'gcc'},
+        'row-memcmp-3.cpp': set(),
+    }
+    for case in row_cases:
+        shutil.copyfile(memcmp_fixtures / case, world.scope / case)
     (world.scope / 'memcmp-identity.cpp').write_text('''\
 #if defined(NULL_ZERO)
 static_assert(__builtin_memcmp(nullptr, nullptr, 0) == 0);
@@ -756,6 +786,30 @@ static_assert(sizeof(one) == 8);
 static_assert(__builtin_memcmp(&one, &two, sizeof one) > 0);
 static_assert(__builtin_memchr(&one, 0x3f, sizeof one) != nullptr);
 #endif
+#endif
+''')
+    (world.scope / 'bit-cast-x87.cpp').write_text('''\
+struct Raw { unsigned long long lo; unsigned short hi; unsigned char pad[6]; };
+struct Bytes { unsigned char b[16]; };
+struct Words { unsigned long long lo, hi; };
+#if defined(RESULT_PADDING)
+constexpr Raw raw = __builtin_bit_cast(Raw, 1.0L);
+static_assert(raw.pad[0] == 0 && __builtin_bit_cast(Bytes, -2.5L).b[15] == 0);
+#elif defined(WORDS)
+static_assert(__builtin_bit_cast(Words, 1.0L).hi == 0x3fff);
+#elif defined(SOURCE_PADDING)
+constexpr long double three() {
+  Bytes b;
+  for (int i = 0; i < 10; ++i) b.b[i] = 0;
+  b.b[7] = 0xc0;
+  b.b[9] = 0x40;
+  return __builtin_bit_cast(long double, b);
+}
+static_assert(three() == 3.0L);
+#else
+constexpr unsigned short exponent(long double x) { return __builtin_bit_cast(Raw, x).hi; }
+static_assert(exponent(1.0L) == 0x3fff && exponent(-2.5L) == 0xc000);
+static_assert(__builtin_bit_cast(long double, Bytes{{0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f}}) == 1.0L);
 #endif
 ''')
     (world.scope / 'memory-union-object.cpp').write_text('''\
@@ -946,8 +1000,34 @@ static_assert(__builtin_memcmp(past, past, 5) == 0);
 #endif
 ''')
     (world.scope / 'nan.cpp').write_text('constexpr float value = __builtin_nanf("") + 1.0f;\n')
+    # The same rules for long double held in software: x87 on x86-64 Linux, binary128 on
+    # aarch64 Linux (#1997).
+    (world.scope / 'nan-long-double.cpp').write_text('constexpr long double value = __builtin_nanl("") + 1.0L;\n')
+    (world.scope / 'overflow-long-double.cpp').write_text('constexpr long double value = __LDBL_MAX__ * 2.0L;\n')
+    # GCC 14 for aarch64-linux-gnu folds to the first NaN operand, quieted, before a signaling one.
+    (world.scope / 'nan-payload-binary128.cpp').write_text('''\
+struct Words { unsigned long long lo, hi; };
+constexpr long double signaling = __builtin_bit_cast(long double, Words{0x77, 0x7fff000000000000});
+constexpr long double value = (1.0L + __builtin_nanl("0x5")) + signaling;
+static_assert(__builtin_bit_cast(Words, value).lo == 5 && __builtin_bit_cast(Words, value).hi == 0x7fff800000000000);
+static_assert(__builtin_bit_cast(Words, signaling + 1.0L).lo == 0x77);
+''')
+    # A NaN quieted from __builtin_nansl("") keeps its encoding's payload bit in every mode, as at
+    # run time; GCC folds it to the default NaN (docs/compatibility.toml, constexpr-nans-payload).
+    (world.scope / 'nans-quieted.cpp').write_text('''\
+struct Words { unsigned long long lo, hi; };
+static_assert(__builtin_bit_cast(unsigned long long, (double)__builtin_nansl("")) == 0x7ffc000000000000);
+#ifdef ARITHMETIC
+constexpr Words sum = __builtin_bit_cast(Words, __builtin_nansl("") + 1.0L);
+#ifdef X87
+static_assert(sum.lo == 0xe000000000000000 && (sum.hi & 0xffff) == 0x7fff);
+#else
+static_assert(sum.lo == 0 && sum.hi == 0x7fffc00000000000);
+#endif
+#endif
+''')
     ctz_fixtures = Path(__file__).with_name('builtin_ctz')
-    ctz_cases = ('zero-literal.cpp', 'zero-parameter.cpp')
+    ctz_cases = ('zero-literal.cpp', 'zero-parameter.cpp', 'zero-ctzll.cpp')
     for case in ctz_cases:
         shutil.copyfile(ctz_fixtures / case, world.scope / case)
     clzll_fixtures = Path(__file__).with_name('builtin_clzll')
@@ -1016,6 +1096,17 @@ static_assert(!__builtin_is_virtual_base_of(Complete, Complete));
 static_assert(__is_pointer_interconvertible_base_of(Incomplete, Incomplete));
 #ifdef INCOMPLETE
 static_assert(!__builtin_is_virtual_base_of(const Incomplete, Incomplete));
+#endif
+''')
+    (world.scope / 'virtual-ancestor.cpp').write_text('''\
+struct Parent {};
+struct Direct : Parent {};
+struct Child : virtual Direct {};
+static_assert(__builtin_is_virtual_base_of(Direct, Child));
+#ifdef GCC_MODE
+static_assert(__builtin_is_virtual_base_of(Parent, Child));
+#else
+static_assert(!__builtin_is_virtual_base_of(Parent, Child));
 #endif
 ''')
     (world.scope / 'embed.bin').write_bytes(bytes((13, 255, 65)))
@@ -1265,8 +1356,10 @@ int use() { return transform(7); }
         for case in ('GLOBAL_POINTER', 'GLOBAL_REFERENCE', 'LOCAL_POINTER', 'LOCAL_REFERENCE'):
             invoke(*flags, f'-D{case}', '-fsyntax-only', 'immediate-escape.cpp', status=mode != 'spec')
         invoke(*flags, '-DEXPLICIT_TEMPLATE', '-fsyntax-only', 'dependent-template.cpp')
-        invoke(*flags, '-fsyntax-only', 'dependent-template.cpp', status=mode != 'gcc')
+        invoke(*flags, '-fsyntax-only', 'dependent-template.cpp', status=mode == 'clang')
         invoke(*flags, '-DTEMPLATE_ARGUMENT', '-fsyntax-only', 'dependent-template.cpp', status=1)
+        if mode != 'gcc':
+            invoke(*flags, '-fsyntax-only', 'dependent-template-qualifier.cpp', status=1)
         invoke(*flags, '-fsyntax-only', 'alias-identity.cpp')
         invoke(*flags, '-fsyntax-only', 'memchr.cpp', status=mode == 'gcc')
         invoke(*flags, '-fsyntax-only', 'memcmp.cpp', status=mode != 'clang')
@@ -1280,6 +1373,10 @@ int use() { return transform(7); }
             else:
                 diagnostic = invoke(target, *flags, '-fsyntax-only', clzll_zero, status=1)[2]
                 assert b'counting leading zeros with a zero operand' in diagnostic, diagnostic
+            for case, accepted in row_cases.items():
+                diagnostic = invoke(target, *flags, '-fsyntax-only', case, status=mode not in accepted)[2]
+                if mode == 'gcc' and case in ('direct-row-stored.cpp', 'row-memcmp-3.cpp'):
+                    assert b'pointer past the end of an object' in diagnostic, diagnostic
             invoke(target, *flags, '-DNULL_ZERO', '-fsyntax-only', 'memcmp-identity.cpp')
             for case in ('', 'NULL_RANGE', 'INT_RANGE', 'PAST_END', 'LOCAL'):
                 case_flags = ['-D' + case] if case else []
@@ -1297,6 +1394,12 @@ int use() { return transform(7); }
             long_double = ['-DX87'] if target == LINUX else []
             invoke(target, *flags, *long_double, '-DCONTROL', '-fsyntax-only', 'memory-long-double.cpp')
             invoke(target, *flags, *long_double, '-fsyntax-only', 'memory-long-double.cpp', status=mode != 'gcc')
+            if target == LINUX:
+                # #1911: the padding of an x87 long double in __builtin_bit_cast.
+                invoke(target, *flags, '-fsyntax-only', 'bit-cast-x87.cpp')
+                for case in ('RESULT_PADDING', 'WORDS'):
+                    invoke(target, *flags, '-D' + case, '-fsyntax-only', 'bit-cast-x87.cpp', status=mode != 'gcc')
+                invoke(target, *flags, '-DSOURCE_PADDING', '-fsyntax-only', 'bit-cast-x87.cpp', status=mode == 'gcc')
             invoke(target, *flags, '-fsyntax-only', 'memory-union-object.cpp')
             invoke(target, *flags, '-DBYTES', '-fsyntax-only', 'memory-union-object.cpp', status=mode != 'gcc')
             for case in ('LOCAL', 'INACTIVE'):
@@ -1340,12 +1443,21 @@ int use() { return transform(7); }
         if mode == 'clang':
             invoke(*flags, '-DREAD_PREVIOUS', '-fsyntax-only', 'void-cast.cpp')
         invoke(*flags, '-fsyntax-only', 'overflow.cpp', status=mode == 'gcc')
+        for target in (LINUX, '--target=aarch64-unknown-linux-gnu'):
+            invoke(target, *flags, '-fsyntax-only', 'nan-long-double.cpp', status=mode != 'gcc')
+            invoke(target, *flags, '-fsyntax-only', 'overflow-long-double.cpp', status=mode == 'gcc')
+        invoke('--target=aarch64-unknown-linux-gnu', *flags, '-fsyntax-only', 'nan-payload-binary128.cpp',
+               status=mode != 'gcc')
+        for target, x87 in ((LINUX, ['-DX87']), ('--target=aarch64-unknown-linux-gnu', [])):
+            invoke(target, *flags, *x87, '-fsyntax-only', 'nans-quieted.cpp')
+            invoke(target, *flags, *x87, '-DARITHMETIC', '-fsyntax-only', 'nans-quieted.cpp', status=mode != 'gcc')
         diagnostic = invoke(*flags, '-Wno-all', '-fsyntax-only', 'warning.cpp')[2]
         assert (b'warning:' in diagnostic) == (mode == 'gcc'), diagnostic
         invoke(*flags, '-fsyntax-only', 'macro.cpp', status=mode == 'clang')
         invoke(*flags, '-isystem', 'includes', '-fsyntax-only', 'system-macro.cpp')
         invoke(*flags, '-DEXPECTED=8', '-fsyntax-only', 'layout.cpp')
         invoke(*flags, '-fsyntax-only', 'incomplete-self.cpp')
+        invoke(*flags, '-fsyntax-only', 'virtual-ancestor.cpp')
         _, _, diagnostic = invoke(*flags, '-DINCOMPLETE', '-fsyntax-only', 'incomplete-self.cpp', status=1)
         assert b'incomplete' in diagnostic, diagnostic
         invoke(*flags, '-freflection', '-fsyntax-only', 'attribute-splice.cpp')
@@ -1450,7 +1562,7 @@ def mangling(world):
         assert results[0] == results[1], mode
         names = set(results[0].split(b'\0'))
         for key, alternatives in SYMBOLS.items():
-            use_second = mode == ('clang' if key in ('index', 'member') else 'gcc')
+            use_second = mode == ('clang' if key in ('index', 'value-index', 'bound-value-index', 'member') else 'gcc')
             assert alternatives[use_second].encode() in names, (mode, key, sorted(names)[-45:])
             assert alternatives[not use_second].encode() not in names, (mode, key)
         closure = {'spec': 'UliE_8__invoke', 'gcc': 'UliE_4_FUN', 'clang': '3$_08__invoke'}
@@ -2140,6 +2252,93 @@ template<class... Ts> int arithmetic_alternate(Ts...[0 + 0]) { return 2; }
             subprocess.run([scope / 'pack-index-link'], cwd=scope, check=True, timeout=20)
 
 
+# #1748: a placeholder parameter's default `decltype(X)` of a dependent operator argument. Clang
+# writes `DT <expression> E` even when the expression's type is known; GCC writes `Dt` and uses
+# a known type. Spec mode follows Clang and the published ABI (instantiation-dependent decltype).
+DEPENDENT_OPERATOR_NAMES = '''\
+template <auto X, class = decltype(X)> struct cw { static constexpr auto value = X; };
+struct C { static constexpr int value = 3; };
+template <class T> cw<(+T::value)> plus(T) { return {}; }
+template <int N> cw<N * 2 + 1> linear() { return {}; }
+'''
+DEPENDENT_OPERATOR_SYMBOLS = {
+    'spec': ('_Z4plusI1CE2cwIXpssrT_5valueEDTpssrS2_5valueEES2_', '_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEDTplmlT_Li2ELi1EEEv'),
+    'clang': ('_Z4plusI1CE2cwIXpssrT_5valueEDTpssrS2_5valueEES2_', '_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEDTplmlT_Li2ELi1EEEv'),
+    'gcc': ('_Z4plusI1CE2cwIXpssrT_5valueEDtpssrS2_5valueEES2_', '_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEiEv'),
+}
+
+
+def dependent_operator_symbols(world, gxx):
+    scope = world.scope
+    (scope / 'dependent-operator-provider.cpp').write_text(
+        DEPENDENT_OPERATOR_NAMES + 'int instantiate() { return plus(C{}).value + linear<5>().value; }\n')
+    (scope / 'dependent-operator-consumer.cpp').write_text('''\
+template <auto X, class = decltype(X)> struct cw { static constexpr auto value = X; };
+struct C { static constexpr int value = 3; };
+template <class T> cw<(+T::value)> plus(T);
+template <int N> cw<N * 2 + 1> linear();
+int main() { return plus(C{}).value + linear<5>().value - 14; }
+''')
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    for mode in MODES:
+        flags = ['-fcompat=' + mode]
+        for target in (LINUX, DARWIN):
+            command = [target, *flags, '-c', 'dependent-operator-provider.cpp', '-o', 'dependent-operator.o']
+            for env in (world.cold, world.daemon):
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                prefix = '_' if target == DARWIN else ''
+                symbols = (scope / 'dependent-operator.o').read_bytes().split(b'\0')
+                for symbol in DEPENDENT_OPERATOR_SYMBOLS[mode]:
+                    expected = (prefix + symbol).encode()
+                    assert expected in symbols, (mode, target, expected, [s for s in symbols if b'cw' in s])
+        peer = gxx if mode == 'gcc' else clang if mode == 'clang' else None
+        if peer:
+            subprocess.run([peer, '-std=c++26', '-c', 'dependent-operator-consumer.cpp', '-o', 'dependent-operator-consumer.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            command = [*flags, '-c', 'dependent-operator-provider.cpp', '-o', 'dependent-operator-native.o']
+            result = world.cxx(command, scope, world.daemon, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            subprocess.run([gxx, 'dependent-operator-native.o', 'dependent-operator-consumer.o', '-o', 'dependent-operator-link'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            subprocess.run([scope / 'dependent-operator-link'], cwd=scope, check=True, timeout=20)
+
+
+def trailing_decltype_symbols(world, gxx):
+    # #1884: a function template's trailing `decltype` of a dependent call, member access or
+    # operator. Clang and GCC write the same symbols; every mode follows them, cold and resident.
+    scope = world.scope
+    (scope / 'trailing-decltype.cpp').write_text('''\
+long h(const char* s);
+template <class A> auto by_name(A a) -> decltype(h(a)) { return h(a); }
+namespace n { struct E { int v; }; inline long mk(E e) { return e.v; } }
+template <class T> auto by_adl(T e) -> decltype(mk(e)) { return mk(e); }
+struct S { short x; short m() const; };
+template <class T> auto field(const T& t) -> decltype(t.x) { return t.x; }
+template <class T> auto method(const T& t) -> decltype(t.m()) { return t.m(); }
+template <class T> auto deref(T p) -> decltype(*p) { return *p; }
+long use(S s, int* p) { return by_name("ab") + by_adl(n::E{5}) + field(s) + method(s) + deref(p); }
+''')
+    expected = (
+        '_Z7by_nameIPKcEDTcl1hfp_EET_',
+        '_Z6by_adlIN1n1EEEDTcl2mkfp_EET_',
+        '_Z5fieldI1SEDtdtfp_1xERKT_',
+        '_Z6methodI1SEDTcldtfp_1mEERKT_',
+        '_Z5derefIPiEDTdefp_ET_',
+    )
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            command = [target, '-fcompat=' + mode, '-c', 'trailing-decltype.cpp', '-o', 'trailing-decltype.o']
+            for env in (world.cold, world.daemon):
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                prefix = '_' if target == DARWIN else ''
+                symbols = (scope / 'trailing-decltype.o').read_bytes().split(b'\0')
+                for symbol in expected:
+                    assert (prefix + symbol).encode() in symbols, (mode, target, symbol,
+                                                                   [x for x in symbols if b'DT' in x or b'Dt' in x])
+
+
 def bound_pack_index_symbols(world, gxx):
     scope = world.scope
     signatures = (
@@ -2221,6 +2420,52 @@ def operator_constraints(world, gxx):
             subprocess.run([gxx, 'operator-constraints.o', 'operator-consumer.o', '-o', 'operator-link'],
                            cwd=scope, check=True, capture_output=True, timeout=40)
             subprocess.run([scope / 'operator-link'], cwd=scope, check=True, timeout=20)
+
+
+SUBSCRIPT_CONSTRAINTS = (
+    ('template<class T> int pair(T t) requires requires { t[1, 2]; }', 'pair(M{})',
+     {'gcc': '_Z4pairI1MEiT_QrqXixfL0p_clonixLi1ELi2EEE', 'clang': '_Z4pairI1MEiT_QrqXixfp_Li1ELi2EE'}),
+    ('template<class T> int none(T t) requires requires { t[]; }', 'none(M{})',
+     {'gcc': '_Z4noneI1MEiT_QrqXixfL0p_clonixEE', 'clang': '_Z4noneI1MEiT_QrqXixfp_E'}),
+    ('template<class T> int one(T t) requires requires { t[1]; }', 'one(M{})',
+     {'gcc': '_Z3oneI1MEiT_QrqXixfL0p_Li1EE', 'clang': '_Z3oneI1MEiT_QrqXixfp_Li1EE'}),
+)
+
+
+def subscript_constraint_symbols(world, gxx):
+    # A written subscript with other than one index has no published encoding: spec follows
+    # Clang, and GCC spells the indices as a call of operator[] (#296).
+    scope = world.scope
+    preamble = 'struct M { int operator[](int, int) const { return 2; } int operator[]() const { return 0; } ' \
+               'int operator[](int) const { return 1; } };\n'
+    definitions = '\n'.join(fn + ' { return 1; }' for fn, _, _ in SUBSCRIPT_CONSTRAINTS)
+    declarations = '\n'.join(fn + ';' for fn, _, _ in SUBSCRIPT_CONSTRAINTS)
+    calls = ' + '.join(call for _, call, _ in SUBSCRIPT_CONSTRAINTS)
+    (scope / 'subscript-constraints.cpp').write_text(preamble + definitions + f'\nint instantiate() {{ return {calls}; }}\n')
+    (scope / 'subscript-consumer.cpp').write_text(
+        preamble.replace(' { return 2; }', ';').replace(' { return 0; }', ';').replace(' { return 1; }', ';') +
+        declarations + f'\nint main() {{ return {calls} - {len(SUBSCRIPT_CONSTRAINTS)}; }}\n')
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    for mode in MODES:
+        symbols = [spelled['gcc' if mode == 'gcc' else 'clang'].encode() for _, _, spelled in SUBSCRIPT_CONSTRAINTS]
+        args = ['-fcompat=' + mode, '-c', 'subscript-constraints.cpp', '-o', 'subscript-constraints.o']
+        for target in (LINUX, DARWIN):
+            prefix = b'_' if target == DARWIN else b''
+            for env in (world.cold, world.daemon):
+                result = world.cxx([target, *args], scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                names = (scope / 'subscript-constraints.o').read_bytes().split(b'\0')
+                for symbol in symbols:
+                    assert prefix + symbol in names, (mode, target, symbol, [n for n in names if b'_Z' in n][-40:])
+        peer = gxx if mode == 'gcc' else clang
+        if peer:
+            result = world.cxx(args, scope, world.daemon, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            subprocess.run([peer, '-std=c++26', '-c', 'subscript-consumer.cpp', '-o', 'subscript-consumer.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            subprocess.run([gxx, 'subscript-constraints.o', 'subscript-consumer.o', '-o', 'subscript-link'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            subprocess.run([scope / 'subscript-link'], cwd=scope, check=True, timeout=20)
 
 
 def requires_expression_symbols(world, gxx):
@@ -4300,7 +4545,10 @@ def historical_syntax_modes(world, gxx):
         ('templates/destructor-specialization-after-use.reject.cpp', ('clang',)),
         ('array-allocation-syntax/void-delete.reject.cpp', ()),
         ('casts/reinterpret-pointer-integral-discarded.reject.cpp', ('gcc',)),
+        ('casts/reinterpret-identity-constexpr.reject.cpp', ('gcc',)),
+        ('casts/reinterpret-glvalue-constexpr.reject.cpp', ()),
         ('inherit/elaborated-injected-base-access.reject.cpp', ('clang',)),
+        ('inherit/unqualified-elaborated-injected-base-access.reject.cpp', ('gcc', 'clang')),
         ('classes/defaulted-destructor/private-aggregate-member.reject.cpp', ('gcc',)),
         ('consteval/named-result-expired-member.reject.cpp', ('gcc',)),
         ('consteval/nonvirtual-member-invocation-static-runtime-object.reject.cpp', ('gcc',)),
@@ -4346,6 +4594,8 @@ int f() { P<int,char> p{7}; return p.selected; }
          'constexpr const void* p = reinterpret_cast<const void*>(1UL);'),
         ('cast-operand-side-effect.cpp', (),
          'int n; static_assert((static_cast<void>(reinterpret_cast<const void*>(++n)), true));'),
+        ('reinterpret-adds-qualifiers.cpp', (),
+         'constexpr int n = 4; constexpr const volatile int* p = reinterpret_cast<const volatile int*>(&n);'),
         ('expired-record-read.cpp', (), '''
 struct S { int n; constexpr int value() const { return n; } };
 constexpr bool expired() { const S* p; { S x{7}; p = &x; } return p->value() == 7; }
@@ -4486,6 +4736,308 @@ def flat_record_array_lifetime(world):
                 assert b'access to an object outside its lifetime' in warm[2], (mode, target, warm)
 
 
+def has_builtin_expressions(world):
+    scope = world.scope
+    (scope / 'has-builtin.hpp').write_text('''\
+#define __builtin_strlen shadowed_strlen
+static_assert(__has_builtin(__builtin_strlen) == EXPECTED_SHADOW);
+constexpr int shadowed_in_directive =
+#if __has_builtin(__builtin_strlen)
+    1;
+#else
+    0;
+#endif
+static_assert(shadowed_in_directive == EXPECTED_SHADOW);
+constexpr int via_alias = __has_builtin(ALIAS);
+constexpr int in_directive =
+#if __has_builtin(ALIAS)
+    1;
+#else
+    0;
+#endif
+static_assert(via_alias == EXPECTED_ALIAS && in_directive == EXPECTED_ALIAS);
+''')
+    (scope / 'has-builtin-a.cpp').write_text('#include "has-builtin.hpp"\n')
+    (scope / 'has-builtin-b.cpp').write_text('#include "has-builtin.hpp"\n')
+    (scope / 'has-builtin-target.cpp').write_text('''\
+constexpr int atomic_load = __has_builtin(__atomic_load_n);
+constexpr int fabsl_builtin = __has_builtin(__builtin_fabsl);
+static_assert(atomic_load == EXPECTED_ATOMIC && fabsl_builtin == EXPECTED_FABSL);
+''')
+    (scope / 'has-builtin-bad.cpp').write_text('''\
+int empty = __has_builtin();
+/* \u03b1\u03b2\u03b3 */ int non_id = __has_builtin(123, 456);
+int extra = __has_builtin(__builtin_memcmp, 1);
+int missing_open = __has_builtin 0;
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode]
+            expected_shadow = 0 if mode == 'gcc' else 1
+            for unit, alias in (('has-builtin-a.cpp', '__builtin_memcmp'),
+                                ('has-builtin-b.cpp', '__builtin_nonexistent')):
+                expected = 1 if mode == 'gcc' and alias == '__builtin_memcmp' else 0
+                command = [*options, f'-DALIAS={alias}', f'-DEXPECTED_ALIAS={expected}',
+                           f'-DEXPECTED_SHADOW={expected_shadow}', '-fsyntax-only', unit]
+                cold, warm = (world.cxx(command, scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm == (0, b'', b''), (mode, target, unit, alias, cold, warm)
+            expected_atomic = 1
+            expected_fabsl = 1  # x87 long double has native values on Linux (#645)
+            for flag in ('-fsyntax-only', '-E'):
+                command = [*options, f'-DEXPECTED_ATOMIC={expected_atomic}',
+                           f'-DEXPECTED_FABSL={expected_fabsl}', flag, 'has-builtin-target.cpp']
+                cold, warm = (world.cxx(command, scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == 0 and warm[2] == b'', (
+                    mode, target, flag, cold, warm)
+                if flag == '-E':
+                    assert f'atomic_load = {expected_atomic};'.encode() in warm[1], (
+                        mode, target, warm[1])
+                    assert f'fabsl_builtin = {expected_fabsl};'.encode() in warm[1], (
+                        mode, target, warm[1])
+            bad = [*options, '-fsyntax-only', 'has-builtin-bad.cpp']
+            cold, warm = (world.cxx(bad, scope, env, timeout=40)
+                          for env in (world.cold, world.daemon))
+            assert cold == warm and warm[0] == 1, (mode, target, cold, warm)
+            for loc in (b'has-builtin-bad.cpp:1:27:', b'has-builtin-bad.cpp:2:41:',
+                        b'has-builtin-bad.cpp:3:43:', b'has-builtin-bad.cpp:4:34:'):
+                assert loc in warm[2], (mode, target, loc, warm[2])
+
+    (scope / 'has-builtin-override.hpp').write_text('''\
+#ifdef __has_builtin
+constexpr int override_probe = __has_builtin(__ycxx_no_such_builtin);
+#if __has_builtin(__ycxx_no_such_builtin) != EXPECTED_OVERRIDE
+#error unexpected #if __has_builtin value
+#endif
+static_assert(override_probe == EXPECTED_OVERRIDE);
+#else
+constexpr int __has_builtin = EXPECTED_OVERRIDE;
+static_assert(__has_builtin == EXPECTED_OVERRIDE);
+#endif
+''')
+    (scope / 'has-builtin-default.cpp').write_text('#include "has-builtin-override.hpp"\n')
+    (scope / 'has-builtin-undef.cpp').write_text('#undef __has_builtin\n#include "has-builtin-override.hpp"\n')
+    (scope / 'has-builtin-redef.cpp').write_text(
+        '#undef __has_builtin\n#define __has_builtin(x) 42\n#include "has-builtin-override.hpp"\n')
+    (scope / 'has-builtin-delims.cpp').write_text('''\
+#define LP (
+#define RP )
+#define EMPTY
+#define ARG __builtin_memcmp
+static_assert(__has_builtin LP ARG RP == 1);
+static_assert(__has_builtin EMPTY (__builtin_memcmp) == 1);
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode]
+            for unit, expected_override in (('has-builtin-default.cpp', 0),
+                                            ('has-builtin-undef.cpp', 7),
+                                            ('has-builtin-redef.cpp', 42)):
+                command = [*options, f'-DEXPECTED_OVERRIDE={expected_override}', '-fsyntax-only', unit]
+                cold, warm = (world.cxx(command, scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm == (0, b'', b''), (mode, target, unit, cold, warm)
+            delims = [*options, '-fsyntax-only', 'has-builtin-delims.cpp']
+            cold, warm = (world.cxx(delims, scope, env, timeout=40)
+                          for env in (world.cold, world.daemon))
+            assert cold == warm and warm[0] == (0 if mode == 'gcc' else 1), (mode, target, cold, warm)
+
+
+def using_enum_lookup(world):
+    scope = world.scope / 'using-enum-lookup'
+    scope.mkdir(exist_ok=True)
+    (scope / 'using-enum-hiding.cpp').write_text('''\
+namespace Library { enum class Kind { Small = 4 }; }
+enum class Kind { Other = 7 };
+constexpr int direct() {
+  using Library::Kind;
+  int Kind = 1;
+  (void)Kind;
+  using enum Kind;
+  return static_cast<int>(Small);
+}
+static_assert(direct() == 4);
+constexpr int local_cls() {
+  using Library::Kind;
+  int Kind = 1;
+  (void)Kind;
+  struct Local {
+    static constexpr int get() {
+      using enum Kind;
+      return static_cast<int>(Small);
+    }
+  };
+  return Local::get();
+}
+static_assert(local_cls() == 4);
+''')
+    (scope / 'using-enum-val-using.cpp').write_text('''\
+namespace Library { enum class Kind { Small = 4 }; }
+namespace Val { constexpr int Kind = 9; }
+constexpr int via_val_using() {
+  using Library::Kind;
+  using Val::Kind;
+  (void)Kind;
+  using enum Kind;
+  return static_cast<int>(Small);
+}
+static_assert(via_val_using() == 4);
+''')
+    (scope / 'using-enum-self-fixed.cpp').write_text('''\
+enum class ScopedSelf : int {
+  A = 1,
+  B = noexcept([] { using enum ScopedSelf; return A; }())
+};
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            for unit, gcc_ok in (('using-enum-hiding.cpp', False),
+                                 ('using-enum-val-using.cpp', False),
+                                 ('using-enum-self-fixed.cpp', True)):
+                expected = 0 if (mode == 'gcc') == gcc_ok else 1
+                cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
+
+
+def subscript_expression_lists(world):
+    # [expr.sub]/2: the built-in subscript takes one initializer-clause. GCC reads a top-level
+    # comma as a comma expression and warns; a class's operator[] takes the list in every mode (#296).
+    scope = world.scope / 'subscript-expression-lists'
+    scope.mkdir(exist_ok=True)
+    (scope / 'builtin-comma.cpp').write_text('''\
+int a[4] = {1, 2, 3, 4};
+template <class... I> int pack(I... i) { return a[i...]; }
+int main() { return a[0, 2] + pack(0, 1) - 5; }
+''')
+    (scope / 'builtin-empty.cpp').write_text('int a[4]; int f() { return a[]; }\n')
+    (scope / 'class-list.cpp').write_text('''\
+struct M { constexpr int operator[](int i, int j) const { return i * 10 + j; } };
+template <class... I> constexpr int at(I... i) { return M{}[i...]; }
+static_assert(M{}[1, 2] == 12 && at(3, 4) == 34);
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            for unit, accepted in (('builtin-comma.cpp', mode == 'gcc'), ('builtin-empty.cpp', False),
+                                   ('class-list.cpp', True)):
+                cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == (0 if accepted else 1), (mode, target, unit, cold, warm)
+                if unit == 'builtin-comma.cpp' and accepted:
+                    assert warm[2].count(b'warning:') == 2, (mode, target, warm)
+
+
+def anonymous_union_nested_types(world):
+    # [class.union.anon]/1: no type is declared within an anonymous union. GCC and Clang accept an
+    # unnamed union there as an extension and reject a named one (#1747).
+    scope = world.scope / 'anonymous-union-nested-types'
+    scope.mkdir(exist_ok=True)
+    (scope / 'unnamed.cpp').write_text('''\
+struct S { union { union { int a; }; int b; }; };
+int main() { S s; s.a = 1; return s.a - 1; }
+''')
+    (scope / 'named.cpp').write_text('''\
+struct S { union { struct N { int z; } n; int q; }; };
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            for unit, accepted in (('unnamed.cpp', mode != 'spec'), ('named.cpp', False)):
+                expected = 0 if accepted else 1
+                cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
+
+
+def parenthesized_scalar_multi_clause_pack(world):
+    # [dcl.init.general]/16, [temp.variadic]/4: spec and Clang defer multi-clause scalar
+    # parenthesized pack arity checks to instantiation; GCC rejects them in template definitions (#1596).
+    scope = world.scope / 'parenthesized-scalar-multi-clause-pack'
+    scope.mkdir(exist_ok=True)
+    (scope / 'empty_pack.cpp').write_text('''\
+template <class... A>
+constexpr int f(A... args) {
+  int x(args..., 5);
+  return x;
+}
+static_assert(f() == 5);
+''')
+    (scope / 'excess.cpp').write_text('''\
+template <class... A>
+constexpr int f(A... args) {
+  int x(args..., 5);
+  return x;
+}
+static_assert(f(1) == 5);
+''')
+    (scope / 'dependent_empty_pack.cpp').write_text('''\
+template <class T, class... A>
+constexpr int f(A... args) {
+  T x(args..., 5);
+  return x;
+}
+static_assert(f<int>() == 5);
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            for unit, accepted in (('empty_pack.cpp', mode != 'gcc'),
+                                   ('dependent_empty_pack.cpp', True),
+                                   ('excess.cpp', False)):
+                expected = 0 if accepted else 1
+                cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
+
+
+def general_core_tests(world, _gxx):
+    pid = preprocess_and_syntax(world)
+    mangling(world)
+    floating_underflow_warnings(world)
+    over_width_bit_field_diagnostics(world)
+    compile_database(world)
+    world.same_daemon('compatibility general core modes', pid)
+
+
+def general_lambda_tests(world, gxx):
+    pid = start_compatibility_daemon(world)
+    private_closure_symbols(world, gxx)
+    generic_invoker_symbols(world, gxx)
+    dependent_variable_spellings(world, gxx)
+    static_lambda_conversion(world, gxx)
+    lambda_conversion_symbols(world, gxx)
+    world.same_daemon('compatibility general lambda modes', pid)
+
+
+def general_template_tests(world, gxx):
+    pid = start_compatibility_daemon(world)
+    pack_index_symbols(world, gxx)
+    bound_pack_index_symbols(world, gxx)
+    dependent_operator_symbols(world, gxx)
+    trailing_decltype_symbols(world, gxx)
+    template_argument_prefixes(world, gxx)
+    placeholder_template_prefixes(world, gxx)
+    concrete_transform_signatures(world)
+    immediate_template_escalation(world)
+    world.same_daemon('compatibility general template modes', pid)
+
+
+def general_syntax_tests(world, gxx):
+    pid = start_compatibility_daemon(world)
+    flat_record_array_lifetime(world)
+    historical_syntax_modes(world, gxx)
+    skipped_quote_diagnostics(world)
+    has_builtin_expressions(world)
+    using_enum_lookup(world)
+    subscript_expression_lists(world)
+    anonymous_union_nested_types(world)
+    parenthesized_scalar_multi_clause_pack(world)
+    world.same_daemon('compatibility general syntax modes', pid)
+
+
 def general_mode_tests(world, gxx):
     pid = preprocess_and_syntax(world)
     mangling(world)
@@ -4498,6 +5050,8 @@ def general_mode_tests(world, gxx):
     over_width_bit_field_diagnostics(world)
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
+    dependent_operator_symbols(world, gxx)
+    trailing_decltype_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)
     concrete_transform_signatures(world)
@@ -4505,6 +5059,9 @@ def general_mode_tests(world, gxx):
     flat_record_array_lifetime(world)
     historical_syntax_modes(world, gxx)
     skipped_quote_diagnostics(world)
+    has_builtin_expressions(world)
+    using_enum_lookup(world)
+    subscript_expression_lists(world)
     compile_database(world)
     world.same_daemon('compatibility modes', pid)
 
@@ -4514,6 +5071,172 @@ def start_compatibility_daemon(world):
     result = world.cxx([LINUX, '-fsyntax-only', 'compatibility-start.cpp'], world.scope, world.daemon, timeout=40)
     assert result == (0, b'', b''), result
     return world.pid()
+
+
+def abi_call_tests(world, gxx):
+    pid = start_compatibility_daemon(world)
+    mixed_empty_class_arguments(world, gxx)
+    over_width_bit_fields(world, gxx)
+    # PARITY: by design: the parameter difference here is the SysV AMD64 MEMORY class.
+    if NATIVE_LINUX:
+        mixed_class_calls(world, gxx)
+        mixed_large_class_calls(world, gxx)
+        # PARITY: by design: native array new is currently available on Linux x86-64.
+        wide_array_allocations(world, gxx)
+    mixed_darwin_class_calls(world, gxx)
+    function_language_linkage(world, gxx)
+    mixed_abstract_result(world, gxx)
+    world.same_daemon('compatibility ABI call modes', pid)
+
+
+def array_and_record_size_limits(world):
+    root = world.scope / 'array-record-size-limits'
+    root.mkdir(exist_ok=True)
+    array_probe = root / 'array-limit.cpp'
+    array_probe.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'Row large[(1ULL << 31) - 1];\n'
+    )
+    clang_record_unused = root / 'record-limit-unused.cpp'
+    clang_record_unused.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct BigRecord { Row data[1ULL << 28]; };\n'
+    )
+    clang_record_sizeof = root / 'record-limit-sizeof.cpp'
+    clang_record_sizeof.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct BigRecord { Row data[1ULL << 28]; };\n'
+        'static_assert(sizeof(BigRecord) == (1ULL << 60));\n'
+    )
+    clang_record_ops = root / 'record-limit-ops.cpp'
+    clang_record_ops.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct BigRecord { Row data[1ULL << 28]; };\n'
+        '#if defined(PTR_ADD)\n'
+        'BigRecord* f(BigRecord* p) { return p + 1; }\n'
+        '#elif defined(PTR_PLUSEQ)\n'
+        'void f(BigRecord* p) { p += 1; }\n'
+        '#elif defined(PTR_INC)\n'
+        'void f(BigRecord* p) { ++p; }\n'
+        '#elif defined(NEW_OBJ)\n'
+        'BigRecord* f() { return new BigRecord; }\n'
+        '#elif defined(DELETE_OBJ)\n'
+        'void f(BigRecord* p) { delete p; }\n'
+        '#elif defined(SUBSCRIPT)\n'
+        'BigRecord* f(BigRecord* p) { return &p[1]; }\n'
+        '#endif\n'
+    )
+    new_array_probe = root / 'new-array-limit.cpp'
+    new_array_probe.write_text(
+        'char* f() { return new char[(1ULL << 63) - 1]; }\n'
+    )
+    align_spec_overflow = root / 'align-spec-overflow.cpp'
+    align_spec_overflow.write_text(
+        'struct alignas(16) Over { unsigned char a[(1ULL << 63) - 8]; };\n'
+    )
+    record_spec_overflow = root / 'record-spec-overflow.cpp'
+    record_spec_overflow.write_text(
+        'struct RecordOverflow { unsigned char a[1ULL << 62]; unsigned char b[1ULL << 62]; };\n'
+    )
+    align_clang_unused = root / 'align-clang-unused.cpp'
+    align_clang_unused.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct alignas(16) Big { Row data[1ULL << 28]; };\n'
+    )
+    align_clang_weak_reject = root / 'align-clang-weak-reject.cpp'
+    align_clang_weak_reject.write_text(
+        'struct alignas(4) BigWeak { long long a[1ULL << 57]; };\n'
+    )
+    align_clang_mismatch = root / 'align-clang-mismatch.cpp'
+    align_clang_mismatch.write_text(
+        'struct alignas(4) Mismatch;\n'
+        'struct alignas(16) Mismatch { unsigned char a[1ULL << 60]; };\n'
+    )
+    align_clang_weak_zero = root / 'align-clang-weak-zero.cpp'
+    align_clang_weak_zero.write_text(
+        'struct alignas(0) BigWeak;\n'
+        'struct alignas(4) BigWeak { long long a[1ULL << 57]; };\n'
+        'static_assert(alignof(BigWeak) == 4 && sizeof(BigWeak) == 4);\n'
+    )
+    weak_align_array = root / 'weak-align-array.cpp'
+    weak_align_array.write_text(
+        'struct alignas(2) Weak { int x; };\n'
+        'Weak arr[1ULL << 60];\n'
+    )
+    clang_sticky = root / 'clang-sticky.cpp'
+    clang_sticky.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct BigRecord { Row data[1ULL << 28]; };\n'
+        'BigRecord* take(BigRecord* p) { return p; }\n'
+        'int x = 1;\n'
+    )
+    clang_bf = root / 'clang-bf.cpp'
+    clang_bf.write_text(
+        'using Row = unsigned char[1ULL << 32];\n'
+        'struct BigBF { Row data[1ULL << 28]; unsigned b : 3; };\n'
+        'unsigned read_bf(BigBF* p) { return p->b; }\n'
+    )
+    huge_static = root / 'huge-static.cpp'
+    huge_static.write_text(
+        'unsigned char huge[1ULL << 30];\n'
+    )
+    for target in (LINUX, DARWIN):
+        for runner in (world.cold, world.daemon):
+            for mode in ('spec', 'gcc'):
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(array_probe)], root, runner)
+                assert r[0] == 0, (target, mode, r)
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(clang_record_sizeof)], root, runner)
+                assert r[0] == 0, (target, mode, r)
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(align_spec_overflow)], root, runner)
+                assert r[0] != 0, (target, f'{mode} align overflow', r)
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(record_spec_overflow)], root, runner)
+                assert r[0] != 0, (target, f'{mode} record overflow', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(array_probe)], root, runner)
+            assert r[0] != 0, (target, 'clang array', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(clang_record_unused)], root, runner)
+            assert r[0] == 0, (target, 'clang unused record', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(clang_record_sizeof)], root, runner)
+            assert r[0] != 0, (target, 'clang sizeof record', r)
+            for macro in ('PTR_ADD', 'PTR_PLUSEQ', 'PTR_INC', 'NEW_OBJ', 'DELETE_OBJ', 'SUBSCRIPT'):
+                r = world.cxx([target, '-fcompat=clang', f'-D{macro}', '-fsyntax-only', str(clang_record_ops)], root, runner)
+                assert r[0] != 0, (target, f'clang {macro}', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(align_clang_unused)], root, runner)
+            assert r[0] == 0, (target, 'clang align unused', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(align_clang_weak_reject)], root, runner)
+            assert r[0] != 0, (target, 'clang align weak reject', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(align_clang_mismatch)], root, runner)
+            assert r[0] != 0, (target, 'clang align mismatch', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(align_clang_weak_zero)], root, runner)
+            assert r[0] == 0, (target, 'clang align weak zero', r)
+            r = world.cxx([target, '-fcompat=clang', '-fsyntax-only', str(weak_align_array)], root, runner)
+            assert r[0] != 0, (target, 'clang weak align array', r)
+            r = world.cxx([target, '-fcompat=spec', '-fsyntax-only', str(new_array_probe)], root, runner)
+            assert r[0] == 0, (target, 'spec new array', r)
+            for mode in ('gcc', 'clang'):
+                r = world.cxx([target, f'-fcompat={mode}', '-fsyntax-only', str(new_array_probe)], root, runner)
+                assert r[0] != 0, (target, f'{mode} new array', r)
+    # Codegen checks: no sticky overflow poisoning, clean bit-field overflow diagnostic, no OOM on huge static data.
+    for runner in (world.cold, world.daemon):
+        obj = root / 'out.o'
+        r = world.cxx([LINUX, '-fcompat=clang', '-c', str(clang_sticky), '-o', str(obj)], root, runner)
+        assert r[0] == 0, ('clang sticky -c', r)
+        r = world.cxx([LINUX, '-fcompat=clang', '-c', str(clang_bf), '-o', str(obj)], root, runner)
+        assert r[0] != 0 and b'object size exceeds target limit' in r[2], ('clang bf -c', r)
+        r = world.cxx([LINUX, '-fcompat=spec', '-c', str(huge_static), '-o', str(obj)], root, runner)
+        assert r[0] != 0 and b'a static object larger than 256 MiB is not supported yet' in r[2], ('huge static -c', r)
+
+
+def abi_layout_tests(world, gxx):
+    pid = start_compatibility_daemon(world)
+    mixed_class_alignment(world, gxx)
+    mixed_tail_padding(world, gxx)
+    overlapping_member_layout(world, gxx)
+    late_defaulted_special_members(world, gxx)
+    wide_enumerations(world, gxx)
+    empty_union(world, gxx)
+    mixed_source_location(world, gxx)
+    array_and_record_size_limits(world)
+    world.same_daemon('compatibility ABI layout modes', pid)
 
 
 def abi_mode_tests(world, gxx):
@@ -4539,6 +5262,42 @@ def abi_mode_tests(world, gxx):
     world.same_daemon('compatibility ABI modes', pid)
 
 
+def constraint_lambda_tests(world, gxx):
+    pid = start_compatibility_daemon(world)
+    constrained_lambda_conversions(world, gxx)
+    nested_template_symbols(world, gxx)
+    lambda_constraint_expression_symbols(world, gxx)
+    implicit_object_constraint_symbols(world, gxx)
+    remaining_constraint_symbols(world, gxx)
+    mixed_constraints(world, gxx)
+    operator_constraints(world, gxx)
+    subscript_constraint_symbols(world, gxx)
+    world.same_daemon('compatibility constraint lambda modes', pid)
+
+
+def constraint_fold_tests(world, gxx):
+    pid = start_compatibility_daemon(world)
+    requires_expression_symbols(world, gxx)
+    fold_constraint_symbols(world, gxx)
+    fold_constraint_ordering(world)
+    fold_constraint_satisfaction(world)
+    binary_fold_constraints(world)
+    fold_constraint_substitution_failures(world)
+    world.same_daemon('compatibility constraint fold modes', pid)
+
+
+def constraint_pack_tests(world, gxx):
+    pid = start_compatibility_daemon(world)
+    constrained_parameter_packs(world, gxx)
+    concept_template_parameters(world)
+    concept_dependent_template_heads(world)
+    constraint_expression_symbols(world, gxx)
+    constrained_lambda_members(world, gxx)
+    written_trait_constraint_symbols(world, gxx)
+    written_allocation_constraint_symbols(world, gxx)
+    world.same_daemon('compatibility constraint pack modes', pid)
+
+
 def constraint_mode_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     constrained_lambda_conversions(world, gxx)
@@ -4548,6 +5307,7 @@ def constraint_mode_tests(world, gxx):
     remaining_constraint_symbols(world, gxx)
     mixed_constraints(world, gxx)
     operator_constraints(world, gxx)
+    subscript_constraint_symbols(world, gxx)
     requires_expression_symbols(world, gxx)
     fold_constraint_symbols(world, gxx)
     fold_constraint_ordering(world)
@@ -4564,6 +5324,23 @@ def constraint_mode_tests(world, gxx):
     world.same_daemon('compatibility constraint modes', pid)
 
 
+GROUPS = {
+    'general': (general_mode_tests,),
+    'general_core': (general_core_tests,),
+    'general_lambdas': (general_lambda_tests,),
+    'general_templates': (general_template_tests,),
+    'general_syntax': (general_syntax_tests,),
+    'abi': (abi_mode_tests,),
+    'abi_calls': (abi_call_tests,),
+    'abi_layout': (abi_layout_tests,),
+    'constraints': (constraint_mode_tests,),
+    'constraints_lambdas': (constraint_lambda_tests,),
+    'constraints_folds': (constraint_fold_tests,),
+    'constraints_packs': (constraint_pack_tests,),
+    'all': (general_mode_tests, abi_mode_tests, constraint_mode_tests),
+}
+
+
 def main():
     # Keep the oracle SDK and driver settings inside these test processes.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -4571,18 +5348,15 @@ def main():
     load_toolchains_env()
     ycxx, gxx, *groups = sys.argv[1:]
     group, = groups or ['all']
-    if group not in ('all', 'general', 'abi', 'constraints'):
+    runners = GROUPS.get(group)
+    if runners is None:
         raise ValueError(f'unknown compatibility test group {group}')
     world = Env(str(Path(ycxx).resolve()))
     for env in (world.base, world.cold, world.daemon):
         env.update(LC_ALL='C', YCXX_THREADS='2')
     try:
-        if group in ('all', 'general'):
-            general_mode_tests(world, gxx)
-        if group in ('all', 'abi'):
-            abi_mode_tests(world, gxx)
-        if group in ('all', 'constraints'):
-            constraint_mode_tests(world, gxx)
+        for runner in runners:
+            runner(world, gxx)
     finally:
         world.close()
     return bool(failures)

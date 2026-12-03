@@ -129,7 +129,7 @@ _start:
 
         (scope / 'bad.o').write_bytes(b'truncated')
         wrong_target = bytearray(payloads[0])
-        struct.pack_into('<H', wrong_target, 18, 183)  # EM_AARCH64
+        struct.pack_into('<H', wrong_target, 18, 243)  # EM_RISCV
         (scope / 'wrong-target.o').write_bytes(wrong_target)
         (scope / 'new\nline.o').write_bytes(payloads[0])
         with (scope / 'oversized.o').open('wb') as f:
@@ -141,7 +141,7 @@ _start:
         for later, error in (('bad.o', b'truncated ELF header'),
                              ('unnamed-defined.o', b'unnamed-defined.o: empty name for nonlocal ELF symbol'),
                              ('unnamed-undefined.o', b'unnamed-undefined.o: empty name for nonlocal ELF symbol'),
-                             ('wrong-target.o', b'expected an x86-64 relocatable ELF object'),
+                             ('wrong-target.o', b'expected an x86-64 or AArch64 relocatable ELF object'),
                              ('new\nline.o', b'cannot represent member basename'),
                              ('oversized.o', b'archive member size exceeds 10 decimal digits'),
                              ('missing.o', b'cannot read')):

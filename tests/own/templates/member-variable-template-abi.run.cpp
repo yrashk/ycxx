@@ -1,7 +1,8 @@
 // #340: specializations of static data member templates are objects named as the Itanium ABI
 // says (§5.1.2: nested-name, unqualified name, template-args): the peer, compiled by the oracle,
 // reads and writes the ones this test instantiates ([temp.mem], [temp.inst]/7). ycxx's
-// definitions are not weak yet (#124); the oracle's weak ones resolve to them.
+// definitions for a class template are weak (#256), for a non-template class not yet (#124);
+// the linker keeps one of each.
 // PEER: member-variable-template-abi-peer.cpp
 // EXIT: 0
 template <class C> struct S {

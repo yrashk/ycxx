@@ -2,7 +2,6 @@
 
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 
@@ -57,13 +56,10 @@ def main():
             run([*flags, linux, '-c', wrappers, '-o', obj], scope, env)
             check_object(readelf, obj, scope, env)
 
-            run([*flags, darwin, '-fsyntax-only', wrappers], scope, env)
-            rejected = f'{name}-darwin.o'
-            command = [*flags, darwin, '-c', wrappers, '-o', rejected]
-            result = subprocess.run(command, cwd=scope, env=env, capture_output=True, text=True, timeout=30)
-            assert result.returncode == 1, (command, result.returncode, result.stdout, result.stderr)
-            assert ': error: function_ir: array allocation is not supported yet' in result.stderr, result.stderr
-            assert not (scope / rejected).exists(), (command, result.stderr)
+            # Darwin compiles the same wrappers (#649); tests/own/array-allocation-bounds runs them.
+            darwin_object = f'{name}-darwin.o'
+            run([*flags, darwin, '-c', wrappers, '-o', darwin_object], scope, env)
+            assert (scope / darwin_object).exists(), darwin_object
 
             probe = f'{name}-probe'
             run([host_cxx, '-fno-lto', 'provider.o', obj, '-o', probe], scope, env)

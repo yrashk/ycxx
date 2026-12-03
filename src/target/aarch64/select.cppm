@@ -64,6 +64,7 @@ constexpr std::uint8_t log2_bytes(Type t) {
     case 1: return 0;
     case 2: return 1;
     case 4: return 2;
+    case 16: return 4;  // an f128 in a Q register
     default: return 3;
   }
 }
@@ -76,10 +77,26 @@ class Selector {
   std::expected<MFunction, std::string> run() {
     const auto cleanup = std::ranges::find(f_.nodes, l2::Op::invoke_cleanup, &l2::Node::op);
     if (cleanup != f_.nodes.end()) {
-      if (auto valid = l2::verify(f_); !valid) return std::unexpected(valid.error());
       const NodeId call{static_cast<std::uint32_t>(cleanup - f_.nodes.begin())};
       m_.cleanup = CleanupInvoke{call, f_.succs_of(call)[1].target};
     }
+    // The landing pads: an invoke's second successor, and that of each block whose `unwind_br`
+    // protects its last call (l2.cppm).
+    for (std::uint32_t i = 0; i < f_.nodes.size(); ++i) {
+      const NodeId n{i};
+      const l2::Op op = f_.node(n).op;
+      if (op == l2::Op::invoke || op == l2::Op::invoke_cleanup)
+        m_.unwinds.push_back({n, f_.succs_of(n)[1].target, op == l2::Op::invoke});
+    }
+    for (BlockId b : f_.block_ids()) {
+      const NodeId end = f_.terminator(b);
+      if (f_.node(end).op != l2::Op::unwind_br) continue;
+      const auto call = l2::unwinding_call(f_, b);
+      if (!call) return std::unexpected("an unwinding block needs a call");
+      m_.unwinds.push_back({*call, f_.succs_of(end)[1].target, false});
+    }
+    if (!m_.unwinds.empty())
+      if (auto valid = l2::verify(f_); !valid) return std::unexpected(valid.error());
     analyse();
     m_.labels = std::uint32_t(f_.blocks.size());
     for (BlockId b : f_.block_ids())
@@ -92,8 +109,8 @@ class Selector {
       cur_ = raw(b);
       origin_ = nil;
       if (raw(b) == 0) params();
-      if (m_.cleanup && m_.cleanup->landing == b) {
-        // The Darwin unwinder installs the exception header and selector in X0 and X1.
+      if (std::ranges::contains(m_.unwinds, b, &UnwindInvoke::landing)) {
+        // The personality installs the exception header and selector in X0 and X1.
         const auto landing = f_.params_of(b);
         emit(mov(MOp::vreg(vreg_of_[raw(landing[1])]), MOp::preg(R::x0)));
         emit(mov(MOp::vreg(vreg_of_[raw(landing[2])]), MOp::preg(R::x1)));
@@ -128,6 +145,10 @@ class Selector {
   std::vector<MBlock> edges_;
   std::uint32_t cur_ = 0, origin_ = nil;
   std::uint32_t incoming_stack_ = 0;  // bytes of named arguments the caller put on the stack
+  // AAPCS64's register save area of a variadic definition (a frame object), and the general and
+  // floating argument registers its named parameters take.
+  std::optional<std::uint32_t> save_area_;
+  std::array<std::uint32_t, 2> named_registers_{};
   std::string error_;
 
   static bool leaf(l2::Op op) { return op == l2::Op::const_ || op == l2::Op::symbol || op == l2::Op::alloca; }
@@ -208,8 +229,10 @@ class Selector {
     in.origin = origin_;
     out_->push_back(in);
   }
+  // A copy; of an f128, the whole Q register (`access` 4).
   MInst mov(MOp d, MOp s) {
-    MInst in{Form::MOVrr, true, 3, 2, {d, s}};
+    const auto quad = [&](MOp m) { return m.kind == MK::vreg && m_.vregs[m.v] == Type::f128; };
+    MInst in{Form::MOVrr, true, std::uint8_t(quad(d) || quad(s) ? 4 : 3), 2, {d, s}};
     return in;
   }
 
@@ -226,7 +249,8 @@ class Selector {
 
   // Where the i-th stack argument of `type` goes, from the start of the argument area.
   std::uint32_t stack_slot(std::uint32_t& at, Type type) const {
-    std::uint32_t size = cc_.natural_stack_args ? l2::bytes(type) : 8;
+    // A 16-byte value takes a 16-byte-aligned slot of its size either way (AAPCS64 C.14, C.16).
+    std::uint32_t size = cc_.natural_stack_args || l2::bytes(type) > 8 ? l2::bytes(type) : 8;
     at = (at + size - 1) / size * size;
     std::uint32_t here = at;
     at += size;
@@ -263,12 +287,30 @@ class Selector {
       ++i;
     }
     incoming_stack_ = stack;
+    if (!cc_.variadic_slot && std::ranges::contains(f_.nodes, l2::Op::va_start, &l2::Node::op)) save_registers(next);
+  }
+
+  // AAPCS64 §B.4: a variadic definition saves the argument registers its named parameters leave
+  // to `va_arg`, x0-x7 in 8 bytes each, then q0-q7 in 16 each, whole, so a `va_list` passed on
+  // to other code serves its 16-byte arguments too.
+  static constexpr std::uint32_t general_save = 8 * 8, save_size = general_save + 8 * 16;
+  void save_registers(std::array<std::uint32_t, 2> taken) {
+    save_area_ = std::uint32_t(m_.objects.size());
+    m_.objects.push_back({save_size, 16});
+    const MOp area{MK::frame, *save_area_};
+    for (std::uint32_t c = 0; c < 2; ++c) {
+      named_registers_[c] = std::min<std::uint32_t>(taken[c], 8);
+      for (std::uint32_t r = named_registers_[c]; r < 8; ++r) {
+        const R reg = c ? cc_.fp_args[r] : cc_.int_args[r];
+        emit({Form::STRfi, true, std::uint8_t(c ? 4 : 3), 3, {MOp::preg(reg), area, MOp::imm(c ? general_save + 16 * r : 8 * r)}});
+      }
+    }
   }
 
   // Apple arm64: the arguments an ellipsis matches follow the named stack arguments, each in an
   // 8-byte slot of its own (as `call` places them), so `va_start` stores the first slot's address.
   void va_start(NodeId n) {
-    if (!cc_.variadic_slot) return fail("va_start needs a convention with variadic stack slots");
+    if (!cc_.variadic_slot) return va_start_aapcs64(n);
     const std::uint32_t slot = cc_.variadic_slot;
     const std::uint32_t first = cc_.frame_record + (incoming_stack_ + slot - 1) / slot * slot;
     if (first >= 4096) return fail("the first variadic argument is too far from the frame record");
@@ -276,6 +318,127 @@ class Selector {
     std::uint32_t a = new_vreg(Type::ptr);
     emit({Form::ADDri, true, 3, 3, {MOp::vreg(a), MOp::preg(R::fp), MOp::imm(first)}});
     emit({Form::STRui, true, 3, 3, {MOp::vreg(a), MOp::vreg(cursor), MOp::imm(0)}});
+  }
+
+  // AAPCS64 §B.4: `va_list` is {__stack, __gr_top, __vr_top, __gr_offs, __vr_offs}: the first
+  // variable argument on the stack, the ends of the save area's general and floating parts, and
+  // the negative offsets from those ends of the first registers the named parameters left.
+  void va_start_aapcs64(NodeId n) {
+    if (!save_area_) return fail("va_start without a register save area");
+    const std::uint32_t first = cc_.frame_record + (incoming_stack_ + 7) / 8 * 8;
+    if (first >= 4096) return fail("the first variadic argument is too far from the frame record");
+    const std::uint32_t list = vreg(f_.operands_of(n)[1]);
+    const MOp area{MK::frame, *save_area_};
+    const auto store = [&](std::uint32_t value, std::uint32_t offset, std::uint8_t access) {
+      emit({Form::STRui, true, access, 3, {MOp::vreg(value), MOp::vreg(list), MOp::imm(offset)}});
+    };
+    std::uint32_t stack = new_vreg(Type::ptr), general = new_vreg(Type::ptr), floating = new_vreg(Type::ptr);
+    emit({Form::ADDri, true, 3, 3, {MOp::vreg(stack), MOp::preg(R::fp), MOp::imm(first)}});
+    emit({Form::ADDfi, true, 3, 3, {MOp::vreg(general), area, MOp::imm(general_save)}});
+    emit({Form::ADDfi, true, 3, 3, {MOp::vreg(floating), area, MOp::imm(save_size)}});
+    store(stack, 0, 3);
+    store(general, 8, 3);
+    store(floating, 16, 3);
+    for (std::uint32_t c = 0; c < 2; ++c) {
+      const std::uint32_t offset = new_vreg(Type::i32);
+      const std::int64_t left = 8 - std::int64_t(named_registers_[c]);
+      emit({Form::MOVi, false, 3, 2, {MOp::vreg(offset), MOp::imm(c ? -16 * left : -8 * left)}});
+      store(offset, c ? 28 : 24, 2);
+    }
+  }
+
+  // Native atomics on naturally aligned bytes, halfwords and words, with the FEAT_LSE
+  // instructions every arm64 Darwin processor has. Under the Arm memory model (Arm ARM B2.3) LDAR
+  // and STLR are sequentially consistent with each other, so a seq_cst load or store needs
+  // nothing more; an acquire-release read-modify-write is sequentially consistent too.
+  void atomic(NodeId n) {
+    using ir::MemOrder;
+    const l2::Node& nd = f_.node(n);
+    auto ops = f_.operands_of(n);
+    auto imms = f_.imms_of(n);
+    const auto order = [&](std::size_t i) { return MemOrder(imms[i]); };
+    const auto acquires = [](MemOrder o) { return o != MemOrder::relaxed && o != MemOrder::release; };
+    const auto releases = [](MemOrder o) {
+      return o == MemOrder::release || o == MemOrder::acq_rel || o == MemOrder::seq_cst;
+    };
+    const auto ordering = [&](bool acquire, bool release) { return MOp::imm((acquire ? 2 : 0) | (release ? 1 : 0)); };
+    if (nd.op == l2::Op::fence) {
+      const MemOrder o = order(0);
+      if (o == MemOrder::relaxed) return;
+      emit({Form::DMB, true, 3, 1, {MOp::imm(releases(o) ? 11 : 9)}});
+      return;
+    }
+    const std::uint32_t address = vreg(ops[1]);
+    const auto result = [&](std::uint32_t r) {
+      const ValueId v = f_.result(n, r);
+      const std::uint32_t d = new_vreg(f_.type(v));
+      vreg_of_[raw(v)] = d;
+      return d;
+    };
+    switch (nd.op) {
+      case l2::Op::atomic_load: {
+        const Type t = f_.type(f_.result(n, 1));
+        const std::uint32_t d = result(1);
+        if (order(0) == MemOrder::relaxed)
+          emit({Form::LDRui, true, log2_bytes(t), 3, {MOp::vreg(d), MOp::vreg(address), MOp::imm(0)}});
+        else
+          emit({Form::LDAR, true, log2_bytes(t), 2, {MOp::vreg(d), MOp::vreg(address)}});
+        return;
+      }
+      case l2::Op::atomic_store: {
+        const Type t = f_.type(ops[2]);
+        const std::uint32_t v = vreg(ops[2]);
+        if (order(0) == MemOrder::relaxed)
+          emit({Form::STRui, true, log2_bytes(t), 3, {MOp::vreg(v), MOp::vreg(address), MOp::imm(0)}});
+        else
+          emit({Form::STLR, true, log2_bytes(t), 2, {MOp::vreg(v), MOp::vreg(address)}});
+        return;
+      }
+      case l2::Op::atomic_rmw: {
+        const Type t = f_.type(ops[2]);
+        const bool wide = l2::bits(t) == 64;
+        std::uint32_t v = vreg(ops[2]);
+        Form form = Form::LDADD;
+        // Subtraction adds the negation; AND clears the complement's bits.
+        const auto through = [&](Form f) {
+          const std::uint32_t x = new_vreg(t);
+          emit({f, wide, 3, 3, {MOp::vreg(x), MOp::preg(R::zr), MOp::vreg(v)}});
+          v = x;
+        };
+        switch (ir::Rmw(imms[0])) {
+          case ir::Rmw::xchg: form = Form::SWP; break;
+          case ir::Rmw::add: break;
+          case ir::Rmw::sub: through(Form::SUBrr); break;
+          case ir::Rmw::and_: through(Form::ORNrr); form = Form::LDCLR; break;
+          case ir::Rmw::or_: form = Form::LDSET; break;
+          case ir::Rmw::xor_: form = Form::LDEOR; break;
+          default: return fail("unsupported atomic read-modify-write operation");
+        }
+        const MemOrder o = order(1);
+        const std::uint32_t d = result(1);
+        emit({form, wide, log2_bytes(t), 4, {MOp::vreg(v), MOp::vreg(d), MOp::vreg(address), ordering(acquires(o), releases(o))}});
+        return;
+      }
+      case l2::Op::atomic_cmpxchg: {
+        const Type t = f_.type(ops[2]);
+        const bool wide = l2::bits(t) == 64;
+        const std::uint32_t expected = vreg(ops[2]), desired = vreg(ops[3]);
+        const MemOrder success = order(0), failure = order(1);
+        const MOp exchange = MOp::preg(cc_.exchange);
+        emit(mov(exchange, MOp::vreg(expected)));
+        emit({Form::CAS, wide, log2_bytes(t), 4, {exchange, MOp::vreg(desired), MOp::vreg(address),
+                                                   ordering(acquires(success) || acquires(failure), releases(success))}});
+        const std::uint32_t observed = result(1), succeeded = result(2);
+        emit(mov(MOp::vreg(observed), exchange));
+        // A byte or halfword CAS zero-extends the observed value; the expected one's upper bits
+        // are unspecified, so it is extended to compare them.
+        emit({Form::SUBSrr, wide, 3, 3, {MOp::preg(R::zr), MOp::vreg(observed),
+                                         MOp::vreg(extend(expected, t, 32, false))}});
+        emit({Form::CSET, false, 3, 2, {MOp::vreg(succeeded), {MK::cond, std::to_underlying(Cond::eq)}}});
+        return;
+      }
+      default: return fail(std::format("`{}` is not an atomic operation", l2::info(nd.op).name));
+    }
   }
 
   void root(NodeId n) {
@@ -289,8 +452,32 @@ class Selector {
         emit({Form::B, true, 3, 1, {{MK::label, raw(normal)}}});
         return;
       }
+      case l2::Op::invoke: {
+        // The hosted handler's call: its `int` result is the normal successor's parameter.
+        call(n);
+        const auto normal = f_.succs_of(n)[0].target;
+        const auto params = f_.params_of(normal);
+        if (params.size() != 2 || f_.type(params[1]) == Type::state || l2::is_float(f_.type(params[1])))
+          return fail("an invoke's normal successor takes its integer result");
+        emit(mov(MOp::vreg(vreg_of_[raw(params[1])]), MOp::preg(result_regs(f_.type(params[1]))[0])));
+        emit({Form::B, true, 3, 1, {{MK::label, raw(normal)}}});
+        return;
+      }
+      case l2::Op::unwind_br: {
+        // Its first successor as `br` takes it; the second is the protected call's landing pad.
+        const ir::Succ& s = f_.succs_of(n)[0];
+        copies(s);
+        if (raw(s.target) != cur_ + 1) emit({Form::B, true, 3, 1, {{MK::label, raw(s.target)}}});
+        return;
+      }
       case l2::Op::ret: ret(n); return;
       case l2::Op::va_start: va_start(n); return;
+      case l2::Op::atomic_load:
+      case l2::Op::atomic_store:
+      case l2::Op::atomic_rmw:
+      case l2::Op::atomic_cmpxchg:
+      case l2::Op::fence: atomic(n); return;
+      case l2::Op::compiler_memory_barrier: return;  // its state result already separates load epochs
       default: break;
     }
     std::uint32_t d = nil;
@@ -481,9 +668,32 @@ class Selector {
     return false;
   }
 
+  // An f128's words: `pair` builds it in a Q register (FMOV writes the low doubleword and clears
+  // the rest, INS the upper), `high` reads its upper doubleword; `trunc`, its low one, is a copy
+  // the table selects. v20 is outside the allocator's registers, so it holds the value between.
+  bool binary128(NodeId n, std::uint32_t d) {
+    const l2::Node& nd = f_.node(n);
+    auto ops = f_.operands_of(n);
+    if (nd.op == l2::Op::pair && f_.type(f_.result(n)) == Type::f128) {
+      const MOp q = MOp::preg(R::v20);
+      emit(mov(q, MOp::vreg(vreg(ops[0]))));
+      emit({Form::INSd1, true, 3, 2, {q, MOp::vreg(vreg(ops[1]))}});
+      MInst copy = mov(MOp::vreg(d), q);
+      copy.access = 4;
+      emit(copy);
+      return true;
+    }
+    if (nd.op == l2::Op::high && f_.type(ops[0]) == Type::f128) {
+      emit({Form::UMOVd1, true, 3, 2, {MOp::vreg(d), MOp::vreg(vreg(ops[0]))}});
+      return true;
+    }
+    return false;
+  }
+
   // Selects the tree rooted at `n` into `d` (nil for a node without a value).
   void munch(NodeId n, std::uint32_t d) {
     const l2::Node& nd = f_.node(n);
+    if (binary128(n, d)) return;
     const Pattern* best = nullptr;
     Binds best_b{};
     for (const Pattern& p : t_.patterns) {

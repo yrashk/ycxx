@@ -9,9 +9,14 @@
 //     amount's bit 6; a comparison reads the low halves when the high ones are equal;
 //   - a load or store is two, low half first (both targets are little-endian);
 //   - division, remainder and the floating conversions call the compiler runtime (compiler-rt,
-//     libgcc), whose functions take and return 128-bit integers in pairs of 64-bit words. A call
+//     libgcc), whose functions take and return 128-bit integers in pairs of 64-bit words (and
+//     x87 values as the target's calling convention passes them). A call
 //     joins the block's `!state` chain where the operation stood.
-// A function without an `i128` value is returned as it is.
+// An `f128` (binary128) value stays whole: the target passes, loads and stores it. Its arithmetic,
+// comparisons and conversions call the runtime's binary128 ("TFmode") routines, by their names
+// in the runtime's documented interface; negation, absolute value and `select` work on its two
+// words.
+// A function without an `i128` or `f128` value is returned as it is.
 export module ycxx.ir.legalize;
 
 import std;
@@ -25,10 +30,23 @@ export enum class Runtime : std::uint8_t {
   sdiv, udiv, srem, urem,
   f32_to_s128, f64_to_s128, f32_to_u128, f64_to_u128,
   s128_to_f32, s128_to_f64, u128_to_f32, u128_to_f64,
+  f80_to_s128, f80_to_u128, s128_to_f80, u128_to_f80,  // x87 (libgcc's XFmode routines)
+  // binary128 (TFmode): arithmetic, comparisons (an int compared with zero) and conversions.
+  f128_add, f128_sub, f128_mul, f128_div,
+  f128_eq, f128_ne, f128_lt, f128_le, f128_gt, f128_ge,
+  f32_to_f128, f64_to_f128, f128_to_f32, f128_to_f64,
+  f128_to_s32, f128_to_s64, f128_to_s128, f128_to_u32, f128_to_u64, f128_to_u128,
+  s32_to_f128, s64_to_f128, s128_to_f128, u32_to_f128, u64_to_f128, u128_to_f128,
 };
-export constexpr std::array<std::string_view, 12> runtime_names{
+export constexpr std::array<std::string_view, 42> runtime_names{
     "__divti3",    "__udivti3",   "__modti3",      "__umodti3",     "__fixsfti",     "__fixdfti",
-    "__fixunssfti", "__fixunsdfti", "__floattisf", "__floattidf", "__floatuntisf", "__floatuntidf"};
+    "__fixunssfti", "__fixunsdfti", "__floattisf", "__floattidf", "__floatuntisf", "__floatuntidf",
+    "__fixxfti",   "__fixunsxfti", "__floattixf", "__floatuntixf",
+    "__addtf3",    "__subtf3",    "__multf3",      "__divtf3",
+    "__eqtf2",     "__netf2",     "__lttf2",       "__letf2",       "__gttf2",       "__getf2",
+    "__extendsftf2", "__extenddftf2", "__trunctfsf2", "__trunctfdf2",
+    "__fixtfsi",   "__fixtfdi",   "__fixtfti",     "__fixunstfsi",  "__fixunstfdi",  "__fixunstfti",
+    "__floatsitf", "__floatditf", "__floattitf",   "__floatunsitf", "__floatunditf", "__floatuntitf"};
 static_assert(runtime_names.size() == std::meta::enumerators_of(^^Runtime).size());
 export constexpr std::string_view name_of(Runtime r) { return runtime_names[std::to_underlying(r)]; }
 
@@ -42,7 +60,8 @@ export struct Int128Support {
     if (!values) return false;
     switch (op) {
       case l2::Op::const_: case l2::Op::pair: case l2::Op::high: case l2::Op::trunc:
-      case l2::Op::br: case l2::Op::cond_br: case l2::Op::call: case l2::Op::call_ind: case l2::Op::ret: return true;
+      case l2::Op::br: case l2::Op::cond_br: case l2::Op::unwind_br: case l2::Op::call: case l2::Op::call_ind:
+      case l2::Op::ret: return true;
       default: return ops.test(std::to_underlying(op));
     }
   }
@@ -105,6 +124,7 @@ class Legalize {
   std::vector<std::pair<ValueId, ValueId>> replaced_;
 
   bool wide(ValueId v) const { return f_.type(v) == T::i128; }
+  bool quad(ValueId v) const { return f_.type(v) == T::f128; }
   void fail(std::string why) {
     if (error_) return;
     std::optional<NodeId> l1;
@@ -186,9 +206,112 @@ class Legalize {
     for (const Succ& s : f_.succs_of(n))
       for (ValueId v : f_.args_of(s)) any |= wide(v);
     if (nd.op == Op::const_) map_[raw(f_.result(n))].constant = std::int64_t(f_.imms_of(n)[0]);
+    if (binary128(n)) return;
     if (!any || target_.has(nd.op)) return keep(n);
     expand(n);
   }
+
+  // The f128 operations the target's instructions lack, expanded; false for any other node.
+  bool binary128(NodeId n) {
+    const l2::Node& nd = f_.node(n);
+    const auto ops = f_.operands_of(n);
+    const auto imms = f_.imms_of(n);
+    const ValueId result = nd.nres ? f_.result(n) : ValueId(none);
+    const bool in = !ops.empty() && quad(ops[0]);
+    const bool out = raw(result) != none && quad(result);
+    auto one = [&](Runtime fn, std::initializer_list<ValueId> args, T type) {
+      std::vector<ValueId> operands;
+      for (ValueId v : args) {
+        if (wide(v)) operands.append_range(halves(v));
+        else operands.push_back(whole(v));
+      }
+      if (type == T::i128) {
+        const T words[] = {T::i64, T::i64};
+        if (auto r = call(fn, operands, words); !r.empty()) set(result, Halves{r[0], r[1]});
+        return;
+      }
+      const T types[] = {type};
+      if (auto r = call(fn, operands, types); !r.empty()) set(result, r[0]);
+    };
+    switch (nd.op) {
+      case Op::fadd: case Op::fsub: case Op::fmul: case Op::fdiv: {
+        if (!out) return false;
+        const Runtime fn = nd.op == Op::fadd ? Runtime::f128_add : nd.op == Op::fsub ? Runtime::f128_sub
+                         : nd.op == Op::fmul ? Runtime::f128_mul : Runtime::f128_div;
+        one(fn, {ops[0], ops[1]}, T::f128);
+        return true;
+      }
+      case Op::fcmp: {
+        if (!in) return false;
+        // Each routine returns an int whose comparison with zero is the predicate's answer, and
+        // false for unordered operands but for `ne`.
+        Runtime fn = Runtime::f128_eq;
+        Pred against = Pred::eq;
+        switch (Pred(imms[0])) {
+          case Pred::eq: fn = Runtime::f128_eq; against = Pred::eq; break;
+          case Pred::ne: fn = Runtime::f128_ne; against = Pred::ne; break;
+          case Pred::lt: fn = Runtime::f128_lt; against = Pred::slt; break;
+          case Pred::le: fn = Runtime::f128_le; against = Pred::sle; break;
+          case Pred::gt: fn = Runtime::f128_gt; against = Pred::sgt; break;
+          case Pred::ge: fn = Runtime::f128_ge; against = Pred::sge; break;
+          default: fail("an f128 comparison by an integer predicate"); return true;
+        }
+        const ValueId args[] = {whole(ops[0]), whole(ops[1])};
+        const T types[] = {T::i32};
+        if (auto r = call(fn, args, types); !r.empty())
+          set(result, emit(Op::icmp, T::i1, {r[0], emit(Op::const_, T::i32, {}, {0})}, {std::to_underlying(against)}));
+        return true;
+      }
+      case Op::fpext:
+        if (!out) return false;
+        one(f_.type(ops[0]) == T::f32 ? Runtime::f32_to_f128 : Runtime::f64_to_f128, {ops[0]}, T::f128);
+        return true;
+      case Op::fptrunc:
+        if (!in) return false;
+        one(f_.type(result) == T::f32 ? Runtime::f128_to_f32 : Runtime::f128_to_f64, {ops[0]}, f_.type(result));
+        return true;
+      case Op::fptosi: case Op::fptoui: {
+        if (!in) return false;
+        const bool s = nd.op == Op::fptosi;
+        const T to = f_.type(result);
+        const Runtime fn = to == T::i32 ? (s ? Runtime::f128_to_s32 : Runtime::f128_to_u32)
+                         : to == T::i64 ? (s ? Runtime::f128_to_s64 : Runtime::f128_to_u64)
+                                        : (s ? Runtime::f128_to_s128 : Runtime::f128_to_u128);
+        one(fn, {ops[0]}, to);
+        return true;
+      }
+      case Op::sitofp: case Op::uitofp: {
+        if (!out) return false;
+        const bool s = nd.op == Op::sitofp;
+        const T from = f_.type(ops[0]);
+        const Runtime fn = from == T::i32 ? (s ? Runtime::s32_to_f128 : Runtime::u32_to_f128)
+                         : from == T::i64 ? (s ? Runtime::s64_to_f128 : Runtime::u64_to_f128)
+                                          : (s ? Runtime::s128_to_f128 : Runtime::u128_to_f128);
+        one(fn, {ops[0]}, T::f128);
+        return true;
+      }
+      case Op::fneg: case Op::fabs: {
+        if (!out) return false;
+        // The sign is the high word's top bit.
+        const ValueId v = whole(ops[0]);
+        const ValueId low = emit(Op::trunc, T::i64, {v}), high = emit(Op::high, T::i64, {v});
+        const ValueId sign = constant(std::numeric_limits<std::int64_t>::min());
+        const ValueId top = nd.op == Op::fneg ? i64(Op::xor_, high, sign) : i64(Op::and_, high, constant(~sign_bit));
+        set(result, emit(Op::pair, T::f128, {low, top}));
+        return true;
+      }
+      case Op::select: {
+        if (!out) return false;
+        const ValueId a = whole(ops[1]), c = whole(ops[2]), if_ = whole(ops[0]);
+        const ValueId low = select(if_, emit(Op::trunc, T::i64, {a}), emit(Op::trunc, T::i64, {c}));
+        const ValueId high = select(if_, emit(Op::high, T::i64, {a}), emit(Op::high, T::i64, {c}));
+        set(result, emit(Op::pair, T::f128, {low, high}));
+        return true;
+      }
+      default: return false;
+    }
+  }
+  static constexpr std::int64_t sign_bit = std::numeric_limits<std::int64_t>::min();
 
   // The node as it is, its operands mapped.
   void keep(NodeId n) {
@@ -326,19 +449,25 @@ class Legalize {
       case Op::srem: return divide(n, Runtime::srem);
       case Op::urem: return divide(n, Runtime::urem);
       case Op::fptosi: case Op::fptoui: {
-        const bool s = nd.op == Op::fptosi, f32 = f_.type(ops[0]) == T::f32;
+        const bool s = nd.op == Op::fptosi;
+        const T from = f_.type(ops[0]);
         const ValueId args[] = {whole(ops[0])};
         const T words[] = {T::i64, T::i64};
-        auto r = call(f32 ? (s ? Runtime::f32_to_s128 : Runtime::f32_to_u128) : s ? Runtime::f64_to_s128 : Runtime::f64_to_u128,
+        auto r = call(from == T::f32   ? (s ? Runtime::f32_to_s128 : Runtime::f32_to_u128)
+                      : from == T::f80 ? (s ? Runtime::f80_to_s128 : Runtime::f80_to_u128)
+                                       : (s ? Runtime::f64_to_s128 : Runtime::f64_to_u128),
                       args, words);
         if (!r.empty()) set(result, Halves{r[0], r[1]});
         return;
       }
       case Op::sitofp: case Op::uitofp: {
-        const bool s = nd.op == Op::sitofp, f32 = f_.type(result) == T::f32;
+        const bool s = nd.op == Op::sitofp;
+        const T to = f_.type(result);
         Halves a = halves(ops[0]);
-        const T types[] = {f_.type(result)};
-        auto r = call(f32 ? (s ? Runtime::s128_to_f32 : Runtime::u128_to_f32) : s ? Runtime::s128_to_f64 : Runtime::u128_to_f64,
+        const T types[] = {to};
+        auto r = call(to == T::f32   ? (s ? Runtime::s128_to_f32 : Runtime::u128_to_f32)
+                      : to == T::f80 ? (s ? Runtime::s128_to_f80 : Runtime::u128_to_f80)
+                                     : (s ? Runtime::s128_to_f64 : Runtime::u128_to_f64),
                       a, types);
         if (!r.empty()) set(result, r[0]);
         return;
@@ -354,7 +483,7 @@ class Legalize {
         ValueId state = emit(Op::store, T::state, {whole(ops[0]), p, v[0]}, {imms[0]}, nd.flags);
         return set(result, emit(Op::store, T::state, {state, upper(p), v[1]}, {imms[0]}, nd.flags));
       }
-      case Op::br: case Op::cond_br: {
+      case Op::br: case Op::cond_br: case Op::unwind_br: {
         std::vector<ValueId> operands;
         for (ValueId v : ops) operands.push_back(whole(v));
         return terminator_or_node(n, {}, operands);
@@ -433,7 +562,8 @@ class Legalize {
 
 std::expected<l2::Function, LegalizeError> legalize(l2::Function f, const Int128Support& target,
                                                     const RuntimeEntity& runtime) {
-  if (!std::ranges::contains(f.values, T::i128, &l2::Value::type)) return f;
+  if (!std::ranges::contains(f.values, T::i128, &l2::Value::type) && !std::ranges::contains(f.values, T::f128, &l2::Value::type))
+    return f;
   return Legalize(f, target, runtime).run();
 }
 
