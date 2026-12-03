@@ -369,26 +369,33 @@ jobs:
   # differ by optimization level, and the test job builds Dev (#726). macOS runners are shared
   # across repositories (LESSONS), so macOS builds Release only in the nightly tier.
   # ycxx on an aarch64 Linux host (#1991): the build and its smoke tests, the driver's self-test,
-  # the aarch64-linux-gnu target's front-end tests, and its freestanding executables, run natively
-  # and linked with GCC's objects both ways. PARITY: #1991 brings hosted links (slice 3) and the
-  # own suite (slice 4); until then the language suites run on the other hosts.
+  # the AArch64 ELF CTests (objects, links, freestanding, hosted and shared executables, linked
+  # with GCC's objects both ways) and the project targets, then the language suites for the
+  # linux-arm64 target natively, in the tier x86-64 Linux runs: run tests build and run here, with
+  # Clang 23 as the oracle. The other CTest suites run on x86-64 Linux, which builds the same code.
   linux-arm64:
-    name: linux-arm64 (build & front end)
+    name: linux-arm64 (build & tests)
     runs-on: ubuntu-24.04-arm
     container: 'gcc:16'
     timeout-minutes: 40
+    env:
+      TIER: ${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: true
+          # The affected stage needs the first parent of the PR merge commit.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       - name: Trust the checkout in the Linux container
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global --add safe.directory "$GITHUB_WORKSPACE/deps/libycxx"
 
-      - name: Toolchain (GCC 16)
+      - name: Toolchain (GCC 16 and Clang 23 oracle)
         uses: ./.github/actions/setup
+        with:
+          oracle: 'true'
 
       - name: Test driver self-test
         run: python3 -m unittest -q tests.driver.selftest
@@ -396,11 +403,44 @@ jobs:
       - name: Build and smoke CTests (tools/build)
         run: tools/build -j 4
 
-      - name: The aarch64-linux-gnu target (tools/test own/targets)
-        run: tools/test own/targets -j 4
+      - name: AArch64 ELF objects, links and executables, and project targets
+        run: >-
+          ctest --test-dir build --output-on-failure
+          -R '^(unit\.(elf_aarch64|elf_aarch64_link|aarch64_linux|aarch64_linux_shared|elf|elf_link)|daemon\.project_targets)$'
 
-      - name: AArch64 ELF objects, links and freestanding executables
-        run: ctest --test-dir build -R '^unit\.(elf_aarch64|elf_aarch64_link|aarch64_linux|elf|elf_link)$' --output-on-failure
+      # The driver's fail-fast state (DECISIONS §9.6), as the linux-x86_64 job keeps it.
+      - name: Restore test state
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/test-state
+          key: test-state-${{ github.head_ref || github.ref_name }}-linux-arm64-${{ github.run_id }}
+          restore-keys: |
+            test-state-${{ github.head_ref || github.ref_name }}-linux-arm64-
+            test-state-main-linux-arm64-
+
+      - name: Tests (tools/test, ${{ env.TIER }} tier)
+        run: |
+          if [ "$TIER" = pr ]; then
+            base=$(git rev-parse --verify HEAD^1)
+            tools/test -x failed affected core --base "$base" -j 4
+          else
+            tools/test -x failed affected core wider rest -j 4
+          fi
+
+      - name: Save test state
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/test-state
+          key: test-state-${{ github.head_ref || github.ref_name }}-linux-arm64-${{ github.run_id }}
+
+      - name: Test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-logs-linux-arm64
+          path: build/test-logs/
+          if-no-files-found: ignore
 
   # ycxx.org/try's ycxx (#1990): a Release build for aarch64 Linux, staged as the playground image
   # installs it (tools/site/playground/image/stage-ycxx), with the samples built and run by it and
