@@ -17,7 +17,7 @@ target_sources(ycxxc_ast PUBLIC FILE_SET CXX_MODULES FILES
   compact.cppm
   typeops.cppm
   ast.cppm)
-target_link_libraries(ycxxc_ast PUBLIC ycxxc_hash ycxxc_options)
+target_link_libraries(ycxxc_ast PUBLIC ycxxc_hash ycxxc_fp ycxxc_options)
 # BOOTSTRAP: contracts: at -O1 and above GCC 16.2 inlines `KindTable<…>::kind`'s precondition
 # (a specialization instantiated in ycxx.ast.interner) into `Compactor`, but does not emit the
 # TU-local violation helper (`__tu_has_violation`) it calls, so every program linking the AST

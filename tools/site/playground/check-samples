@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Check the playground's samples (ycxx.org/try, #1990) against what they promise.
+
+    tools/site/playground/check-samples --ycxx build/bin/ycxx [--gcc g++] [--ycxx-syntax-only]
+                                        [--policies-include DIR] [SAMPLE...]
+
+tools/site/playground/samples/ holds three kinds of sample, each stating its expected result:
+
+- A program, `*.cpp`, with a header comment `// expect-output: TEXT` (it builds, runs, exits 0 and
+  prints TEXT first), `// expect-status: N` (it builds and exits N) or `// expect-error: WORD` (it
+  does not build, and the diagnostics name WORD).
+- A YCXX Policies example, `policies/*.cpp`, with `// expect-policy-error: TEXT` (`ycxx cxx
+  -fcheck-policies -fsyntax-only` rejects it, naming TEXT, while plain C++ accepts it) and
+  `// expect-run: trap` (built without the policy check, the program dies on a signal: the run-time
+  guard) or `// expect-run: output TEXT` (it runs and prints TEXT first).
+- A project, a directory with a `build.ycxx`, whose comments name `# expect-status TARGET: N` or
+  `# expect-output TARGET: TEXT`. ycxx checks it with `ycxx build TARGET` in a copy of the
+  directory, then runs `.ycxx/out/TARGET` there. GCC builds the target's sources and those of the
+  libraries it depends on, with their include directories, read from build.ycxx (the cpp.library
+  and cpp.executable rules with literal lists and glob(); anything else is an error here).
+
+CI runs this on Linux with the ycxx it built, so the samples the playground image ships work with
+that ycxx; --gcc checks GCC too, the oracle the playground offers beside it.
+--ycxx-syntax-only checks ycxx with `ycxx cxx -fsyntax-only` (projects: each source of the target
+and its libraries) and runs nothing it built: on a host where ycxx does not link
+executables, the samples must pass its front end, and the ones that should not build must
+fail there; GCC still builds and runs them all.
+The policy headers are --policies-include, by default the `include` beside the ycxx binary's `bin`
+when it holds them (a stage-ycxx prefix: what the image installs), else packages/ycxx-policies.
+SAMPLE names restrict the check to those samples (`calc.cpp`, `policies/quota.cpp`, `calendar`).
+Only Python's standard library, so it runs in CI's build containers.
+"""
+
+import argparse
+import fnmatch
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SAMPLES = HERE / 'samples'
+PACKAGE_INCLUDE = HERE.parent.parent.parent / 'packages/ycxx-policies/include'
+
+
+def run(cmd, cwd=None, timeout=300):
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+
+def diagnostics(c):
+    return (c.stdout + c.stderr).strip()
+
+
+def outcome(r, kind, want):
+    """Whether a finished run `r` matches `kind` (output, status, trap) and `want`."""
+    if kind == 'trap':
+        if r.returncode < 0:
+            return None
+        return f'exited {r.returncode} instead of trapping; printed {r.stdout[:200]!r}'
+    if kind == 'status':
+        return None if r.returncode == int(want) else f'exited {r.returncode}, not {want}'
+    first = r.stdout.splitlines()[0] if r.stdout else ''
+    if r.returncode != 0:
+        return f'exited {r.returncode}; printed {r.stdout[:200]!r}'
+    return None if first == want else f'printed {first!r}, not {want!r}'
+
+
+# Programs ---------------------------------------------------------------------------------------
+
+def program_expectation(text):
+    m = re.search(r'^// expect-(output|status|error): (.*)$', text, re.M)
+    return (m.group(1), m.group(2).strip()) if m else None
+
+
+def check_program(name, compiler, src, kind, want, work, syntax_only):
+    exe = work / f'{src.stem}-{name}'
+    if syntax_only:
+        cmd = [compiler, 'cxx', '-fsyntax-only', str(src)]
+    elif name == 'ycxx':
+        cmd = [compiler, 'cxx', str(src), '-o', str(exe)]
+    else:
+        cmd = [compiler, '-std=c++26', str(src), '-o', str(exe)]
+    c = run(cmd)
+    if kind == 'error':
+        if c.returncode == 0:
+            return f'built, but should not: {want}'
+        return None if want in diagnostics(c) else \
+            f'did not build, as expected, but the diagnostics do not name {want!r}:\n{diagnostics(c)[:2000]}'
+    if c.returncode != 0:
+        return f'did not build:\n{diagnostics(c)[:2000]}'
+    if syntax_only:
+        return None
+    return outcome(run([str(exe)], timeout=60), kind, want)
+
+
+# Policies ---------------------------------------------------------------------------------------
+
+def policy_expectation(text):
+    err = re.search(r'^// expect-policy-error: (.*)$', text, re.M)
+    out = re.search(r'^// expect-run: (trap|output (.*))$', text, re.M)
+    if not err or not out:
+        return None
+    return err.group(1).strip(), ('trap', '') if out.group(1) == 'trap' else ('output', out.group(2).strip())
+
+
+def check_policy(name, compiler, src, expect, include, work, syntax_only):
+    want_error, (kind, want) = expect
+    exe = work / f'{src.stem}-{name}'
+    if name == 'ycxx':
+        c = run([compiler, 'cxx', '-fcheck-policies', '-fsyntax-only', f'-I{include}', str(src)])
+        if c.returncode == 0:
+            return f'-fcheck-policies accepted it; it should report {want_error!r}'
+        if want_error not in diagnostics(c):
+            return f'-fcheck-policies rejected it, but does not say {want_error!r}:\n{diagnostics(c)[:2000]}'
+        c = run([compiler, 'cxx', '-fsyntax-only', f'-I{include}', str(src)])
+        if c.returncode != 0:
+            return f'is not valid C++ to ycxx without -fcheck-policies:\n{diagnostics(c)[:2000]}'
+        if syntax_only:
+            return None
+        cmd = [compiler, 'cxx', f'-I{include}', str(src), '-o', str(exe)]
+    else:
+        cmd = [compiler, '-std=c++26', f'-I{include}', str(src), '-o', str(exe)]
+    c = run(cmd)
+    if c.returncode != 0:
+        return f'did not build:\n{diagnostics(c)[:2000]}'
+    return outcome(run([str(exe)], timeout=60), kind, want)
+
+
+# Projects ---------------------------------------------------------------------------------------
+
+TOKEN = re.compile(r'\s+|#[^\n]*|(?P<s>"(?:[^"\\]|\\.)*")|(?P<w>[A-Za-z_][\w.]*)|(?P<p>[{}\[\]()=,])')
+
+
+def tokens(text):
+    pos, out = 0, []
+    while pos < len(text):
+        m = TOKEN.match(text, pos)
+        if not m:
+            raise ValueError(f'unexpected {text[pos:pos + 20]!r}')
+        pos = m.end()
+        if m.group('s'):
+            out.append(('s', m.group('s')[1:-1]))
+        elif m.group('w'):
+            out.append(('w', m.group('w')))
+        elif m.group('p'):
+            out.append(('p', m.group('p')))
+    return out
+
+
+class Manifest:
+    """The cpp.library and cpp.executable rules of a build.ycxx, enough to build them without ycxx."""
+
+    def __init__(self, root):
+        self.root = root
+        self.toks = tokens((root / 'build.ycxx').read_text())
+        self.i = 0
+        self.rules = {}
+        while self.i < len(self.toks):
+            kind, name = self.take('w'), self.take('s')
+            if kind not in ('cpp.library', 'cpp.executable'):
+                raise ValueError(f'rule {kind} "{name}": only cpp.library and cpp.executable are read here')
+            self.take('p', '{')
+            fields = {}
+            while not self.at('p', '}'):
+                key = self.take('w')
+                self.take('p', '=')
+                fields[key] = self.value()
+            self.take('p', '}')
+            self.rules[name] = fields
+
+    def at(self, kind, text=None):
+        return self.i < len(self.toks) and self.toks[self.i][0] == kind and text in (None, self.toks[self.i][1])
+
+    def take(self, kind, text=None):
+        if not self.at(kind, text):
+            got = self.toks[self.i] if self.i < len(self.toks) else 'the end'
+            raise ValueError(f'expected {text or kind}, got {got}')
+        self.i += 1
+        return self.toks[self.i - 1][1]
+
+    def value(self):
+        if self.at('s'):
+            return self.take('s')
+        if self.at('p', '['):
+            self.take('p', '[')
+            items = []
+            while not self.at('p', ']'):
+                items.append(self.take('s'))
+                if not self.at('p', ']'):
+                    self.take('p', ',')
+            self.take('p', ']')
+            return items
+        if self.at('w', 'glob'):
+            self.take('w')
+            self.take('p', '(')
+            pattern, exclude = self.take('s'), []
+            if self.at('p', ','):
+                self.take('p', ',')
+                self.take('w', 'exclude')
+                self.take('p', '=')
+                exclude = self.value()
+            self.take('p', ')')
+            found = sorted(p.relative_to(self.root).as_posix() for p in self.root.glob(pattern) if p.is_file())
+            return [p for p in found if not any(fnmatch.fnmatch(p, x) for x in exclude)]
+        raise ValueError(f'unsupported value at {self.toks[self.i]}')
+
+    def closure(self, target):
+        """The target and the libraries it reaches, dependencies after their users."""
+        order, seen = [], set()
+
+        def visit(name):
+            if name in seen:
+                return
+            seen.add(name)
+            if name not in self.rules:
+                raise ValueError(f'no target {name!r}')
+            order.append(name)
+            for dep in self.rules[name].get('deps', []):
+                visit(dep)
+        visit(target)
+        return order
+
+    def units(self, target):
+        """(source, include directories) for every source the target's link takes."""
+        closure = self.closure(target)
+        out = []
+        for name in closure:
+            rule = self.rules[name]
+            # A target sees its own public includes and those of every library it reaches.
+            includes = []
+            for lib in self.closure(name):
+                includes += [i for i in self.rules[lib].get('public_include_dirs', []) if i not in includes]
+            out += [(src, includes) for src in rule.get('sources', [])]
+        return out
+
+
+def project_expectations(root):
+    return re.findall(r'^# expect-(status|output) ([\w-]+): (.*)$', (root / 'build.ycxx').read_text(), re.M)
+
+
+def check_project(name, compiler, root, target, kind, want, work, syntax_only):
+    if name == 'ycxx' and not syntax_only:
+        copy = work / f'{root.name}-{target}-ycxx'
+        shutil.copytree(root, copy, ignore=shutil.ignore_patterns('.ycxx'))
+        c = run([compiler, 'build', target], cwd=copy)
+        if c.returncode != 0:
+            return f'ycxx build {target} failed:\n{diagnostics(c)[:2000]}'
+        exe = copy / '.ycxx/out' / target
+        return outcome(run([str(exe)], cwd=copy, timeout=60), kind, want)
+    try:
+        units = Manifest(root).units(target)
+    except ValueError as e:
+        return f'build.ycxx: {e}'
+    if name == 'ycxx':
+        for src, includes in units:
+            c = run([compiler, 'cxx', '-fsyntax-only', *(f'-I{i}' for i in includes), src], cwd=root)
+            if c.returncode != 0:
+                return f'{src} did not pass -fsyntax-only:\n{diagnostics(c)[:2000]}'
+        return None
+    exe = work / f'{root.name}-{target}-{name}'
+    objects = []
+    for n, (src, includes) in enumerate(units):
+        obj = work / f'{root.name}-{target}-{name}-{n}.o'
+        c = run([compiler, '-std=c++26', '-c', *(f'-I{i}' for i in includes), src, '-o', str(obj)], cwd=root)
+        if c.returncode != 0:
+            return f'{src} did not compile:\n{diagnostics(c)[:2000]}'
+        objects.append(str(obj))
+    c = run([compiler, *objects, '-o', str(exe)])
+    if c.returncode != 0:
+        return f'did not link:\n{diagnostics(c)[:2000]}'
+    return outcome(run([str(exe)], cwd=root, timeout=60), kind, want)
+
+
+# ------------------------------------------------------------------------------------------------
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--ycxx', required=True)
+    ap.add_argument('--gcc', help='also check with this GCC (g++)')
+    ap.add_argument('--ycxx-syntax-only', action='store_true',
+                    help='check ycxx with -fsyntax-only and run nothing it built (no linker for this host yet)')
+    ap.add_argument('--policies-include', help='the YCXX Policies headers (default: see above)')
+    ap.add_argument('samples', nargs='*', help='check only these (paths relative to the samples)')
+    args = ap.parse_args()
+    ycxx = Path(args.ycxx).resolve()
+    include = Path(args.policies_include).resolve() if args.policies_include else (
+        ycxx.parent.parent / 'include' if (ycxx.parent.parent / 'include/ycxx/ownership.hpp').is_file()
+        else PACKAGE_INCLUDE)
+    print(f'policy headers: {include}', flush=True)
+    compilers = [('ycxx', str(ycxx))] + ([('gcc', args.gcc)] if args.gcc else [])
+    syntax_only = {'ycxx': args.ycxx_syntax_only, 'gcc': False}
+    wanted = {s.rstrip('/') for s in args.samples}
+
+    def selected(rel):
+        return not wanted or rel in wanted
+
+    failed = 0
+
+    def report(label, name, problem):
+        nonlocal failed
+        tag = f'{name} -fsyntax-only' if syntax_only[name] else name
+        print(f'{label} [{tag}]: {"ok" if not problem else "FAIL: " + problem}', flush=True)
+        failed += bool(problem)
+
+    with tempfile.TemporaryDirectory(prefix='ycxx-samples-') as tmp:
+        work = Path(tmp)
+        for src in sorted(SAMPLES.glob('*.cpp')):
+            if not selected(src.name):
+                continue
+            exp = program_expectation(src.read_text())
+            if not exp:
+                print(f'{src.name}: no expect- line', file=sys.stderr)
+                failed += 1
+                continue
+            for name, compiler in compilers:
+                report(src.name, name, check_program(name, compiler, src, *exp, work, syntax_only[name]))
+        for src in sorted(SAMPLES.glob('policies/*.cpp')):
+            rel = src.relative_to(SAMPLES).as_posix()
+            if not selected(rel):
+                continue
+            exp = policy_expectation(src.read_text())
+            if not exp:
+                print(f'{rel}: no expect-policy-error and expect-run lines', file=sys.stderr)
+                failed += 1
+                continue
+            for name, compiler in compilers:
+                report(rel, name, check_policy(name, compiler, src, exp, include, work, syntax_only[name]))
+        for manifest in sorted(SAMPLES.glob('*/build.ycxx')):
+            root = manifest.parent
+            if not selected(root.name):
+                continue
+            expectations = project_expectations(root)
+            if not expectations:
+                print(f'{root.name}/build.ycxx: no expect- line', file=sys.stderr)
+                failed += 1
+            for kind, target, want in expectations:
+                for name, compiler in compilers:
+                    report(f'{root.name} {target}', name,
+                           check_project(name, compiler, root, target, kind, want.strip(), work, syntax_only[name]))
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

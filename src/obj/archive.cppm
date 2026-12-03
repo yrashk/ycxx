@@ -336,6 +336,7 @@ std::expected<std::string, std::string> write(std::span<const member_input> inpu
   std::string long_names;
   std::uint32_t count = 0;
   std::uint64_t index_size = word_size;
+  std::optional<target> machine;
   for (const auto& input : inputs) {
     if (input.data.size() > max_member_size)
       return std::unexpected(std::format("{}: archive member size exceeds 10 decimal digits", input.path));
@@ -359,6 +360,9 @@ std::expected<std::string, std::string> write(std::span<const member_input> inpu
     const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(input.data.data()), input.data.size());
     auto object = elf::read_object(bytes, std::string(input.path));
     if (!object) return std::unexpected(std::move(object.error()));
+    if (object->arch != machine.value_or(object->arch))
+      return std::unexpected(std::format("{}: archive members must be ELF objects of one machine", input.path));
+    machine = object->arch;
     if (!object->comdat_groups.empty())
       return std::unexpected(std::format("{}: ELF COMDAT groups are unsupported in native archive production", input.path));
     for (auto& symbol : object->symbols) {
