@@ -474,9 +474,6 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: seed a new volume from a finished session's build volume (mount it `:ro`, `cp -a` its
     `src` and `build` into yours), then rsync your tree over it. Ninja rebuilds only what
     changed. On #1914 that took a few minutes instead of the cold build's 25.
-  - Do: the test driver calls ycxx without `--target`, and a Linux host still defaults to
-    Darwin. Until the driver passes the target, run the own run suite through a wrapper that adds
-    `--target=x86_64-pc-linux-gnu -nostdlib` (#646).
   - Learned on #639.
 - **Survey a Release build's warnings in one pass, then fix them.** The first Release build
   (#726) stopped at each `-Werror` failure, and every rebuild under load took 20-40 minutes to
@@ -899,6 +896,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     seems to vanish between IR generation and evaluation, print `node.flags` at both ends first.
 
 ## Evidence and tests
+
+- **A green local gate can skip a whole kind: read the UNSUPPORTED reasons.** Until #646,
+  `tests/features/ycxx.txt` gave `run` to arm64 hosts only, so on x86-64 Linux, where most
+  sessions work, `tools/test --fast` passed with about 1,200 run tests UNSUPPORTED. #1697's
+  refresh broke a run-time path (libycxx's `<iostream>`, `__gmin`) that only macOS/arm64 CI
+  executed, and the fix cost a CI cycle.
+  - Do: read the summary's UNSUPPORTED reasons before trusting a green gate. A count in the
+    hundreds, or a reason naming `tests/features/ycxx.txt`, means a kind of test did not run.
+  - Do: give a host a feature as soon as its suite can pass with expected failures. On #646, 26
+    host-qualified XFAIL rows, each naming its issue, made `run` hold on x86-64 Linux, and the
+    core stage went from 35 s to 63 s on four cores.
 
 - **A new target turns an OS gate into a machine gate.** On #1991, eight tests marked
   `REQUIRES: linux` were about x86-64 Linux (x87 `long double`, the host's x86-64 glibc headers).

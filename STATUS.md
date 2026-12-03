@@ -47,6 +47,24 @@ What is true of the code today. Work in progress and its owners are tracked in
   `pp::Config::resource_dir` / `target_include_dir` and manual `angle_dirs` overrides working
   (#1510). See [the embedding instructions](docs/BUILDING.md#linking-ycxx-into-a-c-application).
 
+## x86-64 Linux: the run suite (#646, 2026-12-03)
+
+- `tests/features/ycxx.txt` gives `run` to every host, so `tools/test` builds and runs the run
+  tests on x86-64 Linux too: in the local gate (`tools/test --fast`) and in CI's `linux-x86_64`
+  job. Before, they were UNSUPPORTED there, and a run-time regression showed only on arm64 macOS.
+- Core stage on x86-64 Linux with Clang 23: PASS 3940, XFAIL 448, UNSUPPORTED 9, no failure, in
+  63 s on four cores (35 s without the run tests).
+- The 26 expected failures (`@linux-x86_64` rows of `ycxx.xfail`): namespace-scope destruction
+  (#400, 11), throwing calls with an unsupported local unwind cleanup (#1932, 3), empty and
+  non-trivial-for-calls classes by value (#641, 5), x87 `long double` through an ellipsis (#645,
+  3), variadic templates and class results of variadic definitions (#196, 3), and
+  `own/runtime/ios-base-init.run.cpp`'s Mach-O asm labels (#2072).
+- `own/headers/iostream-stream-test.run.cpp` runs on Linux as well: hosted `<iostream>` programs
+  link there now.
+- CI's `linux-x86_64` job runs the feature map's probes and `check --probes` as macOS does, so a
+  `done` feature whose probe fails on x86-64 Linux fails the run; a feature that passes on one
+  target only stays `partial`.
+
 ## AArch64 Linux: the own suite (#1991, slice 4, 2026-12-03)
 
 - `tests/features/ycxx.txt` gives `run` to linux-arm64, so the language suites run for
@@ -57,8 +75,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   target's flags, reads the target's features and expected failures, runs programs through the
   emulator, has no GCC oracle, and keeps its state in `build/test-state-linux-arm64`.
 - Core stage for linux-arm64, under qemu with Clang 23: PASS 3939, XFAIL 438, UNSUPPORTED 20,
-  no failure; wider and rest pass. x86-64 Linux, whose run tests are still UNSUPPORTED (#646):
-  PASS 2741, XFAIL 374, UNSUPPORTED 1282.
+  no failure; wider and rest pass.
 - The expected failures on linux-arm64 (`@linux-arm64` rows of `ycxx.xfail`): namespace-scope
   destruction (#400, 11 run tests) and throwing calls with an unsupported local unwind cleanup
   (#1932, 3), which x86-64 Linux shares; `own/runtime/ios-base-init.run.cpp`, whose asm labels
@@ -1159,8 +1176,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   [YCXX Policies #660](https://github.com/yrashk/ycxx/issues/660)
   Execution leaving the scope of a live transaction or reaching a possible unwind is diagnosed.
   See [the protocols and examples](docs/design/policies-ownership.md).
-- `tests/features/ycxx.txt` lists `syntax` and `run darwin-arm64`: a feature can be limited to
-  hosts. CI's macOS job runs the slice before its tier, with `--no-unsupported`.
+- `tests/features/ycxx.txt` lists `syntax`, `preprocess`, `run` and `incremental`: a feature can
+  be limited to hosts, and `run` now holds on every host (#646). CI's macOS job runs the slice
+  before its tier, with `--no-unsupported`.
 - `unit.pipeline`: the line table, linkage names, and the back half from hand-built analysed
   bodies (`compile`, `tu(TU)` in an engine of its own), linked and run on arm64 macOS.
 - `unit.pipeline_incremental`: a second build executes nothing; a new revision through an
