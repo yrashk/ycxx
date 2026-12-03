@@ -992,6 +992,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Keep libycxx's namespace attributes in a header reduction.** Nine headers stopped at
+  `ratio.hpp:120` (`'class' is not supported yet`), and standalone reductions of the struct, the
+  parameter and the producer all compiled. The cause was the enclosing
+  `namespace [[__gnu__::__visibility__(...)]] __ycxx`: several native ABI fences
+  (`plain_class_template_type`, `in_attributed_namespace`) refuse anything declared under an
+  attributed namespace.
+  - Do: reduce from the preprocessed header (`-E`) and keep the attributed `namespace` blocks
+    until the reduction still fails without them. Write a reduction by hand only after that.
+  - Do: put a fence that only concerns native symbols in native output (`unit_of`, `back.cppm`),
+    not in sema, so `-fsyntax-only` and constant-only uses are not refused.
+  - Learned on #468 (`<ratio>`).
+
 - **A green local gate can skip a whole kind: read the UNSUPPORTED reasons.** Until #646,
   `tests/features/ycxx.txt` gave `run` to arm64 hosts only, so on x86-64 Linux, where most
   sessions work, `tools/test --fast` passed with about 1,200 run tests UNSUPPORTED. #1697's

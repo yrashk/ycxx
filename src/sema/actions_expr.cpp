@@ -127,8 +127,9 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
   if (types().is_void(target)) {
     if (!e.glvalue() && (!require_concrete_call_result(e.type(), e.begin) || !check_destructor_access(e.type(), e.begin)))
       return {NodeId::none, e.begin, e.end};
-    // A discarded tag prvalue still denotes a temporary object ([expr.context]/2).
-    if (is_defaulted_tag_initializer(e)) e = discarded(e);
+    // The operand is a discarded-value expression: a class prvalue denotes a temporary object,
+    // destroyed with the full-expression ([expr.static.cast]/6, [expr.context]/2).
+    if (!e.glvalue() && types().is_class(e.type())) e = discarded(e);
     return convert_node(discard_gcc_reinterpretation(e), ast::ConversionKind::to_void, target);  // /6
   }
   if (types().is_reference(to)) {
