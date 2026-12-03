@@ -5,8 +5,8 @@ larger than a page, an explicit `--dynamic-linker` link, the GOT relaxed to dire
 executables, a library's imports defined by the executable's archives, and exceptions through a
 ycxx shared object. With a GCC for the target, its shared objects and executables take ycxx's
 place on either side, and its objects bring what ycxx's front end does not write: weak and
-hidden references, destructors registered with __cxa_atexit, STB_GNU_UNIQUE, protected data and
-a GOT relocation with an addend. Programs run natively on an arm64 Linux host or under an
+hidden references, destructors registered with __cxa_atexit, STB_GNU_UNIQUE, protected data,
+a GOT relocation with an addend and symbol versions. Programs run natively on an arm64 Linux host or under an
 emulator with the target's root.
 
     aarch64_linux_shared.py YCXX SOURCES READELF [--emulator EXE] [--peer CXX] [--sysroot DIR]
@@ -248,6 +248,11 @@ def main():
         # A shared object from GCC's position-independent object, as from ycxx's own.
         run([*peer, '-fPIC', '-O2', '-c', 'provider.cpp', '-o', 'provider-gcc.o'], scope, env)
         run([*ycxx, '-shared', '-nostdlib', 'provider-gcc.o', '-o', 'peer/libmixed.so'], scope, env)
+        # The explicit dynamic link reads no symbol versions, so it refuses a library that has them.
+        run([*peer, '-fPIC', '-shared', '-nostdlib', '-Wl,--version-script,hidden.map', '-Wl,-soname,libexplicit.so',
+             'hidden.cpp', '-o', 'peer/libexplicit.so'], scope, env)
+        reject([*ycxx, '-nostdlib', f'--dynamic-linker={LOADER}', 'native.cpp', 'peer/libexplicit.so'],
+               'versioned ELF shared object symbols are unsupported')
         if not dynamic_runs:
             return
         print(f'Checking shared objects with {options.peer}', flush=True)
@@ -284,6 +289,28 @@ def main():
         run([*peer, '-fno-pie', '-c', 'protected_user.cpp', '-o', 'protected_user.o'], scope, env)
         reject([*ycxx, *sysroot, 'protected_user.o', 'peer/libprotected.so'],
                "copy relocation against non-copyable protected symbol 'protected_value'")
+
+        # Symbol versions. A library that needs glibc's versions and defines none has DT_VERSYM and
+        # DT_VERNEED but no DT_VERDEF.
+        run([*peer, '-fPIC', '-shared', '-Wl,-soname,libneeds.so', 'needs.cpp', '-o', 'peer/libneeds.so'], scope, env)
+        details = readelf('-d', 'peer/libneeds.so')
+        assert '(VERSYM)' in details and '(VERNEED)' in details and '(VERDEF)' not in details, details
+        run([*ycxx, *sysroot, 'needs_main.cpp', 'peer/libneeds.so', '-o', 'needs'], scope, env)
+        execute('needs', 42, output=b'needs\n')
+        # A library that defines versions: `get` binds to the default VERS_2, not the hidden VERS_1,
+        # with either hash table, and the executable needs VERS_2. A name with only a hidden version
+        # is not there to link to.
+        for style in ('gnu', 'sysv'):
+            run([*peer, '-fPIC', '-shared', f'-Wl,--hash-style={style}', '-Wl,--version-script,versioned.map',
+                 '-Wl,-soname,libversioned.so', 'versioned.cpp', '-o', 'peer/libversioned.so'], scope, env)
+            assert '(VERDEF)' in readelf('-d', 'peer/libversioned.so')
+            run([*ycxx, *sysroot, 'versioned_main.cpp', 'peer/libversioned.so', '-o', f'versioned-{style}'], scope, env)
+            execute(f'versioned-{style}', 0, output=b'v2\n')
+            needed = readelf('-V', f'versioned-{style}')
+            assert 'libversioned.so' in needed and 'VERS_2' in needed and 'VERS_1' not in needed, needed
+        run([*peer, '-fPIC', '-shared', '-Wl,--version-script,hidden.map', '-Wl,-soname,libhidden.so', 'hidden.cpp',
+             '-o', 'peer/libhidden.so'], scope, env)
+        reject([*ycxx, *sysroot, 'versioned_main.cpp', 'peer/libhidden.so'], "undefined symbol 'get'")
 
         # Weak references in a shared object: a hidden name nothing defines is null, in code and in
         # data, with no dynamic symbol; a default-visible one is the loader's to bind.

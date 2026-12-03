@@ -67,6 +67,34 @@ image fixture() {
   return out;
 }
 
+// The fixture with its dynamic table moved past the end to make room for `extra` tags, a DT_VERSYM
+// table at `versym` (one entry per symbol) and one version definition at `verdef`, index 2, named
+// "data" from the string table.
+constexpr std::size_t moved_dynamic = 512, versym = 680, verdef = 696;
+image versioned(image out, std::span<const std::pair<std::uint64_t, std::uint64_t>> extra,
+                std::array<std::uint16_t, 4> versions) {
+  out.resize(768);
+  put(out, ph_load + 32, 8, out.size());
+  put(out, ph_load + 40, 8, out.size());
+  std::copy_n(out.begin() + dynamic, 96, out.begin() + moved_dynamic);
+  for (std::size_t i = 0; i < extra.size(); ++i) {
+    put(out, moved_dynamic + 96 + 16 * i, 8, extra[i].first);
+    put(out, moved_dynamic + 96 + 16 * i + 8, 8, extra[i].second);
+  }
+  const auto size = 96 + 16 * (extra.size() + 1);
+  put(out, ph_dynamic + 8, 8, moved_dynamic);
+  put(out, ph_dynamic + 16, 8, base + moved_dynamic);
+  put(out, ph_dynamic + 32, 8, size);
+  put(out, ph_dynamic + 40, 8, size);
+  for (std::size_t i = 0; i < versions.size(); ++i) put(out, versym + 2 * i, 2, versions[i]);
+  put(out, verdef, 2, 1);        // vd_version
+  put(out, verdef + 4, 2, 2);    // vd_ndx
+  put(out, verdef + 6, 2, 1);    // vd_cnt
+  put(out, verdef + 12, 4, 20);  // vd_aux
+  put(out, verdef + 20, 4, 23);  // vda_name: "data"
+  return out;
+}
+
 void rejects(image out, std::size_t offset, std::size_t width, std::uint64_t value, std::string_view reason) {
   put(out, offset, width, value);
   const auto result = elf::read_shared_object(out, "leaf.so");
@@ -102,6 +130,31 @@ int main() {
     const auto changed = elf::read_shared_object(input, "leaf.so");
     check(changed && changed->contents != result->contents, "fingerprint includes bytes outside the metadata");
   }
+
+  // Symbol versions, in a hosted read only (#1991).
+  using tag = std::pair<std::uint64_t, std::uint64_t>;
+  constexpr std::uint64_t dt_versym = 0x6ffffff0, dt_verdef = 0x6ffffffc, dt_verdefnum = 0x6ffffffd;
+  constexpr std::array needs_only{tag{dt_versym, base + versym}};
+  constexpr std::array defines{tag{dt_versym, base + versym}, tag{dt_verdef, base + verdef}, tag{dt_verdefnum, 1}};
+  // An object that needs versions from others and defines none: base and global indices.
+  const auto needs = versioned(fixture(), needs_only, {0, 1, 1, 0});
+  const auto needing = elf::read_shared_object(needs, "leaf.so", true);
+  check(needing && needing->exports.size() == 2 && needing->exports[0].version.empty() &&
+        needing->exports[1].version.empty(), needing ? "DT_VERSYM without DT_VERDEF" : needing.error());
+  const auto leaf = elf::read_shared_object(needs, "leaf.so");
+  check(!leaf && leaf.error().contains("versioned ELF shared object symbols are unsupported"),
+        "a leaf read refuses symbol versions");
+  // ... but a definition at an index no DT_VERDEF names is an error.
+  const auto unnamed = elf::read_shared_object(versioned(fixture(), needs_only, {0, 2, 1, 0}), "leaf.so", true);
+  check(!unnamed && unnamed.error().contains("undefined version index"), "a version index without a definition");
+  const auto unpaired = elf::read_shared_object(versioned(fixture(), std::span(defines).first(2), {0, 2, 1, 0}),
+                                                "leaf.so", true);
+  check(!unpaired && unpaired.error().contains("DT_VERDEF and DT_VERDEFNUM come together"),
+        "DT_VERDEF without DT_VERDEFNUM");
+  // A default version names the export; a hidden one leaves the definition out.
+  const auto defined = elf::read_shared_object(versioned(fixture(), defines, {0, 2, 0x8002, 0}), "leaf.so", true);
+  check(defined && defined->exports.size() == 1 && defined->exports[0].name == "function" &&
+        defined->exports[0].version == "data", defined ? "a default and a hidden version" : defined.error());
 
   rejects(input, 16, 2, 2, "expected a little-endian x86-64 or AArch64 ELF shared object");
   rejects(input, 32, 8, std::numeric_limits<std::uint64_t>::max(), "program header table");

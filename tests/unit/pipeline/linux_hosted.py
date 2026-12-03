@@ -3,9 +3,9 @@
 Without `-nostdlib`, the driver links glibc's CRT objects, libc, libm, libgcc's static unwinder
 and libycxx's runtime around the operands, and the program starts and exits through glibc. The
 checks cover C library calls with redirected (buffered) output, process arguments, the exit
-status, constructors and `atexit`, versioned imports, copy-relocated data, libycxx's runtime
-(`std::string`), a thrown exception through libgcc's unwinder, `thread_local`, archives and
-`-nostdlib++`.
+status, constructors and `atexit`, versioned imports, GCC libraries that need or define symbol
+versions, copy-relocated data, libycxx's runtime (`std::string`), a thrown exception through
+libgcc's unwinder, `thread_local`, archives and `-nostdlib++`.
 """
 
 import os
@@ -75,6 +75,32 @@ int main(int argc, char** argv) {
         run(ycxx, 'cxx', 'needs.cpp', 'libneeds.so', '-o', 'needs')
         env['LD_LIBRARY_PATH'] = str(scope.resolve())
         assert run('./needs', status=42) == 'needs\n'
+
+        # A library that defines versions: `get` binds to the default VERS_2 (`@@`), not to the
+        # hidden VERS_1 (`@`), with either hash table, and the executable needs VERS_2. A name
+        # with only a hidden version is not there to link to.
+        source('versioned.c', '#include <stdio.h>\n'
+               'int old_get(void) { return 1; }\n'
+               'int new_get(void) { puts("v2"); return 42; }\n'
+               '__asm__(".symver old_get, get@VERS_1");\n'
+               '__asm__(".symver new_get, get@@VERS_2");\n'
+               'int data_v = 7;\n')
+        source('versioned.map', 'VERS_1 { global: get; local: *; };\nVERS_2 { global: get; data_v; } VERS_1;\n')
+        source('versioned.cpp', 'extern "C" int get();\nextern "C" int data_v;\n'
+               'int main() { return get() + data_v - 49; }\n')
+        for style in ('gnu', 'sysv'):
+            run(cc, '-fPIC', '-shared', f'-Wl,--hash-style={style}', '-Wl,--version-script,versioned.map',
+                '-Wl,-soname,libversioned.so', 'versioned.c', '-o', 'libversioned.so')
+            assert '(VERDEF)' in run(readelf, '-dW', 'libversioned.so')
+            run(ycxx, 'cxx', 'versioned.cpp', 'libversioned.so', '-o', f'versioned-{style}')
+            assert run(f'./versioned-{style}') == 'v2\n'
+            needed = run(readelf, '-VW', f'versioned-{style}')
+            assert 'libversioned.so' in needed and 'VERS_2' in needed and 'VERS_1' not in needed, needed
+        source('hidden.c', 'int old_get(void) { return 1; }\n__asm__(".symver old_get, get@VERS_1");\n')
+        source('hidden.map', 'VERS_1 { global: get; local: *; };\n')
+        run(cc, '-fPIC', '-shared', '-Wl,--version-script,hidden.map', '-Wl,-soname,libhidden.so', 'hidden.c',
+            '-o', 'libhidden.so')
+        run(ycxx, 'cxx', 'versioned.cpp', 'libhidden.so', '-o', 'hidden', status=1, error="undefined symbol 'get'")
         del env['LD_LIBRARY_PATH']
 
         # GCC's PIE code reaches external data PC-relatively, so the executable holds a copy of
