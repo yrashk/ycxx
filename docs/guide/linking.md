@@ -167,10 +167,12 @@ be deduced from `auto` or `decltype(auto)`.
 [#643](https://github.com/yrashk/ycxx/issues/643)
 
 x87 `long double` does the same with x87 instructions, and its fixed-prototype arguments and
-results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet:
+results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). So do classes
+holding one by value, such as `std::chrono::duration<long double>`
+([#1910](https://github.com/yrashk/ycxx/issues/1910)). Not yet:
 
-- a `long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
-- a class holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910))
+- a `long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)),
+  or a class through an ellipsis ([#196](https://github.com/yrashk/ycxx/issues/196))
 
 See also:
 
