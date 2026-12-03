@@ -62,3 +62,23 @@ template <class T> struct Early {
   static constexpr unsigned long size = sizeof(V);
 };
 static_assert(Early<int>::size == 4);
+
+// A local class in a member function, a member class's member class with declarators, a member
+// class named through a dependent base, and a class template whose own head is aligned too.
+template <class T> struct Host {
+  constexpr int f() const {
+    struct alignas(T) L { char c; };
+    return alignof(L) * 100 + sizeof(L);
+  }
+  struct M {
+    struct alignas(T) N { char c; } n;
+    char tail;
+  };
+};
+static_assert(Host<int>().f() == 404 && Host<double>().f() == 808);
+static_assert(sizeof(Host<int>::M) == 8 && alignof(Host<int>::M::N) == 4 && sizeof(Host<char>::M) == 2);
+template <class T> struct Base { struct alignas(T) U { char c; }; };
+template <class T> struct Derived : Base<T> { typename Base<T>::U u; char t; };
+static_assert(sizeof(Derived<long>) == 16);
+template <class T> struct alignas(T) Both { struct alignas(T) In { char c; }; In in; char d; };
+static_assert(sizeof(Both<int>) == 8 && alignof(Both<short>::In) == 2);
