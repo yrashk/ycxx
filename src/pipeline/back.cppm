@@ -2937,11 +2937,6 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
                       "native output for the constructors, destructors and virtual functions of a class with virtual bases is not supported yet"});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
-  if (elf && tu.namespace_destruction) {
-    errors.push_back({tu.namespace_destruction, std::format("namespace-scope destruction is not supported on {}",
-                                                            target_is_linux ? "x86-64 Linux" : "AArch64 Linux")});
-    co_return co_await locate_errors(cx, id, std::move(out));
-  }
   for (const FunctionDef& f : tu.functions)
     if (f.unsupported_class_parameter_abi)
       errors.push_back({ast::Loc{f.item, f.body_offset},
