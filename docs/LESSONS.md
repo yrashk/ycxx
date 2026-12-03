@@ -834,6 +834,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A property every definition has needs one decision, not an opt-in per kind.** Vague
+  linkage was granted case by case over a dozen slices (scalar members, in-class functions,
+  destructors, constructors, class-template members), each with its own gate. Every kind left
+  out, such as closures, statics, function templates, variable templates or class-type
+  constants, stayed a strong symbol. So two units that included `<string>` could not link
+  (#1928, #2051).
+  - Do: decide such a property once per unit from the definition's origin (`front`'s
+    `vague_linkage`), and let collection sites only record that origin (`FunctionDef::vague`).
+  - Do: when more output takes a form that some consumer used to reject (here COMDAT groups,
+    which archive production and archive links refused), grep for that rejection and run those
+    consumers' tests (`ctest -L daemon`, `-L project`) before pushing. The local gate had
+    stopped at its unit stage, and CI found both refusals on #2089.
+  - Learned on #1928 and #2051.
+
 - **An error in a header that nothing instantiates comes from the pattern's own analysis.**
   `<vector>` alone failed at `if constexpr (__y_bitwise())` with "the called function's body
   cannot be evaluated yet". The `consteval` and `if !consteval` on that line were not the cause:
@@ -1003,6 +1017,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     nearest existing target: on #1991 only two of 21 failures were the new back end's own.
   - Do: measure the new target from any host first: `tools/test --target TRIPLE --sysroot DIR
     --emulator 'qemu-aarch64 -L DIR'` ran the whole core stage in a minute on four cores.
+- **Read `DT_NEEDED` before you conclude a library made no difference.** #2084's reproducer
+  linked with `-lc` and still hit glibc 2.39's `_dl_fini` assertion, so the issue blamed the
+  loader for every libc-free program. Ubuntu's GCC links `--as-needed` by default, and `-lc` never
+  reached the program. With `-Wl,--no-as-needed -lc` the program ran correctly. That pointed at
+  the cause: with no object depending on libc, the loader left itself out of the object list
+  (`r_debug`), which made a cure possible without skipping any checks.
+  - Do: `readelf -d` every probe binary whose link flags are part of the experiment.
+  - Do: to compare loader state black-box, break at the loader's finalizer in `gdb`
+    (`break *$rdx` at the program's entry) and walk `r_debug` from `DT_DEBUG`.
 - **Run the real program that a constant-evaluation issue blocks, not only its reduction.** The
   playground calculator's compile-time run (#1990) stopped at #1870 first. Once that was fixed,
   it stopped again at a trivial copy of a result whose `int values[N]` member was never

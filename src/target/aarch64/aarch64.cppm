@@ -544,11 +544,21 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
     const bool weak = f.weak && (*s)->bind != obj::binding::local;
     symbol_of[ir::raw(f.entity)] = o.add_symbol({(*s)->name, (*s)->bind, *text, 0, weak});
   }
+  // On ELF, a weak definition is the only member of a COMDAT group keyed by its name, as GCC and
+  // Clang emit one with vague linkage (Itanium C++ ABI §5.2).
+  std::map<std::uint32_t, std::uint32_t> grouped;  // entity → its own section
   for (const DataDef& d : data) {
     auto s = name_of(d.entity);
     if (!s) return std::unexpected(s.error());
     const bool weak = d.weak && (*s)->bind != obj::binding::local;
-    symbol_of[ir::raw(d.entity)] = o.add_symbol({(*s)->name, (*s)->bind, sections[d.kind], 0, weak});
+    std::uint32_t section = sections[d.kind];
+    if (elf && weak) {
+      const obj::section& kind = o.sections[section];
+      section = o.add_section(obj::section{kind.segment, kind.name, kind.flags, 0, {}, 0, {}});
+      grouped.emplace(ir::raw(d.entity), section);
+      o.comdat_groups.push_back({(*s)->name, {section}});
+    }
+    symbol_of[ir::raw(d.entity)] = o.add_symbol({(*s)->name, (*s)->bind, section, 0, weak});
   }
   const auto frame_base = frames && !elf ? o.define("ltmp_eh_frame", obj::binding::local, *frames) : 0;
   std::optional<std::uint32_t> personality;
@@ -580,7 +590,8 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
   };
 
   for (const DataDef& d : data) {
-    obj::section& sec = o.sections[sections[d.kind]];
+    const auto own = grouped.find(ir::raw(d.entity));
+    obj::section& sec = o.sections[own != grouped.end() ? own->second : sections[d.kind]];
     std::uint8_t log2 = 0;
     while ((1u << log2) < d.align) ++log2;
     sec.align(log2);
