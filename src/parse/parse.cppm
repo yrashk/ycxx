@@ -9102,6 +9102,8 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
       rec.copy_deleted = rec.copy_deleted || del;
       nontrivial = nontrivial || n;
     }
+    // [class.copy.ctor]/10: a variant member's nontrivial copy constructor deletes the union's (#2146).
+    if (rec.union_ && nontrivial) rec.copy_deleted = true;
     if (!rec.copy_deleted && nontrivial && !rec.layout_requires_virtual_support) rec.copy_ctor = synthesize(true);
   } else if (implicit_copy && rec.defaulted_copy == sema::CopyState::nontrivial && !rec.layout_requires_virtual_support) {
     rec.copy_ctor = synthesize(true);
@@ -9129,6 +9131,8 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     rec.move_nontrivial = rec.polymorphic || std::ranges::any_of(subobjects, [&](QualType t) {
       return !types.is_reference(t) && classes_.move_nontrivial(t);
     });
+    // [class.copy.ctor]/10: and a variant member's nontrivial move deletes the union's (#2146).
+    if (rec.union_ && rec.move_nontrivial) rec.move_usable = rec.move_nontrivial = false;
   }
   // A subobject's constructor template selected for the move makes it usable and nontrivial
   // (`class_trivial_copyability`); ycxx does not define it yet (#244, #2079).
@@ -9347,6 +9351,8 @@ void Program::declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& re
     const auto* copy = sub->implicit_copy_assignment();
     const bool sole = copy && std::ranges::count(sub->members, name, &sema::MemberDeclRec::name) == 1;
     trivial &= sole && copy->copy_assignment == CopyAssignment::trivial && !sema::Types::is_const(t);
+    // [class.copy.assign]/7: a variant member's nontrivial assignment deletes the union's (#2146).
+    if (rec.union_ && !base && !(sole && copy->copy_assignment == CopyAssignment::trivial)) deleted = true;
     // Preserve a proved deleted base copy. Other nontrivial base operations are deferred.
     if (base && sole) {
       const_member |= copy->copy_assignment == CopyAssignment::const_member;

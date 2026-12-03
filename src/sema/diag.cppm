@@ -299,6 +299,7 @@ enum class Diag : std::uint32_t {
   protected_member [[=message{Severity::error, "'{0:n}' is a protected member of '{1:t}'"}]],
   member_of_non_class [[=message{Severity::error, "member reference base type '{0:t}' is not a class"}]],
   arrow_of_non_pointer [[=message{Severity::error, "'->' needs a pointer to a class; '{0:t}' is not one"}]],
+  arrow_never_pointer [[=message{Severity::error, "'operator->' of '{0:t}' leads back to '{1:t}' and never yields a pointer"}]],
   redeclared_member [[=message{Severity::error, "redeclaration of member '{0:n}'"}]],
   too_many_initializers [[=message{Severity::error, "too many initializers for '{0:t}'"}]],
   narrowing [[=message{Severity::error, "narrowing conversion from '{0:t}' to '{1:t}' in a braced initializer"}]],

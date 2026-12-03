@@ -2708,6 +2708,10 @@ public:
   // [class.dtor]: use the class selected by the receiver and its destructor name.
   Ex explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at);
 
+  // [over.ref]: the operand of the built-in `->` that `object->` goes through, after calling
+  // `operator->` for as long as the object has class type. `object` unchanged otherwise.
+  Ex arrow_object(Ex object, u32 op_at);
+
   // [expr.ref]: `object.name`, or `object->name` with `arrow`.
   // Whether `object.name` names a member function template ([temp.names]/3): the object's class
   // has one of that name.
