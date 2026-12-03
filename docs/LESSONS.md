@@ -7,6 +7,27 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Orchestration and sessions
 
+- **A workflow that never starts is a red build nobody sees.** From 2026-12-03T00:56Z every
+  `pull_request_target` run of `trust.yml` ended in `startup_failure`: GitHub's new default
+  Actions policy for public repositories blocks that trigger. A startup failure has no jobs and
+  no log, and is not a check run, so PRs looked green and 53 runs and 22 merges went by without
+  `trust/origin`. Only the run's page in the web UI named the policy.
+  - Do: when reading a PR's checks, also look for workflow runs that ended in `startup_failure`
+    (`gh api repos/{owner}/{repo}/actions/runs?status=startup_failure`), and open one in the UI.
+  - Do: `trust.yml` needs the repository Actions policy `pull_request_target_trust`: active,
+    workflow path `.github/workflows/trust.yml`, events `pull_request_target`, `issues`,
+    `issue_comment`, `pull_request_review`, `pull_request_review_comment`. libycxx has the same.
+  - Learned on #2083.
+
+- **Several sessions merging into one `main` make each other's CI stale.** When three sessions
+  merged in turn, each merge left the others' green runs out of date (AGENTS.md: CI must have run
+  after the last merge to `main`). #2061 and #2068 each spent two or three 25-minute CI rounds
+  chasing `main`.
+  - Do: have one coordinator hand out a merge slot, one PR at a time. Merge on `tools/test --fast`
+    run on the PR merged with the current `main` when that saves a CI round, and say so on the
+    PR.
+  - Learned on #2061 and #2068.
+
 - **Don't commit a generated file that every feature PR regenerates.** Under the first §6.9, each
   feature PR committed the feature map's `probes.tsv` and rendered table. With five slices
   running, every merge to `main` made the other open PRs conflict in both files, and #358, #352,
