@@ -967,14 +967,14 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
 // [over.best.ics]/6, [over.match.copy]/1.1: whether a converting constructor of class `to`
 // copy-initializes it from `a`, where `constructor_ics` cannot tell without deduction: a class
 // template specialization, or a class with constructor templates (`view<C>(const C*)` for a
-// string literal). Initializing it without error, its diagnostics and demands discarded, decides.
+// string literal). A trial copy-initialization by the constructors decides
+// (`trial_initialization`); a failure it cannot classify leaves the candidate not viable (#2129).
+// The demands the trial made are discarded: the call it stands for is not made.
 auto Sema::converting_constructor_ics(const Ex& a, QualType to) -> Ics {
   if (dependent(a) || types().is_dependent(to)) return {};
-  const auto before = diag_count();
   const auto demanded = demands.size();
-  const Ex r = construct(to, {a}, a.begin, a.end, Construction::copy);
-  const bool viable = r.ok() && !has_error_since(before);
-  truncate_diags(before);
+  const bool viable =
+      trial_initialization([&] { return construct(to, {a}, a.begin, a.end, Construction::copy); }) == PointerConversion::yes;
   demands.erase(demands.begin() + static_cast<std::ptrdiff_t>(demanded), demands.end());
   return viable ? Ics{true, Ics::user_defined, 0} : Ics{};
 }
@@ -1015,7 +1015,9 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
     }
     bool const_ref = object_cv(t) == Cv::const_;
     if (!r.rvalue_ref && !const_ref) return {};
-    if (r.rvalue_ref && a.cat() == ValueCategory::lvalue) return {};
+    // [dcl.init.ref]/5.4.4: an rvalue reference binds to no lvalue of a reference-related type.
+    // Of another type, the lvalue converts to a temporary first (/5.4.1, /5.4.2).
+    if (r.rvalue_ref && a.cat() == ValueCategory::lvalue && reference_related(t, a.type())) return {};
     Ics v = ics(a, Types::unqualified(t), constructor_conversion);  // to a temporary
     if (!v.viable) return v;
     return binding(v, r.rvalue_ref, true, cv_bits(Types::cv(t)));
@@ -1031,6 +1033,8 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
     }
     if (constructor_conversion && !types().is_class(a.type())) {
       if (const auto by_constructor = constructor_ics(std::span(&a, 1), to, Construction::copy)) return *by_constructor;
+      // The converting constructors of a class template specialization, or constructor templates:
+      // copy-initialization as a trial selects among them ([over.match.copy]/1.1, #2129).
       return converting_constructor_ics(a, to);
     }
     // A user-defined conversion through a converting constructor of the target from another
@@ -1753,6 +1757,14 @@ auto Sema::operand_throwing(Ex operand, bool result_destroyed) -> Throwing {
       const auto receiver = expression_info(node.get<ast::ExplicitDestroy>().object.id).type;
       return destructor_throwing(types().pointee(receiver), node.offset());
     }
+    if (node.is<ast::VirtualMemberCall>()) {
+      // An explicit virtual destructor call: the static type's destructor's specification, which
+      // every overrider's matches or strengthens ([except.spec]/8).
+      const auto call = node.get<ast::VirtualMemberCall>();
+      const EntityId function = ins().seqs.at(call.selection, 0).function;
+      if (function != EntityId::none && w_->entities.rec(function).kind == EntityKind::destructor)
+        return destructor_throwing(types().pointee(expression_info(call.object.id).type), node.offset());
+    }
     if (node.is<ast::AssignmentCall>()) return function_throwing(node.get<ast::AssignmentCall>().function);
     if (node.is<ast::CtorCall>()) return function_throwing(node.get<ast::CtorCall>().ctor);
     // [except.spec], [expr.new]: array allocation calls the usual global operator new[], which
@@ -1849,8 +1861,9 @@ auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend) -> Ex {
     else diag(at_, Diag::bind_to_rvalue, t);
     return fail;
   }
-  // [dcl.init.ref]/5.4.4: an rvalue reference does not bind to an lvalue.
-  if (rr.rvalue_ref && e.cat() == ValueCategory::lvalue) {
+  // [dcl.init.ref]/5.4.4: an rvalue reference does not bind to an lvalue of a reference-related
+  // type. Of another type, the lvalue converts to a temporary first (/5.4.1, /5.4.2).
+  if (rr.rvalue_ref && e.cat() == ValueCategory::lvalue && reference_related(t, e.type())) {
     diag(at_, Diag::bind_to_lvalue, t);
     return fail;
   }
@@ -3182,10 +3195,8 @@ auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
         // class template specialization or one with constructor templates: one that initializes
         // the object without error is used, else the conversion function.
         if (!constructor) {
-          const auto before = diag_count();
-          Ex by_constructor = construct(target, {e}, e.begin, e.end, Construction::copy);
-          if (by_constructor.ok() && !has_error_since(before)) return by_constructor;
-          truncate_diags(before);
+          if (converting_constructor_ics(e, target).viable)
+            return construct(target, {e}, e.begin, e.end, Construction::copy);
           return call_conversion(e, *choice, to, at_);
         }
       }

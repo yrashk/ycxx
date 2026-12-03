@@ -2182,6 +2182,14 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   materialized temporary (`Materialize`), extended for a local reference ([class.temporary]/6).
   In the IR a reference is the pointer to its object (`TypeFacts` maps reference types to
   pointers); a reference local or parameter is that pointer, not an object. Itanium `R`/`O`.
+  An rvalue reference rejects an lvalue only of a reference-related type ([dcl.init.ref]/5.4.4).
+  An lvalue of another type converts to a temporary that it binds to (/5.4.1, /5.4.2), in
+  initialization and in implicit conversion sequences alike (#2129).
+- **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
+  `constructor_ics` ranks the converting constructors of an ordinary class without constructor
+  templates. For a class template specialization, or a class with constructor templates, a
+  non-class argument's conversion is a trial copy-initialization (`trial_initialization`). It is
+  viable when that succeeds, as `std::string` from a string literal (#2129).
 - **Overloading** ([over.match]): namespace-scope and member function overloads, and
   constructors; implicit conversion sequences ranked as exact match (with qualification and
   reference-binding tie-breaks), promotion, conversion; ambiguity and deleted functions
@@ -2410,6 +2418,16 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   with the enclosing arguments bound when the member must be complete ([temp.inst]/3).
 - Unqualified lookup inside the nested class searches the enclosing classes and their nondependent
   bases before the enclosing template parameter scope ([temp.local]/7).
+- A member class, at any depth, can default or delete its special members on their first
+  declaration ([dcl.fct.def.default]); each specialization's member class classifies them when it
+  is instantiated. `classes_in_namespace` (src/parse/item_analysis_members.cpp) admits any class
+  whose enclosing classes are in a namespace, templated or not. This was `<vector>`'s first error
+  (`struct __with_alloc { explicit __with_alloc() = default; };`).
+- A member class can name itself in its base-clause (`struct I : B<I> {};`, [basic.scope.pdecl]/7):
+  `AtItem::defining_member_class` makes the specialization's member visible to the base's
+  substitution.
+- A defaulted assignment operator's conditional `noexcept` in a class template is replayed for each
+  specialization, as other members' are (#2098).
 - Out-of-class definitions remain in [#1187](https://github.com/yrashk/ycxx/issues/1187), member
   class templates in [#340](https://github.com/yrashk/ycxx/issues/340), and virtual members in
   [#1153](https://github.com/yrashk/ycxx/issues/1153).
@@ -2539,6 +2557,19 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   still ends the lifetime. The native peer test controls the lifetime of each variant member.
 - A dependent class name works in instantiated free functions and class template members.
   Unary `noexcept` accounts for the effective exception specification of the selected destructor.
+- A virtual destructor is called through the complete-object entry of the static class's
+  table, so the dynamic type's final overrider runs (#765, [class.dtor]/16). Constant
+  evaluation of such a call reports it as unsupported (#322). It does not end the object's
+  lifetime in the IR.
+- Pseudo-destructor calls on scalar objects work (#765, [expr.prim.id.dtor]). The type-name
+  may be a typedef-name, an alias or a template parameter, and it must denote the object's
+  type. The call ends the object's lifetime and does nothing else. In constant evaluation,
+  reading the object afterwards is an error, so `std::destroy_at` and `std::destroy` work
+  there as at run time. Ending a complete object again in constant evaluation is also an
+  error ([basic.life]/9). That covers the implicit destruction at the end of its scope after
+  an explicit destructor or pseudo-destructor call. `std::construct_at` cannot yet rebuild
+  the object there: the interpreter does not evaluate `obj.reuse` (#321). A qualified form
+  (`p->T::~T()`, `p->N::T::~T()`) and `~decltype(...)` are still rejected (#2121).
 
 ## Classes, δ step 4b: namespaces (#86, 2026-11-18)
 
@@ -4342,6 +4373,14 @@ list. The declaration introduces no name into lookup.
 A type inherited from a nondependent base takes precedence over the template parameter
 ([temp.local]).
 [#689](https://github.com/yrashk/ycxx/issues/689)
+
+A class-key followed by a simple-template-id names that specialization of a class template or
+template template parameter ([dcl.type.elab]/1). This works in a friend declaration
+(`friend struct hash<vector>;`, `<vector>`'s `vector_bool.hpp:256`) and in any other
+declaration (`struct Box<int>* p;`). `Parser::decl_specifiers` reads it, and the class-key must
+agree with the template's (/4). The item splitter's declared names
+(`src/items/items.cppm`) take `struct X<args>` as a specialization's head only before `;`,
+`:`, `{` or `final`; otherwise its declarators follow (#2096).
 
 ## Class scope before the template parameter scope (#800)
 

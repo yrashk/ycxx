@@ -70,6 +70,14 @@ members declared later in the class.
 
 [#219](https://github.com/yrashk/ycxx/issues/219)
 
+### Conversions to a reference parameter
+
+An argument of another type converts to a temporary that a `const T&` or `T&&` parameter binds
+to, also when the argument is an lvalue. With both overloads, `T&&` wins, so
+`std::vector<std::string>::push_back("hello")` moves the new string in. The converting
+constructors of class template specializations, and constructor templates, take part in
+overload resolution. [#2129](https://github.com/yrashk/ycxx/issues/2129)
+
 ### Subscript and call operators
 
 A class's `operator[]` takes a C++23 subscript list (`m[i, j]`, `m[]`, `m[args...]`). Static

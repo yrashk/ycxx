@@ -1027,6 +1027,26 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
+  alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
+  declared, the call reported "no matching function". A single candidate goes straight to
+  initialization. An overload set first ranks implicit conversion sequences, and `constructor_ics`
+  answered "unmodelled" for every class template specialization. That made both candidates
+  silently not viable.
+  - Do: when an overloaded call fails, try each candidate alone and then a non-template class of
+    the same shape. A difference points at the ranking (`Sema::ics`), not the conversion.
+  - Learned on #2129.
+
+- **A constant test that ends an object's lifetime needs an object nothing ends again.** On #765,
+  the first `std::destroy_at` constant tests destroyed a local `int`. GCC 16.2 and Clang 23 both
+  rejected them ("destroying 'i' outside its lifetime"), because the scope's implicit destruction
+  ends the object a second time ([basic.life]/9), even for a scalar. ycxx accepted them. Rebuilding
+  the object with `std::construct_at`, or using `new` and `delete`, ran into separate gaps in ycxx
+  and in Clang.
+  - Do: in a constant test, destroy a subobject of an object with a trivial destructor (a member
+    or an array element), and run the oracles before writing the ycxx side.
+  - Learned on #765.
+
 - **A run test checks only the order the draft guarantees.** #368's
   `own/dynamic-init/inline-variables.run.cpp` expected inline variables to initialize in declaration
   order with the unit's other variables. GCC and ycxx do that, so the test passed locally. CI's
