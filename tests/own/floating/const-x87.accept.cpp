@@ -1,5 +1,5 @@
-// REQUIRES: linux
-// PARITY: by design: x86-64 Linux's long double is x87 extended (#645); Apple arm64's is binary64, which lit-long-double covers.
+// REQUIRES: linux-x86_64
+// PARITY: by design: x86-64 Linux's long double is x87 extended (#645); AArch64 Linux's is binary128 (binary128-*); Apple arm64's is binary64, which lit-long-double covers.
 // [expr.const], [conv.double], [conv.fpint], [expr.rel]: constant evaluation compares, converts
 // and computes with x87 values, rounding to nearest, ties to even, as the hardware does.
 static_assert(1.0L == 1 && 0.5L < 1 && -0.0L == 0.0L && 2 >= 1.5L);
