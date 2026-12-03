@@ -3848,7 +3848,9 @@ global, and a rejected rvalue.
 template substitution. The evaluated subset covers initialized unsigned scalars, binary32 and binary64
 scalars (#1824), and gap-free flat records described by the target's size, byte order and
 member offsets. A record member may be an array of unsigned scalars, read and written element by
-element (#1875). The corresponding nonvolatile `int` and `unsigned int` scalar forms preserve the
+element (#1875). Signed standard integers, as scalars and members, carry their unsigned
+counterparts' bits; a `bool` source is its byte, and an object pointer source its address, which is
+never a constant expression ([bit.cast]/3, #328). The corresponding nonvolatile `int` and `unsigned int` scalar forms preserve the
 four-byte representation in constant evaluation and native code, including libycxx's
 `std::bit_cast<unsigned>(17)` (#1531); the source is evaluated once even if the result is
 discarded. Result storage is

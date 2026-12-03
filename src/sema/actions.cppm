@@ -7047,9 +7047,10 @@ public:
     return layout_of(type, false);
   }
 
-  // Verify that each ordinary unsigned field contributes exactly its storage bits. The
-  // lowering can then derive the layout from the field widths in declaration order.
-  bool bit_cast_representation(QualType type, u64 size);
+  // Verify that each ordinary integer field contributes exactly its storage bits. The
+  // lowering can then derive the layout from the field widths in declaration order. A source
+  // may also be a `bool` or an object pointer.
+  bool bit_cast_representation(QualType type, u64 size, bool source = false);
   bool bit_cast_int_pair(QualType to, QualType from, u64 size);
 
   Ex bit_cast(QualType destination, Ex source, u32 begin, u32 end, u32 type_at);

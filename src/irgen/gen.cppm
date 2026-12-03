@@ -2498,6 +2498,17 @@ class Gen {
     const bool padded_result = x87(cast.info.type), padded_source = x87(from_type);
     uint32_t source_bits = 0;
     auto add_field = [&](ast::QualType type, ValueId value) {
+      // A signed integer's bits are read as its unsigned counterpart's, so that a slice of
+      // them is never widened with copies of its sign ([basic.fundamental]).
+      if (const IntRep rep = facts_.integer(type); rep.is_signed) {
+        const ast::Builtin same = rep.width == 8    ? ast::Builtin::unsigned_char
+                                  : rep.width == 16 ? ast::Builtin::unsigned_short
+                                  : rep.width == 32 ? ast::Builtin::unsigned_int
+                                                    : ast::Builtin::unsigned_long_long;
+        const ast::QualType bits = ast::builtin(facts_.interners(), same);
+        value = arithmetic(type, bits, value);
+        type = bits;
+      }
       source.push_back({type, value, facts_.integer(type).width});
       source_bits += source.back().bits;
     };
@@ -2526,6 +2537,16 @@ class Gen {
         if (!bits) throw Unsupported{"evaluating __builtin_bit_cast with this object representation"};
         value = pure(ir::Op::bit_cast, *bits, {value});
         type = *bits;
+      } else if (cls(from_type) == TypeClass::bool_) {
+        // A `bool` source is its byte, 0 or 1.
+        const ast::QualType byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+        value = arithmetic(from_type, byte, value);
+        type = byte;
+      } else if (cls(from_type) == TypeClass::pointer) {
+        // A pointer source is its address, which is never a constant ([bit.cast]/3).
+        const ast::QualType address = ast::builtin(facts_.interners(), ast::Builtin::unsigned_long_long);
+        value = pure(ir::Op::ptr_to_int, address, {value});
+        type = address;
       }
       add_field(type, value);
     }

@@ -575,9 +575,10 @@ members. [#1997](https://github.com/yrashk/ycxx/issues/1997)
 [#1911](https://github.com/yrashk/ycxx/issues/1911)
 [#1824](https://github.com/yrashk/ycxx/issues/1824)
 
-`__builtin_bit_cast` also converts to and from classes whose members are unsigned integers or
-arrays of them, such as `<charconv>`'s byte view of a floating value.
-[#1875](https://github.com/yrashk/ycxx/issues/1875)
+`__builtin_bit_cast` also converts to and from classes whose members are integers or arrays of
+them, such as `<charconv>`'s byte view of a floating value, and from a `bool` or an object pointer
+(the pointer only at run time). [#1875](https://github.com/yrashk/ycxx/issues/1875)
+[#328](https://github.com/yrashk/ycxx/issues/328)
 
 `__builtin_bit_cast` preserves the representation of `int` and `unsigned int` scalars, including
 through libycxx's `std::bit_cast`. [#1531](https://github.com/yrashk/ycxx/issues/1531)
