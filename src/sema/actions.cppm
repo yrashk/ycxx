@@ -3039,6 +3039,9 @@ public:
     if (it == list_elems_.end()) return {};
     return it->second;
   }
+  // The lists another frame built as drafts of the same builder, as a replayed default member
+  // initializer's, which this frame's constant evaluation reads.
+  void adopt_list_elements(Sema& other) { list_elems_.merge(other.list_elems_); }
 
   // Keep the written origin and the brace-relative child locations. The normalized list
   // also contains synthesized initializers, so its elements alone cannot prove this form.
@@ -5417,7 +5420,7 @@ public:
 
   // [over.ics.list]: rank a braced argument before initializing the selected parameter.
   // A disengaged result is a list conversion this slice does not classify.
-  std::optional<Ics> list_ics(const Braced& list, QualType parameter, bool scalar_list_arguments);
+  std::optional<Ics> list_ics(const Braced& list, QualType parameter);
 
   static Ics implicit_object_rank(const TypeRec& function, Cv object_cv, bool object_rvalue) {
     if (!cv_within(object_cv, function.fn_cv)) return {};
@@ -5478,7 +5481,7 @@ public:
       std::span<const Candidate> cands, std::span<const Ex> all_args, u32 at, NameId name,
       std::optional<Cv> object_cv, std::optional<QualType> ctor_of = std::nullopt,
       std::span<const Braced* const> lists = {}, bool object_rvalue = false, bool defer_no_viable = false,
-      bool scalar_list_arguments = false, std::optional<int> operator_object = std::nullopt) {
+      std::optional<int> operator_object = std::nullopt) {
     contract_assert(!operator_object || (lists.empty() && !all_args.empty()));
     const bool argument_conversions = !ctor_of || std::exchange(constructor_argument_conversions_, false);
     std::vector<std::pair<std::size_t, std::vector<Ics>>> viable;
@@ -5526,7 +5529,7 @@ public:
       if (first_list && !template_list) {
         for (std::size_t k = 0; k < args.size() && k < fixed && ok; ++k) {
           if (!lists[k]) continue;
-          auto c = list_ics(*lists[k], fr.params[k], scalar_list_arguments);
+          auto c = list_ics(*lists[k], fr.params[k]);
           if (c) {
             ok = c->viable;
             seq[k + 1] = *c;
@@ -8119,6 +8122,15 @@ public:
   // argument. None when none is viable, or `{}` meets a default constructor ([dcl.init.list]/3.5):
   // then the elements are the arguments (/1.2).
   std::optional<Ex> initializer_list_construction(QualType t, const Braced& list, Construction form);
+  // The first phase of [over.match.list]/1.1 for class `t` and `list`: each viable
+  // initializer-list constructor's distinct std::initializer_list<E>, with the worst of the
+  // elements' conversions to E ([over.ics.list]/5). None also when `{}` meets a default
+  // constructor ([dcl.init.list]/3.5), which skips the phase.
+  struct InitializerListCandidate {
+    QualType list_type;
+    Ics worst;
+  };
+  std::vector<InitializerListCandidate> initializer_list_candidates(QualType t, const Braced& list);
 
   // A class reference can bind directly to a single reference-related expression.
   const Ex* class_reference_list_operand(QualType type, const Braced& list) {

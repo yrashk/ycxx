@@ -32,4 +32,5 @@ struct Holder {
 };
 static_assert(Holder<int>::copies);
 static_assert(Holder<Copy>::copies);
-int use() { return Holder<int>{}.get(); }  // a class-typed default member needs #118
+int use() { return Holder<int>{}.get(); }
+Copy use_class() { return Holder<Copy>{}.get(); }
