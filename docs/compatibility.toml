@@ -583,6 +583,18 @@ clang = "Diagnose conflicting labels."
 evidence = ["tests/own/decls/asm-label-conflict.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "structured-hidden-private-constexpr-emission"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "partial" }
+reference = "[dcl.asm], [stmt.if], #974, #1174, #1436"
+prior = "Keep otherwise deferrable private constexpr helpers in every unit with a structured .hidden directive."
+spec = "Keep the function named by a supported ELF .hidden directive. Defer an unrelated eligible private constexpr helper when only a checked consteval arm calls it."
+gcc = "Same as spec."
+clang = "Retain the eager private constexpr emission walk in units with structured .hidden directives while preserving native reference order for closure names."
+limits = "The extension and the symbol's visibility are available in every mode. The deferral does not apply to unproven emitted names or raw linker names."
+evidence = ["tests/own/decls/structured-hidden-consteval-helper.run.cpp", "https://github.com/yrashk/ycxx/issues/1436#issuecomment-7182970445"]
+
+[[divergence]]
 id = "variable-template-closure-prefix"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -614,6 +626,34 @@ spec = "The warning is on by default and follows -Wall and -Wno-all absent a spe
 gcc = "The warning is on by default and follows its specific flags independently of -Wall and -Wno-all."
 clang = "Same as spec."
 evidence = ["tests/daemon/warning_options.py", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "constexpr-builtin-acosf"
+status = "partial"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[expr.const], GNU built-in library functions, #1615"
+prior = "The builtin spelling was undeclared."
+spec = "Call the implicit C library function at run time. An evaluated implicit call fails constant evaluation, and the dependent libycxx folding probe is false."
+gcc = "Same as spec in this slice."
+gcc_observed = "GCC 16.2 on x86-64 Linux accepts __builtin_acosf(0.5f) as a constant initializer and accepts the corresponding dependent folding probe."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.6 on x86-64 Linux and arm64 Darwin rejects the constant initializer and reports false for the corresponding dependent folding probe."
+limits = "The GNU spelling is separate from the public constexpr std::acos overload, for which libycxx can select its software fallback. GCC-compatible folding remains pending."
+probe = 'constexpr float v = __builtin_acosf(0.5f);'
+evidence = ["https://github.com/yrashk/ycxx/issues/1615", "https://gcc.gnu.org/onlinedocs/gcc/Library-Builtins.html"]
+
+[[divergence]]
+id = "darwin-builtin-acosf-noexcept"
+status = "partial"
+mode_status = { spec = "supported", gcc = "unverified", clang = "pending" }
+reference = "[expr.unary.noexcept], [dcl.link], #1615"
+spec = "The implicit library call uses the exception specification of the declared C function. On arm64 Darwin it is potentially throwing."
+gcc = "Same as spec. GCC on arm64 Darwin has not been checked."
+clang = "Same as spec for the implicit declaration in this slice."
+clang_observed = "Clang 23.1.6 reports noexcept(__builtin_acosf(0.5f)) as true for arm64 Darwin."
+limits = "This discrepancy is specific to the GNU builtin spelling on arm64 Darwin. On x86-64 Linux both observed peers report true, matching the glibc C declaration."
+probe = 'static_assert(noexcept(__builtin_acosf(0.5f)));'
+evidence = ["https://github.com/yrashk/ycxx/issues/1615", "https://github.com/apple-oss-distributions/Libm/blob/17a5f9daa3f5679f7536b26f133b40cc078753c3/Source/ARM/math.h#L209"]
 
 [[divergence]]
 id = "constexpr-nans-payload"
@@ -1113,6 +1153,35 @@ clang_observed = "Rejects both accesses."
 evidence = ["tests/own/casts/const-cast-constexpr.accept.cpp", "tests/own/casts/const-cast-constexpr-volatile.reject.cpp"]
 
 [[divergence]]
+id = "nested-implicit-destructor-deferred-virtual-base"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "partial" }
+reference = "[class.mem.general]/8, [except.spec]/8, [except.spec]/11, #1602"
+prior = "The nested class was completed before its base's deferred specification and rejected as unknown."
+spec = "Take the implicit destructor's specification from the base's once the enclosing class is complete, and diagnose a potentially-throwing implicit override of a non-throwing virtual destructor."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "Accepts the potentially-throwing implicit override, and reports the implicit destructor of a nested class derived from the base as potentially throwing when the base's later-named specification is non-throwing."
+clang_observed = "Rejects the potentially-throwing override by a nested class and reports the non-throwing case as non-throwing. Accepts the override when the derived class is a class template specialization completed inside the enclosing class."
+probe = 'struct O { struct B { virtual ~B() noexcept(ok); }; struct D : B {}; D d; static constexpr bool ok = true; }; static_assert(noexcept(O::D()));'
+limits = "Clang mode follows the draft for the class template specialization form."
+evidence = ["tests/own/named-noexcept/nested-deferred-destructor.accept.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor.reject.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor-unrelated.reject.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor-template.reject.cpp"]
+
+[[divergence]]
+id = "nested-dmi-in-enclosing-complete-class-context"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
+reference = "[class.mem.general]/8, CWG1397, #1602"
+prior = "The nested initializer was folded with only the enclosing class's earlier members visible."
+spec = "Accept a nested class's default member initializer used in an enclosing class's default argument or exception specification, both complete-class contexts of the enclosing class, and give it the complete enclosing class's value. Reject a use from a non-complete-class context before the enclosing class is complete."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "Rejects both uses: default member initializer required before the end of its enclosing class."
+clang_observed = "Rejects both uses: default member initializer needed within definition of enclosing class outside of member functions."
+probe = 'struct O { struct N { int v = later; }; constexpr int f(N n = N()) const { return n.v; } static constexpr int later = 6; }; static_assert(O().f() == 6);'
+evidence = ["tests/own/classes/nested/dmi-in-enclosing-default.accept.cpp", "tests/own/classes/nested/dmi-before-enclosing-end.reject.cpp"]
+
+[[divergence]]
 id = "constexpr-const-record-array-member-write"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
@@ -1438,12 +1507,12 @@ evidence = ["tests/own/three-way-comparison/defaulted-noexcept.accept.cpp", "tes
 id = "abstract-prvalue-contexts"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "[class.abstract], [expr.call], [dcl.type.decltype], Itanium C++ ABI §3.1.3.1"
+reference = "[class.abstract], [class.static.data], [temp.inst], [expr.call], [dcl.type.decltype], Itanium C++ ABI §3.1.3.1, #1485"
 prior = "Apply abstractness at the point that a value needs an object and allow declarations that form no object."
 spec = "Apply the draft checks for abstract prvalues, discarded values and nondefining declarations."
 gcc = "Same as spec."
-clang = "Allow calls returning an abstract type, including the tested discard, receiver, and sizeof contexts. Diagnose nondefining extern declarations and static data member declarations of abstract type. Parameters and object definitions still require concrete types."
-evidence = ["tests/own/classes/pure-abstract/call-return.reject.cpp", "tests/own/classes/pure-abstract/call-decltype-discard-comma.reject.cpp", "tests/own/classes/pure-abstract/extern-object.accept.cpp", "tests/own/classes/pure-abstract/static-self.accept.cpp", "tests/daemon/compatibility.py"]
+clang = "Allow calls returning an abstract type, including the tested discard, receiver, and sizeof contexts. Diagnose nondefining extern declarations and static data member declarations of abstract type. Check a nondefining self-typed static member at the template definition when it directly declares a pure virtual function. The check also runs when an instantiated specialization is abstract. Clang accepts the tested directly written template-id forms. Parameters and object definitions still require concrete types."
+evidence = ["tests/own/classes/pure-abstract/call-return.reject.cpp", "tests/own/classes/pure-abstract/call-decltype-discard-comma.reject.cpp", "tests/own/classes/pure-abstract/extern-object.accept.cpp", "tests/own/classes/pure-abstract/static-self.accept.cpp", "tests/daemon/compatibility.py", "tests/daemon/abstract_static_templates/abstract-primary.cpp", "tests/daemon/abstract_static_templates/abstract-specialization.cpp", "tests/daemon/abstract_static_templates/inline-pattern.cpp", "tests/daemon/abstract_static_templates/explicit-template-id.cpp"]
 
 [[divergence]]
 id = "dependent-template-disambiguator"

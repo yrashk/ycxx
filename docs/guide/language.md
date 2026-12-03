@@ -592,6 +592,9 @@ expressions.
 [#248](https://github.com/yrashk/ycxx/issues/248) [#1093](https://github.com/yrashk/ycxx/issues/1093)
 [#1092](https://github.com/yrashk/ycxx/issues/1092) [#1170](https://github.com/yrashk/ycxx/issues/1170)
 
+`__builtin_acosf` calls the C library's float inverse cosine at run time.
+[#1615](https://github.com/yrashk/ycxx/issues/1615)
+
 ### Allocation
 
 `__builtin_operator_new` and `__builtin_operator_delete`, used by libycxx's `std::allocator`,

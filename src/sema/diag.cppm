@@ -507,6 +507,7 @@ enum class Diag : std::uint32_t {
   constructibility_target_pack [[=message{Severity::error, "a pack expansion as the target of '{0:n}' is not supported yet"}]],
   constructibility_substitution [[=message{Severity::error, "substitution of the operand type '{0:t}' in '{1:n}' failed"}]],
   recursive_default_member_initializer [[=message{Severity::error, "default member initializer for '{0:n}' would use itself"}]],
+  default_member_initializer_before_enclosing [[=message{Severity::error, "default member initializer for '{0:n}' is needed before the end of its enclosing class"}]],
   default_member_initializer_cleanup [[=message{Severity::error, "default member initializer requiring cleanup is not supported yet"}]],
   aggregate_default_unwind [[=message{Severity::error, "aggregate default initializer requires supported nonthrowing runtime operations"}]],
   nothrow_constructibility_unsupported [[=message{Severity::error, "'__is_nothrow_constructible' for '{0:t}' with these argument types is not supported yet"}]],

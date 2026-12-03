@@ -10,7 +10,7 @@ import { WindowManager } from './wm.js';
 
 const root = document.getElementById('playground');
 const overlay = document.getElementById('pg-boot');
-// The boot screen's step. A step that takes more than 2 s shows its seconds, so that a slow
+// The boot screen's step. A step that takes 2 seconds or more shows them ("… 4 seconds"), so that a slow
 // connection (the image's first megabytes, say) never looks like a page that stopped.
 let stepText = overlay?.querySelector('.pg-boot-msg')?.innerHTML ?? '', stepAt = performance.now();
 const say = (html, state) => {
@@ -22,7 +22,7 @@ const say = (html, state) => {
 const stepClock = setInterval(() => {
   if (!overlay || overlay.classList.contains('pg-gone') || overlay.dataset.state === 'error') { clearInterval(stepClock); return; }
   const s = Math.floor((performance.now() - stepAt) / 1000);
-  if (s >= 2) overlay.querySelector('.pg-boot-msg').innerHTML = `${stepText}<span class="pg-boot-sec">${s} s</span>`;
+  if (s >= 2) overlay.querySelector('.pg-boot-msg').innerHTML = `${stepText}<span class="pg-boot-sec">${s} seconds</span>`;
 }, 500);
 const bar = (fraction) => overlay && overlay.style.setProperty('--p', String(Math.max(0, Math.min(1, fraction))));
 // The boot screen's console: the last lines Linux printed, under the step the page names. Its
@@ -163,12 +163,12 @@ async function boot() {
   return instance;
 }
 
-// The start-up's stages under the machine, e.g. "Started in 2.1 s: kernel download 1.4 s,
-// preparing 0.3 s, machine set-up 0.1 s, Linux boot to a shell 0.3 s".
+// The start-up's stages under the machine, e.g. "Started in 2.1s: kernel download 1.4s,
+// preparing 0.3s, machine set-up 0.1s, Linux boot to a shell 0.3s".
 function timing(m) {
   const el = document.getElementById('pg-timing');
   if (!el) return;
-  const s = (a, b) => `${((b - a) / 1000).toFixed(1)} s`;
+  const s = (a, b) => `${((b - a) / 1000).toFixed(1)}s`;
   const parts = [];
   if (m.downloaded) parts.push(`kernel download ${s(m.start, m.downloaded)}`);
   if (m.downloaded && m.compiled) parts.push(`preparing ${s(m.downloaded, m.compiled)}`);
