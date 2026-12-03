@@ -48,6 +48,7 @@ struct DeclSpec {
   QualType type{};
   std::optional<u32> constrained_auto_at;  // the concept's name in a constrained placeholder
   bool has_type = false;
+  bool written_type_template_id = false;
   bool is_static = false;
   bool is_extern = false;
   bool is_inline = false;
@@ -789,13 +790,15 @@ public:
       const auto diags = s_->diag_count();
       const auto alias_failures = alias_constraint_failures_;
       const bool saved_deduced = std::exchange(qualified_deduced_ok_, deduced_ok);
-      auto q = qualified_type(0, true);
+      bool terminal_template_id = false;
+      auto q = qualified_type(0, true, /*type_only=*/false, nullptr, &terminal_template_id);
       qualified_deduced_ok_ = saved_deduced;
       // In a block no constructor is declared, so `N::T(x);` has a grouped declarator ([stmt.ambig]).
       if (q && (in_type_id || kind(q->second) != Tk::l_paren || function_pointer_declarator_ahead(q->second) ||
                 (in_params_ > 0 && function_pointer_declarator_ahead(q->second, PointerLookahead::abstract)) ||
                 (s_->in_function_body && in_params_ == 0 && grouped_declaration_ahead(q->second, true)))) {
         cls = q->first;
+        d.written_type_template_id = terminal_template_id;
         take_qualified(q->second);
         return true;
       }
@@ -967,7 +970,9 @@ public:
         const auto alias_failures = alias_constraint_failures_;
         const auto diagnosed = s_->diagnosed_constant_calls;
         const auto diags = s_->diag_count();
-        auto q = qualified_type_ahead() ? qualified_type(0, true) : std::nullopt;
+        bool terminal_template_id = false;
+        auto q = qualified_type_ahead() ? qualified_type(0, true, /*type_only=*/false, nullptr, &terminal_template_id)
+                                        : std::nullopt;
         if (!q || any_type()) {
           if (alias_constraint_failures_ == alias_failures && diagnosed == s_->diagnosed_constant_calls &&
               (q || !s_->has_error_since(diags)))
@@ -976,6 +981,7 @@ public:
           goto done;
         }
         cls = q->first;
+        d.written_type_template_id = terminal_template_id;
         take_qualified(q->second);
         continue;
       }
@@ -1003,7 +1009,8 @@ public:
         if (qualified_ahead(1)) {
           bump();
           const std::size_t diags = s_->diag_count();
-          auto q = qualified_type(0, /*checked=*/true, /*type_only=*/true);
+          bool terminal_template_id = false;
+          auto q = qualified_type(0, /*checked=*/true, /*type_only=*/true, nullptr, &terminal_template_id);
           if (!q || !s_->types().is_class(q->first) || s_->is_union_type(q->first) != (k == Tk::kw_union) ||
               any_type()) {
             if (s_->diag_count() == diags) s_->diag(at, Diag::expected_type_specifier);
@@ -1011,6 +1018,7 @@ public:
             goto done;
           }
           cls = q->first;
+          d.written_type_template_id = terminal_template_id;
           take_qualified(q->second);
           continue;
         }
@@ -1119,6 +1127,7 @@ public:
               goto done;
             }
             cls = t;
+            d.written_type_template_id = true;
             continue;  // the arguments are consumed
           }
           // A pack-index-specifier `T...[I]` ([dcl.type.pack.index]).
@@ -2907,8 +2916,8 @@ public:
         }
     return s;
   }
-  // The splitter's classification of a name declared anywhere in the enclosing class.
-  std::function<std::optional<bool>(NameId)> member_template_name;
+  // The splitter's classification of a name declared anywhere in the enclosing class(es).
+  std::function<std::optional<bool>(NameId, EntityId)> member_template_name;
 
   // Capture the initializer-clause before its complete-class lookup context is available.
   bool scan_member_default(std::span<const Param> params, std::map<u32, bool>& template_probes,
@@ -2982,7 +2991,9 @@ public:
       if (keyword) return name + 1;
       if (scope && (s_->scope_names_template(*scope, n) ||
                     (scope->type && s_->types().is_class(*scope->type) &&
-                     s_->types().class_of(*scope->type) == s_->current_class && member_template_name(n).value_or(false)) ||
+                     (s_->types().class_of(*scope->type) == s_->current_class ||
+                      s_->encloses_current_class(s_->types().class_of(*scope->type))) &&
+                     member_template_name(n, s_->types().class_of(*scope->type)).value_or(false)) ||
                     (scope->ns && (s_->namespace_template(*scope->ns, n, ast::DeclKind::variable) ||
                                    s_->namespace_template(*scope->ns, n, ast::DeclKind::concept_) ||
                                    s_->namespace_type_template(*scope->ns, n)))))
@@ -2992,7 +3003,7 @@ public:
     if (!is(Tk::identifier) || kind(1) != Tk::less) return std::nullopt;
     NameId n = name_of(tok());
     if (std::ranges::contains(params, n, &Param::name)) return std::nullopt;
-    auto member = member_template_name(n);
+    auto member = member_template_name(n, EntityId::none);
     if (member ? *member : (s_->is_template_name(n) || s_->names_type_template(n))) return 1;
     return std::nullopt;
   }
@@ -6699,7 +6710,8 @@ public:
         c.designated = true;
         c.designator = name_of(tok());
         bump();
-        if (!is(Tk::l_brace) && !expect(Tk::equal)) {
+        c.direct_list = is(Tk::l_brace);
+        if (!c.direct_list && !expect(Tk::equal)) {
           skip_to_brace_end();
           break;
         }

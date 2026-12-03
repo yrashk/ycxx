@@ -1084,8 +1084,8 @@ int f(int a, int b = 2) { return a + b; }
 int main() { return f(1) == 3 ? 0 : 1; }
 '''
 status = 'partial'
-issues = [356, 354, 1602, 338]
-note = 'Member defaults of classes (including member templates, #1607) and class templates use complete-class lookup. Dependent defaults of function templates, member templates and class template members are instantiated when a call uses them. Lambdas in member defaults (#338), nested classes naming later members of the enclosing class (#1602), out-of-class additions and defaults on qualified namespace definitions remain'
+issues = [356, 354, 338]
+note = 'Member defaults of classes (including nested classes, #1602, and member templates, #1607) and class templates use complete-class lookup. Dependent defaults of function templates, member templates and class template members are instantiated when a call uses them. Lambdas in member defaults (#338), out-of-class additions and defaults on qualified namespace definitions remain'
 
 [[feature]]
 id = 'dcl-variadic-fn'
@@ -2686,7 +2686,7 @@ int main() { int i = 1; float f = __builtin_bit_cast(float, i); return (__builti
 '''
 status = 'partial'
 issues = [330]
-note = 'Expression-form __builtin_addressof accepts lvalues, preserves cv qualification, and bypasses overloaded address-of. __builtin_unreachable is a void call that traps at run time and is not a constant expression when reached. The remaining utility builtins are tracked in #330 and the pinned memory-related header prerequisites in #469.'
+note = 'Expression-form __builtin_addressof accepts lvalues, preserves cv qualification, and bypasses overloaded address-of. __builtin_unreachable is a void call that traps at run time and is not a constant expression when reached. __builtin_bit_cast covers corresponding int and unsigned int scalars and the original padding-free unsigned representations. The remaining utility builtins are tracked in #330 and the pinned memory-related header prerequisites in #469.'
 
 [[feature]]
 id = 'lib-numeric-builtins'
@@ -2695,13 +2695,13 @@ group = 'lib'
 clauses = ['numeric.limits', 'bit', 'support.types.layout']
 std = 'C++98'
 detect = '\bnumeric_limits\b|\bstd::(?:popcount|countl_zero|countr_zero|bit_width|rotl|rotr|byteswap)\b|\boffsetof\s*\('
-issues = [248]
+issues = [248, 1615]
 probe = '''
 struct S { int a; int b; };
 int main() { return (__builtin_popcount(7u) == 3 && __builtin_offsetof(S, b) == 4) ? 0 : 1; }
 '''
 status = 'partial'
-note = '`__builtin_offsetof` and the `offsetof` macro of `<cstddef>` give the offsets of direct non-static data members of ordinary standard-layout classes. Compound member designators, the `<bit>` and `<limits>` built-ins such as `__builtin_popcount`, and the remaining numeric built-ins are tracked in #248.'
+note = '`__builtin_offsetof` and the `offsetof` macro of `<cstddef>` give the offsets of direct non-static data members of ordinary standard-layout classes. `__builtin_acosf` calls the C library float inverse cosine at run time (#1615). Compound member designators, the `<bit>` and `<limits>` built-ins such as `__builtin_popcount`, and the remaining numeric built-ins are tracked in #248.'
 
 [[feature]]
 id = 'lib-atomic'

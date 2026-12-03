@@ -51,6 +51,17 @@ reference.
 The executable exports a default-visible definition that a shared input also exports. The
 library's own references then bind to it, as when a program supplies `malloc`.
 
+A shared input's undefined dynamic symbols are references too, as GNU ld treats them: a global
+one fetches the archive member that defines it, and the executable exports a default-visible or
+protected definition of any of them, so a library can call back into the program. When every
+`DT_NEEDED` name of the library is an input's SONAME, its global undefined names are checked: one
+that no object, archive or shared input defines is an error, and so is one only a hidden
+definition provides ("hidden symbol ... is referenced by shared object"). A library with other
+dependencies may find its names there, so it is not checked.
+
+A COPY relocation of a library's protected data is refused: the library's own code reads its
+definition in place and would never see the copy.
+
 The linker defines `_GLOBAL_OFFSET_TABLE_`, `_DYNAMIC`, `__dso_handle`, the init, fini and
 preinit array bounds, `__ehdr_start`, `__executable_start`, `_etext`, `_edata`, `__bss_start`,
 `_end` and `__GNU_EH_FRAME_HDR` when they are referenced and undefined. The runtime does not
@@ -123,7 +134,9 @@ or `--sysroot`. The relocations are aaelf64's:
 
 - CALL26 and JUMP26 to a shared function go through a 16-byte PLT stub
   (`adrp x16; ldr x17; add x16; br x17`).
-- ADR_GOT_PAGE and LD64_GOT_LO12_NC use GOT slots, with GLOB_DAT for an import.
+- ADR_GOT_PAGE and LD64_GOT_LO12_NC use GOT slots, with GLOB_DAT for an import. A symbol the
+  executable defines gets no slot (#2022): the ADRP takes its page and the LDR becomes an ADD of
+  its low 12 bits, the same decision for both relocations of a pair.
 - Direct references to shared data get a COPY relocation.
 - TLS initial exec uses GOT slots. Local exec is applied directly, and TLS descriptor sequences
   relax to local exec (`movz`, `movk`, `nop`, `nop`). Thread pointer offsets follow variant I,
@@ -132,6 +145,47 @@ or `--sysroot`. The relocations are aaelf64's:
   they reach ABS64 words. `.eh_frame` is filtered and gets `.eh_frame_hdr` as on x86-64.
 
 Segments start on 64 KiB boundaries, so that 4, 16 and 64 KiB page kernels load the image.
+
+An executable exports its definitions of the names a linked shared object references, as well
+as of those it defines, so that the loader binds the library to them (both machines).
+
+## AArch64 shared objects
+
+With `options::soname`, the linker writes an AArch64 `ET_DYN` instead (#1991, #2022): no
+interpreter or `PT_PHDR`, addresses from zero, `DT_SONAME` in place of `DT_DEBUG`, and every
+default-visible or protected definition in `.dynsym`. A name is preemptible when it is a
+default-visible definition or undefined (gABI, "Symbol Table"):
+
+- CALL26 and JUMP26 to a preemptible name go through a PLT entry whose GOT slot takes a
+  JUMP_SLOT relocation in `.rela.plt` (`DT_JMPREL`, `DT_PLTRELSZ`, `DT_PLTREL`, `DT_PLTGOT`).
+  Binding stays eager.
+- ADR_GOT_PAGE and LD64_GOT_LO12_NC of a preemptible name take GLOB_DAT; of any other, they are
+  relaxed as in an executable.
+- ABS64 in writable data takes ABS64 of a preemptible name, or RELATIVE (first in `.rela.dyn`)
+  with the address as its addend. In read-only data it is refused: there are no text relocations.
+- PREL32, PREL64 and PREL16 of a preemptible definition are allowed only in `.eh_frame` and
+  `.gcc_except_table`, which describe this object's own code. The position-dependent relocations
+  (ADR_PREL_PG_HI21, ADD and LDST lo12, ADR_PREL_LO21, the branches) are refused for a
+  preemptible name, and ABS32, ABS16 and MOVW always.
+- TLS sections and relocations, and `.preinit_array` (the loader runs only an executable's), are
+  refused. An undefined hidden name is an error unless it is weak: then its address is zero, its
+  GOT accesses keep a slot that holds zero (a PC-relative address cannot be zero), its ABS64 is
+  the constant addend, and it has no dynamic symbol. A default-visible weak undefined name stays
+  preemptible, with a WEAK `.dynsym` entry.
+- A definition bound STB_GNU_UNIQUE keeps that binding in `.dynsym`, and the header then says
+  ELFOSABI_GNU.
+
+Undefined names get no `DT_NEEDED`: the driver takes no shared object inputs with `-shared`, and the
+loader binds them in the process's global scope.
+
+The object's `__dso_handle` is the linker's, hidden, in `.bss`. When the object's code references
+it, it is registering destructors with `__cxa_atexit` under that handle (Itanium C++ ABI §3.3.5),
+and they must run before the loader unmaps the object. Without a C++ runtime's startup file, the
+linker supplies the call: a seven-instruction function at the end of `.text` loads
+`__cxa_finalize` from a GOT slot with a weak GLOB_DAT relocation, returns if it is zero, and
+otherwise tail-calls it with `&__dso_handle`. A RELATIVE relocation puts its address first in
+`.fini_array`, which the loader runs last to first, so it runs after the object's own fini
+functions. It is skipped when the object defines `__cxa_finalize` itself.
 
 ## Verification
 
@@ -151,8 +205,15 @@ Segments start on 64 KiB boundaries, so that 4, 16 and 64 KiB page kernels load 
 `thread_local` in user code and `<iostream>` wait on the Linux header and code-generation gaps of
 #1905. libycxx's own `thread_local` objects already exercise the local-dynamic relaxation.
 
+`unit.aarch64_linux_shared` checks the AArch64 shared objects, the executables' relaxed GOT
+and the exports for a library's references, against GCC's executables and libraries too: weak
+references, `dlclose` with `__cxa_atexit` destructors, STB_GNU_UNIQUE, the protected COPY
+refusal, archive members for a library's imports, a PLT and GOT over a page, and `dlsym` of
+every export after a reload.
+
 ## Not covered
 
-Shared output against glibc (#391), PIE output, lazy binding, IFUNC definitions, canonical PLT
+x86-64 shared output from this linker (#391; x86-64 has its leaf writer), shared objects with
+`DT_NEEDED`, TLS in shared objects, PIE output, lazy binding, IFUNC definitions, canonical PLT
 addresses for function pointers to shared functions, imported TLS and `-l`/`-L` library search.
 These are tracked on #390 until they are needed.

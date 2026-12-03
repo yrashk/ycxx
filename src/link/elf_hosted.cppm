@@ -2,7 +2,8 @@
 // archives and versioned shared objects, as a target C runtime and GCC-built libraries supply
 // them, linked into a fixed-address dynamically linked executable that the target loader and C
 // runtime start, with the inputs' `.eh_frame` merged and a `.eh_frame_hdr` for the unwinder.
-// The design is docs/design/linux-hosted-link.md.
+// The same linker writes AArch64 shared objects (#1991, #2022). The design is
+// docs/design/linux-hosted-link.md.
 export module ycxx.link.elf.hosted;
 
 import std;
@@ -24,6 +25,11 @@ struct options {
   std::string interpreter;                  // the target loader's absolute path, for PT_INTERP
   std::vector<std::string> undefined;       // names the link starts with as undefined (`-u`)
   std::vector<std::string> export_dynamic;  // definitions also exported to the loader
+  // An AArch64 shared object (ET_DYN) with this DT_SONAME instead of an executable; it has no
+  // interpreter. Its default-visible definitions are exported and can be interposed: references
+  // to them, and to its undefined names, go through the GOT and PLT with GLOB_DAT, JUMP_SLOT and
+  // ABS64 relocations; every other address in its data takes a RELATIVE one.
+  std::optional<std::string> soname = std::nullopt;
 };
 
 std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const input> inputs, const options& opts);
