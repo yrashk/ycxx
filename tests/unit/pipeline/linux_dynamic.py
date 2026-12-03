@@ -260,7 +260,7 @@ def main():
         reject(*options, 'function-address.cpp', 'link/leaf.input',
                error="native dynamic ELF GOT address for 'step' is unsupported")
         source('script.so', 'GROUP ( link/leaf.input )')
-        reject(*options, 'main.cpp', 'script.so', error='expected a little-endian x86-64 ELF shared object')
+        reject(*options, 'main.cpp', 'script.so', error='expected a little-endian x86-64 or AArch64 ELF shared object')
         provider('no-soname.so', None)
         reject(*options, 'main.cpp', 'no-soname.so', error='missing DT_SONAME')
         provider('slash.so', 'a/leaf.so')

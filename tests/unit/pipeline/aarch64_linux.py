@@ -256,9 +256,8 @@ def main():
         run([*ycxx, '-nostdlib', '-fcheck-policies', 'checked.o', '-o', 'checked-from-object'], scope, env)
         execute('checked-from-object', 42)
 
-        # What this slice does not do is refused, not miscompiled.
-        run([*ycxx, '-nostdlib', '-shared', '-fPIC', 'exit42.cpp', '-o', 'shared.so'], scope, env, status=1,
-            error="'-shared' requires")
+        # What this slice does not do is refused, not miscompiled. Shared objects are
+        # unit.aarch64_linux_shared's.
         run([*ycxx, '-nostdlib', 'refused.cpp', '-o', 'refused'], scope, env, status=1,
             error='namespace-scope destruction is not supported on AArch64 Linux')
         # A call whose exception would need a cleanup no landing pad expresses (#1991, as on x86-64).

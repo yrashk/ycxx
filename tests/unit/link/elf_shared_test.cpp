@@ -84,12 +84,20 @@ int main() {
     check(result->exports.size() == 2 && result->exports[0].name == "data" && !result->exports[0].supported_function &&
           result->exports[1].name == "function" && result->exports[1].supported_function,
           "record visible definitions and distinguish supported functions");
+    check(result->imports.empty(), "a leaf read records no imports");
+    const auto hosted = elf::read_shared_object(input, "leaf.so", true);
+    check(hosted && hosted->imports == std::vector<std::string>{"unused"},
+          "a hosted read records the undefined names the object references");
+    input[18] = 183;  // EM_AARCH64 (#1991)
+    const auto aarch64 = elf::read_shared_object(input, "leaf.so");
+    check(aarch64 && aarch64->machine == 183 && aarch64->exports.size() == 2, "read an AArch64 shared object");
+    input[18] = 62;
     input[504] = 0xc3;  // ret, in the function body outside the metadata
     const auto changed = elf::read_shared_object(input, "leaf.so");
     check(changed && changed->contents != result->contents, "fingerprint includes bytes outside the metadata");
   }
 
-  rejects(input, 16, 2, 2, "expected a little-endian x86-64 ELF shared object");
+  rejects(input, 16, 2, 2, "expected a little-endian x86-64 or AArch64 ELF shared object");
   rejects(input, 32, 8, std::numeric_limits<std::uint64_t>::max(), "program header table");
   rejects(input, ph_load + 40, 8, std::numeric_limits<std::uint64_t>::max(), "segment bounds");
   rejects(input, ph_dynamic, 4, 3, "position-independent executable");

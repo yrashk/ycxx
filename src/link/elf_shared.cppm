@@ -1,5 +1,5 @@
-// Dynamic shared-object metadata for the Linux linkers, from the ELF gABI and AMD64 psABI. A hosted
-// read also takes AArch64 shared objects (#1991); the leaf reader takes x86-64 ones only.
+// Dynamic shared-object metadata for the Linux linkers, from the ELF gABI, the AMD64 psABI and
+// aaelf64: x86-64 and AArch64 shared objects (#1991).
 export module ycxx.link.elf.shared;
 
 import std;
@@ -23,7 +23,10 @@ struct shared_object {
   std::vector<shared_symbol> exports;  // sorted by name, including unsupported visible definitions
   Fp128 contents;
   std::vector<std::string> needed = {};  // hosted reads only: the object's own DT_NEEDED names
-  std::uint16_t machine = 62;            // e_machine: EM_X86_64, or EM_AARCH64 (183) in a hosted read
+  std::uint16_t machine = 62;            // e_machine: EM_X86_64, or EM_AARCH64 (183)
+  // Hosted reads only: the undefined names the object's dynamic symbols reference, sorted. An
+  // executable exports its definitions of them, so the loader binds the object to those.
+  std::vector<std::string> imports = {};
 };
 
 // The leaf reader rejects dependencies and symbol versions. A hosted read (#390) accepts both:
@@ -168,10 +171,9 @@ std::expected<shared_object, std::string> read_shared_object(byte_view file, std
   };
   if (file.size() < header_size || !std::ranges::equal(file.first(ident.size()), ident) ||
       field<std::uint16_t>(file, 16) != et_dyn ||
-      (field<std::uint16_t>(file, 18) != em_x86_64 && !(hosted && field<std::uint16_t>(file, 18) == em_aarch64)) ||
+      (field<std::uint16_t>(file, 18) != em_x86_64 && field<std::uint16_t>(file, 18) != em_aarch64) ||
       field<std::uint32_t>(file, 20) != 1 || field<std::uint16_t>(file, 52) != header_size)
-    return error(hosted ? "expected a little-endian x86-64 or AArch64 ELF shared object (ET_DYN)"
-                        : "expected a little-endian x86-64 ELF shared object (ET_DYN)");
+    return error("expected a little-endian x86-64 or AArch64 ELF shared object (ET_DYN)");
 
   const auto ph_count = field<std::uint16_t>(file, 56);
   const auto headers = file_range(file, field<std::uint64_t>(file, 32), ph_count * program_header_size);
@@ -341,12 +343,18 @@ std::expected<shared_object, std::string> read_shared_object(byte_view file, std
   const auto symbols = mapped(symbol_address, symbol_count * symbol_size);
   if (!symbols || !std::ranges::all_of(symbols->first(symbol_size), [](auto byte) { return byte == 0; }))
     return error("invalid mapped ELF shared object symbol table");
-  for (std::uint64_t i = 1; i < symbol_count; ++i) {
-    if (field<std::uint32_t>(*symbols, i * symbol_size) >= strtab.size())
-      return error("ELF shared object symbol name is outside the string table");
-  }
-
   shared_object result{std::string(name), std::string(soname), {}, fingerprint128(file), {}, field<std::uint16_t>(file, 18)};
+  for (std::uint64_t i = 1; i < symbol_count; ++i) {
+    const auto symbol = symbols->subspan(i * symbol_size, symbol_size);
+    if (field<std::uint32_t>(symbol, 0) >= strtab.size())
+      return error("ELF shared object symbol name is outside the string table");
+    const auto bind = symbol[4] >> 4;
+    const auto symbol_name = string_at(field<std::uint32_t>(symbol, 0));
+    if (hosted && field<std::uint16_t>(symbol, 6) == 0 && !symbol_name.empty() && (bind == stb_global || bind == stb_weak))
+      result.imports.emplace_back(symbol_name);
+  }
+  std::ranges::sort(result.imports);
+  result.imports.erase(std::ranges::unique(result.imports).begin(), result.imports.end());
   for (const auto offset : needed) {
     if (offset >= strtab.size()) return error("ELF shared object DT_NEEDED is outside the string table");
     result.needed.emplace_back(string_at(offset));
