@@ -1043,11 +1043,23 @@ struct ClassRec {
   }
 
   TrivialCopyability trivial_copyability;
+  // The facts GCC 16 gives the class before overload resolution has selected the operations of its
+  // implicitly declared special members: they select no constructor or assignment template of a
+  // subobject's class, and the subobjects' own GCC facts apply. A written special member, even
+  // defaulted, keeps the draft's facts. `-fcompat=gcc` reports them for `__is_trivially_copyable`
+  // and passes the class by them (#2079).
+  TrivialCopyability gcc_copyability;
+  // Its implicit move constructor is nontrivial only because it selects a constructor template
+  // for a subobject, directly or through a subobject's facts: trivial in `gcc_copyability`,
+  // nontrivial in `trivial_copyability` (#2079).
+  bool move_template_nontrivial = false;
   bool has_explicit_alignment() const {
     return explicit_alignment || std::ranges::any_of(fields, [](const FieldRec& f) { return f.explicit_alignment != 0; });
   }
-  std::optional<bool> trivially_copyable() const {
-    return defined ? trivial_copyability.result() : std::nullopt;
+  // [class.prop]/1, or GCC's answer under `-fcompat=gcc`.
+  std::optional<bool> trivially_copyable(ast::Compatibility mode) const {
+    if (!defined) return std::nullopt;
+    return (mode == ast::Compatibility::gcc ? gcc_copyability : trivial_copyability).result();
   }
 
   // [class.prop]. The recorded special-member facts cover the supported classes.
@@ -1372,6 +1384,8 @@ public:
   bool implicit_move_differs(EntityId c, bool defaulted = false) const {
     const ClassRec* r = find(c);
     if (!r || !r->move_usable || declared_move(c, *r)) return false;
+    // It moves a subobject with a constructor template (#2079).
+    if (r->move_template_nontrivial) return true;
     const auto moved = [&](QualType t) {
       t = types_->canonical(t);
       while (types_->is_array(t)) t = types_->canonical(types_->add_cv(types_->rec(t).inner, Types::cv(t)));
@@ -1404,7 +1418,10 @@ public:
     if (!c) return true;
     if (c->layout_requires_virtual_support || c->destructor != EntityId::none || c->copy_nontrivial()) return false;
     if (rule == ast::CallTriviality::apple) return true;
-    if (c->move_usable && c->move_nontrivial) return false;
+    // GCC classifies a move constructor that selects a subobject's constructor template as
+    // trivial (#2079).
+    if (c->move_usable && c->move_nontrivial && !(rule == ast::CallTriviality::gcc && c->move_template_nontrivial))
+      return false;
     // GCC passes classes with implicitly deleted subobject copies directly in this case.
     if (rule == ast::CallTriviality::gcc && c->copy_deleted_by_class_subobject && !c->move_nontrivial) return true;
     return !c->copy_deleted || c->move_usable;

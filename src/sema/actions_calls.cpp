@@ -272,6 +272,34 @@ auto Sema::immediate_invocation(Ex call) -> Ex {
   return literal(call.type(), *v.value, ValueCategory::prvalue, call.begin, call.end);
 }
 
+// An id-expression naming a static member function that is a dependent member of the current
+// instantiation is value-dependent ([temp.dep.constexpr]/2), even when its body depends on
+// nothing: each specialization has its own member, which an explicit specialization may define
+// differently ([temp.expl.spec]). Its call is evaluated by the instantiation, never here (#468).
+auto Sema::current_instantiation_static_call(Ex call) -> bool {
+  if (!in_pattern()) return false;
+  std::optional<ast::Call> direct = as<ast::Call>(call);
+  // A static member called through an object sequences the discarded object first ([expr.ref]).
+  if (auto sequence = as<ast::OrderedBinary>(call); sequence && sequence->op == ast::OrderedOp::comma)
+    direct = as<ast::Call>({sequence->rhs.id});
+  if (!direct || direct->function == EntityId::none) return false;
+  const EntityId owner = w_->entities.rec(direct->function).scope;
+  if (owner == EntityId::none) return false;
+  const EntityKind kind = w_->entities.rec(owner).kind;
+  if (kind != EntityKind::class_ && kind != EntityKind::class_template) return false;
+  return types().is_dependent(types().class_type(owner));
+}
+
+// An id-expression that lookup associates with a member of the current instantiation declared
+// with a dependent type is type-dependent ([temp.dep.expr]/3), and so is its call: `f(1)` for a
+// member `void f(T)` is resolved by each instantiation, whose parameter types are known.
+auto Sema::dependent_member_set(const Ex& callee) -> bool {
+  if (!in_pattern()) return false;
+  const Bound& bound = bound_.at(std::to_underlying(callee.id));
+  if (bound.cls == EntityId::none || !types().is_dependent(types().class_type(bound.cls))) return false;
+  return std::ranges::any_of(bound.cands, [&](const MemberDeclRec* c) { return types().is_dependent(c->type); });
+}
+
 auto Sema::outer_block_here() -> OuterBlock {
   OuterBlock b;
   b.function = local_scope();
