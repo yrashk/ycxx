@@ -1302,9 +1302,13 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   SSE eightbytes pass in XMM registers (a lone trailing `float` as 4 bytes, two floats as one
   double's bits) and INTEGER ones in GPRs. An argument goes whole to the stack if either class
   lacks registers, and later arguments can use the remaining registers. Results use RAX and RDX,
-  XMM0 and XMM1, in eightbyte order. Bit-fields and alignment specifiers above eight
-  ([#1933](https://github.com/yrashk/ycxx/issues/1933)) leave a record of up to 16 bytes
-  unsupported.
+  XMM0 and XMM1, in eightbyte order. A bit-field is INTEGER over the bytes its bits occupy,
+  whatever the declared type, so it turns a `float`'s eightbyte INTEGER; padding from an
+  alignment specifier up to 16 is NO_CLASS, and a 16-byte aligned record on the stack takes a
+  16-byte aligned slot, as GCC 16.2 and Clang 23.1 do ([#1933](https://github.com/yrashk/ycxx/issues/1933)).
+  `unit.linux_compile` exchanges them with GCC-compiled code (`linux_sysv_bit_fields`) and
+  `own/abi/bit-field-records` with Clang's, both ways. Unnamed bit-fields (#307) and class
+  alignment above 16 are not classified.
   A class with class-type members, bases or arrays of classes that is not trivial for calls
   passes by address and returns through the hidden pointer once one of its destructor or copy or
   move constructors is proved nontrivial, or both constructors deleted, from its members' facts
