@@ -3014,7 +3014,15 @@ public:
     const items::Item& it = p_->items().items[item_];
     if (it.parent == items::none || p_->items().items[it.parent].kind != ItemKind::class_def) return std::nullopt;
     const EntityId owner = instantiating != EntityId::none ? instantiating : p_->class_entity(it.parent);
-    return members_before(it.parent, item_, owner, name, type_only, functions);
+    auto found = members_before(it.parent, item_, owner, name, type_only, functions);
+    // The member class whose base-clause is instantiated is declared by its class-head-name
+    // ([basic.scope.pdecl]/7): `struct I : B<I>` names the specialization's own member.
+    if (!found && defining_member_class != EntityId::none && p_->world().entities.rec(defining_member_class).name == name)
+      if (const auto cell = p_->class_member_cells_.find(std::pair(item_, std::to_underlying(owner)));
+          cell != p_->class_member_cells_.end())
+        for (const ast::DeclSema& d : p_->world().ins.seqs.elements(cell->second.value.decls))
+          if (d.entity == defining_member_class && d.kind == ast::DeclKind::class_) return d;
+    return found;
   }
   std::optional<ast::DeclSema> enclosing_earlier_member(EntityId cls, ast::NameId name, bool type_only,
                                                        std::vector<ast::DeclSema>* functions) override {
@@ -3109,6 +3117,8 @@ public:
     ~RestoreLayoutMemberDemand() { q.layout_member_demand = saved; }
   };
   EntityId instantiating = EntityId::none;  // the class specialization whose member this is
+  // A member class of `instantiating` whose base-clause this instantiates (`instantiate_base`).
+  EntityId defining_member_class = EntityId::none;
   EntityId replaying_scoped_enum = EntityId::none;
   // In a re-analysed operand: the offsets of calls that were dependent where it appears,
   // which argument-dependent lookup at the point of use completes ([temp.dep.candidate]).
@@ -9849,6 +9859,7 @@ bool Program::instantiate_base(EntityId specialization, const ClassBasePattern& 
     // The base-clause is in the owner's scope. The owner can still be declaring
     // members if a later by-value field is what requires this class to be complete.
     q.instantiating = w_->entities.rec(specialization).scope;
+    q.defining_member_class = specialization;
     s.current_class = q.instantiating;
   }
   auto flush = [&](bool failed) {

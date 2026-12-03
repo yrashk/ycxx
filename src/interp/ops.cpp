@@ -535,6 +535,17 @@ struct Ops {
     const auto& object = m.objects_[pl->obj];
     if (object.orders_subobject_initialization() && (p.bits != 0 || object.record_life != M::Life::alive))
       return m.unsupported(n);
+    // [basic.life]/9: ending an object again, as the implicit destruction at the end of a scope
+    // does after an explicit destructor or pseudo-destructor call (#765), is undefined. A class
+    // object's own lifetime is its record's; its members' may have ended before.
+    if (constant(m)) {
+      const bool record = p.bits == 0 && (object.record || object.array_record);
+      const auto ended = [&](u32 c) { return m.cells_[c].life == M::Life::after; };
+      if (record ? object.record_life == M::Life::after
+                 : !object.record && !object.array_record && pl->ncells != 0 &&
+                       std::ranges::all_of(std::views::iota(pl->cell0, pl->cell0 + pl->ncells), ended))
+        return m.fail(Reason::outside_lifetime);
+    }
     m.set_lifetime(*pl, p.bits == 0, M::Life::after);
     return Flow::next;
   }

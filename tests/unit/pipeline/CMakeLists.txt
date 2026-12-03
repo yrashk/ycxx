@@ -77,6 +77,10 @@ if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" AND NOT CMAKE_CR
   add_test(NAME unit.darwin_vague_linkage
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/darwin_vague_linkage.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${YCXXC_NM})
+  # The Mach-O counterpart of unit.linux_inline_dynamic_init (#368).
+  add_test(NAME unit.darwin_inline_dynamic_init
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/darwin_inline_dynamic_init.py
+            $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${YCXXC_NM})
   add_test(NAME unit.tu_local_parameter_symbols
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tu_local_parameter_symbols.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} darwin)
@@ -328,6 +332,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   # Vague linkage across objects (#1928, #2051); unit.darwin_vague_linkage is the Mach-O side.
   add_test(NAME unit.linux_vague_linkage
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_vague_linkage.py
+            $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${CMAKE_READELF})
+  # Guarded dynamic initialization of those variables (#368); unit.darwin_inline_dynamic_init is
+  # the Mach-O side.
+  add_test(NAME unit.linux_inline_dynamic_init
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_inline_dynamic_init.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${CMAKE_READELF})
   # PARITY: by design: checks ELF symbols and runs the x86-64 Linux executable.
   add_test(NAME unit.linux_immediate_functions
