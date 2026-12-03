@@ -1,6 +1,7 @@
 // #2135: [class.default.ctor]/2 before P3074, as GCC and Clang implement. A union with no default
 // member initializer whose variant member has a nontrivial or missing default constructor has a
 // deleted implicit one, and so has a class with a member of that union type. P3074 is #203.
+// GCC also reports each reason as an error on the member or class that causes it.
 struct Tracked {
   Tracked() {}
   ~Tracked() {}
@@ -10,10 +11,10 @@ struct NoDefault {
 };
 
 union Written {
-  Tracked held;
+  Tracked held; //! error[gcc]
   ~Written() {}
 };
-union Missing {
+union Missing { //! error[gcc]
   NoDefault held;
   int other;
 };
@@ -22,7 +23,7 @@ union Initialized {
   Tracked held;
   ~Initialized() {}
 };
-struct Owner {
+struct Owner { //! error[gcc]
   Written storage;
   ~Owner() {}
 };
