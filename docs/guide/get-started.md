@@ -72,8 +72,9 @@ result under `qemu-aarch64` where the host is not arm64 Linux.
 Without `-nostdlib`, a ycxx built on x86-64 Linux links a hosted executable against glibc and
 libycxx's runtime, so `build/bin/ycxx cxx example.cpp -o example` works there too.
 
-The C library, `new`, guarded statics and exceptions work at run time. The standard library
-headers do not compile on Linux yet. [#1905](https://github.com/yrashk/ycxx/issues/1905)
+The C library, `new`, guarded statics and exceptions work at run time. `<iostream>` output
+and `std::cin` input compile, link with libycxx and run; most other standard library headers are
+still out of reach. [#1905](https://github.com/yrashk/ycxx/issues/1905) [#776](https://github.com/yrashk/ycxx/issues/776)
 [#390](https://github.com/yrashk/ycxx/issues/390)
 
 ## AArch64 Linux
@@ -110,7 +111,10 @@ ycxx built on arm64 Linux uses it by default
   frame has no unwind information yet. A `-nostdlib` link has no
   unwinder, so build freestanding code that destroys objects when a call throws with
   `-fno-exceptions` ([#1991](https://github.com/yrashk/ycxx/issues/1991)).
-- Not yet: shared libraries, `try`/`catch` beyond that subset and namespace-scope destructors (as
+- `-shared -nostdlib -fPIC` writes a shared object, and executables link against ycxx's, GCC's
+  and the system's shared objects, as described in
+  [Shared libraries (AArch64 Linux)](linking.md#shared-libraries-aarch64-linux).
+- Not yet: `try`/`catch` beyond that subset and namespace-scope destructors (as
   on x86-64 Linux, [#89](https://github.com/yrashk/ycxx/issues/89),
   [#400](https://github.com/yrashk/ycxx/issues/400)), and explicitly aligned classes passed by
   value.

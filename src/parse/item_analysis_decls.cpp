@@ -3189,6 +3189,9 @@ auto ItemAnalysis::member_declaration() -> void {
     else bad();
     return;
   }
+  if (s_.compatibility() == ast::Compatibility::clang && spec.is_static && spec.written_type_template_id &&
+      (!s_.template_scopes.empty() || p_->items().items[it_->parent].specialization))
+    p_->static_template_id_items_.insert(k_);
   member_declarators(spec, c, /*fields_only=*/false, alignment);
   commit_introduction();
 }

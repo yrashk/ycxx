@@ -408,5 +408,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME unit.aarch64_linux
       COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/aarch64_linux.py $<TARGET_FILE:ycxxc>
               ${CMAKE_CURRENT_SOURCE_DIR}/aarch64_linux ${aarch64_linux_args})
+    # Shared objects and dynamic links (#1991, #2022), with the same emulator, sysroot and peer.
+    add_test(NAME unit.aarch64_linux_shared
+      COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/aarch64_linux_shared.py $<TARGET_FILE:ycxxc>
+              ${CMAKE_CURRENT_SOURCE_DIR}/aarch64_linux_shared ${CMAKE_READELF} ${aarch64_linux_args})
   endif()
 endif()

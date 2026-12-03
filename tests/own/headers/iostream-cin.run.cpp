@@ -2,8 +2,6 @@
 // std::cin reads from an in-memory buffer, so the test does not depend on the driver's stdin.
 // Covers formatted input of int, long and std::string (num_get, the istream sentry), a stream
 // tested as bool through basic_ios's inherited explicit operator bool (#1891), and end of input.
-// REQUIRES: darwin
-// PARITY: #1905 Linux <iostream> does not build yet
 // STDOUT: sum 42 word hello
 // STDOUT: eof
 #include <iostream>
