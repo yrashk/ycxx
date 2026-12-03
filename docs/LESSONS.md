@@ -1690,6 +1690,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give a frequently updated bar no transition, and check a bar by its rendered width in
     Playwright, not by the value the code sets.
   - Learned on #1990.
+- **A shared probe prelude can fail every probe for one unrelated reason.** #231's probes shared a
+  prelude with an unused `ILd(std::initializer_list<double>) {}` constructor. Each probe then
+  reported an x86-64 ABI error at the prelude's line, which looked like a by-value class
+  regression in the change. The cause was #2165: a by-value parameter of a specialization that
+  nothing instantiates fails the ABI classification even in an uncalled function.
+  - Do: when several probes fail at the same line of a shared prelude, compile the prelude alone
+    first. Keep preludes to the declarations every probe uses, and put the rest in the probe.
+  - Learned on #231.
+
 - **A user-written form that already works is the model for the implicit one, and a replayed
   frame's side tables do not travel with its nodes.** #118 looked like a new constructor-synthesis
   path. A first probe showed that `P() = default;` with the same class-type default already

@@ -3066,8 +3066,19 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - A braced argument for a selected class reference parameter binds to a single reference-related
   expression or list-initializes a temporary of the referenced class. The temporary lives until
   the end of the full-expression containing the call ([dcl.init.list], [class.temporary], #503).
-- Constructors, member overloads, template deduction, class-valued clauses, and general
-  reference, array, aggregate, and `std::initializer_list` cases remain under #231.
+- A class whose list-initialization selects an initializer-list constructor ([over.match.list]/1.1,
+  `Sema::initializer_list_candidates`) takes a braced argument by a user-defined sequence, whatever
+  its other constructors and constructor templates are: `f({1, 2, 3})` picks `f(std::vector<int>)`
+  over `f(Two)` with `Two(int, int)` ([over.ics.list]/7). Element conversions to `E` can be
+  user-defined (/5). A `const X&` parameter takes the temporary; an `X&` one does not.
+- An aggregate parameter, or a `const` reference to one, takes a list whose clauses initialize its
+  public fields: scalars of any kind but member pointers, classes through their constructors, and
+  nested lists by their own sequences ([over.ics.list]/8). Brace elision into a field and a
+  class-valued clause of a scalar field remain unsupported. A scalar parameter takes `{e}` of any
+  scalar type but a member pointer (/10).
+- Constructor templates of a class without a viable initializer-list constructor (`f({"a", "b"})`
+  against `std::vector<int>`'s iterator pair), template deduction, class-valued clauses, and array
+  cases remain under #231. Braced arguments in member calls are #1786.
 - Tests: `tests/own/braced-overloads/`.
 
 ## `std::initializer_list` backing array (#329)
@@ -3091,8 +3102,6 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Not yet:
   - A constructor template whose first parameter deduces from the list,
     `template <class U> X(std::initializer_list<U>)` (#329).
-  - Ranking a braced argument against a parameter of a class with initializer-list constructors
-    in an overload set (#231).
   - Named nonempty lists and braced ranges (#329).
 - Tests: `unit.linux_compile` with the pinned libycxx header,
   `tests/own/initializer-list-constructors/` and `tests/own/headers/vector-initializer-list.run.cpp`.
