@@ -24,10 +24,14 @@ representation that can link with grouped definitions. Duplicate bodies can stil
 in the image. [Itanium C++ ABI §5.2.1](https://itanium-cxx-abi.github.io/cxx-abi/abi.html#vague-inline)
 · [ABI examples, Vague Linkage](https://itanium-cxx-abi.github.io/cxx-abi/abi-examples.html#vague)
 
-Group emission and selection, emission on ODR-use, and identity for local statics, guards,
-templates, closures, and inline variables remain in the ELF follow-up. Dynamic initialization
-of inline variables, the Mach-O implementation, internal-linkage mangling, and taking an external
-function's address at run time have separate issues.
+Every definition with vague linkage now takes this path, decided once per unit (`front`'s
+`vague_linkage`, #1928, #2051): function template instantiations, closure members, implicitly
+defined special members and inline functions with static locals too. An inline function's
+statics and their guards become weak external `_ZZ` and `_ZGVZ` objects, each the only member of
+a COMDAT group keyed by its name, as GCC and Clang emit them, so every unit's copy of the
+function uses one object and one guard, also beside GCC's objects. Functions themselves stay
+weak in `.text`. Emission on ODR-use, dynamic initialization of inline variables, internal-linkage
+mangling, and taking an external function's address at run time have separate issues.
 [#422](https://github.com/yrashk/ycxx/issues/422) · [#368](https://github.com/yrashk/ycxx/issues/368)
 · [#124](https://github.com/yrashk/ycxx/issues/124) · [#193](https://github.com/yrashk/ycxx/issues/193)
 · [#407](https://github.com/yrashk/ycxx/issues/407)

@@ -31,10 +31,12 @@ identifies the payload and its `sh_link` identifies the symbol table.
 [ELF gABI §3.9](https://gabi.xinuos.com/elf/03-sheader.html#section-groups) ·
 [#422](https://github.com/yrashk/ycxx/issues/422)
 
-Diagnose grouped inputs with dynamic providers or archives, including a grouped archive
-member when it is selected. Unselected archive members stay unread. Native archive
-production diagnoses grouped objects. Broader group emission and remaining COMDAT link
-modes stay in [#422](https://github.com/yrashk/ycxx/issues/422). Mach-O remains in
+Diagnose grouped inputs with dynamic providers. An archive link selects groups as each object
+or member loads: the first group loaded with a signature wins, so a losing copy's definitions
+neither collide with nor satisfy references. A reference that only a losing group made still
+creates archive demand, as GNU ld and LLD give it (black-box probe, #2089). Unselected archive
+members stay unread. Native archive production copies grouped objects unchanged. Dynamic links
+stay in [#422](https://github.com/yrashk/ycxx/issues/422). Mach-O remains in
 [#124](https://github.com/yrashk/ycxx/issues/124).
 
 Astra independently reviewed the ABI and verified GNU ld and LLD outcomes for group order,

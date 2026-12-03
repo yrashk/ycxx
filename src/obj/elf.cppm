@@ -9,8 +9,8 @@ export namespace ycxx::obj::elf {
 
 // The standard code and data sections, symbols and explicit-addend relocations for x86-64 or
 // AArch64, by the object's `arch`.
-// A COMDAT group has one read-only payload and a named weak object. A .data.rel.ro payload
-// also groups its generated RELA section for named-symbol ABS64 relocations.
+// A COMDAT group has one data payload (.rodata, .data.rel.ro, .data or .bss) and the named weak
+// object it defines; the payload's generated RELA section belongs to its group.
 // Returns a diagnostic if the in-memory object uses a feature outside this subset.
 std::expected<std::vector<std::uint8_t>, std::string> write_object(const object& o);
 
@@ -489,10 +489,10 @@ std::expected<bytes, std::string> write_object(const object& o) {
     if (mapping == standard_sections.end()) return fail(std::format("unsupported ELF section {},{}", s.segment, s.name));
     const bool grouped = group_of[section_names.size()] != 0;
     if (grouped) {
-      const bool supported = s.relocs.empty() ? mapping->kind == standard_section::rodata
-                                              : mapping->kind == standard_section::data_const;
-      if (!supported || s.flags != section_flags::regular || s.zerofill_size != 0)
-        return fail("ELF COMDAT output requires relocation-free .rodata or relocated .data.rel.ro");
+      const bool supported = mapping->kind == standard_section::rodata || mapping->kind == standard_section::data_const ||
+                             mapping->kind == standard_section::data || mapping->kind == standard_section::bss;
+      if (!supported || s.flags != section::standard(mapping->kind).flags)
+        return fail("ELF COMDAT output requires a .rodata, .data.rel.ro, .data or .bss payload");
     }
     if ((mapping->type == sht_nobits) != s.is_zerofill() ||
         (s.is_zerofill() && (!s.bytes.empty() || !s.relocs.empty()))) {
@@ -547,7 +547,7 @@ std::expected<bytes, std::string> write_object(const object& o) {
       const auto group_index = s.defined() ? group_of[*s.section] : 0;
       if (group_index != 0 && name == o.comdat_groups[group_index - 1].signature.view()) {
         auto& group = sections[group_index];
-        if (group.info != 0 || s.bind != binding::global || !s.weak || s.object_size.value_or(0) == 0)
+        if (group.info != 0 || s.bind == binding::local || !s.weak || s.object_size.value_or(0) == 0)
           return fail(std::format("invalid ELF COMDAT signature symbol '{}'", name));
         group.info = next_symbol;
       }
@@ -589,8 +589,6 @@ std::expected<bytes, std::string> write_object(const object& o) {
       }
       if (r.symbol >= symbol_indices.size()) return fail(std::format("invalid relocation symbol in section {}", section_names[i]));
       const auto& target = o.symbols[r.symbol];
-      if (grouped && (r.kind != reloc_kind::abs64 || target.name_view().empty() || target.bind == binding::local))
-        return fail("ELF COMDAT relocation requires ABS64 to a named nonlocal symbol");
       if (grouped && r.offset == previous_offset) return fail("composed ELF COMDAT relocations are unsupported");
       previous_offset = r.offset;
       if (target.bind == binding::local && target.section && group_of[*target.section] != 0)
