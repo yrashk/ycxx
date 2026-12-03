@@ -1,4 +1,5 @@
-"""Destroy pending locals and temporaries when a call unwinds through a hosted Linux frame (#1929).
+"""Destroy pending locals and temporaries when a call unwinds through a hosted Linux frame (#1929),
+and discharge the exceptional obligations of objects under construction or destruction (#1932).
 
 The scenarios run linked with a native peer that throws and catches. The same peer checks the
 peer compiler's own build of them, which makes it the oracle for the destruction order.
@@ -19,7 +20,8 @@ def main():
     cold = dict(os.environ, LC_ALL='C', YCXX_NO_DAEMON='1')
     native = [peer, '-std=c++26', '-pedantic-errors', '-fno-lto']
     with tempfile.TemporaryDirectory(prefix='ycxx-local-unwind-') as scope:
-        for part in ('checked', 'scenarios'):
+        parts = (('checked', 'peer.cpp'), ('scenarios', 'scenarios_peer.cpp'), ('obligations', 'obligations_peer.cpp'))
+        for part, _ in parts:
             run([*target, '-c', sources / f'{part}.cpp', '-o', f'{part}.o'], scope, cold)
             run([*native, '-O1', '-c', sources / f'{part}.cpp', '-o', f'{part}-native.o'], scope, cold)
         metadata = run([readelf, '--wide', '--sections', '--relocs', 'checked.o'], scope, cold)
@@ -28,7 +30,7 @@ def main():
         assert '__cxa_begin_catch' not in metadata and '__cxa_end_catch' not in metadata, metadata
         for opt in ('-O0', '-O2'):
             for suffix in ('', '-native'):
-                for part, peer_source in (('checked', 'peer.cpp'), ('scenarios', 'scenarios_peer.cpp')):
+                for part, peer_source in parts:
                     run([*native, opt, sources / peer_source, f'{part}{suffix}.o', '-o', 'mixed'], scope, cold)
                     run(['./mixed'], scope, cold)
 

@@ -47,6 +47,28 @@ What is true of the code today. Work in progress and its owners are tracked in
   `pp::Config::resource_dir` / `target_include_dir` and manual `angle_dirs` overrides working
   (#1510). See [the embedding instructions](docs/BUILDING.md#linking-ycxx-into-a-c-application).
 
+## Linux: exceptional obligations as landing-pad cleanups (#1932, 2026-12-03)
+
+- On x86-64 and AArch64 Linux, landing pads now also discharge what a frame owes while an object
+  is under construction or destruction: the completed elements of an aggregate and the captures
+  of a lambda ([dcl.init.aggr], [expr.prim.lambda.capture]); a constructor's completed bases and
+  members, and a delegating constructor's whole object ([except.ctor]/3–4); the members a
+  destructor body has not reached yet ([class.dtor]/13); a class `new`'s storage, released by the
+  usual sized `operator delete` ([expr.new]/28); a `delete`'s storage when the destructor throws
+  ([expr.delete]/7); and a guarded static's guard, through `__cxa_guard_abort` ([stmt.dcl]/3).
+  irgen records each one as an `Obligation` on its scope and temporary stacks, which normal exits
+  skip and pads run newest first. Sema records the deallocation function on `NewObject`.
+- `own/classes/dynamic-bases/interop.run.cpp`, `own/inherit/construction.run.cpp` and
+  `own/inherit/review-fixes.run.cpp` pass on both Linux targets; their six expected failures are
+  gone. A `noexcept(false)` function gets pads too.
+- `unit.linux_local_unwind` and `unit.aarch64_linux`'s peer runs check the obligations natively
+  against the peer compiler's thrower, catcher and deallocation function, and against its own
+  build of the scenarios. Freestanding static links of code with a guarded static build with
+  `-fno-exceptions`, since its pad needs `_Unwind_Resume`.
+- Still without pads: a class array built by a loop, a destructor that may throw while other
+  objects end, and `throw` with pending objects (#2162). A placement new's deallocation waits for
+  #1135. libycxx's personality aborts a forced unwind through a cleanup (yrashk/libycxx#174).
+
 ## Linux: namespace-scope destruction and guard functions (#400, #655, 2026-12-03)
 
 - x86-64 and AArch64 Linux objects register a namespace-scope object's destructor with
@@ -77,7 +99,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   job. Before, they were UNSUPPORTED there, and a run-time regression showed only on arm64 macOS.
 - Core stage on x86-64 Linux with Clang 23: PASS 3971, XFAIL 446, UNSUPPORTED 9, no failure, in
   63 s on four cores (35 s without the run tests).
-- The expected failures (`@linux-x86_64` rows of `ycxx.xfail`): throwing calls with an unsupported local unwind cleanup (#1932, 3), empty and
+- The expected failures (`@linux-x86_64` rows of `ycxx.xfail`): empty and
   non-trivial-for-calls classes by value (#641, 4), x87 `long double` through an ellipsis (#645,
   3), variadic templates and class results of variadic definitions (#196, 3), and
   `own/runtime/ios-base-init.run.cpp`'s Mach-O asm labels (#2072).
@@ -98,9 +120,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   emulator, has no GCC oracle, and keeps its state in `build/test-state-linux-arm64`.
 - Core stage for linux-arm64, under qemu with Clang 23: PASS 3939, XFAIL 438, UNSUPPORTED 20,
   no failure; wider and rest pass.
-- The expected failures on linux-arm64 (`@linux-arm64` rows of `ycxx.xfail`): throwing calls
-  with an unsupported local unwind cleanup (#1932, 3), which x86-64 Linux shares; `own/runtime/ios-base-init.run.cpp`, whose asm labels
-  are Mach-O names; and `dynamic_cast` to `void*`, an x86-64 Linux native operation
+- The expected failures on linux-arm64 (`@linux-arm64` rows of `ycxx.xfail`):
+  `own/runtime/ios-base-init.run.cpp`, whose asm labels are Mach-O names; and `dynamic_cast` to `void*`, an x86-64 Linux native operation
   (`peer_typed_dynamic_cast`, #294). AArch64 Linux lacks x86-64 Linux's other native operations
   too: typed `dynamic_cast`, the derived virtual destructor and hosted trivial-class throw
   profiles, and `asm("int3")`.
@@ -225,8 +246,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   destroy, a certified one, or one compiled without exceptions. A noexcept function, destructors
   included, gets an LSDA without rows for its other calls, so the personality calls std::terminate,
   as for GCC's code ([except.spec]). A frame irgen could not give pads for every pending object (a
-  constructor's subobjects, a partly built aggregate, a `new` expression, a static's initializer)
-  gets no FDE when it makes calls, as on x86-64 Linux: an exception terminates in `__cxa_throw`
+  class array built by a loop, #2162) gets no FDE when it makes calls, as on x86-64 Linux: an exception terminates in `__cxa_throw`
   and a forced unwind ends the thread there. An empty LSDA would terminate the forced unwind too.
   Mach-O objects refuse any landing pad but the single cleanup's (#1930).
 - The ELF writer and reader check the handler profile for AArch64 as for x86-64 (return-address
@@ -1382,9 +1402,10 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   last call. The frame gets an FDE with the `zPLR` CIE and a cleanup-only LSDA with one
   call-site row per call; this includes weak (inline) definitions. Noexcept functions get no
   pads, so their exceptions terminate. A function in which something the stacks do not record
-  could throw is generated without pads: constructor and destructor bodies, partly built
-  aggregates and arrays, a class `new`, a guarded static's initializer, or a throwing destructor
-  while other objects end. #1932 tracks modeling these. Frames without pads get unwind
+  could throw is generated without pads: a class array built by a loop. A throwing destructor
+  while other objects end, and `throw` with pending objects, are refused (#2162). #1932 gave pads
+  to constructor and destructor bodies, partly built aggregates, a class `new` and a guarded
+  static's initializer. Frames without pads get unwind
   information only through the certificate above (#1931), and arm64 Darwin adopts the IR in
   #1930. `unit.linux_local_unwind` checks nested scopes, temporaries, indirect and member calls,
   inline functions, loops, range-for, structured bindings and class initializer selections
