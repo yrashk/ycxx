@@ -2286,8 +2286,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   whose value outgrows its predecessor's type gets a wider one ([dcl.enum]/5).
 - Conversions: an unscoped enumeration promotes ([conv.prom]/4) and converts to integers and
   bool; nothing converts implicitly to an enumeration except its own type; a scoped one
-  compares only with its own type; `E e{n}` for a fixed underlying type ([dcl.init.list]/3.8).
-  Overload ranking knows enumeration promotions.
+  compares only with its own type. A fixed underlying type permits direct-list initialization
+  from a nonnarrowing integer, as in `E e{n}`. A one-element copy-list uses ordinary implicit
+  conversion to the enum type ([dcl.init.list]/3.8). Overload ranking knows enumeration promotions.
+  [#966](https://github.com/yrashk/ycxx/issues/966)
 - A conditional expression with an unscoped enumeration and an integral operand (`c ? e : 0`)
   promotes the enumeration and takes the usual arithmetic conversions ([expr.cond]/7.2). Two
   different enumerations, an enumeration and a floating type, and a scoped enumeration and an
