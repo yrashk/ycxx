@@ -425,6 +425,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **A build killed in the middle leaves a module that does not match its importers.** On #368 a
+  background `flock … tools/build` ran under a 10-minute background time limit. It waited for the
+  shared lock, then the limit killed it in the middle of the build. The next build failed with
+  "module 'ycxx.pipeline' CRC mismatch". Rerunning the build under the lock repaired it.
+  - Do: start a background build or gate with the longest time limit, since the lock wait counts
+    toward it. After a killed build, rebuild before reading any error.
+
 - **An LSDA without a call-site row terminates `pthread_exit` too.** On #1991, frames whose cleanups
   ycxx does not model (constructors, partly built aggregates) got an LSDA with no rows so that an
   exception would terminate there. GCC's personality terminates forced unwinding the same way, so
@@ -1007,6 +1014,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     seems to vanish between IR generation and evaluation, print `node.flags` at both ends first.
 
 ## Evidence and tests
+
+- **A run test checks only the order the draft guarantees.** #368's
+  `own/dynamic-init/inline-variables.run.cpp` expected inline variables to initialize in declaration
+  order with the unit's other variables. GCC and ycxx do that, so the test passed locally. CI's
+  Clang oracle failed it: Clang runs inline variables before the unit's ordered ones, which
+  [basic.start.dynamic]/1 allows, since it leaves a partially-ordered variable unordered with an
+  ordered one defined before it.
+  - Do: before writing an initialization-order test, list which pairs the draft orders. Assert
+    only those pairs. If a ycxx choice beyond them matters, check it in a unit fixture.
+  - Do: run the new own tests with `--cxx clang` and `--cxx gcc` before pushing, as the #86 lesson
+    says.
 
 - **Keep libycxx's namespace attributes in a header reduction.** Nine headers stopped at
   `ratio.hpp:120` (`'class' is not supported yet`), and standalone reductions of the struct, the
