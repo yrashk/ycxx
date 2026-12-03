@@ -19,13 +19,16 @@ import tempfile
 TARGET = '--target=aarch64-unknown-linux-gnu'
 # Each program's exit status when it passes; any other names the failed check.
 PROGRAMS = {'exit42': 42, 'calls': 0, 'data': 0, 'arguments': 0, 'variadic': 0, 'initializers': 0, 'floating': 0,
-            'destructors': 0}
+            'destructors': 0, 'exit_order': -signal.SIGTRAP, 'exit_guard': 0}
+# unit.linux_exit_runtime's programs (#400, #655), run here through the AArch64 startup's
+# `__cxa_atexit` and guard functions: exit_order's last destructor traps (BRK) once all ran in order.
+SHARED = {'exit_order': 'order.cpp', 'exit_guard': 'guard.cpp'}
 # A static link without the C++ runtime has no unwinder for landing pads to resume, so a program
 # whose code has them builds without exceptions, as freestanding code does with GCC.
-WITHOUT_EXCEPTIONS = {'destructors'}
+WITHOUT_EXCEPTIONS = {'destructors', 'exit_order'}
 # The functions of a program whose frames hold objects the landing pads do not model, and that make
 # calls: as on x86-64 Linux, they have no frame description (aarch64::FrameUnwind::undescribed).
-UNDESCRIBED = {'initializers': ('_ZN7CounterC1Ev',)}
+UNDESCRIBED = {'initializers': ('_ZN7CounterC1Ev',), 'exit_guard': ('_Z8rememberi',)}
 
 
 def run(args, cwd, env, status=0, error=None):
@@ -199,6 +202,9 @@ def main():
         scope = Path(temporary)
         for source in options.sources.iterdir():
             (scope / source.name).write_bytes(source.read_bytes())
+        shared = Path(__file__).resolve().parent / 'linux_exit_runtime'
+        for program, name in SHARED.items():
+            (scope / f'{program}.cpp').write_bytes((shared / name).read_bytes())
         ycxx = [options.ycxx, 'cxx', TARGET, '-std=c++26']
 
         def execute(program, status, stdout=None, through=emulator, arguments=(), stderr=None):
@@ -307,10 +313,8 @@ def main():
         execute('checked-from-object', 42)
 
         # What this slice does not do is refused, not miscompiled. Shared objects are
-        # unit.aarch64_linux_shared's.
-        run([*ycxx, '-nostdlib', 'refused.cpp', '-o', 'refused'], scope, env, status=1,
-            error='namespace-scope destruction is not supported on AArch64 Linux')
-        # A call whose exception would need a cleanup no landing pad expresses (#1991, as on x86-64).
+        # unit.aarch64_linux_shared's. A call whose exception would need a cleanup no landing pad
+        # expresses (#1991, as on x86-64):
         for name in ('unwind_refused', 'unwind_refused_destructor'):
             run([*ycxx, '-c', f'{name}.cpp', '-o', f'{name}.o'], scope, env, status=1,
                 error='a potentially throwing call with an unsupported local unwind cleanup')

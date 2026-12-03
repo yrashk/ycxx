@@ -425,6 +425,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **A GCC or Clang object for a freestanding ycxx link needs its flags chosen.** On #400, linking
+  GCC's and Clang's objects with `ycxx -nostdlib` took four rounds, each ending on a different input
+  ycxx's static linker refuses:
+  - `-fno-pie` code carries `R_X86_64_32`.
+  - Unwind tables of COMDAT code relocate against the group's section symbols from `.eh_frame`.
+  - Ubuntu's GCC 13 and Clang mark IBT and SHSTK, which the generated startup does not.
+  - Clang adds `.llvm_addrsig` (#489).
+  - Do: build such peers with `-fpie -fno-exceptions -fno-asynchronous-unwind-tables
+    -fno-stack-protector -fcf-protection=none`, and Clang's with `-fno-addrsig`, as
+    `unit.linux_exit_runtime` does.
+
 - **An LSDA without a call-site row terminates `pthread_exit` too.** On #1991, frames whose cleanups
   ycxx does not model (constructors, partly built aggregates) got an LSDA with no rows so that an
   exception would terminate there. GCC's personality terminates forced unwinding the same way, so

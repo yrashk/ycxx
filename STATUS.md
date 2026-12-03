@@ -47,6 +47,29 @@ What is true of the code today. Work in progress and its owners are tracked in
   `pp::Config::resource_dir` / `target_include_dir` and manual `angle_dirs` overrides working
   (#1510). See [the embedding instructions](docs/BUILDING.md#linking-ycxx-into-a-c-application).
 
+## Linux: namespace-scope destruction and guard functions (#400, #655, 2026-12-03)
+
+- x86-64 and AArch64 Linux objects register a namespace-scope object's destructor with
+  `__cxa_atexit(destructor, object, &__dso_handle)`, as GCC and Clang do, whatever the link.
+  Compiling no longer refuses them.
+- A hosted link takes `__cxa_atexit` from glibc, which runs the destructors at `exit` and after
+  main returns. The hosted linker defines `__dso_handle`, and libycxx defines the guard functions.
+- A freestanding link (`-nostdlib`) gets them from the startup ycxx generates, on both targets,
+  but only the names the objects reference and neither they nor a supplied library define:
+  - `__cxa_atexit` stores up to 32768 registrations in a zero-filled table and returns -1 past
+    that. The startup calls them, the last first, after main returns and before the exit system
+    call, including any that a destructor adds.
+  - `__dso_handle` is hidden.
+  - `__cxa_guard_acquire`, `_release` and `_abort` are single-threaded: they read and set the
+    guard's first byte (Itanium C++ ABI §3.3.3).
+  - A program without such references keeps the same startup bytes.
+- Tests: `unit.linux_exit_runtime` checks destruction order (namespace objects, an array's
+  elements, a block-scope static) and a guard. It links ycxx's objects and GCC's and Clang's
+  freestanding, ycxx's hosted and through the host compiler, and a program with its own
+  `__cxa_atexit`. `unit.aarch64_linux` runs the same programs through the AArch64 startup.
+  The 22 `own/dynamic-init` and `own/static-locals` expected failures for #400 now pass on both
+  Linux targets.
+
 ## x86-64 Linux: the run suite (#646, 2026-12-03)
 
 - `tests/features/ycxx.txt` gives `run` to every host, so `tools/test` builds and runs the run
@@ -54,8 +77,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   job. Before, they were UNSUPPORTED there, and a run-time regression showed only on arm64 macOS.
 - Core stage on x86-64 Linux with Clang 23: PASS 3971, XFAIL 446, UNSUPPORTED 9, no failure, in
   63 s on four cores (35 s without the run tests).
-- The 25 expected failures (`@linux-x86_64` rows of `ycxx.xfail`): namespace-scope destruction
-  (#400, 11), throwing calls with an unsupported local unwind cleanup (#1932, 3), empty and
+- The expected failures (`@linux-x86_64` rows of `ycxx.xfail`): throwing calls with an unsupported local unwind cleanup (#1932, 3), empty and
   non-trivial-for-calls classes by value (#641, 4), x87 `long double` through an ellipsis (#645,
   3), variadic templates and class results of variadic definitions (#196, 3), and
   `own/runtime/ios-base-init.run.cpp`'s Mach-O asm labels (#2072).
@@ -76,9 +98,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   emulator, has no GCC oracle, and keeps its state in `build/test-state-linux-arm64`.
 - Core stage for linux-arm64, under qemu with Clang 23: PASS 3939, XFAIL 438, UNSUPPORTED 20,
   no failure; wider and rest pass.
-- The expected failures on linux-arm64 (`@linux-arm64` rows of `ycxx.xfail`): namespace-scope
-  destruction (#400, 11 run tests) and throwing calls with an unsupported local unwind cleanup
-  (#1932, 3), which x86-64 Linux shares; `own/runtime/ios-base-init.run.cpp`, whose asm labels
+- The expected failures on linux-arm64 (`@linux-arm64` rows of `ycxx.xfail`): throwing calls
+  with an unsupported local unwind cleanup (#1932, 3), which x86-64 Linux shares; `own/runtime/ios-base-init.run.cpp`, whose asm labels
   are Mach-O names; and `dynamic_cast` to `void*`, an x86-64 Linux native operation
   (`peer_typed_dynamic_cast`, #294). AArch64 Linux lacks x86-64 Linux's other native operations
   too: typed `dynamic_cast`, the derived virtual destructor and hosted trivial-class throw
@@ -224,7 +245,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   and a partly built aggregate's frames, and std::terminate's message for an uncaught exception
   and at a noexcept frame. `unit.aarch64` checks Mach-O's refusal.
 - Not yet, as on x86-64 Linux: `try`/`catch` beyond the hosted profile and class exceptions from
-  ycxx's code (#89), namespace-scope destructors (#400).
+  ycxx's code (#89).
 
 ## AArch64 Linux: hosted executables and binary128 (#1991, slice 3; #2025, 2026-12-02)
 
@@ -256,7 +277,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   unit's `obj::target` and read that target's semantic world (`source_target`); a bool once sent
   every non-x86-64 body to the Darwin world. `unit.policies_ownership_aarch64_linux` and the
   AArch64 Linux cases of `unit.policies_effects` and `unit.policies_grades` cover it on every host.
-- As on x86-64 Linux: no namespace-scope destructors (#400). Exceptions are above.
+- Exceptions are above.
 
 ## AArch64 Linux: freestanding static executables (#1991, slice 2, 2026-12-02)
 
@@ -1570,8 +1591,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   each slot resolves into executable input bytes. Generated startup calls the functions before
   `main` ([basic.start.dynamic]). A custom `_start` with a nonempty array is a link error.
   [#387](https://github.com/yrashk/ycxx/issues/387)
-- ELF code generation diagnoses namespace-scope objects that require destruction at exit, at
-  their declaration. Syntax-only analysis accepts them. [#400](https://github.com/yrashk/ycxx/issues/400)
+- Namespace-scope objects that require destruction at exit register their destructors with
+  `__cxa_atexit` (see "Linux: namespace-scope destruction and guard functions" above).
+  [#400](https://github.com/yrashk/ycxx/issues/400)
 - Linux x86-64 CI runs `unit.linux_compile`, which links ycxx-produced objects with native C
   callers and variadic callees. It checks namespace initialization, default promotions, register
   and stack arguments, stack alignment, pointer identity and the incoming AL for empty and
