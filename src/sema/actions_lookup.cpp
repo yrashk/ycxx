@@ -1152,7 +1152,7 @@ auto Sema::trivial_copyability_expr(QualType operand, u32 begin, u32 end) -> Ex 
       return fail(Diag::trivial_copyability_incomplete, element);
     }
     if (const ClassRec* record = classes().find(cls)) {
-      if (auto fact = record->trivially_copyable()) return bool_literal(*fact, begin, end);
+      if (auto fact = record->trivially_copyable(compatibility())) return bool_literal(*fact, begin, end);
       // Its copy and move constructors are not trivial ([class.copy.ctor]/11), so none of them
       // is both eligible and trivial ([class.prop]/1).
       if (record->defined && dynamic_layout(*record)) return bool_literal(false, begin, end);
