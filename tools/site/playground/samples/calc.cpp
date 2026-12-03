@@ -1,7 +1,7 @@
 // ycxx.org/try: calc, a small language with functions, loops and recursion: a lexer, a parser,
 // a bytecode compiler and a stack machine in one file. It runs four programs (primes, number
 // theory, one with a syntax error, one that recurses forever) and prints a function's bytecode.
-// The lexer also runs at compile time, in the static_asserts near the end.
+// The lexer and whole programs also run at compile time, in the static_asserts near the end.
 //   ycxx cxx calc.cpp -o calc && ./calc
 //   g++ -std=c++26 calc.cpp -o calc-gcc && ./calc-gcc
 // Watch it rebuild (#1990). In one terminal:
@@ -654,7 +654,7 @@ class Compiler {
 inline constexpr int max_output = 32;
 
 struct Output {
-  int values[max_output];
+  int values[max_output] = {};  // a constant expression copies the whole result
   int count = 0;
   constexpr void push(int v) {
     if (count < max_output) values[count++] = v;
@@ -887,10 +887,10 @@ static_assert(first_token(text("<=")) == calc::Tok::less_eq);
 static_assert(count_tokens(text("let x = (1 + 2) * 3;")) == 11);
 static_assert(count_tokens(primes) == 97);
 
-// calc::run is constexpr too: GCC runs whole programs in a static_assert, such as
-//   static_assert(calc::run(text("print 6 * 7;")).output.values[0] == 42);
-// ycxx's constant evaluator holds the parser's arena now, but a constructor body cannot yet read
-// a member its mem-initializers set, as the parser's does (#1870).
+// calc::run is constexpr too: whole programs run at compile time, parser, compiler and machine.
+static_assert(calc::run(text("print 6 * 7;")).output.values[0] == 42);
+static_assert(calc::run(primes).output.values[9] == 29);
+static_assert(calc::run(broken).status == calc::Status::parse_error);
 
 // ---------------------------------------------------------------------------------------------
 // Run time

@@ -351,6 +351,8 @@ private:
   Flow locate(const Value& p, std::span<const u64> extra, QualType t, Use use, bool volatile_, Place& out);
   bool pending_subobject(const Place& p) const;
   void set_lifetime(const Place& p, bool complete, Life life);
+  // Begins the lifetimes of the leaves at `p` that a write just initialized ([basic.life]/1).
+  void begin_initialized(const Place& p);
   Flow read_cell(QualType type, u32 cell, Value& out);
   bool copyable(QualType t);
   bool copyable(const Place& p);
@@ -892,6 +894,13 @@ void Machine::set_lifetime(const Place& p, bool complete, Life life) {
   if (p.primary_base || (complete && life == Life::after)) ob.primary_base_life = life;
   if ((complete || p.primary_base) && life == Life::after) ob.dynamic_initialized = false;
   for (u32 c = p.cell0; c < p.cell0 + p.ncells; ++c) cells_[c].life = life;
+}
+
+void Machine::begin_initialized(const Place& p) {
+  // An object that orders its subobjects' initialization begins each with obj.begin instead.
+  if (objects_[p.obj].orders_subobject_initialization()) return;
+  for (u32 c = p.cell0; c < p.cell0 + p.ncells; ++c)
+    if (cells_[c].life == Life::before) cells_[c].life = Life::alive;
 }
 
 Machine::Flow Machine::read_cell(QualType type, u32 cell, Value& out) {

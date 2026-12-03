@@ -1442,6 +1442,34 @@ limits = "Copies of records the interpreter lays out: a gcc-mode rule needs the 
 evidence = ["tests/own/consteval/record-subobjects/copy-mutable.reject.cpp"]
 
 [[divergence]]
+id = "trivial-copy-erroneous-member"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[basic.indet], [class.copy.ctor], [expr.const], #2067"
+prior = "Same as now."
+spec = "The implicit trivial copy constructor copies each member. Copying a member that holds an erroneous or indeterminate value, such as a default-initialized int array member, is not a constant expression, also when a function returns the record."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts the copy and a later read of the members that were initialized."
+clang_observed = "Clang 18.1.3 rejects the copy ('subobject is not initialized'). Clang 23 was not available for this observation."
+limits = "A gcc-mode rule needs the copied erroneous value to stay unreadable in the copy."
+evidence = ["tests/own/consteval/record-subobjects/copy-erroneous.reject.cpp"]
+
+[[divergence]]
+id = "later-element-read"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[dcl.init.aggr], [basic.life], [expr.const], #2066, #2067"
+prior = "Reading any element during a local record array's initialization was rejected, or not evaluated for an array of flat records."
+spec = "An element initializer of a local record array can read an earlier element, whose lifetime has begun, but not a later one, which is outside its lifetime."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts a read of a later element and yields the value that element's own initializer gives it."
+clang_observed = "Clang 18.1.3 rejects the read of a later element and accepts the read of an earlier one. Clang 23 was not available for this observation."
+limits = "Local and temporary arrays of the records the interpreter lays out."
+evidence = ["tests/own/consteval/record-subobjects/later-elements.reject.cpp", "tests/own/consteval/record-subobjects/earlier-elements.accept.cpp"]
+
+[[divergence]]
 id = "empty-union-new-list"
 status = "partial"
 mode_status = { spec = "partial", gcc = "partial", clang = "partial" }

@@ -917,6 +917,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Run the real program that a constant-evaluation issue blocks, not only its reduction.** The
+  playground calculator's compile-time run (#1990) stopped at #1870 first. Once that was fixed,
+  it stopped again at a trivial copy of a result whose `int values[N]` member was never
+  initialized. GCC accepts that copy, but Clang and the draft reject it. The second wall was a
+  one-line change to the sample (`= {}`), not to the compiler. Reductions alone would not have
+  shown it.
+  - Do: after the fix, append the blocked `static_assert` to a scratch copy of the whole program.
+    Check that copy with ycxx, GCC and Clang before you write the fix's summary.
+  - Learned on #1870.
+
 - **When a test is many times slower on one OS, profile one process launch before tuning
   the schedule.** Hosted macOS ran `daemon.compatibility` in 1,500 s, against 126 s on Linux.
   Two scheduling studies (#1230, #1525) moved its start without changing that runtime. The cause
