@@ -84,10 +84,16 @@ int main() {
     check(result->exports.size() == 2 && result->exports[0].name == "data" && !result->exports[0].supported_function &&
           result->exports[1].name == "function" && result->exports[1].supported_function,
           "record visible definitions and distinguish supported functions");
-    check(result->imports.empty(), "a leaf read records no imports");
+    // Both reads record the undefined names the object references; a weak one needs no definition.
+    check(result->imports == std::vector<std::string>{"unused"} && result->strong_imports.empty(),
+          "a leaf read records the object's weak import");
     const auto hosted = elf::read_shared_object(input, "leaf.so", true);
-    check(hosted && hosted->imports == std::vector<std::string>{"unused"},
+    check(hosted && hosted->imports == std::vector<std::string>{"unused"} && hosted->strong_imports.empty(),
           "a hosted read records the undefined names the object references");
+    input[symbols + 72 + 4] = 0x12;  // the undefined function, now global
+    const auto strong = elf::read_shared_object(input, "leaf.so");
+    check(strong && strong->strong_imports == std::vector<std::string>{"unused"}, "record a global import as needed");
+    input[symbols + 72 + 4] = 0x22;
     input[18] = 183;  // EM_AARCH64 (#1991)
     const auto aarch64 = elf::read_shared_object(input, "leaf.so");
     check(aarch64 && aarch64->machine == 183 && aarch64->exports.size() == 2, "read an AArch64 shared object");

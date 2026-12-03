@@ -15,6 +15,7 @@ struct shared_symbol {
   bool weak = false;
   std::uint64_t value = 0, size = 0;
   std::string version = {};  // the defining version's name; empty for an unversioned or base definition
+  bool protected_visibility = false;  // STV_PROTECTED: the object's own references bind to it, so no copy may replace it
 };
 
 struct shared_object {
@@ -24,9 +25,10 @@ struct shared_object {
   Fp128 contents;
   std::vector<std::string> needed = {};  // hosted reads only: the object's own DT_NEEDED names
   std::uint16_t machine = 62;            // e_machine: EM_X86_64, or EM_AARCH64 (183)
-  // Hosted reads only: the undefined names the object's dynamic symbols reference, sorted. An
-  // executable exports its definitions of them, so the loader binds the object to those.
+  // The undefined names the object's dynamic symbols reference, sorted. An executable exports
+  // its definitions of them, so the loader binds the object to those.
   std::vector<std::string> imports = {};
+  std::vector<std::string> strong_imports = {};  // the imports not marked weak, which something must define
 };
 
 // The leaf reader rejects dependencies and symbol versions. A hosted read (#390) accepts both:
@@ -350,11 +352,15 @@ std::expected<shared_object, std::string> read_shared_object(byte_view file, std
       return error("ELF shared object symbol name is outside the string table");
     const auto bind = symbol[4] >> 4;
     const auto symbol_name = string_at(field<std::uint32_t>(symbol, 0));
-    if (hosted && field<std::uint16_t>(symbol, 6) == 0 && !symbol_name.empty() && (bind == stb_global || bind == stb_weak))
+    if (field<std::uint16_t>(symbol, 6) == 0 && !symbol_name.empty() && (bind == stb_global || bind == stb_weak)) {
       result.imports.emplace_back(symbol_name);
+      if (bind == stb_global) result.strong_imports.emplace_back(symbol_name);
+    }
   }
-  std::ranges::sort(result.imports);
-  result.imports.erase(std::ranges::unique(result.imports).begin(), result.imports.end());
+  for (auto* names : {&result.imports, &result.strong_imports}) {
+    std::ranges::sort(*names);
+    names->erase(std::ranges::unique(*names).begin(), names->end());
+  }
   for (const auto offset : needed) {
     if (offset >= strtab.size()) return error("ELF shared object DT_NEEDED is outside the string table");
     result.needed.emplace_back(string_at(offset));
@@ -414,7 +420,8 @@ std::expected<shared_object, std::string> read_shared_object(byte_view file, std
                                    std::max<std::uint64_t>(field<std::uint64_t>(symbol, 16), 1), pf_x))
       return bad_export;
     result.exports.push_back({std::string(symbol_name), function, static_cast<std::uint8_t>(type), bind == stb_weak,
-                              field<std::uint64_t>(symbol, 8), field<std::uint64_t>(symbol, 16), std::string(version)});
+                              field<std::uint64_t>(symbol, 8), field<std::uint64_t>(symbol, 16), std::string(version),
+                              visibility == stv_protected});
     return {};
   };
   if (gnu) {
