@@ -1762,11 +1762,10 @@ auto ItemAnalysis::variant_member(const parse::Declarator& d) -> bool {
   }
   QualType et = d.type;
   while (types.is_array(et)) et = types.rec(et).inner;
-  // A named union, at namespace scope, nested in a class, or a member of a class template
-  // ([class.union.general]); its special members follow from its variant members either way.
-  const bool named = p_->items().items[it_->parent].unnamed_type_ordinal == items::none;
-  if (q_.classes().copy_of(et).first ||
-      (!named && (s_.destructor_of(et) != EntityId::none || s_.has_member_inits(et)))) {
+  // A named union, at namespace scope, nested in a class, or a member of a class template, or an
+  // anonymous union ([class.union.general], [class.union.anon]); its special members follow from
+  // its variant members either way.
+  if (q_.classes().copy_of(et).first) {
     s_.diag(d.name_at, Diag::not_supported, Tk::kw_union);
     return false;
   }
@@ -3563,6 +3562,11 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     }
     if (auto it = inits.subobjects.find(i); it != inits.subobjects.end()) init = it->second;
     else if (rec.union_ && (!inits.subobjects.empty() || !f.dmi)) continue;
+    // [class.base.init]/9: an anonymous union member is not initialized, unless one of its variant
+    // members has a default member initializer (#2135).
+    else if (s_.anonymous_union_field(f) &&
+             !std::ranges::any_of(p_->classes_.rec(s_.types().class_of(f.type)).fields, &sema::FieldRec::dmi))
+      continue;
     // The early scalar value may have been folded before all class members were visible.
     else if (auto d = p_->dmi(f.entity)) init = member_initializer(f, *d);
     else if (f.init != ConstId::none) init = s_.literal(sema::Types::unqualified(f.type), f.init, ast::ValueCategory::prvalue, 0, 0);
