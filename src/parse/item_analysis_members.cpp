@@ -1647,6 +1647,17 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
                              (s_.as<ast::InitList>(init) || s_.as<ast::Lambda>(init));
       sema::Evaluated v = list_initialization || other_list || aggregate ? evaluator.evaluate_initializer(init)
                                                                          : evaluator.evaluate(init);
+      // An inline member of a class outside every template that is not constant-initialized is
+      // initialized dynamically, as an inline variable is, under a guard ([basic.start.dynamic]).
+      const bool object = types.is_class(element_type(d.type)) || types.is_array(d.type);
+      const bool dynamic = !v.value && !usable && spec.is_inline && !inst_ && !var_ && s_.template_scopes.empty() &&
+                           !types.is_reference(d.type) && s_.folded_immediate_result == EntityId::none &&
+                           !p_->constinit_declarations_.contains(sem.entity) && !v.diagnosed_failure() &&
+                           (object || sema::has_runtime_code(v.reason));
+      if (dynamic) {
+        declare_member(ConstId::none, init);
+        return true;
+      }
       if (!v.value) {
         s_.diag(at, usable ? Diag::not_constant : Diag::nonconstant_initializer, v.reason);
         declare_member(ConstId::none, {});
@@ -2449,8 +2460,9 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   const sema::Sema::DefaultMemberScope defaults(s_, replay_defaults);
   // An initializer that is not a constant expression initializes the variable dynamically
   // ([basic.start.dynamic]), by the unit's initialization function, unless it must be constant
-  // ([dcl.constexpr], [dcl.constinit]) or is not supported yet: an inline variable's or a
-  // variable template's (#368), and a scalar's the front end has no code for.
+  // ([dcl.constexpr], [dcl.constinit]) or is not supported yet: a scalar's the front end has no
+  // code for. One with vague linkage (an inline variable, a template's specialization) runs under
+  // a guard, once.
   auto dynamic_ok = [&](u32 at, std::uint64_t reason) {
     if (EntityId entity = s_.folded_immediate_result; entity != EntityId::none) {
       s_.diag(at, Diag::immediate_address, s_.world().entities.rec(entity).name);
@@ -2461,8 +2473,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       return false;
     }
     bool object = types.is_class(element_type(d.type)) || types.is_array(d.type);  // evaluated in parts, if at all
-    if ((reference && !ordinary_reference) || spec.is_inline || var_ || template_ ||
-        (!object && !sema::has_runtime_code(reason))) {
+    if ((reference && !ordinary_reference) || (!object && !sema::has_runtime_code(reason))) {
       s_.diag(at, Diag::nonconstant_initializer, reason);
       return false;
     }

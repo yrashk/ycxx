@@ -248,23 +248,25 @@ def main():
             # An exception no handler takes calls std::terminate ([except.terminate]), which aborts.
             run([*ycxx, *sysroot, 'unwind_thrower.o', 'unwind_uncaught.o', '-o', 'unwind-uncaught'], scope, env)
             execute('unwind-uncaught', -signal.SIGABRT, through=hosted_emulator, stderr=b'terminate called')
-            # Vague linkage across objects (#1928, #2051, linux_vague_linkage.py): one address and
-            # one initialization of each entity both units define, in both orders, also with GCC's.
-            vague = scope / 'vague'
-            vague.mkdir()
-            for source in (options.sources.parent / 'vague-linkage').iterdir():
-                (vague / source.name).write_bytes(source.read_bytes())
-            for unit in ('main', 'peer', 'std-a', 'std-b'):
-                run([*ycxx, *sysroot, '-c', f'{unit}.cpp', '-o', f'{unit}.o'], vague, env)
-            pairs = [('main.o', 'peer.o'), ('std-a.o', 'std-b.o')]
-            if options.peer:
-                for unit in ('main', 'peer'):
-                    run([options.peer, '-std=c++26', '-c', f'{unit}.cpp', '-o', f'{unit}-gcc.o'], vague, env)
-                pairs += [('main.o', 'peer-gcc.o'), ('main-gcc.o', 'peer.o')]
-            for pair in pairs:
-                for order in (pair, pair[::-1]):
-                    run([*ycxx, *sysroot, *order, '-o', 'program'], vague, env)
-                    execute('vague/program', 0, through=hosted_emulator)
+            # Vague linkage across objects (#1928, #2051, linux_vague_linkage.py) and its guarded
+            # dynamic initialization (#368, linux_inline_dynamic_init.py): one address and one
+            # initialization of each entity both units define, in both orders, also with GCC's.
+            for fixture, extra in (('vague-linkage', ('std-a', 'std-b')), ('inline-dynamic-init', ())):
+                vague = scope / fixture
+                vague.mkdir()
+                for source in (options.sources.parent / fixture).iterdir():
+                    (vague / source.name).write_bytes(source.read_bytes())
+                for unit in ('main', 'peer', *extra):
+                    run([*ycxx, *sysroot, '-c', f'{unit}.cpp', '-o', f'{unit}.o'], vague, env)
+                pairs = [('main.o', 'peer.o'), *([tuple(f'{unit}.o' for unit in extra)] if extra else [])]
+                if options.peer:
+                    for unit in ('main', 'peer'):
+                        run([options.peer, '-std=c++26', '-c', f'{unit}.cpp', '-o', f'{unit}-gcc.o'], vague, env)
+                    pairs += [('main.o', 'peer-gcc.o'), ('main-gcc.o', 'peer.o')]
+                for pair in pairs:
+                    for order in (pair, pair[::-1]):
+                        run([*ycxx, *sysroot, *order, '-o', 'program'], vague, env)
+                        execute(f'{fixture}/program', 0, through=hosted_emulator)
         else:
             print('No libycxx runtime for aarch64-unknown-linux-gnu beside ycxx, or no sysroot for the emulator: '
                   'the hosted checks are skipped', flush=True)
