@@ -246,8 +246,8 @@ def main():
         reject(target, '-nostdlib', 'main.cpp', '--dynamic-linker', error="argument to '--dynamic-linker' is missing")
         reject(target, f'--dynamic-linker={loader}', *inputs, error="requires '-nostdlib'")
         reject('--target=arm64-apple-darwin', f'--dynamic-linker={loader}', *inputs,
-               error="'--dynamic-linker' requires an x86-64 Linux executable link")
-        reject(*options, '-c', *inputs, error="'--dynamic-linker' requires an x86-64 Linux executable link")
+               error="'--dynamic-linker' requires a Linux executable link")
+        reject(*options, '-c', *inputs, error="'--dynamic-linker' requires a Linux executable link")
         reject(*options, 'main.cpp', 'absent.so', error="cannot read 'absent.so'")
         reject(*options, 'main.cpp', 'link/extra.so', error="undefined symbol 'step'")
         reject(*options, *inputs, f'second/{soname}', error=f"duplicate ELF shared object SONAME '{soname}'")
@@ -260,7 +260,7 @@ def main():
         reject(*options, 'function-address.cpp', 'link/leaf.input',
                error="native dynamic ELF GOT address for 'step' is unsupported")
         source('script.so', 'GROUP ( link/leaf.input )')
-        reject(*options, 'main.cpp', 'script.so', error='expected a little-endian x86-64 ELF shared object')
+        reject(*options, 'main.cpp', 'script.so', error='expected a little-endian x86-64 or AArch64 ELF shared object')
         provider('no-soname.so', None)
         reject(*options, 'main.cpp', 'no-soname.so', error='missing DT_SONAME')
         provider('slash.so', 'a/leaf.so')

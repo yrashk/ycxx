@@ -2732,9 +2732,8 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
     diag(c.begin, Diag::braces_for_scalar, Types::unqualified(t));
     return fail;
   }
-  // [dcl.init.list]/3.8: an enumeration with a fixed underlying type from one integer, without
-  // narrowing.
-  if (types().is_enum(t) && c.expr.ok() && !types().is_enum(c.expr.type())) {
+  // [dcl.init.list]/3.8: direct-list-initialize a fixed enum from one integer, without narrowing.
+  if (form == Construction::direct_list && types().is_enum(t) && c.expr.ok() && !types().is_enum(c.expr.type())) {
     const EnumRec* er = enum_rec(types().enum_of(t));
     if (er && er->fixed) {
       Ex v = list_element(*er->underlying, c.expr);
@@ -2834,7 +2833,8 @@ auto Sema::aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, 
     QualType et = elems[i].type;
     if (c.list) {
       ++next;
-      out.push_back(list_init(et, *c.list, Construction::copy_list));
+      // A designated member's brace-or-equal-initializer determines its initialization form.
+      out.push_back(list_init(et, *c.list, c.direct_list ? Construction::direct_list : Construction::copy_list));
     } else if (auto str = string_element(et, c.expr)) {
       // [dcl.init.string]: a character array element from a string literal, not elided into.
       ++next;

@@ -561,18 +561,18 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
     open_ = sum(1 for x in graph['nodes'] if not x['pr'] and x['status'] != 'closed') if graph else None
     body = f'''<div class="hero">
   <div>
-    <div class="label">Independent · resident · C++26</div>
-    <h1>Stays resident. <em>Recompiles only what changed.</em></h1>
-    <p class="lede">An independent C++26 compiler: preprocessor, front end, constant evaluator, code generator,
-    object writer and linker in one program, which keeps the whole program's analysis in memory and, when a file
-    changes, recomputes only what the change can affect.</p>
+    <div class="label">C++26 compiler · Linux and macOS</div>
+    <h1>A C++26 compiler <em>that rebuilds only what changed.</em></h1>
+    <p class="lede">ycxx compiles and links C++26 for Linux and macOS: one program, from preprocessor to linker,
+    written from the C++ working draft independently of GCC and Clang. It stays running between builds, so after
+    an edit it recomputes only what the edit can affect.</p>
     <div class="cta"><a class="btn pri" href="try/">Try it in your browser</a><a class="btn" href="guides/get-started/">Get started</a><a class="btn" href="features/">Feature map</a><a class="btn" href="{REPO_URL}">GitHub</a></div>
   </div>
   <div><div class="term" id="term" aria-label="A compile traced by ycxx">{trace}</div><div class="term-cap">{cap}</div></div>
 </div>
 <div class="stats">
   <div><b>{c["done"]} / {len(fm["features"])}</b><span>features done</span><small>{c["partial"]} partial, {c["missing"]} missing; {fm["coverage"]["weighted"]:.0%} weighted by use</small></div>
-  <div><b>2</b><span>targets</span><small>AArch64 Mach-O, x86-64 ELF; AArch64 ELF next</small></div>
+  <div><b>3</b><span>targets</span><small>AArch64 Mach-O (macOS), x86-64 and AArch64 ELF (Linux)</small></div>
   <div><b>{f"{prs:,}" if prs is not None else "—"}</b><span>PRs merged</span><small>{f"{open_} issues open" if open_ is not None else "see GitHub"}</small></div>
   <div><b>0</b><span>compiler sources read</span><small>other compilers are black-box oracles only</small></div>
 </div>

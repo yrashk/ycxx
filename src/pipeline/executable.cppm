@@ -263,11 +263,12 @@ obj::object linux_startup(std::int64_t init_array_size, bool dynamic) {
   return startup;
 }
 
-// The AArch64 counterpart, for a static executable. The Linux initial stack holds argc at sp and
-// argv after it (the ELF auxiliary vector layout the kernel builds), and sp is 16-byte aligned.
-// x19 to x21 are callee-saved (AAPCS64 §6.1.1), so the initializers preserve the saved stack
-// pointer and the table cursor. The instruction words are from the Arm ARM's encodings.
-obj::object aarch64_linux_startup(std::int64_t init_array_size) {
+// The AArch64 counterpart. The Linux initial stack holds argc at sp and argv after it (the ELF
+// auxiliary vector layout the kernel builds), and sp is 16-byte aligned. x19 to x23 are
+// callee-saved (AAPCS64 §6.1.1), so the initializers and main preserve the saved stack pointer,
+// the table cursor, and in a dynamic executable the loader's termination callback, which the
+// loader passes in x0, and main's result. The instruction words are from the Arm ARM's encodings.
+obj::object aarch64_linux_startup(std::int64_t init_array_size, bool dynamic) {
   obj::object startup;
   startup.name = "<ycxx Linux startup>";
   startup.arch = obj::target::aarch64_linux;
@@ -279,6 +280,7 @@ obj::object aarch64_linux_startup(std::int64_t init_array_size) {
   }
   startup.define("_start", obj::binding::hidden, text);
   auto& code = startup.sections[text];
+  if (dynamic) code.emit32(0xaa0003f6);  // mov x22, x0: the termination callback, or zero
   code.emit32(0xaa1f03fd);  // mov x29, xzr: the outermost frame record
   code.emit32(0xaa1f03fe);  // mov x30, xzr
   code.emit32(0x910003f3);  // mov x19, sp
@@ -303,6 +305,12 @@ obj::object aarch64_linux_startup(std::int64_t init_array_size) {
   code.emit32(0x91002261);  // add x1, x19, #8: argv
   code.emit32(0x94000000);  // bl main
   code.relocate(obj::reloc_kind::branch26, startup.reference("main"));
+  if (dynamic) {
+    code.emit32(0x2a0003f7);  // mov w23, w0
+    code.emit32(0xb4000056);  // cbz x22, done (+8)
+    code.emit32(0xd63f02c0);  // blr x22
+    code.emit32(0x2a1703e0);  // done: mov w0, w23
+  }
   code.emit32(0xd2800ba8);  // mov x8, #93 (Linux exit); main's result is in w0
   code.emit32(0xd4000001);  // svc #0
   return startup;
@@ -355,7 +363,7 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_linux_ex
     return link_elf("main");
 
   // The object model only describes the code symbol. The source caller checks main's type.
-  if (aarch64) return link_elf("_start", aarch64_linux_startup(static_cast<std::int64_t>(init_array_size)));
+  if (aarch64) return link_elf("_start", aarch64_linux_startup(static_cast<std::int64_t>(init_array_size), dynamic != nullptr));
   return link_elf("_start", linux_startup(static_cast<std::int64_t>(init_array_size), dynamic != nullptr));
 }
 

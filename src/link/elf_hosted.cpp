@@ -14,9 +14,11 @@ namespace {
 using bytes = std::vector<std::uint8_t>;
 using byte_view = std::span<const std::uint8_t>;
 
-constexpr std::uint64_t image_base = 0x400000;
+constexpr std::uint64_t executable_base = 0x400000;  // a shared object's addresses start at zero
 constexpr std::uint64_t ehdr_size = 64, phdr_size = 56, shdr_size = 64, sym_size = 24, rela_size = 24, dyn_size = 16;
 constexpr std::uint64_t got_entry = 8;
+// A shared object's finalizer: seven AArch64 instructions (see `emit`).
+constexpr std::uint64_t finalizer_size = 28;
 constexpr std::uint16_t em_x86_64 = 62, em_aarch64 = 183;
 
 // What differs between the machines outside the relocations themselves. AArch64 Linux kernels use
@@ -24,12 +26,12 @@ constexpr std::uint16_t em_x86_64 = 62, em_aarch64 = 183;
 struct machine {
   std::uint16_t number;
   std::uint64_t page_size, plt_entry;
-  std::uint32_t copy, glob_dat, absolute;  // the dynamic relocation types
-  std::uint32_t code_fill;                 // a word that pads .init and .fini without effect
+  std::uint32_t copy, glob_dat, jump_slot, relative, absolute;  // the dynamic relocation types
+  std::uint32_t code_fill;                                       // a word that pads .init and .fini without effect
   std::string_view name;
 };
-constexpr machine x86_64_machine{em_x86_64, 0x1000, 8, 5, 6, 1, 0x90909090, "x86-64"};
-constexpr machine aarch64_machine{em_aarch64, 0x10000, 16, 1024, 1025, 257, 0xd503201f, "AArch64"};
+constexpr machine x86_64_machine{em_x86_64, 0x1000, 8, 5, 6, 7, 8, 1, 0x90909090, "x86-64"};
+constexpr machine aarch64_machine{em_aarch64, 0x10000, 16, 1024, 1025, 1026, 1027, 257, 0xd503201f, "AArch64"};
 
 constexpr std::uint32_t sht_progbits = 1, sht_symtab = 2, sht_strtab = 3, sht_rela = 4, sht_hash = 5,
                         sht_dynamic = 6, sht_nobits = 8, sht_rel = 9, sht_dynsym = 11, sht_init_array = 14,
@@ -51,9 +53,9 @@ constexpr std::uint32_t pt_load = 1, pt_dynamic = 2, pt_interp = 3, pt_phdr = 6,
                         pt_gnu_eh_frame = 0x6474e550, pt_gnu_stack = 0x6474e551;
 constexpr std::uint32_t pf_x = 1, pf_w = 2, pf_r = 4;
 
-constexpr std::uint64_t dt_null = 0, dt_needed = 1, dt_hash = 4, dt_strtab = 5, dt_symtab = 6, dt_rela = 7,
-                        dt_relasz = 8, dt_relaent = 9, dt_strsz = 10, dt_syment = 11, dt_init = 12, dt_fini = 13,
-                        dt_debug = 21, dt_flags = 30, dt_init_array = 25, dt_fini_array = 26, dt_init_arraysz = 27,
+constexpr std::uint64_t dt_null = 0, dt_needed = 1, dt_pltrelsz = 2, dt_pltgot = 3, dt_hash = 4, dt_strtab = 5,
+                        dt_symtab = 6, dt_rela = 7, dt_relasz = 8, dt_relaent = 9, dt_strsz = 10, dt_syment = 11,
+                        dt_init = 12, dt_fini = 13, dt_soname = 14, dt_pltrel = 20, dt_debug = 21, dt_jmprel = 23, dt_flags = 30, dt_init_array = 25, dt_fini_array = 26, dt_init_arraysz = 27,
                         dt_fini_arraysz = 28, dt_preinit_array = 32, dt_preinit_arraysz = 33,
                         dt_versym = 0x6ffffff0, dt_flags_1 = 0x6ffffffb, dt_verneed = 0x6ffffffe,
                         dt_verneednum = 0x6fffffff;
@@ -315,6 +317,9 @@ struct global {
   std::int32_t got = -1, tpoff_got = -1, plt = -1, dynsym = -1;
   bool copy = false, dynamic_abs = false, exported = false;
   bool shadows_shared = false;  // a shared input also exports this name, which the executable defines
+  bool imported_by_shared = false;  // a shared input references this name
+  bool needed_by_shared = false;    // ... and not weakly, so it fetches archive members as a reference would
+  std::uint32_t importer = 0;       // the first shared input that needs it
   std::string_view first_reference;
 };
 
@@ -345,7 +350,8 @@ constexpr std::array synthetic_names{
 // ---- Output sections ------------------------------------------------------------------------
 
 enum out : std::uint8_t {
-  o_interp, o_hash, o_dynsym, o_dynstr, o_versym, o_verneed, o_rela_dyn, o_rodata, o_gcc_except, o_eh_frame_hdr,
+  o_interp, o_hash, o_dynsym, o_dynstr, o_versym, o_verneed, o_rela_dyn, o_rela_plt, o_rodata, o_gcc_except,
+  o_eh_frame_hdr,
   o_eh_frame,                       // R
   o_init, o_plt, o_text, o_fini,    // RX
   o_tdata, o_tbss, o_preinit_array, o_init_array, o_fini_array, o_data_rel_ro, o_dynamic, o_got, o_data,
@@ -374,7 +380,8 @@ std::array<output, o_count> make_outputs() {
       make_output(".interp", sht_progbits, a), make_output(".hash", sht_hash, a, 8, 4),
       make_output(".dynsym", sht_dynsym, a, 8, sym_size), make_output(".dynstr", sht_strtab, a),
       make_output(".gnu.version", sht_gnu_versym, a, 2, 2), make_output(".gnu.version_r", sht_gnu_verneed, a, 8),
-      make_output(".rela.dyn", sht_rela, a, 8, rela_size), make_output(".rodata", sht_progbits, a),
+      make_output(".rela.dyn", sht_rela, a, 8, rela_size), make_output(".rela.plt", sht_rela, a, 8, rela_size),
+      make_output(".rodata", sht_progbits, a),
       make_output(".gcc_except_table", sht_progbits, a), make_output(".eh_frame_hdr", sht_progbits, a, 4),
       make_output(".eh_frame", sht_progbits, a, 8),
       make_output(".init", sht_progbits, ax), make_output(".plt", sht_progbits, ax, 16),
@@ -530,6 +537,8 @@ struct got_slot {
   got_key key;
   std::uint64_t value = 0;      // link-time contents
   std::int32_t dynsym = -1;     // GLOB_DAT import
+  bool address = true;          // an address the code loads; false for a PLT entry's slot alone
+  std::size_t reloc = 0;        // its dynamic relocation's index, when it has one
 };
 
 struct dyn_reloc {
@@ -540,13 +549,16 @@ struct dyn_reloc {
 
 class linker {
  public:
-  linker(std::span<const input> inputs, const options& opts) : inputs_(inputs), opts_(opts) {}
+  linker(std::span<const input> inputs, const options& opts)
+      : inputs_(inputs), opts_(opts), shared_(opts.soname.has_value()), base_(shared_ ? 0 : executable_base) {}
 
   std::expected<bytes, std::string> run();
 
  private:
   std::span<const input> inputs_;
   const options& opts_;
+  const bool shared_;         // an AArch64 shared object, not an executable
+  const std::uint64_t base_;  // the address of the image's first byte
   comdat_signatures signatures_;
   std::deque<object> objects_;
   std::vector<archive_state> archives_;
@@ -560,6 +572,9 @@ class linker {
   std::vector<std::uint32_t> plt_;          // global ids
   std::vector<std::uint32_t> dynsyms_;      // global ids, after the null symbol
   std::vector<dyn_reloc> dyn_relocs_;
+  std::vector<dyn_reloc> plt_relocs_;       // JUMP_SLOT, in .rela.plt (shared output)
+  std::size_t relative_count_ = 0;          // RELATIVE relocations of data addresses (shared output)
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> relatives_;  // their addresses and values
   std::vector<std::uint32_t> copies_;       // global ids with copy relocations
   std::vector<std::pair<std::uint32_t, std::uint32_t>> copy_aliases_;  // alias, copy: one object, two names
   std::vector<std::uint32_t> commons_;      // global ids of common symbols
@@ -567,6 +582,11 @@ class linker {
   std::uint64_t bss_tail_ = 0, bss_tail_align_ = 8, bss_tail_offset_ = 0;
   std::uint64_t tls_start_ = 0, tls_size_ = 0, tls_align_ = 1;
   bool needs_dso_handle_ = false;
+  // A shared object whose code registers destructors with __cxa_atexit, which a C++ runtime's
+  // startup file would finalize, gets a .fini_array entry that calls __cxa_finalize(&__dso_handle).
+  bool finalizer_ = false;
+  std::uint32_t cxa_finalize_ = 0;  // its global id
+  std::uint64_t finalizer_address_ = 0;
   const machine* m_ = nullptr;  // the first input's; every other input must match it
 
   std::uint32_t intern(std::string_view name) {
@@ -584,14 +604,37 @@ class linker {
   std::expected<void, std::string> drain();
   std::expected<void, std::string> resolve();
   std::expected<void, std::string> scan();
-  std::expected<void, std::string> need_got(const got_key& key, const global* g);
+  std::expected<void, std::string> need_got(const got_key& key, const global* g, bool address = true);
   std::uint32_t need_dynsym(std::uint32_t id);
   std::expected<void, std::string> same_machine(std::uint16_t number, std::string_view name);
   // The AArch64 counterparts of the x86-64 relocation cases in `scan` and `emit` (aaelf64 §5.7).
   std::expected<void, std::string> scan_aarch64(std::uint32_t oi, const section& s, const rela& r);
+  std::expected<void, std::string> scan_aarch64_shared(std::uint32_t oi, const section& s, const rela& r);
   std::expected<void, std::string> apply_aarch64(bytes& image, std::uint32_t oi, const section& s, const rela& r,
                                                  std::uint64_t S, std::uint64_t got_address);
   std::expected<bytes, std::string> emit();
+
+  // A name another module's definition can replace (ELF gABI, "Symbol Table"): in a shared object,
+  // a default-visible definition, or an undefined name, which the loader binds.
+  bool preemptible(const global& g) const {
+    return shared_ && g.visibility == stv_default &&
+           (g.st == state::defined || g.st == state::common || g.st == state::undefined);
+  }
+  // Whether a GOT access of a symbol (null for a local one) takes the symbol's own address
+  // instead, as ADRP and ADD (#2022): it resolves in this image and nothing can replace it. An
+  // undefined weak name keeps its slot, which holds zero: a PC-relative address cannot be zero.
+  bool got_relaxed(const global* g) const {
+    if (!g) return true;
+    if (g->st == state::undefined) return false;
+    if (shared_) return !preemptible(*g);
+    return g->st == state::defined || g->st == state::common || g->st == state::synthetic;
+  }
+  // A shared object's undefined weak name that no other module can define (hidden): its
+  // address is zero, with no dynamic symbol or relocation.
+  bool absent(const global* g) const { return g && g->st == state::undefined && !preemptible(*g); }
+  // Whether a shared object's ABS64 relocation of a symbol (null for a local one) becomes a
+  // RELATIVE one: the address is in this image, which the loader may place anywhere.
+  bool relative_abs64(const global* g) const { return shared_ && (!g || (!preemptible(*g) && g->st != state::undefined)); }
 
   bool symbol_dead(const object& o, std::uint32_t index) const {
     if (index >= o.first_global) return false;
@@ -704,7 +747,7 @@ std::expected<void, std::string> linker::add_archive(const input& in) {
     }
     auto& g = globals_[found->second];
     if (g.st != state::undefined) continue;
-    if (g.strong_reference) {
+    if (g.strong_reference || g.needed_by_shared) {
       fetches_.emplace_back(index, member);
       if (auto done = drain(); !done) return done;
     } else {
@@ -733,7 +776,27 @@ std::expected<void, std::string> linker::add_shared(const input& in) {
     g.library = index;
     g.shared = &e;
   }
-  return {};
+  // The library's undefined names are references too: an archive member that defines one is
+  // fetched, and the executable exports the definition, as when a library calls back into the
+  // program or needs a runtime routine the program links statically.
+  const auto& added = libraries_.back().library;
+  for (const auto& name : added.imports) globals_[intern(name)].imported_by_shared = true;
+  for (const auto& name : added.strong_imports) {
+    auto& g = globals_[intern(name)];
+    if (!g.needed_by_shared) g.importer = index;
+    g.needed_by_shared = true;
+    if (g.st == state::lazy && !archives_[g.archive].fetched[g.member]) fetches_.emplace_back(g.archive, g.member);
+  }
+  return drain();
+}
+
+// The undefined names of a link, sorted, at most 20 of them.
+std::string undefined_message(std::vector<std::string>& missing) {
+  std::ranges::sort(missing);
+  std::string message;
+  for (const auto& m : missing | std::views::take(20)) message += (message.empty() ? "" : "\n") + m;
+  if (missing.size() > 20) message += std::format("\n... and {} more undefined symbols", missing.size() - 20);
+  return message;
 }
 
 std::expected<void, std::string> linker::resolve() {
@@ -769,31 +832,59 @@ std::expected<void, std::string> linker::resolve() {
       if (g.name == "__dso_handle") needs_dso_handle_ = true;
       continue;
     }
-    if (g.strong_reference) missing.push_back(std::format("undefined symbol '{}' (referenced from {})", g.name, g.first_reference));
-    else g.st = state::undefined;  // a weak reference with no definition is zero
+    // A weak reference with no definition is zero. A shared object leaves a default-visible name
+    // to the loader, which binds it in the process's other modules.
+    if (!g.strong_reference || (shared_ && g.visibility == stv_default)) g.st = state::undefined;
+    else missing.push_back(std::format("undefined {}symbol '{}' (referenced from {})", shared_ ? "hidden " : "", g.name,
+                                       g.first_reference));
   }
-  if (!missing.empty()) {
-    std::ranges::sort(missing);
-    std::string message;
-    for (const auto& m : missing | std::views::take(20)) message += (message.empty() ? "" : "\n") + m;
-    if (missing.size() > 20) message += std::format("\n... and {} more undefined symbols", missing.size() - 20);
-    return std::unexpected(message);
-  }
+  if (!missing.empty()) return std::unexpected(undefined_message(missing));
   for (auto& g : globals_) {
     if (g.st == state::lazy) g.st = state::undefined;
     if (g.st == state::shared && g.referenced) libraries_[g.library].used = true;
     if (g.st == state::common) commons_.push_back(static_cast<std::uint32_t>(&g - globals_.data()));
   }
+  // A library's own undefined names must be defined somewhere the loader looks: by the
+  // executable, which exports a visible definition, or by another library. Only a library whose
+  // dependencies are all inputs can be checked; the others may find a name in a dependency.
+  const auto checked = [&](std::uint32_t li) {
+    return std::ranges::all_of(libraries_[li].library.needed, [&](const std::string& soname) {
+      return std::ranges::contains(libraries_, soname, [](const library_state& l) { return l.library.soname; });
+    });
+  };
+  for (const auto& g : globals_) {
+    if (!g.needed_by_shared || !checked(g.importer)) continue;
+    const auto& library = libraries_[g.importer].library.name;
+    if ((g.st == state::defined || g.st == state::common) && g.visibility != stv_default && g.visibility != stv_protected)
+      missing.push_back(std::format("hidden symbol '{}' in {} is referenced by shared object {}", g.name,
+                                    objects_[g.object].name, library));
+    else if (g.st == state::undefined)
+      missing.push_back(std::format("undefined symbol '{}' (referenced from {})", g.name, library));
+  }
+  if (!missing.empty()) return std::unexpected(undefined_message(missing));
   // The loader binds a library's references to the executable's definition of the same name
-  // only if the executable exports it, as when a program supplies its own malloc.
+  // only if the executable exports it, as when a program supplies its own malloc or a library
+  // calls back into it. A shared object exports every default-visible or protected definition.
   for (auto& g : globals_) {
-    if ((g.st == state::defined || g.st == state::common) && g.shadows_shared &&
+    if ((g.st == state::defined || g.st == state::common) && (shared_ || g.shadows_shared || g.imported_by_shared) &&
         (g.visibility == stv_default || g.visibility == stv_protected))
       g.exported = true;
   }
   for (const auto& name : opts_.export_dynamic) {
     const auto found = names_.find(name);
     if (found != names_.end() && globals_[found->second].st == state::defined) globals_[found->second].exported = true;
+  }
+  // Destructors registered with __cxa_atexit under this object's __dso_handle must run when the
+  // loader unloads it (Itanium C++ ABI §3.3.5), before its code is unmapped. The call is weak: a
+  // process with no C++ runtime registered none.
+  if (shared_ && needs_dso_handle_) {
+    const auto id = intern("__cxa_finalize");
+    auto& g = globals_[id];
+    if (g.st == state::undefined && g.visibility == stv_default) {
+      g.referenced = true;
+      finalizer_ = true;
+      cxa_finalize_ = id;
+    }
   }
   return {};
 }
@@ -807,11 +898,15 @@ std::uint32_t linker::need_dynsym(std::uint32_t id) {
   return static_cast<std::uint32_t>(g.dynsym);
 }
 
-std::expected<void, std::string> linker::need_got(const got_key& key, const global* g) {
-  if (got_index_.contains(key)) return {};
+std::expected<void, std::string> linker::need_got(const got_key& key, const global* g, bool address) {
+  if (const auto found = got_index_.find(key); found != got_index_.end()) {
+    got_[found->second].address |= address;
+    return {};
+  }
   got_index_.emplace(key, static_cast<std::uint32_t>(got_.size()));
-  got_slot slot{key, 0, -1};
-  if (g && g->st == state::shared && key.kind == 0) slot.dynsym = static_cast<std::int32_t>(need_dynsym(key.object));
+  got_slot slot{key, 0, -1, address};
+  if (g && (g->st == state::shared || preemptible(*g)) && key.kind == 0)
+    slot.dynsym = static_cast<std::int32_t>(need_dynsym(key.object));
   if (g && g->st == state::shared && key.kind == 2)
     return std::unexpected(std::format("initial-exec TLS imports such as '{}' are unsupported", g->name));
   got_.push_back(slot);
@@ -834,6 +929,12 @@ std::expected<void, std::string> linker::scan() {
       if (!s.live) continue;
       const auto target = output_for(s);
       if (!target) return std::unexpected(std::format("{}: unsupported ELF section '{}'", o.name, s.name));
+      if (shared_ && (*target == o_tdata || *target == o_tbss))
+        return std::unexpected(std::format("{}: thread-local storage ('{}') is unsupported in ELF shared output", o.name,
+                                           s.name));
+      // The loader runs only the executable's preinitialization functions (gABI, "Dynamic Section").
+      if (shared_ && *target == o_preinit_array)
+        return std::unexpected(std::format("{}: '{}' is unsupported in ELF shared output", o.name, s.name));
       s.output = *target;
       const bool writable = (s.flags & shf_write) != 0;
       for (std::size_t ri = 0; ri < s.relas.size(); ++ri) {
@@ -871,6 +972,10 @@ std::expected<void, std::string> linker::scan() {
                                                  where(), g->name));
             if (g->shared->type == stt_tls)
               return std::unexpected(std::format("{}: shared TLS symbol '{}' is unsupported", where(), g->name));
+            // The library's own references bind to its protected definition, never to a copy.
+            if (g->shared->protected_visibility)
+              return std::unexpected(std::format("{}: copy relocation against non-copyable protected symbol '{}'",
+                                                 where(), g->name));
             if (!g->copy) {
               g->copy = true;
               copies_.push_back(id);
@@ -881,7 +986,7 @@ std::expected<void, std::string> linker::scan() {
             if (shared && g->plt < 0) {
               g->plt = static_cast<std::int32_t>(plt_.size());
               plt_.push_back(id);
-              if (auto ok = need_got(address_key, g); !ok) return ok;
+              if (auto ok = need_got(address_key, g, false); !ok) return ok;
             }
             break;
           case r_gotpcrel:
@@ -946,6 +1051,10 @@ std::expected<void, std::string> linker::scan() {
   for (std::uint32_t id = 0; id < globals_.size(); ++id) {
     if (globals_[id].exported) need_dynsym(id);
   }
+  if (finalizer_) {
+    if (auto ok = need_got(got_key{0, cxa_finalize_, 0}, &globals_[cxa_finalize_]); !ok) return ok;
+    ++relative_count_;  // its .fini_array entry
+  }
   return {};
 }
 
@@ -983,6 +1092,7 @@ constexpr bool direct(std::uint32_t type) {
 }  // namespace a64
 
 std::expected<void, std::string> linker::scan_aarch64(std::uint32_t oi, const section& s, const rela& r) {
+  if (shared_) return scan_aarch64_shared(oi, s, r);
   const auto& o = objects_[oi];
   const auto where = [&] { return std::format("{}({}+{:#x})", o.name, s.name, r.offset); };
   const bool local = r.symbol < o.first_global;
@@ -1001,11 +1111,18 @@ std::expected<void, std::string> linker::scan_aarch64(std::uint32_t oi, const se
       if (shared && g->plt < 0) {
         g->plt = static_cast<std::int32_t>(plt_.size());
         plt_.push_back(id);
-        return need_got(address_key, g);
+        return need_got(address_key, g, false);
       }
       return {};
     case a64::adr_got_page:
-    case a64::ld64_got_lo12_nc: return need_got(address_key, g);
+    case a64::ld64_got_lo12_nc:
+      // A definition in the executable is addressed directly, as x86-64's static link relaxes
+      // a GOT load (#2022).
+      if (got_relaxed(g)) return {};
+      if (r.addend != 0)
+        return std::unexpected(std::format("{}: a GOT relocation of '{}' with a nonzero addend is unsupported", where(),
+                                           g->name));
+      return need_got(address_key, g);
     case a64::tlsie_adr_gottprel_page21:
     case a64::tlsie_ld64_gottprel_lo12_nc: return need_got(tls_key, g);
     case a64::abs64:
@@ -1036,12 +1153,89 @@ std::expected<void, std::string> linker::scan_aarch64(std::uint32_t oi, const se
   if (!shared) return {};
   if (shared_function)
     return std::unexpected(std::format("{}: a non-call reference to shared function '{}' is unsupported", where(), g->name));
+  if (g->shared->protected_visibility)
+    return std::unexpected(std::format("{}: copy relocation against non-copyable protected symbol '{}'", where(), g->name));
   if (!g->copy) {
     g->copy = true;
     copies_.push_back(id);
     need_dynsym(id);
   }
   return {};
+}
+
+// A shared object's relocations (aaelf64 §5.7, "Dynamic relocations"). A call to a name another
+// module can replace goes through a PLT entry, whose GOT slot takes a JUMP_SLOT relocation, and
+// a GOT access takes a GLOB_DAT one; a hidden or local name is reached directly, a GOT access
+// relaxed to ADRP and ADD. An absolute address in data takes an ABS64 relocation of the symbol,
+// or a RELATIVE one when the symbol is this object's own. Code compiled for a fixed address
+// cannot be placed anywhere, and is refused.
+std::expected<void, std::string> linker::scan_aarch64_shared(std::uint32_t oi, const section& s, const rela& r) {
+  const auto& o = objects_[oi];
+  const auto where = [&] { return std::format("{}({}+{:#x})", o.name, s.name, r.offset); };
+  const bool local = r.symbol < o.first_global;
+  const auto id = local ? 0 : o.globals[r.symbol - o.first_global];
+  global* g = local ? nullptr : &globals_[id];
+  const bool replaceable = g && preemptible(*g);
+  const auto name = [&] { return local ? std::string_view(o.symbols[r.symbol].name) : g->name; };
+  switch (r.type) {
+    case a64::none: return {};
+    case a64::call26:
+    case a64::jump26:
+      if (replaceable && g->plt < 0) {
+        g->plt = static_cast<std::int32_t>(plt_.size());
+        plt_.push_back(id);
+        return need_got(got_key{0, id, 0}, g, false);
+      }
+      return {};
+    case a64::adr_got_page:
+    case a64::ld64_got_lo12_nc:
+      if (got_relaxed(g)) return {};
+      if (r.addend != 0)
+        return std::unexpected(std::format("{}: a GOT relocation of '{}' with a nonzero addend is unsupported", where(),
+                                           g->name));
+      return need_got(got_key{0, id, 0}, g);
+    case a64::abs64:
+      // The loader writes the address, so the data must be writable (no DT_TEXTREL).
+      if ((s.flags & shf_write) == 0)
+        return std::unexpected(std::format("{}: the absolute address of '{}' in read-only data is unsupported in ELF "
+                                           "shared output", where(), name()));
+      if (relative_abs64(g)) {
+        ++relative_count_;
+      } else if (!absent(g)) {
+        dyn_relocs_.push_back({0, m_->absolute, need_dynsym(id), r.addend});
+        g->dynamic_abs = true;
+      }
+      return {};
+    case a64::prel64: case a64::prel32: case a64::prel16:
+      // Frame descriptions and their tables describe this object's own code.
+      if (replaceable && !s.eh_frame && output_for(s) != o_gcc_except)
+        return std::unexpected(std::format("{}: relocation type {} of default-visible symbol '{}' is unsupported in "
+                                           "ELF shared output", where(), r.type, name()));
+      if (g && g->st == state::undefined)
+        return std::unexpected(std::format("{}: relocation type {} of undefined symbol '{}' is unsupported in ELF "
+                                           "shared output", where(), r.type, name()));
+      return {};
+    case a64::tlsie_adr_gottprel_page21: case a64::tlsie_ld64_gottprel_lo12_nc:
+    case a64::tlsle_movw_tprel_g2: case a64::tlsle_movw_tprel_g1: case a64::tlsle_movw_tprel_g1_nc:
+    case a64::tlsle_movw_tprel_g0: case a64::tlsle_movw_tprel_g0_nc: case a64::tlsle_add_tprel_hi12:
+    case a64::tlsle_add_tprel_lo12: case a64::tlsle_add_tprel_lo12_nc: case a64::tlsle_ldst8_tprel_lo12:
+    case a64::tlsle_ldst8_tprel_lo12_nc: case a64::tlsle_ldst16_tprel_lo12: case a64::tlsle_ldst16_tprel_lo12_nc:
+    case a64::tlsle_ldst32_tprel_lo12: case a64::tlsle_ldst32_tprel_lo12_nc: case a64::tlsle_ldst64_tprel_lo12:
+    case a64::tlsle_ldst64_tprel_lo12_nc: case a64::tlsdesc_adr_page21: case a64::tlsdesc_ld64_lo12:
+    case a64::tlsdesc_add_lo12: case a64::tlsdesc_call:
+      return std::unexpected(std::format("{}: thread-local storage ('{}') is unsupported in ELF shared output", where(),
+                                         name()));
+    case a64::adr_prel_lo21: case a64::adr_prel_pg_hi21: case a64::adr_prel_pg_hi21_nc: case a64::add_abs_lo12_nc:
+    case a64::ldst8_abs_lo12_nc: case a64::ldst16_abs_lo12_nc: case a64::ldst32_abs_lo12_nc:
+    case a64::ldst64_abs_lo12_nc: case a64::ldst128_abs_lo12_nc: case a64::tstbr14: case a64::condbr19:
+      if (replaceable || (g && g->st == state::undefined))
+        return std::unexpected(std::format("{}: relocation type {} of default-visible symbol '{}' is unsupported in "
+                                           "ELF shared output; compile with -fPIC", where(), r.type, name()));
+      return {};
+    default:
+      return std::unexpected(std::format("{}: relocation type {} is unsupported in ELF shared output; compile with "
+                                         "-fPIC", where(), r.type));
+  }
 }
 
 std::expected<void, std::string> linker::apply_aarch64(bytes& image, std::uint32_t oi, const section& s, const rela& r,
@@ -1052,7 +1246,7 @@ std::expected<void, std::string> linker::apply_aarch64(bytes& image, std::uint32
   const auto id = local ? 0 : o.globals[r.symbol - o.first_global];
   const global* g = local ? nullptr : &globals_[id];
   const auto p = s.address + r.offset;
-  const auto at = p - image_base;
+  const auto at = p - base_;
   const auto A = static_cast<std::uint64_t>(r.addend);
   const auto got_of = [&](std::uint32_t kind) {
     const got_key key = local ? got_key{kind + 1, oi, r.symbol} : got_key{kind, id, 0};
@@ -1091,9 +1285,15 @@ std::expected<void, std::string> linker::apply_aarch64(bytes& image, std::uint32
     case a64::none: return {};
     case a64::abs64:
       // As the scan decided, by the symbol and this section: a function's address, or any in
-      // writable data, the loader writes; read-only data holds the copy's address.
-      if (g && g->st == state::shared &&
-          (g->shared->type == stt_func || g->shared->type == stt_gnu_ifunc || (s.flags & shf_write) != 0)) {
+      // writable data, the loader writes; read-only data holds the copy's address. In a shared
+      // object the loader writes every address, of a symbol another module may define, or
+      // relative to where it places this one.
+      if (relative_abs64(g)) {
+        relatives_.emplace_back(p, S + A);
+        store(image, at, 8, S + A);
+      } else if (g && ((g->st == state::shared &&
+                        (g->shared->type == stt_func || g->shared->type == stt_gnu_ifunc || (s.flags & shf_write) != 0)) ||
+                       (shared_ && g->dynamic_abs))) {
         // The loader writes S + A; the count of these matches the scan's order.
         auto it = std::ranges::find_if(dyn_relocs_, [&](const dyn_reloc& d) {
           return d.type == m_->absolute && d.address == 0 && d.dynsym == static_cast<std::uint32_t>(g->dynsym) && d.addend == r.addend;
@@ -1132,9 +1332,11 @@ std::expected<void, std::string> linker::apply_aarch64(bytes& image, std::uint32
     }
     case a64::call26:
     case a64::jump26: {
-      // A call to an undefined weak function, as crti.o's to __gmon_start__, does nothing.
-      const bool absent = g && g->st == state::undefined;
-      const auto d = absent ? 4 : static_cast<std::int64_t>(S + A - p);
+      // A call to an undefined weak function, as crti.o's to __gmon_start__, does nothing. A call
+      // the loader binds goes to the symbol's PLT entry.
+      const bool absent = g && g->st == state::undefined && g->plt < 0;
+      const auto to = g && g->plt >= 0 ? outs_[o_plt].address + static_cast<std::uint64_t>(g->plt) * m_->plt_entry : S;
+      const auto d = absent ? 4 : static_cast<std::int64_t>(to + A - p);
       if (d % 4 != 0 || !fits(d, 28)) return overflow();
       set((insn & 0xfc000000) | (static_cast<std::uint32_t>(d >> 2) & 0x03ffffff));
       return {};
@@ -1165,7 +1367,8 @@ std::expected<void, std::string> linker::apply_aarch64(bytes& image, std::uint32
       return {};
     }
     case a64::adr_got_page: {
-      const auto pages = page_delta(got_of(0) + A);
+      // A relaxed GOT access (#2022): ADRP of the symbol's own page.
+      const auto pages = page_delta(got_relaxed(g) ? S + A : got_of(0) + A);
       if (!fits(pages, 21)) return overflow();
       set(adr(static_cast<std::uint64_t>(pages)));
       return {};
@@ -1176,7 +1379,16 @@ std::expected<void, std::string> linker::apply_aarch64(bytes& image, std::uint32
       set(adr(static_cast<std::uint64_t>(pages)));
       return {};
     }
-    case a64::ld64_got_lo12_nc: set(imm12(((got_of(0) + A) & 0xfff) >> 3)); return {};
+    case a64::ld64_got_lo12_nc:
+      if (got_relaxed(g)) {
+        // LDR Xt, [Xn, #slot] becomes ADD Xt, Xn, #:lo12:symbol (Arm ARM C6.2.4 and C6.2.132).
+        if ((insn & 0xffc00000) != 0xf9400000 || (insn & 0x1f) == 31)
+          return std::unexpected(std::format("{}: R_AARCH64_LD64_GOT_LO12_NC is not on a 64-bit LDR", where()));
+        set(0x91000000u | (insn & 0x3ffu) | static_cast<std::uint32_t>((S + A) & 0xfff) << 10);
+        return {};
+      }
+      set(imm12(((got_of(0) + A) & 0xfff) >> 3));
+      return {};
     case a64::tlsie_ld64_gottprel_lo12_nc: set(imm12(((got_of(2) + A) & 0xfff) >> 3)); return {};
     case a64::add_abs_lo12_nc: set(imm12(S + A)); return {};
     case a64::ldst8_abs_lo12_nc: case a64::ldst16_abs_lo12_nc: case a64::ldst32_abs_lo12_nc:
@@ -1241,10 +1453,16 @@ std::expected<void, std::string> linker::apply_aarch64(bytes& image, std::uint32
 }
 
 std::expected<bytes, std::string> linker::run() {
-  if (!opts_.interpreter.starts_with('/') || opts_.interpreter.contains('\0'))
+  if (shared_) {
+    if (opts_.soname->empty() || opts_.soname->contains('/') || opts_.soname->contains('\0'))
+      return std::unexpected("ELF shared output needs a nonempty, slash-free SONAME");
+  } else if (!opts_.interpreter.starts_with('/') || opts_.interpreter.contains('\0')) {
     return std::unexpected("hosted ELF linking requires an absolute interpreter path");
+  }
   if (auto r = resolve(); !r) return std::unexpected(r.error());
   if (!m_) return std::unexpected("hosted ELF linking requires an object");
+  if (shared_ && m_ != &aarch64_machine)
+    return std::unexpected("this linker writes AArch64 shared objects; x86-64 ones are leaf shared objects (#391)");
   if (auto s = scan(); !s) return std::unexpected(s.error());
   return emit();
 }
@@ -1288,6 +1506,7 @@ std::expected<bytes, std::string> linker::emit() {
     needed.push_back({li, add_string(l.library.soname)});
   }
   for (const auto id : dynsyms_) add_string(globals_[id].name);
+  const auto soname = shared_ ? add_string(*opts_.soname) : 0;
   // Version needs: one Verneed per library with versioned imports, one Vernaux per version.
   struct version_need { std::uint32_t library; std::vector<std::pair<std::string_view, std::uint16_t>> versions; };
   std::vector<version_need> verneed;
@@ -1319,20 +1538,26 @@ std::expected<bytes, std::string> linker::emit() {
   std::uint64_t verneed_size = 0;
   for (const auto& n : verneed) verneed_size += 16 + 16 * n.versions.size();
 
-  for (const auto& slot : got_) {
-    if (slot.dynsym >= 0) dyn_relocs_.push_back({0, m_->glob_dat, static_cast<std::uint32_t>(slot.dynsym), 0});
+  // A shared object's PLT slots take JUMP_SLOT relocations, in their own table.
+  for (auto& slot : got_) {
+    if (slot.dynsym < 0) continue;
+    const bool jump = shared_ && !slot.address;
+    auto& relocs = jump ? plt_relocs_ : dyn_relocs_;
+    slot.reloc = relocs.size();
+    relocs.push_back({0, jump ? m_->jump_slot : m_->glob_dat, static_cast<std::uint32_t>(slot.dynsym), 0});
   }
   for (const auto id : copies_) dyn_relocs_.push_back({0, m_->copy, static_cast<std::uint32_t>(globals_[id].dynsym), 0});
 
   const auto symbol_count = dynsyms_.size() + 1;
   const std::uint32_t buckets = static_cast<std::uint32_t>(std::max<std::size_t>(1, symbol_count / 2 | 1));
-  outs_[o_interp].size = opts_.interpreter.size() + 1;
+  outs_[o_interp].size = shared_ ? 0 : opts_.interpreter.size() + 1;
   outs_[o_hash].size = 4 * (2 + buckets + symbol_count);
   outs_[o_dynsym].size = sym_size * symbol_count;
   outs_[o_dynstr].size = dynstr.size();
   outs_[o_versym].size = verneed.empty() ? 0 : 2 * symbol_count;
   outs_[o_verneed].size = verneed_size;
-  outs_[o_rela_dyn].size = rela_size * dyn_relocs_.size();
+  outs_[o_rela_dyn].size = rela_size * (relative_count_ + dyn_relocs_.size());
+  outs_[o_rela_plt].size = rela_size * plt_relocs_.size();
   outs_[o_plt].size = m_->plt_entry * plt_.size();
   outs_[o_got].size = got_entry * got_.size();
 
@@ -1349,9 +1574,12 @@ std::expected<bytes, std::string> linker::emit() {
   // .dynamic entries, counted before layout.
   const bool has_init = globals_.size() && names_.contains("_init") && globals_[names_.at("_init")].st == state::defined;
   const bool has_fini = globals_.size() && names_.contains("_fini") && globals_[names_.at("_fini")].st == state::defined;
-  std::size_t dynamic_entries = needed.size() + 12 + (has_init ? 1 : 0) + (has_fini ? 1 : 0) + (verneed.empty() ? 0 : 3);
+  // A shared object has DT_SONAME where an executable has DT_DEBUG.
+  std::size_t dynamic_entries = needed.size() + 12 + (has_init ? 1 : 0) + (has_fini ? 1 : 0) + (verneed.empty() ? 0 : 3) +
+                                (plt_relocs_.empty() ? 0 : 4);
+  const auto has_array = [&](out kind) { return !outs_[kind].inputs.empty() || (kind == o_fini_array && finalizer_); };
   for (auto kind : {o_preinit_array, o_init_array, o_fini_array})
-    if (!outs_[kind].inputs.empty()) dynamic_entries += 2;
+    if (has_array(kind)) dynamic_entries += 2;
   outs_[o_dynamic].size = dyn_size * dynamic_entries;
 
   // -- Layout. Input sections first, synthetic sizes are known.
@@ -1381,13 +1609,18 @@ std::expected<bytes, std::string> linker::emit() {
     bss_tail_ += 8;
   }
   outs_[o_bss].align = std::max(outs_[o_bss].align, bss_tail_align_);
+  if (finalizer_) {
+    outs_[o_fini_array].align = std::max<std::uint64_t>(outs_[o_fini_array].align, 8);
+    outs_[o_text].align = std::max<std::uint64_t>(outs_[o_text].align, 4);
+  }
   // The TLS block starts aligned to its strictest member, so TP offsets are link-time constants.
   outs_[o_tdata].align = outs_[o_tbss].align = std::max(outs_[o_tdata].align, outs_[o_tbss].align);
 
   const bool has_tls = !outs_[o_tdata].inputs.empty() || !outs_[o_tbss].inputs.empty();
-  const std::uint16_t phnum = static_cast<std::uint16_t>(7 + (has_tls ? 1 : 0) + (has_eh_frame ? 1 : 0));
-  std::uint64_t address = image_base + ehdr_size + phnum * phdr_size;
-  std::array<std::uint64_t, 3> segment_start{image_base, 0, 0}, segment_file_end{}, segment_end{};
+  // A shared object has no PT_PHDR or PT_INTERP.
+  const std::uint16_t phnum = static_cast<std::uint16_t>((shared_ ? 5 : 7) + (has_tls ? 1 : 0) + (has_eh_frame ? 1 : 0));
+  std::uint64_t address = base_ + ehdr_size + phnum * phdr_size;
+  std::array<std::uint64_t, 3> segment_start{base_, 0, 0}, segment_file_end{}, segment_end{};
   std::uint64_t bss_start = 0;
   for (std::uint8_t k = 0; k < o_count; ++k) {
     auto& out = outs_[k];
@@ -1400,11 +1633,18 @@ std::expected<bytes, std::string> linker::emit() {
     address = align_up(address, out.align);
     out.address = address;
     std::uint64_t at = address;
+    // The finalizer's entry runs last: the loader calls .fini_array's functions in reverse order.
+    if (k == o_fini_array && finalizer_) at += 8;
     for (const auto& [oi, si] : out.inputs) {
       auto& s = objects_[oi].sections[si];
       at = align_up(at, s.align);
       s.address = at;
       at += s.size;
+    }
+    if (k == o_text && finalizer_) {
+      at = align_up(at, 4);
+      finalizer_address_ = at;
+      at += finalizer_size;
     }
     if (k == o_bss) {
       bss_start = out.address;
@@ -1427,7 +1667,7 @@ std::expected<bytes, std::string> linker::emit() {
   if (!has_tls) tls_size_ = 0;
   segment_file_end[2] = bss_start;
   segment_end[2] = address;
-  const auto file_size = bss_start - image_base;
+  const auto file_size = bss_start - base_;
   if (address > (std::uint64_t{1} << 31)) return std::unexpected("hosted ELF image exceeds 2 GiB");
 
   // -- Symbol addresses.
@@ -1439,7 +1679,10 @@ std::expected<bytes, std::string> linker::emit() {
   };
   for (const auto& [id, offset] : tail_offsets) globals_[id].address = bss_tail_offset_ + offset;
   for (const auto& [alias, copy] : copy_aliases_) globals_[alias].address = globals_[copy].address;
-  for (std::uint32_t pi = 0; pi < plt_.size(); ++pi) globals_[plt_[pi]].address = outs_[o_plt].address + pi * m_->plt_entry;
+  // An executable's calls and addresses of a shared function use its PLT entry; a shared object's
+  // own definitions keep their addresses.
+  for (std::uint32_t pi = 0; pi < plt_.size(); ++pi)
+    if (globals_[plt_[pi]].st == state::shared) globals_[plt_[pi]].address = outs_[o_plt].address + pi * m_->plt_entry;
   const auto got_address = outs_[o_got].address;
   const auto dso_handle = bss_tail_offset_ + dso_handle_;
   for (auto& g : globals_) {
@@ -1456,7 +1699,7 @@ std::expected<bytes, std::string> linker::emit() {
                     : n == "__fini_array_end" ? outs_[o_fini_array].address + outs_[o_fini_array].size
                     : n == "__preinit_array_start" ? outs_[o_preinit_array].address
                     : n == "__preinit_array_end" ? outs_[o_preinit_array].address + outs_[o_preinit_array].size
-                    : n == "__ehdr_start" || n == "__executable_start" ? image_base
+                    : n == "__ehdr_start" || n == "__executable_start" ? base_
                     : n == "_etext" || n == "etext" || n == "__etext" ? segment_end[1]
                     : n == "_edata" || n == "edata" || n == "__bss_start" ? bss_start
                     : n == "__GNU_EH_FRAME_HDR" ? outs_[o_eh_frame_hdr].address
@@ -1480,7 +1723,7 @@ std::expected<bytes, std::string> linker::emit() {
   // GOT contents.
   for (auto& slot : got_) {
     switch (slot.key.kind) {
-      case 0: slot.value = globals_[slot.key.object].st == state::shared ? 0 : globals_[slot.key.object].address; break;
+      case 0: slot.value = slot.dynsym >= 0 ? 0 : globals_[slot.key.object].address; break;
       case 1: slot.value = target_address(slot.key.object, slot.key.symbol); break;
       case 2: slot.value = tpoff(globals_[slot.key.object].address); break;
       case 3: slot.value = tpoff(target_address(slot.key.object, slot.key.symbol)); break;
@@ -1494,14 +1737,14 @@ std::expected<bytes, std::string> linker::emit() {
   // undefined instruction (UDF #0).
   for (auto k : {o_init, o_fini})
     for (std::uint64_t at = 0; at + 4 <= outs_[k].size; at += 4)
-      store(image, outs_[k].address - image_base + at, 4, m_->code_fill);
+      store(image, outs_[k].address - base_ + at, 4, m_->code_fill);
   for (auto k : {o_plt, o_text})
-    std::fill_n(image.begin() + (outs_[k].address - image_base), outs_[k].size, m_ == &x86_64_machine ? 0xcc : 0);
+    std::fill_n(image.begin() + (outs_[k].address - base_), outs_[k].size, m_ == &x86_64_machine ? 0xcc : 0);
   for (const auto& out : outs_) {
     for (const auto& [oi, si] : out.inputs) {
       const auto& s = objects_[oi].sections[si];
       if (s.type == sht_nobits) continue;
-      std::ranges::copy(s.contents(), image.begin() + (s.address - image_base));
+      std::ranges::copy(s.contents(), image.begin() + (s.address - base_));
     }
   }
 
@@ -1515,7 +1758,7 @@ std::expected<bytes, std::string> linker::emit() {
         const auto& r = s.relas[ri];
         if (r.type == r_none) continue;
         const auto p = s.address + r.offset;
-        const auto at = p - image_base;
+        const auto at = p - base_;
         const auto where = [&] { return std::format("{}({}+{:#x})", o.name, s.name, r.offset); };
         const bool local = r.symbol < o.first_global;
         const auto id = local ? 0 : o.globals[r.symbol - o.first_global];
@@ -1611,13 +1854,11 @@ std::expected<bytes, std::string> linker::emit() {
 
   // GOT, PLT and copy relocation addresses.
   {
-    std::size_t glob = 0;
     for (std::size_t i = 0; i < got_.size(); ++i) {
       const auto slot_address = got_address + got_entry * i;
-      store(image, slot_address - image_base, 8, got_[i].value);
+      store(image, slot_address - base_, 8, got_[i].value);
       if (got_[i].dynsym < 0) continue;
-      for (; glob < dyn_relocs_.size() && dyn_relocs_[glob].type != m_->glob_dat; ++glob) {}
-      dyn_relocs_[glob++].address = slot_address;
+      (shared_ && !got_[i].address ? plt_relocs_ : dyn_relocs_)[got_[i].reloc].address = slot_address;
     }
     std::size_t copy = 0;
     for (const auto id : copies_) {
@@ -1627,7 +1868,7 @@ std::expected<bytes, std::string> linker::emit() {
     for (std::uint32_t pi = 0; pi < plt_.size(); ++pi) {
       const auto stub = outs_[o_plt].address + pi * m_->plt_entry;
       const auto slot = got_address + got_entry * got_index_.at(got_key{0, plt_[pi], 0});
-      const auto at = stub - image_base;
+      const auto at = stub - base_;
       if (m_ == &aarch64_machine) {
         // adrp x16, slot; ldr x17, [x16, :lo12:slot]; add x16, x16, :lo12:slot; br x17. x16 and
         // x17 are the intra-procedure-call scratch registers (AAPCS64 §6.1.1).
@@ -1645,6 +1886,24 @@ std::expected<bytes, std::string> linker::emit() {
     }
   }
 
+  if (finalizer_) {
+    // adrp x1, slot; ldr x1, [x1, :lo12:slot]; cbz x1, 1f; adrp x0, __dso_handle;
+    // add x0, x0, :lo12:__dso_handle; br x1; 1: ret. The slot holds __cxa_finalize, or zero.
+    const auto slot = got_address + got_entry * got_index_.at(got_key{0, cxa_finalize_, 0});
+    const auto at = finalizer_address_ - base_;
+    const auto adrp = [&](std::uint32_t rd, std::uint64_t from, std::uint64_t to) {
+      const auto pages = static_cast<std::uint32_t>(((to >> 12) - (from >> 12)) & 0x1fffff);
+      return 0x90000000u | rd | (pages & 3) << 29 | (pages >> 2) << 5;
+    };
+    const std::array<std::uint32_t, finalizer_size / 4> code{
+        adrp(1, finalizer_address_, slot), 0xf9400021u | static_cast<std::uint32_t>((slot & 0xfff) >> 3) << 10,
+        0xb4000081u, adrp(0, finalizer_address_ + 12, dso_handle),
+        0x91000000u | static_cast<std::uint32_t>(dso_handle & 0xfff) << 10, 0xd61f0020u, 0xd65f03c0u};
+    for (std::size_t i = 0; i < code.size(); ++i) store(image, at + 4 * i, 4, code[i]);
+    store(image, outs_[o_fini_array].address - base_, 8, finalizer_address_);
+    relatives_.emplace_back(outs_[o_fini_array].address, finalizer_address_);
+  }
+
   // Exception-frame header and terminator (the unwinder's linear search stops at a zero length).
   if (has_eh_frame) {
     const auto hdr = outs_[o_eh_frame_hdr].address;
@@ -1653,7 +1912,7 @@ std::expected<bytes, std::string> linker::emit() {
     bool searchable = true;
     for (const auto& [oi, si] : outs_[o_eh_frame].inputs) {
       const auto& s = objects_[oi].sections[si];
-      const auto base = s.address - image_base;
+      const auto base = s.address - base_;
       const auto contents = std::span(image).subspan(base, s.size);
       for (std::size_t at = 0; at + 8 <= contents.size(); at += 4 + load<std::uint32_t>(contents, at)) {
         const auto id = load<std::uint32_t>(contents, at + 4);
@@ -1670,7 +1929,7 @@ std::expected<bytes, std::string> linker::emit() {
       }
     }
     std::ranges::sort(table);
-    const auto at = hdr - image_base;
+    const auto at = hdr - base_;
     image[at] = 1;                             // version
     image[at + 1] = 0x1b;                      // eh_frame_ptr: DW_EH_PE_pcrel | sdata4
     image[at + 2] = searchable ? 0x03 : 0xff;  // fde_count: udata4, or omitted
@@ -1686,9 +1945,9 @@ std::expected<bytes, std::string> linker::emit() {
   }
 
   // .interp
-  std::ranges::copy(opts_.interpreter, image.begin() + (outs_[o_interp].address - image_base));
+  if (!shared_) std::ranges::copy(opts_.interpreter, image.begin() + (outs_[o_interp].address - base_));
   // .dynstr
-  std::ranges::copy(dynstr, image.begin() + (outs_[o_dynstr].address - image_base));
+  std::ranges::copy(dynstr, image.begin() + (outs_[o_dynstr].address - base_));
   // .dynsym
   const auto shndx_of = [&](std::uint64_t addr, bool tls) -> std::uint16_t {
     std::uint16_t index = 1;
@@ -1700,26 +1959,36 @@ std::expected<bytes, std::string> linker::emit() {
     }
     return static_cast<std::uint16_t>(shn_abs);
   };
+  bool unique_symbols = false;
   for (std::size_t i = 0; i < dynsyms_.size(); ++i) {
     const auto& g = globals_[dynsyms_[i]];
-    const auto at = outs_[o_dynsym].address - image_base + (i + 1) * sym_size;
+    const auto at = outs_[o_dynsym].address - base_ + (i + 1) * sym_size;
     store(image, at, 4, dynstr_index.at(g.name));
-    const bool weak = g.copy ? false : g.st == state::shared ? !g.strong_reference : g.weak_definition;
+    const bool weak = g.copy                                                   ? false
+                      : g.st == state::shared || g.st == state::undefined ? !g.strong_reference
+                                                                          : g.weak_definition;
     std::uint8_t type = stt_notype;
     if (g.st == state::shared) type = g.shared->type == stt_gnu_ifunc ? stt_func : g.shared->type;
     else if (g.st == state::defined) type = objects_[g.object].symbols[g.symbol].type;
-    image[at + 4] = static_cast<std::uint8_t>(((weak ? stb_weak : stb_global) << 4) | type);
-    image[at + 5] = stv_default;
-    const bool defined_here = g.copy || g.st == state::defined;
-    store(image, at + 6, 2, defined_here ? shndx_of(g.address, type == stt_tls) : 0);
+    else if (g.st == state::common) type = stt_object;
+    // One definition of a C++ inline variable or static member serves the process (STB_GNU_UNIQUE).
+    const bool unique = g.st == state::defined && objects_[g.object].symbols[g.symbol].bind == stb_gnu_unique;
+    unique_symbols |= unique;
+    image[at + 4] = static_cast<std::uint8_t>(((unique ? stb_gnu_unique : weak ? stb_weak : stb_global) << 4) | type);
+    const bool defined_here = g.copy || g.st == state::defined || g.st == state::common;
+    image[at + 5] = defined_here && g.visibility == stv_protected ? stv_protected : stv_default;
+    const bool absolute = g.st == state::defined && objects_[g.object].symbols[g.symbol].shndx == sym_abs;
+    store(image, at + 6, 2, absolute ? shn_abs : defined_here ? shndx_of(g.address, type == stt_tls) : 0);
     store(image, at + 8, 8, defined_here ? g.address : 0);
-    const auto size = g.st == state::shared ? g.shared->size
-                      : g.st == state::defined ? objects_[g.object].symbols[g.symbol].size : 0;
+    const auto size = g.st == state::shared   ? g.shared->size
+                      : g.st == state::defined ? objects_[g.object].symbols[g.symbol].size
+                      : g.st == state::common  ? g.common_size
+                                               : 0;
     store(image, at + 16, 8, size);
   }
   // .hash
   {
-    const auto at = outs_[o_hash].address - image_base;
+    const auto at = outs_[o_hash].address - base_;
     store(image, at, 4, buckets);
     store(image, at + 4, 4, symbol_count);
     std::vector<std::uint32_t> bucket(buckets), chain(symbol_count);
@@ -1733,9 +2002,9 @@ std::expected<bytes, std::string> linker::emit() {
   }
   // .gnu.version and .gnu.version_r
   if (!verneed.empty()) {
-    const auto vs = outs_[o_versym].address - image_base;
+    const auto vs = outs_[o_versym].address - base_;
     for (std::size_t i = 0; i < versym.size(); ++i) store(image, vs + 2 * i, 2, versym[i]);
-    auto at = outs_[o_verneed].address - image_base;
+    auto at = outs_[o_verneed].address - base_;
     for (std::size_t n = 0; n < verneed.size(); ++n) {
       const auto& need = verneed[n];
       const auto count = need.versions.size();
@@ -1755,17 +2024,27 @@ std::expected<bytes, std::string> linker::emit() {
       }
     }
   }
-  // .rela.dyn
-  for (std::size_t i = 0; i < dyn_relocs_.size(); ++i) {
-    const auto at = outs_[o_rela_dyn].address - image_base + i * rela_size;
-    const auto& d = dyn_relocs_[i];
-    store(image, at, 8, d.address);
-    store(image, at + 8, 8, (std::uint64_t{d.dynsym} << 32) | d.type);
-    store(image, at + 16, 8, static_cast<std::uint64_t>(d.addend));
+  // .rela.dyn: a shared object's RELATIVE relocations first, then those of symbols; .rela.plt.
+  if (relatives_.size() != relative_count_) return std::unexpected("lost RELATIVE relocation");
+  for (std::size_t i = 0; i < relatives_.size(); ++i) {
+    const auto at = outs_[o_rela_dyn].address - base_ + i * rela_size;
+    store(image, at, 8, relatives_[i].first);
+    store(image, at + 8, 8, m_->relative);
+    store(image, at + 16, 8, relatives_[i].second);
+  }
+  for (auto [table, relocs, first] : {std::tuple{o_rela_dyn, &dyn_relocs_, relatives_.size()},
+                                      std::tuple{o_rela_plt, &plt_relocs_, std::size_t{0}}}) {
+    for (std::size_t i = 0; i < relocs->size(); ++i) {
+      const auto at = outs_[table].address - base_ + (first + i) * rela_size;
+      const auto& d = (*relocs)[i];
+      store(image, at, 8, d.address);
+      store(image, at + 8, 8, (std::uint64_t{d.dynsym} << 32) | d.type);
+      store(image, at + 16, 8, static_cast<std::uint64_t>(d.addend));
+    }
   }
   // .dynamic
   {
-    auto at = outs_[o_dynamic].address - image_base;
+    auto at = outs_[o_dynamic].address - base_;
     const auto tag = [&](std::uint64_t t, std::uint64_t v) {
       store(image, at, 8, t);
       store(image, at + 8, 8, v);
@@ -1774,15 +2053,15 @@ std::expected<bytes, std::string> linker::emit() {
     for (const auto& n : needed) tag(dt_needed, n.name);
     if (has_init) tag(dt_init, globals_[names_.at("_init")].address);
     if (has_fini) tag(dt_fini, globals_[names_.at("_fini")].address);
-    if (!outs_[o_preinit_array].inputs.empty()) {
+    if (has_array(o_preinit_array)) {
       tag(dt_preinit_array, outs_[o_preinit_array].address);
       tag(dt_preinit_arraysz, outs_[o_preinit_array].size);
     }
-    if (!outs_[o_init_array].inputs.empty()) {
+    if (has_array(o_init_array)) {
       tag(dt_init_array, outs_[o_init_array].address);
       tag(dt_init_arraysz, outs_[o_init_array].size);
     }
-    if (!outs_[o_fini_array].inputs.empty()) {
+    if (has_array(o_fini_array)) {
       tag(dt_fini_array, outs_[o_fini_array].address);
       tag(dt_fini_arraysz, outs_[o_fini_array].size);
     }
@@ -1791,10 +2070,17 @@ std::expected<bytes, std::string> linker::emit() {
     tag(dt_symtab, outs_[o_dynsym].address);
     tag(dt_strsz, dynstr.size());
     tag(dt_syment, sym_size);
-    tag(dt_debug, 0);
+    if (shared_) tag(dt_soname, soname);
+    else tag(dt_debug, 0);
     tag(dt_rela, outs_[o_rela_dyn].address);
     tag(dt_relasz, outs_[o_rela_dyn].size);
     tag(dt_relaent, rela_size);
+    if (!plt_relocs_.empty()) {
+      tag(dt_pltgot, got_address);
+      tag(dt_pltrelsz, outs_[o_rela_plt].size);
+      tag(dt_pltrel, dt_rela);
+      tag(dt_jmprel, outs_[o_rela_plt].address);
+    }
     tag(dt_flags, df_bind_now);
     tag(dt_flags_1, df_1_now);
     if (!verneed.empty()) {
@@ -1835,7 +2121,7 @@ std::expected<bytes, std::string> linker::emit() {
     const auto& out = outs_[k];
     if (out.size == 0) continue;
     std::uint32_t link = 0, info = 0;
-    if (k == o_hash || k == o_rela_dyn || k == o_versym) link = header_index[o_dynsym];
+    if (k == o_hash || k == o_rela_dyn || k == o_rela_plt || k == o_versym) link = header_index[o_dynsym];
     if (k == o_dynsym) {
       link = header_index[o_dynstr];
       info = 1;
@@ -1845,7 +2131,7 @@ std::expected<bytes, std::string> linker::emit() {
       link = header_index[o_dynstr];
       info = static_cast<std::uint32_t>(verneed.size());
     }
-    add_header(out.name, out.type, out.flags, out.address, out.address - image_base, out.size, link, info, out.align,
+    add_header(out.name, out.type, out.flags, out.address, out.address - base_, out.size, link, info, out.align,
                out.entsize);
   }
   const auto shstrndx = static_cast<std::uint16_t>(section_headers.size() / shdr_size);
@@ -1860,14 +2146,16 @@ std::expected<bytes, std::string> linker::emit() {
 
   // -- ELF and program headers.
   const auto start = names_.find("_start");
-  if (start == names_.end() || globals_[start->second].st != state::defined)
+  if (!shared_ && (start == names_.end() || globals_[start->second].st != state::defined))
     return std::unexpected("hosted ELF entry symbol '_start' is undefined");
-  bytes header{0x7f, 'E', 'L', 'F', 2, 1, 1};
+  // STB_GNU_UNIQUE is a GNU extension of the gABI: the object says so with ELFOSABI_GNU.
+  constexpr std::uint8_t elfosabi_none = 0, elfosabi_gnu = 3;
+  bytes header{0x7f, 'E', 'L', 'F', 2, 1, 1, unique_symbols ? elfosabi_gnu : elfosabi_none};
   header.resize(16);
-  append(header, std::uint16_t{2});  // ET_EXEC
+  append(header, static_cast<std::uint16_t>(shared_ ? 3 : 2));  // ET_DYN or ET_EXEC
   append(header, m_->number);
   append(header, std::uint32_t{1});
-  append(header, globals_[start->second].address);
+  append(header, shared_ ? std::uint64_t{0} : globals_[start->second].address);
   append(header, ehdr_size);
   append(header, static_cast<std::uint64_t>(shoff));
   append(header, std::uint32_t{0});
@@ -1881,16 +2169,18 @@ std::expected<bytes, std::string> linker::emit() {
                         std::uint64_t memsz, std::uint64_t align) {
     append(header, type);
     append(header, flags);
-    append(header, addr - image_base);
+    append(header, addr - base_);
     append(header, addr);
     append(header, addr);
     append(header, filesz);
     append(header, memsz);
     append(header, align);
   };
-  phdr(pt_phdr, pf_r, image_base + ehdr_size, phnum * phdr_size, phnum * phdr_size, 8);
-  phdr(pt_interp, pf_r, outs_[o_interp].address, outs_[o_interp].size, outs_[o_interp].size, 1);
-  phdr(pt_load, pf_r, image_base, segment_file_end[0] - image_base, segment_end[0] - image_base, m_->page_size);
+  if (!shared_) {
+    phdr(pt_phdr, pf_r, base_ + ehdr_size, phnum * phdr_size, phnum * phdr_size, 8);
+    phdr(pt_interp, pf_r, outs_[o_interp].address, outs_[o_interp].size, outs_[o_interp].size, 1);
+  }
+  phdr(pt_load, pf_r, base_, segment_file_end[0] - base_, segment_end[0] - base_, m_->page_size);
   phdr(pt_load, pf_r | pf_x, segment_start[1], segment_file_end[1] - segment_start[1],
        segment_end[1] - segment_start[1], m_->page_size);
   phdr(pt_load, pf_r | pf_w, segment_start[2], segment_file_end[2] - segment_start[2],

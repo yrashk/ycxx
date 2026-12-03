@@ -1789,6 +1789,8 @@ public:
   void complete_virtual_members(u32 item, EntityId cls, sema::ClassRec& rec, std::span<const ast::MemberRec> members,
                                 bool member_declarations_valid);
   void pure_final_overriders(sema::ClassRec& rec, EntityId cls);
+  void diagnose_abstract_static_self_members(const sema::ClassRec& rec, EntityId cls,
+                                             std::vector<engine::Diagnostic>& diags);
   std::optional<ast::DeclSema> member_declaration(EntityId member);
   EntityId synthesize_constructor(u32 item, EntityId cls, bool copy, bool nonthrowing, bool const_source);
   void validate_dynamic_constructors(sema::ClassRec& rec);
@@ -2323,6 +2325,7 @@ private:
 
   static constexpr u32 class_def_key(u32 item) { return item | 0x80000000u; }
   std::vector<u32> running_;
+  std::set<u32> static_template_id_items_;  // class template members whose written type is a template-id
   // Whether the analysis of item `k` is running (an item that asks about one asks too early).
   bool running(u32 k) const { return std::ranges::find(running_, k) != running_.end(); }
   std::set<u32> ordinary_friend_items_;  // the source item of each supported unqualified friend
@@ -7316,6 +7319,39 @@ void Program::validate_class_alignment(u32 item, EntityId cls, sema::ClassRec& r
     record.clang_weak_alignment = alignment.value;
 }
 
+void Program::diagnose_abstract_static_self_members(const sema::ClassRec& rec, EntityId cls,
+                                                    std::vector<engine::Diagnostic>& diags) {
+  if (compatibility() != ast::Compatibility::clang) return;
+  auto& types = w_->types;
+  const bool pattern = types.is_dependent(types.class_type(cls));
+  // A directly declared pure member is enough evidence for this check in a template pattern.
+  // Inherited abstractness is decided only after replay completes the specialization.
+  if (!rec.is_abstract() && !(pattern && std::ranges::any_of(rec.members, &sema::MemberDeclRec::is_pure))) return;
+
+  // A nondefining static declaration can name its own class while the class is incomplete.
+  for (const sema::MemberDeclRec& member : rec.members) {
+    if (!member.is_static || member.is_function) continue;
+    const QualType element = types.innermost_array_element(member.type);
+    if (!types.is_class(element) || types.class_of(element) != cls) continue;
+    const auto declaration = member_decl(member.entity);
+    if (!declaration) continue;
+    const u32 item = index(declaration->item);
+    // Clang accepts a template-id written directly in the static declaration, even for its own type.
+    if (static_template_id_items_.contains(item)) continue;
+    if (pattern) {
+      // The pattern check applies to declarations. An inline static definition of a dependent
+      // type is checked on instantiation ([class.static.data], [temp.inst]).
+      const auto written = decl_sema(*declaration);
+      if (!written || (written->flags & sema::decl_flag::definition)) continue;
+    }
+    const auto& source = items_->items[item];
+    const auto name = std::ranges::find(source.names, w_->ins.names.spelling(member.name), &items::DeclName::name);
+    const u32 at = name == source.names.end() ? 0 : name->offset;
+    diags.push_back({{std::to_underlying(declaration->item), at}, sema::diag_id(Diag::abstract_object),
+                     {{std::to_underlying(element), types.fp(element)}}});
+  }
+}
+
 const Result<ast::ClassDef>& Program::class_def(u32 item) {
   if (class_cells_[item]) return *class_cells_[item];
   // A nested class's complete-class contexts see its enclosing classes complete ([class.mem.general]/8).
@@ -7377,21 +7413,7 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
     if (can_complete && member_declarations_valid) rec.trivial_copyability = class_trivial_copyability(*cls, rec);
     const bool implicit_move = can_complete && special_members(item, *cls, rec, &out.diags);
     pure_final_overriders(rec, *cls);
-    if (can_complete && rec.is_abstract() && compatibility() == ast::Compatibility::clang) {
-      // A nondefining static declaration can name its own class while the class is incomplete.
-      for (const sema::MemberDeclRec& member : rec.members) {
-        if (!member.is_static || member.is_function) continue;
-        const QualType element = w_->types.innermost_array_element(member.type);
-        if (!w_->types.is_class(element) || w_->types.class_of(element) != *cls) continue;
-        const auto declaration = member_decl(member.entity);
-        if (!declaration) continue;
-        const auto& source = items_->items[index(declaration->item)];
-        const auto name = std::ranges::find(source.names, w_->ins.names.spelling(member.name), &items::DeclName::name);
-        const u32 at = name == source.names.end() ? 0 : name->offset;
-        out.diags.push_back({{std::to_underlying(declaration->item), at}, sema::diag_id(Diag::abstract_object),
-                             {{std::to_underlying(element), w_->types.fp(element)}}});
-      }
-    }
+    if (can_complete) diagnose_abstract_static_self_members(rec, *cls, out.diags);
     if (can_complete) {
       complete_virtual_members(item, *cls, rec, members, member_declarations_valid);
       validate_class_alignment(item, *cls, rec, out.diags);
@@ -10186,6 +10208,7 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
   for (engine::Diagnostic& d : diags)
     if (built.union_ || !std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
   pure_final_overriders(built, spec);
+  diagnose_abstract_static_self_members(built, spec, end_diags_);
   complete_virtual_members(k, spec, built, c.members, member_declarations_valid);
   if (member_declarations_valid && !built.unapplied_layout)
     if (const auto alignment = instantiate_class_alignment(spec, k, point, built, params, args))

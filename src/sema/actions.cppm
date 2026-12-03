@@ -414,7 +414,7 @@ enum class Construction { direct, direct_paren_aggregate, copy, direct_list, cop
 enum class ConstructorDestination { object, delegation, polymorphic_base, lambda_result };
 
 // A braced-init-list as written ([dcl.init.general]): each initializer-clause is an analysed
-// expression or a nested list, with its designator (`.name =`, [dcl.init.aggr]) if it has one.
+// expression or a nested list, with its designator and written form if it has one ([dcl.init.aggr]).
 // Sema decides what it initializes once it knows the target type.
 struct Braced {
   struct Clause {
@@ -423,6 +423,7 @@ struct Braced {
     NameId designator{};
     bool designated = false;
     u32 begin = 0;
+    bool direct_list = false;
   };
   u32 begin = 0;
   u32 end = 0;
