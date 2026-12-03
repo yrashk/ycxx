@@ -1518,7 +1518,7 @@ spec_observed = "The pinned draft gives such a union a trivial default construct
 gcc_observed = "GCC 16.2 reports the deleted default constructor and destructor and names the variant member with the nontrivial operation."
 clang_observed = "Clang 23 reports the implicitly deleted default constructor or destructor."
 probe = 'struct T { T() {} ~T() {} }; struct S { union { T t; }; }; void f() { S s; }'
-limits = "A variant member with a nontrivial copy or move constructor is #2146. A default member initializer on a nontrivial variant member of an anonymous union is #203."
+limits = "A default member initializer on a nontrivial variant member of an anonymous union is #203."
 evidence = ["tests/own/unions/anonymous-nontrivial-deleted.reject.cpp", "tests/own/unions/nontrivial-default-deleted.reject.cpp", "tests/own/unions/anonymous-nontrivial.run.cpp"]
 
 [[divergence]]
