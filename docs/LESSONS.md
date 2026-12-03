@@ -1436,3 +1436,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     emulated. Compare the text written to the terminal with the terminal's buffer before suspecting
     input or fonts.
   - Learned on #1990.
+- **A progress bar with a CSS transition never moves when it updates faster than the transition.**
+  The playground's boot bar animated its width over 0.25 s, and the download count updated it
+  several times a second: each update restarted the transition from where it stood, so the bar sat
+  near zero through the whole download and only moved once the updates slowed (#1990). The text
+  beside it was right, which hid it; the bar's computed width, logged next to the value it was given,
+  showed it at once.
+  - Do: give a frequently updated bar no transition, and check a bar by its rendered width in
+    Playwright, not by the value the code sets.
+  - Learned on #1990.
