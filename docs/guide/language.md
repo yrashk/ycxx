@@ -84,6 +84,12 @@ A class's `operator[]` takes a C++23 subscript list (`m[i, j]`, `m[]`, `m[args..
 `operator[]` and `operator()` work, also on temporaries.
 [#296](https://github.com/yrashk/ycxx/issues/296)
 
+`x->m` on a class object calls its `operator->` until the result is a pointer: iterators,
+smart-pointer-like classes, and a chain of classes that each return the next. Data members,
+member function calls, `x->operator T()` and `x->~T()` all go through it, as does constant
+evaluation with a `constexpr operator->`.
+[#2150](https://github.com/yrashk/ycxx/issues/2150)
+
 ### Braced arguments and overload selection
 
 - Overloaded free functions can take braced arguments for scalar parameters and for aggregates

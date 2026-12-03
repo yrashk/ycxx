@@ -1698,3 +1698,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when several probes fail at the same line of a shared prelude, compile the prelude alone
     first. Keep preludes to the declarations every probe uses, and put the rest in the probe.
   - Learned on #231.
+
+- **A user-written form that already works is the model for the implicit one, and a replayed
+  frame's side tables do not travel with its nodes.** #118 looked like a new constructor-synthesis
+  path. A first probe showed that `P() = default;` with the same class-type default already
+  worked, constexpr and noexcept included, so the implicit constructor joined the defaulted ones.
+  The one bug left was silent: `constexpr P p{};` stored zeros. A replayed default is parsed by
+  its own `Sema`, which recorded the nested list's elements in its own `list_elems_`. The caller's
+  evaluator found none and folded an empty aggregate instead of failing.
+  - Do: before building a path for an implicit or generated form, probe the written equivalent
+    (`= default`, an explicit mem-initializer) and reuse its machinery if it works. When a replay
+    returns draft nodes to a caller, hand over every per-frame table those nodes are read through.
+    Make a reader refuse, not default, when that table is missing.
+  - Learned on #118.
