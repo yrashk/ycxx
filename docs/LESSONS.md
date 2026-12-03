@@ -900,6 +900,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A new target turns an OS gate into a machine gate.** On #1991, eight tests marked
+  `REQUIRES: linux` were about x86-64 Linux (x87 `long double`, the host's x86-64 glibc headers).
+  On linux-arm64 they failed, and two preprocessing tests were UNRESOLVED, since Clang could not
+  preprocess them either, which no expected failure covers.
+  - Do: when a test states one machine's facts, require that host (`REQUIRES: linux-x86_64`).
+    When a target joins, run its suite before enabling `run` and read every difference with the
+    nearest existing target: on #1991 only two of 21 failures were the new back end's own.
+  - Do: measure the new target from any host first: `tools/test --target TRIPLE --sysroot DIR
+    --emulator 'qemu-aarch64 -L DIR'` ran the whole core stage in a minute on four cores.
+
 - **When a test is many times slower on one OS, profile one process launch before tuning
   the schedule.** Hosted macOS ran `daemon.compatibility` in 1,500 s, against 126 s on Linux.
   Two scheduling studies (#1230, #1525) moved its start without changing that runtime. The cause
