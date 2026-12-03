@@ -251,11 +251,14 @@ def main():
         if not dynamic_runs:
             return
         print(f'Checking shared objects with {options.peer}', flush=True)
-        for model in ('-no-pie', '-pie'):
+        # The code model is named for compiling and linking both: a GCC built without
+        # --enable-default-pie (the gcc:16 image's) compiles position-dependent code by default,
+        # which a -pie link refuses.
+        for model, flags in (('-no-pie', ['-fno-pie', '-no-pie']), ('-pie', ['-fPIE', '-pie'])):
             # GCC's executable with ycxx's shared object, and with the one ycxx linked from GCC's object.
-            run([*peer, model, 'consumer.cpp', 'libprovider.so', '-o', f'gcc-consumer{model}'], scope, env)
+            run([*peer, *flags, 'consumer.cpp', 'libprovider.so', '-o', f'gcc-consumer{model}'], scope, env)
             execute(f'gcc-consumer{model}')
-            run([*peer, model, 'consumer.cpp', 'peer/libmixed.so', '-o', f'gcc-mixed{model}'], scope, env)
+            run([*peer, *flags, 'consumer.cpp', 'peer/libmixed.so', '-o', f'gcc-mixed{model}'], scope, env)
             execute(f'gcc-mixed{model}')
         # Exceptions from GCC's code through the library's frames, and from the library's code, to
         # GCC's handlers; the library's destructors run.
