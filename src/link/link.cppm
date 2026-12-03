@@ -998,6 +998,23 @@ private:
                 fail(std::format("{}: branch target out of range", where));
                 break;
               }
+              // The addend can move a branch off its symbol's section, so check the final
+              // destination: a leaf dylib branches only into executable __TEXT sections.
+              if (opts_.install_name) {
+                using namespace obj::section_flags;
+                const auto holds = [&](const out_section& s) { return dest >= s.addr && dest - s.addr < s.size; };
+                const bool executable = std::ranges::any_of(sections_, [&](const out_section& s) {
+                  return s.segment == seg::text && (s.flags & (pure_instructions | some_instructions)) && holds(s);
+                });
+                if (!executable) {
+                  const bool zero_fill = std::ranges::any_of(sections_, [&](const out_section& s) {
+                    return s.zerofill() && holds(s);
+                  });
+                  fail(std::format("{}: BRANCH26 target is {}", where,
+                                   zero_fill ? "in non-executable zero-fill storage" : "outside executable code"));
+                  break;
+                }
+              }
               const auto delta = forward ? static_cast<std::int64_t>(distance) : -static_cast<std::int64_t>(distance);
               set_insn((insn() & 0xfc000000) | (static_cast<std::uint32_t>(delta >> 2) & 0x03ffffff));
               break;

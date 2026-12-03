@@ -368,6 +368,46 @@ def branch_to_zero_fill(data):
     raise AssertionError('the provider object has no BRANCH26 relocation')
 
 
+def symbol_table(data, file_type):
+    """The (name, n_sect, n_value) of each nlist_64 entry."""
+    symbols, count, strings, _ = next(struct.unpack_from('<4I', payload, 8)
+                                      for command, payload in load_commands(data, file_type)
+                                      if command == LC_SYMTAB)
+    table = []
+    for i in range(count):
+        strx, _, sect, _, value = struct.unpack_from('<IBBHQ', data, symbols + 16 * i)
+        name = data[strings + strx:data.index(b'\0', strings + strx)]
+        table.append((name, sect, value))
+    return table
+
+
+def branch_addend_to_zero_fill(data, linked):
+    """Keep a BRANCH26 on its text symbol and add an ADDEND that moves it into __bss.
+
+    The ADDEND entry replaces the preceding PAGE21, PAGEOFF12 or BRANCH26 entry, which leaves
+    the image's layout unchanged: `linked`, the same object linked alone, gives the addresses."""
+    commands = load_commands(data, 1)
+    text = sections(commands)[b'__TEXT', b'__text']
+    names = symbol_table(data, 1)
+    image = symbol_table(linked, 6)  # MH_DYLIB
+    bss = sections(load_commands(linked, 6))[b'__DATA', b'__bss']
+    for index in range(1, text.relocation_count):
+        entry = text.relocations + 8 * index
+        address, info = struct.unpack_from('<II', data, entry)
+        _, previous = struct.unpack_from('<II', data, entry - 8)
+        if info >> 28 != 2 or not info & 0x08000000 or previous >> 28 not in (2, 3, 4):
+            continue
+        name = names[info & 0xffffff][0]
+        target = next((value for symbol, sect, value in image if symbol == name and sect), None)
+        if target is None:
+            continue
+        addend = bss.address - target
+        assert addend % 4 == 0 and -(1 << 23) <= addend < (1 << 23), (name, addend)
+        word = (10 << 28) | (2 << 25) | (addend & 0xffffff)  # ARM64_RELOC_ADDEND, 32-bit field
+        return data[:entry - 8] + struct.pack('<II', address, word) + data[entry:]
+    raise AssertionError('the provider object has no BRANCH26 after a page or branch relocation')
+
+
 def main():
     ycxx, sdk, *darwin_tools = sys.argv[1:]
     target = '--target=arm64-apple-darwin'
@@ -468,6 +508,18 @@ def main():
             rejected = cold(*shared, name, '-o', 'rejected.dylib', status=1)
             assert diagnostic in rejected.stderr, rejected.stderr
             assert not (scope / 'rejected.dylib').exists()
+        # A branch whose symbol is in __text but whose addend lands in __bss.
+        # The same output name as the rejected link: the default install name sizes the header,
+        # which places __text.
+        cold(*shared, 'provider.o', '-o', 'rejected.dylib')
+        provider_only = (scope / 'rejected.dylib').read_bytes()
+        (scope / 'rejected.dylib').unlink()
+        malformed = branch_addend_to_zero_fill(provider_object, provider_only)
+        (scope / 'branch-addend-to-zero-fill.o').write_bytes(malformed)
+        retain('branch-addend-to-zero-fill.o', malformed)
+        rejected = cold(*shared, 'branch-addend-to-zero-fill.o', '-o', 'rejected.dylib', status=1)
+        assert 'BRANCH26 target is in non-executable zero-fill storage' in rejected.stderr, rejected.stderr
+        assert not (scope / 'rejected.dylib').exists()
 
         write('native-consumer.cpp', NATIVE_CONSUMER)
         cold(target, '-nostdlib++', 'native-consumer.cpp', staged, '-o', 'native-client')
