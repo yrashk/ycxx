@@ -2342,7 +2342,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
   if (b.function == operator_new || b.function == operator_delete)
     return builtin_allocation_call(b, std::move(args), begin, end, paren_at);
   if (b.function == library)
-    return builtin_library_call(*string_function_named(lex::library_function_name(b)), std::move(args), begin, end);
+    return builtin_library_call(*library_function_named(lex::library_function_name(b)), std::move(args), begin, end);
   if (b.function == add_overflow || b.function == mul_overflow) {
     const auto op = b.function == add_overflow ? ast::BuiltinOp::add_overflow : ast::BuiltinOp::mul_overflow;
     return builtin_overflow_call(op, args, begin, end);
