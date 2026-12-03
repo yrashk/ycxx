@@ -288,6 +288,10 @@ Calling conversion functions:
 - Conversion functions inherited from a base class, virtual bases included, are candidates too,
   so a stream tests as bool through `basic_ios`'s `explicit operator bool` (`if (os << x)`,
   `!os`; input streams still need [#1892](https://github.com/yrashk/ycxx/issues/1892)).
+- Direct-initialization (`V v(s);`, `V(s)`) converts a constructor's argument through a
+  conversion function, so `std::string_view v(str)` and `std::string`'s `==` work. A class
+  template specialization target, such as `view<char>`, converts by value, by reference or as a
+  non-deduced operand, through its converting constructors or the source's conversion function.
 
 References bound directly to a conversion function's result and explicit conversion function
 templates are not supported yet.

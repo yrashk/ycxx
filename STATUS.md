@@ -2182,6 +2182,14 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   materialized temporary (`Materialize`), extended for a local reference ([class.temporary]/6).
   In the IR a reference is the pointer to its object (`TypeFacts` maps reference types to
   pointers); a reference local or parameter is that pointer, not an object. Itanium `R`/`O`.
+  An rvalue reference rejects an lvalue only of a reference-related type ([dcl.init.ref]/5.4.4).
+  An lvalue of another type converts to a temporary that it binds to (/5.4.1, /5.4.2), in
+  initialization and in implicit conversion sequences alike (#2129).
+- **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
+  `constructor_ics` ranks the converting constructors of an ordinary class without constructor
+  templates. For a class template specialization, or a class with constructor templates, a
+  non-class argument's conversion is a trial copy-initialization (`trial_initialization`). It is
+  viable when that succeeds, as `std::string` from a string literal (#2129).
 - **Overloading** ([over.match]): namespace-scope and member function overloads, and
   constructors; implicit conversion sequences ranked as exact match (with qualification and
   reference-binding tie-breaks), promotion, conversion; ambiguity and deleted functions
@@ -5678,6 +5686,11 @@ The complete translation unit must leave the derived key to the peer. Hosted lin
 the derived RTTI and `__dynamic_cast`.
 [Design](docs/design/linux-keyless-base-rtti.md) · [#930](https://github.com/yrashk/ycxx/issues/930)
 
+In a template's definition, a `dynamic_cast` whose operand or target type is dependent is a
+dependent expression, typed by its target when that is not dependent. It is checked when the
+template is instantiated ([[temp.dep.expr]](https://eel.is/c++draft/temp.dep.expr) ·
+[#2107](https://github.com/yrashk/ycxx/issues/2107)).
+
 Keyless destinations, reference casts, `typeid`, non-null constant evaluation, and Darwin
 parity are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
 [#659](https://github.com/yrashk/ycxx/issues/659).
@@ -5864,10 +5877,16 @@ static argument tracked in #1301 and #209.
 - Tests: `tests/own/conversion-templates/` (10, a PEER test links Clang's definitions).
   `<iostream>` hello on macOS arm64: errors 778 → 758 at `cf1d4770`; the `algo_results.hpp` and
   `iterator_adaptors.hpp` conversion templates no longer fail.
+- **Direct-initialization** (#1724 item 4): a constructor's arguments accept user-defined
+  conversions, conversion functions included (`Sema::constructor_argument_conversions_`,
+  [over.match.ctor], [over.best.ics]/4). Where `constructor_ics` cannot tell whether a
+  converting constructor applies (a class template specialization, constructor templates),
+  `Sema::converting_constructor_ics` and `convert` initialize the target by trial and otherwise
+  call the conversion function, so `basic_string_view<C, T>(str)` and string `==` work
+  (`tests/own/conversion-direct-init/`, `tests/own/headers/string-compare.run.cpp`).
 - Not yet: explicit conversion function templates (#1723); conversion functions of base
-  classes, reference binding to a conversion function's result, class template targets with
-  user-declared constructors, constructor arguments through user-defined conversions, and one
-  candidate set for converting constructors and conversion functions (#1724); operator
+  classes, reference binding to a conversion function's result, and one candidate set for
+  converting constructors and conversion functions (#1724); operator
   contexts (#339); the type traits (#1717). Contextual conversions to `bool` landed in #1761.
 
 ## Placeholder types, θ step 1 (#279, 2026-11-19)

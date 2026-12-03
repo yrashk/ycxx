@@ -538,6 +538,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `std` entries in the generated `.modmap` files when diagnosing a mismatch.
   - Learned on #1414.
 
+- **On the shared build lock, a queued build is cheaper to cancel than to waste.** Sessions share
+  one `flock` on the build lock, and on #1724 a build waited behind four others for 20 minutes.
+  Editing sources while my queued build might start at any moment risked Ninja recording outputs
+  newer than an edit made mid-compile, and waiting for a build of code about to change wasted a
+  slot. A `kill` of the queued `flock` was refused as destructive.
+  - Do: start a build in the background only after the edits it should test. To change sources
+    while it is still queued, stop its background task (TaskStop), check with
+    `pgrep -f 'flock .*build.lock'` and `/proc/<pid>/cwd` that none is yours, edit, then queue
+    again. Wait for a marker line the command writes (`build-exit=`), not `pgrep`, which matches
+    the waiting loop itself.
+  - Learned on #1724 and #329.
+
 - **A module import added during a build can miss the dependency scan.** CMake scanned a test's
   imports before an edit and GCC compiled it afterward, so its module mapper lacked the new import.
   - Do: rerun Ninja in the same build directory after changing imports during a build.
@@ -1050,6 +1062,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give an oracle's extra error lines `//! error[gcc]` or `//! error[clang]`, which apply
     to that compiler only.
   - Learned on #2135 and #2155.
+
+- **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
+  alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
+  declared, the call reported "no matching function". A single candidate goes straight to
+  initialization. An overload set first ranks implicit conversion sequences, and `constructor_ics`
+  answered "unmodelled" for every class template specialization. That made both candidates
+  silently not viable.
+  - Do: when an overloaded call fails, try each candidate alone and then a non-template class of
+    the same shape. A difference points at the ranking (`Sema::ics`), not the conversion.
+  - Learned on #2129.
 
 - **A constant test that ends an object's lifetime needs an object nothing ends again.** On #765,
   the first `std::destroy_at` constant tests destroyed a local `int`. GCC 16.2 and Clang 23 both

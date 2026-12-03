@@ -106,7 +106,11 @@ target accesses natively: 1, 2, 4 and 8 bytes on Linux x86-64 (#1293), arm64 Dar
 arm64 Linux (#2004, checked and constant-evaluated; its code generation is #1991's).
 `__atomic_load_n`, `__atomic_store_n`, `__atomic_exchange_n`, and
 `__atomic_compare_exchange_n` are available, along with the `fetch_OP` and
-`OP_fetch` forms of add, subtract, AND, OR, and XOR, and `__atomic_thread_fence`.
+`OP_fetch` forms of add, subtract, AND, OR, and XOR, `__atomic_thread_fence` and
+`__atomic_signal_fence`. Both fences take any memory order, written or computed. A thread
+fence emits the target's barrier for the order. A signal fence emits no instruction: it keeps
+the order of the thread's memory accesses around it, which is all a handler on the same thread
+can observe ([atomics.fences]/7).
 Weak compare-exchange uses the strong machine operation. Its expected
 pointer has the same unqualified pointee type as the atomic object's
 pointer. A failed compare-exchange writes the observed value through
