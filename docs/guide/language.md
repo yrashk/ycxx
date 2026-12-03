@@ -372,6 +372,9 @@ Programs can use:
 - lambdas in constraints;
 - constexpr lambdas, except captures by reference
   ([#338](https://github.com/yrashk/ycxx/issues/338));
+- captureless lambdas that read enclosing scalar constants and scalar members of supported record
+  constants in non-odr-uses; constant evaluation of explicit record copy captures remains limited
+  ([#1447](https://github.com/yrashk/ycxx/issues/1447), [#1694](https://github.com/yrashk/ycxx/issues/1694));
 - lambdas in `decltype` and other unevaluated operands of alias-declarations, alias templates,
   member aliases of class templates and function declarators, except a function template's
   ([#1269](https://github.com/yrashk/ycxx/issues/1269)).

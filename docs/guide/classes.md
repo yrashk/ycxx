@@ -484,8 +484,10 @@ It can be:
 - given a destructor that runs when the block exits;
 - given member functions and default member initializers.
 
-Its members use the block's types and constants, and the function's access. Each specialization
-of a templated function has its own local class. Block-scope enumerations and local classes with
-virtual functions are not supported yet.
-[#117](https://github.com/yrashk/ycxx/issues/117) · [#1442](https://github.com/yrashk/ycxx/issues/1442) ·
+Its members use the block's types and constants, and the function's access. They can read
+enclosing scalar constants and scalar members of supported record constants in non-odr-uses.
+Each specialization of a templated function has its own local class. Block-scope enumerations and
+local classes with virtual functions are not supported yet.
+[#117](https://github.com/yrashk/ycxx/issues/117) · [#1447](https://github.com/yrashk/ycxx/issues/1447) ·
+[#1442](https://github.com/yrashk/ycxx/issues/1442) ·
 [#1155](https://github.com/yrashk/ycxx/issues/1155)

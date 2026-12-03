@@ -3343,6 +3343,32 @@ auto Sema::evaluate_dependent_operator(ConstId op, u32 at) -> std::optional<Temp
   return TemplateArg{TemplateArgKind::value, types().canonical(Types::unqualified(value.type())), *evaluation.value};
 }
 
+auto Sema::inaccessible_local(const ast::LocalRec& local, std::optional<ConstId> value, EntityId referent,
+                              bool local_class, u32 begin, u32 end) -> Ex {
+  QualType declared = local_declared_type(local);
+  ExprInfo info{types().referee(declared), ValueCategory::lvalue, 0};
+  Ex result;
+  const bool value_dependent = in_pattern() && (local.flags & local_flag::value_dependent);
+  if (referent != EntityId::none) {
+    result = node(ast::DeclRef{info, referent}, begin, end, info);
+  } else if (!value && value_dependent && !types().is_reference(declared) && types().is_scalar(declared)) {
+    // A scalar whose value each instantiation knows: a prvalue of its type until then, folded
+    // when the body is analysed again (#1826).
+    return dependent_node({}, begin, end, Types::unqualified(declared));
+  } else if (!types().is_reference(declared) && !types().is_dependent(declared) && (value || value_dependent)) {
+    has_enclosing_locals_ = true;
+    result = node(ast::EnclosingLocal{info, local.name, value.value_or(ConstId::none), local_class}, begin, end, info);
+  } else if (value_dependent && !types().is_reference(declared) && types().is_dependent(declared)) {
+    // A dependent type: each instantiation knows the type and folds the value (#1826).
+    return dependent_node({}, begin, end);
+  } else {
+    diag(begin, local_class ? Diag::local_class_odr_use : Diag::not_captured, local.name);
+    return {NodeId::none, begin, end};
+  }
+  declared_types_[std::to_underlying(result.id)] = declared;
+  return result;
+}
+
 auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
   const ast::LocalRec* local = nullptr;
   if (!(key & capture_bit)) local = ctx == lambdas_.size() ? &locals_[key] : &lambdas_[ctx].outer_locals[key];
@@ -3376,23 +3402,19 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
     declared_types_[std::to_underlying(e.id)] = declared;
     return e;
   }
-  // A constant the innermost lambda cannot capture (no capture-default, not captured
-  // explicitly) is named for its value, which is no odr-use ([basic.def.odr]/5); one it can is
-  // captured, so that it is an lvalue where one is needed.
-  if (!(key & capture_bit)) {
+  // When the usual capture path is unavailable, keep the enclosing name's lvalue type
+  // until a selected conversion or reference binding determines whether it odr-uses it.
+  if (local) {
     const LambdaFrame& owner = lambdas_[ctx];
-    const ast::LocalRec& l = owner.outer_locals[key];
-    const LambdaFrame& inner = lambdas_.back();
-    bool capturable = inner.default_capture != 0 ||
-                      std::ranges::any_of(inner.captures, [&](const Capture& c) { return c.ctx == ctx && c.key == key; });
-    if (!capturable && owner.outer_values[key] && !types().is_reference(l.type) && types().is_scalar(l.type))
-      return literal(Types::unqualified(l.type), *owner.outer_values[key], ValueCategory::prvalue, begin, end);
-    // In a template's definition such a constant may have a value-dependent initializer (or a
-    // dependent type): its value is known only in each instantiation, which folds it as above.
-    if (!capturable && in_pattern() && (l.flags & local_flag::value_dependent) && !types().is_reference(l.type) &&
-        (types().is_scalar(l.type) || types().is_dependent(l.type))) {
-      if (types().is_dependent(l.type)) return dependent_node({}, begin, end);
-      return dependent_node({}, begin, end, Types::unqualified(l.type));
+    const bool capturable = std::ranges::all_of(std::span(lambdas_).subspan(ctx), [&](const LambdaFrame& frame) {
+      return frame.default_capture != 0 ||
+             std::ranges::any_of(frame.captures, [&](const Capture& c) { return c.ctx == ctx && c.key == key; });
+    });
+    if (!capturable) {
+      auto referent = owner.outer_referents.find(key);
+      return inaccessible_local(*local, owner.outer_values[key],
+                                referent == owner.outer_referents.end() ? EntityId::none : referent->second,
+                                false, begin, end);
     }
   }
   std::optional<u32> field;
@@ -3602,6 +3624,7 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
   // The enclosing context's state, until the body ends.
   f.outer_locals = std::exchange(locals_, {});
   f.outer_values = std::exchange(local_values_, {});
+  f.outer_referents = std::exchange(local_referents_, {});
   f.return_type = return_type_;
   f.declared_return = declared_return_;
   f.return_deduced = return_deduced_;
@@ -3623,6 +3646,8 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   // No return statement deduces `void` ([dcl.type.auto.deduct]/2), unless a template's
   // definition left the type to its instantiations.
   const bool generic = !f.head.empty();
+  bool pending_enclosing_read = false;
+  if (!check_enclosing_locals(body, &pending_enclosing_read)) body = {};
   if (body.ok() && deduces_return() && !return_deduced_ && !return_seen_ && !in_pattern())
     if (!deduce_return(nullptr, end > 0 ? end - 1 : 0)) body = {};
   // A generic lambda's operator keeps its declared type: each specialization deduces its own.
@@ -3640,6 +3665,7 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   lambdas_.pop_back();
   locals_ = std::move(fr.outer_locals);
   local_values_ = std::move(fr.outer_values);
+  local_referents_ = std::move(fr.outer_referents);
   return_type_ = fr.return_type;
   declared_return_ = fr.declared_return;
   return_deduced_ = fr.return_deduced;
@@ -3652,6 +3678,7 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   if (!body.ok() || !(fr.polymorphic_result ? require_supported_virtual_parameters(signature, fr.begin)
                                             : require_supported_virtual_signature(signature, fr.begin)))
     return {NodeId::none, fr.begin, end};
+  if (pending_enclosing_read) pending_enclosing_read_calls_.insert(fr.call);
   // The closure type ([expr.prim.lambda.closure]): its captures' fields, its function call
   // operator, and for a lambda without a lambda-capture the static invoker its conversion to a
   // pointer to function returns (/8–9).
@@ -3713,9 +3740,13 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
         }
         const auto& ls = ctx == lambdas_.size() ? locals_ : lambdas_[ctx].outer_locals;
         const auto& vs = ctx == lambdas_.size() ? local_values_ : lambdas_[ctx].outer_values;
+        const auto& rs = ctx == lambdas_.size() ? local_referents_ : lambdas_[ctx].outer_referents;
         consts.push_back(ls[p->second]);
         consts.back().decl = NodeId::none;
-        values.push_back(p->second < vs.size() && vs[p->second] ? *vs[p->second] : ConstId::none);
+        if (auto referent = rs.find(p->second); referent != rs.end())
+          values.push_back(w_->values.entity(referent->second));
+        else
+          values.push_back(p->second < vs.size() && vs[p->second] ? *vs[p->second] : ConstId::none);
         const_depths.push_back(d);
       }
     }

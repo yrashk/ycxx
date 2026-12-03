@@ -192,7 +192,10 @@ the stack and return through memory.
 
 - Fixed direct calls also support naturally laid out one-byte empty classes as parameters and
   results, including captureless closure results.
-- Supported classes that are not trivial for calls pass through memory, as on macOS.
+- Supported classes that are not trivial for calls pass through memory, as on macOS. That
+  includes classes made so by a member class, an array of them or a base class, for example
+  through the member's user-provided copy constructor or destructor.
+  [#1934](https://github.com/yrashk/ycxx/issues/1934)
 - Records holding `long double` or bit-fields are not supported yet.
 
 [Linux integer aggregate ABI](../design/linux-integer-aggregates.md)

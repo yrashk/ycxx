@@ -280,8 +280,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   (`build-image`), boots it once to check it, and uploads the `playground-image` artifact. The
   image's warm set (`warm-files`, recorded by `record-warm` from `warm-steps` under unkernel's
   trace) follows unkernel's Debian boot set at its front: what the editors, ycxx, g++, tmux and mc
-  read in the playground's first steps, which the page fetches in the background once a terminal
-  first reads one of those files.
+  read in the playground's first steps. The page opens the image itself (`openDistroDisk`, with
+  unkernel's own tiers off): it fetches the boot set beside the kernel, and the warm set once the
+  first terminal has its shell, in 4 MiB pieces under a bar below the machine with Pause and
+  Cancel. With the browser's data saver on, it waits for Start.
 - `.github/workflows/pages.yml` deploys on pushes to main that change the inputs, after each `ci`
   run on main, daily and by hand, and builds without deploying on pull requests.
 - The design (`site/assets/site.css`, Martian Mono and Instrument Sans in `site/fonts/`) is shared
@@ -1251,9 +1253,11 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   XMM0 and XMM1, in eightbyte order. Bit-fields and alignment specifiers above eight
   ([#1933](https://github.com/yrashk/ycxx/issues/1933)) and `long double` members
   ([#1910](https://github.com/yrashk/ycxx/issues/1910)) leave a record of up to 16 bytes unsupported.
-  A class with class-type members that is not trivial for calls is accepted only when its copy
-  constructor is deleted as written with no move constructor declared; other such classes wait
-  on their trivial-copyability facts ([#1934](https://github.com/yrashk/ycxx/issues/1934)).
+  A class with class-type members, bases or arrays of classes that is not trivial for calls
+  passes by address and returns through the hidden pointer once one of its destructor or copy or
+  move constructors is proved nontrivial, or both constructors deleted, from its members' facts
+  ([#1934](https://github.com/yrashk/ycxx/issues/1934)); `unit.linux_compile` runs
+  `linux_class_member_calls` in both directions against GCC.
   A trivially copyable record of more than two eightbytes (MEMORY), with alignment up to 16,
   passes by value in stack words and returns through the hidden pointer
   ([#641](https://github.com/yrashk/ycxx/issues/641)). `unit.linux_compile` runs
@@ -2313,8 +2317,12 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   and using-directives, namespace aliases, `using enum`s, static locals, and constants for their
   values. Non-type block using-declarations coexist with same-name local class tags in the block,
   local classes, and generic lambdas while elaborated references resolve to the tag
-  ([#1696](https://github.com/yrashk/ycxx/issues/1696)). An automatic variable is usable
-  only unevaluated ([basic.def.odr]). Lookup reaches the block after the local class and before
+  ([#1696](https://github.com/yrashk/ycxx/issues/1696)). Unevaluated uses of enclosing automatic
+  variables preserve the declaration's type. Non-odr-uses may read enclosing scalar constants and
+  scalar members of supported record constants. Constant references can retain the identity of
+  supported complete objects with static storage duration. An odr-use of an enclosing automatic
+  object still requires a diagnostic ([basic.def.odr], [class.local], #1447). Lookup reaches the
+  block after the local class and before
   the function's class ([basic.lookup.unqual]), including a class still being defined around a
   lambda in a static member's initializer. Access is the function's ([class.local]/1).
 - In a template's definition a local class is dependent; each specialization of the function,
@@ -2333,9 +2341,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Not yet: block-scope enumerations ([#1442](https://github.com/yrashk/ycxx/issues/1442)), a
   member class of a local class defined later in the block
   ([#1443](https://github.com/yrashk/ycxx/issues/1443)), local classes with virtual functions
-  ([#1155](https://github.com/yrashk/ycxx/issues/1155)),
-  which uses of an enclosing constant are odr-uses, shared with lambdas
-  ([#1447](https://github.com/yrashk/ycxx/issues/1447)), and the discriminators where Clang and
+  ([#1155](https://github.com/yrashk/ycxx/issues/1155)), and the discriminators where Clang and
   GCC disagree ([#1448](https://github.com/yrashk/ycxx/issues/1448)).
   [[class.local]](https://eel.is/c++draft/class.local) · [#117](https://github.com/yrashk/ycxx/issues/117)
 
@@ -3553,12 +3559,19 @@ session's.*
   including for forward declarations. A class template specialization's primary supplies
   its kind without instantiation ([temp.class.general], [meta.unary.cat], #209).
 - The translation unit's class record retains copy and move eligibility, triviality, and the
-  destructor fact for complete nonvirtual classes without bases and with scalar fields, arrays
-  of scalars, or reference fields. That includes class template specializations and local
-  classes of function templates, from their instantiated members (#1875); a dependent class
-  waits for its arguments. The calculation includes named scalar-only
-  unions with a proved destructor. Class subobjects, overloaded special-member kinds, and unions
-  needing default-constructor selection give an unknown result ([class.prop], [special], #218).
+  destructor fact for complete classes from their written special members and, for the implicit
+  and defaulted ones, from what each selects for its subobjects: scalar and reference fields,
+  member classes and arrays of them, base classes, and union variant members with trivial
+  operations ([class.copy.ctor]/10-11, [class.copy.assign]/7-9, [class.dtor]/7-8, #1934). A
+  subobject's deleted or inaccessible operation deletes the class's; virtual functions and
+  virtual bases make its copies and moves nontrivial. That includes class template
+  specializations and local classes of function templates, from their instantiated members
+  (#1875); a dependent class waits for its arguments. A selection the facts do not settle stays
+  unknown: a member class's constructor or assignment template that could compete with a move
+  falling back to the copy, a copy taking a non-const reference, a volatile member,
+  constrained or overloaded special members of one kind, a union variant member whose
+  operations are not all trivial (#203), and unions needing default-constructor selection
+  ([class.prop], [special], #218).
 - A direct `__is_trivially_copyable(T)` produces a `bool` constant for supported concrete
   operands. It peels all array extents, including an unknown outer bound. It accepts existing
   scalar types as trivially copyable and evaluates reference, function and cv `void` types to
@@ -5781,9 +5794,13 @@ checked against Clang 23 and GCC 16 probes).
 - **Analysis** (`Sema::open_lambda`, `close_lambda`, the `LambdaFrame` stack): the body is
   parsed inside the enclosing part with its own locals; a name that resolves to an enclosing
   function's local or an init-capture is captured by every lambda between, by copy or by
-  reference, explicitly or by the capture-default, outermost first; a constant usable in
-  constant expressions is its value, not a capture; in a template's definition, one whose
-  initializer is value-dependent stays dependent until each instantiation folds it (#1826). `this` and `*this`, init-captures, `mutable`,
+  reference, explicitly or by the capture-default, outermost first. A captureless lambda may
+  read an enclosing scalar constant or a scalar member of a supported record constant in a
+  non-odr-use; in a template's definition, one whose initializer is value-dependent stays
+  dependent until each instantiation folds it (#1826). The analysis preserves the declaration and
+  initializer context during template replay. Taking the address of an enclosing automatic object
+  still requires capture. [#1447](https://github.com/yrashk/ycxx/issues/1447)
+  `this` and `*this`, init-captures, `mutable`,
   trailing return types and deduced return types (step 1). Captures are `Member`s of `This` in
   the body, and the lambda-expression is a `Lambda` node of `MemberInit`s. `BodySema::closures`
   keeps each `ClosureDef`.
@@ -5799,7 +5816,8 @@ checked against Clang 23 and GCC 16 probes).
 - Not yet: further lambda declaration contexts ([#338](https://github.com/yrashk/ycxx/issues/338));
   the conversion function's own symbol, conversions in
   contextual and operator contexts, invokers for class or variadic parameters (#339); arrays of
-  non-trivially-copyable classes captured by copy (#353); weak definitions of closure members in
+  non-trivially-copyable classes captured by copy (#353); constant evaluation of explicit copy
+  captures of a record (#1694); weak definitions of closure members in
   inline functions (#124). A constant named by a lambda with a capture-default is captured, where
   Clang captures it only when it is odr-used (a layout difference for such closures, #355).
 

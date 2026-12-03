@@ -16,7 +16,7 @@
 #     erofs layout with its header) and boots the image to make apt's cache. The layout's lists
 #     (KW_DISTRO_DIR): unkernel's Debian boot set, then our warm set (warm-files, recorded by
 #     record-warm from warm-steps: the editors, ycxx and g++ on a sample, tmux, mc), which the page
-#     fetches in the background once a terminal first reads in it;
+#     fetches in the background once the first terminal has its shell;
 #  3. the image booted once more, the way the page boots it, to check it: as the user, ycxx and
 #     g++ on a sample, ycxx with the policy headers, the editors (check-editors), tmux, mc, sudo.
 #
