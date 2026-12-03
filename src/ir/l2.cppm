@@ -36,9 +36,11 @@ export using ir::bit;
 export using ir::none;
 
 // Value types. `i1` is a truth value; `ptr` is 64 bits; `f32` and `f64` are IEEE binary32 and
-// binary64 values. Every target's L2 has `i128`; `legalize` (legalize.cppm) expands the operations
-// on it that the target lacks.
-export enum class Type : std::uint8_t { state, i1, i8, i16, i32, i64, i128, ptr, f32, f64 };
+// binary64 values; `f80` is an x87 extended value (x86-64 Linux's `long double`), 80 bits held in
+// 16 bytes of memory, the encoding's last 6 bytes unused; `f128` is IEEE binary128 (AArch64 Linux's
+// `long double`), whose arithmetic `legalize` turns into runtime calls. Every target's L2 has
+// `i128`; `legalize` (legalize.cppm) expands the operations on it that the target lacks.
+export enum class Type : std::uint8_t { state, i1, i8, i16, i32, i64, i128, ptr, f32, f64, f80, f128 };
 
 export constexpr std::uint32_t bits(Type t) {
   switch (t) {
@@ -50,13 +52,15 @@ export constexpr std::uint32_t bits(Type t) {
     case Type::i64:
     case Type::ptr:
     case Type::f64: return 64;
+    case Type::f80: return 80;
+    case Type::f128: return 128;
     case Type::i128: return 128;
     case Type::state: return 0;
   }
   return 0;
 }
-export constexpr std::uint32_t bytes(Type t) { return t == Type::i1 ? 1 : bits(t) / 8; }
-export constexpr bool is_float(Type t) { return t == Type::f32 || t == Type::f64; }
+export constexpr std::uint32_t bytes(Type t) { return t == Type::i1 ? 1 : t == Type::f80 ? 16 : bits(t) / 8; }
+export constexpr bool is_float(Type t) { return t == Type::f32 || t == Type::f64 || t == Type::f80 || t == Type::f128; }
 export constexpr bool is_int(Type t) { return t != Type::state && t != Type::ptr && !is_float(t); }
 export constexpr std::optional<Type> int_of_bits(std::uint64_t n) {
   switch (n) {
@@ -77,6 +81,8 @@ export enum class Imm : std::uint8_t {
   u32,     // a size, an alignment, an ordinal
   pred,    // a Pred
   alias,   // the alias tag: the L1 access type (a QualType), ignored by equivalence
+  order,   // an ir::MemOrder
+  rmw,     // an ir::Rmw
 };
 
 export enum class Arg : std::uint8_t { state, value, values };
@@ -152,8 +158,8 @@ export enum class Op : std::uint16_t {
   fneg [[=pure({V}, {V})]],
   fabs [[=pure({V}, {V})]],
   fcmp [[=pure({V, V}, {V}).imms({pred})]],  // result i1
-  fpext [[=pure({V}, {V})]],                 // f32 to f64
-  fptrunc [[=pure({V}, {V})]],               // f64 to f32, rounded
+  fpext [[=pure({V}, {V})]],                 // to a wider floating type, exactly
+  fptrunc [[=pure({V}, {V})]],               // to a narrower floating type, rounded
   fptosi [[=pure({V}, {V})]],                // to i32, i64 or i128
   fptoui [[=pure({V}, {V})]],
   sitofp [[=pure({V}, {V})]],                // from i32, i64 or i128, rounded
@@ -165,7 +171,10 @@ export enum class Op : std::uint16_t {
   trunc [[=pure({V}, {V})]],
 
   // The halves of a 128-bit value: `pair` joins two i64, low first; `high` is the upper one (`trunc`
-  // is the lower). `umulh` is the upper half of two i64's unsigned product.
+  // is the lower). `umulh` is the upper half of two i64's unsigned product. An f128's encoding
+  // splits and joins as an i128's. An f80's encoding
+  // splits and joins the same way: `trunc` is its significand, `high` its sign and exponent
+  // (zero-extended from 16 bits), and `pair` makes one from them (the high word's low 16 bits).
   pair [[=pure({V, V}, {V})]],
   high [[=pure({V}, {V})]],
   umulh [[=pure({V, V}, {V})]],
@@ -178,6 +187,12 @@ export enum class Op : std::uint16_t {
   // Memory: the result's or the stored value's type is the access width.
   load [[=state({S, V}, {V}).imms({alias}).accepts({volatile_})]],
   store [[=state({S, V, V}, {S}).imms({alias}).accepts({volatile_})]],
+  // Native atomics access naturally aligned i8, i16, i32 or i64 objects (the target says which widths).
+  atomic_load [[=state({S, V}, {S, V}).imms({order}).accepts({volatile_})]],
+  atomic_store [[=state({S, V, V}, {S}).imms({order}).accepts({volatile_})]],
+  atomic_rmw [[=state({S, V, V}, {S, V}).imms({rmw, order}).accepts({volatile_})]],
+  atomic_cmpxchg [[=state({S, V, V, V}, {S, V, V}).imms({order, order}).accepts({volatile_})]],
+  fence [[=state({S}, {S}).imms({order})]],
   // Calls. The first u32 is a mask of the arguments that are signed: an argument narrower than
   // the slot the calling convention gives it is extended to it, sign-extended where its bit is
   // set. The second is how many of the last arguments the callee's ellipsis matches (L1's). The
@@ -204,9 +219,22 @@ export enum class Op : std::uint16_t {
   invoke [[=control({S, V}, 2).imms({entity, u32, u32, u32})]],
   // A void direct call, with one cleanup destination and no handler action.
   invoke_cleanup [[=control({S}, 2).imms({entity, u32, u32, u32})]],
+  // The end of a block whose last `call` or `call_ind` may unwind (Itanium C++ ABI §2.5): control
+  // continues at the first successor as `br` takes it, and an exception from that call enters
+  // the second, a landing pad with the implicit parameters (state, unwind header ptr, i64
+  // selector) and no other predecessor. Nodes after the call in the block cannot throw, and an
+  // exceptional path never sees their values.
+  unwind_br [[=control({}, 2)]],
 
   // x86 INT3 can resume at the following instruction.
   int3 [[=state({S}, {S})]],
+
+  clz [[=pure({V}, {V})]],  // leading zero bits; zero input yields poison
+
+  // The bits of an f32 or f64 as the integer of its width (i32, i64), or the reverse.
+  bitcast [[=pure({V}, {V})]],
+  // Orders reads and writes through selection. Emits no instruction.
+  compiler_memory_barrier [[=state({S}, {S})]],
 };
 
 export constexpr std::size_t op_count = std::meta::enumerators_of(^^Op).size();
@@ -362,7 +390,7 @@ export class Builder {
     return n;
   }
   // One-result convenience.
-  ValueId value(Op op, Type t, std::initializer_list<ValueId> operands, std::initializer_list<std::uint64_t> imms = {},
+  inline ValueId value(Op op, Type t, std::initializer_list<ValueId> operands, std::initializer_list<std::uint64_t> imms = {},
                 Flags flags = 0, std::span<const ir::Origin> origin = {}) {
     Type ts[] = {t};
     NodeId n = emit(op, ts, std::span(operands), std::span(imms), flags, {}, origin);
@@ -390,6 +418,14 @@ export class Builder {
 // matching the target's parameters, and `ret` matching `results`. The first problem is returned.
 export std::expected<void, std::string> verify(const Function& f);
 
+// The call an `unwind_br` ending block `b` protects: its last `call` or `call_ind`.
+export std::optional<NodeId> unwinding_call(const Function& f, BlockId b) {
+  std::optional<NodeId> last;
+  for (NodeId n : f.nodes_of(b))
+    if (f.node(n).op == Op::call || f.node(n).op == Op::call_ind) last = n;
+  return last;
+}
+
 export void print(std::string& out, EntityId name, const Function& f);
 export std::string print(EntityId name, const Function& f) {
   std::string s;
@@ -398,7 +434,7 @@ export std::string print(EntityId name, const Function& f) {
 }
 
 export std::string_view name_of(Type t) {
-  static constexpr std::string_view names[] = {"!state", "i1", "i8", "i16", "i32", "i64", "i128", "ptr", "f32", "f64"};
+  static constexpr std::string_view names[] = {"!state", "i1", "i8", "i16", "i32", "i64", "i128", "ptr", "f32", "f64", "f80", "f128"};
   return names[std::to_underlying(t)];
 }
 
@@ -424,11 +460,19 @@ std::optional<std::string> check_sig(const Function& f, List<Arg, 4> sig, R&& va
   return std::nullopt;
 }
 
+// The word a native atomic accesses.
+constexpr bool atomic_word(Type t) { return t == Type::i8 || t == Type::i16 || t == Type::i32 || t == Type::i64; }
+
 }  // namespace
 
 std::expected<void, std::string> verify(const Function& f) {
   if (f.blocks.empty()) return std::unexpected(std::string("a function needs an entry block"));
   std::optional<NodeId> invoke;
+  struct Unwinding {
+    NodeId call;
+    BlockId landing;
+  };
+  std::vector<Unwinding> unwinding;
   for (BlockId b : f.block_ids()) {
     for (NodeId n : f.nodes_of(b)) {
       const Node& nd = f.node(n);
@@ -443,6 +487,13 @@ std::expected<void, std::string> verify(const Function& f) {
       if (auto e = check_sig(f, s.out, res, "result")) return at(*e);
       if (nd.flags & ~s.flags) return at("flag not accepted by this op");
       if (nd.nimm != s.imm.size) return at("wrong number of immediates");
+      auto imms = f.imms_of(n);
+      for (std::size_t i = 0; i < imms.size(); ++i) {
+        if (s.imm.view()[i] == Imm::order && imms[i] > std::to_underlying(ir::MemOrder::seq_cst))
+          return at("bad memory order");
+        if (s.imm.view()[i] == Imm::rmw && imms[i] > std::to_underlying(ir::Rmw::xor_))
+          return at("unsupported atomic read-modify-write operation");
+      }
       if (nd.nsucc != s.succ) return at("wrong number of successors");
       for (ValueId v : f.operands_of(n)) {
         const Value& d = f.value(v);
@@ -462,6 +513,7 @@ std::expected<void, std::string> verify(const Function& f) {
           if (!is_int(r) || t(0) != r) return at("operand and result must be one integer type");
           break;
         case Op::ctz:
+        case Op::clz:
           if ((r != Type::i32 && r != Type::i64) || t(0) != r) return at("operand and result must both be i32 or both i64");
           break;
         case Op::fadd: case Op::fsub: case Op::fmul: case Op::fdiv:
@@ -470,14 +522,20 @@ std::expected<void, std::string> verify(const Function& f) {
         case Op::fneg: case Op::fabs:
           if (!is_float(r) || t(0) != r) return at("operand and result must be one floating type");
           break;
+        case Op::bitcast:
+          if (is_float(r) == is_float(t(0)) || r == Type::f80 || t(0) == Type::f80 || r == Type::f128 ||
+              t(0) == Type::f128 || !(is_float(r) || is_int(r)) || !(is_float(t(0)) || is_int(t(0))) ||
+              bits(r) != bits(t(0)))
+            return at("reinterprets an f32 or f64 as the integer of its width, or the reverse");
+          break;
         case Op::fcmp:
           if (r != Type::i1 || !is_float(t(0)) || t(0) != t(1)) return at("compares two values of one floating type into i1");
           break;
         case Op::fpext:
-          if (r != Type::f64 || t(0) != Type::f32) return at("extends an f32 to f64");
+          if (!is_float(r) || !is_float(t(0)) || bits(t(0)) >= bits(r)) return at("extends to a wider floating type");
           break;
         case Op::fptrunc:
-          if (r != Type::f32 || t(0) != Type::f64) return at("rounds an f64 to f32");
+          if (!is_float(r) || !is_float(t(0)) || bits(t(0)) <= bits(r)) return at("rounds to a narrower floating type");
           break;
         case Op::fptosi: case Op::fptoui:
           if ((r != Type::i32 && r != Type::i64 && r != Type::i128) || !is_float(t(0)))
@@ -497,13 +555,16 @@ std::expected<void, std::string> verify(const Function& f) {
           if (!is_int(r) || !is_int(t(0)) || bits(t(0)) >= bits(r)) return at("extends to a wider integer");
           break;
         case Op::trunc:
-          if (!is_int(r) || !is_int(t(0)) || bits(t(0)) <= bits(r)) return at("truncates to a narrower integer");
+          if (t(0) == Type::f80 || t(0) == Type::f128 ? r != Type::i64 : !is_int(r) || !is_int(t(0)) || bits(t(0)) <= bits(r))
+            return at("truncates to a narrower integer, or yields an f80's significand or an f128's low word");
           break;
         case Op::pair:
-          if (r != Type::i128 || t(0) != Type::i64 || t(1) != Type::i64) return at("joins two i64 into an i128");
+          if ((r != Type::i128 && r != Type::f80 && r != Type::f128) || t(0) != Type::i64 || t(1) != Type::i64)
+            return at("joins two i64 into an i128, an f80 or an f128");
           break;
         case Op::high:
-          if (r != Type::i64 || t(0) != Type::i128) return at("yields an i64 from an i128");
+          if (r != Type::i64 || (t(0) != Type::i128 && t(0) != Type::f80 && t(0) != Type::f128))
+            return at("yields an i64 from an i128, an f80 or an f128");
           break;
         case Op::umulh:
           if (r != Type::i64 || t(0) != Type::i64 || t(1) != Type::i64) return at("multiplies two i64");
@@ -522,6 +583,26 @@ std::expected<void, std::string> verify(const Function& f) {
           break;
         case Op::load: case Op::store:
           if (t(1) != Type::ptr) return at("the address must be a ptr");
+          break;
+        case Op::atomic_load:
+          if (t(1) != Type::ptr || !atomic_word(f.type(res[1])))
+            return at("atomic load takes a ptr and yields an integer of 8 to 64 bits");
+          if (!ir::atomic_load_order(ir::MemOrder(imms[0]))) return at("invalid atomic load order");
+          break;
+        case Op::atomic_store:
+          if (t(1) != Type::ptr || !atomic_word(t(2))) return at("atomic store takes a ptr and an integer of 8 to 64 bits");
+          if (!ir::atomic_store_order(ir::MemOrder(imms[0]))) return at("invalid atomic store order");
+          break;
+        case Op::atomic_rmw:
+          if (t(1) != Type::ptr || !atomic_word(t(2)) || f.type(res[1]) != t(2))
+            return at("atomic read-modify-write takes a ptr and an integer of 8 to 64 bits and yields that type");
+          break;
+        case Op::atomic_cmpxchg:
+          if (t(1) != Type::ptr || !atomic_word(t(2)) || t(3) != t(2) ||
+              f.type(res[1]) != t(2) || f.type(res[2]) != Type::i1)
+            return at("atomic compare-exchange takes a ptr and two integers of one width from 8 to 64 bits and yields that type and i1");
+          if (!ir::atomic_failure_order(ir::MemOrder(imms[0]), ir::MemOrder(imms[1])))
+            return at("invalid compare-exchange failure order");
           break;
         case Op::va_start: case Op::va_arg:
           if (t(1) != Type::ptr) return at("the variadic cursor must be a ptr");
@@ -542,6 +623,13 @@ std::expected<void, std::string> verify(const Function& f) {
             return at("expected one supported hosted invoke with distinct destinations");
           invoke = n;
           break;
+        case Op::unwind_br: {
+          if (invoke) return at("an unwinding call cannot share a function with a hosted invoke");
+          const auto call = unwinding_call(f, b);
+          if (!call) return at("an unwinding block needs a call");
+          unwinding.push_back({*call, f.succs_of(n)[1].target});
+          break;
+        }
         case Op::ret: {
           if (ops.size() - 1 != f.results.size()) return at("returns the wrong number of values");
           for (std::size_t i = 1; i < ops.size(); ++i)
@@ -554,6 +642,12 @@ std::expected<void, std::string> verify(const Function& f) {
         const ir::Succ& e = f.succs_of(n)[i];
         if (raw(e.target) == 0 || raw(e.target) >= f.blocks.size()) return at("bad successor");
         auto params = f.params_of(e.target);
+        if (nd.op == Op::unwind_br && i == 1) {
+          const Type landing[]{Type::state, Type::ptr, Type::i64};
+          if (e.nargs != 0 || !std::ranges::equal(params, landing, {}, [&](ValueId p) { return f.type(p); }))
+            return at("a landing pad takes only the implicit state, header and selector");
+          continue;
+        }
         if (nd.op == Op::invoke || nd.op == Op::invoke_cleanup) {
           const Type normal[]{Type::state, Type::i32};
           const Type landing[]{Type::state, Type::ptr, Type::i64};
@@ -570,6 +664,38 @@ std::expected<void, std::string> verify(const Function& f) {
           const Value& d = f.value(f.args_of(e)[k]);
           if (!d.param && d.def > raw(n)) return at("a successor argument is used before it is defined");
         }
+      }
+    }
+  }
+  if (invoke && !unwinding.empty())
+    return std::unexpected(std::string("an unwinding call cannot share a function with a hosted invoke"));
+  for (const auto [call, landing] : unwinding) {
+    if (std::ranges::count(f.succs, landing, &ir::Succ::target) != 1)
+      return std::unexpected(std::format("landing pad {} must have exactly one incoming edge", raw(landing)));
+    // The exception leaves the call's block at the call: on the paths from the landing pad, the
+    // call's results and the nodes after it never ran. Those paths may come back through the
+    // block, which defines the values again.
+    const BlockId from{f.node(call).block};
+    std::vector<bool> seen(f.blocks.size());
+    std::vector<BlockId> work{landing};
+    seen[raw(landing)] = true;
+    while (!work.empty()) {
+      const BlockId b = work.back();
+      work.pop_back();
+      for (const NodeId n : f.nodes_of(b)) {
+        auto late = [&](ValueId v) {
+          const Value& d = f.value(v);
+          return !d.param && f.node(NodeId(d.def)).block == raw(from) && d.def >= raw(call);
+        };
+        if (std::ranges::any_of(f.operands_of(n), late) ||
+            std::ranges::any_of(f.succs_of(n), [&](const ir::Succ& e) { return std::ranges::any_of(f.args_of(e), late); }))
+          return std::unexpected(std::format("node {} on the unwind path of node {} uses a value the call did not define",
+                                             raw(n), raw(call)));
+        for (const auto& e : f.succs_of(n))
+          if (e.target != from && !seen[raw(e.target)]) {
+            seen[raw(e.target)] = true;
+            work.push_back(e.target);
+          }
       }
     }
   }
@@ -664,6 +790,8 @@ void print(std::string& out, EntityId name, const Function& f) {
             case Imm::u32: std::format_to(o, "{}", words[i]); break;
             case Imm::pred: out += ir::name_of(Pred(words[i])); break;
             case Imm::alias: std::format_to(o, "T{}", words[i]); break;
+            case Imm::order: out += ir::name_of(ir::MemOrder(words[i])); break;
+            case Imm::rmw: out += ir::name_of(ir::Rmw(words[i])); break;
           }
         }
         out += ']';

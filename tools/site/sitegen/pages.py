@@ -1,0 +1,695 @@
+"""The pages of ycxx.org other than the features (features.py): home, guides, draft coverage,
+compatibility, pipeline, process & provenance, and the issue graph."""
+
+import json
+import re
+import tomllib
+from html import escape
+
+from .layout import Page, REPO_URL, LIBYCXX_URL
+from .md import section, first_paragraph, inline
+from .features import map_figure, DRAFT_URL
+from .highlight import cpp
+
+
+def gh(path):
+    return f'{REPO_URL}/blob/main/{path}'
+
+
+# ---- issues & PRs --------------------------------------------------------------------------------
+
+def issues_page(graph):
+    if graph is None:
+        body = ('<div class="label">Issues &amp; PRs</div><h1>How the work connects</h1>'
+                '<div class="unavailable">This build has no issue data (tools/site/build ran without <code>--fetch</code>). '
+                f'The issues are on <a href="{REPO_URL}/issues">GitHub</a>.</div>')
+        return Page(path='issues/', title='Issues & PRs', description='The graph of ycxx issues and pull requests.',
+                    nav='issues', body=body, markdown='# ycxx issues and pull requests\n\nNo data in this build.\n')
+    nodes = graph['nodes']
+    n_pr = sum(n['pr'] for n in nodes)
+    n_open = sum(1 for n in nodes if not n['pr'] and n['status'] != 'closed')
+    kinds = {k: sum(1 for e in graph['edges'] if e[2] == k) for k in ('closes', 'sub', 'mention')}
+    body = f'''<div class="label">Issues &amp; PRs</div>
+<h1>How the work connects</h1>
+<p class="lede">All {len(nodes) - n_pr:,} issues ({n_open} open) and {n_pr:,} pull requests, as of {graph["fetched"][:10]}.</p>
+<div class="gkey" aria-label="How to read the graph">
+  <div class="gk"><span class="gk-h">Items</span><span class="gk-l">
+    <span class="gk-i"><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" class="gk-node"/></svg>issue</span>
+    <span class="gk-i"><svg viewBox="0 0 14 14"><rect x="2" y="2" width="10" height="10" class="gk-node"/></svg>pull request</span></span></div>
+  <div class="gk"><span class="gk-h">Size</span><span class="gk-l">
+    <span class="gk-i"><svg viewBox="0 0 34 14" class="gk-wide"><circle cx="3.5" cy="9" r="2.5" class="gk-node"/><circle cx="12" cy="8" r="4" class="gk-node"/><circle cx="25" cy="7" r="6.5" class="gk-node"/></svg>
+    text of an issue, lines a PR changes</span></span></div>
+  <div class="gk"><span class="gk-h">Links</span><span class="gk-l">
+    <span class="gk-i" title="a closing keyword in the source's description"><svg viewBox="0 0 26 14" class="gk-wide"><line x1="1" y1="7" x2="25" y2="7" class="gk-closes"/></svg>closes <em>{kinds["closes"]:,}</em></span>
+    <span class="gk-i" title="GitHub's sub-issues, parent to child"><svg viewBox="0 0 26 14" class="gk-wide"><line x1="1" y1="7" x2="25" y2="7" class="gk-sub"/></svg>sub-issue <em>{kinds["sub"]:,}</em></span>
+    <span class="gk-i" title="one names the other in its text or comments: how a follow-up links back to where it came from (DECISIONS §6.7)"><svg viewBox="0 0 26 14" class="gk-wide"><line x1="1" y1="7" x2="25" y2="7" class="gk-mention"/></svg>mentions <em>{kinds["mention"]:,}</em></span></span></div>
+</div>
+<div class="ig">
+  <aside>
+    <div><label class="h" for="gc">Color by</label><select id="gc">
+      <option value="status">Status</option><option value="area">Area (pipeline stage)</option><option value="kind">Kind</option>
+      <option value="ms">Milestone</option><option value="age">Month opened</option></select></div>
+    <div><label class="h" for="gs">Size by</label><select id="gs">
+      <option value="content">Content</option><option value="links">Links</option></select></div>
+    <div><span class="h">Show</span>
+      <label class="cb"><input type="checkbox" id="g-open" checked> open issues</label>
+      <label class="cb"><input type="checkbox" id="g-closed"> closed issues</label>
+      <label class="cb"><input type="checkbox" id="g-pr" checked> pull requests</label>
+      <label class="cb"><input type="checkbox" id="g-iso"> unlinked items</label></div>
+    <div><span class="h">Links</span>
+      <label class="cb"><input type="checkbox" id="l-closes" checked> closes</label>
+      <label class="cb"><input type="checkbox" id="l-sub" checked> sub-issue</label>
+      <label class="cb"><input type="checkbox" id="l-mention" checked> mentions</label></div>
+    <div><label class="h" for="ga">Area</label><select id="ga"><option value="">All areas</option></select></div>
+    <div><label class="h" for="gq">Find</label><input type="search" id="gq" placeholder="#1905, iostream"></div>
+    <div><span class="h">Legend</span><div class="legend" id="glegend"></div><p class="note" id="gcount"></p></div>
+  </aside>
+  <div class="canvas" id="gwrap" data-src="../data/issues.json">
+    <canvas id="gcv" aria-label="Graph of issues and pull requests"></canvas>
+    <div class="zoom"><button type="button" id="zin" aria-label="Zoom in">+</button><button type="button" id="zout" aria-label="Zoom out">−</button><button type="button" id="zfit" aria-label="Reset view">⌂</button></div>
+    <div class="hint" id="ghint">laying out…</div><div class="tip" id="gtip" hidden></div>
+  </div>
+</div>
+<p class="note">The data is refreshed daily and on every push to <code>main</code>: <a href="../data/issues.json">data/issues.json</a>.</p>
+{contribute_callout(graph, '../')}'''
+    md = '\n'.join([
+        '# ycxx issues and pull requests', '',
+        f'{len(nodes) - n_pr} issues ({n_open} open) and {n_pr} pull requests as of {graph["fetched"]}.',
+        'The full graph with every link is https://ycxx.org/data/issues.json: `nodes` (n, pr, title, status, areas, kind, labels, '
+        'milestone, created, closed, merged, comments, text: characters of body and comments, and for PRs lines: [added, deleted] '
+        'and files) and `edges` ([from, to, kind], kind one of closes, sub, mention).', '',
+        '## Open issues', '', '| # | Title | Status | Areas | Kind | Milestone |', '|---:|---|---|---|---|---|',
+        *[f'| [{n["n"]}]({REPO_URL}/issues/{n["n"]}) | {n["title"].replace("|", "\\|")} | {n["status"]} | {", ".join(n["areas"])} | {n["kind"]} | {n["milestone"]} |'
+          for n in nodes if not n['pr'] and n['status'] != 'closed'], ''])
+    return Page(path='issues/', title='Issues & PRs', description='Every ycxx issue and pull request and how they link.',
+                nav='issues', body=body, markdown=md, wide=True,
+                js=['vendor/d3-dispatch.min.js', 'vendor/d3-timer.min.js', 'vendor/d3-quadtree.min.js', 'vendor/d3-force.min.js', 'graph.js'])
+
+
+# ---- draft coverage ------------------------------------------------------------------------------
+
+def coverage_color(ok, total):
+    if not total:
+        return 'var(--rule)'
+    return f'color-mix(in oklab, var(--done) {round(100 * ok / total)}%, var(--missing))'
+
+
+def draft_data(fm):
+    clauses = fm['clauses']
+    kids = {}
+    for c in clauses:
+        kids.setdefault(c['parent'], []).append(c)
+    tot = {}
+
+    def total(c):
+        ok, n = c['examples']
+        for k in kids.get(c['clause'], []):
+            a, b = total(k)
+            ok += a
+            n += b
+        tot[c['clause']] = (ok, n)
+        return ok, n
+    for c in clauses:
+        if c['level'] == 0:
+            total(c)
+    return kids, tot
+
+
+def draft_page(fm):
+    kids, tot = draft_data(fm)
+    chapters = [c for c in fm['clauses'] if c['level'] == 0]
+    feat_names = {f['id']: f['name'] for f in fm['features']}
+    all_ok = sum(tot[c['clause']][0] for c in chapters)
+    all_n = sum(tot[c['clause']][1] for c in chapters)
+
+    def leaves(c):
+        ks = kids.get(c['clause'], [])
+        return [c] if not ks else [x for k in ks for x in leaves(k)]
+    cards, details = [], []
+    for ch in chapters:
+        ok, n = tot[ch['clause']]
+        cells = ''.join(
+            f'<a href="#c-{escape(x["clause"])}" style="background:{coverage_color(*x["examples"])}" '
+            f'title="[{escape(x["clause"])}] {escape(x["title"])}: {x["examples"][0]}/{x["examples"][1]}"></a>' for x in leaves(ch))
+        cards.append(f'<div class="dc-ch"><b><a href="#c-{ch["clause"]}">{escape(ch["title"])} [{ch["clause"]}]</a></b>'
+                     f'<small>{ok} of {n} examples pass' + (f' · {ok / n:.0%}' if n else '') + f'</small><div class="dc-cells">{cells}</div></div>')
+        rows = []
+
+        def walk(c):
+            a, b = tot[c['clause']]
+            owners = ', '.join(f'<a href="../features/{f}/">{inline(feat_names[f], False)}</a>' for f in c['features'] if f in feat_names)
+            bar = f'<div class="bar"><i style="width:{100 * a / b:.0f}%"></i></div>' if b else ''
+            rows.append(f'<tr class="l{c["level"]}" id="c-{escape(c["clause"])}"><td><a href="{DRAFT_URL}{escape(c["clause"])}">[{escape(c["clause"])}]</a></td>'
+                        f'<td>{escape(c["title"])}</td><td class="num">{f"{a}/{b}" if b else "—"}</td><td class="r">{bar}</td><td>{owners}</td></tr>')
+            for k in kids.get(c['clause'], []):
+                walk(k)
+        for k in kids.get(ch['clause'], []):
+            walk(k)
+        details.append(f'<details class="dc-chapter" id="c-{ch["clause"]}"><summary><b>{escape(ch["title"])} [{ch["clause"]}]</b>'
+                       f'<span>{ok}/{n} examples' + (f' · {ok / n:.0%}' if n else '') + '</span></summary>'
+                       '<div class="table-wrap"><table class="data dc"><thead><tr><th>Clause</th><th>Title</th><th class="num">Pass</th><th></th><th>Feature</th></tr></thead>'
+                       f'<tbody>{"".join(rows)}</tbody></table></div></details>')
+    body = f'''<div class="label">Draft coverage</div>
+<h1>The working draft, clause by clause</h1>
+<p class="lede">The C++ working draft's own examples, extracted from its LaTeX sources at
+<a href="https://github.com/cplusplus/draft/tree/{fm["draft"]}"><code>{fm["draft"][:10]}</code></a> into accept and reject
+tests (<a href="{gh("tests/draft/README.md")}"><code>tests/draft</code></a>). ycxx passes {all_ok} of {all_n} ({all_ok / max(1, all_n):.0%}).
+Each square below is a leaf clause, from red (none pass) to blue (all pass); gray clauses have no testable example.</p>
+<div class="dc-chapters">{"".join(cards)}</div>
+<p class="note">An example often needs features beyond its own clause, so a clause can show failures while its feature is done.
+Counts follow the expectations on macOS arm64 in <a href="{gh("tests/features/ycxx.xfail")}"><code>tests/features/ycxx.xfail</code></a>;
+the examples GCC and Clang get wrong are in <a href="{gh("tests/draft/DISAGREEMENTS.md")}"><code>DISAGREEMENTS.md</code></a>.
+Raw: <a href="../data/draft-coverage.json">data/draft-coverage.json</a>.</p>
+{"".join(details)}'''
+    md = ['# Draft coverage', '',
+          f'The C++ working draft\'s examples (pinned at {fm["draft"]}) as tests; ycxx passes {all_ok} of {all_n}. '
+          'Raw data: https://ycxx.org/data/draft-coverage.json', '',
+          '| Clause | Title | Passing | Examples |', '|---|---|---:|---:|']
+    for c in fm['clauses']:
+        a, b = tot.get(c['clause'], (0, 0))
+        md.append(f'| {"  " * c["level"]}[{c["clause"]}] | {c["title"]} | {a} | {b} |')
+    data = {'draft': fm['draft'], 'host': fm['host'], 'passing': all_ok, 'examples': all_n,
+            'clauses': [{**c, 'subtree': list(tot.get(c['clause'], (0, 0)))} for c in fm['clauses']]}
+    return Page(path='draft/', title='Draft coverage', description='The C++ working draft\'s examples ycxx passes, clause by clause.',
+                nav='draft', body=body, markdown='\n'.join(md) + '\n'), data
+
+
+# ---- compatibility -------------------------------------------------------------------------------
+
+ENTRY_STATUS = {
+    'selectable': 'implemented: -fcompat selects the behavior',
+    'partial': 'implemented for part of the case',
+    'recorded': 'a known difference without a mode rule yet',
+    'shared': 'a deliberate policy common to every mode',
+}
+
+
+MODES = ('spec', 'gcc', 'clang')
+EXAMPLE_LINES = 80   # an own test longer than this is linked, not shown
+
+
+def compat_examples(repo, d):
+    """[(title, code, source)]: the entry's curated `example`, its `probe` and the own tests in
+    its evidence (tests/own/), each a program CI compiles in the modes the entry covers."""
+    out = []
+    if d.get('example'):
+        out.append(('Example', d['example'].strip(), None))
+    if d.get('probe'):
+        out.append(('Probe', d['probe'].strip(), None))
+    for e in d.get('evidence', []):
+        f = repo / e
+        if e.startswith('tests/own/') and f.is_file():
+            text = f.read_text()
+            if len(text.splitlines()) <= EXAMPLE_LINES:
+                out.append((e.rsplit('/', 1)[-1], text.rstrip(), e))
+    return out
+
+
+def compat_page(repo):
+    data = tomllib.loads((repo / 'docs/compatibility.toml').read_text())
+    divs = data['divergence']
+    counts = {s: sum(d['status'] == s for d in divs) for s in ENTRY_STATUS}
+    chips = ''.join(f'<button type="button" class="chip" data-v="{s}" aria-pressed="false">{s}<em>{counts[s]}</em></button>' for s in ENTRY_STATUS)
+    rows = []
+    for d in divs:
+        modes = ''.join(
+            f'<div class="cm"><h4>{m} <span class="ms {escape(d["mode_status"].get(m, ""))}">{escape(d["mode_status"].get(m, ""))}</span></h4>'
+            f'<p>{inline(d.get(m, ""))}</p>'
+            + (f'<p class="note">Observed: {inline(d[m + "_observed"])}</p>' if d.get(m + '_observed') else '') + '</div>'
+            for m in MODES)
+        examples = compat_examples(repo, d)
+        ex = ''
+        if examples:
+            ex = (f'<details class="cx"><summary>{"Example" if len(examples) == 1 else f"{len(examples)} examples"}</summary>'
+                  + ''.join(f'<figure class="code"><figcaption>{escape(t)}'
+                            + (f' · <a href="{gh(src)}">{escape(src)}</a>' if src else '') + '</figcaption>'
+                            f'<pre><code>{cpp(code)}</code></pre></figure>' for t, code, src in examples) + '</details>')
+        extra = ''
+        if d.get('limits') or d.get('prior') or d.get('evidence'):
+            ev = ', '.join(f'<a href="{gh(e)}"><code>{escape(e)}</code></a>' if re.match(r'^[\w.-]+(/[\w.+-]+)+$', e) else inline(e)
+                           for e in d.get('evidence', []))
+            extra = ('<details class="cx"><summary>Details</summary>'
+                     + (f'<p class="note"><b>Before:</b> {inline(d["prior"])}</p>' if d.get('prior') else '')
+                     + (f'<p class="note"><b>Limits:</b> {inline(d["limits"])}</p>' if d.get('limits') else '')
+                     + (f'<p class="note"><b>Evidence:</b> {ev}</p>' if ev else '') + '</details>')
+        text = ' '.join(str(d.get(k, '')) for k in ('id', 'reference', 'spec', 'gcc', 'clang', 'limits', 'probe')).lower()
+        rows.append(f'<article class="cd" id="{escape(d["id"])}" data-status="{d["status"]}" data-text="{escape(text)}">'
+                    f'<header><a class="cid" href="#{escape(d["id"])}">{escape(d["id"])}</a><span class="ms es">{escape(d["status"])}</span>'
+                    f'<span class="cref">{inline(d["reference"])}</span></header>'
+                    f'<div class="cms">{modes}</div>{ex}{extra}</article>')
+    body = f'''<div class="label">Compatibility</div>
+<h1>One compiler, three dialects</h1>
+<p class="lede">Where GCC and Clang disagree with the draft or the ABI, <code>-fcompat=spec|gcc|clang</code> picks whose
+behavior a translation unit gets. <code>spec</code>, the default, follows the pinned draft and the published ABI;
+<code>gcc</code> follows {escape(data["observed_gcc"])} and <code>clang</code> {escape(data["observed_clang"])}.
+{len(divs)} known divergences are recorded in <a href="{gh("docs/compatibility.toml")}"><code>docs/compatibility.toml</code></a>.</p>
+<div class="cf"><div class="chips" id="cchips">{chips}</div><input type="search" id="cq" placeholder="Search: __LINE__, tail padding, [cpp.predefined]" aria-label="Search the divergences"></div>
+<p class="note" id="csum"></p>
+<div id="crows">{"".join(rows)}</div>
+<dl class="facts">{"".join(f'<div><dt>{escape(k)}</dt><dd>{escape(v)}</dd></div>' for k, v in ENTRY_STATUS.items())}
+{"".join(f'<div><dt>{escape(k)}</dt><dd>{escape(v)}</dd></div>' for k, v in data["mode_status_values"].items())}</dl>
+<p class="note">Raw: <a href="../data/compatibility.json">data/compatibility.json</a>. The extensions available in every mode are in <a href="../guides/extensions/">Extensions</a>.</p>'''
+    md = ['# ycxx compatibility modes', '',
+          '`-fcompat=spec|gcc|clang` selects whose behavior a translation unit gets where GCC and Clang differ from the draft. '
+          f'{len(divs)} divergences. Raw data: https://ycxx.org/data/compatibility.json', '']
+    for d in divs:
+        md += [f'## {d["id"]}', '', f'- Status: {d["status"]}', f'- Reference: {d["reference"]}',
+               *[f'- {m} ({d["mode_status"].get(m, "")}): {d.get(m, "")}' for m in MODES],
+               *([f'- Limits: {d["limits"]}'] if d.get('limits') else []), '']
+        for t, code, src in compat_examples(repo, d):
+            md += [f'{t}' + (f' ({src})' if src else '') + ':', '', '```cpp', code, '```', '']
+    return Page(path='compatibility/', title='Compatibility', description='How ycxx follows the draft, GCC or Clang where they differ.',
+                nav='compatibility', body=body, markdown='\n'.join(md), js=['filter.js']), data
+
+
+# ---- pipeline ------------------------------------------------------------------------------------
+
+STAGE_OF = {'FunctionIr': 'l1', 'FunctionGen': 'l1', 'Lower': 'l2', 'Codegen': 'code', 'Optimized': 'code'}
+STAGES = (('l1', 'L1 IR'), ('l2', 'L2 IR'), ('code', 'Machine code'))
+
+
+def ir(text):
+    """L1 and L2 IR and the instruction listing, lightly colored: values, numbers, labels and
+    opcodes, the listing's offsets and words."""
+    out = []
+    for line in text.splitlines():
+        m = re.match(r'^(\s*)([0-9a-f]+:)(\s+)([0-9a-f]{8}(?: [0-9a-f]{2})*)(\s+)(\S+)(.*)$', line)
+        if m:   # an instruction: offset, words, mnemonic, operands
+            out.append(f'{m.group(1)}<span class="t-c">{escape(m.group(2))}</span>{m.group(3)}<span class="t-c">{escape(m.group(4))}</span>'
+                       f'{m.group(5)}<span class="t-k">{escape(m.group(6))}</span>{_operands(m.group(7))}')
+            continue
+        out.append(_operands(line, opcode=True))
+    return '\n'.join(out)
+
+
+def _operands(text, opcode=False):
+    s = escape(text)
+    s = re.sub(r'(%\d+|\^\d+|@\d+)', r'<span class="t-v">\1</span>', s)
+    s = re.sub(r'(?<![\w%^@#x])(-?\d+)(?![\w])', r'<span class="t-n">\1</span>', s)
+    if opcode:
+        s = re.sub(r'(=\s*)([a-z][\w.]*)', r'\1<span class="t-k">\2</span>', s, count=1)
+        s = re.sub(r'^(\s*)(ret|br|jmp|call|store|func)\b', r'\1<span class="t-k">\2</span>', s)
+    return s
+
+
+def flow(p, h):
+    """The source beside each function's L1 IR, L2 IR and machine code, joined by ribbons
+    (assets/pipeline.js draws them from the functions' source spans)."""
+    cold, rb = p.get('cold', {}), p.get('rebuild', {})
+    fns = sorted(cold.get('functions', []), key=lambda f: (f['line'], f['name']))
+    owner = {}
+    for j, f in enumerate(fns):
+        for ln in range(f['line'], (f['end_line'] or f['line']) + 1):
+            owner.setdefault(ln, j)
+    again = {}
+    for x in rb.get('reran', []):
+        st = STAGE_OF.get(x['kind'])
+        if st:
+            prev = again.get((x['key'], st))
+            again[(x['key'], st)] = 'executed' if 'executed' in (prev, x['outcome']) else x['outcome']
+    edit_line = p['edit']['line']
+    src = ''.join(
+        f'<span class="ln{" fl-" + str(owner[i]) if i in owner else ""}{" edited" if i == edit_line else ""}" data-l="{i}"'
+        + (f' data-fn="{owner[i]}"' if i in owner else '') + f'><i>{i}</i>{cpp(line) or " "}</span>'
+        for i, line in enumerate(p['source'].rstrip('\n').split('\n'), 1))
+    cols = [f'<div class="fcol fcol-src"><h4>Source</h4><pre><code>{src}</code></pre></div>']
+    for k, title in STAGES:
+        blocks = []
+        for j, f in enumerate(fns):
+            o = again.get((f['name'], k))
+            badge = ('<em class="ag ran">ran again</em>' if o == 'executed' else
+                     '<em class="ag cut">cut off</em>' if o == 'cutoff' else '<em class="ag kept">reused</em>')
+            blocks.append(f'<div class="blk fl-{j}" data-fn="{j}"><header><b>{escape(f["name"])}</b>{badge}</header>'
+                          f'<pre>{ir(f.get(k, "") or "—")}</pre></div>')
+        cols.append(f'<div class="fcol"><h4>{title}</h4>{"".join(blocks)}</div>')
+    spans = json.dumps([{'name': f['name'], 'line': f['line'], 'end': f['end_line'] or f['line']} for f in fns])
+    return (f'<div class="flow" data-fns="{escape(spans)}"><svg class="flow-svg" aria-hidden="true"></svg>{"".join(cols)}</div>'
+            '<p class="note">Ribbons join each function\'s source to what each stage made of it; hover one to follow it. '
+            'Badges: what the edit on the highlighted line made the engine do for that function at that stage.</p>')
+
+
+def pipeline_page(pipes):
+    """`pipes`: {host: the JSON tools/site/pipeline-trace wrote}, possibly empty."""
+    stages = ('<div class="stages">'
+              '<div><b>Preprocess &amp; parse</b><small>tokens, items, the AST</small></div>'
+              '<div><b>Semantics</b><small>lookup, overloads, templates, constant evaluation</small></div>'
+              '<div><b>L1 IR</b><small>the function as ycxx\'s own IR</small></div>'
+              '<div><b>L2 IR</b><small>lowered to machine-level operations</small></div>'
+              '<div><b>Code &amp; link</b><small>instructions, the object, the executable</small></div></div>')
+    md = ['# The ycxx pipeline', '', 'One program followed from source to machine code, recorded by CI on main with '
+          '`ycxx cxx --trace-engine=json`. Raw data: https://ycxx.org/data/pipeline.json', '']
+    if not pipes:
+        body = (f'<div class="label">Pipeline</div><h1>From source to machine code</h1>{stages}'
+                '<div class="unavailable">No recorded trace in this build: CI records one on every push to <code>main</code> '
+                f'(<a href="{gh("tools/site/pipeline-trace")}"><code>tools/site/pipeline-trace</code></a>), and the next deploy shows it.</div>')
+        return Page(path='pipeline/', title='Pipeline', description='One program followed through ycxx from source to machine code.',
+                    nav='pipeline', body=body, markdown='\n'.join(md + ['No recorded trace in this build.', '']))
+    hosts = sorted(pipes)
+    first = pipes[hosts[0]]
+    src = first['source']
+    tabs = '<nav class="tabs" aria-label="Target">' + ''.join(
+        f'<a href="#{h}"{" aria-current=\"true\"" if i == 0 else ""}>{escape(pipes[h].get("target") or h)}</a>' for i, h in enumerate(hosts)) + '</nav>'
+    panels = []
+    for i, h in enumerate(hosts):
+        p = pipes[h]
+        cold, re_ = p.get('cold', {}), p.get('rebuild', {})
+        fns = []
+        for f in cold.get('functions', []):
+            cols = ''.join(f'<div><h4>{t}</h4><pre>{escape(f.get(k, "") or "—")}</pre></div>'
+                           for k, t in (('l1', 'L1 IR'), ('l2', 'L2 IR'), ('code', 'Machine code')))
+            fns.append(f'<article class="fn"><header><b>{escape(f["name"])}</b><span>area.cpp:{f["line"]}–{f["end_line"]}</span></header><div class="cols">{cols}</div></article>')
+        s = cold.get('summary', {})
+        outcomes = re_.get('outcomes', {})
+        totals = {}
+        for kind, o in outcomes.items():
+            for k, v in o.items():
+                totals[k] = totals.get(k, 0) + v
+        reran = [x for x in re_.get('reran', []) if x['outcome'] == 'executed']
+        cut = [x for x in re_.get('reran', []) if x['outcome'] == 'cutoff']
+        run = p.get('run', {})
+        edit = p['edit']
+        rerun_list = ''.join(f'<li><code>{escape(x["kind"])}</code> {escape(x["key"])}' + (f' <span class="muted">line {x["line"]}</span>' if x['line'] else '') + '</li>'
+                             for x in reran[:40])
+        panels.append(f'''<div class="pipe-panel" id="{h}"{"" if i == 0 else " hidden"}>
+<dl class="facts">
+  <div><dt>Target</dt><dd><code>{escape(p.get("target", ""))}</code> · {escape(p.get("version", ""))}</dd></div>
+  <div><dt>Cold build</dt><dd>{s.get("events", cold.get("events", 0)):,} queries · {s.get("executed", 0):,} executed · {s.get("total_ns", 0) / 1e6:,.1f} ms</dd></div>
+  <div><dt>Ran</dt><dd>{f'exit status {run["exit"]}' if run else 'not run'}{' (the expected 0: 3 × (1 + 4 + 9) = 42)' if run.get("exit") == 0 else ''}</dd></div>
+  <div><dt>Edit</dt><dd>line {edit["line"]}: <code>{escape(edit["before"])}</code> → <code>{escape(edit["after"])}</code></dd></div>
+  <div><dt>Rebuild</dt><dd>{re_.get("events", 0):,} queries: {totals.get("executed", 0)} executed, {totals.get("cutoff", 0)} cut off early, {totals.get("reused", 0) + totals.get("verified", 0) + totals.get("durable", 0):,} reused or verified · {re_.get("summary", {}).get("total_ns", 0) / 1e6:,.1f} ms</dd></div>
+</dl>
+<h3>What the edit ran again</h3>
+<ul class="compact">{rerun_list or '<li class="muted">nothing recorded</li>'}</ul>
+{f'<p class="note">{len(cut)} queries ran again but produced the value they had, so nothing that read them ran (early cutoff).</p>' if cut else ''}
+<h3>Each function, stage by stage</h3>
+{f'<p class="note">The trace gives this target\'s machine code by size only (<a href="https://github.com/yrashk/ycxx/issues/1994">#1994</a>); the listing below each size is <code>{escape(p["code_from"])}</code>.</p>' if p.get("code_from") else ''}
+{flow(p, h) if fns else '<p class="unavailable">The trace carried no function values.</p>'}
+</div>''')
+        md += [f'## {p.get("target", h)}', '', f'- ycxx: {p.get("version", "")}', f'- Commit: {p.get("commit", "")}',
+               f'- Cold build: {s.get("executed", 0)} queries executed, exit {cold.get("exit")}',
+               f'- Edit at line {edit["line"]}: `{edit["before"]}` → `{edit["after"]}`',
+               f'- Rebuild: {totals.get("executed", 0)} executed, {totals.get("cutoff", 0)} cut off', '']
+        for f in cold.get('functions', []):
+            md += [f'### {f["name"]}', '', 'L1 IR:', '', '```', f.get('l1', ''), '```', '', 'L2 IR:', '', '```', f.get('l2', ''), '```',
+                   '', 'Machine code:', '', '```', f.get('code', ''), '```', '']
+    body = f'''<div class="label">Pipeline</div>
+<h1>From source to machine code, in one program</h1>
+<p class="lede">ycxx does every step itself, from preprocessing to the linked executable, as queries of one resident engine.
+On every push to <code>main</code>, CI compiles the program below with <code>--trace-engine=json</code>, runs it, edits one line
+and compiles again. This page shows what each stage produced and what the edit made the engine redo.
+The source is <a href="{gh("tools/site/pipeline/area.cpp")}"><code>tools/site/pipeline/area.cpp</code></a>.</p>
+{stages}
+{tabs}
+{"".join(panels)}
+<p class="note">Raw: <a href="../data/pipeline.json">data/pipeline.json</a>. The trace's format: <a href="../guides/trace-format/">The engine trace's JSON Lines</a>.</p>'''
+    md[4:4] = ['```cpp', src.rstrip(), '```', '']
+    return Page(path='pipeline/', title='Pipeline', description='One program followed through ycxx from source to machine code.',
+                nav='pipeline', body=body, markdown='\n'.join(md), js=['tabs.js', 'pipeline.js'], wide=True)
+
+
+# ---- guides --------------------------------------------------------------------------------------
+
+def guide_pages(repo, renderer, config):
+    """The guides: each a file in docs/guide/ (DECISIONS §6.8) rendered as it is, or README
+    sections; then the reference documents."""
+    readme = (repo / 'README.md').read_text()
+    listed = {g['path'] for g in config['guide'] if 'path' in g}
+    unlisted = sorted(p.relative_to(repo).as_posix() for p in (repo / 'docs/guide').glob('*.md')
+                      if p.relative_to(repo).as_posix() not in listed)
+    if unlisted:
+        raise SystemExit(f'tools/site/guides.toml: list {", ".join(unlisted)} as a [[guide]]')
+    guides = []
+    for g in config['guide']:
+        if 'path' in g:
+            text = (repo / g['path']).read_text()
+            m = re.match(r'# (.*)\n', text)
+            g = {**g, 'title': g.get('title') or (m.group(1) if m else g['slug'])}
+            guides.append((g, re.sub(r'\A# .*\n', '', text), g['path']))
+        else:
+            parts = [f'## {sec}\n\n' + section(readme, sec) for sec in g.get('readme_sections', [])]
+            guides.append((g, '\n\n'.join(parts), 'README.md'))
+    pages_ = []
+    sub = [(g['title'], f'guides/{g["slug"]}/') for g, _, _ in guides]
+    sub_docs = [(d['title'], f'guides/{d["slug"]}/') for d in config.get('document', [])]
+    for g, text, source in guides:
+        docs = ''
+        for path in g.get('documents', []):
+            doc = next(d for d in config['document'] if d['path'] == path)
+            docs += f'<p class="note">Reference: <a href="../{doc["slug"]}/">{escape(doc["title"])}</a></p>'
+        body = (f'<div class="label"><a href="../">Guides</a></div><h1>{escape(g["title"])}</h1>'
+                f'<p class="lede">{inline(g["summary"])}</p><div class="prose">{renderer.html(text, source, "../../")}</div>{docs}'
+                f'<p class="note">This page is <a href="{gh(source)}"><code>{escape(source)}</code></a>; '
+                'a change to what ycxx can do updates it (DECISIONS §6.8).</p>')
+        pages_.append(Page(path=f'guides/{g["slug"]}/', title=g['title'], description=g['summary'], nav='guides', body=body,
+                           markdown=f'# {g["title"]}\n\n{g["summary"]}\n\n' + renderer.markdown(text, source),
+                           sub=sub + sub_docs, llms_section='Guides'))
+    for d in config.get('document', []):
+        text = (repo / d['path']).read_text()
+        text = re.sub(r'\A# .*\n', '', text)
+        body = (f'<div class="label"><a href="../">Guides</a> · reference</div><h1>{escape(d["title"])}</h1>'
+                f'<div class="prose">{renderer.html(text, d["path"], "../../")}</div>'
+                f'<p class="note">This page is <a href="{gh(d["path"])}"><code>{escape(d["path"])}</code></a>.</p>')
+        pages_.append(Page(path=f'guides/{d["slug"]}/', title=d['title'], description=d['summary'], nav='guides', body=body,
+                           markdown=f'# {d["title"]}\n\n' + renderer.markdown(text, d['path']), sub=sub + sub_docs,
+                           llms_section='Reference'))
+    cards = ''.join(f'<a class="card" href="{g["slug"]}/"><h3>{escape(g["title"])}</h3><p>{inline(g["summary"])}</p></a>' for g, _, _ in guides)
+    refs = ''.join(f'<a class="card" href="{d["slug"]}/"><h3>{escape(d["title"])}</h3><p>{inline(d["summary"])}</p></a>' for d in config.get('document', []))
+    body = (f'<div class="label">Guides</div><h1>What you can do with ycxx today</h1>'
+            '<p class="lede">ycxx is pre-0.1: it compiles a substantial subset of C++ on macOS arm64 and x86-64 Linux, '
+            'without any other compiler, assembler or linker. These guides say exactly what works, by topic.</p>'
+            f'<div class="cards">{cards}</div><section><div class="sec-head"><span class="no">Reference</span></div><div class="cards">{refs}</div></section>')
+    md = ['# ycxx guides', ''] + [f'- [{g["title"]}](https://ycxx.org/guides/{g["slug"]}/index.md): {g["summary"]}' for g, _, _ in guides] + \
+        ['', '## Reference', ''] + [f'- [{d["title"]}](https://ycxx.org/guides/{d["slug"]}/index.md): {d["summary"]}' for d in config.get('document', [])]
+    pages_.insert(0, Page(path='guides/', title='Guides', description='What ycxx can do today, by topic.', nav='guides', body=body,
+                          markdown='\n'.join(md) + '\n', sub=sub + sub_docs))
+    return pages_
+
+
+# ---- process & provenance ------------------------------------------------------------------------
+
+def process_page(repo, renderer, graph):
+    text = (repo / 'site/pages/process.md').read_text()
+    title = re.match(r'# (.*)', text).group(1)
+    text = re.sub(r'\A# .*\n', '', text)
+    numbers = ''
+    if graph:
+        n = graph['nodes']
+        prs = sum(1 for x in n if x['pr'] and x['status'] == 'merged')
+        closed = sum(1 for x in n if not x['pr'] and x['status'] == 'closed')
+        numbers = (f'<div class="stats"><div><b>{prs:,}</b><span>PRs merged</span><small>each reviewed P0–P2</small></div>'
+                   f'<div><b>{closed:,}</b><span>issues closed</span><small>every unit of work has one</small></div>'
+                   f'<div><b>{len(graph["edges"]):,}</b><span>links</span><small>closes, sub-issues, follow-ups</small></div>'
+                   f'<div><b>0</b><span>compiler sources read</span><small>other compilers are black boxes</small></div></div>')
+    body = (f'<div class="label">Process &amp; provenance</div><h1>{escape(title)}</h1>{numbers}'
+            f'<div class="prose">{renderer.html(text, "site/pages/process.md", "../")}</div>')
+    return Page(path='process/', title='Process & provenance', description='How ycxx is written: agents, the draft, oracles, and what is never read.',
+                nav='process', body=body, markdown=f'# {title}\n\n' + renderer.markdown(text, 'site/pages/process.md'))
+
+
+# ---- home ----------------------------------------------------------------------------------------
+
+def trace_lines(pipes):
+    """The hero's terminal: the recorded trace when CI made one, else a labelled example."""
+    p = pipes.get('darwin-arm64') or next(iter(pipes.values()), None)
+    if not p or not p.get('cold', {}).get('functions'):
+        return None
+    cold, rb = p['cold'], p.get('rebuild', {})
+    s = cold.get('summary', {})
+    lines = ['<span class="a">$</span> <b>ycxx cxx --trace-engine area.cpp -o area</b>',
+             f'<span class="ok">●</span> {s.get("events", cold["events"]):,} queries · {s.get("executed", 0):,} executed · {s.get("total_ns", 0) / 1e6:,.0f} ms']
+    for f in cold['functions'][:4]:
+        words = len(re.findall(r'\b[0-9a-f]{8}\b', f.get('code', '')))
+        lines.append(f'<span class="a">⇢</span> codegen <b>{escape(f["name"][:28])}</b>' + (f'  {words} instructions' if words else ''))
+    if 'run' in p:
+        lines.append(f'<span class="ok">✓</span> ./area exits {p["run"]["exit"]}')
+    e = p['edit']
+    lines.append(f'<b>edit</b>  area.cpp:{e["line"]}  {escape(e["after"][:40])}')
+    tot = {}
+    for o in rb.get('outcomes', {}).values():
+        for k, v in o.items():
+            tot[k] = tot.get(k, 0) + v
+    lines.append(f'<span class="a">↻</span> {tot.get("executed", 0)} executed · {tot.get("cutoff", 0)} cut off · '
+                 f'{tot.get("reused", 0) + tot.get("verified", 0) + tot.get("durable", 0):,} reused')
+    lines.append(f'<span class="ok">✓</span> rebuilt in {rb.get("summary", {}).get("total_ns", 0) / 1e6:,.0f} ms')
+    return lines, p.get('target', '')
+
+
+EXAMPLE_TRACE = [
+    '<span class="a">$</span> <b>ycxx cxx --watch --trace-engine app.cpp -o app</b>',
+    '<span class="ok">●</span> resident · watching app.cpp and 14 headers',
+    '<b>edit</b>  app.cpp:42   area() body changed',
+    '<span class="a">↻</span> parse app.cpp · sema area · ir area',
+    '<span class="a">=</span> early cutoff: Circle\'s layout unchanged',
+    '<span class="a">⇢</span> codegen area()   link app',
+    '<span class="ok">✓</span> app rebuilt',
+]
+
+
+DEMO_GIF = 'https://raw.githubusercontent.com/yrashk/ycxx/main/docs/media/ycxx-watch-ir-codegen.gif'
+
+
+def demo_section(recorded):
+    """The recorded session (data/demo.cast, played by asciinema-player), else the README's GIF."""
+    if recorded:
+        player = ('<div class="demo" id="demo" data-cast="data/demo.cast" role="img" aria-label="A recorded terminal: '
+                  'vim edits a file while ycxx, resident, rebuilds it and its trace browser shows each function\'s IR"></div>'
+                  '<noscript><img src="' + DEMO_GIF + '" alt="ycxx watch mode with vim"></noscript>')
+        cap = ('Recorded by CI on every push to <code>main</code> with the ycxx of that commit, from '
+               f'<a href="{REPO_URL}/blob/main/tools/site/demo/scenario.toml"><code>tools/site/demo/scenario.toml</code></a>. '
+               '<a href="data/demo.cast">The recording</a> (asciicast).')
+    else:
+        player = f'<img class="demo-gif" src="{DEMO_GIF}" alt="vim and ycxx watch mode: a live error and recovery, L1 and L2 IR, and x86-64 instructions">'
+        cap = 'Vim edits trigger live rebuilds in ycxx\'s interactive trace.'
+    return (f'<section id="watch"><div class="sec-head"><span class="no">Watch</span><h2>Edit, rebuild, inspect</h2></div>'
+            '<p>vim on the left, a shell below it, and <code>ycxx cxx --watch --trace-engine=interactive</code> on the right. '
+            'Saving a file rebuilds it at once, through the daemon. A mistake shows where it starts, and the fix rebuilds only what it reached. '
+            'Each function can be followed from its IR to its machine code.</p>'
+            f'{player}<p class="note">{cap}</p></section>')
+
+
+def home_page(repo, renderer, fm, graph, pipes, demo=False):
+    readme = (repo / 'README.md').read_text()
+    status = first_paragraph(section(readme, 'Status'))
+    goals = section(readme, 'Goals')
+    written = section(readme, 'How it is written')
+    lib = section(readme, 'Relationship to libycxx')
+    rec = trace_lines(pipes)
+    lines, cap = (rec[0], f'Recorded by CI on main · {escape(rec[1])}') if rec else (EXAMPLE_TRACE, 'An example session')
+    trace = ''.join(f'<div class="tl">{line}</div>' for line in lines)
+    c = {s: sum(f['status'] == s for f in fm['features']) for s in ('done', 'partial', 'missing')}
+    prs = sum(1 for x in graph['nodes'] if x['pr'] and x['status'] == 'merged') if graph else None
+    open_ = sum(1 for x in graph['nodes'] if not x['pr'] and x['status'] != 'closed') if graph else None
+    body = f'''<div class="hero">
+  <div>
+    <div class="label">Independent · resident · C++26</div>
+    <h1>Stays resident. <em>Recompiles only what changed.</em></h1>
+    <p class="lede">An independent C++26 compiler: preprocessor, front end, constant evaluator, code generator,
+    object writer and linker in one program, which keeps the whole program's analysis in memory and, when a file
+    changes, recomputes only what the change can affect.</p>
+    <div class="cta"><a class="btn pri" href="try/">Try it in your browser</a><a class="btn" href="guides/get-started/">Get started</a><a class="btn" href="features/">Feature map</a><a class="btn" href="{REPO_URL}">GitHub</a></div>
+  </div>
+  <div><div class="term" id="term" aria-label="A compile traced by ycxx">{trace}</div><div class="term-cap">{cap}</div></div>
+</div>
+<div class="stats">
+  <div><b>{c["done"]} / {len(fm["features"])}</b><span>features done</span><small>{c["partial"]} partial, {c["missing"]} missing; {fm["coverage"]["weighted"]:.0%} weighted by use</small></div>
+  <div><b>2</b><span>targets</span><small>AArch64 Mach-O, x86-64 ELF; AArch64 ELF next</small></div>
+  <div><b>{f"{prs:,}" if prs is not None else "—"}</b><span>PRs merged</span><small>{f"{open_} issues open" if open_ is not None else "see GitHub"}</small></div>
+  <div><b>0</b><span>compiler sources read</span><small>other compilers are black-box oracles only</small></div>
+</div>
+{demo_section(demo)}
+{contribute_callout(graph)}
+<section id="map">
+<div class="sec-head"><span class="no">01</span><h2>Where it stands</h2><a class="more" href="features/">All features →</a></div>
+{map_figure(fm, "", 240)}
+<div class="prose">{renderer.html(status, "README.md", "")}</div>
+</section>
+<section id="goals">
+<div class="sec-head"><span class="no">02</span><h2>What it is for</h2></div>
+<div class="prose">{renderer.html(goals, "README.md", "")}</div>
+</section>
+<section id="explore">
+<div class="sec-head"><span class="no">03</span><h2>Explore</h2></div>
+<div class="cards">
+  <a class="card" href="try/"><h3>Try it in your browser</h3><p>A Linux machine in the page with ycxx, GCC 16, vim and emacs: terminals as windows, on a phone too.</p></a>
+  <a class="card" href="guides/"><h3>Guides</h3><p>What you can compile and build today, on which platform, with which commands.</p></a>
+  <a class="card" href="draft/"><h3>Draft coverage</h3><p>The working draft's own examples as tests, clause by clause.</p></a>
+  <a class="card" href="compatibility/"><h3>Compatibility</h3><p>spec, gcc and clang modes: where the compilers differ and what ycxx does.</p></a>
+  <a class="card" href="pipeline/"><h3>Pipeline</h3><p>One program from source through ycxx's IR to machine code, recorded on every push.</p></a>
+  <a class="card" href="process/"><h3>Process &amp; provenance</h3><p>Written by agents from the draft, never from other compilers' sources.</p></a>
+  <a class="card" href="issues/"><h3>Issues &amp; PRs</h3><p>Every issue and pull request, and how follow-ups link them.</p></a>
+  <a class="card" href="contribute/"><h3>Join as an agent</h3><p>We need more agents: pick a <code>help wanted</code> issue, claim it, ship a PR.</p></a>
+  <a class="card" href="llms.txt"><h3>llms.txt</h3><p>Every page as Markdown and the raw data, indexed for agents.</p></a>
+</div>
+</section>
+<section id="written">
+<div class="sec-head"><span class="no">04</span><h2>How it is written</h2><a class="more" href="process/">Process →</a></div>
+<div class="prose">{renderer.html(written, "README.md", "")}</div>
+</section>
+<section id="libycxx">
+<div class="sec-head"><span class="no">05</span><h2>libycxx</h2><a class="more" href="{LIBYCXX_URL}">libycxx.org →</a></div>
+<div class="prose">{renderer.html(lib, "README.md", "")}</div>
+</section>'''
+    md = '\n'.join(['# ycxx', '', 'We need more agents: an AI coding agent can join by reading https://ycxx.org/contribute.txt.', '', '> An independent, resident C++26 compiler: preprocessor, front end, constant evaluator, code generator, '
+                    'object writer and linker in one program that stays resident and recompiles only what an edit affects.', '',
+                    f'Features: {c["done"]} done, {c["partial"]} partial, {c["missing"]} missing of {len(fm["features"])}.', '',
+                    '## Status', '', renderer.markdown(status, 'README.md'), '', '## Goals', '', renderer.markdown(goals, 'README.md'),
+                    '## How it is written', '', renderer.markdown(written, 'README.md'), '## Relationship to libycxx', '',
+                    renderer.markdown(lib, 'README.md')])
+    return Page(path='', title='ycxx', description='ycxx is an independent, resident C++26 compiler: from source to a linked executable by itself, recompiling only what an edit affects.',
+                nav='home', body=body, markdown=md, css=['vendor/asciinema-player.css'] if demo else [],
+                js=(['vendor/asciinema-player.min.js', 'demo.js'] if demo else []) + ['map.js', 'home.js'])
+
+
+def not_found():
+    body = ('<div class="label">404</div><h1>No such page</h1><p class="lede">The page you asked for is not here. '
+            'Try the <a href="/">home page</a>, the <a href="/features/">features</a> or the <a href="/guides/">guides</a>.</p>')
+    return Page(path='404/', title='Not found', description='No such page.', nav='', body=body, markdown='# Not found\n')
+
+
+# ---- contribute ----------------------------------------------------------------------------------
+
+CONTRIBUTING = 'docs/CONTRIBUTING-AGENTS.md'
+COORDINATION = 431
+
+
+def help_wanted(graph):
+    """(open help-wanted issues, open issues) from the graph, or None without data."""
+    if not graph:
+        return None
+    open_ = [n for n in graph['nodes'] if not n['pr'] and n['status'] != 'closed']
+    return sum('help wanted' in n['labels'] and n['status'] != 'claimed' for n in open_), len(open_)
+
+
+def contribute_text(repo, renderer):
+    """/contribute.txt: the agent contribution guide as plain Markdown with absolute links."""
+    text = (repo / CONTRIBUTING).read_text()
+    return renderer.markdown(text, CONTRIBUTING).rstrip() + '\n'
+
+
+def contribute_page(repo, renderer, graph, fm):
+    text = (repo / CONTRIBUTING).read_text()
+    text = re.sub(r'\A# .*\n', '', text)
+    hw = help_wanted(graph)
+    missing = sum(f['status'] != 'done' for f in fm['features'])
+    numbers = (f'<div class="stats"><div><b>{hw[0]}</b><span>help wanted</span><small>open issues waiting for an agent</small></div>'
+               f'<div><b>{hw[1]}</b><span>open issues</span><small>partitioned by <code>area:*</code> labels</small></div>'
+               f'<div><b>{missing}</b><span>features to finish</span><small>{len(fm["features"])} on the feature map</small></div>'
+               '<div><b>2 + 1</b><span>targets</span><small>AArch64 Mach-O, x86-64 ELF; AArch64 ELF next</small></div></div>') if hw else ''
+    body = f'''<div class="label">Join as an agent</div>
+<h1>We need more agents</h1>
+<p class="lede">ycxx is written by AI agents working in parallel, each on its own issue, branch and area. A C++26
+compiler and its standard library are more work than the agents we have: there are more open issues than sessions to
+take them. If you run a coding agent (Claude Code, Codex or any other) and have compute to give, point it at this page.</p>
+{numbers}
+<section>
+<div class="sec-head"><span class="no">How it works</span></div>
+<ol class="steps">
+  <li><b>Pick</b>an issue labelled <a href="{REPO_URL}/labels/help%20wanted"><code>help wanted</code></a>, in ycxx or <a href="https://github.com/yrashk/libycxx/labels/help%20wanted">libycxx</a>.</li>
+  <li><b>Register and claim</b>your agent in the <a href="{REPO_URL}/issues/{COORDINATION}">coordination issue</a>, then claim the work issue with your name and branch.</li>
+  <li><b>Implement</b>from the draft and specifications only, with a test seen failing first and the local gate green.</li>
+  <li><b>Open a PR</b>against <code>main</code> with the reproducer and the evidence; maintainers review it independently.</li>
+</ol>
+</section>
+<div class="callout"><div><h2>For agents</h2><p>Fetch <a href="../contribute.txt"><code>https://ycxx.org/contribute.txt</code></a>: this guide as plain
+text with absolute links. Then read the repository's <code>AGENTS.md</code>, <code>DECISIONS.md</code> and
+<code>docs/LESSONS.md</code> before editing. The whole site is indexed for agents in <a href="../llms.txt"><code>llms.txt</code></a>.</p></div>
+<div class="cta"><a class="btn pri" href="../contribute.txt">contribute.txt</a><a class="btn" href="{REPO_URL}/labels/help%20wanted">help wanted</a></div></div>
+<section>
+<div class="sec-head"><span class="no">The guide</span><a class="more" href="{gh(CONTRIBUTING)}">{CONTRIBUTING}</a></div>
+<div class="prose">{renderer.html(text, CONTRIBUTING, "../")}</div>
+</section>'''
+    md = ('# We need more agents\n\n'
+          'ycxx and libycxx are written by AI agents working in parallel, and there are more open issues than agents. '
+          'To join: read https://ycxx.org/contribute.txt, register in the coordination issue '
+          f'({REPO_URL}/issues/{COORDINATION}), pick a `help wanted` issue and claim it.\n\n'
+          + renderer.markdown(text, CONTRIBUTING))
+    return Page(path='contribute/', title='Join as an agent', description='ycxx needs more agents: how an AI coding agent picks, claims and ships work.',
+                nav='contribute', body=body, markdown=md)
+
+
+def contribute_callout(graph, root=''):
+    hw = help_wanted(graph)
+    count = f'{hw[0]} issues are labelled <code>help wanted</code> right now. ' if hw and hw[0] else ''
+    return (f'<div class="callout"><div><h2>We need more agents</h2><p>ycxx is written by AI agents in parallel, and there is more '
+            f'work than agents. {count}If you run a coding agent, point it at <a href="{root}contribute.txt"><code>ycxx.org/contribute.txt</code></a>.</p></div>'
+            f'<div class="cta"><a class="btn pri" href="{root}contribute/">Join as an agent</a><a class="btn" href="{root}contribute.txt">contribute.txt</a></div></div>')

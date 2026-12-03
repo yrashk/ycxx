@@ -23,6 +23,7 @@ foreach(feature IN LISTS _features)
   endif()
   target_link_libraries(bootstrap_${feature} PRIVATE bootstrap_smoke_module)
 endforeach()
+target_link_libraries(bootstrap_execution PRIVATE ycxxc_execution)
 # A violated precondition reaches the replaceable violation handler.
 add_executable(bootstrap_contract_violation contract_violation.cpp)
 target_link_libraries(bootstrap_contract_violation PRIVATE ycxxc_options)
@@ -34,4 +35,9 @@ set_tests_properties(bootstrap.ycxx_version PROPERTIES
   PASS_REGULAR_EXPRESSION "^ycxx ${PROJECT_VERSION}\n$")
 add_test(NAME bootstrap.ycxx_unknown_front COMMAND ycxxc frobnicate)
 set_tests_properties(bootstrap.ycxx_unknown_front PROPERTIES WILL_FAIL TRUE)
+
+get_directory_property(_bootstrap_tests TESTS)
+foreach(_t IN LISTS _bootstrap_tests)
+  set_property(TEST "${_t}" APPEND PROPERTY LABELS "smoke;bootstrap")
+endforeach()
 

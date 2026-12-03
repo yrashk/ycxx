@@ -1,0 +1,18 @@
+# Paths an outside PR may not touch (tools/trust/intake, DECISIONS §6.11): the trust core, the
+# rule files every session reads, the checks that judge a change, and the tests only the
+# independent test author writes (§5.3). One regular expression per line, searched in each
+# changed path; `#` starts a comment.
+^\.github/
+^tools/trust/
+^tools/test$
+^tools/check-
+^tools/ci/
+^tools/feature-map/feature-map$
+^tests/driver/
+^tests/own/
+^tests/features/ycxx\.xfail$
+^tests/removed-tests\.txt$
+^(AGENTS|CLAUDE|DECISIONS|CONTRIBUTING)\.md$
+^docs/LESSONS\.md$
+^\.gitmodules$
+^deps/

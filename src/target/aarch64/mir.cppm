@@ -57,6 +57,15 @@ export struct CleanupInvoke {
   ir::BlockId landing;
 };
 
+// A call an exception may leave through a landing pad (Itanium C++ ABI §2.5): an `invoke`'s
+// (`handler`: its pad holds a catch clause), an `invoke_cleanup`'s, or the call an `unwind_br`
+// protects.
+export struct UnwindInvoke {
+  ir::NodeId call;
+  ir::BlockId landing;
+  bool handler = false;
+};
+
 export struct MFunction {
   std::vector<MBlock> blocks;      // in layout order; L2 blocks first, then edge blocks
   std::vector<l2::Type> vregs;     // each virtual register's type
@@ -65,6 +74,7 @@ export struct MFunction {
   std::uint32_t outgoing = 0;      // bytes of stack arguments the calls need, at sp
   bool allocated = false;          // no virtual registers remain
   std::optional<CleanupInvoke> cleanup;
+  std::vector<UnwindInvoke> unwinds;  // every landing pad's, the cleanup's included
 };
 
 export std::string print(const MFunction& f) {

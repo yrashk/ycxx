@@ -7,6 +7,7 @@
 //   unit_trace <golden> --update   rewrites the golden file
 import std;
 import ycxx.engine;
+import ycxx.execution;
 import ycxx.pipeline;
 import ycxx.pp;
 import ycxx.trace;
@@ -151,7 +152,7 @@ struct CancellationProbe {
 };
 
 struct CancelAtStart : engine::Tracer {
-  std::inplace_stop_source stop;
+  ycxx::exec::inplace_stop_source stop;
   trace::Live live;
   bool cancel = true;
 
@@ -165,13 +166,13 @@ struct CancelAtStart : engine::Tracer {
 };
 
 void cancellation() {
-  namespace ex = std::execution;
+  namespace ex = ycxx::exec;
   engine::Pool pool(1);
   engine::Db db(pool);
   auto cancel_query = [&](CancelAtStart& capture) {
-    return std::this_thread::sync_wait(ex::write_env(
+    return ex::sync_wait(ex::write_env(
         db.request<CancellationProbe>(0, engine::Priority::interactive, nullptr, &capture),
-        ex::prop(std::get_stop_token, capture.stop.get_token())));
+        ex::prop(ex::get_stop_token, capture.stop.get_token())));
   };
   db.set<CancellationInput>(0, 7);
   CancelAtStart cold;
@@ -198,7 +199,7 @@ void cancellation() {
 
   capture.cancel = false;
   try {
-    (void)std::this_thread::sync_wait(db.request<CancellationProbe>(1, engine::Priority::interactive, nullptr, &capture));
+    (void)ex::sync_wait(db.request<CancellationProbe>(1, engine::Priority::interactive, nullptr, &capture));
     check(false, "the failing query must throw");
   } catch (const std::runtime_error&) {
     check(std::ranges::any_of(capture.live.take(), [](const Event& e) { return !e.running && e.outcome == Outcome::failed; }),
@@ -760,7 +761,7 @@ void browser(const std::filesystem::path& golden_path, bool update) {
   const std::string text = got;
   if (update) {
     std::ofstream(golden_path, std::ios::binary) << text;
-    std::println("updated {}", golden_path.display_string());
+    std::println("updated {}", golden_path.native());
     return;
   }
   std::ifstream in(golden_path, std::ios::binary);
@@ -1023,7 +1024,7 @@ void spans() {
   pl::Session hs;
   constexpr pl::TuId htu{1};
   got.clear();
-  hs.set_source(htu, "m.cpp", main_text, "m.o", dir.native_encoded_string());
+  hs.set_source(htu, "m.cpp", main_text, "m.o", dir.native());
   (void)hs.get<pl::Tu>(pl::Tu::Key{htu}, &c);
   c.finish();
   const SourceSpan cube = at("FunctionIr(cube)");
@@ -1032,9 +1033,9 @@ void spans() {
   const pl::TuId editor{1u << 31};
   ycxx::pp::Config editor_config;
   editor_config.view = ycxx::pp::View::editor;
-  hs.db().set<ycxx::pp::Buffer>(ycxx::pp::path_id((dir / "h.h").lexically_normal().generic_native_encoded_string()), "// a\n// b\n" + header);
+  hs.db().set<ycxx::pp::Buffer>(ycxx::pp::path_id((dir / "h.h").lexically_normal().generic_string<char>()), "// a\n// b\n" + header);
   got.clear();
-  hs.set_source(editor, "m.cpp", "", "m.o", dir.native_encoded_string(), editor_config);
+  hs.set_source(editor, "m.cpp", "", "m.o", dir.native(), editor_config);
   (void)hs.get<pl::Tu>(pl::Tu::Key{editor}, &c);
   c.finish();
   const SourceSpan open = at("FunctionIr(cube)");
@@ -1309,7 +1310,7 @@ void histograms(const std::filesystem::path& golden_path, bool update) {
 
   if (update) {
     std::ofstream(golden_path, std::ios::binary) << got;
-    std::println("updated {}", golden_path.display_string());
+    std::println("updated {}", golden_path.native());
     return;
   }
   std::ifstream in(golden_path, std::ios::binary);
@@ -1873,6 +1874,48 @@ void layout() {
   check(!strip_sgr(b.frame().lines[1]).contains("keys"), "any other key closes it");
 }
 
+
+// What the terminal is sent for a frame (#1713): all of it first; then only the lines that changed,
+// so that a key costs a few lines, and the screen that results is the browser's frame.
+void frame_updates() {
+  trace::Tree t;
+  t.add(browser_events());
+  trace::Browser b(t);
+  b.resize(24, 120);
+  // The screen the bytes leave: each `ESC [ row ; 1 H` and the line after it. The cursor's part
+  // goes first: at column 1 it looks like a row's move.
+  const auto apply = [](std::vector<std::string> screen, std::string text) {
+    if (text.ends_with("\x1b[?25l")) text.resize(text.size() - 6);
+    else if (text.ends_with("\x1b[?25h")) text.resize(text.rfind("\x1b[", text.size() - 7));
+    const std::regex move("\x1b\\[([0-9]+);1H");
+    std::vector<std::smatch> moves;
+    for (auto m = std::sregex_iterator(text.begin(), text.end(), move); m != std::sregex_iterator(); ++m) moves.push_back(*m);
+    for (std::size_t i = 0; i < moves.size(); ++i) {
+      const std::size_t row = std::stoul(moves[i][1]) - 1;
+      const auto from = static_cast<std::size_t>(moves[i].position() + moves[i].length());
+      const auto to = i + 1 < moves.size() ? static_cast<std::size_t>(moves[i + 1].position()) : text.size();
+      if (row >= screen.size()) screen.resize(row + 1);
+      screen[row] = text.substr(from, to - from);
+    }
+    return screen;
+  };
+  const trace::Frame first = b.frame();
+  const std::string whole = trace::frame_update(nullptr, first);
+  check(apply({}, whole) == first.lines, "with nothing shown, the whole frame");
+  check(trace::frame_update(&first, first) == "\x1b[?25l", "the same frame again: only the cursor");
+  (void)b.handle(trace::Key{"j"});
+  const trace::Frame next = b.frame();
+  const std::string moved = trace::frame_update(&first, next);
+  check(apply(first.lines, moved) == next.lines, "after a key, the lines sent make the new frame");
+  const auto changed = std::ranges::count_if(std::views::iota(std::size_t{0}, next.lines.size()),
+                                             [&](std::size_t i) { return first.lines[i] != next.lines[i]; });
+  check(changed > 0 && changed < static_cast<std::ptrdiff_t>(next.lines.size()) && moved.size() < whole.size(),
+        std::format("a key sends only the {} lines it changed: {} bytes, not {}", changed, moved.size(), whole.size()));
+  b.resize(20, 120);
+  const trace::Frame smaller = b.frame();
+  check(apply({}, trace::frame_update(&next, smaller)) == smaller.lines, "a screen of other rows is drawn whole");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1895,5 +1938,6 @@ int main(int argc, char** argv) {
   histograms(std::filesystem::path(argv[1]).parent_path() / "histogram.golden", update);
   live();
   layout();
+  frame_updates();
   return ycxx::unit::result("unit.trace");
 }

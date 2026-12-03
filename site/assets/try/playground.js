@@ -1,0 +1,296 @@
+// ycxx.org/try/ (#1990): boots the playground's Linux in the page with unkernel and gives each
+// terminal window of wm.js a pty in it. The page's #playground element carries the settings:
+//   data-unkernel  the SDK's browser entry (web.mjs, with unkernel.wasm beside it)
+//   data-distro    the root image (an erofs image unkernel reads lazily by range requests)
+//   data-memory    guest memory in MiB (default 1024)
+//   data-kernel-bytes  unkernel.wasm's size, for the download's progress (Pages serves it gzipped)
+// Copy buttons ([data-copy]) copy a command; run buttons ([data-run]) type it into the focused terminal.
+
+import { WindowManager } from './wm.js';
+
+const root = document.getElementById('playground');
+const overlay = document.getElementById('pg-boot');
+// The boot screen's step. A step that takes more than 2 s shows its seconds, so that a slow
+// connection (the image's first megabytes, say) never looks like a page that stopped.
+let stepText = overlay?.querySelector('.pg-boot-msg')?.innerHTML ?? '', stepAt = performance.now();
+const say = (html, state) => {
+  if (!overlay) return;
+  if (html !== stepText) { stepText = html; stepAt = performance.now(); }
+  overlay.querySelector('.pg-boot-msg').innerHTML = html;
+  if (state) overlay.dataset.state = state;
+};
+const stepClock = setInterval(() => {
+  if (!overlay || overlay.classList.contains('pg-gone') || overlay.dataset.state === 'error') { clearInterval(stepClock); return; }
+  const s = Math.floor((performance.now() - stepAt) / 1000);
+  if (s >= 2) overlay.querySelector('.pg-boot-msg').innerHTML = `${stepText}<span class="pg-boot-sec">${s} s</span>`;
+}, 500);
+const bar = (fraction) => overlay && overlay.style.setProperty('--p', String(Math.max(0, Math.min(1, fraction))));
+// The boot screen's console: the last lines Linux printed, under the step the page names. Its
+// milestones name the step once the kernel runs: the kernel's start, init, the disks, the shell.
+const consoleLines = [];
+let consolePartial = '';
+const MILESTONES = [
+  [/Run \/init as init process/, 'Starting init…', 0.9],
+  [/EXT4-fs \(\w+\): mounted/, 'Mounting your saved files…', 0.92],
+  [/erofs .*mounted/, 'Mounting the image…', 0.94],
+  [/^Welcome to /, 'Starting a shell…', 0.97],
+];
+function bootConsole(bytes) {
+  if (!overlay || overlay.classList.contains('pg-gone')) return;
+  const text = consolePartial + new TextDecoder().decode(bytes).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
+  const lines = text.split('\n');
+  consolePartial = lines.pop();
+  for (const raw of lines) {
+    const line = raw.replace(/^\[\s*([0-9.]+)\]\s*/, (m, t) => `${Number(t).toFixed(2)}  `).trimEnd();
+    if (!line) continue;
+    consoleLines.push(line);
+    const hit = MILESTONES.find(([re]) => re.test(raw.replace(/^\[[^\]]*\]\s*/, '')));
+    if (hit) { say(hit[1]); bar(hit[2]); }
+  }
+  consoleLines.splice(0, Math.max(0, consoleLines.length - 6));
+  const box = overlay.querySelector('.pg-boot-log');
+  if (box) { box.textContent = consoleLines.join('\n'); box.hidden = false; }
+}
+
+let vmReady, bootMarks = null;
+const vm = new Promise((resolve, reject) => { vmReady = { resolve, reject }; });
+vm.catch(() => {});
+
+// The terminals: Ghostty's emulator (ghostty-web, WebAssembly) by default, xterm.js with ?term=xterm
+// or where Ghostty's module does not start.
+async function engine() {
+  // A canvas does not make the browser load a web font, and Ghostty measures its cells once, when a
+  // terminal opens: load the terminal font (regular and bold) first, or wait no longer than 3 s.
+  const font = getComputedStyle(root.querySelector('.pg-root')).getPropertyValue('--t-font').trim();
+  if (font && document.fonts) {
+    await Promise.race([
+      Promise.all([document.fonts.load(`13px ${font}`), document.fonts.load(`bold 13px ${font}`)]).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
+  }
+  if (new URLSearchParams(location.search).get('term') !== 'xterm') {
+    try {
+      const g = await import('../vendor/ghostty/ghostty-web.js');
+      await g.init();
+      root.dataset.term = 'ghostty';
+      return { Terminal: g.Terminal, FitAddon: g.FitAddon, handlerBlocks: true, wantsText: true, wholeCells: true, keepClosedMemory: true, themeAtCreation: true };
+    } catch (err) {
+      console.warn('ghostty-web did not start; using xterm.js', err);
+    }
+  }
+  const [x, f] = await Promise.all([import('../vendor/xterm/xterm.mjs'), import('../vendor/xterm/addon-fit.mjs')]);
+  root.dataset.term = 'xterm';
+  return { Terminal: x.Terminal, FitAddon: f.FitAddon };
+}
+
+const wm = new WindowManager(root.querySelector('.pg-root'), {
+  engine: await engine(),
+  spawn: async ({ cols, rows }) => {
+    // MC_SKIN: Midnight Commander's default skin draws with the terminal's 16 colours, and the
+    // light palette's cyan on mc's blue was unreadable; this one keeps the terminal's background
+    // and brings its own 256 colours, so it reads in both themes.
+    const env = { YCXX_PLAYGROUND: '1', MC_SKIN: 'modarin256-defbg' };
+    const pty = await (await vm).spawn(undefined, undefined, { cols, rows, env });
+    if (bootMarks && !bootMarks.shell) {
+      bootMarks.shell = performance.now();
+      timing(bootMarks);
+      bar(1);
+      overlay?.classList.add('pg-gone');
+    }
+    return pty;
+  },
+});
+window.playground = wm;
+
+async function boot() {
+  const sdk = await import(new URL(root.dataset.unkernel, location.href).href);
+  const support = await sdk.checkSupport();
+  if (!support.ok) {
+    say(`<strong>This browser can't run the playground.</strong> ${support.problems.map((p) => `<span>${p}</span>`).join(' ')}
+      It needs WebAssembly JSPI: Chrome or Edge 137+, Firefox 153+, Safari 27+.`, 'error');
+    throw new Error('unsupported');
+  }
+  const t0 = performance.now();
+  // Where the start-up's time goes, shown under the machine once it runs: the kernel's download
+  // (from the browser's cache after the first visit), turning its WebAssembly into machine code,
+  // and starting the machine. compileStreaming does the first two at once, so `compile` arrives
+  // before the download's progress: the stage the page names follows the download.
+  const marks = bootMarks = { start: t0 };
+  const kernelBytes = Number(root.dataset.kernelBytes) || 0;
+  const mb = (n) => (n / 1048576).toFixed(1);
+  say('Downloading the kernel…', 'boot');
+  const options = (distro) => ({
+    distro,
+    // The visitor's changes, kept in this browser's storage between visits.
+    disks: [{ kind: 'data', template: 'bundled' }],
+    memoryMiB: Number(root.dataset.memory) || 1024,
+    onProgress: (p) => {
+      if (p.stage === 'download' && p.what === 'kernel') {
+        const total = p.total || kernelBytes;
+        if (p.done) { marks.downloaded ??= performance.now(); bar(0.7); say('Preparing the kernel…'); }
+        else if (total) { bar(0.7 * Math.min(1, p.loaded / total)); say(`Downloading the kernel… ${mb(p.loaded)} of ${mb(total)} MB`); }
+        else say(`Downloading the kernel… ${mb(p.loaded)} MB`);
+      }
+      // Next the machine opens its disks: on a first visit it reads the image's first megabytes,
+      // which the SDK does not report.
+      else if (p.stage === 'compiled') { marks.compiled ??= performance.now(); bar(0.78); say('Opening the disk image…'); }
+      else if (p.stage === 'memory') { bar(0.8); say(`Reserving ${p.mib} MiB of memory for the machine…`); }
+      else if (p.stage === 'instantiate') { bar(0.82); say('Loading the kernel into the machine…'); }
+      else if (p.stage === 'start') { marks.booting ??= performance.now(); bar(0.85); say('Booting Linux…'); }
+    },
+    onOutput: bootConsole,
+  });
+  const distro = new URL(root.dataset.distro, location.href);
+  let instance;
+  try {
+    instance = await sdk.createKernel(options(distro.href));
+  } catch (err) {
+    // unkernel reads the image by byte ranges. A browser that holds the whole image in its cache
+    // can answer a range request with the whole file (200, not 206), and unkernel then refuses
+    // the server; GitHub Pages itself serves ranges. Once more past the browser's cache:
+    if (!/range/i.test(String(err && err.message))) throw err;
+    say('Starting again…');
+    distro.searchParams.set('fresh', String(Date.now()));
+    instance = await sdk.createKernel(options(distro.href));
+  }
+  marks.ready = performance.now();
+  root.dataset.bootMs = String(Math.round(marks.ready - t0));
+  timing(marks);
+  vmReady.resolve(instance);
+  // The boot screen stays until a terminal has its shell (or 20 s pass), showing Linux's boot.
+  setTimeout(() => overlay?.classList.add('pg-gone'), 20000);
+  instance.exited?.then?.((e) => say(`The machine stopped (${e && e.reason || 'exit'}). Reload the page to start it again.`, 'error'));
+  return instance;
+}
+
+// The start-up's stages under the machine, e.g. "Started in 2.1 s: kernel download 1.4 s,
+// preparing 0.3 s, machine set-up 0.1 s, Linux boot to a shell 0.3 s".
+function timing(m) {
+  const el = document.getElementById('pg-timing');
+  if (!el) return;
+  const s = (a, b) => `${((b - a) / 1000).toFixed(1)} s`;
+  const parts = [];
+  if (m.downloaded) parts.push(`kernel download ${s(m.start, m.downloaded)}`);
+  if (m.downloaded && m.compiled) parts.push(`preparing ${s(m.downloaded, m.compiled)}`);
+  if (m.compiled && m.booting) parts.push(`machine set-up ${s(m.compiled, m.booting)}`);
+  if (m.booting && m.shell) parts.push(`Linux boot to a shell ${s(m.booting, m.shell)}`);
+  const end = m.shell || m.ready;
+  el.textContent = `Started in ${s(m.start, end)}${parts.length ? `: ${parts.join(', ')}` : ''}.`;
+  el.hidden = false;
+}
+
+boot().catch((err) => {
+  vmReady.reject(err);
+  if (String(err && err.message) !== 'unsupported') say(`<strong>The machine did not start.</strong> ${String(err && err.message || err)}`, 'error');
+});
+wm.start(1);
+
+// The steps as tabs: one group at a time. A link to #steps-<group> opens its tab, the arrow keys
+// move between tabs, and the last tab is remembered. Without this script every group shows.
+(function stepTabs() {
+  const section = document.getElementById('steps');
+  const tabs = [...(section?.querySelectorAll('.step-nav [role="tab"]') || [])];
+  if (!tabs.length) return;
+  const panel = (tab) => document.getElementById(tab.getAttribute('aria-controls'));
+  const select = (tab, { focus = false, remember = true } = {}) => {
+    for (const t of tabs) {
+      const on = t === tab;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      panel(t).hidden = !on;
+    }
+    if (focus) tab.focus();
+    // Bring the tab into the strip's view; scrollIntoView would scroll the page as well.
+    const strip = tab.parentElement, x = tab.offsetLeft - strip.offsetLeft;
+    if (x < strip.scrollLeft || x + tab.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = Math.max(0, x - 8);
+    if (remember) try { localStorage.setItem('ycxx-playground-steps', tab.id); } catch { /* optional */ }
+  };
+  const fromHash = () => tabs.find((t) => `#${t.getAttribute('aria-controls')}` === location.hash);
+  let saved = null;
+  try { saved = document.getElementById(localStorage.getItem('ycxx-playground-steps') || ''); } catch { /* optional */ }
+  section.classList.add('steps-tabbed');
+  // On phones the site's bar stays at the top; the tabs stick under it.
+  const bar = document.querySelector('.mobile-bar');
+  const sticky = () => document.documentElement.style.setProperty('--sticky-top', `${bar && bar.offsetHeight ? bar.offsetHeight : 0}px`);
+  sticky();
+  window.addEventListener('resize', sticky);
+  select(fromHash() || (tabs.includes(saved) ? saved : tabs[0]), { remember: false });
+  for (const t of tabs) {
+    t.addEventListener('click', (e) => { e.preventDefault(); select(t); history.replaceState(null, '', t.getAttribute('href')); });
+    t.addEventListener('keydown', (e) => {
+      const i = tabs.indexOf(t), step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const next = tabs[(i + step + tabs.length) % tabs.length];
+      select(next, { focus: true });
+      history.replaceState(null, '', next.getAttribute('href'));
+    });
+  }
+  window.addEventListener('hashchange', () => { const t = fromHash(); if (t) { select(t); section.scrollIntoView({ block: 'start' }); } });
+})();
+
+// Docked steps on wide screens: once the machine reaches the top of the window, it stays there,
+// widened, and the steps attach on its right with their own scroll (try.css, .pg-docked). A window
+// further both scroll away; back above the machine, the page is as before. The zone's top
+// does not move between the two layouts, so neither jumps.
+(function dock() {
+  const zone = document.querySelector('.pg-zone');
+  if (!zone) return;
+  const wide = matchMedia('(min-width: 1180px)');
+  let docked = false;
+  const place = () => {
+    zone.style.removeProperty('--dock-left');
+    zone.style.removeProperty('--dock-width');
+    const left = zone.getBoundingClientRect().left, width = document.documentElement.clientWidth;
+    zone.style.setProperty('--dock-left', `${-left}px`);
+    zone.style.setProperty('--dock-width', `${width}px`);
+  };
+  const set = (on) => {
+    if (on === docked) return;
+    docked = on;
+    if (on) place();
+    zone.classList.toggle('pg-docked', on);
+  };
+  const update = () => {
+    if (!wide.matches || document.fullscreenElement) { set(false); return; }
+    const top = zone.getBoundingClientRect().top + scrollY;
+    if (!docked && scrollY >= top - 12) set(true);
+    else if (docked && scrollY < top - 80) set(false);
+  };
+  addEventListener('scroll', update, { passive: true });
+  addEventListener('resize', () => { if (docked) { zone.classList.remove('pg-docked'); place(); zone.classList.add('pg-docked'); } update(); });
+  wide.addEventListener('change', update);
+  update();
+})();
+
+// Reset: forget the saved disk (unkernel keeps it in IndexedDB databases named kwdisk:…) and the
+// window layout, then start again.
+document.getElementById('pg-reset')?.addEventListener('click', async () => {
+  if (!confirm('Discard every file you changed in the playground and start a fresh machine?')) return;
+  try {
+    const vmNow = await Promise.race([vm, new Promise((r) => setTimeout(() => r(null), 100))]);
+    vmNow?.stop?.();
+  } catch { /* not running */ }
+  try {
+    for (const db of (await indexedDB.databases?.()) || []) if (db.name && db.name.startsWith('kwdisk')) indexedDB.deleteDatabase(db.name);
+  } catch { /* storage unavailable */ }
+  try { localStorage.removeItem('ycxx-playground-layout'); } catch { /* storage unavailable */ }
+  location.reload();
+});
+
+// Copy and run buttons beside the guide's commands.
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-copy],[data-run]');
+  if (!b) return;
+  const text = b.closest('.cmd')?.querySelector('code')?.textContent ?? '';
+  if (b.hasAttribute('data-run')) {
+    // On a phone the playground covers the screen to show the result; elsewhere it scrolls into view.
+    if (wm.narrow) wm.expand(true);
+    else root.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    await wm.paste(text, { run: true });
+  } else {
+    try { await navigator.clipboard.writeText(text); } catch { return; }
+  }
+  b.classList.add('done');
+  setTimeout(() => b.classList.remove('done'), 1200);
+});

@@ -1,8 +1,9 @@
 # Building ycxx
 
-ycxx is built by GCC 16.2 (`-freflection -fcontracts`) against libycxx, the submodule at
-`deps/libycxx`, with `import std;` (DECISIONS §3.1, §3.3). You need CMake 3.30 or later, Ninja
-and Python 3.10 or later. Linux x86_64 and macOS arm64 are supported.
+ycxx is built by GCC 16.2 (`-freflection -fcontracts`) with `import std;`
+(DECISIONS §3.1, §3.3). The default standard library is libycxx. An optional CMake configuration
+builds against GCC's libstdc++. You need CMake 3.30 or later, Ninja and Python 3.10 or later.
+The project targets Linux x86_64 and macOS arm64.
 
 ```sh
 tools/build                      # configures build/ on first use, builds, runs the smoke test
@@ -35,6 +36,24 @@ Configuring with `-DYCXX_PROVISION=ON` does the same from CMake. GCC is the only
 compiler. Clang 23 is a black-box oracle (DECISIONS §2.3). It is never used to build ycxx and is
 provisioned on its own: `deps/libycxx/tools/toolchain/provision --clang-only`.
 
+## macOS: slow first launch of new binaries
+
+macOS assesses every new executable file once before its first run, unless the app that launched
+it is listed under **System Settings → Privacy & Security → Developer Tools**. Unlisted, each
+freshly built test binary, example or `ycxx` takes about 5–20 s to launch the first time, which
+breaks the 10 s program timeouts in CTests. To show that pane, run:
+
+```sh
+spctl developer-mode enable-terminal
+```
+
+Add your terminal (Terminal, Ghostty, iTerm…) and any agent host there, then relaunch each one,
+because an app reads the list at launch. For Claude Code, add the CLI bundle
+`~/Library/Application Support/Claude/claude-code/<version>/<hash>/claude.app`, which moves on
+update. In `clang t.c -o t && time ./t`, the run took 9.7 s from Ghostty before its relaunch and
+2.7 ms from a listed Terminal. CI runners don't have this setting, so tests should still tolerate
+a slow first run (#1123).
+
 ## Layout
 
 | Path | What |
@@ -61,6 +80,54 @@ provisioned on its own: `deps/libycxx/tools/toolchain/provision --clang-only`.
 
 CMake target names are `ycxxc*` and our options are `YCXXC_*`, because libycxx owns `ycxx*` and
 `YCXX_*`.
+
+## Linking ycxx into a C++ application
+
+See the [embedder guide](EMBEDDING.md) for a complete CMake consumer and examples of the component APIs.
+
+Use CMake with GCC 16.2, Ninja, and the same C++ standard library as your ycxx build.
+The source targets include `ycxx::engine`, `ycxx::preprocessor`, `ycxx::frontend`,
+`ycxx::ir`, `ycxx::object`, `ycxx::linker`, `ycxx::compiler`, and `ycxx::project_build`.
+The [embedding examples](../examples/embedding) use the query engine and compiler pipeline
+as independent components.
+
+- `YCXXC_BUILD_SHARED_LIBS=ON` builds shared components. The default builds static archives.
+- `YCXXC_STDLIB=libycxx` selects the libycxx bootstrap runtime. This is the default.
+- `YCXXC_STDLIB=system` selects the configured GCC installation's libstdc++ and its `std` module.
+  It also builds libycxx's portable execution component against that same libstdc++.
+- `YCXXC_LIBYCXX_SOURCE_DIR` selects the libycxx checkout. For work on both repositories, point
+  it at a checkout with the portable provider and shared-mode contract handler.
+
+```sh
+cmake -S . -B build-system -G Ninja -DYCXXC_STDLIB=system
+cmake --build build-system --target ycxxc
+```
+
+Add the ycxx checkout with `add_subdirectory` for a source build. To install the component
+libraries and their CMake targets, build with `YCXXC_INSTALL=ON`, then run `cmake --install`.
+Use a separate build directory and installation prefix for each linkage and standard-library choice.
+In a separate CMake build, use `find_package(ycxx CONFIG REQUIRED)` and link the component
+you need. Set `CMAKE_PREFIX_PATH` to the installation prefix and build the examples with
+`YCXX_EMBED_INSTALLED=ON`, then run `ctest --test-dir <consumer-build> --output-on-failure`.
+The stock configuration also tests catching an exception from a separately built shared library.
+For an installed compiler or preprocessor session, `ycxx::pp::with_system_dirs` and
+`ycxx::pp::resource_include_dir` automatically resolve the installed resource and target
+libycxx headers, including in a relocated prefix. To override those locations explicitly, set
+`resource_dir` or `target_include_dir` on `ycxx::pp::Config` before calling `with_system_dirs`,
+call `ycxx::pp::resource_include_dir(target, resource_dir)`, or append include directories
+directly to `ycxx::pp::Config::angle_dirs`. The package exposes `ycxx_RESOURCE_DIR` for the
+compiler resource headers and `ycxx_TARGET_INCLUDE_DIR` for the target libycxx headers.
+`ycxx_STDLIB` identifies the standard library used to build the package.
+
+For an SDK built on arm64 macOS with the target runtime, `ycxx_DARWIN_RUNTIME_ARCHIVES` gives
+the installed archive paths in link order. Use them for `ycxx::pipeline::ArchiveLinkInputs`
+along with `ycxx_DARWIN_RUNTIME_UNDEFINED`, which lists the initial undefined symbols.
+Both lists come from the runtime configuration used to build the SDK. The
+`ycxx::pipeline::darwin_runtime()` helper gives the build-tree defaults used by the CLI.
+
+The C++ interfaces use modules and the selected runtime's C++ types. Compile their consumers
+with the matching compiler and runtime. A compiler session owns the values returned by its
+queries, including object and diagnostic data. Copy values that need to survive a session update.
 
 ## Preprocessor policy
 

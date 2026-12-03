@@ -81,6 +81,7 @@ export struct MachineCode {
   std::vector<ir::EntityId> targets;
   std::vector<FrameRow> frame_rows;
   std::optional<CleanupSite> cleanup;
+  std::vector<CallSite> calls;  // every BL and BLR, with its landing pad
 };
 
 // Assembly text of a function's code, for reading (the engine trace, #245): one line per word,
@@ -96,17 +97,44 @@ export std::expected<MachineCode, std::string> compile_function(const l2::Functi
 
 // The object of compiled functions and data, in the order given: defined symbols first, functions
 // then data, then undefined ones in order of first use (query-engine design §A5.3).
+//
+// A Mach-O object describes the frames of the functions marked `cleanup_free_unwind` and of those
+// with a single cleanup; any other landing pad is refused there (#1930). An AArch64 Linux object
+// (`arch`) lists its initializers in `.init_array` and describes frames in `.eh_frame` by each
+// function's `FrameUnwind` (#1991), with its landing pads in an LSDA in `.gcc_except_table`.
+//
+// How an exception, or a forced unwind (`pthread_exit`), meets an ELF frame where no landing pad
+// takes it:
+//   - `through`: it leaves the frame, which has nothing to destroy there or was compiled without
+//     exceptions;
+//   - `terminates`: the function is noexcept, so the personality calls std::terminate, as for
+//     GCC's code ([except.spec]/5): an LSDA has rows for the landing pads only;
+//   - `undescribed`: the frame may hold objects the landing pads do not destroy (a constructor's
+//     subobjects, a partly built aggregate). A function that makes calls gets no FDE, as on
+//     x86-64 Linux: the unwinder finds no frame there, so an exception terminates in __cxa_throw
+//     and a forced unwind ends the thread at this frame. One without calls gets a plain FDE.
+export enum class FrameUnwind : std::uint8_t { through, terminates, undescribed };
+
 export struct CompiledFunction {
   ir::EntityId entity{};
   MachineCode code;
   bool cleanup_free_unwind = false;
   bool weak = false;
+  FrameUnwind unwind = FrameUnwind::through;  // ELF
+  bool catch_int = false;  // ELF: its handler catches `int`; otherwise it is a catch (...)
 };
 export std::expected<obj::object, CodegenError> assemble(std::string name, std::span<const CompiledFunction> functions,
-                                                         std::span<const DataDef> data, std::span<const Symbol> symbols);
+                                                         std::span<const DataDef> data, std::span<const Symbol> symbols,
+                                                         obj::target arch = obj::target::aarch64_macos);
+
+// An entity among an object's definitions that is there twice. Its references could name only one of
+// them, so both object formats refuse it. Different entities may share a spelling: an asm label's
+// (#694) or a local symbol's.
+export std::optional<CodegenError> repeated_definition(std::vector<ir::EntityId> defined);
 
 // The whole unit, functions and variables in entity-id order.
-export std::expected<obj::object, CodegenError> codegen(const Unit& unit, const CallingConvention& cc = apple_arm64);
+export std::expected<obj::object, CodegenError> codegen(const Unit& unit, const CallingConvention& cc = apple_arm64,
+                                                        obj::target arch = obj::target::aarch64_macos);
 
 }  // namespace ycxx::aarch64
 
@@ -133,6 +161,7 @@ std::expected<MachineCode, std::string> compile_function(const l2::Function& bod
   out.relocs = std::move(text.relocs);
   out.frame_rows = std::move(e->frame_rows);
   out.cleanup = e->cleanup;
+  out.calls = std::move(e->calls);
   return out;
 }
 
@@ -185,36 +214,10 @@ std::expected<std::uint32_t, std::string> append_cie(obj::section& section, bool
   return static_cast<std::uint32_t>(start);
 }
 
-std::expected<EhFrameFields, std::string> append_eh_frame(obj::section& section, EhFrameCies& cies,
-                                                          const MachineCode& code,
-                                                          std::optional<std::uint32_t> personality) {
-  if (code.bytes.size() % 4 != 0 || code.frame_rows.size() < 2 ||
-      code.frame_rows[0].offset != 4 || code.frame_rows[0].state != FrameState::saved_pair ||
-      code.frame_rows[1].offset != 8 || code.frame_rows[1].state != FrameState::frame_pointer)
-    return std::unexpected("hosted unwind requires an Apple frame record");
-
-  const bool cleanup = code.cleanup.has_value();
-  auto& cie = cleanup ? cies.cleanup : cies.ordinary;
-  if (!cie) {
-    auto appended = append_cie(section, cleanup, personality);
-    if (!appended) return std::unexpected(appended.error());
-    cie = *appended;
-  }
-  obj::macho::byte_writer fde;
-  const auto start = section.bytes.size();
-  constexpr std::size_t fde_header = 4 + 4 + 8 + 8 + 1;  // through the augmentation length
-  if (!std::in_range<std::int32_t>(start + fde_header + (cleanup ? 8 : 0)))
-    return std::unexpected("the unwind section exceeds the Mach-O relocation offset limit");
-  EhFrameFields fields{static_cast<std::uint32_t>(start + 8), std::nullopt};
-  fde.u32(0);  // record length, filled after emission
-  fde.u32(static_cast<std::uint32_t>(start + 4 - *cie));
-  fde.u64(0);  // PC-relative initial location, relocated by the caller
-  fde.u64(code.bytes.size());
-  fde.u8(cleanup ? 8 : 0);
-  if (cleanup) {
-    fields.lsda = static_cast<std::uint32_t>(start + fde.size());
-    fde.u64(0);  // PC-relative LSDA pointer, relocated by the caller
-  }
+// The frame record's rules from each row on (DWARF §6.4.2): the CFA is sp + 0 at entry and after
+// the epilogue, sp + 16 once the record is pushed and x29 + 16 once x29 points at it; the
+// caller's x29 and the return address are at CFA - 16 and CFA - 8 in between (AAPCS64 §6.4.6).
+std::expected<void, std::string> append_rows(obj::macho::byte_writer& fde, const MachineCode& code) {
   std::uint32_t previous = 0;
   for (const auto& row : code.frame_rows) {
     if (row.offset <= previous || row.offset >= code.bytes.size() || row.offset % 4 != 0)
@@ -247,6 +250,43 @@ std::expected<EhFrameFields, std::string> append_eh_frame(obj::section& section,
     }
     previous = row.offset;
   }
+  return {};
+}
+
+bool frame_record(const MachineCode& code) {
+  return code.bytes.size() % 4 == 0 && code.frame_rows.size() >= 2 && code.frame_rows[0].offset == 4 &&
+         code.frame_rows[0].state == FrameState::saved_pair && code.frame_rows[1].offset == 8 &&
+         code.frame_rows[1].state == FrameState::frame_pointer;
+}
+
+std::expected<EhFrameFields, std::string> append_eh_frame(obj::section& section, EhFrameCies& cies,
+                                                          const MachineCode& code,
+                                                          std::optional<std::uint32_t> personality) {
+  if (!frame_record(code)) return std::unexpected("hosted unwind requires an Apple frame record");
+
+  const bool cleanup = code.cleanup.has_value();
+  auto& cie = cleanup ? cies.cleanup : cies.ordinary;
+  if (!cie) {
+    auto appended = append_cie(section, cleanup, personality);
+    if (!appended) return std::unexpected(appended.error());
+    cie = *appended;
+  }
+  obj::macho::byte_writer fde;
+  const auto start = section.bytes.size();
+  constexpr std::size_t fde_header = 4 + 4 + 8 + 8 + 1;  // through the augmentation length
+  if (!std::in_range<std::int32_t>(start + fde_header + (cleanup ? 8 : 0)))
+    return std::unexpected("the unwind section exceeds the Mach-O relocation offset limit");
+  EhFrameFields fields{static_cast<std::uint32_t>(start + 8), std::nullopt};
+  fde.u32(0);  // record length, filled after emission
+  fde.u32(static_cast<std::uint32_t>(start + 4 - *cie));
+  fde.u64(0);  // PC-relative initial location, relocated by the caller
+  fde.u64(code.bytes.size());
+  fde.u8(cleanup ? 8 : 0);
+  if (cleanup) {
+    fields.lsda = static_cast<std::uint32_t>(start + fde.size());
+    fde.u64(0);  // PC-relative LSDA pointer, relocated by the caller
+  }
+  if (auto rows = append_rows(fde, code); !rows) return std::unexpected(rows.error());
   fde.align(8);  // zero padding is DW_CFA_nop
   if (!std::in_range<std::int32_t>(start + fde.size()))
     return std::unexpected("the unwind section exceeds the Mach-O relocation offset limit");
@@ -286,10 +326,168 @@ std::expected<std::vector<std::uint8_t>, std::string> cleanup_lsda(const Machine
   return std::move(table.bytes);
 }
 
+// AArch64 ELF unwind tables (#1991), in the LSB's `.eh_frame` format with DWARF §6.4 CFI and the
+// AArch64 DWARF register numbers. Every pointer is a signed 32-bit PC-relative word
+// (DW_EH_PE_pcrel | sdata4, R_AARCH64_PREL32): the FDE's initial location, its LSDA and the CIE's
+// personality, which is indirect (DW_EH_PE_indirect) through an 8-byte cell in this object's
+// `.data.rel.ro` holding `__gxx_personality_v0`'s address (R_AARCH64_ABS64), as on x86-64 Linux.
+// A catch (int) type entry reaches `_ZTIi` through a cell of its own the same way.
+constexpr std::uint8_t pcrel_sdata4 = 0x1b, indirect_pcrel_sdata4 = 0x9b;
+
+struct ElfCies {
+  std::optional<std::uint32_t> ordinary, handler;
+};
+
+struct ElfFrameFields {
+  std::uint32_t pc;
+  std::optional<std::uint32_t> personality;  // when this FDE's CIE was appended with it
+  std::optional<std::uint32_t> lsda;
+};
+
+std::expected<ElfFrameFields, std::string> append_elf_eh_frame(obj::section& section, ElfCies& cies,
+                                                              const MachineCode& code, bool lsda) {
+  if (!frame_record(code)) return std::unexpected("unwind information requires a frame record");
+  ElfFrameFields fields{};
+  auto& cie = lsda ? cies.handler : cies.ordinary;
+  if (!cie) {
+    obj::macho::byte_writer record;
+    const auto start = section.bytes.size();
+    record.u32(0);  // length
+    record.u32(0);  // CIE ID
+    record.u8(1);   // version
+    record.raw(lsda ? "zPLR" : "zR");
+    record.u8(0);
+    record.u8(1);     // code alignment
+    record.u8(0x78);  // data alignment -8
+    record.u8(dwarf_lr);
+    record.u8(lsda ? 7 : 1);  // augmentation length
+    if (lsda) {
+      record.u8(indirect_pcrel_sdata4);
+      fields.personality = static_cast<std::uint32_t>(start + record.size());
+      record.u32(0);
+      record.u8(pcrel_sdata4);  // LSDA encoding
+    }
+    record.u8(pcrel_sdata4);  // FDE initial-location encoding
+    constexpr std::uint8_t entry[]{def_cfa, dwarf_sp, 0, same_value, dwarf_fp, same_value, dwarf_lr};
+    record.raw(entry);
+    record.align(8);
+    obj::macho::store32(record.bytes, 0, static_cast<std::uint32_t>(record.size() - 4));
+    cie = static_cast<std::uint32_t>(start);
+    section.emit(record.bytes);
+  }
+  obj::macho::byte_writer fde;
+  const auto start = section.bytes.size();
+  fde.u32(0);  // length, filled below
+  fde.u32(static_cast<std::uint32_t>(start + 4 - *cie));
+  fields.pc = static_cast<std::uint32_t>(start + fde.size());
+  fde.u32(0);  // initial location, relocated by the caller
+  fde.u32(static_cast<std::uint32_t>(code.bytes.size()));
+  fde.u8(lsda ? 4 : 0);
+  if (lsda) {
+    fields.lsda = static_cast<std::uint32_t>(start + fde.size());
+    fde.u32(0);  // LSDA, relocated by the caller
+  }
+  if (auto rows = append_rows(fde, code); !rows) return std::unexpected(rows.error());
+  fde.align(8);  // zero padding is DW_CFA_nop
+  if (!std::in_range<std::int32_t>(start + fde.size()))
+    return std::unexpected("the unwind section exceeds the object offset limit");
+  obj::macho::store32(fde.bytes, 0, static_cast<std::uint32_t>(fde.size() - 4));
+  section.emit(fde.bytes);
+  return fields;
+}
+
+bool has_landing_pads(const MachineCode& code) {
+  return std::ranges::any_of(code.calls, [](const CallSite& c) { return c.landing.has_value(); });
+}
+
+// Whether an ELF function's frame is described: not an undescribed one that makes calls and has
+// no landing pad.
+bool described(const CompiledFunction& f) {
+  return f.unwind != FrameUnwind::undescribed || f.code.calls.empty() || has_landing_pads(f.code);
+}
+
+// Whether a described function needs an LSDA: it has a landing pad, or an exception reaching it
+// must terminate and one can, from a call.
+bool needs_lsda(const CompiledFunction& f) {
+  return described(f) && (has_landing_pads(f.code) || (f.unwind == FrameUnwind::terminates && !f.code.calls.empty()));
+}
+
+// The LSDA (Itanium C++ ABI §2.5, the GCC `.gcc_except_table` format libycxx's personality reads):
+// LPStart omitted (the function's start), one ULEB128 call-site row per call with a landing pad,
+// and per call without one where the frame lets an exception through, and, for a hosted handler,
+// one action (type filter 1, no next) and its one type entry, the PC-relative word in the last
+// four bytes: `_ZTIi`'s cell, or zero for catch (...). The personality terminates an exception
+// from a call without a row.
+std::expected<std::vector<std::uint8_t>, std::string> elf_lsda(const CompiledFunction& f) {
+  const MachineCode& code = f.code;
+  const auto size = code.bytes.size();
+  obj::macho::byte_writer sites;
+  std::size_t handlers = 0;
+  std::uint32_t previous = 0;
+  for (const CallSite& c : code.calls) {
+    if (!c.landing && f.unwind != FrameUnwind::through) continue;
+    const auto word = c.call + 4 <= size ? obj::macho::load32(code.bytes, c.call) : 0;
+    if (c.call % 4 || c.call + 4 > size || c.call < previous ||
+        ((word & 0xfc000000) != 0x94000000 && (word & 0xfffffc1f) != 0xd63f0000))
+      return std::unexpected("a call site is not a BL or BLR in the function");
+    previous = c.call + 4;
+    if (c.landing && (*c.landing % 4 || *c.landing >= size || *c.landing == c.call))
+      return std::unexpected("a landing pad is outside the function");
+    handlers += c.handler;
+    sites.uleb(c.call);
+    sites.uleb(4);
+    sites.uleb(c.landing.value_or(0));
+    sites.uleb(c.handler ? 1 : 0);
+  }
+  if (handlers > 1) return std::unexpected("a hosted handler protects one call");
+  if (f.catch_int && handlers == 0) return std::unexpected("an int handler needs its protected call");
+  obj::macho::byte_writer lsda;
+  lsda.u8(0xff);  // LPStart omitted
+  if (handlers == 0) {
+    lsda.u8(0xff);  // no type table
+    lsda.u8(0x01);  // ULEB128 call sites
+    lsda.uleb(sites.size());
+    lsda.raw(sites.bytes);
+    return std::move(lsda.bytes);
+  }
+  obj::macho::byte_writer tables;
+  tables.u8(0x01);
+  tables.uleb(sites.size());
+  tables.raw(sites.bytes);
+  tables.u8(1);  // SLEB128 filter 1
+  tables.u8(0);  // no next action
+  tables.u32(0);  // the type entry
+  lsda.u8(f.catch_int ? indirect_pcrel_sdata4 : pcrel_sdata4);
+  lsda.uleb(tables.size());  // from after this field to the end of the type table
+  lsda.raw(tables.bytes);
+  return std::move(lsda.bytes);
+}
+
 }  // namespace
 
+std::optional<CodegenError> repeated_definition(std::vector<ir::EntityId> defined) {
+  std::ranges::sort(defined, {}, [](ir::EntityId e) { return ir::raw(e); });
+  const auto twice = std::ranges::adjacent_find(defined);
+  if (twice == defined.end()) return std::nullopt;
+  return CodegenError{*twice, std::format("@{} is defined twice in one object", ir::raw(*twice))};
+}
+
 std::expected<obj::object, CodegenError> assemble(std::string name, std::span<const CompiledFunction> functions,
-                                                  std::span<const DataDef> data, std::span<const Symbol> symbols) {
+                                                  std::span<const DataDef> data, std::span<const Symbol> symbols,
+                                                  obj::target arch) {
+  const bool elf = obj::is_elf(arch);
+  // Mach-O's tables describe one cleanup's call site; the selector also lowers handlers and the
+  // landing pads of local cleanups, which only the ELF tables describe yet (#648, #1930).
+  if (!elf)
+    for (const CompiledFunction& f : functions)
+      for (const CallSite& c : f.code.calls)
+        if (c.landing && (!f.code.cleanup || f.code.cleanup->call != c.call))
+          return std::unexpected(CodegenError{f.entity, "landing pads other than a single cleanup's are not supported "
+                                                        "on arm64 Darwin yet (#1930)"});
+  std::vector<ir::EntityId> definitions;
+  for (const CompiledFunction& f : functions) definitions.push_back(f.entity);
+  for (const DataDef& d : data) definitions.push_back(d.entity);
+  if (auto error = repeated_definition(std::move(definitions))) return std::unexpected(std::move(*error));
   std::map<std::uint32_t, const Symbol*> names;
   for (const Symbol& s : symbols) names[ir::raw(s.entity)] = &s;
   auto name_of = [&](ir::EntityId e) -> std::expected<const Symbol*, CodegenError> {
@@ -300,6 +498,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
 
   obj::object o;
   o.name = std::move(name);
+  o.arch = arch;
   std::map<std::uint32_t, std::uint32_t> symbol_of;  // entity → symbol index
 
   // Sections in a fixed order, only those with content.
@@ -314,6 +513,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
                               : k == DataKind::data_const ? obj::standard_section::data_const
                               : k == DataKind::data   ? obj::standard_section::data
                               : k == DataKind::bss    ? obj::standard_section::bss
+                              : elf                   ? obj::standard_section::init_array
                                                       : obj::standard_section::mod_init_func;
     sections[k] = o.add_section(s);
   }
@@ -321,13 +521,21 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
     return f.code.cleanup.has_value();
   });
   std::optional<std::uint32_t> frames, tables;
-  if (has_cleanup || std::ranges::any_of(functions, &CompiledFunction::cleanup_free_unwind)) {
+  if (!elf && (has_cleanup || std::ranges::any_of(functions, &CompiledFunction::cleanup_free_unwind))) {
     frames = o.add_section(obj::standard_section::eh_frame);
     o.sections[*frames].flags = obj::section_flags::coalesced | obj::section_flags::no_toc |
                                 obj::section_flags::strip_static_syms | obj::section_flags::live_support;
   }
-  if (has_cleanup)
+  if (has_cleanup && !elf)
     tables = o.add_section(obj::section{"__TEXT", "__gcc_except_tab", obj::section_flags::regular, 2, {}, 0, {}});
+  // ELF: every function's frame, and the personality and `int` type cells the LSDAs use.
+  std::optional<std::uint32_t> personality_cell, int_type_cell;
+  const bool lsdas = elf && std::ranges::any_of(functions, needs_lsda);
+  if (elf && std::ranges::any_of(functions, described)) frames = o.add_section(obj::standard_section::eh_frame);
+  if (lsdas) {
+    tables = o.add_section(obj::standard_section::gcc_except_table);
+    if (!sections.contains(DataKind::data_const)) sections[DataKind::data_const] = o.add_section(obj::standard_section::data_const);
+  }
 
   // Defined symbols first, functions then variables, at offsets filled in as they are emitted.
   for (const CompiledFunction& f : functions) {
@@ -342,9 +550,9 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
     const bool weak = d.weak && (*s)->bind != obj::binding::local;
     symbol_of[ir::raw(d.entity)] = o.add_symbol({(*s)->name, (*s)->bind, sections[d.kind], 0, weak});
   }
-  const auto frame_base = frames ? o.define("ltmp_eh_frame", obj::binding::local, *frames) : 0;
+  const auto frame_base = frames && !elf ? o.define("ltmp_eh_frame", obj::binding::local, *frames) : 0;
   std::optional<std::uint32_t> personality;
-  if (has_cleanup) personality = o.reference("___gxx_personality_v0");
+  if (has_cleanup && !elf) personality = o.reference("___gxx_personality_v0");
   EhFrameCies cies;
   std::optional<CodegenError> missing;
   auto symbol = [&](ir::EntityId e) -> std::uint32_t {
@@ -387,6 +595,20 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
       sec.relocate(obj::reloc_kind::abs64, symbol(r.target), r.addend, std::uint32_t(at + r.offset));
   }
 
+  if (lsdas) {
+    auto cell = [&](std::string_view target) {
+      obj::section& pointers = o.sections[sections[DataKind::data_const]];
+      pointers.align(3);
+      const auto anchor = o.define({}, obj::binding::local, sections[DataKind::data_const]);
+      pointers.emit64(0);
+      pointers.relocate(obj::reloc_kind::abs64, o.reference(target));
+      return anchor;
+    };
+    personality_cell = cell("__gxx_personality_v0");
+    if (std::ranges::any_of(functions, &CompiledFunction::catch_int)) int_type_cell = cell("_ZTIi");
+  }
+  ElfCies elf_cies;
+
   for (const CompiledFunction& f : functions) {
     obj::section& sec = o.sections[*text];
     sec.align(2);
@@ -399,7 +621,27 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
       r.symbol = symbol(f.code.targets[r.symbol]);
       sec.relocs.push_back(r);
     }
-    if (frames && (f.cleanup_free_unwind || f.code.cleanup)) {
+    if (elf && described(f)) {
+      const bool lsda = needs_lsda(f);
+      auto& unwind = o.sections[*frames];
+      auto fields = append_elf_eh_frame(unwind, elf_cies, f.code, lsda);
+      if (!fields) return std::unexpected(CodegenError{f.entity, fields.error()});
+      // In offset order, as linkers read them with the records: the CIE's personality, then the
+      // FDE's fields. The FDE describes these bytes, whichever definition a weak name binds to.
+      if (fields->personality) unwind.relocate(obj::reloc_kind::prel32, *personality_cell, 0, *fields->personality);
+      unwind.relocate(obj::reloc_kind::prel32, o.define({}, obj::binding::local, *text, base), 0, fields->pc);
+      if (lsda) {
+        auto table = elf_lsda(f);
+        if (!table) return std::unexpected(CodegenError{f.entity, table.error()});
+        auto& section = o.sections[*tables];
+        if (!std::in_range<std::int32_t>(section.size() + table->size()))
+          return std::unexpected(CodegenError{f.entity, "the exception tables exceed the object offset limit"});
+        const auto anchor = o.define({}, obj::binding::local, *tables);
+        section.emit(*table);
+        if (f.catch_int) section.relocate(obj::reloc_kind::prel32, *int_type_cell);
+        unwind.relocate(obj::reloc_kind::prel32, anchor, 0, *fields->lsda);
+      }
+    } else if (!elf && frames && (f.cleanup_free_unwind || f.code.cleanup)) {
       auto& unwind = o.sections[*frames];
       auto fields = append_eh_frame(unwind, cies, f.code, personality);
       if (!fields) return std::unexpected(CodegenError{f.entity, fields.error()});
@@ -426,7 +668,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
   return o;
 }
 
-std::expected<obj::object, CodegenError> codegen(const Unit& unit, const CallingConvention& cc) {
+std::expected<obj::object, CodegenError> codegen(const Unit& unit, const CallingConvention& cc, obj::target arch) {
   auto by_entity = [](const auto& x) { return ir::raw(x.entity); };
   std::vector<const FunctionDef*> functions;
   for (const auto& f : unit.functions) functions.push_back(&f);
@@ -445,7 +687,7 @@ std::expected<obj::object, CodegenError> codegen(const Unit& unit, const Calling
     if (!m) return std::unexpected(CodegenError{f->entity, m.error()});
     compiled.push_back({f->entity, std::move(*m)});
   }
-  return assemble(unit.name, compiled, data, unit.symbols);
+  return assemble(unit.name, compiled, data, unit.symbols, arch);
 }
 
 }  // namespace ycxx::aarch64
@@ -458,6 +700,7 @@ constexpr std::uint32_t variable_bits(const FormSpec& s) {
   std::uint32_t v = 0;
   for (const Opnd& o : s.ops.view()) {
     if (o.field == Field::tbit) v |= 1u << 31 | 0x1fu << 19;
+    else if (o.field == Field::lo0) v |= 1u << 22 | 1u << 15;
     else if (auto [lsb, width] = place(o.field); width) v |= ((width == 32 ? 0u : (1u << width)) - 1) << lsb;
   }
   switch (s.size) {
@@ -528,8 +771,12 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
     const FormSpec& s = fi.spec;
     const std::string_view form = fi.name;
     const bool wide = s.size == Size::sf || s.size == Size::sfn ? (w >> 31) != 0 : true;
-    const std::uint32_t access = s.size == Size::mem ? w >> 30 : 3;
-    const bool memory = form.starts_with("LDR") || form.starts_with("STR") || form.starts_with("LDP") || form.starts_with("STP");
+    const bool q = s.size == Size::mem && (w >> 26 & 1) && (w >> 23 & 1) && (w >> 30) == 0;
+    const std::uint32_t access = s.size == Size::mem ? (q ? 4 : w >> 30) : 3;
+    const bool atomic = form == "LDAR" || form == "STLR" || form == "LDADD" || form == "LDCLR" || form == "LDEOR" ||
+                        form == "LDSET" || form == "SWP" || form == "CAS";
+    const bool memory = atomic || form.starts_with("LDR") || form.starts_with("STR") || form.starts_with("LDP") ||
+                        form.starts_with("STP");
     // Register 31 is sp as an ADD/SUB (immediate)'s destination or source and as a base, else zr.
     const bool sp_dest = form.starts_with("ADDri") || form.starts_with("SUBri") || form == "ADDlo";
     const bool sp_base = memory || sp_dest || form == "SUBSri";
@@ -539,7 +786,7 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
     };
     // A SIMD&FP register's view: by the precision bit, the access size, or the form's name.
     const auto fp_view = [&](const Opnd& o) {
-      if (s.size == Size::mem) return "bhsd"[access];
+      if (s.size == Size::mem) return "bhsdq"[access];
       if (s.size == Size::ftype || s.size == Size::sfft) return (w >> 22) & 1 ? 'd' : 's';
       if (form == "FCVTsd") return o.role == Role::def ? 'd' : 's';
       if (form == "FCVTds") return o.role == Role::def ? 's' : 'd';
@@ -554,6 +801,12 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
       return reg_name(R(n), x);
     };
     std::string mn = mnemonic(form);
+    // An atomic's ordering suffix (`ldaddal`, `casa`) precedes its size suffix.
+    for (const Opnd& o : s.ops.view()) {
+      if (o.field != Field::ar && o.field != Field::lo0) continue;
+      const std::uint32_t order = o.field == Field::ar ? field(o.field) : (w >> 21 & 2) | (w >> 15 & 1);
+      mn += std::array{"", "l", "a", "al"}[order];
+    }
     // A byte or halfword access says so (`ldrb`, `strh`); the register is then a w register.
     if (s.size == Size::mem && access < 2 && !s.ops.at[0].fp) mn += access == 0 ? "b" : "h";
     std::vector<std::string> ops;
@@ -572,6 +825,13 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
             case Field::hw:
               if (field(o.field)) ops.back() += std::format(", lsl #{}", field(o.field) * 16);
               break;
+            case Field::ar:
+            case Field::lo0: break;  // the mnemonic's suffix
+            case Field::crm: {
+              const std::uint32_t option = field(o.field);
+              ops.push_back(option == 11 ? "ish" : option == 9 ? "ishld" : std::format("#{}", option));
+              break;
+            }
             case Field::tbit:
               // b5 clear tests a w register.
               if ((w >> 31) == 0 && !ops.empty() && ops.back().starts_with('x')) ops.back()[0] = 'w';

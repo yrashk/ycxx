@@ -85,7 +85,8 @@ class Constants {
 // An entity the translation unit declares (or defines): what its symbol is made of.
 // These symbols use special Itanium encodings (§5.1.4.3, §5.1.4.5).
 enum class Special : std::uint8_t {
-  none, constructor, destructor, virtual_table, deleting_destructor, type_info, base_object_destructor, template_parameter_object
+  none, constructor, destructor, virtual_table, deleting_destructor, type_info, base_object_destructor, template_parameter_object,
+  this_adjusting_entry  // `scope` is its target: `Th <offset> _` before the target's encoding (§5.1.4.5)
 };
 struct Entity {
   EntityId id = EntityId::none;
@@ -98,14 +99,20 @@ struct Entity {
   std::optional<ast::Loc> at;  // its first declarator, for diagnostics
   EntityId scope = EntityId::none;  // the enclosing namespace or class
   Special special = Special::none;
+  std::int64_t this_adjustment = 0;  // a this-adjusting entry's (negative: toward the derived object)
   // A function template specialization: its template's function type and its template arguments,
   // which its name encodes (Itanium §5.1.5.7–8).
   std::optional<QualType> template_type{};
   std::vector<ast::TemplateArg> template_args{};
   std::vector<ast::TemplateParamSema> template_params{};  // its template's head
-  // BOOTSTRAP: std::vector<bool>: GCC 16 writes a module unit exporting one that importers cannot read.
+  // BOOTSTRAP: std::vector<bool>: GCC 16 writes a module unit exporting one that importers cannot read
+  // (#1705). Intended: `std::vector<bool> template_same_heads{};`
   std::vector<std::uint8_t> template_same_heads{};  // by argument: see `TemplateSpec`
   ast::WrittenConstraint template_head_constraint{}, template_trailing_constraint{};
+  // A non-template member function's trailing requires-clause, which its name encodes (#1417).
+  ast::WrittenConstraint trailing_constraint{};
+  // A member function with an explicit object parameter ([dcl.fct]/6), whose name says so (`H`).
+  bool explicit_object = false;
   // A GNU asm label: the symbol exactly as written (docs/EXTENSIONS.md); empty if none.
   std::string asm_label{};
   std::optional<ast::Loc> asm_label_at{};
@@ -121,6 +128,9 @@ struct Entity {
   bool nonthrowing = false;  // including implicit exception specifications on destructors
   bool weak_reference = false;  // explicit GNU weak binding for an undefined ELF object
   bool unsupported_class_parameter_signature = false;
+  bool inline_function = false;
+  bool namespace_static = false;
+  ast::SeqId<ast::TemplateParamSema> generic_invoker_head{};
 
   bool has_local_binding() const { return linkage == ast::Linkage::internal || local_parameter_binding; }
 };
@@ -159,11 +169,19 @@ struct FunctionDef {
   EntityId destructor_table = EntityId::none;  // the primary table installed by D1 and D2
   // The primary table a dynamic class's constructor installs after its base subobject (#309).
   EntityId constructor_table = EntityId::none;
+  // The secondary vptrs installed with `constructor_table` or `destructor_table` (#1154).
+  std::vector<irgen::FunctionInput::SecondaryVptr> secondary_vptrs{};
+  // A this-adjusting entry of a secondary table: calls this target with `this` moved (#1154).
+  EntityId adjusted_target = EntityId::none;
+  std::int64_t this_adjustment = 0;
   bool emit_if_referenced = false;  // an eligible immediate definition (#1097)
   // A named namespace-scope immediate function template instance without local statics or closures.
   bool plain_immediate_template = false;
   bool private_constexpr = false;  // a candidate for demand-driven inline emission (#1174)
   bool unsupported_class_parameter_abi = false;
+  // A potentially throwing x86-64 Linux definition outside the certified shapes above: its calls
+  // can unwind to landing pads that destroy pending objects (irgen::FunctionInput, #1929).
+  bool unwind_cleanups = false;
 };
 
 // A variable definition at namespace scope with its constant initializer, or `ConstId::none` for
@@ -194,6 +212,7 @@ struct ClassShape {
   bool trivial_calls = true;
   bool gcc_stack_calls = false;  // GCC's System V MEMORY class for an implicit deletion
   std::vector<std::uint8_t> bit_widths{};  // parallel to fields, empty for ordinary records
+  std::vector<std::pair<std::uint8_t, std::uint8_t>> wide_bit_fields{};  // extent and alignment
   std::vector<std::uint32_t> overlapping_fields{};  // [[no_unique_address]] ([intro.object])
   bool layout_uncertain = false;  // source packing or alignment that native layout does not apply
   bool copy_abi_unknown = false;   // no ABI classification for this defaulted copy
@@ -203,9 +222,12 @@ struct ClassShape {
   bool calls_abi_uncertain = false;
   bool layout_requires_virtual_support = false;
   bool has_mutable_field = false;
+  std::uint8_t clang_weak_alignment = 0;
   sema::PeerVirtualLayout peer_virtual_layout = sema::PeerVirtualLayout::none;
   EntityId peer_automatic_primary_base = EntityId::none;
   bool dynamic_root = false;  // a dynamic class whose own vptr is at offset zero (#309)
+  std::uint32_t dynamic_primary = 0;  // a dynamic class's primary base, allocated first (#1154)
+  std::optional<sema::VirtualBaseLayout> vbase_layout{};  // a class with virtual bases (#310)
   std::vector<ast::NameId> field_names{};
   bool plain_ownership_record = false;
   EntityId ownership_destructor = EntityId::none;
@@ -215,6 +237,7 @@ struct ClassShape {
 struct EnumShape {
   EntityId entity = EntityId::none;
   QualType underlying{};
+  bool layout_uncertain = false;
 };
 struct Shapes {
   std::vector<ClassShape> classes;  // in order of definition
@@ -237,10 +260,16 @@ struct OwnedVirtualTable {
 struct DynamicTable {
   EntityId entity;  // the virtual table
   EntityId cls;
-  std::vector<EntityId> slots;
-  EntityId base = EntityId::none;  // the single public primary base, whose RTTI the descriptor names
+  std::vector<EntityId> slots;  // the primary table's, then each secondary table's (#1154)
+  EntityId base = EntityId::none;  // the single public base at offset zero, whose RTTI the descriptor names
   bool weak = false;
   bool rtti_only = false;  // a keyless base's descriptor for a derived one, its table not used here
+  // The secondary tables after the primary one: each one's offset-to-top and number of slots.
+  std::vector<std::pair<std::int64_t, std::uint32_t>> secondaries{};
+  // A `__vmi_class_type_info` descriptor (§2.9.5): its flags and its direct bases' (base, offset_flags).
+  bool vmi = false;
+  std::uint32_t vmi_flags = 0;
+  std::vector<std::pair<EntityId, std::int64_t>> vmi_bases{};
 };
 
 struct AsmHiddenSymbol {
@@ -259,9 +288,12 @@ struct TranslationUnit {
   // startup array slot.
   std::vector<std::pair<EntityId, EntityId>> init_functions;
   std::optional<ast::Loc> namespace_destruction;  // first variable whose destructor runs at exit
+  std::optional<ast::Loc> duplicate_c_definition;  // GCC mode defers the error to native emission
   bool front_failed = false;           // the front end reported errors: nothing to compile
   bool virtual_emission_blocked = false;
   std::optional<ast::Loc> virtual_declaration;
+  // The first constructor, destructor or virtual function of a class with virtual bases (#310).
+  std::optional<ast::Loc> virtual_base_emission;
   std::optional<ast::Loc> unsupported_typed_dynamic_cast;
   std::optional<ir::ThrowRuntime> throw_runtime;
   std::optional<ir::CatchAllRuntime> catch_runtime;
@@ -275,10 +307,11 @@ struct TranslationUnit {
   bool has_raw_linkage_names = false;  // written asm labels or attributes with raw names
   // The declared heads of class templates whose own arguments may appear in symbols.
   std::map<EntityId, ast::SeqId<ast::TemplateParamSema>> class_template_parameters{};
+  std::map<EntityId, std::pair<ast::Loc, ast::SeqId<ast::TemplateArg>>> class_template_spellings{};
+  std::vector<EntityId> written_constraint_lambdas;
 };
 
-// What failed, at a location in an item when there is one. Every error here is something the α
-// subset does not support yet: valid code that the front end accepted.
+// What failed during native emission, at a location in an item when there is one.
 struct BackError {
   std::optional<ast::Loc> at;
   std::string message;
@@ -363,6 +396,22 @@ class UnitStore {
   std::map<Fp128, OptUnit> units_;  // node-based: references stay valid as units are added
 };
 
+// The object format and machine code of a target: Mach-O for arm64 Darwin, ELF for Linux.
+constexpr obj::target object_target(const ast::Target& target) {
+  if (target.triple == ast::x86_64_linux.triple) return obj::target::x86_64_linux;
+  if (target.triple == ast::aarch64_linux.triple) return obj::target::aarch64_linux;
+  return obj::target::aarch64_macos;
+}
+// The source target of an object target, whose semantic world holds its records.
+constexpr const ast::Target& source_target(obj::target t) {
+  switch (t) {
+    case obj::target::x86_64_linux: return ast::x86_64_linux;
+    case obj::target::aarch64_linux: return ast::aarch64_linux;
+    case obj::target::aarch64_macos: break;
+  }
+  return ast::aarch64_darwin;
+}
+
 // The interners, constants, default target for given units, and sema worlds for source units.
 // The owner (`Session` or `compile`) keeps them alive as long as its engine. Each worker's `Bind`
 // makes them available to the queries it runs.
@@ -373,9 +422,12 @@ struct Universe {
   sema::World* world = nullptr;
   UnitStore* units = nullptr;
   sema::World* linux_world = nullptr;
+  sema::World* aarch64_linux_world = nullptr;
 
   sema::World* world_for(const ast::Target& t) const {
-    return t.triple == ast::x86_64_linux.triple ? linux_world : world;
+    if (t.triple == ast::x86_64_linux.triple) return linux_world;
+    if (t.triple == ast::aarch64_linux.triple) return aarch64_linux_world;
+    return world;
   }
 };
 Universe& universe();
@@ -464,9 +516,13 @@ struct ConstLayout {
   std::optional<ConstId> object;  // a string literal or compiler-created constant object
 };
 struct [[=engine::cheap]] LayoutConstant {
-  using Key = ConstId;
+  struct Key {
+    ConstId value;
+    obj::target target;
+    bool operator==(const Key&) const = default;
+  };
   using Value = ConstLayout;
-  static Value run(engine::SyncCtx& cx, ConstId c);
+  static Value run(engine::SyncCtx& cx, Key key);
 };
 
 // A constant object a function or variable uses, and its entity.
@@ -509,15 +565,23 @@ inline const EnumShape* enum_shape(const Shapes& shapes, const ShapeIndex& index
 // cell above. Records constant objects whose addresses it gave, in order of first use.
 class QueryLayout {
  public:
-  QueryLayout(engine::SyncCtx& cx, const Shapes& shapes, const ShapeIndex& index, const ast::Target& target)
-      : cx_(&cx), target_(&target), shapes_(&shapes), index_(&index) {}
+  QueryLayout(engine::SyncCtx& cx, const Shapes& shapes, const ShapeIndex& index, const ast::Target& target,
+              ast::Compatibility compatibility = ast::Compatibility::spec)
+      : cx_(&cx), target_(&target), compatibility_(compatibility), shapes_(&shapes), index_(&index) {}
+  bool overflowed() const { return overflowed_; }
+  void clear_overflow() const { overflowed_ = false; }
   ir::TypeLayout type(QualType q) const;
   std::optional<ir::TypeLayout> peer_root_allocation(QualType q) const;
   ir::SubObject step(QualType q, ir::PathStep s) const;
+  // A class's direct base subobjects in declaration order; none for another type.
+  std::vector<ir::SubObject> direct_bases(QualType q) const {
+    auto r = class_layout(universe().in->types.canon(q));
+    return r ? std::move(r->bases) : std::vector<ir::SubObject>{};
+  }
   bool is_class(EntityId e) const { return shape_of(e) != nullptr; }
   bool contains_mutable_field(QualType type) const;
   ir::ConstValue constant(ConstId c) const {
-    ConstLayout v = cx_->fetch<LayoutConstant>(c);
+    ConstLayout v = cx_->fetch<LayoutConstant>({c, object_target(*target_)});
     if (!v.base) return {v.bits, v.high};
     if (v.object && !std::ranges::contains(objects_, *v.object, &ConstantObjectUse::object))
       objects_.push_back({*v.object, *v.base});
@@ -537,7 +601,11 @@ class QueryLayout {
 
  private:
   std::optional<ClassLayout> class_layout(QualType c) const;
-  std::uint8_t sysv_integer_eightbytes(const ClassShape& shape, const ClassLayout& layout) const;
+  struct SysvEightbytes {
+    std::uint8_t present = 0;  // the eightbytes of class INTEGER or SSE
+    std::uint8_t sse = 0;      // those of class SSE
+  };
+  SysvEightbytes sysv_eightbytes(const ClassShape& shape, const ClassLayout& layout) const;
   ast::Placed placed(QualType t) const;
 
   const ClassShape* shape_of(EntityId e) const { return class_shape(*shapes_, *index_, e); }
@@ -545,9 +613,12 @@ class QueryLayout {
 
   engine::SyncCtx* cx_;
   const ast::Target* target_;
+  ast::Compatibility compatibility_ = ast::Compatibility::spec;
   const Shapes* shapes_;
   const ShapeIndex* index_;
   mutable std::vector<ConstantObjectUse> objects_;
+  mutable bool overflowed_ = false;
+  mutable std::set<std::uint32_t> overflowed_classes_;
   // Each class's layout and type layout, once: a member's are needed by every class holding it.
   mutable std::map<std::uint32_t, std::optional<ClassLayout>> class_layouts_;
   mutable std::map<std::uint32_t, ir::TypeLayout> records_;
@@ -632,7 +703,8 @@ struct FunctionSource {
   bool declared = false;        // the unit has an entity record for F
   bool specialization = false;  // F is a function template specialization
   EntityId scope = EntityId::none;
-  EntityId cleanup_resume = EntityId::none;  // the unit's, for a hosted cleanup only
+  EntityId cleanup_resume = EntityId::none;  // the unit's, for a hosted or local cleanup only
+  bool structor = false;  // a constructor or destructor
 };
 struct FunctionSourceQ {
   using Key = FnKey;
@@ -658,6 +730,8 @@ struct FunctionGen {
 struct FunctionIrValue {
   std::optional<ir::Function> body;
   std::optional<BackError> error;
+  bool unwinds = false;     // irgen::FunctionIr::unwinds
+  bool terminates = false;  // irgen::FunctionIr::terminates
 };
 struct FunctionIr {
   using Key = FnKey;
@@ -843,10 +917,6 @@ const ast::Target& unit_target(engine::SyncCtx& cx, TuId tu) {
   return config ? *config->target : *universe().target;
 }
 
-obj::target object_target(const ast::Target& target) {
-  return target.triple == ast::x86_64_linux.triple ? obj::target::x86_64_linux : obj::target::aarch64_macos;
-}
-
 // Source positions are dependencies only of queries that report an error.
 engine::query_task<std::optional<SourceLocations>> error_locations(engine::Ctx& cx, TuId tu) {
   const TuSource& src = cx.fetch<TuSourceIn>(tu);
@@ -890,7 +960,11 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     // std::nullptr_t's object holds a null pointer ([basic.fundamental]/16).
     if (*b == ast::Builtin::nullptr_t) return {pointer, l.size, l.align, false, ast::builtin(in, ast::Builtin::void_)};
     if (ast::is_integral(*b)) return {integer, l.size, l.align, ast::is_signed(target, *b), {}};
-    if (ast::is_floating(*b) && ast::computes(l.format)) return {floating, l.size, l.align, false, {}};
+    if (ast::is_floating(*b) && ast::native_values(l.format)) {
+      ir::TypeLayout layout{floating, l.size, l.align, false, {}};
+      layout.format = l.format;
+      return layout;
+    }
     return {other, l.size, l.align, false, {}};
   }
   if (in.types.is<ast::TPointer>(c))
@@ -903,8 +977,14 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     auto a = in.types.get<ast::TArray>(c);
     ir::TypeLayout e = type(a.elem);
     std::uint64_t n = a.bound == ConstId::none ? 0 : in.values.get<ast::VInt>(a.bound).bits.lo;
-    return {.kind = array, .size = e.size * n, .align = e.align, .contains_member_pointer = e.contains_member_pointer,
-            .layout_uncertain = e.layout_uncertain, .contains_explicit_alignment = e.contains_explicit_alignment};
+    std::uint64_t total = 0;
+    if (!ast::checked_mul_u64(e.size, n, total) || total > ast::max_array_bytes(target, compatibility_)) {
+      overflowed_ = true;
+      return {.kind = array, .size = 0, .align = e.align, .unusable_class_alignment = true};
+    }
+    return {.kind = array, .size = total, .align = e.align, .contains_member_pointer = e.contains_member_pointer,
+            .layout_uncertain = e.layout_uncertain, .contains_explicit_alignment = e.contains_explicit_alignment,
+            .unusable_class_alignment = e.unusable_class_alignment};
   }
   if (in.types.is<ast::TFunction>(c)) return {function, 0, 1, false, {}};
   // A reference member is held as the address of its object ([dcl.ref]).
@@ -914,8 +994,12 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
   if (in.types.is<ast::TClass>(c)) {
     const auto key = std::to_underlying(in.types.get<ast::TClass>(c).entity);
     // A peer object's field offsets are available through step(), with no native complete-object type.
-    if (const ClassShape* shape = shape_of(EntityId(key)); shape && shape->layout_requires_virtual_support)
-      return {};
+    if (const ClassShape* shape = shape_of(EntityId(key))) {
+      if (shape->clang_weak_alignment)
+        return {.kind = record, .size = shape->clang_weak_alignment, .align = shape->clang_weak_alignment,
+                .unusable_class_alignment = true};
+      if (shape->layout_requires_virtual_support) return {};
+    }
     if (auto done = records_.find(key); done != records_.end()) return done->second;
   }
   if (auto r = class_layout(c)) {
@@ -929,7 +1013,6 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     l.contains_explicit_alignment = it->explicit_alignment != 0 || !it->field_alignments.empty();
     if (target.triple == ast::x86_64_linux.triple) {
       l.sysv_stack_record = it->gcc_stack_calls && !l.layout_uncertain && !l.empty && l.align <= 16;
-      if (!l.sysv_stack_record) l.sysv_integer_eightbytes = sysv_integer_eightbytes(*it, *r);
       l.sysv_empty_record = l.empty && l.size == 1 && l.align == 1 && l.trivial_calls &&
                             !l.copy_abi_unknown && !l.calls_abi_uncertain && !l.layout_uncertain &&
                             !l.contains_explicit_alignment && !it->union_ && it->bases.empty() && it->fields.empty();
@@ -945,6 +1028,7 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     for (const ir::SubObject& b : r->bases) {
       const auto base = type(b.type);
       l.layout_uncertain |= base.layout_uncertain;
+      l.unusable_class_alignment |= base.unusable_class_alignment;
       l.contains_explicit_alignment |= base.contains_explicit_alignment;
       if (!base.empty) parts.push_back(b);
     }
@@ -961,6 +1045,7 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
       ir::TypeLayout m = type(ft);
       l.contains_member_pointer |= m.contains_member_pointer;
       l.layout_uncertain |= m.layout_uncertain;
+      l.unusable_class_alignment |= m.unusable_class_alignment;
       l.contains_explicit_alignment |= m.contains_explicit_alignment;
       std::uint8_t mb = m.kind == floating ? std::uint8_t(m.size) : m.hfa_bytes;
       std::uint64_t mn = (m.kind == floating ? 1 : m.hfa) * n;
@@ -972,6 +1057,22 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     if (hfa && count <= 4 && count * bytes == r->size) {
       l.hfa = std::uint8_t(count);
       l.hfa_bytes = bytes;
+    }
+    // System V AMD64, once the members' layout uncertainty is known. MEMORY (psABI §3.2.3): a
+    // class trivial for calls of more than two eightbytes passes by value on the stack and
+    // returns through the hidden pointer (#641). Otherwise its INTEGER and SSE eightbytes.
+    if (target.triple == ast::x86_64_linux.triple && !l.sysv_stack_record && !l.unusable_class_alignment) {
+      l.sysv_stack_record = l.trivial_calls && !l.copy_abi_unknown && !l.calls_abi_uncertain && !l.layout_uncertain &&
+                            !l.empty && l.size > 16 && l.align <= 16;
+      if (!l.sysv_stack_record && !l.layout_uncertain) {
+        const SysvEightbytes classes = sysv_eightbytes(*it, *r);
+        l.sysv_eightbytes = classes.present;
+        l.sysv_sse_eightbytes = classes.sse;
+      }
+    }
+    if (l.unusable_class_alignment) {
+      l.size = 0;
+      l.align = 1;
     }
     records_[std::to_underlying(in.types.get<ast::TClass>(c).entity)] = l;
     return l;
@@ -1016,29 +1117,93 @@ bool QueryLayout::contains_mutable_field(QualType type) const {
   return contains(type);
 }
 
-// System V AMD64 psABI §3.2.3. Flat records of integral, object-pointer or object lvalue-reference members.
-// Padding leaves the corresponding eightbyte class unchanged (initially NO_CLASS).
-std::uint8_t QueryLayout::sysv_integer_eightbytes(const ClassShape& shape, const ClassLayout& l) const {
+// System V AMD64 psABI §3.2.3, for a record of at most two eightbytes. Each scalar it holds,
+// through bases, member classes, arrays and union members, merges its class into the eightbytes
+// its bytes occupy: INTEGER for an integral or enum value, any pointer, reference or pointer to
+// member; SSE for a float or double. INTEGER wins over SSE, and padding leaves NO_CLASS. Enums
+// use their known underlying integer type ([dcl.enum]/8). Bit-fields, x87 values and other
+// floating types leave the record unclassified (#1910).
+QueryLayout::SysvEightbytes QueryLayout::sysv_eightbytes(const ClassShape& shape, const ClassLayout& l) const {
   // Only a 128-bit integer member raises the alignment above 8: an alignment-specifier is refused.
-  if (!shape.trivial_calls || shape.layout_uncertain || shape.union_ || !shape.bases.empty() || !shape.bit_widths.empty() ||
-      l.fields.empty() || l.size > 16 || (l.align > 8 && (shape.explicit_alignment || !shape.field_alignments.empty()))) return 0;
+  if (!shape.trivial_calls || shape.layout_uncertain || l.size == 0 || l.size > 16 ||
+      (l.align > 8 && (shape.explicit_alignment || !shape.field_alignments.empty()))) return {};
   const ast::Interners& in = *universe().in;
-  std::uint64_t end = 0;
-  std::uint8_t mask = 0;
-  for (const ir::SubObject& f : l.fields) {
-    ast::BuiltinLayout field;
-    if (auto b = ast::builtin_of(in, f.type); b && ast::is_integral(*b))
-      field = (*target_)[*b];
-    else if ((ast::is_pointer(in, f.type) && !ast::is_function(in, ast::pointee_of(in, f.type))) ||
-             (in.types.is<ast::TLRef>(f.type) && !ast::is_function(in, in.types.get<ast::TLRef>(f.type).referee)))
-      field = {target_->pointer_size, target_->pointer_align};
-    else return 0;
-    if (!field.size || field.size > 16 || field.align > l.align || f.offset % field.align ||
-        f.offset < end || f.offset + field.size > l.size) return 0;
-    end = f.offset + field.size;
-    mask |= std::uint8_t((1u << (f.offset / 8)) | (1u << ((end - 1) / 8)));
+  enum class Class : std::uint8_t { none, integer, sse };
+  Class classes[2] = {Class::none, Class::none};
+  auto merge = [&](std::uint64_t offset, std::uint64_t size, Class c) {
+    for (std::uint64_t e = offset / 8; e <= (offset + size - 1) / 8; ++e)
+      if (classes[e] != Class::integer) classes[e] = c;
+  };
+  // Each scalar is naturally aligned within the record and ends inside it.
+  auto scalar = [&](std::uint64_t offset, std::uint64_t size, std::uint64_t align, Class c) {
+    if (!size || size > 16 || !align || offset % align || offset + size > l.size) return false;
+    merge(offset, size, c);
+    return true;
+  };
+  auto record = [&](this auto&& record, const ClassShape& s, const ClassLayout& r, std::uint64_t at) -> bool {
+    if (!s.bit_widths.empty() || !s.wide_bit_fields.empty() || s.layout_uncertain) return false;
+    auto object = [&](this auto&& object, QualType t, std::uint64_t offset) -> bool {
+      const QualType c = in.types.canon(t);
+      if (in.types.is<ast::TArray>(c)) {
+        const auto a = in.types.get<ast::TArray>(c);
+        const std::uint64_t n = a.bound == ConstId::none ? 0 : in.values.get<ast::VInt>(a.bound).bits.lo;
+        const std::uint64_t size = type(a.elem).size;
+        if (n && !size) return false;
+        for (std::uint64_t i = 0; i < n; ++i)
+          if (offset + i * size >= l.size || !object(a.elem, offset + i * size)) return false;
+        return true;
+      }
+      if (in.types.is<ast::TClass>(c)) {
+        const ir::TypeLayout m = type(c);
+        const ClassShape* nested = shape_of(in.types.get<ast::TClass>(c).entity);
+        const auto nested_layout = class_layout(c);
+        if (!nested || !nested_layout || m.layout_uncertain || m.unusable_class_alignment || m.copy_abi_unknown ||
+            (m.align > 8 && m.contains_explicit_alignment) || offset % m.align || offset + m.size > l.size)
+          return false;
+        return record(*nested, *nested_layout, offset);
+      }
+      auto builtin = ast::builtin_of(in, c);
+      if (in.types.is<ast::TEnum>(c)) {
+        const EnumShape* enumeration = enum_of(in.types.get<ast::TEnum>(c).entity);
+        if (!enumeration || enumeration->layout_uncertain) return false;
+        builtin = ast::builtin_of(in, enumeration->underlying);
+      }
+      if (builtin && ast::is_integral(*builtin)) {
+        const ast::BuiltinLayout b = (*target_)[*builtin];
+        return scalar(offset, b.size, b.align, Class::integer);
+      }
+      if (builtin == ast::Builtin::float_ || builtin == ast::Builtin::double_) {
+        const ast::BuiltinLayout b = (*target_)[*builtin];
+        return scalar(offset, b.size, b.align, Class::sse);
+      }
+      if (in.types.is<ast::TPointer>(c) || in.types.is<ast::TLRef>(c) || in.types.is<ast::TRRef>(c))
+        return scalar(offset, target_->pointer_size, target_->pointer_align, Class::integer);
+      if (in.types.is<ast::TMemberPtr>(c)) {
+        const ast::BuiltinLayout b =
+            ast::member_pointer_layout(*target_, ast::is_function(in, in.types.get<ast::TMemberPtr>(c).member));
+        return scalar(offset, b.size, b.align, Class::integer);
+      }
+      return false;
+    };
+    for (const ir::SubObject& b : r.bases)
+      if (!object(b.type, at + b.offset)) return false;
+    for (const ir::SubObject& f : r.fields)
+      if (!object(f.type, at + f.offset)) return false;
+    return true;
+  };
+  if (!record(shape, l, 0)) return {};
+  SysvEightbytes out;
+  for (std::uint8_t e = 0; e < 2; ++e) {
+    if (classes[e] != Class::none) out.present |= std::uint8_t(1u << e);
+    if (classes[e] == Class::sse) out.sse |= std::uint8_t(1u << e);
   }
-  return mask;
+  // An SSE eightbyte passes as a float or a double: its bytes in the record are 4 or 8.
+  for (std::uint8_t e = 0; e < 2; ++e)
+    if ((out.sse >> e) & 1) {
+      const std::uint64_t width = std::min<std::uint64_t>(8, l.size - 8 * e);
+      if (width != 4 && width != 8) return {};
+    }
+  return out;
 }
 
 // A class's layout (`ast::record_layout`, the rule sema's `sizeof` reads too). Its members are the
@@ -1047,8 +1212,12 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
   ast::Interners& in = *universe().in;
   if (!in.types.is<ast::TClass>(c)) return std::nullopt;
   auto key = std::to_underlying(in.types.get<ast::TClass>(c).entity);
-  if (auto done = class_layouts_.find(key); done != class_layouts_.end()) return done->second;
+  if (auto done = class_layouts_.find(key); done != class_layouts_.end()) {
+    if (overflowed_classes_.contains(key)) overflowed_ = true;
+    return done->second;
+  }
   const ClassShape* it = shape_of(EntityId(key));
+  if (it && it->clang_weak_alignment) return std::nullopt;
   if (!it || (it->layout_requires_virtual_support &&
                                it->peer_virtual_layout == sema::PeerVirtualLayout::none &&
                                it->peer_automatic_primary_base == EntityId::none))
@@ -1062,13 +1231,46 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
   }
   for (std::size_t i = 0; i < it->fields.size(); ++i) {
     ast::Placed f = placed(in.canonical(it->fields[i]));
+    f.potentially_overlapping = std::ranges::binary_search(it->overlapping_fields, std::uint32_t(i));
     if (!it->bit_widths.empty()) f.bit_width = it->bit_widths[i];
+    if (!it->wide_bit_fields.empty()) {
+      f.wide_bit_width = it->wide_bit_fields[i].first;
+      f.wide_bit_alignment = it->wide_bit_fields[i].second;
+    }
     if (!it->field_alignments.empty()) f.align = std::max(f.align, std::uint64_t(it->field_alignments[i]));
     places.push_back(std::move(f));
   }
   const ast::Target* root = it->peer_virtual_layout == sema::PeerVirtualLayout::root || it->dynamic_root ? target_ : nullptr;
-  ast::RecordLayout r = ast::record_layout(bases, places, it->union_, it->pod, key, root,
-                                          it->explicit_alignment);
+  ast::RecordLayout r;
+  if (const auto& v = it->vbase_layout) {
+    std::vector<ast::Placed> virtuals;
+    for (EntityId b : v->virtual_bases) virtuals.push_back(placed(in.intern_type(ast::TClass{b})));
+    std::vector<std::int32_t> direct;
+    for (std::uint32_t i = 0; i < it->bases.size(); ++i)
+      direct.push_back(std::ranges::contains(v->nonvirtual, i)
+                           ? -1 : std::int32_t(std::ranges::find(v->virtual_bases, it->bases[i]) - v->virtual_bases.begin()));
+    r = ast::virtual_base_record_layout(bases, v->nonvirtual, virtuals, direct, places, key, v->vptr ? target_ : nullptr,
+                                        it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_));
+  } else if (it->dynamic_primary != 0) {
+    // Itanium §2.4: the primary base first, at offset zero, then the others in declaration order.
+    std::vector<std::uint32_t> order;
+    order.reserve(it->bases.size());
+    order.push_back(it->dynamic_primary);
+    for (std::uint32_t i = 0; i < it->bases.size(); ++i)
+      if (i != it->dynamic_primary) order.push_back(i);
+    const std::vector<std::int32_t> direct(it->bases.size(), -1);
+    r = ast::virtual_base_record_layout(bases, order, {}, direct, places, key, nullptr, it->explicit_alignment,
+                                        ast::max_record_bytes(*target_, compatibility_));
+  } else {
+    r = ast::record_layout(bases, places, it->union_, it->pod, key, root,
+                           it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_));
+  }
+  if (r.overflow) {
+    overflowed_ = true;
+    overflowed_classes_.insert(key);
+    class_layouts_[key] = std::nullopt;
+    return std::nullopt;
+  }
   ClassLayout out{r.size, std::uint32_t(r.align), {}, {}, r.placed};
   for (std::size_t i = 0; i < r.offsets.size(); ++i)
     out.fields.push_back({r.offsets[i], in.canonical(it->fields[i]), r.bit_fields[i]});
@@ -1084,9 +1286,16 @@ ast::Placed QueryLayout::placed(QualType t) const {
   if (in.types.is<ast::TArray>(c)) {
     auto a = in.types.get<ast::TArray>(c);
     std::uint64_t n = a.bound == ConstId::none ? 0 : in.values.get<ast::VInt>(a.bound).bits.lo;
-    return ast::array_placed(placed(a.elem), n);
+    ast::Placed p = ast::array_placed(placed(a.elem), n, ast::max_array_bytes(*target_, compatibility_));
+    if (p.overflow) overflowed_ = true;
+    return p;
   }
   if (auto r = class_layout(c)) return r->placed;
+  if (in.types.is<ast::TClass>(c) && overflowed_) {
+    ast::Placed p;
+    p.overflow = true;
+    return p;
+  }
   ir::TypeLayout m = type(c);
   return ast::scalar_placed(m.size, m.align);
 }
@@ -1108,12 +1317,15 @@ ir::SubObject QueryLayout::step(QualType q, ir::PathStep s) const {
   return {};
 }
 
-ConstLayout LayoutConstant::run(engine::SyncCtx&, ConstId c) {
+ConstLayout LayoutConstant::run(engine::SyncCtx&, Key key) {
   ast::Interners& in = *universe().in;
+  const ConstId c = key.value;
   if (auto a = universe().consts->address(c)) {
     if (in.values.is<ast::VEntity>(a->object)) {
       const EntityId entity = in.values.get<ast::VEntity>(a->object).entity;
-      if (const auto* world = universe().linux_world) {
+      // Descriptor records are created in the target's semantic world. The same interned
+      // address can be used on both targets before both worlds contain the corresponding record.
+      if (const auto* world = universe().world_for(source_target(key.target))) {
         if (const auto* record = world->entities.find(entity); record && record->constant_object != ConstId::none)
           return {a->offset, 0, entity, record->constant_object};
       }
@@ -1126,7 +1338,10 @@ ConstLayout LayoutConstant::run(engine::SyncCtx&, ConstId c) {
     const ast::Bits128 v = in.values.get<ast::VInt>(c).bits;
     return {std::int64_t(v.lo), std::int64_t(v.hi), {}, {}};
   }
-  if (in.values.is<ast::VFloat>(c)) return {std::int64_t(in.values.get<ast::VFloat>(c).bits.lo), 0, {}, {}};
+  if (in.values.is<ast::VFloat>(c)) {  // an x87 value's sign and exponent are its high bits
+    const ast::Bits128 v = in.values.get<ast::VFloat>(c).bits;
+    return {std::int64_t(v.lo), std::int64_t(v.hi), {}, {}};
+  }
   return {};  // a null pointer, or not a constant `lower` reads: `lower` reports what it cannot use
 }
 
@@ -1142,6 +1357,7 @@ std::string entity_name(EntityId e) {
   std::string out;
   const sema::World* w = universe().world;
   if (universe().linux_world && (!w || !w->entities.find(e))) w = universe().linux_world;
+  if (universe().aarch64_linux_world && (!w || !w->entities.find(e))) w = universe().aarch64_linux_world;
   const auto name = [&](this const auto& self, EntityId x, int depth) -> void {
     const sema::EntityRec* r = w ? w->entities.find(x) : nullptr;
     if (!r) {
@@ -1272,8 +1488,11 @@ engine::query_task<FunctionSource> FunctionSourceQ::run(engine::Ctx& cx, FnKey k
     out.declared = true;
     out.specialization = entity.template_type.has_value();
     out.scope = entity.scope;
+    out.structor = entity.special == Special::constructor || entity.special == Special::destructor ||
+                   entity.special == Special::deleting_destructor || entity.special == Special::base_object_destructor;
   }
-  if (out.def.unwind == UnwindEligibility::hosted_cleanup) out.cleanup_resume = tu.cleanup_resume;
+  if (out.def.unwind == UnwindEligibility::hosted_cleanup || out.def.unwind_cleanups)
+    out.cleanup_resume = tu.cleanup_resume;
   co_return out;
 }
 
@@ -1292,6 +1511,14 @@ class UnitFacts : public irgen::TypeFacts {
     bases_of = [&shapes, &index](EntityId c) {
       if (const ClassShape* s = class_shape(shapes, index, c)) return s->bases;
       return std::vector<EntityId>{};
+    };
+    virtual_base_index = [&shapes, &index](EntityId c, EntityId base) -> std::optional<std::uint32_t> {
+      const ClassShape* s = class_shape(shapes, index, c);
+      if (!s || !s->vbase_layout) return std::nullopt;
+      const auto direct = std::ranges::find(s->bases, base);
+      if (direct == s->bases.end() || std::ranges::contains(s->vbase_layout->nonvirtual, std::uint32_t(direct - s->bases.begin())))
+        return std::nullopt;
+      return s->vbase_layout->vbase_index(base);
     };
     bit_field_width = [&shapes, &index](EntityId c, std::uint32_t field) -> std::uint8_t {
       const ClassShape* s = class_shape(shapes, index, c);
@@ -1334,15 +1561,21 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   input.this_type = d.this_type;
   input.destructor_table = d.destructor_table;
   input.constructor_table = d.constructor_table;
+  input.secondary_vptrs = d.secondary_vptrs;
+  input.adjusted_target = d.adjusted_target;
+  input.this_adjustment = d.this_adjustment;
   const auto& seqs = universe().in->seqs;
   const auto locals = d.body.locals;
-  for (std::uint32_t index = 0, count = seqs.size(locals); index < count; ++index) {
+  bool needs_nonthrowing = facts.classify(facts.return_type(d.decl.type)) == irgen::TypeClass::record;
+  for (std::uint32_t index = 0, count = seqs.size(locals); !needs_nonthrowing && index < count; ++index) {
     QualType type = seqs.at(locals, index).type;
     while (facts.classify(type) == irgen::TypeClass::array) type = facts.element(type);
-    if (facts.classify(type) != irgen::TypeClass::record) continue;
-    input.nonthrowing_functions = co_await cx.fetch<UnitNonthrowingFunctions>(k.tu);
-    break;
+    needs_nonthrowing = facts.classify(type) == irgen::TypeClass::record;
   }
+  input.unwind_cleanups = input.exceptions_enabled && d.unwind_cleanups && src.cleanup_resume != EntityId::none;
+  input.unwind_structor = src.structor;
+  if (needs_nonthrowing || input.unwind_cleanups)
+    input.nonthrowing_functions = co_await cx.fetch<UnitNonthrowingFunctions>(k.tu);
   input.guards = d.guards;
   input.guard_acquire = d.guard_acquire;
   input.guard_release = d.guard_release;
@@ -1352,9 +1585,12 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     input.hosted_catch = true;
     input.catch_int_binding = d.hosted_catch->int_binding;
   }
-  const bool linux = facts.target().triple == ast::x86_64_linux.triple;
+  // The Linux targets refuse a call whose exception would need a cleanup the landing pads cannot
+  // express (#1929, #1991).
+  const bool target_is_linux = facts.target().triple == ast::x86_64_linux.triple ||
+                               facts.target().triple == ast::aarch64_linux.triple;
   if (input.exceptions_enabled) {
-    if (linux) input.unwind_cleanup_checks = irgen::UnwindCleanupChecks::all_calls;
+    if (target_is_linux) input.unwind_cleanup_checks = irgen::UnwindCleanupChecks::all_calls;
     else if (facts.target().triple == ast::aarch64_darwin.triple)
       input.unwind_cleanup_checks = irgen::UnwindCleanupChecks::aggregate_defaults;
   }
@@ -1367,12 +1603,10 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     input.cleanup_call = d.cleanup_call;
     input.constructor_cleanup = d.constructor_cleanup;
   }
-  input.native_array_delete = linux;
-  input.native_array_new = linux && (d.unwind == UnwindEligibility::cleanup_free ||
-                                     d.unwind == UnwindEligibility::cleanup_free_with_throw);
   auto f = irgen::function_ir(*universe().in, input, facts);
   if (!f) {
-    auto error = co_await located_error(cx, k.tu, ast::Loc{d.item, d.body_offset}, std::move(f.error()));
+    auto error = co_await located_error(cx, k.tu, ast::Loc{d.item, f.error().at.value_or(d.body_offset)},
+                                        std::move(f.error().message));
     co_return Generated{std::nullopt, std::move(error)};
   }
   co_return Generated{std::move(*f), std::nullopt};
@@ -1452,7 +1686,7 @@ std::string Optimized::show(const Machine& m) {
 engine::query_task<FunctionIrValue> FunctionIr::run(engine::Ctx& cx, FnKey k) {
   const Generated& g = co_await cx.fetch<FunctionGen>(k);
   if (!g.ir) co_return FunctionIrValue{std::nullopt, g.error};
-  co_return FunctionIrValue{g.ir->body, std::nullopt};
+  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates};
 }
 
 engine::query_task<ir::FunctionDebug> FunctionDebug::run(engine::Ctx& cx, FnKey k) {
@@ -1488,16 +1722,18 @@ std::string_view linux_signature_error(const ast::Interners& in, const QueryLayo
   const bool allow_aggregates = !f.variadic;
   auto error_for = [&](QualType value, bool result) -> std::string_view {
     auto builtin = ast::builtin_of(in, value);
-    if (builtin == ast::Builtin::long_double) return "x87 long double parameters and results are unsupported";
-    if (builtin == ast::Builtin::float_ || builtin == ast::Builtin::double_) return {};
+    // An x87 long double passes in memory and returns in ST0 (AMD64 psABI §3.2.3, X87 class).
+    if (builtin == ast::Builtin::float_ || builtin == ast::Builtin::double_ || builtin == ast::Builtin::long_double)
+      return {};
     auto l = layout.type(value);
+    if (l.unusable_class_alignment) return "a class whose requested alignment has no usable object layout";
     if (l.copy_abi_unknown)
       return result ? "defaulted copy ABI classification is unavailable for the result"
                     : "defaulted copy ABI classification is unavailable for a parameter";
     if (f.variadic && l.kind == ir::TypeKind::integer && l.size == 16)  // #1172
       return "128-bit integers in variadic functions are unsupported";
     if ((result && l.kind == ir::TypeKind::void_) || linux_integer_scalar(l) ||
-        (allow_aggregates && (l.sysv_integer_eightbytes || (l.sysv_stack_record && (result || l.size <= 16))))) return {};
+        (allow_aggregates && (l.sysv_eightbytes || l.sysv_stack_record))) return {};
     if (fixed_direct && l.sysv_empty_record) return {};
     // A class not trivial for calls passes by address and returns through the hidden result
     // pointer; so does any result of more than two eightbytes (MEMORY) (#641).
@@ -1521,7 +1757,7 @@ std::string_view linux_signature_error(const ast::Interners& in, const QueryLayo
 
 std::string_view linux_ellipsis_error(const ast::Interners& in, const QueryLayout& layout,
                                       const ir::Function& body, ir::NodeId call) {
-  const bool indirect = body.node(call).op == ir::Op::call_ind;
+  const bool indirect = body.node(call).op == ir::Op::call_ind || body.node(call).op == ir::Op::invoke_ind;
   auto imms = body.imms_of(call);
   auto ellipsis = imms[indirect ? 0 : 1], byval = imms[indirect ? 1 : 2];
   // The tail values have already undergone the default argument promotions ([expr.call]).
@@ -1543,12 +1779,25 @@ std::string_view linux_ellipsis_error(const ast::Interners& in, const QueryLayou
 
 engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   const FunctionIrValue& f = co_await cx.fetch<FunctionIr>(k);
-  const ast::Target& target = unit_target(cx, k.tu);
-  const bool linux = object_target(target) == obj::target::x86_64_linux;
-  if (!f.body && !linux) co_return Lowered{std::nullopt, {}, f.error};
+  const auto* source_config = unit_config(cx, k.tu);
+  const ast::Target& target = source_config ? *source_config->target : *universe().target;
+  const bool target_is_linux = object_target(target) == obj::target::x86_64_linux;
+  if (!f.body && !target_is_linux) co_return Lowered{std::nullopt, {}, f.error};
   auto [shapes, shape_index] = co_await cx.par_fetch(engine::q<UnitShapes>{k.tu}, engine::q<UnitShapeIndex>{k.tu});
-  QueryLayout layout(cx, shapes, shape_index, target);
+  QueryLayout layout(cx, shapes, shape_index, target,
+                     source_config ? source_config->compatibility : ast::Compatibility::spec);
   ir::LowerConfig config;
+  config.atomic8 = target.gnu_atomic_width(1);
+  config.atomic16 = target.gnu_atomic_width(2);
+  config.atomic32 = target.gnu_atomic_width(4);
+  config.atomic64 = target.gnu_atomic_width(8);
+  const bool aapcs64_linux = object_target(target) == obj::target::aarch64_linux;
+  config.passes_empty_argument =
+      aapcs64_linux || (!target_is_linux && source_config && source_config->compatibility == ast::Compatibility::gcc);
+  config.aapcs64_even_registers = aapcs64_linux;
+  config.eight_byte_stack_slots = aapcs64_linux;
+  config.aapcs64_va_list = aapcs64_linux;
+  config.binary128 = aapcs64_linux;
   if (f.body) {
     const auto checked = std::ranges::find_if(f.body->nodes, [](ir::Op op) {
       return op == ir::Op::sadd_overflow || op == ir::Op::smul_overflow;
@@ -1561,7 +1810,7 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
         config.unreachable_body = ir::NodeId(std::uint32_t(checked - f.body->nodes.begin()));
     }
   }
-  if (linux) {
+  if (target_is_linux) {
     const ast::Interners& in = *universe().in;
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     const FunctionDef& def = src.def;
@@ -1573,7 +1822,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     bool ordinary = !def.this_type && src.declared && !src.specialization && !layout.is_class(src.scope);
     QualType type = def.body.deduced ? def.body.deduced_type : def.decl.type;
     if (auto error = linux_signature_error(in, layout, type, LinuxSignatureUse::definition, ordinary); !error.empty()) {
-      auto message = std::format("x86-64 System V ABI: {}", error);
+      auto message = layout.overflowed() ? std::string("object size exceeds target limit")
+                                         : std::format("x86-64 System V ABI: {}", error);
       auto located = co_await located_error(cx, k.tu, ast::Loc{def.item, def.body_offset}, std::move(message));
       co_return Lowered{std::nullopt, {}, std::move(located)};
     }
@@ -1602,7 +1852,7 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
             }
           }
         }
-      } else if (op == ir::Op::call_ind) {
+      } else if (op == ir::Op::call_ind || op == ir::Op::invoke_ind) {
         QualType ptr = body.value(body.operands_of(n)[1]).type.type;
         callee = ast::pointee_of(in, ptr);
       } else continue;
@@ -1616,11 +1866,14 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
         if (definition != tu.functions.end() && definition->body.deduced)
           error = linux_signature_error(in, layout, definition->body.deduced_type, use, ordinary_callee);
       }
-      if (error.empty() && op != ir::Op::invoke) error = linux_ellipsis_error(in, layout, body, n);
+      // A hosted handler's invoke has no ellipsis arguments.
+      if (error.empty() && (op != ir::Op::invoke || def.unwind_cleanups)) error = linux_ellipsis_error(in, layout, body, n);
       if (error.empty()) continue;
       const ir::FunctionDebug& debug = co_await cx.fetch<FunctionDebug>(k);
       auto at = i < debug.loc.size() ? debug.loc[i] : ast::Loc{def.item, def.body_offset};
-      auto located = co_await located_error(cx, k.tu, at, std::format("x86-64 System V ABI: call: {}", error));
+      auto message = layout.overflowed() ? std::string("object size exceeds target limit")
+                                         : std::format("x86-64 System V ABI: call: {}", error);
+      auto located = co_await located_error(cx, k.tu, at, std::move(message));
       co_return Lowered{std::nullopt, {}, std::move(located)};
     }
     config.sysv_amd64 = true;
@@ -1628,14 +1881,42 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       config.throw_runtime = &*tu.throw_runtime;
     if (def.unwind == UnwindEligibility::hosted_catch) config.catch_all = tu.catch_runtime;
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = tu.cleanup_resume;
+    // irgen emits these only for local cleanups when the function's input allowed them.
+    if (def.unwind_cleanups && std::ranges::any_of(body.nodes, [](const ir::Node& node) {
+          return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume;
+        })) {
+      config.unwind_cleanups = true;
+      config.cleanup_resume = tu.cleanup_resume;
+    }
     // Extend outgoing narrow results for interoperability. Lowering truncates incoming results
     // to the declared width, as the System V AMD64 psABI §3.2.3 leaves excess bits unspecified.
     config.min_result_bits = 32;
+  } else if (aapcs64_linux && !config.unreachable_body) {
+    // The same certified throws, handlers and cleanups as x86-64 Linux, with AAPCS64's calls (#1991).
+    const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
+    const FunctionDef& def = src.def;
+    const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
+    if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
+      config.throw_runtime = &*tu.throw_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
+    if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, [](const ir::Node& node) {
+          return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume;
+        })) {
+      config.unwind_cleanups = true;
+      config.cleanup_resume = tu.cleanup_resume;
+    }
   } else if (!config.unreachable_body && std::ranges::contains(f.body->nodes, ir::Op::invoke, &ir::Node::op)) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
   }
   auto l2 = ir::lower(*f.body, k.fn, layout, config);
+  if (layout.overflowed()) {
+    const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
+    auto error = co_await located_error(cx, k.tu, ast::Loc{src.def.item, src.def.body_offset},
+                                        "object size exceeds target limit");
+    co_return Lowered{std::nullopt, {}, std::move(error)};
+  }
   if (!l2) {
     // Only an error needs positions.
     const ir::FunctionDebug& debug = co_await cx.fetch<FunctionDebug>(k);
@@ -1694,10 +1975,10 @@ struct TuSymbolAddresses {
   using Value = SymbolAddresses;
   static engine::query_task<Value> run(engine::Ctx& cx, TuId tu) {
     auto [u, index] = co_await cx.par_fetch(engine::q<TuUnit>{tu}, engine::q<UnitIndexQ>{tu});
-    const bool linux = object_target(unit_target(cx, tu)) == obj::target::x86_64_linux;
+    const bool target_is_linux = object_target(unit_target(cx, tu)) == obj::target::x86_64_linux;
     Value out;
     auto add = [&](EntityId id) {
-      if (linux) {
+      if (target_is_linux) {
         auto e = indexed(index.entities, id);
         if (!e || !u.entities[*e].has_local_binding()) return;
       }
@@ -1705,7 +1986,7 @@ struct TuSymbolAddresses {
     };
     for (const FunctionDef& f : u.functions) add(f.entity);
     for (const Variable& v : u.variables) add(v.entity);
-    if (linux) {
+    if (target_is_linux) {
       for (const Entity& e : u.entities)
         if (!e.has_local_binding() && (e.linkage == ast::Linkage::external || e.linkage == ast::Linkage::module))
           out.got.push_back(e.id);
@@ -2022,7 +2303,8 @@ engine::query_task<Machine> Optimized::run(engine::Ctx& cx, OptKey k) {
     co_return Machine{std::nullopt, {}, std::move(*m), outcome, candidates, 0, 0, fusion_outcome};
   }
   const auto outcome = k.mode == OptimizationMode::none ? RewriteOutcome::none : RewriteOutcome::unsupported_target;
-  auto m = aarch64::compile_function(u.body.f, u.local);
+  const auto& convention = k.target == obj::target::aarch64_linux ? aarch64::aapcs64_linux : aarch64::apple_arm64;
+  auto m = aarch64::compile_function(u.body.f, u.local, convention);
   if (!m) co_return Machine{std::nullopt, m.error(), {}, outcome};
   co_return Machine{std::move(*m), {}, {}, outcome};
 }
@@ -2059,10 +2341,10 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
     else if (v.bits != 0) return std::unexpected("a pointer initialized with an integer other than zero");
     return {};
   }
-  if (l.kind == ir::TypeKind::floating) {  // its encoding
+  if (l.kind == ir::TypeKind::floating) {  // its encoding; an x87 value's sign and exponent follow its significand
     if (!in.values.is<ast::VFloat>(init)) return std::unexpected("a floating variable's initializer is not floating");
-    std::uint64_t v = in.values.get<ast::VFloat>(init).bits.lo;
-    for (std::uint64_t i = 0; i < l.size; ++i) out.bytes[offset + i] = std::uint8_t(v >> (8 * i));
+    const ast::Bits128 v = in.values.get<ast::VFloat>(init).bits;
+    for (std::uint64_t i = 0; i < l.size; ++i) out.bytes[offset + i] = std::uint8_t((i < 8 ? v.lo : v.hi) >> (8 * (i % 8)));
     return {};
   }
   if (l.kind == ir::TypeKind::integer || l.kind == ir::TypeKind::boolean) {
@@ -2073,15 +2355,23 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
     return {};
   }
   if ((l.kind == ir::TypeKind::array || l.kind == ir::TypeKind::record) && in.values.is<ast::VAggregate>(init)) {
-    // [dcl.init.aggr]: each element at its offset.
-    auto elems = in.seqs.elements(in.values.get<ast::VAggregate>(init).elems);
+    // [dcl.init.aggr]: each element at its offset. A class's elements are its direct bases in
+    // declaration order, then its members (/2).
+    const auto all = in.seqs.elements(in.values.get<ast::VAggregate>(init).elems);
+    std::span<const ConstId> elems = all;
+    std::vector<ir::SubObject> bases;
+    if (l.kind == ir::TypeKind::record) bases = layout.direct_bases(type);
+    if (elems.size() < bases.size()) return std::unexpected("a class value without its base subobjects");
+    for (std::uint32_t i = 0; i < bases.size(); ++i)
+      if (auto r = place_value(in, layout, bases[i].type, elems[i], offset + bases[i].offset, out); !r) return r;
+    elems = elems.subspan(bases.size());
     ir::Step step = l.kind == ir::TypeKind::array ? ir::Step::elem : ir::Step::field;
     for (std::uint32_t i = 0; i < elems.size(); ++i) {
       ir::SubObject s = layout.step(type, {step, i});
       if (s.bit_field) {
         if (!in.values.is<ast::VInt>(elems[i])) return std::unexpected("a bit-field initializer is not an integer");
         const auto bits = s.bit_field;
-        auto value = std::uint32_t(in.values.get<ast::VInt>(elems[i]).bits.lo) << bits.shift;
+        auto value = in.values.get<ast::VInt>(elems[i]).bits.lo << bits.shift;
         for (std::uint32_t byte = 0; byte < bits.bytes(); ++byte) {
           auto mask = std::uint8_t(bits.mask() >> (8 * byte));
           auto& dst = out.bytes[offset + s.offset + byte];
@@ -2098,8 +2388,13 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
 
 std::expected<Bytes, std::string> initial_bytes(const ast::Interners& in, const QueryLayout& layout, QualType type,
                                                 ConstId init) {
+  layout.clear_overflow();
   ir::TypeLayout l = layout.type(type);
+  if (layout.overflowed()) return std::unexpected("an object whose size exceeds the target limit");
+  if (l.unusable_class_alignment) return std::unexpected("an object whose class alignment has no usable layout");
   if (l.contains_member_pointer) return std::unexpected("static storage containing pointers to members");
+  constexpr std::uint64_t max_static_object_bytes = std::uint64_t{1} << 28;
+  if (l.size > max_static_object_bytes) return std::unexpected("a static object larger than 256 MiB");
   Bytes out;
   out.bytes.assign(l.size, 0);
   if (init == ConstId::none) return out;
@@ -2145,6 +2440,7 @@ constexpr auto rtti_pointer_size = 8;
 constexpr auto rtti_address_point = 2 * rtti_pointer_size;
 constexpr std::string_view class_type_info = "_ZTVN10__cxxabiv117__class_type_infoE";
 constexpr std::string_view si_class_type_info = "_ZTVN10__cxxabiv120__si_class_type_infoE";
+constexpr std::string_view vmi_class_type_info = "_ZTVN10__cxxabiv121__vmi_class_type_infoE";
 
 void emit_rtti_pointer(obj::object& o, std::uint32_t index, std::uint32_t symbol, std::int64_t addend = 0) {
   auto& section = o.sections[index];
@@ -2155,7 +2451,7 @@ void emit_rtti_pointer(obj::object& o, std::uint32_t index, std::uint32_t symbol
 // The name keeps its own vague linkage even when the table and descriptor have a unique
 // owner (Itanium C++ ABI §5.2.4).
 std::uint32_t emit_type_info_name(obj::object& o, std::uint32_t names, const std::string& encoding, obj::binding bind) {
-  const bool elf = o.arch == obj::target::x86_64_linux;
+  const bool elf = obj::is_elf(o.arch);
   const std::string name = (elf ? "_ZTS" : "__ZTS") + encoding;
   const auto symbol = o.add_symbol({.name = name, .bind = bind, .section = names, .offset = o.sections[names].size(),
                                     .weak = true, .object_size = encoding.size() + 1});
@@ -2167,7 +2463,7 @@ std::uint32_t emit_type_info_name(obj::object& o, std::uint32_t names, const std
 
 void emit_keyless_type_info(obj::object& o, std::uint32_t pointers, std::uint32_t names,
                            std::uint32_t symbol, const std::string& encoding) {
-  const bool elf = o.arch == obj::target::x86_64_linux;
+  const bool elf = obj::is_elf(o.arch);
   const auto bind = elf ? obj::binding::global : obj::binding::hidden;
   auto& descriptor = o.symbols[symbol];
   descriptor.bind = bind;
@@ -2194,7 +2490,7 @@ void emit_keyless_type_info(obj::object& o, std::uint32_t pointers, std::uint32_
 void emit_virtual_table(obj::object& o, const VirtualTable& table, std::uint32_t table_symbol,
                         std::span<const std::uint32_t> slots, std::optional<std::uint32_t> emitted_base = std::nullopt) {
   using S = obj::standard_section;
-  const bool elf = o.arch == obj::target::x86_64_linux;
+  const bool elf = obj::is_elf(o.arch);
   const std::string prefix = elf ? "" : "_";
   // ELF gives each object its own section; Mach-O keeps one section of each kind, which the
   // linker splits at symbols (MH_SUBSECTIONS_VIA_SYMBOLS, set for the weak definitions).
@@ -2253,6 +2549,10 @@ struct DynamicTableOut {
   bool weak = false;
   bool emit_type_info = true;
   bool rtti_only = false;
+  std::vector<std::pair<std::int64_t, std::uint32_t>> secondaries{};  // `DynamicTable::secondaries`
+  bool vmi = false;
+  std::uint32_t vmi_flags = 0;
+  std::vector<std::pair<std::string, std::int64_t>> vmi_bases{};  // by type encoding
 };
 
 // Itanium C++ ABI §2.5.2, §2.9.5 and §5.2.3–4 for the general dynamic classes (#309): the table
@@ -2267,7 +2567,7 @@ void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::
 void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint32_t table_symbol,
                         std::span<const std::uint32_t> slots, std::map<std::string, std::uint32_t>& descriptors) {
   using S = obj::standard_section;
-  const bool elf = o.arch == obj::target::x86_64_linux;
+  const bool elf = obj::is_elf(o.arch);
   const std::string prefix = elf ? "" : "_";
   auto section = [&](S kind) {
     const obj::section standard = obj::section::standard(kind);
@@ -2290,7 +2590,7 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     descriptors.emplace(table.type_encoding, table_symbol);
     return;
   }
-  const std::uint64_t table_size = rtti_address_point + rtti_pointer_size * slots.size();
+  const std::uint64_t table_size = rtti_address_point * (1 + table.secondaries.size()) + rtti_pointer_size * slots.size();
   const auto pointers = section(S::data_const);
   o.sections[pointers].align(3);
   auto& symbol = o.symbols[table_symbol];
@@ -2301,10 +2601,18 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
   if (elf && table.weak) o.comdat_groups.push_back({std::string(symbol.name_view()), {pointers}});
   std::optional<std::uint32_t> typeinfo;
   if (table.emit_type_info) typeinfo = named(prefix + "_ZTI" + table.type_encoding);
-  o.sections[pointers].emit64(0);  // offset-to-top
-  if (typeinfo) emit_rtti_pointer(o, pointers, *typeinfo);
-  else o.sections[pointers].emit64(0);
-  for (std::uint32_t slot : slots) emit_rtti_pointer(o, pointers, slot);
+  // The primary table, then the secondary ones (§2.5.2), each with its offset-to-top and RTTI.
+  std::size_t secondary_slots = 0;
+  for (const auto& [offset, count] : table.secondaries) secondary_slots += count;
+  std::size_t next = 0;
+  const auto emit_table = [&](std::int64_t offset_to_top, std::size_t count) {
+    o.sections[pointers].emit64(std::uint64_t(offset_to_top));
+    if (typeinfo) emit_rtti_pointer(o, pointers, *typeinfo);
+    else o.sections[pointers].emit64(0);
+    for (std::size_t i = 0; i < count; ++i) emit_rtti_pointer(o, pointers, slots[next++]);
+  };
+  emit_table(0, slots.size() - secondary_slots);
+  for (const auto& [offset, count] : table.secondaries) emit_table(offset, count);
   if (!typeinfo) return;
   // A descriptor this object already defines (a peer profile's keyless base) is reused.
   if (!o.symbols[*typeinfo].defined()) emit_dynamic_descriptor(o, table, *typeinfo, pointers, descriptors);
@@ -2314,7 +2622,7 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
 void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::uint32_t typeinfo_symbol,
                              std::uint32_t shared_pointers, std::map<std::string, std::uint32_t>& descriptors) {
   using S = obj::standard_section;
-  const bool elf = o.arch == obj::target::x86_64_linux;
+  const bool elf = obj::is_elf(o.arch);
   const std::string prefix = elf ? "" : "_";
   const std::optional<std::uint32_t> typeinfo = typeinfo_symbol;
   auto section = [&](S kind) {
@@ -2338,15 +2646,27 @@ void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::
   descriptor.section = descriptor_section;
   descriptor.offset = o.sections[descriptor_section].size();
   descriptor.weak = table.weak;
-  descriptor.object_size = table.base_encoding ? 3 * rtti_pointer_size : 2 * rtti_pointer_size;
+  descriptor.object_size = table.vmi ? 3 * rtti_pointer_size + 2 * rtti_pointer_size * table.vmi_bases.size()
+                         : table.base_encoding ? 3 * rtti_pointer_size : 2 * rtti_pointer_size;
   if (elf && table.weak) o.comdat_groups.push_back({prefix + "_ZTI" + table.type_encoding, {descriptor_section}});
   const auto name_object = emit_type_info_name(o, section(S::rodata), table.type_encoding, bind);
-  const auto runtime_type = table.base_encoding ? si_class_type_info : class_type_info;
+  const auto runtime_type = table.vmi ? vmi_class_type_info : table.base_encoding ? si_class_type_info : class_type_info;
   emit_rtti_pointer(o, descriptor_section, o.reference(prefix + std::string(runtime_type)), rtti_address_point);
   emit_rtti_pointer(o, descriptor_section, name_object, !elf && table.weak ? std::numeric_limits<std::int64_t>::min() : 0);
-  if (const auto& base = table.base_encoding) {
-    const auto found = descriptors.find(*base);
-    emit_rtti_pointer(o, descriptor_section, found != descriptors.end() ? found->second : named(prefix + "_ZTI" + *base));
+  const auto base_descriptor = [&](const std::string& base) {
+    const auto found = descriptors.find(base);
+    emit_rtti_pointer(o, descriptor_section, found != descriptors.end() ? found->second : named(prefix + "_ZTI" + base));
+  };
+  if (table.vmi) {
+    // Itanium §2.9.5: `__flags` and `__base_count`, then each base's descriptor and offset_flags.
+    o.sections[descriptor_section].emit32(table.vmi_flags);
+    o.sections[descriptor_section].emit32(std::uint32_t(table.vmi_bases.size()));
+    for (const auto& [base, offset_flags] : table.vmi_bases) {
+      base_descriptor(base);
+      o.sections[descriptor_section].emit64(std::uint64_t(offset_flags));
+    }
+  } else if (const auto& base = table.base_encoding) {
+    base_descriptor(*base);
   }
 }
 
@@ -2366,6 +2686,10 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
   // another type are two entities with one C symbol (#1095). It names this object's strong
   // definition of the name if there is one, else its weak one, else one undefined symbol.
   std::map<EntityId, bool> definitions;  // entity → weak
+  std::vector<EntityId> defined;
+  for (const auto& f : functions) defined.push_back(f.entity);
+  for (const auto& d : data) defined.push_back(d.entity);
+  if (auto error = aarch64::repeated_definition(std::move(defined))) return std::unexpected(std::move(*error));
   for (const auto& f : functions) definitions.emplace(f.entity, f.weak);
   for (const auto& d : data) definitions.emplace(d.entity, d.weak);
   for (const auto& t : keyless_type_info) definitions.emplace(t.entity, false);
@@ -2457,7 +2781,8 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
       if (f.cleanup_free_unwind || f.code->unwind_sites) {
         std::optional<std::uint32_t> lsda_anchor;
         if (f.code->unwind_sites) {
-          if (f.weak) return std::unexpected(aarch64::CodegenError{f.entity, "hosted unwind frames require strong definitions"});
+          // A weak definition's copy keeps its own frame and table: both relocate against local
+          // anchors in this object's single text section, whichever copy the linker binds.
           auto lsda = x86_64::exception_lsda(*f.code, f.catch_int);
           if (!lsda) return std::unexpected(aarch64::CodegenError{f.entity, lsda.error()});
           auto& tables = o.sections[*exception_tables];
@@ -2566,13 +2891,20 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   const ast::Target& target = config ? *config->target : *universe().target;
   const bool emit_table_type_info = !config || config->rtti_enabled;
   const auto compatibility = config ? config->compatibility : ast::Compatibility::spec;
-  const bool linux = object_target(target) == obj::target::x86_64_linux;
+  const obj::target arch = object_target(target);
+  // x86-64 System V code and objects, and the ELF conventions both Linux targets share.
+  const bool target_is_linux = arch == obj::target::x86_64_linux;
+  const bool elf = obj::is_elf(arch);
   TuValue out;
   std::vector<BackError>& errors = out.errors;
   if (tu.front_failed) {
     // Its diagnostics are the front end's (`TuFront`); this only keeps an object out of a link.
     errors.push_back({std::nullopt, "the translation unit has errors"});
     co_return out;
+  }
+  if (tu.duplicate_c_definition) {
+    errors.push_back({tu.duplicate_c_definition, "repeated definition of a C-linkage function"});
+    co_return co_await locate_errors(cx, id, std::move(out));
   }
   if (tu.unsupported_typed_dynamic_cast) {
     errors.push_back({tu.unsupported_typed_dynamic_cast,
@@ -2583,8 +2915,14 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     errors.push_back({tu.virtual_declaration, "native output for a translation unit with virtual member functions is not supported yet"});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
-  if (linux && tu.namespace_destruction) {
-    errors.push_back({tu.namespace_destruction, "namespace-scope destruction is not supported on x86-64 Linux"});
+  if (tu.virtual_base_emission) {
+    errors.push_back({tu.virtual_base_emission,
+                      "native output for the constructors, destructors and virtual functions of a class with virtual bases is not supported yet"});
+    co_return co_await locate_errors(cx, id, std::move(out));
+  }
+  if (elf && tu.namespace_destruction) {
+    errors.push_back({tu.namespace_destruction, std::format("namespace-scope destruction is not supported on {}",
+                                                            target_is_linux ? "x86-64 Linux" : "AArch64 Linux")});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
   for (const FunctionDef& f : tu.functions)
@@ -2632,20 +2970,107 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       }
     }
   }
+  // A private lambda's Clang number is allocated in native reference order. The
+  // bodies of unreferenced closure members must not participate in that walk.
+  std::map<std::uint32_t, const Entity*> by_id;
+  for (const Entity& e : tu.entities) by_id.emplace(ir::raw(e.id), &e);
+  const sema::World* closure_world = universe().world_for(target);
+  std::map<EntityId, std::uint32_t> written_closure_numbers;
+  if (closure_world) {
+    std::map<Fp128, std::uint32_t> signature_counts;
+    for (const EntityId closure : tu.written_constraint_lambdas) {
+      if (written_closure_numbers.contains(closure)) continue;
+      const auto& record = closure_world->entities.rec(closure);
+      written_closure_numbers.emplace(closure, signature_counts[record.lambda_signature]++);
+    }
+  }
+  auto private_closure_owner = [&](EntityId closure) -> std::optional<EntityId> {
+    if (closure == EntityId::none || !closure_world) return std::nullopt;
+    const auto* record = closure_world->entities.find(closure);
+    if (!record || record->kind != sema::EntityKind::class_ || record->unnamed_type_ordinal ||
+        !closure_world->ins.names.spelling(record->name).empty()) return std::nullopt;
+    auto found = by_id.find(ir::raw(record->scope));
+    if (found == by_id.end()) return std::nullopt;
+    const Entity& owner = *found->second;
+    if (!owner.is_function || owner.inline_function || owner.template_type) return std::nullopt;
+    if (owner.scope != EntityId::none) {
+      const auto* scope = closure_world->entities.find(owner.scope);
+      if (scope && scope->kind == sema::EntityKind::class_ &&
+          (scope->templ != EntityId::none || closure_world->ins.names.spelling(scope->name).empty())) return std::nullopt;
+    }
+    return owner.id;
+  };
+  std::map<EntityId, std::uint32_t> private_closure_numbers, next_private_closure_number;
+  std::uint32_t next_constraint_closure_number = 0;
+  // The `$_N` of closures in a class or namespace that no function or variable owns (#1549).
+  std::map<EntityId, std::uint32_t> scope_closure_numbers;
+  auto note_closure = [&](EntityId closure) {
+    if (private_closure_numbers.contains(closure)) return;
+    if (written_closure_numbers.contains(closure)) {
+      private_closure_numbers.emplace(closure, next_constraint_closure_number++);
+    } else if (auto owner = private_closure_owner(closure)) {
+      private_closure_numbers.emplace(closure, next_private_closure_number[*owner]++);
+      if (by_id.at(ir::raw(*owner))->linkage != ast::Linkage::internal) ++next_constraint_closure_number;
+    }
+  };
+  auto note_type = [&](this auto&& visit, ast::QualType type) -> void {
+    const auto t = closure_world->types.rec(type);
+    switch (t.kind) {
+    case sema::TypeKind::class_: note_closure(t.entity); break;
+    case sema::TypeKind::pointer:
+    case sema::TypeKind::reference:
+    case sema::TypeKind::array: visit(t.inner); break;
+    case sema::TypeKind::member_pointer:
+      visit(t.member_owner);
+      visit(t.inner);
+      break;
+    case sema::TypeKind::function:
+      visit(t.inner);
+      for (ast::QualType p : t.params) visit(p);
+      break;
+    default: break;
+    }
+  };
+  auto note_argument = [&](this auto&& visit, const ast::TemplateArg& arg) -> void {
+    if (arg.kind == ast::TemplateArgKind::pack)
+      for (const auto& element : in.seqs.elements(arg.elems)) visit(element);
+    else if (arg.kind == ast::TemplateArgKind::type || arg.kind == ast::TemplateArgKind::value)
+      note_type(arg.type);
+  };
+  auto note_constraint = [&](const ast::WrittenConstraint& constraint) {
+    if (constraint.expression == ast::ConstId::none || written_closure_numbers.empty()) return;
+    std::vector<EntityId> written;
+    collect_constraint_lambdas(in, constraint.expression, written);
+    for (const EntityId closure : written) note_closure(closure);
+  };
+  const bool defer_closures = compatibility != ast::Compatibility::spec && !tu.has_raw_linkage_names &&
+                              tu.asm_hidden_symbols.empty();
   std::vector<FnKey> fns;
   for (const FunctionDef& f : tu.functions) {
-    if (f.emit_if_referenced) deferred.insert(ir::raw(f.entity));
+    auto found = by_id.find(ir::raw(f.entity));
+    if (f.emit_if_referenced || (defer_closures && found != by_id.end() && private_closure_owner(found->second->scope)))
+      deferred.insert(ir::raw(f.entity));
     else if (!deferred.contains(ir::raw(f.entity))) fns.push_back({id, f.entity});
   }
 
   // Follow native references in the lowered bodies, where only the runtime edge of an
   // if consteval remains. Each demanded definition can introduce more demands.
   std::set<std::uint32_t> used;
+  std::set<std::uint32_t> numbered_references;
   std::set<EntityId> unreachable_immediate;
   std::vector<FnKey> pending;
-  auto use_entity = [&](std::uint32_t entity) {
-    if (used.insert(entity).second && deferred.contains(entity))
-      pending.push_back({id, EntityId(entity)});
+  auto use_entity = [&](std::uint32_t entity, bool referenced = true) {
+    if (used.insert(entity).second && deferred.contains(entity)) pending.push_back({id, EntityId(entity)});
+    if (referenced && compatibility == ast::Compatibility::clang && closure_world && numbered_references.insert(entity).second) {
+      auto found = by_id.find(entity);
+      if (found != by_id.end()) {
+        note_closure(found->second->scope);
+        for (const auto& arg : found->second->template_args) note_argument(arg);
+        note_constraint(found->second->template_head_constraint);
+        note_type(found->second->type);
+        note_constraint(found->second->template_trailing_constraint);
+      }
+    }
   };
   auto collect_lowered = [&](std::span<const FnKey> keys, const auto& bodies) {
     for (std::size_t i = 0; i < keys.size(); ++i) {
@@ -2653,7 +3078,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       if (l.error) errors.push_back(*l.error);
       if (!l.body) continue;
       if (l.unreachable_immediate) unreachable_immediate.insert(keys[i].fn);
-      use_entity(ir::raw(keys[i].fn));
+      use_entity(ir::raw(keys[i].fn), false);
       for (const auto& ref : references(l.body->f)) use_entity(ir::raw(ref.entity));
     }
   };
@@ -2666,7 +3091,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   std::vector<aarch64::DataDef> data;
   auto [shapes, shape_index] = co_await cx.par_fetch(engine::q<UnitShapes>{id}, engine::q<UnitShapeIndex>{id});
   // One layout for every variable, which keeps its class layouts between them (#938).
-  QueryLayout layout(cx, shapes, shape_index, target);
+  QueryLayout layout(cx, shapes, shape_index, target, compatibility);
   for (const Variable& v : tu.variables) {
     auto b = initial_bytes(in, layout, v.type, v.init);
     if (!b) {
@@ -2696,7 +3121,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       d.kind = d.relocs.empty() ? aarch64::DataKind::rodata : aarch64::DataKind::data_const;
     // A weak Mach-O definition stays out of zero-fill: Apple's linkers coalesce weak definitions
     // in content sections, as Clang emits them, but older ones not in __bss (#124).
-    else if (zero && (linux || !d.weak)) {
+    else if (zero && (elf || !d.weak)) {
       d.kind = aarch64::DataKind::bss;
       d.size = d.bytes.size();
       d.bytes.clear();
@@ -2759,7 +3184,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     }
   }
   for (const RuntimeUse& r : runtime)
-    symbols.push_back({r.entity, std::format("{}{}", linux ? "" : "_", ir::name_of(r.function)), obj::binding::global});
+    symbols.push_back({r.entity, std::format("{}{}", elf ? "" : "_", ir::name_of(r.function)), obj::binding::global});
   use(layout.objects());
 
   // Emit the constant objects referenced by functions and variables. A descriptor's
@@ -2796,15 +3221,14 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     // The cstring section is reserved for strings with one-byte code units.
     auto kind = layout.size == 1 ? aarch64::DataKind::cstring : aarch64::DataKind::rodata;
     data.push_back({entity, kind, std::move(bytes), 0, layout.align, {}});
-    symbols.push_back({entity, std::format("{}.str.{}", linux ? ".L" : "l_", n++), obj::binding::local});
+    symbols.push_back({entity, std::format("{}.str.{}", elf ? ".L" : "l_", n++), obj::binding::local});
   }
 
   // The declarations that own closure types, by entity (docs/design/closures.md).
-  std::map<std::uint32_t, const Entity*> by_id;
-  for (const Entity& e : tu.entities) by_id.emplace(ir::raw(e.id), &e);
   auto spec_of = [](const Entity& e) {
     return TemplateSpec{e.template_type.value_or(e.type), e.template_args, e.template_params, e.template_same_heads,
-                        e.template_head_constraint, e.template_trailing_constraint};
+                        e.template_head_constraint, e.template_trailing_constraint, e.generic_invoker_head,
+                        e.explicit_object};
   };
   const FunctionNames function_names = [&](EntityId id) -> std::optional<FunctionName> {
     auto found = by_id.find(ir::raw(id));
@@ -2821,27 +3245,34 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     if (!fn.is_function || fn.linkage != ast::Linkage::external || fn.local_parameter_binding)
       return std::nullopt;
     return FunctionName{
-        {fn.name, fn.type, fn.scope, false, fn.template_type ? std::optional(spec_of(fn)) : std::nullopt},
+        {fn.name, fn.type, fn.scope, false, fn.template_type ? std::optional(spec_of(fn)) : std::nullopt,
+         false, false, fn.trailing_constraint, fn.explicit_object},
         fn.lang};
   };
   const ObjectNames object_names = [&](EntityId id) -> std::optional<ObjectName> {
-    auto found = by_id.find(ir::raw(id));
-    if (found == by_id.end()) return std::nullopt;
-    const Entity& object = *found->second;
     const sema::World* w = universe().world_for(target);
-    if (!w || object.local_function != EntityId::none || !object.asm_label.empty()) return std::nullopt;
+    if (!w) return std::nullopt;
     const auto& r = w->entities.rec(id);
-    if (r.kind != sema::EntityKind::variable || r.templ != EntityId::none) return std::nullopt;
+    if (r.kind != sema::EntityKind::variable || r.templ != EntityId::none || r.linkage == ast::Linkage::none)
+      return std::nullopt;
     auto is_namespace = [&](EntityId scope) {
       return scope == EntityId::none || w->entities.rec(scope).kind == sema::EntityKind::namespace_;
     };
     const bool namespace_object = is_namespace(r.scope);
     if (!namespace_object) {
       const auto& owner = w->entities.rec(r.scope);
-      if (owner.kind != sema::EntityKind::class_ || owner.templ != EntityId::none || !is_namespace(owner.scope))
-        return std::nullopt;
+      // A static member of a class or a class template specialization (#1775: `cw<3>::value` in
+      // `cw<3>::add`'s signature is `L_ZNS0_5valueEE`).
+      if (owner.kind != sema::EntityKind::class_ || !is_namespace(owner.scope)) return std::nullopt;
     }
-    return ObjectName{object.name, object.type, r.scope, namespace_object && object.linkage == ast::Linkage::internal};
+    if (auto found = by_id.find(ir::raw(id)); found != by_id.end()) {
+      const Entity& object = *found->second;
+      if (object.local_function != EntityId::none || !object.asm_label.empty()) return std::nullopt;
+      return ObjectName{object.name, object.type, r.scope, namespace_object && object.linkage == ast::Linkage::internal};
+    }
+    // A constant may occur only in a written type and have no emitted object.
+    return ObjectName{std::string(w->ins.names.spelling(r.name)), r.type, r.scope,
+                      namespace_object && r.linkage == ast::Linkage::internal};
   };
   ClassNames names = [&](EntityId c) {
     const sema::World* w = universe().world_for(target);
@@ -2853,25 +3284,71 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     if (n.is_class && r.templ != EntityId::none) {
       auto params = tu.class_template_parameters.find(r.templ);
       if (params != tu.class_template_parameters.end()) n.template_params = params->second;
+      auto spelling = tu.class_template_spellings.find(c);
+      if (spelling != tu.class_template_spellings.end()) n.args = in.seqs.elements(spelling->second.second);
     }
-    if (r.kind == sema::EntityKind::class_ && n.name.empty() && r.scope != EntityId::none && !n.unnamed_type_ordinal) {
-      auto f = by_id.find(ir::raw(r.scope));
+    const auto written = written_closure_numbers.find(c);
+    if (r.kind == sema::EntityKind::class_ && r.local_class) {
+      // A local class ([class.local]): a <local-name> in its function's encoding (§5.1.6).
+      n.local_class = true;
+      n.closure_number = r.ordinal;
+      if (n.name.empty()) n.unnamed_type_ordinal = r.ordinal;
+      if (auto f = by_id.find(ir::raw(r.scope)); f != by_id.end() && f->second->is_function) {
+        const Entity& fe = *f->second;
+        std::string fname = fe.special == Special::constructor ? "C1" : fe.special == Special::destructor ? "D1" : fe.name;
+        n.local = std::make_shared<const LocalFunction>(LocalFunction{
+            fname, fe.type, fe.scope, fe.special != Special::none, fe.template_type ? std::optional(spec_of(fe)) : std::nullopt,
+            false, false, {}, fe.explicit_object});
+      }
+    } else if (r.kind == sema::EntityKind::class_ && n.name.empty() && !n.unnamed_type_ordinal &&
+               (r.scope != EntityId::none || written != written_closure_numbers.end() || r.lambda_signature != Fp128{})) {
+      // A closure in a class or namespace, with no variable to own it: TU-local, of a lambda in an
+      // unevaluated operand of a declaration (#1549) or in a constraint.
+      const bool in_scope = written == written_closure_numbers.end() &&
+                            (r.scope == EntityId::none || w->entities.rec(r.scope).kind == sema::EntityKind::class_ ||
+                             w->entities.rec(r.scope).kind == sema::EntityKind::namespace_);
+      auto f = in_scope ? by_id.end() : by_id.find(ir::raw(r.scope));
       n.closure = true;
       n.closure_type = r.type;
-      n.closure_number = r.ordinal;
+      n.closure_number = written == written_closure_numbers.end() ? r.ordinal : written->second;
       n.closure_head = r.closure_head;
+      n.closure_constraint = r.lambda_head_constraint;
+      n.closure_constraint_depth = r.lambda_constraint_depth;
+      n.static_closure = r.static_closure;
+      if (compatibility == ast::Compatibility::clang) {
+        note_closure(c);
+        if (auto private_number = private_closure_numbers.find(c); private_number != private_closure_numbers.end())
+          n.private_closure_number = private_number->second;
+      }
       if (f != by_id.end()) {
         const Entity& fe = *f->second;
         if (fe.is_function) {
           std::string fname = fe.special == Special::constructor ? "C1" : fe.special == Special::destructor ? "D1" : fe.name;
+          const bool namespace_function = fe.scope == EntityId::none || w->entities.rec(fe.scope).kind == sema::EntityKind::namespace_;
+          const bool internal_name = namespace_function &&
+              ((compatibility == ast::Compatibility::gcc && !fe.template_type && fe.linkage == ast::Linkage::internal) ||
+               (compatibility == ast::Compatibility::clang && fe.namespace_static));
+          const bool c_name = compatibility != ast::Compatibility::spec &&
+                              (fe.lang == ast::LangLinkage::c || fe.id == tu.main);
           n.local = std::make_shared<const LocalFunction>(LocalFunction{
               fname, fe.type, fe.scope, fe.special != Special::none,
-              fe.template_type ? std::optional(spec_of(fe)) : std::nullopt});
+              fe.template_type ? std::optional(spec_of(fe)) : std::nullopt, internal_name, c_name,
+              fe.trailing_constraint, fe.explicit_object});
         } else {
           n.closure_variable = fe.id;
         }
-      } else if (w->entities.rec(r.scope).kind == sema::EntityKind::variable) {
+      } else if (r.scope != EntityId::none && w->entities.rec(r.scope).kind == sema::EntityKind::variable) {
         n.closure_variable = r.scope;  // no symbol of the unit: an identity reserved for its closures (#338)
+      } else if (in_scope) {
+        // Named `$_N` in its scope, as Clang names its TU-local closures; N is unique in the unit.
+        // A constraint's closure keeps its structural name in the signature it is written in.
+        n.closure_in_scope = true;
+        if (!n.private_closure_number) {
+          auto number = scope_closure_numbers.find(c);
+          if (number == scope_closure_numbers.end())
+            number = scope_closure_numbers.emplace(c, std::uint32_t(scope_closure_numbers.size())).first;
+          n.private_closure_number = number->second;
+        }
       }
     }
     return n;
@@ -2886,8 +3363,13 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   for (const AsmHiddenSymbol& directive : tu.asm_hidden_symbols) asm_names.try_emplace(directive.name, false);
   std::vector<EntityId> asm_hidden;
   std::set<EntityId> template_parameter_objects;
+  std::vector<const Entity*> adjusting_entries;  // named after their targets, below
   for (const Entity& e : tu.entities) {
     if (!used.contains(ir::raw(e.id))) continue;
+    if (e.special == Special::this_adjusting_entry) {
+      adjusting_entries.push_back(&e);
+      continue;
+    }
     if (e.unsupported_class_parameter_signature) {
       errors.push_back({e.at, "native functions with class-valued template arguments require default-visible signature and argument types"});
       continue;
@@ -2897,19 +3379,19 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       continue;
     }
     if (e.special == Special::virtual_table || e.special == Special::type_info) {
-      auto encoding = mangled_type(in, in.intern_type(ast::TClass{e.scope}), names, compatibility);
+      auto encoding = mangled_type(in, in.intern_type(ast::TClass{e.scope}), names, compatibility, target);
       const bool table = e.special == Special::virtual_table;
       if (!encoding) {
         errors.push_back({e.at, std::format("the {} type name: {} is not supported yet",
                                             table ? "virtual table's" : "RTTI object's", encoding.error())});
         continue;
       }
-      symbols.push_back({e.id, std::format("{}{}{}", linux ? "" : "_", table ? "_ZTV" : "_ZTI", *encoding),
+      symbols.push_back({e.id, std::format("{}{}{}", elf ? "" : "_", table ? "_ZTV" : "_ZTI", *encoding),
                          obj::binding::global});
       if (const auto& owned = tu.owned_virtual_table; table && owned && owned->entity == e.id) {
         std::optional<std::string> base;
         if (emit_table_type_info && owned->primary_base != EntityId::none) {
-          auto base_encoding = mangled_type(in, in.intern_type(ast::TClass{owned->primary_base}), names, compatibility);
+          auto base_encoding = mangled_type(in, in.intern_type(ast::TClass{owned->primary_base}), names, compatibility, target);
           if (!base_encoding) {
             errors.push_back({e.at, std::format("the virtual table's base type name: {} is not supported yet",
                                                 base_encoding.error())});
@@ -2923,26 +3405,32 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       if (const auto dynamic = std::ranges::find(tu.dynamic_tables, e.id, &DynamicTable::entity);
           dynamic != tu.dynamic_tables.end() && table != dynamic->rtti_only) {
         std::optional<std::string> base;
-        if (dynamic->base != EntityId::none) {
-          auto base_encoding = mangled_type(in, in.intern_type(ast::TClass{dynamic->base}), names, compatibility);
-          if (!base_encoding) {
-            errors.push_back({e.at, std::format("the virtual table's base type name: {} is not supported yet",
-                                                base_encoding.error())});
-            continue;
-          }
-          base = std::move(*base_encoding);
-        }
+        std::vector<std::pair<std::string, std::int64_t>> vmi_bases;
+        bool named_bases = true;
+        const auto base_name = [&](EntityId cls) -> std::optional<std::string> {
+          auto base_encoding = mangled_type(in, in.intern_type(ast::TClass{cls}), names, compatibility, target);
+          if (base_encoding) return std::move(*base_encoding);
+          errors.push_back({e.at, std::format("the virtual table's base type name: {} is not supported yet",
+                                              base_encoding.error())});
+          named_bases = false;
+          return std::nullopt;
+        };
+        if (dynamic->base != EntityId::none) base = base_name(dynamic->base);
+        for (const auto& [cls, offset_flags] : dynamic->vmi_bases)
+          if (auto name = base_name(cls)) vmi_bases.emplace_back(std::move(*name), offset_flags);
+        if (!named_bases) continue;
         dynamic_tables.push_back({e.id, *encoding, dynamic->slots, std::move(base), dynamic->weak, emit_table_type_info,
-                                  dynamic->rtti_only});
+                                  dynamic->rtti_only, dynamic->secondaries, dynamic->vmi, dynamic->vmi_flags,
+                                  std::move(vmi_bases)});
       }
       if (!table && tu.keyless_type_info.contains(e.id)) keyless_type_info.push_back({e.id, std::move(*encoding)});
       continue;
     }
     if (e.special == Special::template_parameter_object) {
-      auto name = mangled_template_parameter_object(in, e.template_args.front(), names, compatibility);
+      auto name = mangled_template_parameter_object(in, e.template_args.front(), names, compatibility, target);
       if (!name) errors.push_back({e.at, std::format("the template parameter object name: {}", name.error())});
       else {
-        symbols.push_back({e.id, linux ? std::move(*name) : "_" + *name, obj::binding::global});
+        symbols.push_back({e.id, elf ? std::move(*name) : "_" + *name, obj::binding::global});
         template_parameter_objects.insert(e.id);
       }
       continue;
@@ -2956,7 +3444,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     const TemplateSpec spec = spec_of(e);
     const auto encode = [&](std::string_view name) {
       return symbol_name(in, name, e.type, e.is_function, e.lang, names, e.scope, e.special != Special::none,
-                         e.template_type ? &spec : nullptr, !linux, function_names, object_names, compatibility);
+                         e.template_type ? &spec : nullptr, !elf, function_names, object_names, compatibility, target,
+                         e.trailing_constraint, e.explicit_object);
     };
     auto name = encode(entry);
     if (!name) {
@@ -2990,13 +3479,27 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     }
     symbols.push_back({e.id, std::move(*name), binding, e.weak_reference});
   }
+  // Itanium C++ ABI §5.1.4.5: `_ZThn<offset>_` and the target's encoding, of its C++ name.
+  for (const Entity* e : adjusting_entries) {
+    const auto target = mangled.find(ir::raw(e->scope));
+    const auto at = target == mangled.end() ? std::string::npos : target->second.find("_Z");
+    if (at == std::string::npos || e->this_adjustment >= 0) {
+      errors.push_back({e->at, std::format("the this-adjusting entry of '{}' is not supported yet", e->name)});
+      continue;
+    }
+    const auto target_entity = std::ranges::find(tu.entities, e->scope, &Entity::id);
+    const bool hidden = target_entity != tu.entities.end() && target_entity->hidden;
+    symbols.push_back({e->id, std::format("{}_ZThn{}_{}", target->second.substr(0, at), -e->this_adjustment,
+                                          target->second.substr(at + 2)),
+                       hidden ? obj::binding::hidden : obj::binding::global});
+  }
   for (const AsmHiddenSymbol& directive : tu.asm_hidden_symbols)
     if (!asm_names.at(directive.name))
       errors.push_back({directive.at, std::format("the .hidden directive requires an emitted or referenced "
                                                   "ordinary ELF symbol named '{}'", directive.name)});
   // A static local and its guard: `_ZZ <encoding> E <name> [_<n>]` and `_ZGV` before it, the
   // function's own <encoding> taken from its symbol (Itanium C++ ABI §5.1.6, §5.1.4.6).
-  const std::string_view object_prefix = linux ? "" : "_";
+  const std::string_view object_prefix = elf ? "" : "_";
   for (const Entity* e : locals) {
     auto f = mangled.find(ir::raw(e->local_function));
     if (f == mangled.end()) {
@@ -3027,6 +3530,22 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     errors.push_back({ast::Loc{def.item, def.body_offset}, "codegen: " + ms[i].get().error});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
+  // How an AArch64 Linux frame meets an exception no landing pad takes (#1991,
+  // aarch64::FrameUnwind): it lets it through when the unit has no exceptions, the definition was
+  // certified, or irgen gave it pads for every pending object; a noexcept function terminates it
+  // ([except.spec]); any other frame is left undescribed, as x86-64 Linux leaves it.
+  std::vector<aarch64::FrameUnwind> unwinds(fns.size(), aarch64::FrameUnwind::through);
+  if (arch == obj::target::aarch64_linux && (!config || config->exceptions_enabled)) {
+    const auto irs = co_await cx.par_map<FunctionIr>(fns);
+    for (std::size_t i = 0; i < fns.size(); ++i) {
+      // The entity's record has a destructor's implicit exception specification too.
+      const auto entity = by_id.find(ir::raw(definitions[i]->entity));
+      const bool nonthrowing = irs[i].get().terminates || (entity != by_id.end() && entity->second->nonthrowing);
+      unwinds[i] = definitions[i]->unwind != UnwindEligibility::none || irs[i].get().unwinds
+                       ? aarch64::FrameUnwind::through
+                       : nonthrowing ? aarch64::FrameUnwind::terminates : aarch64::FrameUnwind::undescribed;
+    }
+  }
   const auto weak_definition = [&](const FunctionDef& def) {
     if (def.coalesced || def.explicit_weak) return true;
     if (!unreachable_immediate.contains(def.entity) || def.decl.contracts != ast::NodeId::none ||
@@ -3039,7 +3558,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
            !found->second->has_local_binding() && found->second->asm_label.empty();
   };
   auto o = [&] {
-    if (linux) {
+    if (target_is_linux) {
       std::vector<LinuxFunction> code;
       for (std::size_t i = 0; i < fns.size(); ++i) {
         const auto& def = *definitions[i];
@@ -3057,9 +3576,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       const auto& def = *definitions[i];
       code.push_back({.entity = fns[i].fn, .code = *ms[i].get().code,
                       .cleanup_free_unwind = def.unwind == UnwindEligibility::cleanup_free,
-                      .weak = weak_definition(def)});
+                      .weak = weak_definition(def), .unwind = unwinds[i],
+                      .catch_int = def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value()});
     }
-    auto o = aarch64::assemble(tu.name, code, data, symbols);
+    auto o = aarch64::assemble(tu.name, code, data, symbols, arch);
     if (!o) return o;
     // The base-object entries share their complete-object definitions' code (Itanium C++ ABI
     // §5.1.4.3): a second name at the same place.
