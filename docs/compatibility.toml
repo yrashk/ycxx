@@ -1110,7 +1110,7 @@ gcc_observed = "Accepts the potentially-throwing implicit override, and reports 
 clang_observed = "Rejects the potentially-throwing override by a nested class and reports the non-throwing case as non-throwing. Accepts the override when the derived class is a class template specialization completed inside the enclosing class."
 probe = 'struct O { struct B { virtual ~B() noexcept(ok); }; struct D : B {}; D d; static constexpr bool ok = true; }; static_assert(noexcept(O::D()));'
 limits = "Clang mode follows the draft for the class template specialization form."
-evidence = ["tests/own/named-noexcept/nested-deferred-destructor.accept.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor.reject.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor-template.reject.cpp"]
+evidence = ["tests/own/named-noexcept/nested-deferred-destructor.accept.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor.reject.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor-unrelated.reject.cpp", "tests/own/named-noexcept/nested-deferred-virtual-destructor-template.reject.cpp"]
 
 [[divergence]]
 id = "nested-dmi-in-enclosing-complete-class-context"

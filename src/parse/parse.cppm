@@ -421,6 +421,16 @@ public:
            r_->tokens[it.body_begin + 1].kind == lex::Tk::kw_default &&
            r_->tokens[it.body_begin + 2].kind == lex::Tk::semi;
   }
+  // `= default` on a declaration of `operator==` or `operator<=>` ([class.compare.default]).
+  bool defaulted_comparison_body(u32 item) const {
+    if (!defaulted_body(item)) return false;
+    const auto& it = items_->items[item];
+    for (u32 t = it.begin; t + 1 < it.body_begin; ++t)
+      if (r_->tokens[t].kind == lex::Tk::kw_operator &&
+          (r_->tokens[t + 1].kind == lex::Tk::equalequal || r_->tokens[t + 1].kind == lex::Tk::spaceship))
+        return true;
+    return false;
+  }
   // A defaulted comparison operator function ([class.compare.default]) of a class completed here.
   bool defaulted_comparison(EntityId f) const { return defaulted_comparisons_.contains(f); }
   // [class.eq]: the result of defaulted comparison `f`'s implicit definition, whose parameters are
@@ -2340,6 +2350,15 @@ private:
   // of every enclosing class ([class.mem.general]/8), so not while any enclosing class's members
   // are still being declared.
   bool member_body_ready(u32 definition) const {
+    // A defaulted comparison has no written body: it is implicitly defined once its own class is
+    // complete ([class.compare.default]), so the enclosing classes need not be.
+    if (defaulted_comparison_body(definition)) {
+      const u32 parent = items_->items[definition].parent;
+      if (parent == items::none || items_->items[parent].kind != ItemKind::class_def) return true;
+      const auto cls = class_entities_.find(parent);
+      return (cls != class_entities_.end() && classes_.is_defined(cls->second)) ||
+             !std::ranges::contains(running_, class_def_key(parent));
+    }
     for (u32 p = items_->items[definition].parent;
          p != items::none && items_->items[p].kind == ItemKind::class_def;
          p = items_->items[p].parent) {
@@ -7402,7 +7421,11 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
     if (defer_to != EntityId::none) {
       // An enclosing class is still being declared; publish this nested class's layout and
       // declarations now, and defer its complete-class checks until the enclosing class publishes.
-      classes_.publish(*cls, std::move(rec));
+      classes_.publish(*cls, std::move(rec), [&](sema::ClassRec& fresh) {
+        // Its defaulted comparisons need only its own members: the enclosing class's member
+        // declarations may compare its objects ([class.compare.default]).
+        complete_defaulted_comparisons(*cls, fresh);
+      });
       if (can_complete)
         deferred_nested_classes_[defer_to].push_back({item, *cls, member_declarations_valid, implicit_move});
     } else {
@@ -7411,10 +7434,6 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
       // Complete-class checks see the full member set before any function bodies are read.
       classes_.publish(*cls, std::move(rec), [&](sema::ClassRec& fresh) {
         // First: default arguments and member initializers may compare objects of the class.
-        for (const auto& nested_cls : deferred) {
-          if (auto* nested_rec = classes_.find_mut(nested_cls.cls))
-            complete_defaulted_comparisons(nested_cls.cls, *nested_rec);
-        }
         complete_defaulted_comparisons(*cls, fresh);
         // Each default is bound on first need, so one that uses another sees it bound, and one
         // that uses itself or a later one is diagnosed (`resolve_member_default`).
@@ -7523,7 +7542,7 @@ void Program::bind_destructor_and_defaults(EntityId cls, sema::ClassRec& rec, Re
     const auto* checked_rec = classes_.find(checked);
     if (!checked_rec) continue;
     if (check_virtual_destructor(wait.item, checked, *checked_rec, wait.deferred_exception, out.diags,
-                                 completion.outer != nullptr))
+                                 completion.outer != nullptr || !deferred_nested_classes_.empty()))
       pending_virtual_destructor_checks_.erase(checked);
   }
   for (auto& [key, pending] : completion.defaults) *pending.slot = pending.result;
