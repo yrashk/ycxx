@@ -521,9 +521,7 @@ auto ItemAnalysis::analyse() -> void {
     break;
   case ItemKind::namespace_def: namespace_definition(); break;
   case ItemKind::class_def:
-    if (member && class_head_alignment_ahead()) {
-      unsupported_class_alignment();
-    } else if (member && it_->unnamed_type_ordinal != items::none) {
+    if (member && it_->unnamed_type_ordinal != items::none) {
       unnamed_nested_class_member();
     } else if (member && p_->named_nested_class(k_)) {
       class_definition();
@@ -1588,6 +1586,89 @@ auto ItemAnalysis::class_template_decl(NameId name, bool definition) -> ast::Dec
   return sem;
 }
 
+// One alignment-specifier's operand, read from just after its `(` ([dcl.align]): a type-id, for
+// its alignment, or a constant-expression. Either can be a pack expansion ([temp.variadic]/5),
+// read once per element when its packs are bound; while they are not, it is `dependent`. The
+// parser is left at the `)`.
+struct AlignmentOperand {
+  bool ok = false;
+  bool dependent = false;
+  std::vector<Ex> values;
+};
+
+static AlignmentOperand read_alignment_operand(Parser& ps, sema::Sema& s, u32 at) {
+  AlignmentOperand out;
+  const u32 operand = ps.index();
+  const auto one = [&]() -> Ex {
+    const auto diags = s.diag_count();
+    std::optional<QualType> type;
+    if (ps.starts_type_id()) type = ps.type_id();
+    if (type && (ps.is(Tk::r_paren) || ps.is(Tk::ellipsis))) return s.size_of(*type, true, at, ps.pos());
+    s.truncate_diags(diags);
+    ps.seek(operand);
+    return s.promote(ps.constant_expression());
+  };
+  s.begin_pattern();
+  const Ex e = one();
+  if (!ps.is(Tk::ellipsis)) {
+    s.end_pattern(false, operand, ps.index());
+    if (!e.ok()) return out;
+    out.ok = true;
+    out.values.push_back(e);
+    return out;
+  }
+  const u32 end = ps.index();
+  std::vector<sema::PackRef> packs = s.end_pattern(true, operand, end, /*record=*/false);
+  if (!e.ok()) return out;
+  if (packs.empty()) {
+    s.diag(ps.pos(), Diag::expansion_without_pack);
+    return out;
+  }
+  const sema::Expansion expansion{operand, end, packs};
+  const auto diags = s.diag_count();
+  const auto n = s.expansion_length(expansion, at);
+  if (!n) {
+    if (s.diag_count() != diags) return out;  // packs of different lengths
+    ps.bump();
+    out.ok = out.dependent = true;
+    return out;
+  }
+  for (std::size_t i = 0; i < *n; ++i) {
+    ps.seek(operand);
+    s.begin_pattern();
+    s.push_frame(packs, u32(i));
+    const Ex element = one();
+    s.pop_frame();
+    s.end_element(packs);
+    if (!element.ok()) return out;
+    out.values.push_back(element);
+  }
+  ps.seek(end);
+  ps.bump();  // `...`
+  out.ok = true;
+  return out;
+}
+
+// A validated alignment value: zero or a power of two up to the 16 bytes the native frame
+// layouts on both targets support. None after a diagnostic.
+static std::optional<u8> alignment_value(sema::Sema& s, sema::Questions& q, const Ex& e, u32 at, bool field) {
+  const auto value = s.types().is_integral(e.type()) ? sema::Evaluator(s, q).evaluate(e).value : std::nullopt;
+  if (!value || !s.ins().values.is<ast::VInt>(*value)) {
+    s.diag(at, field ? Diag::field_alignment_not_constant : Diag::class_alignment_not_constant);
+    return std::nullopt;
+  }
+  const auto bits = s.ins().values.get<ast::VInt>(*value).bits;
+  if (bits.hi != 0 || (bits.lo != 0 && !std::has_single_bit(bits.lo))) {
+    s.diag(at, field ? Diag::field_alignment_invalid : Diag::class_alignment_invalid);
+    return std::nullopt;
+  }
+  if (bits.lo > 16) {
+    s.diag(at, field ? Diag::field_alignment_unsupported : Diag::class_alignment_unsupported);
+    return std::nullopt;
+  }
+  return u8(bits.lo);
+}
+
 auto ItemAnalysis::read_alignment(std::vector<ast::AnnotationSema>& annotations, bool field, bool templated) -> std::optional<Program::ClassAlignment> {
   sema::Sema::ImmediateReferenceScope references(s_, /*allowed=*/true);
   sema::Sema::ClassAlignmentOperand operand_context(s_);
@@ -1599,56 +1680,32 @@ auto ItemAnalysis::read_alignment(std::vector<ast::AnnotationSema>& annotations,
     ps_.bump();
     if (!ps_.expect(Tk::l_paren)) return std::nullopt;
     const u32 operand = ps_.index();
-    const auto diags = s_.diag_count();
-    std::optional<QualType> type;
-    if (ps_.starts_type_id()) type = ps_.type_id();
-    Ex e;
-    if (type && (ps_.is(Tk::r_paren) || ps_.is(Tk::ellipsis))) {
-      if (ps_.is(Tk::ellipsis) || (!field && !templated && s_.types().is_dependent(*type))) {
-        s_.diag(at, Diag::not_supported, Tk::kw_alignas);
-        return std::nullopt;
-      }
-      e = s_.size_of(*type, true, at, ps_.pos());
-    } else {
-      s_.truncate_diags(diags);
-      ps_.seek(operand);
-      e = s_.promote(ps_.constant_expression());
-    }
-    if (!e.ok()) return std::nullopt;
+    const AlignmentOperand read = read_alignment_operand(ps_, s_, at);
+    if (!read.ok) return std::nullopt;
     if (layout_attribute(p_->region(), operand, ps_.index())) {
       s_.diag(at, Diag::class_alignment_uncertain_layout);
-      return std::nullopt;
-    }
-    if (ps_.is(Tk::ellipsis)) {
-      s_.diag(at, Diag::not_supported, Tk::kw_alignas);
       return std::nullopt;
     }
     if (!ps_.expect(Tk::r_paren)) return std::nullopt;
     alignment.specifiers.push_back({begin, ps_.index()});
     ps_.skip_attributes(nullptr, Parser::attr_std | Parser::attr_gnu, &annotations);
-    if ((field || templated) && s_.dependent(e)) {
+    const bool dependent = read.dependent || std::ranges::any_of(read.values, [&](const Ex& e) { return s_.dependent(e); });
+    if (dependent) {
+      if (!field && !templated) {
+        s_.diag(at, Diag::not_supported, Tk::kw_alignas);
+        return std::nullopt;
+      }
       alignment.dependent = true;
       continue;
     }
-    const auto value = s_.types().is_integral(e.type()) ? sema::Evaluator(s_, q_).evaluate(e).value : std::nullopt;
-    if (!value || !s_.ins().values.is<ast::VInt>(*value)) {
-      s_.diag(at, field ? Diag::field_alignment_not_constant : Diag::class_alignment_not_constant);
-      return std::nullopt;
-    }
-    const auto bits = s_.ins().values.get<ast::VInt>(*value).bits;
-    if (bits.hi != 0 || (bits.lo != 0 && !std::has_single_bit(bits.lo))) {
-      s_.diag(at, field ? Diag::field_alignment_invalid : Diag::class_alignment_invalid);
-      return std::nullopt;
-    }
-    // The native frame layouts on both targets support object alignment up to 16 bytes.
-    if (bits.lo > 16) {
-      s_.diag(at, field ? Diag::field_alignment_unsupported : Diag::class_alignment_unsupported);
-      return std::nullopt;
-    }
-    if (last_nonzero && bits.lo == 0) alignment.zeros.push_back(at);
-    if (last_nonzero ? bits.lo != 0 : bits.lo > alignment.value) {
-      alignment.value = u8(bits.lo);
-      alignment.at = at;
+    for (const Ex& e : read.values) {
+      const auto value = alignment_value(s_, q_, e, at, field);
+      if (!value) return std::nullopt;
+      if (last_nonzero && *value == 0) alignment.zeros.push_back(at);
+      if (last_nonzero ? *value != 0 : *value > alignment.value) {
+        alignment.value = *value;
+        alignment.at = at;
+      }
     }
   }
   return alignment;
@@ -1839,20 +1896,36 @@ auto ItemAnalysis::class_definition() -> void {
   if (!annotations.empty() && (template_ || explicit_))
     s_.diag(annotations.front().offset, Diag::annotation_not_supported);
   std::optional<Program::ClassAlignment> alignment;
+  if (ps_.is(Tk::kw_alignas) && inst_ && !template_) {
+    // A member class of a class template's specialization: its alignment is the definition's,
+    // evaluated when the member class is instantiated (`Program::instantiate_class_alignment`).
+    while (ps_.is(Tk::kw_alignas) && ps_.kind(1) == Tk::l_paren) {
+      ps_.bump();
+      for (u32 depth = 0;; ps_.bump()) {
+        if (ps_.at_end()) return bad();
+        if (ps_.is(Tk::l_paren)) ++depth;
+        else if (ps_.is(Tk::r_paren) && --depth == 0) break;
+      }
+      ps_.bump();
+      ps_.skip_attributes(nullptr, Parser::attr_std | Parser::attr_gnu, &annotations);
+    }
+  }
   if (ps_.is(Tk::kw_alignas)) {
-    // A class template's or partial specialization's operand can be dependent: it is evaluated
-    // for each specialization (`Program::instantiate_class_alignment`).
+    // The operand of a class template's, a partial specialization's, or a templated member or
+    // local class's alignment can be dependent: it is evaluated for each specialization
+    // (`Program::instantiate_class_alignment`).
     if (key == Tk::kw_union || explicit_ || (template_ && (inst_ || local || nested))) {
       s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_alignas);
       return bad();
     }
-    alignment = read_alignment(annotations, /*field=*/false, /*templated=*/template_);
+    const bool templated = template_ || ((nested || local) && !inst_ && !s_.template_scopes.empty());
+    alignment = read_alignment(annotations, /*field=*/false, templated);
     if (!alignment) return bad();
     if (!ps_.is(Tk::identifier) || ps_.kind(1) == Tk::coloncolon || (ps_.kind(1) == Tk::less && !template_)) {
       s_.diag(alignment->at, Diag::not_supported, Tk::kw_alignas);
       return bad();
     }
-    if (template_) {
+    if (templated) {
       // The weakest alignment and the redeclaration rules are checked on each specialization.
       for (u32 zero : alignment->zeros) s_.diag(zero, Diag::class_alignment_zero);
       alignment->zeros.clear();
@@ -1939,6 +2012,14 @@ auto ItemAnalysis::class_definition() -> void {
     }
     return true;
   };
+  // A non-templated class's written alignment, checked when the class is completed
+  // (`Program::validate_class_alignment`).
+  const auto record_alignment = [&] {
+    if (!alignment) return;
+    for (u32 zero : alignment->zeros) s_.diag(zero, Diag::class_alignment_zero);
+    p_->class_alignments_.emplace(k_, std::move(*alignment));
+    alignment.reset();
+  };
   if (local) {
     // Its entity is the one its block's analysis gave it; its declarators are that block's.
     const auto* lc = p_->local_class(k_);
@@ -1951,9 +2032,11 @@ auto ItemAnalysis::class_definition() -> void {
     if (!read_bases() || !class_declared(sem, key, name_at)) return bad();
     if (!bases.empty()) p_->set_bases(lc->entity, std::move(bases));
     if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
+    record_alignment();
     return;
   }
   if (member_class) {
+    record_alignment();
     const auto read_member_bases = [&] {
       if (!read_bases()) return false;
       if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
@@ -1985,8 +2068,7 @@ auto ItemAnalysis::class_definition() -> void {
   s_.own.push_back({name, sem});
   if (!read_bases() || !class_declared(sem, key, name_at)) return bad();
   if (alignment) {
-    for (u32 at : alignment->zeros) s_.diag(at, Diag::class_alignment_zero);
-    p_->class_alignments_.emplace(k_, std::move(*alignment));
+    record_alignment();
   } else if (trailing) {
     p_->class_alignments_.emplace(k_, std::move(*trailing));
   }
@@ -3941,42 +4023,22 @@ std::optional<u8> Program::instantiate_class_alignment(EntityId spec, u32 item, 
       const u32 here = ps.pos();
       ps.bump();  // alignas
       if (!ps.expect(Tk::l_paren)) return flush(), std::nullopt;
-      const u32 operand = ps.index();
       const auto diags = s.diag_count();
-      std::optional<QualType> type;
-      Ex e;
+      AlignmentOperand read;
       try {
-        if (ps.starts_type_id()) type = ps.type_id();
-        if (type && ps.is(Tk::r_paren)) {
-          e = s.size_of(*type, true, here, ps.pos());
-        } else {
-          s.truncate_diags(diags);
-          ps.seek(operand);
-          e = s.promote(ps.constant_expression());
-        }
+        read = read_alignment_operand(ps, s, here);
       } catch (const TooDeep&) {
         // The parser has already diagnosed the resource limit.
       }
-      if (!e.ok() || s.has_error_since(diags)) return flush(), std::nullopt;
-      const auto evaluated = s.types().is_integral(e.type()) ? sema::Evaluator(s, q).evaluate(e).value : std::nullopt;
-      if (!evaluated || !s.ins().values.is<ast::VInt>(*evaluated)) {
-        s.diag(here, Diag::class_alignment_not_constant);
-        return flush(), std::nullopt;
-      }
-      const auto bits = s.ins().values.get<ast::VInt>(*evaluated).bits;
-      if (bits.hi != 0 || (bits.lo != 0 && !std::has_single_bit(bits.lo))) {
-        s.diag(here, Diag::class_alignment_invalid);
-        return flush(), std::nullopt;
-      }
-      // The native frame layouts on both targets support object alignment up to 16 bytes.
-      if (bits.lo > 16) {
-        s.diag(here, Diag::class_alignment_unsupported);
-        return flush(), std::nullopt;
-      }
-      // GCC takes the last nonzero request; the draft and Clang the strictest ([dcl.align]/5).
-      if (gcc ? bits.lo != 0 : bits.lo > value) {
-        value = u8(bits.lo);
-        at = here;
+      if (!read.ok || read.dependent || s.has_error_since(diags)) return flush(), std::nullopt;
+      for (const Ex& e : read.values) {
+        const auto element = alignment_value(s, q, e, here, /*field=*/false);
+        if (!element) return flush(), std::nullopt;
+        // GCC takes the last nonzero request; the draft and Clang the strictest ([dcl.align]/5).
+        if (gcc ? *element != 0 : *element > value) {
+          value = *element;
+          at = here;
+        }
       }
     }
   }

@@ -160,6 +160,22 @@ static_assert(alignof(Payload) == 8 && sizeof(Payload) == 8);
 template <class T> struct alignas(T) Holder { long long value; };
 using Payload = Holder<char>;
 static_assert(alignof(Payload) == 8);
+#elif defined(MEMBER_REPEATED)
+template <class T> struct Outer { struct alignas(16) alignas(T) Payload { char value; }; };
+using Payload = Outer<short>::Payload;
+#ifdef GCC_MODE
+static_assert(alignof(Payload) == 2);
+#else
+static_assert(alignof(Payload) == 16);
+#endif
+#elif defined(PACK_REPEATED)
+template <class... T> struct alignas(T...) Holder { char value; };
+using Payload = Holder<int, short>;
+#ifdef GCC_MODE
+static_assert(alignof(Payload) == 2);
+#else
+static_assert(alignof(Payload) == 4);
+#endif
 #else
 struct alignas(16) alignas(8) alignas(0) Payload { char value; };
 #ifdef GCC_MODE
@@ -175,6 +191,7 @@ CLASS_HEAD_ALIGNMENT_CASES = {
     'FORWARD_CHAIN': ('gcc',), 'ZERO_FIRST': ('gcc', 'clang'),
     'ZERO_ON_DEFINITION': ('spec', 'gcc'), 'ZERO_LATER': ('gcc', 'clang'),
     'LATE_STRONGER': ('gcc',), 'TEMPLATE_DEPENDENT': ('spec', 'gcc', 'clang'), 'TEMPLATE_WEAK': ('gcc',),
+    'MEMBER_REPEATED': ('spec', 'gcc', 'clang'), 'PACK_REPEATED': ('spec', 'gcc', 'clang'),
 }
 FUNCTION_LANGUAGE_LINKAGE = '''\
 extern "C" typedef int CFunction(int);
