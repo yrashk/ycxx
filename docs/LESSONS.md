@@ -425,6 +425,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **A GCC or Clang object for a freestanding ycxx link needs its flags chosen.** On #400, linking
+  GCC's and Clang's objects with `ycxx -nostdlib` took five rounds, each ending on a different input
+  ycxx's static linker refuses:
+  - `-fno-pie` code carries `R_X86_64_32`.
+  - Unwind tables of COMDAT code relocate against the group's section symbols from `.eh_frame`.
+  - Ubuntu's GCC 13 marks IBT and SHSTK, which the generated startup does not.
+  - Clang adds `.llvm_addrsig`, and Ubuntu's Clang 18 an empty `.linker-options` (#489).
+  - Do: build such peers with `-fpie -fno-exceptions -fno-asynchronous-unwind-tables
+    -fno-stack-protector -fcf-protection=none`, and Clang's with `-fno-addrsig`. Skip a Clang
+    older than the Clang 23 oracle, as `unit.linux_exit_runtime` does.
+
 - **A build killed in the middle leaves a module that does not match its importers.** On #368 a
   background `flock … tools/build` ran under a 10-minute background time limit. It waited for the
   shared lock, then the limit killed it in the middle of the build. The next build failed with
