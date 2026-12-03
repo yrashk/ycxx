@@ -903,6 +903,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   splitter cannot tell `<` from less-than either.
   - Do: record the extent in the pattern's analysis (`Program::set_static_initializer`) and
     `seek` to it in the replay, as lazy static members do.
+- **An import keyed to "the receiver" sees only the top-level call.** On #2140, a class reference
+  parameter became an unknown object only when it was the receiver of the whole expression
+  (`direct_local_receiver`), so `r.f()` imported it and `!r.f()` failed with "cannot be evaluated
+  yet". A probe matrix with one wrapped form per case found it at once.
+  - Do: when a rule holds for every use of a name ([expr.const] for unknown references), import
+    the name, not the one position a fast path recognizes, and test the form inside an operator.
 - **Small semantic groups can repeat large headers.** On #978, the seven main-file groups of one
   standard-library fixture each analysed thousands of the same header items. The largest
   costs were in semantic analysis and the END worklist, and collecting the dependency trace

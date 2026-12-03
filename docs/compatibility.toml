@@ -2703,3 +2703,21 @@ spec = "Without -fproposal=p2688r6, `match` stays an identifier. With it, match 
 gcc = "Same as spec. GCC 16.2 has no P2688 option; it builds the output of `ycxx rewrite -fproposal=p2688r6`."
 clang = "Same as spec. Upstream Clang 23.1 has no P2688 option; it builds the output of `ycxx rewrite`, except the parts that need reflection."
 evidence = ["tests/own/p2688", "tests/unit/proposals"]
+
+[[divergence]]
+id = "constexpr-unknown-object-virtual-call"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[expr.const] (P2280, constexpr-unknown dynamic type), #2140, #2151"
+prior = "Every use of a class object not usable in constant expressions was unsupported in constant evaluation."
+spec = "Treat a namespace-scope class object or reference that is not usable in constant expressions, and a class reference parameter, as a specific object of constexpr-unknown dynamic type. Non-virtual member calls that read nothing are constant. A virtual call on it is not."
+gcc = "Same as spec while this compatibility behavior is pending."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 evaluates a virtual call on an extern const object of a polymorphic class with the declared type's final overrider. It rejects one through a reference parameter."
+clang_observed = "Clang 23.1.5 rejects the virtual call in both cases."
+evidence = ["tests/own/consteval/unknown-objects/virtual-object.reject.cpp", "tests/own/consteval/unknown-objects/calls.accept.cpp"]
+example = '''
+struct V { virtual constexpr int g() const { return 2; } };
+extern const V v;
+static_assert(v.g() == 2);  // GCC accepts; the draft and Clang reject
+'''

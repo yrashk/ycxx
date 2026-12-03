@@ -366,7 +366,9 @@ private:
       } else if (parameter && s_->in_function_or_lambda_body() && l.name != s_->no_name() &&
                  s_->types().is_reference(l.type) && s_->types().is_class(s_->types().referee(l.type))) {
         discardable_reference_parameters.push_back(static_cast<u32>(i));
-        if (virtual_receiver && receiver == i && opaque_dynamic_record(s_->types().referee(l.type)))
+        // The reference binds an unspecified object whose dynamic type is constexpr-unknown
+        // ([expr.const]): its address and non-virtual member functions can be used, not its value.
+        if (evaluation_record_layout(s_->types().referee(l.type)))
           opaque_record_locals.push_back(static_cast<u32>(i));
       }
       l.decl = NodeId::none;  // drafts of the enclosing frame

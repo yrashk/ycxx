@@ -1449,12 +1449,16 @@ public:
     if (!declared_type) return std::nullopt;
     auto c = constant_value(v, item, member_demand, diag_point);
     QualType type = *declared_type;
+    bool reference = false;
     if (w_->types.is_reference(type) && !w_->types.is_function(w_->types.referee(type))) {
       const sema::EntityRec& entity = w_->entities.rec(v);
       bool in_namespace = entity.scope == EntityId::none || w_->entities.rec(entity.scope).kind == sema::EntityKind::namespace_;
-      if (in_namespace && entity.templ == EntityId::none) type = w_->types.pointer(w_->types.referee(type));
+      if (in_namespace && entity.templ == EntityId::none) {
+        type = w_->types.pointer(w_->types.referee(type));
+        reference = true;
+      }
     }
-    return interp::GlobalVar{type, c, c.has_value()};
+    return interp::GlobalVar{type, c, c.has_value(), std::nullopt, reference};
   }
   // The point the declarations seen from `item` reach: a function body in a member list is a
   // complete-class context ([class.mem.general]), where the members declared after it, and those of

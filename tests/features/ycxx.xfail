@@ -162,7 +162,6 @@ draft/dcl/namespace.udecl-9.reject.cpp errors elsewhere: 'struct' not supported 
 draft/except/except.pre-3.accept.cpp 'class' not supported yet
 draft/except/except.spec-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/except/except.throw-2.accept.cpp preprocessing directives are not supported yet
-draft/expr/basic.lval-1.accept.cpp 'struct' not supported yet
 draft/expr/expr.await-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/expr/expr.call-4.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.const.cast-1.accept.cpp 'typedef' not supported yet
@@ -200,10 +199,8 @@ draft/expr/expr.prim.lambda.capture-6.reject.cpp errors elsewhere: 'auto' not su
 draft/expr/expr.prim.lambda.capture-7.reject.cpp errors elsewhere: '=' not supported yet
 draft/expr/expr.prim.lambda.capture-9.accept.cpp '[' is not supported yet
 draft/expr/expr.prim.lambda.closure-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/expr/expr.prim.lambda.closure-3.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.closure-6.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.closure-7.reject.cpp errors elsewhere: overloading 'g' not supported yet
-draft/expr/expr.prim.lambda.closure-9.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.general-1.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.prim.lambda.general-2.accept.cpp 'auto' not supported yet
 draft/expr/expr.prim.lambda.general-3.reject.cpp errors elsewhere: 'auto' not supported yet
@@ -352,7 +349,6 @@ own/local-classes/enclosing-types.run.cpp 'enum' is not supported yet: block-sco
 own/local-classes/implicit-copy.run.cpp defaulted copy assignment of 'Box' is unsupported for this operation (#360)
 own/local-classes/nested-class.run.cpp expected a type specifier: a member class defined in the block (#1443)
 own/local-classes/virtual-functions.run.cpp 'virtual' is not supported yet: local dynamic classes (#1155)
-own/templates/c2-distinct-types.reject.cpp a namespace-scope reference bound to a variable is not a constant initializer yet, for any class (#367)
 # AArch64 Linux (linux-arm64: natively, or `tools/test --target aarch64-unknown-linux-gnu`, #1991).
 # x86-64 Linux fails most of these as well (its rows follow).
 own/dynamic-init/aggregates-and-arrays.run.cpp@linux-arm64 namespace-scope destruction is not supported on AArch64 Linux (#400)

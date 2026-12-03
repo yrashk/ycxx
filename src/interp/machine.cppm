@@ -131,6 +131,7 @@ struct GlobalVar {
   std::optional<ConstId> value;   // its value when constant-initialized; else zero
   bool usable = false;            // usable in constant expressions ([expr.const])
   std::optional<ConstantRecordLayout> record{};  // the record itself or the array's leaf element
+  bool reference = false;         // a reference, `type` the pointer to its referee ([dcl.ref])
 };
 
 // A callee, as the host answers for it (in the engine, a fetch of `function_ir(F, ctx)`).
@@ -361,6 +362,8 @@ private:
   Flow constant(ConstId c, QualType type, Value& out);
   std::optional<u32> literal_object(ConstId s);
   Flow global_object(EntityId e, u32& out);
+  Flow unknown_global_object(EntityId e, QualType type, u32& out);
+  Flow unknown_global_reference(EntityId e, QualType pointer, u32& out);
   Flow address(u32 obj, QualType pointee, i64 offset, Value& out);
   Flow address_from_path(u32 obj, QualType pointee, std::span<const u32> indices, i64 offset, Value& out);
   u64 complete_size(const Object& object);
@@ -1135,6 +1138,11 @@ Machine::Flow Machine::global_object(EntityId e, u32& out) {
   }
   if (!info->second) return fail(Reason::ill_formed, 0, e);
   const GlobalVar& g = *info->second;
+  if (config_.mode == Mode::constant && !g.usable && !g.record) {
+    if (in_->types.is<ast::TClass>(in_->canonical(g.type))) return unknown_global_object(e, g.type, out);
+    if (g.reference && in_->types.is<ast::TClass>(in_->canonical(shape(g.type).inner)))
+      return unknown_global_reference(e, g.type, out);
+  }
   const Shape s = shape(g.type);
   const RecordStorage* layout = nullptr;
   if (g.record) {
@@ -1169,6 +1177,58 @@ Machine::Flow Machine::global_object(EntityId e, u32& out) {
     if (config_.mode == Mode::runtime || !g.usable)
       fill_zero(ob);  // static storage is zero-initialized ([basic.start.static])
   }
+  globals_.emplace(std::to_underlying(e), o);
+  out = o;
+  return Flow::next;
+}
+
+// [expr.const]: a class object whose lifetime began outside the evaluation and that is not usable
+// in constant expressions is one specific object, alive throughout the evaluation, whose dynamic
+// type is constexpr-unknown. Its address and its non-virtual member functions can be used; an
+// lvalue-to-rvalue conversion of any of its subobjects cannot (`Object::usable`), nor can a
+// virtual call or a write (`Object::outside`).
+Machine::Flow Machine::unknown_global_object(EntityId e, QualType type, u32& out) {
+  const RecordStorage* record = record_storage(type);
+  if (!record || !can_allocate(record->ncells)) return fail(Reason::unsupported_constant);
+  const u32 o = make_object(type, Origin::global, record);
+  Object& ob = objects_[o];
+  ob.entity = e;
+  ob.outside = true;
+  ob.usable = false;
+  for (u32 c = ob.cell0; c < ob.cell0 + ob.ncells; ++c) cells_[c].life = Life::alive;
+  fill_zero(ob);
+  ob.record_life = Life::alive;
+  ob.primary_base_life = Life::alive;
+  globals_.emplace(std::to_underlying(e), o);
+  out = o;
+  return Flow::next;
+}
+
+// [expr.const]: a reference not usable in constant expressions binds an unspecified object of its
+// referenced type, alive throughout the evaluation, whose dynamic type is constexpr-unknown. The
+// reference's own cell holds that object's address.
+Machine::Flow Machine::unknown_global_reference(EntityId e, QualType pointer, u32& out) {
+  const QualType referee = shape(pointer).inner;
+  const RecordStorage* record = record_storage(referee);
+  if (!record || !can_allocate(record->ncells + 1)) return fail(Reason::unsupported_constant);
+  const u32 target = make_object(referee, Origin::global, record);
+  {
+    Object& ob = objects_[target];
+    ob.outside = true;
+    ob.usable = false;
+    ob.unknown_reference = true;
+    for (u32 c = ob.cell0; c < ob.cell0 + ob.ncells; ++c) cells_[c].life = Life::alive;
+    fill_zero(ob);
+    ob.record_life = Life::alive;
+    ob.primary_base_life = Life::alive;
+  }
+  Value address_value;
+  if (Flow fl = address(target, referee, 0, address_value); fl != Flow::next) return fl;
+  const u32 o = make_object(pointer, Origin::global);
+  Object& ob = objects_[o];
+  ob.entity = e;
+  ob.outside = true;
+  cells_[ob.cell0] = {Life::alive, Fill::value, address_value};
   globals_.emplace(std::to_underlying(e), o);
   out = o;
   return Flow::next;
