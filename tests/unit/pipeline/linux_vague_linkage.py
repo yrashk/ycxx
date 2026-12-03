@@ -5,7 +5,7 @@ inline functions and an inline function's static locals are defined in both unit
 vague-linkage fixture: weak, ELF data each in a COMDAT group of its own, as GCC and Clang emit
 them. The program checks one address and one initialization for each, linked by ycxx and by the
 host linker in both object orders, and with GCC's objects for either unit. Two units including
-<string>, <compare> and <vector> link too. AArch64 objects get the same symbols and groups.
+<string> and <compare> link too. AArch64 objects get the same symbols and groups.
 
     linux_vague_linkage.py YCXX HOST_CXX READELF
 """

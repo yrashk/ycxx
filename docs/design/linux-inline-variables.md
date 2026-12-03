@@ -26,8 +26,12 @@ Since #1928 every inline variable and static data member of any type, every vari
 specialization and every class template specialization's static data member is weak when its
 symbol is external, also with relocations in its initial value. On ELF each is the only member
 of a COMDAT group keyed by its name, with its relocations, as GCC and Clang emit them. An
-explicit specialization is weak only when its own declarations make it inline. A runtime
-initializer or destructor still keeps a namespace-scope definition strong: it needs a guard
-variable, and dynamic inline initialization is refused before then (#368).
+explicit specialization is weak only when its own declarations make it inline. Since #368 one
+with a runtime initializer or destructor is weak as well: each unit's initialization function
+runs its initializer in declaration order, under a weak 8-byte guard `_ZGV<encoding>` in a
+COMDAT group of its own (GCC's layout; Clang's group of variable, guard and initializer links
+with it). The code tests the guard's first byte, initializes, sets the byte and registers the
+destructor. Startup is single-threaded, so it needs no `__cxa_guard_acquire`; a peer's
+acquire and release use the same byte (Itanium C++ ABI §2.8, §3.3.3).
 [#368](https://github.com/yrashk/ycxx/issues/368) · [#422](https://github.com/yrashk/ycxx/issues/422)
 · [#432](https://github.com/yrashk/ycxx/issues/432) · [#1928](https://github.com/yrashk/ycxx/issues/1928)

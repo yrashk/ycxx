@@ -425,6 +425,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **A build killed in the middle leaves a module that does not match its importers.** On #368 a
+  background `flock … tools/build` ran under a 10-minute background time limit. It waited for the
+  shared lock, then the limit killed it in the middle of the build. The next build failed with
+  "module 'ycxx.pipeline' CRC mismatch". Rerunning the build under the lock repaired it.
+  - Do: start a background build or gate with the longest time limit, since the lock wait counts
+    toward it. After a killed build, rebuild before reading any error.
+
 - **An LSDA without a call-site row terminates `pthread_exit` too.** On #1991, frames whose cleanups
   ycxx does not model (constructors, partly built aggregates) got an LSDA with no rows so that an
   exception would terminate there. GCC's personality terminates forced unwinding the same way, so

@@ -195,8 +195,9 @@ outside the class (`template<class T> int X<T>::n = sizeof(T);`). Each specializ
 one instantiates the definition, which every unit that uses it defines as a weak symbol, as Clang
 and GCC do.
 
-A member class's static data members cannot be defined outside the class yet, and a nonconstant
-initializer is not supported yet. [#256](https://github.com/yrashk/ycxx/issues/256)
+A nonconstant initializer runs once in the program, under a guard, in each unit that
+defines the specialization. A member class's static data members cannot be defined outside the
+class yet. [#256](https://github.com/yrashk/ycxx/issues/256)
 [#1187](https://github.com/yrashk/ycxx/issues/1187) [#368](https://github.com/yrashk/ycxx/issues/368)
 
 ### Array members

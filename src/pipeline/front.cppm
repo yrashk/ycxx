@@ -453,7 +453,7 @@ void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
     };
     local(l.entity, l.type, false);
     tu.variables.push_back({l.entity, l.type, s.value, std::nullopt, code});
-    tu.variables.back().local_static = true;
+    tu.variables.back().guarded = true;
     if (!code) continue;
     QualType gt = world.types.builtin(sema::Builtin::long_long);
     sema::EntityRec gr{sema::EntityKind::variable, r.name, gt, ast::LangLinkage::cxx, ast::Linkage::none, {}, l.entity};
@@ -461,7 +461,7 @@ void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
     EntityId g = world.entities.entity(std::move(gr));
     local(g, gt, true);
     tu.variables.push_back({g, gt, ast::ConstId::none, std::nullopt, true});
-    tu.variables.back().local_static = true;
+    tu.variables.back().guarded = true;
     f.guards.push_back({l.entity, g});
     f.guard_acquire = runtime.acquire();
     f.guard_release = runtime.release();
@@ -498,6 +498,28 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
   EntityId dso = runtime.dso();
   QualType fn_type = types.function(void_, {}, false, ast::LangLinkage::cxx);
   const std::string base = "__GLOBAL__sub_I_" + std::filesystem::path(source).filename().native();
+  // A variable with vague linkage is initialized by every unit that defines it, in its place
+  // among the unit's ([basic.start.dynamic]/1), but only once: under a guard variable shared by
+  // name with the other units, weak as the variable is (Itanium C++ ABI §2.8, §5.2).
+  std::set<EntityId> shared;
+  for (const Variable& v : tu.variables)
+    if (v.coalesced && v.dynamic) shared.insert(v.entity);
+  const QualType guard_type = types.builtin(sema::Builtin::long_long);
+  auto guard_of = [&](EntityId variable) {
+    if (!shared.contains(variable)) return EntityId::none;
+    const sema::EntityRec& r = world.entities.rec(variable);
+    sema::EntityRec gr{sema::EntityKind::variable, r.name, guard_type, ast::LangLinkage::cxx, ast::Linkage::external, {}, variable};
+    gr.head = ast::seed("ycxx.pipeline.variable-guard");
+    const EntityId g = world.entities.entity(std::move(gr));
+    tu.entities.push_back({g, std::string(ins.names.spelling(r.name)), guard_type, false, ast::LangLinkage::cxx,
+                           ast::Linkage::external, false, std::nullopt, EntityId::none, Special::none});
+    tu.entities.back().guarded_variable = variable;
+    tu.variables.push_back({g, guard_type, ast::ConstId::none, std::nullopt, true});
+    tu.variables.back().coalesced = true;
+    tu.variables.back().guarded = true;
+    std::ranges::find(tu.variables, variable, &Variable::entity)->guarded = true;
+    return g;
+  };
   // One function per declaration, so that what fails points at it; startup runs them in order.
   for (std::size_t first = 0, n = 0; first < dynamic.size(); ++n) {
     std::size_t last = first;
@@ -510,7 +532,7 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
     std::vector<ast::Child> stmts;
     for (const Dynamic& x : dynamic.subspan(first, last - first)) {
       ast::Child init{x.init.id == ast::NodeId::none ? ast::NodeId::none : b.adopt(x.init.id), 0};
-      stmts.push_back({b.add(ast::StaticInit{x.variable, x.type, init, x.destructor, atexit, dso}, 0), 0});
+      stmts.push_back({b.add(ast::StaticInit{x.variable, x.type, init, x.destructor, atexit, dso, guard_of(x.variable)}, 0), 0});
     }
     ast::Child root = b.commit(ast::Child{b.add(ast::Compound{b.list(stmts)}, 0), 0});
     init_function_def(world, tu, fn, fn_type, root.id, dynamic[first].item);
@@ -1816,6 +1838,19 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     if (weak_if_inline(d)) part.weak_if_inline.insert(d.entity);
     return inline_declarations.contains(d.entity) && weak_if_inline(d);
   };
+  // The variable just added to the unit, if it is not constant-initialized, is initialized
+  // dynamically, in order ([basic.start.dynamic]), by `init` in the item at `at`; a destructor runs
+  // at exit ([basic.start.term]). Whether it is.
+  auto dynamic_variable = [&](const ast::DeclSema& d, ast::ConstId value, ast::Child init, ast::Loc at) {
+    if (value != ast::ConstId::none) init = {};
+    if (init.id != ast::NodeId::none) init.at += at.offset;
+    EntityId dtor = world.types.is_reference(d.type) ? EntityId::none : program.classes().destructor_of(d.type);
+    if (dtor != EntityId::none && !tu.namespace_destruction) tu.namespace_destruction = at;
+    if (init.id == ast::NodeId::none && dtor == EntityId::none) return false;
+    dynamic.push_back({d.entity, d.type, init, dtor, at.item});
+    tu.variables.back().dynamic = true;  // written at run time: by its initialization or its destructor
+    return true;
+  };
   // Native statics and closure members are collected separately from the enclosing body.
   auto can_defer_body = [&](const ast::BodySema& body) {
     return ins.seqs.size(body.closures) == 0 && std::ranges::none_of(ins.seqs.elements(body.locals), [&](const ast::LocalRec& local) {
@@ -2164,16 +2199,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       const ast::Declarator& declarator = *declarators[i];
       tu.variables.push_back({d.entity, d.type, declarator.value, at[i]});
       tu.variables.back().coalesced = weak_inline_variable(d);
-      // Not constant-initialized: initialized dynamically, in order ([basic.start.dynamic]); a
-      // destructor runs at exit ([basic.start.term]).
-      ast::Child init = declarator.value == ast::ConstId::none ? declarator.init : ast::Child{};
-      if (init.id != ast::NodeId::none) init.at += at[i]->offset;
-      EntityId dtor = world.types.is_reference(d.type) ? EntityId::none : program.classes().destructor_of(d.type);
-      if (dtor != EntityId::none && !tu.namespace_destruction) tu.namespace_destruction = at[i];
-      if (init.id != ast::NodeId::none || dtor != EntityId::none) {
-        dynamic.push_back({d.entity, d.type, init, dtor, program.id(k)});
-        tu.variables.back().dynamic = true;  // written at run time: by its initialization or its destructor
-      }
+      dynamic_variable(d, declarator.value, declarator.init, *at[i]);
     }
   }
 
@@ -2257,9 +2283,13 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       ast::Loc at{program.id(v.item), 0};
       declare(d, at);
       ast::ConstId value = ast::ConstId::none;
+      ast::Child init{};
       if (is.tree != ast::NodeId::none && ins.ast.is<ast::DeclGroup>(is.tree))
         for (ast::Child c : ins.ast.children(ins.ast.get<ast::DeclGroup>(is.tree).declarators))
-          if (auto dr = ins.ast.get<ast::Declarator>(c.id); dr.decl == i) value = dr.value;
+          if (auto dr = ins.ast.get<ast::Declarator>(c.id); dr.decl == i) {
+            value = dr.value;
+            init = dr.init;
+          }
       if (!(d.flags & sema::decl_flag::definition)) continue;
       tu.variables.push_back({d.entity, d.type, value, at});
       // A variable template's specialization, a class template specialization's static data
@@ -2267,6 +2297,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       // unit that uses it defines it, weak (Itanium C++ ABI §5.2.4, [temp.inst], [temp.static]).
       // An explicit specialization is inline only if declared so ([temp.expl.spec]).
       tu.variables.back().coalesced = (d.flags & sema::decl_flag::specialization) ? weak_inline_variable(d) : weak_if_inline(d);
+      dynamic_variable(d, value, init, at);
     }
   }
   // The static data members of class template specializations that are defined in the class
@@ -2297,6 +2328,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       const ast::ConstId value = lazy ? program.member_init(d.entity) : dr.value;
       tu.variables.push_back({d.entity, d.type, value, at});
       if (value != ast::ConstId::none) tu.variables.back().coalesced = weak_inline_variable(d);
+      else if (!lazy && dynamic_variable(d, value, dr.init, at)) tu.variables.back().coalesced = weak_if_inline(d);
     }
   }
   for (EntityId spec : program.required()) {
@@ -2607,6 +2639,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
   std::set<EntityId> classes_with_unapplied_rtti_abi;
   std::map<EntityId, FunctionVisibility> function_visibility;
   std::vector<Dynamic> dynamic;
+  std::set<EntityId> dynamic_variables;
   std::vector<DynamicClassEmission> dynamic_classes;
   std::map<EntityId, std::size_t> dynamic_class_index;
   std::vector<RttiShape> plain_rtti;
@@ -2681,7 +2714,9 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     tu.keyless_type_info.merge(p.tu.keyless_type_info);
     peer_primary_bases.merge(p.peer_primary_bases);
     implicit_dynamic_constructors.merge(p.implicit_dynamic_constructors);
-    dynamic.insert(dynamic.end(), p.dynamic.begin(), p.dynamic.end());
+    // A specialization that several groups instantiate is initialized once, where it was first.
+    for (const Dynamic& x : p.dynamic)
+      if (dynamic_variables.insert(x.variable).second) dynamic.push_back(x);
     for (auto [into, from] : {std::pair{&inline_declarations, &p.inline_declarations}, {&noexcept_declarations, &p.noexcept_declarations},
                              {&hidden_declarations, &p.hidden_declarations}, {&defined, &p.defined},
                              {&coalesce_if_inline, &p.coalesce_if_inline}, {&weak_if_inline, &p.weak_if_inline},
