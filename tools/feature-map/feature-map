@@ -24,8 +24,8 @@ how often real code uses it, with its status on main.
 
 Only the inputs are committed: features.toml, and counts.tsv, corpus.tsv and clauses.tsv, which
 change only with a recount or a new draft pin. probes.tsv and feature-map.md are generated into
-build/feature-map/: CI's macOS job runs `probe` and `check --probes` after the build and uploads
-both files, and on main CI's feature-map job publishes the map and rewrites the tracking issue's
+build/feature-map/: CI's macOS and x86-64 Linux jobs run `probe` and `check --probes` after the
+build (#646), macOS uploads both files, and on main CI's feature-map job publishes the map and rewrites the tracking issue's
 body (tools/ci/feature-map-publish; #366, DECISIONS §6.9). Committed, they conflicted in every
 pair of feature PRs.
 

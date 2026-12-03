@@ -108,6 +108,13 @@ jobs:
           tools/test --cxx gcc --require-oracles --no-unsupported own/p2688 -j 4
           tools/test --cxx clang --require-oracles --no-unsupported own/p2688 -j 4
 
+      # The feature map's probes built and run for x86-64 Linux too (#646): a status a probe
+      # contradicts here fails the run, as on macOS. The map itself is drawn from macOS's run.
+      - name: Feature map probes (tools/feature-map/feature-map probe, check --probes)
+        run: |
+          tools/feature-map/feature-map probe -j 4
+          tools/feature-map/feature-map render
+          tools/feature-map/feature-map check --probes
 
       # The driver's fail-fast state (DECISIONS §9.6), keyed as tools/test (#5) expects.
       - name: Restore test state
