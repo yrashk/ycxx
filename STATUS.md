@@ -2400,6 +2400,16 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   with the enclosing arguments bound when the member must be complete ([temp.inst]/3).
 - Unqualified lookup inside the nested class searches the enclosing classes and their nondependent
   bases before the enclosing template parameter scope ([temp.local]/7).
+- A member class, at any depth, can default or delete its special members on their first
+  declaration ([dcl.fct.def.default]); each specialization's member class classifies them when it
+  is instantiated. `classes_in_namespace` (src/parse/item_analysis_members.cpp) admits any class
+  whose enclosing classes are in a namespace, templated or not. This was `<vector>`'s first error
+  (`struct __with_alloc { explicit __with_alloc() = default; };`).
+- A member class can name itself in its base-clause (`struct I : B<I> {};`, [basic.scope.pdecl]/7):
+  `AtItem::defining_member_class` makes the specialization's member visible to the base's
+  substitution.
+- A defaulted assignment operator's conditional `noexcept` in a class template is replayed for each
+  specialization, as other members' are (#2098).
 - Out-of-class definitions remain in [#1187](https://github.com/yrashk/ycxx/issues/1187), member
   class templates in [#340](https://github.com/yrashk/ycxx/issues/340), and virtual members in
   [#1153](https://github.com/yrashk/ycxx/issues/1153).

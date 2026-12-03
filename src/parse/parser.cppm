@@ -1304,11 +1304,12 @@ public:
     const bool in_body = s_->current_function != ast::EntityId::none;
     // In a template, a function's own noexcept-specifier is kept as tokens and evaluated for each
     // specialization when it is needed ([except.spec]/13, [temp.inst]); a member template's always,
-    // and an ordinary class member's until the class is complete ([class.mem.general]).
+    // and an ordinary class member's until the class is complete ([class.mem.general]). A
+    // defaulted assignment operator's is deferred in both (#2098).
     const bool defer_exception = named_exception == NamedExceptionSpec::member_template ||
                                  (!typedef_ &&
                                   (named_exception == NamedExceptionSpec::deferred_class_member ||
-                                   (!s_->templated() && named_exception == NamedExceptionSpec::defaulted_assignment))) ||
+                                   named_exception == NamedExceptionSpec::defaulted_assignment)) ||
                                  (s_->templated() && !typedef_ &&
                                   (named_exception == NamedExceptionSpec::class_member ||
                                    named_exception == NamedExceptionSpec::ordinary));

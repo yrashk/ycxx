@@ -471,7 +471,9 @@ virtual functions.
 Class templates and their specializations support in-class definitions of non-template member
 classes. A primary class template's member class can also be defined outside it
 (`template <class T> class O<T>::I { … };`). An implicit instantiation checks the member
-definition when a use requires the member class to be complete.
+definition when a use requires the member class to be complete. Such a member class can default or
+delete its special members (`explicit W() = default;`, `W& operator=(const W&) = delete;`), and can
+name itself in its base-clause (`struct I : B<I> {};`).
 [#306](https://github.com/yrashk/ycxx/issues/306) · [#1187](https://github.com/yrashk/ycxx/issues/1187) · [#1853](https://github.com/yrashk/ycxx/issues/1853)
 
 ### Local classes
