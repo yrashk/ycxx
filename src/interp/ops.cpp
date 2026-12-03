@@ -434,25 +434,34 @@ struct Ops {
     auto init = ir::Init(imms(f, n)[2]);
     if (storage != ir::Storage::automatic && storage != ir::Storage::temporary) return m.unsupported(n);
     // Lay out the record independently of cv. The object below retains it for access checks.
-    const bool scalar_array_record = has(f, n, ir::Flag::ordered_subobjects);
+    // On an array, the flag orders its flat elements' field initializations; on a record, its
+    // scalar array fields'.
+    const auto& shape = m.shape(t);
+    const bool ordered = has(f, n, ir::Flag::ordered_subobjects);
+    const bool scalar_array_record = ordered && shape.kind != M::Kind::array;
     const QualType record_type = ast::without_cv(t);
     const auto* record = constant(m) ? (scalar_array_record ? m.local_scalar_array_storage(record_type)
                                                            : m.record_storage(record_type)) : nullptr;
     if (scalar_array_record && (storage != ir::Storage::automatic || !record)) return m.unsupported(n);
-    const auto& shape = m.shape(t);
     const M::RecordStorage* array_record = nullptr;
-    if (constant(m) && storage == ir::Storage::automatic && shape.kind == M::Kind::array &&
-        m.in_->types.is<ast::TClass>(shape.inner)) {
-      array_record = m.record_storage(ast::without_cv(shape.inner));
-      if (!array_record || !array_record->flat_array_element) return m.unsupported(n);
+    QualType leaf = t;
+    while (m.shape(leaf).kind == M::Kind::array) leaf = m.shape(leaf).inner;
+    if (constant(m) && shape.kind == M::Kind::array && m.in_->types.is<ast::TClass>(m.in_->canonical(leaf))) {
+      // An array of records: each element's cells follow the record's layout.
+      array_record = m.record_storage(ast::without_cv(leaf));
+      if (!array_record || array_record->dynamic || array_record->primary_base ||
+          (ordered && (storage != ir::Storage::automatic || !array_record->flat_array_element ||
+                       m.shape(shape.inner).kind == M::Kind::array)))
+        return m.unsupported(n);
     }
     const auto extent = m.storage_extent(t, array_record);
     const u64 leaves = record ? record->ncells : extent.cells;
-    if (!m.can_allocate(leaves) || (leaves == 0 && !record) || (array_record && extent.bytes == 0))
+    if (!m.can_allocate(leaves) || (leaves == 0 && !record && !array_record) || (array_record && extent.bytes == 0))
       return m.unsupported(n);
     u32 o = m.make_object(t, M::Origin::automatic, record, array_record);
     M::Object& ob = m.objects_[o];
     ob.local_scalar_array_record = scalar_array_record;
+    ob.ordered_record_array = ordered && array_record;
     if (init == ir::Init::zero) {
       m.fill_zero(ob);
     } else {
@@ -545,7 +554,8 @@ struct Ops {
     // [class.cdtor] permits calls during construction and destruction. Check a completed
     // lifetime independently of the fields, which the call need not read.
     const auto& object = m.objects_[place.obj];
-    if (object.local_record_array()) return m.unsupported(n);
+    // An ordered record array's elements are complete once the whole array's lifetime began.
+    if (object.local_record_array() && object.record_life != M::Life::alive) return m.unsupported(n);
     if (!gcc && (object.record_life == M::Life::after ||
                  (place.primary_base && object.primary_base_life == M::Life::after)))
       return m.fail(Reason::outside_lifetime);
@@ -601,7 +611,8 @@ struct Ops {
     if (Flow fl = m.locate(m.operand(f, n, 1), imm_path(f, n, 1), t, use, has(f, n, ir::Flag::volatile_), pl);
         fl != Flow::next)
       return fl;
-    const auto kind = m.shape(t).kind;
+    // A reference member's cell is its pointer-typed field's.
+    const auto kind = m.shape(m.referee_of(t) ? pl.type : t).kind;
     if (pl.ncells != 1 || kind == M::Kind::array || kind == M::Kind::other) return m.unsupported(n);
     if (use == M::Use::initialize &&
         (!m.objects_[pl.obj].orders_subobject_initialization() || !m.pending_subobject(pl)))
@@ -620,19 +631,17 @@ struct Ops {
   }
 
   static Flow copy(M& m, Frame& f, N n) {
-    // IR generation only emits this operation for a trivial copy. This profile
-    // evaluates complete records with matching scalar-cell intervals.
+    // IR generation only emits this operation for a trivial copy ([class.copy.ctor]/14,
+    // [class.copy.assign]/12) or a zero fill: of a record or an array, complete or a
+    // subobject (a member, a base, an element), into a complete object or a subobject.
+    // Both places have the same type, so the same cells in the same order.
     const QualType t = imm_type(f, n);
-    if (!constant(m) || !m.in_->types.is<ast::TClass>(m.in_->canonical(t))) return m.unsupported(n);
+    if (!constant(m) || !m.copyable(t)) return m.unsupported(n);
     const Value dst = m.operand(f, n, 1), src = m.operand(f, n, 2);
     M::Place from, to;
     if (Flow fl = m.locate(src, {}, t, M::Use::read, false, from); fl != Flow::next) return fl;
     if (Flow fl = m.locate(dst, {}, t, M::Use::write, false, to); fl != Flow::next) return fl;
-    const auto* src_record = m.objects_[from.obj].record;
-    const auto* dst_record = m.objects_[to.obj].record;
-    if (src.bits != 0 || dst.bits != 0 || !src_record || !dst_record ||
-        src_record->dynamic || dst_record->dynamic || from.ncells != to.ncells)
-      return m.unsupported(n);
+    if (!m.copyable(from) || !m.copyable(to) || from.ncells != to.ncells) return m.unsupported(n);
     return m.copy_record(to, from);
   }
   static Flow bit_field_load(M& m, Frame&, N n) { return m.unsupported(n); }

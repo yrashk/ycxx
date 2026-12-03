@@ -46,6 +46,10 @@ static_assert(Ordering(1) == Ordering(1));
 static_assert(!(Ordering(-1) == Ordering(1)));
 static_assert(Empty{} == Empty{});
 static_assert(noexcept(O{0} == O{0}));
+static_assert(Derived{{1}, {2}, {3, 4, 5}} == Derived{{1}, {2}, {3, 4, 5}});
+static_assert(Derived{{0}, {2}, {3, 4, 5}} != Derived{{1}, {2}, {3, 4, 5}});
+static_assert(Derived{{1}, {9}, {3, 4, 5}} != Derived{{1}, {2}, {3, 4, 5}});
+static_assert(Derived{{1}, {2}, {3, 4, 6}} != Derived{{1}, {2}, {3, 4, 5}});
 
 // [except.spec]: without a noexcept-specifier, potentially-throwing exactly when a comparison
 // of the implicit definition is.
@@ -64,7 +68,6 @@ static_assert(__is_same(decltype(O{0} == O{0}), bool));
 int main() {
     O a{0}, b{0}, c{3};
     R r{1, 2}, s{1, 2}, t{1, 3};
-    // At run time: constant evaluation of a class with a class or array subobject is #1140.
     Derived d{{1}, {2}, {3, 4, 5}}, e{{1}, {2}, {3, 4, 5}};
     Derived base{{0}, {2}, {3, 4, 5}}, inner{{1}, {9}, {3, 4, 5}}, last{{1}, {2}, {3, 4, 6}};
     return a == b && !(a == c) && r == s && !(r == t) && d == e && !(d == base) && !(d == inner) &&

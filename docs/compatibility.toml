@@ -1428,6 +1428,20 @@ limits = "Covers the modeled record layouts, including a class variant with scal
 evidence = ["tests/daemon/compatibility.py", "GCC 16.2 and Clang 23.1.6 readonly, mutation, and unused mutable member controls"]
 
 [[divergence]]
+id = "trivial-copy-mutable-member"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[expr.const], [class.copy.ctor], #2033, #2067"
+prior = "A copy from a subobject was not evaluated. A copy of a complete constant with a mutable member was rejected in every mode."
+spec = "The implicit trivial copy constructor reads each member. Copying a record, or a subobject of one, whose lifetime began outside the evaluation and which has a mutable member is not a constant expression."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts the copy of a constexpr variable's record or record member that has a mutable member and reads the other members."
+clang_observed = "Clang 18.1.3 rejects both copies (read of mutable member). Clang 23 was not available for this observation."
+limits = "Copies of records the interpreter lays out: a gcc-mode rule needs the copied mutable value to stay unread."
+evidence = ["tests/own/consteval/record-subobjects/copy-mutable.reject.cpp"]
+
+[[divergence]]
 id = "empty-union-new-list"
 status = "partial"
 mode_status = { spec = "partial", gcc = "partial", clang = "partial" }

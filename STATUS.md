@@ -1832,10 +1832,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   fields. A braced initializer initializes those fields directly, including zero initialization
   of omitted scalar fields when no default member initializer applies. Each field becomes
   readable at its own initialization step. Element aliases retain the array's bounds and storage
-  lifetime, including through a range-for's reference. Direct initialization from a conditional
-  prvalue with a value-initialized arm, such as `b ? Entry() : Entry{9}`, remains open, as do
-  whole-element copies, member calls on elements, and separate element lifetime operations
-  ([dcl.init.aggr], [basic.life], [expr.const]).
+  lifetime, including through a range-for's reference. An element can be initialized from a
+  conditional prvalue with a value-initialized arm, such as `b ? Entry() : Entry{9}`. Member
+  calls on elements during the array's initialization (#2066), and separate element lifetime
+  operations, remain open ([dcl.init.aggr], [basic.life], [expr.const]).
   [#1642](https://github.com/yrashk/ycxx/issues/1642) · [#1140](https://github.com/yrashk/ycxx/issues/1140)
 - Constant evaluation can initialize and access fixed one-dimensional arrays of supported
   integral, enumeration, pointer and floating-point types in a named automatic aggregate.
@@ -1850,6 +1850,23 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   effect of its byte-read extension, and spec mode admitted only `char` arrays. `memchr` and
   `memcmp` over such a record stay GCC-only (`constexpr-memory-flat-record-representations`).
   A mem-initializer that reads an earlier member is still rejected (#1870).
+- Constant evaluation lays out records with nonvirtual base classes, class and array members
+  of any supported kind, and reference members. The bases' cells precede the members', and a
+  reference member's cell holds its referent's address. Such objects can be automatic,
+  temporaries, members, array elements, returned and stored constants, and namespace-scope
+  constexpr variables, read through derived-to-base conversions. Automatic and temporary
+  arrays of these records begin their elements' lifetimes with the whole array. Only arrays of
+  flat records (#1642) order each field's initialization, so an element initializer cannot yet
+  read an earlier element of another record array (#2066). A trivial copy or assignment copies
+  the cells of any record or array subobject: mem-initializers, by-value arguments, and
+  assignments into elements and members. Copying a constant's record with a mutable member
+  stays rejected in every mode (`trivial-copy-mutable-member`; GCC accepts it, #2067). An aggregate constant now binds
+  a reference member to its referent's address, which native code also relocates
+  ([class.base.init], [dcl.init.aggr], [class.copy.ctor], [class.copy.assign], [expr.call],
+  [expr.const]; `tests/own/consteval/record-subobjects/`). Dynamic (polymorphic) records
+  beyond the primary-base profile, virtual bases, bit-fields and unions' other variants are not
+  laid out. [#1140](https://github.com/yrashk/ycxx/issues/1140) ·
+  [#2033](https://github.com/yrashk/ycxx/issues/2033) · [#1685](https://github.com/yrashk/ycxx/issues/1685)
 - Constant evaluation of a flat scalar aggregate supplies its initialized field values to
   the selected default member initializer. L1 uses them for direct field reads of the
   initializer's object, including through a conditional glvalue. Reading a later field on
@@ -1946,8 +1963,8 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   bounds and element types (`T w[N] = {}`), partial lists and nested arrays, and generalizes
   #1192's braced `char` arrays, whose mode independence the next item now checks
   ([class.mem.general], [dcl.init.aggr], [temp.inst]/3). A nonconstant array default remains
-  #118, and constant evaluation of the object remains #1140
-  (`tests/own/templates/array-default-member/`).
+  #118. Constant evaluation reads the object (#1140,
+  `tests/own/templates/array-default-member/`).
   [#1418](https://github.com/yrashk/ycxx/issues/1418)
 - The interpreter reports when an `if consteval` took its consteval edge
   (`Outcome::observed_constant_context`, from the `observes_context` flag on its `consteval_br`).
@@ -2304,16 +2321,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Symbols are Itanium `<local-name>`s with discriminators (`_ZZ1hvENK1A3getE_0v`), checked
   against Clang 23 objects.
 - `#include <iostream>` hello: 2,698 errors before, 2,660 after. libycxx's `resize_and_overwrite`
-  guards and `tuple_cat` plan compile; its ctype and errno tables wait on constant evaluation of
-  class and array subobjects (#1140).
+  guards and `tuple_cat` plan compile; the shapes of its ctype and errno tables evaluate
+  (#1140, `tests/own/local-classes/consteval-table.run.cpp`).
 - Tests: `tests/own/local-classes` (39 spec-only, Clang 23 and GCC 16 agree; 3 for libycxx's
   shapes and 1 from the review), `tests/own/abi/local-class-names.run.cpp` (a Clang peer), `unit.items` (the
   splitter), and the δ tests `s1-locals-scopes` and `s1-elaborated`.
 - Not yet: block-scope enumerations ([#1442](https://github.com/yrashk/ycxx/issues/1442)), a
   member class of a local class defined later in the block
   ([#1443](https://github.com/yrashk/ycxx/issues/1443)), local classes with virtual functions
-  ([#1155](https://github.com/yrashk/ycxx/issues/1155)), constant evaluation of local
-  aggregates with class or array members ([#1140](https://github.com/yrashk/ycxx/issues/1140)),
+  ([#1155](https://github.com/yrashk/ycxx/issues/1155)),
   which uses of an enclosing constant are odr-uses, shared with lambdas
   ([#1447](https://github.com/yrashk/ycxx/issues/1447)), and the discriminators where Clang and
   GCC disagree ([#1448](https://github.com/yrashk/ycxx/issues/1448)).
@@ -6683,8 +6699,7 @@ the body. A non-generic lambda body uses its own evaluation context.
   over mixed categories fails ([#339](https://github.com/yrashk/ycxx/issues/339)); defaulted
   secondary operators, defaulted comparisons in class templates, out-of-class defaulting and
   joint ranking of rewritten candidates ([#295](https://github.com/yrashk/ycxx/issues/295)).
-  Constant evaluation of the classes compared fails when they have a class or array subobject:
-  [#1140](https://github.com/yrashk/ycxx/issues/1140).
+  Classes with bases, class members and array members compare in constant evaluation (#1140).
 - Tests: `tests/own/three-way-comparison/`. Most use `inputs/compare.hpp`, a stand-in for
   `<compare>`, because libycxx's `<compare>` stops at `<type_traits>` gaps (#776).
 
