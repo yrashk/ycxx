@@ -4322,7 +4322,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   that are not eligible: unsatisfied, or outranked by a more constrained satisfied one of their kind
   and parameters ([special]/6). They stay user-declared and suppress implicit declarations, but are
   no candidates, are never defined and do not count for the class's triviality or POD layout. Of the
-  prospective destructors one is selected ([class.dtor]/4); none or several is an error.
+  prospective destructors one is selected ([class.dtor]/4); none or several is an error. The
+  clause can name a static data member of the specialization, as `std::tuple`'s
+  `requires __trivial_copy_assign` does: the specialization is not published yet, so the atom
+  looks up its members declared so far (`AtItem::instantiating`, #2156).
 - A friend function a class template defines may have a trailing requires-clause
   ([temp.friend]/9): a non-template friend's is read as a member's is and has each
   specialization's arguments substituted, a friend function template's is part of its associated
