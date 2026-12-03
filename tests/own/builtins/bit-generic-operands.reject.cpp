@@ -9,11 +9,11 @@ struct Convertible {
   operator int() const { return 1; }
 };
 
-int operands(int i, signed char c, wchar_t wc, bool b, Fixed e, Convertible s, unsigned* p, double f) {
+int operands(int i, signed char c, short sh, bool b, Fixed e, Convertible s, unsigned* p, double f) {
   int n = 0;
   n += __builtin_ctzg(i); //! error
   n += __builtin_clzg(c); //! error
-  n += __builtin_popcountg(wc); //! error
+  n += __builtin_popcountg(sh); //! error
   n += __builtin_ctzg(b); //! error[gcc] //! error[ycxx]
   n += __builtin_clzg(e); //! error[gcc] //! error[ycxx]
   n += __builtin_ctzg(s); //! error
