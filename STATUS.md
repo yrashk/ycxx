@@ -3273,7 +3273,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   expansion (`F<T...>` for `using F = U...[0]`). It is a non-deduced context
   ([temp.deduct.type]/5), and partial ordering indexes a pack's unique stand-in.
 - An index out of range, a negative or non-integral index and a name that is not a pack are
-  diagnosed.
+  diagnosed. In an atomic constraint, such as a class template specialization's member's
+  requires-clause, an out-of-range index of a bound type or non-type pack stays the bound pack's
+  element until satisfaction is checked, where it is a substitution failure ([temp.inst]/17,
+  [temp.constr.atomic]/3, #2106).
 - In symbols, `Dy <type> <expression>` is a substitution candidate. Spec and GCC modes use the
   converted constant index and the bound pack as `J <args> E`. Clang mode preserves a written
   literal's type and uses a placeholder for a bound pack (DECISIONS §1.7).
@@ -3811,13 +3814,19 @@ session's.*
   and variable-template initializers check completeness at instantiation ([meta.unary.prop]).
   [#1042](https://github.com/yrashk/ycxx/issues/1042) · [#1046](https://github.com/yrashk/ycxx/issues/1046)
 - `__is_destructible(T)`, `__is_nothrow_destructible(T)`, and `__is_trivially_destructible(T)`
-  give true for references, including references to incomplete types, supported non-enum scalars,
-  and bounded arrays of those scalars. They give false for cv `void`, function types, and arrays
-  of unknown bound. Incomplete class operands and bounded arrays of incomplete classes get a
-  distinct diagnostic. Supported class-template bases and variable-template initializers replay
-  dependent operands. The class completeness check uses the written point for concrete operands
-  and the demand point for dependent operands. `__has_builtin` answers 0 for all three. Class
-  destructibility, enum operands, and other dependent contexts remain in #218 ([meta.unary.prop]).
+  give true for references, including references to incomplete types, scalars, enumerations,
+  and bounded arrays of destructible types. They give false for cv `void`, function types, and
+  arrays of unknown bound. A complete class, union or class template specialization (completed on
+  demand) is destructible when its selected destructor is neither deleted, nor defined as deleted
+  by a subobject, nor private or protected; access is checked from a context unrelated to the
+  class, also inside a friend. The nothrow trait reads the destructor's effective specification
+  ([except.spec]), and the trivial one its triviality ([class.dtor]). Incomplete class operands
+  and bounded arrays of incomplete classes get a distinct diagnostic. Supported class-template
+  bases, variable-template initializers and concepts replay dependent operands. The class
+  completeness check uses the written point for concrete operands and the demand point for
+  dependent operands. `__has_builtin` answers 0 for all three. A union with an implicit
+  destructor and a nontrivially destructible variant member stays unsupported (#203)
+  ([meta.unary.prop]).
 - Listed in docs/EXTENSIONS.md. Tests: `tests/own/builtins/`. `<cstdio>`: 53 → 33 errors.
 - Not yet (#211 follow-up): the built-ins that need the object model, such as
   class constructibility, assignability and general convertibility, remaining `__is_trivially_*` and
@@ -4631,9 +4640,21 @@ Fable decided the representation (ast.md §6.7); the Opus session wrote the code
 - A leading `alignas` on a non-static object member accepts requests up to 16 bytes, including
   dependent operands replayed with the class's template arguments. An alignment request applies
   to the field offset and containing record without changing the field's type or array bound.
-  Other placements, packs, wider requests and further ABI cases remain in
+- Named member classes and local classes accept class-head `alignas` too. An ordinary one is
+  checked when it is completed (`validate_class_alignment`); one in a templated entity (a member
+  class of a class template, a local class of a function template) keeps its specifiers in
+  `class_template_alignments_`, and `replay_class` evaluates them for each instantiation
+  (`instantiate_class_alignment`). A specialization's replay of the enclosing class skips them.
+- An alignment-specifier's operand can be a pack expansion, `alignas(T...)` or `alignas(N...)`
+  ([dcl.align]/4, [temp.variadic]/5): `read_alignment_operand` reads it once per element when its
+  packs are bound, and keeps it dependent otherwise. GCC mode applies its last-nonzero class-head
+  rule to the elements in order.
+- Variables, static data members, unnamed member classes, member class templates and forward
+  member class declarations with `alignas`, wider requests and further ABI cases remain in
   [#303](https://github.com/yrashk/ycxx/issues/303).
-- Tests: `tests/own/classes/s7-sizeof-class.accept.cpp` (padding, nesting, arrays, unions,
+- Tests: `tests/own/layout/alignas/` (member, local and pack alignments, the item splitter's
+  class-head followers, a run test and a Clang peer),
+  `tests/own/classes/s7-sizeof-class.accept.cpp` (padding, nesting, arrays, unions,
   references, empty and template classes), `s7-sizeof-incomplete.reject.cpp`,
   `s7-sizeof-deep.run.cpp` (22 levels of nesting), `tests/own/abi/sizeof-class.run.cpp` (agrees
   with Clang's sizes and member offsets).
@@ -6390,8 +6411,19 @@ for calls and for selection against a static function-pointer target.
   subobject unless every candidate is static.
 - Checks: the nominated class is a base (/3), the member exists and each function is accessible
   (/14), and a declarator is not repeated in its class.
-- Not yet: member types, data members and enumerators (#1425); inheriting constructors and pack
-  expansions `using Fs::operator()...;` (#308). Conversions do not consider a class with bases
+- Member types, data members, static data members and enumerators (#1425): a member type
+  (`using typename base::size_type;`, `using B::X;`) is declared as a member alias of the type
+  would be, so a dependent one names the type in each specialization ([temp.res.general]/4). The
+  others go to `Program::member_using_values_` and from there, through `introduce_members`, to
+  `ClassRec::using_members` (name and nominated base): `direct_member` finds them in the base,
+  marking the result `Found::via` so that access is checked as the using-declaration's (/16). A
+  repeated declaration (/8) and a member or another using-declarator's declaration of the same
+  name (/10) are diagnosed. `offsetof` does not reach them, as it does not reach other base
+  members.
+- Not yet: inheriting constructors and pack expansions `using Fs::operator()...;` (#308); member
+  templates named by a using-declarator, an enumerator of a non-base enumeration
+  (`using button::up;`), and elaborated type specifiers naming a member type a using-declarator
+  introduced (`struct D::X`) (#1425). Conversions do not consider a class with bases
   (#339). Operator expressions do not find a base's member operators (#1426). Access to an inherited injected-class-name is not checked (#1427).
 
 ## Pointer-to-member types and declarators (#238)
@@ -7036,6 +7068,7 @@ the body. A non-generic lambda body uses its own evaluation context.
   `<iostream>` path (#776).
 - Not yet (#303): `alignas` on a class template's forward declaration, an explicit
   specialization, a member class template, or a union template; requests above 16 bytes.
+  Member classes of class templates are supported (see the layout section).
 - Tests: `tests/own/layout/class-head-alignas/class-template*.cpp` (4), and the
   `TEMPLATE_DEPENDENT` and `TEMPLATE_WEAK` cases in `tests/daemon/compatibility.py`.
 ## Block-scope static constexpr arrays in constant expressions (#1901, 2026-12-01)

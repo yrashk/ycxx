@@ -1509,8 +1509,9 @@ public:
   bool in_discarded_constraint_operand = false;
 
   bool defer_exception_type_trait(ast::DepOp op) {
+    using enum ast::DepOp;
     if (exception_type_traits == ExceptionTypeTraits::ordinary ||
-        (op != ast::DepOp::is_nothrow_constructible && op != ast::DepOp::is_nothrow_assignable))
+        (op != is_nothrow_constructible && op != is_nothrow_assignable && op != is_nothrow_destructible))
       return false;
     exception_type_traits = ExceptionTypeTraits::dependent;
     return true;
@@ -4790,11 +4791,17 @@ public:
       u32 index;
     };
     std::vector<Hop> anonymous = {};
+    // The class whose member using-declaration names this data member or enumerator of a base,
+    // found as its member ([namespace.udecl]/1): access is checked as that class's (/16).
+    EntityId via = EntityId::none;
     EntityId entity() const {
       if (field) return field->entity;
       if (member) return member->entity;
       return enumerator == EntityId::none ? nested_type : enumerator;
     }
+    // The declaration whose access a use checks: an anonymous union's member is accessed through
+    // the unnamed member that holds it ([class.union.anon]).
+    EntityId access_entity() const { return field && !anonymous.empty() ? anonymous.front().field->entity : entity(); }
     bool needs_object() const { return field || (member && !member->is_static); }
   };
   std::optional<Found> direct_member(EntityId c, const ClassRec& cr, NameId name);
@@ -4987,7 +4994,9 @@ public:
         diag(name_at, Diag::type_as_expression, name);
         return fail;
       }
-      if (!check_access(f->owner, f->nested_type, name, name_at, c, check_all_bases)) return fail;
+      if (f->via != EntityId::none ? !check_access(f->via, f->access_entity(), name, name_at, c, check_all_bases)
+                                   : !check_access(f->owner, f->nested_type, name, name_at, c, check_all_bases))
+        return fail;
       return enumerator(f->enumerator, types().enum_type(f->nested_type), begin, end);
     }
     // `this` names the member when the class is the current class or one of its bases. A class
@@ -5009,7 +5018,8 @@ public:
     c = f->owner;
     const EntityId accessed = !f->field ? f->member->entity
                               : f->anonymous.empty() ? f->field->entity : f->anonymous.front().field->entity;
-    if (!(f->member && f->member->is_function) && !check_access(c, accessed, name, name_at, naming, check_all_bases))
+    if (!(f->member && f->member->is_function) &&
+        !check_access(f->via != EntityId::none ? f->via : c, accessed, name, name_at, naming, check_all_bases))
       return fail;
     if (f->field) {
       const FieldRec& field = *f->field;
