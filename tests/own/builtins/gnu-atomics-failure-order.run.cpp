@@ -16,8 +16,9 @@ int main() {
   if (__atomic_compare_exchange_n(&l, &expected, 6LL, true, __ATOMIC_RELEASE, __ATOMIC_SEQ_CST) || expected != 5)
     return 3;
   if (!__atomic_compare_exchange_n(&l, &expected, 6LL, false, __ATOMIC_RELAXED, __ATOMIC_SEQ_CST) || l != 6) return 4;
-  unsigned char b = 1, eb = 1, desired = 9;
-  if (!__atomic_compare_exchange(&b, &eb, &desired, false, __ATOMIC_ACQUIRE, __ATOMIC_SEQ_CST) || b != 9) return 5;
+  unsigned char b = 1, eb = 1;
+  if (!__atomic_compare_exchange_n(&b, &eb, (unsigned char)9, false, __ATOMIC_ACQUIRE, __ATOMIC_SEQ_CST) || b != 9)
+    return 5;
   short h = 3, eh = 3;
   if (!__atomic_compare_exchange_n(&h, &eh, short(4), false, __ATOMIC_CONSUME, __ATOMIC_ACQUIRE) || h != 4) return 6;
   return 0;
