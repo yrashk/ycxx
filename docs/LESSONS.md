@@ -971,6 +971,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **When two builds of one commit disagree on a reduction, suspect undefined behavior first.** On
+  #2100 a pack index `U...[sizeof(T) - 1]` crashed one build of main, while the same member
+  alias shape was accepted by another build and `U...[pos_v<T> - 1]` in a partial specialization
+  was rejected. `Sema::pattern_names_pack()` read `back()` of an empty pattern stack: the garbage
+  chose between crash, acceptance and `'template' is not supported yet`, and looked like three
+  root causes.
+  - Do: when a verdict changes between builds, or between shapes that should take one path, get
+    a backtrace (`gdb -batch -ex run -ex bt --args build/bin/ycxx ...`) before reducing further,
+    and look for container accesses that assume a scope is open.
+
 - **A green local gate can skip a whole kind: read the UNSUPPORTED reasons.** Until #646,
   `tests/features/ycxx.txt` gave `run` to arm64 hosts only, so on x86-64 Linux, where most
   sessions work, `tools/test --fast` passed with about 1,200 run tests UNSUPPORTED. #1697's

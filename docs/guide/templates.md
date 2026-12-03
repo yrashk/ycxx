@@ -142,6 +142,13 @@ On macOS, programs can use these dependent forms in template arguments:
   [#1748](https://github.com/yrashk/ycxx/issues/1748)
 - Calls through a dependent qualified name, as in `bool_constant<(G::min() < G::max())>`.
   [#1855](https://github.com/yrashk/ycxx/issues/1855)
+- Any value-dependent template argument inside a concept's definition, a requires-clause or a
+  nested requirement, such as `bool_constant<T() == T::value>` or
+  `bool_constant<(!v<T>.stop_possible())>`. It is evaluated when satisfaction is checked.
+  [#209](https://github.com/yrashk/ycxx/issues/209)
+- A pack index that depends on another template parameter in a member alias of a class template
+  or of a partial specialization, as in `U...[pos_v<T> - 1]`.
+  [#2100](https://github.com/yrashk/ycxx/issues/2100)
 - Unqualified static members of the current instantiation, as in
   `constant_wrapper<(value = R::value)>` and a data member of type
   `__subrange_size<size_type, _StoreSize>`. [#1775](https://github.com/yrashk/ycxx/issues/1775)

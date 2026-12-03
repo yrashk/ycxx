@@ -1273,6 +1273,7 @@ public:
     explicit ConstraintAtomScope(Sema& sema) : context(sema.in_constraint_atom_), saved(std::exchange(context, true)) {}
     ~ConstraintAtomScope() { context = saved; }
   };
+  bool in_constraint_atom() const { return in_constraint_atom_; }
   // The concept unqualified lookup finds for `name`.
   std::optional<ast::DeclSema> concept_named(NameId name) { return named_template(name, ast::DeclKind::concept_); }
   // An ordinary unqualified type-constraint on a placeholder ([basic.lookup.unqual], [temp.param]).
@@ -3368,7 +3369,7 @@ public:
   // The packs the operand being read names, for the expansion that may follow it: one list for
   // each operand being read, innermost last.
   void begin_pattern() { pattern_packs_.emplace_back(); }
-  bool pattern_names_pack() const { return !pattern_packs_.back().empty(); }
+  bool pattern_names_pack() const { return !pattern_packs_.empty() && !pattern_packs_.back().empty(); }
   const std::vector<PackRef>& pattern_packs() const { return pattern_packs_.back(); }
   // A lambda's own template parameter packs are expanded within it ([temp.variadic]/5): none is
   // a pack of the operand the lambda-expression is part of (#1856).
