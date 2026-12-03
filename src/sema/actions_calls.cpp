@@ -1524,10 +1524,16 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     return a.glvalue() ? convert_node(a, ast::ConversionKind::lvalue_to_rvalue, ut) : a;
   }
   const auto supplied = args.size();
-  for (std::size_t i = supplied; i < fr.params.size() && i < k.defaults.size(); ++i) {
-    auto a = default_argument(k.defaults[i], end, DefaultArgumentOrigin::interned, k.entity, fr.params[i], begin);
+  for (std::size_t i = supplied; i < fr.params.size() && i < k.defaults.size() && k.defaults[i] != NodeId::none; ++i) {
+    auto a = default_argument(k.defaults[i], end, DefaultArgumentOrigin::interned, k.entity, fr.params[i], begin,
+                              std::nullopt, i);
     if (!a) return fail;
     args.push_back(*a);
+  }
+  if (args.size() < fr.params.size()) {
+    if (q_->defaults_pending(k.entity, args.size())) diag(end, Diag::default_arg_not_yet_defined);
+    else diag(end, Diag::too_few_arguments, u64(fr.params.size()), u64(args.size()));
+    return fail;
   }
   std::vector<Child> cs;
   for (std::size_t i = 0; i < args.size(); ++i) {
@@ -2284,10 +2290,13 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     QualType param = types().pointer(types().add_cv(builtin(Builtin::char_), Cv::const_));
     return builtin_value_call(ast::BuiltinOp::strlen, builtin(w_->target.size_type), param, args.front(), begin, end);
   }
-  if (b.function == ctz || b.function == ctzll || b.function == clzll) {
+  if (b.function == ctz || b.function == ctzll || b.function == clzll || b.function == clz) {
     if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return {NodeId::none, begin, end};
-    const QualType param = builtin(b.function == ctz ? Builtin::unsigned_int : Builtin::unsigned_long_long);
-    const auto op = b.function == clzll ? ast::BuiltinOp::clzll : ast::BuiltinOp::ctz_gcc_zero;
+    const bool wide = b.function == ctzll || b.function == clzll;
+    const QualType param = builtin(wide ? Builtin::unsigned_long_long : Builtin::unsigned_int);
+    const auto op = b.function == clz     ? ast::BuiltinOp::clz
+                    : b.function == clzll ? ast::BuiltinOp::clzll
+                                          : ast::BuiltinOp::ctz_gcc_zero;
     Ex operand = args.front();
     if (!dependent(operand) && types().is_class(operand.type()))
       operand = exact_conversion_call(operand, param, operand.begin, /*allow_explicit=*/false).value_or(operand);
@@ -2339,7 +2348,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
   if (b.function == operator_new || b.function == operator_delete)
     return builtin_allocation_call(b, std::move(args), begin, end, paren_at);
   if (b.function == library)
-    return builtin_library_call(*string_function_named(lex::library_function_name(b)), std::move(args), begin, end);
+    return builtin_library_call(*library_function_named(lex::library_function_name(b)), std::move(args), begin, end);
   if (b.function == add_overflow || b.function == mul_overflow) {
     const auto op = b.function == add_overflow ? ast::BuiltinOp::add_overflow : ast::BuiltinOp::mul_overflow;
     return builtin_overflow_call(op, args, begin, end);
@@ -2381,6 +2390,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case ctzg:
     case ctzll:
     case clzll:
+    case clz:
     case fp_isnan:
     case fp_issignaling:
     case fp_signbit:
