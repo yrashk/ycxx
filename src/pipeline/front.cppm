@@ -1881,8 +1881,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   auto dynamic_variable = [&](const ast::DeclSema& d, ast::ConstId value, ast::Child init, ast::Loc at) {
     if (value != ast::ConstId::none) init = {};
     if (init.id != ast::NodeId::none) init.at += at.offset;
-    EntityId dtor = world.types.is_reference(d.type) ? EntityId::none : program.classes().destructor_of(d.type);
-    if (dtor != EntityId::none && !tu.namespace_destruction) tu.namespace_destruction = at;
+    const EntityId dtor = world.types.is_reference(d.type) ? EntityId::none : program.classes().destructor_of(d.type);
     if (init.id == ast::NodeId::none && dtor == EntityId::none) return false;
     dynamic.push_back({d.entity, d.type, init, dtor, at.item});
     tu.variables.back().dynamic = true;  // written at run time: by its initialization or its destructor
@@ -2722,7 +2721,6 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     for (Variable& v : p.tu.variables)
       if (variables.insert(v.entity).second) tu.variables.push_back(std::move(v));
     if (tu.main == EntityId::none) tu.main = p.tu.main;
-    if (!tu.namespace_destruction) tu.namespace_destruction = p.tu.namespace_destruction;
     if (!tu.duplicate_c_definition) tu.duplicate_c_definition = p.tu.duplicate_c_definition;
     if (!tu.virtual_emission_blocked && p.tu.virtual_emission_blocked) {
       tu.virtual_emission_blocked = true;

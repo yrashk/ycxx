@@ -6323,9 +6323,8 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   the guard's first byte is zero, which it then sets. The variable is weak too. Startup needs no
   `__cxa_guard_acquire`, so freestanding links work. `unit.linux_inline_dynamic_init` links two
   units in both orders, in every compatibility mode, with ycxx's and the host linker and with GCC
-  16 and Clang 23 objects for either unit; `unit.darwin_inline_dynamic_init` is the Mach-O side,
-  with an `inline std::string`. Linux refuses such a variable with a destructor until #400. Not
-  yet: an in-class `static inline` member of a class template initialized by code (#368).
+  16 and Clang 23 objects for either unit, and an `inline std::string`, destroyed once at exit
+  (#400); `unit.darwin_inline_dynamic_init` is the Mach-O side. Not yet: an in-class `static inline` member of a class template initialized by code (#368).
 - Not yet:  remaining nonconstant default member initializer forms (#118); array construction as a loop (#370).
 - Tests: `tests/own/dynamic-init/` (spec-only), including a Clang peer with its own initializers
   in `peer.run.cpp`. The Linux executable test runs the scalar reference fixtures with internal
