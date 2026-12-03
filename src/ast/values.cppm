@@ -301,10 +301,41 @@ enum class DepOp : u8 {
   array_rank,
   is_trivial, is_pod,
   sizeof_type,  // replayed from the written dependent argument
+  // A built-in or overloaded operator on value-dependent operands (#1748): one operand for a
+  // unary operator (prefix unless marked), two for a binary or assignment operator.
+  op_plus, op_minus, op_not, op_compl, op_deref, op_address,
+  op_pre_inc, op_pre_dec, op_post_inc, op_post_dec,
+  op_mul, op_div, op_rem, op_add, op_sub, op_shl, op_shr,
+  op_lt, op_gt, op_le, op_ge, op_eq, op_ne, op_spaceship,
+  op_bit_and, op_bit_xor, op_bit_or, op_and, op_or, op_arrow_star,
+  op_assign, op_mul_assign, op_div_assign, op_rem_assign, op_add_assign, op_sub_assign,
+  op_shl_assign, op_shr_assign, op_and_assign, op_xor_assign, op_or_assign,
+  // A call `Q::f(args…)` whose callee is a `VDepMember` (#1855): the callee, then the arguments.
+  op_call,
 };
 
 constexpr bool returns_size_type(DepOp op) {
   return op == DepOp::alignof_type || op == DepOp::sizeof_type || op == DepOp::array_rank;
+}
+
+// An operator expression `VDepOp` (#1748). Its value and type are those of the expression
+// formed again from the substituted operands ([temp.deduct.general]/7).
+constexpr bool is_operator(DepOp op) { return op >= DepOp::op_plus; }
+constexpr bool is_unary_operator(DepOp op) { return op >= DepOp::op_plus && op <= DepOp::op_post_dec; }
+// A dependent predicate: a `VDepOp` whose value is a `bool`.
+constexpr bool is_predicate(DepOp op) { return !returns_size_type(op) && !is_operator(op); }
+
+// The Itanium <operator-name> of an operator `VDepOp` (§5.1.3); postfix increment and decrement
+// are the binary-operator spelling with one operand, prefix ones `pp_` and `mm_` (§5.1.6).
+constexpr std::string_view operator_mangling(DepOp op) {
+  constexpr std::string_view codes[] = {
+      "ps", "ng", "nt", "co", "de", "ad", "pp_", "mm_", "pp", "mm",
+      "ml", "dv", "rm", "pl", "mi", "ls", "rs",
+      "lt", "gt", "le", "ge", "eq", "ne", "ss",
+      "an", "eo", "or", "aa", "oo", "pm",
+      "aS", "mL", "dV", "rM", "pL", "mI", "lS", "rS", "aN", "eO", "oR", "cl"};
+  static_assert(std::size(codes) == std::size_t(DepOp::op_call) - std::size_t(DepOp::op_plus) + 1);
+  return is_operator(op) ? codes[std::size_t(op) - std::size_t(DepOp::op_plus)] : std::string_view{};
 }
 
 // A dependent operation (§5.5). The predicates take canonical qualified type operands.
@@ -328,6 +359,17 @@ struct [[=dependent]] VDepExpansion {
 struct [[=dependent]] VDepSizeofPack {
   u16 depth;
   u16 index;
+};
+
+// `P...[I]` of non-type template parameter pack P ([expr.prim.pack.index]) while it is dependent:
+// `at` is the index, in its own type. Once P is bound and the index is not (a member template
+// indexing its class's pack), `bound` is set and `elems` are P's elements.
+struct [[=dependent]] VDepPackIndex {
+  u16 depth;
+  u16 index;
+  ConstId at;
+  SeqId<TemplateArg> elems{};
+  u8 bound = 0;
 };
 
 // ---------------------------------------------------------------- constraints ([temp.constr])
@@ -476,7 +518,7 @@ using ValueKinds = closed_list<VInt, VFloat, VNullptr, VString, VLvalue, VEntity
                                VDepSizeofPack, VType, VAtom, VConstraint, VDepOp, VMemberPtr, VDepVariable, VConstraintPack, VConstraintTemplate,
                                VDepCall, VDepMember, VDepConcept, VConceptParameter, VConstraintEnum, VDepField, VDepConditional,
                                VRequiresExpression, VRequiresParameter, VWrittenTrait, VWrittenNew, VWrittenDelete, VWrittenOperator, VWrittenCallee, VWrittenMember,
-                               VWrittenFold, VWrittenLambda, VWrittenThis, VFoldConstraint, VWrittenBuiltin>;
+                               VWrittenFold, VWrittenLambda, VWrittenThis, VFoldConstraint, VWrittenBuiltin, VDepPackIndex>;
 
 template <class T>
 constexpr bool is_value_kind = ValueKinds::contains<T>;

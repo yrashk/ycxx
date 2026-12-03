@@ -1,4 +1,8 @@
-"""Exercise one automatic destructor on both paths of a hosted Linux call."""
+"""Destroy pending locals and temporaries when a call unwinds through a hosted Linux frame (#1929).
+
+The scenarios run linked with a native peer that throws and catches. The same peer checks the
+peer compiler's own build of them, which makes it the oracle for the destruction order.
+"""
 
 import os
 from pathlib import Path
@@ -13,25 +17,37 @@ def main():
     sources = Path(__file__).with_suffix('').resolve()
     target = [ycxx, 'cxx', '--target=x86_64-pc-linux-gnu']
     cold = dict(os.environ, LC_ALL='C', YCXX_NO_DAEMON='1')
+    native = [peer, '-std=c++26', '-pedantic-errors', '-fno-lto']
     with tempfile.TemporaryDirectory(prefix='ycxx-local-unwind-') as scope:
-        run([*target, '-c', sources / 'checked.cpp', '-o', 'checked.o'], scope, cold)
+        for part in ('checked', 'scenarios'):
+            run([*target, '-c', sources / f'{part}.cpp', '-o', f'{part}.o'], scope, cold)
+            run([*native, '-O1', '-c', sources / f'{part}.cpp', '-o', f'{part}-native.o'], scope, cold)
         metadata = run([readelf, '--wide', '--sections', '--relocs', 'checked.o'], scope, cold)
         for name in ('.gcc_except_table', '.eh_frame', '__gxx_personality_v0', '_Unwind_Resume'):
             assert name in metadata, metadata
         assert '__cxa_begin_catch' not in metadata and '__cxa_end_catch' not in metadata, metadata
         for opt in ('-O0', '-O2'):
-            run([peer, '-std=c++26', '-pedantic-errors', '-fno-lto', opt,
-                 sources / 'peer.cpp', 'checked.o', '-o', 'mixed'], scope, cold)
-            run(['./mixed'], scope, cold)
+            for suffix in ('', '-native'):
+                for part, peer_source in (('checked', 'peer.cpp'), ('scenarios', 'scenarios_peer.cpp')):
+                    run([*native, opt, sources / peer_source, f'{part}{suffix}.o', '-o', 'mixed'], scope, cold)
+                    run(['./mixed'], scope, cold)
+
+        # Linked and run by ycxx alone, without an exception.
+        run([*target, sources / 'reduction.cpp', '-o', 'reduction'], scope, cold)
+        run(['./reduction'], scope, cold)
+
         nonthrowing = Path(scope) / 'nonthrowing.cpp'
-        nonthrowing.write_text((sources / 'checked.cpp').read_text().replace('void may_throw();', 'void may_throw() noexcept;'))
+        nonthrowing.write_text((sources / 'checked.cpp').read_text().replace('void may_throw();',
+                                                                            'void may_throw() noexcept;'))
         run([*target, '-c', nonthrowing, '-o', 'nonthrowing.o'], scope, cold)
         assert '.gcc_except_table' not in run([readelf, '--sections', 'nonthrowing.o'], scope, cold)
-        for case in ('two_live_locals', 'throwing_destructor', 'conditional_call'):
-            source = sources / f'{case}.cpp'
-            run([*target, '-fsyntax-only', source], scope, cold)
-            run([*target, '-c', source, '-o', 'rejected.o'], scope, cold, error='unsupported local unwind cleanup')
-            assert not (Path(scope) / 'rejected.o').exists()
+        # A destructor that may throw while the others are pending has no landing pad here. The
+        # diagnostic is at the call it refuses (#1938).
+        source = sources / 'throwing_destructor.cpp'
+        run([*target, '-fsyntax-only', source], scope, cold)
+        run([*target, '-c', source, '-o', 'rejected.o'], scope, cold,
+            error='throwing_destructor.cpp:10:5: error: function_ir: a potentially throwing call with an unsupported local unwind cleanup')
+        assert not (Path(scope) / 'rejected.o').exists()
 
 
 if __name__ == '__main__':

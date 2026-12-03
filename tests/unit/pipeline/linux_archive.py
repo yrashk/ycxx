@@ -123,7 +123,9 @@ def main():
         archive('empty.a')
         assert link('trivial.cpp', 'empty.a', result=7) == link('trivial.cpp', result=7)
         reject('chain.a', error='at least one source or ordinary object')
-        reject('main.cpp', 'chain.a', flags=(target,), error='hosted Linux linking is not supported')
+        # A hosted link (#390) takes the same archive between glibc's CRT and libraries.
+        run([ycxx, 'cxx', target, 'main.cpp', 'chain.a', '-o', 'hosted-program'])
+        run(['./hosted-program'], status=37)
         reject('main.cpp', 'chain.a', flags=('--target=arm64-apple-darwin',),
                error="chain.a: GNU archive indexes and long names are unsupported in Darwin links")
         reject('-c', 'main.cpp', 'chain.a', error='archive inputs require an executable link')

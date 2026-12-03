@@ -1,0 +1,410 @@
+# Templates
+
+This guide covers what ycxx supports for templates: function, class and variable templates,
+deduction, template arguments, specialization, members of class templates, names inside
+templates, type-trait built-ins and concepts. Where a fact says "On macOS", it is about what
+programs on macOS can use.
+
+## Function, class and variable templates
+
+On macOS, programs can use:
+
+- function, class and variable templates
+- deduction
+- partial ordering
+- explicit and partial specializations with substitution checks for dependent type arguments
+  (see [Specialization](#specialization))
+- static constexpr members of class templates
+- member function and constructor templates
+- parameter packs and fold expressions
+- alias templates
+- template template parameters
+- concepts and requires-expressions (see [Concepts and constraints](#concepts-and-constraints))
+
+### Lookup, `if constexpr` and native calls
+
+On macOS, templates support `if constexpr`, deferred template static assertion failures, and
+two-phase lookup, with Itanium names identical to Clang's. Also on macOS:
+
+- Native function templates can call an unambiguous externally linked target supplied as a
+  function pointer argument, including a concrete `noexcept` signature.
+- The compiler supports Clang's `__make_integer_seq`.
+- Template type arguments can use terminal namespace-qualified alias specializations that expand
+  to dependent member types.
+
+[#406](https://github.com/yrashk/ycxx/issues/406) · [#630](https://github.com/yrashk/ycxx/issues/630)
+
+### Packs and recursion
+
+On macOS:
+
+- Dependent calls through class and alias template qualifiers expand argument packs, including
+  packs preceded by an ordinary template parameter.
+  [#890](https://github.com/yrashk/ycxx/issues/890)
+- Pack expansions can have packs that appear only inside `decltype`, as in
+  `tuple<decltype(get<I>(u))...>`, in function bodies, generic lambdas and member aliases of
+  class templates. [#1819](https://github.com/yrashk/ycxx/issues/1819)
+- Namespace variable template initializers can recurse with a dependent integral argument such
+  as `extent<T, I - 1>`. [#1091](https://github.com/yrashk/ycxx/issues/1091)
+- Fixed braced initializer lists can use this replay while inferring a scalar array's bound.
+  [#1168](https://github.com/yrashk/ycxx/issues/1168)
+
+## Deduction
+
+### Class template argument deduction
+
+Class templates deduce their arguments from an initializer:
+
+- `Box b(3)`
+- `n::pair p(1, 2.0)`
+- `auto x = Box{4}`
+- `new Box(5)`
+
+Deduction uses the constructors, the copy deduction candidate and the deduction-guides declared
+at namespace scope, including `explicit` and constrained ones. A guide's result can take a
+value-dependent conditional argument, such as
+`-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
+[#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
+
+### Deduction through a base
+
+Fixed reference and single-pointer arguments can deduce through a unique most-derived base that
+matches a named class-template parameter.
+[#1144](https://github.com/yrashk/ycxx/issues/1144)
+
+## Template arguments
+
+### `auto` non-type parameters
+
+Templates can declare these non-type parameters:
+
+- `auto`
+- `decltype(auto)`
+- `auto...`
+
+Each argument keeps its own type, so `v<1>` and `v<sizeof(char)>` are different
+specializations. Constrained `C auto` and `auto*` or `auto&` parameters are not supported yet.
+[#1244](https://github.com/yrashk/ycxx/issues/1244) [#1401](https://github.com/yrashk/ycxx/issues/1401)
+
+### Values of structural classes
+
+Templates can take values of named flat aggregates with public integral fields as constant
+arguments. On Linux x86-64, equivalent values share a parameter object across translation units.
+
+A class template's ordinary member alias can use those fields directly or in a guarded integral
+argument such as `V.ok ? V.num : 0`. An alias template can use a namespace-qualified `consteval`
+call with explicit type arguments to produce the structural argument, as in
+`Box<detail::make<T, U>()>`. [#317](https://github.com/yrashk/ycxx/issues/317)
+
+### Type-id or constant expression
+
+A template argument is a type-id only when it parses as one. These functional casts are constant
+expressions:
+
+- `B<U(3)>` (with a typedef-name `U`)
+- `B<ns::I(4)>`
+- `B<typename T::type{4}>`
+- `B<bool(&g)>`
+- `B<int((n))>`
+
+These stay types:
+
+- `F<int(int)>`
+- `F<U (&)[3]>`
+- `F<typename T::type(T)>`
+
+[#1190](https://github.com/yrashk/ycxx/issues/1190) · [#810](https://github.com/yrashk/ycxx/issues/810)
+
+### Conversions in template arguments
+
+A class template's base can use a braced conversion in a template argument, including:
+
+- `Base<int{4}>`
+- `Base<typename T::type{4}>`
+
+[#1454](https://github.com/yrashk/ycxx/issues/1454)
+
+Functional conversions can construct namespace-qualified class-template specializations with
+parentheses or braces, including through namespace aliases.
+[#697](https://github.com/yrashk/ycxx/issues/697)
+
+## Dependent expressions in template arguments
+
+On macOS, programs can use these dependent forms in template arguments:
+
+- Dependent concept-ids as template arguments, such as `typename conditional_t<C<I>, A, B>::type`
+  in alias templates, member aliases and function signatures.
+- Dependent comparisons such as `(sizeof(I) > 4)` in namespace alias templates and member aliases
+  of class templates. [#1548](https://github.com/yrashk/ycxx/issues/1548)
+- Operators on value-dependent operands as template arguments in function template signatures,
+  such as `std::constant_wrapper`'s hidden-friend operators returning
+  `constant_wrapper<(+T::value)>`. A failed substitution removes the candidate.
+  [#1748](https://github.com/yrashk/ycxx/issues/1748)
+- Calls through a dependent qualified name, as in `bool_constant<(G::min() < G::max())>`.
+  [#1855](https://github.com/yrashk/ycxx/issues/1855)
+- Unqualified static members of the current instantiation, as in
+  `constant_wrapper<(value = R::value)>` and a data member of type
+  `__subrange_size<size_type, _StoreSize>`. [#1775](https://github.com/yrashk/ycxx/issues/1775)
+- Dependent non-type template arguments from parameterless namespace `consteval` function
+  templates with explicit type arguments, including fixed namespace-qualified calls. An
+  unqualified call to a single ordinary external `consteval` function can also use direct
+  integral template-parameter operands. [#209](https://github.com/yrashk/ycxx/issues/209)
+- Unqualified dependent `bool` variable template-ids as `bool` template arguments, and logical
+  negation of a qualified dependent `bool` variable template-id in a `bool` template argument or
+  default. [#209](https://github.com/yrashk/ycxx/issues/209)
+- Dependent `alignof(type-id)` in integral class-template base arguments, including forwarding
+  through alias templates. [#1067](https://github.com/yrashk/ycxx/issues/1067)
+- Dependent `alignof(type-id)` and `sizeof(type-id)` arguments to namespace variable templates
+  replay when an initializer or a nested record's direct field array bound needs them. This
+  includes pack expansions. [#1371](https://github.com/yrashk/ycxx/issues/1371)
+
+## Specialization
+
+On macOS, an explicit specialization of a variable template can also use a qualified name, as in
+`template <> constexpr bool ranges::enable_borrowed_range<V> = true;`.
+[#1854](https://github.com/yrashk/ycxx/issues/1854)
+
+An explicitly specialized class can name a flat structural argument directly, as in
+`template<> struct Pick<Key{1}>`. A later use with an equivalent named constant selects the same
+specialization. [#1248](https://github.com/yrashk/ycxx/issues/1248)
+
+## Members of class templates
+
+### Member alias templates and static data member templates
+
+Classes and class templates can declare member alias templates, used:
+
+- as `C::M<args>`
+- as `typename Q::template M<args>`
+- as template template arguments
+
+They can also declare static data member templates
+(`template<class T> static constexpr bool v = …;`), used:
+
+- in the class
+- as `C::v<args>`
+- as `object.v<args>`
+
+They cannot be partially or explicitly specialized yet.
+[#340](https://github.com/yrashk/ycxx/issues/340) [#1594](https://github.com/yrashk/ycxx/issues/1594)
+
+### Static data members defined outside the class
+
+A class template's static data members, and its static data member templates, can be defined
+outside the class (`template<class T> int X<T>::n = sizeof(T);`). Each specialization that uses
+one instantiates the definition, which every unit that uses it defines as a weak symbol, as Clang
+and GCC do.
+
+A member class's static data members cannot be defined outside the class yet, and a nonconstant
+initializer is not supported yet. [#256](https://github.com/yrashk/ycxx/issues/256)
+[#1187](https://github.com/yrashk/ycxx/issues/1187) [#368](https://github.com/yrashk/ycxx/issues/368)
+
+### Array members
+
+A static constexpr or inline array member can take a braced initializer in any class, and its
+bound from that initializer, even one that expands a pack:
+`static constexpr std::size_t sizes[] = {sizeof(Ts)..., 0};`. A declaration without an
+initializer still needs its bound. [#1783](https://github.com/yrashk/ycxx/issues/1783)
+[#1773](https://github.com/yrashk/ycxx/issues/1773)
+
+On macOS, a class template's non-static array member can use any value-dependent constant
+expression as its bound:
+
+- `sizeof(T)`
+- a static member constant
+- `sizeof...`
+- a conditional or arithmetic
+
+Examples are `C buf[len]` and `int a[sizeof...(A) == 0 ? 1 : sizeof...(A)]`. Each specialization
+evaluates and checks the bound when it is completed.
+[#1191](https://github.com/yrashk/ycxx/issues/1191)
+
+### Ref-qualifiers and deleted assignment
+
+Member functions and member templates of class templates can carry `&` and `&&` ref-qualifiers,
+as in `T base() &&` next to `const T& base() const&`. Calls choose the overload by the object's
+value category, and members defined outside the class keep their qualifier.
+[#311](https://github.com/yrashk/ycxx/issues/311)
+
+Class templates at namespace scope can delete their copy assignment on its first in-class
+declaration, including with an lvalue or rvalue ref-qualifier. Specializations retain the deleted
+overload. [#709](https://github.com/yrashk/ycxx/issues/709) · [#311](https://github.com/yrashk/ycxx/issues/311)
+
+### Friend authority
+
+A class template can grant private access to the class passed as a type argument using
+`friend Authority;`. Each specialization grants access to its own authority.
+[#689](https://github.com/yrashk/ycxx/issues/689)
+
+## Bases and names inside templates
+
+### Bases
+
+On macOS, programs can use a single nonvirtual, nonpolymorphic base in a primary class template
+or a partial specialization, including:
+
+- an alias-selected dependent base
+- a value-dependent template argument (`B<T::value>`,
+  `conditional_t<!bool(B1::value) || sizeof...(Bn) == 0, B1, …>`)
+- a decltype-specifier (`decltype(select<T>())`)
+- qualified lookup of its static members
+
+They can also use the bases of explicit specializations.
+[#308](https://github.com/yrashk/ycxx/issues/308) · [#1134](https://github.com/yrashk/ycxx/issues/1134)
+
+### Members of a nondependent base
+
+In a class template, and in a member defined outside it, a member of a nondependent base hides a
+template parameter of the same name. [#800](https://github.com/yrashk/ycxx/issues/800) An
+unqualified name of such a member, as in `load()` or `ex = 1`, uses the current object.
+[#1793](https://github.com/yrashk/ycxx/issues/1793)
+
+### The class template's own name
+
+Inside a class template, its own name with template arguments names that specialization:
+
+- in the converting constructor `template <class U> A(const A<U>&)`
+- in parameter and return types
+- in `A<U>::member`
+
+[#1567](https://github.com/yrashk/ycxx/issues/1567)
+
+### `decltype(e)::`
+
+On macOS, programs can use `decltype(e)::` before a member type or a member, dependent or not
+(`typename decltype(pick<Ts...>())::type`), in class members, function bodies and
+namespace-scope alias templates. [#1243](https://github.com/yrashk/ycxx/issues/1243)
+
+### Binary operators
+
+A binary operator chooses among the left operand's member operators and the non-member ones
+together, so a better non-member wins over a viable member, as in `std::cout << "hello "`.
+[#1851](https://github.com/yrashk/ycxx/issues/1851)
+
+## Type-trait built-ins
+
+On macOS, programs can use the type-trait built-ins below. The
+[Extension guide](../EXTENSIONS.md) describes them.
+
+### Type predicates as `bool` template arguments
+
+These built-ins work on dependent operands as `bool` template arguments or defaults, including
+through alias templates:
+
+- `__is_same`
+- `__is_reference`
+- `__is_const`
+- `__is_volatile`
+- `__is_array`
+- `__is_pointer`
+- `__is_function`
+- `__is_enum`
+- `__is_union`
+- `__is_class`
+- `__is_object`
+- the three member-pointer predicates
+
+[#209](https://github.com/yrashk/ycxx/issues/209)
+
+### Array rank
+
+`__array_rank(T)` counts array dimensions and supports dependent operands in template arguments
+and variable-template initializers. [#1082](https://github.com/yrashk/ycxx/issues/1082)
+
+### Constructibility and assignability
+
+`__is_constructible`, `__is_nothrow_constructible` and `__is_trivially_constructible` work for
+supported scalar (including pointer-from-pointer-reference), reference, function and `void`
+queries, including argument packs in class-template base and variable-template initializer
+replay. [Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
+
+`__is_assignable`, `__is_nothrow_assignable` and `__is_trivially_assignable` work for arithmetic
+operands, including dependent operands in supported class-template bases and variable-template
+initializers. [Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
+
+### Convertibility
+
+`__is_convertible` and `__is_nothrow_convertible` work for:
+
+- arithmetic values
+- arithmetic references
+- cv `void`
+- object and multi-level pointers (derived-to-base, `void*`, qualification conversions, `bool`)
+- references to pointers
+
+This includes dependent operands in the same template contexts. `__is_convertible` also follows
+user-defined conversions: converting constructors and a class's own non-template conversion
+functions, as libycxx's `string_view` constraints use them
+([#1717](https://github.com/yrashk/ycxx/issues/1717) for the rest).
+[Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
+
+`__reference_converts_from_temporary` and `__reference_constructs_from_temporary` work for
+arithmetic and reference-related class operands. [#218](https://github.com/yrashk/ycxx/issues/218)
+
+### Base and layout relations
+
+`__is_base_of` works for known class hierarchies, including private and ambiguous bases. It
+accepts dependent operands in supported class-template bases, variable-template initializers,
+function template bodies and atomic constraints (concepts and requires-clauses,
+nested-requirements inside them included), as libycxx's `std::derived_from` needs. The other
+convertibility, assignability, constructibility and destructibility traits defer dependent
+operands in constraints too.
+[Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
+
+`__builtin_is_virtual_base_of`, `__is_pointer_interconvertible_base_of` and
+`__is_layout_compatible` work for known classes, enumerations and other types, including
+dependent operands, as libycxx's `<type_traits>` uses them.
+[Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
+
+### Class properties
+
+`__is_empty`, `__is_standard_layout`, and `__is_final` accept dependent operands in supported
+class-template bases and variable-template initializers. The emptiness query accounts for
+inherited data members. Finality queries require complete class operands, including unions and
+class template specializations.
+[Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
+
+## Concepts and constraints
+
+On macOS, programs can use concepts and requires-expressions (including `{ e } noexcept;` and
+parameter packs among their parameters) in overload resolution and in choosing partial
+specializations. This includes explicit trailing type packs in ordinary constrained function
+overloads. Directly named non-dependent primary class specializations with explicit type or value
+arguments check constraints. [#908](https://github.com/yrashk/ycxx/issues/908)
+
+### Requires-clauses on class templates and members
+
+On macOS, class templates and class partial specializations accept parenthesized requires-clause
+operands joined by `&&` or `||`.
+
+On macOS, members of class templates take trailing requires-clauses. This includes
+constructors, prospective destructors and defaulted or deleted special members:
+
+- A member is a candidate only while satisfied.
+- The more constrained one wins.
+- An ineligible special member does not count for the class's triviality.
+
+[#1417](https://github.com/yrashk/ycxx/issues/1417)
+
+### Substitution and constraint checks
+
+On macOS:
+
+- A failed dependent type requirement can end substitution before later requirements instantiate
+  their types. [#1283](https://github.com/yrashk/ycxx/issues/1283)
+- Non-template code outside requires-expression bodies also checks constraints on directly named
+  primary namespace variable templates with explicit non-dependent type arguments.
+- Directly written namespace alias-template IDs check constraints before expansion in
+  non-template code outside requires-expressions when all type arguments are explicit and
+  non-dependent. [#1227](https://github.com/yrashk/ycxx/issues/1227)
+
+## Reflection annotations and immediate virtual functions
+
+C++26 reflection annotations on class heads and ordinary function declarations accept constant
+payloads and retain their types for compiler consumers.
+[#662](https://github.com/yrashk/ycxx/issues/662)
+
+Constant evaluation can dispatch immediate virtual functions on supported completed local
+objects. Base reference calls select the final overrider and keep the statically selected default
+arguments. Qualification calls the named implementation.
+[#1097](https://github.com/yrashk/ycxx/issues/1097)

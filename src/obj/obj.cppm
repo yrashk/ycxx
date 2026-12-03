@@ -83,7 +83,14 @@ enum class reloc_kind : std::uint8_t {
   x86_64_pc32,    // signed 32-bit displacement: S + A - P
   x86_64_plt32,   // signed 32-bit displacement: PLT(S) + A - P
   x86_64_rex_gotpcrelx,  // signed RIP-relative displacement to a relaxable GOT load
+  prel32,         // signed 32-bit word: S + A - P (ELF R_AARCH64_PREL32)
+  prel64,         // 64-bit word: S + A - P (ELF R_AARCH64_PREL64)
 };
+
+// The bytes a relocation of `kind` patches.
+constexpr std::uint32_t reloc_width(reloc_kind kind) noexcept {
+  return kind == reloc_kind::abs64 || kind == reloc_kind::prel64 ? 8 : 4;
+}
 
 struct reloc {
   std::uint32_t offset = 0;  // in the section
@@ -131,7 +138,7 @@ struct section {
   // A relocation at `offset`, or at the last 4 bytes (abs64: 8 bytes) emitted.
   void relocate(reloc_kind kind, std::uint32_t symbol, std::int64_t addend = 0,
                 std::optional<std::uint32_t> at = std::nullopt, std::optional<std::uint32_t> minus = std::nullopt) {
-    const std::uint32_t width = kind == reloc_kind::abs64 ? 8 : 4;
+    const std::uint32_t width = reloc_width(kind);
     relocs.push_back({at.value_or(static_cast<std::uint32_t>(bytes.size()) - width), kind, symbol, addend, minus});
   }
 
@@ -185,7 +192,11 @@ struct symbol {
   bool operator==(const symbol&) const = default;
 };
 
-enum class target : std::uint8_t { aarch64_macos, x86_64_linux };
+enum class target : std::uint8_t { aarch64_macos, x86_64_linux, aarch64_linux };
+
+// Whether objects of `t` are ELF (else Mach-O), and whether its code is AArch64 (else x86-64).
+constexpr bool is_elf(target t) noexcept { return t == target::x86_64_linux || t == target::aarch64_linux; }
+constexpr bool is_aarch64(target t) noexcept { return t == target::aarch64_macos || t == target::aarch64_linux; }
 
 // An ELF COMDAT group. On input, relocation sections have been attached to their targets.
 struct comdat_group {

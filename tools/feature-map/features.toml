@@ -737,7 +737,7 @@ std = 'C++98'
 detect = '\b(?:static|const|reinterpret)_cast\s*<'
 status = 'partial'
 issues = [199, 59, 216, 697]
-note = 'rvalue-reference downcasts from lvalues, C-style and functional downcasts, remaining named `const_cast` and `reinterpret_cast` forms, and some `void*` and `std::nullptr_t` conversions. Qualified functional casts check access to aliases and typedefs declared directly in ordinary classes and accept namespace-qualified class and alias template-ids. A functional cast is a template argument when the text does not parse as a type-id ([dcl.ambig.res]/2): `B<U(3)>`, `B<ns::I(4)>`, `B<typename T::type{4}>`, `B<bool(&g)>`, `B<int((n))>` (#1190, #810).'
+note = 'rvalue-reference downcasts from lvalues, C-style and functional downcasts, remaining named `const_cast` and `reinterpret_cast` forms (pointer-to-member and `std::nullptr_t` conversions), and some `void*` and `std::nullptr_t` conversions. Qualified functional casts check access to aliases and typedefs declared directly in ordinary classes and accept namespace-qualified class and alias template-ids. A functional cast is a template argument when the text does not parse as a type-id ([dcl.ambig.res]/2): `B<U(3)>`, `B<ns::I(4)>`, `B<typename T::type{4}>`, `B<bool(&g)>`, `B<int((n))>` (#1190, #810).'
 probe = '''
 int main() { long l = 5; int i = static_cast<int>(l); const int* c = &i; int* m = const_cast<int*>(c); char* b = reinterpret_cast<char*>(m); return (i == 5 && (int)l == int(l) && b) ? 0 : 1; }
 '''
@@ -828,7 +828,8 @@ clauses = ['expr.sub', 'over.sub']
 std = 'C++23'
 ftm = '__cpp_multidimensional_subscript'
 detect = '\boperator\s*\[\s*\]\s*\([^()]*,'
-status = 'missing'
+status = 'done'
+note = "A class object's `operator[]` takes the expression-list, with pack expansions, in templates, `noexcept` and `decltype` (#296). The built-in operator takes one index; `-fcompat=gcc` reads a top-level comma as a comma expression with a warning. Braced arguments of member calls are #1786; packs in constraint symbols are #1789."
 probe = '''
 struct M { int operator[](int i, int j) const { return i * 10 + j; } };
 int main() { M m; return m[1, 2] == 12 ? 0 : 1; }
@@ -844,7 +845,7 @@ std = 'C++26'
 ftm = '__cpp_pack_indexing'
 detect = '\.\.\.\s*\['
 status = 'partial'
-note = 'Pack-index-specifiers `T...[I]` work in aliases, signatures (mangled `Dy`), bodies and type-trait operands, with a constant or non-type-parameter index. Pack-index-expressions `t...[I]` and other dependent index expressions remain.'
+note = 'Pack-index-specifiers `T...[I]` work in aliases, signatures (mangled `Dy`), bodies and type-trait operands. Pack-index-expressions `t...[I]` of function parameter packs and non-type packs work in bodies, `decltype` and template arguments, also in signatures (mangled `sy`). `T...[I]::name` and the `DT` encoding of `decltype(t...[I])` remain.'
 probe = '''
 template<class... T> int second(T... t) { return t...[1]; }
 int main() { return second(1, 0, 2); }
@@ -980,7 +981,7 @@ std = 'C++23'
 ftm = '__cpp_static_call_operator'
 detect = '\bstatic\s+[\w:<>&* ]*operator\s*\(\s*\)\s*\(|\]\s*(?:\([^)]*\))?\s*static\b'
 status = 'partial'
-note = 'Supports captureless static lambda call operators and function-pointer conversions. The class operator probe still needs support for its temporary object.'
+note = "Supports captureless static lambda call operators and function-pointer conversions. A class's static `operator()` called on a temporary works since #296."
 issues = [350]
 probe = '''
 struct F { static int operator()(int x) { return x; } };
@@ -1083,8 +1084,8 @@ int f(int a, int b = 2) { return a + b; }
 int main() { return f(1) == 3 ? 0 : 1; }
 '''
 status = 'partial'
-issues = [356, 354, 1602, 1607, 338]
-note = 'Member defaults of classes and class templates use complete-class lookup. Dependent defaults of function templates, member templates and class template members are instantiated when a call uses them. Lambdas in member defaults (#338), nested classes naming later members of the enclosing class (#1602), member templates of ordinary classes naming later members (#1607), out-of-class additions and defaults on qualified namespace definitions remain'
+issues = [356, 354, 1602, 338]
+note = 'Member defaults of classes (including member templates, #1607) and class templates use complete-class lookup. Dependent defaults of function templates, member templates and class template members are instantiated when a call uses them. Lambdas in member defaults (#338), nested classes naming later members of the enclosing class (#1602), out-of-class additions and defaults on qualified namespace definitions remain'
 
 [[feature]]
 id = 'dcl-variadic-fn'
@@ -1647,7 +1648,7 @@ int main() { S s = 3; int i = s; return (s && f(2) == 2 && i == 3) ? 0 : 1; }
 '''
 status = 'partial'
 issues = [157, 219, 339]
-note = 'Constructors and constructor templates, in ordinary classes and class templates, support explicit-specifiers and direct, copy, and copy-list selection (#715). In-class conversion functions can use dependent aliases and be selected by named static_cast to an exact non-class value type, including ordinary ref-qualified overloads'
+note = 'Constructors and constructor templates, in ordinary classes and class templates, support explicit-specifiers and direct, copy, and copy-list selection (#715). In-class conversion functions can use dependent aliases and be selected by named static_cast to an exact non-class value type, including ordinary ref-qualified overloads. Copy-initialization from a class object without bases calls its non-explicit conversion functions and conversion function templates ([over.match.copy], [over.match.conv]), and an argument can convert through them ([over.ics.user])'
 
 [[feature]]
 id = 'class-explicit-bool'
@@ -1663,7 +1664,7 @@ struct S { explicit(false) S(int) {} };
 int main() { S s = 1; (void)s; return 0; }
 '''
 issues = [339, 316]
-note = 'Constructors and constructor templates of ordinary classes and class templates, with a condition that is not dependent, dependent on the class template, or value-dependent on the constructor template and evaluated after deduction (#715). Conversion functions (#339) and deduction guides (#316) remain.'
+note = 'Constructors and constructor templates of ordinary classes and class templates, with a condition that is not dependent, dependent on the class template, or value-dependent on the constructor template and evaluated after deduction (#715). Conversion functions (#339) remain; deduction-guides take it (#316).'
 
 [[feature]]
 id = 'class-delegating-ctor'
@@ -1751,8 +1752,8 @@ clauses = ['class.union', 'class.union.general', 'class.union.anon']
 std = 'C++98'
 detect = '\bunion\b'
 status = 'partial'
-issues = [203]
-note = 'Named data members can have an unnamed union type. Named ordinary unions and instantiated namespace-scope union templates with written destructors can contain nontrivially destructible variants with trivial or deleted copy constructors. Anonymous unions and further variants are tracked in #203'
+issues = [203, 1755, 1756]
+note = 'Named data members can have an unnamed union type. Named ordinary unions and instantiated namespace-scope union templates with written destructors can contain nontrivially destructible variants with trivial or deleted copy constructors. Classes and class templates can have anonymous union members (#1747); block- and namespace-scope anonymous unions are #1755, and further variants are tracked in #203 and #1756'
 probe = '''
 union U { int i; char c; };
 struct S { union { int a; float f; }; };
@@ -1860,12 +1861,13 @@ group = 'class'
 clauses = ['class.mi']
 std = 'C++98'
 detect = '\bvirtual\s+(?:public|private|protected)\b|\b(?:public|private|protected)\s+virtual\b'
-status = 'missing'
+status = 'partial'
+issues = [310, 1780]
+note = 'Parsing, Itanium layout, lookup and conversions through virtual bases work, and ycxx code uses objects that another compiler constructed. Native constructors, tables and VTTs are #1780.'
 probe = '''
 struct A { int a = 1; }; struct B : virtual A {}; struct C : virtual A {}; struct D : B, C {};
 int main() { D d; return d.a - 1; }
 '''
-issues = [310]
 
 [[feature]]
 id = 'class-ref-qual'
@@ -1891,12 +1893,13 @@ clauses = ['dcl.fct', 'expr.prim.this', 'over.match.funcs']
 std = 'C++23'
 ftm = '__cpp_explicit_this_parameter'
 detect = '\(\s*this\s+[\w:]'
-status = 'missing'
+status = 'partial'
+note = 'Explicit object member functions and member function templates, by value and by reference, called with an object, through operators and through `&C::f`, with the Itanium `H` names. Lambdas, abbreviated templates and overload sets that mix them with implicit object or static members remain.'
 probe = '''
 struct S { int v = 2; int get(this const S& self) { return self.v; } };
 int main() { S s; return s.get() - 2; }
 '''
-issues = [312]
+issues = [312, 1791]
 
 [[feature]]
 id = 'class-defaulted-cmp'
@@ -1936,7 +1939,8 @@ clauses = ['over.call', 'over.sub']
 std = 'C++23'
 ftm = '__cpp_static_call_operator'
 detect = '\bstatic\s+[\w:<>&* ]*operator\s*(?:\(\s*\)|\[\s*\])'
-status = 'missing'
+status = 'done'
+note = 'Static class call and subscript operators, called on an object expression that is evaluated and, for a prvalue, materialized (#296). Naming one as `S::operator[]` in an expression is #1787.'
 probe = '''
 struct F { static int operator[](int i) { return i; } };
 int main() { F f; return f[0]; }
@@ -2015,7 +2019,7 @@ group = 'temp'
 clauses = ['temp.mem']
 std = 'C++98'
 status = 'partial'
-note = 'Member function templates, member alias templates (also as `Q::template M<args>` and as template template arguments) and static data member templates work. Member class templates (#306), conversion function templates (#339), specializations of static data member templates (#1594), defining one of a class template outside the class (#256) and `&S::f<int>` remain.'
+note = 'Member function templates, member alias templates (also as `Q::template M<args>` and as template template arguments), static data member templates and conversion function templates (constrained and ref-qualified ones too) work. Member class templates (#306), explicit conversion function templates (#1723), specializations of static data member templates (#1594), defining one of a class template outside the class (#256) and `&S::f<int>` remain.'
 probe = '''
 struct S { template<class T> T get(T t) const { return t; } };
 template<class U> struct W { template<class T> int f(T) { return sizeof(U); } };
@@ -2063,7 +2067,7 @@ clauses = ['temp.res', 'temp.res.general', 'temp.local', 'temp.dep', 'temp.dep.g
 std = 'C++98'
 core = true
 status = 'partial'
-issues = [263, 241, 209, 1590]
+issues = [263, 241, 209]
 probe = '''
 template<class T> struct H { using type = int; };
 template<class T> typename H<T>::type g(T) { return 0; }
@@ -2071,7 +2075,7 @@ template<class T> decltype(T().missing(), 1) h(int) { return 1; }
 template<class T> int h(long) { return 0; }
 int main() { return g(1) + h<int>(0); }
 '''
-note = 'Class and variable partial matches check substituted arguments in lexical order. Template static assertion failures are diagnosed at instantiation. Dependent __is_same, __is_reference, __is_const, __is_volatile, __is_array, __is_pointer, __is_function, __is_enum, __is_union, __is_class, __is_member_pointer, __is_member_object_pointer, __is_member_function_pointer, and __is_object work in bool template arguments and defaults. Bool arguments support unqualified dependent bool variable template-ids. Arguments and defaults also support logical negation of a qualified dependent bool variable template-id. Other dependent expression identities and expression SFINAE remain open. In a class template or its partial specialization, its injected-class-name followed by template arguments names that specialization ([temp.local]/1, #1567); the injected-class-name of a base specialization used without arguments in a derived class remains (#1590).'
+note = 'Class and variable partial matches check substituted arguments in lexical order. Template static assertion failures are diagnosed at instantiation. Dependent __is_same, __is_reference, __is_const, __is_volatile, __is_array, __is_pointer, __is_function, __is_enum, __is_union, __is_class, __is_member_pointer, __is_member_object_pointer, __is_member_function_pointer, and __is_object work in bool template arguments and defaults. Bool arguments support unqualified dependent bool variable template-ids. Arguments and defaults also support logical negation of a qualified dependent bool variable template-id. Other dependent expression identities and expression SFINAE remain open. In a class template or its partial specialization, its injected-class-name followed by template arguments names that specialization ([temp.local]/1, #1567); a derived class also inherits the injected-class-name of a nondependent base specialization as a type and template-name (#1590).'
 
 [[feature]]
 id = 'temp-ttp'
@@ -2098,8 +2102,8 @@ std = 'C++11'
 ftm = '__cpp_variadic_templates'
 detect = '\b(?:typename|class)\s*\.\.\.|\bsizeof\s*\.\.\.'
 status = 'done'
-issues = [210, 1400]
-note = 'Pack expansions in mem-initializers and nested expansions such as `h(g(xs...))` (#1400). Base-specifier packs and their `Bs(x)...` initializers (#308) and `V v(xs...)` declarations (#1596) remain.'
+issues = [210, 1400, 1596, 1645]
+note = 'Pack expansions in class template base-specifier lists (`struct D : Bs...`, #1645), mem-initializers (`Bs(x)...`, #1400), declaration parenthesized initializers (`V v(xs...)`, #1596), and nested expansions such as `h(g(xs...))` (#1400).'
 probe = '''
 template<class... T> int count(T...) { return sizeof...(T); }
 int main() { return count(1, 'a', 2L) - 3; }
@@ -2152,7 +2156,7 @@ clauses = ['dcl.type.class.deduct', 'over.match.class.deduct', 'temp.deduct.guid
 std = 'C++17'
 ftm = '__cpp_deduction_guides'
 detect = '\)\s*->\s*[\w:]+\s*<[^;{]*>\s*;'
-status = 'missing'
+status = 'partial'
 probe = '''
 template<class T> struct Box { T v; Box(T x) : v(x) {} };
 template<class T> struct Agg { T v; };
@@ -2160,6 +2164,7 @@ template<class T> Agg(T) -> Agg<T>;
 int main() { Box b(3); Agg a{4}; return b.v + a.v - 7; }
 '''
 issues = [316]
+note = 'Variable declarations, functional casts and new-expressions, from constructors, the copy deduction candidate and namespace-scope deduction-guides (#316). Aggregate and alias template deduction and member deduction-guides remain.'
 
 [[feature]]
 id = 'temp-auto-nttp'
@@ -2479,7 +2484,7 @@ group = 'const'
 clauses = ['dcl.constexpr', 'expr.const.core']
 std = 'C++23'
 ftm = '__cpp_constexpr'
-status = 'missing'
+status = 'partial'
 issues = [102]
 probe = '''
 constexpr int f(int x) { if (x) return 1; static int s = 0; return s; }
@@ -2705,7 +2710,8 @@ group = 'lib'
 clauses = ['intro.multithread', 'intro.races', 'intro.progress', 'atomics']
 std = 'C++11'
 detect = '\bstd::atomic\b|\batomic(?:_ref)?\s*<|\b__atomic_\w+'
-status = 'missing'
+status = 'partial'
+note = 'The `_n` GNU `__atomic_*` built-ins, fetch/op forms and fences work on naturally aligned 4-byte integers and enumerations, and on 8-byte ones on arm64 Darwin (docs/EXTENSIONS.md). Other widths, pointers, the generic forms and `<atomic>` itself remain in #328.'
 probe = '''
 int main() { int x = 0; __atomic_fetch_add(&x, 2, __ATOMIC_SEQ_CST); return __atomic_load_n(&x, __ATOMIC_ACQUIRE) - 2; }
 '''

@@ -24,6 +24,10 @@
 //     integer to its slot by its signedness.
 // A variadic definition reads them through a `char*` va_list: `va_start` points it at the first
 // slot after the named stack arguments, and each `va_arg` reads a slot and advances it by 8.
+//
+// `aapcs64_linux` is the convention as Linux has it, without Apple's deviations: stack arguments
+// take 8-byte slots (AAPCS64 C.16) and arguments an ellipsis matches are placed as named ones.
+// x18 stays out of the allocator there too, which AAPCS64 permits.
 export module ycxx.target.aarch64:abi;
 
 import std;
@@ -56,11 +60,16 @@ export struct CallingConvention {
   // through `fp_scratch`.
   std::array<R, 4> scratch{R::x9, R::x10, R::x11, R::x12};
   std::array<R, 4> fp_scratch{R::v16, R::v17, R::v18, R::v19};
+  // Outside `scratch`: a compare-and-swap's expected value, which the instruction replaces with
+  // the value it observed.
+  R exchange = R::x13;
   R ip0 = R::x16;  // address arithmetic for far frame offsets; a floating constant's bits
   std::uint32_t page = 16384;  // stack probing step (the arm64 macOS page size)
 };
 
 export constexpr CallingConvention apple_arm64{};
+// The stack is probed a 4 KiB page at a time, the smallest page size Linux uses on AArch64.
+export constexpr CallingConvention aapcs64_linux{.natural_stack_args = false, .variadic_slot = 0, .page = 4096};
 
 constexpr R gpr_regs[] = {R::x0,  R::x1,  R::x2,  R::x3,  R::x4,  R::x5,  R::x6,  R::x7,  R::x8,  R::x9,
                           R::x10, R::x11, R::x12, R::x13, R::x14, R::x15, R::x16, R::x17, R::x19, R::x20,

@@ -111,6 +111,13 @@ void classes() {
   auto t = split("struct S { struct In { void g() {} }; };");
   const Item& in = t[t.top(0).members[0]];
   check(in.kind == ItemKind::class_def && in.scope == "S" && t[in.members[0]].scope == "S::In", "nested class");
+  // A member class defined outside its class template: the qualifier's template arguments are
+  // part of its members' scope, so two such classes' alike members differ (#1892).
+  auto q = split("template<class C> class A<C>::In { ~In() {} }; template<class C> class B<C>::In { ~In() {} };"
+                 " template<class C> class N::B<A<C>>::In { ~In() {} };");
+  check(q[q.top(0).members[0]].scope == "A<C>::In" && q[q.top(1).members[0]].scope == "B<C>::In" &&
+            q[q.top(2).members[0]].scope == "N::B<A<C>>::In" && q[q.top(0).members[0]].id != q[q.top(1).members[0]].id,
+        "out-of-class member class of a class template");
   // Not class definitions.
   auto d = split("struct S s{1}; struct T* f() { return 0; } class X; enum class F : int;");
   check(d.top(0).kind == ItemKind::declaration && names(d.top(0)) == v({"s"}) && d.top(0).members.empty() &&
@@ -128,6 +135,21 @@ void classes() {
   auto p = split("template<class T> struct V<T*> final : Base<(1 > 2)> { };");
   check(p.top(0).kind == ItemKind::class_def && names(p.top(0)) == v({"V"}) && p.top(0).template_depth == 1,
         "partial specialization");
+  // Pack expansion in base-specifier lists at namespace scope and as a member.
+  auto bp = split("template<class... Bs> struct D : virtual public Bs... { int x; };\n"
+                  "int after_d;\n"
+                  "template<class... Bs> struct Outer { struct Inner : Bs... { int y; }; int next; void f() {} };");
+  check(bp.size() == 3 && bp.top(0).kind == ItemKind::class_def && names(bp.top(0)) == v({"D"}) &&
+            bp.top(0).members.size() == 1 && names(bp[bp.top(0).members[0]]) == v({"x"}),
+        "base-specifier pack expansion at namespace scope");
+  check(bp.top(1).kind == ItemKind::declaration && names(bp.top(1)) == v({"after_d"}),
+        "item following base-specifier pack expansion");
+  const Item& outer = bp.top(2);
+  check(outer.kind == ItemKind::class_def && outer.members.size() == 3 &&
+            bp[outer.members[0]].kind == ItemKind::class_def && names(bp[outer.members[0]]) == v({"Inner"}) &&
+            bp[outer.members[0]].members.size() == 1 && names(bp[bp[outer.members[0]].members[0]]) == v({"y"}) &&
+            names(bp[outer.members[1]]) == v({"next"}) && names(bp[outer.members[2]]) == v({"f"}),
+        "member class with base-specifier pack expansion followed by data and function members");
 }
 
 void braced_specialization_heads() {
@@ -225,6 +247,36 @@ void initializers_and_templates() {
         "member template of a specialization");
   check(names(s.top(9)) == v({"Q"}) && (s.top(9).names[0].flags & nf::template_), "template-head with (1 > 2)");
   check(s.top(10).kind == ItemKind::consteval_block && s.top(10).has_body(), "consteval block");
+}
+
+// Deduction-guides ([temp.deduct.guide]) declare no name; a `(` after a declarator-id that follows
+// a type is an initializer, never a grouping parenthesis (#316).
+void deduction_guides() {
+  auto s = split("template<class T> W(T&) -> W<T>;\n"
+                 "explicit W(int) -> W<long>;\n"
+                 "template<class T> requires C<T> explicit(true) W(T, T) -> W<T>;\n"
+                 "S s(&i), t(*p);\nW w(&i);\nS (*fp)(int);\nS (&r) = x;\nauto f() -> W<int>;\n"
+                 "struct K { template<class U> struct M { M(U); }; template<class U> M(U) -> M<U>; K(int); };\n"
+                 "template<class I, class E> requires C<I> && n::D<E, I> W(I, E) -> W<I>;\n"
+                 "template<class T> requires C<T> T f(T);\n"
+                 "struct R { constexpr R() -> void {} R(int) -> void; };\n");
+  check(s.size() == 12, "twelve items");
+  check(std::ranges::none_of(s.top(11).members, [&](std::uint32_t m) { return !s[m].deduction_guide.empty(); }),
+        "a constructor with a trailing return type, wrongly written, is no guide");
+  check(s.top(9).deduction_guide == "W" && s.top(9).names.empty(), "a guide after a requires-clause of concept-ids");
+  check(names(s.top(10)) == v({"f"}), "a function after a requires-clause, with a named return type");
+  check(s.top(0).deduction_guide == "W" && s.top(0).names.empty() && s.top(0).template_depth == 1,
+        "a deduction-guide template declares no name");
+  check(s.top(1).deduction_guide == "W" && s.top(1).names.empty(), "an explicit non-template deduction-guide");
+  check(s.top(2).deduction_guide == "W" && s.top(2).names.empty(), "a constrained, conditionally explicit guide");
+  check(s.top(3).deduction_guide.empty() && names(s.top(3)) == v({"s", "t"}), "a parenthesized initializer after a name");
+  check(names(s.top(4)) == v({"w"}), "a parenthesized address initializer");
+  check(names(s.top(5)) == v({"fp"}) && names(s.top(6)) == v({"r"}), "grouping parentheses after a class name");
+  check(s.top(7).deduction_guide.empty() && names(s.top(7)) == v({"f"}), "a trailing return type is no guide");
+  const Item& k = s.top(8);
+  check(k.members.size() == 3 && s[k.members[1]].deduction_guide == "M" && s[k.members[1]].names.empty() &&
+            s[k.members[2]].deduction_guide.empty() && names(s[k.members[2]]) == v({"K"}),
+        "a member deduction-guide, and a constructor");
 }
 
 void using_and_typedef() {
@@ -344,6 +396,14 @@ void unnamed_type_scopes() {
   check(n[members[0]].unnamed_type_ordinal == items::none && n[members[1]].unnamed_type_ordinal == 0 &&
             n[members[2]].unnamed_type_ordinal == 1 && n[members[3]].unnamed_type_ordinal == 2,
         "ordinal counting includes unnamed enums and anonymous unions and excludes typedef linkage names");
+
+  auto st = split("struct Base {}; struct Outer { enum { e }; struct { short lo, hi; } pair, copy; "
+                  "class { int priv; } hidden; struct : Base { int y; } derived; };");
+  const auto& sm = st.top(1).members;
+  check(st[sm[0]].unnamed_type_ordinal == 0 && st[sm[1]].unnamed_type_ordinal == 1 &&
+            st[sm[2]].unnamed_type_ordinal == 2 && st[sm[3]].unnamed_type_ordinal == 3 &&
+            names(st[sm[1]]) == v({"", "pair", "copy"}) && names(st[sm[3]]) == v({"", "derived"}),
+        "unnamed nested structs, classes, and derived structs share the lexical type ordinal counter");
 }
 
 void query() {
@@ -420,6 +480,7 @@ int main() {
   braced_specialization_heads();
   functions_and_bodies();
   initializers_and_templates();
+  deduction_guides();
   using_and_typedef();
   recovery();
   ids();

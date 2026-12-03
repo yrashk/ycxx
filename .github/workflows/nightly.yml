@@ -61,7 +61,7 @@ jobs:
     container: ${{ matrix.host.container }}
     timeout-minutes: 300
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: true
 
@@ -71,7 +71,7 @@ jobs:
           oracle: 'true'
 
       - name: Restore test state
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build/test-state
           key: test-state-main-${{ matrix.host.name }}-${{ github.run_id }}
@@ -83,14 +83,14 @@ jobs:
 
       - name: Save test state
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build/test-state
           key: test-state-main-${{ matrix.host.name }}-${{ github.run_id }}
 
       - name: Test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-logs-${{ matrix.host.name }}
           path: build/test-logs/
@@ -115,7 +115,7 @@ jobs:
       YCXX_BUILD_TYPE: Release
       YCXX_BUILD_DIR: build-release  # relative: github.workspace is the host path in a container
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: true
 
@@ -133,7 +133,7 @@ jobs:
 
       - name: Test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-logs-${{ matrix.host.name }}-release
           path: build/test-logs/
@@ -149,7 +149,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: true
       - name: Toolchain for ThreadSanitizer (GCC 16.2 with libsanitizer, cached)
@@ -162,14 +162,14 @@ jobs:
     if: always() && needs.test.result != 'skipped'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           sparse-checkout: tools/ci
       - name: Record wall time (DECISIONS §9.8)
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/ci/wall-time nightly 240
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wall-time
           path: wall-time.json

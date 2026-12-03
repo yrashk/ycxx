@@ -832,10 +832,76 @@ int main() {
 
   for (const std::string source : {
            "struct S { union { int variant; } member; }; int get(S* s) { return s->variant; }",
-           "struct S { union { int variant; }; };",
+           "struct S { union { int f(); int variant; }; };",  // [class.union.anon]/1: no functions
            "class S { union { int variant; } member; }; int get(S* s) { return s->member.variant; }",
            "struct S { union { int& variant; } member; };",
            "struct S { union { int f() { return 0; } int variant; } member; };"}) {
+    build(s, source);
+    check(s.get<pl::TuFront>(tu).has_errors(), source);
+  }
+}
+
+void unnamed_struct_members() {
+  const std::string pair = "  struct { short lo, hi; } pair, mirror;\n";
+  const std::string spare = "  struct { short lo, hi; } spare;\n";
+  const std::string rest = R"cpp(};
+union Storage {
+  struct { short lo, hi; } pair;
+  int word;
+};
+static_assert(__is_same(decltype(Outer::pair), decltype(Outer::mirror)));
+static_assert(!__is_same(decltype(Outer::pair), decltype(Outer::spare)));
+static_assert(!__is_same(decltype(Outer::pair), decltype(Storage::pair)));
+void pair_type(decltype(Outer::pair)*) {}
+void spare_type(decltype(Outer::spare)*) {}
+int main() {
+  Outer x{{19, 23}, {1, 2}, {3, 4}};
+  Storage y{{23, 19}};
+  return x.pair.lo + y.pair.lo == 42 ? 0 : 1;
+}
+)cpp";
+  pl::Session s;
+  for (bool swapped : {false, true}) {
+    std::string text = "struct Outer {\n" + (swapped ? spare + pair : pair + spare) + rest;
+    if (swapped) {
+      // Adjust initializer order when `spare` comes first: Outer has spare, pair, mirror.
+      const auto pos = text.find("Outer x{{19, 23}, {1, 2}, {3, 4}};");
+      text.replace(pos, 34, "Outer x{{3, 4}, {19, 23}, {1, 2}};");
+    }
+    build(s, text);
+    constexpr pl::TuId peer{1};
+    s.set_source(peer, "struct-peer.cpp", text, "struct-peer.o");
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(!front.has_errors(), pl::TuFront::errors(front));
+    const auto& peer_front = s.get<pl::TuFront>(peer);
+    check(!peer_front.has_errors() && front.shapes.classes.size() == 5 &&
+              std::ranges::equal(front.shapes.classes, peer_front.shapes.classes, {}, &pl::ClassShape::entity, &pl::ClassShape::entity),
+          "unnamed nested struct identities correspond across translation units");
+    const auto& result = s.get<pl::Tu>(pl::Tu::Key{tu});
+    check(result.object.has_value(), pl::Tu::errors(result));
+    if (!result.object) continue;
+    const char* first = swapped ? "__Z10spare_typePN5OuterUt_E" : "__Z9pair_typePN5OuterUt_E";
+    const char* second = swapped ? "__Z9pair_typePN5OuterUt0_E" : "__Z10spare_typePN5OuterUt0_E";
+    check(std::ranges::contains(result.object->symbols, std::string_view(first), &ycxx::obj::symbol::name_view) &&
+              std::ranges::contains(result.object->symbols, std::string_view(second), &ycxx::obj::symbol::name_view),
+          "unnamed sibling struct types mangle in lexical order");
+    const pl::Linked& l = s.get<pl::Link>(program);
+    check(l.errors.empty() && l.image == cold(text), "after changing struct order, incremental equals cold");
+  }
+
+  for (const std::string source : {
+           "struct S { struct { int x; } member; }; int get(S* s) { return s->x; }",
+           "struct S { struct { int x; }; };",
+           "struct S { class { int priv = 1; } c; int get() { return c.priv; } };",
+           "struct S { struct { static int v; } member; };",
+           "struct S { struct { int x; } f(); };",
+           "struct S { struct { int x; } (*fp)(); };",
+           "struct S { const const struct { int x; } m{}; };",
+           "struct S { constinit struct { int x; } m{1}; };",
+           "struct S { alignas(16) typedef struct { int x; } *P; };",
+           "struct S { struct { int x; } alignas(16) m; };",
+           "struct S { struct { int x; } typedef T; };",
+           "struct S { typedef struct { int x; } *P, T; };"}) {
     build(s, source);
     check(s.get<pl::TuFront>(tu).has_errors(), source);
   }
@@ -1041,6 +1107,7 @@ int main() {
   virtual_declarations();
   bit_fields();
   unnamed_union_members();
+  unnamed_struct_members();
   too_deep();
   depth_limit_once();
   implicit_runtime_policies();
