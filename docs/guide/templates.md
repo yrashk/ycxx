@@ -97,8 +97,8 @@ A class template's ordinary member alias can use those fields directly or in a g
 argument such as `V.ok ? V.num : 0`. An alias template can use a namespace-qualified `consteval`
 call with explicit type arguments to produce the structural argument, as in
 `Box<detail::make<T, U>()>`. The call can also take concrete integral arguments, as in
-`detail::add<T, U, false>()`. Such an alias can be used with dependent arguments inside a function
-template's body. [#317](https://github.com/yrashk/ycxx/issues/317)
+`detail::add<T, U, false>()`. Such an alias can be used with dependent arguments in a function
+template's body, signature or requires-clause. [#317](https://github.com/yrashk/ycxx/issues/317)
 
 ### Type-id or constant expression
 
