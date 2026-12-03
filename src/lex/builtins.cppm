@@ -160,7 +160,7 @@ constexpr const TypeTraitInfo* type_trait(std::string_view name) {
 // that overload resolution selects for `args` ([new.delete]).
 enum class BuiltinFunction : std::uint8_t {
   fabs, inf, huge_val, nan, addressof, strlen, library, trap, unreachable, constant_p, add_overflow, mul_overflow,
-  source_line, source_location, ctzg, nansl, ctz, atomic, clzll, operator_new, operator_delete, ctzll,
+  source_line, source_location, ctzg, nansl, ctz, atomic, clzll, operator_new, operator_delete, ctzll, clz,
   fp_isnan, fp_issignaling, fp_signbit,
 };
 
@@ -197,6 +197,7 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_ctz", BuiltinFunction::ctz},
     BuiltinFunctionInfo{"__builtin_ctzg", BuiltinFunction::ctzg},
     BuiltinFunctionInfo{"__builtin_clzll", BuiltinFunction::clzll},
+    BuiltinFunctionInfo{"__builtin_clz", BuiltinFunction::clz},
     BuiltinFunctionInfo{"__builtin_ctzll", BuiltinFunction::ctzll},
     BuiltinFunctionInfo{"__builtin_isnan", BuiltinFunction::fp_isnan},
     BuiltinFunctionInfo{"__builtin_issignaling", BuiltinFunction::fp_issignaling},

@@ -544,6 +544,8 @@ standard unsigned operands and a writable unsigned destination with widths up to
 - `__builtin_clzll` converts its argument to `unsigned long long` and counts leading zero bits
   as an `int` in constant expressions and native code
   ([#1539](https://github.com/yrashk/ycxx/issues/1539)).
+- `__builtin_clz` provides the same count for a nonzero argument converted to `unsigned int`
+  ([#1654](https://github.com/yrashk/ycxx/issues/1654)).
 - `__builtin_ctzll` does the same for trailing zero bits
   ([#1564](https://github.com/yrashk/ycxx/issues/1564)).
 
