@@ -2,9 +2,9 @@
 // written directly or through an alias template, as libycxx's `__atomic_from_rep` has it
 // (`core/atomic_base.hpp`, #468). It stays value-dependent in the signature
 // ([temp.dep.constexpr]/3), and is mangled as the expression `st <type>` or `at <type>`
-// (Itanium §5.1.6). The peer, compiled by the oracle, calls the specializations this test
-// instantiates, and the test calls the peer's. Substitution evaluates the query once the type is
-// concrete, also when the argument is deduced.
+// (Itanium §5.1.6). The peer, compiled by the oracle, declares the templates and calls the
+// specializations this test instantiates, so the names must agree. Substitution evaluates the
+// query once the type is concrete, also when the argument is deduced.
 // PEER: signature-layout-query-mangling-peer.cpp
 // EXIT: 0
 #include <cstddef>
