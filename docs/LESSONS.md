@@ -1027,6 +1027,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A local oracle run can pass by skipping the oracle.** On #2135, two new reject tests passed
+  locally and failed CI's oracle job. A container restart had removed Clang 23 (apt-installed
+  `clang-23` does not survive one), and `tools/test` skips a missing compiler unless told not to.
+  GCC 16.2 was found, but a probe that compared only exit codes missed its extra errors: it
+  reports why a special member is deleted on the variant member and the class head. Every error
+  must sit on a `//!` marker.
+  - Do: before every push, run CI's check on the tests you touched:
+    `tools/test --cxx gcc --require-oracles <own/... paths>`, and the same with `--cxx clang`.
+    After a container restart, check that both report "(under test)".
+  - Do: give an oracle's extra error lines `//! error[gcc]` or `//! error[clang]`, which apply
+    to that compiler only.
+  - Learned on #2135 and #2155.
+
 - **A constant test that ends an object's lifetime needs an object nothing ends again.** On #765,
   the first `std::destroy_at` constant tests destroyed a local `int`. GCC 16.2 and Clang 23 both
   rejected them ("destroying 'i' outside its lifetime"), because the scope's implicit destruction
