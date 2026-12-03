@@ -635,11 +635,15 @@ private:
     // ([expr.prim.lambda.capture]/15), or a class a constructor initializes ([class.ctor]): its
     // fields are its value whatever their access.
     const bool aggregate = s_->is_aggregate(type);
+    // An unnamed union with a nontrivially destructible variant has a deleted destructor: only an
+    // enclosing class, which manages the variant's lifetime itself, holds one (#2135).
+    const bool unnamed_union = record && record->union_ && s_->ins().names.spelling(s_->world().entities.rec(entity).name).empty();
     if (!record || (!aggregate && !record->closure && (!record->user_ctors || record->polymorphic)) ||
         (record->union_ && !aggregate) || record->dynamic || record->vbase_layout ||
         std::ranges::any_of(record->bases, &BaseRec::virtual_) || record->unapplied_layout ||
         q_->class_layout_uncertain(entity) ||
-        !record->destructor_usable || (record->destructor != EntityId::none && !q_->is_constexpr(record->destructor)))
+        (!record->destructor_usable && !unnamed_union) ||
+        (record->destructor != EntityId::none && !q_->is_constexpr(record->destructor)))
       return std::nullopt;
     const auto layout = s_->class_layout(entity);
     if (!layout) return std::nullopt;
