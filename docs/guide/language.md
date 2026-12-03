@@ -563,6 +563,9 @@ members. [#1997](https://github.com/yrashk/ycxx/issues/1997)
 arrays of them, such as `<charconv>`'s byte view of a floating value.
 [#1875](https://github.com/yrashk/ycxx/issues/1875)
 
+`__builtin_bit_cast` preserves the representation of `int` and `unsigned int` scalars, including
+through libycxx's `std::bit_cast`. [#1531](https://github.com/yrashk/ycxx/issues/1531)
+
 ### String and memory functions
 
 `__builtin_strlen`, used by libycxx's exception headers, scans character storage in constant
