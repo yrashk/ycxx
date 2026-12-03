@@ -2201,7 +2201,8 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     return invalid;
   }
   const bool cas = kind == compare_exchange;
-  const std::size_t arity = cas ? 6 : kind == fence ? 1 : kind == load || kind == always_lock_free ? 2 : 3;
+  const bool any_fence = kind == fence || kind == signal_fence;
+  const std::size_t arity = cas ? 6 : any_fence ? 1 : kind == load || kind == always_lock_free ? 2 : 3;
   if (!builtin_arity(arity, args.size(), begin) ||
       std::ranges::any_of(args, [](const Ex& arg) { return !arg.ok(); })) return invalid;
 
@@ -2212,8 +2213,8 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
 
   std::optional<QualType> result;
   if (cas) result = builtin(Builtin::bool_);
-  else if (kind == store || kind == fence) result = builtin(Builtin::void_);
-  if (kind != fence && !dependent(args[0])) {
+  else if (kind == store || any_fence) result = builtin(Builtin::void_);
+  if (!any_fence && !dependent(args[0])) {
     args[0] = rvalue(args[0]);  // includes the ordinary array-to-pointer conversion
     if (!args[0].ok()) return invalid;
     if (!types().is_pointer(args[0].type())) {
@@ -2234,7 +2235,8 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     case load: operation = ast::AtomicOp::load; break;
     case store: operation = ast::AtomicOp::store; break;
     case compare_exchange: operation = ast::AtomicOp::compare_exchange; break;
-    case fence: operation = ast::AtomicOp::fence; break;
+    case fence:
+    case signal_fence: operation = ast::AtomicOp::fence; break;
     case exchange: break;
     case add_fetch: returns_new = true; [[fallthrough]];
     case fetch_add: update = Rmw::add; break;
@@ -2249,7 +2251,7 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     case always_lock_free: std::unreachable();
   }
 
-  if (kind != fence) {
+  if (!any_fence) {
     const QualType pointee = types().canonical(types().pointee(args[0].type()));
     const QualType element = Types::unqualified(pointee);
     // An integer or enumeration of a width the target accesses natively, naturally aligned.
@@ -2302,6 +2304,10 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     }
     if (!failure || !order) order = failure = MemOrder::seq_cst;
   }
+  // [atomics.fences]/7: a signal fence orders only against a signal handler on the same thread. It
+  // is a compiler barrier: a relaxed fence keeps the order of memory accesses around it and emits
+  // no instruction on either target. Its order argument is still checked and evaluated.
+  if (kind == signal_fence) order = MemOrder::relaxed;
   std::vector<Child> children;
   children.reserve(arity);
   for (const Ex& arg : args) children.push_back(at(arg, begin));

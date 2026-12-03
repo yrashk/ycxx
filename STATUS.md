@@ -5688,6 +5688,11 @@ The complete translation unit must leave the derived key to the peer. Hosted lin
 the derived RTTI and `__dynamic_cast`.
 [Design](docs/design/linux-keyless-base-rtti.md) · [#930](https://github.com/yrashk/ycxx/issues/930)
 
+In a template's definition, a `dynamic_cast` whose operand or target type is dependent is a
+dependent expression, typed by its target when that is not dependent. It is checked when the
+template is instantiated ([[temp.dep.expr]](https://eel.is/c++draft/temp.dep.expr) ·
+[#2107](https://github.com/yrashk/ycxx/issues/2107)).
+
 Keyless destinations, reference casts, `typeid`, non-null constant evaluation, and Darwin
 parity are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
 [#659](https://github.com/yrashk/ycxx/issues/659).
