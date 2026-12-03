@@ -4,6 +4,7 @@ module ycxx.parse;
 
 import std;
 import ycxx.ast;
+import ycxx.engine;
 import ycxx.sema;
 
 namespace ycxx::parse {
@@ -30,14 +31,89 @@ void combine(CopyOperation& into, CopyOperation from) {
 
 }  // namespace
 
-// What an implicit or defaulted special member of `owner` selects for its subobject of class type
-// `declared` (or an array of them), by the facts of that class ([class.copy.ctor]/10–11,
+// What overload resolution selects for the operation `kind` of `at.owner`'s subobject of class
+// type `t` (cv-qualified as the subobject, arrays removed) when a constructor or assignment
+// template of its class competes with the copy or move ([over.match.best], [over.ics.rank]): a
+// copy reads an lvalue, const unless the member is mutable, and a move an xvalue. `fallback` is
+// the facts of the non-template operation, for when resolution selects it. A template's
+// specialization is not a copy or move operation, so selecting one makes the subobject's operation
+// nontrivial ([class.copy.ctor]/11, [class.copy.assign]/9, #2079). Ineligible when resolution
+// finds no function, an ambiguity, or a deleted or inaccessible function.
+CopyOperation Program::resolved_subobject_operation(const SubobjectContext& at, QualType t, bool base, bool mutable_,
+                                                    SpecialMember kind, CopyOperation fallback) {
+  using enum CopyOperation;
+  auto& types = w_->types;
+  const bool assignment = kind == SpecialMember::copy_assignment || kind == SpecialMember::move_assignment;
+  const bool move = kind == SpecialMember::move_constructor || kind == SpecialMember::move_assignment;
+  const sema::ClassRec* sub = classes_.find(types.class_of(t));
+  if (!sub) return unknown;
+  ast::Builder b(w_->ins, &arena_);
+  std::vector<engine::Diagnostic> diags;
+  AtItem q(*this, at.item, false);
+  if (at.point) q.at_point = *at.point;
+  else q.own_class_complete = true;
+  sema::Sema sm(*w_, b, q, diags, id(at.item), 0);
+  sm.current_class = at.owner;
+  sm.completing_bases = at.rec.bases;
+  sm.push_scope();
+  const auto object = [&](std::string_view name, QualType type) {
+    const NameId n = w_->ins.names.intern(name);
+    sm.declare_local(n, types.lvalue_ref(type), sema::local_flag::parameter, 0, false);
+    return sm.name_expr(n, 0, 0);
+  };
+  const QualType from = !move && !mutable_ ? types.add_cv(t, sema::Cv::const_) : t;
+  sema::Ex source = object("other", from);
+  if (move) source = sm.static_cast_to(source, types.rvalue_ref(from), 0);
+  const auto destination = base && sub->polymorphic ? sema::ConstructorDestination::polymorphic_base
+                                                    : sema::ConstructorDestination::object;
+  const sema::Ex result =
+      assignment ? sm.assign(sema::Sema::AsgOp::assign, object("object", t), source, 0)
+                 : sm.construct(sema::Types::unqualified(t), {source}, 0, 0, sema::Construction::direct, destination);
+  sm.pop_scope();
+  if (!result.ok() || sm.has_error_since(0)) {
+    constexpr std::array language{
+        sema::Diag::no_viable_constructor, sema::Diag::ambiguous_constructor, sema::Diag::deleted_constructor,
+        sema::Diag::no_viable_function, sema::Diag::ambiguous_call, sema::Diag::deleted_function,
+        sema::Diag::private_member, sema::Diag::protected_member, sema::Diag::inaccessible_base,
+        sema::Diag::const_member_assign, sema::Diag::const_member_call, sema::Diag::not_assignable,
+        sema::Diag::bind_drops_qualifiers, sema::Diag::bind_to_rvalue, sema::Diag::no_conversion};
+    const bool deleted = !diags.empty() && std::ranges::all_of(diags, [&](const engine::Diagnostic& d) {
+      return std::ranges::any_of(language, [&](sema::Diag k) { return d.id == sema::diag_id(k); });
+    });
+    return deleted ? ineligible : unknown;
+  }
+  // The function selected; none for a copy of the representation.
+  EntityId selected = EntityId::none;
+  if (const auto call = sm.as<ast::CtorCall>(result)) {
+    selected = call->ctor;
+  } else if (const auto call = sm.as<ast::AssignmentCall>(result)) {
+    selected = call->function;
+  } else {
+    const auto conversion = sm.as<ast::ImplicitConversion>(result);
+    const auto assigned = sm.as<ast::Assign>(result);
+    if (!(conversion && conversion->conversion == ast::ConversionKind::lvalue_to_rvalue) &&
+        !(assigned && assigned->op == ast::AssignOp::trivial_class_copy))
+      return unknown;
+  }
+  if (selected == EntityId::none) return fallback;
+  const auto member = std::ranges::find(sub->members, selected, &sema::MemberDeclRec::entity);
+  if (member != sub->members.end() && !member->is_template) return fallback;
+  return w_->entities.rec(selected).templ != EntityId::none ? eligible_nontrivial : unknown;
+}
+
+// What an implicit or defaulted special member of `at.owner` selects for its subobject of class
+// type `declared` (or an array of them), by the facts of that class ([class.copy.ctor]/10–11,
 // [class.copy.assign]/7–9, [class.dtor]/7–8): `ineligible` when overload resolution finds a
 // deleted or inaccessible function or none, `unknown` where these facts do not establish which
 // function it selects. The copies read a const source (a mutable member's is not const), the
-// moves an xvalue; a `TrivialCopyability`'s operations stand for the selected functions.
-sema::TrivialCopyability Program::subobject_operations(EntityId owner, QualType declared, bool base, bool mutable_) const {
+// moves an xvalue; a `TrivialCopyability`'s operations stand for the selected functions. Where a
+// constructor or assignment template of the subobject's class competes, overload resolution
+// decides (`resolved_subobject_operation`). GCC's facts (with `at.draft`) never select a
+// template and read the subobjects' own GCC facts (`ClassRec::gcc_copyability`, #2079).
+sema::TrivialCopyability Program::subobject_operations(const SubobjectContext& at, QualType declared, bool base,
+                                                       bool mutable_) {
   using enum CopyOperation;
+  const EntityId owner = at.owner;
   auto& types = w_->types;
   QualType t = types.canonical(declared);
   while (types.is_array(t)) t = types.canonical(types.add_cv(types.rec(t).inner, sema::Types::cv(t)));
@@ -46,7 +122,7 @@ sema::TrivialCopyability Program::subobject_operations(EntityId owner, QualType 
   const EntityId cls = types.class_of(t);
   const sema::ClassRec* sub = classes_.find(cls);
   if (!sub || !sub->defined || !sub->member_declarations_valid) return {};
-  const sema::TrivialCopyability& facts = sub->trivial_copyability;
+  const sema::TrivialCopyability& facts = at.draft ? sub->gcc_copyability : sub->trivial_copyability;
   const QualType type = types.class_type(cls);
   const bool is_const = sema::Types::is_const(t);
 
@@ -59,6 +135,7 @@ sema::TrivialCopyability Program::subobject_operations(EntityId owner, QualType 
   for (const sema::MemberDeclRec& m : sub->members) {
     if (!member_decl(m.entity)) continue;  // implicitly declared
     if (m.is_template) {
+      if (at.draft) continue;
       ctor_templates |= m.is_ctor;
       assignment_templates |= m.is_function && w_->ins.names.spelling(m.name) == "operator=";
     } else if (const auto p = copy_move_constructor_parameter(m, type)) {
@@ -104,49 +181,73 @@ sema::TrivialCopyability Program::subobject_operations(EntityId owner, QualType 
   else if (copy_takes_const(*sub, false)) copy = facts.copy_constructor;
   // Without a move constructor, or with a defaulted one defined as deleted, which overload
   // resolution ignores ([class.copy.ctor]/10), the copy constructor moves unless a template is better.
-  const CopyOperation copy_moves = ctor_templates ? unknown : copy;
-  selected.copy_constructor = mutable_ && ctor_templates ? unknown : copy;
+  const auto resolved = [&](SpecialMember kind, CopyOperation fallback) {
+    return resolved_subobject_operation(at, t, base, mutable_, kind, fallback);
+  };
+  const auto copy_moves = [&] { return ctor_templates ? resolved(SpecialMember::move_constructor, copy) : copy; };
+  selected.copy_constructor = mutable_ && ctor_templates ? resolved(SpecialMember::copy_constructor, copy) : copy;
   if (is_const) {
-    selected.move_constructor = copy_moves;  // a move constructor binds no const xvalue
+    selected.move_constructor = copy_moves();  // a move constructor binds no const xvalue
   } else if (move_ctor) {
     if (!moves_unqualified(*move_ctor)) selected.move_constructor = unknown;
     else if (move_ctor->is_deleted && move_ctor->defaulted == sema::CopyState::ordinary) selected.move_constructor = ineligible;
-    else if (facts.move_constructor == ineligible) selected.move_constructor = copy_moves;
+    else if (facts.move_constructor == ineligible) selected.move_constructor = copy_moves();
     else selected.move_constructor = accessible(facts.move_constructor, move_ctor->entity);
   } else {
-    selected.move_constructor = facts.move_constructor == ineligible ? copy_moves : facts.move_constructor;
+    selected.move_constructor = facts.move_constructor == ineligible ? copy_moves() : facts.move_constructor;
   }
 
   // Assignment to a const object selects no copy or move assignment operator that is not const.
   if (is_const) {
-    selected.copy_assignment = selected.move_assignment =
-        qualified_assignment || assignment_templates ? unknown : ineligible;
+    if (qualified_assignment) {
+      selected.copy_assignment = selected.move_assignment = unknown;
+    } else {
+      selected.copy_assignment = assignment_templates ? resolved(SpecialMember::copy_assignment, ineligible) : ineligible;
+      selected.move_assignment = assignment_templates ? resolved(SpecialMember::move_assignment, ineligible) : ineligible;
+    }
     return selected;
   }
   CopyOperation copy_assignment = unknown;
   if (copy_assign)
     copy_assignment = takes_const(*copy_assign, true) ? accessible(facts.copy_assignment, copy_assign->entity) : unknown;
   else if (copy_takes_const(*sub, true)) copy_assignment = facts.copy_assignment;
-  const CopyOperation copy_assignment_moves = assignment_templates ? unknown : copy_assignment;
-  selected.copy_assignment = mutable_ && assignment_templates ? unknown : copy_assignment;
+  const auto copy_assignment_moves = [&] {
+    return assignment_templates ? resolved(SpecialMember::move_assignment, copy_assignment) : copy_assignment;
+  };
+  selected.copy_assignment =
+      mutable_ && assignment_templates ? resolved(SpecialMember::copy_assignment, copy_assignment) : copy_assignment;
   if (move_assign) {
     const auto function = types.rec(move_assign->type);
     if (!moves_unqualified(*move_assign) || function.fn_cv != sema::Cv::none || function.fn_ref == ast::RefQual::rvalue)
       selected.move_assignment = unknown;
     else if (move_assign->is_deleted && !move_assign->explicit_defaulted_assignment) selected.move_assignment = ineligible;
-    else if (facts.move_assignment == ineligible) selected.move_assignment = copy_assignment_moves;
+    else if (facts.move_assignment == ineligible) selected.move_assignment = copy_assignment_moves();
     else selected.move_assignment = accessible(facts.move_assignment, move_assign->entity);
   } else {
-    selected.move_assignment = facts.move_assignment == ineligible ? copy_assignment_moves : facts.move_assignment;
+    selected.move_assignment = facts.move_assignment == ineligible ? copy_assignment_moves() : facts.move_assignment;
   }
   return selected;
 }
 
-// The special members' facts of the completed class `cls` from its written declarations and, for
-// those implicitly declared or defaulted on their first declaration, from its subobjects
-// ([class.prop], [special], [class.copy.ctor], [class.copy.assign], [class.dtor]).
-sema::TrivialCopyability Program::class_trivial_copyability(EntityId cls, const sema::ClassRec& rec) {
+// The facts of the completed class `cls`, defined by `item` (at `point` for a specialization), by
+// the draft and as GCC gives them (`class_trivial_copyability`), and whether by the draft its
+// implicit move constructor is nontrivial only because it selects a template (#2079).
+void Program::record_trivial_copyability(u32 item, EntityId cls, sema::ClassRec& rec, std::optional<u32> point) {
   using enum sema::CopyOperation;
+  rec.trivial_copyability = class_trivial_copyability({item, point, cls, rec, nullptr});
+  rec.gcc_copyability = class_trivial_copyability({item, point, cls, rec, &rec.trivial_copyability});
+  rec.move_template_nontrivial = rec.trivial_copyability.move_constructor == eligible_nontrivial &&
+                                 rec.gcc_copyability.move_constructor == eligible_trivial;
+}
+
+// The special members' facts of the completed class `at.owner`, recorded as `at.rec`, from its
+// written declarations and, for those implicitly declared or defaulted on their first declaration,
+// from its subobjects ([class.prop], [special], [class.copy.ctor], [class.copy.assign],
+// [class.dtor]).
+sema::TrivialCopyability Program::class_trivial_copyability(const SubobjectContext& at) {
+  using enum sema::CopyOperation;
+  const EntityId cls = at.owner;
+  const sema::ClassRec& rec = at.rec;
   auto& types = w_->types;
   // A specialization's members have their arguments substituted ([temp.inst]); a pattern's
   // facts wait for them.
@@ -162,7 +263,7 @@ sema::TrivialCopyability Program::class_trivial_copyability(EntityId cls, const 
   bool abstract = std::ranges::any_of(rec.members, &sema::MemberDeclRec::is_pure);
   bool class_subobjects = !rec.bases.empty();
   const auto subobject = [&](QualType type, bool base, bool mutable_) {
-    sema::TrivialCopyability selected = subobject_operations(cls, type, base, mutable_);
+    sema::TrivialCopyability selected = subobject_operations(at, type, base, mutable_);
     if (rec.union_) {
       // The union's destructor is not its variant members' ([class.dtor]/8); one that is not
       // trivial is not supported (#203).
@@ -325,6 +426,16 @@ sema::TrivialCopyability Program::class_trivial_copyability(EntityId cls, const 
   if (!declared[destructor]) {
     facts.destructor = implicit.destructor;
     facts.destructor_user_provided = false;  // implicitly declared
+  }
+  // GCC resolves a written declaration's selections where it declares it: only implicitly
+  // declared members keep GCC's own facts (#2079).
+  if (at.draft) {
+    const sema::TrivialCopyability& d = *at.draft;
+    if (declared[copy_constructor]) facts.copy_constructor = d.copy_constructor;
+    if (declared[move_constructor]) facts.move_constructor = d.move_constructor;
+    if (declared[copy_assignment]) facts.copy_assignment = d.copy_assignment;
+    if (declared[move_assignment]) facts.move_assignment = d.move_assignment;
+    if (declared[destructor]) facts.destructor = d.destructor;
   }
   // [class.dtor]/7.2: for a union the defaulted destructor also needs a nondeleted trivial
   // constructor selected by default-initialization. Defer selection among written constructors.

@@ -196,6 +196,11 @@ the stack and return through memory.
   includes classes made so by a member class, an array of them or a base class, for example
   through the member's user-provided copy constructor or destructor.
   [#1934](https://github.com/yrashk/ycxx/issues/1934)
+- A class whose implicit move selects a member's constructor template, such as
+  `template <class T> C(T&&)` beside a defaulted copy constructor, passes through memory as
+  with Clang. GCC passes it in registers, and so does `-fcompat=gcc`: build objects that
+  exchange such classes with GCC in that mode.
+  [#2079](https://github.com/yrashk/ycxx/issues/2079)
 - Records holding `long double` or bit-fields are not supported yet.
 
 [Linux integer aggregate ABI](../design/linux-integer-aggregates.md)
