@@ -114,12 +114,10 @@ ycxx built on arm64 Linux uses it by default
 - `-shared -nostdlib -fPIC` writes a shared object, and executables link against ycxx's, GCC's
   and the system's shared objects, as described in
   [Shared libraries (AArch64 Linux)](linking.md#shared-libraries-aarch64-linux).
-- Not yet: `try`/`catch` beyond that subset and namespace-scope destructors (as
-  on x86-64 Linux, [#89](https://github.com/yrashk/ycxx/issues/89),
-  [#400](https://github.com/yrashk/ycxx/issues/400)), and explicitly aligned classes passed by
+- Not yet: `try`/`catch` beyond that subset (as on x86-64 Linux,
+  [#89](https://github.com/yrashk/ycxx/issues/89)), and explicitly aligned classes passed by
   value.
-- ycxx's own test suite runs for this target, and fails only where x86-64 Linux does
-  (namespace-scope destructors, [#400](https://github.com/yrashk/ycxx/issues/400), and some
+- ycxx's own test suite runs for this target, and fails only where x86-64 Linux does (some
   cleanups around throwing calls, [#1932](https://github.com/yrashk/ycxx/issues/1932)), except
   that `dynamic_cast` to `void*` is x86-64 Linux's only so far.
 - The GNU `__atomic_*` built-ins and their macros are accepted as on the other targets

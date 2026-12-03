@@ -425,6 +425,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **A GCC or Clang object for a freestanding ycxx link needs its flags chosen.** On #400, linking
+  GCC's and Clang's objects with `ycxx -nostdlib` took five rounds, each ending on a different input
+  ycxx's static linker refuses:
+  - `-fno-pie` code carries `R_X86_64_32`.
+  - Unwind tables of COMDAT code relocate against the group's section symbols from `.eh_frame`.
+  - Ubuntu's GCC 13 marks IBT and SHSTK, which the generated startup does not.
+  - Clang adds `.llvm_addrsig`, and Ubuntu's Clang 18 an empty `.linker-options` (#489).
+  - Do: build such peers with `-fpie -fno-exceptions -fno-asynchronous-unwind-tables
+    -fno-stack-protector -fcf-protection=none`, and Clang's with `-fno-addrsig`. Skip a Clang
+    older than the Clang 23 oracle, as `unit.linux_exit_runtime` does.
+
 - **A build killed in the middle leaves a module that does not match its importers.** On #368 a
   background `flock … tools/build` ran under a 10-minute background time limit. It waited for the
   shared lock, then the limit killed it in the middle of the build. The next build failed with
@@ -853,6 +864,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **"The interpreter does not evaluate 'alloc'" can mean the record has no constant layout.** On
+  #2135, a constexpr function that only declared a local of a class holding an anonymous union
+  failed with this message. Nothing allocated: `constant_record_layout` (`src/sema/eval.cppm`)
+  refuses a record whose `destructor_usable` is false, and the anonymous union's deleted
+  destructor made it refuse the enclosing class.
+  - Do: when that message names a plain local, check what `constant_record_layout` says about its
+    class and each subobject's class before looking at allocation.
+  - Do: implicit default constructors are deleted (`ClassRec::default_deleted`) only where a rule
+    sets the flag; there is no general derivation. Before you rely on `S s;` being rejected,
+    probe a named union and a class holding one: on #2135 both were accepted.
+  - Learned on #2135.
+
 - **What an atomic constraint needs from the template arguments can wait.** On #2106, a
   one-element `std::tuple` lost a member because its requires-clause's `_Types...[1]` was
   diagnosed when the class was instantiated. The parser reads every atomic constraint under
@@ -1035,6 +1058,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: before you chase a library error for a new element type `T`, compile
     `::new (p) T(x)`, `delete new T(x)` and `new T[n]` on their own.
   - Learned on #329.
+
+- **A local oracle run can pass by skipping the oracle.** On #2135, two new reject tests passed
+  locally and failed CI's oracle job. A container restart had removed Clang 23 (apt-installed
+  `clang-23` does not survive one), and `tools/test` skips a missing compiler unless told not to.
+  GCC 16.2 was found, but a probe that compared only exit codes missed its extra errors: it
+  reports why a special member is deleted on the variant member and the class head. Every error
+  must sit on a `//!` marker.
+  - Do: before every push, run CI's check on the tests you touched:
+    `tools/test --cxx gcc --require-oracles <own/... paths>`, and the same with `--cxx clang`.
+    After a container restart, check that both report "(under test)".
+  - Do: give an oracle's extra error lines `//! error[gcc]` or `//! error[clang]`, which apply
+    to that compiler only.
+  - Learned on #2135 and #2155.
 
 - **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
   alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
