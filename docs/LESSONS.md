@@ -841,6 +841,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **"The interpreter does not evaluate 'alloc'" can mean the record has no constant layout.** On
+  #2135, a constexpr function that only declared a local of a class holding an anonymous union
+  failed with this message. Nothing allocated: `constant_record_layout` (`src/sema/eval.cppm`)
+  refuses a record whose `destructor_usable` is false, and the anonymous union's deleted
+  destructor made it refuse the enclosing class.
+  - Do: when that message names a plain local, check what `constant_record_layout` says about its
+    class and each subobject's class before looking at allocation.
+  - Do: implicit default constructors are deleted (`ClassRec::default_deleted`) only where a rule
+    sets the flag; there is no general derivation. Before you rely on `S s;` being rejected,
+    probe a named union and a class holding one: on #2135 both were accepted.
+  - Learned on #2135.
+
 - **What an atomic constraint needs from the template arguments can wait.** On #2106, a
   one-element `std::tuple` lost a member because its requires-clause's `_Types...[1]` was
   diagnosed when the class was instantiated. The parser reads every atomic constraint under
