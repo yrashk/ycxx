@@ -485,6 +485,13 @@ auto Sema::direct_member(EntityId c, const ClassRec& cr, NameId name) -> std::op
   // A base member a using-declaration of `c` introduced is found as a member of `c` ([namespace.udecl]/1).
   for (const MemberDeclRec& m : cr.introduced)
     if (m.name == name) return Found{nullptr, 0, &m, c};
+  // So is a data member or enumerator, reached through the base that declares it (#1425).
+  for (const ClassRec::UsingMember& u : cr.using_members)
+    if (u.name == name)
+      if (auto found = find_member(u.base, name); found && !found->ambiguous) {
+        found->via = c;
+        return found;
+      }
   for (const NestedType& nested : cr.types) {
     // A type alias does not introduce the enumerators of the enumeration it names.
     if (!types().is_enum(nested.type) || types().enum_of(nested.type) != nested.entity) continue;

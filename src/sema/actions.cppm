@@ -199,7 +199,6 @@ public:
   virtual void use_library_function(EntityId) {}
   // The static object denoted by a class-valued template parameter ([temp.param]).
   virtual void use_template_parameter_object(EntityId) {}
-  virtual bool plain_class_template_type(EntityId) { return false; }
   // Check the selected implicitly declared copy assignment against its subobjects.
   virtual CopyAssignment require_copy_assignment(EntityId) { return CopyAssignment::unsupported; }
   // [except.spec]: whether the implicit exception specification of `f`, a special member defaulted
@@ -3540,13 +3539,9 @@ public:
     return std::ranges::any_of(scopes_, [&](const auto& sc) { return std::ranges::any_of(sc, [&](const auto& p) { return p.first == name; }); });
   }
   // Whether `name` is a function parameter pack of the definition being analysed (its type a pack
-  // expansion), in phase one.
-  bool is_function_pack_pattern(NameId name) {
-    for (std::size_t d = scopes_.size(); d-- > 0;)
-      for (auto p = scopes_[d].rbegin(); p != scopes_[d].rend(); ++p)
-        if (p->first == name) return types().kind(locals_[p->second].type) == TypeKind::pack_expansion;
-    return false;
-  }
+  // expansion), in phase one. In a lambda's body the name can be an enclosing context's local, kept
+  // in that context's table, or an init-capture ([expr.prim.lambda.capture]).
+  bool is_function_pack_pattern(NameId name);
   // The pack expansions this definition has (phase one), for its instantiations.
   std::vector<Expansion> expansions;
   // Whether a type or argument names a parameter pack, as a pack expansion's pattern must
@@ -4818,11 +4813,17 @@ public:
       u32 index;
     };
     std::vector<Hop> anonymous = {};
+    // The class whose member using-declaration names this data member or enumerator of a base,
+    // found as its member ([namespace.udecl]/1): access is checked as that class's (/16).
+    EntityId via = EntityId::none;
     EntityId entity() const {
       if (field) return field->entity;
       if (member) return member->entity;
       return enumerator == EntityId::none ? nested_type : enumerator;
     }
+    // The declaration whose access a use checks: an anonymous union's member is accessed through
+    // the unnamed member that holds it ([class.union.anon]).
+    EntityId access_entity() const { return field && !anonymous.empty() ? anonymous.front().field->entity : entity(); }
     bool needs_object() const { return field || (member && !member->is_static); }
   };
   std::optional<Found> direct_member(EntityId c, const ClassRec& cr, NameId name);
@@ -5015,7 +5016,9 @@ public:
         diag(name_at, Diag::type_as_expression, name);
         return fail;
       }
-      if (!check_access(f->owner, f->nested_type, name, name_at, c, check_all_bases)) return fail;
+      if (f->via != EntityId::none ? !check_access(f->via, f->access_entity(), name, name_at, c, check_all_bases)
+                                   : !check_access(f->owner, f->nested_type, name, name_at, c, check_all_bases))
+        return fail;
       return enumerator(f->enumerator, types().enum_type(f->nested_type), begin, end);
     }
     // `this` names the member when the class is the current class or one of its bases. A class
@@ -5037,7 +5040,8 @@ public:
     c = f->owner;
     const EntityId accessed = !f->field ? f->member->entity
                               : f->anonymous.empty() ? f->field->entity : f->anonymous.front().field->entity;
-    if (!(f->member && f->member->is_function) && !check_access(c, accessed, name, name_at, naming, check_all_bases))
+    if (!(f->member && f->member->is_function) &&
+        !check_access(f->via != EntityId::none ? f->via : c, accessed, name, name_at, naming, check_all_bases))
       return fail;
     if (f->field) {
       const FieldRec& field = *f->field;
