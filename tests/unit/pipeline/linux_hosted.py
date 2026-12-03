@@ -65,6 +65,18 @@ int main(int argc, char** argv) {
         relocations = run(readelf, '-rW', 'c')
         assert 'R_X86_64_GLOB_DAT' in relocations and ' stdout@GLIBC_2.2.5' in relocations, relocations
 
+        # A GCC shared object that calls glibc versions only what it needs: DT_VERSYM and
+        # DT_VERNEED, with no DT_VERDEF. ycxx links against it and the program runs (#1991).
+        source('needs.c', '#include <stdio.h>\nint needs(void) { return puts("needs") < 0 ? 1 : 42; }\n')
+        run(cc, '-fPIC', '-shared', '-Wl,-soname,libneeds.so', 'needs.c', '-o', 'libneeds.so')
+        library = run(readelf, '-dW', 'libneeds.so')
+        assert '(VERSYM)' in library and '(VERNEED)' in library and '(VERDEF)' not in library, library
+        source('needs.cpp', 'extern "C" int needs();\nint main() { return needs(); }\n')
+        run(ycxx, 'cxx', 'needs.cpp', 'libneeds.so', '-o', 'needs')
+        env['LD_LIBRARY_PATH'] = str(scope.resolve())
+        assert run('./needs', status=42) == 'needs\n'
+        del env['LD_LIBRARY_PATH']
+
         # GCC's PIE code reaches external data PC-relatively, so the executable holds a copy of
         # `stdout` (R_X86_64_COPY) that glibc and ycxx's GOT load both bind to.
         source('peer.c', '#include <stdio.h>\nint peer(const char* s) { return fputs(s, stdout) < 0; }\n')
