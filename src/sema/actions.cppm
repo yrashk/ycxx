@@ -1865,6 +1865,7 @@ public:
   // operations ([meta.unary.prop], [class.default.ctor], [class.copy.ctor], [class.dtor]): none
   // where the records do not tell.
   std::optional<bool> trivially_initializes(Ex e, QualType target);
+  std::optional<bool> trivially_assigns(Ex e);
   // Reference binding follows the category of declval<From>() ([meta.rel], [dcl.init.ref]).
   Ex convertibility_expr(ast::DepOp op, NameId name, QualType source, QualType target, u32 begin, u32 end);
   // `__reference_converts_from_temporary(T, U)` and `__reference_constructs_from_temporary(T, U)`

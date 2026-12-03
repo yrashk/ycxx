@@ -1799,6 +1799,50 @@ auto Sema::user_convertibility(QualType from, QualType to, engine::Loc loc, u32 
   return unmodelled;
 }
 
+// [meta.unary.prop], [class.copy.assign]/9: whether a class assignment `e` calls only trivial
+// operations. A representation copy is a trivial assignment operator. A called operator is
+// trivial when the class classified it so; a user-provided one, a template among them, and an
+// implicit memberwise one are not. A call or a user-defined conversion that forms the right
+// operand is not trivial either.
+auto Sema::trivially_assigns(Ex e) -> std::optional<bool> {
+  const auto root = b_->commit(ast::Child{e.id, 0});
+  const ast::Red top(ins().ast, root.id, e.begin);
+  std::optional<bool> trivial;
+  ast::NodeId operand = ast::NodeId::none;
+  if (top.is<ast::Assign>() && top.get<ast::Assign>().op == ast::AssignOp::trivial_class_copy) {
+    trivial = true;
+    operand = top.get<ast::Assign>().rhs.id;
+  } else if (top.is<ast::AssignmentCall>()) {
+    const EntityId function = top.get<ast::AssignmentCall>().function;
+    const ClassRec* owner = classes().find(w_->entities.rec(function).scope);
+    if (!owner) return std::nullopt;
+    const auto member = std::ranges::find(owner->members, function, &MemberDeclRec::entity);
+    if (member == owner->members.end()) return std::nullopt;
+    switch (member->copy_assignment) {
+      case CopyAssignment::trivial: trivial = true; break;
+      case CopyAssignment::none:
+      case CopyAssignment::memberwise: trivial = false; break;
+      case CopyAssignment::deleted:
+      case CopyAssignment::const_member:
+      case CopyAssignment::unsupported: return std::nullopt;
+    }
+    operand = top.get<ast::AssignmentCall>().rhs.id;
+  } else {
+    return std::nullopt;
+  }
+  if (trivial == false || operand == ast::NodeId::none) return trivial;
+  auto visit = [&](this const auto& self, const ast::Red& node) -> void {
+    if (node.is<ast::Call>() || node.is<ast::MemberCall>() || node.is<ast::ImmediateVirtualCall>() ||
+        node.is<ast::AssignmentCall>() || node.is<ast::CtorCall>() ||
+        (node.is<ast::ImplicitConversion>() &&
+         node.get<ast::ImplicitConversion>().conversion == ast::ConversionKind::user_defined))
+      trivial = false;
+    node.for_each_child(self);
+  };
+  visit(ast::Red(ins().ast, operand, e.begin));
+  return trivial;
+}
+
 auto Sema::trivially_initializes(Ex e, QualType target) -> std::optional<bool> {
   using enum CopyOperation;
   const Types& ts = types();
@@ -1940,9 +1984,8 @@ auto Sema::trait_operation(TraitOperation kind, std::span<const QualType> operan
         case Throwing::failed: return fail;
       }
     } else if (requirement == TraitRequirement::trivial) {
-      // Which assignment operators are trivial is not classified here ([class.copy.assign]/9).
-      if (kind == TraitOperation::assign && ts.is_class(ts.referee(target))) return fail;
-      const auto trivial = trivially_initializes(e, target);
+      const auto trivial = kind == TraitOperation::assign && ts.is_class(ts.referee(target))
+                               ? trivially_assigns(e) : trivially_initializes(e, target);
       fails = trivial ? std::optional(!*trivial) : std::nullopt;
     }
     return e;
