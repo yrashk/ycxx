@@ -460,8 +460,10 @@ private:
     if (const auto literal = s_->as<ast::Literal>(e);
         literal && s_->types().is_array(e.type()) && s_->ins().values.is<ast::VAggregate>(literal->value))
       return {literal->value, 0, true};
-    if (s_->as<ast::InitList>(e)) {
+    if (const auto list = s_->as<ast::InitList>(e)) {
       const auto clauses = s_->list_elements(e);
+      // Elements another frame analysed and did not hand over cannot be read here (#118).
+      if (clauses.size() != list->elems.size) return {};
       EntityId owner = EntityId::none;
       if (std::ranges::any_of(clauses, [&](Ex clause) { return s_->as<ast::DefaultMemberInit>(clause).has_value(); }) &&
           constant_record_layout(s_->types().add_cv(e.type(), Cv::const_)))

@@ -2802,7 +2802,11 @@ auto Sema::can_parenthesize_aggregate(QualType t, std::span<const Ex> args, bool
 }
 
 auto Sema::element_default(const Element& e, bool value, bool replay, u32 begin, u32 end, EntityId required_base) -> Ex {
-  const bool fallback = !replay && required_base == EntityId::none;
+  // [dcl.init.aggr]/5.1: an omitted member of class type is initialized as its default says in
+  // any aggregate, whatever its class's other members are (#118).
+  const bool class_member = e.default_member != EntityId::none && required_base == EntityId::none &&
+                            types().is_class(types().innermost_array_element(e.type));
+  const bool fallback = !replay && required_base == EntityId::none && !class_member;
   if (e.default_member != EntityId::none && (!fallback || e.init == ConstId::none)) {
     if (auto init = q_->replay_default_member(*this, e.default_member, required_base, fallback)) {
       if (*init == NodeId::none) return {NodeId::none, begin, end};
@@ -2812,7 +2816,11 @@ auto Sema::element_default(const Element& e, bool value, bool replay, u32 begin,
       if ((!replay_default_members_ || templated()) && required_base == EntityId::none &&
           !unevaluated && !constant_reference_context) {
         const Ex operand{*init, begin, end, info};
-        const Ex proof = runtime_default_supported(operand);
+        // An aggregate's elements have no cleanup if a later one throws: the replayed default of
+        // a class member has to be nonthrowing too ([except.ctor]/3).
+        const Ex proof = !class_member            ? runtime_default_supported(operand)
+                         : q_->exceptions_enabled() ? unary_noexcept(operand, begin, end, /*result_destroyed=*/false)
+                                                    : bool_literal(true, begin, end);
         if (!proof.ok()) return {NodeId::none, begin, end};
         const auto result = as<ast::Literal>(proof);
         if (!result || !w_->values.rec(result->value).bits) {
