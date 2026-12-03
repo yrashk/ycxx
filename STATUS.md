@@ -2026,12 +2026,28 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Required constant evaluation checks the scalar initializers and retains their values when
   evaluation succeeds. Constant evaluation of destination member reads remains in #25.
   Ordinary non-inline namespace definitions reuse this replay with zero-initialized storage
-  and startup initialization in definition order. Block statics, inline and dependent forms,
-  other member types and exceptional cleanup remain in #118.
+  and startup initialization in definition order. Block statics, inline and dependent forms of
+  these scalar-only classes remain in #118.
   The fixtures in `tests/own/classes/scalar-default-member-init/` cover both targets in syntax
   checks and native Linux x86-64 execution.
   Diagnostics during replay use the written initializer's source position.
   [#806](https://github.com/yrashk/ycxx/issues/806)
+- A class with a default member initializer of class type (`KV slot{1, 2};`, `T slot{};`,
+  `S s = {…};`, `S s = S(…);`), in an ordinary class or a class template, gets its implicit
+  default constructor as a function. `Program::default_member_constructor` registers it with the
+  defaulted constructors, so it is analysed and emitted on first use. Its body is the constructor
+  body builder's, so the defaults go through list-initialization, constructors and
+  initializer-list constructors, as in a written constructor.
+  It is constexpr when its definition evaluates, and potentially throwing only if an initializer
+  is ([class.default.ctor]/4, [class.base.init]/9, [except.spec]/8). Every default-initialization
+  uses it: automatic, static, `new`, arrays, members and value-initialization after zeroing.
+  Aggregate initialization that omits such a member replays its default in any aggregate
+  (`Sema::element_default`, [dcl.init.aggr]/5.1). The replay hands its lists' elements to the
+  caller's frame, so a constant initializer reads them. A replayed default that may throw is
+  diagnosed there, since aggregate elements have no cleanup yet (#2160).
+  A non-constant scalar default in a class that also has class-type members remains #118.
+  Tests: `tests/own/classes/class-default-member-init/`.
+  [#118](https://github.com/yrashk/ycxx/issues/118)
 - Default member initializer replay in written constructors uses the initializer's original
   namespace for ordinary and qualified lookup, and its original lexical point for ADL.
   Lookup still sees the enclosing class complete, including its hidden friends.
@@ -3050,8 +3066,19 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - A braced argument for a selected class reference parameter binds to a single reference-related
   expression or list-initializes a temporary of the referenced class. The temporary lives until
   the end of the full-expression containing the call ([dcl.init.list], [class.temporary], #503).
-- Constructors, member overloads, template deduction, class-valued clauses, and general
-  reference, array, aggregate, and `std::initializer_list` cases remain under #231.
+- A class whose list-initialization selects an initializer-list constructor ([over.match.list]/1.1,
+  `Sema::initializer_list_candidates`) takes a braced argument by a user-defined sequence, whatever
+  its other constructors and constructor templates are: `f({1, 2, 3})` picks `f(std::vector<int>)`
+  over `f(Two)` with `Two(int, int)` ([over.ics.list]/7). Element conversions to `E` can be
+  user-defined (/5). A `const X&` parameter takes the temporary; an `X&` one does not.
+- An aggregate parameter, or a `const` reference to one, takes a list whose clauses initialize its
+  public fields: scalars of any kind but member pointers, classes through their constructors, and
+  nested lists by their own sequences ([over.ics.list]/8). Brace elision into a field and a
+  class-valued clause of a scalar field remain unsupported. A scalar parameter takes `{e}` of any
+  scalar type but a member pointer (/10).
+- Constructor templates of a class without a viable initializer-list constructor (`f({"a", "b"})`
+  against `std::vector<int>`'s iterator pair), template deduction, class-valued clauses, and array
+  cases remain under #231. Braced arguments in member calls are #1786.
 - Tests: `tests/own/braced-overloads/`.
 
 ## `std::initializer_list` backing array (#329)
@@ -3075,9 +3102,6 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Not yet:
   - A constructor template whose first parameter deduces from the list,
     `template <class U> X(std::initializer_list<U>)` (#329).
-  - Ranking a braced argument against a parameter of a class with initializer-list constructors
-    in an overload set (#231).
-  - A braced default member initializer of a class with user constructors (#118).
   - Named nonempty lists and braced ranges (#329).
 - Tests: `unit.linux_compile` with the pinned libycxx header,
   `tests/own/initializer-list-constructors/` and `tests/own/headers/vector-initializer-list.run.cpp`.
@@ -3219,6 +3243,19 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - Tests: `tests/own/templates/concept-id-alias-argument.{accept,reject}.cpp`,
   `tests/own/templates/dependent-comparison-alias-{argument,identity}.accept.cpp`,
   `tests/own/abi/dependent-concept-args.run.cpp` (linked with a Clang peer).
+
+## Overloaded `operator->` (#2150)
+
+- `x->` on an object of class type is `(x.operator->())->` ([over.ref]). `Sema::arrow_object`
+  (`src/sema/actions_lookup.cpp`) runs before the parser's member access, so data members,
+  member calls and member templates, `x->operator T()` and `x->~T()` all see the final pointer. It
+  finds `operator->` by class member lookup, with bases, and calls it through `member_call`, so
+  overload resolution picks the const or non-const one, and a template, deleted or inaccessible
+  one is handled as for any member call. A class result calls its own `operator->` again.
+- A chain that meets the same object type twice never yields a pointer and is an error. A dependent
+  operand waits for instantiation. A class without `operator->` keeps the built-in operator's
+  diagnostic.
+- Tests: `tests/own/operators/arrow-overloaded{.run,.reject,-constant.accept}.cpp`.
 
 ## Subscript expression-lists and static subscript and call operators (#296)
 
@@ -3780,7 +3817,12 @@ session's.*
   cv-qualified or a reference. Supported class-template base and variable-template initializer
   replay paths evaluate dependent operands at instantiation. `__is_nothrow_assignable(C&, C&&)` can
   use a written exact move assignment returning `C&` in a complete ordinary class without bases.
-  `__has_builtin` answers 0 for the three predicates while support is partial
+  `__is_trivially_assignable` with a class destination reads the selected operator's
+  classification: a representation copy, or a defaulted operator proved trivial, is trivial, and
+  a user-provided or memberwise operator, or a call or user-defined conversion forming the
+  source, is not ([class.copy.assign]/9, #2169). Where the assignment itself is unsupported
+  (implicit assignment with nontrivial bases or in a class-template specialization, #360), so is
+  the trait. `__has_builtin` answers 0 for the three predicates while support is partial
   ([meta.unary.prop], [expr.assign], #218).
 - `__is_convertible(From, To)` and `__is_nothrow_convertible(From, To)` share a Boolean result
   for arithmetic values, references to arithmetic types and cv `void`. Two cv `void` operands
