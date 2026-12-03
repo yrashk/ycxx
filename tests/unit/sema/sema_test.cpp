@@ -567,8 +567,24 @@ void class_trivial_copyability() {
       {"user-provided move constructor", "struct Value { Value(Value&&) {} };", 0, false,
        Operations{ineligible, eligible_nontrivial, ineligible, ineligible}},
       {"user-provided destructor", "struct Value { ~Value() {} };", 0, false},
-      {"class-valued field", "struct Child { int payload; }; struct Value { Child child; };", 1, std::nullopt},
-      {"base class", "struct Base { int payload; }; struct Value : Base {};", 1, std::nullopt},
+      // Subobjects of class type give their selected operations' facts (#1934).
+      {"class-valued field", "struct Child { int payload; }; struct Value { Child child; };", 1, true,
+       Operations{eligible_trivial, eligible_trivial, eligible_trivial, eligible_trivial}},
+      {"base class", "struct Base { int payload; }; struct Value : Base {};", 1, true,
+       Operations{eligible_trivial, eligible_trivial, eligible_trivial, eligible_trivial}},
+      {"field with a user-provided copy constructor",
+       "struct Child { Child(const Child&); }; struct Value { Child child[2]; };", 1, false,
+       Operations{eligible_nontrivial, eligible_nontrivial, eligible_trivial, eligible_trivial}},
+      {"field with a deleted move constructor", "struct Child { Child(Child&&) = delete; }; struct Value { Child child; };",
+       1, false, Operations{ineligible, ineligible, ineligible, ineligible}},
+      {"field with a private copy constructor",
+       "class Child { Child(const Child&); }; struct Value { Child child; };", 1, true,
+       Operations{ineligible, ineligible, eligible_trivial, eligible_trivial}},
+      {"virtual function", "struct Value { int payload; virtual void f(); };", 0, false,
+       Operations{eligible_nontrivial, eligible_nontrivial, eligible_nontrivial, eligible_nontrivial}},
+      {"move fallback to a copy a constructor template could beat",
+       "struct Child { Child(const Child&) = default; template <class T> Child(T&&); }; struct Value { Child child; };",
+       1, std::nullopt, Operations{eligible_trivial, unknown, eligible_trivial, eligible_trivial}},
   };
   for (const Witness& witness : witnesses) {
     Analysed a(witness.source);
