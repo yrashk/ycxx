@@ -105,7 +105,6 @@ Each area's detail is in its user guide in [`docs/guide/`](docs/guide/), also pu
 - Optimization (`-O`) and the extended floating-point types (`std::float16_t`, …).
 - Automatic Linux CRT and library selection and general-purpose ELF object interoperability.
   [#390](https://github.com/yrashk/ycxx/issues/390)
-- Namespace-scope destruction for x86-64 Linux. [#400](https://github.com/yrashk/ycxx/issues/400)
 - Parity between the two native back ends. x86-64 Linux does not yet pass classes with
   floating members by value, trivially copyable classes over 16 bytes as arguments, or x87
   `long double` through an ellipsis. AArch64 macOS does not yet have native `int` throws, unwinding through ycxx
