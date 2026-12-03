@@ -154,6 +154,8 @@ constexpr const TypeTraitInfo* type_trait(std::string_view name) {
 // `__builtin_nansl("")` is recognized separately from the quiet NaN builtins.
 // `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` (`fp_*`) are type-generic:
 // they classify a binary32 or binary64 operand of its own floating type.
+// `__builtin_ctzg`, `__builtin_clzg`, `__builtin_popcountg`, `__builtin_parityg`, `__builtin_ffsg`
+// and `__builtin_clrsbg` are type-generic over the integer types (sema's `builtin_call`).
 // A `library` builtin `__builtin_f` is the C library's function `f`, and calls it; its signature is
 // sema's (`sema::library_functions`). `__builtin_operator_new(args)` and
 // `__builtin_operator_delete(args)` call the replaceable global `operator new` or `operator delete`
@@ -161,7 +163,7 @@ constexpr const TypeTraitInfo* type_trait(std::string_view name) {
 enum class BuiltinFunction : std::uint8_t {
   fabs, inf, huge_val, nan, addressof, strlen, library, trap, unreachable, constant_p, add_overflow, mul_overflow,
   source_line, source_location, ctzg, nansl, ctz, atomic, clzll, operator_new, operator_delete, ctzll, clz,
-  fp_isnan, fp_issignaling, fp_signbit,
+  fp_isnan, fp_issignaling, fp_signbit, clzg, popcountg, parityg, ffsg, clrsbg,
 };
 
 enum class AtomicBuiltin : std::uint8_t {
@@ -196,6 +198,11 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_strlen", BuiltinFunction::strlen},
     BuiltinFunctionInfo{"__builtin_ctz", BuiltinFunction::ctz},
     BuiltinFunctionInfo{"__builtin_ctzg", BuiltinFunction::ctzg},
+    BuiltinFunctionInfo{"__builtin_clzg", BuiltinFunction::clzg},
+    BuiltinFunctionInfo{"__builtin_popcountg", BuiltinFunction::popcountg},
+    BuiltinFunctionInfo{"__builtin_parityg", BuiltinFunction::parityg},
+    BuiltinFunctionInfo{"__builtin_ffsg", BuiltinFunction::ffsg},
+    BuiltinFunctionInfo{"__builtin_clrsbg", BuiltinFunction::clrsbg},
     BuiltinFunctionInfo{"__builtin_clzll", BuiltinFunction::clzll},
     BuiltinFunctionInfo{"__builtin_clz", BuiltinFunction::clz},
     BuiltinFunctionInfo{"__builtin_ctzll", BuiltinFunction::ctzll},
