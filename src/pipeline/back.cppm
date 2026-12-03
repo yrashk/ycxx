@@ -3600,6 +3600,13 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     }
     auto o = aarch64::assemble(tu.name, code, data, symbols, arch);
     if (!o) return o;
+    // A namespace-scope `.hidden` directive changes only visibility, as assemble_linux's on x86-64.
+    for (EntityId e : asm_hidden) {
+      const auto named = std::ranges::find(symbols, e, &aarch64::Symbol::entity);
+      if (named == symbols.end()) continue;
+      for (obj::symbol& s : o->symbols)
+        if (s.name_view() == named->name) s.bind = obj::binding::hidden;
+    }
     // The base-object entries share their complete-object definitions' code (Itanium C++ ABI
     // §5.1.4.3): a second name at the same place.
     for (const auto& [entity, base_name] : base_object_names) {

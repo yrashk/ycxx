@@ -1385,7 +1385,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   This includes the C-linkage marker `__ycxx_linkage_static_v1` from the pinned libycxx runtime.
   On arm64 Mach-O the symbol is private external.
   [#936](https://github.com/yrashk/ycxx/issues/936) · [#1085](https://github.com/yrashk/ycxx/issues/1085)
-- On Linux x86-64, a namespace-scope `asm((expression));` checks `size()` and `data()` in one
+- On Linux x86-64 and AArch64 Linux (#1991), a namespace-scope `asm((expression));` checks `size()` and `data()` in one
   constant evaluation and accepts a single `.hidden SYMBOL` directive with an optional final
   newline. The assembler sets `STV_HIDDEN` on the matching ordinary ELF symbol while preserving
   its binding and relocations. Spec and GCC modes can defer unrelated private constexpr
