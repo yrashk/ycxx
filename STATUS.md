@@ -2852,11 +2852,26 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - The member names conflict with the class's other members and with other anonymous unions'.
   A non-public member or a named nested type is rejected; an unnamed union nested in one is a
   GCC and Clang extension that only spec mode rejects (`docs/compatibility.toml`).
+- A variant member can have a nontrivial constructor or destructor (#2135), as the node types of
+  `<map>`, `<unordered_map>` and `<ranges>` need. The enclosing class's written constructor
+  leaves the member unconstructed unless a mem-initializer names it ([class.base.init]/9), and
+  its written destructor leaves it alive ([class.dtor]/13). Placement new and an explicit
+  destructor call manage it, and constant evaluation lays such a class out.
+- Every mode applies the deletion rules GCC and Clang implement. The union's implicit default
+  constructor is deleted by a variant with a nontrivial, deleted or missing default constructor
+  when no variant has a default member initializer. Its destructor is deleted by a nontrivial
+  variant destructor. An enclosing class that does not write the member is deleted with it. The
+  default-constructor rule also covers named unions and classes with a member of their type. The
+  pinned draft's trivial union members (P3074) are #203 (`docs/compatibility.toml`,
+  `trivial-union-special-members`).
 - Not yet: pointers to variant members (`&S::x`), anonymous unions at namespace and block scope,
-  and anonymous structs (#1755); variant members with constructors or nontrivial special members
-  (#203 item 1, #1756); and changing the active member in constant evaluation (#25).
-- Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout) and
-  `daemon.compatibility` (`anonymous_union_nested_types`).
+  and anonymous structs (#1755); variant members with a nontrivial copy or move constructor
+  (#2146); a default member initializer on a nontrivial variant of an anonymous union (#203
+  item 1); and changing the active member in constant evaluation (#25). `std::construct_at` on a
+  variant member in constant evaluation is #321.
+- Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout),
+  `tests/own/unions/nontrivial-default-deleted.reject.cpp` and `daemon.compatibility`
+  (`anonymous_union_nested_types`).
 
 ## Nontrivial union members with a written destructor (#203)
 
