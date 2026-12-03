@@ -409,15 +409,15 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   o.sysroot = o.pp.sysroot;
   if (o.dynamiclib && !darwin_link) return std::unexpected("'-dynamiclib' requires an arm64 Darwin link");
   o.shared = o.shared || o.dynamiclib;
-  if (o.shared && !linux_link && !darwin_link)
-    return std::unexpected("'-shared' requires an x86-64 Linux or arm64 Darwin link");
+  if (o.shared && !linux_link && !aarch64_linux_link && !darwin_link)
+    return std::unexpected("'-shared' requires a Linux or arm64 Darwin link");
   if (o.soname && !o.shared) return std::unexpected("the SONAME option requires '-shared'");
-  if (o.soname && !linux_link) return std::unexpected("the SONAME option requires x86-64 Linux shared output");
+  if (o.soname && !linux_link && !aarch64_linux_link) return std::unexpected("the SONAME option requires Linux shared output");
   const bool darwin_shared = darwin_link && o.shared;
   if (o.install_name && !darwin_shared)
     return std::unexpected("the install-name option requires arm64 Darwin shared output");
-  if (o.interpreter && (!linux_link || o.shared))
-    return std::unexpected("'--dynamic-linker' requires an x86-64 Linux executable link");
+  if (o.interpreter && ((!linux_link && !aarch64_linux_link) || o.shared))
+    return std::unexpected("'--dynamic-linker' requires a Linux executable link");
   for (std::string_view path : other_inputs) {
     if (darwin_link && !o.shared && path.ends_with(".dylib")) o.dylibs.emplace_back(path);
     else if (is_shared_object(path) || o.interpreter || (o.shared && path.ends_with(".dylib")))
@@ -455,7 +455,7 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     if (o.sources.empty() && o.objects.empty())
       return std::unexpected("an archive link requires at least one source or ordinary object");
   }
-  if (!o.libraries.empty() && !linux_link && !(aarch64_linux_link && o.hosted_linux))
+  if (!o.libraries.empty() && !linux_link && !aarch64_linux_link)
     return std::unexpected("shared object inputs require a Linux executable link");
   if (!o.hosted_linux && (o.interpreter || !o.libraries.empty())) {
     if (!o.nostdlib) return std::unexpected("explicit Linux dynamic linking requires '-nostdlib'");
@@ -981,7 +981,29 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     // Snapshot disk inputs at ingress, outside the file table (§5.2).
     using Kind = pipeline::LinkOperand::Kind;
     std::optional<pipeline::HostedLinuxInputs> hosted;
-    if (opts->hosted_linux) {
+    // An AArch64 shared object is written by the hosted linker, from the operands alone (#1991).
+    if (opts->shared && config.target == &ast::aarch64_linux) {
+      hosted.emplace();
+      hosted->options.soname = opts->soname;
+      for (const auto [kind, index] : opts->operands) {
+        if (kind == Kind::source) {
+          hosted->operands.push_back({true, index});
+          continue;
+        }
+        const auto& path = opts->objects[index];
+        auto file = read_archive(path, in_cwd(r, path), false);
+        if (!file) {
+          bad_input = std::format("cannot read '{}'", path);
+          break;
+        }
+        if (link::elf::hosted::classify(file->bytes()) != link::elf::hosted::input_kind::object) {
+          bad_input = std::format("'{}': expected an ELF relocatable object", path);
+          break;
+        }
+        hosted->operands.push_back({false, hosted->files.size()});
+        hosted->files.push_back({link::elf::hosted::input_kind::object, std::move(*file)});
+      }
+    } else if (opts->hosted_linux) {
       hosted.emplace();
       // AArch64's runtime is found at run time, beside this binary and under the sysroot.
       const std::string sysroot = opts->sysroot.empty() ? std::string() : in_cwd(r, opts->sysroot);
