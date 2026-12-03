@@ -1,0 +1,20 @@
+#!/bin/sh
+# The first things the playground's steps run (#1990), as the user in the booted image, in
+# ~/samples. record-warm runs it under unkernel's trace, and the files it reads past the boot's are
+# the image's warm set (warm-files), which the page fetches in the background once a terminal
+# first reads one of them. Change it with the steps of ../playground.toml, then record again.
+set -eu
+cd ~/samples
+export TERM=xterm-256color
+# The editors get a terminal of their own (script), open a C++ file, draw it and quit.
+term() { timeout 300 script -qec "stty rows 40 cols 120; $1" /dev/null </dev/null >/dev/null; }
+term 'vim -c redraw -c "qa!" hello.cpp'
+term "emacs -nw hello.cpp --eval '(progn (redisplay t) (kill-emacs))'"
+ycxx --version
+ycxx cxx hello.cpp -o /tmp/warm-hello && /tmp/warm-hello
+g++ -std=c++26 hello.cpp -o /tmp/warm-hello-gcc && /tmp/warm-hello-gcc
+tmux -V
+mc --version | head -1
+# payment.cpp has its violation: ycxx names it and fails.
+! ycxx cxx -fsyntax-only -fcheck-policies -I/opt/ycxx/include policies/payment.cpp >/dev/null 2>&1
+echo "warm-steps: done"

@@ -13,15 +13,17 @@
 #     tools/site/playground/playground.toml, with the kernel bundle of the SDK version pinned there
 #     (the npm tarball, checked against its integrity), so the image's ABI is the page's. It adds
 #     what an unkernel Debian has (kw-init, the user, sudo, apt's lists and cache, the boot-ordered
-#     erofs layout with its header) and boots the image to make apt's cache;
+#     erofs layout with its header) and boots the image to make apt's cache. The layout's lists
+#     (KW_DISTRO_DIR): unkernel's Debian boot set, then our warm set (warm-files, recorded by
+#     record-warm from warm-steps: the editors, ycxx and g++ on a sample, tmux, mc), which the page
+#     fetches in the background once a terminal first reads in it;
 #  3. the image booted once more, the way the page boots it, to check it: as the user, ycxx and
 #     g++ on a sample, ycxx with the policy headers, the editors (check-editors), tmux, mc, sudo.
 #
 # Needs: node 24 or later, zig 0.16 (ZIG, else on PATH; unkernel builds its pinned mkfs.erofs
 # with it), python3, curl, git, xz, zstd, gzip. No root, no docker, any host architecture.
 # Environment: PLAYGROUND_WORK (default build/playground/work), UNKERNEL_DIR (a checkout of the
-# pinned commit, else one is fetched into the work directory), PLAYGROUND_COMMIT (default HEAD),
-# KW_DISTRO_TRACE=1 (passed on: record the boot order of this image instead of using Debian's).
+# pinned commit, else one is fetched into the work directory), PLAYGROUND_COMMIT (default HEAD).
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -82,12 +84,25 @@ json.dump({'commit': commit, 'date': now.strftime('%Y-%m-%d'), 'built': now.strf
 EOF
 "$here/assemble" "$base" "$prefix" "$work/rootfs.tar.gz" --info "$info"
 
-# 2. unkernel's Debian image of it.
-rm -rf "$work/distro"
+# 2. unkernel's Debian image of it, laid out with unkernel's Debian boot set and our warm set
+# (the build adds apt's few files no trace reaches to it, and leaves the package lists out). The
+# Debian build runs as guest/build.sh distro debian runs it, but for KW_DISTRO_DIR, the directory
+# of those lists, which the driver would set to unkernel's own; then guest/build.sh index.
+rm -rf "$work/distro" "$work/lists"
+mkdir -p "$work/lists"
+cp "$unk/guest/distro/debian/boot-files" "$here/warm-files" "$work/lists/"
 log="$work/distro.log"
-DEBIAN_TARBALL="$work/rootfs.tar.gz" KW_BASE_OUT="$work/kwbase" KW_DISTRO_OUT="$work/distro" \
-	KW_BUILD="$work/kwbuild" KW_DISTRO_FORMATS=erofs ZIG="$zig" \
-	"$unk/guest/build.sh" distro debian 2>&1 | tee "$log"
+(
+	export DEBIAN_TARBALL="$work/rootfs.tar.gz" KW_BASE_OUT="$work/kwbase" KW_DISTRO_OUT="$work/distro" \
+		KW_BUILD="$work/kwbuild" KW_DISTRO_FORMATS=erofs KW_DISTRO_TRACE=0 ZIG="$zig"
+	KW_DISTRO=debian KW_DISTRO_DIR="$work/lists" "$unk/guest/distro/debian/build.sh"
+	"$unk/guest/build.sh" index
+) 2>&1 | tee "$log"
+# The layout took our list (the build names its length) and gave the image a warm set.
+listed=$(sed -n 's/.* are [0-9]* files ([0-9]* + \([0-9]*\) listed).*/\1/p' "$log")
+[ "${listed:-0}" -ge "$(grep -cv -e '^#' -e '^$' "$here/warm-files")" ] &&
+	grep -q 'background to [0-9]* MiB (the warm set)' "$log" ||
+	{ echo "build-image: the image's warm set is not warm-files' (KW_DISTRO_DIR not taken?)" >&2; exit 1; }
 if grep -q "has no apt cache" "$log"; then
 	echo "build-image: unkernel's build made no apt cache (no node or kernel bundle?)" >&2
 	exit 1

@@ -81,8 +81,9 @@ check() {
 	local f
 	[[ $(toml commit) =~ ^[0-9a-f]{40}$ ]] || { echo "base: playground.toml: unkernel commit must be a full SHA" >&2; exit 1; }
 	sed 's/#.*//' "$here/packages" | grep -q '[a-z]' || { echo "base: packages lists none" >&2; exit 1; }
-	for f in base build-image setup-base stage-ycxx; do bash -n "$here/$f"; done
-	for f in check-editors prune-gcc; do sh -n "$here/$f"; done
+	for f in base build-image record-warm setup-base stage-ycxx; do bash -n "$here/$f"; done
+	for f in check-editors prune-gcc warm-steps; do sh -n "$here/$f"; done
+	grep -v '^#' "$here/warm-files" | grep -q . || { echo "base: warm-files lists none" >&2; exit 1; }
 	python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$here/assemble"
 	echo "base: definition ok, tag $(tag)"
 }
