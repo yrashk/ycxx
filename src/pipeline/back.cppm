@@ -122,6 +122,9 @@ struct Entity {
   EntityId local_function = EntityId::none;
   std::uint32_t discriminator = 0;
   bool guard = false;
+  // The guard variable of a variable with vague linkage that is initialized or destroyed by code
+  // ([basic.start.dynamic]): `_ZGV` and the variable's <encoding> (Itanium C++ ABI §2.8, §5.1.4.6).
+  EntityId guarded_variable = EntityId::none;
   // The mangled parameter types tie this ordinary C++ function to the unit (#582).
   bool local_parameter_binding = false;
   bool hidden = false;  // GNU hidden visibility: ELF STV_HIDDEN, Mach-O private extern (#602, #124)
@@ -199,9 +202,10 @@ struct Variable {
   bool dynamic = false;  // also initialized by code ([basic.start.dynamic]): writable, if const
   bool coalesced = false;  // an external definition with vague linkage, weak (#432, #903, #1928)
   bool inline_definition = false;
-  // A static local or its guard variable ([stmt.dcl]/3): initialized under the guard, so each
-  // unit's definition of an inline function's may be weak although written at run time.
-  bool local_static = false;
+  // Initialized under a guard variable, or one: a static local ([stmt.dcl]/3), or a variable with
+  // vague linkage initialized or destroyed by code ([basic.start.dynamic]). Each unit's definition
+  // may then be weak although written at run time, since only the first initialization runs.
+  bool guarded = false;
 };
 
 // The classes and enumerations a unit defines, as `layout` reads them: a class's non-static data
@@ -3290,9 +3294,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     bool is_const = (std::to_underlying(ast::cv_of(in.canonical(v.type))) & 1) != 0;
     bool zero = b->relocs.empty() && std::ranges::all_of(b->bytes, [](std::uint8_t x) { return x == 0; });
     aarch64::DataDef d{v.entity, aarch64::DataKind::data, std::move(b->bytes), 0, layout.type(v.type).align, std::move(b->relocs)};
-    // A namespace-scope variable initialized or destroyed by code is not guarded yet (#368): each
-    // unit would run its initialization.
-    d.weak = v.coalesced && (!v.dynamic || v.local_static);
+    // One initialized or destroyed by code is weak only under a guard, which runs that code once.
+    d.weak = v.coalesced && (!v.dynamic || v.guarded);
     if (is_const && !v.dynamic && !layout.contains_mutable_field(v.type))
       d.kind = d.relocs.empty() ? aarch64::DataKind::rodata : aarch64::DataKind::data_const;
     // A weak Mach-O definition stays out of zero-fill: Apple's linkers coalesce weak definitions
@@ -3421,7 +3424,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       errors.push_back({e.at, "native symbols with class-valued template arguments require default-visible signature and argument types"});
       continue;
     }
-    if (e.local_function != EntityId::none) {
+    if (e.local_function != EntityId::none || e.guarded_variable != EntityId::none) {
       locals.push_back(&e);
       continue;
     }
@@ -3541,16 +3544,29 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   // A static local and its guard: `_ZZ <encoding> E <name> [_<n>]` and `_ZGV` before it, the
   // function's own <encoding> taken from its symbol (Itanium C++ ABI §5.1.6, §5.1.4.6).
   const std::string_view object_prefix = elf ? "" : "_";
+  const auto encoding_of = [&](std::string_view symbol) {
+    symbol.remove_prefix(object_prefix.size());
+    return symbol.starts_with("_Z") ? std::string(symbol.substr(2)) : std::format("{}{}", symbol.size(), symbol);
+  };
   for (const Entity* e : locals) {
+    // A variable's guard: `_ZGV <encoding>`, with the variable's binding (Itanium C++ ABI §5.1.4.6).
+    if (e->guarded_variable != EntityId::none) {
+      const auto v = mangled.find(ir::raw(e->guarded_variable));
+      const auto variable = std::ranges::find(tu.entities, e->guarded_variable, &Entity::id);
+      if (v == mangled.end() || variable == tu.entities.end()) {
+        errors.push_back({e->at, std::format("the guard of '{}': the variable has no symbol", e->name)});
+        continue;
+      }
+      symbols.push_back({e->id, std::format("{}_ZGV{}", object_prefix, encoding_of(v->second)),
+                         variable->hidden ? obj::binding::hidden : obj::binding::global});
+      continue;
+    }
     auto f = mangled.find(ir::raw(e->local_function));
     if (f == mangled.end()) {
       errors.push_back({e->at, std::format("the name of the static local '{}': its function has no symbol", e->name)});
       continue;
     }
-    std::string_view function_symbol = f->second;
-    function_symbol.remove_prefix(object_prefix.size());
-    std::string encoding = function_symbol.starts_with("_Z") ? std::string(function_symbol.substr(2))
-                                                              : std::format("{}{}", function_symbol.size(), function_symbol);
+    const std::string encoding = encoding_of(f->second);
     std::uint32_t k = e->discriminator;
     std::string disc = k == 0 ? "" : k <= 10 ? std::format("_{}", k - 1) : std::format("__{}_", k - 1);
     // An inline function's are shared with every unit that defines it (`front`'s `vague_linkage`).

@@ -1603,10 +1603,26 @@ class Gen {
   }
 
   // [basic.start.dynamic]: the variable's object is initialized, then its destructor is registered
-  // with `__cxa_atexit(destructor, &object, &__dso_handle)` ([basic.start.term]).
+  // with `__cxa_atexit(destructor, &object, &__dso_handle)` ([basic.start.term]). Under a guard,
+  // only while the guard's first byte is zero, which it then sets: `if (!*(char*)&guard) { init;
+  // *(char*)&guard = 1; atexit(destructor); }`. Startup runs on one thread, so the unit needs no
+  // `__cxa_guard_acquire`; a peer's acquire and release read and set the same byte (Itanium C++
+  // ABI §2.8, §3.3.3).
   void static_init(At a) {
     auto si = get<ast::StaticInit>(a);
     Place p{pure(ir::Op::global, facts_.pointer_to(si.type), {}, {word(si.variable)}), si.type};
+    std::optional<Place> guard;
+    ir::BlockId join{};
+    if (si.guard != ast::EntityId::none) {
+      const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+      guard = Place{pure(ir::Op::global, facts_.pointer_to(byte), {}, {word(si.guard)}), byte};
+      ValueId fresh = pure(ir::Op::icmp, facts_.bool_type(), {load(*guard), int_constant(byte, 0)},
+                           {std::to_underlying(ir::Pred::eq)});
+      ir::BlockId init_b = new_block();
+      join = new_block();
+      cond_br(fresh, edge(init_b), edge(join));
+      enter(init_b);
+    }
     if (si.init.id != NodeId::none) {
       if (facts_.is_reference(si.type) && materializes_temporary(ast_, si.init.id))
         throw Unsupported{"a materialized temporary in a namespace-scope reference initializer"};
@@ -1617,7 +1633,12 @@ class Gen {
         });
       });
     }
+    if (guard) store(*guard, int_constant(guard->type, 1));
     if (si.destructor != ast::EntityId::none) at_exit(p, si.destructor, si.atexit, si.dso);
+    if (guard) {
+      br(join);
+      enter(join);
+    }
   }
   // Registers `destructor` to run on the object at `p` at exit with `__cxa_atexit(destructor,
   // object, &__dso_handle)` ([basic.start.term]).
