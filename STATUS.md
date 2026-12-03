@@ -4637,9 +4637,21 @@ Fable decided the representation (ast.md §6.7); the Opus session wrote the code
 - A leading `alignas` on a non-static object member accepts requests up to 16 bytes, including
   dependent operands replayed with the class's template arguments. An alignment request applies
   to the field offset and containing record without changing the field's type or array bound.
-  Other placements, packs, wider requests and further ABI cases remain in
+- Named member classes and local classes accept class-head `alignas` too. An ordinary one is
+  checked when it is completed (`validate_class_alignment`); one in a templated entity (a member
+  class of a class template, a local class of a function template) keeps its specifiers in
+  `class_template_alignments_`, and `replay_class` evaluates them for each instantiation
+  (`instantiate_class_alignment`). A specialization's replay of the enclosing class skips them.
+- An alignment-specifier's operand can be a pack expansion, `alignas(T...)` or `alignas(N...)`
+  ([dcl.align]/4, [temp.variadic]/5): `read_alignment_operand` reads it once per element when its
+  packs are bound, and keeps it dependent otherwise. GCC mode applies its last-nonzero class-head
+  rule to the elements in order.
+- Variables, static data members, unnamed member classes, member class templates and forward
+  member class declarations with `alignas`, wider requests and further ABI cases remain in
   [#303](https://github.com/yrashk/ycxx/issues/303).
-- Tests: `tests/own/classes/s7-sizeof-class.accept.cpp` (padding, nesting, arrays, unions,
+- Tests: `tests/own/layout/alignas/` (member, local and pack alignments, the item splitter's
+  class-head followers, a run test and a Clang peer),
+  `tests/own/classes/s7-sizeof-class.accept.cpp` (padding, nesting, arrays, unions,
   references, empty and template classes), `s7-sizeof-incomplete.reject.cpp`,
   `s7-sizeof-deep.run.cpp` (22 levels of nesting), `tests/own/abi/sizeof-class.run.cpp` (agrees
   with Clang's sizes and member offsets).
@@ -7044,6 +7056,7 @@ the body. A non-generic lambda body uses its own evaluation context.
   `<iostream>` path (#776).
 - Not yet (#303): `alignas` on a class template's forward declaration, an explicit
   specialization, a member class template, or a union template; requests above 16 bytes.
+  Member classes of class templates are supported (see the layout section).
 - Tests: `tests/own/layout/class-head-alignas/class-template*.cpp` (4), and the
   `TEMPLATE_DEPENDENT` and `TEMPLATE_WEAK` cases in `tests/daemon/compatibility.py`.
 ## Block-scope static constexpr arrays in constant expressions (#1901, 2026-12-01)

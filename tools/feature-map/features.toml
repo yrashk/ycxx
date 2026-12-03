@@ -1480,7 +1480,7 @@ struct alignas(16) A { char c; };
 int main() { alignas(8) char b[3]; return (alignof(A) == 16 && sizeof(A) == 16 && sizeof b == 3) ? 0 : 1; }
 '''
 status = 'partial'
-note = 'Ordinary namespace-scope class heads and leading non-static object-member alignments up to 16 bytes affect layout and storage. Dependent member requests are evaluated at class instantiation. Variable alignment and packs remain open.'
+note = 'Class heads (namespace-scope, member and local classes, class templates) and leading non-static object-member alignments up to 16 bytes affect layout and storage. Dependent requests and pack expansions are evaluated at instantiation. Variable alignment remains open.'
 issues = [303]
 
 [[feature]]
