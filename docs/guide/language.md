@@ -489,9 +489,10 @@ The facts in this section apply on macOS.
   reference members, local arrays of such records, and copies of any of their subobjects: a
   record passed by value, copied in a mem-initializer, or assigned to an array element
   ([#1140](https://github.com/yrashk/ycxx/issues/1140), [#2033](https://github.com/yrashk/ycxx/issues/2033),
-  [#1685](https://github.com/yrashk/ycxx/issues/1685)). A constructor body or a later
-  mem-initializer cannot yet read a member initialized before it
-  ([#1870](https://github.com/yrashk/ycxx/issues/1870)).
+  [#1685](https://github.com/yrashk/ycxx/issues/1685)). A constructor body, a later
+  mem-initializer or a default member initializer can read a member initialized before it
+  ([#1870](https://github.com/yrashk/ycxx/issues/1870)), and an element initializer of a local
+  array can read an earlier element ([#2066](https://github.com/yrashk/ycxx/issues/2066)).
 - A constant expression can return a named empty or flat aggregate and use the result,
   including an initialized fixed-size `char` member array
   ([#975](https://github.com/yrashk/ycxx/issues/975)).

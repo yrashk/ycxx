@@ -1837,9 +1837,9 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   of omitted scalar fields when no default member initializer applies. Each field becomes
   readable at its own initialization step. Element aliases retain the array's bounds and storage
   lifetime, including through a range-for's reference. An element can be initialized from a
-  conditional prvalue with a value-initialized arm, such as `b ? Entry() : Entry{9}`. Member
-  calls on elements during the array's initialization (#2066), and separate element lifetime
-  operations, remain open ([dcl.init.aggr], [basic.life], [expr.const]).
+  conditional prvalue with a value-initialized arm, such as `b ? Entry() : Entry{9}`. A member
+  function can be called on an element during the array's initialization (#2066). Separate
+  element lifetime operations remain open ([dcl.init.aggr], [basic.life], [expr.const]).
   [#1642](https://github.com/yrashk/ycxx/issues/1642) · [#1140](https://github.com/yrashk/ycxx/issues/1140)
 - Constant evaluation can initialize and access fixed one-dimensional arrays of supported
   integral, enumeration, pointer and floating-point types in a named automatic aggregate.
@@ -1853,24 +1853,28 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   (`ycxx/hosted/locale_base.hpp`). Before this only GCC mode admitted such fields, as a side
   effect of its byte-read extension, and spec mode admitted only `char` arrays. `memchr` and
   `memcmp` over such a record stay GCC-only (`constexpr-memory-flat-record-representations`).
-  A mem-initializer that reads an earlier member is still rejected (#1870).
 - Constant evaluation lays out records with nonvirtual base classes, class and array members
   of any supported kind, and reference members. The bases' cells precede the members', and a
   reference member's cell holds its referent's address. Such objects can be automatic,
   temporaries, members, array elements, returned and stored constants, and namespace-scope
-  constexpr variables, read through derived-to-base conversions. Automatic and temporary
-  arrays of these records begin their elements' lifetimes with the whole array. Only arrays of
-  flat records (#1642) order each field's initialization, so an element initializer cannot yet
-  read an earlier element of another record array (#2066). A trivial copy or assignment copies
+  constexpr variables, read through derived-to-base conversions. A store or trivial copy that
+  initializes a member, base or element begins that subobject's leaves' lifetimes, before the
+  enclosing object's ([basic.life]/1, [class.base.init]). A later mem-initializer, a default
+  member initializer and the constructor body can read a member initialized before it (#1870),
+  and an element initializer of a local record array can read an earlier element (#2066). Arrays
+  of flat records (#1642) still order each field's initialization. A trivial copy or assignment copies
   the cells of any record or array subobject: mem-initializers, by-value arguments, and
   assignments into elements and members. Copying a constant's record with a mutable member
-  stays rejected in every mode (`trivial-copy-mutable-member`; GCC accepts it, #2067). An aggregate constant now binds
+  stays rejected in every mode (`trivial-copy-mutable-member`; GCC accepts it, #2067), as does
+  copying a member with an erroneous value (`trivial-copy-erroneous-member`) and reading a later
+  element (`later-element-read`). An aggregate constant now binds
   a reference member to its referent's address, which native code also relocates
   ([class.base.init], [dcl.init.aggr], [class.copy.ctor], [class.copy.assign], [expr.call],
   [expr.const]; `tests/own/consteval/record-subobjects/`). Dynamic (polymorphic) records
   beyond the primary-base profile, virtual bases, bit-fields and unions' other variants are not
   laid out. [#1140](https://github.com/yrashk/ycxx/issues/1140) ·
-  [#2033](https://github.com/yrashk/ycxx/issues/2033) · [#1685](https://github.com/yrashk/ycxx/issues/1685)
+  [#2033](https://github.com/yrashk/ycxx/issues/2033) · [#1685](https://github.com/yrashk/ycxx/issues/1685) ·
+  [#1870](https://github.com/yrashk/ycxx/issues/1870) · [#2066](https://github.com/yrashk/ycxx/issues/2066)
 - Constant evaluation of a flat scalar aggregate supplies its initialized field values to
   the selected default member initializer. L1 uses them for direct field reads of the
   initializer's object, including through a conditional glvalue. Reading a later field on

@@ -554,8 +554,10 @@ struct Ops {
     // [class.cdtor] permits calls during construction and destruction. Check a completed
     // lifetime independently of the fields, which the call need not read.
     const auto& object = m.objects_[place.obj];
-    // An ordered record array's elements are complete once the whole array's lifetime began.
-    if (object.local_record_array() && object.record_life != M::Life::alive) return m.unsupported(n);
+    // A call on an element of a record array under initialization is checked by what it reads:
+    // a field whose initialization has not completed is outside its lifetime (#2066). Like GCC
+    // and Clang, a call that reads nothing is accepted even on an element whose initialization
+    // is pending, which [basic.life]/7 leaves undefined.
     if (!gcc && (object.record_life == M::Life::after ||
                  (place.primary_base && object.primary_base_life == M::Life::after)))
       return m.fail(Reason::outside_lifetime);
@@ -627,6 +629,10 @@ struct Ops {
     }
     c.fill = M::Fill::value;
     c.v = v;
+    // [basic.life]/1, [class.base.init]: a subobject's lifetime begins when its initialization
+    // completes, before the enclosing object's does. A constructor and its later initializers
+    // can read it from then on.
+    if (use == M::Use::write) m.begin_initialized(pl);
     return Flow::next;
   }
 
@@ -642,7 +648,9 @@ struct Ops {
     if (Flow fl = m.locate(src, {}, t, M::Use::read, false, from); fl != Flow::next) return fl;
     if (Flow fl = m.locate(dst, {}, t, M::Use::write, false, to); fl != Flow::next) return fl;
     if (!m.copyable(from) || !m.copyable(to) || from.ncells != to.ncells) return m.unsupported(n);
-    return m.copy_record(to, from);
+    if (Flow fl = m.copy_record(to, from); fl != Flow::next) return fl;
+    m.begin_initialized(to);
+    return Flow::next;
   }
   static Flow bit_field_load(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow bit_field_store(M& m, Frame&, N n) { return m.unsupported(n); }
