@@ -1,0 +1,39 @@
+#!/bin/sh
+# The playground image's editors set up for C and C++ (#1990): vim and emacs open .c, .h, .cpp,
+# .hpp, .cppm and .ixx files headlessly, each with its C or C++ mode and highlighting on, from the
+# system-wide configuration alone (rootfs/etc/vim/vimrc.local, rootfs/etc/emacs/site-start.d/).
+# Run inside the image: by setup-base when the base is built, and in the booted image by
+# build-image.
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fail=0
+for ext in c h cpp hpp cppm ixx; do
+	printf 'int main() { return 0; }\n' > "$work/t.$ext"
+	case $ext in
+	c) vim_want=c emacs_want=c-mode ;;
+	h) vim_want='c|cpp' emacs_want=c-mode ;;
+	*) vim_want=cpp emacs_want=c++-mode ;;
+	esac
+	# vim: the system vimrc (Debian's, which sources vimrc.local), as an interactive vim reads it.
+	vim -N -u /etc/vim/vimrc -i NONE -es \
+		-c "redir! > $work/vim.out" \
+		-c 'silent echo &filetype get(b:, "current_syntax", "-") exists("g:syntax_on") &l:indentexpr != "" || &l:cindent' \
+		-c 'redir END' -c 'qa!' "$work/t.$ext" </dev/null >/dev/null 2>&1 || true
+	got=$(tr -d '\n' < "$work/vim.out" 2>/dev/null || true)
+	if echo "$got" | grep -Eq "^($vim_want) ($vim_want) 1 1$"; then
+		echo "t.$ext: vim: $got"
+	else
+		echo "t.$ext: vim: FAIL: filetype, syntax, syntax_on, indent = '$got', want $vim_want" >&2
+		fail=1
+	fi
+	# emacs: site-start (which batch mode loads too), not an init file.
+	got=$(emacs --batch --eval "(progn (find-file \"$work/t.$ext\") (princ (format \"%s %s\" major-mode (if global-font-lock-mode 1 0))))" 2>/dev/null || true)
+	if [ "$got" = "$emacs_want 1" ]; then
+		echo "t.$ext: emacs: $got"
+	else
+		echo "t.$ext: emacs: FAIL: major mode, global-font-lock-mode = '$got', want $emacs_want 1" >&2
+		fail=1
+	fi
+done
+exit $fail

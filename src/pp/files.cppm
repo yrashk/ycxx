@@ -11,6 +11,7 @@ import std;
 import ycxx.hash;
 import ycxx.lex;
 import ycxx.ast.target;
+import ycxx.proposals;
 import :spell;
 
 export namespace ycxx::pp {
@@ -38,6 +39,16 @@ public:
     return std::string{std::istreambuf_iterator<char>(in), {}};
   }
 };
+
+// A file's text as the preprocessor reads it: lowered by the proposals of `-fproposal=`
+// (`proposals::rewrite`, keeping lines). `path` is the file's normalized path. Whatever counts
+// lines and columns in what the preprocessor read uses this text.
+std::string lowered_text(proposals::Set set, const std::string& path, std::string text) {
+  if (set.empty() || path.starts_with('<')) return text;
+  proposals::Options options = proposals::options_for(proposals::mode::compile);
+  options.path = path;
+  return proposals::rewrite(text, set, options).text;
+}
 
 // Files by path, with their contents read once per generation (the daemon starts a new generation
 // when files change; a one-shot compile has one).
@@ -67,13 +78,17 @@ public:
     auto it = contents_.find(f);
     if (it == contents_.end()) {
       std::optional<Content> c;
-      if (auto text = host_->read(path(f))) c = Content{*text, fingerprint128(*text)};
+      if (auto text = host_->read(path(f))) {
+        std::string lowered = lower(path(f), std::move(*text));
+        c = Content{lowered, fingerprint128(lowered)};
+      }
       it = contents_.emplace(f, std::move(c)).first;
     }
     return it->second ? &*it->second : nullptr;
   }
   // Sets the text of a file (a pseudo-file, or a file the driver has in memory).
   void set_content(FileId f, std::string text) {
+    text = lower(path(f), std::move(text));
     Fp128 fp = fingerprint128(text);
     contents_.insert_or_assign(f, Content{std::move(text), fp});
   }
@@ -88,7 +103,12 @@ public:
     return s.empty() ? std::string(".") : s;
   }
 
+  // The proposals whose lowering every file's text goes through (`-fproposal=`).
+  proposals::Set proposals;
+
 private:
+  std::string lower(const std::string& p, std::string text) const { return lowered_text(proposals, p, std::move(text)); }
+
   Host* host_;
   std::vector<std::string> paths_;
   std::map<std::string, FileId, std::less<>> ids_;
@@ -151,12 +171,20 @@ struct Config {
   // in registers (DECISIONS §1.6). None: the target's default.
   std::optional<ast::CallTriviality> call_triviality;
   ast::Compatibility compatibility = ast::Compatibility::spec;
+  // `-fproposal=<list>`: proposals implemented ahead of adoption, lowered from each file's text
+  // before preprocessing (docs/design/p2688-match.md).
+  proposals::Set proposals;
   // The PIC level `-fpic` (1) and `-fPIC` (2) ask for, which `__PIC__` and `__pic__` name; `-fno-pic`
   // is 0. A target that is always PIC ignores it (`Target::always_pic`).
   u8 pic = 0;
   // Setup options consumed by with_system_dirs. Queries use the effective directory lists.
   bool nostdinc = false;
   bool nostdincxx = false;
+  std::string resource_dir;
+  std::string target_include_dir;
+  // `--sysroot=DIR`: the target's C library headers are DIR/usr/include/<multiarch> and
+  // DIR/usr/include (#2005). The driver also links against DIR's libraries.
+  std::string sysroot;
   // An opted-in disk view reserves .ycxx/host/virtual for these exact bytes.
   std::shared_ptr<const HostOverlay> host_overlay;
   ast::CallTriviality calls() const {
@@ -190,6 +218,7 @@ struct Config {
     if (pic != 0 && !target->always_pic) h.uint(u8(7)).uint(pic);  // always PIC: the options change nothing
     h.uint(u8(8)).uint(std::to_underlying(compatibility));
     if (host_overlay) h.uint(u8(9)).fp(host_overlay->fingerprint());
+    if (!proposals.empty()) h.uint(u8(10)).uint(proposals.bits);
     return h.finish();
   }
 };

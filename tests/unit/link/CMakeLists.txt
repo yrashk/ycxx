@@ -19,3 +19,4 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
     COMMAND ${CMAKE_COMMAND} -DLINKER=$<TARGET_FILE:unit_elf_link> -DREADELF=${YCXXC_READELF}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/elf_exec.cmake)
 endif()
+ycxxc_unit_test(elf_aarch64_link elf_aarch64_test.cpp ycxxc_link)

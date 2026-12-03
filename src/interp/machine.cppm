@@ -22,6 +22,7 @@ export module ycxx.interp:machine;
 
 import std;
 import ycxx.ast;
+import ycxx.fp;
 import ycxx.ir;
 import :reason;
 
@@ -85,6 +86,7 @@ struct Config {
   u32 poll_interval = 4096;       // steps between cancellation polls; 0: never
   std::function<std::optional<EnumLayout>(EntityId)> enum_layout{};
   std::function<std::optional<ConstantRecordLayout>(QualType)> record_layout{};
+  std::function<std::optional<ConstantRecordLayout>(QualType)> local_scalar_array_layout{};
   std::function<std::optional<VirtualTarget>(EntityId, EntityId, EntityId, bool)> virtual_target{};
   EntityId constant_destructor = EntityId::none;
 };
@@ -98,7 +100,8 @@ struct ByteCapture {
 // An integer or enumeration is held normalized to its representation type: sign-extended from
 // its width when signed, zero-extended otherwise, to 64 bits; a 128-bit integer has its high half
 // in `hi`, which is 0 for every narrower type. A floating value is its encoding in its type's
-// format, binary32 in the low 32 bits and x87's sign and exponent in the low 16 bits of `hi`.
+// format as a 128-bit integer whose high half is `hi`: binary32 in the low 32 bits, x87's sign
+// and exponent in the low 16 bits of `hi`, binary128's in the top 16.
 enum class VKind : u8 { none, integer, null, object, function, floating };
 struct Value {
   VKind kind = VKind::none;
@@ -210,7 +213,7 @@ private:
   // `constant`: a global's initial value, the ConstId in `v.bits`, decoded when first read.
   enum class Fill : u8 { indeterminate, erroneous, value, constant };
   enum class Origin : u8 { automatic, global, literal };
-  enum class Use : u8 { read, callee_read, write, callee_write, lifetime, gcc_member_receiver };
+  enum class Use : u8 { read, callee_read, write, callee_write, initialize, lifetime, gcc_member_receiver };
   enum class Kind : u8 { integer, pointer, array, function, floating, other };
 
   struct Cell {
@@ -245,15 +248,17 @@ private:
     EntityId entity{};
     ConstId literal{};
     u32 cell0 = 0, ncells = 0;
-    const RecordStorage* record = nullptr;  // owned by records_
+    const RecordStorage* record = nullptr;  // owned by a layout cache
     const RecordStorage* array_record = nullptr;
-    u32 initialized_array_fields = 0;  // direct fields completed in element and declaration order
+    bool local_scalar_array_record = false;
+    u32 initialized_subobjects = 0;  // scalar leaves completed in element and declaration order
     Life record_life = Life::before;        // distinct from the lifetimes of its subobjects
     Life primary_base_life = Life::before;
     bool dynamic_initialized = false;     // set only by a completed constructor
     bool unknown_reference = false;       // an opaque referent can alias another outside object
 
     bool local_record_array() const { return origin == Origin::automatic && array_record; }
+    bool orders_subobject_initialization() const { return local_record_array() || local_scalar_array_record; }
   };
   struct StorageExtent {
     u64 cells;
@@ -265,7 +270,8 @@ private:
   };
   struct Shape {
     Kind kind = Kind::other;
-    u32 width = 0;  // integer width or floating representation width
+    u32 width = 0;  // integer width or floating encoding width
+    ast::FloatFormat format = ast::FloatFormat::none;  // floating
     bool is_signed = false;
     std::optional<ast::Builtin> integer_type;
     std::optional<EnumRange> enum_range;
@@ -320,6 +326,8 @@ private:
   // ------------------------------------------------------------ objects
 
   const RecordStorage* record_storage(QualType t, const ConstantRecordLayout* known = nullptr);
+  const RecordStorage* local_scalar_array_storage(QualType type);
+  std::optional<RecordStorage> build_record_storage(QualType type, const ConstantRecordLayout& layout);
   StorageExtent storage_extent(QualType t, const RecordStorage* array_record);
   bool can_allocate(u64 ncells) const;
   u32 make_object(QualType t, Origin o, const RecordStorage* record = nullptr,
@@ -330,7 +338,7 @@ private:
   bool fill_record_constant(const RecordStorage& record, u32 cell, ConstId value);
   std::optional<Place> resolve(const Value& p, std::span<const u64> extra, bool& past);
   Flow locate(const Value& p, std::span<const u64> extra, QualType t, Use use, bool volatile_, Place& out);
-  bool pending_array_field(const Place& p) const;
+  bool pending_subobject(const Place& p) const;
   void set_lifetime(const Place& p, bool complete, Life life);
   Flow read_cell(QualType type, u32 cell, Value& out);
   Flow copy_record(const Place& dst, const Place& src);
@@ -368,7 +376,8 @@ private:
   Flow read_record_byte(const Value& base, std::vector<u64> path, const RecordStorage& record, u64 offset, u8& out);
   Value byte_pointer(const Bytes& b, u64 i);
   Flow find_byte(const Value& s, const Value& c, u64 n, Value& out);
-  Flow compare_bytes(const Value& a, const Value& b, u64 n, Value& out);
+  bool is_initialized_global_row_start(const Value& p);
+  Flow compare_bytes(const Value& a, const Value& b, u64 n, bool distinct_row_operands, Value& out);
 
   // ------------------------------------------------------------ execution
 
@@ -417,6 +426,11 @@ private:
   Flow float_arith(Frame& f, NodeId n);
   Flow float_compare(Frame& f, NodeId n);
   Flow float_convert(Frame& f, NodeId n);
+  // Whether a floating shape's values are computed on the host's `float` or `double`, not in software.
+  static bool computes(const Shape& s) { return ast::computes(s.format); }
+  Flow soft_arith(Frame& f, NodeId n, const Shape& s, const Value& a, const Value& b);
+  Flow soft_compare(Frame& f, NodeId n, const Shape& s, const Value& a, const Value& b);
+  Flow soft_convert(Frame& f, NodeId n, const Shape& to, const Shape& from, const Value& a);
   Flow pointer_index(const Value& p, QualType elem, u32& base_path, i64& index, u64& bound, bool& single);
 
   const ast::Interners* in_;
@@ -435,6 +449,7 @@ private:
   std::map<u32, u32> globals_;
   std::map<u32, std::optional<RecordStorage>> records_;
   std::vector<Group> groups_;
+  std::map<u32, std::optional<RecordStorage>> local_scalar_array_records_;
 
   EntityId wanted_{};
   Event pending_ = Event::done;
@@ -480,11 +495,10 @@ const Machine::Shape& Machine::shape(QualType q) {
       s.is_signed = ast::is_signed(*target_, *b);
       s.leaves = 1;
       s.size = (*target_)[*b].size;
-    } else if (ast::is_floating(*b) && (ast::computes((*target_)[*b].format) ||
-                                      (*target_)[*b].format == ast::FloatFormat::x87_extended)) {
+    } else if (ast::is_floating(*b) && ast::native_values((*target_)[*b].format)) {
       s.kind = Kind::floating;
-      const auto format = (*target_)[*b].format;
-      s.width = format == ast::FloatFormat::binary32 ? 32 : format == ast::FloatFormat::binary64 ? 64 : 80;
+      s.format = (*target_)[*b].format;
+      s.width = ast::fp_format(s.format).width();
       s.leaves = 1;
       s.size = (*target_)[*b].size;
     } else if (*b == ast::Builtin::nullptr_t) {
@@ -579,19 +593,34 @@ const Machine::RecordStorage* Machine::record_storage(QualType t, const Constant
     if (layout) known = &*layout;
   }
   if (!known) return nullptr;
-  RecordStorage record{type, known->size, 0, {}, known->dynamic, known->primary_base, known->flat_array_element};
-  record.fields.reserve(known->fields.size());
-  for (const auto& field : known->fields) {
+  storage = build_record_storage(type, *known);
+  return storage ? &*storage : nullptr;
+}
+
+const Machine::RecordStorage* Machine::local_scalar_array_storage(QualType t) {
+  const QualType type = in_->canonical(t);
+  auto [it, inserted] = local_scalar_array_records_.try_emplace(std::to_underlying(type));
+  auto& storage = it->second;
+  if (inserted && config_.local_scalar_array_layout)
+    if (const auto layout = config_.local_scalar_array_layout(type))
+      storage = build_record_storage(type, *layout);
+  return storage ? &*storage : nullptr;
+}
+
+std::optional<Machine::RecordStorage> Machine::build_record_storage(QualType type,
+                                                                   const ConstantRecordLayout& layout) {
+  RecordStorage record{type, layout.size, 0, {}, layout.dynamic, layout.primary_base, layout.flat_array_element};
+  record.fields.reserve(layout.fields.size());
+  for (const auto& field : layout.fields) {
     QualType leaf = field.type;
     while (shape(leaf).kind == Kind::array) leaf = shape(leaf).inner;
     const auto* nested = in_->types.is<ast::TClass>(in_->canonical(leaf)) ? record_storage(leaf) : nullptr;
     const u64 leaves = storage_extent(field.type, nested).cells;
-    if ((leaves == 0 && !nested) || leaves > std::numeric_limits<u32>::max() - record.ncells) return nullptr;
+    if ((leaves == 0 && !nested) || leaves > std::numeric_limits<u32>::max() - record.ncells) return std::nullopt;
     record.fields.push_back({field, record.ncells, u32(leaves), nested});
     record.ncells += u32(leaves);
   }
-  storage = std::move(record);
-  return &*storage;
+  return record;
 }
 
 // A stored record array needs its leaf layout only for this object. Its cell stride follows
@@ -760,21 +789,21 @@ Machine::Flow Machine::locate(const Value& p, std::span<const u64> extra, QualTy
   if (!accessible_as(pl->type, t)) return fail(Reason::access_type);
   out = *pl;
   if (use == Use::lifetime || use == Use::gcc_member_receiver) return Flow::next;
-  // Only an ordinary store can initialize storage before the lifetime begins.
-  const bool requires_live = use != Use::write;
+  // For ordered subobjects, only a store emitted by the initializer can
+  // write before the leaf's lifetime begins. Other writes require a live object.
+  const bool may_initialize = use == Use::initialize || (use == Use::write && !ob.orders_subobject_initialization());
   const Life record_life = pl->primary_base ? ob.primary_base_life : ob.record_life;
-  if (pl->ncells == 0 && (record_life == Life::after || (requires_live && record_life == Life::before)))
+  if (pl->ncells == 0 && (record_life == Life::after || (!may_initialize && record_life == Life::before)))
     return fail(Reason::outside_lifetime);
   for (u32 c = pl->cell0; c < pl->cell0 + pl->ncells; ++c) {
     Life life = cells_[c].life;
-    if (life == Life::after || (requires_live && life == Life::before)) return fail(Reason::outside_lifetime);
+    if (life == Life::after || (!may_initialize && life == Life::before)) return fail(Reason::outside_lifetime);
   }
   const Life life = pl->ncells == 0 ? record_life : cells_[pl->cell0].life;
-  const bool writing = use == Use::write || use == Use::callee_write;
+  const bool writing = use == Use::write || use == Use::callee_write || use == Use::initialize;
   if (ob.mutable_lifetimes_outside && pl->mutable_field)
     return fail(writing ? Reason::modify_outside : Reason::not_usable);
-  // An ordinary initializing store precedes the lifetime's start.
-  const bool initializing = use == Use::write && life == Life::before;
+  const bool initializing = may_initialize && life == Life::before;
   const bool constant = config_.mode == Mode::constant;
   if (constant && volatile_ && !initializing) return fail(Reason::volatile_access);
   const auto& object_type = shape(ob.type);
@@ -802,10 +831,10 @@ Machine::Flow Machine::locate(const Value& p, std::span<const u64> extra, QualTy
   return use == Use::callee_read || use == Use::callee_write ? Flow::next : note_access(*pl, writing);
 }
 
-bool Machine::pending_array_field(const Place& p) const {
+bool Machine::pending_subobject(const Place& p) const {
   const Object& object = objects_[p.obj];
   return object.record_life == Life::before && p.ncells == 1 && !p.record &&
-         p.cell0 - object.cell0 == object.initialized_array_fields && cells_[p.cell0].life == Life::before;
+         p.cell0 - object.cell0 == object.initialized_subobjects && cells_[p.cell0].life == Life::before;
 }
 
 void Machine::set_lifetime(const Place& p, bool complete, Life life) {
@@ -1324,6 +1353,11 @@ std::optional<ast::Bits128> truncate_wide(T x, bool is_signed) {
   return t < 0 ? ast::wide::neg(m) : m;
 }
 
+// Values of the formats ycxx holds in software (ycxx.fp): x87 extended and binary128, as the
+// 128-bit integer of their encoding.
+fp::Bits soft(const Value& v) { return {v.bits, v.hi}; }
+Value soft(fp::Bits b) { return Value::floating(b.lo, b.hi); }
+
 Machine::Flow Machine::float_shape(QualType t, const Shape*& s) {
   s = &shape(t);
   if (s->kind != Kind::floating) return fail(Reason::ill_formed);
@@ -1340,11 +1374,7 @@ Machine::Flow Machine::float_arith(Frame& f, NodeId n) {
   if (Flow fl = float_shape(result_type(f, n), s); fl != Flow::next) return fl;
   Value a = operand(f, n, 0), b = nd.op == Op::fneg || nd.op == Op::fabs ? a : operand(f, n, 1);
   if (a.kind != VKind::floating || b.kind != VKind::floating) return fail(Reason::ill_formed);
-  if (s->width == 80) {
-    if (nd.op == Op::fneg) return set(f, n, Value::floating(a.bits, a.hi ^ 0x8000));
-    if (nd.op == Op::fabs) return set(f, n, Value::floating(a.bits, a.hi & 0x7FFF));
-    return unsupported(n);
-  }
+  if (!computes(*s)) return soft_arith(f, n, *s, a, b);
   auto compute = [&](auto x, auto y) -> Flow {
     using T = decltype(x);
     T r{};
@@ -1375,9 +1405,9 @@ Machine::Flow Machine::float_arith(Frame& f, NodeId n) {
 Machine::Flow Machine::float_compare(Frame& f, NodeId n) {
   const Shape* s;
   if (Flow fl = float_shape(type_of(f, f.fn->operands_of(n)[0]), s); fl != Flow::next) return fl;
-  if (s->width > 64) return unsupported(n);
   Value a = operand(f, n, 0), b = operand(f, n, 1);
   if (a.kind != VKind::floating || b.kind != VKind::floating) return fail(Reason::ill_formed);
+  if (!computes(*s)) return soft_compare(f, n, *s, a, b);
   auto compare = [&](auto x, auto y) -> Flow {
     bool r;
     switch (ir::Pred(f.fn->imms_of(n)[0])) {
@@ -1403,9 +1433,9 @@ Machine::Flow Machine::float_convert(Frame& f, NodeId n) {
   const ir::Node& nd = f.fn->node(n);
   const Shape& to = shape(result_type(f, n));
   const Shape& from = shape(type_of(f, f.fn->operands_of(n)[0]));
-  if ((to.kind == Kind::floating && to.width > 64) || (from.kind == Kind::floating && from.width > 64))
-    return unsupported(n);
   Value a = operand(f, n, 0);
+  if ((to.kind == Kind::floating && !computes(to)) || (from.kind == Kind::floating && !computes(from)))
+    return soft_convert(f, n, to, from, a);
   switch (nd.op) {
   case Op::fconv: {
     if (to.kind != Kind::floating || from.kind != Kind::floating || a.kind != VKind::floating) return fail(Reason::ill_formed);
@@ -1438,6 +1468,72 @@ Machine::Flow Machine::float_convert(Frame& f, NodeId n) {
     if (to.width == 32) return set(f, n, Value::floating(encode(s ? static_cast<float>(i64(a.bits)) : static_cast<float>(a.bits))));
     return set(f, n, Value::floating(encode(s ? static_cast<double>(i64(a.bits)) : static_cast<double>(a.bits))));
   }
+  default: return unsupported(n);
+  }
+}
+
+// fadd, fsub, fmul, fdiv, fneg and fabs of a value held in software, with float_arith's rules.
+Machine::Flow Machine::soft_arith(Frame& f, NodeId n, const Shape& s, const Value& a, const Value& b) {
+  const Op op = f.fn->node(n).op;
+  const fp::Format format = ast::fp_format(s.format);
+  const fp::Bits x = soft(a), y = soft(b);
+  if (op == Op::fneg) return set(f, n, soft(fp::negate(format, x)));
+  if (op == Op::fabs) return set(f, n, soft(fp::abs(format, x)));
+  const fp::Class cx = fp::classify(format, x), cy = fp::classify(format, y);
+  if (config_.mode == Mode::constant && op == Op::fdiv && cy == fp::Class::zero) return fail(Reason::division_by_zero);
+  fp::Result r;
+  switch (op) {
+  case Op::fadd: r = fp::add(format, x, y); break;
+  case Op::fsub: r = fp::subtract(format, x, y); break;
+  case Op::fmul: r = fp::multiply(format, x, y); break;
+  case Op::fdiv: r = fp::divide(format, x, y); break;
+  default: return unsupported(n);
+  }
+  if (config_.mode == Mode::constant) {
+    const bool gcc = config_.compatibility == ast::Compatibility::gcc;
+    if (fp::is_nan(fp::classify(format, r.bits)) && !(gcc && (fp::is_nan(cx) || fp::is_nan(cy))))
+      return fail(Reason::float_nan);
+    // GCC folds to the first NaN operand, quieted, a signaling second one included.
+    if (gcc && (fp::is_nan(cx) || fp::is_nan(cy))) r.bits = fp::quiet(format, fp::is_nan(cx) ? x : y);
+    if (gcc && r.flags.overflow) return fail(Reason::float_overflow);
+  }
+  return set(f, n, soft(r.bits));
+}
+
+// [expr.rel], [expr.eq] for a value held in software: x87's invalid encodings are NaNs.
+Machine::Flow Machine::soft_compare(Frame& f, NodeId n, const Shape& s, const Value& a, const Value& b) {
+  const std::partial_ordering order = fp::compare(ast::fp_format(s.format), soft(a), soft(b));
+  bool r;
+  switch (ir::Pred(f.fn->imms_of(n)[0])) {
+    using enum ir::Pred;
+  case eq: r = order == 0; break;
+  case ne: r = order != 0; break;
+  case lt: r = order < 0; break;
+  case le: r = order <= 0; break;
+  case gt: r = order > 0; break;
+  case ge: r = order >= 0; break;
+  default: return fail(Reason::ill_formed);
+  }
+  return set(f, n, Value::integer(r));
+}
+
+// The conversions to and from a value held in software, with float_convert's rules: rounded to
+// nearest to a floating type, and from an integer of any width; truncated to an integer of any
+// width.
+Machine::Flow Machine::soft_convert(Frame& f, NodeId n, const Shape& to, const Shape& from, const Value& a) {
+  switch (f.fn->node(n).op) {
+  case Op::fconv:
+    if (to.kind != Kind::floating || from.kind != Kind::floating || a.kind != VKind::floating) return fail(Reason::ill_formed);
+    return set(f, n, soft(fp::convert(ast::fp_format(to.format), ast::fp_format(from.format), soft(a)).bits));
+  case Op::f2i: {
+    if (to.kind != Kind::integer || from.kind != Kind::floating || a.kind != VKind::floating) return fail(Reason::ill_formed);
+    const auto r = fp::to_integer(ast::fp_format(from.format), soft(a), to.width, to.is_signed);
+    if (!r) return fail(Reason::float_to_integer);
+    return set(f, n, of_wide(ast::bits_of(*r), to));
+  }
+  case Op::i2f:
+    if (to.kind != Kind::floating || from.kind != Kind::integer || a.kind != VKind::integer) return fail(Reason::ill_formed);
+    return set(f, n, soft(fp::from_integer(ast::fp_format(to.format), ast::fp_bits(wide_of(a, from)), from.is_signed).bits));
   default: return unsupported(n);
   }
 }

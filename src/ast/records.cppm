@@ -122,7 +122,7 @@ struct DeclSema {
   Linkage linkage;
   Storage storage;
   Access access;
-  u16 flags;  // includes explicit_object (§5.4)
+  u16 flags;
   SeqId<NodeId> attributes;  // Attribute nodes
   NodeId constraint;
   // A template's associated constraints in normal form (a `VConstraint` or `VAtom`), or a concept's
@@ -134,6 +134,10 @@ struct DeclSema {
   SeqId<TemplateParamSema> template_params;
   u8 bit_width = 0;  // a non-static data member declared as a bit-field ([class.bit])
   bool is_virtual = false;  // a virtual member function ([class.virtual])
+  // A member function whose first parameter is its explicit object parameter ([dcl.fct]/6),
+  // parameter 0 of its type (§5.4). It has no implicit object parameter, so it also has
+  // `decl_flag::static_`: no `this`, and `&C::f` is a pointer to function ([expr.unary.op]/3).
+  bool explicit_object = false;
   // True explicit-specifier on a constructor, or bare explicit on a conversion function ([dcl.fct.spec]).
   bool is_explicit = false;
   // A constructor template's explicit-specifier whose condition is value-dependent on its own

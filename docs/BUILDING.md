@@ -36,6 +36,24 @@ Configuring with `-DYCXX_PROVISION=ON` does the same from CMake. GCC is the only
 compiler. Clang 23 is a black-box oracle (DECISIONS §2.3). It is never used to build ycxx and is
 provisioned on its own: `deps/libycxx/tools/toolchain/provision --clang-only`.
 
+## macOS: slow first launch of new binaries
+
+macOS assesses every new executable file once before its first run, unless the app that launched
+it is listed under **System Settings → Privacy & Security → Developer Tools**. Unlisted, each
+freshly built test binary, example or `ycxx` takes about 5–20 s to launch the first time, which
+breaks the 10 s program timeouts in CTests. To show that pane, run:
+
+```sh
+spctl developer-mode enable-terminal
+```
+
+Add your terminal (Terminal, Ghostty, iTerm…) and any agent host there, then relaunch each one,
+because an app reads the list at launch. For Claude Code, add the CLI bundle
+`~/Library/Application Support/Claude/claude-code/<version>/<hash>/claude.app`, which moves on
+update. In `clang t.c -o t && time ./t`, the run took 9.7 s from Ghostty before its relaunch and
+2.7 ms from a listed Terminal. CI runners don't have this setting, so tests should still tolerate
+a slow first run (#1123).
+
 ## Layout
 
 | Path | What |
@@ -92,9 +110,13 @@ In a separate CMake build, use `find_package(ycxx CONFIG REQUIRED)` and link the
 you need. Set `CMAKE_PREFIX_PATH` to the installation prefix and build the examples with
 `YCXX_EMBED_INSTALLED=ON`, then run `ctest --test-dir <consumer-build> --output-on-failure`.
 The stock configuration also tests catching an exception from a separately built shared library.
-For an installed compiler session, pass the include paths to `ycxx::pp::Config`.
-The package exposes `ycxx_RESOURCE_DIR` for the compiler resource headers and
-`ycxx_TARGET_INCLUDE_DIR` for the target libycxx headers.
+For an installed compiler or preprocessor session, `ycxx::pp::with_system_dirs` and
+`ycxx::pp::resource_include_dir` automatically resolve the installed resource and target
+libycxx headers, including in a relocated prefix. To override those locations explicitly, set
+`resource_dir` or `target_include_dir` on `ycxx::pp::Config` before calling `with_system_dirs`,
+call `ycxx::pp::resource_include_dir(target, resource_dir)`, or append include directories
+directly to `ycxx::pp::Config::angle_dirs`. The package exposes `ycxx_RESOURCE_DIR` for the
+compiler resource headers and `ycxx_TARGET_INCLUDE_DIR` for the target libycxx headers.
 `ycxx_STDLIB` identifies the standard library used to build the package.
 
 For an SDK built on arm64 macOS with the target runtime, `ycxx_DARWIN_RUNTIME_ARCHIVES` gives

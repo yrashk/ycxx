@@ -200,6 +200,7 @@ class GroupFacts {
     }
     range(it.qualifier_begin, it.qualifier_end);
     h.uint(it.template_depth).uint(std::uint8_t(it.specialization)).uint(it.unnamed_type_ordinal).uint(it.ordinal);
+    str(it.deduction_guide);
     h.fp(it.id).fp(it.body);
     str(it.scope);
     h.fp(it.parent == items::none ? Fp128{} : id(it.parent));
@@ -440,14 +441,33 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         const bool defaulted_nontrivial = std::ranges::any_of(record.members, [&](const sema::MemberDeclRec& m) {
           return m.is_ctor && m.defaulted == sema::CopyState::nontrivial && m.entity != record.defaulted_default_ctor;
         });
+        // A copy constructor deleted on its first declaration with no move constructor declared,
+        // so none is implicitly declared ([class.copy.ctor]/8): no copy or move constructor is
+        // usable, which settles the ABI whatever the members' facts (Itanium C++ ABI §3.1.2.3).
+        const bool written_unmovable = !classes.declared_move(c, record) &&
+            std::ranges::any_of(record.members, [&](const sema::MemberDeclRec& m) {
+              if (!m.is_ctor || m.is_template || !m.is_deleted) return false;
+              const auto function = world.types.rec(m.type);
+              if (function.params.empty() || !world.types.is_reference(function.params.front())) return false;
+              const auto parameter = world.types.rec(function.params.front());
+              if (parameter.rvalue_ref ||
+                  sema::Types::unqualified(world.types.canonical(parameter.inner)) != world.types.class_type(c))
+                return false;
+              // [class.copy.ctor]/2: every parameter after the first has a default argument.
+              for (std::size_t i = 1; i < function.params.size(); ++i)
+                if (i >= m.defaults.size() || m.defaults[i] == ast::NodeId::none) return false;
+              return true;
+            });
         shape.calls_abi_uncertain = !shape.trivial_calls && !gcc_differs && !defaulted_nontrivial && (!known || !nontrivial) &&
-                                    !abstract_result && !(target_is_linux && nontrivial_destructor(c));
+                                    !abstract_result && !written_unmovable && !(target_is_linux && nontrivial_destructor(c));
       }
       // Only a class outside the general dynamic layout lacks a native complete-object type.
       shape.layout_requires_virtual_support = record.virtual_layout_unsupported;
       shape.dynamic_root = record.dynamic && !record.dynamic->primary_base;
+      if (record.dynamic && record.dynamic->primary_base) shape.dynamic_primary = record.dynamic->primary;
+      shape.vbase_layout = record.vbase_layout;
       if (record.dynamic) {
-        const EntityId base = record.dynamic->primary_base ? record.bases.front().cls : EntityId::none;
+        const EntityId base = record.dynamic->primary_base ? record.bases[record.dynamic->primary].cls : EntityId::none;
         r.dynamic_layouts.emplace(c, DynamicLayout{base, virtual_declaration(program, record)});
       }
       if (record.peer_virtual_layout != sema::PeerVirtualLayout::none ||
@@ -462,7 +482,11 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         }
       }
     }
-    for (EntityId e : classes.enums()) r.enums.push_back({e, classes.underlying(e)});
+    for (EntityId e : classes.enums()) {
+      // Preserve the existing scalar layout fallback, but do not use it for the record ABI.
+      const bool known = classes.find_enum(e)->underlying.has_value();
+      r.enums.push_back({e, classes.underlying(e), !known});
+    }
     return r;
   };
   // Puts a group's result into the unit's, in group order: each entity and shape once, and each
@@ -607,6 +631,8 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   }
   std::optional<PeerLayout> blocked_peer;
   if (!uncertain_layouts.empty()) {
+    for (EnumShape& shape : out.shapes.enums)
+      shape.layout_uncertain |= uncertain_layouts.contains(shape.entity);
     std::set<EntityId> blocked_classes;
     for (const auto& result : results)
       for (const auto& peer : result.peer_layouts)

@@ -1,0 +1,158 @@
+# Linux x86-64 hosted executables
+
+[#390](https://github.com/yrashk/ycxx/issues/390) slice 3 and 4: `ycxx cxx main.cpp -o main`
+on x86-64 Linux links a dynamically linked executable that the target loader and glibc start,
+with libycxx's GCC-built runtime, as `ycxx` does on arm64 macOS (#842).
+The freestanding paths keep their own linker (`-nostdlib`, [linux-dynamic-executable.md](linux-dynamic-executable.md)).
+
+## Driver
+
+Without `-nostdlib`, a Linux executable link is hosted. The runtime is configured when ycxx is
+built on an x86-64 Linux host. The compiler that builds ycxx supplies these paths through
+`-print-file-name`. The link order is:
+
+1. `crt1.o`, `crti.o`
+2. the operands in command-line order: sources, objects, archives, then shared objects
+3. libycxx's `libycxx.a` and `libycxx-abi.a`, unless `-nostdlib++`
+4. `libm.so`, `libgcc_eh.a`, `libgcc.a`, `libc.so`
+5. `crtn.o`
+
+The interpreter is the psABI's `/lib64/ld-linux-x86-64.so.2`. It is the `YCXXC_LINUX_LOADER`
+cache variable. libycxx's `ycxx-link-options` supplies `-u` names and
+`--export-dynamic-symbol` names. A ycxx built elsewhere reports that hosted Linux linking needs a
+ycxx built on x86-64 Linux.
+
+glibc installs `libc.so` and `libm.so` as GNU linker scripts. The driver expands `GROUP`,
+`INPUT` and `AS_NEEDED` lists of absolute paths at ingress, and ignores `OUTPUT_FORMAT`. Any
+other script command is an error. Every file is snapshotted then. Configured runtime files
+share snapshots while their size and modification time are unchanged, as the Darwin runtime
+archives do. ycxx's own objects reach the linker as relocatable ELF from the object writer.
+
+## Symbol resolution
+
+Inputs are processed in order. Object definitions follow the gABI rules: a strong definition
+replaces a weak one, and two strong definitions are an error. A common symbol yields to a
+definition. The first COMDAT group with a signature is kept. A later copy's sections are
+dropped, and its symbols defined there neither define nor reference.
+
+An archive member is fetched when a nonweak reference to one of its indexed names is
+outstanding. Each archive's index stays available for the rest of the link. A later reference
+can still fetch from an earlier archive, as in a whole-link group. `libc_nonshared.a`, listed
+after `libc.so.6`, therefore resolves names that `libc.so.6` only exports as hidden
+compatibility versions, such as `atexit`.
+
+A shared object defines a name only when no object or archive has defined it. A weakly
+referenced name that only an unfetched archive member indexes counts as undefined. A shared
+object takes each name's default version and skips hidden (nondefault) versions (LSB "Symbol
+Versioning"). Its own `DT_NEEDED` entries are left to the loader. A non-`AS_NEEDED` shared
+input is always `DT_NEEDED`. An `AS_NEEDED` input is `DT_NEEDED` only when it resolves a
+reference.
+
+The executable exports a default-visible definition that a shared input also exports. The
+library's own references then bind to it, as when a program supplies `malloc`.
+
+The linker defines `_GLOBAL_OFFSET_TABLE_`, `_DYNAMIC`, `__dso_handle`, the init, fini and
+preinit array bounds, `__ehdr_start`, `__executable_start`, `_etext`, `_edata`, `__bss_start`,
+`_end` and `__GNU_EH_FRAME_HDR` when they are referenced and undefined. The runtime does not
+use GCC's `crtbegin.o` or `crtend.o`. The linker supplies `__dso_handle` (zero, as in an
+executable), the `.eh_frame` terminator and `PT_GNU_EH_FRAME`, which libgcc's unwinder finds
+with `dl_iterate_phdr`. No transactional-memory clone tables are registered.
+
+## Layout
+
+The output is a fixed-address `ET_EXEC` at 0x400000. Its file offsets equal its virtual
+addresses minus the base. It has three page-aligned `PT_LOAD` segments:
+
+- R: headers, `.interp`, `.hash`, `.dynsym`, `.dynstr`, `.gnu.version`, `.gnu.version_r`,
+  `.rela.dyn`, `.rodata`, `.gcc_except_table`, `.eh_frame_hdr`, `.eh_frame`
+- RX: `.init`, `.plt`, `.text`, `.fini`
+- RW: `.tdata`, `.tbss`, `.preinit_array`, `.init_array`, `.fini_array`, `.data.rel.ro`,
+  `.dynamic`, `.got`, `.data`, `.bss`
+
+Input sections map by name and flags. Init, fini and preinit arrays sort by their numeric
+priority suffix, with unsuffixed contributions last. `.init` and `.fini` are concatenated in
+input order, so `crti.o`'s prologue and `crtn.o`'s epilogue enclose any others; NOP fill keeps
+the fall-through valid. `.tbss` takes TLS-block space but no image space. `PT_TLS` covers
+`.tdata` and `.tbss`, starting at their common alignment. Note sections, `.comment`, debug
+sections and `SHF_EXCLUDE` sections are dropped. `.ctors`, `.dtors`, `SHT_REL` and IFUNC
+definitions are rejected.
+
+Section headers describe the output sections for inspection tools. The loader reads only
+program headers.
+
+## Relocations and dynamic linking
+
+All imports are bound eagerly: `DT_FLAGS` has `DF_BIND_NOW` and `DT_FLAGS_1` has `DF_1_NOW`.
+
+- A `PLT32` call to a shared function goes through an 8-byte stub, `jmp *slot(%rip)`.
+- `GOTPCREL`, `GOTPCRELX` and `REX_GOTPCRELX` use an 8-byte GOT slot without relaxation. A
+  local or linked definition fills the slot at link time. An unresolved weak reference such
+  as `crti.o`'s `__gmon_start__` leaves zero. A shared definition gets `R_X86_64_GLOB_DAT`.
+- `PC32`, `32` and `32S` to shared data allocate a copy in `.bss` with `R_X86_64_COPY`. GCC's
+  PIE code accesses external data that way. The executable exports the copy with its version
+  so the library binds to it. One copy serves every name the library gives that object
+  (`environ`, `__environ` and `_environ`), and the executable exports each of them. The same
+  references to a shared function are rejected. Canonical PLT addresses are not implemented.
+- `R_X86_64_64` to a shared symbol in writable data becomes a dynamic `R_X86_64_64`. In
+  read-only data it is rejected.
+- TLS is local-exec for the executable's own block. The TP offset is `S − tls_start −
+  align_up(tls_size, tls_align)` (psABI variant II). `GOTTPOFF` uses a GOT slot that holds that
+  constant. General-dynamic and local-dynamic sequences relax to local-exec (psABI §11.2). TLS
+  imported from shared objects is rejected.
+- `GOTOFF64`, `GOTPC32`, `PC64`, `SIZE32`, `SIZE64`, `DTPOFF32` and `DTPOFF64` follow the psABI
+  table.
+
+`.dynsym` holds the imports, copy-relocated definitions and exported definitions. `.hash` is a
+SysV hash table. `.gnu.version_r` has one `Verneed` per providing SONAME and one `Vernaux` per
+version. Unversioned imports use index 1.
+
+`.eh_frame` inputs drop FDEs whose initial-location relocation targets a discarded section, and
+CIE pointers are rewritten. `.eh_frame_hdr` has a sorted table of initial locations when every
+CIE's FDE encoding is `pcrel|sdata4`, `udata4` or `absptr`. Otherwise its count and table are
+omitted, and the unwinder searches linearly.
+
+The ELF gABI, AMD64 psABI §§4.4, 5.2, 11.2, LSB symbol versioning and the LSB `.eh_frame_hdr`
+format are the references.
+
+## AArch64
+
+The same linker links AArch64 Linux executables (#1991). Its inputs must all be of one machine.
+The loader is `/lib/ld-linux-aarch64.so.1`. ycxx's part of the runtime is
+`lib/ycxx/aarch64-unknown-linux-gnu/` beside the binary's directory, and glibc's comes from the host
+or `--sysroot`. The relocations are aaelf64's:
+
+- CALL26 and JUMP26 to a shared function go through a 16-byte PLT stub
+  (`adrp x16; ldr x17; add x16; br x17`).
+- ADR_GOT_PAGE and LD64_GOT_LO12_NC use GOT slots, with GLOB_DAT for an import.
+- Direct references to shared data get a COPY relocation.
+- TLS initial exec uses GOT slots. Local exec is applied directly, and TLS descriptor sequences
+  relax to local exec (`movz`, `movk`, `nop`, `nop`). Thread pointer offsets follow variant I,
+  past the 16-byte thread control block.
+- `.eh_frame` pointers, ycxx's and GCC's, are PREL32 words, and the personality and type cells
+  they reach ABS64 words. `.eh_frame` is filtered and gets `.eh_frame_hdr` as on x86-64.
+
+Segments start on 64 KiB boundaries, so that 4, 16 and 64 KiB page kernels load the image.
+
+## Verification
+
+`unit.linux_hosted` runs on x86-64 Linux:
+
+- A C library program: `puts`, `fputs` to `stdout`, process arguments, a constructor before
+  `main`, an `atexit` handler, buffered output into a pipe flushed at exit, and `main`'s status.
+  It also checks `PT_INTERP`, `DT_NEEDED`, `BIND_NOW`, version needs and the `stdout` GOT import.
+- A GCC `-fPIE` peer that reads `stdout` PC-relatively, through a copy relocation.
+- libycxx's runtime: `new` and `delete`, a guarded static and an `int` exception. libgcc's
+  unwinder finds the frames through `PT_GNU_EH_FRAME`. The same program without `-nostdlib++`
+  fails with undefined symbols.
+- Objects and archives from ycxx, and diagnostics for a missing definition and for
+  `--dynamic-linker`.
+
+`unit.linux_executable` and `unit.linux_archive` link their programs hosted as well. `std::string`,
+`thread_local` in user code and `<iostream>` wait on the Linux header and code-generation gaps of
+#1905. libycxx's own `thread_local` objects already exercise the local-dynamic relaxation.
+
+## Not covered
+
+Shared output against glibc (#391), PIE output, lazy binding, IFUNC definitions, canonical PLT
+addresses for function pointers to shared functions, imported TLS and `-l`/`-L` library search.
+These are tracked on #390 until they are needed.

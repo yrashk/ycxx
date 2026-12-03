@@ -1,0 +1,70 @@
+// [bit.cast]: an array member contributes its elements' bytes in order. These are the shapes
+// libycxx's <charconv> casts between a floating value and its object representation, including
+// a class template specialization and a local class of a function template.
+// Constant evaluation of these objects waits on class objects with array members (#1140).
+template<class T>
+struct Bytes {
+  unsigned char b[sizeof(T)];
+};
+
+template<class T>
+int top_byte(T value) {
+  struct bytes {
+    unsigned char b[sizeof(T)];
+  };
+  bytes in = __builtin_bit_cast(bytes, value);
+  return in.b[sizeof(T) - 1];
+}
+
+struct Grid {
+  unsigned short cell[2][2];
+};
+
+struct Mixed {
+  unsigned char head[2];
+  unsigned short middle;
+  unsigned int tail;
+};
+
+template<class T>
+unsigned long long low_bytes(T value) {
+  Bytes<T> in = __builtin_bit_cast(Bytes<T>, value);
+  unsigned long long r = 0;
+  for (int i = 0; i < int(sizeof(T)); ++i) r |= static_cast<unsigned long long>(in.b[i]) << (8 * i);
+  return r;
+}
+
+template<class T>
+T from_low_bytes(unsigned long long bits) {
+  Bytes<T> out;
+  for (int i = 0; i < int(sizeof(T)); ++i) out.b[i] = static_cast<unsigned char>(bits >> (8 * i));
+  return __builtin_bit_cast(T, out);
+}
+
+int check(unsigned int bias) {
+  // The native targets store these little-endian.
+  if (low_bytes(1.0) != 0x3ff0000000000000ull) return 1;
+  if (low_bytes(-2.0f) != 0xc0000000ull) return 2;
+  if (from_low_bytes<double>(0x4008000000000000ull) != 3.0) return 3;
+  if (from_low_bytes<float>(0x3f800000ull + bias) == 1.0f) return 4;
+  if (from_low_bytes<float>(0x3f800000ull + bias - 1) != 1.0f) return 5;
+
+  unsigned long long word = 0x0123456789abcdefull + bias;
+  Grid grid = __builtin_bit_cast(Grid, word);
+  if (grid.cell[0][0] != (word & 0xffff) || grid.cell[0][1] != ((word >> 16) & 0xffff) ||
+      grid.cell[1][0] != ((word >> 32) & 0xffff) || grid.cell[1][1] != (word >> 48)) return 6;
+  if (__builtin_bit_cast(unsigned long long, grid) != word) return 7;
+
+  Mixed mixed = __builtin_bit_cast(Mixed, grid);
+  if (mixed.head[0] != (word & 0xff) || mixed.head[1] != ((word >> 8) & 0xff) ||
+      mixed.middle != ((word >> 16) & 0xffff) || mixed.tail != (word >> 32)) return 8;
+  Bytes<unsigned long long> bytes = __builtin_bit_cast(Bytes<unsigned long long>, mixed);
+  for (int i = 0; i < 8; ++i)
+    if (bytes.b[i] != ((word >> (8 * i)) & 0xff)) return 9 + i;
+  if (top_byte(1.0) != 0x3f || top_byte(-2.0f) != 0xc0) return 17;
+  return 0;
+}
+
+int main(int argc, char**) {
+  return check(static_cast<unsigned int>(argc));
+}

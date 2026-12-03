@@ -138,8 +138,16 @@ public:
     case TypeKind::template_param: {
       auto a = b.at(r.depth, r.index);
       if (!a) return t;
-      // A placeholder non-type parameter's type is its argument's ([temp.arg.nontype]/1).
-      if (a->kind == TemplateArgKind::value) return types().add_cv(a->type, cv);
+      // A placeholder non-type parameter's type is its argument's ([temp.arg.nontype]/1). An
+      // operator expression or a dependent qualified name has none until it is formed again.
+      if (a->kind == TemplateArgKind::value) {
+        // Clang keeps an operator's `decltype` even when its type is known; GCC uses that type.
+        const bool unknown = types().is(a->type, Builtin::dependent);
+        if ((unknown && ins().values.is<ast::VDepMember>(a->value)) ||
+            ((unknown || compatibility != ast::Compatibility::gcc) && is_operator(a->value)))
+          return types().add_cv(types().decltype_of_value(a->value), cv);
+        return types().add_cv(a->type, cv);
+      }
       if (a->kind != TemplateArgKind::type) return std::nullopt;
       return types().add_cv(a->type, cv);
     }
@@ -231,8 +239,10 @@ public:
           return std::nullopt;
         const auto width = ast::width_of(w_->target, w_->target.size_type);
         if (ast::wide::is_zero(bits) || ast::wrap(bits, width, false) != bits) return std::nullopt;
+        if (!check_array_fits(*e, bits.lo)) return std::nullopt;
         return types().array_dependent(*e, a->value);
       }
+      if (!check_array_fits(*e, r.bound)) return std::nullopt;
       return types().array(*e, r.bound);
     }
     case TypeKind::function: {
@@ -310,6 +320,12 @@ public:
       auto t2 = builtin_template(ast::BuiltinTemplate(r.trait), *args);
       if (!t2) return std::nullopt;
       return types().add_cv(*t2, cv);
+    }
+    case TypeKind::decltype_: {
+      auto a = substitute_arg(value_arg(types().builtin(Builtin::dependent), r.bound_value), b);
+      if (!a) return std::nullopt;
+      if (types().is(a->type, Builtin::dependent)) return types().add_cv(types().decltype_of_value(a->value), cv);
+      return types().add_cv(a->type, cv);
     }
     case TypeKind::pack_expansion: return std::nullopt;  // only in a list, by `substitute_expansion`
     case TypeKind::pack_index: {
@@ -600,6 +616,7 @@ public:
     case ast::DepOp::reference_converts_from_temporary:
     case ast::DepOp::logical_not:
     case ast::DepOp::logical_and: std::unreachable();
+    default: std::unreachable();  // the operators (#1748)
     }
     return w_->values.integer(types().builtin(Builtin::bool_), result);
   }
@@ -701,13 +718,20 @@ public:
     if (ins().values.is<ast::VDepMember>(a.value)) {
       auto value = substitute_member_value(a.value, b);
       if (!value) return std::nullopt;
+      // A placeholder parameter's argument keeps the member's own type ([temp.arg.nontype]/1).
+      if (types().is_dependent(t) && !ins().values.is_dependent(value->value)) return placeholder_value(*value);
       return converted_value(*value, t);
     }
     if (is_projection(a.value)) {
       auto value = substitute_value(a.value, b);
       if (!value) return std::nullopt;
       if (ins().values.is_dependent(*value)) return value_arg(t, *value);
-      return converted_value(value_arg(ins().values.get<ast::VInt>(*value).type, *value), t);
+      // An enumeration constant's value has the underlying type; the conditional has the enumeration's.
+      QualType source = ins().values.get<ast::VInt>(*value).type;
+      if (ins().values.is<ast::VDepConditional>(a.value) &&
+          types().is_enum(ins().values.get<ast::VDepConditional>(a.value).type))
+        source = ins().values.get<ast::VDepConditional>(a.value).type;
+      return converted_value(value_arg(source, *value), t);
     }
     if (ins().values.is<ast::VDepCall>(a.value)) {
       const auto result_type = ins().values.get<ast::VDepCall>(a.value).result_type;
@@ -726,11 +750,18 @@ public:
       if (ins().values.is_dependent(*value) && !needs_class_value_check(source, t, *value)) return value_arg(t, *value);
       return converted_value(value_arg(source, *value), t);
     }
+    if (is_operator(a.value)) {
+      auto value = substitute_operator(a.value, b);
+      if (!value) return std::nullopt;
+      if (ins().values.is_dependent(value->value)) return value_arg(t, value->value);
+      // A placeholder parameter's argument keeps the expression's own type ([temp.arg.nontype]/1).
+      if (types().is_dependent(t)) return placeholder_value(*value);
+      return converted_value(*value, t);
+    }
     auto v = substitute_value(a.value, b);
     if (!v) return std::nullopt;
     auto is_predicate = [&](ConstId value) {
-      return ins().values.is<ast::VDepOp>(value) &&
-             !ast::returns_size_type(ins().values.get<ast::VDepOp>(value).op);
+      return ins().values.is<ast::VDepOp>(value) && ast::is_predicate(ins().values.get<ast::VDepOp>(value).op);
     };
     if ((is_predicate(a.value) || is_predicate(*v)) && !types().is(t, Builtin::bool_))
       return std::nullopt;
@@ -764,6 +795,35 @@ public:
       if (a->kind != TemplateArgKind::pack) return std::nullopt;
       return w_->values.integer(types().builtin(Builtin::unsigned_long), ins().seqs.size(a->elems));
     }
+    if (ins().values.is<ast::VDepPackIndex>(v)) {
+      // `P...[I]`: the element I of P's argument ([expr.prim.pack.index]); one past its elements,
+      // or at an expansion among them, fails.
+      auto p = ins().values.get<ast::VDepPackIndex>(v);
+      auto i = substitute_value(p.at, b);
+      if (!i) return std::nullopt;
+      ast::SeqId<TemplateArg> elems = p.elems;
+      if (p.bound) {
+        auto es = substitute_args(ins().seqs.elements(p.elems), b);
+        if (!es) return std::nullopt;
+        elems = ins().intern_seq(std::span<const TemplateArg>(*es));
+      } else if (auto a = b.at(p.depth, p.index)) {
+        if (a->kind != TemplateArgKind::pack) return std::nullopt;
+        elems = a->elems;
+      } else {
+        return i == p.at ? v : ins().intern_value(ast::VDepPackIndex{p.depth, p.index, *i});
+      }
+      // A bound pack and a dependent index: a member template indexing its class's pack.
+      if (ins().values.is_dependent(*i)) return ins().intern_value(ast::VDepPackIndex{p.depth, p.index, *i, elems, 1});
+      if (!ins().values.is<ast::VInt>(*i)) return std::nullopt;
+      const ast::Bits128 n = ast::int_bits(ins(), *i);
+      auto ib = types().builtin_of(ins().values.get<ast::VInt>(*i).type);
+      if (n.hi != 0 || (ib && ast::is_signed(w_->target, *ib) && ast::is_negative(n))) return std::nullopt;
+      const auto es = ins().seqs.elements(elems);
+      for (std::size_t k = 0; k < es.size() && k <= n.lo; ++k)
+        if (es[k].kind != TemplateArgKind::value || ins().values.is<ast::VDepExpansion>(es[k].value)) return std::nullopt;
+      if (n.lo >= es.size()) return std::nullopt;
+      return es[n.lo].value;
+    }
     if (ins().values.is<ast::VDepMember>(v))
       return substitute_member_value(v, b).transform([](const TemplateArg& a) { return a.value; });
     if (ins().values.is<ast::VDepField>(v)) return substitute_field_value(v, b);
@@ -772,9 +832,11 @@ public:
     if (ins().values.is<ast::VDepVariable>(v)) return substitute_variable_value(v, b, variable_constant);
     if (ins().values.is<ast::VDepCall>(v))
       return substitute_call_value(v, b).transform([](const TemplateArg& a) { return a.value; });
+    if (is_operator(v)) return substitute_operator(v, b).transform([](const TemplateArg& a) { return a.value; });
     if (ins().values.is<ast::VDepOp>(v)) {
       auto op = ins().values.get<ast::VDepOp>(v);
       switch (op.op) {
+      default: return std::nullopt;  // the operators, above
       case ast::DepOp::array_rank: {
         auto operand = substitute_arg(ins().seqs.at(op.operands, 0), b);
         if (!operand) return std::nullopt;
@@ -863,15 +925,17 @@ public:
     TypeRec r = types().rec(t);
     Cv cv = Types::cv(types().canonical(t));
     switch (r.kind) {
-    case TypeKind::dep_name:
+    case TypeKind::dep_name: {
       if (r.dep_form == ast::DepNameForm::template_name) return t;
+      const QualType inner = resolve_dep_names(r.inner, f);
       if (r.dep_form == ast::DepNameForm::template_id) {
         std::vector<TemplateArg> args = ins().seqs.elements(r.args);
-        if (auto m = f(r.inner, r.name, std::span<const TemplateArg>(args))) return types().add_cv(*m, cv);
+        if (auto m = f(inner, r.name, std::span<const TemplateArg>(args))) return types().add_cv(*m, cv);
         return t;
       }
-      if (auto m = f(r.inner, r.name, std::nullopt)) return types().add_cv(*m, cv);
+      if (auto m = f(inner, r.name, std::nullopt)) return types().add_cv(*m, cv);
       return t;
+    }
     case TypeKind::pointer: return types().add_cv(types().pointer(resolve_dep_names(r.inner, f)), cv);
     case TypeKind::member_pointer: {
       QualType owner = resolve_dep_names(r.member_owner, f), member = resolve_dep_names(r.inner, f);
@@ -1276,6 +1340,7 @@ public:
     case TypeKind::pointer:
     case TypeKind::reference:
     case TypeKind::transform: params_in(r.inner, out, nested); return;
+    case TypeKind::decltype_: params_in(r.bound_value, out, nested); return;
     case TypeKind::member_pointer:
       params_in(r.member_owner, out, nested);
       params_in(r.inner, out, nested);
@@ -1310,6 +1375,12 @@ public:
       for (const TemplateArg& a : ins().seqs.elements(ins().values.get<ast::VDepCall>(v).args)) params_in(a, out, nested);
     else if (ins().values.is<ast::VDepOp>(v))
       for (const TemplateArg& a : ins().seqs.elements(ins().values.get<ast::VDepOp>(v).operands)) params_in(a, out, nested);
+    else if (ins().values.is<ast::VDepPackIndex>(v)) {  // the pack is used up: not its parameter
+      const auto p = ins().values.get<ast::VDepPackIndex>(v);
+      if (p.bound)
+        for (const TemplateArg& a : ins().seqs.elements(p.elems)) params_in(a, out, nested);
+      params_in(p.at, out, nested);
+    }
   }
   void params_in(const TemplateArg& a, std::vector<std::pair<u16, u16>>& out, bool nested = true) {
     if (a.kind == TemplateArgKind::type) params_in(a.type, out, nested);
@@ -1400,7 +1471,8 @@ public:
       return std::ranges::any_of(refs, [&](auto ref) { return ref.first == depth; });
     }
     case TypeKind::pack_expansion: return mentions(r.inner, depth);
-    case TypeKind::pack_index: return false;  // a non-deduced context ([temp.deduct.type]/5)
+    case TypeKind::pack_index:
+    case TypeKind::decltype_: return false;  // a non-deduced context ([temp.deduct.type]/5)
     case TypeKind::dep_spec: {
       if (r.depth == depth) return true;
       std::vector<std::pair<u16, u16>> refs;
@@ -1438,7 +1510,9 @@ public:
     // `typename Q::n` and dependent decltype operands are non-deduced contexts
     // ([temp.deduct.type]/5), as is a built-in's result.
     // A pack-index-specifier is one too ([temp.deduct.type]/5).
-    if (pr.kind == TypeKind::dep_name || pr.kind == TypeKind::transform || pr.kind == TypeKind::pack_index) return true;
+    if (pr.kind == TypeKind::dep_name || pr.kind == TypeKind::transform || pr.kind == TypeKind::pack_index ||
+        pr.kind == TypeKind::decltype_)
+      return true;
     if (partial_deduction_ && pr.kind == TypeKind::builtin && pr.builtin == Builtin::dependent) return true;
     if (pr.kind == TypeKind::template_param && pr.depth == depth) {
       // A placeholder non-type parameter's type (`decltype(X)`) is deduced only from X's
@@ -1487,6 +1561,7 @@ public:
       return types().canonical(pr.inner) == types().canonical(ar.inner) && pr.name == ar.name && pr.dep_form == ar.dep_form &&
              pr.args == ar.args;
     case TypeKind::transform: return pr.trait == ar.trait && types().canonical(pr.inner) == types().canonical(ar.inner);
+    case TypeKind::decltype_: return pr.bound_value == ar.bound_value;  // non-deduced, above
     case TypeKind::pack_index:  // non-deduced, above
       return pr.inner == ar.inner && pr.bound_value == ar.bound_value && pr.written_index == ar.written_index &&
              pr.pack == ar.pack && pr.args == ar.args;
@@ -1809,6 +1884,45 @@ public:
       }
       if (!deduce_expansion(type_arg(p), as, depth, out, allow)) return std::nullopt;
     }
+    return finish_deduction(tmpl, params, std::move(out));
+  }
+  // The template arguments of conversion function template `tmpl` for a conversion to `a`, the
+  // type the conversion requires ([temp.deduct.conv]); none when deduction fails.
+  std::optional<std::vector<TemplateArg>> deduce_conversion(const ast::DeclSema& tmpl, QualType a) {
+    std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(tmpl.template_params);
+    if (params.empty()) return std::nullopt;
+    Deducing deducing(this, params);
+    const u16 depth = params[0].depth;
+    std::vector<std::optional<TemplateArg>> out(params.size());
+    // P is the conversion function template's return type (/1); a reference P deduces from the
+    // type it refers to (/4).
+    QualType p = types().rec(tmpl.type).inner;
+    if (types().is_reference(p)) p = types().rec(p).inner;
+    // /3: A's top-level cv-qualifiers are ignored, and a reference A is the type it refers to.
+    const bool reference_a = types().is_reference(a);
+    if (reference_a) a = types().rec(a).inner;
+    Allowance allow;
+    if (reference_a) {
+      allow.more_cv = true;  // /5.1: A can be more cv-qualified than the deduced A
+    } else {
+      // /4: P's array or function type decays, and its top-level cv-qualifiers are ignored.
+      if (types().is_array(p)) p = types().pointer(types().rec(p).inner);
+      else if (types().is_function(p)) p = types().pointer(p);
+      p = Types::unqualified(types().canonical(p));
+      a = Types::unqualified(types().canonical(a));
+      // /5.2, /5.3: a qualification or function pointer conversion can reach A.
+      allow.qualification = types().is_pointer(p);
+      allow.function_conversion = types().is_pointer(p) && types().is_function(types().pointee(p));
+    }
+    if (mentions(p, depth) && !deduce(p, a, depth, out, allow)) return std::nullopt;
+    return finish_deduction(tmpl, params, std::move(out));
+  }
+  // The deduced arguments of `tmpl` completed: a deduced value converted to its parameter's type,
+  // the rest from defaults ([temp.deduct.general]).
+  std::optional<std::vector<TemplateArg>> finish_deduction(const ast::DeclSema& tmpl,
+                                                           std::span<const ast::TemplateParamSema> params,
+                                                           std::vector<std::optional<TemplateArg>> out) {
+    const u16 depth = params[0].depth;
     // A value deduced from an array bound converts to its parameter's type
     // ([temp.deduct.type]/20).
     for (std::size_t i = 0; i < params.size(); ++i) {
@@ -2180,14 +2294,19 @@ public:
       }
       return value_arg(t, w_->values.aggregate(t, canonical));
     }
-    if (is_projection(a.value) && !types().is_dependent(t) && !types().is_integral(t)) return std::nullopt;
+    // A value-dependent conditional whose alternatives are enumerators of the parameter's own
+    // enumeration has that type ([temp.arg.nontype]/2, [expr.cond]/7, #1781).
+    const bool same_enum_conditional = ins().values.is<ast::VDepConditional>(a.value) && types().is_enum(t) &&
+                                       types().canonical(ins().values.get<ast::VDepConditional>(a.value).type) == t;
+    if (is_projection(a.value) && !types().is_dependent(t) && !types().is_integral(t) && !same_enum_conditional)
+      return std::nullopt;
     // Predicate conversions to non-bool destinations need a dependent conversion (#209).
     // Dependent size queries convert once the concrete value is known.
     ConstId pattern = is_expansion(a) ? pattern_of(a).value : a.value;
     if (ins().values.is<ast::VDepOp>(pattern)) {
       if (ast::returns_size_type(ins().values.get<ast::VDepOp>(pattern).op)) {
         if (!types().is_dependent(t) && !types().is_integral(t)) return std::nullopt;
-      } else if (!types().is(t, Builtin::bool_)) {
+      } else if (ast::is_predicate(ins().values.get<ast::VDepOp>(pattern).op) && !types().is(t, Builtin::bool_)) {
         return std::nullopt;
       }
     }
@@ -2241,8 +2360,8 @@ public:
         auto s = substitute(d.type, bindings(depth, out));
         if (!s) return std::nullopt;
         d.type = types().canonical(*s);
-      } else if (ins().values.is<ast::VDepOp>(d.value) || ins().values.is<ast::VDepVariable>(d.value) ||
-                 ins().values.is<ast::VDepCall>(d.value)) {
+      } else if (ins().values.is_dependent(d.value) && !ins().values.is<ast::VDepParam>(d.value)) {
+        // A value-dependent default ([temp.param]/16): substituted with the arguments so far.
         auto s = substitute_arg(d, bindings(depth, out), /*default_argument=*/true);
         if (!s) return std::nullopt;
         d = *s;
@@ -2304,9 +2423,16 @@ public:
   }
 
   // The type of a specialization's declaration: the template's function type with `args`.
+  // A trailing return type whose substitution stays dependent, such as `decltype(f(a))` with a
+  // dependent call, is read again with the arguments ([temp.deduct.general]/7, #1884).
   std::optional<QualType> specialization_type(const ast::DeclSema& tmpl, std::span<const TemplateArg> args) {
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(tmpl.template_params);
-    return substitute(tmpl.type, Bindings::of(params.empty() ? 0 : params[0].depth, args), tmpl.has_trailing_return);
+    auto type = substitute(tmpl.type, Bindings::of(params.empty() ? 0 : params[0].depth, args), tmpl.has_trailing_return);
+    if (!type || !tmpl.has_trailing_return || !trailing_return || !types().is_function(*type) ||
+        !types().is_dependent(types().rec(*type).inner) ||
+        std::ranges::any_of(args, [&](const TemplateArg& a) { return w_->arg_dependent(a); }))
+      return type;
+    return trailing_return(tmpl, args, *type);
   }
 
   // ------------------------------------------------------------ partial specializations ([temp.spec.partial])
@@ -2382,6 +2508,25 @@ public:
       std::vector<std::optional<TemplateArg>> out(pp.size());
       Deducing deducing(this, pp);
       return transformed && deduce(p.type, *transformed, pp[0].depth, out);
+    };
+    return {at_least(f1, f2), at_least(f2, f1)};
+  }
+
+  // Partial ordering of conversion function templates `f1` and `f2`: by their return types
+  // ([temp.deduct.partial]/3.2), without references and top-level cv-qualifiers (/5, /7).
+  std::pair<bool, bool> conversion_ordering(const ast::DeclSema& f1, const ast::DeclSema& f2) {
+    auto result = [&](QualType t) {
+      if (types().is_reference(t)) t = types().rec(t).inner;
+      return Types::unqualified(types().canonical(t));
+    };
+    auto at_least = [&](const ast::DeclSema& a, const ast::DeclSema& p) {
+      std::vector<ast::TemplateParamSema> ap = ins().seqs.elements(a.template_params);
+      std::vector<ast::TemplateParamSema> pp = ins().seqs.elements(p.template_params);
+      if (ap.empty() || pp.empty()) return false;
+      auto transformed = substitute(types().rec(a.type).inner, unique_bindings(ap));
+      std::vector<std::optional<TemplateArg>> out(pp.size());
+      Deducing deducing(this, pp);
+      return transformed && deduce(result(types().rec(p.type).inner), result(*transformed), pp[0].depth, out);
     };
     return {at_least(f1, f2), at_least(f2, f1)};
   }
@@ -2557,6 +2702,53 @@ private:
     return g->value;
   }
 
+  bool is_operator(ConstId v) {
+    return ins().values.is<ast::VDepOp>(v) && ast::is_operator(ins().values.get<ast::VDepOp>(v).op);
+  }
+
+  // An operator `VDepOp` with the parameters `b` binds replaced (#1748). While an operand still
+  // depends on a template parameter, the operation on the substituted operands. Otherwise the
+  // value and type of the expression formed again from them ([temp.deduct.general]/7), or none
+  // when that expression is invalid or no constant: a deduction failure ([temp.deduct.general]/8).
+  std::optional<TemplateArg> substitute_operator(ConstId v, const Bindings& b) {
+    auto formed = substitute_operator_operands(v, b);
+    if (!formed) return std::nullopt;
+    if (operator_dependent(*formed)) return value_arg(types().builtin(Builtin::dependent), *formed);
+    return operator_constant ? operator_constant(*formed) : std::nullopt;
+  }
+  // A qualified name keeps its qualifier, substituted, so the operator applies to the named
+  // object rather than to its value (`&T::value`, `++T::value`).
+  std::optional<ConstId> substitute_operator_operands(ConstId v, const Bindings& b) {
+    auto op = ins().values.get<ast::VDepOp>(v);
+    std::vector<TemplateArg> operands = ins().seqs.elements(op.operands);
+    for (TemplateArg& a : operands) {
+      if (a.kind == TemplateArgKind::value && is_operator(a.value)) {
+        auto inner = substitute_operator_operands(a.value, b);
+        if (!inner) return std::nullopt;
+        a.value = *inner;
+      } else if (a.kind == TemplateArgKind::value && ins().values.is<ast::VDepMember>(a.value)) {
+        auto member = ins().values.get<ast::VDepMember>(a.value);
+        auto qualifier = substitute(member.qualifier, b);
+        if (!qualifier) return std::nullopt;
+        member.qualifier = types().canonical(*qualifier);
+        a.value = ins().intern_value(member);
+      } else {
+        auto s = substitute_arg(a, b);
+        if (!s) return std::nullopt;
+        a = *s;
+      }
+    }
+    op.operands = ins().intern_seq(std::span<const TemplateArg>(operands));
+    return ins().intern_value(op);
+  }
+  bool operator_dependent(ConstId v) {
+    if (ins().values.is<ast::VDepMember>(v)) return types().is_dependent(ins().values.get<ast::VDepMember>(v).qualifier);
+    if (!is_operator(v)) return ins().values.is_dependent(v);
+    return std::ranges::any_of(ins().seqs.elements(ins().values.get<ast::VDepOp>(v).operands), [&](const TemplateArg& a) {
+      return a.kind == TemplateArgKind::value ? operator_dependent(a.value) : w_->arg_dependent(a);
+    });
+  }
+
   std::optional<ConstId> substitute_conditional_value(ConstId v, const Bindings& b, bool evaluate) {
     auto conditional = ins().values.get<ast::VDepConditional>(v);
     if (evaluate && Types::is_volatile(conditional.type)) return std::nullopt;
@@ -2570,8 +2762,10 @@ private:
       selected = ast::int_bits(ins(), *guard) == ast::Bits128{} ? 2 : 1;
       auto value = substitute_conditional_operand(operands[selected], b, /*evaluate=*/true);
       if (!value) return std::nullopt;
+      // Enumeration alternatives already have the result's type ([expr.cond]/7).
       if (ins().values.is<ast::VInt>(*value))
-        return ast::convert_integral(ins(), w_->target, *value, conditional.type);
+        return types().is_integral(conditional.type) ? ast::convert_integral(ins(), w_->target, *value, conditional.type)
+                                                     : *value;
       operands[selected].value = *value;
     }
     for (std::size_t i = 1; i < operands.size(); ++i) {
@@ -2637,10 +2831,11 @@ private:
     const EntityId spec = specialize_variable(ref.templ, *args);
     if (mode != BooleanSubstitution::evaluate) {
       auto global = variable_global ? variable_global(spec) : std::nullopt;
-      auto type = global ? std::optional(global->type) : declared_variable_type(spec, ref.templ, *args);
+      auto type = variable_global ? (global ? std::optional(global->type) : std::nullopt)
+                                  : declared_variable_type(spec, ref.templ, *args);
       if (!type || !types().is(types().referee(*type), Builtin::bool_)) return std::nullopt;
       if (mode == BooleanSubstitution::discard) {
-        if (!global && demand_variable) demand_variable(spec, *type);
+        if ((!global || !global->usable) && demand_variable) demand_variable(spec, *type);
         return w_->values.integer(types().builtin(Builtin::bool_), false);
       }
       return keep_reference();
@@ -2717,11 +2912,13 @@ public:
     switch (r.kind) {
     case TypeKind::builtin: return false;  // Builtin::dependent
     case TypeKind::class_: return all_args(w_->entities.rec(r.entity).args);
-    case TypeKind::deferred_alias: return structural_operand(r.inner) && all_args(ins().seqs.elements(r.args));
+    case TypeKind::deferred_alias:
+      return (unmangled_signature || structural_operand(r.inner)) && all_args(ins().seqs.elements(r.args));
     case TypeKind::dep_spec:
     case TypeKind::builtin_spec: return all_args(ins().seqs.elements(r.args));
     case TypeKind::array: return structural_operand(r.inner) && structural_value(r.bound_value);
     case TypeKind::pack_index: return (!r.pack || all_args(ins().seqs.elements(r.args))) && structural_value(r.bound_value);
+    case TypeKind::decltype_: return structural_value(r.bound_value);
     case TypeKind::pointer:
     case TypeKind::reference:
     case TypeKind::dep_name:
@@ -2739,6 +2936,7 @@ public:
     if (a.kind == TemplateArgKind::value) return structural_value(a.value) && structural_operand(a.type);
     return a.templ != EntityId::none || structural_operand(a.type);
   }
+  bool structural_constant(ConstId v) { return structural_value(v); }
 private:
   bool structural_value(ConstId v) {
     if (ins().values.is<ast::VDepParam>(v)) return ins().values.get<ast::VDepParam>(v).depth != dependent_depth;
@@ -2834,15 +3032,45 @@ public:
   std::function<std::optional<TemplateArg>(QualType, NameId)> member_constant;
   std::function<std::optional<ConstId>(EntityId, std::span<const TemplateArg>)> concept_constant;
   std::function<std::optional<TemplateArg>(EntityId, std::span<const TemplateArg>)> call_constant;
+  // The value and type of an operator `VDepOp` whose operands no longer depend on a template
+  // parameter (#1748); none when the expression it forms is invalid or not a constant.
+  std::function<std::optional<TemplateArg>(ConstId)> operator_constant;
   // A directly used default gets converted to its parameter's type with diagnostics at the use.
   std::function<std::optional<TemplateArg>(EntityId, std::span<const TemplateArg>, QualType)> immediate_default_constant;
+  // A signature that is never mangled (a deduction guide's): a dependent alias whose expansion
+  // has no representation yet, such as a `decltype` of an expression, is still a structural
+  // operand, since substitution forms it again from the alias and its arguments (#1781).
+  bool unmangled_signature = false;
   std::function<std::optional<QualType>(const ast::DeclSema&, std::span<const TemplateArg>,
                                         const Bindings&, AliasSubstitution)> alias_type;
   std::function<std::optional<interp::GlobalVar>(EntityId)> variable_global;
   std::function<std::optional<QualType>(EntityId)> variable_specialization_type;
+  // A function template specialization's type `type` with its trailing return type read again
+  // with `args` (`Questions::replay_trailing_return`); none on a substitution failure.
+  std::function<std::optional<QualType>(const ast::DeclSema&, std::span<const TemplateArg>, QualType)> trailing_return;
   std::function<void(EntityId, QualType)> demand_variable;
+  std::function<bool(QualType, u64)> array_extent_fits;
 
 private:
+  bool check_array_fits(QualType elem, u64 bound) {
+    if (array_extent_fits) return array_extent_fits(elem, bound);
+    const u64 limit = ast::max_array_bytes(w_->target, compatibility);
+    u64 count = bound;
+    if (count > limit) return false;
+    QualType inner = elem;
+    while (types().is_array(inner)) {
+      const TypeRec r = types().rec(inner);
+      if (r.bound_value == ConstId::none || ins().values.is_dependent(r.bound_value)) return true;
+      if (!ast::checked_mul_u64(count, r.bound, count) || count > limit) return false;
+      inner = r.inner;
+    }
+    const TypeRec ir = types().rec(inner);
+    if (ir.kind == TypeKind::builtin && w_->target.has(ir.builtin) && ir.builtin != Builtin::void_)
+      return ast::array_size_fits(w_->target[ir.builtin].size, count, limit);
+    if (ir.kind == TypeKind::pointer || ir.kind == TypeKind::reference)
+      return ast::array_size_fits(w_->target.pointer_size, count, limit);
+    return true;
+  }
   // The template-head whose parameters a deduction deduces, and its packs whose leading elements
   // were specified explicitly ([temp.arg.explicit]/9).
   std::vector<ast::TemplateParamSema> head_;

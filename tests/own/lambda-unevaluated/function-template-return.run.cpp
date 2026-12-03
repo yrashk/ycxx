@@ -1,6 +1,5 @@
 // A lambda in `decltype` in a function template's trailing return type (#1549,
 // [expr.prim.lambda.general]/3, [temp.deduct]/7): each specialization's closure type is its own.
-// XFAIL: ycxx a function template's signature with a dependent decltype stays Dependent (#1269)
 template <class A, class B>
 struct same {
   static constexpr bool value = false;
