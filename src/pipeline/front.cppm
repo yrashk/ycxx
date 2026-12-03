@@ -752,7 +752,9 @@ bool unwind_body_node(parse::Program& program, ast::NodeId node, bool& has_throw
         // The allocation may throw before any element lifetime starts.
         if (n.element_init.id == ast::NodeId::none || !tree.is<ast::DefaultInit>(n.element_init.id)) return false;
         const auto allocate = world.allocation_function(sema::AllocationFunction::allocate, /*array=*/true);
-        if (n.allocation != allocate.entity) return false;
+        if (n.allocation.id == ast::NodeId::none || !tree.is<ast::Call>(n.allocation.id) ||
+            tree.get<ast::Call>(n.allocation.id).function != allocate.entity)
+          return false;
       } else if constexpr (std::is_same_v<T, ast::DeleteArray>) {
         // The typed scalar array has no element cleanup. The operand still has to pass the
         // recursive proof, and the only call made by deletion is the usual noexcept deallocator.

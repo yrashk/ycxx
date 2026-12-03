@@ -2932,7 +2932,10 @@ class Gen {
     if (is<ast::ConstantProbe>(a)) return true;
     if (is<ast::ImplicitConversion>(a) &&
         get<ast::ImplicitConversion>(a).conversion == ast::ConversionKind::user_defined) return false;
-    if (!(is<ast::Literal>(a) || is<ast::DeclRef>(a) || is<ast::LocalRef>(a) || is<ast::This>(a) ||
+    // A call of a function with a non-throwing exception specification ([except.spec]); its
+    // callee and arguments are proven below.
+    if (is<ast::Call>(a) && potentially_throwing_type(info(child(a, get<ast::Call>(a).callee)).type)) return false;
+    if (!(is<ast::Literal>(a) || is<ast::Call>(a) || is<ast::DeclRef>(a) || is<ast::LocalRef>(a) || is<ast::This>(a) ||
           is<ast::ValueInit>(a) || is<ast::DefaultInit>(a) || is<ast::Paren>(a) || is<ast::Unary>(a) ||
           is<ast::Binary>(a) || is<ast::OrderedBinary>(a) || is<ast::Assign>(a) || is<ast::Conditional>(a) ||
           is<ast::Subscript>(a) || is<ast::Member>(a) || is<ast::ImplicitConversion>(a) ||
@@ -2958,8 +2961,9 @@ class Gen {
     // there, before a caller could observe the unreleased storage.
     if (!fn_.thunk && cls(facts_.pointee(p)) != TypeClass::record && !nonthrowing_initializer(init))
       throw Unsupported{"cleanup for a potentially throwing new-initializer"};
-    ValueId storage = rvalue(child(a, n.allocation));
-    if (n.placement) {
+    const At allocation = child(a, n.allocation);
+    ValueId storage = rvalue(allocation);
+    if (n.reuses_storage) {
       ValueId objects[] = {storage};
       std::uint64_t types[] = {word(ty(facts_.pointee(p)))};
       stateful(ir::Op::obj__reuse, {}, objects, types);
@@ -2969,6 +2973,15 @@ class Gen {
     // initializer can then fall back to runtime without evaluating the new-initializer.
     if (fn_.thunk) return object;
     ast::QualType t = facts_.pointee(p);
+    // [expr.new]/20: an allocation function with a non-throwing exception specification reports
+    // failure by returning null; the object is then not initialized and the result is null.
+    std::optional<ir::BlockId> join;
+    if (!n.reuses_storage && !allocation_may_throw(allocation)) {
+      const ir::BlockId body = new_block();
+      join = new_block({p});
+      cond_br(pure(ir::Op::tobool, facts_.bool_type(), {object}), edge(body), edge(*join, {object}));
+      enter(body);
+    }
     // [dcl.init.general]/9: value-initialization zero-initializes a class object before any
     // constructor runs, and the allocated storage is not zero. Copy a zero object into it.
     // Zero it in place: a zero temporary would put the whole object on the stack.
@@ -2981,7 +2994,17 @@ class Gen {
     ValueId objects[] = {object};
     std::uint64_t types[] = {word(ty(t))};
     stateful(ir::Op::obj__begin, {}, objects, types);
-    return object;
+    if (!join) return object;
+    br(*join, {object});
+    enter(*join);
+    return b_.param(*join, 1);
+  }
+
+  // Whether a new-expression's allocation call, `allocation`, may throw: false for an allocation
+  // function with a non-throwing exception specification ([expr.new]/20).
+  bool allocation_may_throw(At allocation) {
+    if (!is<ast::Call>(allocation)) unsupported(allocation, "as an allocation");
+    return potentially_throwing_type(info(child(allocation, get<ast::Call>(allocation).callee)).type);
   }
 
   // The byte count a new-expression passes to its allocation function: sema's `sizeof(T)`.
@@ -3016,14 +3039,22 @@ class Gen {
 
   ValueId new_array(At a) {
     const auto n = get<ast::NewArray>(a);
-    if (n.allocation == ast::EntityId::none) throw Unsupported{"array allocation"};
+    if (n.allocation.id == ast::NodeId::none) throw Unsupported{"array allocation"};
     if (fn_.thunk) unsupported(a, "in constant evaluation");
+    // The allocation call's first argument is the element size; the others are the
+    // new-placement's, each evaluated once after the bound.
+    const At allocation = child(a, n.allocation);
+    const auto call = get<ast::Call>(allocation);
+    const auto written = ast_.children(call.args);
+    const At size_argument = strip_parens(child(allocation, written.front()));
+    if (!is<ast::Literal>(size_argument) || !in_.values.is<ast::VInt>(get<ast::Literal>(size_argument).value))
+      unsupported(allocation, "with a computed element size");
     // [expr.new]/9: the bound, then the allocation of bound × sizeof(T) bytes. A product past
     // SIZE_MAX asks for SIZE_MAX bytes, which the allocator cannot provide. Sema folded a bound
     // of literal arithmetic, and its product is within the limit it checked.
     const At bound = child(a, n.bound);
     const ast::QualType size_type = info(bound).type;
-    const std::uint64_t element = n.element_size;
+    const std::uint64_t element = in_.values.get<ast::VInt>(get<ast::Literal>(size_argument).value).bits.lo;
     ValueId bytes;
     if (is<ast::Literal>(bound) && in_.values.is<ast::VInt>(get<ast::Literal>(bound).value)) {
       bytes = int_constant(size_type, std::int64_t(in_.values.get<ast::VInt>(get<ast::Literal>(bound).value).bits.lo * element));
@@ -3034,15 +3065,26 @@ class Gen {
       const ValueId product = arith(ast::BinaryOp::mul, size_type, count, int_constant(size_type, std::int64_t(element)));
       bytes = pure(ir::Op::select, size_type, {fits, product, int_constant(size_type, -1)});
     }
-    // The usual operator new[] is potentially throwing.
-    if (unwind_cleanup_pending()) refuse_unwind_cleanup(a);
-    ast::QualType void_pointer = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
-    const ValueId storage = *call_fn(n.allocation, void_pointer, std::span(&bytes, 1));
+    std::vector<ValueId> args{bytes};
+    for (ast::Child written_argument : written.subspan(1)) {
+      const At x = child(allocation, written_argument);
+      if (argument_object(x)) unsupported(x, "as a new-placement argument of class type");
+      args.push_back(argument(x));
+    }
+    const bool may_throw = allocation_may_throw(allocation);
+    if (may_throw && unwind_cleanup_pending()) refuse_unwind_cleanup(a);
+    const ast::QualType void_pointer = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
+    const ValueId storage = *call_fn(call.function, void_pointer, args);
     // Scalar default-initialization leaves the bytes alone; value-initialization zeroes them
-    // ([dcl.init.general]/9). The allocator returned the array address.
+    // ([dcl.init.general]/9). The allocator returned the array address, or null from a
+    // non-throwing allocation function, which leaves the elements uninitialized ([expr.new]/20).
     const At init = child(a, n.element_init);
-    if (is<ast::ValueInit>(init)) zero_bytes(storage, bytes, ir::Pred::ult, size_type);
-    else if (!is<ast::DefaultInit>(init)) unsupported(a, "with this initializer");
+    if (is<ast::ValueInit>(init)) {
+      if (may_throw) zero_bytes(storage, bytes, ir::Pred::ult, size_type);
+      else if_nonnull(storage, [&] { zero_bytes(storage, bytes, ir::Pred::ult, size_type); });
+    } else if (!is<ast::DefaultInit>(init)) {
+      unsupported(a, "with this initializer");
+    }
     return pure(ir::Op::ptr_cast, n.info.type, {storage}, {word(ty(n.info.type))});
   }
 

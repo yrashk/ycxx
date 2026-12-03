@@ -149,11 +149,17 @@ struct Call {
 };
 
 // A single-object new-expression ([expr.new]): allocation is sequenced before initialization.
+// `allocation` calls the selected allocation function with the size, then the new-placement's
+// arguments. A non-allocating form ([new.delete.placement]) reuses the storage it is given. Any
+// other allocation function with a non-throwing exception specification may return null, and the
+// object is then not initialized ([expr.new]/20). `deallocation` is the matching deallocation
+// function an exception from the initialization calls ([expr.new]/28), none when there is none.
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
-  bool placement = false;
+  bool reuses_storage = false;
+  EntityId deallocation = EntityId::none;
 };
 
 // Single-object delete of a complete scalar or class object ([expr.delete]): the operand is
@@ -169,15 +175,16 @@ struct DeleteObject {
 
 // One-dimensional array new ([expr.new]). The bound is converted to size_t, a literal when sema
 // folded written literal arithmetic, and the initializer describes each element. A cookie-free
-// allocation calls the usual operator new[] `allocation` (none: not supported yet) for bound ×
-// `element_size` bytes, or for SIZE_MAX bytes past that product's range, which no allocation
-// can satisfy ([expr.new]/9).
+// allocation is the call `allocation` (none: not supported yet) of the selected operator new[]:
+// its first argument is the element size, a literal, and the rest are the new-placement's. The
+// function receives bound × element size bytes instead, or SIZE_MAX bytes past that product's
+// range, which no allocation can satisfy ([expr.new]/9). A non-throwing allocation function may
+// return null, and the elements are then not initialized ([expr.new]/20).
 struct NewArray {
   ExprInfo info;
   [[=sequenced(0)]] Child bound;
-  [[=sequenced(1)]] Child element_init;
-  EntityId allocation = EntityId::none;
-  u32 element_size = 0;
+  [[=sequenced(1)]] Child allocation;
+  [[=sequenced(2)]] Child element_init;
 };
 
 // Array delete ([expr.delete]) preserves the typed pointer operand and the usual unsized deallocator.
