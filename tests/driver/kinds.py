@@ -401,6 +401,9 @@ def execute(test, ctx):
             elif req in ('darwin', 'linux'):
                 if req != ctx.platform:
                     raise Unsupported(f'requires {req}')
+            elif req in toolchain.TARGETS.values():  # a machine too: `linux-x86_64`
+                if req != ctx.host:
+                    raise Unsupported(f'requires {req}')
             else:
                 raise Unresolved(f'unknown REQUIRES "{req}"')
         if test.kind in ('accept', 'reject'):

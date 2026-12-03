@@ -164,10 +164,11 @@ or reject test with any warning marker must get warnings exactly at its warning 
 
 **Directives** (`// KEY: value` lines):
 
-- `REQUIRES: syntax run darwin` — features of the compiler under test, or a platform.
-- `PARITY: #N` or `PARITY: by design: <why>` — required with `REQUIRES: darwin` or `linux`: the
-  issue that makes the test run on the other OS, or the host fact it is about (that host's C
-  library headers, its ABI). `tools/check-os-gates` (in `tools/check-policy`) also requires an
+- `REQUIRES: syntax run darwin` — features of the compiler under test, or a platform: `darwin`,
+  `linux`, or a host name (`linux-x86_64`) for a test of one machine's facts.
+- `PARITY: #N` or `PARITY: by design: <why>` — required with `REQUIRES: darwin`, `linux` or a
+  host name: the issue that makes the test run on the other OS, or the host fact it is about
+  (that host's C library headers, its ABI). `tools/check-os-gates` (in `tools/check-policy`) also requires an
   issue for host-qualified `ycxx.xfail` entries, host-limited features in `ycxx.txt`, and a
   `# PARITY:` comment directly above a platform `if()` in `tests/**/CMakeLists.txt` that adds
   CTests (#659).

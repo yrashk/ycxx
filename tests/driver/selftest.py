@@ -295,6 +295,11 @@ endif()
         self.assertEqual(kinds.Ctx(REPO, None, {}, 'clang', Path(), 1, 'darwin-arm64').platform, 'darwin')
         ctx = kinds.Ctx(REPO, toolchain.Compiler('ycxx', None), {}, 'clang', Path(tempfile.gettempdir()) / 'ycxx-cross', 1, 'linux-arm64')
         self.assertEqual(kinds.execute(t, ctx)[0], 'UNSUPPORTED')
+        # REQUIRES names a machine with a host name: x86-64 Linux's facts on linux-arm64 do not hold.
+        t.directives['REQUIRES'] = ['linux-x86_64']
+        self.assertIn('requires linux-x86_64', kinds.execute(t, ctx)[1])
+        t.directives['REQUIRES'] = ['linux-arm64']  # then the compiler, which this one is not
+        self.assertNotIn('requires', kinds.execute(t, ctx)[1])
 
     def test_os_gates(self):
         """tools/check-os-gates (#659): every one-OS gate names its parity issue or design reason."""
@@ -313,6 +318,7 @@ endif()
         self.assertEqual(check({'tests/own/a.accept.cpp': gated + '// PARITY: #12 run it on Darwin\n'})[0], 0)
         self.assertEqual(check({'tests/own/a.accept.cpp': gated + '// PARITY: by design: glibc only\n'})[0], 0)
         self.assertEqual(check({'tests/own/a.accept.cpp': '// REQUIRES: syntax\n'})[0], 0)
+        self.assertEqual(check({'tests/own/a.accept.cpp': gated.replace('linux', 'linux-x86_64')})[0], 1)
         self.assertEqual(check({'tests/features/ycxx.xfail': 'own/a.accept.cpp@linux-x86_64 why\n'})[0], 1)
         self.assertEqual(check({'tests/features/ycxx.xfail': 'own/a.accept.cpp@linux-x86_64 why (#3)\nown/b.accept.cpp no host\n'})[0], 0)
         self.assertEqual(check({'tests/features/ycxx.txt': 'syntax\nrun darwin-arm64\n'})[0], 1)
