@@ -86,7 +86,7 @@ def external_data_addresses(compile, target, source_dir, scope, cold, cc, readel
 
 
 def integer_aggregate_calls(compile, target, sources, scope, cold, cc, provider, client,
-                            host_flags=(), *, native_split=True):
+                            host_flags=(), *, native_split=True, host_libraries=()):
     for part, name in (('provider', provider), ('client', client)):
         source = sources / f'{name}.cpp'
         compile(target, '-c', source, '-o', f'aggregate-{part}.o')
@@ -95,7 +95,7 @@ def integer_aggregate_calls(compile, target, sources, scope, cold, cc, provider,
         compile(target, '-nostdlib', 'aggregate-provider.o', 'aggregate-client.o', '-o', 'aggregate-native')
         run(['./aggregate-native'], scope, cold)
     for inputs in (('aggregate-provider.o', 'host-client.o'), ('host-provider.o', 'aggregate-client.o')):
-        run([cc, '-no-pie', *inputs, '-o', 'aggregate-mixed'], scope, cold)
+        run([cc, '-no-pie', *inputs, *host_libraries, '-o', 'aggregate-mixed'], scope, cold)
         run(['./aggregate-mixed'], scope, cold)
 
 
@@ -275,6 +275,20 @@ system_leaf:
             assert (scope / 'warm-data.o').read_bytes() == (scope / 'data-consumer.o').read_bytes()
             compile(target, '-nostdlib', 'warm-data.o', 'data-provider.a', '-o', 'data-warm', env=daemon)
             run(['./data-warm'], scope, cold)
+            # A member's class decides whether its holder is trivial for calls (#1934): the daemon
+            # analyses the holder again when only the member's class changes, as a cold compile does.
+            holder = ('struct X { M m; };\n'
+                      'long take(X x) noexcept { return x.m.a * 10 + x.m.b; }\n'
+                      'X copy(const X* p) noexcept { return *p; }\n')
+            objects = []
+            for version, member in enumerate(('struct M { long a, b; };\n',
+                                              'struct M { long a, b; M(const M& o) noexcept : a(o.a), b(o.b) {} };\n')):
+                (scope / 'holder.cpp').write_text(member + holder)
+                compile(target, '-c', 'holder.cpp', '-o', f'holder-warm-{version}.o', env=daemon)
+                compile(target, '-c', 'holder.cpp', '-o', f'holder-cold-{version}.o')
+                objects.append((scope / f'holder-cold-{version}.o').read_bytes())
+                assert (scope / f'holder-warm-{version}.o').read_bytes() == objects[-1], version
+            assert objects[0] != objects[1]
         finally:
             run([ycxx, 'ctl', 'shutdown'], scope, base)
 
@@ -313,6 +327,12 @@ system_leaf:
         # SSE and mixed INTEGER/SSE eightbytes, merged unions (#642) and MEMORY arguments (#641).
         integer_aggregate_calls(compile, target, source_dir / 'linux_sse_aggregates', scope, cold, cc,
                                 'provider', 'client')
+        # Classes with class-type subobjects, trivial for calls or not, from their facts (#1934).
+        member_calls = source_dir / 'linux_class_member_calls'
+        integer_aggregate_calls(compile, target, member_calls, scope, cold, cc, 'provider', 'client', without_unwind)
+        # The tables of a dynamic class name the C++ runtime's type information.
+        integer_aggregate_calls(compile, target, member_calls, scope, cold, cc, 'dynamic-provider', 'dynamic-client',
+                                without_unwind, native_split=False, host_libraries=('-lstdc++',))
         initializer_lists = source_dir / 'linux_initializer_list'
         compile(target, '-isystem', libycxx / 'include', '-nostdlib',
                 initializer_lists / 'direct-reference.cpp', libycxx / 'src/runtime/linkage/static.cpp',

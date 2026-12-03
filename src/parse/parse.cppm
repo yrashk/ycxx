@@ -2084,7 +2084,11 @@ private:
   bool class_layout_uncertain(EntityId cls, const sema::ClassRec& record, u32 point) const;
   std::optional<QualType> copy_move_constructor_parameter(const sema::MemberDeclRec& member, QualType owner) const;
   std::optional<QualType> assignment_parameter(const sema::MemberDeclRec& member, QualType owner) const;
+  // The [class.prop] facts of a completed class's special members (special_member_facts.cpp).
   sema::TrivialCopyability class_trivial_copyability(EntityId cls, const sema::ClassRec& rec);
+  // What the implicit or defaulted special members of `owner` select for its subobject of type
+  // `type`, by the facts of the subobject's class (special_member_facts.cpp).
+  sema::TrivialCopyability subobject_operations(EntityId owner, QualType type, bool base, bool mutable_) const;
 
   enum class State : u8 { empty, running, done };
   template <class V>
@@ -8691,95 +8695,6 @@ std::optional<QualType> Program::assignment_parameter(const sema::MemberDeclRec&
   const QualType type = types.is_reference(parameter) ? types.referee(parameter) : parameter;
   if (sema::Types::unqualified(types.canonical(type)) != owner) return std::nullopt;
   return parameter;
-}
-
-sema::TrivialCopyability Program::class_trivial_copyability(EntityId cls, const sema::ClassRec& rec) {
-  using enum sema::CopyOperation;
-  // A specialization's members have their arguments substituted ([temp.inst]); a pattern's
-  // facts wait for them.
-  if (w_->types.is_dependent(w_->types.class_type(cls)) || !rec.bases.empty()) return {};
-
-  const auto& types = w_->types;
-  bool deletes_defaulted_copy_ctor = false;
-  bool deletes_defaulted_assignment = false;
-  for (const auto& field : rec.fields) {
-    QualType type = types.canonical(field.type);
-    if (types.is_dependent(type)) return {};
-    if (types.is_reference(type)) {
-      if (rec.union_) return {};
-      deletes_defaulted_copy_ctor |= types.rec(type).rvalue_ref;  // [class.copy.ctor]/10
-      deletes_defaulted_assignment = true;                       // [class.copy.assign]/7
-      continue;
-    }
-    while (types.is_array(type)) {
-      const auto array = types.rec(type);
-      if (array.bound_value == ConstId::none) return {};
-      type = types.canonical(array.inner);
-    }
-    if (!types.is_scalar(type)) return {};
-    deletes_defaulted_assignment |= sema::Types::is_const(type);
-  }
-
-  sema::TrivialCopyability facts;
-  const auto defaulted = [](bool deleted) { return deleted ? ineligible : eligible_trivial; };
-  const auto written = [&](sema::CopyOperation& operation, const sema::MemberDeclRec& member, bool would_delete) {
-    if (operation != unknown || types.is_dependent(member.type)) return false;
-    const auto decl = member_decl(member.entity);
-    const auto first = decl ? decl_sema(*decl) : std::nullopt;
-    if (!first || first->constraint != NodeId::none || first->constraints != ConstId::none) return false;
-    // [dcl.fct.def.default]/5: defaulting after the in-class declaration is user-provided.
-    if (member.is_deleted) operation = ineligible;
-    else if (defaulted_member_definition(index(decl->item), *first)) operation = defaulted(would_delete);
-    else operation = eligible_nontrivial;
-    return true;
-  };
-
-  // [dcl.fct.def.default]: a parameter the implicit declaration cannot have deletes the defaulted one.
-  const auto mismatched = [&](QualType parameter, bool move) {
-    if (!types.is_reference(parameter)) return false;
-    const QualType source = types.canonical(types.referee(parameter));
-    return sema::Types::is_volatile(source) || (move && sema::Types::is_const(source));
-  };
-  const QualType owner = w_->types.class_type(cls);
-  const bool union_dmi = rec.union_ && std::ranges::any_of(rec.fields, &sema::FieldRec::dmi);
-  for (const auto& member : rec.members) {
-    if (member.is_virtual) return {};
-    if (member.is_dtor) {
-      if (!written(facts.destructor, member, union_dmi)) return {};
-      // In this domain a user-provided destructor is the nontrivial case of the
-      // first-declaration check ([dcl.fct.def.default]).
-      facts.destructor_user_provided = facts.destructor == eligible_nontrivial;
-    } else if (const auto constructor_parameter = copy_move_constructor_parameter(member, owner)) {
-      const bool move = types.rec(*constructor_parameter).rvalue_ref;
-      if (!written(move ? facts.move_constructor : facts.copy_constructor, member,
-                   mismatched(*constructor_parameter, move) || (!move && deletes_defaulted_copy_ctor)))
-        return {};
-    } else if (const auto assignment = assignment_parameter(member, owner)) {
-      const bool move = types.rec(*assignment).rvalue_ref;
-      if (!written(move ? facts.move_assignment : facts.copy_assignment, member,
-                   deletes_defaulted_assignment || types.rec(member.type).fn_cv != sema::Cv::none ||
-                       mismatched(*assignment, move))) return {};
-    }
-  }
-
-  // Even deleted declarations affect the implicit declaration rules ([class.copy.ctor],
-  // [class.copy.assign]). Defaulted moves can be trivial with an rvalue-reference field.
-  const bool declares_move = facts.move_constructor != unknown || facts.move_assignment != unknown;
-  const bool implicit_move = !declares_move && facts.copy_constructor == unknown && facts.copy_assignment == unknown &&
-                             facts.destructor == unknown;
-  if (facts.copy_constructor == unknown) facts.copy_constructor = defaulted(declares_move || deletes_defaulted_copy_ctor);
-  if (facts.move_constructor == unknown) facts.move_constructor = defaulted(!implicit_move);
-  if (facts.copy_assignment == unknown) facts.copy_assignment = defaulted(declares_move || deletes_defaulted_assignment);
-  if (facts.move_assignment == unknown) facts.move_assignment = defaulted(!implicit_move || deletes_defaulted_assignment);
-  if (facts.destructor == unknown) {
-    facts.destructor = defaulted(union_dmi);
-    facts.destructor_user_provided = false;  // implicitly declared
-  }
-  // [class.dtor]/7.2: for a union the defaulted destructor also needs a nondeleted trivial
-  // constructor selected by default-initialization. Defer selection among written constructors.
-  if (rec.union_ && facts.destructor == eligible_trivial &&
-      std::ranges::any_of(rec.members, &sema::MemberDeclRec::is_ctor)) return {};
-  return facts;
 }
 
 void Program::eligible_special_members(u32 item, EntityId cls, sema::ClassRec& rec, u32 point) {
