@@ -57,7 +57,11 @@ def main():
             # COMDAT code, absolute 32-bit relocations and Clang's address-significance table.
             for n, compiler in enumerate(native_compilers(host_cxx, Path(temp), env)):
                 native = f'{program}-native{n}'
-                clang = ['-fno-addrsig'] if 'clang' in Path(compiler).name else []
+                is_clang = 'clang' in Path(compiler).name
+                if is_clang and int(run(compiler, '-dumpversion').split('.')[0]) < 23:
+                    print(f'{compiler}: older than the Clang 23 oracle, whose objects ycxx reads; skipped')
+                    continue  # Clang 18's objects carry an empty `.linker-options` (#489)
+                clang = ['-fno-addrsig'] if is_clang else []
                 run(compiler, '-std=c++20', '-O0', '-fpie', '-fno-exceptions', '-fno-asynchronous-unwind-tables',
                     '-fno-stack-protector', '-fcf-protection=none', *clang, '-c', source, '-o', f'{native}.o')
                 run(ycxx, 'cxx', TARGET, '-nostdlib', f'{native}.o', '-o', native)
