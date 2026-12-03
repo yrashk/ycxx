@@ -485,6 +485,13 @@ The facts in this section apply on macOS.
 - Constant expressions can also initialize, read and write fixed one-dimensional scalar arrays
   in supported named automatic aggregates, and return, copy and store records with fixed scalar
   array fields ([#1140](https://github.com/yrashk/ycxx/issues/1140)).
+- Constant evaluation handles objects with base classes, class members, array members and
+  reference members, local arrays of such records, and copies of any of their subobjects: a
+  record passed by value, copied in a mem-initializer, or assigned to an array element
+  ([#1140](https://github.com/yrashk/ycxx/issues/1140), [#2033](https://github.com/yrashk/ycxx/issues/2033),
+  [#1685](https://github.com/yrashk/ycxx/issues/1685)). A constructor body or a later
+  mem-initializer cannot yet read a member initialized before it
+  ([#1870](https://github.com/yrashk/ycxx/issues/1870)).
 - A constant expression can return a named empty or flat aggregate and use the result,
   including an initialized fixed-size `char` member array
   ([#975](https://github.com/yrashk/ycxx/issues/975)).

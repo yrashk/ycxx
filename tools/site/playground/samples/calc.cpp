@@ -889,8 +889,8 @@ static_assert(count_tokens(primes) == 97);
 
 // calc::run is constexpr too: GCC runs whole programs in a static_assert, such as
 //   static_assert(calc::run(text("print 6 * 7;")).output.values[0] == 42);
-// ycxx's constant evaluator does not hold the parser's arena, an object with arrays of records,
-// yet (#1140).
+// ycxx's constant evaluator holds the parser's arena now, but a constructor body cannot yet read
+// a member its mem-initializers set, as the parser's does (#1870).
 
 // ---------------------------------------------------------------------------------------------
 // Run time
