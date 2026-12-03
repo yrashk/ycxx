@@ -137,6 +137,21 @@ class TypeFacts {
     if (!ast::native_values(ast::float_format(*in_, *target_, q))) return std::nullopt;
     return ast::float_value(*in_, *target_, q, v);
   }
+  // The least positive normal number of floating type `q`: the smallest nonzero biased exponent
+  // over a zero fraction, with x87's explicit leading bit set.
+  std::optional<ast::ConstId> float_min_normal(ast::QualType q) {
+    q = canonical(q);
+    const ast::FloatFormat f = ast::float_format(*in_, *target_, q);
+    if (!ast::native_values(f)) return std::nullopt;
+    const auto format = ast::fp_format(f);
+    const auto bit = [](std::uint32_t i) { return i < 64 ? ast::Bits128{std::uint64_t{1} << i, 0} : ast::Bits128{0, std::uint64_t{1} << (i - 64)}; };
+    ast::Bits128 bits = bit(format.significand_bits());
+    if (format.explicit_leading) {
+      const ast::Bits128 leading = bit(format.significand_bits() - 1);
+      bits = {bits.lo | leading.lo, bits.hi | leading.hi};
+    }
+    return ast::float_value(*in_, *target_, q, bits);
+  }
   ast::ConstId null_constant(ast::QualType) { return in_->intern_value(ast::VNullptr{}); }
 
  private:

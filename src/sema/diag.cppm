@@ -470,6 +470,7 @@ enum class Diag : std::uint32_t {
   builtin_bit_unsigned_operand [[=message{Severity::error, "this GNU bit operation requires an unsigned integer operand but got '{0:t}'"}]],
   builtin_bit_signed_operand [[=message{Severity::error, "this GNU bit operation requires a signed integer operand but got '{0:t}'"}]],
   builtin_fp_classify_operand [[=message{Severity::error, "floating-point classification requires an operand of floating-point type but got '{0:t}'"}]],
+  builtin_fp_compare_operands [[=message{Severity::error, "floating-point comparison requires an operand of floating-point type but got '{0:t}' and '{1:t}'"}]],
   builtin_allocation_not_replaceable [[=message{Severity::error, "call to '{0:n}' does not select a replaceable global allocation function"}]],
   builtin_bit_fallback [[=message{Severity::error, "the fallback argument of a GNU bit count requires an 'int' after integral promotion but got '{0:t}'"}]],
   builtin_atomic_target [[=message{Severity::error, "GNU atomics are not supported on this target"}]],

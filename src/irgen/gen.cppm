@@ -2127,6 +2127,16 @@ class Gen {
         case ast::BuiltinOp::fp_isnan:
         case ast::BuiltinOp::fp_issignaling:
         case ast::BuiltinOp::fp_signbit: return float_class(b.op, t, child(a, args[0]));
+        case ast::BuiltinOp::fp_isinf:
+        case ast::BuiltinOp::fp_isfinite:
+        case ast::BuiltinOp::fp_isnormal:
+        case ast::BuiltinOp::fp_classify: return float_range(b.op, t, a, args);
+        case ast::BuiltinOp::fp_isgreater:
+        case ast::BuiltinOp::fp_isgreaterequal:
+        case ast::BuiltinOp::fp_isless:
+        case ast::BuiltinOp::fp_islessequal:
+        case ast::BuiltinOp::fp_islessgreater:
+        case ast::BuiltinOp::fp_isunordered: return float_compare(b.op, t, child(a, args[0]), child(a, args[1]));
         case ast::BuiltinOp::ctzg:
         case ast::BuiltinOp::clzg:
         case ast::BuiltinOp::popcountg:
@@ -2286,6 +2296,61 @@ class Gen {
       }
     }
     return pure(ir::Op::iconv, result, {test});
+  }
+
+  // GNU `__builtin_isinf`, `__builtin_isfinite`, `__builtin_isnormal` and `__builtin_fpclassify`,
+  // from ordinary comparisons of the operand's magnitude with infinity and with the least normal
+  // number. A NaN compares unordered, so it is neither infinite, finite nor normal. The operands of
+  // `__builtin_fpclassify` are evaluated in order, its five results before the classified value.
+  ValueId float_range(ast::BuiltinOp op, ast::QualType result, At call, auto args) {
+    std::vector<ValueId> results;
+    for (std::size_t i = 0; i + 1 < args.size(); ++i) results.push_back(rvalue(child(call, args[i])));
+    const At operand = child(call, args[args.size() - 1]);
+    const ast::QualType type = info(operand).type;
+    const ValueId x = rvalue(operand);
+    const ast::QualType b = facts_.bool_type();
+    const auto fcmp = [&](ir::Pred p, ValueId l, ValueId r) { return pure(ir::Op::fcmp, b, {l, r}, {std::to_underlying(p)}); };
+    const ValueId magnitude = pure(ir::Op::fabs, type, {x});
+    const ValueId infinity = float_constant(type, std::numeric_limits<double>::infinity());
+    const auto least_normal = [&] {
+      if (auto c = facts_.float_min_normal(type)) return constant(type, *c);
+      throw Unsupported{"an extended floating-point format"};
+    };
+    switch (op) {
+      case ast::BuiltinOp::fp_isinf: return pure(ir::Op::iconv, result, {fcmp(ir::Pred::eq, magnitude, infinity)});
+      case ast::BuiltinOp::fp_isfinite: return pure(ir::Op::iconv, result, {fcmp(ir::Pred::lt, magnitude, infinity)});
+      case ast::BuiltinOp::fp_isnormal: {
+        const ValueId below = pure(ir::Op::iconv, result, {fcmp(ir::Pred::lt, magnitude, infinity)});
+        const ValueId above = pure(ir::Op::iconv, result, {fcmp(ir::Pred::ge, magnitude, least_normal())});
+        return pure(ir::Op::and_, result, {below, above});
+      }
+      default: break;
+    }
+    // NaN, infinite, normal, subnormal, zero: each test assumes the earlier ones failed.
+    const ValueId zero = fcmp(ir::Pred::eq, magnitude, float_constant(type, 0.0));
+    ValueId r = pure(ir::Op::select, result, {zero, results[4], results[3]});
+    r = pure(ir::Op::select, result, {fcmp(ir::Pred::ge, magnitude, least_normal()), results[2], r});
+    r = pure(ir::Op::select, result, {fcmp(ir::Pred::eq, magnitude, infinity), results[1], r});
+    return pure(ir::Op::select, result, {fcmp(ir::Pred::ne, x, x), results[0], r});
+  }
+
+  // The `<math.h>` comparison macros on two operands of one floating type. Each is false for an
+  // unordered pair but for `__builtin_isunordered`.
+  ValueId float_compare(ast::BuiltinOp op, ast::QualType result, At left, At right) {
+    const ValueId l = rvalue(left);
+    const ValueId r = rvalue(right);
+    const ast::QualType b = facts_.bool_type();
+    const auto test = [&](ir::Pred p, ValueId x, ValueId y) {
+      return pure(ir::Op::iconv, result, {pure(ir::Op::fcmp, b, {x, y}, {std::to_underlying(p)})});
+    };
+    switch (op) {
+      case ast::BuiltinOp::fp_isgreater: return test(ir::Pred::gt, l, r);
+      case ast::BuiltinOp::fp_isgreaterequal: return test(ir::Pred::ge, l, r);
+      case ast::BuiltinOp::fp_isless: return test(ir::Pred::lt, l, r);
+      case ast::BuiltinOp::fp_islessequal: return test(ir::Pred::le, l, r);
+      case ast::BuiltinOp::fp_islessgreater: return pure(ir::Op::or_, result, {test(ir::Pred::lt, l, r), test(ir::Pred::gt, l, r)});
+      default: return pure(ir::Op::or_, result, {test(ir::Pred::ne, l, l), test(ir::Pred::ne, r, r)});
+    }
   }
 
   // The GNU type-generic bit operations (`__builtin_ctzg` and the rest) of an integer of up to 128
