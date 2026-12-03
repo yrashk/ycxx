@@ -9,6 +9,16 @@ struct Static {
   static int operator()(int i) { return i; }
 };
 
+// At namespace scope and in default member initializers before other members.
+int from_namespace = Static::operator()(2), from_subscript = Static::operator[](3);
+struct Defaults {
+  int m = Static::operator[](4);
+  int n = Static::operator()(5);
+  int sum() const { return m + n; }
+  using Type = int;
+  static constexpr Type k = 6;
+};
+
 struct Shape {
   virtual int operator()(int x) const { return x; }
   virtual bool operator==(const Shape&) const { return false; }
@@ -63,7 +73,9 @@ template <class T> struct File : Buffer<T> {
 };
 
 int main() {
+  Defaults defaults;
   if (Static::operator[](4) + Static::operator()(1) != 5) return 1;
+  if (from_namespace + from_subscript + defaults.sum() + Defaults::k != 20) return 1;
   Circle circle;
   const Shape& shape = circle;
   if (shape(1) != 101 || shape.Shape::operator()(1) != 1) return 2;
