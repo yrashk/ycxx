@@ -2539,6 +2539,19 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   still ends the lifetime. The native peer test controls the lifetime of each variant member.
 - A dependent class name works in instantiated free functions and class template members.
   Unary `noexcept` accounts for the effective exception specification of the selected destructor.
+- A virtual destructor is called through the complete-object entry of the static class's
+  table, so the dynamic type's final overrider runs (#765, [class.dtor]/16). Constant
+  evaluation of such a call reports it as unsupported (#322). It does not end the object's
+  lifetime in the IR.
+- Pseudo-destructor calls on scalar objects work (#765, [expr.prim.id.dtor]). The type-name
+  may be a typedef-name, an alias or a template parameter, and it must denote the object's
+  type. The call ends the object's lifetime and does nothing else. In constant evaluation,
+  reading the object afterwards is an error, so `std::destroy_at` and `std::destroy` work
+  there as at run time. Ending a complete object again in constant evaluation is also an
+  error ([basic.life]/9). That covers the implicit destruction at the end of its scope after
+  an explicit destructor or pseudo-destructor call. `std::construct_at` cannot yet rebuild
+  the object there: the interpreter does not evaluate `obj.reuse` (#321). A qualified form
+  (`p->T::~T()`, `p->N::T::~T()`) and `~decltype(...)` are still rejected (#2121).
 
 ## Classes, δ step 4b: namespaces (#86, 2026-11-18)
 

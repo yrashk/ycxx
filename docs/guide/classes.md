@@ -149,6 +149,16 @@ An ordinary class object can be destroyed explicitly through a reference or poin
 `noexcept` uses the destructor's exception specification.
 [#722](https://github.com/yrashk/ycxx/issues/722)
 
+- A virtual destructor called this way runs the final overrider of the object's dynamic type.
+  [#765](https://github.com/yrashk/ycxx/issues/765) Constant evaluation does not support this
+  call yet. [#322](https://github.com/yrashk/ycxx/issues/322)
+- A scalar object can be destroyed with a pseudo-destructor call. Write `i.~Int()` or
+  `p->~T()`, with a typedef-name, an alias or a template parameter that names the object's
+  type. So `std::destroy_at` and `std::destroy` work for every element type, at run time and
+  in constant evaluation. [#765](https://github.com/yrashk/ycxx/issues/765)
+- A qualified call (`p->N::T::~T()`) is not supported yet.
+  [#2121](https://github.com/yrashk/ycxx/issues/2121)
+
 On macOS, explicit specialization of a class template's written nonvirtual destructor selects
 the specialized destructor for that class instance. The specialization's declaration determines
 its inline status. [#1027](https://github.com/yrashk/ycxx/issues/1027)

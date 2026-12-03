@@ -971,6 +971,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A constant test that ends an object's lifetime needs an object nothing ends again.** On #765,
+  the first `std::destroy_at` constant tests destroyed a local `int`. GCC 16.2 and Clang 23 both
+  rejected them ("destroying 'i' outside its lifetime"), because the scope's implicit destruction
+  ends the object a second time ([basic.life]/9), even for a scalar. ycxx accepted them. Rebuilding
+  the object with `std::construct_at`, or using `new` and `delete`, ran into separate gaps in ycxx
+  and in Clang.
+  - Do: in a constant test, destroy a subobject of an object with a trivial destructor (a member
+    or an array element), and run the oracles before writing the ycxx side.
+  - Learned on #765.
+
 - **A green local gate can skip a whole kind: read the UNSUPPORTED reasons.** Until #646,
   `tests/features/ycxx.txt` gave `run` to arm64 hosts only, so on x86-64 Linux, where most
   sessions work, `tools/test --fast` passed with about 1,200 run tests UNSUPPORTED. #1697's
