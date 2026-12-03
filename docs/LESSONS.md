@@ -425,6 +425,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **A build killed in the middle leaves a module that does not match its importers.** On #368 a
+  background `flock … tools/build` ran under a 10-minute background time limit. It waited for the
+  shared lock, then the limit killed it in the middle of the build. The next build failed with
+  "module 'ycxx.pipeline' CRC mismatch". Rerunning the build under the lock repaired it.
+  - Do: start a background build or gate with the longest time limit, since the lock wait counts
+    toward it. After a killed build, rebuild before reading any error.
+
 - **An LSDA without a call-site row terminates `pthread_exit` too.** On #1991, frames whose cleanups
   ycxx does not model (constructors, partly built aggregates) got an LSDA with no rows so that an
   exception would terminate there. GCC's personality terminates forced unwinding the same way, so
@@ -1032,6 +1039,37 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (public arithmetic members). With a pointer member, the call reports `'{' is not supported
     yet`, even though the same list works with a single candidate.
   - Learned on #1786.
+
+- **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
+  alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
+  declared, the call reported "no matching function". A single candidate goes straight to
+  initialization. An overload set first ranks implicit conversion sequences, and `constructor_ics`
+  answered "unmodelled" for every class template specialization. That made both candidates
+  silently not viable.
+  - Do: when an overloaded call fails, try each candidate alone and then a non-template class of
+    the same shape. A difference points at the ranking (`Sema::ics`), not the conversion.
+  - Learned on #2129.
+
+- **A constant test that ends an object's lifetime needs an object nothing ends again.** On #765,
+  the first `std::destroy_at` constant tests destroyed a local `int`. GCC 16.2 and Clang 23 both
+  rejected them ("destroying 'i' outside its lifetime"), because the scope's implicit destruction
+  ends the object a second time ([basic.life]/9), even for a scalar. ycxx accepted them. Rebuilding
+  the object with `std::construct_at`, or using `new` and `delete`, ran into separate gaps in ycxx
+  and in Clang.
+  - Do: in a constant test, destroy a subobject of an object with a trivial destructor (a member
+    or an array element), and run the oracles before writing the ycxx side.
+  - Learned on #765.
+
+- **A run test checks only the order the draft guarantees.** #368's
+  `own/dynamic-init/inline-variables.run.cpp` expected inline variables to initialize in declaration
+  order with the unit's other variables. GCC and ycxx do that, so the test passed locally. CI's
+  Clang oracle failed it: Clang runs inline variables before the unit's ordered ones, which
+  [basic.start.dynamic]/1 allows, since it leaves a partially-ordered variable unordered with an
+  ordered one defined before it.
+  - Do: before writing an initialization-order test, list which pairs the draft orders. Assert
+    only those pairs. If a ycxx choice beyond them matters, check it in a unit fixture.
+  - Do: run the new own tests with `--cxx clang` and `--cxx gcc` before pushing, as the #86 lesson
+    says.
 
 - **Keep libycxx's namespace attributes in a header reduction.** Nine headers stopped at
   `ratio.hpp:120` (`'class' is not supported yet`), and standalone reductions of the struct, the

@@ -48,6 +48,9 @@ On macOS, classes and class templates can also befriend templates and dependent 
 - A class or class template can befriend a class template (`template <class U> friend class X;`),
   granting access to all its specializations.
 - A class template can befriend classes, including ones that depend on its arguments.
+- A class or class template can befriend one specialization of a class template with a class-key
+  (`friend struct hash<vector>;`). The same `struct X<args>` form names that class in any
+  declaration.
 
 [#259](https://github.com/yrashk/ycxx/issues/259)
 
@@ -98,11 +101,15 @@ Class-head `alignas` requests up to 16 bytes are supported on:
 
 - ordinary named namespace-scope classes and structs;
 - namespace-scope class templates and their partial specializations, with dependent requests
-  such as `alignas(T)` evaluated for each specialization.
+  such as `alignas(T)` evaluated for each specialization;
+- named member classes and local classes, including those of class templates and function
+  templates, with dependent requests evaluated when the member or local class is instantiated.
 
 Non-static object members support leading `alignas` in the same range, including dependent
-requests evaluated during class instantiation. The alignment applies to layout and storage on
-both targets. [#303](https://github.com/yrashk/ycxx/issues/303)
+requests evaluated during class instantiation. Any of these can be a pack expansion,
+`alignas(T...)`, one request per element. The alignment applies to layout and storage on
+both targets. Variables (`alignas(16) char buffer[64];`) do not accept `alignas` yet.
+[#303](https://github.com/yrashk/ycxx/issues/303)
 
 A lone GNU `__attribute__((aligned(N)))` after such a class's closing brace, as the macOS SDK
 writes it, raises the class's alignment to N and never lowers it.
@@ -145,6 +152,16 @@ An ordinary class object can be destroyed explicitly through a reference or poin
 `object.~Class()` or `pointer->~Class()`. Templates can use a dependent class name, and unary
 `noexcept` uses the destructor's exception specification.
 [#722](https://github.com/yrashk/ycxx/issues/722)
+
+- A virtual destructor called this way runs the final overrider of the object's dynamic type.
+  [#765](https://github.com/yrashk/ycxx/issues/765) Constant evaluation does not support this
+  call yet. [#322](https://github.com/yrashk/ycxx/issues/322)
+- A scalar object can be destroyed with a pseudo-destructor call. Write `i.~Int()` or
+  `p->~T()`, with a typedef-name, an alias or a template parameter that names the object's
+  type. So `std::destroy_at` and `std::destroy` work for every element type, at run time and
+  in constant evaluation. [#765](https://github.com/yrashk/ycxx/issues/765)
+- A qualified call (`p->N::T::~T()`) is not supported yet.
+  [#2121](https://github.com/yrashk/ycxx/issues/2121)
 
 On macOS, explicit specialization of a class template's written nonvirtual destructor selects
 the specialized destructor for that class instance. The specialization's declaration determines
@@ -474,7 +491,9 @@ virtual functions.
 Class templates and their specializations support in-class definitions of non-template member
 classes. A primary class template's member class can also be defined outside it
 (`template <class T> class O<T>::I { … };`). An implicit instantiation checks the member
-definition when a use requires the member class to be complete.
+definition when a use requires the member class to be complete. Such a member class can default or
+delete its special members (`explicit W() = default;`, `W& operator=(const W&) = delete;`), and can
+name itself in its base-clause (`struct I : B<I> {};`).
 [#306](https://github.com/yrashk/ycxx/issues/306) · [#1187](https://github.com/yrashk/ycxx/issues/1187) · [#1853](https://github.com/yrashk/ycxx/issues/1853)
 
 ### Local classes

@@ -1740,6 +1740,17 @@ public:
     if ((ts.is_array(a) && ts.is_array(b)) || (ts.is_member_pointer(a) && ts.is_member_pointer(b))) return std::nullopt;
     return false;
   }
+  // [dcl.init.ref]/4: `t1` is reference-related to `t2` when they are similar ([conv.qual]/2) or
+  // `t1` is a base class of `t2`, ambiguous or not. Arrays and member pointers that may be similar
+  // count as related.
+  bool reference_related(QualType t1, QualType t2) {
+    if (similar_types(t1, t2).value_or(true)) return true;
+    if (!types().is_class(t1) || !types().is_class(t2) || types().is_dependent(t1) || types().is_dependent(t2) ||
+        !is_complete(t2))
+      return false;
+    int paths = 0;
+    return base_path(types().class_of(t2), types().class_of(t1), paths).has_value() || paths > 0;
+  }
   // Whether a prvalue of the arithmetic, pointer or `std::nullptr_t` type `from` converts
   // implicitly to the type `to` of the same kinds ([conv]). `from` comes from `declval`, never a
   // null pointer constant ([conv.ptr]/1).

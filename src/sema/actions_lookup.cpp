@@ -2511,8 +2511,27 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     type = types().pointee(object.type());
   }
   if (!types().is_class(type)) {
-    diag(name_at, Diag::not_supported, lex::Tk::tilde);  // scalar pseudo-destructors
-    return fail;
+    // [expr.prim.id.dtor]/2: a pseudo-destructor call. The type-name denotes the scalar type of
+    // the object expression; the call ends the object's lifetime ([basic.life]/1) and does
+    // nothing else ([expr.call]/5).
+    if (!types().is_scalar(type)) {
+      diag(op_at, Diag::member_of_non_class, type);
+      return fail;
+    }
+    const auto named = class_name(name, false, true, name_at);
+    if (named && types().is_dependent(*named)) return dependent_node({object}, begin, end, void_type);
+    if (!named || !same_unqualified(*named, type)) {
+      diag(name_at, Diag::destructor_type_mismatch, name, type);
+      return fail;
+    }
+    if (!arrow) {
+      if (!object.glvalue()) object = materialize(object, type, false);
+      if (!object.ok()) return fail;
+      const ExprInfo pointer{types().pointer(object.type()), ValueCategory::prvalue, 0};
+      object = node(ast::Unary{pointer, ast::UnaryOp::address_of, at(object, begin)}, begin, object.end, pointer);
+    }
+    const ExprInfo info{void_type, ValueCategory::prvalue, 0};
+    return node(ast::ExplicitDestroy{info, EntityId::none, at(object, begin)}, begin, end, info);
   }
   if (!require_complete(type, op_at)) return fail;
   const EntityId owner = types().class_of(type);
@@ -2529,7 +2548,13 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     }
   }
   const ClassRec* record = class_rec(owner);
-  if (!record || record->virtual_destructor) {
+  // [class.dtor]/16: an unqualified call of a virtual destructor calls the final overrider of the
+  // object's dynamic type, through the complete-object entry of the class's table (Itanium C++
+  // ABI §2.5.2, §3.2.4).
+  const auto virtual_slot = record && record->virtual_destructor && record->dynamic && record->destructor != EntityId::none
+                                ? record->dynamic->slot_of(record->destructor, VirtualSlotKind::complete_destructor)
+                                : std::nullopt;
+  if (!record || (record->virtual_destructor && !virtual_slot)) {
     diag(name_at, Diag::not_supported, lex::Tk::tilde);
     return fail;
   }
@@ -2545,6 +2570,15 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     object = node(ast::Unary{pointer, ast::UnaryOp::address_of, at(object, begin)}, begin, object.end, pointer);
   }
   const ExprInfo info{void_type, ValueCategory::prvalue, 0};
+  if (virtual_slot) {
+    // The receiver is this class's own subobject, whose table holds the slot. An unknown
+    // exception specification is taken as potentially throwing.
+    const std::array parameters{types().pointer(types().class_type(owner))};
+    const auto callee = types().pointer(types().function(void_type, parameters, false, LangLinkage::cxx, Cv::none,
+                                                         ast::RefQual::none, record->destructor_noexcept.value_or(false)));
+    const auto selection = ins().intern_seq<ast::VirtualMemberSelection>({{*virtual_slot, record->destructor}});
+    return node(ast::VirtualMemberCall{info, callee, selection, at(object, begin), b_->list({})}, begin, end, info);
+  }
   return node(ast::ExplicitDestroy{info, record->destructor, at(object, begin)}, begin, end, info);
 }
 
