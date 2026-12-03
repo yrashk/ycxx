@@ -390,7 +390,6 @@ own/runtime/ios-base-init.run.cpp@linux-x86_64 its asm labels spell Mach-O names
 own/dependent-operators/signature-arguments.run.cpp@linux-x86_64 x86-64 System V ABI: an empty class by value (an empty base, empty members) (#641)
 own/lambda/p3-generic-curry.run.cpp@linux-x86_64 x86-64 System V ABI: an empty class by value (an empty base, empty members) (#641)
 own/operators/subscript-static-operators.run.cpp@linux-x86_64 x86-64 System V ABI: an empty class non-trivial for calls as a result (#641)
-own/abi/call-triviality.run.cpp@linux-x86_64 x86-64 System V ABI: a class non-trivial for calls by value (#641)
 own/classes/defaulted-special-members/volatile-class.run.cpp@linux-x86_64 x86-64 System V ABI: a class non-trivial for calls by value (#641)
 own/floating/abi-variadic.run.cpp@linux-x86_64 x86-64 System V ABI: x87 long double ellipsis arguments are unsupported (#645)
 own/floating/conv-ellipsis-promotion.run.cpp@linux-x86_64 x86-64 System V ABI: x87 long double ellipsis arguments are unsupported (#645)

@@ -52,11 +52,11 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `tests/features/ycxx.txt` gives `run` to every host, so `tools/test` builds and runs the run
   tests on x86-64 Linux too: in the local gate (`tools/test --fast`) and in CI's `linux-x86_64`
   job. Before, they were UNSUPPORTED there, and a run-time regression showed only on arm64 macOS.
-- Core stage on x86-64 Linux with Clang 23: PASS 3940, XFAIL 448, UNSUPPORTED 9, no failure, in
+- Core stage on x86-64 Linux with Clang 23: PASS 3971, XFAIL 446, UNSUPPORTED 9, no failure, in
   63 s on four cores (35 s without the run tests).
-- The 26 expected failures (`@linux-x86_64` rows of `ycxx.xfail`): namespace-scope destruction
+- The 25 expected failures (`@linux-x86_64` rows of `ycxx.xfail`): namespace-scope destruction
   (#400, 11), throwing calls with an unsupported local unwind cleanup (#1932, 3), empty and
-  non-trivial-for-calls classes by value (#641, 5), x87 `long double` through an ellipsis (#645,
+  non-trivial-for-calls classes by value (#641, 4), x87 `long double` through an ellipsis (#645,
   3), variadic templates and class results of variadic definitions (#196, 3), and
   `own/runtime/ios-base-init.run.cpp`'s Mach-O asm labels (#2072).
 - `own/headers/iostream-stream-test.run.cpp` runs on Linux as well: hosted `<iostream>` programs

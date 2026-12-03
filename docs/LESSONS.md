@@ -924,7 +924,7 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   executed, and the fix cost a CI cycle.
   - Do: read the summary's UNSUPPORTED reasons before trusting a green gate. A count in the
     hundreds, or a reason naming `tests/features/ycxx.txt`, means a kind of test did not run.
-  - Do: give a host a feature as soon as its suite can pass with expected failures. On #646, 26
+  - Do: give a host a feature as soon as its suite can pass with expected failures. On #646, 25
     host-qualified XFAIL rows, each naming its issue, made `run` hold on x86-64 Linux, and the
     core stage went from 35 s to 63 s on four cores.
 
