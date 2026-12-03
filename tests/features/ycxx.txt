@@ -4,9 +4,9 @@
 # a feature limit it to them.
 syntax
 preprocess
-# The run suite uses hosted executables: on arm64 macOS, and on arm64 Linux natively or through
-# `tools/test --target aarch64-unknown-linux-gnu --emulator ...` (#1991). The run suite on x86-64
-# Linux is #646.
-run darwin-arm64 linux-arm64
+# The run suite builds and runs hosted executables on every host: arm64 macOS, x86-64 Linux
+# (#646), and arm64 Linux natively or through `tools/test --target aarch64-unknown-linux-gnu
+# --emulator ...` (#1991).
+run
 # Through the resident daemon (#19, daemon design §8.2).
 incremental
