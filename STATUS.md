@@ -2852,16 +2852,36 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - The member names conflict with the class's other members and with other anonymous unions'.
   A non-public member or a named nested type is rejected; an unnamed union nested in one is a
   GCC and Clang extension that only spec mode rejects (`docs/compatibility.toml`).
+- A variant member can have a nontrivial constructor or destructor (#2135), as the node types of
+  `<map>`, `<unordered_map>` and `<ranges>` need. The enclosing class's written constructor
+  leaves the member unconstructed unless a mem-initializer names it ([class.base.init]/9), and
+  its written destructor leaves it alive ([class.dtor]/13). Placement new and an explicit
+  destructor call manage it, and constant evaluation lays such a class out.
+- Every mode applies the deletion rules GCC and Clang implement. The union's implicit default
+  constructor is deleted by a variant with a nontrivial, deleted or missing default constructor
+  when no variant has a default member initializer. Its destructor is deleted by a nontrivial
+  variant destructor. An enclosing class that does not write the member is deleted with it. The
+  default-constructor rule also covers named unions and classes with a member of their type. The
+  pinned draft's trivial union members (P3074) are #203 (`docs/compatibility.toml`,
+  `trivial-union-special-members`).
+- A variant member can also have a nontrivial copy or move constructor or assignment (#2146), as
+  `std::map<std::string, …>`'s nodes need. It deletes the union's matching implicit operation
+  ([class.copy.ctor]/10, [class.copy.assign]/7). An enclosing class that does not write its own
+  copy loses its implicit one with the anonymous union's, and one that writes it copies the
+  active member itself. This holds in named unions too.
 - Not yet: pointers to variant members (`&S::x`), anonymous unions at namespace and block scope,
-  and anonymous structs (#1755); variant members with constructors or nontrivial special members
-  (#203 item 1, #1756); and changing the active member in constant evaluation (#25).
-- Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout) and
-  `daemon.compatibility` (`anonymous_union_nested_types`).
+  and anonymous structs (#1755); a default member initializer on a nontrivial variant of an
+  anonymous union (#203 item 1); and changing the active member in constant evaluation (#25). `std::construct_at` on a
+  variant member in constant evaluation is #321.
+- Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout),
+  `tests/own/unions/nontrivial-default-deleted.reject.cpp`,
+  `tests/own/unions/nontrivial-copy-variant.{run,reject}.cpp` and `daemon.compatibility`
+  (`anonymous_union_nested_types`).
 
 ## Nontrivial union members with a written destructor (#203)
 
-- An ordinary named union can contain a nontrivially destructible member with a trivial or
-  deleted copy constructor if the union declares a destructor. Braced aggregate initialization
+- An ordinary named union can contain a nontrivially destructible member if the union declares a
+  destructor. A member's nontrivial copy deletes the union's copy (#2146). Braced aggregate initialization
   can initialize the first member. A written constructor initializes its chosen member or
   leaves the union without an active member. Initializing two members is ill-formed.
 - A union destructor runs its own body and leaves variant members to explicit lifetime
@@ -2884,7 +2904,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 ## Concrete nontrivial members of union templates (#203)
 
 - A namespace-scope union template with a written destructor can instantiate nontrivially
-  destructible variants with trivial or deleted copy constructors. Nonthrowing constructors
+  destructible variants, whose nontrivial copies delete the union's (#2146). Nonthrowing constructors
   select the active member, and the union destructor leaves variant cleanup explicit.
 - The instantiation checks the concrete variant types and the completed destructor declaration.
   Tests select both members of a union specialized on a noncopyable resource and diagnose
@@ -3040,9 +3060,27 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   initializes a temporary `const int[N]` in clause order and checks narrowing. The libycxx list
   views that array until the end of the full-expression containing the call ([dcl.init.list],
   [class.temporary]). The empty argument uses the list's default constructor.
-- Braced by-value calls, named nonempty lists, other element types and braced ranges remain in
-  #329. General list-conversion ranking remains in #231.
-- Tests: `unit.linux_compile` with the pinned libycxx header.
+- The backing array may have any element type, including classes from nested lists. A braced
+  list also initializes a by-value `std::initializer_list<E>`, for example a parameter or a
+  variable ([dcl.init.list]/3.6).
+- List-initialization of a class first considers only its initializer-list constructors, with
+  the whole list as one argument ([over.match.list]/1.1). Only when none is viable do the elements
+  become arguments of all constructors (/1.2). This applies in direct and copy-list form, `return
+  {...}`, arguments, mem-initializers and `new`. `std::vector<int>{3, 4}` holds 3 and 4.
+  - `{}` with a default constructor value-initializes ([dcl.init.list]/3.5). Without a default
+    constructor it is an empty list.
+  - A narrowing element is an error, with no fallback to the next phase ([dcl.init.list]/3.7).
+  - Two constructors taking different `std::initializer_list<E>` types are ranked by their
+    elements' worst conversion ([over.ics.list]/5).
+- Not yet:
+  - A constructor template whose first parameter deduces from the list,
+    `template <class U> X(std::initializer_list<U>)` (#329).
+  - Ranking a braced argument against a parameter of a class with initializer-list constructors
+    in an overload set (#231).
+  - A braced default member initializer of a class with user constructors (#118).
+  - Named nonempty lists and braced ranges (#329).
+- Tests: `unit.linux_compile` with the pinned libycxx header,
+  `tests/own/initializer-list-constructors/` and `tests/own/headers/vector-initializer-list.run.cpp`.
 
 ## Templates, ζ step 1: function templates (#88, 2026-11-18)
 
@@ -3181,6 +3219,19 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - Tests: `tests/own/templates/concept-id-alias-argument.{accept,reject}.cpp`,
   `tests/own/templates/dependent-comparison-alias-{argument,identity}.accept.cpp`,
   `tests/own/abi/dependent-concept-args.run.cpp` (linked with a Clang peer).
+
+## Overloaded `operator->` (#2150)
+
+- `x->` on an object of class type is `(x.operator->())->` ([over.ref]). `Sema::arrow_object`
+  (`src/sema/actions_lookup.cpp`) runs before the parser's member access, so data members,
+  member calls and member templates, `x->operator T()` and `x->~T()` all see the final pointer. It
+  finds `operator->` by class member lookup, with bases, and calls it through `member_call`, so
+  overload resolution picks the const or non-const one, and a template, deleted or inaccessible
+  one is handled as for any member call. A class result calls its own `operator->` again.
+- A chain that meets the same object type twice never yields a pointer and is an error. A dependent
+  operand waits for instantiation. A class without `operator->` keeps the built-in operator's
+  diagnostic.
+- Tests: `tests/own/operators/arrow-overloaded{.run,.reject,-constant.accept}.cpp`.
 
 ## Subscript expression-lists and static subscript and call operators (#296)
 
@@ -6556,8 +6607,8 @@ for calls and for selection against a static function-pointer target.
 
 ## Ordinary scalar allocation and deallocation (#293)
 
-- [expr.new] and [expr.delete] support complete, default-aligned integral and ordinary pointer
-  objects. The result of `new` is a prvalue pointer to the allocated type, with its cv-qualifiers.
+- [expr.new] and [expr.delete] support complete, default-aligned integral, floating-point and
+  ordinary pointer objects (floating-point since #329). The result of `new` is a prvalue pointer to the allocated type, with its cv-qualifiers.
   Omitted initialization leaves the bytes alone, empty parentheses or braces give zero or null,
   and explicit initializers use the scalar conversion and list-narrowing rules.
 - The unaligned global declarations of `operator new` and both `operator delete` overloads use the
@@ -6591,8 +6642,8 @@ for calls and for selection against a static function-pointer target.
   The two deallocation functions take `void*, void*` and return `void`. These signatures require
   both arguments and a nonthrowing exception specification. Written `constexpr` definitions can
   be called explicitly in constant expressions.
-- Runtime scalar placement `new` supports integral and ordinary pointer objects with one placement
-  argument. Overload resolution must select a visible written global `operator new(size_t, void*)`
+- Runtime scalar placement `new` supports integral, floating-point and ordinary pointer objects
+  with one placement argument. Overload resolution must select a visible written global `operator new(size_t, void*)`
   with a nonthrowing exception specification. The call precedes scalar initialization in the returned
   storage. Native lowering requires a supported nonthrowing initializer. Constant evaluation of
   storage reuse, placement arrays and classes, and more general lifetime and cleanup rules remain in
@@ -6600,10 +6651,10 @@ for calls and for selection against a static function-pointer target.
 - Native lowering supports initializers proven nonthrowing from the analyzed expression tree.
   Initializers that need an exception cleanup edge and constant evaluation of allocation remain
   in #293. Namespace-scope allocation uses the existing dynamic initialization path. The issue
-  also tracks class arrays, enumeration, floating-point, placement and over-aligned allocation,
+  also tracks class arrays, enumeration, placement and over-aligned allocation,
   and other allocation-function declarations.
-- Spec-only tests in `tests/own/scalar-allocation/` cover types, initialization, a typed null, and
-  invalid operands. A separate provider checks the address and size passed to deallocation.
+- Spec-only tests in `tests/own/scalar-allocation/` cover types, initialization, floating-point
+  objects and arrays, a typed null, and invalid operands. A separate provider checks the address and size passed to deallocation.
 - Single objects of complete, default-aligned class type can be allocated and deleted on both
   targets, including in templates with a dependent type or initializer. `new` passes
   `sizeof(T)` to `operator new(size_t)` and initializes the object as a declaration would:

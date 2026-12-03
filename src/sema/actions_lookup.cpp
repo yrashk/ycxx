@@ -2564,6 +2564,43 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
   return node(ast::ExplicitDestroy{info, record->destructor, at(object, begin)}, begin, end, info);
 }
 
+// [over.ref]: `x->m` for an object `x` of class type is `(x.operator->())->m`. The call repeats
+// while it yields a class object, so the built-in `->` gets a pointer ([expr.ref]/2). A class
+// without `operator->` is left to that operator's diagnostic.
+auto Sema::arrow_object(Ex object, u32 op_at) -> Ex {
+  const u32 begin = object.begin;
+  const NameId op = ins().names.intern("operator->");
+  // The object types the chain called `operator->` on: meeting one again would repeat forever.
+  std::vector<std::pair<QualType, ValueCategory>> seen;
+  while (object.ok() && !dependent(object) && types().is_class(object.type())) {
+    const Ex fail{NodeId::none, begin, object.end};
+    const EntityId c = types().class_of(object.type());
+    if (!require_complete(object.type(), op_at)) return fail;
+    const auto found = find_member(c, op);
+    if (!found || !found->member || !found->member->is_function) return object;
+    if (found->ambiguous) {
+      diag(op_at, Diag::ambiguous_member, op, Types::unqualified(object.type()));
+      return fail;
+    }
+    const std::pair key{types().canonical(object.type()), object.cat()};
+    if (std::ranges::contains(seen, key)) {
+      diag(op_at, Diag::arrow_never_pointer, seen.front().first, object.type());
+      return fail;
+    }
+    seen.push_back(key);
+    Ex self = object;
+    // As for `operator[]`: a base's operator is called on that base subobject.
+    if (found->owner != c) {
+      if (!self.glvalue()) self = materialize(self, self.type(), false);
+      self = to_base(self, found->owner, op_at);
+      if (!self.ok()) return fail;
+    }
+    const Ex bound = bound_member(found->owner, op, self, false, begin, object.end, op_at, c);
+    object = member_call(bound, {}, object.end, op_at);
+  }
+  return object;
+}
+
 auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at, std::optional<NameId> qualifier, bool retain_class_parameter) -> Ex {
   u32 begin = object.begin;
   Ex fail{NodeId::none, begin, end};
@@ -2862,9 +2899,14 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
   if (types().is_class(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated &&
       initializes(t, b.clauses[0].expr) && (is_aggregate(t) || !b.clauses[0].expr.glvalue()))
     return convert(b.clauses[0].expr, t, b.clauses[0].begin);
-  // [dcl.init.list]/3.7: a class with constructors: `{}` value-initializes it, else the clauses
-  // are a constructor's arguments, without narrowing.
+  // [dcl.init.list]/3.6: a std::initializer_list<E> views a backing array of the elements.
+  if (initializer_list_element(t))
+    if (auto backed = initializer_list_argument(t, b)) return *backed;
+  // [dcl.init.list]/3.5, /3.7: a class with constructors: `{}` value-initializes it, else an
+  // initializer-list constructor takes the list ([over.match.list]/1.1), else the clauses are a
+  // constructor's arguments, without narrowing.
   if (has_user_ctors(t)) {
+    if (auto by_list = initializer_list_construction(t, b, form)) return *by_list;
     if (b.clauses.empty() && form == Construction::direct_list) return value_init(t, b.begin, b.end);
     return construct_from_list(t, b, form);
   }
