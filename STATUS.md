@@ -13,8 +13,9 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `ast::record_layout` places them with the named ones and gives them no offset. `T : 0` moves
   the next field to `T`'s next allocation unit. Only a field wider than its type raises the
   record's alignment on x86-64 Linux and arm64 Darwin; on aarch64-linux-gnu every one does
-  (`Target::unnamed_bit_field_alignment`). Sizes, alignments and offsets match GCC 16.2 and
-  Clang 23 on the three targets, with and without tail-padding reuse by a derived class.
+  (`Target::unnamed_bit_field_alignment`), and so on arm64 Darwin under `-fcompat=gcc`, as
+  Homebrew GCC 16.2 lays it out. Sizes, alignments and offsets match GCC 16.2 and Clang 23 on the
+  three targets, with and without tail-padding reuse by a derived class.
 - A record with one has no native System V classification, like one with a named bit-field
   (#1910): GCC and Clang classify its eightbytes differently (`docs/compatibility.toml`).
 - A cv-qualified one is rejected (CWG2229) except in `-fcompat=gcc`, which accepts it as GCC does.

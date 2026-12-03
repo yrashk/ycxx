@@ -4042,11 +4042,11 @@ def over_width_bit_field_diagnostics(world):
 
 
 def unnamed_bit_fields(world):
-    # #307: an unnamed bit-field's layout on each target, CWG2229's cv rule, which GCC does not
+    # #307: an unnamed bit-field's layout on each target and mode, CWG2229's cv rule, which GCC does not
     # apply, and GCC's excess-width warning, which Clang gives only for a named bit-field.
     scope = world.scope
     (scope / 'unnamed-bit-field-layout.cpp').write_text('''\
-#if defined(__aarch64__) && defined(__linux__)
+#if defined(__aarch64__) && (defined(__linux__) || defined(GCC_DARWIN))
 #define ALIGNMENT 4
 #else
 #define ALIGNMENT 1
@@ -4059,7 +4059,9 @@ static_assert(__builtin_offsetof(Record, b) == 2 && __builtin_offsetof(Record, c
     for target in (LINUX, DARWIN, '--target=aarch64-unknown-linux-gnu'):
         for mode in MODES:
             for unit in ('unnamed-bit-field-layout.cpp', 'unnamed-bit-field-cv.cpp'):
-                command = [target, '-fcompat=' + mode, '-fsyntax-only', unit]
+                # GCC 16 lays out arm64 Darwin as aarch64-linux-gnu; Clang does not.
+                macros = ['-DGCC_DARWIN'] if mode == 'gcc' and target == DARWIN else []
+                command = [target, '-fcompat=' + mode, *macros, '-fsyntax-only', unit]
                 cold = world.cxx(command, scope, world.cold, timeout=40)
                 resident = world.cxx(command, scope, world.daemon, timeout=40)
                 assert cold == resident, (mode, target, unit, cold, resident)

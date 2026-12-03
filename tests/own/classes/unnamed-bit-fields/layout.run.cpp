@@ -2,8 +2,10 @@
 // next field to T's next allocation unit. On x86-64 Linux and arm64 Darwin only a field wider than
 // its type raises the record's alignment; on aarch64-linux-gnu every one does
 // (aarch64-linux-layout.accept.cpp). Sizes, alignments and offsets as GCC 16 and Clang 23 have them.
+// GCC 16 lays out arm64 Darwin as aarch64-linux-gnu, and so does ycxx's -fcompat=gcc
+// (tests/daemon/compatibility.py); Clang and ycxx's other modes do not.
 // EXIT: 0
-#if defined(__aarch64__) && defined(__linux__)
+#if defined(__aarch64__) && (defined(__linux__) || (!defined(__clang__) && !defined(__ycxx__)))
 #define ABI(other, aapcs64_linux) aapcs64_linux
 #else
 #define ABI(other, aapcs64_linux) other

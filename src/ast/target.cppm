@@ -105,7 +105,8 @@ struct Target {
   // preprocessing, the driver's queries) but not compiled to objects or linked (#1991).
   bool code_generation = true;
   // Whether an unnamed bit-field's declared type raises the alignment of its record ([class.bit]),
-  // as on aarch64-linux-gnu. Elsewhere only one wider than its type does (`Placed::wide_bit_width`).
+  // as on aarch64-linux-gnu. Elsewhere only one wider than its type does (`Placed::wide_bit_width`),
+  // except under -fcompat=gcc on arm64 Darwin (`unnamed_bit_field_placed`).
   bool unnamed_bit_field_alignment = false;
 
   constexpr BuiltinLayout operator[](Builtin b) const { return layout[std::to_underlying(b)]; }
@@ -294,7 +295,9 @@ constexpr Placed unnamed_bit_field_placed(Placed type, const Target& target, Com
   type.wide_bit_width = wide;
   if (wide) type.wide_bit_alignment = over_width_bit_field_alignment(target, mode, wide);
   type.unnamed_bit_field = true;
-  type.unnamed_alignment = target.unnamed_bit_field_alignment;
+  // GCC 16 applies the AAPCS64 rule on arm64 Darwin too; Clang, Darwin's compiler, does not.
+  type.unnamed_alignment = target.unnamed_bit_field_alignment ||
+                           (mode == Compatibility::gcc && target.architecture == Architecture::aarch64);
   return type;
 }
 // A scalar, pointer or reference member's.

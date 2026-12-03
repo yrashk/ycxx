@@ -154,6 +154,18 @@ probe = 'struct Record { const int : 3; unsigned : 40; };'
 evidence = ["tests/daemon/compatibility.py", "tests/own/classes/unnamed-bit-fields/cv.reject.cpp"]
 
 [[divergence]]
+id = "unnamed-bit-field-alignment"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.bit]/2, Itanium C++ ABI §2.4, AAPCS64"
+prior = "Unnamed bit-fields were not parsed (#307)."
+spec = "On x86-64 Linux and arm64 Darwin an unnamed bit-field raises the record's alignment only when it is wider than its type. On aarch64-linux-gnu its declared type always does: struct { char a; int : 3; char b; } is 4 bytes with alignment 4 there and 3 bytes with alignment 1 elsewhere."
+gcc = "Same as spec, except that GCC 16.2 (Homebrew, aarch64-apple-darwin) lays out arm64 Darwin as aarch64-linux-gnu."
+clang = "Same as spec. Clang 23.1 keeps the Darwin rule."
+probe = 'struct Record { char a; int : 3; char b; }; static_assert(alignof(Record) == 1);'
+evidence = ["tests/daemon/compatibility.py", "tests/own/classes/unnamed-bit-fields/layout.run.cpp", "tests/own/classes/unnamed-bit-fields/aarch64-linux-layout.accept.cpp", "Homebrew GCC 16.2.0 on macos-arm64 in https://github.com/yrashk/ycxx/actions/runs/47113411922/job/144277890554"]
+
+[[divergence]]
 id = "unnamed-bit-field-sysv-class"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
@@ -162,7 +174,7 @@ prior = "Unnamed bit-fields were not parsed (#307)."
 spec = "A record with an unnamed bit-field has no native System V classification, like one with a named bit-field (#1910)."
 gcc = "Same as spec. GCC 16.2 counts the unnamed bit-field's bytes as INTEGER: struct { float f; int : 32; } passes in a general register."
 clang = "Same as spec. Clang 23.1 classifies only the named members: the same record passes in an SSE register."
-limits = "Layout follows both compilers on every target: on x86-64 Linux and arm64 Darwin an unnamed bit-field raises the record's alignment only when it is wider than its type; on aarch64-linux-gnu its declared type always does. AAPCS64 homogeneous aggregates count only the named members, so a nonzero unnamed bit-field leaves the record non-homogeneous by its size."
+limits = "Layout: see unnamed-bit-field-alignment. AAPCS64 homogeneous aggregates count only the named members, so a nonzero unnamed bit-field leaves the record non-homogeneous by its size."
 probe = 'struct Record { float f; int : 32; }; float first(Record r) { return r.f; }'
 evidence = ["tests/own/classes/unnamed-bit-fields/layout.run.cpp", "tests/own/classes/unnamed-bit-fields/aarch64-linux-layout.accept.cpp", "GCC 16.2 and Clang 23.1.5 x86-64 Linux assembly probes"]
 

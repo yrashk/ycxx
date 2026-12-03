@@ -325,6 +325,13 @@ void unnamed_bit_field_layout() {
     check(empty.placed.empty && empty.size == (aapcs64 ? 4u : 1u), "only zero-width unnamed bit-fields leave a class empty");
     check(!record_layout({}, std::array{unnamed(3)}, false, true, 0).placed.empty, "a nonzero one does not");
   }
+  // GCC 16 lays out arm64 Darwin as aarch64-linux-gnu; -fcompat=gcc follows it.
+  const auto integer = scalar_placed(4, 4), character = scalar_placed(1, 1);
+  for (const auto mode : {Compatibility::spec, Compatibility::gcc}) {
+    const auto unnamed = unnamed_bit_field_placed(integer, aarch64_darwin, mode, 3, 0);
+    auto darwin = record_layout({}, std::array{character, unnamed, character}, false, true, 0);
+    check(darwin.align == (mode == Compatibility::gcc ? 4u : 1u), "arm64 Darwin's unnamed bit-field alignment by mode");
+  }
 }
 
 void compaction() {
