@@ -45,6 +45,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: `git fetch origin` and `git switch -c X origin/main`. Then check that
     `git merge-base HEAD origin/main` is the commit you meant.
   - Learned on #1825.
+  - `origin/main` moves too: another worktree's `git fetch` updates it while you work. Squashing
+    with `git reset --soft origin/main` then made a commit that reverted the PR merged in between
+    (#1535, while working on #1140). Squash onto the commit you branched from
+    (`git merge-base HEAD origin/main` before fetching), then merge or rebase onto `origin/main`,
+    and check `git diff --stat origin/main HEAD` lists only your files.
 - **Force-push may be blocked in a session**, so rebasing a pushed branch onto `main` fails.
   - Do: merge `main` into the branch instead. History stays readable, and nobody has to approve
     a force-push.
@@ -775,6 +780,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   trivial operations with a written `noexcept(false)` still followed older structural shortcuts.
   An independent review found four P0s there, all where the two disagreed.
   - Learned on #157.
+- **unkernel's build overrides some of its own environment knobs, and says nothing.** The
+  playground image's first build with our warm set (`KW_DISTRO_DIR`) came out with Debian's apt
+  warm set and no error: `guest/build.sh distro NAME` sets `KW_DISTRO_DIR` to unkernel's directory
+  for the distro, and the Debian `build.sh` assigns `KW_WARM_SCRIPT`, `KW_WARM_FILES` and
+  `KW_WARM_EXCLUDE` outright, so `KW_DISTRO_TRACE=1` records apt's commands. The trace of the
+  image's tree then booted unkernel's base shell, ran nothing and exited 0, because the image had
+  no `kwroot` label.
+  - Do: before relying on an unkernel knob, read where its scripts set it, not only where they
+    read it. Check the result: build-image fails unless the log reports a warm set, and
+    record-warm unless `warm-steps` printed its last line. The build runs the distro's `build.sh`
+    directly, and record-warm traces with unkernel's tools outside it.
+  - Learned on #1990.
 
 ## Data the front end needs
 
