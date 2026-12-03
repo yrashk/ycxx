@@ -798,6 +798,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   trivial operations with a written `noexcept(false)` still followed older structural shortcuts.
   An independent review found four P0s there, all where the two disagreed.
   - Learned on #157.
+- **A class record keeps two sets of special-member facts: settle a selection in both.**
+  `ClassRec::trivial_copyability` feeds the traits, while `move_usable`, `move_nontrivial` and
+  `copy_nontrivial()` feed `trivial_for_calls`, `construct` and `implicit_move_differs`. On #2079
+  the new facts left a member's forwarding constructor template "unknown", but the old ones
+  called the move trivial: the class passed in registers in spec mode and moving it copied the
+  representation without calling the template, which no trait test showed.
+  - Do: when one set learns a selection, set the other from it (`move_template_nontrivial`), and
+    test the call ABI with a mixed-object run and the move with a run test, not only the trait.
+  - Learned on #2079.
 - **unkernel's build overrides some of its own environment knobs, and says nothing.** The
   playground image's first build with our warm set (`KW_DISTRO_DIR`) came out with Debian's apt
   warm set and no error: `guest/build.sh distro NAME` sets `KW_DISTRO_DIR` to unkernel's directory
