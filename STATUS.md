@@ -47,6 +47,29 @@ What is true of the code today. Work in progress and its owners are tracked in
   `pp::Config::resource_dir` / `target_include_dir` and manual `angle_dirs` overrides working
   (#1510). See [the embedding instructions](docs/BUILDING.md#linking-ycxx-into-a-c-application).
 
+## Linux: namespace-scope destruction and guard functions (#400, #655, 2026-12-03)
+
+- x86-64 and AArch64 Linux objects register a namespace-scope object's destructor with
+  `__cxa_atexit(destructor, object, &__dso_handle)`, as GCC and Clang do, whatever the link.
+  Compiling no longer refuses them.
+- A hosted link takes `__cxa_atexit` from glibc, which runs the destructors at `exit` and after
+  main returns. The hosted linker defines `__dso_handle`, and libycxx defines the guard functions.
+- A freestanding link (`-nostdlib`) gets them from the startup ycxx generates, on both targets,
+  but only the names the objects reference and neither they nor a supplied library define:
+  - `__cxa_atexit` stores up to 32768 registrations in a zero-filled table and returns -1 past
+    that. The startup calls them, the last first, after main returns and before the exit system
+    call, including any that a destructor adds.
+  - `__dso_handle` is hidden.
+  - `__cxa_guard_acquire`, `_release` and `_abort` are single-threaded: they read and set the
+    guard's first byte (Itanium C++ ABI §3.3.3).
+  - A program without such references keeps the same startup bytes.
+- Tests: `unit.linux_exit_runtime` checks destruction order (namespace objects, an array's
+  elements, a block-scope static) and a guard. It links ycxx's objects and GCC's and Clang's
+  freestanding, ycxx's hosted and through the host compiler, and a program with its own
+  `__cxa_atexit`. `unit.aarch64_linux` runs the same programs through the AArch64 startup.
+  The 22 `own/dynamic-init` and `own/static-locals` expected failures for #400 now pass on both
+  Linux targets.
+
 ## x86-64 Linux: the run suite (#646, 2026-12-03)
 
 - `tests/features/ycxx.txt` gives `run` to every host, so `tools/test` builds and runs the run
@@ -54,8 +77,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   job. Before, they were UNSUPPORTED there, and a run-time regression showed only on arm64 macOS.
 - Core stage on x86-64 Linux with Clang 23: PASS 3971, XFAIL 446, UNSUPPORTED 9, no failure, in
   63 s on four cores (35 s without the run tests).
-- The 25 expected failures (`@linux-x86_64` rows of `ycxx.xfail`): namespace-scope destruction
-  (#400, 11), throwing calls with an unsupported local unwind cleanup (#1932, 3), empty and
+- The expected failures (`@linux-x86_64` rows of `ycxx.xfail`): throwing calls with an unsupported local unwind cleanup (#1932, 3), empty and
   non-trivial-for-calls classes by value (#641, 4), x87 `long double` through an ellipsis (#645,
   3), variadic templates and class results of variadic definitions (#196, 3), and
   `own/runtime/ios-base-init.run.cpp`'s Mach-O asm labels (#2072).
@@ -76,9 +98,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   emulator, has no GCC oracle, and keeps its state in `build/test-state-linux-arm64`.
 - Core stage for linux-arm64, under qemu with Clang 23: PASS 3939, XFAIL 438, UNSUPPORTED 20,
   no failure; wider and rest pass.
-- The expected failures on linux-arm64 (`@linux-arm64` rows of `ycxx.xfail`): namespace-scope
-  destruction (#400, 11 run tests) and throwing calls with an unsupported local unwind cleanup
-  (#1932, 3), which x86-64 Linux shares; `own/runtime/ios-base-init.run.cpp`, whose asm labels
+- The expected failures on linux-arm64 (`@linux-arm64` rows of `ycxx.xfail`): throwing calls
+  with an unsupported local unwind cleanup (#1932, 3), which x86-64 Linux shares; `own/runtime/ios-base-init.run.cpp`, whose asm labels
   are Mach-O names; and `dynamic_cast` to `void*`, an x86-64 Linux native operation
   (`peer_typed_dynamic_cast`, #294). AArch64 Linux lacks x86-64 Linux's other native operations
   too: typed `dynamic_cast`, the derived virtual destructor and hosted trivial-class throw
@@ -224,7 +245,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   and a partly built aggregate's frames, and std::terminate's message for an uncaught exception
   and at a noexcept frame. `unit.aarch64` checks Mach-O's refusal.
 - Not yet, as on x86-64 Linux: `try`/`catch` beyond the hosted profile and class exceptions from
-  ycxx's code (#89), namespace-scope destructors (#400).
+  ycxx's code (#89).
 
 ## AArch64 Linux: hosted executables and binary128 (#1991, slice 3; #2025, 2026-12-02)
 
@@ -256,7 +277,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   unit's `obj::target` and read that target's semantic world (`source_target`); a bool once sent
   every non-x86-64 body to the Darwin world. `unit.policies_ownership_aarch64_linux` and the
   AArch64 Linux cases of `unit.policies_effects` and `unit.policies_grades` cover it on every host.
-- As on x86-64 Linux: no namespace-scope destructors (#400). Exceptions are above.
+- Exceptions are above.
 
 ## AArch64 Linux: freestanding static executables (#1991, slice 2, 2026-12-02)
 
@@ -1571,8 +1592,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   each slot resolves into executable input bytes. Generated startup calls the functions before
   `main` ([basic.start.dynamic]). A custom `_start` with a nonempty array is a link error.
   [#387](https://github.com/yrashk/ycxx/issues/387)
-- ELF code generation diagnoses namespace-scope objects that require destruction at exit, at
-  their declaration. Syntax-only analysis accepts them. [#400](https://github.com/yrashk/ycxx/issues/400)
+- Namespace-scope objects that require destruction at exit register their destructors with
+  `__cxa_atexit` (see "Linux: namespace-scope destruction and guard functions" above).
+  [#400](https://github.com/yrashk/ycxx/issues/400)
 - Linux x86-64 CI runs `unit.linux_compile`, which links ycxx-produced objects with native C
   callers and variadic callees. It checks namespace initialization, default promotions, register
   and stack arguments, stack alignment, pointer identity and the incoming AL for empty and
@@ -2830,16 +2852,36 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - The member names conflict with the class's other members and with other anonymous unions'.
   A non-public member or a named nested type is rejected; an unnamed union nested in one is a
   GCC and Clang extension that only spec mode rejects (`docs/compatibility.toml`).
+- A variant member can have a nontrivial constructor or destructor (#2135), as the node types of
+  `<map>`, `<unordered_map>` and `<ranges>` need. The enclosing class's written constructor
+  leaves the member unconstructed unless a mem-initializer names it ([class.base.init]/9), and
+  its written destructor leaves it alive ([class.dtor]/13). Placement new and an explicit
+  destructor call manage it, and constant evaluation lays such a class out.
+- Every mode applies the deletion rules GCC and Clang implement. The union's implicit default
+  constructor is deleted by a variant with a nontrivial, deleted or missing default constructor
+  when no variant has a default member initializer. Its destructor is deleted by a nontrivial
+  variant destructor. An enclosing class that does not write the member is deleted with it. The
+  default-constructor rule also covers named unions and classes with a member of their type. The
+  pinned draft's trivial union members (P3074) are #203 (`docs/compatibility.toml`,
+  `trivial-union-special-members`).
+- A variant member can also have a nontrivial copy or move constructor or assignment (#2146), as
+  `std::map<std::string, …>`'s nodes need. It deletes the union's matching implicit operation
+  ([class.copy.ctor]/10, [class.copy.assign]/7). An enclosing class that does not write its own
+  copy loses its implicit one with the anonymous union's, and one that writes it copies the
+  active member itself. This holds in named unions too.
 - Not yet: pointers to variant members (`&S::x`), anonymous unions at namespace and block scope,
-  and anonymous structs (#1755); variant members with constructors or nontrivial special members
-  (#203 item 1, #1756); and changing the active member in constant evaluation (#25).
-- Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout) and
-  `daemon.compatibility` (`anonymous_union_nested_types`).
+  and anonymous structs (#1755); a default member initializer on a nontrivial variant of an
+  anonymous union (#203 item 1); and changing the active member in constant evaluation (#25). `std::construct_at` on a
+  variant member in constant evaluation is #321.
+- Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout),
+  `tests/own/unions/nontrivial-default-deleted.reject.cpp`,
+  `tests/own/unions/nontrivial-copy-variant.{run,reject}.cpp` and `daemon.compatibility`
+  (`anonymous_union_nested_types`).
 
 ## Nontrivial union members with a written destructor (#203)
 
-- An ordinary named union can contain a nontrivially destructible member with a trivial or
-  deleted copy constructor if the union declares a destructor. Braced aggregate initialization
+- An ordinary named union can contain a nontrivially destructible member if the union declares a
+  destructor. A member's nontrivial copy deletes the union's copy (#2146). Braced aggregate initialization
   can initialize the first member. A written constructor initializes its chosen member or
   leaves the union without an active member. Initializing two members is ill-formed.
 - A union destructor runs its own body and leaves variant members to explicit lifetime
@@ -2862,7 +2904,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 ## Concrete nontrivial members of union templates (#203)
 
 - A namespace-scope union template with a written destructor can instantiate nontrivially
-  destructible variants with trivial or deleted copy constructors. Nonthrowing constructors
+  destructible variants, whose nontrivial copies delete the union's (#2146). Nonthrowing constructors
   select the active member, and the union destructor leaves variant cleanup explicit.
 - The instantiation checks the concrete variant types and the completed destructor declaration.
   Tests select both members of a union specialized on a noncopyable resource and diagnose
@@ -3018,9 +3060,27 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   initializes a temporary `const int[N]` in clause order and checks narrowing. The libycxx list
   views that array until the end of the full-expression containing the call ([dcl.init.list],
   [class.temporary]). The empty argument uses the list's default constructor.
-- Braced by-value calls, named nonempty lists, other element types and braced ranges remain in
-  #329. General list-conversion ranking remains in #231.
-- Tests: `unit.linux_compile` with the pinned libycxx header.
+- The backing array may have any element type, including classes from nested lists. A braced
+  list also initializes a by-value `std::initializer_list<E>`, for example a parameter or a
+  variable ([dcl.init.list]/3.6).
+- List-initialization of a class first considers only its initializer-list constructors, with
+  the whole list as one argument ([over.match.list]/1.1). Only when none is viable do the elements
+  become arguments of all constructors (/1.2). This applies in direct and copy-list form, `return
+  {...}`, arguments, mem-initializers and `new`. `std::vector<int>{3, 4}` holds 3 and 4.
+  - `{}` with a default constructor value-initializes ([dcl.init.list]/3.5). Without a default
+    constructor it is an empty list.
+  - A narrowing element is an error, with no fallback to the next phase ([dcl.init.list]/3.7).
+  - Two constructors taking different `std::initializer_list<E>` types are ranked by their
+    elements' worst conversion ([over.ics.list]/5).
+- Not yet:
+  - A constructor template whose first parameter deduces from the list,
+    `template <class U> X(std::initializer_list<U>)` (#329).
+  - Ranking a braced argument against a parameter of a class with initializer-list constructors
+    in an overload set (#231).
+  - A braced default member initializer of a class with user constructors (#118).
+  - Named nonempty lists and braced ranges (#329).
+- Tests: `unit.linux_compile` with the pinned libycxx header,
+  `tests/own/initializer-list-constructors/` and `tests/own/headers/vector-initializer-list.run.cpp`.
 
 ## Templates, ζ step 1: function templates (#88, 2026-11-18)
 
@@ -5870,10 +5930,16 @@ static argument tracked in #1301 and #209.
 - Tests: `tests/own/conversion-templates/` (10, a PEER test links Clang's definitions).
   `<iostream>` hello on macOS arm64: errors 778 → 758 at `cf1d4770`; the `algo_results.hpp` and
   `iterator_adaptors.hpp` conversion templates no longer fail.
+- **Direct-initialization** (#1724 item 4): a constructor's arguments accept user-defined
+  conversions, conversion functions included (`Sema::constructor_argument_conversions_`,
+  [over.match.ctor], [over.best.ics]/4). Where `constructor_ics` cannot tell whether a
+  converting constructor applies (a class template specialization, constructor templates),
+  `Sema::converting_constructor_ics` and `convert` initialize the target by trial and otherwise
+  call the conversion function, so `basic_string_view<C, T>(str)` and string `==` work
+  (`tests/own/conversion-direct-init/`, `tests/own/headers/string-compare.run.cpp`).
 - Not yet: explicit conversion function templates (#1723); conversion functions of base
-  classes, reference binding to a conversion function's result, class template targets with
-  user-declared constructors, constructor arguments through user-defined conversions, and one
-  candidate set for converting constructors and conversion functions (#1724); operator
+  classes, reference binding to a conversion function's result, and one candidate set for
+  converting constructors and conversion functions (#1724); operator
   contexts (#339); the type traits (#1717). Contextual conversions to `bool` landed in #1761.
 
 ## Placeholder types, θ step 1 (#279, 2026-11-19)
@@ -6533,8 +6599,8 @@ for calls and for selection against a static function-pointer target.
 
 ## Ordinary scalar allocation and deallocation (#293)
 
-- [expr.new] and [expr.delete] support complete, default-aligned integral and ordinary pointer
-  objects. The result of `new` is a prvalue pointer to the allocated type, with its cv-qualifiers.
+- [expr.new] and [expr.delete] support complete, default-aligned integral, floating-point and
+  ordinary pointer objects (floating-point since #329). The result of `new` is a prvalue pointer to the allocated type, with its cv-qualifiers.
   Omitted initialization leaves the bytes alone, empty parentheses or braces give zero or null,
   and explicit initializers use the scalar conversion and list-narrowing rules.
 - The unaligned global declarations of `operator new` and both `operator delete` overloads use the
@@ -6568,8 +6634,8 @@ for calls and for selection against a static function-pointer target.
   The two deallocation functions take `void*, void*` and return `void`. These signatures require
   both arguments and a nonthrowing exception specification. Written `constexpr` definitions can
   be called explicitly in constant expressions.
-- Runtime scalar placement `new` supports integral and ordinary pointer objects with one placement
-  argument. Overload resolution must select a visible written global `operator new(size_t, void*)`
+- Runtime scalar placement `new` supports integral, floating-point and ordinary pointer objects
+  with one placement argument. Overload resolution must select a visible written global `operator new(size_t, void*)`
   with a nonthrowing exception specification. The call precedes scalar initialization in the returned
   storage. Native lowering requires a supported nonthrowing initializer. Constant evaluation of
   storage reuse, placement arrays and classes, and more general lifetime and cleanup rules remain in
@@ -6577,10 +6643,10 @@ for calls and for selection against a static function-pointer target.
 - Native lowering supports initializers proven nonthrowing from the analyzed expression tree.
   Initializers that need an exception cleanup edge and constant evaluation of allocation remain
   in #293. Namespace-scope allocation uses the existing dynamic initialization path. The issue
-  also tracks class arrays, enumeration, floating-point, placement and over-aligned allocation,
+  also tracks class arrays, enumeration, placement and over-aligned allocation,
   and other allocation-function declarations.
-- Spec-only tests in `tests/own/scalar-allocation/` cover types, initialization, a typed null, and
-  invalid operands. A separate provider checks the address and size passed to deallocation.
+- Spec-only tests in `tests/own/scalar-allocation/` cover types, initialization, floating-point
+  objects and arrays, a typed null, and invalid operands. A separate provider checks the address and size passed to deallocation.
 - Single objects of complete, default-aligned class type can be allocated and deleted on both
   targets, including in templates with a dependent type or initializer. `new` passes
   `sizeof(T)` to `operator new(size_t)` and initializes the object as a declaration would:

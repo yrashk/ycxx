@@ -78,7 +78,8 @@ are not done yet.
 ## Unions
 
 On macOS, ordinary named unions with a written destructor can hold nontrivially destructible
-members. The member's copy constructor can be trivial or deleted. An explicit union constructor
+members. A member with a nontrivial copy constructor or assignment deletes the union's own copy
+operations, as in GCC and Clang. An explicit union constructor
 initializes its selected member. A nonthrowing constructor works on both targets, and the hosted
 Linux subset can unwind the construction.
 [#203](https://github.com/yrashk/ycxx/issues/203) · [#738](https://github.com/yrashk/ycxx/issues/738)
@@ -91,6 +92,15 @@ On macOS, namespace-scope union templates, and named unions nested in classes an
 templates, support the same rules for concrete nontrivially destructible variants after
 instantiation.
 [#203](https://github.com/yrashk/ycxx/issues/203) · [#1756](https://github.com/yrashk/ycxx/issues/1756)
+
+On arm64 macOS and Linux x86-64, an anonymous union member of a class or class template can hold
+a variant with a nontrivial constructor or destructor. The class's own constructor and
+destructor neither construct nor destroy it, so you manage it with a mem-initializer, placement
+new and an explicit destructor call. As in GCC and Clang, such a variant deletes the implicit
+default constructor or destructor of the union and of a class that does not write its own. A
+variant with a nontrivial copy constructor or assignment deletes those of the union and of such
+a class in the same way, so a class that needs copies writes them and copies the active member.
+[#2135](https://github.com/yrashk/ycxx/issues/2135) · [#2146](https://github.com/yrashk/ycxx/issues/2146)
 
 ## Bit-fields and alignment
 
@@ -278,6 +288,10 @@ Calling conversion functions:
 - Conversion functions inherited from a base class, virtual bases included, are candidates too,
   so a stream tests as bool through `basic_ios`'s `explicit operator bool` (`if (os << x)`,
   `!os`; input streams still need [#1892](https://github.com/yrashk/ycxx/issues/1892)).
+- Direct-initialization (`V v(s);`, `V(s)`) converts a constructor's argument through a
+  conversion function, so `std::string_view v(str)` and `std::string`'s `==` work. A class
+  template specialization target, such as `view<char>`, converts by value, by reference or as a
+  non-deduced operand, through its converting constructors or the source's conversion function.
 
 References bound directly to a conversion function's result and explicit conversion function
 templates are not supported yet.
