@@ -6564,8 +6564,9 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
     if (member == members.end()) continue;
     const auto& source = items_->items[index(member->decl.item)];
     const u32 specifiers = source.names.empty() ? source.end - source.begin : source.names.front().offset;
-    if (std::ranges::contains(std::span(r_->tokens).subspan(source.begin, specifiers), lex::Tk::kw_decltype,
-                              &lex::Tok::kind))
+    const auto written = std::span(r_->tokens).subspan(source.begin, specifiers);
+    if (std::ranges::contains(written, lex::Tk::kw_decltype, &lex::Tok::kind) ||
+        std::ranges::contains(written, lex::Tk::kw___typeof, &lex::Tok::kind))
       return std::nullopt;
   }
   sema::DynamicClass out;

@@ -3094,7 +3094,7 @@ auto ItemAnalysis::member_declaration() -> void {
   }
   const bool bare_explicit = ps_.is(Tk::kw_explicit) && ps_.kind(1) != Tk::l_paren;
   if (!bare_explicit && !ps_.conversion_id_ahead() &&
-      !Parser::starts_decl_specifier(ps_.kind()) && !ps_.starts_declaration()) {
+      !Parser::starts_decl_specifier(ps_.kind()) && !ps_.starts_declaration(/*statement=*/false, /*member=*/true)) {
     s_.diag(ps_.pos(), lex::is_keyword(ps_.kind()) || ps_.is(Tk::l_square) || ps_.is(Tk::coloncolon) || ps_.is(Tk::tilde)
                            ? Diag::not_supported
                            : Diag::expected_declaration,

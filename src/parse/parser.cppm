@@ -235,7 +235,7 @@ public:
     case Tk::kw_char32_t: case Tk::kw_wchar_t: case Tk::kw_float: case Tk::kw_double: case Tk::kw_auto:
     case Tk::kw___int128: case Tk::kw_typedef: case Tk::kw_struct: case Tk::kw_class: case Tk::kw_union: case Tk::kw_enum:
     case Tk::kw_thread_local: case Tk::kw_constinit: case Tk::kw_consteval: case Tk::kw_register:
-    case Tk::kw_mutable: case Tk::kw_typename: case Tk::kw_decltype: case Tk::kw_virtual:
+    case Tk::kw_mutable: case Tk::kw_typename: case Tk::kw_decltype: case Tk::kw_virtual: case Tk::kw___typeof:
       return true;
     default: return false;
     }
@@ -386,8 +386,9 @@ public:
   // Whether a declaration starts here: a decl-specifier keyword, or a name that denotes a class
   // ([stmt.ambig]: what can be a declaration is one). In a `statement`, a member of a dependent
   // class names a type only after `typename` ([temp.res.general]/4-5); a namespace-scope or member
-  // declaration may imply it.
-  bool starts_declaration(bool statement = false) {
+  // declaration may imply it. A `member` declaration declares no constructor of another class,
+  // so there `N::T(x);` declares x too (#1722).
+  bool starts_declaration(bool statement = false, bool member = false) {
     if (transform_trait_ahead() || constrained_auto_ahead()) return true;
     // [stmt.ambig]: `int(x) + 1;`, `int(3);` and `void();` are expressions; `int(x);`, `int(x) = 1;`
     // and `int(*f)(int);` declare.
@@ -434,7 +435,8 @@ public:
       auto context = statement ? PointerLookahead::statement : PointerLookahead::declaration;
       return (kind(q->second) != Tk::l_paren || member_pointer_star(q->second + 1) ||
               function_pointer_declarator_ahead(q->second, context) ||
-              (statement && grouped_declaration_ahead(q->second, statement))) &&
+              (statement && grouped_declaration_ahead(q->second, statement)) ||
+              (member && grouped_declaration_ahead(q->second, false))) &&
              kind(q->second) != Tk::period && kind(q->second) != Tk::l_brace;
     }
     u32 next = 1;  // the token after the type's name: after `X<…>` for a class template
@@ -771,6 +773,8 @@ public:
                            bool allow_constrained_auto = false) {
     DeclSpec d;
     d.begin = pos();
+    // A parameter-declaration's own decl-specifier-seq, not one nested in it.
+    const bool parameter = std::exchange(parameter_specifiers_, false);
     // Only the outermost decl-specifier-seq a caller allows (not one inside it) can deduce.
     const bool deduced_ok = std::exchange(deduced_class_ok, false);
     int n_char = 0, n_short = 0, n_int = 0, n_long = 0, n_signed = 0, n_unsigned = 0, n_void = 0, n_bool = 0;
@@ -794,9 +798,15 @@ public:
       auto q = qualified_type(0, true, /*type_only=*/false, nullptr, &terminal_template_id);
       qualified_deduced_ok_ = saved_deduced;
       // In a block no constructor is declared, so `N::T(x);` has a grouped declarator ([stmt.ambig]).
-      if (q && (in_type_id || kind(q->second) != Tk::l_paren || function_pointer_declarator_ahead(q->second) ||
+      // Nor in a parameter, where `N::T(x)`, `N::T(&a)[2]` and `N::T(int)` declare a parameter of
+      // type `N::T`, a reference to an array of it or a function returning it ([dcl.ambig.res]).
+      // A member declaration declares only the constructors of its own class, without
+      // qualification, so there `N::T(x);` is a grouped declarator too; a friend can name another
+      // class's constructor (#1722).
+      if (q && (in_type_id || parameter || kind(q->second) != Tk::l_paren || function_pointer_declarator_ahead(q->second) ||
                 (in_params_ > 0 && function_pointer_declarator_ahead(q->second, PointerLookahead::abstract)) ||
-                (s_->in_function_body && in_params_ == 0 && grouped_declaration_ahead(q->second, true)))) {
+                (s_->in_function_body && in_params_ == 0 && grouped_declaration_ahead(q->second, true)) ||
+                (class_member && !(friend_at && *friend_at) && grouped_declaration_ahead(q->second, false)))) {
         cls = q->first;
         d.written_type_template_id = terminal_template_id;
         take_qualified(q->second);
@@ -910,6 +920,39 @@ public:
           goto done;
         }
         cls = decltype_expression_type();
+        if (!cls) {
+          d.ok = false;
+          goto done;
+        }
+        continue;
+      }
+      case Tk::kw___typeof: {
+        // GNU `__typeof(type-id)`, or `__typeof(e)`: the type of `e`, its cv-qualifiers kept,
+        // without a reference, as GCC and Clang have it (docs/EXTENSIONS.md, #2117).
+        if (any_type() || kind(1) != Tk::l_paren) {
+          s_->diag(pos(), Diag::not_supported, k);
+          d.ok = false;
+          goto done;
+        }
+        const u32 at = pos();
+        const u32 saved = i_;
+        bump();
+        bump();
+        const bool type = starts_type_id();
+        i_ = saved;
+        half_ = false;
+        if (type) {
+          bump();
+          bump();
+          cls = type_id();
+          if (!cls || !expect(Tk::r_paren)) {
+            d.ok = false;
+            goto done;
+          }
+          continue;
+        }
+        auto t = decltype_expression_type();
+        cls = t ? s_->trait_type(lex::TypeTrait::remove_reference_t, *t, at) : std::nullopt;
         if (!cls) {
           d.ok = false;
           goto done;
@@ -2803,6 +2846,7 @@ public:
         explicit_object = true;
         s.explicit_object_at = at;
       }
+      parameter_specifiers_ = true;
       DeclSpec spec = decl_specifiers(false, nullptr, false, false, (placeholder_params && in_params_ == 1) || inventing());
       if (spec.is_static || spec.is_extern || spec.is_inline || spec.is_constexpr) {
         s_->diag(at, Diag::not_supported, Tk::kw_static);
@@ -9224,6 +9268,7 @@ private:
   sema::Questions* q_ = nullptr;
   LangLinkage linkage_ = LangLinkage::cxx;
   int in_params_ = 0;
+  bool parameter_specifiers_ = false;  // the next decl_specifiers reads a parameter's (#1722)
   // A template argument may be in a type inside an unevaluated operand. Its own
   // nested unevaluated operands still do not require immediate invocation.
   std::optional<u32> in_template_value_argument_;  // unevaluated depth where the argument begins
