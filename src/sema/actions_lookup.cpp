@@ -765,16 +765,18 @@ auto Sema::substitute_alias(const ast::DeclSema& tmpl, std::span<const TemplateA
       if (!type && use != AliasSubstitution::ordinary) drop_failures(before);
       return type;
     }
-    // A function template's body is analysed again with its arguments bound, which replays the
-    // alias's calls; its definition only needs a dependent type here ([temp.res.general]).
-    const bool body_definition = (pattern.kind == AliasCallPattern::Kind::may_erase || pattern.class_result) &&
-                                 in_function_or_lambda_body() && in_template_definition();
-    // Until signatures can retain the replay, do not form a type that can lose a call check.
-    if (pattern.kind == AliasCallPattern::Kind::may_erase && !body_definition) return std::nullopt;
+    // In a template's definition, outside another alias's type-id, the alias-id keeps its
+    // identity ([temp.alias]/2) as a deferred alias. Substituting it replays the alias with the
+    // bound arguments (`AliasSubstitution::signature`), so a signature or constraint keeps the
+    // calls' checks, and a body is analysed again anyway ([temp.res.general]).
+    const bool retained = (pattern.kind == AliasCallPattern::Kind::may_erase || pattern.class_result) &&
+                          !replay_partial_alias && in_template_definition();
+    // Elsewhere a type formed now could lose a call check.
+    if (pattern.kind == AliasCallPattern::Kind::may_erase && !retained) return std::nullopt;
     // The expansion holds a placeholder for an operand it cannot represent, which every such
     // alias shares. The alias-id keeps its identity ([temp.alias]/2) and is read again once its
     // arguments are known.
-    if (pattern.kind == AliasCallPattern::Kind::unrepresented || body_definition) {
+    if (pattern.kind == AliasCallPattern::Kind::unrepresented || retained) {
       auto expanded = templates_for_use(at).substitute(tmpl.type, bindings);
       if (!expanded) return std::nullopt;
       return types().deferred_alias(tmpl.entity, args, *expanded, substituting_default);
