@@ -3765,8 +3765,14 @@ public:
   std::optional<ast::TemplateArg> recorded_dependent_value(Ex e) {
     if (!e.ok()) return std::nullopt;
     while (auto p = s_->as<ast::Paren>(e)) e.id = p->operand.id;
-    if (const auto formed = dependent_values_.find(e.id); formed != dependent_values_.end())
-      return ast::TemplateArg{ast::TemplateArgKind::value, s_->builtin(Builtin::dependent), formed->second};
+    if (const auto formed = dependent_values_.find(e.id); formed != dependent_values_.end()) {
+      // A layout query is a `size_t` whatever its operand ([expr.sizeof]/6, [expr.alignof]/3).
+      const auto& values = s_->ins().values;
+      const bool sized = values.is<ast::VDepOp>(formed->second) &&
+                         ast::returns_size_type(values.get<ast::VDepOp>(formed->second).op);
+      const QualType type = sized ? s_->types().canonical(sema::Types::unqualified(e.type())) : s_->builtin(Builtin::dependent);
+      return ast::TemplateArg{ast::TemplateArgKind::value, type, formed->second};
+    }
     return std::nullopt;
   }
   std::optional<ast::TemplateArg> dependent_operand(Ex e) {
@@ -5737,6 +5743,10 @@ public:
               if (layout_argument_at_ == begin) return s_->dependent_layout_query(*t, align, begin, pos());
             }
             Ex r = s_->size_of(*t, align, begin, pos());
+            // A declaration's template argument keeps a value-dependent layout query as its
+            // `VDepOp` ([temp.dep.constexpr]/3, #2156).
+            if (r.ok() && s_->types().is_dependent(*t) && recording_dependent_value())
+              dependent_values_.insert_or_assign(r.id, s_->layout_query_value(*t, align));
             if ((writing_constraint_atom_ || writing_pack_index_) && r.ok() &&
                 (!writing_constraint_atom_ || !fold_written_layout(r, align))) {
               if (const auto spelling = written_decltypes_.find(type_at); spelling != written_decltypes_.end())

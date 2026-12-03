@@ -864,6 +864,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
+  libycxx's `Aligned<T, alignof(T)>` (`core/ptrtag.hpp`) failed with "'template' is not supported
+  yet", and once the parser kept its `VDepOp`, the concept was silently false: substitution
+  returned no value for a concrete operand, because only token replay (aliases, class bases,
+  variable templates) evaluated layout queries. Recorded `VDep*` forms also carry the `dependent`
+  builtin type, so `alignof(T) + 1` failed again as an operator's operand.
+  - Do: when a `VDep*` form reaches a new context, check both directions: the parser records it
+    (`dependent_values_`), and `Templates::substitute_value` evaluates it for concrete arguments
+    with the right type. A wrong value there says nothing; only a test with both outcomes
+    (`static_assert(P<int>)` and `static_assert(!P<char>)`) shows it.
+  - Learned on #2156.
+
 - **What an atomic constraint needs from the template arguments can wait.** On #2106, a
   one-element `std::tuple` lost a member because its requires-clause's `_Types...[1]` was
   diagnosed when the class was instantiated. The parser reads every atomic constraint under

@@ -3808,6 +3808,12 @@ session's.*
   argument. The result uses the target size type. An array of unknown bound is supported when
   its element type is complete. Pointer-only uses of the specialization leave evaluation deferred
   ([expr.alignof], [temp.inst], #1067).
+- A dependent `alignof(type-id)` or `sizeof(type-id)` in a declaration's template argument,
+  alone or as an operator's operand, keeps its `VDepOp` form: a concept-id in a concept's
+  definition (libycxx's `core/ptrtag.hpp`), a non-type parameter's default and a function
+  template's signature. Substituting a concrete type evaluates the query with the target
+  `size_t` type, and an invalid query (an incomplete or function type) is a substitution failure
+  ([temp.dep.constexpr]/3, [expr.sizeof], [expr.alignof], #2156).
 - `__array_rank(T)` returns the number of array dimensions as the target size type. Unknown bounds
   count, incomplete element types need no layout, and nonarrays have rank zero. Dependent type
   operands resolve through template argument substitution and variable-template initializer replay.
