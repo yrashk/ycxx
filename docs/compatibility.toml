@@ -2304,6 +2304,75 @@ static_assert(D::f(0) == 1 && sizeof(struct D::f) == 8);
 evidence = ["tests/own/using-member/tag-and-ordinary-conflicts.accept.cpp"]
 
 [[divergence]]
+id = "member-using-data-conflict"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[namespace.udecl]/10, [basic.scope.scope]/4, #1425"
+prior = "Member using-declarations naming data members, member types and enumerators were not supported."
+spec = "Reject a class whose member using-declaration names a data member, member type or enumerator of a base when the class also declares a member of that name, or another using-declarator names a different declaration of that name that is not a function. ycxx diagnoses the using-declaration."
+gcc = "Same as spec (GCC diagnoses the later declaration)."
+clang = "Accept `using B::u; int u;` and `using B::X; int X;`, where the using-declaration comes first; reject the other orders and two using-declarators naming different declarations."
+gcc_observed = "GCC 16.2.0 rejects `struct B { int u; }; struct D : B { using B::u; int u; };` with `'int D::u' conflicts with a previous declaration`."
+clang_observed = "Clang 23.1.5 accepts that class. It rejects `struct D : B { int u; using B::u; };` with `target of using declaration conflicts with declaration already in scope`."
+probe = '''
+struct B { int u; };
+struct D : B { using B::u; int u; };
+'''
+evidence = ["tests/own/using-member/types-data-enumerators-conflicts.reject.cpp"]
+
+[[divergence]]
+id = "member-using-repeated-declaration"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[namespace.udecl]/8, #1425"
+prior = "Member using-declarations naming data members and member types were not supported."
+spec = "Reject a member using-declarator that names a declaration another using-declarator of the same class scope named: `using D1::i; using D2::i;` where both name `C::i`, and `using B::X; using typename B::X;`."
+gcc = "Same as spec."
+clang = "Accept both cases. Clang rejects the same using-declarator written twice."
+gcc_observed = "GCC 16.2.0 rejects `using D2::i;` with `redeclaration of 'using D2::i'` and `using typename B::X;` with `redeclaration of 'using B::X'`."
+clang_observed = "Clang 23.1.5 accepts both. The draft example [namespace.udecl]/8 is a recorded Clang disagreement (tests/draft/DISAGREEMENTS.md)."
+probe = '''
+struct B { using X = int; };
+struct D : B { using B::X; using typename B::X; };
+'''
+evidence = ["tests/own/using-member/types-data-enumerators.reject.cpp"]
+
+[[divergence]]
+id = "member-using-typename-non-type"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[temp.res.general]/4, [namespace.udecl]/1, #1425"
+prior = "Member using-declarators with `typename` were not supported."
+spec = "Reject a member using-declarator with `typename` whose name lookup finds no type: the name it declares is a typedef-name."
+gcc = "Accept `using typename B::u;` naming a data member, and a dependent one whose instantiation finds a data member."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 accepts `struct B { int u; }; struct D : B { using typename B::u; };` and `template<class T> struct C : T { using typename T::u; }; C<B> c;`."
+clang_observed = "Clang 23.1.5 rejects both with `'typename' keyword used on a non-type`."
+probe = '''
+struct B { int u; };
+struct D : B { using typename B::u; };
+'''
+evidence = ["tests/own/using-member/types-data-enumerators.reject.cpp"]
+
+[[divergence]]
+id = "member-using-dependent-type-without-typename"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[temp.res.general]/4, /6, [namespace.udecl]/1, #1425"
+prior = "Member using-declarations naming member types were not supported."
+spec = "Accept a dependent member using-declarator without `typename` whose instantiation names a type, and declare the type's name in the specialization. The template's own uses of the name are not types; a program whose instantiation differs from the hypothetical one is ill-formed, no diagnostic required."
+gcc = "Same as spec."
+clang = "Reject the instantiation."
+gcc_observed = "GCC 16.2.0 accepts `struct B { using X = int; }; template<class T> struct C : T { using T::X; }; C<B> c;`."
+clang_observed = "Clang 23.1.5 rejects it with `dependent using declaration resolved to type without 'typename'`."
+probe = '''
+struct B { using X = int; };
+template<class T> struct C : T { using T::X; };
+C<B> c;
+'''
+evidence = ["tests/own/using-member/types-data-enumerators.accept.cpp"]
+
+[[divergence]]
 id = "array-object-size-limit"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

@@ -948,7 +948,8 @@ auto Sema::offset_of(QualType t, NameId name, u32 begin, u32 end, u32 name_at) -
     return fail;
   }
   auto member = direct_member(cls, *record, name);
-  if (!member || !member->field) {
+  // A base's member, as one named by a using-declaration, is not offset in `record` (#1425).
+  if (!member || !member->field || member->via != EntityId::none) {
     diag(name_at, Diag::offsetof_member, name, t);
     return fail;
   }
