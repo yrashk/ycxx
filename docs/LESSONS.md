@@ -834,6 +834,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A property every definition has needs one decision, not an opt-in per kind.** Vague
+  linkage was granted case by case over a dozen slices (scalar members, in-class functions,
+  destructors, constructors, class-template members), each with its own gate. Every kind left
+  out, such as closures, statics, function templates, variable templates or class-type
+  constants, stayed a strong symbol. So two units that included `<string>` could not link
+  (#1928, #2051).
+  - Do: decide such a property once per unit from the definition's origin (`front`'s
+    `vague_linkage`), and let collection sites only record that origin (`FunctionDef::vague`).
+  - Do: when more output takes a form that some consumer used to reject (here COMDAT groups,
+    which archive production and archive links refused), grep for that rejection and run those
+    consumers' tests (`ctest -L daemon`, `-L project`) before pushing. The local gate had
+    stopped at its unit stage, and CI found both refusals on #2089.
+  - Learned on #1928 and #2051.
+
 - **An error in a header that nothing instantiates comes from the pattern's own analysis.**
   `<vector>` alone failed at `if constexpr (__y_bitwise())` with "the called function's body
   cannot be evaluated yet". The `consteval` and `if !consteval` on that line were not the cause:
@@ -980,6 +994,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: in a constant test, destroy a subobject of an object with a trivial destructor (a member
     or an array element), and run the oracles before writing the ycxx side.
   - Learned on #765.
+
+- **Keep libycxx's namespace attributes in a header reduction.** Nine headers stopped at
+  `ratio.hpp:120` (`'class' is not supported yet`), and standalone reductions of the struct, the
+  parameter and the producer all compiled. The cause was the enclosing
+  `namespace [[__gnu__::__visibility__(...)]] __ycxx`: several native ABI fences
+  (`plain_class_template_type`, `in_attributed_namespace`) refuse anything declared under an
+  attributed namespace.
+  - Do: reduce from the preprocessed header (`-E`) and keep the attributed `namespace` blocks
+    until the reduction still fails without them. Write a reduction by hand only after that.
+  - Do: put a fence that only concerns native symbols in native output (`unit_of`, `back.cppm`),
+    not in sema, so `-fsyntax-only` and constant-only uses are not refused.
+  - Learned on #468 (`<ratio>`).
 
 - **A green local gate can skip a whole kind: read the UNSUPPORTED reasons.** Until #646,
   `tests/features/ycxx.txt` gave `run` to arm64 hosts only, so on x86-64 Linux, where most
