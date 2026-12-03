@@ -101,11 +101,15 @@ Class-head `alignas` requests up to 16 bytes are supported on:
 
 - ordinary named namespace-scope classes and structs;
 - namespace-scope class templates and their partial specializations, with dependent requests
-  such as `alignas(T)` evaluated for each specialization.
+  such as `alignas(T)` evaluated for each specialization;
+- named member classes and local classes, including those of class templates and function
+  templates, with dependent requests evaluated when the member or local class is instantiated.
 
 Non-static object members support leading `alignas` in the same range, including dependent
-requests evaluated during class instantiation. The alignment applies to layout and storage on
-both targets. [#303](https://github.com/yrashk/ycxx/issues/303)
+requests evaluated during class instantiation. Any of these can be a pack expansion,
+`alignas(T...)`, one request per element. The alignment applies to layout and storage on
+both targets. Variables (`alignas(16) char buffer[64];`) do not accept `alignas` yet.
+[#303](https://github.com/yrashk/ycxx/issues/303)
 
 A lone GNU `__attribute__((aligned(N)))` after such a class's closing brace, as the macOS SDK
 writes it, raises the class's alignment to N and never lowers it.

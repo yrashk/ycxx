@@ -1480,7 +1480,7 @@ struct alignas(16) A { char c; };
 int main() { alignas(8) char b[3]; return (alignof(A) == 16 && sizeof(A) == 16 && sizeof b == 3) ? 0 : 1; }
 '''
 status = 'partial'
-note = 'Ordinary namespace-scope class heads and leading non-static object-member alignments up to 16 bytes affect layout and storage. Dependent member requests are evaluated at class instantiation. Variable alignment and packs remain open.'
+note = 'Class heads (namespace-scope, member and local classes, class templates) and leading non-static object-member alignments up to 16 bytes affect layout and storage. Dependent requests and pack expansions are evaluated at instantiation. Variable alignment remains open.'
 issues = [303]
 
 [[feature]]
@@ -2653,7 +2653,7 @@ clauses = ['meta.unary', 'meta.rel', 'meta.trans']
 std = 'C++11'
 detect = '\bstd::(?:is_\w+|enable_if|conditional|decay|remove_\w+|add_\w+|underlying_type|common_type|invoke_result)\w*\b'
 status = 'partial'
-note = 'assignment traits cover arithmetic operands, conversion traits cover arithmetic operands, cv void, object and multi-level pointers and references to pointers, is_convertible also covers bounded values and references through a unique public nonvirtual base, is_base_of, is_virtual_base_of, is_pointer_interconvertible_base_of and is_empty query recorded base declarations, and is_layout_compatible compares standard-layout members and enumerations. Dependent is_base_of is evaluated in function template bodies, and dependent operands of these traits in concepts and requires-clauses at constraint satisfaction. __array_rank counts array dimensions with dependent type operands. __is_trivial and __is_pod evaluate non-record operands, including in supported dependent bases and variable template initializers. Other object-model traits remain partial'
+note = 'assignment traits cover arithmetic operands, conversion traits cover arithmetic operands, cv void, object and multi-level pointers and references to pointers, is_convertible also covers bounded values and references through a unique public nonvirtual base, is_base_of, is_virtual_base_of, is_pointer_interconvertible_base_of and is_empty query recorded base declarations, and is_layout_compatible compares standard-layout members and enumerations. Dependent is_base_of is evaluated in function template bodies, and dependent operands of these traits in concepts and requires-clauses at constraint satisfaction. __array_rank counts array dimensions with dependent type operands. __is_trivial and __is_pod evaluate non-record operands, including in supported dependent bases and variable template initializers. is_destructible, is_nothrow_destructible and is_trivially_destructible decide classes, unions, closure types, class template specializations and enumerations from the selected destructor. Other object-model traits remain partial'
 issues = [218, 211, 1082, 1318]
 probe = '''
 enum E { e };

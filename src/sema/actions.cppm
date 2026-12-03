@@ -1509,8 +1509,9 @@ public:
   bool in_discarded_constraint_operand = false;
 
   bool defer_exception_type_trait(ast::DepOp op) {
+    using enum ast::DepOp;
     if (exception_type_traits == ExceptionTypeTraits::ordinary ||
-        (op != ast::DepOp::is_nothrow_constructible && op != ast::DepOp::is_nothrow_assignable))
+        (op != is_nothrow_constructible && op != is_nothrow_assignable && op != is_nothrow_destructible))
       return false;
     exception_type_traits = ExceptionTypeTraits::dependent;
     return true;
