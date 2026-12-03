@@ -1418,7 +1418,8 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   sequences), COMDAT selection, `.eh_frame` filtering and a searchable `.eh_frame_hdr`.
   glibc runs initializers and exit. `unit.linux_hosted` covers C library calls, `atexit`, a copy
   relocation, `new`/`delete`, a guarded static, an exception unwound by libgcc, archives and
-  `-nostdlib++`. Standard library headers on Linux wait on #1905.
+  `-nostdlib++`. `<iostream>` output and `std::cin` input compile, link with libycxx and run
+  (#1905); the rest of the standard library header matrix is mapped in #776.
   [Design](docs/design/linux-hosted-link.md) · [#390](https://github.com/yrashk/ycxx/issues/390)
 - On Linux x86-64, `-shared -nostdlib` produces a leaf `ET_DYN` with a SONAME, SysV dynamic hash,
   and mapped dynamic symbols. The loader uses the program headers, and native and system linkers
