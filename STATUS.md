@@ -2204,6 +2204,14 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   materialized temporary (`Materialize`), extended for a local reference ([class.temporary]/6).
   In the IR a reference is the pointer to its object (`TypeFacts` maps reference types to
   pointers); a reference local or parameter is that pointer, not an object. Itanium `R`/`O`.
+  An rvalue reference rejects an lvalue only of a reference-related type ([dcl.init.ref]/5.4.4).
+  An lvalue of another type converts to a temporary that it binds to (/5.4.1, /5.4.2), in
+  initialization and in implicit conversion sequences alike (#2129).
+- **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
+  `constructor_ics` ranks the converting constructors of an ordinary class without constructor
+  templates. For a class template specialization, or a class with constructor templates, a
+  non-class argument's conversion is a trial copy-initialization (`trial_initialization`). It is
+  viable when that succeeds, as `std::string` from a string literal (#2129).
 - **Overloading** ([over.match]): namespace-scope and member function overloads, and
   constructors; implicit conversion sequences ranked as exact match (with qualification and
   reference-binding tie-breaks), promotion, conversion; ambiguity and deleted functions
