@@ -42,8 +42,9 @@ struct BuiltinLayout {
 };
 
 // What `__builtin_va_list` names (docs/EXTENSIONS.md): `char*` in Apple's arm64 ABI; the System
-// V x86-64 ABI's `__va_list_tag[1]`.
-enum class VaList : u8 { char_pointer, sysv_x86_64 };
+// V x86-64 ABI's `__va_list_tag[1]`; AAPCS64's `__va_list` record (AAPCS64 appendix "Variable
+// argument lists").
+enum class VaList : u8 { char_pointer, sysv_x86_64, aapcs64 };
 
 // The rules for which classes pass indirectly (docs/compatibility.toml).
 enum class CallTriviality : u8 { itanium, apple, gcc };
@@ -100,6 +101,9 @@ struct Target {
   bool always_pic = false;
   // Standard unsigned integers have eight-bit bytes, pure binary values and no padding.
   bool little_endian_unsigned_integers = false;
+  // Whether ycxx generates code for the target. A target without it is analysed (syntax checks,
+  // preprocessing, the driver's queries) but not compiled to objects or linked (#1991).
+  bool code_generation = true;
 
   constexpr BuiltinLayout operator[](Builtin b) const { return layout[std::to_underlying(b)]; }
   constexpr bool has(Builtin b) const { return (*this)[b].size != 0; }
@@ -596,9 +600,46 @@ inline constexpr Target x86_64_linux{
     .little_endian_unsigned_integers = true,
 };
 
+// aarch64-linux-gnu (AAPCS64 with the Linux conventions): `char` is unsigned, `wchar_t` and `wint_t`
+// are `unsigned int`, `long double` is binary128 in 16 bytes, and `va_list` is AAPCS64's record.
+// Checked against GCC's aarch64-linux-gnu predefined macros and layouts. GNU atomics on the widths
+// AArch64 accesses natively, as on arm64 Darwin (#2004). Code generation covers freestanding static
+// executables (`-nostdlib`) and hosted ones, with exceptions (#1991).
+inline constexpr Target aarch64_linux{
+    .triple = "aarch64-unknown-linux-gnu",
+    .architecture = Architecture::aarch64,
+    .operating_system = OperatingSystem::linux_,
+    .object_format = ObjectFormat::elf,
+    .layout = detail::lp64({{Builtin::long_double, {16, 16, FloatFormat::binary128}}}),
+    .pointer_size = 8,
+    .pointer_align = 8,
+    .char_signed = false,
+    .wchar_underlying = Builtin::unsigned_int,
+    .char16_underlying = Builtin::unsigned_short,
+    .char32_underlying = Builtin::unsigned_int,
+    .size_type = Builtin::unsigned_long,
+    .ptrdiff_type = Builtin::long_,
+    .exact_width_int_types = {Builtin::signed_char, Builtin::short_, Builtin::int_, Builtin::long_},
+    .intmax_type = Builtin::long_,
+    .intptr_type = Builtin::long_,
+    .wint_type = Builtin::unsigned_int,
+    .sig_atomic_type = Builtin::int_,
+    .multiarch = "aarch64-linux-gnu",
+    .va_list = VaList::aapcs64,
+    .call_triviality = CallTriviality::itanium,
+    .apple_calls = false,
+    .native_operations = std::to_underlying(NativeOperation::source_location_descriptor) |
+                         std::to_underlying(NativeOperation::gnu_atomic8) |
+                         std::to_underlying(NativeOperation::gnu_atomic16) |
+                         std::to_underlying(NativeOperation::gnu_atomic32) |
+                         std::to_underlying(NativeOperation::gnu_atomic64),
+    .little_endian_unsigned_integers = true,
+};
+
 constexpr const Target* target_for_triple(std::string_view triple) {
   if (triple == aarch64_darwin.triple) return &aarch64_darwin;
   if (triple == x86_64_linux.triple || triple == x86_64_linux.multiarch) return &x86_64_linux;
+  if (triple == aarch64_linux.triple || triple == aarch64_linux.multiarch) return &aarch64_linux;
   return nullptr;
 }
 

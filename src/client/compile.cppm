@@ -250,7 +250,8 @@ struct Options {
   WarningOptions warnings;
   bool nostdlib = false;
   bool nostdlibxx = false;  // `-nostdlib++`: no libycxx runtime in a Darwin or hosted Linux link
-  bool hosted_linux = false;  // an x86-64 Linux executable with the target C runtime (#390)
+  bool hosted_linux = false;  // a Linux executable with the target C runtime (#390, #1991)
+  std::string sysroot;        // `--sysroot`, as written: the target's libraries too
   bool check_policies = false;
   pipeline::OptimizationMode optimization = pipeline::OptimizationMode::none;
   bool shared = false;
@@ -399,8 +400,13 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   if (!o.pp.target)
     return std::unexpected("no default target for this build. Use '--target=x86_64-pc-linux-gnu' or '--target=arm64-apple-darwin'");
   if (o.query != Options::Query::none) return o;
+  if (!o.pp.target->code_generation && (o.stop == Options::Stop::link || o.stop == Options::Stop::object))
+    return std::unexpected(std::format("code generation for '{}' is not implemented yet (#1991); use '-fsyntax-only' or '-E', "
+                                       "or '--target=x86_64-pc-linux-gnu'", o.pp.target->triple));
   const bool linux_link = o.pp.target == &ast::x86_64_linux && o.stop == Options::Stop::link;
   const bool darwin_link = o.pp.target == &ast::aarch64_darwin && o.stop == Options::Stop::link;
+  const bool aarch64_linux_link = o.pp.target == &ast::aarch64_linux && o.stop == Options::Stop::link;
+  o.sysroot = o.pp.sysroot;
   if (o.dynamiclib && !darwin_link) return std::unexpected("'-dynamiclib' requires an arm64 Darwin link");
   o.shared = o.shared || o.dynamiclib;
   if (o.shared && !linux_link && !darwin_link)
@@ -432,28 +438,32 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     if (name->empty() || name->contains('\0') || (!darwin_shared && name->contains('/')))
       return std::unexpected(darwin_shared ? "invalid Mach-O dylib install name" : "invalid ELF shared object SONAME");
   }
-  // Without '-nostdlib', a Linux executable links the target C runtime (#390).
-  o.hosted_linux = linux_link && !o.nostdlib && !o.shared;
-  if (o.hosted_linux && pipeline::linux_runtime().interpreter.empty())
+  // Without '-nostdlib', a Linux executable links the target C runtime (#390, #1991).
+  o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared;
+  if (o.hosted_linux && linux_link && !o.sysroot.empty())
+    return std::unexpected("'--sysroot' is not supported for hosted x86-64 Linux links yet; their C runtime is the one "
+                           "ycxx was built with");
+  if (o.hosted_linux && linux_link && pipeline::linux_runtime().interpreter.empty())
     return std::unexpected("hosted Linux linking needs a ycxx built on x86-64 Linux. Use '-nostdlib' for a freestanding executable");
   if (o.hosted_linux && o.interpreter)
     return std::unexpected("'--dynamic-linker' requires '-nostdlib'; a hosted Linux link uses the target loader");
   if (!o.archives.empty()) {
-    if (!linux_link && !darwin_link) return std::unexpected("archive inputs require an executable link");
+    if (!linux_link && !darwin_link && !aarch64_linux_link)
+      return std::unexpected("archive inputs require an executable link");
     if (!o.hosted_linux && (o.interpreter || !o.libraries.empty()))
       return std::unexpected("archive inputs cannot be combined with explicit Linux dynamic linking");
     if (o.sources.empty() && o.objects.empty())
       return std::unexpected("an archive link requires at least one source or ordinary object");
   }
-  if (!o.libraries.empty() && !linux_link)
-    return std::unexpected("shared object inputs require an x86-64 Linux executable link");
+  if (!o.libraries.empty() && !linux_link && !(aarch64_linux_link && o.hosted_linux))
+    return std::unexpected("shared object inputs require a Linux executable link");
   if (!o.hosted_linux && (o.interpreter || !o.libraries.empty())) {
     if (!o.nostdlib) return std::unexpected("explicit Linux dynamic linking requires '-nostdlib'");
     if (!o.interpreter || !o.interpreter->starts_with('/') || o.interpreter->contains('\0'))
       return std::unexpected("Linux dynamic linking requires an absolute '--dynamic-linker' path");
     if (o.libraries.empty()) return std::unexpected("Linux dynamic linking requires an explicit shared object");
   }
-  if (o.pp.target != &ast::x86_64_linux && !darwin_shared && o.nostdlib)
+  if (o.pp.target != &ast::x86_64_linux && o.pp.target != &ast::aarch64_linux && !darwin_shared && o.nostdlib)
     return std::unexpected("unsupported option '-nostdlib'");
   if (o.pp.call_triviality == ast::CallTriviality::apple && !o.pp.target->apple_calls)
     return std::unexpected("invalid value in '-fclass-call-abi=apple'");
@@ -967,13 +977,20 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   if (key.until == pipeline::Until::link) {
     std::vector<obj::object> objects;
     std::vector<obj::archive::input> archives;
-    const bool linux_target = config.target == &ast::x86_64_linux;
+    const bool linux_target = config.target->object_format == ast::ObjectFormat::elf;
     // Snapshot disk inputs at ingress, outside the file table (§5.2).
     using Kind = pipeline::LinkOperand::Kind;
     std::optional<pipeline::HostedLinuxInputs> hosted;
     if (opts->hosted_linux) {
       hosted.emplace();
-      const auto& runtime = pipeline::linux_runtime();
+      // AArch64's runtime is found at run time, beside this binary and under the sysroot.
+      const std::string sysroot = opts->sysroot.empty() ? std::string() : in_cwd(r, opts->sysroot);
+      std::expected<pipeline::LinuxRuntime, std::string> found =
+          config.target == &ast::aarch64_linux
+              ? pipeline::aarch64_linux_runtime(pp::detail::executable_path().value_or(""), sysroot)
+              : std::expected<pipeline::LinuxRuntime, std::string>(pipeline::linux_runtime());
+      if (!found) bad_input = found.error();
+      const pipeline::LinuxRuntime runtime = found.value_or(pipeline::LinuxRuntime{});
       hosted->options.interpreter = runtime.interpreter;
       if (!opts->nostdlibxx) {
         hosted->options.undefined = runtime.undefined;
@@ -998,11 +1015,16 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
           bad_input = std::format("{}: {}", path, listed ? "linker scripts nest too deeply" : listed.error());
           return false;
         }
-        for (const auto& item : *listed)
-          if (!self(item.path, configured, as_needed || item.as_needed, depth + 1)) return false;
+        // A script under the sysroot names the sysroot's files by their paths on the target.
+        for (const auto& item : *listed) {
+          std::string listed_path = item.path;
+          if (!sysroot.empty() && path.starts_with(sysroot) && !listed_path.starts_with(sysroot))
+            listed_path = (std::filesystem::path(sysroot) / std::filesystem::path(listed_path).relative_path()).native();
+          if (!self(listed_path, configured, as_needed || item.as_needed, depth + 1)) return false;
+        }
         return true;
       };
-      bool ok = true;
+      bool ok = !bad_input;
       for (const auto& path : runtime.startup) ok = ok && add(path, true, false, 0);
       for (const auto [kind, index] : opts->operands) {
         if (!ok) break;
@@ -1084,7 +1106,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     std::optional<pipeline::ArchiveLinkInputs> archive_link;
     if (!archives.empty() && !hosted)
       archive_link.emplace(pipeline::ArchiveLinkInputs{
-          linux_target ? obj::target::x86_64_linux : obj::target::aarch64_macos, std::move(opts->operands),
+          pipeline::object_target(*config.target), std::move(opts->operands),
           std::move(archives), std::move(opts->undefined)});
     if (bad_input) key.until = pipeline::Until::object;
     else key.program = session.program(
@@ -1137,7 +1159,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         }
         output.dependency_file = std::move(*dep);
       }
-      if (u.object->arch == obj::target::x86_64_linux) {
+      if (obj::is_elf(u.object->arch)) {
         auto bytes = obj::elf::write_object(*u.object);
         if (!bytes) {
           render.file_level(bytes.error());

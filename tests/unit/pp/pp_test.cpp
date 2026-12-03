@@ -661,7 +661,7 @@ void pool() {
 
 void has_builtin_expressions() {
   // Target-specific and general answers agree between `#if` and ordinary expressions.
-  for (const ast::Target* target : {&ast::aarch64_darwin, &ast::x86_64_linux}) {
+  for (const ast::Target* target : {&ast::aarch64_darwin, &ast::x86_64_linux, &ast::aarch64_linux}) {
     for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       MemHost host;
       pp::Config cfg;

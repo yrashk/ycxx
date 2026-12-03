@@ -129,18 +129,27 @@ void float_family(std::string& out, std::string_view prefix, FloatFormat f, std:
   const int decimal_dig = static_cast<int>(std::ceil(1 + p * log2));
   const double max_significand = 2.0 - std::ldexp(1.0, 1 - p);
   const int digits = exact ? 0 : decimal_dig;
-  // The x87 limits rounded to 21 significant digits. Host long double can be binary64,
-  // so generate those spellings from the target format without host floating-point conversion.
-  auto limit = [&](double significand, int exponent, std::string_view x87) {
-    if (f == FloatFormat::x87_extended) return std::format("{}{}", x87, suf);
+  // The limits beyond binary64's range, as GCC spells them: rounded to `decimal_dig` significant
+  // digits, x87's to 21 and binary128's to 36. Host long double can be binary64, so they are not
+  // computed with host floating-point conversion.
+  struct Spellings {
+    std::string_view max, min, epsilon, denorm_min;
+  };
+  constexpr Spellings x87{"1.18973149535723176502e+4932", "3.36210314311209350626e-4932", "1.08420217248550443401e-19",
+                          "3.64519953188247460253e-4951"};
+  constexpr Spellings binary128{"1.18973149535723176508575932662800702e+4932", "3.36210314311209350626267781732175260e-4932",
+                                "1.92592994438723585305597794258492732e-34", "6.47517511943802511092443895822764655e-4966"};
+  const Spellings* spelled = f == FloatFormat::x87_extended ? &x87 : f == FloatFormat::binary128 ? &binary128 : nullptr;
+  auto limit = [&](double significand, int exponent, std::string_view Spellings::* name) {
+    if (spelled) return std::format("{}{}", spelled->*name, suf);
     return floating(std::ldexp(significand, exponent), digits, suf);
   };
-  auto max = limit(max_significand, max_exp - 1, "1.18973149535723176502e+4932");
+  auto max = limit(max_significand, max_exp - 1, &Spellings::max);
   auto def = [&](std::string_view name, std::string value) { out += std::format("#define __{}_{}__ {}\n", prefix, name, value); };
   def("DECIMAL_DIG", std::to_string(decimal_dig));
-  def("DENORM_MIN", limit(1.0, min_exp - p, "3.64519953188247460253e-4951"));
+  def("DENORM_MIN", limit(1.0, min_exp - p, &Spellings::denorm_min));
   def("DIG", std::to_string(dig));
-  def("EPSILON", limit(1.0, 1 - p, "1.08420217248550443401e-19"));
+  def("EPSILON", limit(1.0, 1 - p, &Spellings::epsilon));
   def("HAS_DENORM", "1");
   def("HAS_INFINITY", "1");
   def("HAS_QUIET_NAN", "1");
@@ -150,7 +159,7 @@ void float_family(std::string& out, std::string_view prefix, FloatFormat f, std:
   def("MAX", max);
   def("MIN_10_EXP", std::format("({})", static_cast<int>(std::ceil((min_exp - 1) * log2))));
   def("MIN_EXP", std::format("({})", min_exp));
-  def("MIN", limit(1.0, min_exp - 1, "3.36210314311209350626e-4932"));
+  def("MIN", limit(1.0, min_exp - 1, &Spellings::min));
   def("NORM_MAX", max);
 }
 
@@ -331,6 +340,19 @@ std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast
     def("__ATOMIC_RELEASE", 3);
     def("__ATOMIC_ACQ_REL", 4);
     def("__ATOMIC_SEQ_CST", 5);
+    // GCC's and Clang's answers for libycxx's ATOMIC_*_LOCK_FREE: 2 where
+    // `__atomic_always_lock_free` is true for the type's size, 0 otherwise. Not
+    // `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_*` or `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`, which promise
+    // built-ins ycxx does not have (`__sync_*`, `__atomic_test_and_set`; docs/compatibility.toml).
+    auto lock_free = [&](std::string_view name, std::uint64_t size) {
+      def(std::format("__GCC_ATOMIC_{}_LOCK_FREE", name), t.gnu_atomic_width(size) ? 2 : 0);
+    };
+    for (auto [name, b] : {std::pair{"BOOL", Builtin::bool_}, {"CHAR", Builtin::char_}, {"CHAR8_T", Builtin::char8_t_},
+                           {"CHAR16_T", Builtin::char16_t_}, {"CHAR32_T", Builtin::char32_t_},
+                           {"WCHAR_T", Builtin::wchar_t_}, {"SHORT", Builtin::short_}, {"INT", Builtin::int_},
+                           {"LONG", Builtin::long_}, {"LLONG", Builtin::long_long}})
+      lock_free(name, t[b].size);
+    lock_free("POINTER", t.pointer_size);
   }
   // [cpp.predefined]/1 and config.tex at tests/draft/PINS. GCC 16 and Clang 23 use 202400L.
   def("__cplusplus", compatibility == ast::Compatibility::spec ? "202603L" : "202400L");

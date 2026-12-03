@@ -205,7 +205,7 @@ struct FunctionVisibility {
 // The attributes of the unit's symbols, from every declaration in it.
 void apply_symbol_attributes(TranslationUnit& tu, const std::set<EntityId>& hidden_declarations,
                              const std::set<EntityId>& inline_declarations, const std::set<EntityId>& weak_declarations,
-                             const std::map<EntityId, FunctionVisibility>& function_visibility, bool target_is_linux) {
+                             const std::map<EntityId, FunctionVisibility>& function_visibility, bool elf) {
   if (!inline_declarations.empty())
     for (Variable& v : tu.variables) v.inline_definition = inline_declarations.contains(v.entity);
   if (!inline_declarations.empty())
@@ -214,7 +214,7 @@ void apply_symbol_attributes(TranslationUnit& tu, const std::set<EntityId>& hidd
   using Visibility = ast::GnuVisibility;
   for (Entity& e : tu.entities) {
     const bool inline_entity = inline_declarations.contains(e.id);
-    e.weak_reference = target_is_linux && !e.is_function && !inline_entity && weak_declarations.contains(e.id);
+    e.weak_reference = elf && !e.is_function && !inline_entity && weak_declarations.contains(e.id);
     // An inline variable falls outside the ordinary data visibility profile.
     e.hidden = hidden_declarations.contains(e.id) && (e.is_function || !inline_entity);
     if (!e.is_function || inline_entity) continue;
@@ -1480,6 +1480,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   part.peer_classes = peer_virtual_classes(program, world);
   part.peer_attributes = program.unapplied_declaration_attributes();
   const bool target_is_linux = world.target.triple == ast::x86_64_linux.triple;
+  // The Linux targets whose back ends emit Itanium unwind tables with landing pads (#1991).
+  const bool linux_unwind = target_is_linux || world.target.triple == ast::aarch64_linux.triple;
   const bool exceptions_enabled = program.exceptions_enabled();
   std::set<std::uint32_t> seen;
   std::set<EntityId> inline_declarations;
@@ -2098,12 +2100,12 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       }
       // A written ordinary body starts at '{'. Other starts include a function-try-block and a
       // constructor initializer. Synthetic bodies and instantiations never enter this path.
-      if (target_is_linux && entity.kind == sema::EntityKind::constructor) {
+      if (linux_unwind && entity.kind == sema::EntityKind::constructor) {
         if (exceptions_enabled) hosted_union_constructor(program, tu.functions.back());
       } else if (!member && tu.main != d.entity && !it.specialization &&
                  program.region().tokens[it.body_begin].kind == lex::Tk::l_brace) {
         auto& f = tu.functions.back();
-        if (target_is_linux && exceptions_enabled) {
+        if (linux_unwind && exceptions_enabled) {
           f.hosted_catch = hosted_catch(program, d, body);
           f.unwind = f.hosted_catch ? UnwindEligibility::hosted_catch : cleanup_free_definition(program, d, body);
         } else if (cleanup_free_definition(program, d, body) == UnwindEligibility::cleanup_free) {
@@ -2112,7 +2114,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         if (exceptions_enabled && f.unwind == UnwindEligibility::none) {
           f.cleanup_call = hosted_cleanup_call(program, d, body);
           if (f.cleanup_call != ast::NodeId::none) f.unwind = UnwindEligibility::hosted_cleanup;
-          else if (target_is_linux) f.unwind_through_constructor = hosted_union_constructor_caller(program, d, body);
+          else if (linux_unwind) f.unwind_through_constructor = hosted_union_constructor_caller(program, d, body);
         }
       }
       coalesce_inline_function(tu.functions.back(), member);
@@ -2553,7 +2555,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     if (!tu.virtual_base_emission) tu.virtual_base_emission = ast::Loc{f.item, f.body_offset};
     return false;
   });
-  apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility, target_is_linux);
+  apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
+                          world.target.object_format == ast::ObjectFormat::elf);
   part.attributed_members = std::move(attributed_members);
   part.classes_with_unapplied_rtti_abi = std::move(classes_with_unapplied_rtti_abi);
   part.inline_declarations = std::move(inline_declarations);
@@ -2762,7 +2765,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
   // when a call unwinds (#1929). irgen decides whether a function needs landing pads, and whether
   // its unwind information can cover every obligation; a noexcept function's exception
   // terminates in its frame instead ([except.spec]).
-  if (world.target.triple == ast::x86_64_linux.triple)
+  if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple)
     for (FunctionDef& f : tu.functions) {
       f.unwind_cleanups = f.unwind == UnwindEligibility::none && f.constructor_cleanup == EntityId::none &&
                           f.cleanup_call == ast::NodeId::none && !f.hosted_catch &&
@@ -2770,7 +2773,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
     }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
-                          world.target.triple == ast::x86_64_linux.triple);
+                          world.target.object_format == ast::ObjectFormat::elf);
   return tu;
 }
 

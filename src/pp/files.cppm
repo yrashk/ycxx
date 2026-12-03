@@ -182,6 +182,9 @@ struct Config {
   bool nostdincxx = false;
   std::string resource_dir;
   std::string target_include_dir;
+  // `--sysroot=DIR`: the target's C library headers are DIR/usr/include/<multiarch> and
+  // DIR/usr/include (#2005). The driver also links against DIR's libraries.
+  std::string sysroot;
   // An opted-in disk view reserves .ycxx/host/virtual for these exact bytes.
   std::shared_ptr<const HostOverlay> host_overlay;
   ast::CallTriviality calls() const {

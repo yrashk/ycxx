@@ -19,6 +19,9 @@ sources = ["DECISIONS.md", "STATUS.md", "docs/LESSONS.md", "docs/design", "tests
 # The spec/gcc/clang fields describe current ycxx behavior. The *_observed fields record
 # additional oracle observations. Mode status applies to the case described by the entry.
 # For unavailable modes, these fields state the oracle behavior to implement.
+# An optional `example` holds a short program (a multi-line string) that shows the divergence:
+# what it does in each mode is what the spec/gcc/clang fields say. ycxx.org's compatibility page
+# shows it, with the `probe` and the evidence's tests/own files, in the entry's foldout.
 [mode_status_values]
 supported = "ycxx follows the mode's oracle or a documented shared policy for this case."
 partial = "ycxx follows the mode's oracle for part of this case. See limits."
@@ -613,15 +616,28 @@ clang = "Same as spec."
 evidence = ["tests/daemon/warning_options.py", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "constexpr-nans-payload"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[bit.cast], [expr.const], #1397, #1997"
+prior = "__builtin_nansl was not evaluated."
+spec = "A NaN is its encoding. __builtin_nansl(\"\") is the signaling NaN with only the bit below the quiet bit set, and quieting it or converting it keeps that bit, as the target's code does at run time: (double)__builtin_nansl(\"\") is 0x7ffc000000000000 on x87 and binary128 long double."
+gcc = "Same as spec. Matching GCC would need to track how a NaN was made, since GCC gives a bit-cast NaN with the same encoding the payload it keeps."
+clang = "Same as spec."
+gcc_observed = "GCC 14 for aarch64-linux-gnu and GCC 16 for x86-64 Linux take __builtin_nansl(\"\")'s payload as 0 when they fold a quieting operation: (double)__builtin_nansl(\"\") is 0x7ff8000000000000, and __builtin_nansl(\"\") + 1.0L the quiet NaN with payload 0. The same encoding made by __builtin_bit_cast keeps the bit, and the run-time operations keep it too."
+limits = "Observable only through a quieted NaN's bits: the conversion in every mode, arithmetic in -fcompat=gcc, where a NaN operand may propagate."
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "constexpr-float-overflow"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[expr.pre], [expr.const], #336"
 prior = "Allow a finite operation to overflow to an IEEE infinity, as Clang does."
-spec = "Allow the infinity on the supported IEEE floating types."
+spec = "Allow the infinity on the supported IEEE floating types, x87 and binary128 long double included."
 gcc = "Reject an infinity newly produced by arithmetic on finite operands in constant evaluation."
 clang = "Same as spec."
-evidence = ["tests/own/floating/run-infinity.run.cpp", "tests/daemon/compatibility.py"]
+evidence = ["tests/own/floating/run-infinity.run.cpp", "tests/own/floating/binary128-arithmetic.accept.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "constexpr-ctz-zero"
@@ -655,12 +671,14 @@ evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_clzll/oracle-
 id = "constexpr-nan-operand"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "[expr.pre], [expr.const], #336"
+reference = "[expr.pre], [expr.const], #336, #1997"
 prior = "Reject arithmetic producing a NaN in constant evaluation, even with a NaN operand."
 spec = "Reject the NaN result of binary floating arithmetic."
-gcc = "Permit propagation of an existing NaN operand and reject arithmetic that generates one from non-NaN operands."
+gcc = "Permit propagation of an existing NaN operand and reject arithmetic that generates one from non-NaN operands. With x87 and binary128 long double, the result is the first NaN operand, quieted, even when the second is signaling. Quieting keeps the operand's encoding, which differs from GCC for a NaN made by __builtin_nansl (constexpr-nans-payload)."
 clang = "Same as spec."
-evidence = ["tests/own/floating/const-nan.reject.cpp", "tests/own/floating/review-nan-sign.accept.cpp", "tests/daemon/compatibility.py"]
+gcc_observed = "GCC 14 for aarch64-linux-gnu folded (1.0L + __builtin_nanl(\"0x5\")) + a signaling NaN with payload 0x77 to the quiet NaN with payload 5; the same sum computed at run time by libgcc gives payload 0x77."
+clang_observed = "Clang 18.1 for aarch64-unknown-linux-gnu rejected __builtin_nanl(\"\") + 1.0L as producing a NaN."
+evidence = ["tests/own/floating/const-nan.reject.cpp", "tests/own/floating/review-nan-sign.accept.cpp", "tests/own/floating/binary128-const.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "template-argument-alias-identity"
@@ -1945,6 +1963,37 @@ clang = "Same as spec."
 gcc_observed = "GCC 16.2.0 accepts an unsigned int expected pointer for a signed int atomic object's pointer."
 clang_observed = "Clang 23.1.6 rejects the unsigned int expected pointer when the atomic object's pointer is int*."
 probe = 'bool f(int* p, unsigned* expected) { return __atomic_compare_exchange_n(p, expected, 1, false, 0, 0); }'
+evidence = ["docs/compatibility.toml", "docs/EXTENSIONS.md"]
+
+[[divergence]]
+id = "gnu-atomic-sync-predefined-macros"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "unavailable", clang = "unavailable" }
+reference = "[cpp.predefined], DECISIONS §1.5, GNU __sync and __atomic built-ins, #2004, #328"
+prior = "ycxx predefined only the six `__ATOMIC_*` orders."
+spec = "Predefine `__GCC_ATOMIC_*_LOCK_FREE` from the target's native GNU atomic widths (2 for every type on aarch64-linux-gnu, x86_64-linux-gnu and arm64 Darwin). Leave `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N` and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` undefined, because ycxx has no `__sync_*` built-ins and no `__atomic_test_and_set`."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on Linux x86-64 defines `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1`, `_2`, `_4` and `_8` and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` as 1. GCC 14.2.0 for aarch64-linux-gnu also defines `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16`. Both give every `__GCC_ATOMIC_*_LOCK_FREE` as 2, as ycxx does."
+clang_observed = "Clang 18.1 for aarch64-linux-gnu, x86_64-linux-gnu and arm64-apple-darwin defines the same macros as GCC for the target, `_16` included on both AArch64 targets. Not yet rechecked with Clang 23.1."
+limits = "The macros arrive with the `__sync_*` built-ins and `__atomic_test_and_set` (#328)."
+probe = '''#if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4) && __GCC_ATOMIC_TEST_AND_SET_TRUEVAL == 1
+int sync_macros = 1;
+#endif'''
+evidence = ["tests/own/targets/aarch64-linux-atomics.accept.cpp", "tests/own/pp/predefined-target.h", "src/pp/predefined.cppm"]
+
+[[divergence]]
+id = "gnu-atomic-always-lock-free-16-aarch64"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "pending", clang = "pending" }
+reference = "GNU __atomic_always_lock_free, #2004, #328"
+spec = "Diagnose `__atomic_always_lock_free(16, nullptr)` on every target: the query answers only size 3 and the native widths 1, 2, 4 and 8, and ycxx has no 16-byte GNU atomics."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 14.2.0 for aarch64-linux-gnu returns false, although it defines `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16`."
+clang_observed = "Clang 18.1 returns true for aarch64-linux-gnu and arm64-apple-darwin and false for x86_64-linux-gnu. Not yet rechecked with Clang 23.1."
+limits = "Answering size 16 (false in GCC mode, Clang's target answer in Clang mode) is #328's, with the other sizes."
+probe = 'constexpr bool quad_is_lock_free = __atomic_always_lock_free(16, nullptr);'
 evidence = ["docs/compatibility.toml", "docs/EXTENSIONS.md"]
 
 [[divergence]]

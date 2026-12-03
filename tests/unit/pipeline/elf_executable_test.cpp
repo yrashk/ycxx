@@ -105,8 +105,8 @@ void diagnostics(const obj::object& main, const obj::object& start) {
   obj::object macho;
   macho.name = "macho.o";
   const std::array mixed{main, macho}, reversed{macho, main};
-  rejects(mixed, "macho.o: cannot mix arm64 Mach-O and x86-64 Linux objects");
-  rejects(reversed, "main.o: cannot mix arm64 Mach-O and x86-64 Linux objects");
+  rejects(mixed, "macho.o: cannot mix objects of arm64 Mach-O, x86-64 Linux and AArch64 Linux");
+  rejects(reversed, "main.o: cannot mix objects of arm64 Mach-O, x86-64 Linux and AArch64 Linux");
   bad = linux_object("unknown.o");
   bad.arch = static_cast<obj::target>(255);
   rejects(std::span(&bad, 1), "unknown.o: unsupported executable object target");

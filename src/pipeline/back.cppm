@@ -396,6 +396,22 @@ class UnitStore {
   std::map<Fp128, OptUnit> units_;  // node-based: references stay valid as units are added
 };
 
+// The object format and machine code of a target: Mach-O for arm64 Darwin, ELF for Linux.
+constexpr obj::target object_target(const ast::Target& target) {
+  if (target.triple == ast::x86_64_linux.triple) return obj::target::x86_64_linux;
+  if (target.triple == ast::aarch64_linux.triple) return obj::target::aarch64_linux;
+  return obj::target::aarch64_macos;
+}
+// The source target of an object target, whose semantic world holds its records.
+constexpr const ast::Target& source_target(obj::target t) {
+  switch (t) {
+    case obj::target::x86_64_linux: return ast::x86_64_linux;
+    case obj::target::aarch64_linux: return ast::aarch64_linux;
+    case obj::target::aarch64_macos: break;
+  }
+  return ast::aarch64_darwin;
+}
+
 // The interners, constants, default target for given units, and sema worlds for source units.
 // The owner (`Session` or `compile`) keeps them alive as long as its engine. Each worker's `Bind`
 // makes them available to the queries it runs.
@@ -406,9 +422,12 @@ struct Universe {
   sema::World* world = nullptr;
   UnitStore* units = nullptr;
   sema::World* linux_world = nullptr;
+  sema::World* aarch64_linux_world = nullptr;
 
   sema::World* world_for(const ast::Target& t) const {
-    return t.triple == ast::x86_64_linux.triple ? linux_world : world;
+    if (t.triple == ast::x86_64_linux.triple) return linux_world;
+    if (t.triple == ast::aarch64_linux.triple) return aarch64_linux_world;
+    return world;
   }
 };
 Universe& universe();
@@ -499,7 +518,7 @@ struct ConstLayout {
 struct [[=engine::cheap]] LayoutConstant {
   struct Key {
     ConstId value;
-    bool linux_target;
+    obj::target target;
     bool operator==(const Key&) const = default;
   };
   using Value = ConstLayout;
@@ -562,7 +581,7 @@ class QueryLayout {
   bool is_class(EntityId e) const { return shape_of(e) != nullptr; }
   bool contains_mutable_field(QualType type) const;
   ir::ConstValue constant(ConstId c) const {
-    ConstLayout v = cx_->fetch<LayoutConstant>({c, target_->triple == ast::x86_64_linux.triple});
+    ConstLayout v = cx_->fetch<LayoutConstant>({c, object_target(*target_)});
     if (!v.base) return {v.bits, v.high};
     if (v.object && !std::ranges::contains(objects_, *v.object, &ConstantObjectUse::object))
       objects_.push_back({*v.object, *v.base});
@@ -711,6 +730,8 @@ struct FunctionGen {
 struct FunctionIrValue {
   std::optional<ir::Function> body;
   std::optional<BackError> error;
+  bool unwinds = false;     // irgen::FunctionIr::unwinds
+  bool terminates = false;  // irgen::FunctionIr::terminates
 };
 struct FunctionIr {
   using Key = FnKey;
@@ -896,10 +917,6 @@ const ast::Target& unit_target(engine::SyncCtx& cx, TuId tu) {
   return config ? *config->target : *universe().target;
 }
 
-obj::target object_target(const ast::Target& target) {
-  return target.triple == ast::x86_64_linux.triple ? obj::target::x86_64_linux : obj::target::aarch64_macos;
-}
-
 // Source positions are dependencies only of queries that report an error.
 engine::query_task<std::optional<SourceLocations>> error_locations(engine::Ctx& cx, TuId tu) {
   const TuSource& src = cx.fetch<TuSourceIn>(tu);
@@ -943,7 +960,11 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     // std::nullptr_t's object holds a null pointer ([basic.fundamental]/16).
     if (*b == ast::Builtin::nullptr_t) return {pointer, l.size, l.align, false, ast::builtin(in, ast::Builtin::void_)};
     if (ast::is_integral(*b)) return {integer, l.size, l.align, ast::is_signed(target, *b), {}};
-    if (ast::is_floating(*b) && ast::native_values(l.format)) return {floating, l.size, l.align, false, {}};
+    if (ast::is_floating(*b) && ast::native_values(l.format)) {
+      ir::TypeLayout layout{floating, l.size, l.align, false, {}};
+      layout.format = l.format;
+      return layout;
+    }
     return {other, l.size, l.align, false, {}};
   }
   if (in.types.is<ast::TPointer>(c))
@@ -1304,7 +1325,7 @@ ConstLayout LayoutConstant::run(engine::SyncCtx&, Key key) {
       const EntityId entity = in.values.get<ast::VEntity>(a->object).entity;
       // Descriptor records are created in the target's semantic world. The same interned
       // address can be used on both targets before both worlds contain the corresponding record.
-      if (const auto* world = universe().world_for(key.linux_target ? ast::x86_64_linux : ast::aarch64_darwin)) {
+      if (const auto* world = universe().world_for(source_target(key.target))) {
         if (const auto* record = world->entities.find(entity); record && record->constant_object != ConstId::none)
           return {a->offset, 0, entity, record->constant_object};
       }
@@ -1336,6 +1357,7 @@ std::string entity_name(EntityId e) {
   std::string out;
   const sema::World* w = universe().world;
   if (universe().linux_world && (!w || !w->entities.find(e))) w = universe().linux_world;
+  if (universe().aarch64_linux_world && (!w || !w->entities.find(e))) w = universe().aarch64_linux_world;
   const auto name = [&](this const auto& self, EntityId x, int depth) -> void {
     const sema::EntityRec* r = w ? w->entities.find(x) : nullptr;
     if (!r) {
@@ -1563,7 +1585,10 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     input.hosted_catch = true;
     input.catch_int_binding = d.hosted_catch->int_binding;
   }
-  const bool target_is_linux = facts.target().triple == ast::x86_64_linux.triple;
+  // The Linux targets refuse a call whose exception would need a cleanup the landing pads cannot
+  // express (#1929, #1991).
+  const bool target_is_linux = facts.target().triple == ast::x86_64_linux.triple ||
+                               facts.target().triple == ast::aarch64_linux.triple;
   if (input.exceptions_enabled) {
     if (target_is_linux) input.unwind_cleanup_checks = irgen::UnwindCleanupChecks::all_calls;
     else if (facts.target().triple == ast::aarch64_darwin.triple)
@@ -1661,7 +1686,7 @@ std::string Optimized::show(const Machine& m) {
 engine::query_task<FunctionIrValue> FunctionIr::run(engine::Ctx& cx, FnKey k) {
   const Generated& g = co_await cx.fetch<FunctionGen>(k);
   if (!g.ir) co_return FunctionIrValue{std::nullopt, g.error};
-  co_return FunctionIrValue{g.ir->body, std::nullopt};
+  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates};
 }
 
 engine::query_task<ir::FunctionDebug> FunctionDebug::run(engine::Ctx& cx, FnKey k) {
@@ -1766,8 +1791,13 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   config.atomic16 = target.gnu_atomic_width(2);
   config.atomic32 = target.gnu_atomic_width(4);
   config.atomic64 = target.gnu_atomic_width(8);
-  config.darwin_passes_empty_argument =
-      !target_is_linux && source_config && source_config->compatibility == ast::Compatibility::gcc;
+  const bool aapcs64_linux = object_target(target) == obj::target::aarch64_linux;
+  config.passes_empty_argument =
+      aapcs64_linux || (!target_is_linux && source_config && source_config->compatibility == ast::Compatibility::gcc);
+  config.aapcs64_even_registers = aapcs64_linux;
+  config.eight_byte_stack_slots = aapcs64_linux;
+  config.aapcs64_va_list = aapcs64_linux;
+  config.binary128 = aapcs64_linux;
   if (f.body) {
     const auto checked = std::ranges::find_if(f.body->nodes, [](ir::Op op) {
       return op == ir::Op::sadd_overflow || op == ir::Op::smul_overflow;
@@ -1861,6 +1891,21 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     // Extend outgoing narrow results for interoperability. Lowering truncates incoming results
     // to the declared width, as the System V AMD64 psABI §3.2.3 leaves excess bits unspecified.
     config.min_result_bits = 32;
+  } else if (aapcs64_linux && !config.unreachable_body) {
+    // The same certified throws, handlers and cleanups as x86-64 Linux, with AAPCS64's calls (#1991).
+    const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
+    const FunctionDef& def = src.def;
+    const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
+    if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
+      config.throw_runtime = &*tu.throw_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
+    if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, [](const ir::Node& node) {
+          return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume;
+        })) {
+      config.unwind_cleanups = true;
+      config.cleanup_resume = tu.cleanup_resume;
+    }
   } else if (!config.unreachable_body && std::ranges::contains(f.body->nodes, ir::Op::invoke, &ir::Node::op)) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
@@ -2258,7 +2303,8 @@ engine::query_task<Machine> Optimized::run(engine::Ctx& cx, OptKey k) {
     co_return Machine{std::nullopt, {}, std::move(*m), outcome, candidates, 0, 0, fusion_outcome};
   }
   const auto outcome = k.mode == OptimizationMode::none ? RewriteOutcome::none : RewriteOutcome::unsupported_target;
-  auto m = aarch64::compile_function(u.body.f, u.local);
+  const auto& convention = k.target == obj::target::aarch64_linux ? aarch64::aapcs64_linux : aarch64::apple_arm64;
+  auto m = aarch64::compile_function(u.body.f, u.local, convention);
   if (!m) co_return Machine{std::nullopt, m.error(), {}, outcome};
   co_return Machine{std::move(*m), {}, {}, outcome};
 }
@@ -2405,7 +2451,7 @@ void emit_rtti_pointer(obj::object& o, std::uint32_t index, std::uint32_t symbol
 // The name keeps its own vague linkage even when the table and descriptor have a unique
 // owner (Itanium C++ ABI §5.2.4).
 std::uint32_t emit_type_info_name(obj::object& o, std::uint32_t names, const std::string& encoding, obj::binding bind) {
-  const bool elf = o.arch == obj::target::x86_64_linux;
+  const bool elf = obj::is_elf(o.arch);
   const std::string name = (elf ? "_ZTS" : "__ZTS") + encoding;
   const auto symbol = o.add_symbol({.name = name, .bind = bind, .section = names, .offset = o.sections[names].size(),
                                     .weak = true, .object_size = encoding.size() + 1});
@@ -2417,7 +2463,7 @@ std::uint32_t emit_type_info_name(obj::object& o, std::uint32_t names, const std
 
 void emit_keyless_type_info(obj::object& o, std::uint32_t pointers, std::uint32_t names,
                            std::uint32_t symbol, const std::string& encoding) {
-  const bool elf = o.arch == obj::target::x86_64_linux;
+  const bool elf = obj::is_elf(o.arch);
   const auto bind = elf ? obj::binding::global : obj::binding::hidden;
   auto& descriptor = o.symbols[symbol];
   descriptor.bind = bind;
@@ -2444,7 +2490,7 @@ void emit_keyless_type_info(obj::object& o, std::uint32_t pointers, std::uint32_
 void emit_virtual_table(obj::object& o, const VirtualTable& table, std::uint32_t table_symbol,
                         std::span<const std::uint32_t> slots, std::optional<std::uint32_t> emitted_base = std::nullopt) {
   using S = obj::standard_section;
-  const bool elf = o.arch == obj::target::x86_64_linux;
+  const bool elf = obj::is_elf(o.arch);
   const std::string prefix = elf ? "" : "_";
   // ELF gives each object its own section; Mach-O keeps one section of each kind, which the
   // linker splits at symbols (MH_SUBSECTIONS_VIA_SYMBOLS, set for the weak definitions).
@@ -2521,7 +2567,7 @@ void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::
 void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint32_t table_symbol,
                         std::span<const std::uint32_t> slots, std::map<std::string, std::uint32_t>& descriptors) {
   using S = obj::standard_section;
-  const bool elf = o.arch == obj::target::x86_64_linux;
+  const bool elf = obj::is_elf(o.arch);
   const std::string prefix = elf ? "" : "_";
   auto section = [&](S kind) {
     const obj::section standard = obj::section::standard(kind);
@@ -2576,7 +2622,7 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
 void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::uint32_t typeinfo_symbol,
                              std::uint32_t shared_pointers, std::map<std::string, std::uint32_t>& descriptors) {
   using S = obj::standard_section;
-  const bool elf = o.arch == obj::target::x86_64_linux;
+  const bool elf = obj::is_elf(o.arch);
   const std::string prefix = elf ? "" : "_";
   const std::optional<std::uint32_t> typeinfo = typeinfo_symbol;
   auto section = [&](S kind) {
@@ -2845,7 +2891,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   const ast::Target& target = config ? *config->target : *universe().target;
   const bool emit_table_type_info = !config || config->rtti_enabled;
   const auto compatibility = config ? config->compatibility : ast::Compatibility::spec;
-  const bool target_is_linux = object_target(target) == obj::target::x86_64_linux;
+  const obj::target arch = object_target(target);
+  // x86-64 System V code and objects, and the ELF conventions both Linux targets share.
+  const bool target_is_linux = arch == obj::target::x86_64_linux;
+  const bool elf = obj::is_elf(arch);
   TuValue out;
   std::vector<BackError>& errors = out.errors;
   if (tu.front_failed) {
@@ -2871,8 +2920,9 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
                       "native output for the constructors, destructors and virtual functions of a class with virtual bases is not supported yet"});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
-  if (target_is_linux && tu.namespace_destruction) {
-    errors.push_back({tu.namespace_destruction, "namespace-scope destruction is not supported on x86-64 Linux"});
+  if (elf && tu.namespace_destruction) {
+    errors.push_back({tu.namespace_destruction, std::format("namespace-scope destruction is not supported on {}",
+                                                            target_is_linux ? "x86-64 Linux" : "AArch64 Linux")});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
   for (const FunctionDef& f : tu.functions)
@@ -3071,7 +3121,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       d.kind = d.relocs.empty() ? aarch64::DataKind::rodata : aarch64::DataKind::data_const;
     // A weak Mach-O definition stays out of zero-fill: Apple's linkers coalesce weak definitions
     // in content sections, as Clang emits them, but older ones not in __bss (#124).
-    else if (zero && (target_is_linux || !d.weak)) {
+    else if (zero && (elf || !d.weak)) {
       d.kind = aarch64::DataKind::bss;
       d.size = d.bytes.size();
       d.bytes.clear();
@@ -3134,7 +3184,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     }
   }
   for (const RuntimeUse& r : runtime)
-    symbols.push_back({r.entity, std::format("{}{}", target_is_linux ? "" : "_", ir::name_of(r.function)), obj::binding::global});
+    symbols.push_back({r.entity, std::format("{}{}", elf ? "" : "_", ir::name_of(r.function)), obj::binding::global});
   use(layout.objects());
 
   // Emit the constant objects referenced by functions and variables. A descriptor's
@@ -3171,7 +3221,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     // The cstring section is reserved for strings with one-byte code units.
     auto kind = layout.size == 1 ? aarch64::DataKind::cstring : aarch64::DataKind::rodata;
     data.push_back({entity, kind, std::move(bytes), 0, layout.align, {}});
-    symbols.push_back({entity, std::format("{}.str.{}", target_is_linux ? ".L" : "l_", n++), obj::binding::local});
+    symbols.push_back({entity, std::format("{}.str.{}", elf ? ".L" : "l_", n++), obj::binding::local});
   }
 
   // The declarations that own closure types, by entity (docs/design/closures.md).
@@ -3336,7 +3386,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
                                             table ? "virtual table's" : "RTTI object's", encoding.error())});
         continue;
       }
-      symbols.push_back({e.id, std::format("{}{}{}", target_is_linux ? "" : "_", table ? "_ZTV" : "_ZTI", *encoding),
+      symbols.push_back({e.id, std::format("{}{}{}", elf ? "" : "_", table ? "_ZTV" : "_ZTI", *encoding),
                          obj::binding::global});
       if (const auto& owned = tu.owned_virtual_table; table && owned && owned->entity == e.id) {
         std::optional<std::string> base;
@@ -3380,7 +3430,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       auto name = mangled_template_parameter_object(in, e.template_args.front(), names, compatibility, target);
       if (!name) errors.push_back({e.at, std::format("the template parameter object name: {}", name.error())});
       else {
-        symbols.push_back({e.id, target_is_linux ? std::move(*name) : "_" + *name, obj::binding::global});
+        symbols.push_back({e.id, elf ? std::move(*name) : "_" + *name, obj::binding::global});
         template_parameter_objects.insert(e.id);
       }
       continue;
@@ -3394,7 +3444,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     const TemplateSpec spec = spec_of(e);
     const auto encode = [&](std::string_view name) {
       return symbol_name(in, name, e.type, e.is_function, e.lang, names, e.scope, e.special != Special::none,
-                         e.template_type ? &spec : nullptr, !target_is_linux, function_names, object_names, compatibility, target,
+                         e.template_type ? &spec : nullptr, !elf, function_names, object_names, compatibility, target,
                          e.trailing_constraint, e.explicit_object);
     };
     auto name = encode(entry);
@@ -3449,7 +3499,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
                                                   "ordinary ELF symbol named '{}'", directive.name)});
   // A static local and its guard: `_ZZ <encoding> E <name> [_<n>]` and `_ZGV` before it, the
   // function's own <encoding> taken from its symbol (Itanium C++ ABI §5.1.6, §5.1.4.6).
-  const std::string_view object_prefix = target_is_linux ? "" : "_";
+  const std::string_view object_prefix = elf ? "" : "_";
   for (const Entity* e : locals) {
     auto f = mangled.find(ir::raw(e->local_function));
     if (f == mangled.end()) {
@@ -3479,6 +3529,22 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     const auto& def = *definitions[i];
     errors.push_back({ast::Loc{def.item, def.body_offset}, "codegen: " + ms[i].get().error});
     co_return co_await locate_errors(cx, id, std::move(out));
+  }
+  // How an AArch64 Linux frame meets an exception no landing pad takes (#1991,
+  // aarch64::FrameUnwind): it lets it through when the unit has no exceptions, the definition was
+  // certified, or irgen gave it pads for every pending object; a noexcept function terminates it
+  // ([except.spec]); any other frame is left undescribed, as x86-64 Linux leaves it.
+  std::vector<aarch64::FrameUnwind> unwinds(fns.size(), aarch64::FrameUnwind::through);
+  if (arch == obj::target::aarch64_linux && (!config || config->exceptions_enabled)) {
+    const auto irs = co_await cx.par_map<FunctionIr>(fns);
+    for (std::size_t i = 0; i < fns.size(); ++i) {
+      // The entity's record has a destructor's implicit exception specification too.
+      const auto entity = by_id.find(ir::raw(definitions[i]->entity));
+      const bool nonthrowing = irs[i].get().terminates || (entity != by_id.end() && entity->second->nonthrowing);
+      unwinds[i] = definitions[i]->unwind != UnwindEligibility::none || irs[i].get().unwinds
+                       ? aarch64::FrameUnwind::through
+                       : nonthrowing ? aarch64::FrameUnwind::terminates : aarch64::FrameUnwind::undescribed;
+    }
   }
   const auto weak_definition = [&](const FunctionDef& def) {
     if (def.coalesced || def.explicit_weak) return true;
@@ -3510,9 +3576,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       const auto& def = *definitions[i];
       code.push_back({.entity = fns[i].fn, .code = *ms[i].get().code,
                       .cleanup_free_unwind = def.unwind == UnwindEligibility::cleanup_free,
-                      .weak = weak_definition(def)});
+                      .weak = weak_definition(def), .unwind = unwinds[i],
+                      .catch_int = def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value()});
     }
-    auto o = aarch64::assemble(tu.name, code, data, symbols);
+    auto o = aarch64::assemble(tu.name, code, data, symbols, arch);
     if (!o) return o;
     // The base-object entries share their complete-object definitions' code (Itanium C++ ABI
     // §5.1.4.3): a second name at the same place.

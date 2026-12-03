@@ -144,6 +144,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: check the nightly in each sweep, and read the failing step and what was skipped after it
     (`gh run view N --json jobs`) before saying what passed. Mark a green PR with a known P0 as a draft.
   - Learned on #1331, #1356 and #1303.
+- **A merge pass cannot see review state, so state it in the PR body.** Asked to merge "green PRs
+  with complete reviews", a pass over 27 open PRs found four with no review on record (#1912,
+  #1917, #1838, #1732), and several Codex PRs whose "review" comments said gates were still pending.
+  Telling these apart took reading every body, review and comment, then running reviews before
+  merging. One of them, #1838, had a P2 that rejects code `main` accepts. Three PRs were merged
+  meanwhile before their reviews came back.
+  - Do: end each PR body with one line that a merger can check at a glance, updated when it changes:
+    `Review: <reviewer>, <sha>, none at P0–P2` or `Review: <reviewer>, <sha>, P1 open (<link>)` or
+    `Review: none yet`. The sha is the head that was reviewed. A later push other than a merge from
+    `main` makes the line stale. A PR without the line has not been reviewed.
+  - Do, when merging: read that line and the head sha, not the green checks. Merge only PRs whose
+    review covers the current head, after a green run on the exact tree (see the draft batch lesson).
+  - Learned merging #1912 through #1474, 2026-12-01.
 - **Changes made after the review carry the next bug.** On #1303 each narrow review of a post-review
   fix found a P0 or P1. One of a hand-resolved merge found a P0 that, by its reading, was there before
   the merge, so earlier reviews had missed it.
@@ -369,6 +382,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #1.
 
 ## Toolchain
+
+- **An LSDA without a call-site row terminates `pthread_exit` too.** On #1991, frames whose cleanups
+  ycxx does not model (constructors, partly built aggregates) got an LSDA with no rows so that an
+  exception would terminate there. GCC's personality terminates forced unwinding the same way, so
+  a thread that called `pthread_exit` through such a frame aborted with "terminate called without
+  an active exception". GCC itself does this only for noexcept functions, where the standard asks
+  for it.
+  - Do: give a terminating LSDA only to noexcept functions and destructors. Leave the other
+    undescribed frames without an FDE, as x86-64 Linux does. A test that only throws does not catch
+    this, so test `pthread_exit` through any frame kind you change.
+
+- **GNU ld reads `.rela.eh_frame` in offset order.** On #1991, GCC's link of ycxx's AArch64
+  objects printed `error in frames.o(.eh_frame); no .eh_frame_hdr table will be created` for the
+  objects with a `zPLR` CIE, and still linked and ran. The CIE's personality relocation had been
+  added after the first FDE's initial-location relocation, so it came out of order.
+  - Do: add an unwind record's relocations in the order of their fields: the CIE's personality,
+    then each FDE's initial location and LSDA. When a peer links ycxx's objects, check its
+    linker's stderr for `.eh_frame`, since that warning does not fail the link.
 
 - **`until ! pgrep -f 'tools/build …'` never ends.** The loop's own shell has the pattern in its
   command line, so `pgrep` always finds it. Three such waits ran on after the build had finished.
@@ -728,6 +759,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A target picked by a bool sends every new target to the other branch.** The policy body
+  queries chose their semantic world with `linux_target ? x86_64_linux : aarch64_darwin`. On
+  #1991, AArch64 Linux bodies were read in the Darwin world: effect checks aborted on a missing
+  entity and ownership checks gave a wrong finding, so slice 2 refused `-fcheck-policies`.
+  - Do: key a target-dependent query by `obj::target` and map it with `source_target`, or pass
+    the `ast::Target`. When adding a target, grep for `x86_64_linux :` and `? ast::` ternaries.
+
 - **A replay skips what the template's analysis measured; it does not re-scan tokens.** On #340,
   a class template specialization skipped a static data member template's initializer by
   balancing `()[]{}` up to `;` or `,`, so `P<N, 1>::value` ended at the comma (a review P0). The
@@ -859,6 +897,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: a freshly linked program's first launch on macOS also waits on the system's assessment of
     it (about 3 s locally, then about 12 ms). Expect that cost per new executable a test runs.
   - Learned on #1729.
+
+- **Check libycxx's headers for a cross Linux target through a symlinked include path.** ycxx
+  searches `/usr/include` only for its native target, so `--target=aarch64-unknown-linux-gnu` on
+  an x86-64 host finds no C library, and libycxx's `#include_next <math.h>` fails. An `-isystem`
+  of the cross C library comes before libycxx's own directories, where `#include_next` never
+  looks, and an `-isystem` naming a system directory is searched at the system directory's
+  place, so passing libycxx's directory again changes nothing.
+  - Do: link libycxx's `include` and generated `include` directories and ycxx's
+    `resources/linux/include` under new names (`ln -s`), and pass those, then the cross C library
+    (Debian's `/usr/aarch64-linux-gnu/include`), with `-isystem` in that order. Without the
+    resource directory, libycxx's `<stddef.h>` never reaches the one that declares `max_align_t`,
+    and every header stops at `cstddef.hpp` (#2004). Compare the errors with x86-64 Linux's for
+    the same file.
+  - Learned on #1997 and #2004.
 
 - **Map a header chain past its first wall with an overlay, and check both gates.** Every
   header on `<iostream>`'s path stopped at one line of `move.hpp`, which showed nothing behind it.
@@ -1337,3 +1389,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     grep `tests/daemon/compatibility.py` and the other `tests/**/*.py` for it, and run
     `ctest --test-dir build -L compat` before pushing.
   - Learned on #645.
+- **A bug that reproduces only on the phone can be the order of events, not the device.** The
+  playground's terminals showed stray characters after one was closed and another opened (#1990).
+  Desktop runs were clean, so the first guesses were touch input and screen sizes. The trigger was
+  closing a terminal and opening one while the page was expanded, which only phones do: ghostty-web
+  0.4.0 hands memory a closed terminal frees to the next one without clearing it. Checking the
+  terminal's own buffer, rather than the pixels, and then a run with WebAssembly frees disabled,
+  settled it in two steps.
+  - Do: reproduce the user's exact sequence (`tap`, close, new) in Playwright with the device
+    emulated. Compare the text written to the terminal with the terminal's buffer before suspecting
+    input or fonts.
+  - Learned on #1990.

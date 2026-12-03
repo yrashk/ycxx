@@ -195,6 +195,11 @@ export enum class Form : std::uint16_t {
   FNEG [[=f(0x1E214000, Size::ftype, {DV(), UV(rn)})]],
   FABS [[=f(0x1E20C000, Size::ftype, {DV(), UV(rn)})]],
   FMOVrr [[=f(0x1E204000, Size::ftype, {DV(), UV(rn)})]],     // FMOV (register)
+  // A whole 128-bit SIMD&FP register (a binary128 value), and its upper doubleword (C7.2: ORR
+  // (vector, register) as MOV Vd.16B, INS (general), UMOV).
+  MOVq [[=f(0x4EA01C00, Size::fixed, {DV(), UV(rn), UV(rm)})]],  // ORR Vd.16B, Vn.16B, Vm.16B
+  INSd1 [[=f(0x4E181C00, Size::fixed, {UV(rd), U(rn)})]],        // INS Vd.D[1], Xn
+  UMOVd1 [[=f(0x4E183C00, Size::fixed, {D(), UV(rn)})]],         // UMOV Xd, Vn.D[1]
   FCMP [[=f(0x1E202000, Size::ftype, {UV(rn), UV(rm)})]],
   FCSEL [[=f(0x1E200C00, Size::ftype, {DV(), UV(rn), UV(rm), C(cc)})]],
   FCVTsd [[=f(0x1E22C000, Size::fixed, {DV(), UV(rn)})]],     // FCVT Dd, Sn
@@ -308,7 +313,12 @@ export std::expected<std::uint32_t, std::string> encode(const Encodable& in) {
     case Size::fixed: break;
     case Size::sf: if (in.wide) w |= 1u << 31; break;
     case Size::sfn: if (in.wide) w |= 1u << 31 | 1u << 22; break;
-    case Size::mem: w |= std::uint32_t(in.access) << 30; break;
+    // A 16-byte access is a SIMD&FP form's Q register: size 00 with opc's high bit (C7.2).
+    case Size::mem:
+      if (in.access == 4 && (s.bits & 1u << 26)) w |= 1u << 23;
+      else if (in.access > 3) return std::unexpected(std::format("{}: no {}-byte access", info(in.form).name, 1 << in.access));
+      else w |= std::uint32_t(in.access) << 30;
+      break;
     case Size::ftype: if (in.wide) w |= 1u << 22; break;
     case Size::sfft: if (in.wide) w |= 1u << 31 | 1u << 22; break;
   }

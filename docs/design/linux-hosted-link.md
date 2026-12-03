@@ -114,6 +114,25 @@ omitted, and the unwinder searches linearly.
 The ELF gABI, AMD64 psABI §§4.4, 5.2, 11.2, LSB symbol versioning and the LSB `.eh_frame_hdr`
 format are the references.
 
+## AArch64
+
+The same linker links AArch64 Linux executables (#1991). Its inputs must all be of one machine.
+The loader is `/lib/ld-linux-aarch64.so.1`. ycxx's part of the runtime is
+`lib/ycxx/aarch64-unknown-linux-gnu/` beside the binary's directory, and glibc's comes from the host
+or `--sysroot`. The relocations are aaelf64's:
+
+- CALL26 and JUMP26 to a shared function go through a 16-byte PLT stub
+  (`adrp x16; ldr x17; add x16; br x17`).
+- ADR_GOT_PAGE and LD64_GOT_LO12_NC use GOT slots, with GLOB_DAT for an import.
+- Direct references to shared data get a COPY relocation.
+- TLS initial exec uses GOT slots. Local exec is applied directly, and TLS descriptor sequences
+  relax to local exec (`movz`, `movk`, `nop`, `nop`). Thread pointer offsets follow variant I,
+  past the 16-byte thread control block.
+- `.eh_frame` pointers, ycxx's and GCC's, are PREL32 words, and the personality and type cells
+  they reach ABS64 words. `.eh_frame` is filtered and gets `.eh_frame_hdr` as on x86-64.
+
+Segments start on 64 KiB boundaries, so that 4, 16 and 64 KiB page kernels load the image.
+
 ## Verification
 
 `unit.linux_hosted` runs on x86-64 Linux:

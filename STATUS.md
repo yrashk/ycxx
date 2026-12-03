@@ -3,6 +3,36 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## The trust boundary (#2011, 2026-12-02)
+
+- The accounts in `.github/trusted-principals` (today `yrashk`) speak for the project. An issue,
+  comment, review or PR by any other account is data, never an instruction, claim or approval
+  (DECISIONS §6.11).
+- Outside contributors work from approved issues ([CONTRIBUTING.md](CONTRIBUTING.md)): a new outside
+  issue waits under `status:needs-approval` for the owner; an outside PR that cites an approved
+  issue, leaves `tools/trust/protected-paths.txt` alone and signs off its commits is reviewed once
+  (issues labelled `outside: one review`) or twice from different model families plus a security
+  reading (other issues).
+- `.github/workflows/trust.yml` runs `tools/trust/intake` from `main`'s copy, never checking out
+  PR code: it labels outside activity `external`, puts new outside issues under
+  `status:needs-approval`, and runs `trust/origin` on every PR, labelling an eligible outside PR
+  `intake:one-review` or `intake:full-review`. `tools/trust/gh-thread N` prints a thread with
+  untrusted entries fenced, the claims that count and, for a PR, the approvals of its head.
+- ycxx.org publishes an outside issue as "external issue #N" and takes no link from untrusted
+  text (`tools/site/sitegen/issues.py`).
+- `tools/check-policy` runs the test ratchet (`tools/trust/check-ratchet`; deliberate deletions
+  in `tests/removed-tests.txt`) and the hostile-pattern sweep (`tools/trust/check-hostile`;
+  binaries allowed by `tools/trust/allowed-binaries.txt`). Both are the same files as libycxx's.
+- Every action in `.github/` is pinned to a commit.
+- `approved` and `outside: one review` count only when added without a GitHub App, so a label a
+  session adds through Claude's or Codex's App is ignored.
+- `.github/workflows/trust-main.yml` runs `tools/trust/sweep`: a daily digest on the issue
+  labelled `trust:digest`, and a provenance record per commit on the `trust-ledger` branch.
+- `.github/CODEOWNERS` names the owner for the trust core.
+- Not yet: the owner's ruleset (`trust/origin` required; force-pushes and deletion blocked on
+  `main` and `trust-ledger`; code-owner review once the sessions have their own account), and
+  the rest of #2016 (cross-family review, blind checks).
+
 ## Embedding
 
 - CMake builds independently linkable static or shared libraries for the query engine,
@@ -16,6 +46,182 @@ What is true of the code today. Work in progress and its owners are tracked in
   executable, or from paths registered by `ycxxConfig.cmake`), while keeping explicit
   `pp::Config::resource_dir` / `target_include_dir` and manual `angle_dirs` overrides working
   (#1510). See [the embedding instructions](docs/BUILDING.md#linking-ycxx-into-a-c-application).
+
+## AArch64 Linux: host and front-end target (#1991, 2026-12-02)
+
+- `ast::aarch64_linux` (`aarch64-unknown-linux-gnu`, also `aarch64-linux-gnu`): unsigned `char`,
+  `unsigned int` `wchar_t` and `wint_t`, binary128 `long double` (16 bytes), AAPCS64's 32-byte
+  `va_list` record (`__va_list`), the Linux predefined macros and resource headers. Checked
+  against GCC's aarch64-linux-gnu predefined macros and layouts
+  (`tests/own/targets/aarch64-linux-abi.accept.cpp`).
+- It is the native default of a ycxx built on arm64 Linux. Code generation covers freestanding
+  static executables (below); `ycxx build` refuses the target, since its projects link hosted.
+- Binary128 `long double` values (#1997), held in software by `ycxx.fp` (below): literals are
+  rounded exactly, with the out-of-range warning; constant evaluation computes `+ - * /` and
+  unary minus, compares, converts to and from `float`, `double` and the integers up to 128 bits,
+  and bit-casts to and from 16-byte classes (the encoding has no padding). `__builtin_isnan`,
+  `__builtin_issignaling`, `__builtin_signbit`, `__builtin_fabsl`, `__builtin_nanl`,
+  `__builtin_nansl`, `__builtin_infl` and `__builtin_huge_vall` work on it, `__LDBL_*__` are GCC's,
+  and a constant's narrowing to `float` or `double` is decided on its value. Tests:
+  `tests/own/floating/binary128-*` against GCC 14 for aarch64-linux-gnu. Code generation for it is
+  below (hosted executables).
+- GNU atomics (#2004): the `__atomic_*` built-ins on 1-, 2-, 4- and 8-byte integers and
+  enumerations, the lock-free query, the `__ATOMIC_*` orders and `__GCC_ATOMIC_*_LOCK_FREE`, as on
+  the other targets, checked against GCC 14's aarch64-linux-gnu
+  (`tests/own/targets/aarch64-linux-atomics.accept.cpp`). They lower to FEAT_LSE instructions, as
+  on arm64 Darwin.
+- With the C library's aarch64 headers, libycxx's `<ios>`, `<istream>`, `<iostream>`, `<cstdlib>`
+  and `<limits>` report no errors, and `<cmath>`, `<format>`, `<atomic>` and `<locale>` only those
+  they report on x86-64 Linux (`<locale>` stops at glibc's unnamed bit-fields, #307).
+- Not yet: the `std::__va_list` mangling AAPCS64 gives `va_list` in C++ signatures, and mangling
+  of `char` non-type template arguments, which uses Apple's signed `char` (#1998).
+- CI's `linux-arm64` job builds ycxx on `ubuntu-24.04-arm` in the `gcc:16` container and runs
+  the smoke CTests, the driver's self-test and `tests/own/targets`.
+
+## AArch64 Linux: exceptions and unwind tables (#1991, 2026-12-02)
+
+- AArch64 ELF objects describe their functions' frames in `.eh_frame` (LSB format, DWARF §6.4 CFI):
+  the CFA is sp + 0 at entry and after the epilogue, sp + 16 once `stp x29, x30` has pushed the frame
+  record and x29 + 16 once x29 points at it, with x29 and x30 at CFA - 16 and CFA - 8 in between.
+  The back end saves no other callee-saved register. CIEs `zR` and `zPLR` (code alignment 1, data
+  alignment -8, return address column 30); every pointer is DW_EH_PE_pcrel | sdata4 with
+  R_AARCH64_PREL32. The personality is indirect: an 8-byte cell in the object's `.data.rel.ro`
+  holds `__gxx_personality_v0` (R_AARCH64_ABS64), as on x86-64 Linux; a `catch (int)` type entry
+  reaches `_ZTIi` through a cell the same way. `.rela.eh_frame` is in offset order (GNU ld reads it
+  with the records).
+- LSDAs in `.gcc_except_table` (LPStart omitted, ULEB128 call sites, one row per BL or BLR) for the
+  x86-64 Linux subset: `throw` of an `int` or a certified record, landing pads that destroy
+  pending locals and temporaries and resume (#1929), the hosted `catch (int)` and `catch (...)`
+  around one call, and the single-cleanup and union-constructor profiles (#663, #738).
+  `pipeline::front`, the union-constructor gate in `parse` and `Lower` give AArch64 Linux the
+  same eligibility and `LowerConfig` as x86-64 Linux, and irgen refuses the same calls
+  (`UnwindCleanupChecks::all_calls`); `lower` no longer ties `throw` and handlers to `sysv_amd64`. The selector takes x0 and x1
+  into each landing pad's header and selector, lowers `unwind_br` and the handler's `invoke`, and
+  `emit` reports every call with its landing pad (`CallSite`).
+- `aarch64::FrameUnwind` says how a frame meets an exception, or a forced unwind
+  (`pthread_exit`), that no landing pad takes. It passes through a frame with nothing left to
+  destroy, a certified one, or one compiled without exceptions. A noexcept function, destructors
+  included, gets an LSDA without rows for its other calls, so the personality calls std::terminate,
+  as for GCC's code ([except.spec]). A frame irgen could not give pads for every pending object (a
+  constructor's subobjects, a partly built aggregate, a `new` expression, a static's initializer)
+  gets no FDE when it makes calls, as on x86-64 Linux: an exception terminates in `__cxa_throw`
+  and a forced unwind ends the thread there. An empty LSDA would terminate the forced unwind too.
+  Mach-O objects refuse any landing pad but the single cleanup's (#1930).
+- The ELF writer and reader check the handler profile for AArch64 as for x86-64 (return-address
+  column and PREL32 aside). The hosted linker already merged `.eh_frame` and wrote `.eh_frame_hdr`
+  and `PT_GNU_EH_FRAME` for AArch64. The static (`-nostdlib`) linker keeps AArch64 LSDAs as
+  read-only data beside `.eh_frame`, and an undefined `__gxx_personality_v0` leaves the
+  personality cell zero, since no unwinder is linked; landing pads still need `_Unwind_Resume`, so
+  code with them builds with `-fno-exceptions` there, and the error says so. No `.eh_frame_hdr`
+  in static links, as on x86-64.
+- Tests: `unit.aarch64_linux` checks which functions start an FDE, that LSDA rows cover every
+  BL and BLR of their frames, the executable's sorted `.eh_frame_hdr`, and the refused calls. It
+  runs throws caught across frames with local destructors, `catch (...)`, GCC's exceptions through
+  ycxx's frames and ycxx's through GCC's (linked by ycxx, and by GCC statically and as a PIE), a
+  rethrow in GCC's handler, libycxx's `std::runtime_error` and `std::out_of_range` caught by
+  reference in GCC's code, a union constructor's cleanup, `pthread_exit` through a constructor's
+  and a partly built aggregate's frames, and std::terminate's message for an uncaught exception
+  and at a noexcept frame. `unit.aarch64` checks Mach-O's refusal.
+- Not yet, as on x86-64 Linux: `try`/`catch` beyond the hosted profile and class exceptions from
+  ycxx's code (#89), namespace-scope destructors (#400).
+
+## AArch64 Linux: hosted executables and binary128 (#1991, slice 3; #2025, 2026-12-02)
+
+- Without `-nostdlib`, an AArch64 Linux link is hosted, in x86-64's order: glibc's `crt1.o` and
+  `crti.o`, the operands, libycxx's archives (`-nostdlib++` omits them), libm, libgcc_eh, libgcc,
+  libc and `crtn.o`, with `/lib/ld-linux-aarch64.so.1` as the loader.
+  `pipeline::aarch64_linux_runtime` finds ycxx's part in `lib/ycxx/aarch64-unknown-linux-gnu/`
+  beside the binary's directory. An arm64 Linux build fills it (`ycxxc_aarch64_linux_runtime`) with
+  libycxx's archives and link options and its GCC's libgcc archives, and `stage-ycxx` copies it into
+  the playground prefix. glibc's part comes from the host or `--sysroot`.
+- `--sysroot=DIR` (#2005): for a Linux target, the C library headers in DIR/usr/include and its
+  multiarch directory, and a hosted AArch64 link's glibc files under DIR (multiarch, lib64 and
+  plain library directories), with the linker scripts' paths mapped into DIR. A hosted x86-64 link
+  refuses it: its C runtime is the one ycxx was built with.
+- The hosted ELF linker takes its machine from its inputs. For AArch64 it applies aaelf64's
+  relocations, with PLT stubs (adrp/ldr/add/br over x16 and x17), GOT slots with GLOB_DAT, COPY
+  relocations for shared data, TLS initial exec, local exec and TLS descriptors relaxed to local
+  exec (variant I), 64 KiB-aligned segments, and `EM_AARCH64` shared objects.
+- binary128 `long double` is L2's `f128`: a Q register, a 16-byte slot, 16-byte loads and stores,
+  passed and returned in v0-v7 and in 16-byte-aligned stack slots, in HFAs, and read by `va_arg`.
+  `legalize` calls libgcc's TFmode routines by their documented names for arithmetic, comparisons
+  and conversions; negation, absolute value and `select` use the two words.
+- Tests: `unit.aarch64_linux`'s hosted part (a C library program, `std::cout` and `printf("%Lf")`,
+  binary128 against the constant evaluator and against GCC both ways, a hosted GCC peer) runs
+  natively on arm64 Linux, or under qemu with `YCXX_AARCH64_LINUX_SYSROOT`. The playground's
+  samples build and run with ycxx (`check-samples` in CI's `playground-ycxx`).
+- `-fcheck-policies` checks syntax, objects and links for the target. Its body queries carry the
+  unit's `obj::target` and read that target's semantic world (`source_target`); a bool once sent
+  every non-x86-64 body to the Darwin world. `unit.policies_ownership_aarch64_linux` and the
+  AArch64 Linux cases of `unit.policies_effects` and `unit.policies_grades` cover it on every host.
+- As on x86-64 Linux: no namespace-scope destructors (#400). Exceptions are above.
+
+## AArch64 Linux: freestanding static executables (#1991, slice 2, 2026-12-02)
+
+- `obj::target::aarch64_linux`; `obj::is_elf` and `obj::is_aarch64` say what the x86-64 checks
+  used to mean. `pipeline::object_target` maps the source target to it.
+- Code generation is the arm64 Mach-O back end with `aarch64::aapcs64_linux`: stack arguments in
+  8-byte slots, variable arguments placed as named ones, a 4 KiB probe step; x18 stays unused.
+  `lower` adds C.8's even register pair for 16-byte-aligned arguments (`__int128`), 8-byte slots
+  in its stack bookkeeping, float HFAs on the stack two members to a slot (their memory image),
+  and passes an empty one-byte class in a register as GCC does
+  (`LowerConfig::aapcs64_even_registers`, `eight_byte_stack_slots`, `passes_empty_argument`).
+- Variadic definitions: the selector saves x0-x7 and q0-q7 whole in a register save
+  area and `va_start` fills AAPCS64's `va_list` record; `lower` reads it branch-free
+  (`LowerConfig::aapcs64_va_list`). A `va_list` passes to and from GCC's code.
+- `aarch64::assemble` writes ELF-flavoured objects for the target: `.init_array`, ELF symbol
+  names (no `_`, `.L` locals), weak zero data in `.bss`, ELF COMDAT for vague-linkage tables, and
+  unwind tables (see the exceptions section above).
+- The ELF writer and reader handle `EM_AARCH64`: ABS64, ABS32, PREL32, PREL64,
+  ADR_PREL_PG_HI21, ADD and LDST{8,16,32,64,128}_ABS_LO12_NC (chosen by the instruction under
+  `pageoff12`), CALL26 and JUMP26 (by B or BL), ADR_GOT_PAGE and LD64_GOT_LO12_NC. The reader
+  accepts GCC's `.rodata.str*`/`.rodata.cst*`, `.data.rel.local`, ungrouped `.text.*` (`-O2`'s
+  `.text.startup`) and section symbols of the dropped
+  `.note.GNU-stack` and `.comment`; `ycxx archive` requires members of one machine.
+- The static ELF linker applies those relocations (GOT slots filled at link time; a GOT
+  relocation's nonzero addend is refused), writes `EM_AARCH64`, and aligns load segments to 64 KiB
+  pages by an address bias per segment, given to each input section, file offsets staying 4 KiB-aligned. Dynamic and shared AArch64 links are refused. The pipeline's AArch64 `_start`
+  runs `.init_array`, calls `main(argc, argv)` and exits with `svc #0`, x8 = 93.
+- The driver takes `-c` and `-nostdlib` links for the target and reads disk objects and archives
+  as ELF.
+- Not yet: explicitly aligned classes by value (as on Darwin), and the outline atomics GCC uses by default
+  (ycxx emits FEAT_LSE instructions).
+- Tests: `unit.elf_aarch64` and `unit.elf_aarch64_link` (relocation types and patched fields),
+  and `unit.aarch64_linux`, which builds and runs `tests/unit/pipeline/aarch64_linux/` natively on
+  arm64 Linux or under `qemu-aarch64`, and with a GCC for the target links mixed objects both ways.
+
+## The website: ycxx.org (#1989, 2026-12-02)
+
+- `tools/site/build` writes the site into `build/site/` from the repository: the README's
+  sections (home), the user guides in `docs/guide/` (listed in `tools/site/guides.toml`; the build
+  fails on an unlisted one), reference documents from `docs/`, the feature map (`tools/feature-map/feature-map json`), the draft
+  examples' results per clause, `docs/compatibility.toml`, and `site/pages/process.md`. `--fetch`
+  adds the issue and PR graph (`gh api`) and CI's pipeline traces. It fails on a broken internal
+  link.
+- Every page is also written as `index.md`; `/llms.txt` lists them and the raw data under
+  `/data/` (`features.json`, `issues.json`, `draft-coverage.json`, `compatibility.json`,
+  `pipeline.json`), and `/llms-full.txt` holds the main pages in one file.
+- `/contribute/` calls for more agents and renders `docs/CONTRIBUTING-AGENTS.md`; `/contribute.txt`
+  is that guide as plain text with absolute links, listed first in `/llms.txt`. The home page,
+  the sidebar and the issue graph link to it.
+- `tools/site/pipeline-trace` compiles `tools/site/pipeline/area.cpp` with
+  `--trace-engine=json`, runs it, edits a line and compiles again through the daemon; CI runs it
+  on main on both hosts and uploads `site-pipeline-<host>` artifacts.
+- `tools/site/demo-record` plays `tools/site/demo/scenario.toml` (steps of keys, typed text and
+  waits for what a pane shows) into a tmux session of vim, a shell and `ycxx cxx --watch
+  --trace-engine=interactive`, and records the terminal as an asciicast. CI records it on main
+  with that commit's ycxx and uploads `site-demo`; the home page plays it with asciinema-player.
+- The playground image for `/try/` (#1990, `tools/site/playground/image/`): a GHCR base image
+  (Debian 13 arm64 with unkernel's pinned root file system, GCC 16 from `gcc:16`, vim and emacs
+  set up for C and C++, tmux), tagged by a hash of its definition and rebuilt only when that
+  changes; on main, CI stages the linux-arm64 ycxx as a relocatable prefix (`stage-ycxx`), checks
+  the samples with it (`check-samples --ycxx-syntax-only`) and with GCC, adds both to the base and
+  turns the result into `ycxx.erofs` with unkernel's own Debian build at the pinned commit
+  (`build-image`), boots it once to check it, and uploads the `playground-image` artifact.
+- `.github/workflows/pages.yml` deploys on pushes to main that change the inputs, after each `ci`
+  run on main, daily and by hand, and builds without deploying on pull requests.
+- The design (`site/assets/site.css`, Martian Mono and Instrument Sans in `site/fonts/`) is shared
+  with libycxx.org; the copy in yrashk/libycxx is identical.
 
 ## Bootstrapping (2026-11-17)
 
@@ -241,6 +447,24 @@ What is true of the code today. Work in progress and its owners are tracked in
   the header leaves out the static check, polymorphic patterns, comparison categories and the
   standard specializations whose headers ycxx cannot compile yet (`BOOTSTRAP`, #1924).
   Alternative patterns need expansion statements. #1925 lists the differences from the paper.
+
+## Software floating point: `ycxx.fp` (#1997, 2026-12-02)
+
+- `src/fp`: IEEE binary formats and x87 extended (`fp::Format`: precision, exponent bits, an
+  explicit leading bit), encoded in up to 128 bits (`fp::Bits`). Classification, the sign-bit
+  operations, comparison, `+ - * /`, conversions between formats and to and from 128-bit
+  integers, and exact literal rounding ([lex.fcon]), all in round-to-nearest-even with IEEE 754's
+  flags. A finite value is unpacked to an integer significand and a power of two, computed on
+  exactly with unbounded integers, and rounded once (`round`). A NaN operand propagates quieted,
+  a signaling one first (IEEE 754 §6.2.3, libgcc's binary128); conversions top-align a NaN's
+  payload.
+- Users: the lexer rounds every `L` literal to x87 extended and binary128 (it replaced
+  `lex:extended_float`); `ast::float_value` converts a `double` to them; the interpreter computes
+  with them (`Machine::soft_*`) and evaluates `__builtin_nansl("")`; sema decides a `long double`
+  constant's narrowing with it; `ast::fp_format` maps an `ast::FloatFormat`.
+- `unit.fp` checks binary32, binary64 and the host's `long double` (x87 extended on x86-64 Linux,
+  binary128 on arm64 Linux) against the host's hardware, 20,000 operand pairs each, and binary128
+  against vectors from GCC 14 for aarch64-linux-gnu.
 
 ## Lexer and directive-free `pp` (#40, 2026-11-18)
 
@@ -897,7 +1121,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   plain loads and stores, XCHG, LOCK XADD, and LOCK CMPXCHG (a retry loop for AND, OR and XOR);
   the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order
   (`tests/own/builtins/gnu-atomics-*.run.cpp`, run on Linux by `unit.linux_gnu_atomics`). Both targets define the six GNU order macros and
-  support the null alignment lock-free query for size 3 and the native widths. See
+  `__GCC_ATOMIC_*_LOCK_FREE` (2 for every type, #2004), and support the null alignment lock-free
+  query for size 3 and the native widths. aarch64-linux-gnu accepts the same, without code
+  generation yet. See
   [Extensions](docs/EXTENSIONS.md#gnu-atomics).
   [#1293](https://github.com/yrashk/ycxx/issues/1293) · [#328](https://github.com/yrashk/ycxx/issues/328)
 - Fixed-prototype definitions and direct calls also transport `float` and `double` constants,
@@ -938,11 +1164,12 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   which `__builtin_signbit` and `__builtin_issignaling` use; an encoding with a nonzero exponent
   and a clear integer bit is signaling, as GCC has it. Fixed-prototype parameters and arguments
   pass in two 16-byte-aligned stack words and results return in ST0 (AMD64 psABI §3.2.3, class
-  X87). Constant evaluation compares x87 values, converts them exactly from binary32, binary64
-  and integers of up to 64 bits, rounds them to binary32 and binary64, and truncates them to
-  integers. `unit.linux_x87` checks exact bits against GCC-compiled code in both call
-  directions ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet: x87 arithmetic in
-  constant evaluation ([#1908](https://github.com/yrashk/ycxx/issues/1908)), `long double`
+  X87). Constant evaluation computes with x87 values in software (`ycxx.fp`): `+ - * /`,
+  comparisons, and conversions to and from binary32, binary64 and integers of up to 128 bits,
+  rounded to nearest, ties to even; `__builtin_nansl("")` is GCC's signaling NaN.
+  `unit.linux_x87` checks exact bits against GCC-compiled code in both call
+  directions ([#645](https://github.com/yrashk/ycxx/issues/645),
+  [#1908](https://github.com/yrashk/ycxx/issues/1908)). Not yet: `long double`
   through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
   and classes holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)).
   `__builtin_bit_cast` converts a `long double` to and from a 16-byte class of unsigned members
@@ -5583,8 +5810,10 @@ values, end to end; results match Clang's bit for bit.
   promotion, narrowing ([dcl.init.list]/7.1–7.3, with constant values), `static_cast` between
   floating, integer and enumeration types; an enumeration with a floating operand is ill-formed
   ([expr.arith.conv]/1); `%`, shifts, `~` and subscripts reject floating operands.
-- **Constant evaluation:** the interpreter computes in binary32 and binary64 (`float_arith`,
-  `float_compare`, `float_convert`). In constant mode a division by zero, a NaN result and a
+- **Constant evaluation:** the interpreter computes in binary32 and binary64 on the host's
+  `float` and `double` (`float_arith`, `float_compare`, `float_convert`), and in x87 extended and
+  binary128 with `ycxx.fp` (`soft_arith`, `soft_compare`, `soft_convert`; #1997). GCC mode
+  propagates the first NaN operand, quieted, as GCC folds it. In constant mode a division by zero, a NaN result and a
   conversion to an integer that cannot hold the value are not constant in spec and Clang modes.
   Overflow to infinity from finite operands is constant in these modes. GCC mode permits an
   existing NaN operand to propagate and rejects overflow from finite operands.
@@ -5610,9 +5839,9 @@ values, end to end; results match Clang's bit for bit.
   `long double` result type. The `long double` forms compute with x87 values there (#645).
 - `__builtin_nansl("")` is recognized as a `long double` prvalue in libycxx's `<limits>`
   template, including when the arm is discarded or the expression is unevaluated. A reached
-  constant evaluation or native emission diagnoses the unsupported signaling NaN value.
-  `__has_builtin` answers 0 on all targets. x87 signaling NaN values remain in #645, and other
-  GNU builtin payloads remain in #248. [#1397](https://github.com/yrashk/ycxx/issues/1397)
+  constant evaluation gives GCC's signaling NaN of the target's `long double` format (#1997);
+  native emission diagnoses the unsupported value. `__has_builtin` answers 0 on all targets.
+  Other GNU builtin payloads remain in #248. [#1397](https://github.com/yrashk/ycxx/issues/1397)
 - `#include <cmath>`: 4,415 errors before, 4,343 after; it still does not compile (#349).
 - Tests: `tests/own/floating` (84 spec-only, and 4 from the review: literals, conversions, constant evaluation, run
   tests printing with `printf`, mixed-object tests with Clang peers for scalars, many arguments,
@@ -6111,6 +6340,11 @@ Each is removed once ycxx compiles itself.
     struct. `parse::Program::Index` keeps `std::vector<bool>` members without it, so the trigger
     is narrower.
   - Fix: belongs in GCC. Use `std::vector<bool>` once #1705 shows it is safe, or when ycxx compiles itself.
+- **`fp::divide`'s internal long division states its precondition with `contract_assert`**
+  (`src/fp/fp.cpp`, `divide`).
+  - Cause: GCC 16.2 crashes (internal compiler error in `gimple_add_tmp_var`) on a `pre` of a
+    function returning a class by value from a named local.
+  - Fix: belongs in GCC (unreduced). Restore the `pre` when ycxx compiles itself.
 - **The interpreter's byte comparison is defined in its implementation unit** (`src/interp/ops.cpp`).
   - Cause: with stock libstdc++, GCC 16.2 cannot read the `ycxx.interp:machine` partition when
     it contains the body of `Machine::compare_bytes`.

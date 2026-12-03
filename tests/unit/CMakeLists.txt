@@ -14,7 +14,7 @@ add_test(NAME unit.driver_queries
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/driver_queries.py $<TARGET_FILE:ycxxc>)
 
 set(_unit_subdirs
-  hash bench cm ast engine lex ir items irgen interp link obj sema codegen pp pipeline trace
+  hash fp bench cm ast engine lex ir items irgen interp link obj sema codegen pp pipeline trace
   build_action daemon lsp proposals)
 foreach(_dir IN LISTS _unit_subdirs)
   add_subdirectory(${_dir})

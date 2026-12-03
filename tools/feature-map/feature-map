@@ -12,6 +12,9 @@ how often real code uses it, with its status on main.
     tools/feature-map/feature-map svg       the coverage map, a treemap of every feature
                                             -> build/feature-map/feature-map-{light,dark}.svg
     tools/feature-map/feature-map issue     print the tracking issue's body (the same tables)
+    tools/feature-map/feature-map json      print every feature, its rank, usage, coverage and
+                                            probe, and the draft examples per clause, as JSON
+                                            (for ycxx.org: tools/site/build)
     tools/feature-map/feature-map issue --map-base URL
                                             ... with the map, URL/feature-map-{light,dark}.svg, on top
     tools/feature-map/feature-map check     fail if features.toml is inconsistent (clauses, issues)
@@ -897,6 +900,39 @@ def cmd_issue(args):
     print('\n'.join(out).rstrip())
 
 
+def cmd_json(args):
+    """The map's data for tools that show it (ycxx.org, #1989): what render and svg compute."""
+    import json
+    groups, feats, ranks, owned, examples, lines, corpus_line = build(link=False, clause_limit=None, host=args.host)
+    rows = {x['id']: x for x in map_rows(feats, ranks, owned, examples)}
+    cov, lo, hi = weighted_coverage(list(rows.values()))
+    corpus = read_tsv(CORPUS_TSV)
+    out = {
+        'host': args.host,
+        'draft': (REPO / 'tests' / 'draft' / 'PINS').read_text().split('draft = ', 1)[-1].split()[0],
+        'corpus': [{'project': r['project'], 'commit': r['commit'], 'lines': int(r['lines'])} for r in corpus],
+        'corpus_lines': lines,
+        'coverage': {'weighted': cov, 'low': lo, 'high': hi},
+        'groups': [{'id': k, 'name': g['name']} for k, g in groups.items()],
+        'features': [],
+        'clauses': [{'clause': r['clause'], 'level': int(r['level']), 'parent': r['parent'],
+                     'chapter': r['chapter'], 'title': r['title'],
+                     'examples': list(examples.get(r['clause'], (0, 0))),
+                     'features': owned.get(r['clause'], [])} for r in read_tsv(CLAUSES)],
+    }
+    for f in sorted(feats, key=lambda f: ranks[f['id']]['rank']):
+        r, m = ranks[f['id']], rows[f['id']]
+        out['features'].append({
+            'id': f['id'], 'name': f['name'], 'group': f['group'], 'clauses': f['clauses'],
+            'std': f['std'], 'ftm': f.get('ftm', ''), 'core': bool(f.get('core')), 'status': f['status'],
+            'issues': f.get('issues', []), 'note': f.get('note', ''), 'probe': f.get('probe', ''),
+            'rank': r['rank'], 'uses': r['uses'], 'projects': r['projects'], 'usage': r['usage'],
+            'impact': m['impact'], 'coverage': m['cov'], 'measured': m['measured'],
+            'examples': list(m['examples'])})
+    json.dump(out, sys.stdout, indent=None, separators=(',', ':'))
+    print()
+
+
 def cmd_check(args):
     groups, feats = load_features()
     bad = []
@@ -953,7 +989,7 @@ def cmd_check(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('command', nargs='?', default='render',
-                    choices=['fetch', 'count', 'probe', 'render', 'svg', 'issue', 'check'])
+                    choices=['fetch', 'count', 'probe', 'render', 'svg', 'issue', 'json', 'check'])
     ap.add_argument('--corpus', default=str(DEFAULT_CORPUS), help='where the corpus is downloaded')
     ap.add_argument('--ycxx', default=str(REPO / 'build' / 'bin' / 'ycxx'), help='the ycxx to probe')
     ap.add_argument('--only', help='probe only these feature ids (comma-separated)')

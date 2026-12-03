@@ -399,7 +399,9 @@ std::optional<pipeline::ArchiveLinkInputs> archive_link_inputs(
     std::function_ref<LinkArtifact(const LinkInputPlan&)> artifact_at) {
   if (inputs.empty()) return std::nullopt;
   using enum pipeline::LinkOperand::Kind;
-  const auto format = target == &ast::x86_64_linux ? obj::target::x86_64_linux : obj::target::aarch64_macos;
+  const auto format = target == &ast::x86_64_linux    ? obj::target::x86_64_linux
+                      : target == &ast::aarch64_linux ? obj::target::aarch64_linux
+                                                      : obj::target::aarch64_macos;
   pipeline::ArchiveLinkInputs result{.target = format, .operands = {}, .archives = {}};
   for (std::size_t i = 0; i < units; ++i) result.operands.push_back({source, i});
 
@@ -700,7 +702,7 @@ pipeline::TuId register_project_unit(pipeline::Session& session, const std::stri
   pp::Config config;
   config.view = view;
   config.target = target;
-  config.freestanding = target == &ast::x86_64_linux;
+  config.freestanding = target == &ast::x86_64_linux || target == &ast::aarch64_linux;
   config.host_overlay = std::move(host_overlay);
   for (const auto& include : source.includes) config.angle_dirs.push_back(normalized_include_directory(include));
   config.system_from = config.angle_dirs.size();
@@ -1934,6 +1936,9 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   const auto* host_target = pp::native_target;
   if (!host_target) return fail("project building is unavailable on this host");
   const auto* native_target = selected_target ? selected_target : host_target;
+  if (!native_target->code_generation)
+    return fail(std::format("code generation for '{}' is not implemented yet (#1991); select another target with '--target'",
+                            native_target->triple));
   // A witness can now observe different inputs for different target triples. Its
   // logical export is scoped by triple, while action receipts still key actual inputs.
   const auto value_scope = fingerprint(std::tie(workspace_path, native_target->triple));

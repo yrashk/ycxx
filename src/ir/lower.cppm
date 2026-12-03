@@ -65,6 +65,7 @@ export struct TypeLayout {
   bool layout_uncertain = false;     // records whose source layout directives are not applied
   bool contains_explicit_alignment = false;  // a class-head requirement raises this object or a subobject's alignment
   bool unusable_class_alignment = false;  // no native object layout under the selected compatibility mode
+  ast::FloatFormat format = ast::FloatFormat::none;  // floating: the value's format, not its size
 };
 
 export struct SubObject {
@@ -129,12 +130,26 @@ export struct LowerConfig {
   bool atomic16 = false;
   bool atomic32 = false;
   bool atomic64 = false;
-  bool darwin_passes_empty_argument = false;
+  // An empty one-byte class argument takes an integer register as any one-byte class does, as
+  // GCC passes it (on arm64 Darwin, and on AArch64 Linux); Apple's Darwin convention omits it.
+  bool passes_empty_argument = false;
+  // AAPCS64 as Linux has it, without Apple's deviations: a 16-byte-aligned argument starts at an
+  // even-numbered register (C.8), and each stack argument takes an 8-byte slot (C.16).
+  bool aapcs64_even_registers = false;
+  bool eight_byte_stack_slots = false;
+  // `va_arg` reads AAPCS64's `va_list` record (§B.4), which `va_start` fills from the register
+  // save area code generation keeps for a variadic definition.
+  bool aapcs64_va_list = false;
+  // A binary128 floating type (AArch64 Linux's `long double`) is an `f128`, passed in a floating
+  // register as AAPCS64 has it, with its arithmetic left to the runtime (`legalize`).
+  bool binary128 = false;
   // A 128-bit integer passes and returns as two 64-bit integer words, low first: in registers
   // when two are left, else whole in 16-byte-aligned stack (AMD64 psABI §3.2.3; AAPCS64 C.9,
-  // without C.8's even-numbered register, as Apple's convention has it). Unset for a calling
+  // and C.8's even-numbered register where `aapcs64_even_registers` asks for it, not on Apple's
+  // convention). Unset for a calling
   // convention with 128-bit registers, which takes the `i128` itself.
   bool int128_in_words = true;
+  // The Itanium C++ ABI runtime of a hosted Linux target's `throw` and handlers (x86-64, AArch64).
   const ThrowRuntime* throw_runtime = nullptr;
   std::optional<CatchAllRuntime> catch_all{};
   EntityId cleanup_resume = EntityId::none;
@@ -378,10 +393,14 @@ class Lowering {
         if (auto i = l2::int_of_bits(l.size * 8); i && *i != T::i1) return *i;
         return std::unexpected(std::format("T{}: no integer type of {} bytes", raw(t), l.size));
       case TypeKind::floating:
-        if (l.size == 4) return T::f32;
-        if (l.size == 8) return T::f64;
-        if (l.size == 16 && config_.sysv_amd64) return T::f80;  // x87 extended, the only 16-byte one
-        return std::unexpected(std::format("T{}: no floating type of {} bytes", raw(t), l.size));
+        // By format: x86-64's `__float128` is binary128 in 16 bytes too, which its back end does not
+        // lower yet.
+        if (l.format == ast::FloatFormat::binary32) return T::f32;
+        if (l.format == ast::FloatFormat::binary128 && config_.binary128) return T::f128;
+        if (l.format == ast::FloatFormat::binary64) return T::f64;
+        if (l.format == ast::FloatFormat::x87_extended && config_.sysv_amd64) return T::f80;
+        return std::unexpected(std::format("T{}: no code generation for a floating type of {} bytes in this format",
+                                           raw(t), l.size));
       default: return std::unexpected(std::format("T{}: not a scalar type (not in the α subset)", raw(t)));
     }
   }
@@ -568,7 +587,7 @@ class Lowering {
         if (object.unusable_class_alignment) return fail(alignment_error);
         if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
         if (!config_.sysv_amd64 && object.contains_explicit_alignment)
-          return fail("AArch64 Darwin ABI: explicitly aligned classes by value are not supported yet");
+          return fail("AAPCS64: explicitly aligned classes by value are not supported yet");
         if (omits_class_transport(object, result)) {  // the parameter or result still has an object in this frame
           objects.push_back({p, 0, result, {}});
           l2_of.push_back(-1);
@@ -587,8 +606,9 @@ class Lowering {
         if (byval && pieces.words) {
           if (!config_.sysv_amd64) {
             const T piece = pieces.type;
-            pad_registers(used(params, piece, 1, indirect_result_), pieces.words, piece,
-                          [&] { params.push_back(piece); });
+            const auto taken = used(params, piece, 1, indirect_result_);
+            pad_registers(taken, pieces.words, piece, [&] { params.push_back(piece); });
+            pieces = stacked_hfa(pieces, taken);
             if (piece == T::i64)
               align_words(params, 1, indirect_result_, pieces.words, object.align, [] { return T::i64; });
           }
@@ -759,7 +779,7 @@ class Lowering {
         if (object.unusable_class_alignment) return fail(alignment_error);
         if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
         if (!config_.sysv_amd64 && object.contains_explicit_alignment)
-          return fail("AArch64 Darwin ABI: explicitly aligned classes by value are not supported yet");
+          return fail("AAPCS64: explicitly aligned classes by value are not supported yet");
         // L1 already has an object for the argument or result. Omit only its transport.
         if (omits_class_transport(object, class_result, fixed_direct)) continue;
       }
@@ -780,8 +800,9 @@ class Lowering {
           if (!config_.sysv_amd64) {
             const T piece = pieces.type;
             std::span<const ValueId> args(ops.begin() + (ind ? 2 : 1), ops.end());
-            pad_registers(used(args, piece, 0, indirect), pieces.words, piece,
-                          [&] { ops.push_back(constant(piece, 0)); });
+            const auto taken = used(args, piece, 0, indirect);
+            pad_registers(taken, pieces.words, piece, [&] { ops.push_back(constant(piece, 0)); });
+            pieces = stacked_hfa(pieces, taken);
             if (piece == T::i64)
               align_words(ops, ind ? 2 : 1, indirect, pieces.words, layout(c).align,
                           [&] { return constant(T::i64, 0); });
@@ -910,6 +931,8 @@ class Lowering {
           out(n, 0, pair(constant(T::i64, c.bits), constant(T::i64, c.high)));
         else if (*t == T::f80)
           out(n, 0, f80(c.bits, c.high));
+        else if (*t == T::f128)
+          out(n, 0, pair(constant(T::i64, c.bits), constant(T::i64, c.high), T::f128));
         else
           out(n, 0, constant(*t, c.bits));
         return {};
@@ -985,7 +1008,13 @@ class Lowering {
           out(n, 0, pair(emit1(Op2::trunc, T::i64, {v}), emit1(Op2::high, T::i64, {v}), T::f80));
           return {};
         }
-        if (l2::is_float(from) == l2::is_float(*t) || from == T::f80 || *t == T::f80 || l2::bits(from) != l2::bits(*t))
+        // A binary128 value's 16 bytes are a 128-bit integer's.
+        if ((from == T::f128 && *t == T::i128) || (from == T::i128 && *t == T::f128)) {
+          out(n, 0, pair(emit1(Op2::trunc, T::i64, {v}), emit1(Op2::high, T::i64, {v}), *t));
+          return {};
+        }
+        if (l2::is_float(from) == l2::is_float(*t) || from == T::f80 || *t == T::f80 || from == T::f128 ||
+            *t == T::f128 || l2::bits(from) != l2::bits(*t))
           return fail("bit_cast other than between a floating value and an integer of its width");
         out(n, 0, emit1(Op2::bitcast, *t, {v}));
         return {};
@@ -1047,7 +1076,9 @@ class Lowering {
         if (l2::is_float(b_.peek().type(v))) {  // [conv.bool]: zero of either sign is false, a NaN true
           if (*t != T::i1) return fail("a floating value converts to an integer by `f2i`");
           T ft = b_.peek().type(v);
-          const ValueId zero = ft == T::f80 ? f80(0, 0) : constant(ft, 0);
+          const ValueId zero = ft == T::f80 ? f80(0, 0)
+                               : ft == T::f128 ? pair(constant(T::i64, 0), constant(T::i64, 0), T::f128)
+                                               : constant(ft, 0);
           out(n, 0, emit1(Op2::fcmp, T::i1, {v, zero}, {std::to_underlying(Pred::ne)}));
           return {};
         }
@@ -1254,6 +1285,45 @@ class Lowering {
           if (!fetch) return fail(fetch.error());
           if (*fetch == T::i128) return fail("128-bit variable arguments are not supported yet");  // #1172
         }
+        if (config_.aapcs64_va_list && nd.op == Op::va_arg) {
+          // AAPCS64 §B.4: `va_list` is {__stack, __gr_top, __vr_top, __gr_offs, __vr_offs}. A value
+          // of a general register's class is at __gr_top + __gr_offs while that offset is
+          // negative (it counts up by 8 to zero), a floating one at __vr_top + __vr_offs (by 16);
+          // after the registers, at __stack, in an 8-byte slot. Both are read in their low bytes
+          // (little-endian), and the stack pointer only moves for a value read from it. A binary128
+          // value takes a whole floating register's 16 bytes, or a 16-byte-aligned stack slot.
+          auto fetch = type_of(cxx(f_.results_of(n)[1]));
+          if (!fetch) return fail(fetch.error());
+          if (l2::bytes(*fetch) > 8 && *fetch != T::f128)
+            return fail("AAPCS64: variable arguments wider than 8 bytes are not supported yet");
+          const bool floating = l2::is_float(*fetch);
+          const std::uint64_t top_field = floating ? 16 : 8, offset_field = floating ? 28 : 24;
+          ValueId state = in(n, 0), list = in(n, 1);
+          ValueId offset = emit1(Op2::load, T::i32, {state, add_offset(list, offset_field)}, {0});
+          const ValueId original = emit1(Op2::load, T::ptr, {state, list}, {0});
+          ValueId stack = original;
+          if (*fetch == T::f128) {
+            const ValueId address = emit1(Op2::ptr2int, T::i64, {stack});
+            const ValueId aligned = emit1(Op2::and_, T::i64, {emit1(Op2::add, T::i64, {address, constant(T::i64, 15)}),
+                                                             constant(T::i64, -16)});
+            stack = emit1(Op2::int2ptr, T::ptr, {aligned});
+          }
+          ValueId top = emit1(Op2::load, T::ptr, {state, add_offset(list, top_field)}, {0});
+          ValueId in_registers =
+              emit1(Op2::icmp, T::i1, {offset, constant(T::i32, 0)}, {std::to_underlying(Pred::slt)});
+          ValueId saved = emit1(Op2::ptradd, T::ptr, {top, emit1(Op2::sext, T::i64, {offset})});
+          ValueId at = emit1(Op2::select, T::ptr, {in_registers, saved, stack});
+          ValueId value = emit1(Op2::load, *fetch, {state, at}, {0});
+          ValueId next_offset = emit1(Op2::select, T::i32, {in_registers,
+                                      emit1(Op2::add, T::i32, {offset, constant(T::i32, floating ? 16 : 8)}), offset});
+          ValueId next_stack =
+              emit1(Op2::select, T::ptr, {in_registers, original, add_offset(stack, l2::bytes(*fetch) > 8 ? 16 : 8)});
+          state = emit1(Op2::store, T::state, {state, add_offset(list, offset_field), next_offset}, {0});
+          state = emit1(Op2::store, T::state, {state, list, next_stack}, {0});
+          out(n, 0, state);
+          out(n, 1, value);
+          return {};
+        }
         if (!config_.sysv_amd64 && nd.op == Op::va_arg) {
           // Apple arm64: the cursor holds the address of the next argument, each in an 8-byte
           // slot of its own, the value in its low bytes (little-endian).
@@ -1341,7 +1411,7 @@ class Lowering {
           b_.emit(Op2::invoke_cleanup, {}, args, target, 0, paths, origin());
           return {};
         }
-        if (!config_.sysv_amd64 || !config_.catch_all || catch_edges_ || nd.nopnd != 2 || nd.nres != 2 ||
+        if (!config_.catch_all || catch_edges_ || nd.nopnd != 2 || nd.nres != 2 ||
             imms[1] != 0 || b_.peek().type(in(n, 1)) != T::i32)
           return fail("unsupported hosted invoke");
         const auto edges = f_.succs_of(n);
@@ -1424,7 +1494,7 @@ class Lowering {
         return {};
       }
       case Op::throw_: {
-        if (!config_.sysv_amd64 || !config_.throw_runtime || nd.nsucc != 0)
+        if (!config_.throw_runtime || nd.nsucc != 0)
           return fail("`throw` is not in the α subset");
         const auto& abi = *config_.throw_runtime;
         const auto type = QualType(std::uint32_t(imms[0]));
@@ -1498,6 +1568,19 @@ class Lowering {
     }
   }
 
+  // AAPCS64 C.3, C.16: an HFA the floating registers cannot hold is copied to the stack as its
+  // memory image, rounded up to 8 bytes. In 8-byte slots (AAPCS64 as Linux has it) its `float`
+  // members share them two by two, as System V's SSE eightbytes do: a double's bits carry two
+  // floats, and a last lone float takes the low half of its slot. Apple's packed stack arguments
+  // already lay out the members as in memory.
+  ClassPieces stacked_hfa(const ClassPieces& p, std::size_t used) const {
+    if (!config_.eight_byte_stack_slots || p.type != T::f32 || p.words < 2 ||
+        used + p.words <= config_.float_arg_registers)
+      return p;
+    const auto words = std::uint32_t((p.size + 7) / 8);
+    const auto mask = std::uint8_t((1u << words) - 1);
+    return {words, T::f64, p.size, mask, mask};
+  }
   // AAPCS64 C.3, C.11: when `n` registers of `piece`'s class are wanted after `used` and fewer are
   // left, those left are skipped, `add` filling each with a value no one reads.
   template <class Add>
@@ -1520,12 +1603,16 @@ class Lowering {
     }
     return n;
   }
-  // Apple's arm64 convention: `n` integer words of a 16-byte-aligned value go to consecutive
-  // registers, or else on the stack at its alignment, which a `word` no one reads, appended to
-  // `vals`, reaches. The words before, from index `first`, are packed by their natural sizes.
+  // `n` integer words of a 16-byte-aligned value go to consecutive registers, from an even one
+  // on AAPCS64 as Linux has it (C.8), or else on the stack at its alignment, which a `word` no
+  // one reads, appended to `vals`, reaches. The words before, from index `first`, are packed by
+  // their natural sizes (Apple), or take 8-byte slots.
   template <class V, class Word>
   void align_words(std::vector<V>& vals, std::size_t first, std::uint32_t indirect, std::uint32_t n, std::uint32_t align,
                    Word&& word) {
+    if (const auto taken = used(vals, T::i64, first, indirect);
+        config_.aapcs64_even_registers && align > 8 && taken % 2 != 0 && taken < config_.int_arg_registers)
+      vals.push_back(word());
     pad_registers(used(vals, T::i64, first, indirect), n, T::i64, [&] { vals.push_back(word()); });
     if (align <= 8) return;
     std::uint32_t ints = 0, floats = 0, stack = 0;
@@ -1535,7 +1622,7 @@ class Lowering {
       else t = b_.peek().type(vals[i]);
       if (t == T::state || i - first + 1 == indirect) continue;
       if (l2::is_float(t) ? floats++ < config_.float_arg_registers : ints++ < config_.int_arg_registers) continue;
-      const std::uint32_t size = l2::bytes(t);
+      const std::uint32_t size = config_.eight_byte_stack_slots ? 8 : l2::bytes(t);
       stack = (stack + size - 1) / size * size + size;
     }
     if (ints >= config_.int_arg_registers && (stack + 7) / 8 * 8 % align != 0) vals.push_back(word());
@@ -1569,9 +1656,9 @@ class Lowering {
         return {registers, T::i64, l.size, chunks, sse};
       return {words, T::i64, l.size, std::uint8_t((1u << words) - 1)};
     }
-    if (config_.darwin_passes_empty_argument && l.empty && l.size == 1)
+    if (config_.passes_empty_argument && l.empty && l.size == 1)
       return {1, T::i8, 1};
-    if (l.hfa) return {l.hfa, l.hfa_bytes == 4 ? T::f32 : T::f64, l.size};
+    if (l.hfa) return {l.hfa, l.hfa_bytes == 4 ? T::f32 : l.hfa_bytes == 16 && config_.binary128 ? T::f128 : T::f64, l.size};
     if (l.size > config_.composite_in_registers) return {};
     return {words, T::i64, l.size};
   }
@@ -1588,7 +1675,7 @@ class Lowering {
   bool omits_class_transport(const TypeLayout& l, bool result, bool fixed_direct = true) const {
     if (config_.sysv_amd64) return fixed_direct && l.sysv_empty_record;
     return l.kind == TypeKind::record && l.trivial_calls && l.empty &&
-           (result || !config_.darwin_passes_empty_argument || l.size != 1);
+           (result || !config_.passes_empty_argument || l.size != 1);
   }
   // An ABI-local class object. AAPCS64 rounds it up to permit full-word accesses.
   ValueId frame_object(const TypeLayout& l) {

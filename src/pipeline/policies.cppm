@@ -26,7 +26,7 @@ struct OwnershipBody {
   ast::NodeId tree;
   ast::SeqId<ast::LocalRec> locals;
   QualType this_type{};  // a pointer type for nonstatic members
-  bool linux_target;
+  obj::target target;    // whose semantic world holds the body's records
   bool defer_observers;
   bool operator==(const OwnershipBody&) const = default;
 };
@@ -1574,8 +1574,7 @@ struct BuildOwnershipFlow {
   static engine::query_task<Value> run(engine::Ctx& cx, Key body) {
     const auto& policy = co_await cx.fetch<OwnershipPolicyFor>(body.sources);
     const auto& records = co_await cx.fetch<OwnershipRecordsFor>({body.sources, body.tu});
-    const auto& target = body.linux_target ? ast::x86_64_linux : ast::aarch64_darwin;
-    co_return OwnershipFlowBuilder(*universe().world_for(target), policy, records, body).build();
+    co_return OwnershipFlowBuilder(*universe().world_for(source_target(body.target)), policy, records, body).build();
   }
 };
 
@@ -1591,7 +1590,7 @@ struct CheckOwnershipBody {
 struct EffectBody {
   ast::NodeId tree;
   ast::SeqId<ast::LocalRec> locals;
-  bool linux_target;
+  obj::target target;  // whose semantic world holds the body's records
   bool operator==(const EffectBody&) const = default;
 };
 
@@ -1765,7 +1764,7 @@ struct EffectCallsFor {
   using Key = EffectBody;
   using Value = EffectCalls;
   static engine::query_task<Value> run(engine::Ctx&, Key body) {
-    const auto& world = *universe().world_for(body.linux_target ? ast::x86_64_linux : ast::aarch64_darwin);
+    const auto& world = *universe().world_for(source_target(body.target));
     const auto locals = world.ins.seqs.elements(body.locals);
     Value result;
     std::set<EntityId> seen;
@@ -2084,7 +2083,7 @@ struct VerifyEffectHandler {
   struct Key {
     TuId tu;
     EntityId operation;
-    bool linux_target;
+    obj::target target;
     bool operator==(const Key&) const = default;
   };
   using Value = bool;
@@ -2097,7 +2096,7 @@ struct VerifyEffectHandler {
         definition->body.tree == ast::NodeId::none || definition->decl.contracts != ast::NodeId::none ||
         (entity != unit.entities.end() && !entity->asm_label.empty()))
       co_return false;
-    const auto& world = *universe().world_for(key.linux_target ? ast::x86_64_linux : ast::aarch64_darwin);
+    const auto& world = *universe().world_for(source_target(key.target));
     const auto owner = world.types.rec(*definition->this_type).inner;
     const auto* handler = scoped_effect_handler(world, owner);
     if (!handler || handler->args.size() != 2 || handler->args[1].kind != ast::TemplateArgKind::type)
@@ -2129,11 +2128,11 @@ struct CheckEffectBody {
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
     const auto& calls = co_await cx.fetch<EffectCallsFor>(key.body);
     if (calls.unsupported) co_return Value{calls.unsupported, {}};
-    const auto& world = *universe().world_for(key.body.linux_target ? ast::x86_64_linux : ast::aarch64_darwin);
+    const auto& world = *universe().world_for(source_target(key.body.target));
     const auto& caller = co_await cx.fetch<EffectBoundFor>({key.sources, key.tu, key.function});
     if (!caller || caller->trusted) co_return Value{};
     for (const auto& [operation, offset] : calls.handler_operations)
-      if (!(co_await cx.fetch<VerifyEffectHandler>({key.tu, operation, key.body.linux_target})))
+      if (!(co_await cx.fetch<VerifyEffectHandler>({key.tu, operation, key.body.target})))
         co_return Value{EffectFinding{offset, "scoped handler wrapper must bind and forward to its function without other operations"}, {}};
     Value out;
     std::map<EntityId, const EffectBound*> bounds;
@@ -2202,7 +2201,7 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   const pp::FileId file{tu.n};
   const pp::Source& source = cx.fetch<pp::SourceOf>(file);
   const auto& world = *universe().world_for(*source.config.target);
-  const bool linux_target = source.config.target->triple == ast::x86_64_linux.triple;
+  const obj::target body_target = object_target(*source.config.target);
   std::vector<const FunctionDef*> definitions;
   std::vector<OwnershipBody> bodies;
   std::vector<const FunctionDef*> effect_definitions;
@@ -2213,12 +2212,12 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       if (!registry.ownership.resources.empty()) {
         definitions.push_back(&def);
         bodies.push_back({key.sources, tu, def.entity, def.decl.type, def.body.tree, def.body.locals,
-                          def.this_type.value_or(QualType{}), linux_target, key.defer_observers});
+                          def.this_type.value_or(QualType{}), body_target, key.defer_observers});
       }
       const auto effect = registry.effects.find(policy_operation(world, def.entity, tu.n));
       if (effect != registry.effects.end() && !effect->second.trusted) {
         effect_definitions.push_back(&def);
-        effect_bodies.push_back({key.sources, tu, def.entity, {def.body.tree, def.body.locals, linux_target}});
+        effect_bodies.push_back({key.sources, tu, def.entity, {def.body.tree, def.body.locals, body_target}});
       }
     }
   const auto findings = co_await cx.par_map<CheckOwnershipBody>(bodies);

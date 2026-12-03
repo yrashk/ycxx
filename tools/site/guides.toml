@@ -1,0 +1,95 @@
+# ycxx.org's guides (tools/site/build, #1989). Each [[guide]] is a user guide in docs/guide/
+# (DECISIONS §6.8), rendered as it is; its title is the file's "# " heading. A guide may instead
+# be made of README sections (readme_sections). `documents` links reference pages.
+# Every docs/guide/*.md file must be listed here; the build fails on one that is not.
+
+[[guide]]
+slug = 'get-started'
+path = 'docs/guide/get-started.md'
+summary = 'Compile and run programs on macOS arm64 and x86-64 Linux, and the driver options.'
+documents = ['docs/BUILDING.md']
+
+[[guide]]
+slug = 'projects'
+path = 'docs/guide/projects.md'
+summary = '`ycxx build` and `build.ycxx` workspaces: targets, generators, host tools, modules.'
+
+[[guide]]
+slug = 'language'
+path = 'docs/guide/language.md'
+summary = 'Types, declarations, expressions, constant evaluation and preprocessing.'
+
+[[guide]]
+slug = 'classes'
+path = 'docs/guide/classes.md'
+summary = 'Classes, special members, inheritance, virtual functions, enumerations.'
+
+[[guide]]
+slug = 'templates'
+path = 'docs/guide/templates.md'
+summary = 'Templates, deduction, template arguments and the type-trait built-ins.'
+
+[[guide]]
+slug = 'linking'
+path = 'docs/guide/linking.md'
+summary = 'Objects, static and dynamic links, calling conventions, and mixing ycxx objects with GCC and Clang ones.'
+
+[[guide]]
+slug = 'resident'
+path = 'docs/guide/resident.md'
+summary = 'The daemon, watch mode, shared source preparation and the engine trace.'
+documents = ['docs/TRACE.md', 'docs/engine-storage.md']
+
+[[guide]]
+slug = 'modes'
+path = 'docs/guide/modes.md'
+summary = '`-fcompat=spec|gcc|clang`, and C++29 pattern matching with `-fproposal=p2688r6`.'
+documents = ['docs/EXTENSIONS.md']
+
+[[guide]]
+slug = 'editors'
+path = 'docs/guide/editors.md'
+summary = 'The language server, and checking YCXX Policies.'
+
+[[guide]]
+slug = 'embedding'
+path = 'docs/guide/embedding.md'
+summary = 'The query engine and the compiler as libraries in your own program.'
+documents = ['docs/EMBEDDING.md']
+
+[[guide]]
+slug = 'roadmap'
+title = 'Not yet, and in progress'
+summary = 'What ycxx does not do yet, and the slices being worked on.'
+readme_sections = ['Not yet', 'In progress']
+
+# Whole documents rendered as reference pages; a link to one of them points here.
+[[document]]
+slug = 'building'
+path = 'docs/BUILDING.md'
+title = 'Building ycxx'
+summary = 'Toolchain, CMake configurations, and the test driver.'
+
+[[document]]
+slug = 'trace-format'
+path = 'docs/TRACE.md'
+title = 'The engine trace'
+summary = 'The JSON Lines format of `--trace-engine=json`, and the interactive browser.'
+
+[[document]]
+slug = 'engine-storage'
+path = 'docs/engine-storage.md'
+title = 'Engine storage'
+summary = 'Shared source snapshots and file-backed query arenas.'
+
+[[document]]
+slug = 'extensions'
+path = 'docs/EXTENSIONS.md'
+title = 'Extensions'
+summary = 'The extensions available in every mode, which system and libycxx headers rely on.'
+
+[[document]]
+slug = 'embedding-reference'
+path = 'docs/EMBEDDING.md'
+title = 'Embedder guide'
+summary = 'The component libraries and their APIs.'
