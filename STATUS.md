@@ -1337,6 +1337,11 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   ([#640](https://github.com/yrashk/ycxx/issues/640)).
   Indirect calls preserve the last by-value argument with or without a class result destination
   ([#693](https://github.com/yrashk/ycxx/issues/693)).
+  A function definition's body requires its class parameter and return types complete
+  ([dcl.fct.def.general]/2), so a by-value specialization nothing else uses, such as
+  `std::initializer_list<double>` in an uncalled member, is instantiated there and classified;
+  an incomplete non-template class there is an error
+  ([#2165](https://github.com/yrashk/ycxx/issues/2165)).
   A class result in memory, of more than two eightbytes or not trivial for calls, goes
   through a hidden pointer that takes RDI ahead of `this` and comes back in RAX. A class
   argument not trivial for calls passes by the address of the caller's object. A naturally laid

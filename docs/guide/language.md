@@ -101,6 +101,9 @@ evaluation with a `constexpr operator->`.
   3 and 4, not three 4s. A by-value `std::initializer_list<E>` of any element type takes a braced
   list too. [#329](https://github.com/yrashk/ycxx/issues/329)
 - A pointer or reference target type can select a free or static member overload.
+- A function can take `std::initializer_list<E>` or another class template specialization by
+  value even when nothing else uses that specialization, including an uncalled member or
+  constructor. [#2165](https://github.com/yrashk/ycxx/issues/2165)
 
 ### Language linkage
 
