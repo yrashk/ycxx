@@ -7022,8 +7022,9 @@ public:
     return node(ast::DeleteArray{info, f, at(pointer, begin)}, begin, end, info);
   }
 
+  // The scalar types `new` and `delete` support: integral, floating-point and pointer (#293).
   bool scalar_allocation_type(QualType t) {
-    return types().is_integral(t) || types().is_pointer(t);
+    return types().is_integral(t) || types().is_floating(t) || types().is_pointer(t);
   }
 
   bool checking_class_alignment = false;
@@ -8107,6 +8108,12 @@ public:
   // [dcl.init.list]: the compiler forms an array of const elements and initializes the
   // list from that array. libycxx supplies a private pointer/size constructor for this.
   std::optional<Ex> initializer_list_argument(QualType t, const Braced& list);
+
+  // [over.match.list]/1.1: list-initialization of class `t` first considers its
+  // initializer-list constructors alone, with the whole list as one std::initializer_list<E>
+  // argument. None when none is viable, or `{}` meets a default constructor ([dcl.init.list]/3.5):
+  // then the elements are the arguments (/1.2).
+  std::optional<Ex> initializer_list_construction(QualType t, const Braced& list, Construction form);
 
   // A class reference can bind directly to a single reference-related expression.
   const Ex* class_reference_list_operand(QualType type, const Braced& list) {

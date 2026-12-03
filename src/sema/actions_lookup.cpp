@@ -2862,9 +2862,14 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
   if (types().is_class(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated &&
       initializes(t, b.clauses[0].expr) && (is_aggregate(t) || !b.clauses[0].expr.glvalue()))
     return convert(b.clauses[0].expr, t, b.clauses[0].begin);
-  // [dcl.init.list]/3.7: a class with constructors: `{}` value-initializes it, else the clauses
-  // are a constructor's arguments, without narrowing.
+  // [dcl.init.list]/3.6: a std::initializer_list<E> views a backing array of the elements.
+  if (initializer_list_element(t))
+    if (auto backed = initializer_list_argument(t, b)) return *backed;
+  // [dcl.init.list]/3.5, /3.7: a class with constructors: `{}` value-initializes it, else an
+  // initializer-list constructor takes the list ([over.match.list]/1.1), else the clauses are a
+  // constructor's arguments, without narrowing.
   if (has_user_ctors(t)) {
+    if (auto by_list = initializer_list_construction(t, b, form)) return *by_list;
     if (b.clauses.empty() && form == Construction::direct_list) return value_init(t, b.begin, b.end);
     return construct_from_list(t, b, form);
   }

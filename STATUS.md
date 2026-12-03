@@ -3055,9 +3055,27 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   initializes a temporary `const int[N]` in clause order and checks narrowing. The libycxx list
   views that array until the end of the full-expression containing the call ([dcl.init.list],
   [class.temporary]). The empty argument uses the list's default constructor.
-- Braced by-value calls, named nonempty lists, other element types and braced ranges remain in
-  #329. General list-conversion ranking remains in #231.
-- Tests: `unit.linux_compile` with the pinned libycxx header.
+- The backing array may have any element type, including classes from nested lists. A braced
+  list also initializes a by-value `std::initializer_list<E>`, for example a parameter or a
+  variable ([dcl.init.list]/3.6).
+- List-initialization of a class first considers only its initializer-list constructors, with
+  the whole list as one argument ([over.match.list]/1.1). Only when none is viable do the elements
+  become arguments of all constructors (/1.2). This applies in direct and copy-list form, `return
+  {...}`, arguments, mem-initializers and `new`. `std::vector<int>{3, 4}` holds 3 and 4.
+  - `{}` with a default constructor value-initializes ([dcl.init.list]/3.5). Without a default
+    constructor it is an empty list.
+  - A narrowing element is an error, with no fallback to the next phase ([dcl.init.list]/3.7).
+  - Two constructors taking different `std::initializer_list<E>` types are ranked by their
+    elements' worst conversion ([over.ics.list]/5).
+- Not yet:
+  - A constructor template whose first parameter deduces from the list,
+    `template <class U> X(std::initializer_list<U>)` (#329).
+  - Ranking a braced argument against a parameter of a class with initializer-list constructors
+    in an overload set (#231).
+  - A braced default member initializer of a class with user constructors (#118).
+  - Named nonempty lists and braced ranges (#329).
+- Tests: `unit.linux_compile` with the pinned libycxx header,
+  `tests/own/initializer-list-constructors/` and `tests/own/headers/vector-initializer-list.run.cpp`.
 
 ## Templates, ζ step 1: function templates (#88, 2026-11-18)
 
@@ -6563,8 +6581,8 @@ for calls and for selection against a static function-pointer target.
 
 ## Ordinary scalar allocation and deallocation (#293)
 
-- [expr.new] and [expr.delete] support complete, default-aligned integral and ordinary pointer
-  objects. The result of `new` is a prvalue pointer to the allocated type, with its cv-qualifiers.
+- [expr.new] and [expr.delete] support complete, default-aligned integral, floating-point and
+  ordinary pointer objects (floating-point since #329). The result of `new` is a prvalue pointer to the allocated type, with its cv-qualifiers.
   Omitted initialization leaves the bytes alone, empty parentheses or braces give zero or null,
   and explicit initializers use the scalar conversion and list-narrowing rules.
 - The unaligned global declarations of `operator new` and both `operator delete` overloads use the
@@ -6598,8 +6616,8 @@ for calls and for selection against a static function-pointer target.
   The two deallocation functions take `void*, void*` and return `void`. These signatures require
   both arguments and a nonthrowing exception specification. Written `constexpr` definitions can
   be called explicitly in constant expressions.
-- Runtime scalar placement `new` supports integral and ordinary pointer objects with one placement
-  argument. Overload resolution must select a visible written global `operator new(size_t, void*)`
+- Runtime scalar placement `new` supports integral, floating-point and ordinary pointer objects
+  with one placement argument. Overload resolution must select a visible written global `operator new(size_t, void*)`
   with a nonthrowing exception specification. The call precedes scalar initialization in the returned
   storage. Native lowering requires a supported nonthrowing initializer. Constant evaluation of
   storage reuse, placement arrays and classes, and more general lifetime and cleanup rules remain in
@@ -6607,10 +6625,10 @@ for calls and for selection against a static function-pointer target.
 - Native lowering supports initializers proven nonthrowing from the analyzed expression tree.
   Initializers that need an exception cleanup edge and constant evaluation of allocation remain
   in #293. Namespace-scope allocation uses the existing dynamic initialization path. The issue
-  also tracks class arrays, enumeration, floating-point, placement and over-aligned allocation,
+  also tracks class arrays, enumeration, placement and over-aligned allocation,
   and other allocation-function declarations.
-- Spec-only tests in `tests/own/scalar-allocation/` cover types, initialization, a typed null, and
-  invalid operands. A separate provider checks the address and size passed to deallocation.
+- Spec-only tests in `tests/own/scalar-allocation/` cover types, initialization, floating-point
+  objects and arrays, a typed null, and invalid operands. A separate provider checks the address and size passed to deallocation.
 - Single objects of complete, default-aligned class type can be allocated and deleted on both
   targets, including in templates with a dependent type or initializer. `new` passes
   `sizeof(T)` to `operator new(size_t)` and initializes the object as a declaration would:
