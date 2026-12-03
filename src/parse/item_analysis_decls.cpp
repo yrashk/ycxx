@@ -1913,7 +1913,9 @@ auto ItemAnalysis::class_definition() -> void {
   // The class-name is declared at the end of its class-head-name ([basic.scope.pdecl]/7), so its
   // base-clause can name it as an incomplete class (`struct X : B<X>`). `read_bases` reads the
   // clause once the name is in this item's scope, and before the class is declared to the program,
-  // whose completeness queries would otherwise define it with its bases unread.
+  // whose completeness queries would otherwise define it with its bases unread. Its class-key is
+  // recorded first: `__is_class(X)` and `__is_union(X)` apply to the incomplete class
+  // ([meta.unary.cat]), as in a constraint `requires is_class_v<D>` on that base.
   std::optional<u32> base_clause_at;
   if (ps_.is(Tk::colon)) {
     if (key == Tk::kw_union) {
@@ -1949,7 +1951,7 @@ auto ItemAnalysis::class_definition() -> void {
     sem.is_final = is_final;
     sem.annotations = b_.seq(std::span<const ast::AnnotationSema>(annotations));
     s_.own.push_back({name, sem});
-    if (!read_bases() || !class_declared(sem, key, name_at)) return bad();
+    if (!record_class_key(sem.entity, key, name_at) || !read_bases() || !class_declared(sem, key, name_at)) return bad();
     if (!bases.empty()) p_->set_bases(lc->entity, std::move(bases));
     if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
     return;
@@ -1984,7 +1986,7 @@ auto ItemAnalysis::class_definition() -> void {
   sem.is_final = is_final;
   if (!template_) sem.annotations = b_.seq(std::span<const ast::AnnotationSema>(annotations));
   s_.own.push_back({name, sem});
-  if (!read_bases() || !class_declared(sem, key, name_at)) return bad();
+  if (!record_class_key(sem.entity, key, name_at) || !read_bases() || !class_declared(sem, key, name_at)) return bad();
   if (alignment) {
     for (u32 at : alignment->zeros) s_.diag(at, Diag::class_alignment_zero);
     p_->class_alignments_.emplace(k_, std::move(*alignment));
@@ -2107,7 +2109,7 @@ auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, Ent
   sem.is_final = is_final;
   sem.annotations = b_.seq(std::span<const ast::AnnotationSema>(annotations));
   if (owner != EntityId::none) s_.own.push_back({name, sem});
-  if (!read_bases() || !class_declared(sem, key, name_at)) return bad();
+  if (!record_class_key(sem.entity, key, name_at) || !read_bases() || !class_declared(sem, key, name_at)) return bad();
   if (!bases.empty()) p_->set_bases(entity, std::move(bases));
   // The declarators after the closing brace, where the class is complete.
   ps_.seek(it_->brace_end);
