@@ -1764,8 +1764,8 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   readable at its own initialization step. Element aliases retain the array's bounds and storage
   lifetime, including through a range-for's reference. An element can be initialized from a
   conditional prvalue with a value-initialized arm, such as `b ? Entry() : Entry{9}`. Member
-  calls on elements during the array's initialization, and separate element lifetime operations, remain open
-  ([dcl.init.aggr], [basic.life], [expr.const]).
+  calls on elements during the array's initialization (#2066), and separate element lifetime
+  operations, remain open ([dcl.init.aggr], [basic.life], [expr.const]).
   [#1642](https://github.com/yrashk/ycxx/issues/1642) · [#1140](https://github.com/yrashk/ycxx/issues/1140)
 - Constant evaluation can initialize and access fixed one-dimensional arrays of supported
   integral, enumeration, pointer and floating-point types in a named automatic aggregate.
@@ -1786,10 +1786,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   temporaries, members, array elements, returned and stored constants, and namespace-scope
   constexpr variables, read through derived-to-base conversions. Automatic and temporary
   arrays of these records begin their elements' lifetimes with the whole array. Only arrays of
-  flat records (#1642) order each field's initialization. A trivial copy or assignment copies
+  flat records (#1642) order each field's initialization, so an element initializer cannot yet
+  read an earlier element of another record array (#2066). A trivial copy or assignment copies
   the cells of any record or array subobject: mem-initializers, by-value arguments, and
   assignments into elements and members. Copying a constant's record with a mutable member
-  stays rejected in every mode (`trivial-copy-mutable-member`). An aggregate constant now binds
+  stays rejected in every mode (`trivial-copy-mutable-member`; GCC accepts it, #2067). An aggregate constant now binds
   a reference member to its referent's address, which native code also relocates
   ([class.base.init], [dcl.init.aggr], [class.copy.ctor], [class.copy.assign], [expr.call],
   [expr.const]; `tests/own/consteval/record-subobjects/`). Dynamic (polymorphic) records
