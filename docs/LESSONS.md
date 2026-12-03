@@ -846,6 +846,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     diagnostic. Also probe the initializer forms the lowering's proofs accept.
   - Learned on #293.
 
+- **A property every definition has needs one decision, not an opt-in per kind.** Vague
+  linkage was granted case by case over a dozen slices (scalar members, in-class functions,
+  destructors, constructors, class-template members), each with its own gate. Every kind left
+  out, such as closures, statics, function templates, variable templates or class-type
+  constants, stayed a strong symbol. So two units that included `<string>` could not link
+  (#1928, #2051).
+  - Do: decide such a property once per unit from the definition's origin (`front`'s
+    `vague_linkage`), and let collection sites only record that origin (`FunctionDef::vague`).
+  - Do: when more output takes a form that some consumer used to reject (here COMDAT groups,
+    which archive production and archive links refused), grep for that rejection and run those
+    consumers' tests (`ctest -L daemon`, `-L project`) before pushing. The local gate had
+    stopped at its unit stage, and CI found both refusals on #2089.
+  - Learned on #1928 and #2051.
+
 - **An error in a header that nothing instantiates comes from the pattern's own analysis.**
   `<vector>` alone failed at `if constexpr (__y_bitwise())` with "the called function's body
   cannot be evaluated yet". The `consteval` and `if !consteval` on that line were not the cause:

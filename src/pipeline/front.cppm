@@ -228,6 +228,45 @@ void apply_symbol_attributes(TranslationUnit& tu, const std::set<EntityId>& hidd
   }
 }
 
+// Which of the unit's definitions have vague linkage (Itanium C++ ABI §5.2): those that every unit
+// using them may define ([basic.def.odr]/15), which the linker reduces to one. They are an inline
+// function or a constexpr one ([dcl.inline], [dcl.constexpr]), an instantiation ([temp.inst]), a
+// closure type's member and an implicitly defined special member (`FunctionDef::vague`), each
+// one's static locals and their guards ([dcl.inline]/6), and the inline variables and
+// instantiated variables `unit_of` marked. They are weak, and ELF data goes in a COMDAT group of its
+// own (#422, #1928, #2051); a symbol bound in the unit, an asm label or an explicitly weak one
+// keeps its binding. Runs once the unit's declarations and their attributes are all known.
+void vague_linkage(TranslationUnit& tu, const std::set<EntityId>& inline_declarations) {
+  std::map<EntityId, Entity*> entity_of;
+  for (Entity& e : tu.entities) entity_of.emplace(e.id, &e);
+  const auto external = [&](EntityId id) -> Entity* {
+    const auto found = entity_of.find(id);
+    if (found == entity_of.end()) return nullptr;
+    Entity& e = *found->second;
+    return e.linkage == ast::Linkage::external && !e.has_local_binding() && e.asm_label.empty() ? &e : nullptr;
+  };
+  using namespace sema::decl_flag;
+  std::map<EntityId, const Entity*> functions;  // the vague ones
+  for (FunctionDef& f : tu.functions) {
+    const Entity* e = external(f.entity);
+    if (!e || f.explicit_weak || f.entity == tu.main) continue;
+    f.coalesced |= f.vague || inline_declarations.contains(f.entity) || (f.decl.flags & (inline_ | constexpr_ | consteval_ | implicit));
+    if (f.coalesced) functions.emplace(f.entity, e);
+  }
+  // An inline function's statics are one object in every unit (Itanium C++ ABI §5.1.6).
+  std::set<EntityId> statics;
+  for (Entity& e : tu.entities) {
+    if (e.local_function == EntityId::none) continue;
+    const auto function = functions.find(e.local_function);
+    if (function == functions.end()) continue;
+    e.linkage = ast::Linkage::external;
+    e.hidden = function->second->hidden;
+    statics.insert(e.id);
+  }
+  for (Variable& v : tu.variables)
+    if (statics.contains(v.entity)) v.coalesced = true;
+}
+
 // A class's type information object's shape (Itanium C++ ABI §2.9.5): `__class_type_info` without
 // bases, `__si_class_type_info` naming `si_base`, a single public nonvirtual base at offset zero,
 // else `__vmi_class_type_info` with its direct bases' (base, offset_flags) and its flags.
@@ -402,8 +441,6 @@ void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
   ast::Interners& ins = world.ins;
   for (const ast::LocalRec& l : locals) {
     if (l.entity == EntityId::none || l.decl == ast::NodeId::none || !ins.ast.is<ast::StaticVar>(l.decl)) continue;
-    // The function and its statics need ELF group selection (#422), or weak Mach-O statics (#124).
-    f.coalesced = false;
     auto s = ins.ast.get<ast::StaticVar>(l.decl);
     bool code = s.destructor != EntityId::none || (s.value == ast::ConstId::none && s.init.id != ast::NodeId::none);
     const sema::EntityRec& r = world.entities.rec(l.entity);
@@ -416,6 +453,7 @@ void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
     };
     local(l.entity, l.type, false);
     tu.variables.push_back({l.entity, l.type, s.value, std::nullopt, code});
+    tu.variables.back().local_static = true;
     if (!code) continue;
     QualType gt = world.types.builtin(sema::Builtin::long_long);
     sema::EntityRec gr{sema::EntityKind::variable, r.name, gt, ast::LangLinkage::cxx, ast::Linkage::none, {}, l.entity};
@@ -423,6 +461,7 @@ void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
     EntityId g = world.entities.entity(std::move(gr));
     local(g, gt, true);
     tu.variables.push_back({g, gt, ast::ConstId::none, std::nullopt, true});
+    tu.variables.back().local_static = true;
     f.guards.push_back({l.entity, g});
     f.guard_acquire = runtime.acquire();
     f.guard_release = runtime.release();
@@ -1737,6 +1776,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         sema::Sema::ClosureMember m = sema::Sema::closure_member_def(world, c, f, sema::Sema::closure_member_body(c, f), locals);
         declare(m.decl, ast::Loc{item, offset + c.begin});
         tu.functions.push_back({f, m.decl, m.body, item, offset + c.body_begin, m.this_type});
+        tu.functions.back().vague = true;
         if (in_declaration || (c.flags & (sema::closure_flag::generic_invoker | sema::closure_flag::generated_conversion)))
           declaration_closure_member(tu.functions.back());
       }
@@ -1768,19 +1808,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     part.coalesce_if_inline.insert(f.entity);
     f.coalesced = inline_declarations.contains(f.entity) && tu.main != f.entity;
   };
-  // Whether a variable's definition is weak once a declaration says `inline`.
+  // Whether a variable's definition is weak once it has vague linkage (`vague_linkage`): an
+  // external symbol, outside thread-local storage.
   auto weak_if_inline = [&](const ast::DeclSema& d) {
-    const auto& entity = world.entities.rec(d.entity);
-    if (entity.linkage != ast::Linkage::external || d.storage == ast::Storage::thread_local_ ||
-        world.types.is_reference(d.type) || internal_type(d.type) || !program.asm_label(d.entity).empty())
-      return false;
-    if (!program.is_namespace(entity.scope)) return constexpr_member_symbol_linkage(d) == ast::Linkage::external;
-    // The inline declaration belongs to the specialization itself ([temp.expl.spec]).
-    // Builtin type arguments identify the same specialization in every translation unit.
-    return entity.templ == EntityId::none || ((d.flags & sema::decl_flag::specialization) &&
-        std::ranges::all_of(entity.args, [&](const ast::TemplateArg& arg) {
-          return arg.kind == ast::TemplateArgKind::type && world.types.builtin_of(arg.type).has_value();
-        }));
+    return d.storage != ast::Storage::thread_local_ && !internal_type(d.type) && program.asm_label(d.entity).empty() &&
+           symbol_linkage(d) == ast::Linkage::external;
   };
   auto weak_inline_variable = [&](const ast::DeclSema& d) {
     if (weak_if_inline(d)) part.weak_if_inline.insert(d.entity);
@@ -1927,6 +1959,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     d0.body.locals = ins.intern_seq(std::span<const ast::LocalRec>{});
     d0.body.closures = ins.intern_seq(std::span<const ast::ClosureDef>{});
     d0.coalesced = f.coalesced;
+    d0.vague = f.vague;
     tu.functions.push_back(std::move(d0));
     return true;
   };
@@ -2161,6 +2194,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       continue;
     tu.functions.push_back({in->spec, in->decl, in->body.value, program.id(in->item), in->body_offset(it),
                             program.this_type(in->decl)});
+    tu.functions.back().vague = true;
     if (in->part) {
       declaration_closure_member(tu.functions.back());
       closures_of(in->body.value.closures, program.id(in->item), *in->part, true);
@@ -2230,15 +2264,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
           if (auto dr = ins.ast.get<ast::Declarator>(c.id); dr.decl == i) value = dr.value;
       if (!(d.flags & sema::decl_flag::definition)) continue;
       tu.variables.push_back({d.entity, d.type, value, at});
-      // A class template specialization's static data member, or its static data member
-      // template's specialization, has vague linkage: each unit that uses it defines it, weak
-      // (Itanium C++ ABI §5.2.4, [temp.static]).
-      const sema::EntityRec& entity = world.entities.rec(d.entity);
-      if (entity.scope != EntityId::none && world.entities.rec(entity.scope).kind == sema::EntityKind::class_ &&
-          world.entities.rec(entity.scope).templ != EntityId::none && entity.linkage == ast::Linkage::external &&
-          !names_tu_local(program, entity.scope, true) &&
-          std::ranges::none_of(entity.args, [&](const ast::TemplateArg& a) { return names_tu_local(program, a, true); }))
-        tu.variables.back().coalesced = true;
+      // A variable template's specialization, a class template specialization's static data
+      // member, or its static data member template's specialization, has vague linkage: each
+      // unit that uses it defines it, weak (Itanium C++ ABI §5.2.4, [temp.inst], [temp.static]).
+      // An explicit specialization is inline only if declared so ([temp.expl.spec]).
+      tu.variables.back().coalesced = (d.flags & sema::decl_flag::specialization) ? weak_inline_variable(d) : weak_if_inline(d);
     }
   }
   // The static data members of class template specializations that are defined in the class
@@ -2286,6 +2316,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const EntityId cls = world.entities.rec(s.decl.entity).scope;
     declare(s.decl, std::nullopt);
     tu.functions.push_back({s.decl.entity, s.decl, program.synthesized_body(i), program.id(s.item), 0, program.this_type(s.decl)});
+    tu.functions.back().vague = true;
     using enum parse::Program::SpecialMember;
     if ((s.kind == default_constructor || s.kind == copy_constructor) && classes.rec(cls).dynamic)
       part.implicit_dynamic_constructors.insert(s.decl.entity);
@@ -2471,11 +2502,6 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       }
     }
     static_locals(world, tu, f, locals, runtime);
-    // A function with statics does not coalesce (`static_locals`), whatever declares it inline.
-    if (std::ranges::any_of(locals, [&](const ast::LocalRec& l) {
-          return l.entity != EntityId::none && l.decl != ast::NodeId::none && ins.ast.is<ast::StaticVar>(l.decl);
-        }))
-      part.coalesce_if_inline.erase(f.entity);
   }
   if (has_typed_cast) {
     // Any definition that can reach native emission needs its RTTI checked here. The object
@@ -2776,6 +2802,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
                           world.target.object_format == ast::ObjectFormat::elf);
+  vague_linkage(tu, inline_declarations);
   return tu;
 }
 
