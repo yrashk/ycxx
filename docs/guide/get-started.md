@@ -111,7 +111,10 @@ ycxx built on arm64 Linux uses it by default
   frame has no unwind information yet. A `-nostdlib` link has no
   unwinder, so build freestanding code that destroys objects when a call throws with
   `-fno-exceptions` ([#1991](https://github.com/yrashk/ycxx/issues/1991)).
-- Not yet: shared libraries, `try`/`catch` beyond that subset and namespace-scope destructors (as
+- `-shared -nostdlib -fPIC` writes a shared object, and executables link against ycxx's, GCC's
+  and the system's shared objects, as described in
+  [Shared libraries (AArch64 Linux)](linking.md#shared-libraries-aarch64-linux).
+- Not yet: `try`/`catch` beyond that subset and namespace-scope destructors (as
   on x86-64 Linux, [#89](https://github.com/yrashk/ycxx/issues/89),
   [#400](https://github.com/yrashk/ycxx/issues/400)), and explicitly aligned classes passed by
   value.

@@ -585,6 +585,8 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
     while ((1u << log2) < d.align) ++log2;
     sec.align(log2);
     o.symbols[symbol_of[ir::raw(d.entity)]].offset = sec.size();
+    // ELF symbols say what they are and their size, which a copy relocation needs (#1991).
+    if (elf) o.symbols[symbol_of[ir::raw(d.entity)]].object_size = d.kind == DataKind::bss ? d.size : d.bytes.size();
     if (d.kind == DataKind::bss) {
       sec.reserve_zerofill(d.size);
       continue;
@@ -615,6 +617,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
     const auto base = static_cast<std::uint32_t>(sec.bytes.size());
     const auto fn_symbol = symbol_of[ir::raw(f.entity)];
     o.symbols[fn_symbol].offset = base;
+    if (elf) o.symbols[fn_symbol].function_size = f.code.bytes.size();
     sec.emit(f.code.bytes);
     for (obj::reloc r : f.code.relocs) {
       r.offset += base;
