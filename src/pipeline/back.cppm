@@ -744,6 +744,7 @@ struct FunctionIrValue {
   std::optional<BackError> error;
   bool unwinds = false;     // irgen::FunctionIr::unwinds
   bool terminates = false;  // irgen::FunctionIr::terminates
+  bool throws = false;      // irgen::FunctionIr::throws
 };
 struct FunctionIr {
   using Key = FnKey;
@@ -1586,7 +1587,11 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   }
   input.unwind_cleanups = input.exceptions_enabled && d.unwind_cleanups && src.cleanup_resume != EntityId::none;
   input.unwind_structor = src.structor;
-  if (needs_nonthrowing || input.unwind_cleanups)
+  // With exceptions, irgen also tells an x86-64 Linux frame whether its body may raise one
+  // (FunctionIr::throws, #1931).
+  const ast::Target& target = config ? *config->target : *universe().target;
+  if (needs_nonthrowing || input.unwind_cleanups ||
+      (input.exceptions_enabled && target.triple == ast::x86_64_linux.triple))
     input.nonthrowing_functions = co_await cx.fetch<UnitNonthrowingFunctions>(k.tu);
   input.guards = d.guards;
   input.guard_acquire = d.guard_acquire;
@@ -1698,7 +1703,7 @@ std::string Optimized::show(const Machine& m) {
 engine::query_task<FunctionIrValue> FunctionIr::run(engine::Ctx& cx, FnKey k) {
   const Generated& g = co_await cx.fetch<FunctionGen>(k);
   if (!g.ir) co_return FunctionIrValue{std::nullopt, g.error};
-  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates};
+  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates, g.ir->throws};
 }
 
 engine::query_task<ir::FunctionDebug> FunctionDebug::run(engine::Ctx& cx, FnKey k) {
@@ -2422,7 +2427,9 @@ struct LinuxFunction {
   EntityId entity;
   const x86_64::MachineCode* code;
   bool weak;
-  bool cleanup_free_unwind;
+  // How its frame meets an exception no landing pad takes, as on AArch64 Linux: `through` and
+  // `terminates` frames get an FDE, `terminates` with an LSDA without call sites (#1931).
+  aarch64::FrameUnwind unwind;
   std::string_view base_object_name;
   bool catch_int;
 };
@@ -2749,9 +2756,11 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
     const std::uint32_t text = o.add_section(obj::standard_section::text);
     std::optional<std::uint32_t> frames, exception_tables, personality_cell, int_type_cell;
     const bool has_handlers = std::ranges::any_of(functions, [](const LinuxFunction& f) {
-      return f.code->unwind_sites.has_value();
+      return f.code->unwind_sites.has_value() || f.unwind == aarch64::FrameUnwind::terminates;
     });
-    if (has_handlers || std::ranges::any_of(functions, &LinuxFunction::cleanup_free_unwind))
+    if (has_handlers || std::ranges::any_of(functions, [](const LinuxFunction& f) {
+          return f.unwind != aarch64::FrameUnwind::undescribed;
+        }))
       frames = o.add_section(obj::standard_section::eh_frame);
     if (has_handlers) {
       exception_tables = o.add_section(obj::standard_section::gcc_except_table);
@@ -2792,12 +2801,14 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
           return std::unexpected(aarch64::CodegenError{f.entity, "a text relocation exceeds the object offset limit"});
         sec.relocate(linux_relocation(r.kind), target->second, r.addend, static_cast<std::uint32_t>(base + r.offset));
       }
-      if (f.cleanup_free_unwind || f.code->unwind_sites) {
+      if (f.unwind != aarch64::FrameUnwind::undescribed || f.code->unwind_sites) {
         std::optional<std::uint32_t> lsda_anchor;
-        if (f.code->unwind_sites) {
+        const bool terminating = f.unwind == aarch64::FrameUnwind::terminates;
+        if (f.code->unwind_sites || terminating) {
           // A weak definition's copy keeps its own frame and table: both relocate against local
           // anchors in this object's single text section, whichever copy the linker binds.
-          auto lsda = x86_64::exception_lsda(*f.code, f.catch_int);
+          auto lsda = f.code->unwind_sites ? x86_64::exception_lsda(*f.code, f.catch_int)
+                                           : std::expected<std::vector<std::uint8_t>, std::string>(x86_64::terminating_lsda());
           if (!lsda) return std::unexpected(aarch64::CodegenError{f.entity, lsda.error()});
           auto& tables = o.sections[*exception_tables];
           if (lsda->size() + tables.size() > std::numeric_limits<std::uint32_t>::max())
@@ -2807,7 +2818,7 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
           if (f.catch_int) tables.relocate(obj::reloc_kind::x86_64_pc32, *int_type_cell);
         }
         obj::section& frame = o.sections[*frames];
-        auto fields = x86_64::append_eh_frame(frame.bytes, cies, *f.code);
+        auto fields = x86_64::append_eh_frame(frame.bytes, cies, *f.code, terminating);
         if (!fields) return std::unexpected(aarch64::CodegenError{f.entity, fields.error()});
         // The host linker may preempt the callable symbol, but this FDE describes these bytes.
         const auto anchor = o.define({}, obj::binding::local, text, base);
@@ -3584,12 +3595,17 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     errors.push_back({ast::Loc{def.item, def.body_offset}, "codegen: " + ms[i].get().error});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
-  // How an AArch64 Linux frame meets an exception no landing pad takes (#1991,
-  // aarch64::FrameUnwind): it lets it through when the unit has no exceptions, the definition was
-  // certified, or irgen gave it pads for every pending object; a noexcept function terminates it
-  // ([except.spec]); any other frame is left undescribed, as x86-64 Linux leaves it.
+  // How a Linux frame meets an exception no landing pad takes (#1991, #1931,
+  // aarch64::FrameUnwind): it lets it through when the definition was certified or irgen gave it
+  // pads for every pending object; a noexcept function terminates it ([except.spec]); any other
+  // frame is left undescribed, so the exception terminates there too. Without exceptions, every
+  // AArch64 Linux frame lets it through, and an x86-64 Linux frame is described only if certified.
+  const bool exceptions = !config || config->exceptions_enabled;
   std::vector<aarch64::FrameUnwind> unwinds(fns.size(), aarch64::FrameUnwind::through);
-  if (arch == obj::target::aarch64_linux && (!config || config->exceptions_enabled)) {
+  if (arch == obj::target::x86_64_linux && !exceptions)
+    for (std::size_t i = 0; i < fns.size(); ++i)
+      if (definitions[i]->unwind == UnwindEligibility::none) unwinds[i] = aarch64::FrameUnwind::undescribed;
+  if ((arch == obj::target::aarch64_linux || arch == obj::target::x86_64_linux) && exceptions) {
     const auto irs = co_await cx.par_map<FunctionIr>(fns);
     for (std::size_t i = 0; i < fns.size(); ++i) {
       // The entity's record has a destructor's implicit exception specification too.
@@ -3598,6 +3614,11 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       unwinds[i] = definitions[i]->unwind != UnwindEligibility::none || irs[i].get().unwinds
                        ? aarch64::FrameUnwind::through
                        : nonthrowing ? aarch64::FrameUnwind::terminates : aarch64::FrameUnwind::undescribed;
+      // No exception arises in an x86-64 frame whose body neither calls a function that may throw
+      // nor throws, so it needs no terminating LSDA, nor the personality routine one names.
+      if (arch == obj::target::x86_64_linux && unwinds[i] == aarch64::FrameUnwind::terminates &&
+          !irs[i].get().throws)
+        unwinds[i] = aarch64::FrameUnwind::through;
     }
   }
   const auto weak_definition = [&](const FunctionDef& def) {
@@ -3619,8 +3640,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         const auto base_name = base_object_names.find(def.entity);
         const std::string_view name = base_name == base_object_names.end() ? std::string_view{} : base_name->second;
         const bool catch_int = def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value();
-        code.push_back({fns[i].fn, &*ms[i].get().linux_code, weak_definition(def),
-                        def.unwind != UnwindEligibility::none, name, catch_int});
+        code.push_back({fns[i].fn, &*ms[i].get().linux_code, weak_definition(def), unwinds[i], name, catch_int});
       }
       return assemble_linux(tu.name, code, data, symbols, virtual_table, keyless_type_info, asm_hidden, dynamic_tables,
                             template_parameter_objects);

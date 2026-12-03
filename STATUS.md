@@ -231,8 +231,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   Mach-O objects refuse any landing pad but the single cleanup's (#1930).
 - The ELF writer and reader check the handler profile for AArch64 as for x86-64 (return-address
   column and PREL32 aside). The hosted linker already merged `.eh_frame` and wrote `.eh_frame_hdr`
-  and `PT_GNU_EH_FRAME` for AArch64. The static (`-nostdlib`) linker keeps AArch64 LSDAs as
-  read-only data beside `.eh_frame`, and an undefined `__gxx_personality_v0` leaves the
+  and `PT_GNU_EH_FRAME` for AArch64. The static (`-nostdlib`) linker keeps Linux LSDAs (x86-64's
+  too since #1931) as read-only data beside `.eh_frame`, and an undefined `__gxx_personality_v0` leaves the
   personality cell zero, since no unwinder is linked; landing pads still need `_Unwind_Resume`, so
   code with them builds with `-fno-exceptions` there, and the error says so. No `.eh_frame_hdr`
   in static links, as on x86-64.
@@ -1384,13 +1384,26 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   pads, so their exceptions terminate. A function in which something the stacks do not record
   could throw is generated without pads: constructor and destructor bodies, partly built
   aggregates and arrays, a class `new`, a guarded static's initializer, or a throwing destructor
-  while other objects end. #1932 tracks modeling these. Frames without pads get unwind
-  information only through the certificate above (#1931), and arm64 Darwin adopts the IR in
-  #1930. `unit.linux_local_unwind` checks nested scopes, temporaries, indirect and member calls,
+  while other objects end. #1932 tracks modeling these. arm64 Darwin adopts the IR in #1930. `unit.linux_local_unwind` checks nested scopes, temporaries, indirect and member calls,
   inline functions, loops, range-for, structured bindings and class initializer selections
   (`T x = c ? f() : g();`) against the peer compiler's own build. A call still refused is
   diagnosed at the call, not at the function. [#1929](https://github.com/yrashk/ycxx/issues/1929) ·
   [#1938](https://github.com/yrashk/ycxx/issues/1938)
+- x86-64 Linux frames meet an exception that no landing pad takes as AArch64 Linux frames do
+  (`aarch64::FrameUnwind`, #1931). With exceptions, a frame irgen gave pads for every pending
+  object, or one with nothing pending, gets a `zR` FDE without an LSDA and lets the exception
+  through: inline functions and members, template instantiations and closures included. A noexcept
+  frame whose body calls a function that may throw, or throws, gets a `zPLR` FDE and an LSDA with
+  no call sites (`x86_64::terminating_lsda`), so the personality calls std::terminate
+  ([except.spec]). A noexcept frame that cannot raise one keeps a plain FDE, so C links need no
+  `__gxx_personality_v0` (`irgen::FunctionIr::throws`). Frames irgen gives no pads (constructors
+  until #2166, a static's guarded initializer, a written `noexcept(false)` redeclaration) stay
+  undescribed. Without exceptions, only certified frames are described, as before. The static
+  linker keeps x86-64 LSDAs as it keeps AArch64's and refuses an object with a handler
+  (`__cxa_begin_catch`). `unit.linux_local_unwind` throws through such frames (`frames.cpp`) and
+  into a noexcept frame (`terminating.cpp`), against GCC's and Clang's own builds, and
+  `unit.linux_cleanup_free_unwind` checks which frames are described and how.
+  [#1931](https://github.com/yrashk/ycxx/issues/1931)
 - A host-linked ordinary void function can destroy one initialized aggregate local with a
   nonthrowing destructor when its subsequent direct external `void()` call throws. The normal
   continuation destroys it once as well. The cleanup-only landing pad resumes the original
