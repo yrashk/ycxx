@@ -1,6 +1,7 @@
 """AArch64 Linux shared objects and dynamic links (#1991, #2022): `-shared` output and its image,
 interposition of default-visible definitions but not of hidden ones, data across the boundary
-through the GOT and through COPY relocations, `dlopen`, the GOT relaxed to direct addresses in executables, and exceptions through a ycxx shared object. With
+through the GOT and through COPY relocations, `dlopen`, an explicit `--dynamic-linker` link, the
+GOT relaxed to direct addresses in executables, and exceptions through a ycxx shared object. With
 a GCC for the target, its shared objects and executables take ycxx's place on either side.
 Programs run natively on an arm64 Linux host or under an emulator with the target's root.
 
@@ -16,6 +17,7 @@ import subprocess
 import tempfile
 
 TARGET = '--target=aarch64-unknown-linux-gnu'
+LOADER = '/lib/ld-linux-aarch64.so.1'
 
 
 def run(args, cwd, env, status=0, error=None):
@@ -137,6 +139,18 @@ def main():
         run([*ycxx, '-nostdlib', 'direct.o', '-o', 'direct-static'], scope, env)
         subprocess.run([*emulator, './direct-static'], cwd=scope, env=env, timeout=60, check=True)
 
+        # An explicit dynamic link of ycxx's startup against a ycxx shared object, which the
+        # loader finds by its SONAME, not the path the link used.
+        run([*shared, '-Wl,-soname,libscore.so.1', 'score.cpp', '-o', 'staging/libscore.so'], scope, env)
+        assert re.search(r'\(SONAME\).*\[libscore\.so\.1\]', readelf('-d', 'staging/libscore.so'))
+        run([*ycxx, '-nostdlib', f'--dynamic-linker={LOADER}', 'native.cpp', 'staging/libscore.so', '-o', 'native'],
+            scope, env)
+        native = readelf('-l', '--use-dynamic', '-r', 'native')  # the executable has no section headers
+        assert f'[Requesting program interpreter: {LOADER}]' in native and 'R_AARCH64_GLOB_DAT' in native, native
+        (scope / 'staging/libscore.so').rename(scope / 'installed/libscore.so.1')
+        if dynamic_runs:
+            execute('native', 42)
+
         # What is refused, as on x86-64 Linux.
         def reject(arguments, error):
             run([*arguments, '-o', 'rejected.so'], scope, env, status=1, error=error)
@@ -146,6 +160,9 @@ def main():
         reject([*shared, '-Wl,-soname,dir/libprovider.so', 'provider.cpp'], 'SONAME')
         reject([*ycxx, '-shared', '-fPIC', 'provider.cpp'], "'-shared' requires '-nostdlib'")
         reject([*shared, 'tls.cpp'], "'thread_local' is not supported yet")
+        # An explicit dynamic link imports functions only.
+        run([*ycxx, '-nostdlib', f'--dynamic-linker={LOADER}', 'consumer.cpp', 'libprovider.so', '-o', 'rejected'],
+            scope, env, status=1, error="unsupported ELF import 'counter'")
 
         if hosted:
             print('Checking hosted executables with shared objects', flush=True)

@@ -416,8 +416,8 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   const bool darwin_shared = darwin_link && o.shared;
   if (o.install_name && !darwin_shared)
     return std::unexpected("the install-name option requires arm64 Darwin shared output");
-  if (o.interpreter && (!linux_link || o.shared))
-    return std::unexpected("'--dynamic-linker' requires an x86-64 Linux executable link");
+  if (o.interpreter && ((!linux_link && !aarch64_linux_link) || o.shared))
+    return std::unexpected("'--dynamic-linker' requires a Linux executable link");
   for (std::string_view path : other_inputs) {
     if (darwin_link && !o.shared && path.ends_with(".dylib")) o.dylibs.emplace_back(path);
     else if (is_shared_object(path) || o.interpreter || (o.shared && path.ends_with(".dylib")))
@@ -455,7 +455,7 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     if (o.sources.empty() && o.objects.empty())
       return std::unexpected("an archive link requires at least one source or ordinary object");
   }
-  if (!o.libraries.empty() && !linux_link && !(aarch64_linux_link && o.hosted_linux))
+  if (!o.libraries.empty() && !linux_link && !aarch64_linux_link)
     return std::unexpected("shared object inputs require a Linux executable link");
   if (!o.hosted_linux && (o.interpreter || !o.libraries.empty())) {
     if (!o.nostdlib) return std::unexpected("explicit Linux dynamic linking requires '-nostdlib'");

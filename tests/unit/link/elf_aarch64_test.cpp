@@ -1,7 +1,8 @@
 // A static AArch64 Linux executable linked from two objects whose instructions are hand-encoded
 // from the Arm ARM; the relocations are aaelf64's. Each patched field is decoded and checked
 // against the addresses the program headers give the symbols. A GOT access of a definition is
-// relaxed to its address (#2022); an undefined weak name's keeps a slot.
+// relaxed to its address (#2022); an undefined weak name's keeps a slot. A dynamic link calls a
+// shared object's function through a thunk and a GLOB_DAT slot (#1991).
 import std;
 import ycxx.link.elf;
 import ycxx.unit;
@@ -155,6 +156,68 @@ void inspect(std::span<const std::uint8_t> image) {
   check(field(image, table + 12, 4) == data_address, "ABS32 holds a low address");
 }
 
+// _start calls a shared object's compute: BL reaches a thunk that loads the GLOB_DAT slot the
+// loader fills, and branches there (#1991).
+void dynamic_link() {
+  obj::object caller;
+  caller.name = "caller.o";
+  caller.arch = obj::target::aarch64_linux;
+  const auto text = caller.add_section(standard_section::text);
+  caller.define("_start", binding::global, text);
+  auto& code = caller.sections[text];
+  code.emit32(0x94000000);  // bl compute
+  code.relocate(reloc_kind::branch26, caller.reference("compute"));
+  code.emit32(0xd2800ba8);  // mov x8, #93
+  code.emit32(0xd4000001);  // svc #0
+  elf::shared_object library{"libcompute.so", "libcompute.so", {{"compute", true, 2, false, 0x10000, 4}}, {}, {}, 183};
+  const elf::dynamic_options dynamic{"/lib/ld-linux-aarch64.so.1", {library}};
+  const std::array objects{caller};
+  const auto image = elf::link(objects, "_start", &dynamic);
+  check(image.has_value(), image ? "link against an AArch64 shared object" : image.error());
+  if (!image) return;
+  const auto segments = loads(*image);
+  std::optional<std::uint64_t> rela, interpreter;
+  const auto phoff = field(*image, 32, 8), count = field(*image, 56, 2);
+  for (std::uint64_t i = 0; i < count; ++i) {
+    const auto at = phoff + 56 * i;
+    if (field(*image, at, 4) == 3) interpreter = field(*image, at + 8, 8);
+    if (field(*image, at, 4) != 2) continue;
+    const auto table = offset_of(segments, field(*image, at + 16, 8));
+    check(table == field(*image, at + 8, 8), "PT_DYNAMIC's address maps to its file offset");
+    for (auto entry = table.value_or(0); table && field(*image, entry, 8) != 0; entry += 16)
+      if (field(*image, entry, 8) == 7) rela = offset_of(segments, field(*image, entry + 8, 8));
+  }
+  check(interpreter && std::string_view(reinterpret_cast<const char*>(image->data() + *interpreter)) ==
+                           "/lib/ld-linux-aarch64.so.1",
+        "PT_INTERP names the loader");
+  if (!rela) return check(false, "DT_RELA is mapped");
+  const auto entry = field(*image, 24, 8);
+  const auto at = offset_of(segments, entry);
+  if (!at) return check(false, "the entry is mapped");
+  const auto bl = field(*image, *at, 4);
+  const auto thunk = entry + static_cast<std::uint64_t>(4 * sign_extend(bl & 0x3ffffff, 26));
+  const auto thunk_at = offset_of(segments, thunk);
+  if (!thunk_at) return check(false, "the thunk is mapped");
+  const auto adrp = field(*image, *thunk_at, 4), ldr = field(*image, *thunk_at + 4, 4);
+  const auto imm = ((adrp >> 29) & 3) | (((adrp >> 5) & 0x7ffff) << 2);
+  const auto slot = (thunk & ~std::uint64_t{0xfff}) + static_cast<std::uint64_t>(sign_extend(imm, 21) << 12) +
+                    ((ldr >> 10) & 0xfff) * 8;
+  check((adrp & 0x9f00001f) == 0x90000010 && (ldr & 0xffc003ff) == 0xf9400211 &&
+            field(*image, *thunk_at + 12, 4) == 0xd61f0220,
+        "the thunk loads its slot into x17 and branches there");
+  check(field(*image, *rela, 8) == slot && field(*image, *rela + 8, 8) == ((std::uint64_t{1} << 32) | 1025),
+        "the slot takes R_AARCH64_GLOB_DAT of compute");
+  const auto& data = segments.back();
+  check(slot >= data.address && slot + 8 <= data.address + data.file_size && (data.flags & 2) != 0,
+        "the slot is writable");
+
+  library.machine = 62;
+  const elf::dynamic_options x86_64{"/lib/ld-linux-aarch64.so.1", {library}};
+  const auto mixed = elf::link(objects, "_start", &x86_64);
+  check(!mixed && mixed.error().contains("expected an ELF shared object of the link's machine"),
+        "an x86-64 shared object is refused");
+}
+
 void rejects(std::span<const obj::object> objects, std::string_view reason) {
   const auto image = elf::link(objects, "_start");
   check(!image && image.error().contains(reason), reason);
@@ -191,9 +254,6 @@ int main() {
   bad = objects;
   bad[0].sections[0].relocs[0].kind = reloc_kind::x86_64_pc32;
   rejects(bad, "unsupported AArch64 ELF relocation kind");
-  const elf::dynamic_options dynamic{"/lib/ld-linux-aarch64.so.1", {}};
-  const auto dynamic_image = elf::link(objects, "_start", &dynamic);
-  check(!dynamic_image && dynamic_image.error().contains("dynamic AArch64 ELF linking is not supported yet"),
-        "dynamic AArch64 links are refused");
+  dynamic_link();
   return ycxx::unit::result("unit.elf_aarch64_link");
 }

@@ -1,6 +1,6 @@
-// Linux x86-64 executables, from the ELF gABI and the System V AMD64 psABI, and static AArch64
-// Linux executables, from ELF for the Arm 64-bit Architecture (aaelf64) and the Arm ARM's
-// instruction encodings.
+// Linux x86-64 executables, from the ELF gABI and the System V AMD64 psABI, and AArch64 Linux
+// executables, from ELF for the Arm 64-bit Architecture (aaelf64) and the Arm ARM's instruction
+// encodings.
 export module ycxx.link.elf;
 
 export import ycxx.obj;
@@ -27,12 +27,12 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(std:
 // Remove duplicate COMDAT groups before examining startup symbols and assigning addresses.
 std::expected<void, std::string> select_comdat_groups(std::span<obj::object> objects, bool dynamic);
 
-// Link in-memory x86-64 or AArch64 Linux objects, all of one machine. AArch64 links are static
-// and apply aaelf64's CALL26, JUMP26, ADR_PREL_PG_HI21, ADD and LDSTn_ABS_LO12_NC,
-// ADR_GOT_PAGE, LD64_GOT_LO12_NC, ABS64, ABS32, PREL32 and PREL64 relocations; a GOT access of
-// a definition becomes ADRP and ADD (#2022), and other GOT slots are filled at link time. The
-// caller supplies the entry definition in code and
-// handles process startup and exit, after selecting any COMDAT groups. Standard sections support ABS64, PC32 and PLT32
+// Link in-memory x86-64 or AArch64 Linux objects, all of one machine. AArch64 links apply
+// aaelf64's CALL26, JUMP26, ADR_PREL_PG_HI21, ADD and LDSTn_ABS_LO12_NC, ADR_GOT_PAGE,
+// LD64_GOT_LO12_NC, ABS64, ABS32, PREL32 and PREL64 relocations; a GOT access of a definition
+// becomes ADRP and ADD (#2022), and other GOT slots are filled at link time. The caller supplies
+// the entry definition in code and handles process startup and exit, after selecting any COMDAT
+// groups. Standard sections support ABS64, PC32 and PLT32
 // relocations. Static links support GOTPCREL and canonical REX_GOTPCRELX address loads.
 // The ET_EXEC image has load segments and a non-executable stack.
 // It has no section table. `entry` names a nonlocal symbol. Dynamic links support direct calls
@@ -43,7 +43,8 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
                                                         const dynamic_options* dynamic = nullptr,
                                                         std::optional<obj::object> startup = std::nullopt);
 
-// Emit a leaf ET_DYN shared object without imports or loader-time relocations.
+// Emit a leaf x86-64 ET_DYN shared object without imports or loader-time relocations. AArch64
+// shared objects come from the hosted linker (`hosted::options::soname`).
 std::expected<std::vector<std::uint8_t>, std::string> link_shared(std::span<const obj::object> objects,
                                                                std::string_view soname);
 
@@ -62,7 +63,8 @@ constexpr std::uint32_t pt_load = 1, pt_dynamic = 2, pt_interp = 3, pt_phdr = 6,
 constexpr std::uint64_t dt_null = 0, dt_needed = 1, dt_hash = 4, dt_strtab = 5, dt_symtab = 6;
 constexpr std::uint64_t dt_rela = 7, dt_relasz = 8, dt_relaent = 9, dt_strsz = 10, dt_syment = 11;
 constexpr std::uint64_t symbol_size = 24, rela_size = 24, dynamic_entry_size = 16, slot_size = 8, thunk_size = 6;
-constexpr std::uint32_t r_x86_64_glob_dat = 6;
+constexpr std::uint32_t r_x86_64_glob_dat = 6, r_aarch64_glob_dat = 1025;
+constexpr std::uint64_t aarch64_thunk_size = 16;
 constexpr std::uint32_t pf_x = 1, pf_w = 2, pf_r = 4;
 constexpr std::uint64_t image_base = 0x400000, page_size = 0x1000;
 // Keep the image below the 4-level x86-64 user address limit and keep file offsets representable.
@@ -150,12 +152,17 @@ using import_indices = std::map<std::string_view, std::uint32_t, std::less<>>;
 struct dynamic_layout {
   std::uint64_t interpreter, strings, symbols, hash, rela, read_only_end;
   std::uint64_t thunks = 0, table = 0, slots = 0;
+  bool aarch64 = false;
+  std::uint64_t text_bias = 0, data_bias = 0;  // the AArch64 code and data segments' address biases
   bytes names{0};
   std::vector<std::uint32_t> needed;
   std::vector<std::uint32_t> symbol_names;
 
   std::uint64_t table_size() const { return (needed.size() + 9) * dynamic_entry_size; }
   std::uint64_t rela_size_bytes() const { return symbol_names.size() * rela_size; }
+  std::uint64_t thunk_bytes() const { return aarch64 ? aarch64_thunk_size : thunk_size; }
+  std::uint64_t thunk_address(std::size_t index) const { return image_base + thunks + text_bias + index * thunk_bytes(); }
+  std::uint64_t slot_address(std::size_t index) const { return image_base + slots + data_bias + index * slot_size; }
 };
 
 constexpr std::uint64_t align_up(std::uint64_t offset, std::uint64_t align) {
@@ -269,7 +276,8 @@ bytes write_headers(std::uint16_t machine, std::uint64_t entry, std::uint16_t pr
   }
   if (dynamic) {
     const auto size = dynamic->table_size();
-    write_program_header(out, pt_dynamic, pf_r | pf_w, dynamic->table, image_base + dynamic->table, size, size, 8);
+    write_program_header(out, pt_dynamic, pf_r | pf_w, dynamic->table, image_base + dynamic->table + dynamic->data_bias,
+                         size, size, 8);
   }
   write_program_header(out, pt_gnu_stack, pf_r | pf_w, 0, 0, 0, 0, 16);
   return out;
@@ -338,17 +346,29 @@ std::expected<void, std::string> write_dynamic(bytes& image, const dynamic_layou
     image[symbol + 4] = 0x12;  // STB_GLOBAL / STT_FUNC, with STV_DEFAULT and SHN_UNDEF
     if (index + 1 < symbol_count) word(layout.hash + 12 + index * 4, 4, index + 1);
 
-    const auto slot = layout.slots + i * slot_size;
-    const auto thunk = layout.thunks + i * thunk_size;
-    const auto rip_offset = displacement(slot, thunk + thunk_size, 0);
-    if (!rip_offset) return std::unexpected("ELF import thunk displacement overflows");
-    // jmp qword ptr [rip + slot]; tail jump preserves the call's arguments and return address.
-    image[thunk] = 0xff;
-    image[thunk + 1] = 0x25;
-    word(thunk + 2, 4, *rip_offset);
+    const auto slot = layout.slot_address(i);
+    const auto thunk = layout.thunk_address(i);
+    const auto thunk_at = layout.thunks + i * layout.thunk_bytes();
+    if (layout.aarch64) {
+      // adrp x16, slot; ldr x17, [x16, :lo12:slot]; add x16, x16, :lo12:slot; br x17, over the
+      // intra-procedure-call scratch registers (AAPCS64 §6.1.1), as a PLT entry.
+      const auto pages = static_cast<std::uint32_t>(((slot >> 12) - (thunk >> 12)) & 0x1fffff);
+      const auto low = static_cast<std::uint32_t>(slot & 0xfff);
+      word(thunk_at, 4, 0x90000010u | (pages & 3) << 29 | (pages >> 2) << 5);
+      word(thunk_at + 4, 4, 0xf9400211u | (low >> 3) << 10);
+      word(thunk_at + 8, 4, 0x91000210u | low << 10);
+      word(thunk_at + 12, 4, 0xd61f0220u);
+    } else {
+      const auto rip_offset = displacement(slot, thunk + thunk_size, 0);
+      if (!rip_offset) return std::unexpected("ELF import thunk displacement overflows");
+      // jmp qword ptr [rip + slot]; tail jump preserves the call's arguments and return address.
+      image[thunk_at] = 0xff;
+      image[thunk_at + 1] = 0x25;
+      word(thunk_at + 2, 4, *rip_offset);
+    }
     const auto rela = layout.rela + i * rela_size;
-    word(rela, 8, image_base + slot);
-    word(rela + 8, 8, (std::uint64_t{index} << 32) | r_x86_64_glob_dat);
+    word(rela, 8, slot);
+    word(rela + 8, 8, (std::uint64_t{index} << 32) | (layout.aarch64 ? r_aarch64_glob_dat : r_x86_64_glob_dat));
   }
 
   auto offset = layout.table;
@@ -734,14 +754,15 @@ std::expected<void, std::string> select_comdat_groups(std::span<obj::object> obj
 
 std::expected<bytes, std::string> link(std::span<const obj::object> objects, std::string_view entry,
                                      const dynamic_options* dynamic, std::optional<obj::object> startup) {
-  if (dynamic && !objects.empty() && objects.front().arch == obj::target::aarch64_linux)
-    return std::unexpected("dynamic AArch64 ELF linking is not supported yet (#1991)");
   if (dynamic) {
     if (!dynamic->interpreter.starts_with('/') || dynamic->interpreter.contains('\0'))
       return std::unexpected("ELF dynamic linking requires an absolute interpreter path");
     if (dynamic->libraries.empty()) return std::unexpected("ELF dynamic linking requires an explicit shared object");
     std::set<std::string_view> sonames;
+    const auto machine = !objects.empty() && objects.front().arch == obj::target::aarch64_linux ? em_aarch64 : em_x86_64;
     for (const auto& library : dynamic->libraries) {
+      if (library.machine != machine)
+        return std::unexpected(std::format("{}: expected an ELF shared object of the link's machine", library.name));
       if (library.soname.empty() || library.soname.contains('/') || library.soname.contains('\0'))
         return std::unexpected(std::format("{}: invalid ELF shared object SONAME", library.name));
       if (!sonames.insert(library.soname).second)
@@ -801,7 +822,9 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
         if (s.relocs.size() != s.size() / 8)
           return section_error(o, s, ".init_array requires one relocation per slot");
       }
-      if (dynamic) {
+      // An AArch64 GOT access of a definition becomes a direct address, as in a static link; one of
+      // an import is refused below.
+      if (dynamic && !aarch64) {
         for (const auto& r : s.relocs) {
           if (!is_got_address(r.kind)) continue;
           if (r.symbol >= o.symbols.size()) return section_error(o, s, "invalid ELF relocation symbol index");
@@ -940,8 +963,9 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
     auto initialized = place(sections[std::to_underlying(kind)], input_begin);
     if (!initialized) return std::unexpected(initialized.error());
     if (layout && kind == group::text) {
-      layout->thunks = *initialized;
-      *initialized += imports.size() * thunk_size;
+      layout->aarch64 = aarch64;
+      layout->thunks = align_up(*initialized, aarch64 ? 4 : 1);
+      *initialized = layout->thunks + imports.size() * layout->thunk_bytes();
     }
     if (*initialized > image_size_limit) return std::unexpected("ELF load segment exceeds the image address limit");
     // The table is fixed at link time. Each contribution has 8-byte alignment and an integral
@@ -962,6 +986,8 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       if (*memory + bias > image_size_limit) return std::unexpected("ELF load segment exceeds the image address limit");
     }
     loads.push_back({flags, begin, file_end - begin, *memory - begin, bias});
+    if (layout && kind == group::text) layout->text_bias = bias;
+    if (layout && kind == group::data) layout->data_bias = bias;
     auto in_segment = [&](std::span<const section_ref> inputs) {
       for (const auto [oi, si] : inputs) biases[oi][si] = bias;
     };
@@ -997,10 +1023,21 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
           if (r.symbol >= o.symbols.size()) return section_error(o, s, "invalid ELF relocation symbol index");
           const auto offset = offsets[oi][si] + r.offset;
           const auto& symbol = o.symbols[r.symbol];
+          const auto name = symbol.name_view();
           const auto def = resolve(oi, symbol);
           if (is_init_array && !def) return section_error(o, s, ".init_array relocation has no defined target");
+          const auto imported = def ? imports.end() : imports.find(name);
+          if (!def && imported == imports.end() && dynamic && symbol.weak && symbol.bind == binding::global &&
+              provided_symbol(*dynamic, name))
+            return section_error(o, s, std::format("weak ELF import '{}' is unsupported", name));
+          if (imported != imports.end() && r.kind != reloc_kind::branch26)
+            return section_error(o, s, std::format("ELF import '{}' requires a direct call with R_AARCH64_CALL26", name));
           // An undefined weak symbol without a definition has value zero (ELF gABI, Symbol Binding).
           auto target = def ? address(*def) : 0;
+          if (imported != imports.end()) {
+            import_has_call[imported->second] = 1;
+            target = layout->thunk_address(imported->second);
+          }
           auto relaxed = std::optional<std::uint32_t>{};
           if (is_got_address(r.kind) && def) {
             // A definition's GOT access is relaxed to its own address (#2022): ADRP of its page,
@@ -1009,26 +1046,26 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
               const auto insn = read_instruction(s, r.offset);
               if ((insn & 0xffc00000) != 0xf9400000 || (insn & 0x1f) == 31)
                 return section_error(o, s, std::format("{} for '{}' at {:#x}: the instruction is not a 64-bit LDR",
-                                                       relocation, symbol.name_view(), r.offset));
+                                                       relocation, name, r.offset));
               relaxed = 0x91000000u | (insn & 0x3ffu) |
                         static_cast<std::uint32_t>((target + static_cast<std::uint64_t>(r.addend)) & 0xfff) << 10;
             }
           } else if (is_got_address(r.kind)) {
+            if (dynamic)
+              return section_error(o, s, std::format("native dynamic ELF GOT address for '{}' is unsupported", name));
             // aaelf64 gives a GOT relocation GDAT(S + A), a slot per symbol and addend. GCC and
             // ycxx emit A = 0, the only form slots keyed by symbol hold.
             if (r.addend != 0)
-              return section_error(o, s, std::format("{} for '{}' with a nonzero addend is unsupported", relocation,
-                                                     symbol.name_view()));
+              return section_error(o, s, std::format("{} for '{}' with a nonzero addend is unsupported", relocation, name));
             target = got_address(got_slots.at(slot_key(oi, r.symbol, symbol)).index);
           }
-          const bool undefined_call = !def && r.kind == reloc_kind::branch26;
+          const bool undefined_call = !def && imported == imports.end() && r.kind == reloc_kind::branch26;
           auto value = relaxed ? std::expected<std::uint64_t, std::string_view>(*relaxed)
                                : aarch64_patch(s, r, target + static_cast<std::uint64_t>(r.addend),
                                                section_address(oi, si) + r.offset, undefined_call);
           if (!value)
-            return section_error(o, s, std::format("{} for '{}' at {:#x}: {}", relocation, symbol.name_view(),
-                                                   r.offset, value.error()));
-          patches.push_back({offset, *value, width, {oi, si}, patch_kind::ordinary, symbol.name_view()});
+            return section_error(o, s, std::format("{} for '{}' at {:#x}: {}", relocation, name, r.offset, value.error()));
+          patches.push_back({offset, *value, width, {oi, si}, patch_kind::ordinary, name});
           continue;
         }
         const bool absolute = r.kind == reloc_kind::abs64;
@@ -1079,7 +1116,7 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
         if (imported != imports.end()) {
           const auto index = imported->second;
           import_has_call[index] = 1;
-          target = image_base + layout->thunks + index * thunk_size;
+          target = layout->thunk_address(index);
         }
         auto value = target + static_cast<std::uint64_t>(r.addend);  // R_X86_64_64: S + A modulo 2^64
         if (!absolute) {
