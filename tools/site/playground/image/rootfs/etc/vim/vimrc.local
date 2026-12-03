@@ -1,0 +1,8 @@
+" ycxx.org/try (#1990): C and C++ highlighting and indenting in every vim of the playground
+" image, also for C++ module units. Debian's /etc/vim/vimrc sources this file.
+syntax on
+filetype plugin indent on
+augroup ycxx_playground
+  autocmd!
+  autocmd BufRead,BufNewFile *.cppm,*.ixx setfiletype cpp
+augroup END

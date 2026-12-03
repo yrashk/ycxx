@@ -31,6 +31,8 @@ struct TemplateSpec {
   std::vector<std::uint8_t> same_heads{};
   ast::WrittenConstraint head{}, trailing{};
   ast::SeqId<ast::TemplateParamSema> generic_invoker_head{};
+  // The template's first parameter is an explicit object parameter ([dcl.fct]/6).
+  bool explicit_object = false;
 };
 // The declaration data for a function's <encoding> nested inside another name.
 struct LocalFunction {
@@ -41,6 +43,9 @@ struct LocalFunction {
   std::optional<TemplateSpec> spec;
   bool internal_name = false;
   bool c_name = false;
+  // A non-template member's trailing requires-clause, which its <encoding> ends with (`Q`).
+  ast::WrittenConstraint trailing{};
+  bool explicit_object = false;  // a member function with an explicit object parameter
 };
 
 // The declaration named by a symbolic function template argument.
@@ -88,6 +93,9 @@ struct ClassName {
   bool local_class = false;
   std::optional<std::uint32_t> private_closure_number{};
   bool static_closure = false;
+  // A TU-local closure in a class or namespace (`scope`), owned by no function or variable
+  // (#1549): `$_N` (`private_closure_number`) in its scope's <nested-name>.
+  bool closure_in_scope = false;
 };
 using ClassNames = std::function<ClassName(ast::EntityId)>;
 
@@ -111,7 +119,9 @@ std::expected<std::string, std::string> mangled_function(const ast::Interners& i
                                                          bool special = false, const FunctionNames& functions = {},
                                                          const ObjectNames& objects = {},
                                                     ast::Compatibility compatibility = ast::Compatibility::spec,
-                                                    const ast::Target& target = ast::aarch64_darwin);
+                                                    const ast::Target& target = ast::aarch64_darwin,
+                                                    const ast::WrittenConstraint& trailing = {},
+                                                    bool explicit_object = false);
 
 // `special`: `name` is a <ctor-dtor-name> (`C1`), a constructor template's specialization.
 std::expected<std::string, std::string> mangled_specialization(const ast::Interners& in, std::string_view name,
@@ -136,7 +146,9 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
                                                     bool leading_underscore = true, const FunctionNames& functions = {},
                                                     const ObjectNames& objects = {},
                                                     ast::Compatibility compatibility = ast::Compatibility::spec,
-                                                    const ast::Target& target = ast::aarch64_darwin);
+                                                    const ast::Target& target = ast::aarch64_darwin,
+                                                    const ast::WrittenConstraint& trailing = {},
+                                                    bool explicit_object = false);
 
 }  // namespace ycxx::pipeline
 
@@ -389,6 +401,23 @@ class Mangler {
         }
         inner = "Dy" + pack + index;
         candidates_.push_back(full_key(bare));
+      } else if (in_.types.is<ast::TDecltype>(in_.types.canon(bare))) {
+        // `decltype(X)` of a placeholder parameter bound to an expression: `DT <expression> E`, a
+        // substitution candidate (§5.1.5.8).
+        if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
+        const ast::ConstId value = in_.types.get<ast::TDecltype>(in_.types.canon(bare)).value;
+        // A function template's trailing `decltype` as written (#1884): `Dt` for a member access,
+        // `DT` otherwise, and the function's parameters as `fp`, as Clang and GCC both write it.
+        const bool written = in_.values.is<ast::VWrittenOperator>(value) || in_.values.is<ast::VWrittenMember>(value) ||
+                             in_.values.is<ast::VWrittenCallee>(value);
+        const bool saved_written = std::exchange(written_decltype_, written);
+        auto e = expression(value);
+        written_decltype_ = saved_written;
+        if (!e) return e;
+        // Otherwise GCC writes the id-expression form `Dt` (DECISIONS §1.7).
+        const bool id_form = written ? in_.values.is<ast::VWrittenMember>(value) : compatibility_ == ast::Compatibility::gcc;
+        inner = (id_form ? "Dt" : "DT") + *e + "E";
+        candidates_.push_back(full_key(bare));
       } else if (in_.types.is<ast::TPackExpansion>(in_.types.canon(bare))) {
         // A pack expansion `Dp <type>`, a substitution candidate (§5.1.5).
         if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
@@ -453,8 +482,19 @@ class Mangler {
     if (auto s = find(key)) return *s;
     ClassName n = classes_ ? classes_(e) : ClassName{};
     if (n.closure) {
-      if (n.closure_variable != ast::EntityId::none)
+      // In a local class: `Z <encoding> E N <prefix> E [<discriminator>]` (§5.1.6).
+      if (auto root = n.closure_in_scope ? local_root(e) : std::nullopt) {
+        auto l = local_encoding(*root->second.local);
+        if (!l) return l;
+        return prefix(e).transform([&](std::string p) { return "Z" + *l + "EN" + p + "E" + discriminator(root->second); });
+      }
+      if (n.closure_variable != ast::EntityId::none || (n.closure_in_scope && n.scope != ast::EntityId::none))
         return prefix(e).transform([](std::string p) { return "N" + p + "E"; });
+      if (n.closure_in_scope) {  // in the global namespace: an <unscoped-name>
+        auto component = closure_component(n);
+        if (component) candidates_.push_back(key);
+        return component;
+      }
       // A closure type as a type: the <local-name> `Z <encoding> E <closure-type-name>` (§5.1.6).
       if (!n.local) return std::unexpected("a closure type whose function is unknown");
       auto l = local_encoding(*n.local);
@@ -509,7 +549,11 @@ class Mangler {
       // n-th closure of one signature in its context is numbered n − 2 (§5.1.8). Its context is
       // the <local-name> before the nested-name it begins.
       std::string r;
-      if (n.closure_variable != ast::EntityId::none) {
+      if (n.closure_in_scope && n.scope != ast::EntityId::none) {
+        auto owner = prefix(n.scope);
+        if (!owner) return owner;
+        r = *owner;
+      } else if (n.closure_variable != ast::EntityId::none) {
         auto owner = prefix(n.closure_variable);
         if (!owner) return owner;
         r = *owner;
@@ -561,7 +605,7 @@ class Mangler {
   std::optional<std::pair<ast::EntityId, ClassName>> local_root(ast::EntityId e) const {
     for (int depth = 0; e != ast::EntityId::none && classes_ && depth < 64; ++depth) {
       ClassName n = classes_(e);
-      if (!n.is_class || n.closure) return std::nullopt;
+      if (!n.is_class || (n.closure && !n.closure_in_scope)) return std::nullopt;
       if (n.local_class) {
         if (!n.local) return std::nullopt;
         return std::pair{e, std::move(n)};
@@ -613,8 +657,15 @@ class Mangler {
   // A function's <encoding> (§5.1.2), without `_Z`: its <name>, a <nested-name> in a class or
   // namespace, then its parameter types. A member of a closure type is in a <local-name>, the
   // closure's function's <encoding> first (§5.1.6).
+  // `trailing`: a non-template member's trailing requires-clause, as Clang and GCC encode it after
+  // the parameters.
+  // `explicit_object`: a member function with an explicit object parameter, whose <nested-name>
+  // has `H` where the qualifiers would be, and whose parameters include the object's (§5.1.5.3,
+  // as Clang 23 and GCC 16 mangle it).
   std::expected<std::string, std::string> encoding(std::string_view name, ast::QualType type, ast::EntityId scope,
-                                                  bool special, bool internal_name = false) {
+                                                  bool special, bool internal_name = false,
+                                                  const ast::WrittenConstraint& trailing = {},
+                                                  bool explicit_object = false) {
     ast::QualType c = in_.types.canon(type);
     if (!in_.types.is<ast::TFunction>(c)) return std::unexpected("not a function type");
     auto f = in_.types.get<ast::TFunction>(c);
@@ -622,7 +673,7 @@ class Mangler {
     // `this` counted for a member.
     ClassName sc = scope != ast::EntityId::none && classes_ ? classes_(scope) : ClassName{};
     if (sc.closure && name == "__invoke" && compatibility_ == ast::Compatibility::gcc) name = "_FUN";
-    std::size_t arity = in_.seqs.size(f.params) + (sc.is_class ? 1 : 0);
+    std::size_t arity = in_.seqs.size(f.params) + (sc.is_class && !explicit_object ? 1 : 0);
     bool conversion = name == lex::conversion_function_name;
     std::string unqualified = std::format("{}{}", name.size(), name);
     if (name.starts_with(lex::literal_operator_prefix)) {
@@ -637,7 +688,7 @@ class Mangler {
     if (scope != ast::EntityId::none) {
       std::string local;
       std::string disc;  // a local class's discriminator, after the whole nested-name (§5.1.6)
-      if (sc.closure && sc.closure_variable == ast::EntityId::none) {
+      if (sc.closure && sc.closure_variable == ast::EntityId::none && !sc.closure_in_scope) {
         if (!sc.local) return std::unexpected("a closure type whose function is unknown");
         auto l = local_encoding(*sc.local);
         if (!l) return l;
@@ -657,13 +708,15 @@ class Mangler {
         if (!target) return target;
         unqualified = "cv" + *target;
       }
-      const std::string cv = member_qualifiers(f);
+      const std::string cv = explicit_object ? "H" : member_qualifiers(f);
       // A <ctor-dtor-name> (`C1`, `D1`) stands as it is; other names are <source-name>s.
       out = local + delimit_name(cv + *p + (special ? std::string(name) : unqualified), scope) + disc;
     }
     auto sig = signature(f, false);
     if (!sig) return sig;
-    return out + *sig;
+    auto constraint = constraint_suffix(trailing, false);
+    if (!constraint) return constraint;
+    return out + *sig + *constraint;
   }
   // A function template specialization's <encoding>, without `_Z` (§5.1.2).
   // `special`: `name` is a <ctor-dtor-name> (`C1`), a constructor template's specialization.
@@ -690,7 +743,7 @@ class Mangler {
       const bool gcc_generated = compatibility_ == ast::Compatibility::gcc && in_.seqs.size(spec.generic_invoker_head) != 0;
       if (gcc_generated && !conversion) name = "_FUN";
       std::string local;
-      if (sc.closure_variable == ast::EntityId::none) {  // else the variable is its <closure-prefix>
+      if (sc.closure_variable == ast::EntityId::none && !sc.closure_in_scope) {  // else its <closure-prefix> or scope
         if (!sc.local) return std::unexpected("a closure type whose function is unknown");
         auto l = local_encoding(*sc.local);
         if (!l) return l;
@@ -740,7 +793,15 @@ class Mangler {
       *sig += *trailing;
       return local + "N" + member_qualifiers(f) + *p + unqualified + *args + "E" + *sig;
     }
-    auto n = template_name(name, scope, special, internal_name);
+    // A conversion function template's <unqualified-name> is `cv <type>`, its return type in terms
+    // of its own parameters, and its <encoding> has no return type (§5.1.3, §5.1.5.1).
+    const bool conversion = name == lex::conversion_function_name && in_.types.is<ast::TFunction>(c);
+    // An operator function template's <operator-name> by arity, its object counted (§5.1.5.1).
+    std::optional<std::size_t> arity;
+    if (in_.types.is<ast::TFunction>(c))
+      arity = in_.seqs.size(in_.types.get<ast::TFunction>(c).params) + (nested_name(scope) && !spec.explicit_object ? 1 : 0);
+    auto n = conversion ? conversion_template_name(in_.types.get<ast::TFunction>(c), scope)
+                        : template_name(name, scope, special, internal_name, arity);
     if (!n) return n;
     // GCC's primary nested-name encoding uses only the arguments at this position.
     // A trailing requires-clause is still part of the subsequent function signature.
@@ -751,13 +812,15 @@ class Mangler {
     if (!args) return args;
     // A variable template specialization: its name and arguments, no type (§5.1.2).
     if (!in_.types.is<ast::TFunction>(c)) return delimit_name(*n + *args, scope);
-    auto sig = signature(in_.types.get<ast::TFunction>(c), !special);  // a constructor has no return type
+    // A constructor or conversion function has no return type here.
+    auto sig = signature(in_.types.get<ast::TFunction>(c), !special && !conversion);
     if (!sig) return sig;
     auto trailing = constraint_suffix(spec.trailing, false);
     if (!trailing) return trailing;
     *sig += *trailing;
     // In a <nested-name>, a member function template's qualifiers follow the `N`.
-    return delimit_name(member_qualifiers(in_.types.get<ast::TFunction>(c)) + *n + *args, scope) + *sig;
+    const std::string qualifiers = spec.explicit_object ? "H" : member_qualifiers(in_.types.get<ast::TFunction>(c));
+    return delimit_name(qualifiers + *n + *args, scope) + *sig;
   }
   // A member function's <CV-qualifiers> then its <ref-qualifier> in a <nested-name>, in the order
   // V K, then R or O (§5.1.5.3).
@@ -818,7 +881,7 @@ class Mangler {
   std::expected<std::string, std::string> local_encoding(const LocalFunction& f) {
     if (f.c_name) return source_name(f.name);
     if (f.spec) return specialization_encoding(f.name, *f.spec, f.scope, f.special, f.internal_name);
-    return encoding(f.name, f.type, f.scope, f.special, f.internal_name);
+    return encoding(f.name, f.type, f.scope, f.special, f.internal_name, f.trailing, f.explicit_object);
   }
 
   // <bare-function-type>: the return type when `with_return`, then the parameter types, `v` for
@@ -900,7 +963,9 @@ class Mangler {
       }
       // Any other value-dependent argument: `X <expression> E` (§5.1.5.7, §5.1.6).
       if (in_.values.is<ast::VDepOp>(a.value) || in_.values.is<ast::VDepVariable>(a.value) ||
-          in_.values.is<ast::VDepCall>(a.value)) {
+          in_.values.is<ast::VDepConcept>(a.value) || in_.values.is<ast::VDepCall>(a.value) ||
+          in_.values.is<ast::VDepMember>(a.value) || in_.values.is<ast::VDepPackIndex>(a.value) ||
+          in_.values.is<ast::VDepConditional>(a.value)) {
         auto e = expression(a.value);
         if (!e) return e;
         return "X" + *e + "E";
@@ -1102,14 +1167,20 @@ class Mangler {
       default: code = operator_code(lex::spelling(token), operands.size()); break;
       }
       if (!code) return std::unexpected("an unsupported written operator");
+      // A subscript with other than one index ([expr.sub]) has no published encoding. Clang
+      // follows `ix` with every operand; GCC encodes the indices as a call of `operator[]`.
+      const bool gcc_index_list = compatibility_ == ast::Compatibility::gcc && token == lex::Tk::l_square &&
+                                  operands.size() != 2;
       std::string encoded(*code);
-      for (ast::ConstId operand : operands) {
-        if (operand == ast::ConstId::none) continue;
-        auto child = expression(operand);
+      for (std::size_t i = 0; i < operands.size(); ++i) {
+        if (gcc_index_list && i == 1) encoded += "clonix";
+        if (operands[i] == ast::ConstId::none) continue;
+        auto child = expression(operands[i]);
         if (!child) return child;
         encoded += *child;
       }
-      if (token == lex::Tk::l_paren || token == lex::Tk::kw_decltype) encoded += 'E';
+      if (gcc_index_list && operands.size() == 1) encoded += "clonix";
+      if (token == lex::Tk::l_paren || token == lex::Tk::kw_decltype || gcc_index_list) encoded += 'E';
       return encoded;
     }
     if (in_.values.is<ast::VWrittenMember>(v)) {
@@ -1198,13 +1269,42 @@ class Mangler {
       return requires_parameter(in_.values.get<ast::VRequiresParameter>(v));
     if (in_.values.is<ast::VDepFnParam>(v)) {
       const auto parameter = in_.values.get<ast::VDepFnParam>(v);
-      const ast::u64 level = requires_depth_ + parameter.depth + (compatibility_ == ast::Compatibility::gcc);
+      const ast::u64 level =
+          requires_depth_ + parameter.depth + (compatibility_ == ast::Compatibility::gcc && !written_decltype_);
       return parameter_encoding(level, parameter.index, ast::Cv(parameter.cv));
     }
     if (in_.values.is<ast::VDepSizeofPack>(v)) {
       const auto pack = in_.values.get<ast::VDepSizeofPack>(v);
       if (pack.depth != own_depth) return std::unexpected("the size of an enclosing template parameter pack");
       return pack.index == 0 ? std::string("sZT_") : std::format("sZT{}_", pack.index - 1);
+    }
+    if (in_.values.is<ast::VDepPackIndex>(v)) {
+      // `P...[I]`: `sy <template-param> <expression>`. Clang keeps a literal index's own type;
+      // GCC and spec mode convert it to std::size_t, as for `T...[I]` (DECISIONS §1.7).
+      // A pack bound to its elements is `J <template-arg>* E`, as GCC writes it; Clang writes the
+      // pack's parameter as it was declared.
+      const auto pack = in_.values.get<ast::VDepPackIndex>(v);
+      std::string parameter = pack.index == 0 ? std::string("T_") : std::format("T{}_", pack.index - 1);
+      if (pack.bound && compatibility_ != ast::Compatibility::clang) {
+        parameter = "J";
+        for (const ast::TemplateArg& e : in_.seqs.elements(pack.elems)) {
+          auto m = template_arg(e);
+          if (!m) return m;
+          parameter += *m;
+        }
+        parameter += "E";
+      } else if (!pack.bound && pack.depth != own_depth) {
+        return std::unexpected("an index into an enclosing template parameter pack");
+      }
+      std::string index;
+      if (in_.values.is<ast::VInt>(pack.at) && compatibility_ != ast::Compatibility::clang) {
+        index = std::format("Lm{}E", in_.values.get<ast::VInt>(pack.at).bits.lo);
+      } else {
+        auto e = expression(pack.at);
+        if (!e) return e;
+        index = *e;
+      }
+      return "sy" + parameter + index;
     }
     if (in_.values.is<ast::VInt>(v)) {
       const auto value = in_.values.get<ast::VInt>(v);
@@ -1245,6 +1345,15 @@ class Mangler {
       }
       return result + "E";
     }
+    if (in_.values.is<ast::VDepConditional>(v)) {  // `qu <expression> <expression> <expression>` (#1781)
+      std::string encoded = "qu";
+      for (const ast::TemplateArg& operand : in_.seqs.elements(in_.values.get<ast::VDepConditional>(v).operands)) {
+        auto e = expression(operand.value);
+        if (!e) return e;
+        encoded += *e;
+      }
+      return encoded;
+    }
     if (in_.values.is<ast::VDepVariable>(v)) {
       const ast::VDepVariable& d = in_.values.get<ast::VDepVariable>(v);
       ClassName n = classes_ ? classes_(d.templ) : ClassName{};
@@ -1269,6 +1378,18 @@ class Mangler {
         auto operand = type(operands.front().type);
         if (!operand) return operand;
         return (op.op == ast::DepOp::sizeof_type ? "st" : "at") + *operand;
+      }
+      // An operator: its <operator-name> and its operands' <expression>s (§5.1.6).
+      if (ast::is_operator(op.op)) {
+        std::string encoded(ast::operator_mangling(op.op));
+        for (const ast::TemplateArg& operand : operands) {
+          if (operand.kind != ast::TemplateArgKind::value) return std::unexpected("a type operand of an operator");
+          auto e = expression(operand.value);
+          if (!e) return e;
+          encoded += *e;
+        }
+        if (op.op == ast::DepOp::op_call) encoded += 'E';  // cl <expression>+ E
+        return encoded;
       }
       if (op.op == ast::DepOp::logical_not && operands.size() == 1) {
         if (operands[0].kind != ast::TemplateArgKind::value) return std::unexpected("a type operand of '!'");
@@ -1529,7 +1650,7 @@ class Mangler {
     if (in_.types.is<ast::TDeferredAlias>(c)) return dependent(in_.types.get<ast::TDeferredAlias>(c).result);
     if (in_.types.is<ast::TTemplateParam>(c) || in_.types.is<ast::TDepName>(c) || in_.types.is<ast::TPackExpansion>(c) ||
         in_.types.is<ast::TTransform>(c) || in_.types.is<ast::TDepSpec>(c) || in_.types.is<ast::TBuiltinSpec>(c) ||
-        in_.types.is<ast::TPackIndex>(c))
+        in_.types.is<ast::TPackIndex>(c) || in_.types.is<ast::TDecltype>(c))
       return true;
     if (in_.types.is<ast::TPointer>(c)) return dependent(in_.types.get<ast::TPointer>(c).pointee);
     if (in_.types.is<ast::TMemberPtr>(c)) {
@@ -1661,7 +1782,8 @@ class Mangler {
   // namespace a <template-prefix> after the namespace's <prefix>; a substitution candidate either
   // way (§5.1.5.3, §5.1.10).
   std::expected<std::string, std::string> template_name(std::string_view name, ast::EntityId scope,
-                                                       bool special, bool internal_name) {
+                                                       bool special, bool internal_name,
+                                                       std::optional<std::size_t> arity = std::nullopt) {
     std::string r;
     if (scope != ast::EntityId::none) {
       auto p = prefix(scope);
@@ -1671,7 +1793,26 @@ class Mangler {
     if (internal_name) r += "L";
     if (special) r += name;
     else if (name.starts_with(lex::literal_operator_prefix)) r += "li" + source_name(name.substr(lex::literal_operator_prefix.size()));
+    else if (auto code = arity && name.starts_with("operator") && name.size() > 8 ? operator_code(name.substr(8), *arity)
+                                                                                    : std::nullopt)
+      r += *code;
     else r += source_name(name);
+    candidates_.push_back((std::uint64_t{2} << 32) | candidates_.size());
+    return r;
+  }
+
+  // A conversion function template's <template-prefix>: its class's <prefix>, then `cv` and the
+  // template's return type (a candidate, as `template_name`'s).
+  std::expected<std::string, std::string> conversion_template_name(const ast::TFunction& f, ast::EntityId scope) {
+    std::string r;
+    if (scope != ast::EntityId::none) {
+      auto p = prefix(scope);
+      if (!p) return p;
+      r = *p;
+    }
+    auto target = type(f.ret);
+    if (!target) return target;
+    r += "cv" + *target;
     candidates_.push_back((std::uint64_t{2} << 32) | candidates_.size());
     return r;
   }
@@ -1789,6 +1930,7 @@ class Mangler {
   ast::Compatibility compatibility_;
   const ast::Target& target_;
   ast::u32 requires_depth_ = 0;
+  bool written_decltype_ = false;  // in a function template's written trailing `decltype` (#1884)
   bool template_head_constraint_ = false;
   std::vector<std::uint64_t> candidates_;  // in order of completion
 };
@@ -1836,9 +1978,10 @@ std::expected<std::string, std::string> mangled_function(const ast::Interners& i
                                                          ast::QualType type, const ClassNames& classes,
                                                          ast::EntityId scope, bool special, const FunctionNames& functions,
                                                          const ObjectNames& objects, ast::Compatibility compatibility,
-                                                         const ast::Target& target) {
+                                                         const ast::Target& target, const ast::WrittenConstraint& trailing,
+                                                         bool explicit_object) {
   Mangler m(in, classes, functions, objects, compatibility, target);
-  auto e = m.encoding(name, type, scope, special);
+  auto e = m.encoding(name, type, scope, special, false, trailing, explicit_object);
   if (!e) return e;
   return "_Z" + *e;
 }
@@ -1859,7 +2002,8 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
                                                     const ClassNames& classes, ast::EntityId scope,
                                                     bool special, const TemplateSpec* spec, bool leading_underscore,
                                                     const FunctionNames& functions, const ObjectNames& objects,
-                                                    ast::Compatibility compatibility, const ast::Target& target) {
+                                                    ast::Compatibility compatibility, const ast::Target& target,
+                                                    const ast::WrittenConstraint& trailing, bool explicit_object) {
   const std::string prefix = leading_underscore ? "_" : "";
   if (spec) {
     auto m = mangled_specialization(in, name, *spec, classes, scope, special, functions, objects, compatibility, target);
@@ -1876,7 +2020,8 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
   // [basic.start.main]: only the global namespace's `main` is the program's.
   if (!is_function || (name == "main" && scope == ast::EntityId::none) || lang == ast::LangLinkage::c)
     return prefix + std::string(name);
-  auto m = mangled_function(in, name, type, classes, scope, special, functions, objects, compatibility, target);
+  auto m = mangled_function(in, name, type, classes, scope, special, functions, objects, compatibility, target, trailing,
+                            explicit_object);
   if (!m) return m;
   return prefix + *m;
 }

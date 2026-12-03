@@ -25,17 +25,20 @@ inline constexpr std::uint32_t cpu_type_arm64 = 0x0100000c;
 inline constexpr std::uint32_t cpu_subtype_arm64_all = 0;
 inline constexpr std::uint32_t mh_object = 0x1;
 inline constexpr std::uint32_t mh_execute = 0x2;
+inline constexpr std::uint32_t mh_dylib = 0x6;
 inline constexpr std::uint32_t mh_noundefs = 0x1;
 inline constexpr std::uint32_t mh_dyldlink = 0x4;
 inline constexpr std::uint32_t mh_twolevel = 0x80;
 inline constexpr std::uint32_t mh_subsections_via_symbols = 0x2000;
 inline constexpr std::uint32_t mh_weak_defines = 0x8000;
+inline constexpr std::uint32_t mh_no_reexported_dylibs = 0x100000;
 inline constexpr std::uint32_t mh_pie = 0x200000;
 inline constexpr std::uint32_t lc_req_dyld = 0x80000000;
 inline constexpr std::uint32_t lc_segment_64 = 0x19;
 inline constexpr std::uint32_t lc_symtab = 0x2;
 inline constexpr std::uint32_t lc_dysymtab = 0xb;
 inline constexpr std::uint32_t lc_load_dylib = 0xc;
+inline constexpr std::uint32_t lc_id_dylib = 0xd;
 inline constexpr std::uint32_t lc_load_dylinker = 0xe;
 inline constexpr std::uint32_t lc_uuid = 0x1b;
 inline constexpr std::uint32_t lc_code_signature = 0x1d;
@@ -262,7 +265,9 @@ std::vector<std::uint8_t> write_object(const object& o) {
         case reloc_kind::x86_64_pc32:
         case reloc_kind::x86_64_plt32:
         case reloc_kind::x86_64_rex_gotpcrelx:
-          contract_assert(false && "x86-64 relocation in an arm64 Mach-O object");
+        case reloc_kind::prel32:
+        case reloc_kind::prel64:
+          contract_assert(false && "an ELF relocation in an arm64 Mach-O object");
           std::unreachable();
       }
     }

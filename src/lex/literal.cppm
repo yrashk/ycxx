@@ -16,7 +16,7 @@ import :tok;
 import :diag;
 import :unicode;
 import :lexer;
-import :extended_float;
+import ycxx.fp;
 
 export namespace ycxx::lex {
 
@@ -453,8 +453,12 @@ Tk classify_number(Literal& l, Tables& names, R&& report) {
       auto bits = l.float_suffix == FloatSuffix::f ? float_bits<float>(text, fmt, at_least_one, overflow)
                                                     : float_bits<double>(text, fmt, at_least_one, overflow);
       if (l.float_suffix == FloatSuffix::l) {
-        l.x87 = x87_literal(digits, fraction, exponent, hex);
-        l.x87_overflow = l.x87[1] == 0x7fff;
+        const auto extended = [&](fp::Format format) {
+          const fp::Bits b = fp::literal(format, digits, fraction, exponent, hex);
+          return std::array<u64, 2>{b.lo, b.hi};
+        };
+        l.x87 = extended(fp::x87_extended);
+        l.binary128 = extended(fp::binary128);
         l.overflow = overflow;
       }
       if (overflow) {

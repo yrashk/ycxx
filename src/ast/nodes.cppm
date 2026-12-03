@@ -156,13 +156,17 @@ struct DeleteObject {
   EntityId destructor = EntityId::none;
 };
 
-// One-dimensional array new ([expr.new]). The bound is converted to size_t, and the
-// initializer describes each element. A validated cookie-free allocation has a call.
+// One-dimensional array new ([expr.new]). The bound is converted to size_t, a literal when sema
+// folded written literal arithmetic, and the initializer describes each element. A cookie-free
+// allocation calls the usual operator new[] `allocation` (none: not supported yet) for bound ×
+// `element_size` bytes, or for SIZE_MAX bytes past that product's range, which no allocation
+// can satisfy ([expr.new]/9).
 struct NewArray {
   ExprInfo info;
   [[=sequenced(0)]] Child bound;
-  [[=sequenced(1)]] Child allocation;
-  [[=sequenced(2)]] Child element_init;
+  [[=sequenced(1)]] Child element_init;
+  EntityId allocation = EntityId::none;
+  u32 element_size = 0;
 };
 
 // Array delete ([expr.delete]) preserves the typed pointer operand and the usual unsized deallocator.
@@ -173,7 +177,10 @@ struct DeleteArray {
 };
 
 // Built-in functions handled during evaluation (docs/EXTENSIONS.md).
-enum class BuiltinOp : u8 { fabs, strlen, trap, unreachable, add_overflow, mul_overflow, ctz, nansl, ctz_gcc_zero };
+enum class BuiltinOp : u8 {
+  fabs, strlen, trap, unreachable, add_overflow, mul_overflow, ctz, nansl, ctz_gcc_zero, clzll,
+  fp_isnan, fp_issignaling, fp_signbit,  // GNU classification of a binary32, binary64 or x87 operand, as int
+};
 struct BuiltinCall {
   ExprInfo info;
   BuiltinOp op;
@@ -230,6 +237,7 @@ enum class ConversionKind : u8 {
   array_copy,  // [dcl.struct.bind]: initialize the hidden array, element by element
   base_to_derived,  // [expr.static.cast]: undo a direct base adjustment
   pointer_to_integral, integral_to_pointer,  // [expr.reinterpret.cast]
+  reinterpret,  // [expr.reinterpret.cast]: the value or glvalue as another type, never constant
 };
 
 // A conversion node of width zero beyond its operand (§3.3). `function` names a user-defined
@@ -448,6 +456,9 @@ struct Asm {
   ConstId text;
 };
 
+// GNU extended asm with an empty template, no operands and a single memory clobber.
+struct AsmMemoryBarrier {};
+
 // [dcl.pre]: `static_assert(condition, message)`, checked when it was analysed. The condition is
 // converted to bool; the message is a string literal's `VString`, or none.
 struct StaticAssert {
@@ -590,6 +601,9 @@ struct MemberInit {
   u32 field;
   QualType type;  // the member's declared type
   Child init;
+  // A variant member of the anonymous union `field` holds ([class.union.anon]): its index in
+  // that union, which this initializes, with `type` its type; ~0u for `field` itself.
+  u32 variant = ~0u;
 };
 
 // A delegating constructor initializes the same complete object before its body ([class.base.init]).
@@ -674,7 +688,7 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           NewArray, DeleteArray, DelegatingInit, VirtualMemberCall, Throw, TryBlock, Handler,
                           DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer, Asm,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
-                          ImmediateVirtualCall, BitCast, AtomicCall>;
+                          ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier>;
 
 static_assert(Nodes::size < max_node_kinds);
 

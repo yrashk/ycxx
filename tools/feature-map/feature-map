@@ -9,16 +9,25 @@ how often real code uses it, with its status on main.
                                             -> build/feature-map/probes.tsv
     tools/feature-map/feature-map render    features.toml + counts.tsv
                                             -> build/feature-map/feature-map.md (the default)
+    tools/feature-map/feature-map svg       the coverage map, a treemap of every feature
+                                            -> build/feature-map/feature-map-{light,dark}.svg
     tools/feature-map/feature-map issue     print the tracking issue's body (the same tables)
+    tools/feature-map/feature-map json      print every feature, its rank, usage, coverage and
+                                            probe, and the draft examples per clause, as JSON
+                                            (for ycxx.org: tools/site/build)
+    tools/feature-map/feature-map issue --map-base URL
+                                            ... with the map, URL/feature-map-{light,dark}.svg, on top
     tools/feature-map/feature-map check     fail if features.toml is inconsistent (clauses, issues)
+                                            or the map does not render
     tools/feature-map/feature-map check --probes
                                             also fail if a status contradicts the last probe run
 
 Only the inputs are committed: features.toml, and counts.tsv, corpus.tsv and clauses.tsv, which
 change only with a recount or a new draft pin. probes.tsv and feature-map.md are generated into
-build/feature-map/: CI's macOS job runs `probe` and `check --probes` after the build, uploads both
-files, and on main rewrites the tracking issue's body (#366, DECISIONS §6.9). Committed, they
-conflicted in every pair of feature PRs.
+build/feature-map/: CI's macOS job runs `probe` and `check --probes` after the build and uploads
+both files, and on main CI's feature-map job publishes the map and rewrites the tracking issue's
+body (tools/ci/feature-map-publish; #366, DECISIONS §6.9). Committed, they conflicted in every
+pair of feature PRs.
 
 Inputs:
 - features.toml: one [[feature]] per feature a user would name, with its clauses (stable names
@@ -39,6 +48,16 @@ Priority (rank()) puts older and more used features first:
     age   = 0.5 per standard revision before C++26 (C++98 = 3.0, C++26 = 0)
 A feature without a detector is used by every program (it is the language's core) and gets the
 corpus's highest usage.
+
+The map (map_rows(), #1920) sizes each feature by its usage above (log scale, so `nullptr`'s 12k
+uses do not swallow the rest; core rows at the top, unmeasured rows at the median and outlined
+dashed) and colors it by its coverage: missing 0, done 1, and a partial row its draft-example
+pass ratio, kept inside [0.1, 0.9] so that it never reads as done or missing. A partial row with
+fewer than two draft examples has no measured coverage: it is hatched, and counted at 1/2 in
+    impact-weighted coverage = sum(usage * coverage) / sum(usage)
+with the range its unmeasured rows span (all 0 to all 1) beside it. CI's macOS job renders the
+map, a main-only job commits it to the `feature-map-assets` branch (never to main), and the
+tracking issue embeds it by that commit; the README embeds the branch's latest.
 """
 import argparse, concurrent.futures, io, math, os, re, subprocess, sys, tarfile, tempfile
 import urllib.request
@@ -51,7 +70,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO))
-from tests.driver.toolchain import ycxx_xfails
+from tests.driver.toolchain import HOST, ycxx_xfails
 
 FEATURES = HERE / 'features.toml'
 COUNTS = HERE / 'counts.tsv'
@@ -347,9 +366,10 @@ def owners(feats, parents):
 
 # --- draft examples -----------------------------------------------------------------------------
 
-def draft_examples():
-    """{clause: (passing, total)} from the rendering host's ycxx.xfail expectations."""
-    xfail = ycxx_xfails(REPO)
+def draft_examples(host=HOST):
+    """{clause: (passing, total)} from ycxx.xfail's expectations on host (the rendering host's
+    unless --host names another, as CI's Linux job names darwin-arm64)."""
+    xfail = ycxx_xfails(REPO, host)
     out = {}
     for t in sorted((REPO / 'tests' / 'draft').rglob('*.cpp')):
         m = re.match(r'(.+)-\d+\.(?:accept|reject)\.cpp$', t.name)
@@ -523,11 +543,11 @@ def summary(feats):
     return f'{len(feats)} features: {by["done"]} done, {by["partial"]} partial, {by["missing"]} missing.'
 
 
-def build(link, clause_limit):
+def build(link, clause_limit, host=HOST):
     groups, feats = load_features()
     ranks, corpus = rank(feats)
     owned = owners(feats, clause_tree())
-    examples = draft_examples()
+    examples = draft_examples(host)
     lines = sum(int(r['lines']) for r in corpus)
     corpus_line = ', '.join(f'{r["project"]} `{r["commit"][:10]}`' for r in corpus)
     return groups, feats, ranks, owned, examples, lines, corpus_line
@@ -555,7 +575,7 @@ HOW = """\
 
 
 def cmd_render(args):
-    groups, feats, ranks, owned, examples, lines, corpus_line = build(link=True, clause_limit=None)
+    groups, feats, ranks, owned, examples, lines, corpus_line = build(link=True, clause_limit=None, host=args.host)
     out = ['# The C++26 feature map', '',
            'Every language feature ycxx must support, ranked by age and by how often real code uses it,',
            'with its status on `main` and its issue. Generated by '
@@ -574,21 +594,343 @@ def cmd_render(args):
     print(f'wrote {DOC.relative_to(REPO)}: {summary(feats)}', file=sys.stderr)
 
 
+# --- the map ------------------------------------------------------------------------------------
+
+MIN_EXAMPLES = 2          # fewer draft examples than this is not a measurement of a partial row
+PARTIAL_RANGE = (0.1, 0.9)
+MIN_IMPACT = 0.25         # so that an unused feature still gets a cell to carry its number
+
+
+def map_rows(feats, ranks, owned, examples):
+    """[{...}] per feature in rank order: impact, coverage, and whether each was measured."""
+    out = []
+    for f in feats:
+        r = ranks[f['id']]
+        ok = total = 0
+        for c, ids in owned.items():
+            if f['id'] in ids and c in examples:
+                ok += examples[c][0]
+                total += examples[c][1]
+        measured = True
+        if f['status'] == 'done':
+            cov = 1.0
+        elif f['status'] == 'missing':
+            cov = 0.0
+        elif total >= MIN_EXAMPLES:
+            cov = min(PARTIAL_RANGE[1], max(PARTIAL_RANGE[0], ok / total))
+        else:
+            cov, measured = 0.5, False
+        out.append({'id': f['id'], 'name': f['name'], 'group': f['group'], 'rank': r['rank'],
+                    'status': f['status'], 'impact': max(MIN_IMPACT, r['usage']), 'core': bool(f.get('core')),
+                    'use_measured': r['uses'] is not None, 'cov': cov, 'measured': measured, 'examples': (ok, total)})
+    return sorted(out, key=lambda x: x['rank'])
+
+
+def weighted_coverage(rows):
+    """(coverage, lowest, highest): the last two with every unmeasured partial row at 0 and at 1."""
+    total = sum(x['impact'] for x in rows)
+    def at(u):
+        return sum(x['impact'] * (x['cov'] if x['measured'] else u) for x in rows) / total
+    return at(0.5), at(0.0), at(1.0)
+
+
+def fmt_coverage(rows):
+    cov, lo, hi = weighted_coverage(rows)
+    return f'{cov:.0%} (unmeasured partial rows at ½; {lo:.0%} to {hi:.0%} if they were all 0 or all 1)'
+
+
+# Colors: missing red, a neutral gray at 1/2, done blue, interpolated in OKLab. Red against blue
+# stays apart for every common color-vision deficiency, and each theme has its own steps,
+# validated against its own surface. The surfaces are GitHub's light and dark canvases.
+THEMES = {
+    'light': {'bg': '#ffffff', 'ink': '#1f2328', 'muted': '#59636e', 'hatch': '#8c8a83',
+              'stops': ('#c4352f', '#e1e0d9', '#1c5cab')},
+    'dark': {'bg': '#0d1117', 'ink': '#f0f6fc', 'muted': '#9198a1', 'hatch': '#76746d',
+             'stops': ('#e66767', '#4a4a46', '#3987e5')},
+}
+FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
+
+
+def _lin(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _rgb(h):
+    return [_lin(int(h[i:i + 2], 16) / 255) for i in (1, 3, 5)]
+
+
+def _oklab(h):
+    r, g, b = _rgb(h)
+    l, m, s = ((0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) ** (1 / 3),
+               (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) ** (1 / 3),
+               (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) ** (1 / 3))
+    return (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+
+
+def _hex(lab):
+    L, a, b = lab
+    l, m, s = ((L + 0.3963377774 * a + 0.2158037573 * b) ** 3, (L - 0.1055613458 * a - 0.0638541728 * b) ** 3,
+               (L - 0.0894841775 * a - 1.2914855480 * b) ** 3)
+    rgb = (4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+           -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+           -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
+    def enc(c):
+        c = max(0.0, min(1.0, c))
+        return 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+    return '#' + ''.join(f'{round(enc(c) * 255):02x}' for c in rgb)
+
+
+def ramp(t, stops):
+    seg = 0 if t <= 0.5 else 1
+    u = t * 2 - seg
+    a, b = _oklab(stops[seg]), _oklab(stops[seg + 1])
+    return _hex(tuple(x + (y - x) * u for x, y in zip(a, b)))
+
+
+def ink_on(fill):
+    r, g, b = _rgb(fill)
+    return '#ffffff' if 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.3 else '#0b0b0b'
+
+
+def squarify(items, x, y, w, h):
+    """Squarified treemap: [(value, obj)] in decreasing value -> [(obj, x, y, w, h)]."""
+    total = sum(v for v, _ in items)
+    if not items or total <= 0:
+        return []
+    items = [(v * w * h / total, o) for v, o in items]
+    out = []
+
+    def worst(row, side):
+        s = sum(v for v, _ in row)
+        return max(max(side * side * v / (s * s), s * s / (side * side * v)) for v, _ in row)
+    while items:
+        side = min(w, h)
+        row = [items.pop(0)]
+        while items and worst(row + [items[0]], side) <= worst(row, side):
+            row.append(items.pop(0))
+        s = sum(v for v, _ in row)
+        if w >= h:
+            cw, cy = s / h, y
+            for v, o in row:
+                out.append((o, x, cy, cw, v / cw))
+                cy += v / cw
+            x, w = x + cw, w - cw
+        else:
+            rh, cx = s / w, x
+            for v, o in row:
+                out.append((o, cx, y, v / rh, rh))
+                cx += v / rh
+            y, h = y + rh, h - rh
+    return out
+
+
+def _esc(s):
+    return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
+
+
+def _fit(text, chars):
+    return text if len(text) <= chars else text[:max(1, chars - 1)] + '…'
+
+
+def _wrap(text, chars, lines):
+    out, cur = [], ''
+    for word in text.split():
+        if cur and len(cur) + 1 + len(word) > chars:
+            out.append(cur)
+            cur = word
+        else:
+            cur = f'{cur} {word}' if cur else word
+    out.append(cur)
+    if len(out) > lines:
+        out = out[:lines]
+        out[-1] = _fit(out[-1] + ' …', chars) if len(out[-1]) < chars else _fit(out[-1], chars)
+    return [_fit(l, chars) for l in out]
+
+
+def _cell(x, cx, cy, cw, ch, th):
+    """One feature: its rectangle, its number, and its name where it fits."""
+    fill = ramp(x['cov'], th['stops']) if x['measured'] else 'url(#unmeasured)'
+    ink = ink_on(ramp(x['cov'], th['stops']))
+    ok, total = x['examples']
+    cov = f'coverage {x["cov"]:.0%}' if x['measured'] else 'coverage not measured'
+    use = 'core' if x['core'] else ('usage not measured' if not x['use_measured'] else f'usage {x["impact"]:.2f}')
+    tip = (f'#{x["rank"]} {x["name"]}: {x["status"]}, {cov}'
+           + (f' (draft examples {ok}/{total})' if total else '') + f', {use}')
+    stroke = f' stroke="{th["ink"]}" stroke-width="1" stroke-dasharray="3 2"' if not x['use_measured'] and not x['core'] else ''
+    out = [f'<g><title>{_esc(tip)}</title>',
+           f'<rect x="{cx:.1f}" y="{cy:.1f}" width="{max(0, cw):.1f}" height="{max(0, ch):.1f}" rx="2" fill="{fill}"{stroke}/>']
+    num = str(x['rank'])
+    fs = min(13.0, ch - 2, (cw - 2) / (0.62 * len(num)))
+    if fs >= 6:
+        name_fs = 10
+        chars = int((cw - 6) / (0.56 * name_fs))
+        lines = int((ch - fs - 6) // (name_fs + 1))
+        if lines >= 1 and chars >= 6:
+            ty = cy + fs + 2
+            out.append(f'<text x="{cx + 3:.1f}" y="{ty:.1f}" font-size="{fs:.1f}" font-weight="600" fill="{ink}">{num}</text>')
+            for i, line in enumerate(_wrap(x['name'].replace('`', ''), chars, lines)):
+                out.append(f'<text x="{cx + 3:.1f}" y="{ty + (i + 1) * (name_fs + 1) + 1:.1f}" font-size="{name_fs}" '
+                           f'fill="{ink}">{_esc(line)}</text>')
+        else:
+            out.append(f'<text x="{cx + cw / 2:.1f}" y="{cy + ch / 2 + fs * 0.36:.1f}" font-size="{fs:.1f}" '
+                       f'font-weight="600" text-anchor="middle" fill="{ink}">{num}</text>')
+    out.append('</g>')
+    return out
+
+
+def map_svg(groups, rows, theme):
+    """The map as an SVG document: chapters as blocks, features as cells, area by impact."""
+    th = THEMES[theme]
+    W, H, top, bottom = 1280, 860, 72, 40
+    cov, lo, hi = weighted_coverage(rows)
+    done = sum(1 for x in rows if x['status'] == 'done')
+    partial = sum(1 for x in rows if x['status'] == 'partial')
+    title = f'C++26 feature map: impact-weighted coverage {cov:.0%}'
+    mid = ramp(0.5, th['stops'])
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
+           f'font-family="{FONT}" role="img" aria-labelledby="t d">',
+           f'<title id="t">{_esc(title)}</title>',
+           f'<desc id="d">{len(rows)} features: {done} done, {partial} partial, {len(rows) - done - partial} missing. '
+           f'Each cell is a feature, numbered as in the table below; its area is how much real code uses it '
+           f'and its color how complete it is, from red (missing) through gray to blue (done).</desc>',
+           '<defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'
+           f'<rect width="6" height="6" fill="{mid}"/><line x1="0" y1="0" x2="0" y2="6" stroke="{th["hatch"]}" stroke-width="2"/>'
+           '</pattern></defs>',
+           f'<rect width="{W}" height="{H}" rx="8" fill="{th["bg"]}"/>',
+           f'<text x="16" y="30" font-size="20" font-weight="600" fill="{th["ink"]}">Impact-weighted coverage: {cov:.0%}</text>',
+           f'<text x="16" y="50" font-size="12" fill="{th["muted"]}">{len(rows)} features: {done} done, {partial} partial, '
+           f'{len(rows) - done - partial} missing · unmeasured partial rows (hatched) count as ½: {lo:.0%} to {hi:.0%} '
+           f'if all 0 or all 1 · numbers are the table\'s #</text>']
+    lx, ly = W - 450, 20
+    for i in range(40):
+        out.append(f'<rect x="{lx + i * 4}" y="{ly}" width="4.5" height="10" fill="{ramp(i / 39, th["stops"])}"/>')
+    out += [f'<text x="{lx}" y="{ly + 23}" font-size="11" fill="{th["muted"]}">missing</text>',
+            f'<text x="{lx + 160}" y="{ly + 23}" font-size="11" text-anchor="end" fill="{th["muted"]}">done</text>',
+            f'<rect x="{lx + 180}" y="{ly}" width="14" height="10" fill="url(#unmeasured)"/>',
+            f'<text x="{lx + 198}" y="{ly + 9}" font-size="11" fill="{th["muted"]}">partial, coverage not measured</text>',
+            f'<rect x="{lx + 180.5}" y="{ly + 15.5}" width="13" height="9" fill="none" stroke="{th["ink"]}" stroke-dasharray="3 2"/>',
+            f'<text x="{lx + 198}" y="{ly + 24}" font-size="11" fill="{th["muted"]}">usage not measured (median)</text>']
+    impact = {}
+    for x in rows:
+        impact[x['group']] = impact.get(x['group'], 0) + x['impact']
+    chapters = sorted(((v, g) for g, v in impact.items()), key=lambda t: (-t[0], t[1]))
+    for g, gx, gy, gw, gh in squarify(chapters, 16, top, W - 32, H - top - bottom):
+        gx, gy, gw, gh = gx + 2, gy + 2, gw - 4, gh - 4
+        members = [x for x in rows if x['group'] == g]
+        gcov = sum(x['impact'] * x['cov'] for x in members) / impact[g]
+        pct = f'{gcov:.0%}'
+        name = _fit(groups[g]['name'], int((gw - 8) / 6.4) - len(pct) - 1)
+        out.append(f'<text x="{gx + 1:.1f}" y="{gy + 12:.1f}" font-size="11" font-weight="600" fill="{th["ink"]}">'
+                   f'{_esc(name)}<tspan dx="5" font-weight="400" fill="{th["muted"]}">{pct}</tspan></text>')
+        cells = sorted(members, key=lambda x: (-x['impact'], x['rank']))
+        for x, cx, cy, cw, ch in squarify([(x['impact'], x) for x in cells], gx, gy + 16, gw, gh - 16):
+            out += _cell(x, cx + 1, cy + 1, cw - 2, ch - 2, th)
+    out.append(f'<text x="16" y="{H - 16}" font-size="11" fill="{th["muted"]}">Area: usage over the corpus, log scale '
+               f'(core rows at the top). Color: coverage, missing 0 to done 1; a partial row by its draft-example pass '
+               f'ratio, within 10% to 90%. Chapter percentages are weighted the same way. tools/feature-map/feature-map svg</text>')
+    out.append('</svg>')
+    return '\n'.join(out) + '\n'
+
+
+def map_files(host=HOST):
+    """{theme: svg text} for the current data."""
+    groups, feats, ranks, owned, examples, _, _ = build(link=False, clause_limit=None, host=host)
+    rows = map_rows(feats, ranks, owned, examples)
+    return {t: map_svg(groups, rows, t) for t in THEMES}, rows
+
+
+def cmd_svg(args):
+    svgs, rows = map_files(args.host)
+    OUT.mkdir(parents=True, exist_ok=True)
+    for theme, text in svgs.items():
+        (OUT / f'feature-map-{theme}.svg').write_text(text)
+    print(f'wrote {(OUT / "feature-map-{light,dark}.svg").relative_to(REPO)}: impact-weighted coverage '
+          f'{fmt_coverage(rows)}', file=sys.stderr)
+
+
+def check_map():
+    """Problems with the rendered map: it must parse and carry every feature's number."""
+    import xml.etree.ElementTree as ET
+    bad = []
+    try:
+        svgs, rows = map_files()
+    except Exception as e:  # noqa: BLE001 -- any failure to render is the finding
+        return [f'the map does not render: {type(e).__name__}: {e}']
+    for theme, text in svgs.items():
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError as e:
+            bad.append(f'the {theme} map is not well-formed: {e}')
+            continue
+        ns = '{http://www.w3.org/2000/svg}'
+        titles = {t.text.split(' ', 1)[0] for g in root.iter(f'{ns}g') for t in g.findall(f'{ns}title')}
+        missing = [x['rank'] for x in rows if f'#{x["rank"]}' not in titles]
+        if missing:
+            bad.append(f'the {theme} map has no cell for #{", #".join(map(str, missing))}')
+    return bad
+
+
 TRACKING = 282
 
 
+def map_picture(base, rows):
+    """The map for a Markdown page: GitHub picks the variant for the reader's theme."""
+    return ['<picture>',
+            f'  <source media="(prefers-color-scheme: dark)" srcset="{base}/feature-map-dark.svg">',
+            f'  <img alt="C++26 feature map: impact-weighted coverage {weighted_coverage(rows)[0]:.0%}" '
+            f'src="{base}/feature-map-light.svg">',
+            '</picture>', '']
+
+
 def cmd_issue(args):
-    groups, feats, ranks, owned, examples, lines, corpus_line = build(link=False, clause_limit=3)
-    out = ['The path to full C++26: every language feature ycxx must support, ranked (older and more used',
+    groups, feats, ranks, owned, examples, lines, corpus_line = build(link=False, clause_limit=3, host=args.host)
+    rows = map_rows(feats, ranks, owned, examples)
+    out = [*(map_picture(args.map_base.rstrip('/'), rows) if args.map_base else []), 'The path to full C++26: every language feature ycxx must support, ranked (older and more used',
            'first), with its status on `main` and its issue. **CI rewrites this body on every push to `main`**',
            '(`tools/feature-map/feature-map issue`, from `tools/feature-map/features.toml`); do not edit it by hand.',
            'The full table with every clause and the method is `feature-map.md` in the macOS job\'s',
            '`feature-map` artifact, or `tools/feature-map/feature-map render` locally.', '',
            '**A PR that completes or advances a feature changes only its row in features.toml; CI\'s probe run',
            'fails when a status contradicts its probe (DECISIONS §6.9).**', '',
-           summary(feats) + f' Usage over {lines:,} lines of {len(read_tsv(CORPUS_TSV))} projects.', '',
+           summary(feats) + f' Usage over {lines:,} lines of {len(read_tsv(CORPUS_TSV))} projects. '
+           f'Impact-weighted coverage: {fmt_coverage(rows)}; the map\'s method is in tools/feature-map/feature-map.', '',
            *tables(groups, feats, ranks, owned, examples, link=False, clause_limit=3)]
     print('\n'.join(out).rstrip())
+
+
+def cmd_json(args):
+    """The map's data for tools that show it (ycxx.org, #1989): what render and svg compute."""
+    import json
+    groups, feats, ranks, owned, examples, lines, corpus_line = build(link=False, clause_limit=None, host=args.host)
+    rows = {x['id']: x for x in map_rows(feats, ranks, owned, examples)}
+    cov, lo, hi = weighted_coverage(list(rows.values()))
+    corpus = read_tsv(CORPUS_TSV)
+    out = {
+        'host': args.host,
+        'draft': (REPO / 'tests' / 'draft' / 'PINS').read_text().split('draft = ', 1)[-1].split()[0],
+        'corpus': [{'project': r['project'], 'commit': r['commit'], 'lines': int(r['lines'])} for r in corpus],
+        'corpus_lines': lines,
+        'coverage': {'weighted': cov, 'low': lo, 'high': hi},
+        'groups': [{'id': k, 'name': g['name']} for k, g in groups.items()],
+        'features': [],
+        'clauses': [{'clause': r['clause'], 'level': int(r['level']), 'parent': r['parent'],
+                     'chapter': r['chapter'], 'title': r['title'],
+                     'examples': list(examples.get(r['clause'], (0, 0))),
+                     'features': owned.get(r['clause'], [])} for r in read_tsv(CLAUSES)],
+    }
+    for f in sorted(feats, key=lambda f: ranks[f['id']]['rank']):
+        r, m = ranks[f['id']], rows[f['id']]
+        out['features'].append({
+            'id': f['id'], 'name': f['name'], 'group': f['group'], 'clauses': f['clauses'],
+            'std': f['std'], 'ftm': f.get('ftm', ''), 'core': bool(f.get('core')), 'status': f['status'],
+            'issues': f.get('issues', []), 'note': f.get('note', ''), 'probe': f.get('probe', ''),
+            'rank': r['rank'], 'uses': r['uses'], 'projects': r['projects'], 'usage': r['usage'],
+            'impact': m['impact'], 'coverage': m['cov'], 'measured': m['measured'],
+            'examples': list(m['examples'])})
+    json.dump(out, sys.stdout, indent=None, separators=(',', ':'))
+    print()
 
 
 def cmd_check(args):
@@ -638,6 +980,7 @@ def cmd_check(args):
             bad.append(f'{f["id"]}: marked missing, but its probe passes')
         elif p['ycxx'] == 'fail' and f['status'] == 'done':
             bad.append(f'{f["id"]}: marked done, but its probe fails: {p["first_error"]}')
+    bad += check_map()
     for b in bad:
         print(b)
     sys.exit(1 if bad else 0)
@@ -646,12 +989,14 @@ def cmd_check(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('command', nargs='?', default='render',
-                    choices=['fetch', 'count', 'probe', 'render', 'issue', 'check'])
+                    choices=['fetch', 'count', 'probe', 'render', 'svg', 'issue', 'json', 'check'])
     ap.add_argument('--corpus', default=str(DEFAULT_CORPUS), help='where the corpus is downloaded')
     ap.add_argument('--ycxx', default=str(REPO / 'build' / 'bin' / 'ycxx'), help='the ycxx to probe')
     ap.add_argument('--only', help='probe only these feature ids (comma-separated)')
     ap.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 4, help='probes run at once')
     ap.add_argument('--probes', action='store_true', help='check: also check statuses against probes.tsv')
+    ap.add_argument('--host', default=HOST, help='whose ycxx.xfail expectations count the draft examples')
+    ap.add_argument('--map-base', help='issue: embed the map from this URL (a directory holding feature-map-*.svg)')
     args = ap.parse_args()
     globals()['cmd_' + args.command](args)
 

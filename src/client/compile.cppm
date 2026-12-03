@@ -16,6 +16,7 @@ import ycxx.pipeline;
 import ycxx.engine;
 import ycxx.pp;
 import ycxx.ast.target;
+import ycxx.hash;
 
 export namespace ycxx::compile {
 
@@ -248,11 +249,14 @@ struct Options {
   pp::Config pp;  // include paths, macros and target
   WarningOptions warnings;
   bool nostdlib = false;
-  bool nostdlibxx = false;  // `-nostdlib++`: no libycxx runtime in a Darwin link
+  bool nostdlibxx = false;  // `-nostdlib++`: no libycxx runtime in a Darwin or hosted Linux link
+  bool hosted_linux = false;  // a Linux executable with the target C runtime (#390, #1991)
+  std::string sysroot;        // `--sysroot`, as written: the target's libraries too
   bool check_policies = false;
   pipeline::OptimizationMode optimization = pipeline::OptimizationMode::none;
   bool shared = false;
-  std::optional<std::string> output, interpreter, soname;
+  bool dynamiclib = false;
+  std::optional<std::string> output, interpreter, soname, install_name;
   bool dependencies = false;  // `-MD`
   std::optional<std::string> dependency_path;  // `-MF`
   std::vector<std::string> dependency_targets;  // `-MT`, in command-line order
@@ -261,6 +265,7 @@ struct Options {
   std::vector<std::string> archives;
   std::vector<pipeline::LinkOperand> operands;
   std::vector<std::string> libraries;  // shared objects in command-line order
+  std::vector<std::string> dylibs;  // explicit Mach-O dylib inputs in command-line order
   std::vector<std::string> undefined;  // names an archive link starts with as referenced
 };
 
@@ -320,6 +325,7 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     } else if (a == "-nostdlib") o.nostdlib = true;
     else if (a == "-nostdlib++") o.nostdlibxx = true;
     else if (a == "-shared") o.shared = true;
+    else if (a == "-dynamiclib") o.dynamiclib = true;
     else if (a == "-Wl,-soname" || a == "-Wl,--soname")
       return std::unexpected("a SONAME is required after '-Wl,-soname,'");
     else if (a.starts_with("-Wl,-soname,") || a.starts_with("-Wl,--soname,")) {
@@ -328,6 +334,14 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
       const auto name = a.substr(prefix.size());
       if (name.contains(',')) return std::unexpected("the SONAME option takes one name");
       o.soname = name;
+    } else if (a == "-Wl,-install_name") {
+      return std::unexpected("an install name is required after '-Wl,-install_name,'");
+    } else if (a.starts_with("-Wl,-install_name,")) {
+      if (o.install_name) return std::unexpected("duplicate install-name option");
+      constexpr std::string_view prefix = "-Wl,-install_name,";
+      const auto name = a.substr(prefix.size());
+      if (name.contains(',')) return std::unexpected("the install-name option takes one name");
+      o.install_name = name;
     } else if (a == "--dynamic-linker" || a.starts_with("--dynamic-linker=")) {
       if (a == "--dynamic-linker" && (i + 1 == args.size() || args[i + 1].starts_with('-')))
         return std::unexpected("argument to '--dynamic-linker' is missing");
@@ -386,14 +400,30 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   if (!o.pp.target)
     return std::unexpected("no default target for this build. Use '--target=x86_64-pc-linux-gnu' or '--target=arm64-apple-darwin'");
   if (o.query != Options::Query::none) return o;
+  if (!o.pp.target->code_generation && (o.stop == Options::Stop::link || o.stop == Options::Stop::object))
+    return std::unexpected(std::format("code generation for '{}' is not implemented yet (#1991); use '-fsyntax-only' or '-E', "
+                                       "or '--target=x86_64-pc-linux-gnu'", o.pp.target->triple));
   const bool linux_link = o.pp.target == &ast::x86_64_linux && o.stop == Options::Stop::link;
   const bool darwin_link = o.pp.target == &ast::aarch64_darwin && o.stop == Options::Stop::link;
-  if (o.shared && !linux_link) return std::unexpected("'-shared' requires an x86-64 Linux link");
+  const bool aarch64_linux_link = o.pp.target == &ast::aarch64_linux && o.stop == Options::Stop::link;
+  o.sysroot = o.pp.sysroot;
+  if (o.dynamiclib && !darwin_link) return std::unexpected("'-dynamiclib' requires an arm64 Darwin link");
+  o.shared = o.shared || o.dynamiclib;
+  if (o.shared && !linux_link && !darwin_link)
+    return std::unexpected("'-shared' requires an x86-64 Linux or arm64 Darwin link");
   if (o.soname && !o.shared) return std::unexpected("the SONAME option requires '-shared'");
+  if (o.soname && !linux_link) return std::unexpected("the SONAME option requires x86-64 Linux shared output");
+  const bool darwin_shared = darwin_link && o.shared;
+  if (o.install_name && !darwin_shared)
+    return std::unexpected("the install-name option requires arm64 Darwin shared output");
   if (o.interpreter && (!linux_link || o.shared))
     return std::unexpected("'--dynamic-linker' requires an x86-64 Linux executable link");
   for (std::string_view path : other_inputs) {
-    if (is_shared_object(path) || o.interpreter) o.libraries.emplace_back(path);
+    if (darwin_link && !o.shared && path.ends_with(".dylib")) o.dylibs.emplace_back(path);
+    else if (is_shared_object(path) || o.interpreter || (o.shared && path.ends_with(".dylib")))
+      o.libraries.emplace_back(path);
+    else if (path.ends_with(".dylib"))
+      return std::unexpected("Mach-O dylib inputs require an arm64 Darwin executable link");
     else return std::unexpected(std::format("'{}': unknown kind of input file", path));
   }
   if (o.shared) {
@@ -403,39 +433,47 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     if (!o.sources.empty() && o.pp.pic == 0)
       return std::unexpected("'-shared' source compilation requires '-fPIC' or '-fpic'");
     if (o.check_policies) return std::unexpected("'-shared' does not support '-fcheck-policies'");
-    if (!o.soname)
-      o.soname = std::filesystem::path(o.output.value_or("a.out")).filename().native();
-    if (o.soname->empty() || o.soname->contains('/') || o.soname->contains('\0'))
-      return std::unexpected("invalid ELF shared object SONAME");
+    auto& name = darwin_shared ? o.install_name : o.soname;
+    if (!name) name = std::filesystem::path(o.output.value_or("a.out")).filename().native();
+    if (name->empty() || name->contains('\0') || (!darwin_shared && name->contains('/')))
+      return std::unexpected(darwin_shared ? "invalid Mach-O dylib install name" : "invalid ELF shared object SONAME");
   }
+  // Without '-nostdlib', a Linux executable links the target C runtime (#390, #1991).
+  o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared;
+  if (o.hosted_linux && linux_link && !o.sysroot.empty())
+    return std::unexpected("'--sysroot' is not supported for hosted x86-64 Linux links yet; their C runtime is the one "
+                           "ycxx was built with");
+  if (o.hosted_linux && linux_link && pipeline::linux_runtime().interpreter.empty())
+    return std::unexpected("hosted Linux linking needs a ycxx built on x86-64 Linux. Use '-nostdlib' for a freestanding executable");
+  if (o.hosted_linux && o.interpreter)
+    return std::unexpected("'--dynamic-linker' requires '-nostdlib'; a hosted Linux link uses the target loader");
   if (!o.archives.empty()) {
-    if (!linux_link && !darwin_link) return std::unexpected("archive inputs require an executable link");
-    if (o.interpreter || !o.libraries.empty())
+    if (!linux_link && !darwin_link && !aarch64_linux_link)
+      return std::unexpected("archive inputs require an executable link");
+    if (!o.hosted_linux && (o.interpreter || !o.libraries.empty()))
       return std::unexpected("archive inputs cannot be combined with explicit Linux dynamic linking");
     if (o.sources.empty() && o.objects.empty())
       return std::unexpected("an archive link requires at least one source or ordinary object");
   }
-  if (!o.libraries.empty() && !linux_link)
-    return std::unexpected("shared object inputs require an x86-64 Linux executable link");
-  if (o.interpreter || !o.libraries.empty()) {
+  if (!o.libraries.empty() && !linux_link && !(aarch64_linux_link && o.hosted_linux))
+    return std::unexpected("shared object inputs require a Linux executable link");
+  if (!o.hosted_linux && (o.interpreter || !o.libraries.empty())) {
     if (!o.nostdlib) return std::unexpected("explicit Linux dynamic linking requires '-nostdlib'");
     if (!o.interpreter || !o.interpreter->starts_with('/') || o.interpreter->contains('\0'))
       return std::unexpected("Linux dynamic linking requires an absolute '--dynamic-linker' path");
     if (o.libraries.empty()) return std::unexpected("Linux dynamic linking requires an explicit shared object");
   }
-  if (o.pp.target != &ast::x86_64_linux && o.nostdlib)
+  if (o.pp.target != &ast::x86_64_linux && o.pp.target != &ast::aarch64_linux && !darwin_shared && o.nostdlib)
     return std::unexpected("unsupported option '-nostdlib'");
   if (o.pp.call_triviality == ast::CallTriviality::apple && !o.pp.target->apple_calls)
     return std::unexpected("invalid value in '-fclass-call-abi=apple'");
   if (o.sources.empty() && o.objects.empty()) return std::unexpected("no input files");
   // An executable for arm64 macOS links libycxx's runtime after the operands (#842).
-  if (darwin_link && !o.nostdlibxx) {
+  if (darwin_link && !darwin_shared && !o.nostdlibxx) {
     for (const auto& archive : pipeline::darwin_runtime().archives)
       add_operand(Kind::darwin_runtime_archive, o.archives, archive);
     o.undefined = pipeline::darwin_runtime().undefined;
   }
-  if (linux_link && !o.nostdlib)
-    return std::unexpected("hosted Linux linking is not supported. Use '-nostdlib' for a freestanding executable");
   if (o.output && o.stop == Options::Stop::object && o.sources.size() > 1)
     return std::unexpected("cannot specify '-o' with '-c' and several input files");
   if (!o.dependencies && (o.dependency_path || !o.dependency_targets.empty()))
@@ -939,10 +977,68 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   if (key.until == pipeline::Until::link) {
     std::vector<obj::object> objects;
     std::vector<obj::archive::input> archives;
-    const bool linux_target = config.target == &ast::x86_64_linux;
+    const bool linux_target = config.target->object_format == ast::ObjectFormat::elf;
     // Snapshot disk inputs at ingress, outside the file table (§5.2).
     using Kind = pipeline::LinkOperand::Kind;
+    std::optional<pipeline::HostedLinuxInputs> hosted;
+    if (opts->hosted_linux) {
+      hosted.emplace();
+      // AArch64's runtime is found at run time, beside this binary and under the sysroot.
+      const std::string sysroot = opts->sysroot.empty() ? std::string() : in_cwd(r, opts->sysroot);
+      std::expected<pipeline::LinuxRuntime, std::string> found =
+          config.target == &ast::aarch64_linux
+              ? pipeline::aarch64_linux_runtime(pp::detail::executable_path().value_or(""), sysroot)
+              : std::expected<pipeline::LinuxRuntime, std::string>(pipeline::linux_runtime());
+      if (!found) bad_input = found.error();
+      const pipeline::LinuxRuntime runtime = found.value_or(pipeline::LinuxRuntime{});
+      hosted->options.interpreter = runtime.interpreter;
+      if (!opts->nostdlibxx) {
+        hosted->options.undefined = runtime.undefined;
+        hosted->options.export_dynamic = runtime.export_dynamic;
+      }
+      namespace hl = link::elf::hosted;
+      // A linker script (glibc's libc.so and libm.so) stands for the inputs it lists.
+      const auto add = [&](this const auto& self, const std::string& path, bool configured, bool as_needed,
+                           int depth) -> bool {
+        auto file = read_archive(path, in_cwd(r, path), configured);
+        if (!file) {
+          bad_input = std::format("cannot read '{}'", path);
+          return false;
+        }
+        if (const auto kind = hl::classify(file->bytes())) {
+          hosted->operands.push_back({false, hosted->files.size()});
+          hosted->files.push_back({*kind, std::move(*file), as_needed});
+          return true;
+        }
+        auto listed = hl::read_script(file->bytes());
+        if (!listed || depth > 4) {
+          bad_input = std::format("{}: {}", path, listed ? "linker scripts nest too deeply" : listed.error());
+          return false;
+        }
+        // A script under the sysroot names the sysroot's files by their paths on the target.
+        for (const auto& item : *listed) {
+          std::string listed_path = item.path;
+          if (!sysroot.empty() && path.starts_with(sysroot) && !listed_path.starts_with(sysroot))
+            listed_path = (std::filesystem::path(sysroot) / std::filesystem::path(listed_path).relative_path()).native();
+          if (!self(listed_path, configured, as_needed || item.as_needed, depth + 1)) return false;
+        }
+        return true;
+      };
+      bool ok = !bad_input;
+      for (const auto& path : runtime.startup) ok = ok && add(path, true, false, 0);
+      for (const auto [kind, index] : opts->operands) {
+        if (!ok) break;
+        if (kind == Kind::source) hosted->operands.push_back({true, index});
+        else ok = add(kind == Kind::object ? opts->objects[index] : opts->archives[index], false, false, 0);
+      }
+      for (const auto& path : opts->libraries) ok = ok && add(path, false, false, 0);
+      if (!opts->nostdlibxx)
+        for (const auto& path : runtime.cxx) ok = ok && add(path, true, false, 0);
+      for (const auto& path : runtime.system) ok = ok && add(path, true, false, 0);
+      for (const auto& path : runtime.finish) ok = ok && add(path, true, false, 0);
+    }
     for (const auto [kind, index] : opts->operands) {
+      if (hosted) break;
       if (kind == Kind::source) continue;
       const bool configured_runtime = kind == Kind::darwin_runtime_archive;
       const bool archive_input = kind == Kind::archive || configured_runtime;
@@ -990,15 +1086,33 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         dynamic->libraries.push_back(std::move(*library));
       }
     }
+    std::vector<pipeline::DarwinDylibInput> darwin_dylibs;
+    if (!bad_input) {
+      for (const std::string& path : opts->dylibs) {
+        auto text = read_disk(in_cwd(r, path));
+        if (!text) {
+          bad_input = std::format("cannot read '{}'", path);
+          break;
+        }
+        const std::span bytes(reinterpret_cast<const std::uint8_t*>(text->data()), text->size());
+        auto library = link::read_dylib(bytes, path);
+        if (!library) {
+          bad_input = std::move(library.error());
+          break;
+        }
+        darwin_dylibs.push_back({path, std::move(*library), fingerprint128(bytes)});
+      }
+    }
     std::optional<pipeline::ArchiveLinkInputs> archive_link;
-    if (!archives.empty())
+    if (!archives.empty() && !hosted)
       archive_link.emplace(pipeline::ArchiveLinkInputs{
-          linux_target ? obj::target::x86_64_linux : obj::target::aarch64_macos, std::move(opts->operands),
+          pipeline::object_target(*config.target), std::move(opts->operands),
           std::move(archives), std::move(opts->undefined)});
     if (bad_input) key.until = pipeline::Until::object;
     else key.program = session.program(
         {key.units, std::move(objects), out.filename().native(), std::move(dynamic),
-         std::move(archive_link), key.check_policies, std::move(opts->soname), key.optimization});
+         std::move(archive_link), key.check_policies, std::move(opts->soname), key.optimization,
+         std::move(opts->install_name), std::move(darwin_dylibs), std::move(hosted)});
   }
   const pipeline::Until until = bad_input ? pipeline::Until::link : key.until;
   pipeline::RunStats rs;
@@ -1045,7 +1159,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         }
         output.dependency_file = std::move(*dep);
       }
-      if (u.object->arch == obj::target::x86_64_linux) {
+      if (obj::is_elf(u.object->arch)) {
         auto bytes = obj::elf::write_object(*u.object);
         if (!bytes) {
           render.file_level(bytes.error());

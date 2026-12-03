@@ -1,0 +1,11 @@
+# ycxx.org/try: a library and a program that uses it, built by `ycxx build` (see README.md).
+# expect-status app: 42
+cpp.library "roman" {
+    sources = ["lib/roman.cpp"]
+    public_include_dirs = ["include"]
+}
+
+cpp.executable "app" {
+    sources = ["src/main.cpp"]
+    deps = ["roman"]
+}
