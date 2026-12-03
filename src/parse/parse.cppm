@@ -8340,7 +8340,9 @@ private:
       return s_.check_destructor_access(s_.types().class_type(base.cls), at, Diag::base_unusable_destructor,
                                         /*base_subobject=*/true);
     }) && std::ranges::all_of(record.fields, [&](const sema::FieldRec& field) {
-      return s_.check_destructor_access(field.type, at);
+      // The class neither initializes nor destroys an anonymous union member as a whole
+      // ([class.base.init]/9, [class.dtor]/13); its variant members are managed explicitly (#2135).
+      return s_.anonymous_union_field(field) || s_.check_destructor_access(field.type, at);
     });
   }
 
@@ -8906,7 +8908,11 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
   const bool defaulted_destructor = !rec.virtual_destructor && declaration != destructor_declarations_.end() &&
                                     declaration->second.defaulted;
   const bool manual_union_destruction = rec.union_ && user_dtor && !defaulted_destructor;
-  if (class_diags && rec.union_ && !user_dtor && std::ranges::any_of(subobjects, [&](QualType t) {
+  // An unnamed union cannot declare a destructor: one with a nontrivially destructible variant
+  // member has a deleted destructor ([class.dtor]/7 before P3074, as GCC and Clang implement).
+  // The class that holds an anonymous one destroys that member in its own destructor (#2135).
+  const bool unnamed_union = rec.union_ && w_->ins.names.spelling(w_->entities.rec(cls).name).empty();
+  if (class_diags && rec.union_ && !user_dtor && !unnamed_union && std::ranges::any_of(subobjects, [&](QualType t) {
         return classes_.destructor_of(t) != EntityId::none;
       })) {
     // The implicit destructor of a nontrivial-member union has separate C++26 rules (#203).
@@ -8922,7 +8928,8 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     return classes_.destructor_of(t) != EntityId::none;
   });
   // [class.dtor]/7: a variant member with a nontrivial destructor deletes the defaulted one.
-  if (rec.union_ && defaulted_destructor && nontrivial_subobject_destructor) rec.destructor_usable = false;
+  if (rec.union_ && (defaulted_destructor || (unnamed_union && !user_dtor)) && nontrivial_subobject_destructor)
+    rec.destructor_usable = false;
   for (std::size_t i = 0; i < subobjects.size(); ++i) {
     const QualType element = types.innermost_array_element(subobjects[i]);
     const sema::TypeRec type = types.rec(element);
@@ -8936,6 +8943,11 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     }
     if (type.kind != sema::TypeKind::class_) continue;
     const auto* record = classes_.find(type.entity);
+    // A user-provided destructor does not destroy an anonymous union's variant members
+    // ([class.dtor]/13), so their destructors are not potentially invoked (#2135).
+    if (record && record->union_ && i >= rec.bases.size() && user_dtor && !defaulted_destructor &&
+        w_->ins.names.spelling(rec.fields[i - rec.bases.size()].name).empty())
+      continue;
     if (record && record->destructor_noexcept == false) implicit_noexcept = false;
     else if ((!record || !record->destructor_noexcept) && implicit_noexcept != false) implicit_noexcept.reset();
     if (manual_union_destruction) continue;  // no implicit variant destructor calls
@@ -8978,6 +8990,30 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
   if (class_diags && !types.is_dependent(ct) &&
       !check_virtual_destructor(item, cls, rec, deferred_dtor_exception, *class_diags, true))
     pending_virtual_destructor_checks_[cls] = {item, deferred_dtor_exception};
+  // [class.default.ctor]/2 before P3074, as GCC and Clang implement (#2135): a union's implicit
+  // default constructor is deleted when no variant member has a default member initializer and one
+  // has a nontrivial, deleted or missing default constructor, and so is that of a class with a
+  // member it cannot default-initialize that way. P3074's trivial union constructor is #203.
+  if (!rec.user_ctors && !rec.closure && !types.is_dependent(ct)) {
+    const auto initialized = [](const sema::FieldRec& f) { return f.dmi || f.init != ConstId::none; };
+    const auto nontrivial_default = [&](this auto&& self, QualType t) -> bool {
+      t = types.innermost_array_element(t);
+      if (!types.is_class(t)) return false;
+      const auto* r = classes_.find(types.class_of(t));
+      if (!r || r->default_deleted || r->polymorphic) return true;
+      if (r->user_ctors) return !r->trivial_defaulted_default_ctor;
+      return std::ranges::any_of(r->bases, [&](const sema::BaseRec& b) { return b.virtual_ || self(types.class_type(b.cls)); }) ||
+             std::ranges::any_of(r->fields, [&](const sema::FieldRec& f) { return initialized(f) || self(f.type); });
+    };
+    const bool deleted = rec.union_ ? std::ranges::none_of(rec.fields, initialized) &&
+                                          std::ranges::any_of(rec.fields, [&](const sema::FieldRec& f) { return nontrivial_default(f.type); })
+                                    : std::ranges::any_of(rec.fields, [&](const sema::FieldRec& f) {
+                                        const QualType element = types.innermost_array_element(f.type);
+                                        const auto* r = types.is_class(element) ? classes_.find(types.class_of(element)) : nullptr;
+                                        return !initialized(f) && r && r->default_deleted;
+                                      });
+    if (deleted) rec.default_deleted = true;
+  }
   // [class.copy.ctor]/6: either user-declared move operation deletes the otherwise implicit copy.
   const bool deletes_implicit_copy = user_move || user_move_assignment;
   const bool implicit_copy = !user_copy && !deletes_implicit_copy;
@@ -9033,6 +9069,8 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
       rec.copy_deleted = rec.copy_deleted || del;
       nontrivial = nontrivial || n;
     }
+    // [class.copy.ctor]/10: a variant member's nontrivial copy constructor deletes the union's (#2146).
+    if (rec.union_ && nontrivial) rec.copy_deleted = true;
     if (!rec.copy_deleted && nontrivial && !rec.layout_requires_virtual_support) rec.copy_ctor = synthesize(true);
   } else if (implicit_copy && rec.defaulted_copy == sema::CopyState::nontrivial && !rec.layout_requires_virtual_support) {
     rec.copy_ctor = synthesize(true);
@@ -9060,6 +9098,8 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     rec.move_nontrivial = rec.polymorphic || std::ranges::any_of(subobjects, [&](QualType t) {
       return !types.is_reference(t) && classes_.move_nontrivial(t);
     });
+    // [class.copy.ctor]/10: and a variant member's nontrivial move deletes the union's (#2146).
+    if (rec.union_ && rec.move_nontrivial) rec.move_usable = rec.move_nontrivial = false;
   }
   // A subobject's constructor template selected for the move makes it usable and nontrivial
   // (`class_trivial_copyability`); ycxx does not define it yet (#244, #2079).
@@ -9278,6 +9318,8 @@ void Program::declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& re
     const auto* copy = sub->implicit_copy_assignment();
     const bool sole = copy && std::ranges::count(sub->members, name, &sema::MemberDeclRec::name) == 1;
     trivial &= sole && copy->copy_assignment == CopyAssignment::trivial && !sema::Types::is_const(t);
+    // [class.copy.assign]/7: a variant member's nontrivial assignment deletes the union's (#2146).
+    if (rec.union_ && !base && !(sole && copy->copy_assignment == CopyAssignment::trivial)) deleted = true;
     // Preserve a proved deleted base copy. Other nontrivial base operations are deferred.
     if (base && sole) {
       const_member |= copy->copy_assignment == CopyAssignment::const_member;

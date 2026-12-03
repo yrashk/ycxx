@@ -5982,6 +5982,8 @@ public:
         // [expr.ref]: `E1.id-expression` and `E1->id-expression`.
         bool arrow = is(Tk::arrow);
         bump();
+        // [over.ref]: a class object's `operator->` yields the pointer the access goes through.
+        if (arrow) e = s_->arrow_object(e, at);
         // `E.template f<args>`: the name is a member template's ([temp.names]/3).
         bool keyword = accept(Tk::kw_template);
         u32 qualifier = 0;

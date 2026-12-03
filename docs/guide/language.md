@@ -84,12 +84,22 @@ A class's `operator[]` takes a C++23 subscript list (`m[i, j]`, `m[]`, `m[args..
 `operator[]` and `operator()` work, also on temporaries.
 [#296](https://github.com/yrashk/ycxx/issues/296)
 
+`x->m` on a class object calls its `operator->` until the result is a pointer: iterators,
+smart-pointer-like classes, and a chain of classes that each return the next. Data members,
+member function calls, `x->operator T()` and `x->~T()` all go through it, as does constant
+evaluation with a `constexpr operator->`.
+[#2150](https://github.com/yrashk/ycxx/issues/2150)
+
 ### Braced arguments and overload selection
 
 - Overloaded free functions can take braced arguments for arithmetic parameters and ordinary
   aggregates with arithmetic fields.
 - A braced argument to a known function can initialize a class temporary for a reference
   parameter, including `const std::initializer_list<int>&` with libycxx.
+- A braced list initializes a class through its initializer-list constructor first, so
+  `std::vector<double> v{1.5, 2.5}` holds two elements, and `std::vector<int> v{3, 4}` holds
+  3 and 4, not three 4s. A by-value `std::initializer_list<E>` of any element type takes a braced
+  list too. [#329](https://github.com/yrashk/ycxx/issues/329)
 - A pointer or reference target type can select a free or static member overload.
 
 ### Language linkage
@@ -179,8 +189,8 @@ The facts in this section apply on macOS unless they name another platform.
 
 ### Single objects
 
-- Ordinary scalar `new` and single-object `delete` work for integral and pointer objects,
-  including cv-qualified objects.
+- Ordinary scalar `new` and single-object `delete` work for integral, floating-point and pointer
+  objects, including cv-qualified objects.
 - Scalar allocation uses the global Itanium allocation functions.
 - Single objects of class type, also in templates and with placement `new`, are constructed by
   `new` with each form of initialization and destroyed by `delete`, except through a virtual
@@ -195,7 +205,7 @@ Syntax checking also covers one-dimensional scalar `new T[n]` and `delete[] p`. 
 accounts for the selected global array allocation function.
 
 On arm64 macOS and Linux x86-64, functions can default- or value-initialize one-dimensional
-integral and ordinary pointer arrays with any integer bound no wider than `size_t`, evaluated at
+integral, floating-point and ordinary pointer arrays with any integer bound no wider than `size_t`, evaluated at
 run time. A bound whose array would exceed `SIZE_MAX` bytes, or a negative one, asks the
 allocator for `SIZE_MAX` bytes, as Clang does; `std::bad_array_new_length` is
 [#1878](https://github.com/yrashk/ycxx/issues/1878).
@@ -217,8 +227,8 @@ supported yet (#293).
 
 ### Runtime placement new
 
-Runtime placement `new` supports integral and ordinary pointer objects with one placement
-argument and a visible written reserved allocation function.
+Runtime placement `new` supports integral, floating-point and ordinary pointer objects with one
+placement argument and a visible written reserved allocation function.
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
 
 ## Namespaces and declarations
