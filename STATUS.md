@@ -6883,6 +6883,9 @@ the body. A non-generic lambda body uses its own evaluation context.
   `Sema::evaluate_layout_query`); a type without a size is a deduction failure
   ([temp.deduct.general]/8). A function template specialization's parameters are substituted
   with the operator and layout evaluators too, so its body sees `S<4>`, not a dependent type.
+  An alias template with such a query is read again once the operand is concrete, which
+  diagnoses an incomplete operand at the alias ([expr.sizeof]/1); with a dependent operand it
+  expands to the `st`/`at` form.
 - Tests: `tests/own/templates/signature-layout-query-mangling.run.cpp` (linked with an oracle
   peer), `tests/own/templates/signature-layout-query-mismatch.reject.cpp`.
 

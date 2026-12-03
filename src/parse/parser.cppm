@@ -157,6 +157,7 @@ public:
   u32 deferred_immediate_calls() const { return deferred_immediate_calls_; }
   u32 deferred_class_immediate_calls() const { return deferred_class_immediate_calls_; }
   u32 deferred_rank_checks() const { return deferred_rank_checks_; }
+  u32 alias_layout_queries() const { return alias_layout_queries_; }
   u32 deferred_alias_type_arguments() const { return deferred_alias_type_arguments_; }
   void bump() {
     half_ = false;
@@ -3682,9 +3683,12 @@ public:
       // provided it contains no pack that an expansion needs to retain.
       // An alias template's `sizeof(T)` or `alignof(T)` keeps its form, so a function template
       // signature that names the alias has an `st`/`at` expression to mangle (§5.1.6).
+      // A concrete operand without a size is diagnosed where the alias is read again.
       if (namespace_alias_type)
-        if (auto formed = recorded_dependent_value(e); formed && dependent_layout_value(formed->value))
+        if (auto formed = recorded_dependent_value(e); formed && dependent_layout_value(formed->value)) {
+          ++alias_layout_queries_;
           return formed->value;
+        }
       const bool replayed = class_template_base || in_type_requirement_ || namespace_alias_type ||
                             replayed_member_alias_type || replayed_member_array_bound_;
       // A member array's bound is read outside any template argument's pattern.
@@ -4236,7 +4240,7 @@ public:
     const std::array counters{&deferred_argument_checks_, &deferred_immediate_calls_, &deferred_class_immediate_calls_,
                               &deferred_rank_checks_, &deferred_qualified_type_arguments_,
                               &deferred_alias_type_arguments_, &alias_constraint_failures_, &dependent_layout_arguments_,
-                              &deferred_atom_arguments_};
+                              &deferred_atom_arguments_, &alias_layout_queries_};
     std::array<u32, counters.size()> counts;
     std::ranges::transform(counters, counts.begin(), [](const u32* c) { return *c; });
     const std::size_t alias_checks = type_alias_checks_ ? type_alias_checks_->checks.size() : 0;
@@ -9265,6 +9269,7 @@ private:
   u32 alias_constraint_failures_ = 0;
   int angle_ = 0;               // inside a template argument or parameter list, outside parentheses
   u32 deferred_argument_checks_ = 0;  // checks a dependent canonical argument may not retain
+  u32 alias_layout_queries_ = 0;  // an alias template's dependent `sizeof`/`alignof` arguments
   u32 deferred_immediate_calls_ = 0;
   u32 deferred_class_immediate_calls_ = 0;
   u32 deferred_rank_checks_ = 0;

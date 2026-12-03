@@ -650,6 +650,7 @@ auto ItemAnalysis::declaration() -> void {
       const auto checks = ps_.deferred_argument_checks();
       const auto ranks = ps_.deferred_rank_checks();
       const auto type_arguments = ps_.deferred_alias_type_arguments();
+      const auto layout_queries = ps_.alias_layout_queries();
       const std::size_t closures = s_.closures.size();
       const u32 closure_aliases = s_.closure_alias_uses;
       ps_.namespace_alias_type = true;
@@ -666,7 +667,10 @@ auto ItemAnalysis::declaration() -> void {
       if (ps_.deferred_immediate_calls() != calls) {
         pattern.kind = ps_.deferred_argument_checks() == checks ? Kind::retained : Kind::may_erase;
         pattern.class_result = ps_.deferred_class_immediate_calls() != class_calls;
-      } else if (!pattern.rank_checks && !s_.templates().structural_operand(*t)) {
+      } else if (!pattern.rank_checks && (!s_.templates().structural_operand(*t) ||
+                                          ps_.alias_layout_queries() != layout_queries)) {
+        // A `sizeof(T)` or `alignof(T)` is read again once `T` is concrete, which diagnoses an
+        // operand without a size ([expr.sizeof]/1); its `st`/`at` form names the dependent alias.
         pattern.kind = Kind::unrepresented;
       }
       // [temp.alias]/5: a lambda's closure type is each specialization's own, read again, also
