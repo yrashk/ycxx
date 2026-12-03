@@ -2083,11 +2083,25 @@ private:
   bool class_layout_uncertain(EntityId cls, const sema::ClassRec& record, u32 point) const;
   std::optional<QualType> copy_move_constructor_parameter(const sema::MemberDeclRec& member, QualType owner) const;
   std::optional<QualType> assignment_parameter(const sema::MemberDeclRec& member, QualType owner) const;
-  // The [class.prop] facts of a completed class's special members (special_member_facts.cpp).
-  sema::TrivialCopyability class_trivial_copyability(EntityId cls, const sema::ClassRec& rec);
-  // What the implicit or defaulted special members of `owner` select for its subobject of type
+  // The [class.prop] facts of a completed class's special members (special_member_facts.cpp):
+  // `trivial_copyability`, `gcc_copyability` and `move_template_nontrivial` of its record.
+  void record_trivial_copyability(u32 item, EntityId cls, sema::ClassRec& rec, std::optional<u32> point);
+  // The class `owner` whose facts are computed, recorded as `rec` and defined by `item`. With its
+  // `draft` facts, these are GCC's: its implicitly declared members select no constructor or
+  // assignment template of a subobject's class, and its written ones keep the draft's (#2079).
+  struct SubobjectContext {
+    u32 item;
+    std::optional<u32> point;
+    EntityId owner;
+    const sema::ClassRec& rec;
+    const sema::TrivialCopyability* draft;
+  };
+  sema::TrivialCopyability class_trivial_copyability(const SubobjectContext& at);
+  // What the implicit or defaulted special members of `at.owner` select for its subobject of type
   // `type`, by the facts of the subobject's class (special_member_facts.cpp).
-  sema::TrivialCopyability subobject_operations(EntityId owner, QualType type, bool base, bool mutable_) const;
+  sema::TrivialCopyability subobject_operations(const SubobjectContext& at, QualType type, bool base, bool mutable_);
+  sema::CopyOperation resolved_subobject_operation(const SubobjectContext& at, QualType t, bool base, bool mutable_,
+                                                   SpecialMember kind, sema::CopyOperation fallback);
 
   enum class State : u8 { empty, running, done };
   template <class V>
@@ -7412,7 +7426,7 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
     rec.adl_friends = c.adl_friends;
     if (!can_complete) failed_class_assertions_.insert(*cls);
     // Classify the written declarations before special_members appends implicit assignments.
-    if (can_complete && member_declarations_valid) rec.trivial_copyability = class_trivial_copyability(*cls, rec);
+    if (can_complete && member_declarations_valid) record_trivial_copyability(item, *cls, rec, std::nullopt);
     const bool implicit_move = can_complete && special_members(item, *cls, rec, &out.diags);
     pure_final_overriders(rec, *cls);
     if (can_complete) diagnose_abstract_static_self_members(rec, *cls, out.diags);
@@ -9006,6 +9020,9 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
       return !types.is_reference(t) && classes_.move_nontrivial(t);
     });
   }
+  // A subobject's constructor template selected for the move makes it usable and nontrivial
+  // (`class_trivial_copyability`); ycxx does not define it yet (#244, #2079).
+  if (implicit_move && rec.move_template_nontrivial) rec.move_usable = rec.move_nontrivial = true;
   // Itanium C++ ABI §1.1, §2.4: these properties decide whether a derived class can reuse padding.
   auto pod_type = [&](QualType t) {
     while (types.is_array(t)) t = types.rec(t).inner;
@@ -10114,7 +10131,7 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
   built.adl_friends = std::move(c.adl_friends);
   if (const auto head = class_heads_.find(k); head != class_heads_.end()) built.is_final = head->second.is_final;
   // Classify the written declarations before special_members appends implicit ones.
-  if (member_declarations_valid) built.trivial_copyability = class_trivial_copyability(spec, built);
+  if (member_declarations_valid) record_trivial_copyability(k, spec, built, point);
   std::vector<engine::Diagnostic> diags;
   eligible_special_members(k, spec, built, point);
   special_members(k, spec, built, built.union_ || !built.bases.empty() ? &diags : nullptr, nullptr, point);

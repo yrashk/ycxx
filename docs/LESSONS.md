@@ -798,6 +798,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   trivial operations with a written `noexcept(false)` still followed older structural shortcuts.
   An independent review found four P0s there, all where the two disagreed.
   - Learned on #157.
+- **A class record keeps two sets of special-member facts: settle a selection in both.**
+  `ClassRec::trivial_copyability` feeds the traits, while `move_usable`, `move_nontrivial` and
+  `copy_nontrivial()` feed `trivial_for_calls`, `construct` and `implicit_move_differs`. On #2079
+  the new facts left a member's forwarding constructor template "unknown", but the old ones
+  called the move trivial: the class passed in registers in spec mode and moving it copied the
+  representation without calling the template, which no trait test showed.
+  - Do: when one set learns a selection, set the other from it (`move_template_nontrivial`), and
+    test the call ABI with a mixed-object run and the move with a run test, not only the trait.
+  - Learned on #2079.
 - **unkernel's build overrides some of its own environment knobs, and says nothing.** The
   playground image's first build with our warm set (`KW_DISTRO_DIR`) came out with Debian's apt
   warm set and no error: `guest/build.sh distro NAME` sets `KW_DISTRO_DIR` to unkernel's directory
@@ -811,7 +820,31 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     directly, and record-warm traces with unkernel's tools outside it.
   - Learned on #1990.
 
+- **A new builtin rarely needs a new IR operation.** The type-generic bit builtins
+  (`__builtin_ctzg` and five more, #468) looked like they needed new `ctz`/`clz`/`popcount`
+  widths in both back ends, and the AArch64 back end was held by another session. Built in irgen
+  from the existing 32/64-bit `ctz`/`clz`, shifts, `select` and a SWAR sum, they got constant
+  evaluation, x86-64 and AArch64 at once. The interpreter evaluates both arms of a `select`, so
+  an arm that counts a zero must be given a nonzero operand (`y | (y == 0)`) unless that zero is
+  the one the caller must diagnose.
+  - Do: before adding an IR or back-end operation, try composing the builtin in irgen from
+    operations both back ends already lower; check the zero and overflow cases in each `select`
+    arm.
+  - Learned on #468.
+
 ## Data the front end needs
+
+- **An error in a header that nothing instantiates comes from the pattern's own analysis.**
+  `<vector>` alone failed at `if constexpr (__y_bitwise())` with "the called function's body
+  cannot be evaluated yet". The `consteval` and `if !consteval` on that line were not the cause:
+  the unqualified call of a static member of the current instantiation was taken as
+  non-dependent, so the definition evaluated the pattern's member. `V::f()` was dependent already,
+  and `f(1)` for a member `void f(T)` failed overload resolution in the same way.
+  - Do: reduce such a failure to a class template with no instantiation, then compare the
+    qualified and unqualified spellings, static and non-static members, and members with and
+    without a dependent type. Check each lookup path into the current instantiation
+    ([temp.dep.expr]/3, [temp.dep.constexpr]/2), not only the one in the report.
+  - Learned on #468.
 
 - **A target picked by a bool sends every new target to the other branch.** The policy body
   queries chose their semantic world with `linux_target ? x86_64_linux : aarch64_darwin`. On

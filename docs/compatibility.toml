@@ -683,15 +683,35 @@ evidence = ["tests/own/floating/run-infinity.run.cpp", "tests/own/floating/binar
 id = "constexpr-ctz-zero"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "GNU bit operation builtins: __builtin_ctz, __builtin_ctzll, [expr.const], #1479, #1564"
+reference = "GNU bit operation builtins: __builtin_ctz, __builtin_ctzll, __builtin_ctzg, __builtin_clzg, [expr.const], #1479, #1564, #468"
 prior = "The ordinary GNU spellings were unavailable."
 spec = "A reached zero operand fails constant evaluation."
-gcc = "A reached zero operand yields the width of the parameter type (unsigned int, unsigned long long) during constant evaluation."
+gcc = "A reached zero operand yields the width of the parameter type (unsigned int, unsigned long long) during constant evaluation. For __builtin_ctzg and __builtin_clzg without a fallback, it yields the operand type's width (8 to 128)."
 clang = "Same as spec."
-gcc_observed = "GCC 16.2 returned 32 on x86-64 Linux for both a literal zero and a zero function argument. For __builtin_ctzll(0ULL) it returned 64 on arm64 Darwin."
-clang_observed = "Clang 23.1 rejected both forms on x86-64 Linux and arm64 Darwin. Apple Clang 21 rejected __builtin_ctzll(0ULL) on arm64 Darwin."
-limits = "Runtime zero has undefined behavior. Unary __builtin_ctzg retains its existing constant-evaluation policy."
-evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_ctz/zero-literal.cpp", "tests/daemon/builtin_ctz/zero-parameter.cpp", "tests/daemon/builtin_ctz/zero-ctzll.cpp", "tests/own/builtins/builtin-ctzll-zero.reject.cpp"]
+gcc_observed = "GCC 16.2 returned 32 on x86-64 Linux for both a literal zero and a zero function argument. For __builtin_ctzll(0ULL) it returned 64 on arm64 Darwin. It folded __builtin_ctzg(0u) to 32, __builtin_clzg((unsigned char)0) to 8 and __builtin_clzg((unsigned __int128)0) to 128 on x86-64 Linux."
+clang_observed = "Clang 23.1 rejected both forms on x86-64 Linux and arm64 Darwin. Apple Clang 21 rejected __builtin_ctzll(0ULL) on arm64 Darwin. Clang 23.1.5 rejected the three __builtin_ctzg and __builtin_clzg zero probes on x86-64 Linux."
+limits = "Runtime zero has undefined behavior. The fallback forms of __builtin_ctzg and __builtin_clzg define it."
+evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_ctz/zero-literal.cpp", "tests/daemon/builtin_ctz/zero-parameter.cpp", "tests/daemon/builtin_ctz/zero-ctzll.cpp", "tests/daemon/builtin_ctz/zero-generic.cpp", "tests/daemon/builtin_ctz/zero-generic-leading.cpp", "tests/own/builtins/builtin-ctzll-zero.reject.cpp", "tests/own/builtins/bit-generic-zero.reject.cpp"]
+
+[[divergence]]
+id = "gnu-generic-bit-builtins"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU type-generic bit builtins: __builtin_ctzg, __builtin_clzg, __builtin_popcountg, __builtin_parityg, __builtin_ffsg, __builtin_clrsbg, [conv.prom], #468"
+prior = "Only unary __builtin_ctzg of an unsigned int existed."
+spec = "All six builtins exist in every mode. ctzg, clzg, popcountg and parityg count an unsigned integer type of up to 128 bits, the char8_t, char16_t and char32_t types included. ffsg and clrsbg count a signed one. bool, enumerations, classes, pointers and floating types are rejected. The fallback of ctzg and clzg must be an int after integral promotion: char, short and an unscoped enumeration promoting to int are accepted, a scoped enumeration is rejected. A bit-field operand is counted in its declared type's width."
+gcc = "Same as spec."
+clang = "Same as spec, except that ctzg, clzg and popcountg also count a bool, as a 1-bit value."
+gcc_observed = "GCC 16.2 rejects a bool operand and a fallback of unscoped enumeration type, accepts a scoped enumeration fallback, and gives -1 for __builtin_ctzg(0u, true). It counts a bit-field operand in the bit-field's width: __builtin_clzg of a 3-bit field holding 1 is 2."
+clang_observed = "Clang 23.1.5 has only ctzg, clzg and popcountg. It counts a bool and an unscoped enumeration with an unsigned underlying type, rejects a scoped enumeration fallback, and counts a bit-field operand in its declared type's width (31 for the 3-bit field)."
+limits = "GCC mode does not follow GCC's bit-field width or its bool and enumeration fallbacks, and Clang mode rejects an unscoped enumeration operand; none is used by libycxx. ycxx has no _BitInt."
+example = """
+struct B { unsigned x : 3; };
+constexpr B one{1};
+static_assert(__builtin_clzg(one.x) == 31);  // GCC: 2
+static_assert(__builtin_ctzg(0u, 7) == 7);
+"""
+evidence = ["tests/own/builtins/bit-generic-constants.accept.cpp", "tests/own/builtins/bit-generic-gnu.accept.cpp", "tests/own/builtins/bit-generic-operands.reject.cpp", "tests/own/builtins/bit-generic-runtime.run.cpp", "tests/own/builtins/bit-generic-gnu-runtime.run.cpp", "tests/daemon/builtin_ctz/bool-operand.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "constexpr-clzll-zero"
@@ -1626,6 +1646,26 @@ clang = "Same as spec."
 gcc_observed = "Reports such a class as trivially copyable."
 clang_observed = "Reports such a class as not trivially copyable, as the draft says."
 evidence = ["tests/own/member-requires/no-eligible-copy.accept.cpp"]
+
+[[divergence]]
+id = "trivially-copyable-template-selection"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "[class.prop]/1, [class.copy.ctor]/11, [class.copy.assign]/9, [over.match.best], [over.ics.rank], Itanium C++ ABI §3.1.2.3, #2079"
+prior = "A member's or base's constructor or assignment template that could beat the copy an implicit move falls back to left the class's facts unknown: __is_trivially_copyable was unsupported, the class passed in registers on x86-64 Linux, and moving it copied the representation without calling the template."
+spec = "Overload resolution selects the subobject's operation. When the template's specialization wins, as `template <class T> C(T&&)` does for an xvalue `C` whose class has only a defaulted copy constructor, the implicit move constructor or move assignment operator is not trivial. The enclosing class, and classes that contain it, are not trivially copyable and are not trivial for calls, so they pass and return by address."
+gcc = "An implicitly declared special member selects no constructor or assignment template for these facts: the classes are trivially copyable and trivial for calls, so they pass in registers, as GCC 16 does. A written special member, even defaulted on its first declaration, keeps the draft's selection, as with GCC. Moving the classes still selects the template."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 passes such a class in registers. Its __is_trivially_copyable answers true until the class's move constructor is used in the translation unit, and false after. ycxx answers true regardless of earlier uses, so the answer does not depend on the order of the program."
+clang_observed = "Same as spec in every context (Clang 23.1.5): passed in memory, and not trivially copyable."
+limits = "Moving such a class is diagnosed as unsupported in every mode until ycxx defines implicit move constructors that call a subobject's constructor (#244). A mutable member whose copy selects a template is passed by address in spec and clang modes and is refused by value under -fcompat=gcc (#2077). __is_constructible and the other traits that build the move report it as unsupported (#244)."
+example = '''
+struct C { int v; C(const C&) = default; template <class T> C(T&&); };
+struct W { C c; };
+static_assert(!__is_trivially_copyable(W));  // spec, clang; true under -fcompat=gcc
+int take(W w);                               // W by address; in registers under -fcompat=gcc
+'''
+evidence = ["tests/own/builtins/trivially-copyable-member-template-selected.accept.cpp", "tests/own/abi/template-move.run.cpp", "tests/own/classes/implicit-move-member-template.run.cpp", "tests/daemon/compatibility.py", "tests/unit/pipeline/linux_compile.py"]
 
 [[divergence]]
 id = "member-declarator-requires-clause"

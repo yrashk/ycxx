@@ -1302,7 +1302,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   passes by address and returns through the hidden pointer once one of its destructor or copy or
   move constructors is proved nontrivial, or both constructors deleted, from its members' facts
   ([#1934](https://github.com/yrashk/ycxx/issues/1934)); `unit.linux_compile` runs
-  `linux_class_member_calls` in both directions against GCC.
+  `linux_class_member_calls` in both directions against GCC. A class whose implicit move selects
+  a member's or base's constructor template passes by address, as with Clang 23, and in registers
+  under `-fcompat=gcc`, as with GCC 16 ([#2079](https://github.com/yrashk/ycxx/issues/2079)).
   A trivially copyable record of more than two eightbytes (MEMORY), with alignment up to 16,
   passes by value in stack words and returns through the hidden pointer
   ([#641](https://github.com/yrashk/ycxx/issues/641)). `unit.linux_compile` runs
@@ -3611,12 +3613,17 @@ session's.*
   subobject's deleted or inaccessible operation deletes the class's; virtual functions and
   virtual bases make its copies and moves nontrivial. That includes class template
   specializations and local classes of function templates, from their instantiated members
-  (#1875); a dependent class waits for its arguments. A selection the facts do not settle stays
-  unknown: a member class's constructor or assignment template that could compete with a move
-  falling back to the copy, a copy taking a non-const reference, a volatile member,
-  constrained or overloaded special members of one kind, a union variant member whose
-  operations are not all trivial (#203), and unions needing default-constructor selection
-  ([class.prop], [special], #218).
+  (#1875); a dependent class waits for its arguments. Where a subobject class's constructor or
+  assignment template competes with the copy that a move falls back to, or with a mutable
+  member's copy, overload resolution selects the operation; a selected template's
+  specialization makes the operation nontrivial ([over.match.best], #2079). Under
+  `-fcompat=gcc`, the trait and the call ABI read GCC's facts, which select no template
+  (`ClassRec::gcc_copyability`; docs/compatibility.toml, `trivially-copyable-template-selection`).
+  Moving such a class is diagnosed as unsupported until its implicit move constructor is defined
+  (#244). A selection the facts do not settle stays unknown: a copy taking a non-const
+  reference, a volatile member, constrained or overloaded special members of one kind, a union
+  variant member whose operations are not all trivial (#203), and unions needing
+  default-constructor selection ([class.prop], [special], #218, #2077).
 - A direct `__is_trivially_copyable(T)` produces a `bool` constant for supported concrete
   operands. It peels all array extents, including an unknown outer bound. It accepts existing
   scalar types as trivially copyable and evaluates reference, function and cv `void` types to
@@ -3850,11 +3857,15 @@ and diagnoses reads past the end of an unterminated array in a required constant
 
 ## Trailing-zero count builtins (#1381, #1479)
 
-`__builtin_ctzg` accepts a single `unsigned int` and returns an `int` prvalue. It evaluates the
-operand once. The initializer of a local `constexpr` with a value-dependent operand is evaluated
-after function template substitution. The interpreter counts trailing zeros for nonzero inputs.
-Native code uses BSF on x86-64 and RBIT followed by CLZ on AArch64. `__has_builtin` answers 1.
-Other unsigned operand types and the optional fallback argument remain in #248.
+The GNU type-generic `__builtin_ctzg`, `__builtin_clzg`, `__builtin_popcountg`,
+`__builtin_parityg` (unsigned operands), `__builtin_ffsg` and `__builtin_clrsbg` (signed
+operands) take an integer of up to 128 bits and return an `int` prvalue; `ctzg` and `clzg` take
+an optional `int` fallback for zero (#468). Sema checks the operand and fallback types
+(`docs/compatibility.toml`, `gnu-generic-bit-builtins`). irgen's `bit_operation` builds each
+from the 32- and 64-bit `ctz`/`clz` IR operations and ordinary integer operations: a narrower
+operand is counted in 32 bits, a 128-bit one as two 64-bit words, and the population count is a
+SWAR sum. Constant evaluation and both back ends need nothing else. Without a fallback, a zero
+operand fails constant evaluation except in GCC mode, which gives the width.
 
 `__builtin_ctz` uses the same lowering after implicitly converting its single argument to
 `unsigned int`. The result type is `int` and `__has_builtin` answers 1. Spec and Clang
