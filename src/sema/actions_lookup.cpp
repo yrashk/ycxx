@@ -1002,6 +1002,11 @@ auto Sema::pack_index_type(NameId name, u32 at, ConstId index, u32 index_at, Con
   if (dependent) return types().pack_index(p->type, index, a->elems, written);
   std::vector<TemplateArg> es = ins().seqs.elements(a->elems);
   auto r = templates().select_element(es, index);
+  // An atomic constraint is read again with its parameter mapping when its satisfaction is
+  // checked, and an index past the pack is then a substitution failure ([temp.constr.atomic]/3).
+  // A class template specialization's member keeps its requires-clause unsubstituted until then
+  // ([temp.inst]/17), so it stays the bound pack's element here.
+  if (!r && in_constraint_atom_) return types().pack_index(p->type, index, a->elems, written);
   if (!r) diag(index_at, Diag::pack_index_range, ast::int_bits(ins(), index).lo, es.size());
   return r;
 }
@@ -1098,6 +1103,9 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
     size = instance_pack->locals.size();
   }
   if (v.lo >= size) {
+    // In an atomic constraint, a substitution failure when its satisfaction is checked
+    // ([temp.constr.atomic]/3, [temp.inst]/17), as in `pack_index_type`.
+    if (value_pack && in_constraint_atom_) return dependent_element();
     diag(index_at, Diag::pack_index_range, v.lo, size);
     return failed;
   }
