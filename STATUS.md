@@ -1383,7 +1383,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
 - Explicit native static links keep the first input ELF COMDAT group for each signature. The reader
   validates group membership, including relocation sections, and selection precedes startup and
   layout. `unit.linux_elf_comdat` checks whole-group selection, retained references, startup and
-  same-path daemon changes to the signature. Broader group emission, archive and dynamic linking stay in
+  same-path daemon changes to the signature. Archive links apply the same rule in load order, and
+  a reference that only a losing group made still loads an archive member, as in GNU ld and LLD.
+  `ycxx archive` copies grouped objects unchanged. Dynamic linking stays in
   [#422](https://github.com/yrashk/ycxx/issues/422). [Design](docs/design/linux-elf-comdat-input.md)
 - The ELF writer can group one `.data.rel.ro` section and its generated relocation section by a
   weak data symbol. The relocation section holds named nonlocal `R_X86_64_64` references.

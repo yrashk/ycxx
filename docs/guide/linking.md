@@ -31,7 +31,8 @@ Static x86-64 Linux executables resolve `R_X86_64_GOTPCREL` through GOT slots. A
 unresolved weak symbol contains zero. [#979](https://github.com/yrashk/ycxx/issues/979)
 
 - Static links of explicit x86-64 ELF objects keep the first COMDAT group for each signature,
-  including its code, data and relocations. [#422](https://github.com/yrashk/ycxx/issues/422)
+  including its code, data and relocations. Archive members keep their groups, in `ycxx archive`
+  too, and the link keeps the first group it loads. [#422](https://github.com/yrashk/ycxx/issues/422)
 - Static x86-64 ELF links accept supported objects and selected archive members with GNU IBT and
   SHSTK properties when the inputs have no such feature in common.
   [#1367](https://github.com/yrashk/ycxx/issues/1367)

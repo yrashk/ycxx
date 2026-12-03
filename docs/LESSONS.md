@@ -821,6 +821,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   (#1928, #2051).
   - Do: decide such a property once per unit from the definition's origin (`front`'s
     `vague_linkage`), and let collection sites only record that origin (`FunctionDef::vague`).
+  - Do: when more output takes a form that some consumer used to reject (here COMDAT groups,
+    which archive production and archive links refused), grep for that rejection and run those
+    consumers' tests (`ctest -L daemon`, `-L project`) before pushing. The local gate had
+    stopped at its unit stage, and CI found both refusals on #2089.
   - Learned on #1928 and #2051.
 
 - **A target picked by a bool sends every new target to the other branch.** The policy body
