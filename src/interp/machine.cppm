@@ -67,6 +67,7 @@ struct ConstantRecordBase {
 struct ConstantRecordLayout {
   u64 size;
   std::vector<ConstantRecordField> fields{};
+  std::vector<ConstantRecordBase> bases{};  // nonvirtual direct bases, in declaration order
   bool dynamic = false;
   std::optional<ConstantRecordBase> primary_base{};
   bool flat_array_element = false;
@@ -228,10 +229,18 @@ private:
       u32 ncells;
       const RecordStorage* nested = nullptr;  // record type, or the leaf record of an array
     };
+    // A nonvirtual base subobject: its cells precede the members' ([class.base.init]/13).
+    struct BaseField {
+      ConstantRecordBase layout;
+      u32 cell;
+      u32 ncells;
+      const RecordStorage* nested;
+    };
     QualType type;
     u64 size;
     u32 ncells;
     std::vector<Field> fields;
+    std::vector<BaseField> bases;
     bool dynamic;
     std::optional<ConstantRecordBase> primary_base;
     bool flat_array_element;
@@ -251,13 +260,14 @@ private:
     const RecordStorage* record = nullptr;  // owned by a layout cache
     const RecordStorage* array_record = nullptr;
     bool local_scalar_array_record = false;
+    bool ordered_record_array = false;  // its flat elements' fields are initialized in order
     u32 initialized_subobjects = 0;  // scalar leaves completed in element and declaration order
     Life record_life = Life::before;        // distinct from the lifetimes of its subobjects
     Life primary_base_life = Life::before;
     bool dynamic_initialized = false;     // set only by a completed constructor
     bool unknown_reference = false;       // an opaque referent can alias another outside object
 
-    bool local_record_array() const { return origin == Origin::automatic && array_record; }
+    bool local_record_array() const { return origin == Origin::automatic && ordered_record_array; }
     bool orders_subobject_initialization() const { return local_record_array() || local_scalar_array_record; }
   };
   struct StorageExtent {
@@ -341,6 +351,8 @@ private:
   bool pending_subobject(const Place& p) const;
   void set_lifetime(const Place& p, bool complete, Life life);
   Flow read_cell(QualType type, u32 cell, Value& out);
+  bool copyable(QualType t);
+  bool copyable(const Place& p);
   Flow copy_record(const Place& dst, const Place& src);
   Flow note_access(const Place& p, bool write);
   Flow constant(ConstId c, QualType type, Value& out);
@@ -512,6 +524,13 @@ const Machine::Shape& Machine::shape(QualType q) {
     s.inner = in_->types.get<ast::TPointer>(c).pointee;
     s.leaves = 1;
     s.size = target_->pointer_size;
+  } else if (in_->types.is<ast::TLRef>(c) || in_->types.is<ast::TRRef>(c)) {
+    // A reference member's cell holds the address of the object it refers to, as a
+    // pointer's does ([dcl.ref]); its initialization stores that address.
+    s.kind = Kind::pointer;
+    s.inner = in_->types.is<ast::TLRef>(c) ? in_->types.get<ast::TLRef>(c).referee : in_->types.get<ast::TRRef>(c).referee;
+    s.leaves = 1;
+    s.size = target_->pointer_size;
   } else if (in_->types.is<ast::TArray>(c)) {
     auto a = in_->types.get<ast::TArray>(c);
     s.kind = Kind::array;
@@ -609,7 +628,14 @@ const Machine::RecordStorage* Machine::local_scalar_array_storage(QualType t) {
 
 std::optional<Machine::RecordStorage> Machine::build_record_storage(QualType type,
                                                                    const ConstantRecordLayout& layout) {
-  RecordStorage record{type, layout.size, 0, {}, layout.dynamic, layout.primary_base, layout.flat_array_element};
+  RecordStorage record{type, layout.size, 0, {}, {}, layout.dynamic, layout.primary_base, layout.flat_array_element};
+  record.bases.reserve(layout.bases.size());
+  for (const auto& base : layout.bases) {
+    const auto* nested = record_storage(base.type);
+    if (!nested || nested->ncells > std::numeric_limits<u32>::max() - record.ncells) return std::nullopt;
+    record.bases.push_back({base, record.ncells, nested->ncells, nested});
+    record.ncells += nested->ncells;
+  }
   record.fields.reserve(layout.fields.size());
   for (const auto& field : layout.fields) {
     QualType leaf = field.type;
@@ -668,6 +694,7 @@ void Machine::fill_zero(QualType t, u32 cell, const RecordStorage* record) {
     return;
   }
   if (record && similar(t, record->type)) {
+    for (const auto& base : record->bases) fill_zero(base.layout.type, cell + base.cell, base.nested);
     for (const auto& field : record->fields) fill_zero(field.layout.type, cell + field.cell, field.nested);
     return;
   }
@@ -716,9 +743,14 @@ bool Machine::fill_record_constant(const RecordStorage& record, u32 cell, ConstI
   const auto aggregate = values.get<ast::VAggregate>(value);
   const auto elements = in_->seqs.elements(aggregate.elems);
   const auto& fields = record.fields;
-  if (!similar(record.type, aggregate.type) || elements.size() != fields.size()) return false;
+  const auto& bases = record.bases;
+  // [dcl.init.aggr]/2: the bases' values, then the members'.
+  if (!similar(record.type, aggregate.type) || elements.size() != bases.size() + fields.size()) return false;
+  for (std::size_t i = 0; i < bases.size(); ++i)
+    if (!fill_record_constant(*bases[i].nested, cell + bases[i].cell, elements[i])) return false;
   for (std::size_t i = 0; i < fields.size(); ++i)
-    if (!fill_constant(fields[i].layout.type, cell + fields[i].cell, elements[i], fields[i].nested)) return false;
+    if (!fill_constant(fields[i].layout.type, cell + fields[i].cell, elements[bases.size() + i], fields[i].nested))
+      return false;
   return true;
 }
 
@@ -745,6 +777,16 @@ std::optional<Machine::Place> Machine::resolve(const Value& p, std::span<const u
       continue;
     }
     const auto* record = pl.record;
+    if (path[i].step == ir::Step::base && record && similar(pl.type, record->type)) {
+      const auto base = std::ranges::find(record->bases, path[i].index,
+                                          [](const auto& b) { return std::to_underlying(b.layout.entity); });
+      if (base == record->bases.end()) return std::nullopt;
+      pl.type = base->layout.type;
+      pl.cell0 += base->cell;
+      pl.ncells = base->ncells;
+      pl.record = base->nested;
+      continue;
+    }
     // The layout describes the class independently of cv.
     if (path[i].step == ir::Step::field && record && similar(pl.type, record->type)) {
       const auto index = path[i].index;
@@ -839,7 +881,7 @@ bool Machine::pending_subobject(const Place& p) const {
 
 void Machine::set_lifetime(const Place& p, bool complete, Life life) {
   Object& ob = objects_[p.obj];
-  if (complete && (ob.record || ob.local_record_array())) ob.record_life = life;
+  if (complete && (ob.record || ob.array_record)) ob.record_life = life;
   if (p.primary_base || (complete && life == Life::after)) ob.primary_base_life = life;
   if ((complete || p.primary_base) && life == Life::after) ob.dynamic_initialized = false;
   for (u32 c = p.cell0; c < p.cell0 + p.ncells; ++c) cells_[c].life = life;
@@ -870,18 +912,35 @@ Machine::Flow Machine::read_cell(QualType type, u32 cell, Value& out) {
   return Flow::next;
 }
 
+// A record or an array of known bound: what a trivial copy copies as its cells.
+bool Machine::copyable(QualType t) {
+  const QualType c = in_->canonical(t);
+  return in_->types.is<ast::TClass>(c) || (shape(c).kind == Kind::array && shape(c).bound != 0);
+}
+
+// A place whose cells are its whole value: scalar leaves, or records laid out without
+// a dynamic part (whose dynamic type a cell copy would not carry).
+bool Machine::copyable(const Place& p) {
+  if (p.primary_base) return false;
+  QualType leaf = p.type;
+  while (shape(leaf).kind == Kind::array) leaf = shape(leaf).inner;
+  if (!in_->types.is<ast::TClass>(in_->canonical(leaf))) return shape(leaf).leaves == 1;
+  return p.record && similar(leaf, p.record->type) && !p.record->dynamic && !p.record->primary_base;
+}
+
 Machine::Flow Machine::copy_record(const Place& dst, const Place& src) {
   const Object& source = objects_[src.obj];
   auto contains_mutable = [&](this auto&& visit, const RecordStorage& record) -> bool {
     return std::ranges::any_of(record.fields, [&](const auto& field) {
       return field.layout.mutable_ || (field.nested && visit(*field.nested));
-    });
+    }) || std::ranges::any_of(record.bases, [&](const auto& base) { return visit(*base.nested); });
   };
   if (config_.mode == Mode::constant && (source.outside || source.mutable_lifetimes_outside) &&
       src.record && contains_mutable(*src.record))
     return fail(Reason::not_usable);
-  // The source and destination identify complete records. Copy the scalar values and their
-  // pointer provenance. The destination's lifetime is controlled by its caller's obj.begin.
+  // The source and destination have the same type, so the same cells. Copy the scalar values
+  // and their pointer provenance. The destination's lifetime is controlled by its caller's
+  // obj.begin, or is already that of the enclosing object being initialized or assigned.
   for (u32 i = 0; i < src.ncells; ++i) {
     const Cell& from = cells_[src.cell0 + i];
     if (from.fill == Fill::indeterminate) return fail(Reason::read_indeterminate);
@@ -1754,6 +1813,13 @@ Machine::Flow Machine::read_record_byte(const Value& base, std::vector<u64> path
     if (Flow f = locate(base, path, type, Use::callee_read, false, place); f != Flow::next) return f;
     return read_scalar_byte(place, offset, out);
   }
+  // A base's tail padding can hold a member, so look for the members first.
+  for (const auto& entry : record.bases) {
+    const auto& layout = entry.layout;
+    if (offset < layout.offset || offset - layout.offset >= entry.nested->size || entry.nested->ncells == 0) continue;
+    path.push_back(ir::encode({ir::Step::base, std::to_underlying(layout.entity)}));
+    return read_record_byte(base, std::move(path), *entry.nested, offset - layout.offset, out);
+  }
   Place place;
   if (Flow f = locate(base, path, record.type, Use::callee_read, false, place); f != Flow::next) return f;
   out = 0;  // GCC's constant representation of the supported global aggregates zeros padding.
@@ -1802,6 +1868,15 @@ i64 Machine::offset_of(const Value& p) {
   QualType cur = object.type;
   i64 off = 0;
   for (PathStep st : steps_of(u32(p.bits))) {
+    if (st.step == ir::Step::base && record && !record->bases.empty()) {
+      const auto base = std::ranges::find(record->bases, st.index,
+                                          [](const auto& b) { return std::to_underlying(b.layout.entity); });
+      if (base == record->bases.end()) return 0;  // `resolve` rejects the path
+      off += i64(base->layout.offset);
+      cur = base->layout.type;
+      record = base->nested;
+      continue;
+    }
     if (st.step == ir::Step::base) {
       const auto& base = *object.record->primary_base;
       return i64(base.offset + (p.past ? base.size : 0)) + p.displacement();
@@ -2042,10 +2117,18 @@ Machine::Flow Machine::capture_element(QualType t, u32 cell, Result& result, con
   if (record && similar(t, record->type)) {
     result.kind = Result::Kind::aggregate;
     result.type = t;
-    result.elements.resize(record->fields.size());
+    // [dcl.init.aggr]/2: the bases' values, then the members'.
+    const std::size_t bases = record->bases.size();
+    result.elements.resize(bases + record->fields.size());
+    for (std::size_t i = 0; i < bases; ++i) {
+      const auto& base = record->bases[i];
+      if (Flow fl = capture_element(base.layout.type, cell + base.cell, result.elements[i], base.nested);
+          fl != Flow::next)
+        return fl;
+    }
     for (std::size_t i = 0; i < record->fields.size(); ++i) {
       const auto& field = record->fields[i];
-      if (Flow fl = capture_element(field.layout.type, cell + field.cell, result.elements[i], field.nested);
+      if (Flow fl = capture_element(field.layout.type, cell + field.cell, result.elements[bases + i], field.nested);
           fl != Flow::next)
         return fl;
     }
