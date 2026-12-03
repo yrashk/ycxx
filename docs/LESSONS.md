@@ -278,6 +278,22 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     longer apply, and say so in the PR.
   - Learned on #1244.
 
+- **Unshallow the clone before merging `main` into an old branch.** A session's checkout had
+  only the last 50 commits. Merging `main` into #1838, a week-old PR, found a wrong merge base and
+  produced 30 conflict blocks. After `git fetch --unshallow origin` the same merge was clean.
+  - Do: run `git rev-parse --is-shallow-repository` before refreshing a PR. If it prints `true`,
+    run `git fetch --unshallow origin` first, and check that `git merge-base` names a commit the
+    PR branched from.
+  - Learned on the pr-refresh of #1838.
+
+- **Two PRs for one language form conflict in their mechanism, not their text.** #1692 replayed a
+  class-template member's type to evaluate `Buffer<N + 1>`. #1748 landed `VDep*` forms that
+  evaluate the same argument. The merge conflicted on the same type-kind and parser slots, and only
+  the record projection `Buffer<size<N>.extent>` still needed #1692.
+  - Do: as above, search open PRs for the form before landing a second mechanism. When refreshing
+    the older PR, run its tests on `main` first to see which part is still missing.
+  - Learned on #1657.
+
 ## Working with Fable subagents
 
 - **Agree the contract between parts before splitting a design.** #1's engine part and C++ part
