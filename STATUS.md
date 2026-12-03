@@ -61,8 +61,13 @@ What is true of the code today. Work in progress and its owners are tracked in
   exception object, an operand that throws first, a throw with nothing left to destroy, and a
   constructor's throw against GCC 16 and Clang 23. AArch64 Linux throws no class object yet
   (`hosted_trivial_class_throw`, #639).
-- Left in #2162: a rethrow with objects to destroy and a destructor that may throw while other
-  objects end are refused, and a class array built by a loop gets no pads.
+- A class array with a destructor whose element constructor throws destroys the elements already
+  built, the last first: sema writes every such array's initializer as a list (defaults, empty
+  braces, a partial list, a member array of an implicit default or copy constructor), whose
+  obligations #1932 records. Its `arrays` scenarios check the five forms natively. A class
+  `new[]` is not supported yet (#293).
+- Left in #2162: a rethrow with objects to destroy, and a destructor that may throw while other
+  objects end, are refused.
 
 ## Linux: exceptional obligations as landing-pad cleanups (#1932, 2026-12-03)
 
@@ -82,8 +87,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   against the peer compiler's thrower, catcher and deallocation function, and against its own
   build of the scenarios. Freestanding static links of code with a guarded static build with
   `-fno-exceptions`, since its pad needs `_Unwind_Resume`.
-- Still without pads: a class array built by a loop, and a destructor that may throw while other
-  objects end (#2162). A placement new's deallocation waits for
+- Still without pads: a destructor that may throw while other objects end (#2162). A placement
+  new's deallocation waits for
   #1135. libycxx's personality aborts a forced unwind through a cleanup (yrashk/libycxx#174).
 
 ## Linux: namespace-scope destruction and guard functions (#400, #655, 2026-12-03)
@@ -263,7 +268,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   destroy, a certified one, or one compiled without exceptions. A noexcept function, destructors
   included, gets an LSDA without rows for its other calls, so the personality calls std::terminate,
   as for GCC's code ([except.spec]). A frame irgen could not give pads for every pending object (a
-  class array built by a loop, #2162) gets no FDE when it makes calls, as on x86-64 Linux: an exception terminates in `__cxa_throw`
+  rethrow with objects to destroy, #2162) gets no FDE when it makes calls, as on x86-64 Linux: an exception terminates in `__cxa_throw`
   and a forced unwind ends the thread there. An empty LSDA would terminate the forced unwind too.
   Mach-O objects refuse any landing pad but the single cleanup's (#1930).
 - The ELF writer and reader check the handler profile for AArch64 as for x86-64 (return-address
@@ -1419,10 +1424,10 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   last call. The frame gets an FDE with the `zPLR` CIE and a cleanup-only LSDA with one
   call-site row per call; this includes weak (inline) definitions. Noexcept functions get no
   pads, so their exceptions terminate. A function in which something the stacks do not record
-  could throw is generated without pads: a class array built by a loop. A throwing destructor
-  while other objects end, and a rethrow with pending objects, are refused (#2162). #1932 gave pads
-  to constructor and destructor bodies, partly built aggregates, a class `new` and a guarded
-  static's initializer. Frames without pads get unwind
+  could throw is generated without pads. A throwing destructor while other objects end, and a
+  rethrow with pending objects, are refused (#2162). #1932 gave pads to constructor and destructor
+  bodies, partly built aggregates and class arrays, a class `new` and a guarded static's
+  initializer, and #2162 to throw-expressions. Frames without pads get unwind
   information only through the certificate above (#1931), and arm64 Darwin adopts the IR in
   #1930. `unit.linux_local_unwind` checks nested scopes, temporaries, indirect and member calls,
   inline functions, loops, range-for, structured bindings and class initializer selections

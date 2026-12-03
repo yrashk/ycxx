@@ -1372,7 +1372,9 @@ class Gen {
   void initialize(const Place& p, At e, bool zeroed, bool select_class = false) {
     Position here(*this, e.offset);
     // An array of class objects can be partly constructed ([except.ctor]/3). A list records its
-    // elements' obligations; a loop over the elements does not.
+    // elements' obligations: sema gives every class array with a destructor one, defaults
+    // included (`unit.linux_local_unwind`'s arrays, #2162). Any other form would be a loop over
+    // the elements, which records none.
     Unmodeled elements(*this, cls(p.type) == TypeClass::array && destructor_of(p.type) != ast::EntityId::none &&
                                   !is<ast::InitList>(strip_parens(e)));
     if (is<ast::Paren>(e)) return initialize(p, child(e, get<ast::Paren>(e).operand), zeroed, select_class);

@@ -22,7 +22,7 @@ def main():
     native = [peer, '-std=c++26', '-pedantic-errors', '-fno-lto']
     with tempfile.TemporaryDirectory(prefix='ycxx-local-unwind-') as scope:
         parts = (('checked', 'peer.cpp'), ('scenarios', 'scenarios_peer.cpp'), ('obligations', 'obligations_peer.cpp'),
-                 ('throws', 'throws_peer.cpp'))
+                 ('throws', 'throws_peer.cpp'), ('arrays', 'arrays_peer.cpp'))
         for part, _ in parts:
             run([*target, '-c', sources / f'{part}.cpp', '-o', f'{part}.o'], scope, cold)
             run([*native, '-O1', '-c', sources / f'{part}.cpp', '-o', f'{part}-native.o'], scope, cold)
