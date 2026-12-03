@@ -2486,7 +2486,9 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
       diag(name_at, Diag::type_as_expression, name);
       return fail;
     }
-    if (!check_access(found->owner, found->nested_type, name, name_at, c)) return fail;
+    if (found->via != EntityId::none ? !check_access(found->via, found->access_entity(), name, name_at, c)
+                                     : !check_access(found->owner, found->nested_type, name, name_at, c))
+      return fail;
     Ex value = enumerator(found->enumerator, types().enum_type(found->nested_type), name_at, end);
     if (!value.ok()) return fail;
     Ex discarded = convert_node(object, ast::ConversionKind::to_void, builtin(Builtin::void_));
@@ -2509,7 +2511,7 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
                         /*explicit_receiver=*/true);
   const EntityId accessed = found->member ? found->member->entity
                             : found->anonymous.empty() ? found->field->entity : found->anonymous.front().field->entity;
-  if (!check_access(c, accessed, name, name_at, naming)) return fail;
+  if (!check_access(found->via != EntityId::none ? found->via : c, accessed, name, name_at, naming)) return fail;
   if (found->member) {
     // A static data member: the object expression is evaluated, then discarded ([expr.ref]).
     const MemberDeclRec& m = *found->member;
