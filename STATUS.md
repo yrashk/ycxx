@@ -1423,7 +1423,8 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   one initialization agree across units. `unit.linux_inline` and `unit.linux_vague_linkage` check
   symbol bindings and groups, address identity, both operand orders with the native and host
   linkers, GCC objects for either unit, and two units including `<string>` and `<compare>`.
-  An inline variable initialized by code is still refused (#368).
+  Such a variable initialized or destroyed by code is weak too: each unit initializes it under a
+  weak `_ZGV` guard in its own group (#368, below).
   [Design](docs/design/linux-inline-functions.md) · [#422](https://github.com/yrashk/ycxx/issues/422)
   · [#1928](https://github.com/yrashk/ycxx/issues/1928) · [#2051](https://github.com/yrashk/ycxx/issues/2051)
 - Explicit GNU `visibility("hidden")` follows ordinary external namespace-scope functions across
@@ -1470,7 +1471,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   definitions in COMDAT groups, also when their initial values need relocations, and so do
   variable template specializations. Static addresses and writes in multiple units resolve to
   the same object. The two-unit `<cstddef>` probe links through the pinned GNU `libycxx.a`.
-  Dynamic inline initialization remains #368. [Design](docs/design/linux-inline-variables.md)
+  [Design](docs/design/linux-inline-variables.md)
   · [#432](https://github.com/yrashk/ycxx/issues/432) · [#422](https://github.com/yrashk/ycxx/issues/422)
   · [#368](https://github.com/yrashk/ycxx/issues/368)
 - The ELF reader accepts the GNU-built libycxx static linkage-marker object. It reads sized
@@ -3272,7 +3273,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   expansion (`F<T...>` for `using F = U...[0]`). It is a non-deduced context
   ([temp.deduct.type]/5), and partial ordering indexes a pack's unique stand-in.
 - An index out of range, a negative or non-integral index and a name that is not a pack are
-  diagnosed.
+  diagnosed. In an atomic constraint, such as a class template specialization's member's
+  requires-clause, an out-of-range index of a bound type or non-type pack stays the bound pack's
+  element until satisfaction is checked, where it is a substitution failure ([temp.inst]/17,
+  [temp.constr.atomic]/3, #2106).
 - In symbols, `Dy <type> <expression>` is a substitution candidate. Spec and GCC modes use the
   converted constant index and the bound pack as `J <args> E`. Clang mode preserves a written
   literal's type and uses a placeholder for a bound pack (DECISIONS §1.7).
@@ -6246,8 +6250,17 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   initializer reserves no storage. See [the design](docs/design/namespace-references.md) (#367).
 - Remaining reference cases include function bindings, lifetime extension, guarded statics and
   class or base subobject addresses outside the constant evaluator's model (#25, #367).
-- Not yet: inline variables and variable templates (#368);
-  remaining nonconstant default member initializer forms (#118); array construction as a loop (#370).
+- Inline variables, inline static data members, variable template specializations and class
+  template static data members defined outside the class may be initialized by code (#368). Each
+  unit that defines one runs its initializer in its place among the unit's, under a weak guard
+  variable `_ZGV<encoding>` (in a COMDAT group of its own on ELF, as GCC emits it), and only while
+  the guard's first byte is zero, which it then sets. The variable is weak too. Startup needs no
+  `__cxa_guard_acquire`, so freestanding links work. `unit.linux_inline_dynamic_init` links two
+  units in both orders, in every compatibility mode, with ycxx's and the host linker and with GCC
+  16 and Clang 23 objects for either unit; `unit.darwin_inline_dynamic_init` is the Mach-O side,
+  with an `inline std::string`. Linux refuses such a variable with a destructor until #400. Not
+  yet: an in-class `static inline` member of a class template initialized by code (#368).
+- Not yet:  remaining nonconstant default member initializer forms (#118); array construction as a loop (#370).
 - Tests: `tests/own/dynamic-init/` (spec-only), including a Clang peer with its own initializers
   in `peer.run.cpp`. The Linux executable test runs the scalar reference fixtures with internal
   linkage and checks their ELF relocations.
@@ -6868,7 +6881,7 @@ the body. A non-generic lambda body uses its own evaluation context.
   issue's diagnostic are member functions of `basic_ostream` and `basic_istream` whose classes fail
   on their virtual base; they now report `'template' is not supported yet`.
 - Not yet: a member class's (`template<class T> int O<T>::I::k`, #1187); a nonconstant initializer,
-  which needs dynamic initialization (#368); explicit instantiation (#315).
+  explicit instantiation (#315). A nonconstant initializer is initialized under a guard (#368).
 
 ## Elaborated class names in member parameter template arguments (#1246, 2026-11-29)
 
