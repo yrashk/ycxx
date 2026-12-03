@@ -51,6 +51,17 @@ reference.
 The executable exports a default-visible definition that a shared input also exports. The
 library's own references then bind to it, as when a program supplies `malloc`.
 
+A shared input's undefined dynamic symbols are references too, as GNU ld treats them: a global
+one fetches the archive member that defines it, and the executable exports a default-visible or
+protected definition of any of them, so a library can call back into the program. When every
+`DT_NEEDED` name of the library is an input's SONAME, its global undefined names are checked: one
+that no object, archive or shared input defines is an error, and so is one only a hidden
+definition provides ("hidden symbol ... is referenced by shared object"). A library with other
+dependencies may find its names there, so it is not checked.
+
+A COPY relocation of a library's protected data is refused: the library's own code reads its
+definition in place and would never see the copy.
+
 The linker defines `_GLOBAL_OFFSET_TABLE_`, `_DYNAMIC`, `__dso_handle`, the init, fini and
 preinit array bounds, `__ehdr_start`, `__executable_start`, `_etext`, `_edata`, `__bss_start`,
 `_end` and `__GNU_EH_FRAME_HDR` when they are referenced and undefined. The runtime does not
@@ -156,10 +167,25 @@ default-visible definition or undefined (gABI, "Symbol Table"):
   `.gcc_except_table`, which describe this object's own code. The position-dependent relocations
   (ADR_PREL_PG_HI21, ADD and LDST lo12, ADR_PREL_LO21, the branches) are refused for a
   preemptible name, and ABS32, ABS16 and MOVW always.
-- TLS sections and relocations are refused, as are undefined hidden names.
+- TLS sections and relocations, and `.preinit_array` (the loader runs only an executable's), are
+  refused. An undefined hidden name is an error unless it is weak: then its address is zero, its
+  GOT accesses keep a slot that holds zero (a PC-relative address cannot be zero), its ABS64 is
+  the constant addend, and it has no dynamic symbol. A default-visible weak undefined name stays
+  preemptible, with a WEAK `.dynsym` entry.
+- A definition bound STB_GNU_UNIQUE keeps that binding in `.dynsym`, and the header then says
+  ELFOSABI_GNU.
 
 Undefined names get no `DT_NEEDED`: the driver takes no shared object inputs with `-shared`, and the
 loader binds them in the process's global scope.
+
+The object's `__dso_handle` is the linker's, hidden, in `.bss`. When the object's code references
+it, it is registering destructors with `__cxa_atexit` under that handle (Itanium C++ ABI §3.3.5),
+and they must run before the loader unmaps the object. Without a C++ runtime's startup file, the
+linker supplies the call: a seven-instruction function at the end of `.text` loads
+`__cxa_finalize` from a GOT slot with a weak GLOB_DAT relocation, returns if it is zero, and
+otherwise tail-calls it with `&__dso_handle`. A RELATIVE relocation puts its address first in
+`.fini_array`, which the loader runs last to first, so it runs after the object's own fini
+functions. It is skipped when the object defines `__cxa_finalize` itself.
 
 ## Verification
 
@@ -180,7 +206,10 @@ loader binds them in the process's global scope.
 #1905. libycxx's own `thread_local` objects already exercise the local-dynamic relaxation.
 
 `unit.aarch64_linux_shared` checks the AArch64 shared objects, the executables' relaxed GOT
-and the exports for a library's references, against GCC's executables and libraries too.
+and the exports for a library's references, against GCC's executables and libraries too: weak
+references, `dlclose` with `__cxa_atexit` destructors, STB_GNU_UNIQUE, the protected COPY
+refusal, archive members for a library's imports, a PLT and GOT over a page, and `dlsym` of
+every export after a reload.
 
 ## Not covered
 

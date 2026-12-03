@@ -194,6 +194,20 @@ def main():
             assert stdout is None or result.stdout == stdout, f'{program} printed {result.stdout!r}, expected {stdout!r}'
             assert stderr is None or stderr in result.stderr, f'{program} wrote {result.stderr!r}, expected {stderr!r}'
 
+        # A project build selects the target as for x86-64 Linux: a freestanding static executable.
+        project = scope / 'project'
+        project.mkdir()
+        (project / 'build.ycxx').write_text('cpp.executable "app" {\n    sources = ["main.cc"]\n}\n')
+        (project / 'main.cc').write_text('int main() { return 42; }\n')
+        try:
+            run([options.ycxx, 'build', 'app', TARGET], project, env)
+        finally:
+            run([options.ycxx, 'ctl', 'shutdown'], project, env)  # the project's resident daemon
+        app = project / '.ycxx/targets/aarch64-unknown-linux-gnu/out/app'
+        assert struct.unpack_from('<HH', app.read_bytes(), 16) == (2, 183), 'expected an AArch64 ET_EXEC'
+        result = subprocess.run([*emulator, str(app)], cwd=project, env=env, timeout=60)
+        assert result.returncode == 42, f'the project build exited {result.returncode}'
+
         if hosted:
             print('Checking hosted executables', flush=True)
             sysroot = [f'--sysroot={options.sysroot}'] if options.sysroot else []

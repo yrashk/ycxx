@@ -66,25 +66,41 @@ What is true of the code today. Work in progress and its owners are tracked in
   access takes GLOB_DAT, and an absolute address in writable data takes ABS64 of the symbol or a
   RELATIVE relocation. So an executable's definition replaces the library's default-visible one,
   in the library's own calls too, and not a hidden one. Undefined names are bound at load time
-  (no DT_NEEDED). Refused: TLS sections and relocations, a position-dependent relocation of a
-  default-visible or undefined symbol (`-fno-pic` code), an absolute address in read-only data,
-  and archive or shared object inputs. This is more than x86-64's leaf output (below, #391),
+  (no DT_NEEDED); a weak one that is hidden has address zero, in a GOT slot that holds zero and
+  in data, with no dynamic symbol. Definitions keep STB_GNU_UNIQUE (and the object then says
+  ELFOSABI_GNU). A library whose code references `__dso_handle` gets a `.fini_array` entry that
+  calls `__cxa_finalize(&__dso_handle)` through a weak GOT slot, so the destructors it registered
+  with `__cxa_atexit` run at `dlclose` (Itanium C++ ABI §3.3.5), as a C++ runtime's startup file
+  would arrange. Refused: TLS sections and relocations, `.preinit_array`, a position-dependent
+  relocation of a default-visible or undefined symbol (`-fno-pic` code), an absolute address in
+  read-only data, and archive or shared object inputs. This is more than x86-64's leaf output (below, #391),
   which exports functions only and refuses imports, interposable references and data addresses.
-- Executables: the hosted linker, on both machines, also exports a definition that a linked shared
-  object references, so the library's calls back bind to the executable (`shared_object::imports`).
+- Executables: the hosted linker, on both machines, treats a linked shared object's undefined
+  names as references, as GNU ld does: an archive member that defines one is fetched, and the
+  executable exports a visible definition, so the library's calls back bind to the executable
+  (`shared_object::imports`). When all of a library's dependencies are inputs, a name it needs
+  (`strong_imports`) that nothing defines is a link error, and so is a hidden definition ("hidden
+  symbol ... is referenced by shared object"). A COPY relocation of protected data is refused.
   `-nostdlib --dynamic-linker=LOADER` with explicit shared objects links AArch64 as x86-64:
   imported functions through 16-byte thunks with GLOB_DAT slots, and a startup that calls the
-  loader's termination callback (x0). The leaf shared-object reader accepts AArch64.
+  loader's termination callback (x0). That link exports nothing, so it refuses a library whose
+  import no other library defines. The leaf shared-object reader accepts AArch64.
 - Tests: `unit.aarch64_linux_shared` (natively on arm64 Linux, or under qemu with
   `YCXX_AARCH64_LINUX_SYSROOT`) checks the image, interposition and hidden calls, data through the
   GOT and through a COPY relocation of GCC's `-fno-pie` code, a call back into the executable,
   `dlopen`, an explicit dynamic link, the executables' relaxed GOT, ycxx's library used by GCC's
   executables (`-pie` and `-no-pie`) and GCC's library by ycxx's, exceptions between GCC's code and
-  the library's frames, and the refusals. `unit.elf_aarch64_link` checks the relaxation, the thunk
-  and its GLOB_DAT slot, and `unit.elf_shared` an AArch64 read and the recorded imports.
-- Not yet: a ycxx library that throws, in a ycxx executable: libycxx's runtime there is static and
-  hidden, so the loader cannot bind the library's `__cxa_throw` and personality. TLS in shared
-  objects, symbol versions, lazy binding. `ycxx build` links no shared libraries on any target.
+  the library's frames, and the refusals. With GCC's objects, it also checks hidden and
+  default-visible weak references, `dlclose` running `__cxa_atexit` destructors twice over,
+  STB_GNU_UNIQUE, the protected COPY refusal, a relaxed GOT access with an addend, and the explicit
+  link's exit callback running a library's `.fini_array`; and with ycxx's, `dlsym` of every export
+  after a reload, a PLT and GOT over 4 KiB, an import from an archive, and the explicit link's
+  import refusal. `unit.elf_aarch64_link` checks the relaxation, the thunk and its GLOB_DAT slot,
+  and `unit.elf_shared` an AArch64 read and the recorded imports.
+- Not yet: a ycxx library that needs the C++ runtime (a throw, a cleanup, a vtable's type
+  information), in a ycxx executable: libycxx's runtime there is static and hidden, so the link
+  refuses it (#2057). TLS in shared objects, symbol versions, lazy binding. `ycxx build` links no
+  shared libraries on any target.
 
 ## AArch64 Linux: host and front-end target (#1991, 2026-12-02)
 
@@ -94,8 +110,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   against GCC's aarch64-linux-gnu predefined macros and layouts
   (`tests/own/targets/aarch64-linux-abi.accept.cpp`).
 - It is the native default of a ycxx built on arm64 Linux. Code generation covers static, hosted
-  and dynamic executables and shared objects (below); `ycxx build` refuses the target, since its
-  projects link hosted.
+  and dynamic executables and shared objects (below). `ycxx build --target=aarch64-unknown-linux-gnu`
+  builds a project as for x86-64 Linux, with the freestanding compiler and a static executable
+  (`unit.aarch64_linux`).
 - Binary128 `long double` values (#1997), held in software by `ycxx.fp` (below): literals are
   rounded exactly, with the out-of-range warning; constant evaluation computes `+ - * /` and
   unary minus, compares, converts to and from `float`, `double` and the integers up to 128 bits,
@@ -4499,7 +4516,7 @@ The manifest identifies the daemon scope before the first build creates `.ycxx`,
 including when the workspace is nested in a checkout (#1305).
 
 `ycxx build <target> --target=<triple>` selects the standalone compiler and
-linker's native x86-64 Linux or arm64 Darwin target (#1345). An explicit
+linker's native x86-64 Linux, AArch64 Linux or arm64 Darwin target (#1345). An explicit
 selection publishes under `.ycxx/targets/<triple>/` and scopes generated-file
 overlays, rule snapshots, runtime assets and watch state to that configuration.
 Source-built rule packages and declared tools execute on the host. Their
