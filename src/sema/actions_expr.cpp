@@ -205,15 +205,21 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
 auto Sema::dynamic_cast_to(Ex e, QualType to, u32 begin, u32 end) -> Ex {
   const Ex fail{NodeId::none, begin, end};
   if (!e.ok()) return fail;
+  // [temp.dep.expr]/3, [temp.res.general]/6: with a dependent operand or target type, the cast is
+  // checked when the template is instantiated. Its type is the target's ([expr.dynamic.cast]/1).
+  if (dependent(e) || types().is_dependent(to)) {
+    const TypeRec written = types().rec(to);
+    const bool lvalue_reference = written.kind == TypeKind::reference && !written.rvalue_ref;
+    const ValueCategory category = written.kind != TypeKind::reference ? ValueCategory::prvalue :
+        lvalue_reference ? ValueCategory::lvalue : ValueCategory::xvalue;
+    const QualType type = written.kind == TypeKind::reference ? written.inner : Types::unqualified(types().canonical(to));
+    return dependent_node({e}, begin, end, types().is_dependent(to) ? std::nullopt : std::optional(type), category);
+  }
   const QualType target = Types::unqualified(types().canonical(to));
   if (types().is_pointer(target) && types().is_void(types().pointee(target)))
     return dynamic_cast_to_void(e, to, begin, end);
   const bool pointer = types().is_pointer(target);
   const bool reference = types().is_reference(target);
-  if (dependent(e) || types().is_dependent(to)) {
-    diag(begin, Diag::not_supported, lex::Tk::kw_dynamic_cast);
-    return fail;
-  }
   const QualType destination = pointer ? types().pointee(target) : types().referee(target);
   if ((!pointer && !reference) || !types().is_class(destination)) {
     diag(begin, Diag::dynamic_cast_target, to);
