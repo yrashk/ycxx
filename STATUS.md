@@ -5674,6 +5674,20 @@ cover the body boundary, key changes, and restoration. [#1248](https://github.co
   The fixtures cover named and braced values, specialization identity, direct address and
   mutable-field rejection in `tests/own/templates/`. Floating-point arguments, richer
   structural forms and the remaining dependent and visibility cases stay in #317.
+- A class declared in a namespace with an attribute, like libycxx's
+  `[[__gnu__::__visibility__]]` blocks, is a parameter type too (#468, `<ratio>`). GCC and Clang
+  make the symbols that name its values hidden, which native output does not model. It refuses
+  those functions, parameter objects, variables and tables (`unit_of`), not the parameter. A
+  coalesced variable that names such a value is emitted only when the unit refers to it. See
+  `class-valued-parameter-attributed-*.run.cpp`.
+- A record-valued immediate producer can take concrete integral arguments and any number of
+  fixed parameters (`__ratio_add_of<_R1, _R2, false>()`). In a template's definition (a body,
+  a signature or a requires-clause, as in `chrono_base.hpp:142`), an alias over such a call
+  takes dependent arguments as a deferred alias type. Substituting it replays the alias and
+  checks the call. An unmangleable constraint keeps the token-keyed vendor name
+  (`Qu…__ycxx_constraint_…E`), and a signature naming the call is refused in native output (#317).
+- `(void)` and `static_cast<void>` of any class prvalue materialize it, so constant evaluation
+  and native code construct and destroy the temporary ([expr.static.cast]/6).
 
 Ordinary member aliases can project a structural parameter's public integral fields into
 scalar template arguments. A guarded conditional uses its typed selected operand, so the
