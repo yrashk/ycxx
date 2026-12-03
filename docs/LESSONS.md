@@ -991,6 +991,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     nearest existing target: on #1991 only two of 21 failures were the new back end's own.
   - Do: measure the new target from any host first: `tools/test --target TRIPLE --sysroot DIR
     --emulator 'qemu-aarch64 -L DIR'` ran the whole core stage in a minute on four cores.
+- **Read `DT_NEEDED` before you conclude a library made no difference.** #2084's reproducer
+  linked with `-lc` and still hit glibc 2.39's `_dl_fini` assertion, so the issue blamed the
+  loader for every libc-free program. Ubuntu's GCC links `--as-needed` by default, and `-lc` never
+  reached the program. With `-Wl,--no-as-needed -lc` the program ran correctly. That pointed at
+  the cause: with no object depending on libc, the loader left itself out of the object list
+  (`r_debug`), which made a cure possible without skipping any checks.
+  - Do: `readelf -d` every probe binary whose link flags are part of the experiment.
+  - Do: to compare loader state black-box, break at the loader's finalizer in `gdb`
+    (`break *$rdx` at the program's entry) and walk `r_debug` from `DT_DEBUG`.
 - **Run the real program that a constant-evaluation issue blocks, not only its reduction.** The
   playground calculator's compile-time run (#1990) stopped at #1870 first. Once that was fixed,
   it stopped again at a trivial copy of a result whose `int values[N]` member was never
