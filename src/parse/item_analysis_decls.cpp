@@ -886,11 +886,11 @@ auto ItemAnalysis::declaration() -> void {
     }, d);
     if (spec.is_typedef) d = ps_.declarator(spec.type, false, spec.is_typedef);
     // An abbreviated function template ([dcl.fct]/22), a function's declarator. Not yet (#286):
-    // with other declarators, or a member of a class template defined outside it, whose own
-    // head is a second one.
+    // with other declarators.
+    const bool second_head = std::exchange(second_head_invented_, false);
     if (abbreviated && d.ok) {
       const bool function = d.function;
-      if (!function || ps_.is(Tk::comma) || declarators > 0 || two_heads_ || (template_ && d.qualified)) {
+      if (!function || ps_.is(Tk::comma) || declarators > 0) {
         if (function) s_.diag(d.name_at, Diag::not_supported, Tk::kw_auto);
         else s_.diag(d.name_at, Diag::auto_not_allowed);
         s_.settle_type_access(EntityId::none);
@@ -899,6 +899,7 @@ auto ItemAnalysis::declaration() -> void {
         ps_.skip_to_semi();
         return;
       }
+      if (second_head) abbreviated_second_head();
       template_ = true;
     }
     ps_.consteval_parameter_defaults = saved_defaults;

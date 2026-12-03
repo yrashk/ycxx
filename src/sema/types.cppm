@@ -158,6 +158,10 @@ public:
   QualType placeholder(bool decltype_auto, EntityId concept_ = EntityId::none) {
     return ins_->intern_type(ast::TAuto{u8(decltype_auto), concept_});
   }
+  // `C<args> auto`: the type-constraint's arguments after the first ([dcl.spec.auto.general]/2).
+  QualType placeholder(bool decltype_auto, EntityId concept_, ast::SeqId<ast::TemplateArg> args) {
+    return ins_->intern_type(ast::TAuto{u8(decltype_auto), concept_, args});
+  }
   // The placeholder for a deduced class type that names class template `t` ([dcl.type.class.deduct]).
   QualType deduced_class(EntityId t) { return ins_->intern_type(ast::TAuto{0, EntityId::none, {}, t}); }
   // The class template of `q`'s placeholder for a deduced class type, cv-qualified or not; none

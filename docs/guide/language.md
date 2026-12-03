@@ -320,8 +320,9 @@ On macOS, programs can use placeholder types:
 - deduced and trailing return types, in templates too;
 - `Concept auto` in ordinary block variables with an `= expression` initializer, with a prior
   unqualified type concept;
-- abbreviated function templates (`int f(auto x)`, `Concept auto`, `auto... xs`) at namespace
-  scope and as member functions, also of class templates, with Clang's and GCC's names.
+- abbreviated function templates (`int f(auto x)`, `Concept auto`, `Concept<int> auto`,
+  `auto... xs`) at namespace scope, as member functions and as constructors, also of class
+  templates and defined outside the class, with Clang's and GCC's names.
 
 [#286](https://github.com/yrashk/ycxx/issues/286)
 

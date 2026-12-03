@@ -305,6 +305,25 @@ public:
   bool constrained_auto_ahead(u32 at = 0) const {
     return kind(at) == Tk::identifier && kind(at + 1) == Tk::kw_auto;
   }
+  // `C<args> auto` ([dcl.spec.auto.general]/2, [temp.param]/2): a concept's template-id followed
+  // by `auto`. Its token count, `auto` included.
+  std::optional<u32> constrained_auto_with_arguments_ahead(u32 at = 0) {
+    if (kind(at) != Tk::identifier || kind(at + 1) != Tk::less) return std::nullopt;
+    u32 j = at + 2;
+    int angle = 1, nested = 0;
+    for (; i_ + j < end_ && angle > 0; ++j) {
+      const Tk k = kind(j);
+      if (k == Tk::l_paren || k == Tk::l_square || k == Tk::l_brace) ++nested;
+      else if (k == Tk::r_paren || k == Tk::r_square || k == Tk::r_brace) {
+        if (nested-- == 0) return std::nullopt;
+      } else if (k == Tk::semi) return std::nullopt;
+      else if (nested == 0 && k == Tk::less) ++angle;
+      else if (nested == 0 && k == Tk::greater) --angle;
+      else if (nested == 0 && k == Tk::greatergreater) angle -= 2;
+    }
+    if (angle != 0 || kind(j) != Tk::kw_auto || !s_->concept_named(name_of(tok(at)))) return std::nullopt;
+    return j + 1 - at;
+  }
 
   // [dcl.type.pack.index]: `T...[I]` starts a pack-index-specifier naming a type
   // template parameter pack without recording an unexpanded use of `T`.
@@ -325,7 +344,7 @@ public:
     if (kind(next) == Tk::identifier && kind(next + 1) == Tk::ellipsis && kind(next + 2) == Tk::l_square)
       return pack_index_type_ahead(next).has_value();
     return starts_decl_specifier(kind(next)) || qualified_ahead(next) || transform_trait_ahead(next) ||
-           constrained_auto_ahead(next) ||
+           constrained_auto_ahead(next) || constrained_auto_with_arguments_ahead(next) ||
            (kind(next) == Tk::identifier && s_->class_name(name_of(tok(next))).has_value());
   }
 
@@ -388,7 +407,7 @@ public:
   // class names a type only after `typename` ([temp.res.general]/4-5); a namespace-scope or member
   // declaration may imply it.
   bool starts_declaration(bool statement = false) {
-    if (transform_trait_ahead() || constrained_auto_ahead()) return true;
+    if (transform_trait_ahead() || constrained_auto_ahead() || constrained_auto_with_arguments_ahead()) return true;
     // [stmt.ambig]: `int(x) + 1;`, `int(3);` and `void();` are expressions; `int(x);`, `int(x) = 1;`
     // and `int(*f)(int);` declare.
     if (is(Tk::kw_auto) && kind(1) == Tk::l_brace) return false;
@@ -1123,6 +1142,25 @@ public:
               goto done;
             }
             cls = s_->types().placeholder(false, *concept_);
+            d.constrained_auto_at = at;
+            continue;
+          }
+          if (constrained_auto_with_arguments_ahead()) {
+            const u32 at = pos();
+            const NameId name = name_of(tok());
+            bump();
+            auto concept_ = s_->placeholder_concept(name, at);
+            auto args = template_argument_list();
+            if (!concept_ || !args || !expect(Tk::kw_auto)) {
+              d.ok = false;
+              goto done;
+            }
+            if (!allow_constrained_auto || (s_->templated() && !placeholder_params && !inventing())) {
+              s_->diag(at, Diag::constrained_auto_context);
+              d.ok = false;
+              goto done;
+            }
+            cls = s_->types().placeholder(false, *concept_, s_->ins().intern_seq(std::span<const ast::TemplateArg>(*args)));
             d.constrained_auto_at = at;
             continue;
           }
@@ -2444,6 +2482,8 @@ public:
       u32 after_type = first + 1;
       if (constrained_auto_ahead(first)) {
         ++after_type;
+      } else if (const auto constrained = constrained_auto_with_arguments_ahead(first)) {
+        after_type = first + *constrained;
       } else if (k == Tk::kw_typename && qualified_type_ahead(after_type)) {
         const bool saved_half = qualified_half_;
         auto q = qualified_type(after_type);

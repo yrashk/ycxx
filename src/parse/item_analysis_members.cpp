@@ -405,7 +405,19 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> vo
   s_.current_class = c;
   q_.from = p_->namespace_path(owner);
   bool ok = true;
-  auto fs = ps_.function_suffix(ok);
+  parse::Parser::Suffix fs;
+  // An abbreviated constructor template's definition ([dcl.fct]/22): its invented parameters
+  // extend its own head, or make one. After only a class template's head, a second one.
+  const bool class_template = s_.world().entities.rec(c).templ != EntityId::none;
+  const bool own_head = template_ && (!class_template || two_heads_);
+  if (abbreviated_parameters(own_head, [&] { fs = ps_.function_suffix(ok); })) {
+    if (!ctor) {
+      s_.diag(name_at, Diag::auto_not_allowed);
+      return bad();
+    }
+    if (template_ && !own_head) abbreviated_second_head();
+    template_ = true;
+  }
   if (!ok) return bad();
   bool nonthrowing = ctor && constructor_exception_specifier(fs, cls, ok);
   if (!ok) return bad();
@@ -787,7 +799,19 @@ auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, 
                      : p_->world().ins.names.intern("~" + std::string(p_->world().ins.names.spelling(p_->world().entities.rec(c.entity).name)));
   ps_.bump();
   bool ok = true;
-  auto fs = ps_.function_suffix(ok);
+  parse::Parser::Suffix fs;
+  // A placeholder parameter makes an abbreviated constructor template ([dcl.fct]/22, [temp.mem]).
+  if (abbreviated_parameters(member_template_, [&] { fs = ps_.function_suffix(ok); })) {
+    if (!ctor) {
+      s_.diag(name_at, Diag::auto_not_allowed);
+      return bad();
+    }
+    if (p_->local_class_item(k_) != items::none) {  // [temp.mem]/2
+      s_.diag(name_at, Diag::local_class_member_template);
+      return bad();
+    }
+    member_template_ = true;
+  }
   if (!ok) return bad();
   if (ctor && (fs.cv != sema::Cv::none || ps_.is(Tk::amp) || ps_.is(Tk::ampamp))) {
     s_.diag(name_at, Diag::qualified_constructor);
@@ -1839,7 +1863,7 @@ auto ItemAnalysis::member_declared(NameId n, std::optional<QualType> function, b
     // Non-template functions with different trailing requires-clauses do not correspond
     // ([basic.scope.scope]/4).
     if (!templ) return e.constraints == member_constraints_fp();
-    return e.head == head_fp(s_.template_scopes.back()) && e.constraints == constraints_fp_;
+    return e.head == head_fp(s_.template_scopes.back()) && e.constraints == associated_constraints_fp();
   };
   // The members of an earlier anonymous union are declared in the class's scope too ([class.union.anon]/1).
   const auto in_union = [&](this const auto& self, QualType t) -> bool {
@@ -2219,9 +2243,15 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       sem.trailing_constraint = trailing_constraint_;
     }
     if (member_template_ && class_member) {
-      // A member template's definition: its own head, the innermost ([temp.mem]/1).
+      // A member template's definition: its own head, the innermost ([temp.mem]/1), and its
+      // declaration's associated constraints ([temp.over.link]/6).
       sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
       flags |= sema::decl_flag::template_;
+      if (fn) {
+        sem.constraints = associated_constraints();
+        sem.head_constraint = head_constraint_;
+        sem.trailing_constraint = trailing_constraint_;
+      }
       class_member = true;
     } else if (class_member) {
       sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.front()));
