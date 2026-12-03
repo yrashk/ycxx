@@ -48,9 +48,11 @@ Two layers, then unkernel's own image build:
    set and our warm set, `warm-files`: what the playground's first steps read past the boot
    (`warm-steps`: vim and emacs opening a C++ file, ycxx and g++ building `hello.cpp`, `tmux -V`,
    `mc --version`, the policy check of `payment.cpp`). Its files follow the boot set's, small files
-   first, and the image's header tells the page to fetch them in the background, in sequential
-   pieces of 4 MiB, once a terminal first reads one, so the first vim, emacs or compile finds most
-   of what it reads already there or on its way. The image is booted once more to check it (ycxx and g++ on a
+   first, and the image's header names both sets. The page (`site/assets/try/playground.js`)
+   fetches the boot set beside the kernel, and the warm set as soon as the first terminal has its
+   shell, in sequential pieces of 4 MiB under a bar below the machine that the visitor can pause
+   or cancel (with the browser's data saver on, it waits for Start). The first vim, emacs or
+   compile then finds what it reads already there or on its way. The image is booted once more to check it (ycxx and g++ on a
    sample, the editors, tmux, sudo as the user). The result, `ycxx.erofs` and `image.json`
    (commit, date, versions, image id, size, SHA-256, unkernel's ABI and base), is CI's
    `playground-image` artifact, which `tools/site/build --fetch` serves at `/try/image/`.
@@ -112,4 +114,6 @@ after the boot, a tool's first run waits for the network about as long as before
 instead of 14.4, g++ on `hello.cpp` 9.8 instead of 12.1, ycxx 5.7 instead of 6.9), since it needs
 most of what it reads at once; but the first one starts the warm set's fetch, and the tools after
 it find their files there: the guide's steps in order (ycxx, g++, vim, emacs, tmux and mc, the
-policy check) take 17 s instead of 31, and at 4 Mbit/s and 100 ms 142 s instead of 218.
+policy check) take 17 s instead of 31, and at 4 Mbit/s and 100 ms 142 s instead of 218. Since the
+page starts the warm set at the first shell, it is in after about 15 s at 40 Mbit/s, and then the
+first runs are warm: vim 0.14 s, emacs 1.8 s, ycxx building and running `hello.cpp` 1.6 s.
