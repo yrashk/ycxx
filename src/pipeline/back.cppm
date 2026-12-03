@@ -3257,7 +3257,16 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   auto [shapes, shape_index] = co_await cx.par_fetch(engine::q<UnitShapes>{id}, engine::q<UnitShapeIndex>{id});
   // One layout for every variable, which keeps its class layouts between them (#938).
   QueryLayout layout(cx, shapes, shape_index, target, compatibility);
+  // A coalesced variable whose name holds a class value that would make it hidden (a parameter
+  // object, or a specialization's static member) is left out. Every unit that refers to it
+  // emits it, so only a reference from this unit is refused, after the walk below.
+  std::set<std::uint32_t> withheld;
   for (const Variable& v : tu.variables) {
+    if (const auto found = by_id.find(ir::raw(v.entity));
+        v.coalesced && found != by_id.end() && found->second->unsupported_class_parameter_signature) {
+      withheld.insert(ir::raw(v.entity));
+      continue;
+    }
     auto b = initial_bytes(in, layout, v.type, v.init);
     if (!b) {
       errors.push_back({v.at, std::format("{} is not supported yet", b.error())});
@@ -3409,7 +3418,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       continue;
     }
     if (e.unsupported_class_parameter_signature) {
-      errors.push_back({e.at, "native functions with class-valued template arguments require default-visible signature and argument types"});
+      errors.push_back({e.at, "native symbols with class-valued template arguments require default-visible signature and argument types"});
       continue;
     }
     if (e.local_function != EntityId::none) {

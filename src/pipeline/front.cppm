@@ -1621,6 +1621,40 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     }
     return false;
   };
+  // Whether a symbol's name holds a class-valued template argument whose class is not
+  // default-visible: in the arguments of entity `e` or its enclosing classes and functions, or,
+  // with `e` none, in `*shape`. A namespace attribute makes such a symbol hidden in GCC and
+  // Clang, which native output does not model yet, so it is refused rather than exported.
+  const auto names_hidden_class_value = [&](this auto&& self, EntityId e, const QualType* shape) -> bool {
+    const auto in_type = [&](QualType q) { return self(EntityId::none, &q); };
+    const auto in_arg = [&](this auto&& arg, const ast::TemplateArg& a) -> bool {
+      switch (a.kind) {
+      using enum ast::TemplateArgKind;
+      case type: return in_type(a.type);
+      case value: return ins.values.is<ast::VAggregate>(a.value) && !default_visible_type(a.type);
+      case pack: return std::ranges::any_of(ins.seqs.elements(a.elems), arg);
+      case template_: return false;
+      }
+      return false;
+    };
+    if (!shape) {
+      for (; e != EntityId::none; e = world.entities.rec(e).scope) {
+        const auto& r = world.entities.rec(e);
+        if (r.kind == sema::EntityKind::namespace_) return false;
+        if (std::ranges::any_of(r.args, in_arg)) return true;
+      }
+      return false;
+    }
+    const auto t = world.types.rec(*shape);
+    using enum sema::TypeKind;
+    switch (t.kind) {
+    case class_: return self(t.entity, nullptr);
+    case pointer: case reference: case array: return in_type(t.inner);
+    case member_pointer: return in_type(t.member_owner) || in_type(t.inner);
+    case function: return in_type(t.inner) || std::ranges::any_of(t.params, in_type);
+    default: return false;
+    }
+  };
   // The linkage of the symbol of the entity `d` declares.
   auto symbol_linkage = [&](const ast::DeclSema& d) -> ast::Linkage {
     // A member of a class local to the unit is local too.
@@ -1701,6 +1735,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
             !std::ranges::all_of(r.args, default_visible_argument) ||
             (owner && !std::ranges::all_of(owner->args, default_visible_argument));
     }
+    if (linkage == ast::Linkage::external &&
+        (names_hidden_class_value(e, nullptr) || (fn && names_hidden_class_value(EntityId::none, &d.type))))
+      emitted.unsupported_class_parameter_signature = true;
     emitted.asm_label = program.asm_label(e);
     emitted.asm_label_at = program.asm_label_site(e);
     tu.has_raw_linkage_names |= !emitted.asm_label.empty();
@@ -2454,7 +2491,12 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const auto key = program.member_decl(dynamic.key_function);
     const auto& group = dynamic.secondaries.empty() ? std::optional<GroupLayout>(GroupLayout{}) : group_layout(c);
     auto rtti = rtti_shape(c);
-    if (!group || !rtti || !plain_bases(*rtti)) {
+    // The tables and type information name the class and its bases.
+    const auto hidden_value = [&](this auto&& self, EntityId cls) -> bool {
+      return names_hidden_class_value(cls, nullptr) ||
+             std::ranges::any_of(classes.rec(cls).bases, [&](const sema::BaseRec& base) { return self(base.cls); });
+    };
+    if (!group || !rtti || !plain_bases(*rtti) || hidden_value(c)) {
       block_virtual_emission(tu, program, record);
       return tu;
     }
@@ -2561,6 +2603,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const auto& object = world.entities.rec(e);
     tu.entities.push_back({.id = e, .name = {}, .type = object.type, .at = {},
                            .special = Special::template_parameter_object, .template_args = object.args});
+    tu.entities.back().unsupported_class_parameter_signature = names_hidden_class_value(e, nullptr);
     tu.variables.push_back({.entity = e, .type = object.type, .init = object.args.front().value, .at = {}, .coalesced = true});
   }
   // A class with virtual bases has its layout (#310); its constructors and destructors need the

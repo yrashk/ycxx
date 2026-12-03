@@ -90,11 +90,15 @@ specializations. Constrained `C auto` and `auto*` or `auto&` parameters are not 
 
 Templates can take values of named flat aggregates with public integral fields as constant
 arguments. On Linux x86-64, equivalent values share a parameter object across translation units.
+The class can be declared in a namespace with an attribute such as `[[gnu::visibility("hidden")]]`.
+Native output then refuses symbols that name such a value, because they would need hidden visibility.
 
 A class template's ordinary member alias can use those fields directly or in a guarded integral
 argument such as `V.ok ? V.num : 0`. An alias template can use a namespace-qualified `consteval`
 call with explicit type arguments to produce the structural argument, as in
-`Box<detail::make<T, U>()>`. [#317](https://github.com/yrashk/ycxx/issues/317)
+`Box<detail::make<T, U>()>`. The call can also take concrete integral arguments, as in
+`detail::add<T, U, false>()`. Such an alias can be used with dependent arguments inside a function
+template's body. [#317](https://github.com/yrashk/ycxx/issues/317)
 
 ### Type-id or constant expression
 
