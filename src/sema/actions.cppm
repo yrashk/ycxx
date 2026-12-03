@@ -3038,6 +3038,9 @@ public:
     if (it == list_elems_.end()) return {};
     return it->second;
   }
+  // The lists another frame built as drafts of the same builder, as a replayed default member
+  // initializer's, which this frame's constant evaluation reads.
+  void adopt_list_elements(Sema& other) { list_elems_.merge(other.list_elems_); }
 
   // Keep the written origin and the brace-relative child locations. The normalized list
   // also contains synthesized initializers, so its elements alone cannot prove this form.
