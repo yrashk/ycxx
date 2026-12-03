@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+from host_loader import libc_free_run_env
+
 
 DT_GNU_HASH = 0x6ffffef5
 
@@ -187,6 +189,7 @@ def main():
         match = re.search(r'\[Requesting program interpreter:\s*(/[^\]]+)\]', headers)
         assert match, headers
         loader = match.group(1)
+        fini = libc_free_run_env(cc, loader, scope, cold)
         options = (target, '-nostdlib', f'--dynamic-linker={loader}')
         inputs = ('main.cpp', 'link/leaf.input', 'link/extra.so')
         source('main.cpp', MAIN)
@@ -211,7 +214,7 @@ def main():
         assert 'INIT_ARRAY' not in details and 'JMPREL' not in details
 
         def execute(directory, status, out='LEEMF'):
-            result = run(['./program', 'Q'], status=status, env=dict(cold, LD_LIBRARY_PATH=str(scope / directory)))
+            result = run(['./program', 'Q'], status=status, env=dict(cold, LD_LIBRARY_PATH=str(scope / directory), **fini))
             assert result.stdout == out and result.stderr == '', (result.stdout, result.stderr)
 
         # The installed SONAME can be located independently of the link-time path.
@@ -225,7 +228,7 @@ def main():
         (scope / 'link/leaf.input').write_bytes(linked_provider)
         source('no-imports.cpp', 'int main() { return 21; }')
         cxx(*options, 'no-imports.cpp', 'link/leaf.input', '-o', 'no-imports')
-        result = run(['./no-imports'], status=21, env=dict(cold, LD_LIBRARY_PATH=str(scope / 'first')))
+        result = run(['./no-imports'], status=21, env=dict(cold, LD_LIBRARY_PATH=str(scope / 'first'), **fini))
         assert result.stdout == 'Lf' and result.stderr == ''
         cxx(target, '-c', 'main.cpp')
         cxx(*options, 'main.o', *inputs[1:], '-o', 'objects')
@@ -309,7 +312,7 @@ def main():
         (scope / 'link/empty.so').write_bytes(empty)
         (scope / 'empty' / soname).write_bytes(empty)
         cxx(*options, 'no-imports.cpp', 'link/empty.so', '-o', 'empty-program')
-        run(['./empty-program'], status=21, env=dict(cold, LD_LIBRARY_PATH=str(scope / 'empty')))
+        run(['./empty-program'], status=21, env=dict(cold, LD_LIBRARY_PATH=str(scope / 'empty'), **fini))
         reject(*options, 'main.cpp', 'link/empty.so', error="undefined symbol 'step'")
 
         # Modify only mapped metadata of valid sectionless providers.
