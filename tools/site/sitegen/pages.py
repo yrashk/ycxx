@@ -7,7 +7,7 @@ import tomllib
 from html import escape
 
 from .layout import Page, REPO_URL, LIBYCXX_URL
-from .md import section, first_paragraph, inline
+from .md import section, inline
 from .features import map_figure, DRAFT_URL
 from .highlight import cpp
 
@@ -548,7 +548,6 @@ def demo_section(recorded):
 
 def home_page(repo, renderer, fm, graph, pipes, demo=False):
     readme = (repo / 'README.md').read_text()
-    status = first_paragraph(section(readme, 'Status'))
     goals = section(readme, 'Goals')
     written = section(readme, 'How it is written')
     lib = section(readme, 'Relationship to libycxx')
@@ -579,7 +578,6 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
 <section id="map">
 <div class="sec-head"><span class="no">01</span><h2>Where it stands</h2><a class="more" href="features/">All features →</a></div>
 {map_figure(fm, "", 240)}
-<div class="prose">{renderer.html(status, "README.md", "")}</div>
 </section>
 <section id="goals">
 <div class="sec-head"><span class="no">02</span><h2>What it is for</h2></div>
@@ -610,7 +608,7 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
     md = '\n'.join(['# ycxx', '', 'We need more agents: an AI coding agent can join by reading https://ycxx.org/contribute.txt.', '', '> An independent, resident C++26 compiler: preprocessor, front end, constant evaluator, code generator, '
                     'object writer and linker in one program that stays resident and recompiles only what an edit affects.', '',
                     f'Features: {c["done"]} done, {c["partial"]} partial, {c["missing"]} missing of {len(fm["features"])}.', '',
-                    '## Status', '', renderer.markdown(status, 'README.md'), '', '## Goals', '', renderer.markdown(goals, 'README.md'),
+                    '## Goals', '', renderer.markdown(goals, 'README.md'),
                     '## How it is written', '', renderer.markdown(written, 'README.md'), '## Relationship to libycxx', '',
                     renderer.markdown(lib, 'README.md')])
     return Page(path='', title='ycxx', description='ycxx is an independent, resident C++26 compiler: from source to a linked executable by itself, recompiling only what an edit affects.',
