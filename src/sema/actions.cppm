@@ -5361,6 +5361,7 @@ public:
   }
 
   Ics ics(const Ex& a, QualType p, bool constructor_conversion = false);
+  Ics converting_constructor_ics(const Ex& a, QualType to);
 
   // Whether the specialization of constructor template `td` for `args` is explicit, its
   // value-dependent explicit-specifier substituted; none when that substitution fails
@@ -5462,6 +5463,7 @@ public:
       std::span<const Braced* const> lists = {}, bool object_rvalue = false, bool defer_no_viable = false,
       bool scalar_list_arguments = false, std::optional<int> operator_object = std::nullopt) {
     contract_assert(!operator_object || (lists.empty() && !all_args.empty()));
+    const bool argument_conversions = !ctor_of || std::exchange(constructor_argument_conversions_, false);
     std::vector<std::pair<std::size_t, std::vector<Ics>>> viable;
     const Braced* first_list = lists.empty() ? nullptr : *std::ranges::find_if(lists, [](const Braced* list) { return list; });
     const Braced* unsupported = nullptr;
@@ -5495,7 +5497,7 @@ public:
         if (k >= fixed) {
           c.rank = Ics::ellipsis;
         } else if ((!first_list || !lists[k]) && (!template_list || !types().is_dependent(fr.params[k]))) {
-          c = ics(args[k], fr.params[k], !ctor_of);
+          c = ics(args[k], fr.params[k], argument_conversions);
         }
         ok = c.viable;
         seq.push_back(c);
@@ -7610,6 +7612,10 @@ public:
     return Ex{result.id, begin, end, result.info};
   }
   bool rewriting_three_way_ = false;
+  // Set by `construct` for direct-initialization: a constructor's parameters accept user-defined
+  // conversions ([over.match.ctor], [over.best.ics]/4), as `view v(s)` through `s.operator view()`.
+  // The next `resolve` reads and clears it, so nested ones keep the copy-initialization rule.
+  bool constructor_argument_conversions_ = false;
 
   enum class AsgOp : u8 { assign, mul, div, rem, add, sub, shl, shr, bit_and, bit_xor, bit_or };
 

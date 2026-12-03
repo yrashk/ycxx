@@ -964,6 +964,21 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   return node(ast::MemberCall{info, fe, at(o, begin), b_->list(*children)}, begin, end, info);
 }
 
+// [over.best.ics]/6, [over.match.copy]/1.1: whether a converting constructor of class `to`
+// copy-initializes it from `a`, where `constructor_ics` cannot tell without deduction: a class
+// template specialization, or a class with constructor templates (`view<C>(const C*)` for a
+// string literal). Initializing it without error, its diagnostics and demands discarded, decides.
+auto Sema::converting_constructor_ics(const Ex& a, QualType to) -> Ics {
+  if (dependent(a) || types().is_dependent(to)) return {};
+  const auto before = diag_count();
+  const auto demanded = demands.size();
+  const Ex r = construct(to, {a}, a.begin, a.end, Construction::copy);
+  const bool viable = r.ok() && !has_error_since(before);
+  truncate_diags(before);
+  demands.erase(demands.begin() + static_cast<std::ptrdiff_t>(demanded), demands.end());
+  return viable ? Ics{true, Ics::user_defined, 0} : Ics{};
+}
+
 auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
   if (!a.ok()) return {};
   // The target parameter can select a function from an overload set ([over.over]).
@@ -1014,15 +1029,18 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
       v.base_depth = d;
       return v;
     }
-    if (constructor_conversion && !types().is_class(a.type()))
-      return constructor_ics(std::span(&a, 1), to, Construction::copy).value_or(Ics{});
+    if (constructor_conversion && !types().is_class(a.type())) {
+      if (const auto by_constructor = constructor_ics(std::span(&a, 1), to, Construction::copy)) return *by_constructor;
+      return converting_constructor_ics(a, to);
+    }
     // A user-defined conversion through a converting constructor of the target from another
     // class, as `Y(X)` for an `X` argument ([over.best.ics]/4, [over.match.copy]/1.1), or
     // through a conversion function ([over.best.ics]/2, /4).
     if (constructor_conversion) {
-      if (const auto by_constructor = constructor_ics(std::span(&a, 1), to, Construction::copy);
-          by_constructor && by_constructor->viable)
-        return *by_constructor;
+      const auto by_constructor = constructor_ics(std::span(&a, 1), to, Construction::copy);
+      if (by_constructor && by_constructor->viable) return *by_constructor;
+      if (!by_constructor)
+        if (const Ics trial = converting_constructor_ics(a, to); trial.viable) return trial;
       if (select_conversion(a, to, a.begin)) return {true, Ics::user_defined, 0};
     }
     return {};
@@ -1439,6 +1457,9 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   }
   const bool paren_aggregate = form == Construction::direct_paren_aggregate;
   const auto unresolved = diag_count();
+  // Direct-initialization's constructor arguments can convert through a user-defined conversion,
+  // a class's conversion function included ([over.match.ctor], [over.best.ics]/4).
+  constructor_argument_conversions_ = form == Construction::direct || paren_aggregate;
   auto chosen = resolve(cands, args, begin, no_name(), std::nullopt, ut, {}, false, paren_aggregate);
   if (!chosen) {
     // The deleted implicit copy stands in for an implicit move that a volatile member's own move
@@ -3157,6 +3178,16 @@ auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
         const auto constructor = cr && cr->user_ctors ? constructor_ics(std::span(&e, 1), target, Construction::copy)
                                                       : std::optional(Ics{});
         if (constructor && !constructor->viable) return call_conversion(e, *choice, to, at_);
+        // Whether a converting constructor is viable is not known without deduction, as for a
+        // class template specialization or one with constructor templates: one that initializes
+        // the object without error is used, else the conversion function.
+        if (!constructor) {
+          const auto before = diag_count();
+          Ex by_constructor = construct(target, {e}, e.begin, e.end, Construction::copy);
+          if (by_constructor.ok() && !has_error_since(before)) return by_constructor;
+          truncate_diags(before);
+          return call_conversion(e, *choice, to, at_);
+        }
       }
     // A copy through a constructor that is not trivial, or one converting another type
     // ([class.conv.ctor]). An implicit copy constructor does not take a volatile object.
