@@ -730,7 +730,8 @@ private:
     const auto* declaration = s_->member_decl(selected);
     const auto* type = s_->class_rec(dynamic);
     const auto& entities = s_->world().entities;
-    if (!declaration || !declaration->is_virtual || declaration->is_consteval != immediate ||
+    // An explicit virtual destructor call is evaluated only at run time (#765).
+    if (!declaration || !declaration->is_virtual || declaration->is_dtor || declaration->is_consteval != immediate ||
         entities.rec(selected).scope != receiver || !type)
       return std::nullopt;
     if (!immediate) {

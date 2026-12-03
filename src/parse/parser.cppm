@@ -1029,6 +1029,37 @@ public:
           d.ok = false;
           goto done;
         }
+        // `class-key simple-template-id` ([dcl.type.elab]/1): a specialization of a class template
+        // or template template parameter, as in `friend struct hash<V>;` (#2096). The class-key
+        // agrees with the template's (/4).
+        if (kind(1) == Tk::identifier && kind(2) == Tk::less &&
+            (s_->template_template_param(name_of(tok(1))) ||
+             [&] {
+               const auto t = s_->type_template(name_of(tok(1)));
+               return t && t->kind == ast::DeclKind::class_;
+             }())) {
+          bump();
+          const NameId n = name_of(tok());
+          const u32 name_at = pos();
+          auto t = class_template_type();
+          if (!t) {
+            d.ok = false;
+            goto done;
+          }
+          if (s_->types().is_class(*t) && s_->is_union_type(*t) != (k == Tk::kw_union)) {
+            s_->diag(name_at, Diag::conflicting_declaration, n);
+            d.ok = false;
+            goto done;
+          }
+          if (any_type()) {
+            s_->diag(at, Diag::conflicting_specifiers, k);
+            d.ok = false;
+            goto done;
+          }
+          cls = t;
+          d.written_type_template_id = true;
+          continue;  // the arguments are consumed
+        }
         if (kind(after_attrs) != Tk::identifier || kind(after_attrs + 1) == Tk::l_brace ||
             kind(after_attrs + 1) == Tk::colon || kind(after_attrs + 1) == Tk::coloncolon) {
           s_->diag(at, Diag::not_supported, k);
@@ -1304,11 +1335,12 @@ public:
     const bool in_body = s_->current_function != ast::EntityId::none;
     // In a template, a function's own noexcept-specifier is kept as tokens and evaluated for each
     // specialization when it is needed ([except.spec]/13, [temp.inst]); a member template's always,
-    // and an ordinary class member's until the class is complete ([class.mem.general]).
+    // and an ordinary class member's until the class is complete ([class.mem.general]). A
+    // defaulted assignment operator's is deferred in both (#2098).
     const bool defer_exception = named_exception == NamedExceptionSpec::member_template ||
                                  (!typedef_ &&
                                   (named_exception == NamedExceptionSpec::deferred_class_member ||
-                                   (!s_->templated() && named_exception == NamedExceptionSpec::defaulted_assignment))) ||
+                                   named_exception == NamedExceptionSpec::defaulted_assignment)) ||
                                  (s_->templated() && !typedef_ &&
                                   (named_exception == NamedExceptionSpec::class_member ||
                                    named_exception == NamedExceptionSpec::ordinary));

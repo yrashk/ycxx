@@ -425,6 +425,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **A build killed in the middle leaves a module that does not match its importers.** On #368 a
+  background `flock … tools/build` ran under a 10-minute background time limit. It waited for the
+  shared lock, then the limit killed it in the middle of the build. The next build failed with
+  "module 'ycxx.pipeline' CRC mismatch". Rerunning the build under the lock repaired it.
+  - Do: start a background build or gate with the longest time limit, since the lock wait counts
+    toward it. After a killed build, rebuild before reading any error.
+
 - **An LSDA without a call-site row terminates `pthread_exit` too.** On #1991, frames whose cleanups
   ycxx does not model (constructors, partly built aggregates) got an LSDA with no rows so that an
   exception would terminate there. GCC's personality terminates forced unwinding the same way, so
@@ -834,6 +841,29 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **What an atomic constraint needs from the template arguments can wait.** On #2106, a
+  one-element `std::tuple` lost a member because its requires-clause's `_Types...[1]` was
+  diagnosed when the class was instantiated. The parser reads every atomic constraint under
+  `Sema::ConstraintAtomScope` and reads it again with the parameter mapping when satisfaction is
+  checked, where a failed substitution means "not satisfied" ([temp.constr.atomic]/3).
+  - Do: when a check inside a constraint would be a hard error only because the arguments are
+    already bound, test `in_constraint_atom_` and return a dependent form that fails on
+    substitution (as `pack_index_type` does), instead of a diagnostic.
+  - Learned on #2106.
+
+- **A class's destructor facts are already in `trivial_copyability.destructor`.** For #218's
+  destructibility traits, `destructor_usable` looked like the answer, but it is false for a
+  user-provided destructor whose subobject's destructor is deleted (GCC and Clang call that class
+  destructible) and true for a union whose implicit destructor a variant member deletes. The
+  special-member facts already say ineligible (deleted, or defined as deleted), trivial or
+  nontrivial; only the class's own access and the `unknown` cases (constrained prospective
+  destructors, unions with nontrivial variants) need more. A trait that is "not supported" for a
+  class whose member declarations were lost to an error also hid the real first error (#297).
+  - Do: start a class trait from `TrivialCopyability`, check the class's own access from an
+    unrelated context, and fail without a second diagnostic when `member_declarations_valid` is
+    false.
+  - Learned on #218.
+
 - **A property every definition has needs one decision, not an opt-in per kind.** Vague
   linkage was granted case by case over a dozen slices (scalar members, in-class functions,
   destructors, constructors, class-template members), each with its own gate. Every kind left
@@ -984,6 +1014,27 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     seems to vanish between IR generation and evaluation, print `node.flags` at both ends first.
 
 ## Evidence and tests
+
+- **A constant test that ends an object's lifetime needs an object nothing ends again.** On #765,
+  the first `std::destroy_at` constant tests destroyed a local `int`. GCC 16.2 and Clang 23 both
+  rejected them ("destroying 'i' outside its lifetime"), because the scope's implicit destruction
+  ends the object a second time ([basic.life]/9), even for a scalar. ycxx accepted them. Rebuilding
+  the object with `std::construct_at`, or using `new` and `delete`, ran into separate gaps in ycxx
+  and in Clang.
+  - Do: in a constant test, destroy a subobject of an object with a trivial destructor (a member
+    or an array element), and run the oracles before writing the ycxx side.
+  - Learned on #765.
+
+- **A run test checks only the order the draft guarantees.** #368's
+  `own/dynamic-init/inline-variables.run.cpp` expected inline variables to initialize in declaration
+  order with the unit's other variables. GCC and ycxx do that, so the test passed locally. CI's
+  Clang oracle failed it: Clang runs inline variables before the unit's ordered ones, which
+  [basic.start.dynamic]/1 allows, since it leaves a partially-ordered variable unordered with an
+  ordered one defined before it.
+  - Do: before writing an initialization-order test, list which pairs the draft orders. Assert
+    only those pairs. If a ycxx choice beyond them matters, check it in a unit fixture.
+  - Do: run the new own tests with `--cxx clang` and `--cxx gcc` before pushing, as the #86 lesson
+    says.
 
 - **Keep libycxx's namespace attributes in a header reduction.** Nine headers stopped at
   `ratio.hpp:120` (`'class' is not supported yet`), and standalone reductions of the struct, the

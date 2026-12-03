@@ -15,6 +15,19 @@ import ycxx.lex;
 
 namespace ycxx::parse {
 
+namespace {
+// Whether every class enclosing `cls`, an ordinary class or a class template's specialization or
+// pattern, is in a namespace: a class at namespace scope or a member class of one ([class.nest]),
+// not a local class. A member class of a class template is a member of the current instantiation
+// ([temp.dep.type]), defined again for each specialization ([temp.inst]/3, #1187).
+bool classes_in_namespace(Program& p, EntityId cls) {
+  EntityId scope = p.world().entities.rec(cls).scope;
+  while (scope != EntityId::none && p.world().entities.rec(scope).kind == sema::EntityKind::class_)
+    scope = p.world().entities.rec(scope).scope;
+  return p.is_namespace(scope);
+}
+}  // namespace
+
 auto ItemAnalysis::same_friend_parameter_type(QualType a, QualType b, const FriendHeadDepth& head) -> std::optional<bool> {
   using enum sema::TypeKind;
   sema::Types& types = s_.types();
@@ -860,7 +873,7 @@ auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, 
       s_.diag(name_at, Diag::defaulted_copy_declaration);
       return bad();
     }
-    if (!p_->is_namespace(p_->outermost_class_scope(c.entity))) {
+    if (!classes_in_namespace(*p_, c.entity)) {
       s_.diag(name_at, Diag::not_supported, Tk::kw_default);
       return bad();
     }
@@ -1307,18 +1320,14 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
                                                      .is_static = spec.is_static, .is_template = member_template_,
                                                      .defaults = {}}, c.type);
     const auto& owner = s_.world().entities.rec(c.entity);
-    // A member class of a class template, defined in it or outside it, can delete its
-    // assignment too (#1187): the classes around it are in a namespace.
-    const auto namespace_member_class = [&] {
-      EntityId scope = owner.scope;
-      if (scope == EntityId::none || s_.world().entities.rec(scope).kind != sema::EntityKind::class_) return false;
-      while (scope != EntityId::none && s_.world().entities.rec(scope).kind == sema::EntityKind::class_)
-        scope = s_.world().entities.rec(scope).scope;
-      return p_->is_namespace(scope);
-    };
+    // A member class of a class template, defined in it or outside it, can default or delete
+    // its assignment too (#1187): the classes around it are in a namespace.
+    const bool member_class = owner.scope != EntityId::none &&
+                              s_.world().entities.rec(owner.scope).kind == sema::EntityKind::class_ &&
+                              classes_in_namespace(*p_, c.entity);
     const bool supported_class = (p_->is_namespace(p_->outermost_class_scope(c.entity)) &&
                                   (defaulted || (s_.template_scopes.empty() && !inst_) || owner.templ != EntityId::none)) ||
-                                 (deleted && namespace_member_class());
+                                 ((defaulted || deleted) && member_class);
     // [class.copy.assign], [dcl.fct.def.delete]: an explicitly deleted move assignment is still a
     // declared overload. A virtual deleted move needs separate support.
     if (!supported_class || (!defaulted && (!parameter || (is_virtual && types.rec(*parameter).rvalue_ref))) ||
@@ -1638,6 +1647,17 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
                              (s_.as<ast::InitList>(init) || s_.as<ast::Lambda>(init));
       sema::Evaluated v = list_initialization || other_list || aggregate ? evaluator.evaluate_initializer(init)
                                                                          : evaluator.evaluate(init);
+      // An inline member of a class outside every template that is not constant-initialized is
+      // initialized dynamically, as an inline variable is, under a guard ([basic.start.dynamic]).
+      const bool object = types.is_class(element_type(d.type)) || types.is_array(d.type);
+      const bool dynamic = !v.value && !usable && spec.is_inline && !inst_ && !var_ && s_.template_scopes.empty() &&
+                           !types.is_reference(d.type) && s_.folded_immediate_result == EntityId::none &&
+                           !p_->constinit_declarations_.contains(sem.entity) && !v.diagnosed_failure() &&
+                           (object || sema::has_runtime_code(v.reason));
+      if (dynamic) {
+        declare_member(ConstId::none, init);
+        return true;
+      }
       if (!v.value) {
         s_.diag(at, usable ? Diag::not_constant : Diag::nonconstant_initializer, v.reason);
         declare_member(ConstId::none, {});
@@ -2439,8 +2459,9 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   const sema::Sema::DefaultMemberScope defaults(s_, replay_defaults);
   // An initializer that is not a constant expression initializes the variable dynamically
   // ([basic.start.dynamic]), by the unit's initialization function, unless it must be constant
-  // ([dcl.constexpr], [dcl.constinit]) or is not supported yet: an inline variable's or a
-  // variable template's (#368), and a scalar's the front end has no code for.
+  // ([dcl.constexpr], [dcl.constinit]) or is not supported yet: a scalar's the front end has no
+  // code for. One with vague linkage (an inline variable, a template's specialization) runs under
+  // a guard, once.
   auto dynamic_ok = [&](u32 at, std::uint64_t reason) {
     if (EntityId entity = s_.folded_immediate_result; entity != EntityId::none) {
       s_.diag(at, Diag::immediate_address, s_.world().entities.rec(entity).name);
@@ -2451,8 +2472,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       return false;
     }
     bool object = types.is_class(element_type(d.type)) || types.is_array(d.type);  // evaluated in parts, if at all
-    if ((reference && !ordinary_reference) || spec.is_inline || var_ || template_ ||
-        (!object && !sema::has_runtime_code(reason))) {
+    if ((reference && !ordinary_reference) || (!object && !sema::has_runtime_code(reason))) {
       s_.diag(at, Diag::nonconstant_initializer, reason);
       return false;
     }
