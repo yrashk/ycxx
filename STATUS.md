@@ -47,6 +47,23 @@ What is true of the code today. Work in progress and its owners are tracked in
   `pp::Config::resource_dir` / `target_include_dir` and manual `angle_dirs` overrides working
   (#1510). See [the embedding instructions](docs/BUILDING.md#linking-ycxx-into-a-c-application).
 
+## Linux: throw-expressions with objects to destroy (#2162, 2026-12-03)
+
+- On x86-64 and AArch64 Linux, a `throw` of an `int` or a certified class in a frame with pending
+  locals, temporaries or exceptional obligations unwinds to the frame's landing pads, which
+  destroy them newest first and resume ([except.throw], [except.ctor]/2). L1 `throw_` takes the
+  pad as its unwind successor; lowering ends `__cxa_throw`'s block with `unwind_br`, whose normal
+  successor is an unreachable block of its own.
+- `pipeline::front` certifies the throws of every landing-pad frame (`certify_throws`). A throw
+  with nothing to destroy lowers in any AArch64 Linux frame, and on x86-64 Linux in a frame with
+  landing pads, since x86-64 Linux describes no other frame yet (#1931).
+- `unit.linux_local_unwind` and `unit.aarch64_linux`'s peer runs check nested scopes, a class
+  exception object, an operand that throws first, a throw with nothing left to destroy, and a
+  constructor's throw against GCC 16 and Clang 23. AArch64 Linux throws no class object yet
+  (`hosted_trivial_class_throw`, #639).
+- Left in #2162: a rethrow with objects to destroy and a destructor that may throw while other
+  objects end are refused, and a class array built by a loop gets no pads.
+
 ## Linux: exceptional obligations as landing-pad cleanups (#1932, 2026-12-03)
 
 - On x86-64 and AArch64 Linux, landing pads now also discharge what a frame owes while an object
@@ -65,8 +82,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   against the peer compiler's thrower, catcher and deallocation function, and against its own
   build of the scenarios. Freestanding static links of code with a guarded static build with
   `-fno-exceptions`, since its pad needs `_Unwind_Resume`.
-- Still without pads: a class array built by a loop, a destructor that may throw while other
-  objects end, and `throw` with pending objects (#2162). A placement new's deallocation waits for
+- Still without pads: a class array built by a loop, and a destructor that may throw while other
+  objects end (#2162). A placement new's deallocation waits for
   #1135. libycxx's personality aborts a forced unwind through a cleanup (yrashk/libycxx#174).
 
 ## Linux: namespace-scope destruction and guard functions (#400, #655, 2026-12-03)
@@ -1403,7 +1420,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   call-site row per call; this includes weak (inline) definitions. Noexcept functions get no
   pads, so their exceptions terminate. A function in which something the stacks do not record
   could throw is generated without pads: a class array built by a loop. A throwing destructor
-  while other objects end, and `throw` with pending objects, are refused (#2162). #1932 gave pads
+  while other objects end, and a rethrow with pending objects, are refused (#2162). #1932 gave pads
   to constructor and destructor bodies, partly built aggregates, a class `new` and a guarded
   static's initializer. Frames without pads get unwind
   information only through the certificate above (#1931), and arm64 Darwin adopts the IR in

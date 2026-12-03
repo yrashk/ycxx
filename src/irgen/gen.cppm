@@ -90,9 +90,10 @@ struct FunctionInput {
   UnwindCleanupChecks unwind_cleanup_checks = UnwindCleanupChecks::none;
   // A potentially throwing call with pending local destructors or exceptional obligations
   // becomes an `invoke` whose unwind edge destroys them and resumes (#1929, #1932;
-  // [except.ctor]). A function where an exception could need what landing pads do not express
-  // (`Gen::Unmodeled`, `Gen::Cleaning`, a `throw` with objects pending) is generated without
-  // this, so its frame gets no unwind information and an exception terminates there.
+  // [except.ctor]), and a throw-expression gets the same edge (#2162). A function where an
+  // exception could need what landing pads do not express (`Gen::Unmodeled`, `Gen::Cleaning`, a
+  // rethrow with objects pending) is generated without this, so its frame gets no unwind
+  // information and an exception terminates there.
   bool unwind_cleanups = false;
   bool exceptions_enabled = true;  // native lowering's language mode
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
@@ -2158,10 +2159,10 @@ class Gen {
     if (is<ast::AtomicCall>(a)) return atomic_builtin(a);
     if (is<ast::Throw>(a)) {
       if (selecting_initializer_) unsupported(a, "inside a class initializer selection");
-      // A throw expression has no unwind edge to the landing pads.
-      if (unwinding_ && (cleaning_ || unmodeled_ || !pending_cleanups().empty())) unwind_incomplete_ = true;
       auto expr = get<ast::Throw>(a);
       if (expr.operand.id == NodeId::none) {
+        // A rethrow has no unwind edge to the landing pads yet (#2162).
+        if (unwinding_ && (cleaning_ || unmodeled_ || !pending_cleanups().empty())) unwind_incomplete_ = true;
         ValueId ops[] = {state_};
         emit(ir::Op::rethrow, {}, ops);
       } else {
@@ -2178,9 +2179,17 @@ class Gen {
           begin_lifetime(payload);
           value = payload.ptr;
         }
+        // The exception unwinds this frame to the pad of the objects still pending, after the
+        // operand's evaluation and the copy into the exception object ([except.throw]/3,
+        // [except.ctor]/2).
         ValueId ops[] = {state_, value};
         std::uint64_t type[] = {word(exception_type)};
-        emit(ir::Op::throw_, {}, ops, type);
+        if (const auto pad = unwind_destination(true)) {
+          const ir::SuccRef successors[] = {{*pad, {}}};
+          emit(ir::Op::throw_, {}, ops, type, 0, successors);
+        } else {
+          emit(ir::Op::throw_, {}, ops, type);
+        }
       }
       live_ = false;
       ensure_live();
