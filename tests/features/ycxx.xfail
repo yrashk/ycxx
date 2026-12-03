@@ -354,3 +354,22 @@ own/local-classes/implicit-copy.run.cpp defaulted copy assignment of 'Box' is un
 own/local-classes/nested-class.run.cpp expected a type specifier: a member class defined in the block (#1443)
 own/local-classes/virtual-functions.run.cpp 'virtual' is not supported yet: local dynamic classes (#1155)
 own/templates/c2-distinct-types.reject.cpp a namespace-scope reference bound to a variable is not a constant initializer yet, for any class (#367)
+# AArch64 Linux (linux-arm64: natively, or `tools/test --target aarch64-unknown-linux-gnu`, #1991).
+# x86-64 Linux fails these as well once it runs the run suite (#646).
+own/dynamic-init/aggregates-and-arrays.run.cpp@linux-arm64 namespace-scope destruction is not supported on AArch64 Linux (#400)
+own/dynamic-init/array-destructors.run.cpp@linux-arm64 namespace-scope destruction is not supported on AArch64 Linux (#400)
+own/dynamic-init/class-ctor-forms.run.cpp@linux-arm64 namespace-scope destruction is not supported on AArch64 Linux (#400)
+own/dynamic-init/const-with-destructor.run.cpp@linux-arm64 namespace-scope destruction is not supported on AArch64 Linux (#400)
+own/dynamic-init/destructor-order.run.cpp@linux-arm64 namespace-scope destruction is not supported on AArch64 Linux (#400)
+own/dynamic-init/exit.run.cpp@linux-arm64 namespace-scope destruction is not supported on AArch64 Linux (#400)
+own/dynamic-init/namespaces.run.cpp@linux-arm64 namespace-scope destruction is not supported on AArch64 Linux (#400)
+own/dynamic-init/peer.run.cpp@linux-arm64 namespace-scope destruction is not supported on AArch64 Linux (#400)
+own/dynamic-init/static-member.run.cpp@linux-arm64 namespace-scope destruction is not supported on AArch64 Linux (#400)
+own/dynamic-init/template-members.run.cpp@linux-arm64 namespace-scope destruction is not supported on AArch64 Linux (#400)
+own/static-locals/with-globals.run.cpp@linux-arm64 namespace-scope destruction is not supported on AArch64 Linux (#400)
+own/classes/dynamic-bases/interop.run.cpp@linux-arm64 a potentially throwing call with an unsupported local unwind cleanup (#1932)
+own/inherit/construction.run.cpp@linux-arm64 a potentially throwing call with an unsupported local unwind cleanup (#1932)
+own/inherit/review-fixes.run.cpp@linux-arm64 a potentially throwing call with an unsupported local unwind cleanup (#1932)
+own/runtime/ios-base-init.run.cpp@linux-arm64 its asm labels spell Mach-O names (`__ZNSt...`), and ELF's have no leading underscore (#2072, #1991)
+# x86-64 Linux's native operations that AArch64 Linux lacks (ast::NativeOperation).
+own/classes/dynamic-cast-void.accept.cpp@linux-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)

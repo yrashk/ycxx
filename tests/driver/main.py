@@ -31,6 +31,8 @@ a person or an agent), report.md, report.tsv and report.json. docs/TESTING.md ha
                                  policy build unit failed affected core, stopping on first failure
   tools/test --tier pr           a CI tier, stopping at the first failing stage
   tools/test core own/smoke      stages and path filters, in any order
+  tools/test --target aarch64-unknown-linux-gnu --sysroot DIR --emulator 'qemu-aarch64 -L DIR' core
+                                 the suites for another target, its programs run by an emulator
 
 stages, in order:
   policy         the driver's self-test, then tools/check-policy if it exists
@@ -68,12 +70,20 @@ def parse_args(argv):
     p.add_argument('--only-failed', action='store_true', help='run only the tests that failed last time')
     p.add_argument('--cxx', default=os.environ.get('YCXX_TEST_CXX', 'ycxx'), choices=('ycxx', 'clang', 'gcc'),
                    help='the compiler under test (default ycxx; clang and gcc check the tests themselves)')
+    p.add_argument('--target', default=os.environ.get('YCXX_TEST_TARGET'),
+                   help='compile for this target (ycxx and Clang get --target=); its host name '
+                        '(linux-arm64 for aarch64-unknown-linux-gnu) selects ycxx.txt\'s features and ycxx.xfail\'s rows')
+    p.add_argument('--sysroot', default=os.environ.get('YCXX_TEST_SYSROOT'),
+                   help='the target\'s root file system (ycxx and Clang get --sysroot=)')
+    p.add_argument('--emulator', default=os.environ.get('YCXX_TEST_EMULATOR', ''),
+                   help='the command that runs a cross target\'s programs, such as \'qemu-aarch64 -L SYSROOT\'')
     p.add_argument('--oracle', default='clang', choices=toolchain.ORACLES, help='default oracle of -E tests')
     p.add_argument('--require-oracles', action='store_true', help='a missing oracle is an error, not UNSUPPORTED')
     p.add_argument('--no-unsupported', action='store_true',
                    help='an UNSUPPORTED test, or a selection that runs no test, fails the run')
     p.add_argument('--shard', help='I/N: run the I-th of N shards, split by recorded duration')
-    p.add_argument('--state', default=str(REPO / 'build' / 'test-state'), help='fail-fast state directory')
+    p.add_argument('--state', help='fail-fast state directory (default build/test-state, '
+                                   'build/test-state-<target host> for a cross --target)')
     p.add_argument('--branch', help='branch whose last failures to use and update (default: from CI or git)')
     p.add_argument('--base', help='revision the affected stage compares with (default: merge-base with origin/main)')
     p.add_argument('--no-state', action='store_true', help='do not update the state')
@@ -322,8 +332,8 @@ def main(argv=None):
         return EXIT_INTERNAL
 
 
-def _is_known_xfail(test, cut):
-    return bool(kinds.xfail_reason(test, cut.name) or cut.xfail.get(test.id))
+def _is_known_xfail(test, cut, host):
+    return bool(kinds.xfail_reason(test, cut.name, host) or cut.xfail.get(test.id))
 
 
 class _PrivateDaemon:
@@ -370,6 +380,7 @@ def _main(argv):
     started = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     t_start = time.monotonic()
     if args.merge_state:
+        args.state = args.state or str(REPO / 'build' / 'test-state')
         state.merge(args.state, args.merge_state)
         ui.ok('merged', f'{" ".join(args.merge_state)} into {args.state}')
         return EXIT_OK
@@ -415,11 +426,16 @@ def _main(argv):
     sync = REPO / 'tools' / 'sync-submodules'
     if sync.exists() and subprocess.run([str(sync)]).returncode != 0:
         return EXIT_FAIL
+    emulator = tuple(shlex.split(args.emulator))
     try:
-        compilers = toolchain.discover(REPO)
+        host = toolchain.target_host(args.target)
+        compilers = toolchain.discover(REPO, args.target, args.sysroot, emulator)
     except ValueError as e:
         print(f'tools/test: {e}', file=sys.stderr)
         return EXIT_USAGE
+    cross = host != toolchain.HOST
+    # A cross target's results are its own: they neither read nor overwrite the host's state.
+    args.state = args.state or str(REPO / 'build' / (f'test-state-{host}' if cross else 'test-state'))
     cut = compilers[args.cxx]
     branch = detect_branch(args)
     st = state.State(args.state, branch, args.cxx)
@@ -446,14 +462,14 @@ def _main(argv):
     skipped_xfail = 0
     if args.skip_xfail or tier == 'quick':
         before = len(sel)
-        sel = [t for t in sel if not _is_known_xfail(t, cut)]
+        sel = [t for t in sel if not _is_known_xfail(t, cut, host)]
         skipped_xfail = before - len(sel)
     elif tier == 'fast' and not any(
             f in ('tests/features/ycxx.xfail', 'tests/features/ycxx.txt') or f.startswith('tests/draft/')
             for f in (changed or ())):
         # Known draft/ XFAILs dominate --fast wall time (10-45s each); PR/main CI still checks them for XPASS.
         before = len(sel)
-        sel = [t for t in sel if not (t.suite == 'draft' and _is_known_xfail(t, cut))]
+        sel = [t for t in sel if not (t.suite == 'draft' and _is_known_xfail(t, cut, host))]
         skipped_xfail = before - len(sel)
     picked, plan, notes = set(), {}, {}
     loads = [0.0] * shard[1] if shard else None
@@ -485,9 +501,14 @@ def _main(argv):
     ui.title(f'ycxx tests: {" ".join(stages)}' + (f' (tier {tier})' if tier else ''))
     ui.info('repository', f'{REPO} @ {commit}, branch {branch}')
     ui.info('platform', f'{platform.system()} {platform.machine()}')
+    if args.target:
+        ui.info('target', f'{args.target} ({host})' + (f', sysroot {args.sysroot}' if args.sysroot else '') +
+                (f', programs run by {shlex.join(emulator)}' if emulator else ''))
     meta = {'command': 'tools/test ' + shlex.join(sys.argv[1:] if argv is None else argv), 'started': started,
             'commit': commit, 'branch': branch, 'host': f'{platform.system()} {platform.release()} {platform.machine()}',
             'compiler under test': args.cxx}
+    if args.target:
+        meta['target'] = f'{args.target} ({host})' + (f', run by {shlex.join(emulator)}' if emulator else '')
     for c in compilers.values():
         if c.available:
             ui.info(c.name + (' (under test)' if c is cut else ''), f'{c.exe}: {c.version}' +
@@ -516,7 +537,8 @@ def _main(argv):
         (Path(args.state) / 'last-run.json').unlink(missing_ok=True)
     logs = REPO / 'build' / 'test-logs'
     logs.mkdir(parents=True, exist_ok=True)
-    ctx = kinds.Ctx(REPO, cut, compilers, args.oracle, REPO / 'build' / 'test-work' / args.cxx, args.timeout)
+    ctx = kinds.Ctx(REPO, cut, compilers, args.oracle, REPO / 'build' / 'test-work' / (f'{args.cxx}-{host}' if cross else args.cxx),
+                    args.timeout, host, emulator)
     records, results, shown, interrupted = [], {}, [0], [False]
     failed_stage = None
     private_daemon = _PrivateDaemon(REPO) if (use_private_daemon and args.cxx == 'ycxx') else None
@@ -539,7 +561,7 @@ def _main(argv):
                     ui.section('build')
                     ok = build_stage(ui, logs, records, args.jobs)
                     if ok and not cut.available:  # the build has just made it
-                        fresh = toolchain.discover(REPO)[cut.name]
+                        fresh = toolchain.discover(REPO, args.target, args.sysroot, emulator)[cut.name]
                         cut.exe, cut.version, cut.why_missing = fresh.exe, fresh.version, fresh.why_missing
                         if cut.available:
                             ui.info(f'{cut.name} (under test)', f'{cut.exe}: {cut.version}')

@@ -2,8 +2,8 @@
 // sets __USE_GNU, from which bits/libc-header-start.h turns on the C23 declarations, so
 // <stdlib.h> declares strfromd, strfromf and strfroml, which libycxx's <cstdlib> brings into
 // std. <features.h> alone keeps this test off libycxx.
-// REQUIRES: linux
-// PARITY: by design: glibc's headers exist only on Linux hosts
+// REQUIRES: linux-x86_64
+// PARITY: by design: x86-64 glibc's headers exist only on x86-64 Linux hosts
 // FLAGS: --target=x86_64-pc-linux-gnu
 // XFAIL: gcc GCC selects its target without --target
 #include <features.h>

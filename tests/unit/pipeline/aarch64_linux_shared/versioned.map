@@ -1,0 +1,2 @@
+VERS_1 { global: get; local: *; };
+VERS_2 { global: get; data_v; } VERS_1;

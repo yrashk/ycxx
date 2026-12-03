@@ -10,6 +10,11 @@ daemon's incremental mode, DECISIONS §4.2). The oracles have all of them (their
 is emulated by a cold run on the edited files). ycxx has what tests/features/ycxx.txt lists, so
 that a test needing what ycxx cannot do yet is UNSUPPORTED with that reason; when ycxx learns
 to do it, the line is added and the tests start counting.
+
+A run can target another machine than the host (`tools/test --target`, #1991): ycxx and Clang
+get `--target=` and `--sysroot=`, the features and expected failures are the target's (its host
+name, as `linux-arm64` for aarch64-unknown-linux-gnu), and run tests' programs run through an
+emulator. GCC has no `--target`, so a cross run has no GCC oracle.
 """
 import os, platform, re, shutil, subprocess, sys
 from dataclasses import dataclass, field
@@ -32,6 +37,8 @@ class Compiler:
     xfail: dict = field(default_factory=dict)  # test id -> reason (ycxx: tests/features/ycxx.xfail)
     version: str = ''
     why_missing: str = ''
+    target_flags: list = field(default_factory=list)  # --target= and --sysroot= of a cross run
+    why_lacking: dict = field(default_factory=dict)  # feature -> why this run cannot use it
 
     @property
     def available(self):
@@ -44,17 +51,19 @@ class Compiler:
                 'clang': ['-pedantic-errors', '-fno-color-diagnostics']}.get(self.name, [])
 
     def syntax(self, src, flags=()):
-        return [self.exe, '-std=c++26', '-fsyntax-only', *self._diag_flags(), *flags, src]
+        return [self.exe, '-std=c++26', *self.target_flags, '-fsyntax-only', *self._diag_flags(), *flags, src]
 
     def preprocess(self, src, flags=()):
-        return [self.exe, '-std=c++26', '-E', *flags, src]
+        return [self.exe, '-std=c++26', *self.target_flags, '-E', *flags, src]
 
     def build(self, src, out, flags=()):
         # ycxx: the same c++-compatible command line; its interpreter will sit behind it (§4.6).
-        return [self.exe, '-std=c++26', *self._diag_flags(), *flags, src, '-o', out]
+        return [self.exe, '-std=c++26', *self.target_flags, *self._diag_flags(), *flags, src, '-o', out]
 
     def lacks(self, feature):
         """Why this compiler cannot do `feature`, or '' when it can."""
+        if feature in self.why_lacking:
+            return self.why_lacking[feature]
         if feature not in self.features:
             if self.name == 'ycxx':
                 return f'ycxx cannot do "{feature}" yet (tests/features/ycxx.txt)'
@@ -109,9 +118,25 @@ def _find(var, names):
     return None, f'set ${var}, or provision with deps/libycxx/tools/toolchain/provision'
 
 
-# The host, as tests/features/ycxx.txt names it: `darwin-arm64`, `linux-x86_64`.
+# The host, as tests/features/ycxx.txt names it: `darwin-arm64`, `linux-x86_64`, `linux-arm64`.
 HOST = '{}-{}'.format({'darwin': 'darwin', 'linux': 'linux'}.get(sys.platform, sys.platform),
                       platform.machine().lower().replace('aarch64', 'arm64'))
+# The targets a run can name with `--target`, by the host name of the machine they run on.
+TARGETS = {
+    'aarch64-unknown-linux-gnu': 'linux-arm64', 'aarch64-linux-gnu': 'linux-arm64',
+    'x86_64-pc-linux-gnu': 'linux-x86_64', 'x86_64-unknown-linux-gnu': 'linux-x86_64',
+    'x86_64-linux-gnu': 'linux-x86_64', 'arm64-apple-darwin': 'darwin-arm64',
+    'aarch64-apple-darwin': 'darwin-arm64',
+}
+
+
+def target_host(target):
+    """The host name (`linux-arm64`) of a --target triple; the host's own without one."""
+    if not target:
+        return HOST
+    if target not in TARGETS:
+        raise ValueError(f'unknown --target {target} (known: {", ".join(TARGETS)})')
+    return TARGETS[target]
 
 
 def ycxx_features(repo, host=HOST):
@@ -147,9 +172,13 @@ def ycxx_xfails(repo, host=HOST):
     return out
 
 
-def discover(repo):
-    """{name: Compiler} for ycxx, clang and gcc."""
+def discover(repo, target=None, sysroot=None, emulator=()):
+    """{name: Compiler} for ycxx, clang and gcc, compiling for `target` (a triple; the host's
+    when None) with `sysroot`. A cross target's programs run only through `emulator`."""
     load_toolchains_env()
+    host = target_host(target)
+    cross = host != HOST
+    target_flags = ([f'--target={target}'] if target else []) + ([f'--sysroot={sysroot}'] if sysroot else [])
     out = {}
     exe, why = _find('YCXX', ())
     if not exe:
@@ -161,10 +190,17 @@ def discover(repo):
                 break
         else:
             why = f'set $YCXX or build it ({build / "bin" / "ycxx"})'
-    out['ycxx'] = Compiler('ycxx', exe, ycxx_features(repo), ycxx_xfails(repo), why_missing=why)
+    out['ycxx'] = Compiler('ycxx', exe, ycxx_features(repo, host), ycxx_xfails(repo, host), why_missing=why,
+                           target_flags=target_flags)
     for name, var, names in (('clang', 'YCXX_CLANGXX', ('clang++-23',)), ('gcc', 'YCXX_GXX', ('g++-16',))):
         exe, why = _find(var, names)
-        out[name] = Compiler(name, exe, set(FEATURES), why_missing=why)
+        if name == 'gcc' and cross:
+            exe, why = None, f'GCC has no --target, so a run for {target} has no GCC oracle'
+        out[name] = Compiler(name, exe, set(FEATURES), why_missing=why,
+                             target_flags=target_flags if name == 'clang' else [])
+    if cross and not emulator:
+        for c in out.values():
+            c.why_lacking['run'] = f'{target} programs do not run on {HOST} without an emulator (--emulator)'
     for c in out.values():
         if c.available:
             c.version = _version(c.exe) or '(no --version)'

@@ -147,6 +147,20 @@ def check_frames(path, undescribed=()):
     assert functions and missing == expected, f'{path}: functions without an FDE: {sorted(missing)}'
 
 
+def visibilities(path):
+    """A relocatable ELF64 file's named symbols: {name: (st_other's visibility, defined)}."""
+    data = path.read_bytes()
+    sections = elf_sections(data)
+    symtab = next(s for s in sections if s[1] == 2)
+    strtab = sections[symtab[4]]
+    out = {}
+    for at in range(symtab[2], symtab[2] + symtab[3], 24):
+        name, _, other, shndx, _, _ = struct.unpack_from('<IBBHQQ', data, at)
+        if name:
+            out[data[strtab[2] + name:data.index(b'\0', strtab[2] + name)].decode()] = (other & 3, shndx != 0)
+    return out
+
+
 def check_eh_frame_hdr(path):
     """A hosted executable's PT_GNU_EH_FRAME: the LSB `.eh_frame_hdr` with a sorted search table."""
     data = path.read_bytes()
@@ -262,6 +276,11 @@ def main():
                 f'int main() {{ const char* text = "{"a" * length}"; return initialized - 1 + (text[0] != 97); }}\n')
             run([*ycxx, '-nostdlib', 'boundary.cpp', '-o', 'boundary'], scope, env)
             execute('boundary', 0)
+
+        # A namespace-scope `.hidden` directive changes only the named symbols' visibility (STV_HIDDEN 2).
+        run([*ycxx, '-c', 'hidden_asm.cpp', '-o', 'hidden_asm.o'], scope, env)
+        seen = visibilities(scope / 'hidden_asm.o')
+        assert (seen['hidden_value'], seen['visible_value'], seen['imported_value']) == ((2, True), (0, True), (2, False)), seen
 
         # A checked link: the policy checks read this target's semantic world and ELF objects.
         run([*ycxx, '-nostdlib', '-fcheck-policies', 'exit42.cpp', '-o', 'checked'], scope, env)

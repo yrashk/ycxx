@@ -38,10 +38,15 @@ class Ctx:
     oracle: str                  # default oracle of preprocess tests
     work: Path                   # build/test-work
     timeout: int
+    host: str = toolchain.HOST   # the target's host name (tools/test --target), for features and XFAILs
+    emulator: tuple = ()         # runs a cross target's programs (tools/test --emulator)
+
+    @property
+    def platform(self):
+        return self.host.split('-', 1)[0]
 
 
 KIND_FEATURE = {'accept': 'syntax', 'reject': 'syntax', 'preprocess': 'preprocess', 'run': 'run'}
-PLATFORM = {'darwin': 'darwin', 'linux': 'linux'}.get(sys.platform, sys.platform)
 
 
 def run(tr, step, cmd, timeout, **kw):
@@ -265,7 +270,7 @@ def build_and_run(c, src, ctx, tr, flags, timeout, work, tag='', label='', env=N
         raise Unresolved(why) if c.name in toolchain.ORACLES and c is not ctx.cut else Failed(why)
     if r.status != 0:
         return False, r.status, ''
-    r = run(tr, f'{label}run', [exe], timeout, cwd=work)
+    r = run(tr, f'{label}run', [*ctx.emulator, exe], timeout, cwd=work)
     return True, r.status, r.stdout
 
 
@@ -292,7 +297,9 @@ def peer_objects(test, ctx, tr, timeout, work):
     for name in (v.strip() for v in test.directives.get('PEER', [])):
         who, exe = peer_compiler(test, ctx)
         obj = Path(work) / (Path(name).stem + '.o')
-        r = run(tr, f'{who} -c {name}', [exe, '-std=c++26', '-fno-exceptions', '-c', name, '-o', str(obj)], timeout, cwd=test.path.parent)
+        flags = ctx.compilers['clang'].target_flags if who == 'clang' else []
+        r = run(tr, f'{who} -c {name}', [exe, '-std=c++26', *flags, '-fno-exceptions', '-c', name, '-o', str(obj)], timeout,
+                cwd=test.path.parent)
         if r.status != 0:
             raise Unresolved(f'{who} could not compile the peer {name} (exit {r.status})')
         objs.append(str(obj))
@@ -392,7 +399,10 @@ def execute(test, ctx):
             if req in toolchain.FEATURES:
                 need(ctx.cut, req)
             elif req in ('darwin', 'linux'):
-                if req != PLATFORM:
+                if req != ctx.platform:
+                    raise Unsupported(f'requires {req}')
+            elif req in toolchain.TARGETS.values():  # a machine too: `linux-x86_64`
+                if req != ctx.host:
                     raise Unsupported(f'requires {req}')
             else:
                 raise Unresolved(f'unknown REQUIRES "{req}"')
@@ -425,7 +435,7 @@ def execute(test, ctx):
     except (OSError, ValueError) as e:
         code = 'UNRESOLVED'
         tr.note(f'UNRESOLVED: {type(e).__name__}: {e}')
-    why = (xfail_reason(test, ctx.cut.name) or ctx.cut.xfail.get(test.id)) if code in ('PASS', 'FAIL') else None
+    why = (xfail_reason(test, ctx.cut.name, ctx.host) or ctx.cut.xfail.get(test.id)) if code in ('PASS', 'FAIL') else None
     if code == 'CRASH':
         code = 'FAIL'
     if why:

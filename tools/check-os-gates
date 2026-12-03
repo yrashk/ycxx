@@ -4,7 +4,8 @@
 macOS and Linux are meant to do the same things (DECISIONS §1.3). A test that runs on one of
 them only hides a gap unless something tracks it. Checked:
 
-- a test under tests/ whose `REQUIRES:` names `darwin` or `linux` needs a `PARITY:` directive:
+- a test under tests/ whose `REQUIRES:` names `darwin` or `linux`, or a host such as
+  `linux-x86_64`, needs a `PARITY:` directive:
   `PARITY: #N ...`, the issue that makes it run on the other OS, or `PARITY: by design: <why>`,
   when the test is about one host's own facts (its C library's headers, its ABI);
 - a host-qualified expected failure in tests/features/ycxx.xfail (`<test>@<host> <reason>`)
@@ -51,7 +52,7 @@ def test_gates(root):
             if m:
                 (requires if m[1] == 'REQUIRES' else parity).append(m[2].strip())
         words = {w for r in requires for w in r.replace(',', ' ').split()}
-        oses = sorted(words & OS_WORDS)
+        oses = sorted(w for w in words if w.split('-', 1)[0] in OS_WORDS)
         if not oses:
             continue
         rel = path.relative_to(root)

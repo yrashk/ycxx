@@ -19,6 +19,8 @@ tools/test --skip-xfail core      # skip tests already marked XFAIL for the comp
 tools/test --max-failures 5 core  # abort a stage after 5 failures
 tools/test --daemon core          # run ycxx tests through a private ephemeral daemon
 tools/test --list --shard 2/4     # what shard 2 of 4 would run, with recorded durations
+tools/test --target aarch64-unknown-linux-gnu --sysroot DIR \
+  --emulator 'qemu-aarch64 -L DIR' core   # the suites for AArch64 Linux from another host
 tools/test --help                 # every option
 ```
 
@@ -58,6 +60,24 @@ tests ycxx is expected to fail with the features it has (`<test id> <reason>` pe
 the test files because most are generated. A row can use `<test id>@<host> <reason>` to apply on
 one host, with the same host names as `ycxx.txt`. An XPASS fails the run, so remove the row when
 ycxx passes the test on the specified host. A crash is never expected.
+
+### Another target
+
+The host names (`darwin-arm64`, `linux-x86_64`, `linux-arm64`) are those of the machine ycxx
+compiles for, which is the host unless `--target` names another (#1991). `--target TRIPLE`
+gives ycxx and Clang `--target=TRIPLE`, and `--sysroot DIR` gives them `--sysroot=DIR`. The
+features, the `@host` rows of `ycxx.xfail`, `XFAIL: ycxx@host` and `REQUIRES: linux` are then
+the target's: `aarch64-unknown-linux-gnu` is `linux-arm64`. A run test's program runs through
+`--emulator CMD` (split as a shell would; `qemu-aarch64 -L DIR` runs a dynamically linked
+program against DIR's loader and C library). A cross run without an emulator has no `run`, and
+none has a GCC oracle, since GCC has no `--target`. Its state is `build/test-state-<host>` and its
+work directory `build/test-work/<compiler>-<host>`, so the host's are left alone. The options
+default to `$YCXX_TEST_TARGET`, `$YCXX_TEST_SYSROOT` and `$YCXX_TEST_EMULATOR`.
+
+An x86-64 ycxx links hosted AArch64 programs only with libycxx's runtime for the target in
+`build/lib/ycxx/aarch64-unknown-linux-gnu/`, which an arm64 build makes (STATUS, AArch64 Linux).
+On an arm64 Linux host, ycxx's default target is already `linux-arm64` and no option is needed:
+CI's `linux-arm64` job runs the suites there natively.
 
 ## Stages and fail-fast (DECISIONS §9)
 
@@ -144,10 +164,11 @@ or reject test with any warning marker must get warnings exactly at its warning 
 
 **Directives** (`// KEY: value` lines):
 
-- `REQUIRES: syntax run darwin` — features of the compiler under test, or a platform.
-- `PARITY: #N` or `PARITY: by design: <why>` — required with `REQUIRES: darwin` or `linux`: the
-  issue that makes the test run on the other OS, or the host fact it is about (that host's C
-  library headers, its ABI). `tools/check-os-gates` (in `tools/check-policy`) also requires an
+- `REQUIRES: syntax run darwin` — features of the compiler under test, or a platform: `darwin`,
+  `linux`, or a host name (`linux-x86_64`) for a test of one machine's facts.
+- `PARITY: #N` or `PARITY: by design: <why>` — required with `REQUIRES: darwin`, `linux` or a
+  host name: the issue that makes the test run on the other OS, or the host fact it is about
+  (that host's C library headers, its ABI). `tools/check-os-gates` (in `tools/check-policy`) also requires an
   issue for host-qualified `ycxx.xfail` entries, host-limited features in `ycxx.txt`, and a
   `# PARITY:` comment directly above a platform `if()` in `tests/**/CMakeLists.txt` that adds
   CTests (#659).

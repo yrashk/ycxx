@@ -280,9 +280,10 @@ destructor symbols.
 - On both targets, an ordinary external non-inline function can inherit GNU visibility from its
   enclosing namespace declaration and use it at an out-of-line definition.
   [#940](https://github.com/yrashk/ycxx/issues/940) · [#1085](https://github.com/yrashk/ycxx/issues/1085)
-- On Linux x86-64, namespace-scope `asm((expression));` can apply one `.hidden` directive to an
-  ordinary ELF symbol. The expression supplies constant-evaluated `size()` and `data()`
-  accessors. [#974](https://github.com/yrashk/ycxx/issues/974)
+- On x86-64 and AArch64 Linux, namespace-scope `asm((expression));` can apply one `.hidden`
+  directive to an ordinary ELF symbol. The expression supplies constant-evaluated `size()` and
+  `data()` accessors. [#974](https://github.com/yrashk/ycxx/issues/974) ·
+  [#1991](https://github.com/yrashk/ycxx/issues/1991)
 
 ### asm statements
 

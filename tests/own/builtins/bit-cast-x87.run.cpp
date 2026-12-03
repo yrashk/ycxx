@@ -1,7 +1,7 @@
 // #1911, [bit.cast]: native code reads and writes the 10 bytes of an x87 long double's
 // encoding. Its 6 padding bytes may hold anything, so the test never reads them.
-// REQUIRES: linux
-// PARITY: by design: x86-64 Linux's long double is x87 extended (#645); Apple arm64's is binary64, which bit-cast-float covers.
+// REQUIRES: linux-x86_64
+// PARITY: by design: x86-64 Linux's long double is x87 extended (#645); AArch64 Linux's is binary128 (binary128-*); Apple arm64's is binary64, which bit-cast-float covers.
 // STDOUT: 8000000000000000 3fff
 // STDOUT: a000000000000000 c000
 // STDOUT: 1 1 1

@@ -374,7 +374,13 @@ std::expected<shared_object, std::string> read_shared_object(byte_view file, std
     const auto table = mapped(tags.at(dt_versym), 2 * symbol_count);
     if (!table) return error("invalid mapped ELF shared object DT_VERSYM");
     versym = *table;
-    if (!tags.contains(dt_verdef) || !tags.contains(dt_verdefnum)) return error("ELF shared object DT_VERSYM needs DT_VERDEF");
+    // An object that defines no versions of its own still has DT_VERSYM when it needs versions
+    // from others (DT_VERNEED, e.g. glibc's): its definitions then carry index 0 or 1, and only
+    // its undefined symbols name a needed version, which this reader does not use.
+    if (tags.contains(dt_verdef) != tags.contains(dt_verdefnum))
+      return error("ELF shared object DT_VERDEF and DT_VERDEFNUM come together");
+  }
+  if (!versym.empty() && tags.contains(dt_verdef)) {
     auto address = tags.at(dt_verdef);
     for (std::uint64_t i = 0; i < tags.at(dt_verdefnum); ++i) {
       constexpr std::uint64_t verdef_size = 20, verdaux_size = 8;
