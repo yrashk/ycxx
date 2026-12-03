@@ -3801,13 +3801,19 @@ session's.*
   and variable-template initializers check completeness at instantiation ([meta.unary.prop]).
   [#1042](https://github.com/yrashk/ycxx/issues/1042) · [#1046](https://github.com/yrashk/ycxx/issues/1046)
 - `__is_destructible(T)`, `__is_nothrow_destructible(T)`, and `__is_trivially_destructible(T)`
-  give true for references, including references to incomplete types, supported non-enum scalars,
-  and bounded arrays of those scalars. They give false for cv `void`, function types, and arrays
-  of unknown bound. Incomplete class operands and bounded arrays of incomplete classes get a
-  distinct diagnostic. Supported class-template bases and variable-template initializers replay
-  dependent operands. The class completeness check uses the written point for concrete operands
-  and the demand point for dependent operands. `__has_builtin` answers 0 for all three. Class
-  destructibility, enum operands, and other dependent contexts remain in #218 ([meta.unary.prop]).
+  give true for references, including references to incomplete types, scalars, enumerations,
+  and bounded arrays of destructible types. They give false for cv `void`, function types, and
+  arrays of unknown bound. A complete class, union or class template specialization (completed on
+  demand) is destructible when its selected destructor is neither deleted, nor defined as deleted
+  by a subobject, nor private or protected; access is checked from a context unrelated to the
+  class, also inside a friend. The nothrow trait reads the destructor's effective specification
+  ([except.spec]), and the trivial one its triviality ([class.dtor]). Incomplete class operands
+  and bounded arrays of incomplete classes get a distinct diagnostic. Supported class-template
+  bases, variable-template initializers and concepts replay dependent operands. The class
+  completeness check uses the written point for concrete operands and the demand point for
+  dependent operands. `__has_builtin` answers 0 for all three. A union with an implicit
+  destructor and a nontrivially destructible variant member stays unsupported (#203)
+  ([meta.unary.prop]).
 - Listed in docs/EXTENSIONS.md. Tests: `tests/own/builtins/`. `<cstdio>`: 53 → 33 errors.
 - Not yet (#211 follow-up): the built-ins that need the object model, such as
   class constructibility, assignability and general convertibility, remaining `__is_trivially_*` and

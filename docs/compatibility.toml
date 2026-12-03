@@ -1668,6 +1668,20 @@ int take(W w);                               // W by address; in registers under
 evidence = ["tests/own/builtins/trivially-copyable-member-template-selected.accept.cpp", "tests/own/abi/template-move.run.cpp", "tests/own/classes/implicit-move-member-template.run.cpp", "tests/daemon/compatibility.py", "tests/unit/pipeline/linux_compile.py"]
 
 [[divergence]]
+id = "destructibility-trait-access-context"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[meta.unary.prop] (is_destructible, is_nothrow_destructible), [class.access], #218"
+prior = "The destructibility traits did not answer for class operands."
+spec = "A destructor that is private or protected makes the class not destructible, also when the trait is asked inside a friend or member of the class: access is checked from a context unrelated to the class, as for the other traits."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 checks the access from the context of the trait: a friend of the class gets true."
+clang_observed = "Same as spec (Clang 23.1.5)."
+probe = 'class B { friend struct F; ~B() {} }; struct F { static_assert(!__is_destructible(B)); };'
+evidence = ["tests/own/builtins/is_destructible_friend_context.accept.cpp"]
+
+[[divergence]]
 id = "member-declarator-requires-clause"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
