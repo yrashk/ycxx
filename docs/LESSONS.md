@@ -834,6 +834,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A class's destructor facts are already in `trivial_copyability.destructor`.** For #218's
+  destructibility traits, `destructor_usable` looked like the answer, but it is false for a
+  user-provided destructor whose subobject's destructor is deleted (GCC and Clang call that class
+  destructible) and true for a union whose implicit destructor a variant member deletes. The
+  special-member facts already say ineligible (deleted, or defined as deleted), trivial or
+  nontrivial; only the class's own access and the `unknown` cases (constrained prospective
+  destructors, unions with nontrivial variants) need more. A trait that is "not supported" for a
+  class whose member declarations were lost to an error also hid the real first error (#297).
+  - Do: start a class trait from `TrivialCopyability`, check the class's own access from an
+    unrelated context, and fail without a second diagnostic when `member_declarations_valid` is
+    false.
+  - Learned on #218.
+
 - **A property every definition has needs one decision, not an opt-in per kind.** Vague
   linkage was granted case by case over a dozen slices (scalar members, in-class functions,
   destructors, constructors, class-template members), each with its own gate. Every kind left
@@ -984,6 +997,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     seems to vanish between IR generation and evaluation, print `node.flags` at both ends first.
 
 ## Evidence and tests
+
+- **Keep libycxx's namespace attributes in a header reduction.** Nine headers stopped at
+  `ratio.hpp:120` (`'class' is not supported yet`), and standalone reductions of the struct, the
+  parameter and the producer all compiled. The cause was the enclosing
+  `namespace [[__gnu__::__visibility__(...)]] __ycxx`: several native ABI fences
+  (`plain_class_template_type`, `in_attributed_namespace`) refuse anything declared under an
+  attributed namespace.
+  - Do: reduce from the preprocessed header (`-E`) and keep the attributed `namespace` blocks
+    until the reduction still fails without them. Write a reduction by hand only after that.
+  - Do: put a fence that only concerns native symbols in native output (`unit_of`, `back.cppm`),
+    not in sema, so `-fsyntax-only` and constant-only uses are not refused.
+  - Learned on #468 (`<ratio>`).
 
 - **A green local gate can skip a whole kind: read the UNSUPPORTED reasons.** Until #646,
   `tests/features/ycxx.txt` gave `run` to arm64 hosts only, so on x86-64 Linux, where most

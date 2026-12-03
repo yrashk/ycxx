@@ -765,12 +765,18 @@ auto Sema::substitute_alias(const ast::DeclSema& tmpl, std::span<const TemplateA
       if (!type && use != AliasSubstitution::ordinary) drop_failures(before);
       return type;
     }
-    // Until signatures can retain the replay, do not form a type that can lose a call check.
-    if (pattern.kind == AliasCallPattern::Kind::may_erase) return std::nullopt;
+    // In a template's definition, outside another alias's type-id, the alias-id keeps its
+    // identity ([temp.alias]/2) as a deferred alias. Substituting it replays the alias with the
+    // bound arguments (`AliasSubstitution::signature`), so a signature or constraint keeps the
+    // calls' checks, and a body is analysed again anyway ([temp.res.general]).
+    const bool retained = (pattern.kind == AliasCallPattern::Kind::may_erase || pattern.class_result) &&
+                          !replay_partial_alias && in_template_definition();
+    // Elsewhere a type formed now could lose a call check.
+    if (pattern.kind == AliasCallPattern::Kind::may_erase && !retained) return std::nullopt;
     // The expansion holds a placeholder for an operand it cannot represent, which every such
     // alias shares. The alias-id keeps its identity ([temp.alias]/2) and is read again once its
     // arguments are known.
-    if (pattern.kind == AliasCallPattern::Kind::unrepresented) {
+    if (pattern.kind == AliasCallPattern::Kind::unrepresented || retained) {
       auto expanded = templates_for_use(at).substitute(tmpl.type, bindings);
       if (!expanded) return std::nullopt;
       return types().deferred_alias(tmpl.entity, args, *expanded, substituting_default);
@@ -1368,6 +1374,66 @@ auto Sema::unique_representation(QualType type) -> std::optional<bool> {
   return bits == *size * 8;
 }
 
+namespace {
+
+struct ClassDestruction {
+  bool destructible = false;  // `std::declval<C&>().~C()` is well-formed from an unrelated context
+  bool trivial = false;
+};
+
+// Whether the union `cls`, or a union subobject of `cls`, has an implicit destructor that a
+// variant member's nontrivial destructor governs: C++26's rules for it are not modelled (#203).
+bool unmodelled_variant_destruction(const Types& ts, const Classes& classes, EntityId cls,
+                                    std::set<EntityId>& visited) {
+  if (!visited.insert(cls).second) return false;
+  const ClassRec* record = classes.find(cls);
+  if (!record) return true;
+  for (const BaseRec& base : record->bases)
+    if (unmodelled_variant_destruction(ts, classes, base.cls, visited)) return true;
+  for (const FieldRec& field : record->fields) {
+    const QualType element = ts.innermost_array_element(ts.canonical(field.type));
+    if (!ts.is_class(element)) continue;
+    if (record->union_ && record->destructor_declaration() == EntityId::none &&
+        classes.destructor_of(element) != EntityId::none)
+      return true;
+    if (unmodelled_variant_destruction(ts, classes, ts.class_of(element), visited)) return true;
+  }
+  return false;
+}
+
+// The destructor facts of the complete class `cls` for [meta.unary.prop]: whether its selected
+// destructor ([class.dtor]/4) is neither deleted nor inaccessible from a context unrelated to the
+// class, and whether it is trivial ([class.dtor]/8). None when the records do not establish them.
+std::optional<ClassDestruction> class_destruction(const Types& ts, const Classes& classes, EntityId cls) {
+  const ClassRec* record = classes.find(cls);
+  // A closure type declares no destructor that an error could have lost ([expr.prim.lambda.closure]).
+  if (!record || !record->defined || (!record->member_declarations_valid && !record->closure) ||
+      record->destructor_dependent)
+    return std::nullopt;
+  const EntityId declared = record->destructor_declaration();
+  if (declared != EntityId::none) {
+    if (record->access_of(declared) != ast::Access::public_) return ClassDestruction{};
+    const auto written = std::ranges::find(record->members, declared, &MemberDeclRec::entity);
+    if (written != record->members.end() && written->is_deleted) return ClassDestruction{};
+  }
+  using enum CopyOperation;
+  switch (record->trivial_copyability.destructor) {
+  // Deleted, or defined as deleted by a subobject's destructor ([class.dtor]/7).
+  case ineligible: return ClassDestruction{};
+  case eligible_trivial: return ClassDestruction{true, true};
+  case eligible_nontrivial: return ClassDestruction{true, false};
+  case unknown: break;
+  }
+  // Without the special-member facts (a prospective destructor with constraints, a union with a
+  // nontrivial variant member), the selected destructor and its subobjects decide.
+  std::set<EntityId> visited;
+  if (unmodelled_variant_destruction(ts, classes, cls, visited)) return std::nullopt;
+  if (!record->destructor_usable) return ClassDestruction{};
+  return ClassDestruction{true, record->destructor == EntityId::none && !record->virtual_destructor};
+}
+
+}  // namespace
+
 auto Sema::destructibility_expr(ast::DepOp op, NameId name, QualType operand, u32 begin, u32 end) -> Ex {
   const Types& ts = types();
   QualType element = ts.canonical(operand);
@@ -1383,6 +1449,12 @@ auto Sema::destructibility_expr(ast::DepOp op, NameId name, QualType operand, u3
         return literal(builtin(Builtin::bool_), *value, ValueCategory::prvalue, begin, end);
       }
     if (auto at_satisfaction = trait_at_satisfaction(loc, begin, end)) return *at_satisfaction;
+    // A templated function's body and a dependent exception specification are read again for
+    // each specialization ([temp.inst], [except.spec]/13).
+    if ((current_function != EntityId::none && templated()) || defer_exception_type_trait(op)) {
+      q_->record_dependent_type_trait_operand(loc);
+      return dependent_node({}, begin, end, builtin(Builtin::bool_));
+    }
     return fail(Diag::destructibility_dependent, name);
   }
   // References are destructible even when the referent is incomplete. An unknown-bound
@@ -1394,16 +1466,46 @@ auto Sema::destructibility_expr(ast::DepOp op, NameId name, QualType operand, u3
     element = ts.canonical(array.inner);
   }
   if (ts.is_function(element) || ts.is_void(element)) return bool_literal(false, begin, end);
-  if (!ts.is_enum(element) && ts.is_scalar(element)) return bool_literal(true, begin, end);
-  if (ts.is_class(element)) {
-    const EntityId cls = ts.class_of(element);
-    const auto demand = q_->type_trait_at_demand(cls, loc);
-    if (!(demand ? *demand : q_->is_complete_at_source(cls))) {
-      if (q_->type_trait_instantiation_failed(cls)) return {NodeId::none, begin, end};
+  if (ts.is_enum(element)) {
+    // An enumeration is complete once its enum-base or its closing brace is seen ([dcl.enum]/6).
+    const EntityId e = ts.enum_of(element);
+    if (auto fixed = q_->defining_enum_is_fixed(e)) {
+      if (!*fixed) return fail(Diag::destructibility_incomplete, element, name);
+    } else if (const EnumRec* record = classes().find_enum(e); !record || (!record->fixed && !record->defined)) {
       return fail(Diag::destructibility_incomplete, element, name);
     }
+    return bool_literal(true, begin, end);
   }
-  return fail(Diag::destructibility_unsupported, name, operand);
+  if (ts.is_scalar(element)) return bool_literal(true, begin, end);
+  if (!ts.is_class(element)) return fail(Diag::destructibility_unsupported, name, operand);
+  const EntityId cls = ts.class_of(element);
+  const auto demand = q_->type_trait_at_demand(cls, loc);
+  if (!(demand ? *demand : q_->is_complete_at_source(cls))) {
+    if (q_->type_trait_instantiation_failed(cls)) return {NodeId::none, begin, end};
+    return fail(Diag::destructibility_incomplete, element, name);
+  }
+  const auto facts = class_destruction(ts, classes(), cls);
+  if (!facts) {
+    // A member declaration lost to an error, already reported, may have been the destructor.
+    if (const ClassRec* record = classes().find(cls); record && !record->member_declarations_valid && !record->closure)
+      return {NodeId::none, begin, end};
+    return fail(Diag::destructibility_unsupported, name, operand);
+  }
+  if (!facts->destructible) return bool_literal(false, begin, end);
+  switch (op) {
+  case ast::DepOp::is_destructible: return bool_literal(true, begin, end);
+  case ast::DepOp::is_trivially_destructible: return bool_literal(facts->trivial, begin, end);
+  default: break;
+  }
+  // [except.spec]/8: the implicit destructor's, or a defaulted one's without a written
+  // specification, is potentially-throwing exactly when a subobject's destructor is.
+  const ClassRec& record = *classes().find(cls);
+  const EntityId destructor = record.destructor_declaration();
+  std::optional<bool> nonthrowing = record.destructor_noexcept;
+  if (!nonthrowing || (destructor != EntityId::none && q_->unresolved_special_member_exception(destructor)))
+    nonthrowing = q_->replay_destructor_exception(*this, cls, begin);
+  if (!nonthrowing) return fail(Diag::destructibility_unsupported, name, operand);
+  return bool_literal(*nonthrowing, begin, end);
 }
 
 auto Sema::class_is_empty(EntityId cls) -> std::optional<bool> {
@@ -2553,7 +2655,9 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
       diag(name_at, Diag::type_as_expression, name);
       return fail;
     }
-    if (!check_access(found->owner, found->nested_type, name, name_at, c)) return fail;
+    if (found->via != EntityId::none ? !check_access(found->via, found->access_entity(), name, name_at, c)
+                                     : !check_access(found->owner, found->nested_type, name, name_at, c))
+      return fail;
     Ex value = enumerator(found->enumerator, types().enum_type(found->nested_type), name_at, end);
     if (!value.ok()) return fail;
     Ex discarded = convert_node(object, ast::ConversionKind::to_void, builtin(Builtin::void_));
@@ -2576,7 +2680,7 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
                         /*explicit_receiver=*/true);
   const EntityId accessed = found->member ? found->member->entity
                             : found->anonymous.empty() ? found->field->entity : found->anonymous.front().field->entity;
-  if (!check_access(c, accessed, name, name_at, naming)) return fail;
+  if (!check_access(found->via != EntityId::none ? found->via : c, accessed, name, name_at, naming)) return fail;
   if (found->member) {
     // A static data member: the object expression is evaluated, then discarded ([expr.ref]).
     const MemberDeclRec& m = *found->member;
@@ -3149,7 +3253,6 @@ auto Sema::templates() -> Templates {
   t.member_constant = [this](QualType qualifier, NameId name) {
     return qualified_member_constant(qualifier, name, 0);
   };
-  t.plain_class_template_type = [this](EntityId c) { return q_->plain_class_template_type(c); };
   t.template_decl = [this](EntityId tmpl) { return q_->template_decl(tmpl); };
   t.variable_constant = [this](EntityId spec) { return q_->constant_value(spec); };
   t.concept_constant = [this](EntityId entity, std::span<const TemplateArg> args) {
@@ -3235,8 +3338,12 @@ auto Sema::is_template_name(NameId name) -> bool {
 auto Sema::dependent_immediate_template_call(Ex callee, std::span<const TemplateArg> args, u32 end, bool allow_class_result) -> std::optional<Ex> {
   if (!types().is(callee.type(), Builtin::overload_set)) return std::nullopt;
   auto t = templates();
+  // Dependent types, and concrete integral values such as `f<T, U, false>()`.
+  const auto concrete_integral = [&](const TemplateArg& a) {
+    return a.kind == TemplateArgKind::value && ins().values.is<ast::VInt>(a.value) && types().is_integral(a.type);
+  };
   if (!std::ranges::all_of(args, [&](const TemplateArg& a) {
-        return a.kind == TemplateArgKind::type && t.structural_operand(a.type);
+        return (a.kind == TemplateArgKind::type && t.structural_operand(a.type)) || concrete_integral(a);
       })) return std::nullopt;
   auto found = overloads_.find(std::to_underlying(callee.id));
   if (found == overloads_.end()) return std::nullopt;
@@ -3251,19 +3358,28 @@ auto Sema::dependent_immediate_template_call(Ex callee, std::span<const Template
   auto fn = types().rec(selected->type);
   if (!fn.params.empty() || fn.variadic) return std::nullopt;
   const auto params = ins().seqs.elements(selected->template_params);
-  if (!std::ranges::all_of(params, [](const ast::TemplateParamSema& p) { return p.kind == TemplateArgKind::type; }))
+  const auto integral_parameter = [&](const ast::TemplateParamSema& p) {
+    return p.kind == TemplateArgKind::value && !p.pack && types().is_integral(p.type);
+  };
+  if (!std::ranges::all_of(params, [&](const ast::TemplateParamSema& p) {
+        return p.kind == TemplateArgKind::type || integral_parameter(p);
+      }))
     return std::nullopt;
   const bool trailing_pack = !params.empty() && params.back().pack;
   const auto fixed = params.size() - (trailing_pack ? 1 : 0);
   if (args.size() < fixed || (!trailing_pack && args.size() != fixed) ||
       std::ranges::any_of(args.first(fixed), [&](const TemplateArg& a) { return t.is_expansion(a); }))
     return std::nullopt;
+  // Each argument has its parameter's kind; a value converts when the call is substituted.
+  for (std::size_t i = 0; i < args.size(); ++i)
+    if ((args[i].kind == TemplateArgKind::value) != (params[std::min(i, params.size() - 1)].kind == TemplateArgKind::value))
+      return std::nullopt;
   if (types().is_class(fn.inner)) {
     // Ordinary alias replay checks the selected specialization even if the alias erases the call.
     // Check the result profile before a completeness query can instantiate a class template.
     const EntityId result = types().class_of(fn.inner);
     if (!allow_class_result || found->second.size() != 1 ||
-        params.size() != 2 || params.front().pack || params.back().pack ||
+        params.empty() || trailing_pack ||
         !t.structural_class_parameter(fn.inner) || !q_->is_complete(result) || q_->class_layout_uncertain(result))
       return std::nullopt;
   } else if (!types().is_integral(fn.inner) && !types().is_enum(fn.inner)) {
