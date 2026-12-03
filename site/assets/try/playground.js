@@ -119,7 +119,21 @@ async function boot() {
   const marks = bootMarks = { start: t0 };
   const kernelBytes = Number(root.dataset.kernelBytes) || 0;
   const mb = (n) => (n / 1048576).toFixed(1);
-  say('Downloading the kernel…', 'boot');
+  // The download is the kernel and the image's boot set at once, shown as one total. A stage the
+  // machine reaches before both are in waits behind the count.
+  const got = { kernel: 0, kernelTotal: kernelBytes, kernelDone: false, image: 0, imageTotal: 0, imageDone: false };
+  let stage = null;
+  const show = () => {
+    if (got.kernelDone && got.imageDone) { if (stage) { bar(stage[1]); say(stage[0]); } return; }
+    const total = (got.kernelDone ? got.kernel : Math.max(got.kernel, got.kernelTotal)) + got.imageTotal;
+    const loaded = got.kernel + got.image;
+    if (got.kernelTotal || got.kernelDone) {
+      bar(0.7 * Math.min(1, loaded / Math.max(total, 1)));
+      say(`Downloading the kernel and the image… ${mb(loaded)} of ${mb(total)} MB`);
+    } else say(`Downloading the kernel and the image… ${mb(loaded)} MB`);
+  };
+  const reach = (text, fraction) => { stage = [text, fraction]; show(); };
+  say('Downloading the kernel and the image…', 'boot');
   const options = (distro) => ({
     distro,
     // The visitor's changes, kept in this browser's storage between visits.
@@ -127,24 +141,23 @@ async function boot() {
     memoryMiB: Number(root.dataset.memory) || 1024,
     onProgress: (p) => {
       if (p.stage === 'download' && p.what === 'kernel') {
-        const total = p.total || kernelBytes;
-        if (p.done) { marks.downloaded ??= performance.now(); bar(0.7); say('Preparing the kernel…'); }
-        else if (total) { bar(0.7 * Math.min(1, p.loaded / total)); say(`Downloading the kernel… ${mb(p.loaded)} of ${mb(total)} MB`); }
-        else say(`Downloading the kernel… ${mb(p.loaded)} MB`);
+        got.kernel = p.loaded ?? got.kernel;
+        if (p.total) got.kernelTotal = p.total;
+        if (p.done) { marks.downloaded ??= performance.now(); got.kernel = p.loaded || p.total || got.kernelTotal; got.kernelDone = true; stage ??= ['Preparing the kernel…', 0.7]; }
+        show();
       }
-      // Next the machine opens its disks: on a first visit it reads the image's first megabytes,
-      // which the SDK does not report.
-      else if (p.stage === 'compiled') { marks.compiled ??= performance.now(); bar(0.78); say('Opening the disks…'); }
-      else if (p.stage === 'memory') { bar(0.8); say(`Reserving ${p.mib} MiB of memory for the machine…`); }
-      else if (p.stage === 'instantiate') { bar(0.82); say('Loading the kernel into the machine…'); }
-      else if (p.stage === 'start') { marks.booting ??= performance.now(); bar(0.85); say('Booting Linux…'); }
+      else if (p.stage === 'compiled') { marks.compiled ??= performance.now(); reach('Opening the disks…', 0.78); }
+      else if (p.stage === 'memory') reach(`Reserving ${p.mib} MiB of memory for the machine…`, 0.8);
+      else if (p.stage === 'instantiate') reach('Loading the kernel into the machine…', 0.82);
+      else if (p.stage === 'start') { marks.booting ??= performance.now(); reach('Booting Linux…', 0.85); }
     },
     onOutput: bootConsole,
   });
   const distro = new URL(root.dataset.distro, location.href);
+  const bootSet = (loaded, total, done) => { got.image = loaded; got.imageTotal = total; got.imageDone = done; show(); };
   let disk;
   try {
-    disk = await openImage(sdk, distro.href);
+    disk = await openImage(sdk, distro.href, bootSet);
   } catch (err) {
     // unkernel reads the image by byte ranges. A browser that holds the whole image in its cache
     // can answer a range request with the whole file (200, not 206), and unkernel then refuses
@@ -152,7 +165,7 @@ async function boot() {
     if (!/range/i.test(String(err && err.message))) throw err;
     say('Starting again…');
     distro.searchParams.set('fresh', String(Date.now()));
-    disk = await openImage(sdk, distro.href);
+    disk = await openImage(sdk, distro.href, bootSet);
   }
   const instance = await sdk.createKernel(options(disk));
   marks.ready = performance.now();
@@ -172,13 +185,28 @@ async function boot() {
 // guest first reads in it, with no way to see or stop it. Here the boot set downloads at once,
 // beside the kernel, and the warm set once a terminal has its shell, in pieces the visitor can
 // pause or cancel. What a program reads before then is fetched as it reads it, either way.
+// `progress(loaded, total, done)` follows the boot set: the disk fills it in 256 KiB chunks as the
+// bytes arrive, and a one-byte read of each chunk settles when that chunk is in.
 let warm = null;
-async function openImage(sdk, url) {
+async function openImage(sdk, url, progress) {
   const disk = await sdk.openDistroDisk(url, { prefetch: false });
   const head = new Uint8Array(Math.min(136, disk.size));
   await disk.read(0, [head]);
   const h = distroHeader(head, disk.size);
-  if (h?.prefetch) disk.read(0, [new Uint8Array(h.prefetch)])?.catch?.(() => {});
+  if (h?.prefetch) {
+    const CHUNK = 256 << 10, total = h.prefetch;
+    let loaded = 0, left = 0;
+    progress(0, total, false);
+    Promise.resolve(disk.read(0, [new Uint8Array(total)])).catch(() => {});
+    for (let at = 0; at < total; at += CHUNK) {
+      left++;
+      const size = Math.min(CHUNK, total - at);
+      Promise.resolve(disk.read(at, [new Uint8Array(1)])).catch(() => {}).then(() => {
+        loaded += size;
+        progress(loaded, total, --left === 0);
+      });
+    }
+  } else progress(0, 0, true);
   warm = h?.background ? warmSet(disk, h.prefetch, h.background) : null;
   return disk;
 }

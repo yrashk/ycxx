@@ -245,7 +245,7 @@
 .pg-boot-log[hidden]{display:none}
 .pg-boot-msg span{display:block; font:12px/1.5 var(--mono); color:var(--missing)}
 .pg-boot-bar{width:240px; height:4px; border-radius:4px; background:var(--rule); overflow:hidden}
-.pg-boot-bar::after{content:""; display:block; height:100%; width:calc(var(--p) * 100%); background:var(--accent); transition:width .25s}
+.pg-boot-bar::after{content:""; display:block; height:100%; width:calc(var(--p) * 100%); background:var(--accent)}
 .pg-boot[data-state="error"] .pg-boot-bar{display:none}
 
 /* ---------------------------------------------------------------- phones */
