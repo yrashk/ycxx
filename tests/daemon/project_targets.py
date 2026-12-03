@@ -1,7 +1,9 @@
-"""Build, alternate, and watch resident project target configurations (#1345)."""
+"""Build, alternate, and watch resident project target configurations (#1345): x86-64 Linux,
+arm64 macOS and AArch64 Linux (#1991), from whichever of them is the host."""
 
 import json
 from pathlib import Path
+import platform
 from struct import unpack_from
 import sys
 import tempfile
@@ -16,7 +18,10 @@ from runtime_dir import runtime_root
 LINUX = 'x86_64-pc-linux-gnu'
 LINUX_ALIAS = 'x86_64-linux-gnu'
 DARWIN = 'arm64-apple-darwin'
-SUPPORTED = (LINUX, DARWIN)
+AARCH64_LINUX = 'aarch64-unknown-linux-gnu'
+AARCH64_LINUX_ALIAS = 'aarch64-linux-gnu'
+SUPPORTED = (LINUX, DARWIN, AARCH64_LINUX)
+ELF_MACHINE = {LINUX: 62, AARCH64_LINUX: 183}  # EM_X86_64, EM_AARCH64
 SCHEMA = 'score.txt'
 ASSET = 'assets/app/score-note.txt'
 SOURCE = 'main.cc'
@@ -112,9 +117,9 @@ def check_binary(scope, selected, canonical, status, host):
     path = scope / executable(selected)
     with path.open('rb') as stream:
         header = stream.read(20)
-    if canonical == LINUX:
+    if canonical in ELF_MACHINE:
         assert header[:6] == b'\x7fELF\x02\x01', header
-        assert unpack_from('<HH', header, 16) == (2, 62), header  # ET_EXEC, EM_X86_64
+        assert unpack_from('<HH', header, 16) == (2, ELF_MACHINE[canonical]), header  # ET_EXEC
     else:
         magic, cpu, _, filetype = unpack_from('<IIII', header)
         assert (magic, cpu, filetype) == (0xFEEDFACF, 0x0100000C, 2), header  # MH_EXECUTE, ARM64
@@ -181,8 +186,8 @@ def check_watch(ycxx, scope, env, installed, host, other):
 
 
 def check_builds(ycxx, scope, env, journal, host):
-    other, = (triple for triple in SUPPORTED if triple != host)
-    for selector, canonical in ((LINUX, LINUX), (DARWIN, DARWIN), (None, host)):
+    others = [triple for triple in SUPPORTED if triple != host]
+    for selector, canonical in (*((triple, triple) for triple in SUPPORTED), (None, host)):
         inspect(ycxx, scope, env, journal, selector, canonical, cold=True)
 
     _, events = build(ycxx, scope, env, None, host, 'cold host-default build')
@@ -196,14 +201,15 @@ def check_builds(ycxx, scope, env, journal, host):
         summary, events = build(ycxx, scope, env, selected, selected, 'build explicit target')
         assert summary['actions_executed'] == 0, summary
         check_external_actions(events)
-        if selected == other:
+        if selected != host:
             assert 'executed' in tu_outcomes(events, SOURCE) and action_keys(events, 'Link'), events
         check_binary(scope, selected, selected, 17, host)
     assert journal_contents(journal) == '17\n', 'target selection reran the host generator'
     installed = {selected: published(scope, selected) for selected in (None, *SUPPORTED)}
 
     for selector, canonical, separate in (
-        (LINUX_ALIAS, LINUX, False), (DARWIN, DARWIN, True), (LINUX, LINUX, False), (None, host, False),
+        (LINUX_ALIAS, LINUX, False), (DARWIN, DARWIN, True), (AARCH64_LINUX_ALIAS, AARCH64_LINUX, False),
+        (LINUX, LINUX, False), (AARCH64_LINUX, AARCH64_LINUX, True), (None, host, False),
     ):
         summary, events = build(ycxx, scope, env, selector, canonical, 'alternate warm configurations', separate=separate)
         assert summary['actions_executed'] == 0, summary
@@ -211,18 +217,21 @@ def check_builds(ycxx, scope, env, journal, host):
         check_native_reused(events)
         inspect(ycxx, scope, env, journal, selector, canonical, separate=separate)
     assert daemon_identity(ycxx, scope, env) == daemon
-    assert not (scope / namespace(LINUX_ALIAS)).exists(), 'target alias created its own output namespace'
+    for alias in (LINUX_ALIAS, AARCH64_LINUX_ALIAS):
+        assert not (scope / namespace(alias)).exists(), f'target alias {alias} created its own output namespace'
     for selected, outputs in installed.items():
         assert published(scope, selected) == outputs, selected
 
-    check_watch(ycxx, scope, env, installed, host, other)
+    check_watch(ycxx, scope, env, installed, host, others[0])
     assert journal_contents(journal) == '17\nrejected\n23\n', 'generation was not shared across targets'
     assert daemon_identity(ycxx, scope, env) == daemon
 
 
 def main():
     ycxx = Path(sys.argv[1]).resolve()
-    host = {'linux': LINUX, 'darwin': DARWIN}[sys.platform]
+    machine = platform.machine().lower()
+    host = {('linux', 'x86_64'): LINUX, ('linux', 'aarch64'): AARCH64_LINUX, ('linux', 'arm64'): AARCH64_LINUX,
+            ('darwin', 'arm64'): DARWIN}[sys.platform, machine]
     with (
         tempfile.TemporaryDirectory(prefix='ycxx-project-targets-') as workspace,
         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime,
