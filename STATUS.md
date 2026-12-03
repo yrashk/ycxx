@@ -3866,11 +3866,15 @@ and diagnoses reads past the end of an unterminated array in a required constant
 
 ## Trailing-zero count builtins (#1381, #1479)
 
-`__builtin_ctzg` accepts a single `unsigned int` and returns an `int` prvalue. It evaluates the
-operand once. The initializer of a local `constexpr` with a value-dependent operand is evaluated
-after function template substitution. The interpreter counts trailing zeros for nonzero inputs.
-Native code uses BSF on x86-64 and RBIT followed by CLZ on AArch64. `__has_builtin` answers 1.
-Other unsigned operand types and the optional fallback argument remain in #248.
+The GNU type-generic `__builtin_ctzg`, `__builtin_clzg`, `__builtin_popcountg`,
+`__builtin_parityg` (unsigned operands), `__builtin_ffsg` and `__builtin_clrsbg` (signed
+operands) take an integer of up to 128 bits and return an `int` prvalue; `ctzg` and `clzg` take
+an optional `int` fallback for zero (#468). Sema checks the operand and fallback types
+(`docs/compatibility.toml`, `gnu-generic-bit-builtins`). irgen's `bit_operation` builds each
+from the 32- and 64-bit `ctz`/`clz` IR operations and ordinary integer operations: a narrower
+operand is counted in 32 bits, a 128-bit one as two 64-bit words, and the population count is a
+SWAR sum. Constant evaluation and both back ends need nothing else. Without a fallback, a zero
+operand fails constant evaluation except in GCC mode, which gives the width.
 
 `__builtin_ctz` uses the same lowering after implicitly converting its single argument to
 `unsigned int`. The result type is `int` and `__has_builtin` answers 1. Spec and Clang

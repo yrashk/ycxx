@@ -2127,12 +2127,18 @@ class Gen {
         case ast::BuiltinOp::fp_isnan:
         case ast::BuiltinOp::fp_issignaling:
         case ast::BuiltinOp::fp_signbit: return float_class(b.op, t, child(a, args[0]));
-        case ast::BuiltinOp::ctz:
+        case ast::BuiltinOp::ctzg:
+        case ast::BuiltinOp::clzg:
+        case ast::BuiltinOp::popcountg:
+        case ast::BuiltinOp::parityg:
+        case ast::BuiltinOp::ffsg:
+        case ast::BuiltinOp::clrsbg:
+          return bit_operation(b.op, child(a, args[0]), args.size() > 1 ? std::optional{child(a, args[1])} : std::nullopt);
         case ast::BuiltinOp::ctz_gcc_zero:
         case ast::BuiltinOp::clz:
         case ast::BuiltinOp::clzll: {
           const bool leading = b.op == ast::BuiltinOp::clz || b.op == ast::BuiltinOp::clzll;
-          const bool gcc_zero = b.op == ast::BuiltinOp::ctz_gcc_zero || b.op == ast::BuiltinOp::clzll;
+          const bool gcc_zero = b.op != ast::BuiltinOp::clz;
           const auto op = leading ? ir::Op::clz : ir::Op::ctz;
           const auto flags = gcc_zero ? ir::bit(ir::Flag::count_zero_gcc) : ir::Flags{0};
           return pure(op, t, {rvalue(child(a, args[0]))}, {}, flags);
@@ -2280,6 +2286,100 @@ class Gen {
       }
     }
     return pure(ir::Op::iconv, result, {test});
+  }
+
+  // The GNU type-generic bit operations (`__builtin_ctzg` and the rest) of an integer of up to 128
+  // bits, as an `int`. They are built from the 32- and 64-bit `ctz` and `clz` and ordinary integer
+  // operations, which constant evaluation and every target already have. The operand is counted
+  // in a working type of 32, 64 or 128 bits: zero-extended, or sign-extended for the signed
+  // `ffsg` and `clrsbg`, whose results the extension does not change but for the extra width. A
+  // 128-bit value is counted as two 64-bit words.
+  ValueId bit_operation(ast::BuiltinOp op, At operand, std::optional<At> fallback) {
+    ast::Interners& in = facts_.interners();
+    const ast::QualType from = ty(info(operand).type);
+    const ast::QualType i = facts_.int_type(), b = facts_.bool_type();
+    const std::uint32_t width = cls(from) == TypeClass::bool_ ? 1 : facts_.integer(from).width;
+    const std::uint32_t wide = width <= 32 ? 32 : width <= 64 ? 64 : 128;
+    const ast::QualType u = ast::builtin(in, wide == 32  ? ast::Builtin::unsigned_int
+                                             : wide == 64 ? ast::Builtin::unsigned_long_long
+                                                          : ast::Builtin::unsigned_int128);
+    const ast::QualType word = ast::builtin(in, ast::Builtin::unsigned_long_long);
+    const ValueId v = pure(ir::Op::iconv, u, {rvalue(operand)});
+    const std::optional<ValueId> otherwise = fallback ? std::optional{rvalue(*fallback)} : std::nullopt;
+    const auto cmp = [&](ir::Pred p, ast::QualType t, ValueId l, std::int64_t r) {
+      return pure(ir::Op::icmp, b, {l, int_constant(t, r)}, {std::to_underlying(p)});
+    };
+    const auto add = [&](ValueId l, std::int64_t r) { return pure(ir::Op::add, i, {l, int_constant(i, r)}); };
+    // `y` with its lowest bit set when `zero` holds, so a count of it is defined.
+    const auto nonzero = [&](ast::QualType t, ValueId y, ValueId zero) {
+      return pure(ir::Op::or_, t, {y, pure(ir::Op::iconv, t, {zero})});
+    };
+    // The zero bits of `y` in the working type. A zero `y` fails constant evaluation, or gives
+    // the working width in GCC mode (docs/compatibility.toml, constexpr-ctz-zero).
+    const auto count = [&](bool leading, ValueId y) -> ValueId {
+      const auto bit_op = leading ? ir::Op::clz : ir::Op::ctz;
+      const auto flags = ir::bit(ir::Flag::count_zero_gcc);
+      if (wide != 128) return pure(bit_op, i, {y}, {}, flags);
+      const ValueId low = pure(ir::Op::iconv, word, {y});
+      const ValueId high = pure(ir::Op::iconv, word, {pure(ir::Op::lshr, u, {y, int_constant(u, 64)})});
+      // Count in the word the count starts from, and past it into the other when it is zero. Only
+      // a zero value counts a zero word.
+      const ValueId first = leading ? high : low, second = leading ? low : high;
+      const ValueId first_zero = cmp(ir::Pred::eq, word, first, 0);
+      const ValueId first_set = cmp(ir::Pred::ne, word, first, 0);
+      const ValueId in_first = pure(bit_op, i, {nonzero(word, first, first_zero)}, {}, flags);
+      const ValueId in_second = add(pure(bit_op, i, {nonzero(word, second, first_set)}, {}, flags), 64);
+      return pure(ir::Op::select, i, {first_zero, in_second, in_first});
+    };
+    // The count in the operand's own width. A zero operand gives `width` in GCC mode.
+    const std::int64_t extra = std::int64_t(wide - width);
+    const auto zeros = [&](bool leading, ValueId y) {
+      if (extra == 0) return count(leading, y);
+      if (!leading) y = pure(ir::Op::shl, u, {y, int_constant(u, extra)});
+      return add(count(leading, y), -extra);
+    };
+    switch (op) {
+      case ast::BuiltinOp::ctzg:
+      case ast::BuiltinOp::clzg: {
+        const bool leading = op == ast::BuiltinOp::clzg;
+        if (!otherwise) return zeros(leading, v);
+        const ValueId zero = cmp(ir::Pred::eq, u, v, 0);
+        return pure(ir::Op::select, i, {zero, *otherwise, zeros(leading, nonzero(u, v, zero))});
+      }
+      case ast::BuiltinOp::popcountg:
+      case ast::BuiltinOp::parityg: {
+        // The bits set in a 64-bit word, summed in fields of 2, 4 and 8 bits, then into the top
+        // byte by a multiplication.
+        const auto ones = [&](ValueId y) {
+          const auto mask = [&](ValueId z, std::int64_t m) { return pure(ir::Op::and_, word, {z, int_constant(word, m)}); };
+          const auto shr = [&](ValueId z, std::int64_t n) { return pure(ir::Op::lshr, word, {z, int_constant(word, n)}); };
+          y = pure(ir::Op::sub, word, {y, mask(shr(y, 1), 0x5555'5555'5555'5555)});
+          y = pure(ir::Op::add, word, {mask(y, 0x3333'3333'3333'3333), mask(shr(y, 2), 0x3333'3333'3333'3333)});
+          y = mask(pure(ir::Op::add, word, {y, shr(y, 4)}), 0x0f0f'0f0f'0f0f'0f0f);
+          y = shr(pure(ir::Op::mul, word, {y, int_constant(word, 0x0101'0101'0101'0101)}), 56);
+          return pure(ir::Op::iconv, i, {y});
+        };
+        ValueId n = ones(pure(ir::Op::iconv, word, {v}));
+        if (wide == 128)
+          n = pure(ir::Op::add, i, {n, ones(pure(ir::Op::iconv, word, {pure(ir::Op::lshr, u, {v, int_constant(u, 64)})}))});
+        return op == ast::BuiltinOp::parityg ? pure(ir::Op::and_, i, {n, int_constant(i, 1)}) : n;
+      }
+      case ast::BuiltinOp::ffsg: {
+        // One more than the index of the lowest set bit, or 0.
+        const ValueId zero = cmp(ir::Pred::eq, u, v, 0);
+        return pure(ir::Op::select, i, {zero, int_constant(i, 0), add(count(false, nonzero(u, v, zero)), 1)});
+      }
+      case ast::BuiltinOp::clrsbg: {
+        // The bits after the sign bit that equal it: one less than the leading zeros of the
+        // value with its bits flipped when negative. All of them for 0 and -1.
+        const ValueId sign = pure(ir::Op::lshr, u, {v, int_constant(u, wide - 1)});
+        const ValueId flipped = pure(ir::Op::xor_, u, {v, pure(ir::Op::sub, u, {int_constant(u, 0), sign})});
+        const ValueId zero = cmp(ir::Pred::eq, u, flipped, 0);
+        const ValueId leading = add(count(true, nonzero(u, flipped, zero)), -1);
+        return add(pure(ir::Op::select, i, {zero, int_constant(i, std::int64_t(wide) - 1), leading}), -extra);
+      }
+      default: std::unreachable();
+    }
   }
 
   // `__builtin_issignaling` of a binary128 value from `bits`, its encoding: as for binary64, with

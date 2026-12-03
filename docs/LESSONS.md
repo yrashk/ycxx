@@ -820,6 +820,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     directly, and record-warm traces with unkernel's tools outside it.
   - Learned on #1990.
 
+- **A new builtin rarely needs a new IR operation.** The type-generic bit builtins
+  (`__builtin_ctzg` and five more, #468) looked like they needed new `ctz`/`clz`/`popcount`
+  widths in both back ends, and the AArch64 back end was held by another session. Built in irgen
+  from the existing 32/64-bit `ctz`/`clz`, shifts, `select` and a SWAR sum, they got constant
+  evaluation, x86-64 and AArch64 at once. The interpreter evaluates both arms of a `select`, so
+  an arm that counts a zero must be given a nonzero operand (`y | (y == 0)`) unless that zero is
+  the one the caller must diagnose.
+  - Do: before adding an IR or back-end operation, try composing the builtin in irgen from
+    operations both back ends already lower; check the zero and overflow cases in each `select`
+    arm.
+  - Learned on #468.
+
 ## Data the front end needs
 
 - **A property every definition has needs one decision, not an opt-in per kind.** Vague
