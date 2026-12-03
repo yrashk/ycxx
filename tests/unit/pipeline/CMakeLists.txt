@@ -363,7 +363,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${CMAKE_READELF}
             "${YCXXC_LIBYCXX_SOURCE_DIR}")
   add_test(NAME unit.linux_dynamic
-    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_dynamic.py
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_dynamic.py
             $<TARGET_FILE:ycxxc> ${CMAKE_C_COMPILER} ${CMAKE_READELF})
   # The hosted glibc link with libycxx's runtime (#390); unit.darwin_runtime is its Mach-O peer.
   add_test(NAME unit.linux_hosted
