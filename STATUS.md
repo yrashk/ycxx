@@ -1302,7 +1302,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   passes by address and returns through the hidden pointer once one of its destructor or copy or
   move constructors is proved nontrivial, or both constructors deleted, from its members' facts
   ([#1934](https://github.com/yrashk/ycxx/issues/1934)); `unit.linux_compile` runs
-  `linux_class_member_calls` in both directions against GCC.
+  `linux_class_member_calls` in both directions against GCC. A class whose implicit move selects
+  a member's or base's constructor template passes by address, as with Clang 23, and in registers
+  under `-fcompat=gcc`, as with GCC 16 ([#2079](https://github.com/yrashk/ycxx/issues/2079)).
   A trivially copyable record of more than two eightbytes (MEMORY), with alignment up to 16,
   passes by value in stack words and returns through the hidden pointer
   ([#641](https://github.com/yrashk/ycxx/issues/641)). `unit.linux_compile` runs
@@ -3620,12 +3622,17 @@ session's.*
   subobject's deleted or inaccessible operation deletes the class's; virtual functions and
   virtual bases make its copies and moves nontrivial. That includes class template
   specializations and local classes of function templates, from their instantiated members
-  (#1875); a dependent class waits for its arguments. A selection the facts do not settle stays
-  unknown: a member class's constructor or assignment template that could compete with a move
-  falling back to the copy, a copy taking a non-const reference, a volatile member,
-  constrained or overloaded special members of one kind, a union variant member whose
-  operations are not all trivial (#203), and unions needing default-constructor selection
-  ([class.prop], [special], #218).
+  (#1875); a dependent class waits for its arguments. Where a subobject class's constructor or
+  assignment template competes with the copy that a move falls back to, or with a mutable
+  member's copy, overload resolution selects the operation; a selected template's
+  specialization makes the operation nontrivial ([over.match.best], #2079). Under
+  `-fcompat=gcc`, the trait and the call ABI read GCC's facts, which select no template
+  (`ClassRec::gcc_copyability`; docs/compatibility.toml, `trivially-copyable-template-selection`).
+  Moving such a class is diagnosed as unsupported until its implicit move constructor is defined
+  (#244). A selection the facts do not settle stays unknown: a copy taking a non-const
+  reference, a volatile member, constrained or overloaded special members of one kind, a union
+  variant member whose operations are not all trivial (#203), and unions needing
+  default-constructor selection ([class.prop], [special], #218, #2077).
 - A direct `__is_trivially_copyable(T)` produces a `bool` constant for supported concrete
   operands. It peels all array extents, including an unknown outer bound. It accepts existing
   scalar types as trivially copyable and evaluates reference, function and cv `void` types to
