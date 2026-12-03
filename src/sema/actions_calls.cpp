@@ -92,6 +92,7 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
     }
   f.outer_locals = std::exchange(locals_, {});
   f.outer_values = std::exchange(local_values_, {});
+  f.outer_referents = std::exchange(local_referents_, {});
   f.return_type = return_type_;
   f.declared_return = declared_return_;
   f.return_deduced = return_deduced_;
@@ -294,6 +295,8 @@ auto Sema::outer_block_here() -> OuterBlock {
       n.local.decl = NodeId::none;
       const auto& values = ctx == lambdas_.size() ? local_values_ : lambdas_[ctx].outer_values;
       if (p->second < values.size()) n.value = values[p->second];
+      const auto& referents = ctx == lambdas_.size() ? local_referents_ : lambdas_[ctx].outer_referents;
+      if (auto referent = referents.find(p->second); referent != referents.end()) n.referent = referent->second;
       b.names.push_back(std::move(n));
     }
     for (auto t = block_types_.rbegin(); t != block_types_.rend(); ++t)
@@ -392,10 +395,7 @@ auto Sema::outer_block_expr(const OuterBlock& b, NameId name, u32 begin, u32 end
       declared_types_[std::to_underlying(e.id)] = declared;
       return e;
     }
-    if (n.value && !types().is_reference(l.type) && types().is_scalar(l.type))
-      return literal(Types::unqualified(l.type), *n.value, ValueCategory::prvalue, begin, end);
-    diag(begin, Diag::local_class_odr_use, name);
-    return Ex{NodeId::none, begin, end};
+    return inaccessible_local(l, n.value, n.referent, true, begin, end);
   }
   for (EntityId e : b.using_enums)
     if (auto r = find_enumerator(e, name, begin, end)) return *r;
@@ -847,6 +847,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
                             DefaultArgumentOrigin::interned, fe);
   if (!children) return fail;
   ExprInfo info = result_info(fr.inner);
+  if (pending_enclosing_read_calls_.contains(fe)) info.flags |= expr_flag::dependent;
   if (d->is_static) {
     // The object expression is evaluated, then discarded ([expr.ref]).
     Ex call = node(ast::Call{info, fe, at(callee, begin), b_->list(*children)}, begin, end, info);
@@ -1760,7 +1761,10 @@ auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend) -> Ex {
   if (direct_cat && types().function_pointer_conversion(e.type(), t))
     return convert_node(e, ast::ConversionKind::qualification, t, e.cat());
   if (direct_cat && same_unqualified(e.type(), t)) {
-    if (cv_within(object_cv(e.type()), object_cv(t))) return extend ? extended(e) : e;
+    if (cv_within(object_cv(e.type()), object_cv(t))) {
+      if (!check_enclosing_locals(e)) return fail;
+      return extend ? extended(e) : e;
+    }
     diag(at_, Diag::bind_drops_qualifiers, e.type(), r);
     return fail;
   }
@@ -1777,6 +1781,7 @@ auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend) -> Ex {
       }
       if (!e.glvalue())
         return to_base(materialize(e, types().add_cv(e.type(), object_cv(t)), extend), types().class_of(t), at_);
+      if (!check_enclosing_locals(e)) return fail;
       const bool binding_lvalue_reference = !rr.rvalue_ref && e.cat() == ValueCategory::lvalue;
       Ex b = to_base(e, types().class_of(t), at_, binding_lvalue_reference);
       return b.ok() && extend ? extended(b) : b;

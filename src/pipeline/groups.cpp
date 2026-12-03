@@ -428,8 +428,8 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         // Itanium C++ ABI §3.1.2.3 from the special members one by one ([class.prop]): a
         // non-trivial destructor or copy or move constructor, or neither constructor usable.
         using enum sema::CopyOperation;
+        // One of them proved nontrivial settles it, whatever the others are.
         const sema::TrivialCopyability& t = record.trivial_copyability;
-        const bool known = t.destructor != unknown && t.copy_constructor != unknown && t.move_constructor != unknown;
         const bool nontrivial = t.destructor == eligible_nontrivial || t.copy_constructor == eligible_nontrivial ||
                                 t.move_constructor == eligible_nontrivial ||
                                 (t.copy_constructor == ineligible && t.move_constructor == ineligible);
@@ -458,7 +458,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
                 if (i >= m.defaults.size() || m.defaults[i] == ast::NodeId::none) return false;
               return true;
             });
-        shape.calls_abi_uncertain = !shape.trivial_calls && !gcc_differs && !defaulted_nontrivial && (!known || !nontrivial) &&
+        shape.calls_abi_uncertain = !shape.trivial_calls && !gcc_differs && !defaulted_nontrivial && !nontrivial &&
                                     !abstract_result && !written_unmovable && !(target_is_linux && nontrivial_destructor(c));
       }
       // Only a class outside the general dynamic layout lacks a native complete-object type.

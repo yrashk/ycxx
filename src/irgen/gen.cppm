@@ -954,6 +954,7 @@ class Gen {
     // Its storage starts with erroneous bytes ([basic.indet]).
     bool indeterminate = has_init && !zeroed && !is_nullptr(rec.type) && !default_initializes(initializer);
     Place p;
+    bool ordered_elements = false;  // a flat record array's ordered element initialization
     if (peer_root) {
       Position here(*this, initializer.offset);
       if (fn_.thunk) unsupported(initializer, "in constant evaluation");
@@ -966,6 +967,11 @@ class Gen {
       const ir::Init init = zeroed ? ir::Init::zero : indeterminate ? ir::Init::indeterminate : ir::Init::erroneous;
       bool ordered = false;
       if constexpr (F::evaluating_constants) {
+        // The flat element profile initializes each element's fields in order. Other records
+        // begin their lifetimes with the whole array.
+        if (cls(rec.type) == TypeClass::array && cls(facts_.element(rec.type)) == TypeClass::record)
+          ordered = ordered_elements =
+              v.destructor == ast::EntityId::none && facts_.uses_ordered_record_array(facts_.element(rec.type));
         if (has_init && cls(rec.type) == TypeClass::record && v.destructor == ast::EntityId::none) {
           const At direct = strip_parens(initializer);
           const bool direct_aggregate = is<ast::InitList>(direct) || is<ast::ValueInit>(direct) ||
@@ -975,7 +981,7 @@ class Gen {
         }
       }
       p = begin_object(rec.type, init, ir::Storage::automatic, ordered ? ir::bit(ir::Flag::ordered_subobjects) : 0);
-      if (ordered) p.subobject_init = SubobjectInit::scalar_array_record;
+      if (ordered && cls(rec.type) == TypeClass::record) p.subobject_init = SubobjectInit::scalar_array_record;
     }
     debug_.vars.push_back({ir::LocalId(v.local), {last_node()}});
     // The name is in scope in its own initializer ([basic.scope.pdecl]); reading it there reads an
@@ -986,8 +992,9 @@ class Gen {
       selecting_initializer_ = selection;
       full_expression([&] {
         Place destination = initializing_place(p);
-        if (v.destructor == ast::EntityId::none && cls(p.type) == TypeClass::array &&
-            cls(facts_.element(p.type)) == TypeClass::record)
+        const bool record_array = v.destructor == ast::EntityId::none && cls(p.type) == TypeClass::array &&
+                                  cls(facts_.element(p.type)) == TypeClass::record;
+        if (record_array && (ordered_elements || !F::evaluating_constants))
           destination.subobject_init = SubobjectInit::record_array;
         initialize(destination, initializer, zeroed, selection);
         if (selection) begin_lifetime(p);
@@ -1455,6 +1462,15 @@ class Gen {
               begin_lifetime(subobject(p, ir::Step::field, i, *type));
         }
         return;
+      }
+      // A flat record element's integral fields are initialized one at a time, in order.
+      if constexpr (F::evaluating_constants) {
+        if (p.subobject_init == SubobjectInit::flat_record) {
+          const auto owner = facts_.class_entity(p.type);
+          for (uint32_t i = 0; auto type = facts_.field_type(owner, i); ++i)
+            store_initializer(subobject(p, ir::Step::field, i, *type), zero(*type));
+          return;
+        }
       }
       if (cls(p.type) == TypeClass::record || cls(p.type) == TypeClass::array) zero_fill(p);
       else store_initializer(p, zero(p.type));

@@ -183,6 +183,7 @@ change are kept here for your next visit.</p>
   <span class="pg-hint-wide">Terminals are windows: drag, resize, snap to an edge, or pick a layout in the dock. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> then <kbd>?</kbd> lists the keys.</span>
   <span class="pg-hint-narrow">Each terminal is a tab. Tap one to type: it fills the screen, and the corner button brings the page back.</span>
   <span class="pg-timing" id="pg-timing" hidden></span>
+  <div class="pg-warm" id="pg-warm" hidden><progress class="pg-warm-bar" max="1" value="0"></progress><span class="pg-warm-msg" aria-live="polite"></span><button type="button" class="pg-warm-btn" data-act="pause">Pause</button><button type="button" class="pg-warm-btn" data-act="cancel">Cancel</button></div>
   <button type="button" class="pg-reset" id="pg-reset">Reset the machine</button>
 </div>
 </div>

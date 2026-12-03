@@ -245,7 +245,7 @@
 .pg-boot-log[hidden]{display:none}
 .pg-boot-msg span{display:block; font:12px/1.5 var(--mono); color:var(--missing)}
 .pg-boot-bar{width:240px; height:4px; border-radius:4px; background:var(--rule); overflow:hidden}
-.pg-boot-bar::after{content:""; display:block; height:100%; width:calc(var(--p) * 100%); background:var(--accent); transition:width .25s}
+.pg-boot-bar::after{content:""; display:block; height:100%; width:calc(var(--p) * 100%); background:var(--accent)}
 .pg-boot[data-state="error"] .pg-boot-bar{display:none}
 
 /* ---------------------------------------------------------------- phones */
@@ -291,6 +291,20 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
 .pg-under kbd{display:inline-block; padding:1px 5px; border-radius:4px; border:1px solid var(--rule); border-bottom-width:2px; font:11.5px/1.3 var(--mono); color:var(--fg); background:var(--bg)}
 .pg-timing{font:12px/1.4 var(--mono); color:var(--muted)}
 .pg-timing[hidden]{display:none}
+/* The warm set's download: a slim bar, what it has, and Pause and Cancel. */
+.pg-warm{display:flex; align-items:center; gap:8px; font:12px/1.4 var(--mono); color:var(--muted); min-width:0}
+.pg-warm[hidden]{display:none}
+.pg-warm-bar{appearance:none; -webkit-appearance:none; width:120px; height:5px; border:0; border-radius:3px; overflow:hidden; background:var(--rule); flex:none}
+.pg-warm-bar::-webkit-progress-bar{background:var(--rule); border-radius:3px}
+.pg-warm-bar::-webkit-progress-value{background:var(--accent); border-radius:3px; transition:width .3s}
+.pg-warm-bar::-moz-progress-bar{background:var(--accent); border-radius:3px}
+.pg-warm[data-state="paused"] .pg-warm-bar::-webkit-progress-value{background:var(--faint)}
+.pg-warm[data-state="paused"] .pg-warm-bar::-moz-progress-bar{background:var(--faint)}
+.pg-warm-msg{white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0}
+.pg-warm-btn{border:0; background:none; padding:2px 4px; color:var(--accent); font:500 12px/1.4 var(--sans); cursor:pointer; border-radius:4px; flex:none}
+.pg-warm-btn:hover{text-decoration:underline}
+.pg-warm-btn:focus-visible{outline:2px solid var(--accent); outline-offset:1px}
+.pg-warm-btn[hidden]{display:none}
 .pg-reset{border:1px solid var(--rule); background:var(--bg); color:var(--muted); border-radius:7px; padding:5px 10px; font:500 13px/1 var(--sans); cursor:pointer}
 .pg-reset:hover{color:var(--missing); border-color:color-mix(in srgb,var(--missing) 50%,var(--rule))}
 .steps-list{list-style:none; margin:16px 0 0; padding:0; display:grid; gap:14px}
@@ -395,6 +409,10 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
   .pg-zone.pg-docked .pg-stage{position:sticky; top:12px; min-width:0}
   .pg-zone.pg-docked .pg{height:calc(100vh - 24px); min-height:0}
   .pg-zone.pg-docked .pg-under{display:none}
+  /* Docked, the line under the machine keeps only the warm set's download, while it shows. */
+  .pg-zone.pg-docked .pg-under:has(.pg-warm:not([hidden])){display:flex; margin-top:6px}
+  .pg-zone.pg-docked .pg-under > :not(.pg-warm){display:none}
+  .pg-zone.pg-docked .pg-stage:has(.pg-warm:not([hidden])) .pg{height:calc(100vh - 54px)}
   .pg-zone.pg-docked #steps{position:sticky; top:12px; max-height:calc(100vh - 24px); overflow-y:auto; margin:0; padding:0 6px 0 0;
     min-width:0; scrollbar-width:thin}
   .pg-zone.pg-docked #steps > .sec-head{margin-top:0}

@@ -45,6 +45,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: `git fetch origin` and `git switch -c X origin/main`. Then check that
     `git merge-base HEAD origin/main` is the commit you meant.
   - Learned on #1825.
+  - `origin/main` moves too: another worktree's `git fetch` updates it while you work. Squashing
+    with `git reset --soft origin/main` then made a commit that reverted the PR merged in between
+    (#1535, while working on #1140). Squash onto the commit you branched from
+    (`git merge-base HEAD origin/main` before fetching), then merge or rebase onto `origin/main`,
+    and check `git diff --stat origin/main HEAD` lists only your files.
 - **Force-push may be blocked in a session**, so rebasing a pushed branch onto `main` fails.
   - Do: merge `main` into the branch instead. History stays readable, and nobody has to approve
     a force-push.
@@ -647,6 +652,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     workaround and list it in STATUS.
   - Do: print with `std::println(std::cerr, …)` inside the failing function. lldb on macOS showed
     only the `__pthread_kill` frame for a contract abort.
+    In `src/pipeline/groups.cpp` (#1934) `std::cerr` made GCC 16.2 crash in libycxx's
+    `ostream.hpp`, and `import std` exports no `stderr`. There, write through
+    `std::fopen("/dev/stderr", "a")` and `std::fputs`.
   - Do: print from inside the predicate itself, with a comma expression such as
     `contract_assert((std::println("{}", (void*)this), pred))`. That showed GCC takes `this` to be
     the closure, and the repro was then three lines. The two guessed repros had failed because
@@ -769,6 +777,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   trivial operations with a written `noexcept(false)` still followed older structural shortcuts.
   An independent review found four P0s there, all where the two disagreed.
   - Learned on #157.
+- **unkernel's build overrides some of its own environment knobs, and says nothing.** The
+  playground image's first build with our warm set (`KW_DISTRO_DIR`) came out with Debian's apt
+  warm set and no error: `guest/build.sh distro NAME` sets `KW_DISTRO_DIR` to unkernel's directory
+  for the distro, and the Debian `build.sh` assigns `KW_WARM_SCRIPT`, `KW_WARM_FILES` and
+  `KW_WARM_EXCLUDE` outright, so `KW_DISTRO_TRACE=1` records apt's commands. The trace of the
+  image's tree then booted unkernel's base shell, ran nothing and exited 0, because the image had
+  no `kwroot` label.
+  - Do: before relying on an unkernel knob, read where its scripts set it, not only where they
+    read it. Check the result: build-image fails unless the log reports a warm set, and
+    record-warm unless `warm-steps` printed its last line. The build runs the distro's `build.sh`
+    directly, and record-warm traces with unkernel's tools outside it.
+  - Learned on #1990.
 
 ## Data the front end needs
 
@@ -917,6 +937,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     nearest existing target: on #1991 only two of 21 failures were the new back end's own.
   - Do: measure the new target from any host first: `tools/test --target TRIPLE --sysroot DIR
     --emulator 'qemu-aarch64 -L DIR'` ran the whole core stage in a minute on four cores.
+- **Run the real program that a constant-evaluation issue blocks, not only its reduction.** The
+  playground calculator's compile-time run (#1990) stopped at #1870 first. Once that was fixed,
+  it stopped again at a trivial copy of a result whose `int values[N]` member was never
+  initialized. GCC accepts that copy, but Clang and the draft reject it. The second wall was a
+  one-line change to the sample (`= {}`), not to the compiler. Reductions alone would not have
+  shown it.
+  - Do: after the fix, append the blocked `static_assert` to a scratch copy of the whole program.
+    Check that copy with ycxx, GCC and Clang before you write the fix's summary.
+  - Learned on #1870.
 
 - **When a test is many times slower on one OS, profile one process launch before tuning
   the schedule.** Hosted macOS ran `daemon.compatibility` in 1,500 s, against 126 s on Linux.
@@ -1433,4 +1462,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: reproduce the user's exact sequence (`tap`, close, new) in Playwright with the device
     emulated. Compare the text written to the terminal with the terminal's buffer before suspecting
     input or fonts.
+  - Learned on #1990.
+- **A progress bar with a CSS transition never moves when it updates faster than the transition.**
+  The playground's boot bar animated its width over 0.25 s, and the download count updated it
+  several times a second: each update restarted the transition from where it stood, so the bar sat
+  near zero through the whole download and only moved once the updates slowed (#1990). The text
+  beside it was right, which hid it; the bar's computed width, logged next to the value it was given,
+  showed it at once.
+  - Do: give a frequently updated bar no transition, and check a bar by its rendered width in
+    Playwright, not by the value the code sets.
   - Learned on #1990.

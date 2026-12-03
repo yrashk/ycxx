@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# The playground image's warm set (#1990): record warm-files again from a build-image run.
+#
+#   tools/site/playground/image/record-warm
+#
+# The warm set is what the playground's first steps read past the boot (warm-steps: vim and
+# emacs on a C++ file, ycxx and g++ building hello.cpp, tmux, mc, the policy check). build-image
+# puts it right after unkernel's boot set at the front of the image, and the image's header tells
+# the page to fetch it in the background, in big sequential pieces, once the guest first reads in
+# it. Unkernel's Debian build traces only apt's commands for its warm set (its build.sh sets
+# KW_WARM_SCRIPT), so this records ours with the same tools and rules (guest/lib/image.sh at the
+# pinned commit): the image's tree uncompressed and without inline data, booted the way the page
+# boots it under vm-run.ts --trace, running the boot's script and then warm-steps as the user;
+# erofs-trace.py maps the reads to files, and warm_select keeps those not in unkernel's Debian
+# boot set (which build-image uses) nor matching a glob of the exclusions below, files of at most
+# 1 MiB first, each part in path order.
+#
+# Run it after build-image, with the same PLAYGROUND_WORK and UNKERNEL_DIR (and ZIG): it reads the
+# image's tree (the work directory's distro/debian.tar), the kernel bundle and the unkernel
+# checkout from there, and rewrites warm-files beside this script. Commit the result; CI's build
+# uses the list and does not trace. Needs what build-image needs.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../../.." && pwd)
+[ $# = 0 ] || { sed -n '2,/^set -e/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2; }
+work=$(realpath -m "${PLAYGROUND_WORK:-$root/build/playground/work}")
+unk=${UNKERNEL_DIR:-$work/unkernel}
+commit=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["unkernel"]["commit"])' \
+	"$here/../playground.toml")
+[ "$(git -C "$unk" rev-parse HEAD 2>/dev/null)" = "$commit" ] ||
+	{ echo "record-warm: $unk is not unkernel at $commit: run build-image first" >&2; exit 1; }
+tar="$work/distro/debian.tar"
+[ -f "$tar" ] && [ -f "$work/kwbase/unkernel.wasm" ] ||
+	{ echo "record-warm: no $tar or kernel bundle in $work: run build-image first" >&2; exit 1; }
+rec="$work/record-warm"
+rm -rf "$rec"
+mkdir -p "$rec"
+grep -v -e '^#' -e '^$' "$unk/guest/distro/debian/boot-files" > "$rec/boot"
+steps=$(base64 -w0 < "$here/warm-steps")
+# Not in the warm set: what only the recording runs (runuser and its PAM files, and the terminal
+# warm-steps gives the editors), and GCC's libgcc.a, 7 MiB of which g++'s link of hello.cpp reads
+# 0.1 (its index and a few members). ycxx's own copy is read whole, and stays.
+exclude='usr/sbin/runuser etc/pam.d/runuser* usr/bin/base64 usr/bin/script usr/bin/stty usr/bin/timeout
+	usr/local/lib/gcc/*/libgcc.a'
+
+# unkernel's image.sh for its trace's settings (KW_TRACE_BOOT, KW_BOOT_SCRIPT) and warm_select.
+KW_BASE_OUT="$work/kwbase" KW_BUILD="$work/kwbuild" KW_DISTRO_OUT="$rec" KW_WARM_EXCLUDE="$exclude" \
+	KW_WARM_SCRIPT="echo $steps | base64 -d > /tmp/warm-steps && runuser -l user -c 'sh /tmp/warm-steps'" \
+	bash -c '
+set -euo pipefail
+unk=$1 tar=$2 rec=$3
+. "$unk/guest/lib/env.sh"
+. "$guest/lib/image.sh"
+bin=$("$guest/tools/erofs-utils.sh")
+img="$rec/trace.erofs"
+"$bin/mkfs.erofs" --quiet --tar=f -L kwroot -Enoinline_data "$img" "$tar"
+node "$guest/tools/vm-run.ts" "$base_bundle" "$img" "${KW_TRACE_BOOT[@]}" --mem 1024 --timeout 1200 \
+	--trace "$rec/trace" "$KW_BOOT_SCRIPT; $KW_WARM_SCRIPT" | tee "$rec/log"
+grep -q "warm-steps: done" "$rec/log" || { echo "record-warm: warm-steps did not finish in the image" >&2; exit 1; }
+python3 -I "$guest/tools/erofs-trace.py" "$img" "$rec/trace" > "$rec/files"
+warm_select "$rec/files" "$rec/boot" "$tar" > "$rec/warm"
+rm -f "$img"
+' _ "$unk" "$tar" "$rec"
+
+{
+	cat <<-'EOF'
+	# The playground image's warm set (#1990): what warm-steps reads in the booted image past
+	# unkernel's Debian boot set, files of at most 1 MiB first, each part in path order. build-image
+	# lays these files out right after the boot set, and the page fetches them in the background
+	# once a terminal first reads one. Recorded by tools/site/playground/image/record-warm; do not
+	# edit by hand.
+	EOF
+	cat "$rec/warm"
+} > "$here/warm-files"
+python3 -I - "$rec/warm" "$tar" <<'EOF'
+import sys, tarfile
+size = {m.name.removeprefix("./"): m.size for m in tarfile.open(sys.argv[2]) if m.isreg()}
+paths = [l.strip() for l in open(sys.argv[1]) if l.strip()]
+print(f"record-warm: {len(paths)} files, {sum(size.get(p, 0) for p in paths) / 1048576:.1f} MiB uncompressed")
+EOF
+echo "record-warm: wrote $here/warm-files"

@@ -96,6 +96,7 @@ const wm = new WindowManager(root.querySelector('.pg-root'), {
       timing(bootMarks);
       bar(1);
       overlay?.classList.add('pg-gone');
+      warm?.start();
     }
     return pty;
   },
@@ -118,7 +119,21 @@ async function boot() {
   const marks = bootMarks = { start: t0 };
   const kernelBytes = Number(root.dataset.kernelBytes) || 0;
   const mb = (n) => (n / 1048576).toFixed(1);
-  say('Downloading the kernel…', 'boot');
+  // The download is the kernel and the image's boot set at once, shown as one total. A stage the
+  // machine reaches before both are in waits behind the count.
+  const got = { kernel: 0, kernelTotal: kernelBytes, kernelDone: false, image: 0, imageTotal: 0, imageDone: false };
+  let stage = null;
+  const show = () => {
+    if (got.kernelDone && got.imageDone) { if (stage) { bar(stage[1]); say(stage[0]); } return; }
+    const total = (got.kernelDone ? got.kernel : Math.max(got.kernel, got.kernelTotal)) + got.imageTotal;
+    const loaded = got.kernel + got.image;
+    if (got.kernelTotal || got.kernelDone) {
+      bar(0.7 * Math.min(1, loaded / Math.max(total, 1)));
+      say(`Downloading the kernel and the image… ${mb(loaded)} of ${mb(total)} MB`);
+    } else say(`Downloading the kernel and the image… ${mb(loaded)} MB`);
+  };
+  const reach = (text, fraction) => { stage = [text, fraction]; show(); };
+  say('Downloading the kernel and the image…', 'boot');
   const options = (distro) => ({
     distro,
     // The visitor's changes, kept in this browser's storage between visits.
@@ -126,24 +141,23 @@ async function boot() {
     memoryMiB: Number(root.dataset.memory) || 1024,
     onProgress: (p) => {
       if (p.stage === 'download' && p.what === 'kernel') {
-        const total = p.total || kernelBytes;
-        if (p.done) { marks.downloaded ??= performance.now(); bar(0.7); say('Preparing the kernel…'); }
-        else if (total) { bar(0.7 * Math.min(1, p.loaded / total)); say(`Downloading the kernel… ${mb(p.loaded)} of ${mb(total)} MB`); }
-        else say(`Downloading the kernel… ${mb(p.loaded)} MB`);
+        got.kernel = p.loaded ?? got.kernel;
+        if (p.total) got.kernelTotal = p.total;
+        if (p.done) { marks.downloaded ??= performance.now(); got.kernel = p.loaded || p.total || got.kernelTotal; got.kernelDone = true; stage ??= ['Preparing the kernel…', 0.7]; }
+        show();
       }
-      // Next the machine opens its disks: on a first visit it reads the image's first megabytes,
-      // which the SDK does not report.
-      else if (p.stage === 'compiled') { marks.compiled ??= performance.now(); bar(0.78); say('Opening the disk image…'); }
-      else if (p.stage === 'memory') { bar(0.8); say(`Reserving ${p.mib} MiB of memory for the machine…`); }
-      else if (p.stage === 'instantiate') { bar(0.82); say('Loading the kernel into the machine…'); }
-      else if (p.stage === 'start') { marks.booting ??= performance.now(); bar(0.85); say('Booting Linux…'); }
+      else if (p.stage === 'compiled') { marks.compiled ??= performance.now(); reach('Opening the disks…', 0.78); }
+      else if (p.stage === 'memory') reach(`Reserving ${p.mib} MiB of memory for the machine…`, 0.8);
+      else if (p.stage === 'instantiate') reach('Loading the kernel into the machine…', 0.82);
+      else if (p.stage === 'start') { marks.booting ??= performance.now(); reach('Booting Linux…', 0.85); }
     },
     onOutput: bootConsole,
   });
   const distro = new URL(root.dataset.distro, location.href);
-  let instance;
+  const bootSet = (loaded, total, done) => { got.image = loaded; got.imageTotal = total; got.imageDone = done; show(); };
+  let disk;
   try {
-    instance = await sdk.createKernel(options(distro.href));
+    disk = await openImage(sdk, distro.href, bootSet);
   } catch (err) {
     // unkernel reads the image by byte ranges. A browser that holds the whole image in its cache
     // can answer a range request with the whole file (200, not 206), and unkernel then refuses
@@ -151,8 +165,9 @@ async function boot() {
     if (!/range/i.test(String(err && err.message))) throw err;
     say('Starting again…');
     distro.searchParams.set('fresh', String(Date.now()));
-    instance = await sdk.createKernel(options(distro.href));
+    disk = await openImage(sdk, distro.href, bootSet);
   }
+  const instance = await sdk.createKernel(options(disk));
   marks.ready = performance.now();
   root.dataset.bootMs = String(Math.round(marks.ready - t0));
   timing(marks);
@@ -161,6 +176,122 @@ async function boot() {
   setTimeout(() => overlay?.classList.add('pg-gone'), 20000);
   instance.exited?.then?.((e) => say(`The machine stopped (${e && e.reason || 'exit'}). Reload the page to start it again.`, 'error'));
   return instance;
+}
+
+// The image, opened here rather than by createKernel so that the page fetches its two tiers
+// itself. Its distro header (guest/lib/image.sh in unkernel) names the boot set, [0, prefetch),
+// which a boot reads, and the warm set, [prefetch, background), which the guide's steps read
+// (tools/site/playground/image/warm-files). Left to unkernel, the warm set downloads once the
+// guest first reads in it, with no way to see or stop it. Here the boot set downloads at once,
+// beside the kernel, and the warm set once a terminal has its shell, in pieces the visitor can
+// pause or cancel. What a program reads before then is fetched as it reads it, either way.
+// `progress(loaded, total, done)` follows the boot set: the disk fills it in 256 KiB chunks as the
+// bytes arrive, and a one-byte read of each chunk settles when that chunk is in.
+let warm = null;
+async function openImage(sdk, url, progress) {
+  const disk = await sdk.openDistroDisk(url, { prefetch: false });
+  const head = new Uint8Array(Math.min(136, disk.size));
+  await disk.read(0, [head]);
+  const h = distroHeader(head, disk.size);
+  if (h?.prefetch) {
+    const CHUNK = 256 << 10, total = h.prefetch;
+    let loaded = 0, left = 0;
+    progress(0, total, false);
+    Promise.resolve(disk.read(0, [new Uint8Array(total)])).catch(() => {});
+    for (let at = 0; at < total; at += CHUNK) {
+      left++;
+      const size = Math.min(CHUNK, total - at);
+      Promise.resolve(disk.read(at, [new Uint8Array(1)])).catch(() => {}).then(() => {
+        loaded += size;
+        progress(loaded, total, --left === 0);
+      });
+    }
+  } else progress(0, 0, true);
+  warm = h?.background ? warmSet(disk, h.prefetch, h.background) : null;
+  return disk;
+}
+
+// The distro header: "KWDISTRO", u32 version 1, u32 length, u64 size, u64 prefetch, the
+// distro's name and image id, and from length 136 a u64 background at 128 (little-endian).
+function distroHeader(b, size) {
+  if (b.length < 128 || new TextDecoder().decode(b.subarray(0, 8)) !== 'KWDISTRO') return null;
+  const v = new DataView(b.buffer, b.byteOffset, b.length);
+  const length = v.getUint32(12, true);
+  if (v.getUint32(8, true) !== 1 || length < 128 || Number(v.getBigUint64(16, true)) !== size) return null;
+  const prefetch = Math.min(Number(v.getBigUint64(24, true)), size);
+  const background = length >= 136 && b.length >= 136 ? Math.min(Number(v.getBigUint64(128, true)), size) : 0;
+  return { prefetch, background: background > prefetch ? background : 0 };
+}
+
+// The warm set's download, under the machine: a bar, Pause and Resume, and Cancel. It reads the
+// image through the disk in pieces, so a pause or a cancel takes effect at the next piece; what
+// it has fetched stays. With the browser's data saver on, it waits for Resume.
+function warmSet(disk, from, to) {
+  const PIECE = 4 << 20;
+  const box = document.getElementById('pg-warm');
+  const msg = box?.querySelector('.pg-warm-msg');
+  const progress = box?.querySelector('.pg-warm-bar');
+  const pauseBtn = box?.querySelector('[data-act="pause"]');
+  const cancelBtn = box?.querySelector('[data-act="cancel"]');
+  const mb = (n) => (n / 1048576).toFixed(0);
+  let at = from, state = 'idle', running = false, error = '';
+  const render = () => {
+    if (!box) return;
+    if (state === 'cancelled') { box.hidden = true; return; }
+    const total = to - from, done = at - from;
+    box.dataset.state = state;
+    progress.value = total ? done / total : 1;
+    pauseBtn.hidden = cancelBtn.hidden = state === 'done' || state === 'failed';
+    pauseBtn.textContent = state === 'paused' ? (done ? 'Resume' : 'Start') : 'Pause';
+    msg.textContent =
+      state === 'done' ? `Editors and compilers ready (${mb(total)} MB)`
+      : state === 'failed' ? `Preloading stopped (${error}); programs load as they start`
+      : state === 'paused' && !done ? `Preload the editors and compilers (${mb(total)} MB)`
+      : `${state === 'paused' ? 'Paused' : 'Preloading the editors and compilers'}: ${mb(done)} of ${mb(total)} MB`;
+    box.title = 'vim, emacs, ycxx, g++, tmux and mc start at once once this is done';
+    box.hidden = false;
+  };
+  const run = async () => {
+    if (running) return;
+    running = true;
+    const buf = new Uint8Array(PIECE);
+    try {
+      while (state === 'running' && at < to) {
+        const n = Math.min(PIECE, to - at);
+        await disk.read(at, [n === PIECE ? buf : buf.subarray(0, n)]);
+        at += n;
+        render();
+      }
+      if (at >= to) {
+        state = 'done';
+        render();
+        setTimeout(() => { if (box) box.hidden = true; }, 6000);
+      }
+    } catch (err) {
+      state = 'failed';
+      error = String(err && err.message || err).slice(0, 80);
+      render();
+    } finally {
+      running = false;
+    }
+  };
+  pauseBtn?.addEventListener('click', () => {
+    state = state === 'paused' ? 'running' : 'paused';
+    render();
+    if (state === 'running') run();
+  });
+  cancelBtn?.addEventListener('click', () => {
+    state = 'cancelled';
+    render();
+  });
+  return {
+    start() {
+      if (state !== 'idle') return;
+      state = navigator.connection?.saveData ? 'paused' : 'running';
+      render();
+      run();
+    },
+  };
 }
 
 // The start-up's stages under the machine, e.g. "Started in 2.1s: kernel download 1.4s,

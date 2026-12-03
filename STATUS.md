@@ -321,7 +321,13 @@ What is true of the code today. Work in progress and its owners are tracked in
   changes; on main, CI stages the linux-arm64 ycxx as a relocatable prefix (`stage-ycxx`), checks
   the samples with it (`check-samples --ycxx-syntax-only`) and with GCC, adds both to the base and
   turns the result into `ycxx.erofs` with unkernel's own Debian build at the pinned commit
-  (`build-image`), boots it once to check it, and uploads the `playground-image` artifact.
+  (`build-image`), boots it once to check it, and uploads the `playground-image` artifact. The
+  image's warm set (`warm-files`, recorded by `record-warm` from `warm-steps` under unkernel's
+  trace) follows unkernel's Debian boot set at its front: what the editors, ycxx, g++, tmux and mc
+  read in the playground's first steps. The page opens the image itself (`openDistroDisk`, with
+  unkernel's own tiers off): it fetches the boot set beside the kernel, and the warm set once the
+  first terminal has its shell, in 4 MiB pieces under a bar below the machine with Pause and
+  Cancel. With the browser's data saver on, it waits for Start.
 - `.github/workflows/pages.yml` deploys on pushes to main that change the inputs, after each `ci`
   run on main, daily and by hand, and builds without deploying on pull requests.
 - The design (`site/assets/site.css`, Martian Mono and Instrument Sans in `site/fonts/`) is shared
@@ -1292,9 +1298,11 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   XMM0 and XMM1, in eightbyte order. Bit-fields and alignment specifiers above eight
   ([#1933](https://github.com/yrashk/ycxx/issues/1933)) and `long double` members
   ([#1910](https://github.com/yrashk/ycxx/issues/1910)) leave a record of up to 16 bytes unsupported.
-  A class with class-type members that is not trivial for calls is accepted only when its copy
-  constructor is deleted as written with no move constructor declared; other such classes wait
-  on their trivial-copyability facts ([#1934](https://github.com/yrashk/ycxx/issues/1934)).
+  A class with class-type members, bases or arrays of classes that is not trivial for calls
+  passes by address and returns through the hidden pointer once one of its destructor or copy or
+  move constructors is proved nontrivial, or both constructors deleted, from its members' facts
+  ([#1934](https://github.com/yrashk/ycxx/issues/1934)); `unit.linux_compile` runs
+  `linux_class_member_calls` in both directions against GCC.
   A trivially copyable record of more than two eightbytes (MEMORY), with alignment up to 16,
   passes by value in stack words and returns through the hidden pointer
   ([#641](https://github.com/yrashk/ycxx/issues/641)). `unit.linux_compile` runs
@@ -1873,10 +1881,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   fields. A braced initializer initializes those fields directly, including zero initialization
   of omitted scalar fields when no default member initializer applies. Each field becomes
   readable at its own initialization step. Element aliases retain the array's bounds and storage
-  lifetime, including through a range-for's reference. Direct initialization from a conditional
-  prvalue with a value-initialized arm, such as `b ? Entry() : Entry{9}`, remains open, as do
-  whole-element copies, member calls on elements, and separate element lifetime operations
-  ([dcl.init.aggr], [basic.life], [expr.const]).
+  lifetime, including through a range-for's reference. An element can be initialized from a
+  conditional prvalue with a value-initialized arm, such as `b ? Entry() : Entry{9}`. A member
+  function can be called on an element during the array's initialization (#2066). Separate
+  element lifetime operations remain open ([dcl.init.aggr], [basic.life], [expr.const]).
   [#1642](https://github.com/yrashk/ycxx/issues/1642) · [#1140](https://github.com/yrashk/ycxx/issues/1140)
 - Constant evaluation can initialize and access fixed one-dimensional arrays of supported
   integral, enumeration, pointer and floating-point types in a named automatic aggregate.
@@ -1890,7 +1898,28 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   (`ycxx/hosted/locale_base.hpp`). Before this only GCC mode admitted such fields, as a side
   effect of its byte-read extension, and spec mode admitted only `char` arrays. `memchr` and
   `memcmp` over such a record stay GCC-only (`constexpr-memory-flat-record-representations`).
-  A mem-initializer that reads an earlier member is still rejected (#1870).
+- Constant evaluation lays out records with nonvirtual base classes, class and array members
+  of any supported kind, and reference members. The bases' cells precede the members', and a
+  reference member's cell holds its referent's address. Such objects can be automatic,
+  temporaries, members, array elements, returned and stored constants, and namespace-scope
+  constexpr variables, read through derived-to-base conversions. A store or trivial copy that
+  initializes a member, base or element begins that subobject's leaves' lifetimes, before the
+  enclosing object's ([basic.life]/1, [class.base.init]). A later mem-initializer, a default
+  member initializer and the constructor body can read a member initialized before it (#1870),
+  and an element initializer of a local record array can read an earlier element (#2066). Arrays
+  of flat records (#1642) still order each field's initialization. A trivial copy or assignment copies
+  the cells of any record or array subobject: mem-initializers, by-value arguments, and
+  assignments into elements and members. Copying a constant's record with a mutable member
+  stays rejected in every mode (`trivial-copy-mutable-member`; GCC accepts it, #2067), as does
+  copying a member with an erroneous value (`trivial-copy-erroneous-member`) and reading a later
+  element (`later-element-read`). An aggregate constant now binds
+  a reference member to its referent's address, which native code also relocates
+  ([class.base.init], [dcl.init.aggr], [class.copy.ctor], [class.copy.assign], [expr.call],
+  [expr.const]; `tests/own/consteval/record-subobjects/`). Dynamic (polymorphic) records
+  beyond the primary-base profile, virtual bases, bit-fields and unions' other variants are not
+  laid out. [#1140](https://github.com/yrashk/ycxx/issues/1140) ·
+  [#2033](https://github.com/yrashk/ycxx/issues/2033) · [#1685](https://github.com/yrashk/ycxx/issues/1685) ·
+  [#1870](https://github.com/yrashk/ycxx/issues/1870) · [#2066](https://github.com/yrashk/ycxx/issues/2066)
 - Constant evaluation of a flat scalar aggregate supplies its initialized field values to
   the selected default member initializer. L1 uses them for direct field reads of the
   initializer's object, including through a conditional glvalue. Reading a later field on
@@ -1987,8 +2016,8 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   bounds and element types (`T w[N] = {}`), partial lists and nested arrays, and generalizes
   #1192's braced `char` arrays, whose mode independence the next item now checks
   ([class.mem.general], [dcl.init.aggr], [temp.inst]/3). A nonconstant array default remains
-  #118, and constant evaluation of the object remains #1140
-  (`tests/own/templates/array-default-member/`).
+  #118. Constant evaluation reads the object (#1140,
+  `tests/own/templates/array-default-member/`).
   [#1418](https://github.com/yrashk/ycxx/issues/1418)
 - The interpreter reports when an `if consteval` took its consteval edge
   (`Outcome::observed_constant_context`, from the `observes_context` flag on its `consteval_br`).
@@ -2333,8 +2362,12 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   and using-directives, namespace aliases, `using enum`s, static locals, and constants for their
   values. Non-type block using-declarations coexist with same-name local class tags in the block,
   local classes, and generic lambdas while elaborated references resolve to the tag
-  ([#1696](https://github.com/yrashk/ycxx/issues/1696)). An automatic variable is usable
-  only unevaluated ([basic.def.odr]). Lookup reaches the block after the local class and before
+  ([#1696](https://github.com/yrashk/ycxx/issues/1696)). Unevaluated uses of enclosing automatic
+  variables preserve the declaration's type. Non-odr-uses may read enclosing scalar constants and
+  scalar members of supported record constants. Constant references can retain the identity of
+  supported complete objects with static storage duration. An odr-use of an enclosing automatic
+  object still requires a diagnostic ([basic.def.odr], [class.local], #1447). Lookup reaches the
+  block after the local class and before
   the function's class ([basic.lookup.unqual]), including a class still being defined around a
   lambda in a static member's initializer. Access is the function's ([class.local]/1).
 - In a template's definition a local class is dependent; each specialization of the function,
@@ -2345,18 +2378,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Symbols are Itanium `<local-name>`s with discriminators (`_ZZ1hvENK1A3getE_0v`), checked
   against Clang 23 objects.
 - `#include <iostream>` hello: 2,698 errors before, 2,660 after. libycxx's `resize_and_overwrite`
-  guards and `tuple_cat` plan compile; its ctype and errno tables wait on constant evaluation of
-  class and array subobjects (#1140).
+  guards and `tuple_cat` plan compile; the shapes of its ctype and errno tables evaluate
+  (#1140, `tests/own/local-classes/consteval-table.run.cpp`).
 - Tests: `tests/own/local-classes` (39 spec-only, Clang 23 and GCC 16 agree; 3 for libycxx's
   shapes and 1 from the review), `tests/own/abi/local-class-names.run.cpp` (a Clang peer), `unit.items` (the
   splitter), and the δ tests `s1-locals-scopes` and `s1-elaborated`.
 - Not yet: block-scope enumerations ([#1442](https://github.com/yrashk/ycxx/issues/1442)), a
   member class of a local class defined later in the block
   ([#1443](https://github.com/yrashk/ycxx/issues/1443)), local classes with virtual functions
-  ([#1155](https://github.com/yrashk/ycxx/issues/1155)), constant evaluation of local
-  aggregates with class or array members ([#1140](https://github.com/yrashk/ycxx/issues/1140)),
-  which uses of an enclosing constant are odr-uses, shared with lambdas
-  ([#1447](https://github.com/yrashk/ycxx/issues/1447)), and the discriminators where Clang and
+  ([#1155](https://github.com/yrashk/ycxx/issues/1155)), and the discriminators where Clang and
   GCC disagree ([#1448](https://github.com/yrashk/ycxx/issues/1448)).
   [[class.local]](https://eel.is/c++draft/class.local) · [#117](https://github.com/yrashk/ycxx/issues/117)
 
@@ -3574,12 +3604,19 @@ session's.*
   including for forward declarations. A class template specialization's primary supplies
   its kind without instantiation ([temp.class.general], [meta.unary.cat], #209).
 - The translation unit's class record retains copy and move eligibility, triviality, and the
-  destructor fact for complete nonvirtual classes without bases and with scalar fields, arrays
-  of scalars, or reference fields. That includes class template specializations and local
-  classes of function templates, from their instantiated members (#1875); a dependent class
-  waits for its arguments. The calculation includes named scalar-only
-  unions with a proved destructor. Class subobjects, overloaded special-member kinds, and unions
-  needing default-constructor selection give an unknown result ([class.prop], [special], #218).
+  destructor fact for complete classes from their written special members and, for the implicit
+  and defaulted ones, from what each selects for its subobjects: scalar and reference fields,
+  member classes and arrays of them, base classes, and union variant members with trivial
+  operations ([class.copy.ctor]/10-11, [class.copy.assign]/7-9, [class.dtor]/7-8, #1934). A
+  subobject's deleted or inaccessible operation deletes the class's; virtual functions and
+  virtual bases make its copies and moves nontrivial. That includes class template
+  specializations and local classes of function templates, from their instantiated members
+  (#1875); a dependent class waits for its arguments. A selection the facts do not settle stays
+  unknown: a member class's constructor or assignment template that could compete with a move
+  falling back to the copy, a copy taking a non-const reference, a volatile member,
+  constrained or overloaded special members of one kind, a union variant member whose
+  operations are not all trivial (#203), and unions needing default-constructor selection
+  ([class.prop], [special], #218).
 - A direct `__is_trivially_copyable(T)` produces a `bool` constant for supported concrete
   operands. It peels all array extents, including an unknown outer bound. It accepts existing
   scalar types as trivially copyable and evaluates reference, function and cv `void` types to
@@ -5802,9 +5839,13 @@ checked against Clang 23 and GCC 16 probes).
 - **Analysis** (`Sema::open_lambda`, `close_lambda`, the `LambdaFrame` stack): the body is
   parsed inside the enclosing part with its own locals; a name that resolves to an enclosing
   function's local or an init-capture is captured by every lambda between, by copy or by
-  reference, explicitly or by the capture-default, outermost first; a constant usable in
-  constant expressions is its value, not a capture; in a template's definition, one whose
-  initializer is value-dependent stays dependent until each instantiation folds it (#1826). `this` and `*this`, init-captures, `mutable`,
+  reference, explicitly or by the capture-default, outermost first. A captureless lambda may
+  read an enclosing scalar constant or a scalar member of a supported record constant in a
+  non-odr-use; in a template's definition, one whose initializer is value-dependent stays
+  dependent until each instantiation folds it (#1826). The analysis preserves the declaration and
+  initializer context during template replay. Taking the address of an enclosing automatic object
+  still requires capture. [#1447](https://github.com/yrashk/ycxx/issues/1447)
+  `this` and `*this`, init-captures, `mutable`,
   trailing return types and deduced return types (step 1). Captures are `Member`s of `This` in
   the body, and the lambda-expression is a `Lambda` node of `MemberInit`s. `BodySema::closures`
   keeps each `ClosureDef`.
@@ -5820,7 +5861,8 @@ checked against Clang 23 and GCC 16 probes).
 - Not yet: further lambda declaration contexts ([#338](https://github.com/yrashk/ycxx/issues/338));
   the conversion function's own symbol, conversions in
   contextual and operator contexts, invokers for class or variadic parameters (#339); arrays of
-  non-trivially-copyable classes captured by copy (#353); weak definitions of closure members in
+  non-trivially-copyable classes captured by copy (#353); constant evaluation of explicit copy
+  captures of a record (#1694); weak definitions of closure members in
   inline functions (#124). A constant named by a lambda with a capture-default is captured, where
   Clang captures it only when it is odr-used (a layout difference for such closures, #355).
 
@@ -6724,8 +6766,7 @@ the body. A non-generic lambda body uses its own evaluation context.
   over mixed categories fails ([#339](https://github.com/yrashk/ycxx/issues/339)); defaulted
   secondary operators, defaulted comparisons in class templates, out-of-class defaulting and
   joint ranking of rewritten candidates ([#295](https://github.com/yrashk/ycxx/issues/295)).
-  Constant evaluation of the classes compared fails when they have a class or array subobject:
-  [#1140](https://github.com/yrashk/ycxx/issues/1140).
+  Classes with bases, class members and array members compare in constant evaluation (#1140).
 - Tests: `tests/own/three-way-comparison/`. Most use `inputs/compare.hpp`, a stand-in for
   `<compare>`, because libycxx's `<compare>` stops at `<type_traits>` gaps (#776).
 
