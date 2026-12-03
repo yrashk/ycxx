@@ -1058,6 +1058,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   interpreter took half an hour.
   - Do: `ir::Flags` is now 32 bits with a `static_assert` that every `Flag` fits. When a flag
     seems to vanish between IR generation and evaluation, print `node.flags` at both ends first.
+- **A back-end "unsupported type" can be a completeness rule the front end skips.** #2165
+  reported an x86-64 ABI error for `void f(std::initializer_list<double>) {}`. The calling
+  convention was fine. ycxx never required a definition's parameter types complete
+  ([dcl.fct.def.general]/2), so the specialization stayed uninstantiated and reached the back
+  end without a layout. The same gap accepted `struct X; void f(X) {}`.
+  - Do: when the back end rejects a type only while nothing else uses it, check first which
+    rule in the front end should have completed it, and test the incomplete non-template form
+    against GCC and Clang too.
+  - Learned on #2165.
 
 ## Evidence and tests
 

@@ -3106,6 +3106,17 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       if (prm.flags & sema::param_flag::pack_element) s_.declare_pack_element(prm.name, prm.type);
       else param_locals.push_back(s_.declare_local(prm.name, prm.type, sema::local_flag::parameter, 0, false));
     }
+    // [dcl.fct.def.general]/2: a definition's class parameter and return types are complete in
+    // its body, which instantiates a specialization among them ([temp.inst]/2), so that the
+    // calling convention can classify them whether or not anything else does (#2165).
+    if (!keeps) {
+      const auto require_complete_class = [&](QualType t) {
+        t = s_.types().canonical(t);
+        if (s_.types().is_class(t) && !s_.types().is_dependent(t)) s_.require_complete(t, ps_.pos());
+      };
+      require_complete_class(signature.inner);
+      for (const QualType t : signature.params) require_complete_class(t);
+    }
     bool ctor = f->flags & sema::decl_flag::constructor;
     ConstructorInitializers inits;
     if (ctor && ps_.is(lex::Tk::colon)) inits = mem_initializers();
