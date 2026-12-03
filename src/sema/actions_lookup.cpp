@@ -3242,6 +3242,7 @@ auto Sema::templates() -> Templates {
   };
   t.variable_global = [this](EntityId spec) { return q_->global(spec); };
   t.variable_specialization_type = [this](EntityId spec) { return q_->specialization_type(spec); };
+  t.satisfied_constraint = [this](ConstId c) { return q_->satisfied(c); };
   t.trailing_return = [this](const ast::DeclSema& tmpl, std::span<const TemplateArg> args, QualType type) {
     return q_->replay_trailing_return(*this, tmpl, args, type);
   };

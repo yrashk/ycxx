@@ -4202,6 +4202,11 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   (`Sema::trait_at_satisfaction`), which judges the classes it needs complete at the point of the
   check (`AtItem::satisfying_atom`). A `bool` type-trait built-in can be a requires-clause's
   operand without parentheses (`tests/own/concepts/requires-clause-trait-primary.run.cpp`).
+  A candidate's constraints are substituted for satisfaction in order
+  (`Templates::substitute_for_satisfaction`): an unsatisfied operand of a conjunction (a
+  satisfied one of a disjunction) decides it, and the later operands' mappings, whose
+  substitution can instantiate an ill-formed variable such as `tuple_size_v<T>`, are not
+  substituted ([temp.constr.op]/2,3, #2156).
 - **Overload resolution** drops candidates whose constraints are not satisfied
   ([over.match.viable]/3) and, between templates that are otherwise equally specialized, prefers
   the one whose constraints subsume the other's ([temp.constr.order], [temp.func.order]/6).

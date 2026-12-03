@@ -1425,7 +1425,7 @@ auto Sema::joint_operator_choice(NameId name, std::span<const Ex> operands, std:
     if (!targs) return std::nullopt;
     if (td.constraints != ConstId::none) {
       std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
-      auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
+      auto nf = t.substitute_for_satisfaction(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
       auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
       if (sat && !*sat) return std::nullopt;
     }
@@ -1587,8 +1587,8 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
       if (!args) return std::nullopt;
       if (pattern.constraints != ConstId::none) {
         auto params = ins().seqs.elements(pattern.template_params);
-        auto constraint = t.substitute_constraint(pattern.constraints,
-                                                   Bindings::of(params.empty() ? 0 : params[0].depth, *args));
+        auto constraint = t.substitute_for_satisfaction(pattern.constraints,
+                                                         Bindings::of(params.empty() ? 0 : params[0].depth, *args));
         auto satisfied = constraint ? q_->satisfied(*constraint) : std::optional<bool>(false);
         if (satisfied && !*satisfied) return std::nullopt;
       }
