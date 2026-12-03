@@ -47,6 +47,32 @@ What is true of the code today. Work in progress and its owners are tracked in
   `pp::Config::resource_dir` / `target_include_dir` and manual `angle_dirs` overrides working
   (#1510). See [the embedding instructions](docs/BUILDING.md#linking-ycxx-into-a-c-application).
 
+## AArch64 Linux: the own suite (#1991, slice 4, 2026-12-03)
+
+- `tests/features/ycxx.txt` gives `run` to linux-arm64, so the language suites run for
+  `aarch64-unknown-linux-gnu`: natively on an arm64 Linux host (CI's `linux-arm64` job, in the
+  same tier as `linux-x86_64`), or from another host with `tools/test --target
+  aarch64-unknown-linux-gnu --sysroot DIR --emulator 'qemu-aarch64 -L DIR'`
+  ([docs/TESTING.md](docs/TESTING.md#another-target)). A cross run gives ycxx and Clang the
+  target's flags, reads the target's features and expected failures, runs programs through the
+  emulator, has no GCC oracle, and keeps its state in `build/test-state-linux-arm64`.
+- Core stage for linux-arm64, under qemu with Clang 23: PASS 3939, XFAIL 438, UNSUPPORTED 20,
+  no failure; wider and rest pass. x86-64 Linux, whose run tests are still UNSUPPORTED (#646):
+  PASS 2741, XFAIL 374, UNSUPPORTED 1282.
+- The expected failures on linux-arm64 (`@linux-arm64` rows of `ycxx.xfail`): namespace-scope
+  destruction (#400, 11 run tests) and throwing calls with an unsupported local unwind cleanup
+  (#1932, 3), which x86-64 Linux shares; `own/runtime/ios-base-init.run.cpp`, whose asm labels
+  are Mach-O names; and `dynamic_cast` to `void*`, an x86-64 Linux native operation
+  (`peer_typed_dynamic_cast`, #294). AArch64 Linux lacks x86-64 Linux's other native operations
+  too: typed `dynamic_cast`, the derived virtual destructor and hosted trivial-class throw
+  profiles, and `asm("int3")`.
+- `REQUIRES:` takes a host name for a test of one machine's facts: the x87 and x86-64 glibc
+  header tests require `linux-x86_64`.
+- The namespace-scope `.hidden` directive (#974) works on AArch64 Linux as on x86-64 Linux:
+  the target has `namespace_hidden_asm`, and `unit.aarch64_linux` checks the visibilities.
+- `daemon.project_targets` builds, alternates and watches AArch64 Linux beside x86-64 Linux and
+  arm64 macOS, from any of the three hosts.
+
 ## AArch64 Linux: shared objects and dynamic links (#1991, #2022, 2026-12-03)
 
 - Addressing (#2022, decided: as on x86-64): `TuSymbolAddresses` sends the address of every symbol
@@ -133,7 +159,8 @@ What is true of the code today. Work in progress and its owners are tracked in
 - Not yet: the `std::__va_list` mangling AAPCS64 gives `va_list` in C++ signatures, and mangling
   of `char` non-type template arguments, which uses Apple's signed `char` (#1998).
 - CI's `linux-arm64` job builds ycxx on `ubuntu-24.04-arm` in the `gcc:16` container and runs
-  the smoke CTests, the driver's self-test and `tests/own/targets`.
+  the smoke CTests, the driver's self-test, the AArch64 ELF and project-target CTests and the
+  language suites (above).
 
 ## AArch64 Linux: exceptions and unwind tables (#1991, 2026-12-02)
 

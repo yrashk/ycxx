@@ -137,8 +137,8 @@ Each area's detail is in its user guide in [`docs/guide/`](docs/guide/), also pu
   gap per PR in priority order.
 - AArch64 Linux, for the [ycxx.org](https://ycxx.org) playground
   ([#1991](https://github.com/yrashk/ycxx/issues/1991)): ycxx builds on arm64 Linux and links
-  hosted and freestanding executables for `aarch64-unknown-linux-gnu`; its own test suite on the
-  target comes next.
+  hosted and freestanding executables for `aarch64-unknown-linux-gnu`, and its own test suite
+  runs there.
 
 Next come exceptions ([#89](https://github.com/yrashk/ycxx/issues/89)).
 
