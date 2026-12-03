@@ -266,6 +266,36 @@ endif()
             self.assertEqual(toolchain.ycxx_features(d, 'linux-x86_64'), {'syntax'})
             self.assertRegex(toolchain.HOST, r'^\w+-\w+$')
 
+    def test_cross_target(self):
+        """tools/test --target (#1991): the target's host name picks the features and expected
+        failures, ycxx and Clang get the target's flags, GCC is no oracle, and a program needs an
+        emulator to run."""
+        self.assertEqual(toolchain.target_host('aarch64-unknown-linux-gnu'), 'linux-arm64')
+        self.assertEqual(toolchain.target_host(None), toolchain.HOST)
+        with self.assertRaises(ValueError):
+            toolchain.target_host('riscv64-linux-gnu')
+        other = next(t for t, h in toolchain.TARGETS.items() if h != toolchain.HOST)
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {'YCXX_FEATURES': ''}):
+            d = Path(d)
+            (d / 'tests' / 'features').mkdir(parents=True)
+            host = toolchain.target_host(other)
+            (d / 'tests' / 'features' / 'ycxx.txt').write_text(f'syntax\nrun {host}  # #1\n')
+            (d / 'tests' / 'features' / 'ycxx.xfail').write_text(f'own/a.accept.cpp@{host} there (#1)\n')
+            c = toolchain.discover(d, other, '/sysroot')
+            self.assertEqual(c['ycxx'].features, {'syntax', 'run'})
+            self.assertEqual(c['ycxx'].xfail, {'own/a.accept.cpp': 'there (#1)'})
+            self.assertEqual(c['ycxx'].target_flags, [f'--target={other}', '--sysroot=/sysroot'])
+            self.assertEqual(c['clang'].target_flags, [f'--target={other}', '--sysroot=/sysroot'])
+            self.assertIn('no GCC oracle', c['gcc'].lacks('syntax'))
+            self.assertIn('emulator', c['ycxx'].lacks('run'))
+            self.assertEqual(c['ycxx'].lacks('syntax') == '', c['ycxx'].available)
+            self.assertNotIn('run', toolchain.discover(d, other, None, ('emu',))['ycxx'].why_lacking)
+            self.assertEqual(c['ycxx'].syntax('a.cpp')[1:4], ['-std=c++26', f'--target={other}', '--sysroot=/sysroot'])
+        t = discover.Test('own/a.accept.cpp', Path('a.accept.cpp'), 'own', 'accept', {'REQUIRES': ['darwin']})
+        self.assertEqual(kinds.Ctx(REPO, None, {}, 'clang', Path(), 1, 'darwin-arm64').platform, 'darwin')
+        ctx = kinds.Ctx(REPO, toolchain.Compiler('ycxx', None), {}, 'clang', Path(tempfile.gettempdir()) / 'ycxx-cross', 1, 'linux-arm64')
+        self.assertEqual(kinds.execute(t, ctx)[0], 'UNSUPPORTED')
+
     def test_os_gates(self):
         """tools/check-os-gates (#659): every one-OS gate names its parity issue or design reason."""
         def check(files):
