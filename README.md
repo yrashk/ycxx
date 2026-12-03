@@ -90,7 +90,7 @@ Each area's detail is in its user guide in [`docs/guide/`](docs/guide/), also pu
   and enumerations with a 128-bit underlying type or initializer ([#1176](https://github.com/yrashk/ycxx/issues/1176)).
 - Lambdas in default member initializers and default arguments
   ([#338](https://github.com/yrashk/ycxx/issues/338)),
-  tuple-like structured bindings, structured bindings to bit-fields or inherited members,
+  structured bindings to bit-fields, inherited members or class template members,
   and inheriting constructors.
 - Broader native construction, virtual dispatch and table emission, constructing classes with
   virtual bases ([#1780](https://github.com/yrashk/ycxx/issues/1780)),

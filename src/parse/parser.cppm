@@ -8381,7 +8381,16 @@ public:
                spec.is_static ? Tk::kw_static : spec.is_extern ? Tk::kw_extern : spec.is_inline ? Tk::kw_inline
                : spec.is_typedef ? Tk::kw_typedef : spec.is_consteval ? Tk::kw_consteval : Tk::kw_constinit);
     }
-    Declarator d = declarator(spec.type, false);
+    // A structured binding declaration ([stmt.ranged]/1 for-range-declaration, [dcl.pre]/6).
+    std::optional<BindingNames> bindings;
+    Declarator d;
+    if (is(Tk::l_square) || ((is(Tk::amp) || is(Tk::ampamp)) && kind(1) == Tk::l_square)) {
+      bindings = binding_names(spec);
+      d.ok = bindings.has_value();
+      d.type = spec.type;
+    } else {
+      d = declarator(spec.type, false);
+    }
     if (!expect(Tk::colon) || !d.ok || !spec.ok) {
       skip_rest();
       s_->pop_scope();
@@ -8400,7 +8409,12 @@ public:
     // variable's type as written (dependent if a placeholder), in the guarded scope; an
     // instantiation expands the loop.
     auto finish_dependent = [&](bool ok) -> Ex {
-      s_->declare_local(d.name, types.has_placeholder(d.type) ? s_->builtin(Builtin::dependent) : d.type, 0, d.name_at);
+      if (bindings) {
+        for (auto [local, name_at] : declare_bindings(spec, *bindings))
+          s_->set_local_type(local, s_->builtin(Builtin::dependent));
+      } else {
+        s_->declare_local(d.name, types.has_placeholder(d.type) ? s_->builtin(Builtin::dependent) : d.type, 0, d.name_at);
+      }
       ++s_->loop_depth;
       Ex body = substatement();
       --s_->loop_depth;
@@ -8461,39 +8475,49 @@ public:
     // init-statement's names, neither is redeclared in the statement's outermost block
     // ([basic.scope.block]/2).
     Ex deref = s_->unary(ast::UnaryOp::deref, ref(bv->first), at, to, at);
-    if (spec.is_constexpr) d.type = types.add_cv(d.type, sema::Cv::const_);
-    u32 local = s_->declare_local(d.name, d.type, 0, d.name_at);
-    Ex init;
-    if (deref.ok() && types.has_placeholder(d.type)) {
-      if (auto t = s_->deduce_placeholder(d.type, deref, at)) {
-        d.type = *t;
-        s_->set_local_type(local, d.type);
-      } else {
-        deref = {};
-        s_->set_local_type(local, s_->builtin(Builtin::dependent));  // its uses say nothing more
+    Ex decl;
+    if (bindings) {
+      // `auto [names] = *__begin;`
+      auto names = declare_bindings(spec, *bindings);
+      const u32 decl_end = bindings->names.back().second + 1;
+      if (deref.ok()) decl = bind_structured(*bindings, names, deref, sema::Construction::copy, at, to, dbegin, decl_end);
+      else
+        for (auto [local, name_at] : names) s_->set_local_type(local, s_->builtin(Builtin::dependent));
+    } else {
+      if (spec.is_constexpr) d.type = types.add_cv(d.type, sema::Cv::const_);
+      u32 local = s_->declare_local(d.name, d.type, 0, d.name_at);
+      Ex init;
+      if (deref.ok() && types.has_placeholder(d.type)) {
+        if (auto t = s_->deduce_placeholder(d.type, deref, at)) {
+          d.type = *t;
+          s_->set_local_type(local, d.type);
+        } else {
+          deref = {};
+          s_->set_local_type(local, s_->builtin(Builtin::dependent));  // its uses say nothing more
+        }
       }
+      if (deref.ok()) init = types.is_reference(d.type) ? s_->bind_reference(deref, d.type, at, true) : s_->convert(deref, d.type, at);
+      if (!types.is_reference(d.type)) {
+        constant_local(local, d.type, spec.is_constexpr, init);
+      } else if (init.ok() && spec.is_constexpr) {
+        // A built-in dereference reads the non-constexpr iterator even for a reference.
+        // For a class iterator, check the direct call while full evaluation waits for #25.
+        if (types.is_pointer(s_->local(bv->first).type)) record_local_constant_initializer(local, dbegin, init, true);
+        else sema::Evaluator(*s_, questions()).check_constexpr_call(deref);
+      }
+      s_->check_destructor_access(d.type, d.name_at);
+      ast::EntityId dtor = types.is_reference(d.type) ? ast::EntityId::none : s_->destructor_of(d.type);
+      Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(init, dbegin), dtor}, dbegin, d.name_at + 1);
+      s_->set_local_decl(local, var.id);
+      if (init.ok() || dtor != ast::EntityId::none) s_->set_initialized(local);
+      ast::Child loop_var[] = {sema::Sema::at(var, dbegin)};
+      if (init.ok()) decl = s_->node(ast::DeclStmt{s_->builder().list(loop_var)}, dbegin, d.name_at + 1);
     }
-    if (deref.ok()) init = types.is_reference(d.type) ? s_->bind_reference(deref, d.type, at, true) : s_->convert(deref, d.type, at);
-    if (!types.is_reference(d.type)) {
-      constant_local(local, d.type, spec.is_constexpr, init);
-    } else if (init.ok() && spec.is_constexpr) {
-      // A built-in dereference reads the non-constexpr iterator even for a reference.
-      // For a class iterator, check the direct call while full evaluation waits for #25.
-      if (types.is_pointer(s_->local(bv->first).type)) record_local_constant_initializer(local, dbegin, init, true);
-      else sema::Evaluator(*s_, questions()).check_constexpr_call(deref);
-    }
-    s_->check_destructor_access(d.type, d.name_at);
-    ast::EntityId dtor = types.is_reference(d.type) ? ast::EntityId::none : s_->destructor_of(d.type);
-    Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(init, dbegin), dtor}, dbegin, d.name_at + 1);
-    s_->set_local_decl(local, var.id);
-    if (init.ok() || dtor != ast::EntityId::none) s_->set_initialized(local);
     ++s_->loop_depth;
     Ex body = substatement();
     --s_->loop_depth;
     s_->pop_scope();
-    if (!cond.ok() || !inc.ok() || !init.ok()) return {NodeId::none, begin, pos()};
-    ast::Child loop_var[] = {sema::Sema::at(var, dbegin)};
-    Ex decl = s_->node(ast::DeclStmt{s_->builder().list(loop_var)}, dbegin, d.name_at + 1);
+    if (!cond.ok() || !inc.ok() || !decl.ok()) return {NodeId::none, begin, pos()};
     ast::Child inner[] = {sema::Sema::at(decl, begin), sema::Sema::at(body, begin)};
     Ex block = s_->node(ast::Compound{s_->builder().list(std::span(inner, body.ok() ? 2 : 1))}, begin, pos());
     Ex loop = s_->node(ast::For{{}, sema::Sema::at(cond, begin), sema::Sema::at(inc, begin), sema::Sema::at(block, begin)}, begin, pos());
@@ -8608,48 +8632,72 @@ public:
     return s_->node(ast::StaticVar{local, sema::Sema::at(init, dbegin), value, dtor, usable}, dbegin, pos());
   }
 
-  // A block-scope structured binding ([dcl.pre], [dcl.struct.bind]).
-  Ex structured_binding(const DeclSpec& spec, u32 begin) {
+  // A structured binding declaration's `ref-qualifier_opt [ identifier-list ]` ([dcl.pre]/6):
+  // the hidden variable's declared type and the names, not yet declared.
+  struct BindingNames {
+    QualType declared;
+    u32 at = 0;
+    std::vector<std::pair<NameId, u32>> names;  // name and token offset
+  };
+
+  // Checks the decl-specifiers and reads the ref-qualifier and names. Nullopt after a diagnosis;
+  // the caller recovers.
+  std::optional<BindingNames> binding_names(const DeclSpec& spec) {
     auto& types = s_->types();
-    QualType declared = spec.type;
-    u32 at = pos();
-    std::vector<std::pair<u32, u32>> names;  // local and token offset
-    auto fail = [&](bool recover = true) {
-      for (auto [local, name_at] : names) s_->set_local_type(local, s_->builtin(Builtin::dependent));
-      if (recover) skip_to_semi();
-      return Ex{NodeId::none, begin, pos()};
-    };
-    if (!spec.ok) return fail();
+    BindingNames b{spec.type, pos(), {}};
+    if (!spec.ok) return std::nullopt;
     if (spec.constrained_auto_at) {
       s_->diag(*spec.constrained_auto_at, Diag::constrained_auto_context);
-      return fail();
+      return std::nullopt;
     }
-    if (types.kind(declared) != sema::TypeKind::placeholder || types.rec(declared).decltype_auto) {
-      s_->diag(at, Diag::binding_requires_auto);
-      return fail();
+    if (types.kind(b.declared) != sema::TypeKind::placeholder || types.rec(b.declared).decltype_auto) {
+      s_->diag(b.at, Diag::binding_requires_auto);
+      return std::nullopt;
     }
     if (spec.is_static || spec.is_extern || spec.is_inline || spec.is_constexpr || spec.is_constinit ||
         spec.is_consteval || spec.is_typedef) {
-      s_->diag(at, Diag::not_supported, Tk::l_square);
-      return fail();
+      s_->diag(b.at, Diag::not_supported, Tk::l_square);
+      return std::nullopt;
     }
-    if (accept(Tk::amp)) declared = types.lvalue_ref(declared);
-    else if (accept(Tk::ampamp)) declared = types.rvalue_ref(declared);
+    if (accept(Tk::amp)) b.declared = types.lvalue_ref(b.declared);
+    else if (accept(Tk::ampamp)) b.declared = types.rvalue_ref(b.declared);
     bump();  // '['
     do {
       if (!is(Tk::identifier)) {
         s_->diag(pos(), Diag::expected_unqualified_id);
         if (is(Tk::r_square)) bump();
-        return fail();
+        return std::nullopt;
       }
-      u32 local = s_->declare_local(name_of(tok()), spec.type, ast::local_flag::structured_binding, pos());
-      names.emplace_back(local, pos());
+      b.names.emplace_back(name_of(tok()), pos());
       bump();
     } while (accept(Tk::comma));
-    if (!expect(Tk::r_square)) return fail();
+    if (!expect(Tk::r_square)) return std::nullopt;
+    return b;
+  }
 
+  // Declares the names of a structured binding, as locals and token offsets.
+  std::vector<std::pair<u32, u32>> declare_bindings(const DeclSpec& spec, const BindingNames& b) {
+    std::vector<std::pair<u32, u32>> names;
+    for (auto [name, name_at] : b.names)
+      names.emplace_back(s_->declare_local(name, spec.type, ast::local_flag::structured_binding, name_at), name_at);
+    return names;
+  }
+
+  // A block-scope structured binding ([dcl.pre], [dcl.struct.bind]).
+  Ex structured_binding(const DeclSpec& spec, u32 begin) {
+    auto b = binding_names(spec);
+    if (!b) {
+      skip_to_semi();
+      return {NodeId::none, begin, pos()};
+    }
     // The names already participate in lookup. Referring to any of them in the
     // initializer is ill-formed ([dcl.struct.bind]/5).
+    auto names = declare_bindings(spec, *b);
+    auto fail = [&] {
+      for (auto [local, name_at] : names) s_->set_local_type(local, s_->builtin(Builtin::dependent));
+      skip_to_semi();
+      return Ex{NodeId::none, begin, pos()};
+    };
     u32 init_at = pos();
     auto form = sema::Construction::copy;
     Ex source;
@@ -8662,67 +8710,107 @@ public:
       source = assignment_expression();
       if (!expect(brace ? Tk::r_brace : Tk::r_paren)) return fail();
     } else {
-      s_->diag(at, Diag::binding_requires_initializer);
+      s_->diag(b->at, Diag::binding_requires_initializer);
       return fail();
     }
     if (!source.ok()) return fail();
+    const u32 init_end = pos();
+    if (!expect(Tk::semi)) return fail();
+    return bind_structured(*b, names, source, form, init_at, init_end, begin, pos());
+  }
+
+  // Initializes the hidden variable of a structured binding from `source` and binds the names
+  // ([dcl.struct.bind]): to the elements of an array, to a tuple-like type's `get<i>` results,
+  // or to the data members of a class. A dependent initializer gives the names a dependent type;
+  // an instantiation binds them.
+  Ex bind_structured(const BindingNames& b, std::span<const std::pair<u32, u32>> names, Ex source,
+                     sema::Construction form, u32 init_at, u32 init_end, u32 begin, u32 end) {
+    auto& types = s_->types();
+    const QualType declared = b.declared;
+    const u32 at = b.at;
+    auto fail = [&] {
+      for (auto [local, name_at] : names) s_->set_local_type(local, s_->builtin(Builtin::dependent));
+      return Ex{NodeId::none, begin, end};
+    };
+    std::vector<ast::Child> vars;
+    auto append = [&](u32 local, const Ex& value, u32 from, u32 to, ast::EntityId dtor = ast::EntityId::none) {
+      Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(value, from), dtor}, from, to);
+      s_->set_local_decl(local, var.id);
+      s_->set_initialized(local);
+      vars.push_back(sema::Sema::at(var, begin));
+    };
+    if (s_->dependent(source) || types.is_dependent(source.type())) {
+      const QualType dependent = s_->builtin(Builtin::dependent);
+      append(s_->declare_local(s_->no_name(), dependent, 0, at, false), source, begin, end);
+      for (auto [local, name_at] : names) {
+        s_->set_local_type(local, dependent);
+        append(local, {}, name_at, name_at + 1);
+      }
+      return s_->node(ast::DeclStmt{s_->builder().list(vars)}, begin, end);
+    }
 
     QualType type;
     Ex init;
-    const sema::ClassRec* record = nullptr;
+    std::optional<sema::Sema::ClassBinding> binding;
     if (types.is_class(source.type())) {
-      auto binding = s_->class_binding(declared, source, names.size(), at);
+      binding = s_->class_binding(declared, source, names.size(), at);
       if (!binding) return fail();
-      std::tie(type, record) = *binding;
+      type = binding->type;
       const bool reference = types.is_reference(type);
       const bool braced = form == sema::Construction::direct_list;
       if (braced && (reference || !s_->is_aggregate(type))) {
-        sema::Braced list{init_at, pos(), {}};
+        sema::Braced list{init_at, init_end, {}};
         list.clauses.push_back({source, {}, {}, false, source.begin});
         init = s_->list_init(type, list, form, /*extend_reference=*/true);
       } else if (reference) {
         init = s_->bind_reference(source, type, source.begin, /*extend=*/true);
       } else {
         // For a same-type aggregate element, [dcl.init.list] uses direct-initialization.
-        init = s_->construct(type, {source}, init_at, pos(), braced ? sema::Construction::direct : form);
+        init = s_->construct(type, {source}, init_at, init_end, braced ? sema::Construction::direct : form);
       }
       if (!init.ok()) return fail();
     } else {
-      auto binding = s_->array_binding(declared, source, names.size(), at);
-      if (!binding) return fail();
-      std::tie(type, init) = *binding;
+      auto array = s_->array_binding(declared, source, names.size(), at);
+      if (!array) return fail();
+      std::tie(type, init) = *array;
     }
-    if (!expect(Tk::semi)) return fail();
 
     u32 hidden = s_->declare_local(s_->no_name(), type, 0, at, false);
-    std::vector<ast::Child> vars;
-    auto append = [&](u32 local, const Ex& value, u32 from, u32 end, ast::EntityId dtor = ast::EntityId::none) {
-      Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(value, from), dtor}, from, end);
-      s_->set_local_decl(local, var.id);
-      s_->set_initialized(local);
-      vars.push_back(sema::Sema::at(var, begin));
-    };
-    ast::EntityId dtor = record && !types.is_reference(type) ? s_->destructor_of(type) : ast::EntityId::none;
-    append(hidden, init, begin, pos(), dtor);
+    ast::EntityId dtor = binding && !types.is_reference(type) ? s_->destructor_of(type) : ast::EntityId::none;
+    append(hidden, init, begin, end, dtor);
     QualType index_type = s_->builtin(s_->world().target.ptrdiff_type);
     for (u64 i = 0; i < names.size(); ++i) {
       auto [local, name_at] = names[i];
-      u32 end = name_at + 1;
-      Ex object = s_->local_ref(hidden, name_at, end);
+      u32 name_end = name_at + 1;
+      if (binding && binding->tuple) {
+        // [dcl.struct.bind]/4: a variable of type Ui, `Ti&` for an lvalue initializer and
+        // `Ti&&` otherwise, names the bound object as an lvalue of type Ti.
+        auto element = s_->tuple_binding_element(hidden, types.referee(type), i, name_at, name_end);
+        if (!element) return fail();
+        const QualType slot = element->init.cat() == ast::ValueCategory::lvalue ? types.lvalue_ref(element->element)
+                                                                                 : types.rvalue_ref(element->element);
+        Ex value = s_->bind_reference(element->init, slot, name_at, /*extend=*/true);
+        if (!value.ok()) return fail();
+        if (types.is_reference(element->element)) s_->set_binding_type(local, element->element);
+        else s_->set_local_type(local, slot);
+        append(local, value, name_at, name_end);
+        continue;
+      }
+      Ex object = s_->local_ref(hidden, name_at, name_end);
       Ex element;
-      if (record) {
-        const auto& field = record->fields[i];
-        element = s_->member(object, false, field.name, end, name_at, name_at);
-        if (!element.ok()) return fail(false);
+      if (binding) {
+        const auto& field = binding->record->fields[i];
+        element = s_->member(object, false, field.name, name_end, name_at, name_at);
+        if (!element.ok()) return fail();
         s_->set_binding_type(local, types.is_reference(field.type) ? field.type : element.type());
       } else {
-        Ex index = s_->literal(index_type, s_->world().values.integer(index_type, i), ast::ValueCategory::prvalue, name_at, end);
-        element = s_->subscript(object, index, end, name_at);
+        Ex index = s_->literal(index_type, s_->world().values.integer(index_type, i), ast::ValueCategory::prvalue, name_at, name_end);
+        element = s_->subscript(object, index, name_end, name_at);
         s_->set_binding_type(local, element.type());
       }
-      append(local, element, name_at, end);
+      append(local, element, name_at, name_end);
     }
-    return s_->node(ast::DeclStmt{s_->builder().list(vars)}, begin, pos());
+    return s_->node(ast::DeclStmt{s_->builder().list(vars)}, begin, end);
   }
 
   // A directly named class whose spelling has no attributes, alias or computed type.
