@@ -548,8 +548,11 @@ standard unsigned operands and a writable unsigned destination with widths up to
 
 ### Bit counting
 
-- Unary `__builtin_ctzg` counts trailing zero bits in a nonzero `unsigned int` in constant
-  expressions and native code ([#1381](https://github.com/yrashk/ycxx/issues/1381)).
+- The type-generic `__builtin_ctzg`, `__builtin_clzg`, `__builtin_popcountg` and
+  `__builtin_parityg` count the bits of any unsigned integer up to `unsigned __int128`, and
+  `__builtin_ffsg` and `__builtin_clrsbg` those of a signed one, in constant expressions and
+  native code. `__builtin_ctzg(x, n)` and `__builtin_clzg(x, n)` give the `int` `n` for a zero
+  `x`, as libycxx's `std::countr_zero` and `std::countl_zero` use them.
 - `__builtin_ctz`, used by libycxx's `<charconv>`, converts its argument to `unsigned int` and
   counts trailing zero bits as an `int` ([#1479](https://github.com/yrashk/ycxx/issues/1479)).
 - `__builtin_clzll` converts its argument to `unsigned long long` and counts leading zero bits

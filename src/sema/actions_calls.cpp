@@ -2363,23 +2363,49 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
                   : b.function == fp_issignaling ? ast::BuiltinOp::fp_issignaling : ast::BuiltinOp::fp_signbit;
     return builtin_value_call(op, result, type, operand, begin, end);
   }
-  if (b.function == ctzg) {
+  if (b.function == ctzg || b.function == clzg || b.function == popcountg || b.function == parityg ||
+      b.function == ffsg || b.function == clrsbg) {
+    // The GNU type-generic bit operations. Each returns an `int` prvalue and evaluates its operand
+    // once; `ffsg` and `clrsbg` take a signed integer, the others an unsigned one. `ctzg` and
+    // `clzg` take an optional `int` fallback, the result for a zero operand (docs/EXTENSIONS.md).
     const Ex invalid{NodeId::none, begin, end};
     const QualType result = builtin(Builtin::int_);
+    const bool counts = b.function == ctzg || b.function == clzg;
+    if (!(counts && args.size() == 2) && !builtin_arity(counts && args.size() > 2 ? 2 : 1, args.size(), begin)) return invalid;
+    if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+    if (any_dependent(args)) return dependent_node(args, begin, end, result);
+    const Ex operand = rvalue(args[0]);
+    if (!operand.ok()) return invalid;
+    const QualType type = Types::unqualified(types().canonical(operand.type()));
+    const bool wants_signed = b.function == ffsg || b.function == clrsbg;
+    const auto kind = types().builtin_of(type);
+    // Clang also counts the bits of a `bool`; GCC rejects it.
+    const bool boolean = kind == Builtin::bool_;
+    const bool bool_ok = boolean && !wants_signed && b.function != parityg && compatibility() == ast::Compatibility::clang;
+    if (!kind || !ast::is_integral(*kind) || (boolean && !bool_ok) ||
+        (!boolean && ast::is_signed(w_->target, *kind) != wants_signed)) {
+      diag(operand.begin, wants_signed ? Diag::builtin_bit_signed_operand : Diag::builtin_bit_unsigned_operand, operand.type());
+      return invalid;
+    }
+    std::vector<Child> children{at(operand, begin)};
     if (args.size() == 2) {
-      if (!args[0].ok() || !args[1].ok()) return invalid;
-      // Keep dependent fallback calls in libycxx's <bit> well-formed until they are used.
-      if (any_dependent(args)) return dependent_node(args, begin, end, result);
-      diag(begin, Diag::builtin_ctzg_fallback);
-      return invalid;
+      // [conv.prom]: the fallback is an `int` after the integral promotions, as Clang requires.
+      const Ex fallback = promote(args[1]);
+      if (!fallback.ok()) return invalid;
+      if (!types().is(fallback.type(), Builtin::int_)) {
+        diag(fallback.begin, Diag::builtin_bit_fallback, args[1].type());
+        return invalid;
+      }
+      children.push_back(at(fallback, begin));
     }
-    if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return invalid;
-    const Ex& arg = args.front();
-    if (!types().is_dependent(arg.type()) && !types().is(arg.type(), Builtin::unsigned_int)) {
-      diag(arg.begin, Diag::builtin_ctzg_operand, arg.type());
-      return invalid;
-    }
-    return builtin_value_call(ast::BuiltinOp::ctz, result, builtin(Builtin::unsigned_int), arg, begin, end);
+    const auto op = b.function == ctzg      ? ast::BuiltinOp::ctzg
+                    : b.function == clzg    ? ast::BuiltinOp::clzg
+                    : b.function == popcountg ? ast::BuiltinOp::popcountg
+                    : b.function == parityg ? ast::BuiltinOp::parityg
+                    : b.function == ffsg    ? ast::BuiltinOp::ffsg
+                                            : ast::BuiltinOp::clrsbg;
+    const ExprInfo info{result, ValueCategory::prvalue, 0};
+    return node(ast::BuiltinCall{info, op, b_->list(children)}, begin, end, info);
   }
   if (b.function == constant_p) {
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
@@ -2428,6 +2454,11 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case strlen:
     case ctz:
     case ctzg:
+    case clzg:
+    case popcountg:
+    case parityg:
+    case ffsg:
+    case clrsbg:
     case ctzll:
     case clzll:
     case clz:
