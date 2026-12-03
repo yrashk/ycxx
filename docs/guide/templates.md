@@ -165,6 +165,10 @@ On macOS, programs can use these dependent forms in template arguments:
   arguments of a concept-id in a concept's definition, as a non-type parameter's default, and
   in a function template's signature: `Aligned<T, alignof(T)>`, `size_t N = sizeof(T)`.
   [#2156](https://github.com/yrashk/ycxx/issues/2156)
+- An alias template whose argument is a dependent `sizeof` or `alignof`,
+  `template <class V> using Rep = typename R<sizeof(V)>::type;`, in a function template's
+  signature, with the Itanium mangling GCC and Clang use.
+  [#2163](https://github.com/yrashk/ycxx/issues/2163)
 
 ## Specialization
 

@@ -3865,6 +3865,13 @@ session's.*
   template's signature. Substituting a concrete type evaluates the query with the target
   `size_t` type, and an invalid query (an incomplete or function type) is a substitution failure
   ([temp.dep.constexpr]/3, [expr.sizeof], [expr.alignof], #2156).
+- A namespace alias template whose argument is a dependent `sizeof(type-id)` or
+  `alignof(type-id)` keeps the query's form, so a function template whose signature names the
+  alias mangles it as `st`/`at` with the type (libycxx's `__atomic_rep<_Vp>`). Concrete
+  arguments still replay the alias, so an invalid query is diagnosed where it is written. A function
+  template specialization's parameter types evaluate value-dependent arguments (static members,
+  layout queries, operators, concept-ids) as the call's deduction does, so its body sees the
+  substituted types ([temp.alias]/2, [temp.over.link]/5, [temp.inst], #2163).
 - `__array_rank(T)` returns the number of array dimensions as the target size type. Unknown bounds
   count, incomplete element types need no layout, and nonarrays have rank zero. Dependent type
   operands resolve through template argument substitution and variable-template initializer replay.
