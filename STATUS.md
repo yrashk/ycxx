@@ -3683,7 +3683,10 @@ global, and a rejected rvalue.
 template substitution. The evaluated subset covers initialized unsigned scalars, binary32 and binary64
 scalars (#1824), and gap-free flat records described by the target's size, byte order and
 member offsets. A record member may be an array of unsigned scalars, read and written element by
-element (#1875). Result storage is
+element (#1875). The corresponding nonvolatile `int` and `unsigned int` scalar forms preserve the
+four-byte representation in constant evaluation and native code, including libycxx's
+`std::bit_cast<unsigned>(17)` (#1531); the source is evaluated once even if the result is
+discarded. Result storage is
 independent, including when the cast is discarded. Constant evaluation uses the existing
 flat-record storage checks. An x87 `long double` is its 80-bit encoding, then 6 bytes of
 padding (#1911). Native code writes zeros there. In constant evaluation a result bit from the
