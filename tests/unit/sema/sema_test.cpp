@@ -582,10 +582,18 @@ void class_trivial_copyability() {
        Operations{ineligible, ineligible, eligible_trivial, eligible_trivial}},
       {"virtual function", "struct Value { int payload; virtual void f(); };", 0, false,
        Operations{eligible_nontrivial, eligible_nontrivial, eligible_nontrivial, eligible_nontrivial}},
-      {"move fallback to a copy a constructor template could beat",
+      // Overload resolution selects the template's specialization for the move (#2079).
+      {"move fallback to a copy a constructor template beats",
        "struct Child { Child(const Child&) = default; template <class T> Child(T&&); }; struct Value { Child child; };",
-       1, std::nullopt, Operations{eligible_trivial, unknown, eligible_trivial, eligible_trivial}},
+       1, false, Operations{eligible_trivial, eligible_nontrivial, eligible_trivial, eligible_trivial}},
   };
+  {
+    // GCC's facts select no template for an implicit move (#2079).
+    Analysed a("struct Child { Child(const Child&) = default; template <class T> Child(T&&); }; struct Value { Child child; };");
+    const auto& record = a.p->classes().rec(a.decl(a.its.top.at(1)).entity);
+    check(record.trivially_copyable(ast::Compatibility::gcc) == true, "GCC's facts select no template");
+    check(record.move_template_nontrivial, "the move is nontrivial only by the template");
+  }
   for (const Witness& witness : witnesses) {
     Analysed a(witness.source);
     const auto label = std::string(witness.label);
@@ -597,7 +605,7 @@ void class_trivial_copyability() {
     check(defined, label + " has a class record");
     if (!defined) continue;
     const auto& record = a.p->classes().rec(entity);
-    check(record.trivially_copyable() == witness.expected, label + " trivial copyability");
+    check(record.trivially_copyable(ast::Compatibility::spec) == witness.expected, label + " trivial copyability");
     if (witness.operations) {
       const auto& ops = record.trivial_copyability;
       const Operations actual{ops.copy_constructor, ops.move_constructor, ops.copy_assignment, ops.move_assignment};

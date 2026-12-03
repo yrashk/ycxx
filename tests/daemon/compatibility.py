@@ -524,6 +524,66 @@ int peer_large(int a, Large value, int b, int c, int d, int e, int f, int g) {
 Large peer_large_result(int tail) { return Large{Immovable(7), {3, 11}, tail}; }
 int test_large_peer() { return ycxx_large(1, ycxx_large_result(9), 2, 3, 4, 5, 6, 7); }
 '''
+# A member's forwarding constructor template beats the copy its class's implicit move falls back to
+# (#2079): the draft and Clang 23 make the move nontrivial, so these classes are not trivially
+# copyable and pass in memory; GCC 16 calls them trivially copyable and passes them in registers.
+TEMPLATE_MOVE_DECLARATIONS = '''\
+struct C { int v; C(int x) : v(x) {} C(const C&) = default; template <class T> C(T&& o) : v(o.v + 1000) {} };
+struct W { C c; };
+struct Nested { W w; long k; };
+struct Derived : C { Derived(int x) : C(x) {} };
+struct Pair { C c[2]; };
+struct A { int v; A& operator=(const A&) = default; template <class T> A& operator=(T&&); };
+struct WithA { A a; };
+// GCC resolves a written defaulted move where it is declared: not trivial in any mode.
+struct Defaulted { C c; Defaulted(int x) : c(x) {} Defaulted(const Defaulted&) = default; Defaulted(Defaulted&&) = default; };
+static_assert(!__is_trivially_copyable(Defaulted));
+#ifdef GCC_MODE
+static_assert(__is_trivially_copyable(W) && __is_trivially_copyable(Nested) && __is_trivially_copyable(Derived));
+static_assert(__is_trivially_copyable(Pair) && __is_trivially_copyable(WithA));
+#else
+static_assert(!__is_trivially_copyable(W) && !__is_trivially_copyable(Nested) && !__is_trivially_copyable(Derived));
+static_assert(!__is_trivially_copyable(Pair) && !__is_trivially_copyable(WithA));
+#endif
+static_assert(__is_trivially_copyable(C) && __is_trivially_copyable(A));
+int ycxx_w(W, int); int peer_w(W, int);
+W ycxx_make_w(int); W peer_make_w(int);
+int ycxx_nested(Nested); int peer_nested(Nested);
+Nested ycxx_make_nested(int); Nested peer_make_nested(int);
+int ycxx_derived(Derived); int peer_derived(Derived);
+int ycxx_pair(Pair); int peer_pair(Pair);
+Pair ycxx_make_pair(int); Pair peer_make_pair(int);
+int ycxx_defaulted(Defaulted); int peer_defaulted(Defaulted);
+int check_peer();
+'''
+TEMPLATE_MOVE_DEFINITIONS = '''\
+int PREFIX(w)(W x, int z) { return x.c.v * 10 + z; }
+W PREFIX(make_w)(int v) { return W{C(v)}; }
+int PREFIX(nested)(Nested x) { return x.w.c.v * 100 + int(x.k); }
+Nested PREFIX(make_nested)(int v) { return Nested{W{C(v)}, 3}; }
+int PREFIX(derived)(Derived x) { return x.v; }
+int PREFIX(pair)(Pair x) { return x.c[0].v * 10 + x.c[1].v; }
+Pair PREFIX(make_pair)(int v) { return Pair{{C(v), C(v + 1)}}; }
+int PREFIX(defaulted)(Defaulted x) { return x.c.v; }
+'''
+TEMPLATE_MOVE_CALLS = '''\
+int CALLER() {
+  if (CALLEE(w)(CALLEE(make_w)(4), 2) != 42) return 1;
+  W w{C(5)};
+  if (CALLEE(w)(w, 1) != 51) return 2;
+  if (CALLEE(nested)(CALLEE(make_nested)(6)) != 603) return 3;
+  if (CALLEE(derived)(Derived(7)) != 7) return 4;
+  if (CALLEE(pair)(CALLEE(make_pair)(1)) != 12) return 5;
+  Defaulted d(8);
+  if (CALLEE(defaulted)(d) != 8) return 6;
+  return 0;
+}
+'''
+TEMPLATE_MOVE_CALLER = ('#define PREFIX(f) ycxx_##f\n#define CALLEE(f) peer_##f\n#define CALLER main_part\n' +
+                        TEMPLATE_MOVE_DEFINITIONS + TEMPLATE_MOVE_CALLS +
+                        'int main() { int r = main_part(), p = r ? 0 : check_peer(); return r ? r : p ? 10 + p : 0; }\n')
+TEMPLATE_MOVE_PEER = ('#define PREFIX(f) peer_##f\n#define CALLEE(f) ycxx_##f\n#define CALLER check_peer\n' +
+                      TEMPLATE_MOVE_DEFINITIONS + TEMPLATE_MOVE_CALLS)
 CONCEPTS = '''\
 template<class T> concept Always = true;
 template<class T> concept Never = false;
@@ -1968,6 +2028,42 @@ def mixed_large_class_calls(world, gxx):
             subprocess.run([gxx, 'large-caller.o', 'large-peer.o', '-o', 'large-calls'],
                            cwd=scope, check=True, capture_output=True, timeout=40)
             subprocess.run([scope / 'large-calls'], cwd=scope, check=True, timeout=20)
+
+
+def mixed_template_moves(world, gxx):
+    """#2079: the trait and the call ABI of classes whose implicit moves select a member's
+    constructor template, per mode, cold and resident, against that mode's oracle: GCC 16 under
+    -fcompat=gcc, Clang 23 otherwise. ycxx's main calls the peer's functions, and the peer's
+    check_peer calls ycxx's."""
+    scope = world.scope
+    (scope / 'template-move-caller.cpp').write_text(TEMPLATE_MOVE_DECLARATIONS + TEMPLATE_MOVE_CALLER)
+    (scope / 'template-move-peer.cpp').write_text(TEMPLATE_MOVE_DECLARATIONS + TEMPLATE_MOVE_PEER)
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    native = NATIVE_LINUX or sys.platform == 'darwin'
+    objects = {}
+    for mode in MODES:
+        definitions = ['-DGCC_MODE'] if mode == 'gcc' else []
+        peer = (gxx if mode == 'gcc' else clang) if native else None
+        if peer:
+            subprocess.run([peer, '-std=c++26', *definitions, '-c', 'template-move-peer.cpp', '-o', 'template-move-peer.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+        outputs = []
+        for env in (world.cold, world.daemon):
+            for part in ('caller', 'peer'):
+                command = ['-fcompat=' + mode, *definitions, '-c', f'template-move-{part}.cpp', '-o', f'template-move-{part}-ycxx.o']
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, part, result)
+            outputs.append((scope / 'template-move-caller-ycxx.o').read_bytes())
+            if not peer:
+                continue
+            for inputs in (('template-move-caller-ycxx.o', 'template-move-peer.o'),
+                           ('template-move-caller-ycxx.o', 'template-move-peer-ycxx.o')):
+                subprocess.run([gxx, *inputs, '-o', 'template-moves'], cwd=scope, check=True, capture_output=True, timeout=40)
+                checked = subprocess.run([scope / 'template-moves'], cwd=scope, capture_output=True, timeout=20)
+                assert checked.returncode == 0, (mode, inputs, env is world.daemon, checked.returncode)
+        assert outputs[0] == outputs[1], mode
+        objects[mode] = outputs[0]
+    assert objects['spec'] == objects['clang'] != objects['gcc']
 
 
 def mixed_class_alignment(world, gxx):
@@ -5104,6 +5200,7 @@ def abi_call_tests(world, gxx):
         # PARITY: by design: native array new is currently available on Linux x86-64.
         wide_array_allocations(world, gxx)
     mixed_darwin_class_calls(world, gxx)
+    mixed_template_moves(world, gxx)
     function_language_linkage(world, gxx)
     mixed_abstract_result(world, gxx)
     world.same_daemon('compatibility ABI call modes', pid)
@@ -5270,6 +5367,7 @@ def abi_mode_tests(world, gxx):
         # PARITY: by design: native array new is currently available on Linux x86-64.
         wide_array_allocations(world, gxx)
     mixed_darwin_class_calls(world, gxx)
+    mixed_template_moves(world, gxx)
     mixed_class_alignment(world, gxx)
     mixed_tail_padding(world, gxx)
     overlapping_member_layout(world, gxx)
