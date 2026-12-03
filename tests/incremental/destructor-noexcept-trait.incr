@@ -1,0 +1,39 @@
+// ACTION: syntax
+// #218: each edit changes the member destructor's specification or access that
+// __is_nothrow_destructible reads through the enclosing class's implicit destructor.
+--- main.cpp
+#include "record.h"
+struct Owner { Member m; };
+static_assert(__is_nothrow_destructible(Owner));
+static_assert(__is_nothrow_destructible(Wrap<Owner>));
+--- record.h
+struct Member { ~Member() noexcept(promise) {} static constexpr bool promise = true; };
+template <class T> struct Wrap { T t; };
+=== edit
+--- main.cpp
+#include "record.h"
+struct Owner { Member m; };
+static_assert(!__is_nothrow_destructible(Owner));
+static_assert(!__is_nothrow_destructible(Wrap<Owner>));
+static_assert(__is_destructible(Wrap<Owner>));
+--- record.h
+struct Member { ~Member() noexcept(promise) {} static constexpr bool promise = false; };
+template <class T> struct Wrap { T t; };
+=== edit
+--- main.cpp
+#include "record.h"
+struct Owner { Member m; };
+static_assert(!__is_destructible(Owner));
+static_assert(!__is_destructible(Wrap<Owner>));
+--- record.h
+class Member { ~Member() noexcept(promise) {} static constexpr bool promise = true; };
+template <class T> struct Wrap { T t; };
+=== edit
+--- main.cpp
+#include "record.h"
+struct Owner { Member m; };
+static_assert(__is_nothrow_destructible(Owner));
+static_assert(__is_nothrow_destructible(Wrap<Owner>));
+--- record.h
+struct Member { ~Member() noexcept(promise) {} static constexpr bool promise = true; };
+template <class T> struct Wrap { T t; };

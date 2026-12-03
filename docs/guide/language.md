@@ -264,8 +264,11 @@ Programs can use:
 - the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …).
 
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
-for references, non-enum scalars, and bounded arrays of those scalars. They give false for cv
-`void`, function types, and arrays of unknown bound.
+for references, scalars, enumerations, and bounded arrays of destructible types. They give false
+for cv `void`, function types, and arrays of unknown bound. A complete class or class template
+specialization is destructible unless its destructor is deleted, defined as deleted, private or
+protected; the nothrow and trivial forms follow the destructor's exception specification and
+triviality.
 
 See [docs/EXTENSIONS.md](../EXTENSIONS.md).
 

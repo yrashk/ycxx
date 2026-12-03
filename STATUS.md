@@ -1423,7 +1423,8 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   one initialization agree across units. `unit.linux_inline` and `unit.linux_vague_linkage` check
   symbol bindings and groups, address identity, both operand orders with the native and host
   linkers, GCC objects for either unit, and two units including `<string>` and `<compare>`.
-  An inline variable initialized by code is still refused (#368).
+  Such a variable initialized or destroyed by code is weak too: each unit initializes it under a
+  weak `_ZGV` guard in its own group (#368, below).
   [Design](docs/design/linux-inline-functions.md) · [#422](https://github.com/yrashk/ycxx/issues/422)
   · [#1928](https://github.com/yrashk/ycxx/issues/1928) · [#2051](https://github.com/yrashk/ycxx/issues/2051)
 - Explicit GNU `visibility("hidden")` follows ordinary external namespace-scope functions across
@@ -1470,7 +1471,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   definitions in COMDAT groups, also when their initial values need relocations, and so do
   variable template specializations. Static addresses and writes in multiple units resolve to
   the same object. The two-unit `<cstddef>` probe links through the pinned GNU `libycxx.a`.
-  Dynamic inline initialization remains #368. [Design](docs/design/linux-inline-variables.md)
+  [Design](docs/design/linux-inline-variables.md)
   · [#432](https://github.com/yrashk/ycxx/issues/432) · [#422](https://github.com/yrashk/ycxx/issues/422)
   · [#368](https://github.com/yrashk/ycxx/issues/368)
 - The ELF reader accepts the GNU-built libycxx static linkage-marker object. It reads sized
@@ -3303,7 +3304,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   expansion (`F<T...>` for `using F = U...[0]`). It is a non-deduced context
   ([temp.deduct.type]/5), and partial ordering indexes a pack's unique stand-in.
 - An index out of range, a negative or non-integral index and a name that is not a pack are
-  diagnosed.
+  diagnosed. In an atomic constraint, such as a class template specialization's member's
+  requires-clause, an out-of-range index of a bound type or non-type pack stays the bound pack's
+  element until satisfaction is checked, where it is a substitution failure ([temp.inst]/17,
+  [temp.constr.atomic]/3, #2106).
 - In symbols, `Dy <type> <expression>` is a substitution candidate. Spec and GCC modes use the
   converted constant index and the bound pack as `J <args> E`. Clang mode preserves a written
   literal's type and uses a placeholder for a bound pack (DECISIONS §1.7).
@@ -3841,13 +3845,19 @@ session's.*
   and variable-template initializers check completeness at instantiation ([meta.unary.prop]).
   [#1042](https://github.com/yrashk/ycxx/issues/1042) · [#1046](https://github.com/yrashk/ycxx/issues/1046)
 - `__is_destructible(T)`, `__is_nothrow_destructible(T)`, and `__is_trivially_destructible(T)`
-  give true for references, including references to incomplete types, supported non-enum scalars,
-  and bounded arrays of those scalars. They give false for cv `void`, function types, and arrays
-  of unknown bound. Incomplete class operands and bounded arrays of incomplete classes get a
-  distinct diagnostic. Supported class-template bases and variable-template initializers replay
-  dependent operands. The class completeness check uses the written point for concrete operands
-  and the demand point for dependent operands. `__has_builtin` answers 0 for all three. Class
-  destructibility, enum operands, and other dependent contexts remain in #218 ([meta.unary.prop]).
+  give true for references, including references to incomplete types, scalars, enumerations,
+  and bounded arrays of destructible types. They give false for cv `void`, function types, and
+  arrays of unknown bound. A complete class, union or class template specialization (completed on
+  demand) is destructible when its selected destructor is neither deleted, nor defined as deleted
+  by a subobject, nor private or protected; access is checked from a context unrelated to the
+  class, also inside a friend. The nothrow trait reads the destructor's effective specification
+  ([except.spec]), and the trivial one its triviality ([class.dtor]). Incomplete class operands
+  and bounded arrays of incomplete classes get a distinct diagnostic. Supported class-template
+  bases, variable-template initializers and concepts replay dependent operands. The class
+  completeness check uses the written point for concrete operands and the demand point for
+  dependent operands. `__has_builtin` answers 0 for all three. A union with an implicit
+  destructor and a nontrivially destructible variant member stays unsupported (#203)
+  ([meta.unary.prop]).
 - Listed in docs/EXTENSIONS.md. Tests: `tests/own/builtins/`. `<cstdio>`: 53 → 33 errors.
 - Not yet (#211 follow-up): the built-ins that need the object model, such as
   class constructibility, assignability and general convertibility, remaining `__is_trivially_*` and
@@ -6273,8 +6283,17 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   initializer reserves no storage. See [the design](docs/design/namespace-references.md) (#367).
 - Remaining reference cases include function bindings, lifetime extension, guarded statics and
   class or base subobject addresses outside the constant evaluator's model (#25, #367).
-- Not yet: inline variables and variable templates (#368);
-  remaining nonconstant default member initializer forms (#118); array construction as a loop (#370).
+- Inline variables, inline static data members, variable template specializations and class
+  template static data members defined outside the class may be initialized by code (#368). Each
+  unit that defines one runs its initializer in its place among the unit's, under a weak guard
+  variable `_ZGV<encoding>` (in a COMDAT group of its own on ELF, as GCC emits it), and only while
+  the guard's first byte is zero, which it then sets. The variable is weak too. Startup needs no
+  `__cxa_guard_acquire`, so freestanding links work. `unit.linux_inline_dynamic_init` links two
+  units in both orders, in every compatibility mode, with ycxx's and the host linker and with GCC
+  16 and Clang 23 objects for either unit; `unit.darwin_inline_dynamic_init` is the Mach-O side,
+  with an `inline std::string`. Linux refuses such a variable with a destructor until #400. Not
+  yet: an in-class `static inline` member of a class template initialized by code (#368).
+- Not yet:  remaining nonconstant default member initializer forms (#118); array construction as a loop (#370).
 - Tests: `tests/own/dynamic-init/` (spec-only), including a Clang peer with its own initializers
   in `peer.run.cpp`. The Linux executable test runs the scalar reference fixtures with internal
   linkage and checks their ELF relocations.
@@ -6895,7 +6914,7 @@ the body. A non-generic lambda body uses its own evaluation context.
   issue's diagnostic are member functions of `basic_ostream` and `basic_istream` whose classes fail
   on their virtual base; they now report `'template' is not supported yet`.
 - Not yet: a member class's (`template<class T> int O<T>::I::k`, #1187); a nonconstant initializer,
-  which needs dynamic initialization (#368); explicit instantiation (#315).
+  explicit instantiation (#315). A nonconstant initializer is initialized under a guard (#368).
 
 ## Elaborated class names in member parameter template arguments (#1246, 2026-11-29)
 
