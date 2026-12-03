@@ -70,6 +70,14 @@ members declared later in the class.
 
 [#219](https://github.com/yrashk/ycxx/issues/219)
 
+### Conversions to a reference parameter
+
+An argument of another type converts to a temporary that a `const T&` or `T&&` parameter binds
+to, also when the argument is an lvalue. With both overloads, `T&&` wins, so
+`std::vector<std::string>::push_back("hello")` moves the new string in. The converting
+constructors of class template specializations, and constructor templates, take part in
+overload resolution. [#2129](https://github.com/yrashk/ycxx/issues/2129)
+
 ### Subscript and call operators
 
 A class's `operator[]` takes a C++23 subscript list (`m[i, j]`, `m[]`, `m[args...]`). Static
@@ -256,8 +264,11 @@ Programs can use:
 - the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …).
 
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
-for references, non-enum scalars, and bounded arrays of those scalars. They give false for cv
-`void`, function types, and arrays of unknown bound.
+for references, scalars, enumerations, and bounded arrays of destructible types. They give false
+for cv `void`, function types, and arrays of unknown bound. A complete class or class template
+specialization is destructible unless its destructor is deleted, defined as deleted, private or
+protected; the nothrow and trivial forms follow the destructor's exception specification and
+triviality.
 
 See [docs/EXTENSIONS.md](../EXTENSIONS.md).
 

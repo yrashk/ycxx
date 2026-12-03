@@ -146,7 +146,6 @@ draft/dcl/dcl.struct.bind-1.reject.cpp errors elsewhere: 'struct' not supported 
 draft/dcl/dcl.struct.bind-3.accept.cpp 'struct' not supported yet
 draft/dcl/dcl.type.auto.deduct-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.type.auto.deduct-3.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/dcl/dcl.type.class.deduct-2.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.type.decltype-1.accept.cpp '&&' not supported yet
 draft/dcl/dcl.type.splice-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.typedef-4.accept.cpp 'typedef' not supported yet
@@ -157,7 +156,6 @@ draft/dcl/namespace.def.general-2.accept.cpp 'namespace' not supported yet
 draft/dcl/namespace.udecl-1.accept.cpp 'enum' not supported yet
 draft/dcl/namespace.udecl-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/namespace.udecl-3.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/dcl/namespace.udecl-5.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/namespace.udecl-8.reject.cpp errors elsewhere: 'namespace' not supported yet
 draft/dcl/namespace.udecl-9.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/except/except.pre-3.accept.cpp 'class' not supported yet
@@ -194,7 +192,6 @@ draft/expr/expr.prim.id.general-4.accept.cpp 'struct' not supported yet
 draft/expr/expr.prim.id.qual-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/expr/expr.prim.id.unqual-1.accept.cpp '[' is not supported yet
 draft/expr/expr.prim.id.unqual-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/expr/expr.prim.lambda.capture-12.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.prim.lambda.capture-13.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.prim.lambda.capture-4.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.prim.lambda.capture-6.reject.cpp errors elsewhere: 'auto' not supported yet
@@ -258,7 +255,6 @@ draft/stmt/stmt.contract.assert-1.accept.cpp 'contract_assert' not supported yet
 draft/stmt/stmt.expand-1.accept.cpp 'auto' is not supported yet
 draft/stmt/stmt.expand-2.accept.cpp preprocessing directives are not supported yet
 draft/stmt/stmt.expand-3.accept.cpp 'struct' not supported yet
-draft/stmt/stmt.ranged-2.accept.cpp preprocessing directives are not supported yet
 draft/stmt/stmt.return-2.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/temp/temp.alias-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.explicit-2.reject.cpp errors elsewhere: 'template' not supported yet

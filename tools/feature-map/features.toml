@@ -1480,7 +1480,7 @@ struct alignas(16) A { char c; };
 int main() { alignas(8) char b[3]; return (alignof(A) == 16 && sizeof(A) == 16 && sizeof b == 3) ? 0 : 1; }
 '''
 status = 'partial'
-note = 'Ordinary namespace-scope class heads and leading non-static object-member alignments up to 16 bytes affect layout and storage. Dependent member requests are evaluated at class instantiation. Variable alignment and packs remain open.'
+note = 'Class heads (namespace-scope, member and local classes, class templates) and leading non-static object-member alignments up to 16 bytes affect layout and storage. Dependent requests and pack expansions are evaluated at instantiation. Variable alignment remains open.'
 issues = [303]
 
 [[feature]]
@@ -1597,7 +1597,7 @@ std = 'C++98'
 detect = '''\b(?:class|struct)\s+\w+\s*(?:final\s*)?[:{][^{}]*\b(?:class|struct)\s+\w+\s*[:{]'''
 status = 'partial'
 issues = [306, 1187]
-note = 'Ordinary classes support in-class and out-of-class member definitions. Class templates and their specializations support in-class definitions of non-template member classes with enclosing-class lookup. Out-of-class definitions for templated owners remain (#1187).'
+note = 'Ordinary classes support in-class and out-of-class member definitions. Class templates and their specializations support in-class definitions of non-template member classes with enclosing-class lookup, defaulted and deleted special members, and a base-clause naming the member class itself. A member class of a primary template can be defined outside it. Partial-specialization owners and members of member classes defined outside both classes remain (#1187).'
 probe = '''
 struct S { struct In { int w; }; In i; };
 int main() { S s{{3}}; S::In j{4}; return s.i.w + j.w - 7; }
@@ -1611,8 +1611,8 @@ clauses = ['special', 'class.ctor', 'class.ctor.general', 'class.default.ctor', 
 std = 'C++98'
 core = true
 status = 'done'
-issues = [157, 219, 722]
-note = 'Ordinary constructors accept concrete noexcept specifications and check agreement with out-of-class definitions. Direct explicit destructor calls support an ordinary complete class with a nonvirtual destructor.'
+issues = [157, 219, 722, 765]
+note = 'Ordinary constructors accept concrete noexcept specifications and check agreement with out-of-class definitions. Direct explicit destructor calls support a complete class, a virtual destructor through its table, and scalar pseudo-destructors.'
 probe = '''
 int d = 0;
 struct S { int a, b; S(int x) : a(x), b(x + 1) {} ~S() { ++d; } };
@@ -1711,7 +1711,7 @@ template<class Fn> struct D : Fn { using Fn::operator(); int operator()() const 
 int main() { S s; return s(3) + s.g(1) + s.g(1L) + D<F>{}(5) + D<F>{}() - 15; }
 '''
 issues = [1425, 308, 339]
-note = 'Member functions, operators and conversion functions of ordinary, nondependent and dependent bases. Member types, data members and enumerators (#1425), inheriting constructors and pack expansions (#308) remain; conversions do not yet consider a class with bases (#339).'
+note = 'Member functions, operators, conversion functions, member types, data members and enumerators of ordinary, nondependent and dependent bases. Member templates and enumerators of non-base enumerations (#1425), inheriting constructors and pack expansions (#308) remain; conversions do not yet consider a class with bases (#339).'
 
 [[feature]]
 id = 'class-nsdmi'
@@ -2653,7 +2653,7 @@ clauses = ['meta.unary', 'meta.rel', 'meta.trans']
 std = 'C++11'
 detect = '\bstd::(?:is_\w+|enable_if|conditional|decay|remove_\w+|add_\w+|underlying_type|common_type|invoke_result)\w*\b'
 status = 'partial'
-note = 'assignment traits cover arithmetic operands, conversion traits cover arithmetic operands, cv void, object and multi-level pointers and references to pointers, is_convertible also covers bounded values and references through a unique public nonvirtual base, is_base_of, is_virtual_base_of, is_pointer_interconvertible_base_of and is_empty query recorded base declarations, and is_layout_compatible compares standard-layout members and enumerations. Dependent is_base_of is evaluated in function template bodies, and dependent operands of these traits in concepts and requires-clauses at constraint satisfaction. __array_rank counts array dimensions with dependent type operands. __is_trivial and __is_pod evaluate non-record operands, including in supported dependent bases and variable template initializers. Other object-model traits remain partial'
+note = 'assignment traits cover arithmetic operands, conversion traits cover arithmetic operands, cv void, object and multi-level pointers and references to pointers, is_convertible also covers bounded values and references through a unique public nonvirtual base, is_base_of, is_virtual_base_of, is_pointer_interconvertible_base_of and is_empty query recorded base declarations, and is_layout_compatible compares standard-layout members and enumerations. Dependent is_base_of is evaluated in function template bodies, and dependent operands of these traits in concepts and requires-clauses at constraint satisfaction. __array_rank counts array dimensions with dependent type operands. __is_trivial and __is_pod evaluate non-record operands, including in supported dependent bases and variable template initializers. is_destructible, is_nothrow_destructible and is_trivially_destructible decide classes, unions, closure types, class template specializations and enumerations from the selected destructor. Other object-model traits remain partial'
 issues = [218, 211, 1082, 1318]
 probe = '''
 enum E { e };

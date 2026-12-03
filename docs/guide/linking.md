@@ -31,7 +31,8 @@ Static x86-64 Linux executables resolve `R_X86_64_GOTPCREL` through GOT slots. A
 unresolved weak symbol contains zero. [#979](https://github.com/yrashk/ycxx/issues/979)
 
 - Static links of explicit x86-64 ELF objects keep the first COMDAT group for each signature,
-  including its code, data and relocations. [#422](https://github.com/yrashk/ycxx/issues/422)
+  including its code, data and relocations. Archive members keep their groups, in `ycxx archive`
+  too, and the link keeps the first group it loads. [#422](https://github.com/yrashk/ycxx/issues/422)
 - Static x86-64 ELF links accept supported objects and selected archive members with GNU IBT and
   SHSTK properties when the inputs have no such feature in common.
   [#1367](https://github.com/yrashk/ycxx/issues/1367)
@@ -226,8 +227,21 @@ the caller's storage. [#661](https://github.com/yrashk/ycxx/issues/661)
 
 ## Inline and template entities across translation units
 
+Translation units that define the same inline functions and variables, template
+instantiations, closures of inline functions and the static locals of inline functions link
+together on all three targets, for example two sources that both include `<string>`. Each such
+entity has one address and, for a static local, one initialization in the program, with ycxx's
+linker or the system's, also beside GCC's and Clang's objects. ELF data goes in COMDAT groups as
+GCC and Clang emit it. An inline variable, or a template's static data member, that is
+initialized by code is initialized once, by the first unit that runs its initializer, under a
+guard variable shared with GCC's and Clang's objects. On Linux its type cannot have a destructor
+yet ([#400](https://github.com/yrashk/ycxx/issues/400)), and an in-class `static inline` member
+of a class template still needs a constant initializer
+([#368](https://github.com/yrashk/ycxx/issues/368)).
+[#1928](https://github.com/yrashk/ycxx/issues/1928) · [#2051](https://github.com/yrashk/ycxx/issues/2051)
+
 On both targets, direct calls and saved pointers across translation units share one address for
-simple external inline functions, with ycxx's linker or the system's. Ordinary namespace-scope
+external inline functions, with ycxx's linker or the system's. Ordinary namespace-scope
 functions can use GNU hidden visibility, including coalesced inline and `constexpr` definitions.
 Ordinary external non-inline namespace variables also preserve GNU hidden visibility across
 declarations.
@@ -258,9 +272,9 @@ destructor symbols.
 
 ### Shared variables and static data members
 
-- External inline namespace variables and in-class static constexpr members of ordinary
-  namespace-scope classes share one object across translation units on both targets when their
-  initial values need no relocations or runtime work. On Linux this lets two freestanding units
+- External inline variables and static data members, of any type, and variable template
+  specializations share one object across translation units on both targets when their
+  initialization needs no runtime work. On Linux this lets two freestanding units
   using libycxx `<cstddef>` link with the pinned static library.
   [#432](https://github.com/yrashk/ycxx/issues/432) · [#903](https://github.com/yrashk/ycxx/issues/903)
 - Constant-initialized arithmetic `static constexpr` data members of namespace-scope class

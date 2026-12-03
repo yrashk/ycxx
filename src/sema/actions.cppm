@@ -199,7 +199,6 @@ public:
   virtual void use_library_function(EntityId) {}
   // The static object denoted by a class-valued template parameter ([temp.param]).
   virtual void use_template_parameter_object(EntityId) {}
-  virtual bool plain_class_template_type(EntityId) { return false; }
   // Check the selected implicitly declared copy assignment against its subobjects.
   virtual CopyAssignment require_copy_assignment(EntityId) { return CopyAssignment::unsupported; }
   // [except.spec]: whether the implicit exception specification of `f`, a special member defaulted
@@ -1510,8 +1509,9 @@ public:
   bool in_discarded_constraint_operand = false;
 
   bool defer_exception_type_trait(ast::DepOp op) {
+    using enum ast::DepOp;
     if (exception_type_traits == ExceptionTypeTraits::ordinary ||
-        (op != ast::DepOp::is_nothrow_constructible && op != ast::DepOp::is_nothrow_assignable))
+        (op != is_nothrow_constructible && op != is_nothrow_assignable && op != is_nothrow_destructible))
       return false;
     exception_type_traits = ExceptionTypeTraits::dependent;
     return true;
@@ -1718,6 +1718,17 @@ public:
     if (same_unqualified(a, b)) return true;
     if ((ts.is_array(a) && ts.is_array(b)) || (ts.is_member_pointer(a) && ts.is_member_pointer(b))) return std::nullopt;
     return false;
+  }
+  // [dcl.init.ref]/4: `t1` is reference-related to `t2` when they are similar ([conv.qual]/2) or
+  // `t1` is a base class of `t2`, ambiguous or not. Arrays and member pointers that may be similar
+  // count as related.
+  bool reference_related(QualType t1, QualType t2) {
+    if (similar_types(t1, t2).value_or(true)) return true;
+    if (!types().is_class(t1) || !types().is_class(t2) || types().is_dependent(t1) || types().is_dependent(t2) ||
+        !is_complete(t2))
+      return false;
+    int paths = 0;
+    return base_path(types().class_of(t2), types().class_of(t1), paths).has_value() || paths > 0;
   }
   // Whether a prvalue of the arithmetic, pointer or `std::nullptr_t` type `from` converts
   // implicitly to the type `to` of the same kinds ([conv]). `from` comes from `declval`, never a
@@ -3517,13 +3528,9 @@ public:
     return std::ranges::any_of(scopes_, [&](const auto& sc) { return std::ranges::any_of(sc, [&](const auto& p) { return p.first == name; }); });
   }
   // Whether `name` is a function parameter pack of the definition being analysed (its type a pack
-  // expansion), in phase one.
-  bool is_function_pack_pattern(NameId name) {
-    for (std::size_t d = scopes_.size(); d-- > 0;)
-      for (auto p = scopes_[d].rbegin(); p != scopes_[d].rend(); ++p)
-        if (p->first == name) return types().kind(locals_[p->second].type) == TypeKind::pack_expansion;
-    return false;
-  }
+  // expansion), in phase one. In a lambda's body the name can be an enclosing context's local, kept
+  // in that context's table, or an init-capture ([expr.prim.lambda.capture]).
+  bool is_function_pack_pattern(NameId name);
   // The pack expansions this definition has (phase one), for its instantiations.
   std::vector<Expansion> expansions;
   // Whether a type or argument names a parameter pack, as a pack expansion's pattern must
@@ -4795,11 +4802,17 @@ public:
       u32 index;
     };
     std::vector<Hop> anonymous = {};
+    // The class whose member using-declaration names this data member or enumerator of a base,
+    // found as its member ([namespace.udecl]/1): access is checked as that class's (/16).
+    EntityId via = EntityId::none;
     EntityId entity() const {
       if (field) return field->entity;
       if (member) return member->entity;
       return enumerator == EntityId::none ? nested_type : enumerator;
     }
+    // The declaration whose access a use checks: an anonymous union's member is accessed through
+    // the unnamed member that holds it ([class.union.anon]).
+    EntityId access_entity() const { return field && !anonymous.empty() ? anonymous.front().field->entity : entity(); }
     bool needs_object() const { return field || (member && !member->is_static); }
   };
   std::optional<Found> direct_member(EntityId c, const ClassRec& cr, NameId name);
@@ -4992,7 +5005,9 @@ public:
         diag(name_at, Diag::type_as_expression, name);
         return fail;
       }
-      if (!check_access(f->owner, f->nested_type, name, name_at, c, check_all_bases)) return fail;
+      if (f->via != EntityId::none ? !check_access(f->via, f->access_entity(), name, name_at, c, check_all_bases)
+                                   : !check_access(f->owner, f->nested_type, name, name_at, c, check_all_bases))
+        return fail;
       return enumerator(f->enumerator, types().enum_type(f->nested_type), begin, end);
     }
     // `this` names the member when the class is the current class or one of its bases. A class
@@ -5014,7 +5029,8 @@ public:
     c = f->owner;
     const EntityId accessed = !f->field ? f->member->entity
                               : f->anonymous.empty() ? f->field->entity : f->anonymous.front().field->entity;
-    if (!(f->member && f->member->is_function) && !check_access(c, accessed, name, name_at, naming, check_all_bases))
+    if (!(f->member && f->member->is_function) &&
+        !check_access(f->via != EntityId::none ? f->via : c, accessed, name, name_at, naming, check_all_bases))
       return fail;
     if (f->field) {
       const FieldRec& field = *f->field;

@@ -485,6 +485,13 @@ auto Sema::direct_member(EntityId c, const ClassRec& cr, NameId name) -> std::op
   // A base member a using-declaration of `c` introduced is found as a member of `c` ([namespace.udecl]/1).
   for (const MemberDeclRec& m : cr.introduced)
     if (m.name == name) return Found{nullptr, 0, &m, c};
+  // So is a data member or enumerator, reached through the base that declares it (#1425).
+  for (const ClassRec::UsingMember& u : cr.using_members)
+    if (u.name == name)
+      if (auto found = find_member(u.base, name); found && !found->ambiguous) {
+        found->via = c;
+        return found;
+      }
   for (const NestedType& nested : cr.types) {
     // A type alias does not introduce the enumerators of the enumeration it names.
     if (!types().is_enum(nested.type) || types().enum_of(nested.type) != nested.entity) continue;
@@ -993,7 +1000,9 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
     }
     bool const_ref = object_cv(t) == Cv::const_;
     if (!r.rvalue_ref && !const_ref) return {};
-    if (r.rvalue_ref && a.cat() == ValueCategory::lvalue) return {};
+    // [dcl.init.ref]/5.4.4: an rvalue reference binds to no lvalue of a reference-related type.
+    // Of another type, the lvalue converts to a temporary first (/5.4.1, /5.4.2).
+    if (r.rvalue_ref && a.cat() == ValueCategory::lvalue && reference_related(t, a.type())) return {};
     Ics v = ics(a, Types::unqualified(t), constructor_conversion);  // to a temporary
     if (!v.viable) return v;
     return binding(v, r.rvalue_ref, true, cv_bits(Types::cv(t)));
@@ -1007,8 +1016,15 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
       v.base_depth = d;
       return v;
     }
-    if (constructor_conversion && !types().is_class(a.type()))
-      return constructor_ics(std::span(&a, 1), to, Construction::copy).value_or(Ics{});
+    if (constructor_conversion && !types().is_class(a.type())) {
+      if (const auto by_constructor = constructor_ics(std::span(&a, 1), to, Construction::copy)) return *by_constructor;
+      // The converting constructors of a class template specialization, or constructor templates:
+      // copy-initialization as a trial selects among them ([over.match.copy]/1.1). A failure this
+      // cannot classify leaves the candidate not viable, as before (#2129).
+      return trial_initialization([&] { return convert(a, to, a.begin); }) == PointerConversion::yes
+                 ? Ics{true, Ics::user_defined}
+                 : Ics{};
+    }
     // A user-defined conversion through a converting constructor of the target from another
     // class, as `Y(X)` for an `X` argument ([over.best.ics]/4, [over.match.copy]/1.1), or
     // through a conversion function ([over.best.ics]/2, /4).
@@ -1725,6 +1741,14 @@ auto Sema::operand_throwing(Ex operand, bool result_destroyed) -> Throwing {
       const auto receiver = expression_info(node.get<ast::ExplicitDestroy>().object.id).type;
       return destructor_throwing(types().pointee(receiver), node.offset());
     }
+    if (node.is<ast::VirtualMemberCall>()) {
+      // An explicit virtual destructor call: the static type's destructor's specification, which
+      // every overrider's matches or strengthens ([except.spec]/8).
+      const auto call = node.get<ast::VirtualMemberCall>();
+      const EntityId function = ins().seqs.at(call.selection, 0).function;
+      if (function != EntityId::none && w_->entities.rec(function).kind == EntityKind::destructor)
+        return destructor_throwing(types().pointee(expression_info(call.object.id).type), node.offset());
+    }
     if (node.is<ast::AssignmentCall>()) return function_throwing(node.get<ast::AssignmentCall>().function);
     if (node.is<ast::CtorCall>()) return function_throwing(node.get<ast::CtorCall>().ctor);
     // [except.spec], [expr.new]: array allocation calls the usual global operator new[], which
@@ -1821,8 +1845,9 @@ auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend) -> Ex {
     else diag(at_, Diag::bind_to_rvalue, t);
     return fail;
   }
-  // [dcl.init.ref]/5.4.4: an rvalue reference does not bind to an lvalue.
-  if (rr.rvalue_ref && e.cat() == ValueCategory::lvalue) {
+  // [dcl.init.ref]/5.4.4: an rvalue reference does not bind to an lvalue of a reference-related
+  // type. Of another type, the lvalue converts to a temporary first (/5.4.1, /5.4.2).
+  if (rr.rvalue_ref && e.cat() == ValueCategory::lvalue && reference_related(t, e.type())) {
     diag(at_, Diag::bind_to_lvalue, t);
     return fail;
   }
