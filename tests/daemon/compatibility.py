@@ -1042,8 +1042,8 @@ static_assert(sum.lo == 0 && sum.hi == 0x7fffc00000000000);
 #endif
 ''')
     ctz_fixtures = Path(__file__).with_name('builtin_ctz')
-    ctz_cases = ('zero-literal.cpp', 'zero-parameter.cpp', 'zero-ctzll.cpp')
-    for case in ctz_cases:
+    ctz_cases = ('zero-literal.cpp', 'zero-parameter.cpp', 'zero-ctzll.cpp', 'zero-generic.cpp')
+    for case in (*ctz_cases, 'zero-generic-leading.cpp', 'bool-operand.cpp'):
         shutil.copyfile(ctz_fixtures / case, world.scope / case)
     clzll_fixtures = Path(__file__).with_name('builtin_clzll')
     clzll_zero = 'oracle-clzll-zero-constexpr.cpp'
@@ -1388,6 +1388,10 @@ int use() { return transform(7); }
                 diagnostic = invoke(target, *flags, '-fsyntax-only', case, status=mode != 'gcc')[2]
                 if mode != 'gcc':
                     assert b'counting trailing zeros with a zero operand' in diagnostic, diagnostic
+            invoke(target, *flags, '-fsyntax-only', 'bool-operand.cpp', status=mode != 'clang')
+            diagnostic = invoke(target, *flags, '-fsyntax-only', 'zero-generic-leading.cpp', status=mode != 'gcc')[2]
+            if mode != 'gcc':
+                assert b'counting leading zeros with a zero operand' in diagnostic, diagnostic
             if mode == 'gcc':
                 invoke(target, *flags, '-DEXPECT_CLZLL_ZERO=64', '-fsyntax-only', clzll_zero)
             else:

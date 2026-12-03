@@ -683,15 +683,35 @@ evidence = ["tests/own/floating/run-infinity.run.cpp", "tests/own/floating/binar
 id = "constexpr-ctz-zero"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "GNU bit operation builtins: __builtin_ctz, __builtin_ctzll, [expr.const], #1479, #1564"
+reference = "GNU bit operation builtins: __builtin_ctz, __builtin_ctzll, __builtin_ctzg, __builtin_clzg, [expr.const], #1479, #1564, #468"
 prior = "The ordinary GNU spellings were unavailable."
 spec = "A reached zero operand fails constant evaluation."
-gcc = "A reached zero operand yields the width of the parameter type (unsigned int, unsigned long long) during constant evaluation."
+gcc = "A reached zero operand yields the width of the parameter type (unsigned int, unsigned long long) during constant evaluation. For __builtin_ctzg and __builtin_clzg without a fallback, it yields the operand type's width (8 to 128)."
 clang = "Same as spec."
-gcc_observed = "GCC 16.2 returned 32 on x86-64 Linux for both a literal zero and a zero function argument. For __builtin_ctzll(0ULL) it returned 64 on arm64 Darwin."
-clang_observed = "Clang 23.1 rejected both forms on x86-64 Linux and arm64 Darwin. Apple Clang 21 rejected __builtin_ctzll(0ULL) on arm64 Darwin."
-limits = "Runtime zero has undefined behavior. Unary __builtin_ctzg retains its existing constant-evaluation policy."
-evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_ctz/zero-literal.cpp", "tests/daemon/builtin_ctz/zero-parameter.cpp", "tests/daemon/builtin_ctz/zero-ctzll.cpp", "tests/own/builtins/builtin-ctzll-zero.reject.cpp"]
+gcc_observed = "GCC 16.2 returned 32 on x86-64 Linux for both a literal zero and a zero function argument. For __builtin_ctzll(0ULL) it returned 64 on arm64 Darwin. It folded __builtin_ctzg(0u) to 32, __builtin_clzg((unsigned char)0) to 8 and __builtin_clzg((unsigned __int128)0) to 128 on x86-64 Linux."
+clang_observed = "Clang 23.1 rejected both forms on x86-64 Linux and arm64 Darwin. Apple Clang 21 rejected __builtin_ctzll(0ULL) on arm64 Darwin. Clang 23.1.5 rejected the three __builtin_ctzg and __builtin_clzg zero probes on x86-64 Linux."
+limits = "Runtime zero has undefined behavior. The fallback forms of __builtin_ctzg and __builtin_clzg define it."
+evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_ctz/zero-literal.cpp", "tests/daemon/builtin_ctz/zero-parameter.cpp", "tests/daemon/builtin_ctz/zero-ctzll.cpp", "tests/daemon/builtin_ctz/zero-generic.cpp", "tests/daemon/builtin_ctz/zero-generic-leading.cpp", "tests/own/builtins/builtin-ctzll-zero.reject.cpp", "tests/own/builtins/bit-generic-zero.reject.cpp"]
+
+[[divergence]]
+id = "gnu-generic-bit-builtins"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU type-generic bit builtins: __builtin_ctzg, __builtin_clzg, __builtin_popcountg, __builtin_parityg, __builtin_ffsg, __builtin_clrsbg, [conv.prom], #468"
+prior = "Only unary __builtin_ctzg of an unsigned int existed."
+spec = "All six builtins exist in every mode. ctzg, clzg, popcountg and parityg count an unsigned integer type of up to 128 bits, the char8_t, char16_t and char32_t types included. ffsg and clrsbg count a signed one. bool, enumerations, classes, pointers and floating types are rejected. The fallback of ctzg and clzg must be an int after integral promotion: char, short and an unscoped enumeration promoting to int are accepted, a scoped enumeration is rejected. A bit-field operand is counted in its declared type's width."
+gcc = "Same as spec."
+clang = "Same as spec, except that ctzg, clzg and popcountg also count a bool, as a 1-bit value."
+gcc_observed = "GCC 16.2 rejects a bool operand and a fallback of unscoped enumeration type, accepts a scoped enumeration fallback, and gives -1 for __builtin_ctzg(0u, true). It counts a bit-field operand in the bit-field's width: __builtin_clzg of a 3-bit field holding 1 is 2."
+clang_observed = "Clang 23.1.5 has only ctzg, clzg and popcountg. It counts a bool and an unscoped enumeration with an unsigned underlying type, rejects a scoped enumeration fallback, and counts a bit-field operand in its declared type's width (31 for the 3-bit field)."
+limits = "GCC mode does not follow GCC's bit-field width or its bool and enumeration fallbacks, and Clang mode rejects an unscoped enumeration operand; none is used by libycxx. ycxx has no _BitInt."
+example = """
+struct B { unsigned x : 3; };
+constexpr B one{1};
+static_assert(__builtin_clzg(one.x) == 31);  // GCC: 2
+static_assert(__builtin_ctzg(0u, 7) == 7);
+"""
+evidence = ["tests/own/builtins/bit-generic-constants.accept.cpp", "tests/own/builtins/bit-generic-gnu.accept.cpp", "tests/own/builtins/bit-generic-operands.reject.cpp", "tests/own/builtins/bit-generic-runtime.run.cpp", "tests/own/builtins/bit-generic-gnu-runtime.run.cpp", "tests/daemon/builtin_ctz/bool-operand.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "constexpr-clzll-zero"
