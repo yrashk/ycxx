@@ -2026,12 +2026,28 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Required constant evaluation checks the scalar initializers and retains their values when
   evaluation succeeds. Constant evaluation of destination member reads remains in #25.
   Ordinary non-inline namespace definitions reuse this replay with zero-initialized storage
-  and startup initialization in definition order. Block statics, inline and dependent forms,
-  other member types and exceptional cleanup remain in #118.
+  and startup initialization in definition order. Block statics, inline and dependent forms of
+  these scalar-only classes remain in #118.
   The fixtures in `tests/own/classes/scalar-default-member-init/` cover both targets in syntax
   checks and native Linux x86-64 execution.
   Diagnostics during replay use the written initializer's source position.
   [#806](https://github.com/yrashk/ycxx/issues/806)
+- A class with a default member initializer of class type (`KV slot{1, 2};`, `T slot{};`,
+  `S s = {…};`, `S s = S(…);`), in an ordinary class or a class template, gets its implicit
+  default constructor as a function. `Program::default_member_constructor` registers it with the
+  defaulted constructors, so it is analysed and emitted on first use. Its body is the constructor
+  body builder's, so the defaults go through list-initialization, constructors and
+  initializer-list constructors, as in a written constructor.
+  It is constexpr when its definition evaluates, and potentially throwing only if an initializer
+  is ([class.default.ctor]/4, [class.base.init]/9, [except.spec]/8). Every default-initialization
+  uses it: automatic, static, `new`, arrays, members and value-initialization after zeroing.
+  Aggregate initialization that omits such a member replays its default in any aggregate
+  (`Sema::element_default`, [dcl.init.aggr]/5.1). The replay hands its lists' elements to the
+  caller's frame, so a constant initializer reads them. A replayed default that may throw is
+  diagnosed there, since aggregate elements have no cleanup yet (#2160).
+  A non-constant scalar default in a class that also has class-type members remains #118.
+  Tests: `tests/own/classes/class-default-member-init/`.
+  [#118](https://github.com/yrashk/ycxx/issues/118)
 - Default member initializer replay in written constructors uses the initializer's original
   namespace for ordinary and qualified lookup, and its original lexical point for ADL.
   Lookup still sees the enclosing class complete, including its hidden friends.
@@ -3072,7 +3088,6 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
     `template <class U> X(std::initializer_list<U>)` (#329).
   - Ranking a braced argument against a parameter of a class with initializer-list constructors
     in an overload set (#231).
-  - A braced default member initializer of a class with user constructors (#118).
   - Named nonempty lists and braced ranges (#329).
 - Tests: `unit.linux_compile` with the pinned libycxx header,
   `tests/own/initializer-list-constructors/` and `tests/own/headers/vector-initializer-list.run.cpp`.
