@@ -730,8 +730,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     if (!targs) continue;
     if (td.constraints != ConstId::none) {
       std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
-      auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
-      auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
+      auto sat = substituted_constraints_satisfied(t, td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
       if (sat && !*sat) continue;
     }
     auto st = t.specialization_type(td, *targs);
@@ -1081,6 +1080,29 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
   return {};
 }
 
+// [over.ics.list]/7, [dcl.init.list]/3.5: `{}` for a class with a default constructor
+// value-initializes it, a user-defined conversion by that constructor; the others, templates
+// included, are not candidates. Whether it is explicit or deleted is checked when it initializes.
+// None if no single eligible default constructor is known.
+auto Sema::empty_list_ics(QualType object) -> std::optional<Ics> {
+  const EntityId entity = types().class_of(object);
+  const ClassRec* record = class_rec(entity);
+  if (!record) return std::nullopt;
+  int defaults = 0;
+  for (const MemberDeclRec& member : record->members) {
+    if (!member.is_ctor) continue;
+    const TypeRec fn = types().rec(member.type);
+    const Candidate c{member.entity, member.type, true, member.is_deleted, nullptr, member.defaults};
+    if (c.required(fn.params.size()) != 0) continue;
+    // A constructor template whose parameters all have defaults could be a default constructor.
+    if (member.is_template) return std::nullopt;
+    if (member.ineligible || !trailing_constraints_satisfied(member.constraints)) continue;
+    ++defaults;
+  }
+  if (defaults != 1) return std::nullopt;
+  return Ics{true, Ics::user_defined};
+}
+
 auto Sema::list_ics(const Braced& list, QualType parameter, bool scalar_list_arguments) -> std::optional<Ics> {
   const bool flat = std::ranges::none_of(list.clauses, [](const Braced::Clause& c) { return c.list || c.designated; });
   const QualType object = types().referee(parameter);
@@ -1088,9 +1110,29 @@ auto Sema::list_ics(const Braced& list, QualType parameter, bool scalar_list_arg
       std::ranges::all_of(list.clauses, [&](const Braced::Clause& c) { return c.expr.ok() && !types().is_class(c.expr.type()); })) {
     if (types().is_reference(parameter) && !types().rec(parameter).rvalue_ref && object_cv(object) != Cv::const_)
       return Ics{};
+    if (list.clauses.empty())
+      if (auto by_default = empty_list_ics(object)) return by_default;
     std::vector<Ex> args;
     for (const Braced::Clause& c : list.clauses) args.push_back(c.expr);
     return constructor_ics(args, object, Construction::copy_list);
+  }
+  // [over.ics.list], [over.ics.ref]: a reference binds directly to a single element whose type is
+  // reference-related to its own, or else to a temporary the list initializes, which only a const
+  // lvalue reference or an rvalue reference can bind.
+  if (types().is_reference(parameter)) {
+    const TypeRec ref = types().rec(parameter);
+    if (list.clauses.size() == 1 && !list.clauses.front().list && !list.clauses.front().designated) {
+      const Ex& expr = list.clauses.front().expr;
+      if (!expr.ok()) return Ics{};
+      int paths = 0;
+      if (same_unqualified(expr.type(), object) ||
+          (types().is_class(object) && types().is_class(expr.type()) && base_path(types().class_of(expr.type()), types().class_of(object), paths)))
+        return ics(expr, parameter);
+    }
+    if (!ref.rvalue_ref && object_cv(object) != Cv::const_) return Ics{};
+    auto temporary = list_ics(list, object_unqualified(object), scalar_list_arguments);
+    if (!temporary || !temporary->viable) return temporary;
+    return binding(*temporary, ref.rvalue_ref, true, cv_bits(object_cv(object)));
   }
   if (types().is_scalar(parameter)) {
     if (!flat || list.clauses.size() > 1) return Ics{};
@@ -1252,8 +1294,7 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
   for (const Ex& a : args) shapes.push_back(argument_shape(a));
   auto satisfied = [&](ConstId c, std::span<const TemplateArg> targs, u16 depth) {
     if (c == ConstId::none) return true;
-    auto nf = t.substitute_constraint(c, Bindings::of(depth, targs));
-    auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
+    auto sat = substituted_constraints_satisfied(t, c, Bindings::of(depth, targs));
     return !sat || *sat;
   };
   std::vector<Candidate> cands;
@@ -1353,8 +1394,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       // explicit-specifier is substituted.
       if (td.constraints != ConstId::none) {
         std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
-        auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
-        auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
+        auto sat = substituted_constraints_satisfied(t, td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
         if (sat && !*sat) continue;
       }
       auto st = t.specialization_type(td, *targs);
@@ -3361,8 +3401,7 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
       if (!targs) continue;
       if (td.constraints != ConstId::none) {  // [temp.deduct.general]/5
         std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
-        auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
-        auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
+        auto sat = substituted_constraints_satisfied(t, td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
         if (sat && !*sat) continue;
       }
       auto st = t.specialization_type(td, *targs);

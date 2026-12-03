@@ -1417,8 +1417,7 @@ auto Sema::joint_operator_choice(NameId name, std::span<const Ex> operands, std:
     if (!targs) return std::nullopt;
     if (td.constraints != ConstId::none) {
       std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
-      auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
-      auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
+      auto sat = substituted_constraints_satisfied(t, td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
       if (sat && !*sat) return std::nullopt;
     }
     auto st = t.specialization_type(td, *targs);

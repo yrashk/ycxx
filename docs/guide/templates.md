@@ -281,6 +281,12 @@ A binary operator chooses among the left operand's member operators and the non-
 together, so a better non-member wins over a viable member, as in `std::cout << "hello "`.
 [#1851](https://github.com/yrashk/ycxx/issues/1851)
 
+An operator applied to a member of a dependent object, or to the result of a dependent call, finds
+its operands' hidden friends and namespace operators at the point of instantiation, as
+`t.value == u.value` and std::tuple's `get<I>(t) == get<I>(u)` do. A class template
+specialization that only the instantiation's arguments name is instantiated there, after those
+arguments are complete. [#329](https://github.com/yrashk/ycxx/issues/329)
+
 ## Type-trait built-ins
 
 On macOS, programs can use the type-trait built-ins below. The
@@ -321,6 +327,9 @@ replay. [Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/
 `__is_assignable`, `__is_nothrow_assignable` and `__is_trivially_assignable` work for arithmetic
 operands, including dependent operands in supported class-template bases and variable-template
 initializers. [Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
+
+`__is_trivially_assignable` also answers for a class's copy and move assignment: true when the
+operator it selects is trivial. [#340](https://github.com/yrashk/ycxx/issues/340)
 
 ### Convertibility
 
@@ -383,6 +392,9 @@ constructors, prospective destructors and defaulted or deleted special members:
 - A member is a candidate only while satisfied.
 - The more constrained one wins.
 - An ineligible special member does not count for the class's triviality.
+- A constraint can read a static constexpr member of the class whose value depends on the
+  template's arguments, as std::tuple's assignments do with their element checks.
+  [#340](https://github.com/yrashk/ycxx/issues/340)
 
 [#1417](https://github.com/yrashk/ycxx/issues/1417)
 
@@ -392,6 +404,14 @@ On macOS:
 
 - A failed dependent type requirement can end substitution before later requirements instantiate
   their types. [#1283](https://github.com/yrashk/ycxx/issues/1283)
+- A conjunction or disjunction in a candidate's constraints substitutes an operand only when
+  satisfaction reaches it, so `tuple-like<T> && tuple_size_v<T> == 2` does not instantiate
+  `tuple_size<T>` for a T that is not tuple-like. [#329](https://github.com/yrashk/ycxx/issues/329)
+- A braced argument for a function template's parameter that is not an initializer list or array
+  is a non-deduced context: `take<T>({})` checks the copy-list-initialization of T from `{}`, as
+  std::tuple's and std::pair's implicit-default checks do. A class's default constructor
+  initializes it from `{}`, whatever constructor templates the class has.
+  [#329](https://github.com/yrashk/ycxx/issues/329)
 - Non-template code outside requires-expression bodies also checks constraints on directly named
   primary namespace variable templates with explicit non-dependent type arguments.
 - Directly written namespace alias-template IDs check constraints before expansion in

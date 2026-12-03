@@ -7120,3 +7120,26 @@ the body. A non-generic lambda body uses its own evaluation context.
   - ycxx emits every inline definition, whether or not it is used (#124).
   - Input streams: #1892. Streams test as bool through the conversion function inherited from
     `basic_ios` (#1891, `tests/own/headers/iostream-stream-test.run.cpp`).
+
+## `std::tuple` and `std::pair` instantiation (#329, #340, 2026-12-03)
+
+- Tuples of zero to three elements, scalar or class, and pairs build, copy, assign, compare for
+  equality, convert and read with `get<>` by index and type, with `make_tuple`, `make_pair` and
+  `tie` (`tests/own/headers/tuple.run.cpp`, `pair.run.cpp`). Instantiating them no longer reports
+  `tuple.hpp:84` / `pair.hpp:12` or the `tuple.hpp:431`–`449` requires-clauses.
+- A braced argument for a template parameter that is not an initializer list or array is a
+  non-deduced context ([temp.deduct.call]/1); `{}` binds a reference parameter through a
+  temporary and uses a class's default constructor ([over.ics.list]/7, `Sema::empty_list_ics`).
+- A candidate's constraints substitute an operand of `&&` or `||` only when satisfaction reaches
+  it (`substituted_constraints_satisfied`, [temp.constr.op]).
+- A member's constraint replayed while its class specialization is built reads that
+  specialization's static members (`AtomAnalysis::run`, [temp.inst]).
+- `__is_trivially_assignable` answers for class operands (`Sema::trivially_assigns`).
+- A member of a type-dependent object and a call with a type-dependent argument are
+  type-dependent ([temp.dep.expr]), so an operator on them adds argument-dependent lookup at
+  instantiation. Argument-dependent lookup instantiates a specialization named only by the
+  instantiation's arguments at the point of instantiation (`AtInstantiation::adl_class`).
+- A fold over a generic lambda's own unbound pack reads its pattern, so the lambda captures what
+  it names. A member template's own parameters mangle relative to its own depth (`T_`).
+- Not yet (`tests/own/headers/tuple-gaps.run.cpp`): relational comparison (#1882), `std::string`
+  elements (#1724, item 4), constexpr tuples (#25); structured bindings of a pair (#285).

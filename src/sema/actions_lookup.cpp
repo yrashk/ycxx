@@ -1780,6 +1780,24 @@ auto Sema::user_convertibility(QualType from, QualType to, engine::Loc loc, u32 
   return unmodelled;
 }
 
+// Whether assignment `e` to an object of class type `object` calls only trivial operations
+// ([meta.unary.prop], [class.copy.assign]): the class's own trivial copy or move assignment
+// operator, which copies the object representation. None for a form not classified here.
+auto Sema::trivially_assigns(Ex e, QualType object) -> std::optional<bool> {
+  const Types& ts = types();
+  const auto root = b_->commit(ast::Child{e.id, 0});
+  const ast::Red top(ins().ast, root.id, e.begin);
+  if (top.is<ast::Assign>()) return top.get<ast::Assign>().op == ast::AssignOp::trivial_class_copy;
+  if (!top.is<ast::AssignmentCall>()) return std::nullopt;
+  const ClassRec* r = class_rec(ts.class_of(Types::unqualified(ts.canonical(object))));
+  if (!r || !r->defined) return std::nullopt;
+  const EntityId function = top.get<ast::AssignmentCall>().function;
+  const auto member = std::ranges::find(r->members, function, &MemberDeclRec::entity);
+  // Another class's operator, as a base's a using-declaration names, is not the class's own.
+  if (member == r->members.end()) return false;
+  return member->copy_assignment == CopyAssignment::trivial;
+}
+
 auto Sema::trivially_initializes(Ex e, QualType target) -> std::optional<bool> {
   using enum CopyOperation;
   const Types& ts = types();
@@ -1921,9 +1939,9 @@ auto Sema::trait_operation(TraitOperation kind, std::span<const QualType> operan
         case Throwing::failed: return fail;
       }
     } else if (requirement == TraitRequirement::trivial) {
-      // Which assignment operators are trivial is not classified here ([class.copy.assign]/9).
-      if (kind == TraitOperation::assign && ts.is_class(ts.referee(target))) return fail;
-      const auto trivial = trivially_initializes(e, target);
+      const auto trivial = kind == TraitOperation::assign && ts.is_class(ts.referee(target))
+                               ? trivially_assigns(e, ts.referee(target))
+                               : trivially_initializes(e, target);
       fails = trivial ? std::optional(!*trivial) : std::nullopt;
     }
     return e;
@@ -2530,8 +2548,12 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
   }
   // A member of the current instantiation or of an unknown specialization is looked up when the
   // template is instantiated ([temp.dep.expr]/5).
+  // It is type-dependent when the object's type is ([temp.dep.expr]/5), so that an operator applied
+  // to it adds argument-dependent lookup at instantiation ([temp.dep.candidate]): `t.value == u.value`.
   if (dependent(object) && !parameter)
-    return dependent_node({object}, begin, end, std::nullopt, ValueCategory::lvalue);
+    return dependent_node({object}, begin, end, std::nullopt, ValueCategory::lvalue,
+                          has_proven_dependent_type(object) || types().is_dependent(object.type()) ? expr_flag::type_dependent
+                                                                                                   : u8{0});
   if (arrow) {
     object = rvalue(object);
     if (!types().is_pointer(object.type()) || !types().is_class(types().pointee(object.type()))) {
@@ -2816,6 +2838,13 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
   // A reference from one element ([dcl.init.list]/3.10).
   if (types().is_reference(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated)
     return list_element(t, b.clauses[0].expr);
+  // Otherwise a prvalue of the referenced type is list-initialized, and the reference binds to it
+  // ([dcl.init.list]/3): `{}` value-initializes the temporary.
+  if (types().is_reference(t)) {
+    Ex temporary = list_init(Types::unqualified(types().referee(t)), b, Construction::copy_list);
+    if (!temporary.ok()) return fail;
+    return bind_reference(temporary, t, b.begin, extend_reference);
+  }
   if (is_aggregate(t)) {
     std::size_t next = 0;
     Ex r = aggregate(t, b, next, b.begin, b.end);

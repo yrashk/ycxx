@@ -834,6 +834,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A library error at a header line is usually several front-end gaps: reduce each without the
+  library.** On #329 and #340, every `std::tuple` instantiation reported `tuple.hpp:84` and
+  `:431`–`449`. Behind them were six separate gaps: eager substitution of a whole constraint
+  conjunction, a braced argument kept as deduced, `{}` to a reference, a member's constraint read
+  against the class pattern, an untyped dependent member access that skipped argument-dependent
+  lookup at instantiation, and that lookup instantiating `box<D>` at the template's definition,
+  before `D` was declared. Each fix uncovered the next error at the same header line.
+  - Do: copy the header's construct into a 10–20 line file with your own `box`/`get`, keep the
+    order of declarations (template before the class it is instantiated with), and compare it with
+    the oracles before reading compiler code. A fold you copy must still name its pack, or it is
+    ill-formed and fails for a reason of its own.
+  - Learned on #329 and #340.
+
 - **What an atomic constraint needs from the template arguments can wait.** On #2106, a
   one-element `std::tuple` lost a member because its requires-clause's `_Types...[1]` was
   diagnosed when the class was instantiated. The parser reads every atomic constraint under

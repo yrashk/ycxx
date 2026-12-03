@@ -1091,6 +1091,27 @@ public:
     return false;
   }
 
+  // Whether a template's associated constraints `c` are satisfied by the arguments `bindings`
+  // binds ([temp.deduct.general]/5); none when that is not known yet. A conjunction or disjunction
+  // checks its operands in order, and an operand that satisfaction skips does not substitute its
+  // mapping ([temp.constr.op]): a later atom can name what only the earlier ones make valid,
+  // as `tuple_size_v<T>` after `tuple-like<T>` (#329).
+  std::optional<bool> substituted_constraints_satisfied(Templates& t, ConstId c, const Bindings& bindings) {
+    if (ins().values.is<ast::VConstraint>(c)) {
+      auto v = ins().values.get<ast::VConstraint>(c);
+      bool any_unknown = false;
+      for (ConstId operand : ins().seqs.elements(v.operands)) {
+        auto sat = substituted_constraints_satisfied(t, operand, bindings);
+        if (!sat) any_unknown = true;
+        else if (*sat == (v.op == 1)) return *sat;
+      }
+      if (any_unknown) return std::nullopt;
+      return v.op == 0;
+    }
+    auto normal = t.substitute_constraint(c, bindings);
+    return normal ? q_->satisfied(*normal) : std::optional<bool>(false);
+  }
+
   std::optional<bool> named_constraint_satisfaction(Templates& t, ConstId c, const Bindings& bindings,
                                                     bool bind_lazily, bool& hard_error) {
     // [temp.constr.op]: an operand that satisfaction skips must not substitute its mapping.
@@ -1855,6 +1876,7 @@ public:
   // operations ([meta.unary.prop], [class.default.ctor], [class.copy.ctor], [class.dtor]): none
   // where the records do not tell.
   std::optional<bool> trivially_initializes(Ex e, QualType target);
+  std::optional<bool> trivially_assigns(Ex e, QualType object);
   // Reference binding follows the category of declval<From>() ([meta.rel], [dcl.init.ref]).
   Ex convertibility_expr(ast::DepOp op, NameId name, QualType source, QualType target, u32 begin, u32 end);
   // `__reference_converts_from_temporary(T, U)` and `__reference_constructs_from_temporary(T, U)`
@@ -5238,6 +5260,10 @@ public:
     // What a candidate of class template argument deduction is generated from
     // ([over.match.class.deduct]), for [over.match.best.general]/2.10-2.12.
     GuideKind guide = GuideKind::none;
+    // A specialization deduced with its braced list arguments non-deduced
+    // ([temp.deduct.call]/1): the lists convert to its parameters as a non-template's do.
+    // Otherwise a candidate with a pattern and braced list arguments is the template itself.
+    bool deduced = false;
     // How many arguments a call must give ([over.match.viable]/2.3).
     std::size_t required(std::size_t params) const {
       std::size_t k = params;
@@ -5397,6 +5423,7 @@ public:
   // [over.ics.list]: rank a braced argument before initializing the selected parameter.
   // A disengaged result is a list conversion this slice does not classify.
   std::optional<Ics> list_ics(const Braced& list, QualType parameter, bool scalar_list_arguments);
+  std::optional<Ics> empty_list_ics(QualType object);
 
   static Ics implicit_object_rank(const TypeRec& function, Cv object_cv, bool object_rvalue) {
     if (!cv_within(object_cv, function.fn_cv)) return {};
@@ -5469,7 +5496,7 @@ public:
     for (std::size_t i = 0; i < cands.size(); ++i) {
       const std::span<const Ex> args = arguments_of(i);
       TypeRec fr = types().rec(cands[i].type);
-      const bool template_list = first_list && cands[i].pattern;
+      const bool template_list = first_list && cands[i].pattern && !cands[i].deduced;
       const bool pack = template_list && !fr.params.empty() && types().kind(fr.params.back()) == TypeKind::pack_expansion;
       const std::size_t fixed = fr.params.size() - (pack ? 1 : 0);
       if (args.size() < cands[i].required(fixed) || (args.size() > fixed && !fr.variadic && !pack)) continue;
@@ -6509,8 +6536,8 @@ public:
       return trailing_constraints_satisfied(trailing_constraints(d));
     if (d.constraints == ConstId::none) return true;
     std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(d.template_params);
-    auto nf = templates().substitute_constraint(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, args));
-    return nf && q_->satisfied(*nf).value_or(true);
+    Templates t = templates();
+    return substituted_constraints_satisfied(t, d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, args)).value_or(true);
   }
 
   struct AddressMatch {
@@ -7727,7 +7754,13 @@ public:
       all.reserve(1 + args.size());
       all.push_back(callee);
       all.append_range(args);
-      return dependent_node(all, begin, end);
+      // With a type-dependent argument or callee the call is type-dependent ([temp.dep.expr]/3):
+      // an operator applied to it adds argument-dependent lookup at instantiation
+      // ([temp.dep.candidate]), as `get<I>(t) == get<I>(u)` in std::tuple's `==`.
+      const bool type_dependent =
+          std::ranges::any_of(all, [&](const Ex& a) { return has_proven_dependent_type(a) || types().is_dependent(a.type()); });
+      return dependent_node(all, begin, end, std::nullopt, ValueCategory::prvalue,
+                            type_dependent ? expr_flag::type_dependent : u8{0});
     }
     // Keep the direct initialization path for a sole known function
     // ([dcl.init.list]/1).
@@ -7755,8 +7788,7 @@ public:
       if (braced != args.end())
         for (const Ex& a : args) lists.push_back(braced_list(a));
       std::vector<ArgShape> shapes;
-      if (lists.empty())
-        for (const Ex& a : args) shapes.push_back(argument_shape(a));
+      for (const Ex& a : args) shapes.push_back(argument_shape(a));
       // [over.match.oper]: for a binary operator with no class operand, a nonmember
       // candidate needs an enum or enum-reference parameter matching its operand.
       auto eligible_operator_type = [&](QualType type) {
@@ -7785,9 +7817,12 @@ public:
           decls.push_back(&d);
           continue;
         }
-        if (!lists.empty()) {
-          // General deduction from a braced list is deferred (#231). Keep a possible
-          // candidate so it cannot disappear before viability is checked.
+        // A braced list whose parameter is not an initializer_list or array to deduce from makes
+        // that parameter a non-deduced context ([temp.deduct.call]/1): the others deduce, and the
+        // list converts to the specialization's parameter. Deduction from a list's elements is
+        // deferred (#231); such a candidate is kept so it cannot disappear before viability is
+        // checked.
+        if (!lists.empty() && !braced_lists_non_deduced(d, lists)) {
           cands.push_back({d.entity, d.type, true, deleted, &d, found_defaults(d)});
           decls.push_back(&d);
           continue;
@@ -7801,13 +7836,13 @@ public:
         // [over.match.viable]/3).
         if (d.constraints != ConstId::none) {
           std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(d.template_params);
-          auto nf = t.substitute_constraint(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
-          auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
+          auto sat = substituted_constraints_satisfied(t, d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
           if (sat && !*sat) continue;
         }
         auto st = t.specialization_type(d, *targs);
         if (!st || !eligible_operator_type(*st)) continue;
         cands.push_back({specialization(d, *targs, *st), *st, true, deleted, &d, found_defaults(d)});
+        cands.back().deduced = true;
         decls.push_back(&d);
       }
       auto chosen = resolve(cands, args, callee.begin, name, std::nullopt, std::nullopt, lists);
@@ -8067,6 +8102,25 @@ public:
     return it == braced_args_.end() ? nullptr : it->second.get();
   }
   bool is_braced(const Ex& e) const { return braced_list(e) != nullptr; }
+
+  // Whether each braced list argument of a call of function template `d` meets a parameter that
+  // is a non-deduced context for it ([temp.deduct.call]/1): one that is not dependent, or a bare
+  // template parameter (`T`, `const T&`, `T&&`), which no list deduces. A list meeting an
+  // initializer_list, array or other dependent form, or a function parameter pack, is not
+  // supported yet (#231).
+  bool braced_lists_non_deduced(const ast::DeclSema& d, std::span<const Braced* const> lists) {
+    const TypeRec f = types().rec(d.type);
+    for (std::size_t k = 0; k < lists.size(); ++k) {
+      if (!lists[k]) continue;
+      if (k >= f.params.size()) return false;
+      QualType p = f.params[k];
+      if (types().kind(p) == TypeKind::pack_expansion) return false;
+      if (types().is_reference(p)) p = types().referee(p);
+      p = Types::unqualified(types().canonical(p));
+      if (types().is_dependent(p) && types().kind(p) != TypeKind::template_param) return false;
+    }
+    return true;
+  }
 
   std::optional<QualType> initializer_list_element(QualType t) {
     if (!types().is_class(t)) return std::nullopt;

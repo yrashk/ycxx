@@ -2901,6 +2901,13 @@ auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution
       break;
     }
   }
+  // A member's constraint names the members of its class's specialization, as when the member was
+  // instantiated, also while that class is still being built: whether a special member is
+  // eligible is decided before the class is complete ([special], [temp.inst], #340).
+  if (atom_.lookup_class != EntityId::none)
+    if (const auto pattern = p_->class_patterns_.find(std::to_underlying(atom_.lookup_class));
+        pattern != p_->class_patterns_.end() && it_->parent == pattern->second)
+      q_.instantiating = atom_.lookup_class;
   if (s_.template_args.levels.size() > atom_.depth) s_.template_args.levels[atom_.depth].clear();
   s_.template_args.levels.resize(atom_.depth + 1);
   for (ConstId e : ins.seqs.elements(atom_.mapping))
