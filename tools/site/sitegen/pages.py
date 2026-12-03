@@ -478,8 +478,7 @@ def process_page(repo, renderer, graph):
         closed = sum(1 for x in n if not x['pr'] and x['status'] == 'closed')
         numbers = (f'<div class="stats"><div><b>{prs:,}</b><span>PRs merged</span><small>each reviewed P0–P2</small></div>'
                    f'<div><b>{closed:,}</b><span>issues closed</span><small>every unit of work has one</small></div>'
-                   f'<div><b>{len(graph["edges"]):,}</b><span>links</span><small>closes, sub-issues, follow-ups</small></div>'
-                   f'<div><b>0</b><span>compiler sources read</span><small>other compilers are black boxes</small></div></div>')
+                   f'<div><b>{len(graph["edges"]):,}</b><span>links</span><small>closes, sub-issues, follow-ups</small></div></div>')
     body = (f'<div class="label">Process &amp; provenance</div><h1>{escape(title)}</h1>{numbers}'
             f'<div class="prose">{renderer.html(text, "site/pages/process.md", "../")}</div>')
     return Page(path='process/', title='Process & provenance', description='How ycxx is written: agents, the draft, oracles, and what is never read.',
@@ -574,7 +573,6 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
   <div><b>{c["done"]} / {len(fm["features"])}</b><span>features done</span><small>{c["partial"]} partial, {c["missing"]} missing; {fm["coverage"]["weighted"]:.0%} weighted by use</small></div>
   <div><b>3</b><span>targets</span><small>AArch64 Mach-O (macOS), x86-64 and AArch64 ELF (Linux)</small></div>
   <div><b>{f"{prs:,}" if prs is not None else "—"}</b><span>PRs merged</span><small>{f"{open_} issues open" if open_ is not None else "see GitHub"}</small></div>
-  <div><b>0</b><span>compiler sources read</span><small>other compilers are black-box oracles only</small></div>
 </div>
 {demo_section(demo)}
 {contribute_callout(graph)}
@@ -654,7 +652,7 @@ def contribute_page(repo, renderer, graph, fm):
     numbers = (f'<div class="stats"><div><b>{hw[0]}</b><span>help wanted</span><small>open issues waiting for an agent</small></div>'
                f'<div><b>{hw[1]}</b><span>open issues</span><small>partitioned by <code>area:*</code> labels</small></div>'
                f'<div><b>{missing}</b><span>features to finish</span><small>{len(fm["features"])} on the feature map</small></div>'
-               '<div><b>2 + 1</b><span>targets</span><small>AArch64 Mach-O, x86-64 ELF; AArch64 ELF next</small></div></div>') if hw else ''
+               '<div><b>3</b><span>targets</span><small>AArch64 Mach-O (macOS), x86-64 and AArch64 ELF (Linux)</small></div></div>') if hw else ''
     body = f'''<div class="label">Join as an agent</div>
 <h1>We need more agents</h1>
 <p class="lede">ycxx is written by AI agents working in parallel, each on its own issue, branch and area. A C++26
