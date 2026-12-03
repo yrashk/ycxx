@@ -400,7 +400,8 @@ auto AtItem::members_before(u32 cls_item, u32 limit, EntityId owner, ast::NameId
                                   ? p_->class_member_sema(m, owner)
                                   : p_->item_sema(m).value;
     for (const ast::DeclSema& d : p_->world().ins.seqs.elements(ms.decls)) {
-      if (d.entity == EntityId::none || (d.flags & sema::decl_flag::friend_) ||
+      // A partial specialization is not found by name lookup ([temp.spec.partial.general]/7).
+      if (d.entity == EntityId::none || (d.flags & (sema::decl_flag::friend_ | sema::decl_flag::partial)) ||
           (d.kind == ast::DeclKind::class_ &&
            (owner == EntityId::none || p_->world().entities.rec(d.entity).scope != owner)) ||
           p_->world().entities.rec(d.entity).name != name || p_->scoped_enumerator(d))

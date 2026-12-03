@@ -834,6 +834,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A declaration that shares its template's name must stay out of name lookup.** On #1594 the
+  first in-class partial specialization of a member variable template worked. The second was
+  registered under the first, because "the earlier member named `v`" was that partial
+  specialization and not the primary template. In the same way, `key<A, B>` reported arguments
+  that did not match `key`.
+  - Do: when a new declaration kind reuses a name (partial or explicit specializations,
+    deduction guides), skip it in `members_before` and in the class's member records. Test with
+    two or more such declarations, not one.
+  - Do: rerun the header sweep on current `main` before starting from a reported first error. The
+    brief for `<unordered_map>` named `hash_table.hpp:557`, but the first error on `main` was at
+    line 596.
+  - Learned on #1594.
+
 - **A property every definition has needs one decision, not an opt-in per kind.** Vague
   linkage was granted case by case over a dozen slices (scalar members, in-class functions,
   destructors, constructors, class-template members), each with its own gate. Every kind left

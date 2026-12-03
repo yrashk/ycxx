@@ -5751,7 +5751,13 @@ static argument tracked in #1301 and #209.
   test links Clang's uses, two XFAIL for the gaps below).
   `<iostream>` on macOS arm64: errors 2,468 → 2,423 at `07e6d567`; `basic_string.hpp` 156 → 111.
   Its remaining `__sv_like` errors are `__is_convertible` gaps (#1399, #218).
-- Not yet: partial and explicit specializations (#1594). Defining one of a class template outside
+- **Partially specialized** in the class, in a class or a class template
+  (`template<class T> static constexpr int v<T*> = …;`, [temp.spec.partial.member]): the
+  specialization's entity is registered as the template's partial, lookup does not find it, and a
+  matching specialization is instantiated from it with the class's arguments bound. Partial
+  ordering chooses among several (`tests/own/templates/member-variable-template-partial.run.cpp`).
+- Not yet: explicit specializations, and partial specializations declared outside the class
+  (#1594). Defining one of a class template outside
   the class is #256's section. Found on the way: #1595 (an undefined specialization's constant use reports an
   internal error).
 
