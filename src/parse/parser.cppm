@@ -5559,11 +5559,18 @@ public:
     return member_alias_type && in_template_value_argument_ && !s_->unevaluated;
   }
 
-  // A default's conditional whose condition is a recorded operator form (`!C<T>`, `N > 2`) and
-  // whose alternatives are integral or same-enumeration constants: a `VDepConditional` (#1779).
+  // A declaration's conditional whose condition is a recorded operator form (`!C<T>`, `N > 2`)
+  // and whose alternatives have one integral or enumeration type, or integral types: a
+  // `VDepConditional` (#1779). An alternative is a constant, a named variable or a recorded
+  // dependent form (`sizeof(T) * E` in `<span>`'s `as_bytes`, #209).
   void record_dependent_conditional(Ex result, Ex cond, Ex t, Ex f) {
-    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result) || !recorded_dependent_value(cond)) return;
-    if (s_->dependent(t) || s_->dependent(f)) return;
+    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result) || !s_->dependent(cond)) return;
+    // A nested recorded conditional has its own type, though its node's type is dependent
+    // while its condition's is.
+    for (Ex* e : {&t, &f})
+      if (auto formed = recorded_dependent_value(*e); formed && s_->ins().values.is<ast::VDepConditional>(formed->value))
+        e->info.type = s_->ins().values.get<ast::VDepConditional>(formed->value).type;
+    if (s_->types().is_dependent(t.type()) || s_->types().is_dependent(f.type())) return;
     // The alternatives' type, or their common integral type ([expr.cond]/7).
     const QualType a = s_->types().canonical(sema::Types::unqualified(t.type()));
     const QualType b = s_->types().canonical(sema::Types::unqualified(f.type()));
@@ -5573,9 +5580,15 @@ public:
       type = s_->types().canonical(s_->integral_common_type(t, f));
     }
     if (!s_->types().is_integral(type) && !s_->types().is_enum(type)) return;
-    auto c = recorded_dependent_value(cond);
+    auto c = dependent_operand(cond);  // a recorded form, or a template parameter (`E ? E : 1`)
+    if (!c) return;
     auto x = dependent_operand(t), y = dependent_operand(f);
-    if (!x || !y || !s_->ins().values.is<ast::VInt>(x->value) || !s_->ins().values.is<ast::VInt>(y->value)) return;
+    const auto alternative = [&](Ex e, const std::optional<ast::TemplateArg>& operand) {
+      if (!operand) return false;
+      if (s_->dependent(e)) return true;  // its recorded form
+      return s_->ins().values.is<ast::VInt>(operand->value) || s_->ins().values.is<ast::VEntity>(operand->value);
+    };
+    if (!alternative(t, x) || !alternative(f, y)) return;
     const std::array operands{*c, *x, *y};
     dependent_values_.insert_or_assign(
         result.id, s_->ins().intern_value(ast::VDepConditional{type, s_->ins().intern_seq(std::span<const ast::TemplateArg>(operands))}));
