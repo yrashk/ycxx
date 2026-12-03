@@ -83,8 +83,7 @@ Each area's detail is in its user guide in [`docs/guide/`](docs/guide/), also pu
 
 - The standard library and its headers. On macOS, C headers such as `<stdio.h>` compile without
   warnings and `printf` runs. libycxx's `<cstdio>` is still tracked under [#133](https://github.com/yrashk/ycxx/issues/133).
-  `<cmath>` (which `<math.h>` includes) compiles and runs on x86-64 Linux, but not yet on macOS.
-  [#349](https://github.com/yrashk/ycxx/issues/349)
+  `<cmath>` (which `<math.h>` includes) does not compile yet. [#349](https://github.com/yrashk/ycxx/issues/349)
 - Native code generation for member-pointer values and general member-pointer expressions.
   [#411](https://github.com/yrashk/ycxx/issues/411)
 - 128-bit integers through an ellipsis ([#1247](https://github.com/yrashk/ycxx/issues/1247)),
