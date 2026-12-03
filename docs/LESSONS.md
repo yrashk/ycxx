@@ -992,6 +992,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A run test checks only the order the draft guarantees.** #368's
+  `own/dynamic-init/inline-variables.run.cpp` expected inline variables to initialize in declaration
+  order with the unit's other variables. GCC and ycxx do that, so the test passed locally. CI's
+  Clang oracle failed it: Clang runs inline variables before the unit's ordered ones, which
+  [basic.start.dynamic]/1 allows, since it leaves a partially-ordered variable unordered with an
+  ordered one defined before it.
+  - Do: before writing an initialization-order test, list which pairs the draft orders. Assert
+    only those pairs. If a ycxx choice beyond them matters, check it in a unit fixture.
+  - Do: run the new own tests with `--cxx clang` and `--cxx gcc` before pushing, as the #86 lesson
+    says.
+
 - **Keep libycxx's namespace attributes in a header reduction.** Nine headers stopped at
   `ratio.hpp:120` (`'class' is not supported yet`), and standalone reductions of the struct, the
   parameter and the producer all compiled. The cause was the enclosing
