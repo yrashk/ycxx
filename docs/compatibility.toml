@@ -2715,6 +2715,7 @@ gcc = "A class with a reference member, or with an empty `[[no_unique_address]]`
 clang = "Same as spec."
 gcc_observed = "GCC 16.2 answers false for the three classes on x86-64 Linux."
 clang_observed = "Clang 23.1.5 answers true for the three classes on x86-64 Linux."
+limits = "ycxx does not accept unnamed bit-fields yet (#307), so the union case is implemented but untested; tests/daemon/compatibility.py covers the reference and empty-member cases in each mode."
 probe = 'struct Empty {}; struct R { int& r; }; struct N { [[no_unique_address]] Empty e; int i; }; static_assert(__has_unique_object_representations(R) && __has_unique_object_representations(N));'
 evidence = ["tests/daemon/compatibility.py", "tests/own/builtins/unique-object-representations-scalars-classes.accept.cpp"]
 
