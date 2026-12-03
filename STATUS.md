@@ -277,7 +277,11 @@ What is true of the code today. Work in progress and its owners are tracked in
   changes; on main, CI stages the linux-arm64 ycxx as a relocatable prefix (`stage-ycxx`), checks
   the samples with it (`check-samples --ycxx-syntax-only`) and with GCC, adds both to the base and
   turns the result into `ycxx.erofs` with unkernel's own Debian build at the pinned commit
-  (`build-image`), boots it once to check it, and uploads the `playground-image` artifact.
+  (`build-image`), boots it once to check it, and uploads the `playground-image` artifact. The
+  image's warm set (`warm-files`, recorded by `record-warm` from `warm-steps` under unkernel's
+  trace) follows unkernel's Debian boot set at its front: what the editors, ycxx, g++, tmux and mc
+  read in the playground's first steps, which the page fetches in the background once a terminal
+  first reads one of those files.
 - `.github/workflows/pages.yml` deploys on pushes to main that change the inputs, after each `ci`
   run on main, daily and by hand, and builds without deploying on pull requests.
 - The design (`site/assets/site.css`, Martian Mono and Instrument Sans in `site/fonts/`) is shared
