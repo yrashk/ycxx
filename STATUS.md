@@ -2976,8 +2976,16 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - A braced argument for a selected class reference parameter binds to a single reference-related
   expression or list-initializes a temporary of the referenced class. The temporary lives until
   the end of the full-expression containing the call ([dcl.init.list], [class.temporary], #503).
-- Constructors, member overloads, template deduction, class-valued clauses, and general
-  reference, array, aggregate, and `std::initializer_list` cases remain under #231.
+- Member function calls rank braced arguments in the same way (#1786). This covers `b.f({1, 2})`,
+  `p->f({...})`, `b[{1, 2}]`, `b({1, 2})`, explicit object member functions, and members of
+  class template specializations.
+  - A member template deduces from its other arguments when a list meets a non-deduced
+    parameter ([temp.deduct.call]/1).
+  - When the call has a single non-template candidate, it is selected whatever its list ranks.
+    Initializing its parameter checks the list, so `a.add({.kind = 2})` with a designated list
+    works ([over.match.best], [dcl.init.list]).
+- Constructors, template deduction from a list, class-valued clauses, and general reference, array,
+  aggregate (pointer members included) and `std::initializer_list` cases remain under #231.
 - Tests: `tests/own/braced-overloads/`.
 
 ## `std::initializer_list` backing array (#329)
@@ -3147,7 +3155,7 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   <indices> E`) (`subscript-index-list-symbol`).
 - `__cpp_multidimensional_subscript` is 202211L.
 - Not yet: built-in candidates for a class operand that converts to a pointer or an index that
-  converts to an integer (#219); braced arguments of member calls, `operator[]` included (#1786); `S::operator[](i)` in an expression (#1787);
+  converts to an integer (#219); `S::operator[](i)` in an expression (#1787);
   pack expansions among the
   indices or arguments of a constraint's written call or subscript, which still use the vendor
   fingerprint (#1789); a subscript in a trailing `decltype` (#209).

@@ -5545,7 +5545,9 @@ public:
         }
       }
       if (!ok) continue;
-      if (unknown) {
+      // A sole non-template candidate is selected however its list conversions rank
+      // ([over.match.best]); initializing its parameters checks them ([dcl.init.list]).
+      if (unknown && !(cands.size() == 1 && !template_list)) {
         if (!unsupported || unknown->begin < unsupported->begin) unsupported = unknown;
       } else {
         viable.push_back({i, std::move(seq)});

@@ -572,10 +572,6 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
     diag(paren_at, Diag::not_supported, lex::Tk::kw_this);
     return fail;
   }
-  if (std::ranges::any_of(args, [&](const Ex& a) { return is_braced(a); })) {
-    diag(paren_at, Diag::not_supported, lex::Tk::l_brace);  // a braced list for a member function's parameter
-    return fail;
-  }
   if (!bound.object) {  // [expr.prim.id.general]/4: `f()` names no object outside a member function
     diag(begin, Diag::member_without_object, name);
     return fail;
@@ -595,6 +591,11 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
   if (ex != explicit_args_.end()) explicit_args = ex->second;
   std::vector<ArgShape> shapes;
   for (const Ex& a : all) shapes.push_back(argument_shape(a));
+  // A braced-init-list argument copy-list-initializes its parameter ([expr.call]/7); the object
+  // argument is never one.
+  std::vector<const Braced*> lists;
+  if (std::ranges::any_of(args, [&](const Ex& a) { return is_braced(a); }))
+    for (const Ex& a : all) lists.push_back(braced_list(a));
   std::vector<Candidate> cands;
   std::vector<const MemberDeclRec*> recs;
   std::deque<ast::DeclSema> patterns;
@@ -611,19 +612,26 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
     auto tmpl = q_->template_decl(c->entity);
     if (!tmpl) continue;
     const ast::DeclSema& td = patterns.emplace_back(*tmpl);
+    // As in `member_call`: a list meeting a deduced parameter form is deferred (#231).
+    if (!lists.empty() && !braced_lists_non_deduced(td, lists)) {
+      cands.push_back({c->entity, c->type, true, c->is_deleted, &td, c->defaults});
+      recs.push_back(c);
+      continue;
+    }
     Templates t = templates_for_use(callee.begin);
     auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults);
     if (!targs || !constraints_satisfied(td, *targs)) continue;
     auto st = t.specialization_type(td, *targs);
     if (!st) continue;
     cands.push_back({specialization(td, *targs, *st), *st, true, c->is_deleted, &td, c->defaults});
+    cands.back().deduced = true;
     recs.push_back(c);
   }
   if (cands.empty()) {
     diag(begin, Diag::no_viable_function, name);
     return fail;
   }
-  auto chosen = resolve(cands, all, begin, name, std::nullopt);
+  auto chosen = resolve(cands, all, begin, name, std::nullopt, std::nullopt, lists);
   if (!chosen) return fail;
   const MemberDeclRec* d = recs[*chosen];
   const Candidate& k = cands[*chosen];
@@ -656,14 +664,11 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   const Bound& bound = bound_.at(std::to_underlying(callee.id));
   // An enum-prefix binding has no receiver. Only its selected static candidate can be called.
   const bool objectless_prefix = !bound.prefix_candidates.empty();
+  // A braced-init-list argument copy-list-initializes its parameter ([expr.call]/7), ranked by
+  // [over.ics.list].
   std::vector<const Braced*> lists;
-  if (auto b = std::ranges::find_if(args, [&](const Ex& a) { return is_braced(a); }); b != args.end()) {
-    if (!objectless_prefix) {
-      diag(b->begin, Diag::not_supported, lex::Tk::l_brace);  // a braced list for a member function's parameter
-      return fail;
-    }
+  if (std::ranges::any_of(args, [&](const Ex& a) { return is_braced(a); }))
     for (const Ex& a : args) lists.push_back(braced_list(a));
-  }
   if (!objectless_prefix && std::ranges::any_of(bound.cands, [&](const MemberDeclRec* candidate) {
         return candidate->is_virtual && types().rec(candidate->type).fn_ref != ast::RefQual::none;
       })) {
@@ -681,8 +686,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   std::span<const TemplateArg> explicit_args;
   if (ex != explicit_args_.end()) explicit_args = ex->second;
   std::vector<ArgShape> shapes;
-  if (lists.empty())
-    for (const Ex& a : args) shapes.push_back(argument_shape(a));
+  for (const Ex& a : args) shapes.push_back(argument_shape(a));
   std::vector<Candidate> cands;
   std::vector<const MemberDeclRec*> recs;
   std::deque<ast::DeclSema> patterns;
@@ -725,8 +729,10 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     auto tmpl = q_->template_decl(c->entity);
     if (!tmpl) continue;
     const ast::DeclSema& td = patterns.emplace_back(*tmpl);
-    if (!lists.empty()) {
-      // Keep the potential candidate until the other arguments are checked (#231).
+    // A braced list meeting a non-deduced parameter leaves deduction to the other arguments
+    // ([temp.deduct.call]/1). Deduction from a list's elements is deferred (#231): keep that
+    // potential candidate until the other arguments are checked.
+    if (!lists.empty() && !braced_lists_non_deduced(td, lists)) {
       cands.push_back({c->entity, c->type, c->is_static, c->is_deleted, &td, c->defaults});
       recs.push_back(c);
       deduced.emplace_back();
@@ -743,6 +749,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     auto st = t.specialization_type(td, *targs);
     if (!st) continue;
     cands.push_back({specialization(td, *targs, *st), *st, c->is_static, c->is_deleted, &td, c->defaults});
+    cands.back().deduced = true;
     recs.push_back(c);
     deduced.emplace_back();
   }
