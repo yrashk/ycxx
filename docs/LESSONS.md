@@ -1015,6 +1015,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A container of a new element type first needs `new` and `delete` of that type.** On #329,
+  `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase
+  worked. The error was `'new' is not supported yet` in `memory_base.hpp`'s `construct_at`
+  concept, because `new` allowed only integral and pointer types. `std::vector<int>` had hidden
+  that gap.
+  - Do: before you chase a library error for a new element type `T`, compile
+    `::new (p) T(x)`, `delete new T(x)` and `new T[n]` on their own.
+  - Learned on #329.
+
 - **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
   alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
   declared, the call reported "no matching function". A single candidate goes straight to
