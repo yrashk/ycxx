@@ -593,6 +593,12 @@ class linker {
                                                  std::uint64_t S, std::uint64_t got_address);
   std::expected<bytes, std::string> emit();
 
+  // Whether a GOT access of a symbol (null for a local one) takes the symbol's own address
+  // instead, as ADRP and ADD (#2022): it resolves in the executable.
+  bool got_relaxed(const global* g) const {
+    return !g || g->st == state::defined || g->st == state::common || g->st == state::synthetic;
+  }
+
   bool symbol_dead(const object& o, std::uint32_t index) const {
     if (index >= o.first_global) return false;
     const auto& s = o.symbols[index];
@@ -1005,7 +1011,14 @@ std::expected<void, std::string> linker::scan_aarch64(std::uint32_t oi, const se
       }
       return {};
     case a64::adr_got_page:
-    case a64::ld64_got_lo12_nc: return need_got(address_key, g);
+    case a64::ld64_got_lo12_nc:
+      // A definition in the executable is addressed directly, as x86-64's static link relaxes
+      // a GOT load (#2022).
+      if (got_relaxed(g)) return {};
+      if (r.addend != 0)
+        return std::unexpected(std::format("{}: a GOT relocation of '{}' with a nonzero addend is unsupported", where(),
+                                           g->name));
+      return need_got(address_key, g);
     case a64::tlsie_adr_gottprel_page21:
     case a64::tlsie_ld64_gottprel_lo12_nc: return need_got(tls_key, g);
     case a64::abs64:
@@ -1165,7 +1178,8 @@ std::expected<void, std::string> linker::apply_aarch64(bytes& image, std::uint32
       return {};
     }
     case a64::adr_got_page: {
-      const auto pages = page_delta(got_of(0) + A);
+      // A relaxed GOT access (#2022): ADRP of the symbol's own page.
+      const auto pages = page_delta(got_relaxed(g) ? S + A : got_of(0) + A);
       if (!fits(pages, 21)) return overflow();
       set(adr(static_cast<std::uint64_t>(pages)));
       return {};
@@ -1176,7 +1190,16 @@ std::expected<void, std::string> linker::apply_aarch64(bytes& image, std::uint32
       set(adr(static_cast<std::uint64_t>(pages)));
       return {};
     }
-    case a64::ld64_got_lo12_nc: set(imm12(((got_of(0) + A) & 0xfff) >> 3)); return {};
+    case a64::ld64_got_lo12_nc:
+      if (got_relaxed(g)) {
+        // LDR Xt, [Xn, #slot] becomes ADD Xt, Xn, #:lo12:symbol (Arm ARM C6.2.4 and C6.2.132).
+        if ((insn & 0xffc00000) != 0xf9400000 || (insn & 0x1f) == 31)
+          return std::unexpected(std::format("{}: R_AARCH64_LD64_GOT_LO12_NC is not on a 64-bit LDR", where()));
+        set(0x91000000u | (insn & 0x3ffu) | static_cast<std::uint32_t>((S + A) & 0xfff) << 10);
+        return {};
+      }
+      set(imm12(((got_of(0) + A) & 0xfff) >> 3));
+      return {};
     case a64::tlsie_ld64_gottprel_lo12_nc: set(imm12(((got_of(2) + A) & 0xfff) >> 3)); return {};
     case a64::add_abs_lo12_nc: set(imm12(S + A)); return {};
     case a64::ldst8_abs_lo12_nc: case a64::ldst16_abs_lo12_nc: case a64::ldst32_abs_lo12_nc:

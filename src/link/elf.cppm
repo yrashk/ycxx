@@ -29,8 +29,9 @@ std::expected<void, std::string> select_comdat_groups(std::span<obj::object> obj
 
 // Link in-memory x86-64 or AArch64 Linux objects, all of one machine. AArch64 links are static
 // and apply aaelf64's CALL26, JUMP26, ADR_PREL_PG_HI21, ADD and LDSTn_ABS_LO12_NC,
-// ADR_GOT_PAGE, LD64_GOT_LO12_NC, ABS64, ABS32, PREL32 and PREL64 relocations, with GOT
-// slots filled at link time. The caller supplies the entry definition in code and
+// ADR_GOT_PAGE, LD64_GOT_LO12_NC, ABS64, ABS32, PREL32 and PREL64 relocations; a GOT access of
+// a definition becomes ADRP and ADD (#2022), and other GOT slots are filled at link time. The
+// caller supplies the entry definition in code and
 // handles process startup and exit, after selecting any COMDAT groups. Standard sections support ABS64, PC32 and PLT32
 // relocations. Static links support GOTPCREL and canonical REX_GOTPCRELX address loads.
 // The ET_EXEC image has load segments and a non-executable stack.
@@ -861,8 +862,9 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
           if (r.symbol >= o.symbols.size()) return section_error(o, s, "invalid ELF relocation symbol index");
           const auto& symbol = o.symbols[r.symbol];
           // The undefined-symbol scan has already rejected missing strong definitions. A relaxable
-          // x86-64 load needs a slot only for an undefined weak symbol.
-          const bool always = r.kind != reloc_kind::x86_64_rex_gotpcrelx;
+          // x86-64 load, or any AArch64 GOT access (#2022), needs a slot only for an undefined weak
+          // symbol.
+          const bool always = r.kind != reloc_kind::x86_64_rex_gotpcrelx && !aarch64;
           if (!always && (symbol.defined() || !symbol.weak)) continue;
           const auto def = resolve(oi, symbol);
           if (always || !def)
@@ -999,7 +1001,19 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
           if (is_init_array && !def) return section_error(o, s, ".init_array relocation has no defined target");
           // An undefined weak symbol without a definition has value zero (ELF gABI, Symbol Binding).
           auto target = def ? address(*def) : 0;
-          if (is_got_address(r.kind)) {
+          auto relaxed = std::optional<std::uint32_t>{};
+          if (is_got_address(r.kind) && def) {
+            // A definition's GOT access is relaxed to its own address (#2022): ADRP of its page,
+            // and LDR Xt, [Xn, #slot] becomes ADD Xt, Xn, #:lo12:symbol (Arm ARM C6.2.4, C6.2.132).
+            if (r.kind == reloc_kind::got_pageoff12) {
+              const auto insn = read_instruction(s, r.offset);
+              if ((insn & 0xffc00000) != 0xf9400000 || (insn & 0x1f) == 31)
+                return section_error(o, s, std::format("{} for '{}' at {:#x}: the instruction is not a 64-bit LDR",
+                                                       relocation, symbol.name_view(), r.offset));
+              relaxed = 0x91000000u | (insn & 0x3ffu) |
+                        static_cast<std::uint32_t>((target + static_cast<std::uint64_t>(r.addend)) & 0xfff) << 10;
+            }
+          } else if (is_got_address(r.kind)) {
             // aaelf64 gives a GOT relocation GDAT(S + A), a slot per symbol and addend. GCC and
             // ycxx emit A = 0, the only form slots keyed by symbol hold.
             if (r.addend != 0)
@@ -1008,8 +1022,9 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
             target = got_address(got_slots.at(slot_key(oi, r.symbol, symbol)).index);
           }
           const bool undefined_call = !def && r.kind == reloc_kind::branch26;
-          auto value = aarch64_patch(s, r, target + static_cast<std::uint64_t>(r.addend), section_address(oi, si) + r.offset,
-                                     undefined_call);
+          auto value = relaxed ? std::expected<std::uint64_t, std::string_view>(*relaxed)
+                               : aarch64_patch(s, r, target + static_cast<std::uint64_t>(r.addend),
+                                               section_address(oi, si) + r.offset, undefined_call);
           if (!value)
             return section_error(o, s, std::format("{} for '{}' at {:#x}: {}", relocation, symbol.name_view(),
                                                    r.offset, value.error()));

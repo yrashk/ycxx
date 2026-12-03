@@ -1967,15 +1967,17 @@ struct SymbolAddresses {
   std::vector<EntityId> direct, got;
 };
 
-// ELF default-visible symbols can be preempted, so their addresses use the GOT.
-// Local definitions can use the symbol itself in a direct displacement.
+// ELF default-visible symbols can be preempted, so their addresses use the GOT, on x86-64 and
+// AArch64 alike (#2022); a linker gives a definition in the same executable, or a hidden one in
+// the same shared object, a direct address. Local definitions can use the symbol itself in a
+// direct displacement.
 struct TuSymbolAddresses {
   using Key = TuId;
   static engine::SourceSpan trace_span(const engine::Db& db, const Key& k) { return tu_span(db, k); }
   using Value = SymbolAddresses;
   static engine::query_task<Value> run(engine::Ctx& cx, TuId tu) {
     auto [u, index] = co_await cx.par_fetch(engine::q<TuUnit>{tu}, engine::q<UnitIndexQ>{tu});
-    const bool target_is_linux = object_target(unit_target(cx, tu)) == obj::target::x86_64_linux;
+    const bool target_is_linux = obj::is_elf(object_target(unit_target(cx, tu)));
     Value out;
     auto add = [&](EntityId id) {
       if (target_is_linux) {

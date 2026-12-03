@@ -1,6 +1,7 @@
 // A static AArch64 Linux executable linked from two objects whose instructions are hand-encoded
 // from the Arm ARM; the relocations are aaelf64's. Each patched field is decoded and checked
-// against the addresses the program headers give the symbols.
+// against the addresses the program headers give the symbols. A GOT access of a definition is
+// relaxed to its address (#2022); an undefined weak name's keeps a slot.
 import std;
 import ycxx.link.elf;
 import ycxx.unit;
@@ -23,6 +24,8 @@ std::array<obj::object, 2> fixture() {
   start.define("_start", binding::global, text);
   const auto compute = start.reference("compute");
   const auto values = start.reference("values");
+  const auto absent = start.reference("absent");
+  start.symbols[absent].weak = true;
   auto& code = start.sections[text];
   code.emit32(0x94000000);  // bl compute
   code.relocate(reloc_kind::branch26, compute);
@@ -41,6 +44,10 @@ std::array<obj::object, 2> fixture() {
   code.relocate(reloc_kind::branch26, after);
   code.emit32(0xd2800ba8);  // after: mov x8, #93
   code.emit32(0xd4000001);  // svc #0
+  code.emit32(0x90000005);  // adrp x5, :got:absent
+  code.relocate(reloc_kind::got_page21, absent);
+  code.emit32(0xf94000a5);  // ldr x5, [x5, :got_lo12:absent]
+  code.relocate(reloc_kind::got_pageoff12, absent);
   auto& pointers = start.sections[table];
   pointers.emit64(0);
   pointers.relocate(reloc_kind::abs64, values, 8);
@@ -115,8 +122,8 @@ void inspect(std::span<const std::uint8_t> image) {
   check(at.has_value() && entry % 4 == 0, "the entry is in the text segment");
   if (!at) return;
   const auto word = [&](std::uint64_t i) { return static_cast<std::uint32_t>(field(image, *at + 4 * i, 4)); };
-  // compute.o's .text follows start.o's, 4-byte aligned: _start is 36 bytes.
-  const auto compute_address = entry + 36;
+  // compute.o's .text follows start.o's, 4-byte aligned: _start is 44 bytes.
+  const auto compute_address = entry + 44;
   check(static_cast<std::uint64_t>(entry + 4 * sign_extend(word(0) & 0x3ffffff, 26)) == compute_address &&
             (word(0) & 0xfc000000) == 0x94000000,
         "CALL26 reaches compute");
@@ -128,9 +135,13 @@ void inspect(std::span<const std::uint8_t> image) {
   };
   check(adrp(word(1), entry + 4) == page(data_address), "ADR_PREL_PG_HI21 gives the data page");
   check(((word(2) >> 10) & 0xfff) == ((data_address + 4) & 0xfff) >> 2, "LDST32_ABS_LO12_NC is scaled by 4");
-  const auto got = adrp(word(3), entry + 12) + ((word(4) >> 10) & 0xfff) * 8;
+  check(adrp(word(3), entry + 12) == page(data_address) && (word(4) & 0xffc003ff) == 0x91000063 &&
+            ((word(4) >> 10) & 0xfff) == (data_address & 0xfff),
+        "a defined symbol's GOT access is relaxed to ADRP and ADD");
+  const auto got = adrp(word(9), entry + 36) + ((word(10) >> 10) & 0xfff) * 8;
   const auto slot = offset_of(segments, got);
-  check(slot && field(image, *slot, 8) == data_address, "the GOT slot holds values' address");
+  check(slot && field(image, *slot, 8) == 0 && (word(10) & 0xffc003ff) == 0xf94000a5,
+        "an undefined weak symbol's GOT slot holds zero");
   check(((word(5) >> 10) & 0xfff) == (data_address & 0xfff), "ADD_ABS_LO12_NC is unscaled");
   check(word(6) == 0x14000001, "JUMP26 to the next instruction");
   const auto pointers = offset_of(segments, segments[1].address);
@@ -168,8 +179,12 @@ int main() {
   bad[0].sections[0].relocs[1].offset = 0;
   rejects(bad, "the instruction is not B or BL");
   bad = objects;
-  bad[0].sections[0].relocs[3].addend = 8;  // GDAT(values + 8): a slot per symbol and addend
+  bad[0].sections[0].relocs[7].addend = 8;  // GDAT(absent + 8): a slot per symbol and addend
   rejects(bad, "with a nonzero addend is unsupported");
+  bad = objects;
+  bad[0].sections[0].bytes[16] = 0x63;  // the relaxed GOT access must be a 64-bit LDR: ldrb w3
+  bad[0].sections[0].bytes[19] = 0x39;
+  rejects(bad, "the instruction is not a 64-bit LDR");
   bad = objects;
   bad[1].arch = obj::target::x86_64_linux;
   rejects(bad, "compute.o: expected an AArch64 Linux object");
