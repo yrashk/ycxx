@@ -207,7 +207,66 @@ bool has_valid_linux_main(const TranslationUnit& tu, ast::Interners& in) {
   return true;
 }
 
-obj::object linux_startup(std::int64_t init_array_size, bool dynamic) {
+// The Itanium C++ ABI runtime a freestanding Linux startup supplies (#400, #655): each name the
+// objects reference and neither they nor a supplied library define. `__cxa_atexit` (§3.3.5)
+// records a destructor and its object in a table, and the startup calls them, the last first,
+// once main returns and before the exit system call ([basic.start.term]). An executable's
+// `__dso_handle` is a hidden variable; there is one module, so the table ignores it. The guard
+// functions (§3.3.3) are single-threaded: a freestanding program has no runtime threads.
+enum class abi_name : std::uint8_t { atexit, dso_handle, guard_acquire, guard_release, guard_abort, count };
+constexpr std::array<std::string_view, std::to_underlying(abi_name::count)> abi_names{
+    "__cxa_atexit", "__dso_handle", "__cxa_guard_acquire", "__cxa_guard_release", "__cxa_guard_abort"};
+using AbiNames = std::bitset<std::to_underlying(abi_name::count)>;
+
+// Registrations past this many fail: `__cxa_atexit` returns -1, and that destructor never runs.
+// The table is zero-filled, so the pages no registration reaches cost nothing.
+constexpr std::uint32_t atexit_capacity = std::uint32_t{1} << 15;
+
+// The names `objects` reference that the startup must define.
+AbiNames abi_names_to_define(std::span<const obj::object> objects, const link::elf::dynamic_options* dynamic) {
+  AbiNames referenced, defined;
+  const auto index = [](std::string_view name) -> std::optional<std::size_t> {
+    const auto it = std::ranges::find(abi_names, name);
+    return it == abi_names.end() ? std::nullopt : std::optional(std::size_t(it - abi_names.begin()));
+  };
+  for (const auto& object : objects)
+    for (const auto& symbol : object.symbols)
+      if (const auto i = index(symbol.name_view())) {
+        if (defines_global(symbol)) defined.set(*i);
+        else if (!symbol.defined()) referenced.set(*i);
+      }
+  if (dynamic)
+    for (const auto& library : dynamic->libraries)
+      for (const auto& e : library.exports)
+        if (const auto i = index(e.name)) defined.set(*i);
+  return referenced & ~defined;
+}
+
+// The data the names need: `__dso_handle`, and the table, a count followed by {function,
+// argument} pairs, whose local symbol this returns when `__cxa_atexit` is defined.
+std::optional<std::uint32_t> add_abi_data(obj::object& startup, AbiNames abi) {
+  const bool atexit = abi.test(std::to_underlying(abi_name::atexit));
+  if (!atexit && !abi.test(std::to_underlying(abi_name::dso_handle))) return std::nullopt;
+  const auto bss = startup.add_section(obj::standard_section::bss);
+  startup.sections[bss].align(3);
+  if (abi.test(std::to_underlying(abi_name::dso_handle))) {
+    startup.define("__dso_handle", obj::binding::hidden, bss);
+    startup.sections[bss].reserve_zerofill(8);
+  }
+  if (!atexit) return std::nullopt;
+  const auto table = startup.define("__ycxx_atexit_table", obj::binding::local, bss);
+  startup.sections[bss].reserve_zerofill(8 + 16 * std::uint64_t{atexit_capacity});
+  return table;
+}
+
+// A function the startup defines, aligned in its code. They are global, so a supplied library
+// that imports one binds to the executable's.
+void define_abi_function(obj::object& startup, std::uint32_t text, abi_name name) {
+  startup.sections[text].align(4);
+  startup.define(std::string(abi_names[std::to_underlying(name)]), obj::binding::global, text);
+}
+
+obj::object linux_startup(std::int64_t init_array_size, bool dynamic, AbiNames abi) {
   obj::object startup;
   startup.name = "<ycxx Linux startup>";
   startup.arch = obj::target::x86_64_linux;
@@ -217,6 +276,7 @@ obj::object linux_startup(std::int64_t init_array_size, bool dynamic) {
     const auto marker = startup.add_section(obj::standard_section::init_array);
     init_end = startup.define("__ycxx_init_array_end", obj::binding::local, marker);
   }
+  const auto table = add_abi_data(startup, abi);
   startup.define("_start", obj::binding::hidden, text);
   auto& code = startup.sections[text];
   // The AMD64 psABI initial stack has 16-byte alignment, then argc and argv at offsets 0 and 8.
@@ -246,20 +306,75 @@ obj::object linux_startup(std::int64_t init_array_size, bool dynamic) {
       0x48, 0x8d, 0x74, 0x24, 8, // lea rsi, [rsp + 8]
       0xe8, 0, 0, 0, 0});       // call main
   code.relocate(obj::reloc_kind::x86_64_plt32, startup.reference("main"), -4);
-  if (dynamic) {
-    // The callback takes no arguments. Preserve main's result in a callee-saved register.
-    code.emit(std::array<std::uint8_t, 14>{
-        0x41, 0x89, 0xc4,  // mov r12d, eax
-        0x4d, 0x85, 0xf6,  // test r14, r14
-        0x74, 3,           // jz done
-        0x41, 0xff, 0xd6,  // call r14
-        0x44, 0x89, 0xe7}); // done: mov edi, r12d
-  } else {
-    code.emit(std::array<std::uint8_t, 2>{0x89, 0xc7});  // mov edi, eax
+  // The destructors and the callback take main's result from no register: keep it in a
+  // callee-saved one.
+  if (dynamic || table) code.emit(std::array<std::uint8_t, 3>{0x41, 0x89, 0xc4});  // mov r12d, eax
+  if (table) {
+    // Call the last registration first, until none is left. A destructor may register another,
+    // which then runs next.
+    code.emit(std::array<std::uint8_t, 7>{0x4c, 0x8d, 0x2d, 0, 0, 0, 0});  // lea r13, [rip + table]
+    code.relocate(obj::reloc_kind::x86_64_pc32, *table, -4);
+    code.emit(std::array<std::uint8_t, 32>{
+        0x49, 0x8b, 0x45, 0,           // loop: mov rax, [r13]
+        0x48, 0x85, 0xc0,              // test rax, rax
+        0x74, 23,                      // jz done
+        0x48, 0xff, 0xc8,              // dec rax
+        0x49, 0x89, 0x45, 0,           // mov [r13], rax
+        0x48, 0xc1, 0xe0, 4,           // shl rax, 4
+        0x49, 0x8b, 0x7c, 0x05, 16,    // mov rdi, [r13 + rax + 16]: the argument
+        0x41, 0xff, 0x54, 0x05, 8,     // call [r13 + rax + 8]: the function
+        0xeb, 0xe0});                  // jmp loop
   }
+  if (dynamic) {
+    // The loader's callback takes no arguments.
+    code.emit(std::array<std::uint8_t, 8>{
+        0x4d, 0x85, 0xf6,   // done: test r14, r14
+        0x74, 3,            // jz exit
+        0x41, 0xff, 0xd6}); // call r14
+  }
+  if (dynamic || table) code.emit(std::array<std::uint8_t, 3>{0x44, 0x89, 0xe7});  // exit: mov edi, r12d
+  else code.emit(std::array<std::uint8_t, 2>{0x89, 0xc7});                          // mov edi, eax
   code.emit(std::array<std::uint8_t, 7>{
       0xb8, 60, 0, 0, 0,  // mov eax, 60 (Linux exit)
       0x0f, 0x05});       // syscall
+  if (table) {
+    // int __cxa_atexit(void (*f)(void*) in rdi, void* p in rsi, void* d in rdx).
+    define_abi_function(startup, text, abi_name::atexit);
+    code.emit(std::array<std::uint8_t, 7>{0x48, 0x8d, 0x05, 0, 0, 0, 0});  // lea rax, [rip + table]
+    code.relocate(obj::reloc_kind::x86_64_pc32, *table, -4);
+    code.emit(std::array<std::uint8_t, 6>{0x48, 0x8b, 0x08, 0x48, 0x81, 0xf9});  // mov rcx, [rax]; cmp rcx, imm32
+    code.emit32(atexit_capacity);
+    code.emit(std::array<std::uint8_t, 32>{
+        0x73, 24,                    // jae full
+        0x48, 0x8d, 0x51, 1,         // lea rdx, [rcx + 1]
+        0x48, 0x89, 0x10,            // mov [rax], rdx
+        0x48, 0xc1, 0xe1, 4,         // shl rcx, 4
+        0x48, 0x89, 0x7c, 0x08, 8,   // mov [rax + rcx + 8], rdi
+        0x48, 0x89, 0x74, 0x08, 16,  // mov [rax + rcx + 16], rsi
+        0x31, 0xc0,                  // xor eax, eax
+        0xc3,                        // ret
+        0xb8, 0xff, 0xff, 0xff, 0xff,  // full: mov eax, -1
+        0xc3});                      // ret
+  }
+  if (abi.test(std::to_underlying(abi_name::guard_acquire))) {
+    // int __cxa_guard_acquire(guard* g in rdi): whether to initialize, while the first byte is 0.
+    define_abi_function(startup, text, abi_name::guard_acquire);
+    code.emit(std::array<std::uint8_t, 9>{
+        0x31, 0xc0,        // xor eax, eax
+        0x80, 0x3f, 0,     // cmp byte [rdi], 0
+        0x0f, 0x94, 0xc0,  // sete al
+        0xc3});            // ret
+  }
+  if (abi.test(std::to_underlying(abi_name::guard_release))) {
+    // void __cxa_guard_release(guard* g in rdi): the first byte records the initialization.
+    define_abi_function(startup, text, abi_name::guard_release);
+    code.emit(std::array<std::uint8_t, 4>{0xc6, 0x07, 1, 0xc3});  // mov byte [rdi], 1; ret
+  }
+  if (abi.test(std::to_underlying(abi_name::guard_abort))) {
+    // void __cxa_guard_abort(guard* g): the guard stays uninitialized.
+    define_abi_function(startup, text, abi_name::guard_abort);
+    code.emit(std::array<std::uint8_t, 1>{0xc3});  // ret
+  }
   return startup;
 }
 
@@ -268,7 +383,7 @@ obj::object linux_startup(std::int64_t init_array_size, bool dynamic) {
 // callee-saved (AAPCS64 §6.1.1), so the initializers and main preserve the saved stack pointer,
 // the table cursor, and in a dynamic executable the loader's termination callback, which the
 // loader passes in x0, and main's result. The instruction words are from the Arm ARM's encodings.
-obj::object aarch64_linux_startup(std::int64_t init_array_size, bool dynamic) {
+obj::object aarch64_linux_startup(std::int64_t init_array_size, bool dynamic, AbiNames abi) {
   obj::object startup;
   startup.name = "<ycxx Linux startup>";
   startup.arch = obj::target::aarch64_linux;
@@ -278,6 +393,7 @@ obj::object aarch64_linux_startup(std::int64_t init_array_size, bool dynamic) {
     const auto marker = startup.add_section(obj::standard_section::init_array);
     init_end = startup.define("__ycxx_init_array_end", obj::binding::local, marker);
   }
+  const auto table = add_abi_data(startup, abi);
   startup.define("_start", obj::binding::hidden, text);
   auto& code = startup.sections[text];
   if (dynamic) code.emit32(0xaa0003f6);  // mov x22, x0: the termination callback, or zero
@@ -305,14 +421,71 @@ obj::object aarch64_linux_startup(std::int64_t init_array_size, bool dynamic) {
   code.emit32(0x91002261);  // add x1, x19, #8: argv
   code.emit32(0x94000000);  // bl main
   code.relocate(obj::reloc_kind::branch26, startup.reference("main"));
-  if (dynamic) {
-    code.emit32(0x2a0003f7);  // mov w23, w0
-    code.emit32(0xb4000056);  // cbz x22, done (+8)
-    code.emit32(0xd63f02c0);  // blr x22
-    code.emit32(0x2a1703e0);  // done: mov w0, w23
+  if (dynamic || table) code.emit32(0x2a0003f7);  // mov w23, w0
+  if (table) {
+    // Call the last registration first, until none is left. A destructor may register another,
+    // which then runs next. The table cursor is done with x20.
+    code.emit32(0x90000014);  // adrp x20, table
+    code.relocate(obj::reloc_kind::page21, *table);
+    code.emit32(0x91000294);  // add x20, x20, :lo12:table
+    code.relocate(obj::reloc_kind::pageoff12, *table);
+    code.emit32(0xf9400289);  // loop: ldr x9, [x20]
+    code.emit32(0xb40000e9);  // cbz x9, done (+28)
+    code.emit32(0xd1000529);  // sub x9, x9, #1
+    code.emit32(0xf9000289);  // str x9, [x20]
+    code.emit32(0x8b09128a);  // add x10, x20, x9, lsl #4
+    code.emit32(0xa9408150);  // ldp x16, x0, [x10, #8]: the function and its argument
+    code.emit32(0xd63f0200);  // blr x16
+    code.emit32(0x17fffff9);  // b loop (-28)
   }
+  if (dynamic) {
+    code.emit32(0xb4000056);  // done: cbz x22, exit (+8)
+    code.emit32(0xd63f02c0);  // blr x22
+  }
+  if (dynamic || table) code.emit32(0x2a1703e0);  // exit: mov w0, w23
   code.emit32(0xd2800ba8);  // mov x8, #93 (Linux exit); main's result is in w0
   code.emit32(0xd4000001);  // svc #0
+  if (table) {
+    // int __cxa_atexit(void (*f)(void*) in x0, void* p in x1, void* d in x2).
+    define_abi_function(startup, text, abi_name::atexit);
+    code.emit32(0x90000009);  // adrp x9, table
+    code.relocate(obj::reloc_kind::page21, *table);
+    code.emit32(0x91000129);  // add x9, x9, :lo12:table
+    code.relocate(obj::reloc_kind::pageoff12, *table);
+    code.emit32(0xf940012a);  // ldr x10, [x9]: the count
+    code.emit32(0xd280000d | (atexit_capacity & 0xffff) << 5);        // movz x13, #capacity
+    code.emit32(0xf2a0000d | (atexit_capacity >> 16 & 0xffff) << 5);  // movk x13, #capacity >> 16, lsl #16
+    code.emit32(0xeb0d015f);  // cmp x10, x13
+    code.emit32(0x540000e2);  // b.hs full (+28)
+    code.emit32(0x9100054b);  // add x11, x10, #1
+    code.emit32(0xf900012b);  // str x11, [x9]
+    code.emit32(0x8b0a112c);  // add x12, x9, x10, lsl #4
+    code.emit32(0xa9008580);  // stp x0, x1, [x12, #8]
+    code.emit32(0x52800000);  // mov w0, #0
+    code.emit32(0xd65f03c0);  // ret
+    code.emit32(0x12800000);  // full: mov w0, #-1
+    code.emit32(0xd65f03c0);  // ret
+  }
+  if (abi.test(std::to_underlying(abi_name::guard_acquire))) {
+    // int __cxa_guard_acquire(guard* g in x0): whether to initialize, while the first byte is 0.
+    define_abi_function(startup, text, abi_name::guard_acquire);
+    code.emit32(0x39400008);  // ldrb w8, [x0]
+    code.emit32(0x7100011f);  // cmp w8, #0
+    code.emit32(0x1a9f17e0);  // cset w0, eq
+    code.emit32(0xd65f03c0);  // ret
+  }
+  if (abi.test(std::to_underlying(abi_name::guard_release))) {
+    // void __cxa_guard_release(guard* g in x0): the first byte records the initialization.
+    define_abi_function(startup, text, abi_name::guard_release);
+    code.emit32(0x52800028);  // mov w8, #1
+    code.emit32(0x39000008);  // strb w8, [x0]
+    code.emit32(0xd65f03c0);  // ret
+  }
+  if (abi.test(std::to_underlying(abi_name::guard_abort))) {
+    // void __cxa_guard_abort(guard* g): the guard stays uninitialized.
+    define_abi_function(startup, text, abi_name::guard_abort);
+    code.emit32(0xd65f03c0);  // ret
+  }
   return startup;
 }
 
@@ -363,8 +536,10 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_linux_ex
     return link_elf("main");
 
   // The object model only describes the code symbol. The source caller checks main's type.
-  if (aarch64) return link_elf("_start", aarch64_linux_startup(static_cast<std::int64_t>(init_array_size), dynamic != nullptr));
-  return link_elf("_start", linux_startup(static_cast<std::int64_t>(init_array_size), dynamic != nullptr));
+  const AbiNames abi = abi_names_to_define(objects, dynamic);
+  if (aarch64)
+    return link_elf("_start", aarch64_linux_startup(static_cast<std::int64_t>(init_array_size), dynamic != nullptr, abi));
+  return link_elf("_start", linux_startup(static_cast<std::int64_t>(init_array_size), dynamic != nullptr, abi));
 }
 
 }  // namespace

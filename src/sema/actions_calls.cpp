@@ -964,6 +964,21 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   return node(ast::MemberCall{info, fe, at(o, begin), b_->list(*children)}, begin, end, info);
 }
 
+// [over.best.ics]/6, [over.match.copy]/1.1: whether a converting constructor of class `to`
+// copy-initializes it from `a`, where `constructor_ics` cannot tell without deduction: a class
+// template specialization, or a class with constructor templates (`view<C>(const C*)` for a
+// string literal). A trial copy-initialization by the constructors decides
+// (`trial_initialization`); a failure it cannot classify leaves the candidate not viable (#2129).
+// The demands the trial made are discarded: the call it stands for is not made.
+auto Sema::converting_constructor_ics(const Ex& a, QualType to) -> Ics {
+  if (dependent(a) || types().is_dependent(to)) return {};
+  const auto demanded = demands.size();
+  const bool viable =
+      trial_initialization([&] { return construct(to, {a}, a.begin, a.end, Construction::copy); }) == PointerConversion::yes;
+  demands.erase(demands.begin() + static_cast<std::ptrdiff_t>(demanded), demands.end());
+  return viable ? Ics{true, Ics::user_defined, 0} : Ics{};
+}
+
 auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
   if (!a.ok()) return {};
   // The target parameter can select a function from an overload set ([over.over]).
@@ -1000,7 +1015,9 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
     }
     bool const_ref = object_cv(t) == Cv::const_;
     if (!r.rvalue_ref && !const_ref) return {};
-    if (r.rvalue_ref && a.cat() == ValueCategory::lvalue) return {};
+    // [dcl.init.ref]/5.4.4: an rvalue reference binds to no lvalue of a reference-related type.
+    // Of another type, the lvalue converts to a temporary first (/5.4.1, /5.4.2).
+    if (r.rvalue_ref && a.cat() == ValueCategory::lvalue && reference_related(t, a.type())) return {};
     Ics v = ics(a, Types::unqualified(t), constructor_conversion);  // to a temporary
     if (!v.viable) return v;
     return binding(v, r.rvalue_ref, true, cv_bits(Types::cv(t)));
@@ -1014,15 +1031,20 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
       v.base_depth = d;
       return v;
     }
-    if (constructor_conversion && !types().is_class(a.type()))
-      return constructor_ics(std::span(&a, 1), to, Construction::copy).value_or(Ics{});
+    if (constructor_conversion && !types().is_class(a.type())) {
+      if (const auto by_constructor = constructor_ics(std::span(&a, 1), to, Construction::copy)) return *by_constructor;
+      // The converting constructors of a class template specialization, or constructor templates:
+      // copy-initialization as a trial selects among them ([over.match.copy]/1.1, #2129).
+      return converting_constructor_ics(a, to);
+    }
     // A user-defined conversion through a converting constructor of the target from another
     // class, as `Y(X)` for an `X` argument ([over.best.ics]/4, [over.match.copy]/1.1), or
     // through a conversion function ([over.best.ics]/2, /4).
     if (constructor_conversion) {
-      if (const auto by_constructor = constructor_ics(std::span(&a, 1), to, Construction::copy);
-          by_constructor && by_constructor->viable)
-        return *by_constructor;
+      const auto by_constructor = constructor_ics(std::span(&a, 1), to, Construction::copy);
+      if (by_constructor && by_constructor->viable) return *by_constructor;
+      if (!by_constructor)
+        if (const Ics trial = converting_constructor_ics(a, to); trial.viable) return trial;
       if (select_conversion(a, to, a.begin)) return {true, Ics::user_defined, 0};
     }
     return {};
@@ -1439,6 +1461,9 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   }
   const bool paren_aggregate = form == Construction::direct_paren_aggregate;
   const auto unresolved = diag_count();
+  // Direct-initialization's constructor arguments can convert through a user-defined conversion,
+  // a class's conversion function included ([over.match.ctor], [over.best.ics]/4).
+  constructor_argument_conversions_ = form == Construction::direct || paren_aggregate;
   auto chosen = resolve(cands, args, begin, no_name(), std::nullopt, ut, {}, false, paren_aggregate);
   if (!chosen) {
     // The deleted implicit copy stands in for an implicit move that a volatile member's own move
@@ -1836,8 +1861,9 @@ auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend) -> Ex {
     else diag(at_, Diag::bind_to_rvalue, t);
     return fail;
   }
-  // [dcl.init.ref]/5.4.4: an rvalue reference does not bind to an lvalue.
-  if (rr.rvalue_ref && e.cat() == ValueCategory::lvalue) {
+  // [dcl.init.ref]/5.4.4: an rvalue reference does not bind to an lvalue of a reference-related
+  // type. Of another type, the lvalue converts to a temporary first (/5.4.1, /5.4.2).
+  if (rr.rvalue_ref && e.cat() == ValueCategory::lvalue && reference_related(t, e.type())) {
     diag(at_, Diag::bind_to_lvalue, t);
     return fail;
   }
@@ -2191,7 +2217,8 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     return invalid;
   }
   const bool cas = kind == compare_exchange;
-  const std::size_t arity = cas ? 6 : kind == fence ? 1 : kind == load || kind == always_lock_free ? 2 : 3;
+  const bool any_fence = kind == fence || kind == signal_fence;
+  const std::size_t arity = cas ? 6 : any_fence ? 1 : kind == load || kind == always_lock_free ? 2 : 3;
   if (!builtin_arity(arity, args.size(), begin) ||
       std::ranges::any_of(args, [](const Ex& arg) { return !arg.ok(); })) return invalid;
 
@@ -2202,8 +2229,8 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
 
   std::optional<QualType> result;
   if (cas) result = builtin(Builtin::bool_);
-  else if (kind == store || kind == fence) result = builtin(Builtin::void_);
-  if (kind != fence && !dependent(args[0])) {
+  else if (kind == store || any_fence) result = builtin(Builtin::void_);
+  if (!any_fence && !dependent(args[0])) {
     args[0] = rvalue(args[0]);  // includes the ordinary array-to-pointer conversion
     if (!args[0].ok()) return invalid;
     if (!types().is_pointer(args[0].type())) {
@@ -2224,7 +2251,8 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     case load: operation = ast::AtomicOp::load; break;
     case store: operation = ast::AtomicOp::store; break;
     case compare_exchange: operation = ast::AtomicOp::compare_exchange; break;
-    case fence: operation = ast::AtomicOp::fence; break;
+    case fence:
+    case signal_fence: operation = ast::AtomicOp::fence; break;
     case exchange: break;
     case add_fetch: returns_new = true; [[fallthrough]];
     case fetch_add: update = Rmw::add; break;
@@ -2239,7 +2267,7 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     case always_lock_free: std::unreachable();
   }
 
-  if (kind != fence) {
+  if (!any_fence) {
     const QualType pointee = types().canonical(types().pointee(args[0].type()));
     const QualType element = Types::unqualified(pointee);
     // An integer or enumeration of a width the target accesses natively, naturally aligned.
@@ -2292,6 +2320,10 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     }
     if (!failure || !order) order = failure = MemOrder::seq_cst;
   }
+  // [atomics.fences]/7: a signal fence orders only against a signal handler on the same thread. It
+  // is a compiler barrier: a relaxed fence keeps the order of memory accesses around it and emits
+  // no instruction on either target. Its order argument is still checked and evaluated.
+  if (kind == signal_fence) order = MemOrder::relaxed;
   std::vector<Child> children;
   children.reserve(arity);
   for (const Ex& arg : args) children.push_back(at(arg, begin));
@@ -3165,6 +3197,14 @@ auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
         const auto constructor = cr && cr->user_ctors ? constructor_ics(std::span(&e, 1), target, Construction::copy)
                                                       : std::optional(Ics{});
         if (constructor && !constructor->viable) return call_conversion(e, *choice, to, at_);
+        // Whether a converting constructor is viable is not known without deduction, as for a
+        // class template specialization or one with constructor templates: one that initializes
+        // the object without error is used, else the conversion function.
+        if (!constructor) {
+          if (converting_constructor_ics(e, target).viable)
+            return construct(target, {e}, e.begin, e.end, Construction::copy);
+          return call_conversion(e, *choice, to, at_);
+        }
       }
     // A copy through a constructor that is not trivial, or one converting another type
     // ([class.conv.ctor]). An implicit copy constructor does not take a volatile object.

@@ -264,6 +264,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_executable
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_executable.py
             $<TARGET_FILE:ycxxc> ${CMAKE_READELF})
+  # Namespace-scope destruction and guards, hosted and freestanding (#400, #655). unit.aarch64_linux
+  # runs its programs through the AArch64 startup; macOS takes both from libSystem and libc++abi.
+  add_test(NAME unit.linux_exit_runtime
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_exit_runtime.py
+            $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
   # PARITY: by design: checks ELF visibility and runs the Linux x86-64 link. Its Mach-O counterpart
   # is unit.darwin_weak_visibility.
   add_test(NAME unit.linux_namespace_visibility

@@ -425,6 +425,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **A GCC or Clang object for a freestanding ycxx link needs its flags chosen.** On #400, linking
+  GCC's and Clang's objects with `ycxx -nostdlib` took five rounds, each ending on a different input
+  ycxx's static linker refuses:
+  - `-fno-pie` code carries `R_X86_64_32`.
+  - Unwind tables of COMDAT code relocate against the group's section symbols from `.eh_frame`.
+  - Ubuntu's GCC 13 marks IBT and SHSTK, which the generated startup does not.
+  - Clang adds `.llvm_addrsig`, and Ubuntu's Clang 18 an empty `.linker-options` (#489).
+  - Do: build such peers with `-fpie -fno-exceptions -fno-asynchronous-unwind-tables
+    -fno-stack-protector -fcf-protection=none`, and Clang's with `-fno-addrsig`. Skip a Clang
+    older than the Clang 23 oracle, as `unit.linux_exit_runtime` does.
+
 - **A build killed in the middle leaves a module that does not match its importers.** On #368 a
   background `flock … tools/build` ran under a 10-minute background time limit. It waited for the
   shared lock, then the limit killed it in the middle of the build. The next build failed with
@@ -537,6 +548,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Keep the standalone dependency path for external consumers. Compare the
     `std` entries in the generated `.modmap` files when diagnosing a mismatch.
   - Learned on #1414.
+
+- **On the shared build lock, a queued build is cheaper to cancel than to waste.** Sessions share
+  one `flock` on the build lock, and on #1724 a build waited behind four others for 20 minutes.
+  Editing sources while my queued build might start at any moment risked Ninja recording outputs
+  newer than an edit made mid-compile, and waiting for a build of code about to change wasted a
+  slot. A `kill` of the queued `flock` was refused as destructive.
+  - Do: start a build in the background only after the edits it should test. To change sources
+    while it is still queued, stop its background task (TaskStop), check with
+    `pgrep -f 'flock .*build.lock'` and `/proc/<pid>/cwd` that none is yours, edit, then queue
+    again. Wait for a marker line the command writes (`build-exit=`), not `pgrep`, which matches
+    the waiting loop itself.
+  - Learned on #1724 and #329.
 
 - **A module import added during a build can miss the dependency scan.** CMake scanned a test's
   imports before an edit and GCC compiled it afterward, so its module mapper lacked the new import.
@@ -1039,6 +1062,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give an oracle's extra error lines `//! error[gcc]` or `//! error[clang]`, which apply
     to that compiler only.
   - Learned on #2135 and #2155.
+
+- **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
+  alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
+  declared, the call reported "no matching function". A single candidate goes straight to
+  initialization. An overload set first ranks implicit conversion sequences, and `constructor_ics`
+  answered "unmodelled" for every class template specialization. That made both candidates
+  silently not viable.
+  - Do: when an overloaded call fails, try each candidate alone and then a non-template class of
+    the same shape. A difference points at the ranking (`Sema::ics`), not the conversion.
+  - Learned on #2129.
 
 - **A constant test that ends an object's lifetime needs an object nothing ends again.** On #765,
   the first `std::destroy_at` constant tests destroyed a local `int`. GCC 16.2 and Clang 23 both
