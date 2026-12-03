@@ -5,6 +5,9 @@
 #include <string>
 #include <string_view>
 
+static int by_value(std::string s) { return static_cast<int>(s.size()); }
+static int view_of(std::string_view s) { return static_cast<int>(s.size()); }
+
 int main() {
   std::string a = "x";
   std::string b = "x";
@@ -16,5 +19,7 @@ int main() {
   std::string_view w(c);
   if (w != "y") return 4;
   if (!("x" == a)) return 5;
+  if (by_value("abcd") != 4 || view_of(a) != 1 || view_of("xy") != 2) return 6;
+  if ((a + "z") != "xz" || a.compare("x") != 0) return 7;
   return 0;
 }
