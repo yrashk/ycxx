@@ -1480,7 +1480,7 @@ struct alignas(16) A { char c; };
 int main() { alignas(8) char b[3]; return (alignof(A) == 16 && sizeof(A) == 16 && sizeof b == 3) ? 0 : 1; }
 '''
 status = 'partial'
-note = 'Ordinary namespace-scope class heads and leading non-static object-member alignments up to 16 bytes affect layout and storage. Dependent member requests are evaluated at class instantiation. Variable alignment and packs remain open.'
+note = 'Class heads (namespace-scope, member and local classes, class templates) and leading non-static object-member alignments up to 16 bytes affect layout and storage. Dependent requests and pack expansions are evaluated at instantiation. Variable alignment remains open.'
 issues = [303]
 
 [[feature]]
@@ -1711,7 +1711,7 @@ template<class Fn> struct D : Fn { using Fn::operator(); int operator()() const 
 int main() { S s; return s(3) + s.g(1) + s.g(1L) + D<F>{}(5) + D<F>{}() - 15; }
 '''
 issues = [1425, 308, 339]
-note = 'Member functions, operators and conversion functions of ordinary, nondependent and dependent bases. Member types, data members and enumerators (#1425), inheriting constructors and pack expansions (#308) remain; conversions do not yet consider a class with bases (#339).'
+note = 'Member functions, operators, conversion functions, member types, data members and enumerators of ordinary, nondependent and dependent bases. Member templates and enumerators of non-base enumerations (#1425), inheriting constructors and pack expansions (#308) remain; conversions do not yet consider a class with bases (#339).'
 
 [[feature]]
 id = 'class-nsdmi'

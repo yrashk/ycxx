@@ -156,7 +156,6 @@ draft/dcl/namespace.def.general-2.accept.cpp 'namespace' not supported yet
 draft/dcl/namespace.udecl-1.accept.cpp 'enum' not supported yet
 draft/dcl/namespace.udecl-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/namespace.udecl-3.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/dcl/namespace.udecl-5.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/namespace.udecl-8.reject.cpp errors elsewhere: 'namespace' not supported yet
 draft/dcl/namespace.udecl-9.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/except/except.pre-3.accept.cpp 'class' not supported yet

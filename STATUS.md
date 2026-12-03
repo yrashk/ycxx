@@ -4669,9 +4669,21 @@ Fable decided the representation (ast.md §6.7); the Opus session wrote the code
 - A leading `alignas` on a non-static object member accepts requests up to 16 bytes, including
   dependent operands replayed with the class's template arguments. An alignment request applies
   to the field offset and containing record without changing the field's type or array bound.
-  Other placements, packs, wider requests and further ABI cases remain in
+- Named member classes and local classes accept class-head `alignas` too. An ordinary one is
+  checked when it is completed (`validate_class_alignment`); one in a templated entity (a member
+  class of a class template, a local class of a function template) keeps its specifiers in
+  `class_template_alignments_`, and `replay_class` evaluates them for each instantiation
+  (`instantiate_class_alignment`). A specialization's replay of the enclosing class skips them.
+- An alignment-specifier's operand can be a pack expansion, `alignas(T...)` or `alignas(N...)`
+  ([dcl.align]/4, [temp.variadic]/5): `read_alignment_operand` reads it once per element when its
+  packs are bound, and keeps it dependent otherwise. GCC mode applies its last-nonzero class-head
+  rule to the elements in order.
+- Variables, static data members, unnamed member classes, member class templates and forward
+  member class declarations with `alignas`, wider requests and further ABI cases remain in
   [#303](https://github.com/yrashk/ycxx/issues/303).
-- Tests: `tests/own/classes/s7-sizeof-class.accept.cpp` (padding, nesting, arrays, unions,
+- Tests: `tests/own/layout/alignas/` (member, local and pack alignments, the item splitter's
+  class-head followers, a run test and a Clang peer),
+  `tests/own/classes/s7-sizeof-class.accept.cpp` (padding, nesting, arrays, unions,
   references, empty and template classes), `s7-sizeof-incomplete.reject.cpp`,
   `s7-sizeof-deep.run.cpp` (22 levels of nesting), `tests/own/abi/sizeof-class.run.cpp` (agrees
   with Clang's sizes and member offsets).
@@ -5718,10 +5730,11 @@ cover the body boundary, key changes, and restoration. [#1248](https://github.co
   coalesced variable that names such a value is emitted only when the unit refers to it. See
   `class-valued-parameter-attributed-*.run.cpp`.
 - A record-valued immediate producer can take concrete integral arguments and any number of
-  fixed parameters (`__ratio_add_of<_R1, _R2, false>()`). Inside a function template's body,
-  an alias over such a call takes dependent arguments as a deferred alias type, and the
-  body's replay checks the call. Its use in a trailing requires-clause (`chrono_base.hpp:142`)
-  still fails (#468).
+  fixed parameters (`__ratio_add_of<_R1, _R2, false>()`). In a template's definition (a body,
+  a signature or a requires-clause, as in `chrono_base.hpp:142`), an alias over such a call
+  takes dependent arguments as a deferred alias type. Substituting it replays the alias and
+  checks the call. An unmangleable constraint keeps the token-keyed vendor name
+  (`Qu…__ycxx_constraint_…E`), and a signature naming the call is refused in native output (#317).
 - `(void)` and `static_cast<void>` of any class prvalue materialize it, so constant evaluation
   and native code construct and destroy the temporary ([expr.static.cast]/6).
 
@@ -6418,8 +6431,19 @@ for calls and for selection against a static function-pointer target.
   subobject unless every candidate is static.
 - Checks: the nominated class is a base (/3), the member exists and each function is accessible
   (/14), and a declarator is not repeated in its class.
-- Not yet: member types, data members and enumerators (#1425); inheriting constructors and pack
-  expansions `using Fs::operator()...;` (#308). Conversions do not consider a class with bases
+- Member types, data members, static data members and enumerators (#1425): a member type
+  (`using typename base::size_type;`, `using B::X;`) is declared as a member alias of the type
+  would be, so a dependent one names the type in each specialization ([temp.res.general]/4). The
+  others go to `Program::member_using_values_` and from there, through `introduce_members`, to
+  `ClassRec::using_members` (name and nominated base): `direct_member` finds them in the base,
+  marking the result `Found::via` so that access is checked as the using-declaration's (/16). A
+  repeated declaration (/8) and a member or another using-declarator's declaration of the same
+  name (/10) are diagnosed. `offsetof` does not reach them, as it does not reach other base
+  members.
+- Not yet: inheriting constructors and pack expansions `using Fs::operator()...;` (#308); member
+  templates named by a using-declarator, an enumerator of a non-base enumeration
+  (`using button::up;`), and elaborated type specifiers naming a member type a using-declarator
+  introduced (`struct D::X`) (#1425). Conversions do not consider a class with bases
   (#339). Operator expressions do not find a base's member operators (#1426). Access to an inherited injected-class-name is not checked (#1427).
 
 ## Pointer-to-member types and declarators (#238)
@@ -7064,6 +7088,7 @@ the body. A non-generic lambda body uses its own evaluation context.
   `<iostream>` path (#776).
 - Not yet (#303): `alignas` on a class template's forward declaration, an explicit
   specialization, a member class template, or a union template; requests above 16 bytes.
+  Member classes of class templates are supported (see the layout section).
 - Tests: `tests/own/layout/class-head-alignas/class-template*.cpp` (4), and the
   `TEMPLATE_DEPENDENT` and `TEMPLATE_WEAK` cases in `tests/daemon/compatibility.py`.
 ## Block-scope static constexpr arrays in constant expressions (#1901, 2026-12-01)

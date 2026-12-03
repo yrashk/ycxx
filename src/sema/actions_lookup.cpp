@@ -765,16 +765,18 @@ auto Sema::substitute_alias(const ast::DeclSema& tmpl, std::span<const TemplateA
       if (!type && use != AliasSubstitution::ordinary) drop_failures(before);
       return type;
     }
-    // A function template's body is analysed again with its arguments bound, which replays the
-    // alias's calls; its definition only needs a dependent type here ([temp.res.general]).
-    const bool body_definition = (pattern.kind == AliasCallPattern::Kind::may_erase || pattern.class_result) &&
-                                 in_function_or_lambda_body() && in_template_definition();
-    // Until signatures can retain the replay, do not form a type that can lose a call check.
-    if (pattern.kind == AliasCallPattern::Kind::may_erase && !body_definition) return std::nullopt;
+    // In a template's definition, outside another alias's type-id, the alias-id keeps its
+    // identity ([temp.alias]/2) as a deferred alias. Substituting it replays the alias with the
+    // bound arguments (`AliasSubstitution::signature`), so a signature or constraint keeps the
+    // calls' checks, and a body is analysed again anyway ([temp.res.general]).
+    const bool retained = (pattern.kind == AliasCallPattern::Kind::may_erase || pattern.class_result) &&
+                          !replay_partial_alias && in_template_definition();
+    // Elsewhere a type formed now could lose a call check.
+    if (pattern.kind == AliasCallPattern::Kind::may_erase && !retained) return std::nullopt;
     // The expansion holds a placeholder for an operand it cannot represent, which every such
     // alias shares. The alias-id keeps its identity ([temp.alias]/2) and is read again once its
     // arguments are known.
-    if (pattern.kind == AliasCallPattern::Kind::unrepresented || body_definition) {
+    if (pattern.kind == AliasCallPattern::Kind::unrepresented || retained) {
       auto expanded = templates_for_use(at).substitute(tmpl.type, bindings);
       if (!expanded) return std::nullopt;
       return types().deferred_alias(tmpl.entity, args, *expanded, substituting_default);
@@ -2518,7 +2520,9 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
       diag(name_at, Diag::type_as_expression, name);
       return fail;
     }
-    if (!check_access(found->owner, found->nested_type, name, name_at, c)) return fail;
+    if (found->via != EntityId::none ? !check_access(found->via, found->access_entity(), name, name_at, c)
+                                     : !check_access(found->owner, found->nested_type, name, name_at, c))
+      return fail;
     Ex value = enumerator(found->enumerator, types().enum_type(found->nested_type), name_at, end);
     if (!value.ok()) return fail;
     Ex discarded = convert_node(object, ast::ConversionKind::to_void, builtin(Builtin::void_));
@@ -2541,7 +2545,7 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
                         /*explicit_receiver=*/true);
   const EntityId accessed = found->member ? found->member->entity
                             : found->anonymous.empty() ? found->field->entity : found->anonymous.front().field->entity;
-  if (!check_access(c, accessed, name, name_at, naming)) return fail;
+  if (!check_access(found->via != EntityId::none ? found->via : c, accessed, name, name_at, naming)) return fail;
   if (found->member) {
     // A static data member: the object expression is evaluated, then discarded ([expr.ref]).
     const MemberDeclRec& m = *found->member;
