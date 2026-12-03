@@ -1015,6 +1015,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **An oracle that rejects a reject test can still fail it.** On #2135, GCC 16.2 and Clang 23
+  rejected two new tests with exit 1, so a probe by exit code said they agreed. CI's oracle job
+  failed anyway. GCC reports the reason a special member is deleted as more errors, on the
+  variant member and on the class head, and every error must sit on a `//!` marker.
+  - Do: check a new test under each oracle as CI does: `tools/test --cxx gcc core own/<dir>`, and
+    `--cxx clang` with `YCXX_CLANGXX` set to a Clang 23 when none is installed.
+  - Do: give an oracle's extra error lines `//! error[gcc]` or `//! error[clang]`, which apply to
+    that compiler only.
+  - Learned on #2135.
+
 - **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
   alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
   declared, the call reported "no matching function". A single candidate goes straight to
