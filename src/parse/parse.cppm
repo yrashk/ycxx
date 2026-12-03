@@ -421,6 +421,16 @@ public:
            r_->tokens[it.body_begin + 1].kind == lex::Tk::kw_default &&
            r_->tokens[it.body_begin + 2].kind == lex::Tk::semi;
   }
+  // `= default` on a declaration of `operator==` or `operator<=>` ([class.compare.default]).
+  bool defaulted_comparison_body(u32 item) const {
+    if (!defaulted_body(item)) return false;
+    const auto& it = items_->items[item];
+    for (u32 t = it.begin; t + 1 < it.body_begin; ++t)
+      if (r_->tokens[t].kind == lex::Tk::kw_operator &&
+          (r_->tokens[t + 1].kind == lex::Tk::equalequal || r_->tokens[t + 1].kind == lex::Tk::spaceship))
+        return true;
+    return false;
+  }
   // A defaulted comparison operator function ([class.compare.default]) of a class completed here.
   bool defaulted_comparison(EntityId f) const { return defaulted_comparisons_.contains(f); }
   // [class.eq]: the result of defaulted comparison `f`'s implicit definition, whose parameters are
@@ -1859,7 +1869,7 @@ public:
   // Every specialization whose definition the unit requires, in order of first demand.
   std::span<const EntityId> required() const { return required_; }
   std::span<const EntityId> implicit_allocation_functions() const { return implicit_allocation_functions_; }
-  // The C library functions the unit's builtins call (`World::string_function`), in order of first use.
+  // The C library functions the unit's builtins call (`World::library_function`), in order of first use.
   std::span<const EntityId> library_functions() const { return library_functions_; }
   std::span<const EntityId> template_parameter_objects() const { return template_parameter_objects_; }
   // The calls of a template's body that were dependent at its definition, by the template's item
@@ -2334,14 +2344,46 @@ private:
       return key < items_->items.size() && (key == parent || items_->items[key].parent == parent);
     });
   }
+  bool enclosing_class_in_progress(u32 p) const {
+    const u32 last = last_member(p);
+    return std::ranges::any_of(running_, [&](u32 key) {
+      return key == class_def_key(p) || (key < items_->items.size() && key >= p && key <= last);
+    });
+  }
   // Whether the body at `definition` can be analysed: a member's body is a complete-class context
-  // ([class.mem.general]/8), so not while its class's members are being declared.
+  // of every enclosing class ([class.mem.general]/8), so not while any enclosing class's members
+  // are still being declared.
   bool member_body_ready(u32 definition) const {
-    const u32 parent = items_->items[definition].parent;
-    if (parent == items::none || items_->items[parent].kind != ItemKind::class_def) return true;
-    const auto cls = class_entities_.find(parent);
-    return (cls != class_entities_.end() && classes_.is_defined(cls->second)) ||
-           !std::ranges::contains(running_, class_def_key(parent));
+    // A defaulted comparison has no written body: it is implicitly defined once its own class is
+    // complete ([class.compare.default]), so the enclosing classes need not be.
+    if (defaulted_comparison_body(definition)) {
+      const u32 parent = items_->items[definition].parent;
+      if (parent == items::none || items_->items[parent].kind != ItemKind::class_def) return true;
+      const auto cls = class_entities_.find(parent);
+      return (cls != class_entities_.end() && classes_.is_defined(cls->second)) ||
+             !std::ranges::contains(running_, class_def_key(parent));
+    }
+    for (u32 p = items_->items[definition].parent;
+         p != items::none && items_->items[p].kind == ItemKind::class_def;
+         p = items_->items[p].parent) {
+      const auto cls = class_entities_.find(p);
+      if (enclosing_class_in_progress(p) &&
+          !(cls != class_entities_.end() && classes_.is_defined(cls->second)))
+        return false;
+    }
+    return true;
+  }
+  EntityId enclosing_unpublished_class(u32 item) const {
+    EntityId outermost = EntityId::none;
+    for (u32 p = items_->items[item].parent;
+         p != items::none && items_->items[p].kind == ItemKind::class_def;
+         p = items_->items[p].parent) {
+      if (!enclosing_class_in_progress(p)) continue;
+      const auto e = class_entities_.find(p);
+      if (e != class_entities_.end() && e->second != EntityId::none && !classes_.is_defined(e->second))
+        outermost = e->second;
+    }
+    return outermost;
   }
   struct DestructorDeclaration {
     u32 at;
@@ -2351,30 +2393,67 @@ private:
   };
   std::map<EntityId, DestructorDeclaration> destructor_declarations_;
   std::map<EntityId, std::vector<std::optional<std::pair<u32, u32>>>> member_default_tokens_;
+  std::map<EntityId, std::vector<std::optional<u32>>> member_default_starts_;
   std::map<EntityId, EntityId> overridden_virtuals_;  // by overriding member's entity
+  struct DeferredNestedClass {
+    u32 item = items::none;
+    EntityId cls = EntityId::none;
+    bool member_declarations_valid = true;
+    bool implicit_move = false;
+  };
+  std::map<EntityId, std::vector<DeferredNestedClass>> deferred_nested_classes_;
   enum class ReplayState { pending, active, finished };
   struct PendingMemberDefault {
-    NodeId* slot;  // the published default remains a replay handle until completion finishes
-    std::size_t parameter;
-    std::pair<u32, u32> tokens;
+    EntityId cls = EntityId::none;
+    NodeId* slot = nullptr;  // the published default remains a replay handle until completion finishes
+    std::size_t parameter = 0;
+    std::pair<u32, u32> tokens{};
     ReplayState state = ReplayState::pending;
     NodeId result = NodeId::none;
   };
-  // During completion of a class with a parenthesized defaulted destructor specification, a
-  // member default can need the specification, and the specification can need an omitted default.
+  struct ClassCompletionTarget {
+    EntityId cls = EntityId::none;
+    sema::ClassRec* record = nullptr;
+    Result<ast::ClassDef>* out = nullptr;
+    ReplayState destructor = ReplayState::pending;
+  };
+  // During completion of a class (and any nested classes deferred to it), a member default can
+  // need an exception specification, and a specification can need an omitted default.
   struct ClassCompletion {
-    EntityId cls;
+    EntityId cls = EntityId::none;
     sema::ClassRec& record;
     Result<ast::ClassDef>& out;
-    ClassCompletion* outer;
+    ClassCompletion* outer = nullptr;
+    std::map<EntityId, ClassCompletionTarget> targets{};
     std::map<std::pair<EntityId, u32>, PendingMemberDefault> defaults{};
     std::set<EntityId> active_exceptions{};
-    ReplayState destructor = ReplayState::pending;
+    ClassCompletionTarget* target(EntityId c) {
+      auto it = targets.find(c);
+      return it == targets.end() ? nullptr : &it->second;
+    }
   };
   ClassCompletion* class_completion_ = nullptr;
   ClassCompletion* class_completion(EntityId cls) const;
-  void bind_destructor_and_defaults(EntityId cls, sema::ClassRec& rec, Result<ast::ClassDef>& out);
-  std::optional<bool> resolve_destructor_exception(ClassCompletion& completion, sema::Sema* caller, u32 at);
+  void bind_destructor_and_defaults(EntityId cls, sema::ClassRec& rec, Result<ast::ClassDef>& out,
+                                    std::span<const DeferredNestedClass> deferred = {});
+  std::optional<bool> resolve_destructor_exception(ClassCompletion& completion, EntityId cls, sema::Sema* caller, u32 at);
+  // A class completed while a subobject's destructor specification was still deferred to an
+  // enclosing class ([class.mem.general]) has an unknown implicit specification until then.
+  std::set<EntityId> pending_implicit_destructors_;
+  // A class whose virtual destructor check waits for such a specification ([except.spec]/8).
+  struct PendingVirtualCheck {
+    u32 item = items::none;            // where the check reports
+    bool deferred_exception = false;   // the class's own written specification was deferred
+  };
+  std::map<EntityId, PendingVirtualCheck> pending_virtual_destructor_checks_;
+  std::optional<bool> subobject_destructor_noexcept(const sema::ClassRec& rec, ClassCompletion* completion,
+                                                    sema::Sema* caller, u32 at);
+  std::optional<bool> recompute_implicit_destructor(EntityId cls, ClassCompletion* completion, sema::Sema* caller, u32 at);
+  void set_implicit_destructor_noexcept(sema::ClassRec& rec, bool nonthrowing);
+  bool destructor_noexcept_deferred(EntityId cls, const sema::ClassRec& rec) const;
+  // Returns false when the check must wait for a deferred specification.
+  bool check_virtual_destructor(u32 item, EntityId cls, const sema::ClassRec& rec, bool deferred_exception,
+                                std::vector<engine::Diagnostic>& diags, bool allow_wait);
   NodeId resolve_member_default(ClassCompletion& completion, EntityId function, PendingMemberDefault& pending,
                                 sema::Sema* caller, u32 at);
   void bind_member_defaults(EntityId cls, sema::ClassRec& rec, Result<ast::ClassDef>& out,
@@ -2687,8 +2766,16 @@ public:
   }
   bool plain_class_template_type(EntityId c) override { return p_->plain_class_template_type(c); }
   interp::Callee function_ir(EntityId f, bool& diagnosed_failure) override {
-    if (special_member_exception && p_->world().entities.rec(f).scope == completing_class)
-      return {.is_constexpr = p_->is_constexpr(f, point())};
+    if (special_member_exception) {
+      if (const EntityId root = completion_root(); root != EntityId::none) {
+        const auto& entities = p_->world().entities;
+        for (EntityId s = entities.rec(f).scope; s != EntityId::none && !p_->is_namespace(s);
+             s = entities.rec(s).scope) {
+          if (s == root) return {.is_constexpr = p_->is_constexpr(f, point())};
+          if (entities.rec(s).kind != sema::EntityKind::class_) break;
+        }
+      }
+    }
     return p_->function_ir(f, point(), &diagnosed_failure);
   }
   std::optional<QualType> deduced_type(EntityId f) override { return p_->deduced_type(f, point()); }
@@ -2727,6 +2814,32 @@ public:
                                               bool fallback = false) override;
   std::optional<NodeId> replay_function_default(sema::Sema& caller, const ast::DefaultArg& value,
                                                 EntityId function, QualType parameter, u32 at) override;
+  bool check_member_default_order(sema::Sema& caller, EntityId function, std::size_t parameter, u32 at) override {
+    if (!class_default_argument_start) return true;
+    const EntityId root = completion_root();
+    if (root == EntityId::none) return true;
+    const auto& entities = p_->world().entities;
+    const auto& rec = entities.rec(function);
+    if (rec.templ != EntityId::none) return true;
+    bool same_root = false;
+    for (EntityId s = rec.scope; s != EntityId::none && !p_->is_namespace(s); s = entities.rec(s).scope) {
+      if (s == root) {
+        same_root = true;
+        break;
+      }
+      if (entities.rec(s).kind != sema::EntityKind::class_) break;
+    }
+    if (!same_root) return true;
+    const auto starts = p_->member_default_starts_.find(function);
+    if (starts == p_->member_default_starts_.end() || parameter >= starts->second.size() || !starts->second[parameter])
+      return true;
+    if (*starts->second[parameter] >= *class_default_argument_start) {
+      caller.diag(at, Diag::default_arg_not_yet_defined);
+      failed_class_completion_dependency = true;
+      return false;
+    }
+    return true;
+  }
   bool defaults_pending(EntityId f, std::size_t parameter) override {
     const EntityId templ = p_->world().entities.rec(f).templ;
     auto tokens = p_->member_default_tokens_.find(f);
@@ -2747,8 +2860,16 @@ public:
   }
   std::optional<u32> default_instantiation_point;
   bool is_complete_at_source(EntityId c) override {
-    // The initializer is a complete-class context at its member declaration ([class.mem.general]).
-    if (initializer_source) return p_->is_complete(c, initializer_source->item, true);
+    // The initializer is a complete-class context at its member declaration, and of every
+    // enclosing class ([class.mem.general]/8).
+    if (initializer_source) {
+      if (const EntityId root = completion_root(); root != completing_class && c != completing_class) {
+        for (EntityId s = completing_class; s != EntityId::none && !p_->is_namespace(s);
+             s = p_->world().entities.rec(s).scope)
+          if (s == c) return is_complete_at_item(c);
+      }
+      return p_->is_complete(c, initializer_source->item, true);
+    }
     return is_complete_at_item(c);
   }
   bool class_layout_uncertain(EntityId c) override {
@@ -2996,13 +3117,24 @@ private:
     return p_->decl_sema(d);
   }
 
+  EntityId completion_root() const {
+    if (completing_class == EntityId::none) return EntityId::none;
+    EntityId root = completing_class;
+    const auto& entities = p_->world().entities;
+    for (EntityId s = entities.rec(root).scope; s != EntityId::none && !p_->is_namespace(s);
+         s = entities.rec(s).scope) {
+      if (entities.rec(s).kind == sema::EntityKind::class_) root = s;
+      else break;
+    }
+    return root;
+  }
   bool is_complete_at_item(EntityId c) {
-    if (completing_class != EntityId::none) {
-      if (completing_class == c) return true;
+    if (const EntityId root = completion_root(); root != EntityId::none) {
+      if (c == completing_class || c == root) return true;
       for (EntityId s = p_->world().entities.rec(c).scope; s != EntityId::none && !p_->is_namespace(s);
            s = p_->world().entities.rec(s).scope) {
-        if (s == completing_class) {
-          if (const auto def = p_->class_items_.find(std::to_underlying(completing_class)); def != p_->class_items_.end())
+        if (s == root) {
+          if (const auto def = p_->class_items_.find(std::to_underlying(root)); def != p_->class_items_.end())
             return p_->is_complete(c, p_->last_member(def->second), true, true);
           break;
         }
@@ -3011,19 +3143,20 @@ private:
     return p_->is_complete(c, item_, self_, own_class_complete);
   }
   u32 value_point(EntityId v) const {
-    if (completing_class == EntityId::none || v == EntityId::none) return point();
+    const EntityId root = completion_root();
+    if (root == EntityId::none || v == EntityId::none) return point();
     const auto& entities = p_->world().entities;
     EntityId scope = entities.rec(v).scope;
     if (entities.rec(v).kind == sema::EntityKind::enumerator) scope = entities.rec(scope).scope;
     bool inside = false;
     for (EntityId s = scope; s != EntityId::none && !p_->is_namespace(s); s = entities.rec(s).scope) {
-      if (s == completing_class) {
+      if (s == root) {
         inside = true;
         break;
       }
     }
     if (!inside) return point();
-    const auto definition = p_->class_items_.find(std::to_underlying(completing_class));
+    const auto definition = p_->class_items_.find(std::to_underlying(root));
     // An implicit specialization has no defining item of its own. Its values are queried at
     // the specialization's demand point, while a written class sees its complete member list.
     return definition == p_->class_items_.end() ? point() : p_->last_member(definition->second);
@@ -3184,6 +3317,13 @@ std::optional<NodeId> AtItem::replay_default_member(sema::Sema& caller, EntityId
   }
   replay.push_scope();
   const sema::Sema::DefaultMemberScope nested(replay, true);
+  // [class.mem.general]/8 (CWG1397): the initializer is a complete-class context of each
+  // enclosing class, so it cannot be used while one is still being defined.
+  if (!checking_default_member && arguments == p_->class_args_.end() &&
+      p_->enclosing_unpublished_class(dmi->item) != EntityId::none) {
+    replay.diag(0, Diag::default_member_initializer_before_enclosing, entity.name);
+    return NodeId::none;
+  }
 
   const sema::ClassRec* base = nullptr;
   if (!checking_default_member && required_base != EntityId::none) {
@@ -3334,8 +3474,10 @@ std::optional<QualType> AtItem::replay_member_exception(sema::Sema& caller, cons
         failed_class_completion_dependency = true;
         return std::nullopt;
       }
-      if (p_->special_member_exception_tokens_.contains(function))
-        p_->bind_special_member_exception(completion->cls, completion->record, completion->out, function);
+      if (p_->special_member_exception_tokens_.contains(function)) {
+        if (auto* target = completion->target(owner))
+          p_->bind_special_member_exception(target->cls, *target->record, *target->out, function);
+      }
     }
     if (const auto resolved = p_->special_member_exception_types_.find(function);
         resolved != p_->special_member_exception_types_.end() && resolved->second)
@@ -3602,7 +3744,7 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
 
 std::optional<bool> AtItem::replay_destructor_exception(sema::Sema& caller, EntityId cls, u32 at) {
   auto* completion = p_->class_completion(cls);
-  auto result = completion ? p_->resolve_destructor_exception(*completion, &caller, at) : std::nullopt;
+  auto result = completion ? p_->resolve_destructor_exception(*completion, cls, &caller, at) : std::nullopt;
   failed_class_completion_dependency |= !result;
   return result;
 }
@@ -3618,7 +3760,9 @@ std::optional<NodeId> AtItem::replay_function_default(sema::Sema& caller, const 
     if (auto pending = completion->defaults.find({owner, begin}); pending != completion->defaults.end()) {
       // A member template's default that uses itself is diagnosed where a call instantiates it.
       if (templated && pending->second.state == Program::ReplayState::active) return std::nullopt;
-      if (!templated && completing_class == completion->cls && class_default_argument_start &&
+      if (!templated && class_default_argument_start &&
+          (completing_class == completion->cls || completion->targets.contains(completing_class) ||
+           completion_root() == completion->cls) &&
           begin >= *class_default_argument_start) {
         caller.diag(at, Diag::default_arg_not_yet_defined);
         failed_class_completion_dependency = true;
@@ -3898,6 +4042,9 @@ public:
   std::optional<NodeId> replay_function_default(sema::Sema& caller, const ast::DefaultArg& value,
                                                 EntityId function, QualType parameter, u32 at) override {
     return at_.replay_function_default(caller, value, function, parameter, at);
+  }
+  bool check_member_default_order(sema::Sema& caller, EntityId function, std::size_t parameter, u32 at) override {
+    return at_.check_member_default_order(caller, function, parameter, at);
   }
   bool defaults_pending(EntityId f, std::size_t parameter) override { return at_.defaults_pending(f, parameter); }
   std::optional<bool> replay_destructor_exception(sema::Sema& caller, EntityId cls, u32 at) override {
@@ -5316,7 +5463,11 @@ private:
   void remember_member_defaults(EntityId entity, std::span<const parse::Param> params) {
     if (std::ranges::none_of(params, [](const parse::Param& p) { return p.default_tokens.has_value(); })) return;
     auto& tokens = p_->member_default_tokens_[entity];
-    for (const auto& p : params) tokens.push_back(p.default_tokens);
+    auto& starts = p_->member_default_starts_[entity];
+    for (const auto& p : params) {
+      tokens.push_back(p.default_tokens);
+      starts.push_back(p.default_tokens ? std::optional(p.default_tokens->first) : std::nullopt);
+    }
   }
 
   bool attach_function_annotations(ast::DeclSema& declaration, const DeclSpec& spec,
@@ -7171,6 +7322,21 @@ void Program::validate_class_alignment(u32 item, EntityId cls, sema::ClassRec& r
 
 const Result<ast::ClassDef>& Program::class_def(u32 item) {
   if (class_cells_[item]) return *class_cells_[item];
+  // A nested class's complete-class contexts see its enclosing classes complete ([class.mem.general]/8).
+  // If demanded directly before an enclosing class starts, complete enclosing classes first.
+  if (nested_class_def(item)) {
+    for (;;) {
+      u32 enclosing = items::none;
+      for (u32 p = items_->items[item].parent;
+           p != items::none && items_->items[p].kind == ItemKind::class_def;
+           p = items_->items[p].parent) {
+        if (!class_cells_[p] && !enclosing_class_in_progress(p)) enclosing = p;
+      }
+      if (enclosing == items::none) break;
+      (void)class_def(enclosing);
+      if (class_cells_[item]) return *class_cells_[item];
+    }
+  }
   u32 key = class_def_key(item);  // apart from item_sema(item), which may be running and ask for it
   contract_assert(std::ranges::find(running_, key) == running_.end());
   running_.push_back(key);
@@ -7250,18 +7416,47 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
     // Keep the written declarations for error recovery in member bodies. An assertion
     // failure still prevents completion and cannot supply layout or class properties.
     rec.defined = can_complete;
-    // Complete-class checks see the full member set before any function bodies are read.
-    classes_.publish(*cls, std::move(rec), [&](sema::ClassRec& fresh) {
-      // First: default arguments and member initializers may compare objects of the class.
-      complete_defaulted_comparisons(*cls, fresh);
-      // Each default is bound on first need, so one that uses another sees it bound, and one
-      // that uses itself or a later one is diagnosed (`resolve_member_default`).
-      bind_destructor_and_defaults(*cls, fresh, out);
-      check_member_exception_patterns(*cls, fresh, out);
-      if (member_declarations_valid && implicit_move) prepare_move_constructor(item, *cls, fresh);
-      if (member_declarations_valid) check_default_member_initializers(fresh, out);
-      validate_dynamic_constructors(fresh);
-    });
+    const EntityId defer_to = nested_class_def(item) ? enclosing_unpublished_class(item) : EntityId::none;
+    // A nested class's default member initializer folded with its member saw only the enclosing
+    // class's earlier members ([class.mem.general]/8): each use replays it instead.
+    if (nested_class_def(item))
+      for (sema::FieldRec& field : rec.fields)
+        if (field.dmi) field.init = ConstId::none;
+    if (defer_to != EntityId::none) {
+      // An enclosing class is still being declared; publish this nested class's layout and
+      // declarations now, and defer its complete-class checks until the enclosing class publishes.
+      classes_.publish(*cls, std::move(rec), [&](sema::ClassRec& fresh) {
+        // Its defaulted comparisons need only its own members: the enclosing class's member
+        // declarations may compare its objects ([class.compare.default]).
+        complete_defaulted_comparisons(*cls, fresh);
+      });
+      if (can_complete)
+        deferred_nested_classes_[defer_to].push_back({item, *cls, member_declarations_valid, implicit_move});
+    } else {
+      std::vector<DeferredNestedClass> deferred;
+      if (auto node = deferred_nested_classes_.extract(*cls); !node.empty()) deferred = std::move(node.mapped());
+      // Complete-class checks see the full member set before any function bodies are read.
+      classes_.publish(*cls, std::move(rec), [&](sema::ClassRec& fresh) {
+        // First: default arguments and member initializers may compare objects of the class.
+        complete_defaulted_comparisons(*cls, fresh);
+        // Each default is bound on first need, so one that uses another sees it bound, and one
+        // that uses itself or a later one is diagnosed (`resolve_member_default`).
+        bind_destructor_and_defaults(*cls, fresh, out, deferred);
+        for (const auto& nested_cls : deferred) {
+          auto* nested_rec = classes_.find_mut(nested_cls.cls);
+          if (!nested_rec) continue;
+          check_member_exception_patterns(nested_cls.cls, *nested_rec, out);
+          if (nested_cls.member_declarations_valid && nested_cls.implicit_move)
+            prepare_move_constructor(nested_cls.item, nested_cls.cls, *nested_rec);
+          if (nested_cls.member_declarations_valid) check_default_member_initializers(*nested_rec, out);
+          validate_dynamic_constructors(*nested_rec);
+        }
+        check_member_exception_patterns(*cls, fresh, out);
+        if (member_declarations_valid && implicit_move) prepare_move_constructor(item, *cls, fresh);
+        if (member_declarations_valid) check_default_member_initializers(fresh, out);
+        validate_dynamic_constructors(fresh);
+      });
+    }
   }
   ast::Builder b(w_->ins, &arena_);
   std::vector<ast::BaseSpec> bases;
@@ -7284,12 +7479,18 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
 
 Program::ClassCompletion* Program::class_completion(EntityId cls) const {
   for (auto* completion = class_completion_; completion; completion = completion->outer)
-    if (completion->cls == cls) return completion;
+    if (completion->cls == cls || completion->targets.contains(cls)) return completion;
   return nullptr;
 }
 
-void Program::bind_destructor_and_defaults(EntityId cls, sema::ClassRec& rec, Result<ast::ClassDef>& out) {
+void Program::bind_destructor_and_defaults(EntityId cls, sema::ClassRec& rec, Result<ast::ClassDef>& out,
+                                           std::span<const DeferredNestedClass> deferred) {
   ClassCompletion completion{cls, rec, out, class_completion_};
+  for (const auto& nested_cls : deferred) {
+    auto* nested_rec = classes_.find_mut(nested_cls.cls);
+    if (nested_rec) completion.targets.emplace(nested_cls.cls, ClassCompletionTarget{nested_cls.cls, nested_rec, &out});
+  }
+  completion.targets.emplace(cls, ClassCompletionTarget{cls, &rec, &out});
   struct RestoreCompletion {
     ClassCompletion*& current;
     ClassCompletion* outer;
@@ -7303,39 +7504,168 @@ void Program::bind_destructor_and_defaults(EntityId cls, sema::ClassRec& rec, Re
                            sema::expr_flag::dependent};
   const NodeId expression = w_->ins.intern(ast::Dependent{info, {}}, 0);
   const auto calls = w_->ins.intern_seq(std::span<const u32>{});
-  for (auto& member : rec.members) {
-    auto written = member_default_tokens_.find(member.entity);
-    if (written == member_default_tokens_.end()) continue;
-    const auto decl = member_decls_.at(std::to_underlying(member.entity));
-    const u32 item_begin = items_->items[index(decl.item)].begin;
-    member.defaults.resize(written->second.size(), NodeId::none);
-    for (std::size_t i = 0; i < written->second.size(); ++i) {
-      if (!written->second[i]) continue;
-      const auto [begin, end] = *written->second[i];
-      member.defaults[i] = w_->ins.intern(ast::DefaultArg{info, {expression, 0}, decl.item,
-                                                         begin - item_begin, end - item_begin, calls}, 0);
-      completion.defaults.emplace(std::pair{member.entity, begin}, PendingMemberDefault{&member.defaults[i], i, {begin, end}});
+  auto register_defaults = [&](EntityId target_cls, sema::ClassRec& target_rec) {
+    for (auto& member : target_rec.members) {
+      auto written = member_default_tokens_.find(member.entity);
+      if (written == member_default_tokens_.end()) continue;
+      const auto decl = member_decls_.at(std::to_underlying(member.entity));
+      const u32 item_begin = items_->items[index(decl.item)].begin;
+      member.defaults.resize(written->second.size(), NodeId::none);
+      for (std::size_t i = 0; i < written->second.size(); ++i) {
+        if (!written->second[i]) continue;
+        const auto [begin, end] = *written->second[i];
+        member.defaults[i] = w_->ins.intern(ast::DefaultArg{info, {expression, 0}, decl.item,
+                                                           begin - item_begin, end - item_begin, calls}, 0);
+        completion.defaults.emplace(std::pair{member.entity, begin},
+                                    PendingMemberDefault{target_cls, &member.defaults[i], i, {begin, end}});
+      }
     }
+  };
+  for (const auto& nested_cls : deferred)
+    if (auto* t = completion.target(nested_cls.cls)) register_defaults(t->cls, *t->record);
+  register_defaults(cls, rec);
+
+  auto finish_target = [&](ClassCompletionTarget& target) {
+    bind_member_defaults(target.cls, *target.record, *target.out, &completion);
+    resolve_destructor_exception(completion, target.cls, nullptr, 0);
+    for (const auto& member : target.record->members)
+      if (member.is_ctor || member.is_function)
+        bind_special_member_exception(target.cls, *target.record, *target.out, member.entity);
+  };
+  for (const auto& nested_cls : deferred)
+    if (auto* t = completion.target(nested_cls.cls)) finish_target(*t);
+  finish_target(*completion.target(cls));
+  // Classes completed while this completion deferred a subobject's specification.
+  for (const EntityId pending : std::vector<EntityId>(pending_implicit_destructors_.begin(), pending_implicit_destructors_.end()))
+    recompute_implicit_destructor(pending, &completion, nullptr, 0);
+  // With no completion still deferred, what remains unknown stays so.
+  if (completion.outer == nullptr && deferred_nested_classes_.empty()) pending_implicit_destructors_.clear();
+  for (const auto& [checked, wait] :
+       std::vector<std::pair<EntityId, PendingVirtualCheck>>(pending_virtual_destructor_checks_.begin(),
+                                                             pending_virtual_destructor_checks_.end())) {
+    const auto* checked_rec = classes_.find(checked);
+    if (!checked_rec) continue;
+    if (check_virtual_destructor(wait.item, checked, *checked_rec, wait.deferred_exception, out.diags,
+                                 completion.outer != nullptr || !deferred_nested_classes_.empty()))
+      pending_virtual_destructor_checks_.erase(checked);
   }
-  bind_member_defaults(cls, rec, out, &completion);
-  resolve_destructor_exception(completion, nullptr, 0);
-  for (const auto& member : rec.members)
-    if (member.is_ctor || member.is_function) bind_special_member_exception(cls, rec, out, member.entity);
   for (auto& [key, pending] : completion.defaults) *pending.slot = pending.result;
 }
 
-std::optional<bool> Program::resolve_destructor_exception(ClassCompletion& completion, sema::Sema* caller, u32 at) {
-  if (completion.destructor == ReplayState::active) {
+std::optional<bool> Program::resolve_destructor_exception(ClassCompletion& completion, EntityId cls,
+                                                          sema::Sema* caller, u32 at) {
+  auto* target = completion.target(cls);
+  if (!target) return std::nullopt;
+  if (target->destructor == ReplayState::active) {
     if (caller) caller->diag(at, Diag::recursive_noexcept);
-    completion.destructor = ReplayState::finished;
+    target->destructor = ReplayState::finished;
     return std::nullopt;
   }
-  if (completion.destructor == ReplayState::pending) {
-    completion.destructor = ReplayState::active;
-    bind_special_member_exception(completion.cls, completion.record, completion.out, completion.record.declared_destructor);
-    completion.destructor = ReplayState::finished;
+  if (target->destructor == ReplayState::pending) {
+    target->destructor = ReplayState::active;
+    if (target->record->declared_destructor != EntityId::none &&
+        special_member_exception_tokens_.contains(target->record->declared_destructor)) {
+      bind_special_member_exception(target->cls, *target->record, *target->out, target->record->declared_destructor);
+    } else if (!target->record->destructor_noexcept) {
+      // An implicit or non-annotated destructor whose subobject's specification was deferred to
+      // this completion: resolve the subobjects and recompute.
+      const auto decl = target->record->declared_destructor == EntityId::none
+                            ? destructor_declarations_.end()
+                            : destructor_declarations_.find(target->record->declared_destructor);
+      if (decl == destructor_declarations_.end() || !decl->second.nonthrowing) {
+        pending_implicit_destructors_.erase(cls);
+        if (const auto value = subobject_destructor_noexcept(*target->record, &completion, caller, at))
+          set_implicit_destructor_noexcept(*target->record, *value);
+      }
+    }
+    target->destructor = ReplayState::finished;
   }
-  return completion.record.destructor_noexcept;
+  return target->record->destructor_noexcept;
+}
+
+// [except.spec]: the implicit destructor's specification from its subobjects' destructors.
+std::optional<bool> Program::subobject_destructor_noexcept(const sema::ClassRec& rec, ClassCompletion* completion,
+                                                           sema::Sema* caller, u32 at) {
+  std::optional<bool> result = true;
+  auto check_subobject = [&](QualType t) {
+    const QualType elem = w_->types.innermost_array_element(t);
+    if (!w_->types.is_class(elem)) return;
+    const EntityId sub = w_->types.class_of(elem);
+    std::optional<bool> sub_noexcept;
+    if (completion && completion->target(sub)) sub_noexcept = resolve_destructor_exception(*completion, sub, caller, at);
+    else if (pending_implicit_destructors_.contains(sub)) sub_noexcept = recompute_implicit_destructor(sub, completion, caller, at);
+    else if (const auto* r = classes_.find(sub)) sub_noexcept = r->destructor_noexcept;
+    if (sub_noexcept == false) result = false;
+    else if (!sub_noexcept && result != false) result.reset();
+  };
+  for (const auto& base : rec.bases) check_subobject(w_->types.class_type(base.cls));
+  for (const auto& field : rec.fields) check_subobject(field.type);
+  return result;
+}
+
+std::optional<bool> Program::recompute_implicit_destructor(EntityId cls, ClassCompletion* completion,
+                                                           sema::Sema* caller, u32 at) {
+  auto* rec = classes_.find_mut(cls);
+  if (!rec) return std::nullopt;
+  if (!pending_implicit_destructors_.erase(cls)) return rec->destructor_noexcept;
+  if (const auto value = subobject_destructor_noexcept(*rec, completion, caller, at)) {
+    set_implicit_destructor_noexcept(*rec, *value);
+    return value;
+  }
+  pending_implicit_destructors_.insert(cls);  // a still-open enclosing class defers a subobject's
+  return std::nullopt;
+}
+
+void Program::set_implicit_destructor_noexcept(sema::ClassRec& rec, bool nonthrowing) {
+  rec.destructor_noexcept = nonthrowing;
+  if (rec.declared_destructor == EntityId::none) return;
+  const auto decl = destructor_declarations_.find(rec.declared_destructor);
+  if (decl == destructor_declarations_.end()) return;
+  decl->second.implicit_nonthrowing = nonthrowing;
+  if (nonthrowing) return;
+  // A destructor defaulted without a written specification takes the implicit one's.
+  if (auto d = member_declaration(rec.declared_destructor); d && !d->has_written_noexcept) {
+    const auto f = w_->types.rec(d->type);
+    d->type = w_->types.function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, false);
+    special_member_exception_types_[rec.declared_destructor] = d->type;
+    if (auto dd = defaulted_destructors_.find(rec.declared_destructor); dd != defaulted_destructors_.end())
+      dd->second.decl.type = d->type;
+  }
+}
+
+bool Program::destructor_noexcept_deferred(EntityId cls, const sema::ClassRec& rec) const {
+  return !rec.destructor_noexcept &&
+         (pending_implicit_destructors_.contains(cls) ||
+          (rec.declared_destructor != EntityId::none && special_member_exception_tokens_.contains(rec.declared_destructor)));
+}
+
+// Checked against each base with a virtual destructor ([class.virtual], [except.spec]/8).
+bool Program::check_virtual_destructor(u32 item, EntityId cls, const sema::ClassRec& rec, bool deferred_exception,
+                                       std::vector<engine::Diagnostic>& diags, bool allow_wait) {
+  const auto declaration = rec.declared_destructor == EntityId::none
+                               ? destructor_declarations_.end()
+                               : destructor_declarations_.find(rec.declared_destructor);
+  for (const sema::BaseRec& edge : rec.bases) {
+    const sema::ClassRec* base = classes_.find(edge.cls);
+    if (!base || !base->virtual_destructor) continue;
+    const bool unusable = !rec.destructor_usable || !base->destructor_usable;
+    const bool unknown = !base->destructor_noexcept || (!deferred_exception && !rec.destructor_noexcept);
+    // A class completed early inside an enclosing class waits for that class's completion.
+    if (!unusable && unknown && allow_wait &&
+        (destructor_noexcept_deferred(edge.cls, *base) || (!deferred_exception && destructor_noexcept_deferred(cls, rec))))
+      return false;
+    if (unusable || unknown || (!deferred_exception && *base->destructor_noexcept && !*rec.destructor_noexcept)) {
+      auto at = engine::Loc{std::to_underlying(id(item)), 0};
+      if (declaration != destructor_declarations_.end())
+        if (const auto member = member_decl(rec.declared_destructor))
+          at = {std::to_underlying(member->item), declaration->second.at};
+      const auto diag = unusable ? Diag::virtual_unusable_destructor
+                      : unknown ? Diag::virtual_destructor_noexcept : Diag::virtual_override_noexcept;
+      diags.push_back({at, sema::diag_id(diag), {}});
+      break;
+    }
+  }
+  return true;
 }
 
 void Program::bind_special_member_exception(EntityId cls, sema::ClassRec& rec, Result<ast::ClassDef>& out, EntityId entity) {
@@ -7550,7 +7880,9 @@ NodeId Program::resolve_member_default(ClassCompletion& completion, EntityId fun
   }
   if (pending.state == ReplayState::pending) {
     pending.state = ReplayState::active;
-    const NodeId result = bind_member_default(completion.cls, function, pending.parameter, pending.tokens, completion.out);
+    auto* target = completion.target(pending.cls);
+    auto& out = target ? *target->out : completion.out;
+    const NodeId result = bind_member_default(pending.cls, function, pending.parameter, pending.tokens, out);
     if (pending.state == ReplayState::active) pending.result = result;
     pending.state = ReplayState::finished;
   }
@@ -8562,23 +8894,15 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     rec.destructor_noexcept = declaration != destructor_declarations_.end() && declaration->second.nonthrowing
                                 ? declaration->second.nonthrowing : implicit_noexcept;
   if (declaration != destructor_declarations_.end()) declaration->second.implicit_nonthrowing = implicit_noexcept;
-  // Checked against each base with a virtual destructor ([class.virtual], [except.spec]/8).
-  for (const sema::BaseRec& edge : rec.bases) {
-    const sema::ClassRec* base = classes_.find(edge.cls);
-    if (!base || !base->virtual_destructor || !class_diags || types.is_dependent(ct)) continue;
-    const bool unusable = !rec.destructor_usable || !base->destructor_usable;
-    const bool unknown = !base->destructor_noexcept || (!deferred_dtor_exception && !rec.destructor_noexcept);
-    if (unusable || unknown || (!deferred_dtor_exception && *base->destructor_noexcept && !*rec.destructor_noexcept)) {
-      auto at = engine::Loc{std::to_underlying(id(item)), 0};
-      if (declaration != destructor_declarations_.end())
-        if (const auto member = member_decl(user_dtor->entity))
-          at = {std::to_underlying(member->item), declaration->second.at};
-      const auto diag = unusable ? Diag::virtual_unusable_destructor
-                      : unknown ? Diag::virtual_destructor_noexcept : Diag::virtual_override_noexcept;
-      class_diags->push_back({at, sema::diag_id(diag), {}});
-      break;
-    }
-  }
+  // A subobject's specification is still deferred to an enclosing class: recompute it then.
+  if (!deferred_dtor_exception && !rec.destructor_noexcept && !rec.closure && !types.is_dependent(ct))
+    pending_implicit_destructors_.insert(cls);
+  else
+    pending_implicit_destructors_.erase(cls);
+  pending_virtual_destructor_checks_.erase(cls);
+  if (class_diags && !types.is_dependent(ct) &&
+      !check_virtual_destructor(item, cls, rec, deferred_dtor_exception, *class_diags, true))
+    pending_virtual_destructor_checks_[cls] = {item, deferred_dtor_exception};
   // [class.copy.ctor]/6: either user-declared move operation deletes the otherwise implicit copy.
   const bool deletes_implicit_copy = user_move || user_move_assignment;
   const bool implicit_copy = !user_copy && !deletes_implicit_copy;

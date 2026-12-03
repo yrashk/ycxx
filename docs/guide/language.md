@@ -544,6 +544,8 @@ standard unsigned operands and a writable unsigned destination with widths up to
 - `__builtin_clzll` converts its argument to `unsigned long long` and counts leading zero bits
   as an `int` in constant expressions and native code
   ([#1539](https://github.com/yrashk/ycxx/issues/1539)).
+- `__builtin_clz` provides the same count for a nonzero argument converted to `unsigned int`
+  ([#1654](https://github.com/yrashk/ycxx/issues/1654)).
 - `__builtin_ctzll` does the same for trailing zero bits
   ([#1564](https://github.com/yrashk/ycxx/issues/1564)).
 
@@ -589,6 +591,9 @@ library's functions at run time:
 expressions.
 [#248](https://github.com/yrashk/ycxx/issues/248) [#1093](https://github.com/yrashk/ycxx/issues/1093)
 [#1092](https://github.com/yrashk/ycxx/issues/1092) [#1170](https://github.com/yrashk/ycxx/issues/1170)
+
+`__builtin_acosf` calls the C library's float inverse cosine at run time.
+[#1615](https://github.com/yrashk/ycxx/issues/1615)
 
 ### Allocation
 

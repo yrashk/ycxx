@@ -155,12 +155,12 @@ constexpr const TypeTraitInfo* type_trait(std::string_view name) {
 // `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` (`fp_*`) are type-generic:
 // they classify a binary32 or binary64 operand of its own floating type.
 // A `library` builtin `__builtin_f` is the C library's function `f`, and calls it; its signature is
-// sema's (`sema::string_functions`). `__builtin_operator_new(args)` and
+// sema's (`sema::library_functions`). `__builtin_operator_new(args)` and
 // `__builtin_operator_delete(args)` call the replaceable global `operator new` or `operator delete`
 // that overload resolution selects for `args` ([new.delete]).
 enum class BuiltinFunction : std::uint8_t {
   fabs, inf, huge_val, nan, addressof, strlen, library, trap, unreachable, constant_p, add_overflow, mul_overflow,
-  source_line, source_location, ctzg, nansl, ctz, atomic, clzll, operator_new, operator_delete, ctzll,
+  source_line, source_location, ctzg, nansl, ctz, atomic, clzll, operator_new, operator_delete, ctzll, clz,
   fp_isnan, fp_issignaling, fp_signbit,
 };
 
@@ -197,6 +197,7 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_ctz", BuiltinFunction::ctz},
     BuiltinFunctionInfo{"__builtin_ctzg", BuiltinFunction::ctzg},
     BuiltinFunctionInfo{"__builtin_clzll", BuiltinFunction::clzll},
+    BuiltinFunctionInfo{"__builtin_clz", BuiltinFunction::clz},
     BuiltinFunctionInfo{"__builtin_ctzll", BuiltinFunction::ctzll},
     BuiltinFunctionInfo{"__builtin_isnan", BuiltinFunction::fp_isnan},
     BuiltinFunctionInfo{"__builtin_issignaling", BuiltinFunction::fp_issignaling},
@@ -211,6 +212,7 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_strpbrk", BuiltinFunction::library},
     BuiltinFunctionInfo{"__builtin_strrchr", BuiltinFunction::library},
     BuiltinFunctionInfo{"__builtin_strstr", BuiltinFunction::library},
+    BuiltinFunctionInfo{"__builtin_acosf", BuiltinFunction::library},
     BuiltinFunctionInfo{"__builtin_trap", BuiltinFunction::trap},
     BuiltinFunctionInfo{"__builtin_unreachable", BuiltinFunction::unreachable},
     BuiltinFunctionInfo{"__builtin_operator_new", BuiltinFunction::operator_new},

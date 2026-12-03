@@ -2907,8 +2907,8 @@ public:
         }
     return s;
   }
-  // The splitter's classification of a name declared anywhere in the enclosing class.
-  std::function<std::optional<bool>(NameId)> member_template_name;
+  // The splitter's classification of a name declared anywhere in the enclosing class(es).
+  std::function<std::optional<bool>(NameId, EntityId)> member_template_name;
 
   // Capture the initializer-clause before its complete-class lookup context is available.
   bool scan_member_default(std::span<const Param> params, std::map<u32, bool>& template_probes,
@@ -2982,7 +2982,9 @@ public:
       if (keyword) return name + 1;
       if (scope && (s_->scope_names_template(*scope, n) ||
                     (scope->type && s_->types().is_class(*scope->type) &&
-                     s_->types().class_of(*scope->type) == s_->current_class && member_template_name(n).value_or(false)) ||
+                     (s_->types().class_of(*scope->type) == s_->current_class ||
+                      s_->encloses_current_class(s_->types().class_of(*scope->type))) &&
+                     member_template_name(n, s_->types().class_of(*scope->type)).value_or(false)) ||
                     (scope->ns && (s_->namespace_template(*scope->ns, n, ast::DeclKind::variable) ||
                                    s_->namespace_template(*scope->ns, n, ast::DeclKind::concept_) ||
                                    s_->namespace_type_template(*scope->ns, n)))))
@@ -2992,7 +2994,7 @@ public:
     if (!is(Tk::identifier) || kind(1) != Tk::less) return std::nullopt;
     NameId n = name_of(tok());
     if (std::ranges::contains(params, n, &Param::name)) return std::nullopt;
-    auto member = member_template_name(n);
+    auto member = member_template_name(n, EntityId::none);
     if (member ? *member : (s_->is_template_name(n) || s_->names_type_template(n))) return 1;
     return std::nullopt;
   }
@@ -6699,7 +6701,8 @@ public:
         c.designated = true;
         c.designator = name_of(tok());
         bump();
-        if (!is(Tk::l_brace) && !expect(Tk::equal)) {
+        c.direct_list = is(Tk::l_brace);
+        if (!c.direct_list && !expect(Tk::equal)) {
           skip_to_brace_end();
           break;
         }
