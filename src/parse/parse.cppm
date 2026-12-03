@@ -906,7 +906,6 @@ public:
       if (const auto* record = defining_enum(e)) return record->scoped;
       return std::nullopt;
     };
-    t.plain_class_template_type = [this](EntityId c) { return plain_class_template_type(c); };
     t.template_decl = [this](EntityId e) { return declaration(e, end()); };
     t.variable_constant = [this](EntityId spec) { return constant_value(spec, end()); };
     t.variable_global = [this](EntityId spec) { return global(spec, end()); };
@@ -2767,7 +2766,6 @@ public:
   void use_template_parameter_object(EntityId e) override {
     if (!std::ranges::contains(p_->template_parameter_objects_, e)) p_->template_parameter_objects_.push_back(e);
   }
-  bool plain_class_template_type(EntityId c) override { return p_->plain_class_template_type(c); }
   interp::Callee function_ir(EntityId f, bool& diagnosed_failure) override {
     if (special_member_exception) {
       if (const EntityId root = completion_root(); root != EntityId::none) {
@@ -4107,7 +4105,6 @@ public:
   void use_allocation_function(EntityId f, bool aligned) override { at_.use_allocation_function(f, aligned); }
   void use_library_function(EntityId f) override { at_.use_library_function(f); }
   void use_template_parameter_object(EntityId e) override { at_.use_template_parameter_object(e); }
-  bool plain_class_template_type(EntityId c) override { return at_.plain_class_template_type(c); }
   interp::Callee function_ir(EntityId f, bool& diagnosed_failure) override {
     return p_->function_ir(f, p_->end(), &diagnosed_failure);
   }

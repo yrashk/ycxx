@@ -199,7 +199,6 @@ public:
   virtual void use_library_function(EntityId) {}
   // The static object denoted by a class-valued template parameter ([temp.param]).
   virtual void use_template_parameter_object(EntityId) {}
-  virtual bool plain_class_template_type(EntityId) { return false; }
   // Check the selected implicitly declared copy assignment against its subobjects.
   virtual CopyAssignment require_copy_assignment(EntityId) { return CopyAssignment::unsupported; }
   // [except.spec]: whether the implicit exception specification of `f`, a special member defaulted

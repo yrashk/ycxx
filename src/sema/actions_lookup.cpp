@@ -752,12 +752,16 @@ auto Sema::substitute_alias(const ast::DeclSema& tmpl, std::span<const TemplateA
       if (!type && use != AliasSubstitution::ordinary) drop_failures(before);
       return type;
     }
+    // A function template's body is analysed again with its arguments bound, which replays the
+    // alias's calls; its definition only needs a dependent type here ([temp.res.general]).
+    const bool body_definition = (pattern.kind == AliasCallPattern::Kind::may_erase || pattern.class_result) &&
+                                 in_function_or_lambda_body() && in_template_definition();
     // Until signatures can retain the replay, do not form a type that can lose a call check.
-    if (pattern.kind == AliasCallPattern::Kind::may_erase) return std::nullopt;
+    if (pattern.kind == AliasCallPattern::Kind::may_erase && !body_definition) return std::nullopt;
     // The expansion holds a placeholder for an operand it cannot represent, which every such
     // alias shares. The alias-id keeps its identity ([temp.alias]/2) and is read again once its
     // arguments are known.
-    if (pattern.kind == AliasCallPattern::Kind::unrepresented) {
+    if (pattern.kind == AliasCallPattern::Kind::unrepresented || body_definition) {
       auto expanded = templates_for_use(at).substitute(tmpl.type, bindings);
       if (!expanded) return std::nullopt;
       return types().deferred_alias(tmpl.entity, args, *expanded, substituting_default);
@@ -3063,7 +3067,6 @@ auto Sema::templates() -> Templates {
   t.member_constant = [this](QualType qualifier, NameId name) {
     return qualified_member_constant(qualifier, name, 0);
   };
-  t.plain_class_template_type = [this](EntityId c) { return q_->plain_class_template_type(c); };
   t.template_decl = [this](EntityId tmpl) { return q_->template_decl(tmpl); };
   t.variable_constant = [this](EntityId spec) { return q_->constant_value(spec); };
   t.concept_constant = [this](EntityId entity, std::span<const TemplateArg> args) {
@@ -3149,8 +3152,12 @@ auto Sema::is_template_name(NameId name) -> bool {
 auto Sema::dependent_immediate_template_call(Ex callee, std::span<const TemplateArg> args, u32 end, bool allow_class_result) -> std::optional<Ex> {
   if (!types().is(callee.type(), Builtin::overload_set)) return std::nullopt;
   auto t = templates();
+  // Dependent types, and concrete integral values such as `f<T, U, false>()`.
+  const auto concrete_integral = [&](const TemplateArg& a) {
+    return a.kind == TemplateArgKind::value && ins().values.is<ast::VInt>(a.value) && types().is_integral(a.type);
+  };
   if (!std::ranges::all_of(args, [&](const TemplateArg& a) {
-        return a.kind == TemplateArgKind::type && t.structural_operand(a.type);
+        return (a.kind == TemplateArgKind::type && t.structural_operand(a.type)) || concrete_integral(a);
       })) return std::nullopt;
   auto found = overloads_.find(std::to_underlying(callee.id));
   if (found == overloads_.end()) return std::nullopt;
@@ -3165,19 +3172,28 @@ auto Sema::dependent_immediate_template_call(Ex callee, std::span<const Template
   auto fn = types().rec(selected->type);
   if (!fn.params.empty() || fn.variadic) return std::nullopt;
   const auto params = ins().seqs.elements(selected->template_params);
-  if (!std::ranges::all_of(params, [](const ast::TemplateParamSema& p) { return p.kind == TemplateArgKind::type; }))
+  const auto integral_parameter = [&](const ast::TemplateParamSema& p) {
+    return p.kind == TemplateArgKind::value && !p.pack && types().is_integral(p.type);
+  };
+  if (!std::ranges::all_of(params, [&](const ast::TemplateParamSema& p) {
+        return p.kind == TemplateArgKind::type || integral_parameter(p);
+      }))
     return std::nullopt;
   const bool trailing_pack = !params.empty() && params.back().pack;
   const auto fixed = params.size() - (trailing_pack ? 1 : 0);
   if (args.size() < fixed || (!trailing_pack && args.size() != fixed) ||
       std::ranges::any_of(args.first(fixed), [&](const TemplateArg& a) { return t.is_expansion(a); }))
     return std::nullopt;
+  // Each argument has its parameter's kind; a value converts when the call is substituted.
+  for (std::size_t i = 0; i < args.size(); ++i)
+    if ((args[i].kind == TemplateArgKind::value) != (params[std::min(i, params.size() - 1)].kind == TemplateArgKind::value))
+      return std::nullopt;
   if (types().is_class(fn.inner)) {
     // Ordinary alias replay checks the selected specialization even if the alias erases the call.
     // Check the result profile before a completeness query can instantiate a class template.
     const EntityId result = types().class_of(fn.inner);
     if (!allow_class_result || found->second.size() != 1 ||
-        params.size() != 2 || params.front().pack || params.back().pack ||
+        params.empty() || trailing_pack ||
         !t.structural_class_parameter(fn.inner) || !q_->is_complete(result) || q_->class_layout_uncertain(result))
       return std::nullopt;
   } else if (!types().is_integral(fn.inner) && !types().is_enum(fn.inner)) {

@@ -78,6 +78,8 @@ public:
 
   // The supported class-valued parameter profile ([temp.param]). Use a fixed, externally named
   // class so its layout and template parameter object name agree in each translation unit.
+  // Attributes on the class or its namespaces (libycxx's visibility) only change the symbols
+  // that name a value of it, so native output refuses those (`unit_of`), not the parameter.
   bool structural_class_parameter(QualType t) {
     t = types().canonical(t);
     if (!types().is_class(t) || types().is_dependent(t)) return false;
@@ -87,7 +89,7 @@ public:
         c->closure || c->polymorphic || !c->bases.empty() || c->unapplied_layout ||
         !c->destructor_usable || c->trivial_copyability.destructor != CopyOperation::eligible_trivial ||
         c->trivial_copyability.copy_constructor != CopyOperation::eligible_trivial ||
-        c->copy_deleted || c->copy_nontrivial() || !plain_class_template_type || !plain_class_template_type(id))
+        c->copy_deleted || c->copy_nontrivial())
       return false;
     for (EntityId e = id; e != EntityId::none;) {
       const EntityRec& r = w_->entities.rec(e);
@@ -3026,7 +3028,6 @@ public:
   // The scopedness of an enumeration whose record has yet to be published.
   std::function<std::optional<bool>(EntityId)> defining_enum_is_scoped;
   // The declaration of template `templ` with its head, as lookup at a point finds it.
-  std::function<bool(EntityId)> plain_class_template_type;
   std::function<std::optional<ast::DeclSema>(EntityId)> template_decl;
   std::function<std::optional<ConstId>(EntityId)> variable_constant;
   std::function<std::optional<TemplateArg>(QualType, NameId)> member_constant;
