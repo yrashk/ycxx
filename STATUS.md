@@ -3817,7 +3817,12 @@ session's.*
   cv-qualified or a reference. Supported class-template base and variable-template initializer
   replay paths evaluate dependent operands at instantiation. `__is_nothrow_assignable(C&, C&&)` can
   use a written exact move assignment returning `C&` in a complete ordinary class without bases.
-  `__has_builtin` answers 0 for the three predicates while support is partial
+  `__is_trivially_assignable` with a class destination reads the selected operator's
+  classification: a representation copy, or a defaulted operator proved trivial, is trivial, and
+  a user-provided or memberwise operator, or a call or user-defined conversion forming the
+  source, is not ([class.copy.assign]/9, #2169). Where the assignment itself is unsupported
+  (implicit assignment with nontrivial bases or in a class-template specialization, #360), so is
+  the trait. `__has_builtin` answers 0 for the three predicates while support is partial
   ([meta.unary.prop], [expr.assign], #218).
 - `__is_convertible(From, To)` and `__is_nothrow_convertible(From, To)` share a Boolean result
   for arithmetic values, references to arithmetic types and cv `void`. Two cv `void` operands
