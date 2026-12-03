@@ -813,6 +813,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A property every definition has needs one decision, not an opt-in per kind.** Vague
+  linkage was granted case by case over a dozen slices (scalar members, in-class functions,
+  destructors, constructors, class-template members), each with its own gate. Every kind left
+  out, such as closures, statics, function templates, variable templates or class-type
+  constants, stayed a strong symbol. So two units that included `<string>` could not link
+  (#1928, #2051).
+  - Do: decide such a property once per unit from the definition's origin (`front`'s
+    `vague_linkage`), and let collection sites only record that origin (`FunctionDef::vague`).
+  - Learned on #1928 and #2051.
+
 - **A target picked by a bool sends every new target to the other branch.** The policy body
   queries chose their semantic world with `linux_target ? x86_64_linux : aarch64_darwin`. On
   #1991, AArch64 Linux bodies were read in the Darwin world: effect checks aborted on a missing

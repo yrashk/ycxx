@@ -1408,12 +1408,20 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
 - Static x86-64 ELF links resolve `R_X86_64_GOTPCREL` through read-only GOT slots. Canonical
   `R_X86_64_REX_GOTPCRELX` loads for unresolved weak symbols use the same slots with value zero.
   [#979](https://github.com/yrashk/ycxx/issues/979) · [Design](docs/design/linux-static-got.md)
-- Simple external inline function definitions use weak ELF symbols. The unit combines inline
-  flags from reachable declarations, including `constexpr` functions and ordinary members
-  defined in their class. Calls and statically initialized pointers in different units resolve
-  to one definition. `unit.linux_inline` checks symbol bindings, address identity, archive
-  extraction, and both operand orders with the native and host linkers.
+- Every definition with vague linkage (Itanium C++ ABI §5.2) is weak, decided once per unit by
+  `front`'s `vague_linkage`: inline and `constexpr` functions (the unit combines inline flags from
+  reachable declarations), function template instantiations, closure members, implicitly
+  defined special members, the inline variables and variable template and class-template
+  static member instantiations of any type, and an inline function's static locals and guard
+  variables, which become weak external `_ZZ`/`_ZGVZ` symbols. On ELF (x86-64 and AArch64) each
+  such variable is the only member of a COMDAT group keyed by its name, as GCC and Clang emit it;
+  functions stay weak in `.text`. Calls, statically initialized pointers, and a static local's
+  one initialization agree across units. `unit.linux_inline` and `unit.linux_vague_linkage` check
+  symbol bindings and groups, address identity, both operand orders with the native and host
+  linkers, GCC objects for either unit, and two units including `<string>` and `<compare>`.
+  An inline variable initialized by code is still refused (#368).
   [Design](docs/design/linux-inline-functions.md) · [#422](https://github.com/yrashk/ycxx/issues/422)
+  · [#1928](https://github.com/yrashk/ycxx/issues/1928) · [#2051](https://github.com/yrashk/ycxx/issues/2051)
 - Explicit GNU `visibility("hidden")` follows ordinary external namespace-scope functions across
   redeclarations. On x86-64 ELF, inline definitions combine `STB_WEAK` with `STV_HIDDEN`.
   Ordinary non-inline definitions and referenced declarations combine their symbol binding
@@ -1454,12 +1462,11 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   follows the same rules, with hidden as private external.
   [Design](docs/design/linux-namespace-visibility.md) ·
   [#940](https://github.com/yrashk/ycxx/issues/940) · [#1085](https://github.com/yrashk/ycxx/issues/1085)
-- Constant-initialized and zero-initialized external inline namespace variables use weak ELF
-  definitions when their initial values need no relocations. This includes explicitly inline
-  full variable-template specializations with builtin type arguments. Static addresses and
-  writes in multiple units resolve to the same object. The two-unit `<cstddef>` probe links
-  through the pinned GNU `libycxx.a`. Group emission and dynamic inline initialization remain
-  tracked separately. [Design](docs/design/linux-inline-variables.md)
+- Constant-initialized and zero-initialized external inline variables use weak ELF
+  definitions in COMDAT groups, also when their initial values need relocations, and so do
+  variable template specializations. Static addresses and writes in multiple units resolve to
+  the same object. The two-unit `<cstddef>` probe links through the pinned GNU `libycxx.a`.
+  Dynamic inline initialization remains #368. [Design](docs/design/linux-inline-variables.md)
   · [#432](https://github.com/yrashk/ycxx/issues/432) · [#422](https://github.com/yrashk/ycxx/issues/422)
   · [#368](https://github.com/yrashk/ycxx/issues/368)
 - The ELF reader accepts the GNU-built libycxx static linkage-marker object. It reads sized
@@ -4363,8 +4370,8 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   declares them; the in-class initializer of one defined in the class (constexpr or inline) is
   instantiated only when the member is used ([temp.inst]/3, `Program::member_value`), from the
   extent the template's analysis recorded, under the nesting limit ([temp.inst]/16). Only the
-  members used are defined in the unit (`Program::used_members`); as with variable templates,
-  the definitions are not yet coalesced across units (#124).
+  members used are defined in the unit (`Program::used_members`), with vague linkage as
+  variable templates' (#1928).
 - In the template, a static member whose initializer is value-dependent is value-dependent
   ([temp.dep.constexpr]/2.3); one whose initializer is not is a constant there. `static const T k
   = 5;` is checked again in each specialization.

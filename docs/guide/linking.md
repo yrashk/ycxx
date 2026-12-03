@@ -221,8 +221,17 @@ the caller's storage. [#661](https://github.com/yrashk/ycxx/issues/661)
 
 ## Inline and template entities across translation units
 
+Translation units that define the same inline functions and variables, template
+instantiations, closures of inline functions and the static locals of inline functions link
+together on all three targets, for example two sources that both include `<string>`. Each such
+entity has one address and, for a static local, one initialization in the program, with ycxx's
+linker or the system's, also beside GCC's and Clang's objects. ELF data goes in COMDAT groups as
+GCC and Clang emit it. An inline variable initialized by code is not supported yet
+([#368](https://github.com/yrashk/ycxx/issues/368)).
+[#1928](https://github.com/yrashk/ycxx/issues/1928) · [#2051](https://github.com/yrashk/ycxx/issues/2051)
+
 On both targets, direct calls and saved pointers across translation units share one address for
-simple external inline functions, with ycxx's linker or the system's. Ordinary namespace-scope
+external inline functions, with ycxx's linker or the system's. Ordinary namespace-scope
 functions can use GNU hidden visibility, including coalesced inline and `constexpr` definitions.
 Ordinary external non-inline namespace variables also preserve GNU hidden visibility across
 declarations.
@@ -253,9 +262,9 @@ destructor symbols.
 
 ### Shared variables and static data members
 
-- External inline namespace variables and in-class static constexpr members of ordinary
-  namespace-scope classes share one object across translation units on both targets when their
-  initial values need no relocations or runtime work. On Linux this lets two freestanding units
+- External inline variables and static data members, of any type, and variable template
+  specializations share one object across translation units on both targets when their
+  initialization needs no runtime work. On Linux this lets two freestanding units
   using libycxx `<cstddef>` link with the pinned static library.
   [#432](https://github.com/yrashk/ycxx/issues/432) · [#903](https://github.com/yrashk/ycxx/issues/903)
 - Constant-initialized arithmetic `static constexpr` data members of namespace-scope class
