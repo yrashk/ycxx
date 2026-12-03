@@ -4369,6 +4369,7 @@ public:
                     b_.seq(std::span<const ast::ClosureDef>(s_.closures)), asm_hidden_symbol_, asm_directive_at_,
                     b_.seq(std::span<const ast::TemplateTypeSpelling>(s_.template_type_spellings))};
     out_.value = b_.commit(v);
+    s_.check_enclosing_locals(out_.value.tree, 0);
     s_.check_immediate_addresses(out_.value.tree);
     if (!s_.closures.empty()) s_.check_labels();
     for (const ast::ClosureDef& c : p_->world().ins.seqs.elements(out_.value.closures))

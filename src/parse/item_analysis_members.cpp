@@ -3158,6 +3158,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
                   b_.seq(std::span<const ast::ClosureDef>(s_.closures)),
                   b_.seq(std::span<const ast::TemplateTypeSpelling>(s_.template_type_spellings))};
   out_.value = b_.commit(v);
+  s_.check_enclosing_locals(out_.value.tree, root.begin);
   // A dependent invocation in a constexpr template can supply its immediate context
   // when the function specializes. Its instantiated body checks the addresses.
   if (!keeps || !f || !(f->flags & sema::decl_flag::constexpr_))
@@ -3221,7 +3222,12 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
     for (std::size_t i = const_count; i-- > 0;)
       if ((i < gi.g.const_depths.size() ? gi.g.const_depths[i] : 0) == d) {
         u32 l = s_.declare_local(gi.g.consts[i].name, gi.g.consts[i].type, 0, 0, false);
-        if (gi.g.const_values[i] != ast::ConstId::none) s_.set_local_value(l, gi.g.const_values[i]);
+        const ConstId value = gi.g.const_values[i];
+        if (value == ConstId::none) continue;
+        if (s_.types().is_reference(gi.g.consts[i].type) && s_.ins().values.is<ast::VEntity>(value))
+          s_.set_local_constant_referent(l, s_.ins().values.get<ast::VEntity>(value).entity);
+        else
+          s_.set_local_value(l, value);
       }
   }
   if (!gi.g.expansions.empty() || gi.g.part) s_.expansions_override = &gi.g.expansions;
