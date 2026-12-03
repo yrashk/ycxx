@@ -544,6 +544,8 @@ standard unsigned operands and a writable unsigned destination with widths up to
 - `__builtin_clzll` converts its argument to `unsigned long long` and counts leading zero bits
   as an `int` in constant expressions and native code
   ([#1539](https://github.com/yrashk/ycxx/issues/1539)).
+- `__builtin_clz` provides the same count for a nonzero argument converted to `unsigned int`
+  ([#1654](https://github.com/yrashk/ycxx/issues/1654)).
 - `__builtin_ctzll` does the same for trailing zero bits
   ([#1564](https://github.com/yrashk/ycxx/issues/1564)).
 
@@ -562,6 +564,9 @@ members. [#1997](https://github.com/yrashk/ycxx/issues/1997)
 `__builtin_bit_cast` also converts to and from classes whose members are unsigned integers or
 arrays of them, such as `<charconv>`'s byte view of a floating value.
 [#1875](https://github.com/yrashk/ycxx/issues/1875)
+
+`__builtin_bit_cast` preserves the representation of `int` and `unsigned int` scalars, including
+through libycxx's `std::bit_cast`. [#1531](https://github.com/yrashk/ycxx/issues/1531)
 
 ### String and memory functions
 

@@ -3734,7 +3734,10 @@ global, and a rejected rvalue.
 template substitution. The evaluated subset covers initialized unsigned scalars, binary32 and binary64
 scalars (#1824), and gap-free flat records described by the target's size, byte order and
 member offsets. A record member may be an array of unsigned scalars, read and written element by
-element (#1875). Result storage is
+element (#1875). The corresponding nonvolatile `int` and `unsigned int` scalar forms preserve the
+four-byte representation in constant evaluation and native code, including libycxx's
+`std::bit_cast<unsigned>(17)` (#1531); the source is evaluated once even if the result is
+discarded. Result storage is
 independent, including when the cast is discarded. Constant evaluation uses the existing
 flat-record storage checks. An x87 `long double` is its 80-bit encoding, then 6 bytes of
 padding (#1911). Native code writes zeros there. In constant evaluation a result bit from the
@@ -3769,13 +3772,19 @@ modes diagnose a reached zero operand in a required constant expression. GCC mod
 width of `unsigned int` during constant evaluation. At run time the GNU builtin's zero
 operand has undefined behavior. The other fixed-width spellings remain in #248.
 
-## Leading-zero count builtin (#1539)
+## Leading-zero count builtins (#1539, #1654)
 
 `__builtin_clzll` implicitly converts one argument to `unsigned long long`, evaluates it once
 and counts its leading zero bits as an `int`. Constant evaluation uses the target operand width.
 Spec and Clang modes diagnose a reached zero operand in a required constant expression. GCC
 mode returns the operand width during constant evaluation. Runtime zero has undefined behavior.
 Native lowering uses BSR on x86-64 and CLZ on AArch64. `__has_builtin` answers 1.
+
+`__builtin_clz` uses `unsigned int` conversion and the same width-aware count in constant
+evaluation and native code. Its defined domain requires a nonzero converted operand.
+A reached zero operand fails constant evaluation in every mode. The observed GCC fold
+for a zero literal is recorded in the compatibility table. `__has_builtin` answers 1.
+[#1654](https://github.com/yrashk/ycxx/issues/1654)
 
 `__builtin_ctzll` (#1564) is `__builtin_ctz` with an `unsigned long long` parameter, under the
 same zero-operand policy (64 in GCC mode). It reaches libycxx's `cmath_fp.hpp` through
