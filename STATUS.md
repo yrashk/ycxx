@@ -3295,7 +3295,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   expansion (`F<T...>` for `using F = U...[0]`). It is a non-deduced context
   ([temp.deduct.type]/5), and partial ordering indexes a pack's unique stand-in.
 - An index out of range, a negative or non-integral index and a name that is not a pack are
-  diagnosed.
+  diagnosed. In an atomic constraint, such as a class template specialization's member's
+  requires-clause, an out-of-range index of a bound type or non-type pack stays the bound pack's
+  element until satisfaction is checked, where it is a substitution failure ([temp.inst]/17,
+  [temp.constr.atomic]/3, #2106).
 - In symbols, `Dy <type> <expression>` is a substitution candidate. Spec and GCC modes use the
   converted constant index and the bound pack as `J <args> E`. Clang mode preserves a written
   literal's type and uses a placeholder for a bound pack (DECISIONS §1.7).

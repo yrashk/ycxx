@@ -834,6 +834,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **What an atomic constraint needs from the template arguments can wait.** On #2106, a
+  one-element `std::tuple` lost a member because its requires-clause's `_Types...[1]` was
+  diagnosed when the class was instantiated. The parser reads every atomic constraint under
+  `Sema::ConstraintAtomScope` and reads it again with the parameter mapping when satisfaction is
+  checked, where a failed substitution means "not satisfied" ([temp.constr.atomic]/3).
+  - Do: when a check inside a constraint would be a hard error only because the arguments are
+    already bound, test `in_constraint_atom_` and return a dependent form that fails on
+    substitution (as `pack_index_type` does), instead of a diagnostic.
+  - Learned on #2106.
+
 - **A class's destructor facts are already in `trivial_copyability.destructor`.** For #218's
   destructibility traits, `destructor_usable` looked like the answer, but it is false for a
   user-provided destructor whose subobject's destructor is deleted (GCC and Clang call that class
