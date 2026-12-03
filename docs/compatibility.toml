@@ -1518,7 +1518,7 @@ spec_observed = "The pinned draft gives such a union a trivial default construct
 gcc_observed = "GCC 16.2 reports the deleted default constructor and destructor and names the variant member with the nontrivial operation."
 clang_observed = "Clang 23 reports the implicitly deleted default constructor or destructor."
 probe = 'struct T { T() {} ~T() {} }; struct S { union { T t; }; }; void f() { S s; }'
-limits = "A variant member with a nontrivial copy or move constructor is #2146. A default member initializer on a nontrivial variant member of an anonymous union is #203."
+limits = "A default member initializer on a nontrivial variant member of an anonymous union is #203."
 evidence = ["tests/own/unions/anonymous-nontrivial-deleted.reject.cpp", "tests/own/unions/nontrivial-default-deleted.reject.cpp", "tests/own/unions/anonymous-nontrivial.run.cpp"]
 
 [[divergence]]
@@ -2719,3 +2719,21 @@ spec = "Without -fproposal=p2688r6, `match` stays an identifier. With it, match 
 gcc = "Same as spec. GCC 16.2 has no P2688 option; it builds the output of `ycxx rewrite -fproposal=p2688r6`."
 clang = "Same as spec. Upstream Clang 23.1 has no P2688 option; it builds the output of `ycxx rewrite`, except the parts that need reflection."
 evidence = ["tests/own/p2688", "tests/unit/proposals"]
+
+[[divergence]]
+id = "value-init-class-default-constant"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[dcl.init.general]/9, [class.default.ctor]/4, [expr.const], #118"
+prior = "A default member initializer of class type was not supported (#118)."
+spec = "`constexpr P p = P();` for an aggregate with an `int` member without a default and a class-type default (`KV slot{1, 2};`) is a constant: value-initialization zero-initializes the object before its non-trivial implicit default constructor runs, so the `int` is 0."
+gcc = "Same as spec: ycxx has no gcc-mode rule for this case. Matching GCC would reject the initializer as not a constant expression."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 rejects `constexpr P p = P();` with \"'P()' is not a constant expression because it refers to an incompletely initialized variable\". It accepts `constexpr P q{};`, where aggregate initialization value-initializes the `int`."
+example = '''
+struct KV { int key; int value; };
+struct P { int a; KV slot{1, 2}; };
+constexpr P p = P();
+static_assert(p.a == 0 && p.slot.value == 2);
+'''
+evidence = ["tests/own/classes/class-default-member-init/constexpr-value-init.accept.cpp"]

@@ -84,10 +84,21 @@ A class's `operator[]` takes a C++23 subscript list (`m[i, j]`, `m[]`, `m[args..
 `operator[]` and `operator()` work, also on temporaries.
 [#296](https://github.com/yrashk/ycxx/issues/296)
 
+`x->m` on a class object calls its `operator->` until the result is a pointer: iterators,
+smart-pointer-like classes, and a chain of classes that each return the next. Data members,
+member function calls, `x->operator T()` and `x->~T()` all go through it, as does constant
+evaluation with a `constexpr operator->`.
+[#2150](https://github.com/yrashk/ycxx/issues/2150)
+
 ### Braced arguments and overload selection
 
-- Overloaded free functions can take braced arguments for arithmetic parameters and ordinary
-  aggregates with arithmetic fields.
+- Overloaded free functions can take braced arguments for scalar parameters and for aggregates
+  whose fields the list initializes, including pointers, enumerations, nested lists and classes
+  such as `std::string`.
+- A class with an initializer-list constructor competes for a braced argument, so
+  `f({1, 2, 3})` picks `f(std::vector<int>)` over `f(Two)` when `Two` takes two `int`s. With two
+  elements, both are viable and the call is ambiguous, as in GCC and Clang.
+  [#231](https://github.com/yrashk/ycxx/issues/231)
 - A braced argument to a known function can initialize a class temporary for a reference
   parameter, including `const std::initializer_list<int>&` with libycxx.
 - A braced list initializes a class through its initializer-list constructor first, so
@@ -95,6 +106,9 @@ A class's `operator[]` takes a C++23 subscript list (`m[i, j]`, `m[]`, `m[args..
   3 and 4, not three 4s. A by-value `std::initializer_list<E>` of any element type takes a braced
   list too. [#329](https://github.com/yrashk/ycxx/issues/329)
 - A pointer or reference target type can select a free or static member overload.
+- A function can take `std::initializer_list<E>` or another class template specialization by
+  value even when nothing else uses that specialization, including an uncalled member or
+  constructor. [#2165](https://github.com/yrashk/ycxx/issues/2165)
 
 ### Language linkage
 

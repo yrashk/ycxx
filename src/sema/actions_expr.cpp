@@ -1467,7 +1467,7 @@ auto Sema::joint_operator_choice(NameId name, std::span<const Ex> operands, std:
   }
   if (cands.empty()) return {Kind::no_viable};
   const auto chosen = resolve(cands, operands, op_at, name, object_cv(lt), std::nullopt, {},
-                              object.cat() != ValueCategory::lvalue, /*defer_no_viable=*/true, false,
+                              object.cat() != ValueCategory::lvalue, /*defer_no_viable=*/true,
                               base_depth(lt, types().class_type(found->owner)));
   if (!chosen) return {chosen.error() == OverloadFailure::no_viable ? Kind::no_viable : Kind::failed};
   if (!decls[*chosen]) return {Kind::member};
@@ -2942,17 +2942,11 @@ auto Sema::initializer_list_argument(QualType t, const Braced& list) -> std::opt
   return std::nullopt;
 }
 
-auto Sema::initializer_list_construction(QualType t, const Braced& list, Construction form) -> std::optional<Ex> {
-  if (std::ranges::any_of(list.clauses, &Braced::Clause::designated)) return std::nullopt;
+auto Sema::initializer_list_candidates(QualType t, const Braced& list) -> std::vector<InitializerListCandidate> {
+  std::vector<InitializerListCandidate> viable;
+  if (std::ranges::any_of(list.clauses, &Braced::Clause::designated) || !types().is_class(t)) return viable;
   const ClassRec* record = class_rec(types().class_of(t));
-  if (!record) return std::nullopt;
-  // Each initializer-list constructor's std::initializer_list<E>, with the worst of the
-  // elements' conversions to E, which ranks the list ([over.ics.list]/5).
-  struct Viable {
-    QualType list_type;
-    Ics worst;
-  };
-  std::vector<Viable> viable;
+  if (!record) return viable;
   bool default_constructor = false;
   for (const MemberDeclRec& member : record->members) {
     if (!member.is_ctor) continue;
@@ -2976,14 +2970,15 @@ auto Sema::initializer_list_construction(QualType t, const Braced& list, Constru
     for (const Braced::Clause& clause : list.clauses) {
       Ics conversion;
       if (clause.list) {
-        const auto ranked = list_ics(*clause.list, *element, false);
+        const auto ranked = list_ics(*clause.list, *element);
         conversion = ranked ? *ranked
                      : trial_initialization([&] { return list_init(*element, *clause.list, Construction::copy_list); }) ==
                              PointerConversion::yes
                          ? Ics{true, Ics::user_defined}
                          : Ics{};
       } else if (clause.expr.ok()) {
-        conversion = ics(clause.expr, *element);
+        // [over.ics.list]/5: an element's conversion can be user-defined.
+        conversion = ics(clause.expr, *element, /*constructor_conversion=*/true);
       }
       if (!conversion.viable) {
         worst.reset();
@@ -2991,17 +2986,23 @@ auto Sema::initializer_list_construction(QualType t, const Braced& list, Constru
       }
       if (*worst < conversion) worst = conversion;
     }
-    if (worst && std::ranges::none_of(viable, [&](const Viable& v) { return v.list_type == list_type; }))
+    if (worst && std::ranges::none_of(viable, [&](const InitializerListCandidate& v) { return v.list_type == list_type; }))
       viable.push_back({list_type, *worst});
   }
   // [dcl.init.list]/3.5: `{}` value-initializes a class with a default constructor.
-  if (viable.empty() || (list.clauses.empty() && default_constructor)) return std::nullopt;
+  if (list.clauses.empty() && default_constructor) viable.clear();
+  return viable;
+}
+
+auto Sema::initializer_list_construction(QualType t, const Braced& list, Construction form) -> std::optional<Ex> {
+  const std::vector<InitializerListCandidate> viable = initializer_list_candidates(t, list);
+  if (viable.empty()) return std::nullopt;
   // Constructors that take the same std::initializer_list<E> are ranked by `construct`; distinct
   // lists by their elements' worst conversions.
-  const Viable* best = &viable.front();
-  for (const Viable& v : viable)
+  const InitializerListCandidate* best = &viable.front();
+  for (const InitializerListCandidate& v : viable)
     if (v.worst < best->worst) best = &v;
-  for (const Viable& v : viable)
+  for (const InitializerListCandidate& v : viable)
     if (&v != best && !(best->worst < v.worst)) {
       diag(list.begin, Diag::ambiguous_constructor, Types::unqualified(t));
       return Ex{NodeId::none, list.begin, list.end};
