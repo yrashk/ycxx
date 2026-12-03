@@ -1732,6 +1732,14 @@ auto Sema::operand_throwing(Ex operand, bool result_destroyed) -> Throwing {
       const auto receiver = expression_info(node.get<ast::ExplicitDestroy>().object.id).type;
       return destructor_throwing(types().pointee(receiver), node.offset());
     }
+    if (node.is<ast::VirtualMemberCall>()) {
+      // An explicit virtual destructor call: the static type's destructor's specification, which
+      // every overrider's matches or strengthens ([except.spec]/8).
+      const auto call = node.get<ast::VirtualMemberCall>();
+      const EntityId function = ins().seqs.at(call.selection, 0).function;
+      if (function != EntityId::none && w_->entities.rec(function).kind == EntityKind::destructor)
+        return destructor_throwing(types().pointee(expression_info(call.object.id).type), node.offset());
+    }
     if (node.is<ast::AssignmentCall>()) return function_throwing(node.get<ast::AssignmentCall>().function);
     if (node.is<ast::CtorCall>()) return function_throwing(node.get<ast::CtorCall>().ctor);
     // [except.spec], [expr.new]: array allocation calls the usual global operator new[], which

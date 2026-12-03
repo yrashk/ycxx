@@ -1145,7 +1145,14 @@ private:
       for (; n < limit && (kind(n) == Tk::identifier || kind(n) == Tk::coloncolon); ++n) {
         if (kind(n) == Tk::identifier) head = n;
       }
-      if (head != none && (n == limit || kind(n) == Tk::colon || kind(n) == Tk::less)) {
+      // `class-key X<args>` heads a specialization's declaration or definition, or names a class
+      // in a declaration (`struct X<int>* p;`, [dcl.type.elab]) whose declarators follow (#2096).
+      const auto specialization_head = [&] {
+        const u32 e = match_angle(n, limit);
+        return e >= limit || kind(e) == Tk::colon || kind(e) == Tk::l_brace ||
+               (is_name(e, "final") && (e + 1 >= limit || kind(e + 1) == Tk::colon || kind(e + 1) == Tk::l_brace));
+      };
+      if (head != none && (n == limit || kind(n) == Tk::colon || (kind(n) == Tk::less && specialization_head()))) {
         add(k, std::string(name(head)), head, name_flag::type | (f.friend_ ? name_flag::friend_ : 0));
         return;
       }

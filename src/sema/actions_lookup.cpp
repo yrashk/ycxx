@@ -1021,6 +1021,11 @@ auto Sema::pack_index_type(NameId name, u32 at, ConstId index, u32 index_at, Con
   if (dependent) return types().pack_index(p->type, index, a->elems, written);
   std::vector<TemplateArg> es = ins().seqs.elements(a->elems);
   auto r = templates().select_element(es, index);
+  // An atomic constraint is read again with its parameter mapping when its satisfaction is
+  // checked, and an index past the pack is then a substitution failure ([temp.constr.atomic]/3).
+  // A class template specialization's member keeps its requires-clause unsubstituted until then
+  // ([temp.inst]/17), so it stays the bound pack's element here.
+  if (!r && in_constraint_atom_) return types().pack_index(p->type, index, a->elems, written);
   if (!r) diag(index_at, Diag::pack_index_range, ast::int_bits(ins(), index).lo, es.size());
   return r;
 }
@@ -1117,6 +1122,9 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
     size = instance_pack->locals.size();
   }
   if (v.lo >= size) {
+    // In an atomic constraint, a substitution failure when its satisfaction is checked
+    // ([temp.constr.atomic]/3, [temp.inst]/17), as in `pack_index_type`.
+    if (value_pack && in_constraint_atom_) return dependent_element();
     diag(index_at, Diag::pack_index_range, v.lo, size);
     return failed;
   }
@@ -1301,6 +1309,66 @@ auto Sema::unique_object_representations_expr(QualType operand, u32 begin, u32 e
   return fail(Diag::unique_object_representations_unsupported, operand);
 }
 
+namespace {
+
+struct ClassDestruction {
+  bool destructible = false;  // `std::declval<C&>().~C()` is well-formed from an unrelated context
+  bool trivial = false;
+};
+
+// Whether the union `cls`, or a union subobject of `cls`, has an implicit destructor that a
+// variant member's nontrivial destructor governs: C++26's rules for it are not modelled (#203).
+bool unmodelled_variant_destruction(const Types& ts, const Classes& classes, EntityId cls,
+                                    std::set<EntityId>& visited) {
+  if (!visited.insert(cls).second) return false;
+  const ClassRec* record = classes.find(cls);
+  if (!record) return true;
+  for (const BaseRec& base : record->bases)
+    if (unmodelled_variant_destruction(ts, classes, base.cls, visited)) return true;
+  for (const FieldRec& field : record->fields) {
+    const QualType element = ts.innermost_array_element(ts.canonical(field.type));
+    if (!ts.is_class(element)) continue;
+    if (record->union_ && record->destructor_declaration() == EntityId::none &&
+        classes.destructor_of(element) != EntityId::none)
+      return true;
+    if (unmodelled_variant_destruction(ts, classes, ts.class_of(element), visited)) return true;
+  }
+  return false;
+}
+
+// The destructor facts of the complete class `cls` for [meta.unary.prop]: whether its selected
+// destructor ([class.dtor]/4) is neither deleted nor inaccessible from a context unrelated to the
+// class, and whether it is trivial ([class.dtor]/8). None when the records do not establish them.
+std::optional<ClassDestruction> class_destruction(const Types& ts, const Classes& classes, EntityId cls) {
+  const ClassRec* record = classes.find(cls);
+  // A closure type declares no destructor that an error could have lost ([expr.prim.lambda.closure]).
+  if (!record || !record->defined || (!record->member_declarations_valid && !record->closure) ||
+      record->destructor_dependent)
+    return std::nullopt;
+  const EntityId declared = record->destructor_declaration();
+  if (declared != EntityId::none) {
+    if (record->access_of(declared) != ast::Access::public_) return ClassDestruction{};
+    const auto written = std::ranges::find(record->members, declared, &MemberDeclRec::entity);
+    if (written != record->members.end() && written->is_deleted) return ClassDestruction{};
+  }
+  using enum CopyOperation;
+  switch (record->trivial_copyability.destructor) {
+  // Deleted, or defined as deleted by a subobject's destructor ([class.dtor]/7).
+  case ineligible: return ClassDestruction{};
+  case eligible_trivial: return ClassDestruction{true, true};
+  case eligible_nontrivial: return ClassDestruction{true, false};
+  case unknown: break;
+  }
+  // Without the special-member facts (a prospective destructor with constraints, a union with a
+  // nontrivial variant member), the selected destructor and its subobjects decide.
+  std::set<EntityId> visited;
+  if (unmodelled_variant_destruction(ts, classes, cls, visited)) return std::nullopt;
+  if (!record->destructor_usable) return ClassDestruction{};
+  return ClassDestruction{true, record->destructor == EntityId::none && !record->virtual_destructor};
+}
+
+}  // namespace
+
 auto Sema::destructibility_expr(ast::DepOp op, NameId name, QualType operand, u32 begin, u32 end) -> Ex {
   const Types& ts = types();
   QualType element = ts.canonical(operand);
@@ -1316,6 +1384,12 @@ auto Sema::destructibility_expr(ast::DepOp op, NameId name, QualType operand, u3
         return literal(builtin(Builtin::bool_), *value, ValueCategory::prvalue, begin, end);
       }
     if (auto at_satisfaction = trait_at_satisfaction(loc, begin, end)) return *at_satisfaction;
+    // A templated function's body and a dependent exception specification are read again for
+    // each specialization ([temp.inst], [except.spec]/13).
+    if ((current_function != EntityId::none && templated()) || defer_exception_type_trait(op)) {
+      q_->record_dependent_type_trait_operand(loc);
+      return dependent_node({}, begin, end, builtin(Builtin::bool_));
+    }
     return fail(Diag::destructibility_dependent, name);
   }
   // References are destructible even when the referent is incomplete. An unknown-bound
@@ -1327,16 +1401,46 @@ auto Sema::destructibility_expr(ast::DepOp op, NameId name, QualType operand, u3
     element = ts.canonical(array.inner);
   }
   if (ts.is_function(element) || ts.is_void(element)) return bool_literal(false, begin, end);
-  if (!ts.is_enum(element) && ts.is_scalar(element)) return bool_literal(true, begin, end);
-  if (ts.is_class(element)) {
-    const EntityId cls = ts.class_of(element);
-    const auto demand = q_->type_trait_at_demand(cls, loc);
-    if (!(demand ? *demand : q_->is_complete_at_source(cls))) {
-      if (q_->type_trait_instantiation_failed(cls)) return {NodeId::none, begin, end};
+  if (ts.is_enum(element)) {
+    // An enumeration is complete once its enum-base or its closing brace is seen ([dcl.enum]/6).
+    const EntityId e = ts.enum_of(element);
+    if (auto fixed = q_->defining_enum_is_fixed(e)) {
+      if (!*fixed) return fail(Diag::destructibility_incomplete, element, name);
+    } else if (const EnumRec* record = classes().find_enum(e); !record || (!record->fixed && !record->defined)) {
       return fail(Diag::destructibility_incomplete, element, name);
     }
+    return bool_literal(true, begin, end);
   }
-  return fail(Diag::destructibility_unsupported, name, operand);
+  if (ts.is_scalar(element)) return bool_literal(true, begin, end);
+  if (!ts.is_class(element)) return fail(Diag::destructibility_unsupported, name, operand);
+  const EntityId cls = ts.class_of(element);
+  const auto demand = q_->type_trait_at_demand(cls, loc);
+  if (!(demand ? *demand : q_->is_complete_at_source(cls))) {
+    if (q_->type_trait_instantiation_failed(cls)) return {NodeId::none, begin, end};
+    return fail(Diag::destructibility_incomplete, element, name);
+  }
+  const auto facts = class_destruction(ts, classes(), cls);
+  if (!facts) {
+    // A member declaration lost to an error, already reported, may have been the destructor.
+    if (const ClassRec* record = classes().find(cls); record && !record->member_declarations_valid && !record->closure)
+      return {NodeId::none, begin, end};
+    return fail(Diag::destructibility_unsupported, name, operand);
+  }
+  if (!facts->destructible) return bool_literal(false, begin, end);
+  switch (op) {
+  case ast::DepOp::is_destructible: return bool_literal(true, begin, end);
+  case ast::DepOp::is_trivially_destructible: return bool_literal(facts->trivial, begin, end);
+  default: break;
+  }
+  // [except.spec]/8: the implicit destructor's, or a defaulted one's without a written
+  // specification, is potentially-throwing exactly when a subobject's destructor is.
+  const ClassRec& record = *classes().find(cls);
+  const EntityId destructor = record.destructor_declaration();
+  std::optional<bool> nonthrowing = record.destructor_noexcept;
+  if (!nonthrowing || (destructor != EntityId::none && q_->unresolved_special_member_exception(destructor)))
+    nonthrowing = q_->replay_destructor_exception(*this, cls, begin);
+  if (!nonthrowing) return fail(Diag::destructibility_unsupported, name, operand);
+  return bool_literal(*nonthrowing, begin, end);
 }
 
 auto Sema::class_is_empty(EntityId cls) -> std::optional<bool> {
@@ -2389,8 +2493,27 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     type = types().pointee(object.type());
   }
   if (!types().is_class(type)) {
-    diag(name_at, Diag::not_supported, lex::Tk::tilde);  // scalar pseudo-destructors
-    return fail;
+    // [expr.prim.id.dtor]/2: a pseudo-destructor call. The type-name denotes the scalar type of
+    // the object expression; the call ends the object's lifetime ([basic.life]/1) and does
+    // nothing else ([expr.call]/5).
+    if (!types().is_scalar(type)) {
+      diag(op_at, Diag::member_of_non_class, type);
+      return fail;
+    }
+    const auto named = class_name(name, false, true, name_at);
+    if (named && types().is_dependent(*named)) return dependent_node({object}, begin, end, void_type);
+    if (!named || !same_unqualified(*named, type)) {
+      diag(name_at, Diag::destructor_type_mismatch, name, type);
+      return fail;
+    }
+    if (!arrow) {
+      if (!object.glvalue()) object = materialize(object, type, false);
+      if (!object.ok()) return fail;
+      const ExprInfo pointer{types().pointer(object.type()), ValueCategory::prvalue, 0};
+      object = node(ast::Unary{pointer, ast::UnaryOp::address_of, at(object, begin)}, begin, object.end, pointer);
+    }
+    const ExprInfo info{void_type, ValueCategory::prvalue, 0};
+    return node(ast::ExplicitDestroy{info, EntityId::none, at(object, begin)}, begin, end, info);
   }
   if (!require_complete(type, op_at)) return fail;
   const EntityId owner = types().class_of(type);
@@ -2407,7 +2530,13 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     }
   }
   const ClassRec* record = class_rec(owner);
-  if (!record || record->virtual_destructor) {
+  // [class.dtor]/16: an unqualified call of a virtual destructor calls the final overrider of the
+  // object's dynamic type, through the complete-object entry of the class's table (Itanium C++
+  // ABI §2.5.2, §3.2.4).
+  const auto virtual_slot = record && record->virtual_destructor && record->dynamic && record->destructor != EntityId::none
+                                ? record->dynamic->slot_of(record->destructor, VirtualSlotKind::complete_destructor)
+                                : std::nullopt;
+  if (!record || (record->virtual_destructor && !virtual_slot)) {
     diag(name_at, Diag::not_supported, lex::Tk::tilde);
     return fail;
   }
@@ -2423,6 +2552,15 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     object = node(ast::Unary{pointer, ast::UnaryOp::address_of, at(object, begin)}, begin, object.end, pointer);
   }
   const ExprInfo info{void_type, ValueCategory::prvalue, 0};
+  if (virtual_slot) {
+    // The receiver is this class's own subobject, whose table holds the slot. An unknown
+    // exception specification is taken as potentially throwing.
+    const std::array parameters{types().pointer(types().class_type(owner))};
+    const auto callee = types().pointer(types().function(void_type, parameters, false, LangLinkage::cxx, Cv::none,
+                                                         ast::RefQual::none, record->destructor_noexcept.value_or(false)));
+    const auto selection = ins().intern_seq<ast::VirtualMemberSelection>({{*virtual_slot, record->destructor}});
+    return node(ast::VirtualMemberCall{info, callee, selection, at(object, begin), b_->list({})}, begin, end, info);
+  }
   return node(ast::ExplicitDestroy{info, record->destructor, at(object, begin)}, begin, end, info);
 }
 
