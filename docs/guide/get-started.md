@@ -72,8 +72,9 @@ result under `qemu-aarch64` where the host is not arm64 Linux.
 Without `-nostdlib`, a ycxx built on x86-64 Linux links a hosted executable against glibc and
 libycxx's runtime, so `build/bin/ycxx cxx example.cpp -o example` works there too.
 
-The C library, `new`, guarded statics and exceptions work at run time. The standard library
-headers do not compile on Linux yet. [#1905](https://github.com/yrashk/ycxx/issues/1905)
+The C library, `new`, guarded statics and exceptions work at run time. `<iostream>` output
+and `std::cin` input compile, link with libycxx and run; most other standard library headers are
+still out of reach. [#1905](https://github.com/yrashk/ycxx/issues/1905) [#776](https://github.com/yrashk/ycxx/issues/776)
 [#390](https://github.com/yrashk/ycxx/issues/390)
 
 ## AArch64 Linux
