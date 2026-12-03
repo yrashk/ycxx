@@ -61,6 +61,23 @@ const ClassRec* local_scalar_array_record(World& world, Questions& questions, Qu
   return has_array ? record : nullptr;
 }
 
+// Named automatic arrays of these records initialize each element's fields in order
+// (`ConstantRecordLayout::flat_array_element`): nonempty nonunion aggregates without bases or a
+// destructor, whose fields are all integral or enumerations.
+bool ordered_record_array_element(World& world, Questions& questions, QualType type) {
+  Types& types = world.types;
+  type = types.canonical(type);
+  if (!types.is_class(type)) return false;
+  const EntityId entity = types.class_of(type);
+  if (!questions.is_complete(entity)) return false;
+  const ClassRec* record = questions.classes().find(entity);
+  return record && Sema::is_aggregate_class(*record) && !record->union_ && record->bases.empty() &&
+         record->destructor == EntityId::none && !record->fields.empty() &&
+         std::ranges::all_of(record->fields, [&](const FieldRec& field) {
+           return types.is_integral(field.type) || types.is_enum(field.type);
+         });
+}
+
 }  // namespace ycxx::sema
 
 export namespace ycxx::sema {
@@ -101,6 +118,7 @@ public:
   }
   static constexpr bool evaluating_constants = true;
   bool uses_local_scalar_array_layout(QualType type) { return local_scalar_array_record(*w_, *q_, type) != nullptr; }
+  bool uses_ordered_record_array(QualType type) { return ordered_record_array_element(*w_, *q_, type); }
   ConstId string_address(ConstId s) { return w_->values.address({}, s, 0); }
   bool is_constexpr(EntityId f) { return Sema::closure_member(*w_, f) || q_->is_constexpr(f); }
   bool is_main(EntityId) { return false; }  // `main` is never evaluated ([basic.start.main])
@@ -179,6 +197,10 @@ public:
   // A direct call to a non-constexpr function cannot initialize a constexpr reference
   // ([expr.const]). This also applies when its class argument cannot yet be evaluated (#25).
   void check_constexpr_call(Ex e) {
+    while (auto paren = s_->as<ast::Paren>(e)) {
+      e.id = paren->operand.id;
+      e.begin += paren->operand.at;
+    }
     EntityId f = EntityId::none;
     if (auto call = s_->as<ast::Call>(e)) f = call->function;
     if (auto call = s_->as<ast::MemberCall>(e)) f = call->function;
@@ -189,6 +211,18 @@ public:
 
   Evaluated evaluate(Ex e) { return evaluate(e, false); }
   Evaluated evaluate_reference_initializer(Ex e) { return evaluate(e, true); }
+
+  void check_local_reference_initializer(Ex e, const Evaluated& result) {
+    if (result.constant || result.dependent || result.diagnosed_failure()) return;
+    // A referent in this function can be constexpr-referenceable ([expr.const.init]) even
+    // though the evaluator cannot export an address for its automatic storage.
+    if (result.reason == reason_arg({interp::Reason::local_address, 0, {}})) return;
+    if (result.reason == reason_unsupported) {
+      check_constexpr_call(e);
+      return;
+    }
+    s_->diag(e.begin, Diag::not_constant, result.reason);
+  }
 
   // [expr.const.init]: test the destructor on the initialized object. Its mutable
   // subobjects' lifetimes are external to the hypothetical destruction expression.
@@ -278,6 +312,7 @@ private:
       e = s_->node(ast::Unary{info, ast::UnaryOp::address_of, Sema::at(e, e.begin)}, e.begin, e.end, info);
     } else if (e.glvalue()) e = s_->rvalue(e);
     if (!e.ok()) return {};
+    if (s_->dependent(e)) return {std::nullopt, reason_unsupported, false, true};
     ast::Interners& in = s_->ins();
     if (s_->types().is_member_pointer(e.type())) {
       // Read a direct member pointer constant from the expression. Its value retains the field
@@ -434,10 +469,20 @@ private:
       std::vector<ConstId> elements;
       elements.reserve(clauses.size());
       bool observed = false;
+      // A reference member's value is the address of the object it is bound to ([dcl.init.ref]).
+      const auto targets = s_->types().is_class(e.type()) ? s_->elements(e.type()) : std::vector<Sema::Element>{};
       for (const Ex& element : clauses) {
         irgen::FunctionInput::InitializedFields fields;
         if (owner != EntityId::none && s_->as<ast::DefaultMemberInit>(element)) fields = {owner, elements};
-        Evaluated result = evaluate_initializer(element, zero_default, fields);
+        const std::size_t index = elements.size();
+        Evaluated result;
+        if (index < targets.size() && s_->types().is_reference(targets[index].type)) {
+          Ex bound = element;
+          if (auto dmi = s_->as<ast::DefaultMemberInit>(element)) bound = {dmi->init.id, element.begin, element.end, element.info};
+          result = evaluate(bound, true, fields);
+        } else {
+          result = evaluate_initializer(element, zero_default, fields);
+        }
         if (!result.value) return result;
         observed |= result.observed_constant_context;
         elements.push_back(*result.value);
@@ -591,19 +636,27 @@ private:
     // fields are its value whatever their access.
     const bool aggregate = s_->is_aggregate(type);
     if (!record || (!aggregate && !record->closure && (!record->user_ctors || record->polymorphic)) ||
-        (record->union_ && !aggregate) ||
-        !record->bases.empty() || record->unapplied_layout || q_->class_layout_uncertain(entity) ||
+        (record->union_ && !aggregate) || record->dynamic || record->vbase_layout ||
+        std::ranges::any_of(record->bases, &BaseRec::virtual_) || record->unapplied_layout ||
+        q_->class_layout_uncertain(entity) ||
         !record->destructor_usable || (record->destructor != EntityId::none && !q_->is_constexpr(record->destructor)))
       return std::nullopt;
     const auto layout = s_->class_layout(entity);
     if (!layout) return std::nullopt;
 
     interp::ConstantRecordLayout result{layout->size, {}};
+    // Nonvirtual base subobjects precede the members, as in aggregate initialization
+    // ([dcl.init.aggr]/2) and construction ([class.base.init]/13).
+    if (layout->base_offsets.size() != record->bases.size()) return std::nullopt;
+    for (std::size_t i = 0; i < record->bases.size(); ++i) {
+      const EntityId base = record->bases[i].cls;
+      const QualType base_type = types.add_cv(types.class_type(base), Types::cv(type));
+      const auto base_layout = constant_record_layout(base_type);
+      if (!base_layout) return std::nullopt;
+      result.bases.push_back({base, base_type, layout->base_offsets[i], base_layout->size});
+    }
     // This profile needs only member lifetimes in complete aggregate initialization order.
-    result.flat_array_element = aggregate && !record->union_ && record->destructor == EntityId::none &&
-        !record->fields.empty() && std::ranges::all_of(record->fields, [&](const FieldRec& field) {
-          return types.is_integral(field.type) || types.is_enum(field.type);
-        });
+    result.flat_array_element = aggregate && ordered_record_array_element(s_->world(), *q_, type);
     // The currently supported union aggregate initializer gives a value to its first
     // variant only. Its other variants share storage without supplying constant values.
     const std::size_t fields = record->union_ ? std::min<std::size_t>(record->fields.size(), 1) : record->fields.size();
@@ -614,7 +667,10 @@ private:
           !constant_record_field(field.type))
         return std::nullopt;
       // Preserve the enum type in the field path. The interpreter decodes its underlying value.
-      result.fields.push_back({s_->field_access_type(field, type), layout->offsets[i], field.mutable_});
+      // A reference member holds its referent's address, read through a pointer ([expr.ref]).
+      const QualType access = types.is_reference(field.type) ? types.pointer(types.referee(field.type))
+                                                              : s_->field_access_type(field, type);
+      result.fields.push_back({access, layout->offsets[i], field.mutable_});
     }
     return result;
   }
@@ -734,6 +790,8 @@ private:
   bool constant_record_field(QualType type) {
     Types& types = s_->types();
     type = types.canonical(type);
+    // A reference member's cell holds the address of the object or function it refers to.
+    if (types.is_reference(type)) return true;
     // A field's fixed array holds its elements' cells ([dcl.array]).
     {
       while (types.is_array(type)) {

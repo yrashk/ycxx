@@ -174,8 +174,7 @@ in definition order. [#118](https://github.com/yrashk/ycxx/issues/118)
 
 An array member of scalars with a constant default member initializer, such as `T w[N] = {};` in
 a class template or an ordinary class, is initialized by `S s;`, `S{}`, `new S` and aggregate
-initialization that omits it, with omitted elements zero. Constant evaluation of an object with
-an array member is not supported yet.
+initialization that omits it, with omitted elements zero, in constant evaluation too.
 [#1418](https://github.com/yrashk/ycxx/issues/1418) · [#1140](https://github.com/yrashk/ycxx/issues/1140)
 
 Lookup and checking of default member initializers:
@@ -485,8 +484,10 @@ It can be:
 - given a destructor that runs when the block exits;
 - given member functions and default member initializers.
 
-Its members use the block's types and constants, and the function's access. Each specialization
-of a templated function has its own local class. Block-scope enumerations and local classes with
-virtual functions are not supported yet.
-[#117](https://github.com/yrashk/ycxx/issues/117) · [#1442](https://github.com/yrashk/ycxx/issues/1442) ·
+Its members use the block's types and constants, and the function's access. They can read
+enclosing scalar constants and scalar members of supported record constants in non-odr-uses.
+Each specialization of a templated function has its own local class. Block-scope enumerations and
+local classes with virtual functions are not supported yet.
+[#117](https://github.com/yrashk/ycxx/issues/117) · [#1447](https://github.com/yrashk/ycxx/issues/1447) ·
+[#1442](https://github.com/yrashk/ycxx/issues/1442) ·
 [#1155](https://github.com/yrashk/ycxx/issues/1155)

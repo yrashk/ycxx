@@ -372,6 +372,9 @@ Programs can use:
 - lambdas in constraints;
 - constexpr lambdas, except captures by reference
   ([#338](https://github.com/yrashk/ycxx/issues/338));
+- captureless lambdas that read enclosing scalar constants and scalar members of supported record
+  constants in non-odr-uses; constant evaluation of explicit record copy captures remains limited
+  ([#1447](https://github.com/yrashk/ycxx/issues/1447), [#1694](https://github.com/yrashk/ycxx/issues/1694));
 - lambdas in `decltype` and other unevaluated operands of alias-declarations, alias templates,
   member aliases of class templates and function declarators, except a function template's
   ([#1269](https://github.com/yrashk/ycxx/issues/1269)).
@@ -482,6 +485,14 @@ The facts in this section apply on macOS.
 - Constant expressions can also initialize, read and write fixed one-dimensional scalar arrays
   in supported named automatic aggregates, and return, copy and store records with fixed scalar
   array fields ([#1140](https://github.com/yrashk/ycxx/issues/1140)).
+- Constant evaluation handles objects with base classes, class members, array members and
+  reference members, local arrays of such records, and copies of any of their subobjects: a
+  record passed by value, copied in a mem-initializer, or assigned to an array element
+  ([#1140](https://github.com/yrashk/ycxx/issues/1140), [#2033](https://github.com/yrashk/ycxx/issues/2033),
+  [#1685](https://github.com/yrashk/ycxx/issues/1685)). A constructor body, a later
+  mem-initializer or a default member initializer can read a member initialized before it
+  ([#1870](https://github.com/yrashk/ycxx/issues/1870)), and an element initializer of a local
+  array can read an earlier element ([#2066](https://github.com/yrashk/ycxx/issues/2066)).
 - A constant expression can return a named empty or flat aggregate and use the result,
   including an initialized fixed-size `char` member array
   ([#975](https://github.com/yrashk/ycxx/issues/975)).

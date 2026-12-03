@@ -2029,7 +2029,9 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
     if (!r.ok()) return {NodeId::none, begin, end};
     if (!l.glvalue() && (!require_concrete_call_result(l.type(), l.begin) || !check_destructor_access(l.type(), l.begin)))
       return {NodeId::none, begin, end};
-    return ordered(ast::OrderedOp::comma, discard_gcc_reinterpretation(l), r, r.info);
+    if (auto replacement = discard_enclosing_local(l)) l = *replacement;
+    else l = discard_gcc_reinterpretation(l);
+    return ordered(ast::OrderedOp::comma, l, r, r.info);
   case shl:
   case shr: {
     Ex a = promote(l), c = promote(r);
