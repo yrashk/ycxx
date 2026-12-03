@@ -1281,18 +1281,91 @@ auto Sema::unique_object_representations_expr(QualType operand, u32 begin, u32 e
     } else if (const EnumRec* record = classes().find_enum(e); record && !record->fixed && !record->defined) {
       return fail(Diag::unique_object_representations_incomplete, element);
     }
-  } else if (auto b = ts.builtin_of(element)) {
-    using enum Builtin;
-    // Each bit pattern of a narrow character type represents a distinct value ([basic.fundamental]).
-    if (*b == char_ || *b == signed_char || *b == unsigned_char || *b == char8_t_)
-      return bool_literal(true, begin, end);
-    if (ast::is_standard_floating(*b)) {
-      const ast::FloatFormat format = w_->target[*b].format;
-      // Each format ycxx holds values of encodes positive and negative zero differently.
-      if (ast::native_values(format)) return bool_literal(false, begin, end);
-    }
   }
+  if (auto unique = unique_representation(element)) return bool_literal(*unique, begin, end);
   return fail(Diag::unique_object_representations_unsupported, operand);
+}
+
+auto Sema::unique_representation(QualType type) -> std::optional<bool> {
+  const Types& ts = types();
+  type = Types::unqualified(ts.canonical(ts.innermost_array_element(ts.canonical(type))));
+  if (ts.is_reference(type) || ts.is_function(type)) return false;
+  // Integers, `bool` and characters have no padding bits in ycxx's targets, and an enumeration's
+  // values are its underlying type's. Pointers and pointers to members are addresses and
+  // offsets. A floating type has two zeros, `nullptr_t` no value bits ([basic.fundamental]).
+  if (ts.is_pointer(type) || ts.is_member_pointer(type) || ts.is_enum(type)) return true;
+  if (auto b = ts.builtin_of(type)) return ast::is_integral(*b);
+  if (!ts.is_class(type)) return std::nullopt;
+  const EntityId cls = ts.class_of(type);
+  const ClassRec* record = class_rec(cls);
+  if (!record || !record->defined || !record->member_declarations_valid) return std::nullopt;
+  // [meta.unary.prop]: only a trivially copyable class has unique object representations.
+  const auto copyable = record->trivially_copyable(compatibility());
+  if (!copyable || !*copyable) return copyable;
+  const auto size = layout_of(type, false);
+  if (!size) return std::nullopt;
+  const bool gcc = compatibility() == ast::Compatibility::gcc;
+  // A union's value is its active member's: each member has to fill the union with value bits.
+  if (record->union_) {
+    if (record->fields.empty()) return false;
+    for (const FieldRec& field : record->fields) {
+      if (unnamed_bit_field(field)) {  // not a member; GCC says no for one
+        if (gcc) return false;
+        continue;
+      }
+      if (field.bit_width || ts.is_reference(field.type)) return false;
+      const auto unique = unique_representation(field.type);
+      if (!unique || !*unique) return unique;
+      if (layout_of(field.type, false) != size) return false;
+    }
+    return true;
+  }
+  // Otherwise the value bits of the subobjects have to add up to the whole object: no padding.
+  u64 bits = 0;
+  for (const BaseRec& base : record->bases) {
+    if (base.virtual_) return false;
+    const auto empty = class_is_empty(base.cls);
+    if (!empty) return std::nullopt;
+    if (*empty) continue;  // an empty base subobject occupies no storage ([intro.object])
+    const QualType base_type = types().class_type(base.cls);
+    const auto unique = unique_representation(base_type);
+    if (!unique || !*unique) return unique;
+    const auto base_size = layout_of(base_type, false);
+    if (!base_size) return std::nullopt;
+    bits += *base_size * 8;
+  }
+  for (const FieldRec& field : record->fields) {
+    if (unnamed_bit_field(field)) continue;  // not a member, so its bits are padding ([class.bit])
+    if (field.bit_width || field.wide_bit_width) {
+      // The bits past a wide bit-field's type are padding ([class.bit]/1).
+      const auto field_size = layout_of(field.type, false);
+      if (!field_size) return std::nullopt;
+      const u64 width = field.wide_bit_width ? field.wide_bit_width : field.bit_width;
+      bits += std::min<u64>(width, *field_size * 8);
+      continue;
+    }
+    // A reference member holds an address. GCC says no for one.
+    if (ts.is_reference(field.type)) {
+      if (gcc) return false;
+      bits += w_->target.pointer_size * 8;
+      continue;
+    }
+    // An empty potentially-overlapping member occupies no storage; GCC says no for one.
+    if (field.no_unique_address && ts.is_class(field.type)) {
+      const auto empty = class_is_empty(ts.class_of(field.type));
+      if (!empty) return std::nullopt;
+      if (*empty) {
+        if (gcc) return false;
+        continue;
+      }
+    }
+    const auto unique = unique_representation(field.type);
+    if (!unique || !*unique) return unique;
+    const auto field_size = layout_of(field.type, false);
+    if (!field_size) return std::nullopt;
+    bits += *field_size * 8;
+  }
+  return bits == *size * 8;
 }
 
 auto Sema::destructibility_expr(ast::DepOp op, NameId name, QualType operand, u32 begin, u32 end) -> Ex {

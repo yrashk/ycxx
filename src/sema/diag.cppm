@@ -468,6 +468,8 @@ enum class Diag : std::uint32_t {
   builtin_overflow_unsigned_operand [[=message{Severity::error, "checked unsigned integer builtin requires a standard unsigned integer operand up to 64 bits, got '{0:t}'"}]],
   builtin_overflow_unsigned_result [[=message{Severity::error, "checked integer builtin requires a pointer to a writable standard unsigned integer up to 64 bits, got '{0:t}'"}]],
   builtin_bit_unsigned_operand [[=message{Severity::error, "this GNU bit operation requires an unsigned integer operand but got '{0:t}'"}]],
+  builtin_clear_padding_layout [[=message{Severity::error, "'__builtin_clear_padding' of '{0:t}' is not supported yet"}]],
+  builtin_clear_padding_operand [[=message{Severity::error, "'__builtin_clear_padding' needs a pointer to a complete, non-const, trivially copyable type, not '{0:t}'"}]],
   builtin_bit_signed_operand [[=message{Severity::error, "this GNU bit operation requires a signed integer operand but got '{0:t}'"}]],
   builtin_fp_classify_operand [[=message{Severity::error, "floating-point classification requires an operand of floating-point type but got '{0:t}'"}]],
   builtin_allocation_not_replaceable [[=message{Severity::error, "call to '{0:n}' does not select a replaceable global allocation function"}]],

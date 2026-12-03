@@ -2620,3 +2620,31 @@ spec = "Without -fproposal=p2688r6, `match` stays an identifier. With it, match 
 gcc = "Same as spec. GCC 16.2 has no P2688 option; it builds the output of `ycxx rewrite -fproposal=p2688r6`."
 clang = "Same as spec. Upstream Clang 23.1 has no P2688 option; it builds the output of `ycxx rewrite`, except the parts that need reflection."
 evidence = ["tests/own/p2688", "tests/unit/proposals"]
+
+[[divergence]]
+id = "unique-object-representations-members"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[meta.unary.prop] (has_unique_object_representations), [basic.types.general], [dcl.attr.nouniqueaddr], #328"
+prior = "`__has_unique_object_representations` answered only narrow character and floating types, and rejected every other type as unsupported."
+spec = "A reference member counts as pointer-sized value bits, an empty `[[no_unique_address]]` member as none, and a union's unnamed bit-field, which is not a member, is ignored. So `struct { int& r; }`, `struct { [[no_unique_address]] Empty e; int i; }` and `union { int a; unsigned : 8; }` have unique object representations. A class with a reference member is still trivially copyable; the draft does not say what a reference's representation is, and spec mode follows Clang."
+gcc = "A class with a reference member, or with an empty `[[no_unique_address]]` member first or last, and a union with an unnamed bit-field do not have unique object representations."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 answers false for the three classes on x86-64 Linux."
+clang_observed = "Clang 23.1.5 answers true for the three classes on x86-64 Linux."
+probe = 'struct Empty {}; struct R { int& r; }; struct N { [[no_unique_address]] Empty e; int i; }; static_assert(__has_unique_object_representations(R) && __has_unique_object_representations(N));'
+evidence = ["tests/daemon/compatibility.py", "tests/own/builtins/unique-object-representations-scalars-classes.accept.cpp"]
+
+[[divergence]]
+id = "clear-padding-array"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "`__builtin_clear_padding` (docs/EXTENSIONS.md), #328"
+prior = "`__builtin_clear_padding` was not declared."
+spec = "`__builtin_clear_padding(p)` with `p` of type `T(*)[N]` clears the padding of each element, as it does for a member array."
+gcc = "Same as spec."
+clang = "Same as spec, a shared policy: `std::atomic` never names an array type, and clearing is what the builtin is for."
+gcc_observed = "GCC 16.2 clears the 3 tail bytes of each `struct { int a; char c; }` element through `IC(*)[2]`."
+clang_observed = "Clang 23.1.5 leaves all 16 bytes unchanged through `IC(*)[2]`, and clears them when the array is a member."
+probe = 'struct IC { int a; char c; }; void f(IC (*p)[2]) { __builtin_clear_padding(p); }'
+evidence = ["tests/own/builtins/clear-padding.run.cpp"]

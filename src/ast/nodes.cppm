@@ -194,6 +194,10 @@ enum class BuiltinOp : u8 {
   // GNU type-generic bit operations on the operand's own integer type, as int. `ctzg` and `clzg`
   // take a second, `int` operand when the call gives a fallback for zero.
   ctzg, clzg, popcountg, parityg, ffsg, clrsbg,
+  // `__builtin_clear_padding(p)`: the first operand is the pointer and the second the pointee's
+  // alignment; the rest are `size_t` literals, in threes, each a byte offset, a byte count and
+  // the mask of the bits to clear in each byte.
+  clear_padding,
 };
 struct BuiltinCall {
   ExprInfo info;

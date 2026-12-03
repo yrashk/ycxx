@@ -2177,6 +2177,53 @@ class Gen {
           store({destination, integer}, b_.result(checked), ir::bit(ir::Flag::call_body));
           return b_.result(checked, 1);
         }
+        case ast::BuiltinOp::clear_padding: {
+          // Sema gives the padding as runs of bytes with the bits to clear: whole bytes are
+          // stored as zero, a byte shared with a bit-field keeps its value bits. The bytes are
+          // reached as by `reinterpret_cast`, so the call is not a constant expression, as in
+          // GCC and Clang; libycxx calls it only under `if !consteval`.
+          const ValueId object = rvalue(child(a, args[0]));
+          const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+          const auto bytes_type = facts_.pointer_to(byte);
+          const ValueId bytes = pure(ir::Op::ptr_reinterpret, bytes_type, {object}, {word(ty(bytes_type))});
+          const auto number = [&](std::size_t i) {
+            return in_.values.get<ast::VInt>(get<ast::Literal>(child(a, args[i])).value).bits.lo;
+          };
+          const auto address = [&](std::uint64_t offset) {
+            const ValueId at = int_constant(facts_.ptrdiff_type(), std::int64_t(offset));
+            return pure(ir::Op::ptr_add, bytes_type, {bytes, at}, {word(ty(byte))});
+          };
+          // A run of whole bytes is cleared by the widest stores of at most 8 bytes that its
+          // offset and the object's alignment allow.
+          const std::uint64_t align = number(1);
+          const auto unsigned_of = [&](std::uint64_t width) {
+            const ast::Builtin b = width == 8   ? ast::Builtin::unsigned_long_long
+                                   : width == 4 ? ast::Builtin::unsigned_int
+                                   : width == 2 ? ast::Builtin::unsigned_short
+                                                : ast::Builtin::unsigned_char;
+            return ast::builtin(facts_.interners(), b);
+          };
+          for (std::size_t i = 2; i + 2 < args.size(); i += 3) {
+            const std::uint64_t offset = number(i), count = number(i + 1), clear = number(i + 2);
+            for (std::uint64_t k = 0; k < count;) {
+              if (clear != 0xff) {
+                const Place place{address(offset + k), byte};
+                const ValueId kept = int_constant(byte, std::int64_t(~clear & 0xff));
+                store(place, pure(ir::Op::and_, byte, {load(place), kept}));
+                ++k;
+                continue;
+              }
+              std::uint64_t width = 8;
+              while (width > 1 && (width > count - k || (offset + k) % width != 0 || width > align)) width /= 2;
+              const auto type = unsigned_of(width);
+              const auto pointer_type = facts_.pointer_to(type);
+              const ValueId place = pure(ir::Op::ptr_cast, pointer_type, {address(offset + k)}, {word(ty(pointer_type))});
+              store(Place{place, type}, int_constant(type, 0));
+              k += width;
+            }
+          }
+          return std::nullopt;
+        }
         case ast::BuiltinOp::trap:
         case ast::BuiltinOp::unreachable: std::unreachable();
       }

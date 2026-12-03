@@ -633,6 +633,11 @@ predefined on every target.
 [#328](https://github.com/yrashk/ycxx/issues/328) [#1293](https://github.com/yrashk/ycxx/issues/1293)
 [#2004](https://github.com/yrashk/ycxx/issues/2004)
 
+`__has_unique_object_representations` answers for scalars and complete trivially copyable
+classes, and `__builtin_clear_padding` zeroes a trivially copyable object's padding bits, as GCC
+and Clang do. libycxx's `std::atomic` uses both to decide which types need their padding cleared.
+[#328](https://github.com/yrashk/ycxx/issues/328)
+
 ## Structured bindings
 
 Local bindings can copy or alias scalar-element arrays, including multidimensional arrays. They

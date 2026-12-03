@@ -648,6 +648,29 @@ Aligned* pointer;
 #endif
 ''')
     (world.scope / 'wide-array.cpp').write_text(WIDE_ARRAY)
+    # GCC 16 says no for a reference member, an empty [[no_unique_address]] member and a union's
+    # unnamed bit-field; Clang 23 counts the address, nothing and nothing
+    # (unique-object-representations-members).
+    (world.scope / 'unique-members.cpp').write_text('''\
+struct Empty {};
+struct Reference { int& r; };
+struct LeadingEmpty { [[no_unique_address]] Empty e; int a; };
+struct TrailingEmpty { int a; [[no_unique_address]] Empty e; };
+struct EmptyBase : Empty { int a; };
+union UnnamedBits { int a; unsigned : 8; };
+#ifdef GCC_MODE
+static_assert(!__has_unique_object_representations(Reference));
+static_assert(!__has_unique_object_representations(LeadingEmpty));
+static_assert(!__has_unique_object_representations(TrailingEmpty));
+static_assert(!__has_unique_object_representations(UnnamedBits));
+#else
+static_assert(__has_unique_object_representations(Reference));
+static_assert(__has_unique_object_representations(LeadingEmpty));
+static_assert(__has_unique_object_representations(TrailingEmpty));
+static_assert(__has_unique_object_representations(UnnamedBits));
+#endif
+static_assert(__has_unique_object_representations(EmptyBase));
+''')
     (world.scope / 'abstract-results.cpp').write_text(ABSTRACT_RESULTS)
     static_templates = Path(__file__).with_name('abstract_static_templates')
     for name in ABSTRACT_STATIC_TEMPLATE_CASES:
@@ -1598,6 +1621,7 @@ int use() { return transform(7); }
         if mode != 'spec':
             invoke(*flags, '-DMISSING', '-fsyntax-only', 'function-template-pack.cpp', status=1)
         invoke(*flags, '-fsyntax-only', 'ref-qualified.cpp', status=mode != 'gcc')
+        invoke(*flags, '-fsyntax-only', 'unique-members.cpp')
         if mode == 'gcc':
             invoke(*flags, '-DLVALUE_CALL', '-fsyntax-only', 'ref-qualified.cpp', status=1)
             invoke(*flags, '-DSTATIC_MEMBER', '-fsyntax-only', 'ref-qualified.cpp', status=1)
