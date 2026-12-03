@@ -72,8 +72,9 @@ from system `ar`.
 An explicit dynamic link uses ycxx's startup and the target loader. Supply the absolute target
 interpreter path and explicit, self-contained shared objects with GNU or SysV hash tables and
 slash-free SONAMEs. The executable can directly call their exported, unversioned functions. The
-loader must be able to find each SONAME when the executable runs.
-[#390](https://github.com/yrashk/ycxx/issues/390)
+loader must be able to find each SONAME when the executable runs. This works for x86-64 and
+AArch64 Linux. [#390](https://github.com/yrashk/ycxx/issues/390) ·
+[#1991](https://github.com/yrashk/ycxx/issues/1991)
 
 ```sh
 build/bin/ycxx cxx --target=x86_64-pc-linux-gnu -nostdlib --dynamic-linker="$target_loader" \
@@ -90,6 +91,32 @@ Use `-Wl,-soname,NAME` to specify a different one. [#391](https://github.com/yra
 ```sh
 build/bin/ycxx cxx --target=x86_64-pc-linux-gnu -shared -fPIC -nostdlib provider.cpp -o libprovider.so
 ```
+
+### Shared libraries (AArch64 Linux)
+
+On AArch64 Linux, `-shared -nostdlib -fPIC` writes a shared object from C++ sources or
+position-independent ELF objects, ycxx's or GCC's. The SONAME is the output basename unless
+`-Wl,-soname,NAME` gives one. [#1991](https://github.com/yrashk/ycxx/issues/1991) ·
+[#2022](https://github.com/yrashk/ycxx/issues/2022)
+
+```sh
+build/bin/ycxx cxx --target=aarch64-unknown-linux-gnu -shared -fPIC -nostdlib provider.cpp -o libprovider.so
+build/bin/ycxx cxx --target=aarch64-unknown-linux-gnu main.cpp libprovider.so -o main
+```
+
+- It exports its default-visible and protected functions and data. ycxx executables, GCC's
+  executables and `dlopen` callers can use them.
+- An executable's definition replaces the library's default-visible one of the same name, even
+  in the library's own calls. Hidden definitions are not replaced. The library's undefined names
+  are bound when it is loaded, to the executable's definitions or another library's.
+- Exceptions pass through the library's frames, and it can throw to GCC's code. A library that
+  throws binds the C++ runtime when it is loaded, so the process needs that runtime as a shared
+  library, as GCC's executables have it. ycxx's executables keep libycxx's runtime to themselves.
+- Thread-local storage in a shared object, and code built without `-fPIC`, are refused.
+
+ycxx's AArch64 code reaches every name another module could define through the GOT, as on x86-64.
+When the name is defined in the same executable, or hidden in the same library, the linker gives
+the code its direct address.
 
 ## Calling conventions on Linux
 

@@ -123,7 +123,9 @@ or `--sysroot`. The relocations are aaelf64's:
 
 - CALL26 and JUMP26 to a shared function go through a 16-byte PLT stub
   (`adrp x16; ldr x17; add x16; br x17`).
-- ADR_GOT_PAGE and LD64_GOT_LO12_NC use GOT slots, with GLOB_DAT for an import.
+- ADR_GOT_PAGE and LD64_GOT_LO12_NC use GOT slots, with GLOB_DAT for an import. A symbol the
+  executable defines gets no slot (#2022): the ADRP takes its page and the LDR becomes an ADD of
+  its low 12 bits, the same decision for both relocations of a pair.
 - Direct references to shared data get a COPY relocation.
 - TLS initial exec uses GOT slots. Local exec is applied directly, and TLS descriptor sequences
   relax to local exec (`movz`, `movk`, `nop`, `nop`). Thread pointer offsets follow variant I,
@@ -132,6 +134,32 @@ or `--sysroot`. The relocations are aaelf64's:
   they reach ABS64 words. `.eh_frame` is filtered and gets `.eh_frame_hdr` as on x86-64.
 
 Segments start on 64 KiB boundaries, so that 4, 16 and 64 KiB page kernels load the image.
+
+An executable exports its definitions of the names a linked shared object references, as well
+as of those it defines, so that the loader binds the library to them (both machines).
+
+## AArch64 shared objects
+
+With `options::soname`, the linker writes an AArch64 `ET_DYN` instead (#1991, #2022): no
+interpreter or `PT_PHDR`, addresses from zero, `DT_SONAME` in place of `DT_DEBUG`, and every
+default-visible or protected definition in `.dynsym`. A name is preemptible when it is a
+default-visible definition or undefined (gABI, "Symbol Table"):
+
+- CALL26 and JUMP26 to a preemptible name go through a PLT entry whose GOT slot takes a
+  JUMP_SLOT relocation in `.rela.plt` (`DT_JMPREL`, `DT_PLTRELSZ`, `DT_PLTREL`, `DT_PLTGOT`).
+  Binding stays eager.
+- ADR_GOT_PAGE and LD64_GOT_LO12_NC of a preemptible name take GLOB_DAT; of any other, they are
+  relaxed as in an executable.
+- ABS64 in writable data takes ABS64 of a preemptible name, or RELATIVE (first in `.rela.dyn`)
+  with the address as its addend. In read-only data it is refused: there are no text relocations.
+- PREL32, PREL64 and PREL16 of a preemptible definition are allowed only in `.eh_frame` and
+  `.gcc_except_table`, which describe this object's own code. The position-dependent relocations
+  (ADR_PREL_PG_HI21, ADD and LDST lo12, ADR_PREL_LO21, the branches) are refused for a
+  preemptible name, and ABS32, ABS16 and MOVW always.
+- TLS sections and relocations are refused, as are undefined hidden names.
+
+Undefined names get no `DT_NEEDED`: the driver takes no shared object inputs with `-shared`, and the
+loader binds them in the process's global scope.
 
 ## Verification
 
@@ -151,8 +179,12 @@ Segments start on 64 KiB boundaries, so that 4, 16 and 64 KiB page kernels load 
 `thread_local` in user code and `<iostream>` wait on the Linux header and code-generation gaps of
 #1905. libycxx's own `thread_local` objects already exercise the local-dynamic relaxation.
 
+`unit.aarch64_linux_shared` checks the AArch64 shared objects, the executables' relaxed GOT
+and the exports for a library's references, against GCC's executables and libraries too.
+
 ## Not covered
 
-Shared output against glibc (#391), PIE output, lazy binding, IFUNC definitions, canonical PLT
+x86-64 shared output from this linker (#391; x86-64 has its leaf writer), shared objects with
+`DT_NEEDED`, TLS in shared objects, PIE output, lazy binding, IFUNC definitions, canonical PLT
 addresses for function pointers to shared functions, imported TLS and `-l`/`-L` library search.
 These are tracked on #390 until they are needed.
