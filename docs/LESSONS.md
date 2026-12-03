@@ -425,6 +425,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **`gdb` on the `Dev` build finds which entity a check reads.** On #2156, a constrained
+  special member's `requires fast` failed with "not usable in constant expressions" while
+  `static_assert(fast)` in the same class passed. Reading code did not show why. `gdb` showed
+  it in minutes: the `Dev` build (`-O1 -g1`) has line tables but no locals, and its module
+  functions are named `Program@ycxx.parse::…`, so `break Program::member_value` fails.
+  - Do: run `YCXX_NO_DAEMON=1 gdb -batch -x cmds --args build/bin/ycxx cxx t.cpp -o t`, break by
+    `file.cppm:line` or by the address `break` prints, and use `commands … printf "%u\n", $rsi`
+    on the entry address to print the first `EntityId` argument. Comparing the ids that
+    `lazy_member` registered with those `member_value` read showed that the atom found the
+    template's member (9), not the specialization's (15).
+  - Learned on #2156.
+
 - **A GCC or Clang object for a freestanding ycxx link needs its flags chosen.** On #400, linking
   GCC's and Clang's objects with `ycxx -nostdlib` took five rounds, each ending on a different input
   ycxx's static linker refuses:

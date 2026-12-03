@@ -388,6 +388,9 @@ constructors, prospective destructors and defaulted or deleted special members:
 - A member is a candidate only while satisfied.
 - The more constrained one wins.
 - An ineligible special member does not count for the class's triviality.
+- The clause can name a static data member of the class, as in
+  `Tuple& operator=(const Tuple&) requires trivial = default;`.
+  [#2156](https://github.com/yrashk/ycxx/issues/2156)
 
 [#1417](https://github.com/yrashk/ycxx/issues/1417)
 
