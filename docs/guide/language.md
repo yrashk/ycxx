@@ -1,0 +1,667 @@
+# The language: types, declarations, expressions
+
+This guide lists the core language that ycxx compiles today: types, declarations, statements,
+expressions, lambdas, constant evaluation and preprocessing. It also covers GNU extensions and
+built-in functions.
+
+Many facts below describe programs on macOS. A section or paragraph that says so applies on macOS
+unless a fact in it names another platform.
+
+## Types, arrays and pointers
+
+On macOS, programs can use:
+
+- the fundamental integer, character and floating types, pointers, arrays, references and
+  enumerations, including opaque declarations of named enums in their namespaces;
+- `float`, `double` and `long double` with literals, arithmetic, comparisons and conversions
+  giving Clang's results bit for bit, and passing and returning them (classes of floating
+  members included) by Clang's calling convention;
+- equality and ordering of pointers to matching complete arrays whose elements differ in
+  `const` or `volatile` qualification;
+- pointers and references to arrays of unknown bound, and template partial specializations
+  that match unknown-bound array types ([#222](https://github.com/yrashk/ycxx/issues/222));
+- equality and inequality between `std::nullptr_t` values and between a `std::nullptr_t`
+  value and a pointer ([#199](https://github.com/yrashk/ycxx/issues/199)).
+
+On macOS, comparisons and conditional expressions involving object pointers and `void` pointers
+combine the pointee qualifiers. One with an unscoped enumeration and an integer promotes the
+enumeration. [#1833](https://github.com/yrashk/ycxx/issues/1833)
+
+## Statements
+
+On macOS, statements include:
+
+- `switch`;
+- labels and `goto`, including jumps past vacuous initialization;
+- declarations in conditions, including `if constexpr`;
+- init-statements in `if` and `switch`;
+- range-based `for` with optional init-statements.
+
+On macOS, ranges can be arrays or classes with member `begin` and `end` or free `begin` and `end`
+found by argument-dependent lookup.
+
+## Functions, overloading and lookup
+
+The facts in this section apply on macOS.
+
+### Functions and default arguments
+
+Functions support default arguments, recursion, operator overloading and calls through pointers.
+
+Default arguments that depend on template parameters are instantiated only when a call uses
+them. This holds for function templates, member function templates, and members and
+constructors of class templates, including virtual functions.
+
+Member defaults and exception specifications of classes and class templates (including member
+templates of ordinary classes, [#1607](https://github.com/yrashk/ycxx/issues/1607)) can refer to
+members declared later in the class.
+
+### Argument-dependent lookup and operators
+
+- Unqualified calls can find and rank functions in associated namespaces, including those of
+  class template type arguments in ordinary calls.
+- Ordinary free binary operators use argument-dependent lookup, including associated base
+  namespaces.
+- Supported dependent binary operators on ordinary non-template classes also find associated
+  nonmember candidates at instantiation.
+- Unary operators, prefix increment and compound assignments can find hidden friends by
+  argument-dependent lookup.
+- Nonmember operators can be called explicitly by name, including with namespace qualification.
+
+[#219](https://github.com/yrashk/ycxx/issues/219)
+
+### Subscript and call operators
+
+A class's `operator[]` takes a C++23 subscript list (`m[i, j]`, `m[]`, `m[args...]`). Static
+`operator[]` and `operator()` work, also on temporaries.
+[#296](https://github.com/yrashk/ycxx/issues/296)
+
+### Braced arguments and overload selection
+
+- Overloaded free functions can take braced arguments for arithmetic parameters and ordinary
+  aggregates with arithmetic fields.
+- A braced argument to a known function can initialize a class temporary for a reference
+  parameter, including `const std::initializer_list<int>&` with libycxx.
+- A pointer or reference target type can select a free or static member overload.
+
+### Language linkage
+
+Namespace function definitions can inherit C language linkage from a matching earlier
+declaration. This includes definitions written inside their namespace and qualified definitions
+outside it. [#426](https://github.com/yrashk/ycxx/issues/426),
+[#455](https://github.com/yrashk/ycxx/issues/455)
+
+A single `extern "C"` or `extern "C++"` declaration gives an ordinary namespace `const`
+variable the linkage and definition rules of a written `extern` storage specifier.
+[#942](https://github.com/yrashk/ycxx/issues/942)
+
+## Function types and noexcept
+
+Ordinary function pointers and references preserve concrete `noexcept` type identity. A
+nonthrowing function can be used where the corresponding potentially throwing type is expected.
+The unary `noexcept` operator checks whether calls and constructions can throw. Member function
+template specializations preserve bare `noexcept` in their function types.
+[#729](https://github.com/yrashk/ycxx/issues/729)
+
+Ordinary constructor declarations and definitions check that their concrete exception
+specifications agree.
+
+Function templates, member function templates and members of class templates, constructors
+included, substitute a dependent exception specification when it is needed. A function
+template's condition can use the nonthrowing construction and assignment traits for arithmetic
+types and supported written class move operations.
+[#713](https://github.com/yrashk/ycxx/issues/713) [#828](https://github.com/yrashk/ycxx/issues/828) [#1762](https://github.com/yrashk/ycxx/issues/1762) [#218](https://github.com/yrashk/ycxx/issues/218)
+
+A lambda's noexcept-specifier, including one that depends on an enclosing template's
+parameters, is part of its call operator's type. [#807](https://github.com/yrashk/ycxx/issues/807)
+
+## Constructors and special members
+
+### explicit and constraints
+
+Constructors and constructor templates, in classes and class templates, can be `explicit` or
+`explicit(condition)`. A condition that depends on a constructor template's own parameters is
+evaluated after deduction. Constructor templates check their `requires` constraints.
+[#715](https://github.com/yrashk/ycxx/issues/715) [#1398](https://github.com/yrashk/ycxx/issues/1398)
+
+### Mem-initializer pack expansions
+
+Mem-initializers can expand packs, as in:
+
+- `value(static_cast<A&&>(args)...)`;
+- `value{args...}`;
+- base-class packs such as `Bs(x)...` or `Leaf<Is, Ts>(x)...`.
+
+They work alongside pack expansions in class template base-specifier lists
+(`struct Derived : Bases...`).
+[#1400](https://github.com/yrashk/ycxx/issues/1400) [#1645](https://github.com/yrashk/ycxx/issues/1645)
+[#1267](https://github.com/yrashk/ycxx/issues/1267)
+
+### constexpr constructors
+
+Both targets support `constexpr` constructors in class definitions and plain out-of-class
+definitions for runtime construction. Ordinary in-class constructor declarations support bare
+`explicit`. Eligible inline constructors link across separate objects on both targets.
+
+### Defaulted special members
+
+A class or class template can explicitly default these members as their first declarations in
+the class:
+
+- its default, copy and move constructors;
+- its copy and move assignment operators;
+- its nonvirtual destructor.
+
+Nontrivial ones run each base's and member's own operation, and work in constant evaluation.
+
+Outside the class, a non-union class with no bases, no virtual functions and only scalar members
+can default the same members. Local classes and defaulting outside the class for other classes
+are not done.
+[#157](https://github.com/yrashk/ycxx/issues/157) · [#1096](https://github.com/yrashk/ycxx/issues/1096)
+
+### Implicit copy assignment
+
+On macOS, programs can use implicit lvalue copy assignment for ordinary classes without bases,
+including class members with their own assignment operators.
+[#360](https://github.com/yrashk/ycxx/issues/360)
+
+## new and delete
+
+The facts in this section apply on macOS unless they name another platform.
+
+### Single objects
+
+- Ordinary scalar `new` and single-object `delete` work for integral and pointer objects,
+  including cv-qualified objects.
+- Scalar allocation uses the global Itanium allocation functions.
+- Single objects of class type, also in templates and with placement `new`, are constructed by
+  `new` with each form of initialization and destroyed by `delete`, except through a virtual
+  destructor.
+
+A throwing constructor does not release the storage yet; the exception terminates the program
+([#1135](https://github.com/yrashk/ycxx/issues/1135)).
+
+### Arrays
+
+Syntax checking also covers one-dimensional scalar `new T[n]` and `delete[] p`. Unary `noexcept`
+accounts for the selected global array allocation function.
+
+On arm64 macOS and Linux x86-64, functions can default- or value-initialize one-dimensional
+integral and ordinary pointer arrays with any integer bound no wider than `size_t`, evaluated at
+run time. A bound whose array would exceed `SIZE_MAX` bytes, or a negative one, asks the
+allocator for `SIZE_MAX` bytes, as Clang does; `std::bad_array_new_length` is
+[#1878](https://github.com/yrashk/ycxx/issues/1878).
+
+The allocation returns the original address. `delete[] p` releases it through the unsized global
+deallocator, including for zero-length arrays. Arrays of classes and array cookies are not
+supported yet (#293).
+
+### Explicit calls to allocation functions
+
+- The usual aligned scalar allocation and deallocation signatures support explicit calls with
+  `std::align_val_t`.
+- Written nonthrowing global scalar and array overloads with a final `const Tag&` support
+  explicit calls, including `std::nothrow_t` and user-defined class tags.
+- The usual global `operator new[]` and `operator delete[]` signatures support explicit calls
+  and typed address selection.
+- The four written C++26 non-allocating placement functions support explicit calls, including
+  in constant expressions.
+
+### Runtime placement new
+
+Runtime placement `new` supports integral and ordinary pointer objects with one placement
+argument and a visible written reserved allocation function.
+[#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
+
+## Namespaces and declarations
+
+On macOS, programs can use:
+
+- namespaces, nested (`namespace a::b`) and inline ones, including namespaces inside inline
+  namespaces with inline namespaces of their own;
+- typedefs and aliases, including function type and function pointer aliases with qualified
+  return types;
+- `using` declarations and directives;
+- named function-pointer declarations with qualified return types;
+- qualified names in grouped declarators;
+- unnamed function-pointer parameters.
+
+A block-scope `using N::E;` makes `E` available as a qualifier in `E::member`.
+[#953](https://github.com/yrashk/ycxx/issues/953)
+
+On macOS, parenthesized direct initialization works from functional conversions such as
+`S b(S(1));` and `Holder h(Tag(n), 2);`. This includes an additive expression inside a grouped
+operand as in `Holder h(Tag(n), Tag(n + 1));`.
+[#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813)
+
+## Attributes and GNU extensions
+
+The facts in this section apply on macOS unless they name another platform.
+
+### GNU markers and keyword spellings
+
+Programs can use the leading GNU `__extension__` marker on declarations and class members, as
+glibc writes it on `typedef struct`, `extern` functions, members and C-linkage blocks. They can
+also use the GNU alternate keyword spellings `__inline`, `__inline__`, `__const`,
+`__volatile__`, `__signed__`, `__asm__` and their siblings.
+[#791](https://github.com/yrashk/ycxx/issues/791) · [#1904](https://github.com/yrashk/ycxx/issues/1904)
+
+### Attributes, qualifiers and type-trait built-ins
+
+Programs can use:
+
+- `[[…]]` attributes;
+- the GNU attributes and `asm` labels the macOS SDK's headers use;
+- the GNU pointer qualifiers glibc uses;
+- the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …).
+
+`__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
+for references, non-enum scalars, and bounded arrays of those scalars. They give false for cv
+`void`, function types, and arrays of unknown bound.
+
+See [docs/EXTENSIONS.md](../EXTENSIONS.md).
+
+### 128-bit integers
+
+The 128-bit integer types `__int128` and `unsigned __int128` (with `__SIZEOF_INT128__`) work in
+constant evaluation and in native code on both targets. Their division, remainder and floating
+conversions call the compiler runtime (`__divti3` and its siblings). macOS's system library
+provides these functions, and a Linux link takes them from libgcc or compiler-rt.
+[#1172](https://github.com/yrashk/ycxx/issues/1172)
+
+### `__PRETTY_FUNCTION__`
+
+`__PRETTY_FUNCTION__` in ordinary namespace-scope function bodies gives a static,
+NUL-terminated spelling. A function template includes the canonical arguments of its
+specialization, as needed by libycxx's type comparisons.
+[#1361](https://github.com/yrashk/ycxx/issues/1361)
+
+## Literals
+
+### String literals
+
+Both targets support UTF-16, UTF-32 and wide string literals (`u`, `U` and `L`), including:
+
+- raw strings;
+- constant evaluation;
+- initialization of matching character arrays.
+
+[#288](https://github.com/yrashk/ycxx/issues/288) · [#1117](https://github.com/yrashk/ycxx/issues/1117)
+
+### User-defined literals
+
+Both targets support cooked integer user-defined literals through namespace-scope literal
+operators with an `unsigned long long` parameter, including constant evaluation.
+[#289](https://github.com/yrashk/ycxx/issues/289)
+
+### Binary resources with #embed
+
+Both targets support `#embed` and `__has_embed` with the standard parameters.
+[#125](https://github.com/yrashk/ycxx/issues/125)
+
+## Placeholder types
+
+### auto and decltype(auto)
+
+On macOS, programs can use placeholder types:
+
+- `auto` and `decltype(auto)` variables (`const auto&`, `auto*`, `auto&&`);
+- deduced and trailing return types, in templates too;
+- `Concept auto` in ordinary block variables with an `= expression` initializer, with a prior
+  unqualified type concept;
+- abbreviated function templates (`int f(auto x)`, `Concept auto`, `auto... xs`) at namespace
+  scope and as member functions, also of class templates, with Clang's and GCC's names.
+
+[#286](https://github.com/yrashk/ycxx/issues/286)
+
+On macOS, a function template's trailing `decltype` can name a dependent call, member call or
+operator. It is found by argument-dependent lookup where it is instantiated, with Clang's and
+GCC's names. [#1884](https://github.com/yrashk/ycxx/issues/1884)
+
+### auto(x) and auto{x}
+
+Single-expression `auto(x)` and `auto{x}` perform decay-copy of scalars, pointers and classes,
+including array and function decay, also with dependent operands in requires-expressions.
+
+Concrete constant template arguments can use braced conversions such as `Tag<auto{7}>` and
+integer-literal-led parenthesized conversions such as `Tag<auto(7)>`.
+[#286](https://github.com/yrashk/ycxx/issues/286)
+
+### Related template features
+
+- Non-type template parameters can have enumeration types
+  ([#774](https://github.com/yrashk/ycxx/issues/774)).
+- Non-type template parameters can have defaults that depend on earlier parameters through
+  concept-ids, variable template-ids and conditionals over them, as in `std::ranges::subrange`
+  ([#1779](https://github.com/yrashk/ycxx/issues/1779)).
+- Function-template bodies can defer supported dependent operands to instantiation, and a
+  function template whose signature holds a dependent variable-template-id or its negation
+  compiles to an object ([#773](https://github.com/yrashk/ycxx/issues/773)).
+- C++26 pack indexing selects an element of a pack: a type with `T...[I]`, and a function
+  parameter or a non-type template argument with `t...[I]`, also in `decltype` and in
+  signatures ([#297](https://github.com/yrashk/ycxx/issues/297)).
+
+## Lambdas
+
+The facts in this section apply on macOS.
+
+### Lambdas in function bodies
+
+Lambdas in function bodies support:
+
+- captures by copy and by reference;
+- capture-defaults;
+- `this` and `*this`;
+- init-captures;
+- `mutable`;
+- conversion to a pointer to function;
+- generic lambdas (`auto` parameters);
+- template lambdas (`[]<class T>`, `[]<class... U>(U... xs)`);
+- closures passed to and called from function templates.
+
+Closure types get Clang's names ([#1856](https://github.com/yrashk/ycxx/issues/1856)). An
+enclosing constant named for its value needs no capture, also when its initializer depends on a
+template parameter ([#1826](https://github.com/yrashk/ycxx/issues/1826)).
+
+### Lambdas outside function bodies
+
+Programs can use:
+
+- lambdas in the initializers of namespace-scope variables, static data members (of class
+  templates too) and variable templates;
+- lambdas in constraints;
+- constexpr lambdas, except captures by reference
+  ([#338](https://github.com/yrashk/ycxx/issues/338));
+- lambdas in `decltype` and other unevaluated operands of alias-declarations, alias templates,
+  member aliases of class templates and function declarators, except a function template's
+  ([#1269](https://github.com/yrashk/ycxx/issues/1269)).
+
+## Casts and conversions
+
+The facts in this section apply on macOS.
+
+Programs can use:
+
+- casts, including `static_cast<T&&>` from a compatible object lvalue;
+- runtime `static_cast` downcasts of object pointers, lvalue references and base xvalues through
+  accessible, unambiguous nonvirtual base paths;
+- `sizeof`/`alignof` (classes included);
+- direct-member `offsetof` for ordinary standard-layout classes;
+- `decltype`;
+- calls through pointers to functions.
+
+Named `const_cast` changes cv-qualification on matching ordinary pointer types and scalar
+glvalues while retaining the original address.
+
+Named `reinterpret_cast` converts between object and function pointers, between pointers and
+pointer-width integers, and between object glvalues of different types, in templates too.
+
+Qualified functional casts check access to aliases and typedefs declared directly in an ordinary
+class. A statement that can be a declaration is one: `N::T(x);` declares `x`. In a template,
+`s::value_t<I> v(x);` declares `v` when the alias template names a dependent member type.
+
+[#711](https://github.com/yrashk/ycxx/issues/711) · [#199](https://github.com/yrashk/ycxx/issues/199) ·
+[#216](https://github.com/yrashk/ycxx/issues/216) · [#248](https://github.com/yrashk/ycxx/issues/248)
+
+## Constant evaluation
+
+### The interpreter
+
+On macOS, constant evaluation runs on ycxx's own interpreter. It supports:
+
+- `constexpr`;
+- `consteval`;
+- `constinit`;
+- `static_assert`;
+- `if consteval`.
+
+Errors explain why something is not constant. Native objects can omit eligible private static
+constexpr helpers used only by the constant-evaluated arms.
+[#1174](https://github.com/yrashk/ycxx/issues/1174)
+
+On macOS, these also hold:
+
+- Class member assertions are checked when the containing class needs completion
+  ([#257](https://github.com/yrashk/ycxx/issues/257)).
+- Scalar `&&`, `||` and `?:` expressions keep scalar reference-argument temporaries alive until
+  the end of the full-expression on each executed path
+  ([#902](https://github.com/yrashk/ycxx/issues/902)).
+- Ordinary virtual calls dispatch on a completed fieldless local object with implicit default
+  construction, including through its single public nonvirtual base. The final overrider must
+  be constexpr and defined before evaluation
+  ([#322](https://github.com/yrashk/ycxx/issues/322)).
+- A constant evaluation can bypass a block-scope static aggregate
+  ([#872](https://github.com/yrashk/ycxx/issues/872)).
+- Scalar enumeration values work in constexpr variables, calls, casts and switch conditions
+  ([#262](https://github.com/yrashk/ycxx/issues/262)).
+
+### consteval
+
+The facts in this section apply on macOS.
+
+Ordinary namespace-scope `consteval` definitions with neither static locals nor closures can
+supply compile-time results without requiring a native function body.
+[#1006](https://github.com/yrashk/ycxx/issues/1006)
+
+Nonvirtual `consteval` member functions and function template specializations with the same body
+restrictions also link without a native definition when used only in constant evaluation.
+[#1097](https://github.com/yrashk/ycxx/issues/1097)
+
+Ordinary nonvirtual member calls with void or supported integral and enum results use immediate
+evaluation, including eligible flat local records as receivers.
+[#1175](https://github.com/yrashk/ycxx/issues/1175)
+
+`consteval` constructors work, including the implicit conversion libycxx's comparison categories
+use for their literal `0` operand. `constexpr` and `consteval` constructors of classes without
+bases or class-typed fields evaluate at compile time.
+[#102](https://github.com/yrashk/ycxx/issues/102)
+
+### Aggregates and class members
+
+The facts in this section apply on macOS.
+
+- A flat static constexpr aggregate member initialized with `T{...}` has addressable storage
+  and runtime field access. Direct-list braces also work for aggregates of public integral
+  fields in namespace-scope classes without bases
+  ([#262](https://github.com/yrashk/ycxx/issues/262)).
+- Inline static integral, pointer, and supported floating-point members can use constant direct
+  and copy lists in those classes, including fixed arrays of those types
+  ([#964](https://github.com/yrashk/ycxx/issues/964)).
+- Constant expressions can read non-mutable integral and enumeration fields of flat
+  namespace-scope constexpr aggregates
+  ([#862](https://github.com/yrashk/ycxx/issues/862) · [#876](https://github.com/yrashk/ycxx/issues/876)).
+- A default member initializer in a flat constexpr aggregate can directly read an earlier
+  integral or enumeration field ([#895](https://github.com/yrashk/ycxx/issues/895)).
+- Constant expressions can read integral and enumeration fields of a flat aggregate temporary,
+  such as `Limits{42}.quota` ([#900](https://github.com/yrashk/ycxx/issues/900)).
+- Class-template static constexpr members can use these reads in their initializers
+  ([#991](https://github.com/yrashk/ycxx/issues/991)).
+- Constant expressions can iterate over a named local array of flat aggregate records
+  initialized with braced lists for their integral or enumeration fields
+  ([#1642](https://github.com/yrashk/ycxx/issues/1642)).
+- Constant expressions can also initialize, read and write fixed one-dimensional scalar arrays
+  in supported named automatic aggregates, and return, copy and store records with fixed scalar
+  array fields ([#1140](https://github.com/yrashk/ycxx/issues/1140)).
+- A constant expression can return a named empty or flat aggregate and use the result,
+  including an initialized fixed-size `char` member array
+  ([#975](https://github.com/yrashk/ycxx/issues/975)).
+
+### Arrays and addresses
+
+Both targets support typed constant addresses and reads within named namespace-scope constexpr
+arrays of supported scalar types, including arithmetic on saved pointers just past a nested row.
+[#111](https://github.com/yrashk/ycxx/issues/111)
+
+A block-scope `constexpr` array of scalars can be initialized from a braced list, including a
+pack expansion, and used in later constant expressions of its function.
+[#1860](https://github.com/yrashk/ycxx/issues/1860)
+
+A block-scope `static constexpr` array, and a `constexpr` character array initialized by a string
+literal, can be used in later constant expressions of its function, including from a lambda.
+[#1901](https://github.com/yrashk/ycxx/issues/1901)
+
+On macOS, namespace-scope `constexpr` pointers to `void` can retain scalar and array element
+addresses. [#330](https://github.com/yrashk/ycxx/issues/330)
+
+### Variables without an initializer
+
+A `constexpr` variable without an initializer is accepted when its class type is
+const-default-constructible, and its value is usable in constant expressions.
+[#1825](https://github.com/yrashk/ycxx/issues/1825)
+
+## Built-in functions
+
+The facts in this section apply on macOS unless they name another platform.
+
+### Addresses and control flow
+
+`__builtin_addressof`, used by libycxx's `std::addressof`, bypasses overloaded `operator&`. It
+supports runtime addresses and constant expressions such as a scalar global's address.
+
+`__builtin_unreachable`, used by libycxx's `std::unreachable`, ends a path in a `[[noreturn]]` or
+value-returning function; reaching it in a constant expression is an error.
+[#330](https://github.com/yrashk/ycxx/issues/330)
+
+`__builtin_constant_p` reports whether it can prove a scalar or string operand constant without
+executing it. [#1065](https://github.com/yrashk/ycxx/issues/1065)
+
+`__builtin_LINE()` reports the presumed line, including the call site of an omitted ordinary
+function argument. [#327](https://github.com/yrashk/ycxx/issues/327)
+
+### Checked arithmetic
+
+The checked add and multiply builtins report overflow and store the converted signed `intmax_t`
+result during constant evaluation. In constant expressions and native code they also accept
+standard unsigned operands and a writable unsigned destination with widths up to 64 bits.
+[#1077](https://github.com/yrashk/ycxx/issues/1077) [#1636](https://github.com/yrashk/ycxx/issues/1636)
+
+### Bit counting
+
+- Unary `__builtin_ctzg` counts trailing zero bits in a nonzero `unsigned int` in constant
+  expressions and native code ([#1381](https://github.com/yrashk/ycxx/issues/1381)).
+- `__builtin_ctz`, used by libycxx's `<charconv>`, converts its argument to `unsigned int` and
+  counts trailing zero bits as an `int` ([#1479](https://github.com/yrashk/ycxx/issues/1479)).
+- `__builtin_clzll` converts its argument to `unsigned long long` and counts leading zero bits
+  as an `int` in constant expressions and native code
+  ([#1539](https://github.com/yrashk/ycxx/issues/1539)).
+- `__builtin_ctzll` does the same for trailing zero bits
+  ([#1564](https://github.com/yrashk/ycxx/issues/1564)).
+
+### Floating classification and bit casts
+
+`__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` classify a `float`, `double`
+or `long double` (binary64, x87 or binary128) in constant expressions, and in native code on the
+targets ycxx generates code for.
+
+`__builtin_bit_cast` converts between the binary32 and binary64 types and the unsigned integers
+of their width, and an x87 or binary128 `long double` to and from a 16-byte class of unsigned
+members. [#1997](https://github.com/yrashk/ycxx/issues/1997)
+[#1911](https://github.com/yrashk/ycxx/issues/1911)
+[#1824](https://github.com/yrashk/ycxx/issues/1824)
+
+`__builtin_bit_cast` also converts to and from classes whose members are unsigned integers or
+arrays of them, such as `<charconv>`'s byte view of a floating value.
+[#1875](https://github.com/yrashk/ycxx/issues/1875)
+
+`__builtin_bit_cast` preserves the representation of `int` and `unsigned int` scalars, including
+through libycxx's `std::bit_cast`. [#1531](https://github.com/yrashk/ycxx/issues/1531)
+
+### String and memory functions
+
+`__builtin_strlen`, used by libycxx's exception headers, scans character storage in constant
+expressions and native code. [#531](https://github.com/yrashk/ycxx/issues/531)
+
+These built-ins, used by libycxx's `<cstring>`, string searches and containers, call the C
+library's functions at run time:
+
+- `__builtin_memchr`
+- `__builtin_memcmp`
+- `__builtin_memcpy`
+- `__builtin_memmove`
+- `__builtin_memset`
+- `__builtin_strchr`
+- `__builtin_strpbrk`
+- `__builtin_strrchr`
+- `__builtin_strstr`
+
+`__builtin_strcmp` does the same for libycxx's runtime `type_info` comparisons.
+`__builtin_memchr` and `__builtin_memcmp` also search and compare character arrays in constant
+expressions.
+[#248](https://github.com/yrashk/ycxx/issues/248) [#1093](https://github.com/yrashk/ycxx/issues/1093)
+[#1092](https://github.com/yrashk/ycxx/issues/1092) [#1170](https://github.com/yrashk/ycxx/issues/1170)
+
+### Allocation
+
+`__builtin_operator_new` and `__builtin_operator_delete`, used by libycxx's `std::allocator`,
+call the replaceable global `operator new` or `operator delete` their arguments select,
+including one the program replaces, at run time.
+[#1681](https://github.com/yrashk/ycxx/issues/1681)
+
+### Atomics
+
+The GNU `__atomic_*` built-ins libycxx's streams and locales use work on naturally aligned 1-,
+2-, 4- and 8-byte integers and enumerations. They cover:
+
+- loads, stores and exchange;
+- compare-exchange;
+- add, subtract, AND, OR and XOR;
+- fences;
+- the `__ATOMIC_*` orders.
+
+They work as LSE atomics on arm64 macOS and as locked instructions on Linux x86-64. On arm64
+Linux they are checked the same way, without code generation yet. `__GCC_ATOMIC_*_LOCK_FREE` is
+predefined on every target.
+[#328](https://github.com/yrashk/ycxx/issues/328) [#1293](https://github.com/yrashk/ycxx/issues/1293)
+[#2004](https://github.com/yrashk/ycxx/issues/2004)
+
+## Structured bindings
+
+Local bindings can copy or alias scalar-element arrays, including multidimensional arrays. They
+can also copy or alias ordinary non-template classes without bases and bind to their public,
+addressable data members, including array and reference members.
+[#285](https://github.com/yrashk/ycxx/issues/285)
+
+## Preprocessing
+
+ycxx implements all of translation phase 4:
+
+- includes;
+- object-like and function-like macros;
+- conditionals;
+- `_Pragma`;
+- the predefined macros.
+
+`ycxx cxx -E` matches Clang's output.
+
+### Targets and system headers
+
+- `ycxx cxx -E --target=x86_64-linux-gnu` selects Linux macros and resource headers.
+- On native x86-64 Linux it also searches glibc's multiarch include path and preprocesses
+  glibc's `<stdio.h>`.
+- `<stdarg.h>` supplies `va_list` and its macros on both targets.
+- On Linux, direct `<float.h>` and `<limits.h>` provide the target's numeric limits.
+- On native Linux, glibc's `<stdint.h>` and the pinned libycxx's hosted `<cstdint>`,
+  `<cinttypes>`, and `<inttypes.h>` compile.
+- A Darwin target can use the configured SDK or one selected by `SDKROOT`.
+- Cross-target builds can also supply target headers with `-I` or `-isystem`.
+- When no target `<stdint.h>` is available, `<cstdint>` uses compiler predefines.
+
+### Include directory flags
+
+- `-nostdinc` omits the automatic include directories and keeps the explicit ones.
+- `-nostdinc++` omits only the automatic libycxx source and generated include directories.
+
+[#251](https://github.com/yrashk/ycxx/issues/251) · [#997](https://github.com/yrashk/ycxx/issues/997) ·
+[#475](https://github.com/yrashk/ycxx/issues/475) · [#657](https://github.com/yrashk/ycxx/issues/657) ·
+[#664](https://github.com/yrashk/ycxx/issues/664) · [#690](https://github.com/yrashk/ycxx/issues/690)
+
+## C library calls
+
+On macOS, programs can call `extern "C"` functions from libSystem, including `printf` with
+integers, characters, floating values, pointers and strings as arguments. They can also use the
+SDK `<math.h>`'s built-ins:
+
+- `__builtin_fabs`
+- `__builtin_inf`
+- `__builtin_huge_val`
+- `__builtin_nan`

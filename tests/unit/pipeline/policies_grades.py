@@ -10,6 +10,9 @@ import sys
 import tempfile
 import textwrap
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "daemon"))
+from runtime_dir import runtime_root
+
 
 compiler, include = sys.argv[1:]
 with tempfile.TemporaryDirectory() as directory:
@@ -109,6 +112,12 @@ with tempfile.TemporaryDirectory() as directory:
     ):
         syntax(write(f"{name}.cpp", declaration.replace("BOUND", bound).replace("BODY", body)), error=error)
 
+    # Each target checks the bodies in its own semantic world (#1991).
+    for checked in ("--target=arm64-apple-darwin", "--target=x86_64-linux-gnu", "--target=aarch64-unknown-linux-gnu"):
+        invoke([*base, "--no-daemon", checked, "-fsyntax-only", root / "twice.cpp"])
+        invoke([*base, "--no-daemon", checked, "-fsyntax-only", root / "too_many.cpp"],
+               "exceeds its usage grade of 1")
+
     converted_overuse = declaration.replace("BOUND", "Two").replace(
         "BODY", "for (int i = 4294967295u; i < 2; ++i) send(i); return n;")
     message = syntax(write("counted_converted_overuse.cpp", converted_overuse), error="exceeds its usage grade of 2")
@@ -168,7 +177,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     daemon_env = {key: value for key, value in os.environ.items() if key not in ("YCXX_DAEMON", "YCXX_NO_DAEMON")}
     daemon_env.update(YCXX_ROOT=str(root), YCXX_THREADS="2")
-    with tempfile.TemporaryDirectory(prefix="yg-", dir="/tmp") as sockets:
+    with tempfile.TemporaryDirectory(prefix="yg-", dir=runtime_root("yg-")) as sockets:
         env = dict(daemon_env, YCXX_RUNTIME_DIR=sockets)
         args = [*base, "--daemon=require", "-fsyntax-only", rules, caller]
         try:
@@ -229,12 +238,14 @@ with tempfile.TemporaryDirectory() as directory:
         }
         int main() { return run(41) != 42; }
     """)
-    # PARITY: by design: cross-link Mach-O everywhere and run each binary on its host ISA.
+    # PARITY: by design: cross-link Mach-O and AArch64 ELF everywhere and run each binary on its host ISA.
     darwin = [*base, "--no-daemon", "--target=arm64-apple-darwin"]
     linux = [*base, "--no-daemon", "--target=x86_64-linux-gnu", "-nostdlib"]
+    aarch64_linux = [*base, "--no-daemon", "--target=aarch64-unknown-linux-gnu", "-nostdlib"]
     mac_host = sys.platform == "darwin" and platform.machine() == "arm64"
     linux_host = sys.platform.startswith("linux") and platform.machine() == "x86_64"
-    targets = [(darwin, mac_host)]
+    aarch64_linux_host = sys.platform.startswith("linux") and platform.machine() in ("arm64", "aarch64")
+    targets = [(darwin, mac_host), (aarch64_linux, aarch64_linux_host)]
     if linux_host:
         targets.append((linux, True))
     for target, can_run in targets:
@@ -249,7 +260,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert not rejected.exists()
 
         # PARITY: #659 for explicit weak function definitions on Darwin.
-        if target == linux:
+        if target in (linux, aarch64_linux):
             weak_provider = write("weak_provider.cpp", provider_source.replace(
                 "[[=fx::contract<LinkedOne>{}]]", "[[gnu::weak]] [[=fx::contract<LinkedOne>{}]]"))
             weak_object = root / "weak_provider.o"
@@ -260,7 +271,7 @@ with tempfile.TemporaryDirectory() as directory:
                 assert not rejected.exists()
 
         # A resident link must recheck the proof when a provider is rebuilt in place.
-        with tempfile.TemporaryDirectory(prefix="yg-link-", dir="/tmp") as sockets:
+        with tempfile.TemporaryDirectory(prefix="yg-link-", dir=runtime_root("yg-link-")) as sockets:
             link_env = dict(daemon_env, YCXX_RUNTIME_DIR=sockets)
             resident = ["--daemon=require" if flag == "--no-daemon" else flag for flag in target]
             provider_object = root / "provider.o"
@@ -376,7 +387,7 @@ with tempfile.TemporaryDirectory() as directory:
         trap_signals = (-signal.SIGILL, -signal.SIGTRAP) if mac_host else (-signal.SIGILL,)
         for target, can_run in targets:
             resident = ["--daemon=require" if flag == "--no-daemon" else flag for flag in target]
-            with tempfile.TemporaryDirectory(prefix="yg-guard-", dir="/tmp") as sockets:
+            with tempfile.TemporaryDirectory(prefix="yg-guard-", dir=runtime_root("yg-guard-")) as sockets:
                 env = dict(daemon_env, YCXX_RUNTIME_DIR=sockets)
                 try:
                     previous = None

@@ -111,6 +111,13 @@ void classes() {
   auto t = split("struct S { struct In { void g() {} }; };");
   const Item& in = t[t.top(0).members[0]];
   check(in.kind == ItemKind::class_def && in.scope == "S" && t[in.members[0]].scope == "S::In", "nested class");
+  // A member class defined outside its class template: the qualifier's template arguments are
+  // part of its members' scope, so two such classes' alike members differ (#1892).
+  auto q = split("template<class C> class A<C>::In { ~In() {} }; template<class C> class B<C>::In { ~In() {} };"
+                 " template<class C> class N::B<A<C>>::In { ~In() {} };");
+  check(q[q.top(0).members[0]].scope == "A<C>::In" && q[q.top(1).members[0]].scope == "B<C>::In" &&
+            q[q.top(2).members[0]].scope == "N::B<A<C>>::In" && q[q.top(0).members[0]].id != q[q.top(1).members[0]].id,
+        "out-of-class member class of a class template");
   // Not class definitions.
   auto d = split("struct S s{1}; struct T* f() { return 0; } class X; enum class F : int;");
   check(d.top(0).kind == ItemKind::declaration && names(d.top(0)) == v({"s"}) && d.top(0).members.empty() &&
@@ -128,6 +135,21 @@ void classes() {
   auto p = split("template<class T> struct V<T*> final : Base<(1 > 2)> { };");
   check(p.top(0).kind == ItemKind::class_def && names(p.top(0)) == v({"V"}) && p.top(0).template_depth == 1,
         "partial specialization");
+  // Pack expansion in base-specifier lists at namespace scope and as a member.
+  auto bp = split("template<class... Bs> struct D : virtual public Bs... { int x; };\n"
+                  "int after_d;\n"
+                  "template<class... Bs> struct Outer { struct Inner : Bs... { int y; }; int next; void f() {} };");
+  check(bp.size() == 3 && bp.top(0).kind == ItemKind::class_def && names(bp.top(0)) == v({"D"}) &&
+            bp.top(0).members.size() == 1 && names(bp[bp.top(0).members[0]]) == v({"x"}),
+        "base-specifier pack expansion at namespace scope");
+  check(bp.top(1).kind == ItemKind::declaration && names(bp.top(1)) == v({"after_d"}),
+        "item following base-specifier pack expansion");
+  const Item& outer = bp.top(2);
+  check(outer.kind == ItemKind::class_def && outer.members.size() == 3 &&
+            bp[outer.members[0]].kind == ItemKind::class_def && names(bp[outer.members[0]]) == v({"Inner"}) &&
+            bp[outer.members[0]].members.size() == 1 && names(bp[bp[outer.members[0]].members[0]]) == v({"y"}) &&
+            names(bp[outer.members[1]]) == v({"next"}) && names(bp[outer.members[2]]) == v({"f"}),
+        "member class with base-specifier pack expansion followed by data and function members");
 }
 
 void braced_specialization_heads() {
@@ -225,6 +247,36 @@ void initializers_and_templates() {
         "member template of a specialization");
   check(names(s.top(9)) == v({"Q"}) && (s.top(9).names[0].flags & nf::template_), "template-head with (1 > 2)");
   check(s.top(10).kind == ItemKind::consteval_block && s.top(10).has_body(), "consteval block");
+}
+
+// Deduction-guides ([temp.deduct.guide]) declare no name; a `(` after a declarator-id that follows
+// a type is an initializer, never a grouping parenthesis (#316).
+void deduction_guides() {
+  auto s = split("template<class T> W(T&) -> W<T>;\n"
+                 "explicit W(int) -> W<long>;\n"
+                 "template<class T> requires C<T> explicit(true) W(T, T) -> W<T>;\n"
+                 "S s(&i), t(*p);\nW w(&i);\nS (*fp)(int);\nS (&r) = x;\nauto f() -> W<int>;\n"
+                 "struct K { template<class U> struct M { M(U); }; template<class U> M(U) -> M<U>; K(int); };\n"
+                 "template<class I, class E> requires C<I> && n::D<E, I> W(I, E) -> W<I>;\n"
+                 "template<class T> requires C<T> T f(T);\n"
+                 "struct R { constexpr R() -> void {} R(int) -> void; };\n");
+  check(s.size() == 12, "twelve items");
+  check(std::ranges::none_of(s.top(11).members, [&](std::uint32_t m) { return !s[m].deduction_guide.empty(); }),
+        "a constructor with a trailing return type, wrongly written, is no guide");
+  check(s.top(9).deduction_guide == "W" && s.top(9).names.empty(), "a guide after a requires-clause of concept-ids");
+  check(names(s.top(10)) == v({"f"}), "a function after a requires-clause, with a named return type");
+  check(s.top(0).deduction_guide == "W" && s.top(0).names.empty() && s.top(0).template_depth == 1,
+        "a deduction-guide template declares no name");
+  check(s.top(1).deduction_guide == "W" && s.top(1).names.empty(), "an explicit non-template deduction-guide");
+  check(s.top(2).deduction_guide == "W" && s.top(2).names.empty(), "a constrained, conditionally explicit guide");
+  check(s.top(3).deduction_guide.empty() && names(s.top(3)) == v({"s", "t"}), "a parenthesized initializer after a name");
+  check(names(s.top(4)) == v({"w"}), "a parenthesized address initializer");
+  check(names(s.top(5)) == v({"fp"}) && names(s.top(6)) == v({"r"}), "grouping parentheses after a class name");
+  check(s.top(7).deduction_guide.empty() && names(s.top(7)) == v({"f"}), "a trailing return type is no guide");
+  const Item& k = s.top(8);
+  check(k.members.size() == 3 && s[k.members[1]].deduction_guide == "M" && s[k.members[1]].names.empty() &&
+            s[k.members[2]].deduction_guide.empty() && names(s[k.members[2]]) == v({"K"}),
+        "a member deduction-guide, and a constructor");
 }
 
 void using_and_typedef() {
@@ -344,6 +396,14 @@ void unnamed_type_scopes() {
   check(n[members[0]].unnamed_type_ordinal == items::none && n[members[1]].unnamed_type_ordinal == 0 &&
             n[members[2]].unnamed_type_ordinal == 1 && n[members[3]].unnamed_type_ordinal == 2,
         "ordinal counting includes unnamed enums and anonymous unions and excludes typedef linkage names");
+
+  auto st = split("struct Base {}; struct Outer { enum { e }; struct { short lo, hi; } pair, copy; "
+                  "class { int priv; } hidden; struct : Base { int y; } derived; };");
+  const auto& sm = st.top(1).members;
+  check(st[sm[0]].unnamed_type_ordinal == 0 && st[sm[1]].unnamed_type_ordinal == 1 &&
+            st[sm[2]].unnamed_type_ordinal == 2 && st[sm[3]].unnamed_type_ordinal == 3 &&
+            names(st[sm[1]]) == v({"", "pair", "copy"}) && names(st[sm[3]]) == v({"", "derived"}),
+        "unnamed nested structs, classes, and derived structs share the lexical type ordinal counter");
 }
 
 void query() {
@@ -361,13 +421,66 @@ void query() {
 
 }  // namespace
 
+// Local classes (#117, docs/design/local-classes.md): a class-specifier in a block is an item of
+// its own, owned by the function or declaration whose tokens hold it; elaborated-type-specifiers
+// and other class-keys in a block are not.
+void local_classes() {
+  auto s = split("int f() {\n"
+                 "  struct A { int x; ~A() { struct In { int y; }; } };\n"
+                 "  struct A2 : Base { };\n"
+                 "  const struct { int e; } t[] = {{1}};\n"
+                 "  struct X x{1}; struct Y* p; enum class E { a }; enum struct F { b };\n"
+                 "  union { int i; float g; };\n"
+                 "  auto l = []<class T>(T) -> struct R { return {}; };\n"
+                 "  return 0;\n"
+                 "}\n"
+                 "struct K { static constexpr auto v = [] { struct In { int q; } r{}; return r; }(); };\n");
+  check(s.size() == 2, "two top-level items");
+  const Item& f = s.top(0);
+  check(f.kind == ItemKind::function && f.members.size() == 3, "f owns its three local class-specifiers");
+  const Item& a = s[f.members[0]];
+  check(a.kind == ItemKind::class_def && a.local_owner == s.items.top[0] && a.parent == s.items.top[0] &&
+            names(a) == v({"A"}) && tokens(s, a.begin, a.end) == "struct A { int x ; ~ A ( ) { struct In { int y ; } ; } }",
+        "a local class: the class-specifier only, its declarators left to the block");
+  check(a.scope == "(local)" && s[a.members[0]].scope == "(local)::A", "local scopes no source name spells");
+  const Item& dtor = s[a.members[1]];
+  check(dtor.kind == ItemKind::function && dtor.members.size() == 1 && s[dtor.members[0]].local_owner == a.members[1],
+        "a class in a member function's body is that function's");
+  const Item& derived = s[f.members[1]];
+  check(names(derived) == v({"A2"}) && tokens(s, derived.begin, derived.end) == "struct A2 : Base { }", "a base-clause");
+  const Item& unnamed = s[f.members[2]];
+  check(unnamed.local_owner == s.items.top[0] && names(unnamed).empty() && tokens(s, unnamed.begin, unnamed.end) == "struct { int e ; }",
+        "an unnamed local class");
+  const Item& k = s.top(1);
+  check(k.kind == ItemKind::class_def && k.members.size() == 1, "K has its member");
+  const Item& member = s[k.members[0]];
+  check(member.kind == ItemKind::declaration && member.members.size() == 1 && s[member.members[0]].local_owner == k.members[0],
+        "a class in a lambda of a static member's initializer is the member declaration's");
+  // The owner's identity and body hash are its own tokens': unchanged by the cut.
+  auto plain = split("int f() {\n  int x;\n}\n");
+  check(plain.top(0).members.empty(), "no class-specifier, no members");
+  check(split("auto f() { auto l = []() -> const struct S { return {}; }; }").top(0).members.empty(),
+        "a cv-qualified trailing return type is no class-specifier");
+  // Same-shaped local classes of different functions, or of sibling blocks, are distinct items.
+  auto same = split("int f() { struct A { int g() { return 1; } }; return 0; }\n"
+                    "int h() { struct A { int g() { return 1; } }; { struct A { int g() { return 1; } }; } return 0; }\n");
+  const Item& fa = same[same.top(0).members[0]];
+  const Item& ha = same[same.top(1).members[0]];
+  const Item& hb = same[same.top(1).members[1]];
+  check(fa.id != ha.id && ha.id != hb.id && same[fa.members[0]].id != same[ha.members[0]].id &&
+            same[ha.members[0]].id != same[hb.members[0]].id,
+        "local items' ids include their owner's");
+}
+
 int main() {
+  local_classes();
   alpha();
   nesting();
   classes();
   braced_specialization_heads();
   functions_and_bodies();
   initializers_and_templates();
+  deduction_guides();
   using_and_typedef();
   recovery();
   ids();

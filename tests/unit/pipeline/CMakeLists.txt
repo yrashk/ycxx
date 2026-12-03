@@ -16,6 +16,11 @@ set(ownership_include ${PROJECT_SOURCE_DIR}/packages/ycxx-policies/include)
 add_test(NAME unit.policies_ownership
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/policies_ownership.py
           $<TARGET_FILE:ycxxc> ${PROJECT_SOURCE_DIR}/examples/affine ${ownership_include} --target=arm64-apple-darwin)
+# It compiles without running, so the AArch64 Linux target's world is checked on every host (#1991).
+add_test(NAME unit.policies_ownership_aarch64_linux
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/policies_ownership.py
+          $<TARGET_FILE:ycxxc> ${PROJECT_SOURCE_DIR}/examples/affine ${ownership_include}
+          --target=aarch64-unknown-linux-gnu)
 add_test(NAME unit.policies_contracts
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/policies_contracts.py
           $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${ownership_include} ${PROJECT_SOURCE_DIR}/examples/affine)
@@ -37,6 +42,8 @@ add_test(NAME unit.dependent_fabsl
 # Both targets' objects, on every host: the string builtins' C symbols appear once (#248).
 add_test(NAME unit.string_builtin_symbols
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/string_builtin_symbols.py $<TARGET_FILE:ycxxc>)
+add_test(NAME unit.checked_unsigned_overflow
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/checked_unsigned_overflow.py $<TARGET_FILE:ycxxc>)
 # PARITY: by design: all hosts check the emitted and linked arm64 Mach-O records.
 # Only an arm64 macOS host can run the Mach-O exception propagation test.
 if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" AND NOT CMAKE_CROSSCOMPILING)
@@ -48,6 +55,17 @@ add_test(NAME unit.darwin_cleanup_free_unwind
 add_test(NAME unit.darwin_local_unwind
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/darwin_local_unwind.py
           $<TARGET_FILE:ycxxc> ${darwin_unwind_host})
+# PARITY: by design: all hosts check Mach-O dylib bytes. The platform linker,
+# signature verification, and the arm64 Darwin loader run on native macOS.
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" AND NOT CMAKE_CROSSCOMPILING)
+  set(darwin_shared_host /usr/bin/cc /usr/bin/codesign)
+endif()
+add_test(NAME unit.darwin_shared_output
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/darwin_shared_output.py
+          $<TARGET_FILE:ycxxc> ${PROJECT_SOURCE_DIR}/resources/rules ${darwin_shared_host})
+add_test(NAME unit.darwin_dylib_input
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/darwin_dylib_input.py
+          $<TARGET_FILE:ycxxc> ${darwin_shared_host})
 # PARITY: by design: runs what it links with the host's linker; the Linux block registers its own
 if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" AND NOT CMAKE_CROSSCOMPILING)
   # The Mach-O counterpart of unit.linux_inline (#124).
@@ -68,6 +86,11 @@ if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" AND NOT CMAKE_CR
   add_test(NAME unit.darwin_lambda_declarations
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/lambda_declarations.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} darwin)
+  # Two units sharing defaulted special members (#157); unit.linux_defaulted_members checks the same
+  # on Linux.
+  add_test(NAME unit.darwin_defaulted_members
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/defaulted_members.py
+            $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${YCXXC_NM} darwin)
   # The Darwin counterpart of unit.linux_archive (#842), checked against the system linker.
   add_test(NAME unit.darwin_archive
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/darwin_archive.py
@@ -86,10 +109,15 @@ if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" AND NOT CMAKE_CR
   add_test(NAME unit.darwin_weak_visibility
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/darwin_weak_visibility.py
             $<TARGET_FILE:ycxxc> ${YCXXC_CLANGXX} ${YCXXC_NM})
+  # Class template static data members defined outside the class, weak in each unit that uses
+  # them and linked with Clang's (#256); unit.linux_static_member_definitions checks the same on Linux.
+  add_test(NAME unit.darwin_static_member_definitions
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/static_member_definitions.py
+            $<TARGET_FILE:ycxxc> ${YCXXC_CLANGXX} ${YCXXC_NM} darwin)
 endif()
-# PARITY: #647, #649 for the Darwin counterparts of unit.linux_variadic_definitions and
-# unit.linux_array_delete; the rest by design: they run x86-64 ELF executables, which only Linux
-# can. unit.darwin_virtual runs the virtual tests' fixtures on Mach-O (#650).
+# PARITY: #647 for the Darwin counterpart of unit.linux_variadic_definitions; that of
+# unit.linux_array_delete is tests/own/array-allocation-bounds (#649); the rest by design: they
+# run x86-64 ELF executables, which only Linux can. unit.darwin_virtual runs the virtual tests' fixtures on Mach-O (#650).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
    AND NOT CMAKE_CROSSCOMPILING)
   add_test(NAME unit.policies_ownership_linux
@@ -110,6 +138,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_class_new
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_class_new.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${CMAKE_READELF})
+  # The Darwin counterpart is unit.darwin_static_member_definitions (#256).
+  add_test(NAME unit.linux_static_member_definitions
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/static_member_definitions.py
+            $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${CMAKE_NM} linux)
   # The Darwin runs of the same sources are tests/own/classes/nested in the core suite (#306).
   add_test(NAME unit.linux_nested_classes
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/nested_classes.py
@@ -118,6 +150,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_lambda_declarations
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/lambda_declarations.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} linux)
+  # The Darwin runs of the same sources are tests/own/classes/defaulted-special-members in the core
+  # suite (#157).
+  add_test(NAME unit.linux_defaulted_members
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/defaulted_members.py
+            $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${CMAKE_NM} linux)
   if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
     add_test(NAME unit.linux_fixed_array_new
       COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_fixed_array_new.py
@@ -146,10 +183,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_scalar_sse
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_scalar_sse.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} "${YCXXC_LIBYCXX_SOURCE_DIR}")
+  # PARITY: by design: x86-64 Linux's x87 long double (#645); Apple arm64's is binary64, which
+  # tests/own/floating covers.
+  add_test(NAME unit.linux_x87
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_x87.py $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
   # PARITY: by design: exercises the System V AMD64 argument convention with native Linux peers.
   add_test(NAME unit.linux_sysv_reference_fields
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_sysv_reference_fields.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} "${YCXXC_LIBYCXX_SOURCE_DIR}")
+  # PARITY: by design: exchanges System V AMD64 records with native Linux peers.
+  add_test(NAME unit.linux_sysv_enum_fields
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_sysv_enum_fields.py
+            $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
   # PARITY: by design: own/int128 on x86-64 ELF, with native peers; the driver runs it on macOS.
   add_test(NAME unit.linux_int128
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_int128.py
@@ -179,6 +224,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_function_addresses
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_function_addresses.py
             $<TARGET_FILE:ycxxc> ${CMAKE_C_COMPILER} ${CMAKE_READELF})
+  # PARITY: by design: runs the freestanding ELF counterparts of the own GNU atomic run tests,
+  # which run on Darwin (#646 brings the own run suite to Linux).
+  add_test(NAME unit.linux_gnu_atomics
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_gnu_atomics.py
+            $<TARGET_FILE:ycxxc>
+            ${PROJECT_SOURCE_DIR}/tests/own/builtins/gnu-atomics-word.run.cpp
+            ${PROJECT_SOURCE_DIR}/tests/own/builtins/gnu-atomics-narrow.run.cpp
+            ${PROJECT_SOURCE_DIR}/tests/own/builtins/gnu-atomics-doubleword.run.cpp)
   # PARITY: by design: runs the freestanding ELF counterpart of builtin-line.run.cpp.
   add_test(NAME unit.linux_builtin_line
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_builtin_line.py
@@ -276,6 +329,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_consteval_private_inline
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_consteval_private_inline.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${CMAKE_READELF})
+  # PARITY: by design: checks native x86-64 ELF symbols and uses the Linux host linker.
+  # The same syntax fixtures and the scalar run fixture are in tests/own for Darwin.
+  add_test(NAME unit.linux_if_consteval_template_closure
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_if_consteval_template_closure.py
+            $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${CMAKE_READELF}
+            ${PROJECT_SOURCE_DIR}/tests/own/consteval/if-consteval-template-closure)
   add_test(NAME unit.linux_elf_comdat
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_elf_comdat.py
             $<TARGET_FILE:ycxxc> ${CMAKE_C_COMPILER} ${CMAKE_AR})
@@ -294,6 +353,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_dynamic
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_dynamic.py
             $<TARGET_FILE:ycxxc> ${CMAKE_C_COMPILER} ${CMAKE_READELF})
+  # The hosted glibc link with libycxx's runtime (#390); unit.darwin_runtime is its Mach-O peer.
+  add_test(NAME unit.linux_hosted
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_hosted.py $<TARGET_FILE:ycxxc> ${CMAKE_C_COMPILER}
+            ${CMAKE_READELF})
   # PARITY: #393 for native Mach-O shared output; this test exercises ELF metadata and loading.
   add_test(NAME unit.linux_shared_output
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_shared_output.py
@@ -307,4 +370,39 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.pipeline_elf_run
     COMMAND ${CMAKE_COMMAND} -DPIPELINE=$<TARGET_FILE:unit_pipeline_elf_executable>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/elf_executable_run.cmake)
+endif()
+
+# AArch64 Linux executables (#1991), run natively on an arm64 Linux host and under qemu-aarch64 on
+# another Linux host; with a GCC for the target they also link with its objects both ways. Hosted
+# ones need libycxx's runtime for the target beside ycxx (an arm64 build makes it) and, under the
+# emulator, a target root file system as YCXX_AARCH64_LINUX_SYSROOT.
+# PARITY: by design: runs Linux executables, which macOS cannot; its build checks run everywhere.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+  set(aarch64_linux_args)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+      list(APPEND aarch64_linux_args --peer ${CMAKE_CXX_COMPILER})
+    endif()
+    set(aarch64_linux_runs TRUE)
+  else()
+    find_program(YCXX_QEMU_AARCH64 qemu-aarch64)
+    find_program(YCXX_AARCH64_LINUX_GXX aarch64-linux-gnu-g++)
+    set(aarch64_linux_runs FALSE)
+    set(YCXX_AARCH64_LINUX_SYSROOT "" CACHE PATH "An aarch64 Linux root file system for hosted cross tests")
+    if(YCXX_QEMU_AARCH64)
+      list(APPEND aarch64_linux_args --emulator ${YCXX_QEMU_AARCH64})
+      if(YCXX_AARCH64_LINUX_SYSROOT)
+        list(APPEND aarch64_linux_args --sysroot ${YCXX_AARCH64_LINUX_SYSROOT})
+      endif()
+      set(aarch64_linux_runs TRUE)
+      if(YCXX_AARCH64_LINUX_GXX)
+        list(APPEND aarch64_linux_args --peer ${YCXX_AARCH64_LINUX_GXX})
+      endif()
+    endif()
+  endif()
+  if(aarch64_linux_runs)
+    add_test(NAME unit.aarch64_linux
+      COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/aarch64_linux.py $<TARGET_FILE:ycxxc>
+              ${CMAKE_CURRENT_SOURCE_DIR}/aarch64_linux ${aarch64_linux_args})
+  endif()
 endif()

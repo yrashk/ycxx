@@ -210,6 +210,7 @@ struct [[=dependent]] VDepParam {
 struct [[=dependent]] VDepFnParam {
   u16 depth;
   u16 index;
+  u8 cv = 0;
 };
 
 // A namespace variable template found at the point of definition, with dependent arguments.
@@ -219,6 +220,7 @@ struct [[=dependent]] VDepVariable {
   SeqId<TemplateArg> written_args;
   u8 qualified;
   u8 global;
+  SeqId<NameId> qualifier{};
 };
 
 // A call to a named immediate function. The arguments are explicit types for a function
@@ -235,6 +237,14 @@ struct [[=dependent]] VDepConcept {
   SeqId<TemplateArg> args;
   bool qualified = false;
   bool global = false;
+};
+
+// The written concept-id of a concept template parameter and its parameter mapping
+// ([temp.constr.concept]). The written name also participates in symbol formation.
+struct [[=dependent]] VConceptParameter {
+  TemplateArg parameter;
+  SeqId<TemplateArg> arguments;
+  NameId name;
 };
 
 // A value named through a dependent nested-name-specifier.
@@ -291,10 +301,41 @@ enum class DepOp : u8 {
   array_rank,
   is_trivial, is_pod,
   sizeof_type,  // replayed from the written dependent argument
+  // A built-in or overloaded operator on value-dependent operands (#1748): one operand for a
+  // unary operator (prefix unless marked), two for a binary or assignment operator.
+  op_plus, op_minus, op_not, op_compl, op_deref, op_address,
+  op_pre_inc, op_pre_dec, op_post_inc, op_post_dec,
+  op_mul, op_div, op_rem, op_add, op_sub, op_shl, op_shr,
+  op_lt, op_gt, op_le, op_ge, op_eq, op_ne, op_spaceship,
+  op_bit_and, op_bit_xor, op_bit_or, op_and, op_or, op_arrow_star,
+  op_assign, op_mul_assign, op_div_assign, op_rem_assign, op_add_assign, op_sub_assign,
+  op_shl_assign, op_shr_assign, op_and_assign, op_xor_assign, op_or_assign,
+  // A call `Q::f(args…)` whose callee is a `VDepMember` (#1855): the callee, then the arguments.
+  op_call,
 };
 
 constexpr bool returns_size_type(DepOp op) {
   return op == DepOp::alignof_type || op == DepOp::sizeof_type || op == DepOp::array_rank;
+}
+
+// An operator expression `VDepOp` (#1748). Its value and type are those of the expression
+// formed again from the substituted operands ([temp.deduct.general]/7).
+constexpr bool is_operator(DepOp op) { return op >= DepOp::op_plus; }
+constexpr bool is_unary_operator(DepOp op) { return op >= DepOp::op_plus && op <= DepOp::op_post_dec; }
+// A dependent predicate: a `VDepOp` whose value is a `bool`.
+constexpr bool is_predicate(DepOp op) { return !returns_size_type(op) && !is_operator(op); }
+
+// The Itanium <operator-name> of an operator `VDepOp` (§5.1.3); postfix increment and decrement
+// are the binary-operator spelling with one operand, prefix ones `pp_` and `mm_` (§5.1.6).
+constexpr std::string_view operator_mangling(DepOp op) {
+  constexpr std::string_view codes[] = {
+      "ps", "ng", "nt", "co", "de", "ad", "pp_", "mm_", "pp", "mm",
+      "ml", "dv", "rm", "pl", "mi", "ls", "rs",
+      "lt", "gt", "le", "ge", "eq", "ne", "ss",
+      "an", "eo", "or", "aa", "oo", "pm",
+      "aS", "mL", "dV", "rM", "pL", "mI", "lS", "rS", "aN", "eO", "oR", "cl"};
+  static_assert(std::size(codes) == std::size_t(DepOp::op_call) - std::size_t(DepOp::op_plus) + 1);
+  return is_operator(op) ? codes[std::size_t(op) - std::size_t(DepOp::op_plus)] : std::string_view{};
 }
 
 // A dependent operation (§5.5). The predicates take canonical qualified type operands.
@@ -320,6 +361,17 @@ struct [[=dependent]] VDepSizeofPack {
   u16 index;
 };
 
+// `P...[I]` of non-type template parameter pack P ([expr.prim.pack.index]) while it is dependent:
+// `at` is the index, in its own type. Once P is bound and the index is not (a member template
+// indexing its class's pack), `bound` is set and `elems` are P's elements.
+struct [[=dependent]] VDepPackIndex {
+  u16 depth;
+  u16 index;
+  ConstId at;
+  SeqId<TemplateArg> elems{};
+  u8 bound = 0;
+};
+
 // ---------------------------------------------------------------- constraints ([temp.constr])
 // *#88 step 6, Fable's decision.*
 
@@ -332,14 +384,71 @@ struct VType {
 
 // The operands of an operator as written, for ABI encoding before conversions and folding.
 // `token` is a lex::Tk. A named cast stores its type as a VType before the operand.
+struct VWrittenTrait {
+  NameId name;
+  SeqId<QualType> arguments;
+  bool gcc_predicate;
+};
+
+struct VWrittenNew {
+  QualType allocated;
+  ConstId bound;
+  ConstId placement;
+  SeqId<ConstId> initializer;
+  u8 init_kind;  // 0 for none, 1 for parentheses, 2 for braces
+  bool global;
+};
+
+struct VWrittenDelete {
+  ConstId operand;
+  bool array;
+  bool global;
+};
+
 struct VWrittenOperator {
   u8 token;
   SeqId<ConstId> operands;
 };
 
+// A fold-expression as written, whose operands are recorded in source order.
+struct VWrittenFold {
+  u8 token;
+  bool left;
+  ConstId first;
+  ConstId second;
+};
+
+// A lambda expression in a written constraint names its closure type.
+struct VWrittenLambda {
+  EntityId closure;
+};
+
+struct VWrittenThis {};
+
+struct VWrittenCallee {
+  NameId name;
+  EntityId resolved;
+  SeqId<NameId> qualifier;
+  SeqId<TemplateArg> arguments;
+  bool global;
+  bool template_id;
+};
+
+struct VWrittenMember {
+  ConstId object;
+  NameId name;
+  SeqId<TemplateArg> arguments;
+  bool arrow;
+  bool template_id;
+};
+
 // A pack occupies one parameter slot in an atomic constraint's mapping.
 struct VConstraintPack {
   SeqId<ConstId> elements;
+};
+
+struct VConstraintTemplate {
+  TemplateArg argument;
 };
 
 // A mapped enum argument retains its nominal type alongside the underlying integer value.
@@ -360,11 +469,12 @@ struct VAtom {
   ItemId item;
   u32 begin;
   u32 end;
-  u16 depth;
   SeqId<ConstId> mapping;
   SeqId<u32> calls;
-  bool fn_params;  // it names a function parameter (a trailing requires-clause's), so it maps all
   EntityId lookup_class;  // class scope visible at the atom's spelling
+  SeqId<AtomLambdaScope> lambda_scope{};
+  u16 depth;
+  bool fn_params;  // it names a function parameter (a trailing requires-clause's), so it maps all
 };
 
 // A normal form ([temp.constr.normal]): the conjunction (`op` 0) or disjunction (`op` 1) of normal
@@ -372,6 +482,18 @@ struct VAtom {
 struct VConstraint {
   u8 op;
   SeqId<ConstId> operands;
+};
+
+// [temp.constr.fold]: the normalized operand and the unexpanded template packs it
+// names. Bind each pack element when checking satisfaction, in increasing order.
+struct VFoldConstraint {
+  ConstId operand;
+  ConstId expression;  // token replay for a pack pattern with a nontrivial argument mapping
+  SeqId<u32> packs;
+  u8 op;
+  SeqId<FoldPackBinding> bound;
+  bool legacy = false;  // atomic ordering for the corresponding compiler's fold
+  bool expand_concepts = false;  // spec normalization expands bound concept packs
 };
 
 // The written form of a requires-expression in a constraint symbol.
@@ -387,10 +509,16 @@ struct [[=dependent]] VRequiresParameter {
   Cv cv;
 };
 
+// A builtin expression without an interoperable constraint encoding in either peer.
+struct VWrittenBuiltin {
+  NameId name;
+};
+
 using ValueKinds = closed_list<VInt, VFloat, VNullptr, VString, VLvalue, VEntity, VAggregate, VDepParam, VDepFnParam, VDepExpansion,
-                               VDepSizeofPack, VType, VAtom, VConstraint, VDepOp, VMemberPtr, VDepVariable, VConstraintPack,
-                               VDepCall, VDepMember, VDepConcept, VConstraintEnum, VDepField, VDepConditional,
-                               VRequiresExpression, VRequiresParameter, VWrittenOperator>;
+                               VDepSizeofPack, VType, VAtom, VConstraint, VDepOp, VMemberPtr, VDepVariable, VConstraintPack, VConstraintTemplate,
+                               VDepCall, VDepMember, VDepConcept, VConceptParameter, VConstraintEnum, VDepField, VDepConditional,
+                               VRequiresExpression, VRequiresParameter, VWrittenTrait, VWrittenNew, VWrittenDelete, VWrittenOperator, VWrittenCallee, VWrittenMember,
+                               VWrittenFold, VWrittenLambda, VWrittenThis, VFoldConstraint, VWrittenBuiltin, VDepPackIndex>;
 
 template <class T>
 constexpr bool is_value_kind = ValueKinds::contains<T>;

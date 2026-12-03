@@ -11,6 +11,9 @@ import sys
 import tempfile
 import textwrap
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "daemon"))
+from runtime_dir import runtime_root
+
 
 compiler, include = sys.argv[1:]
 with tempfile.TemporaryDirectory() as directory:
@@ -95,6 +98,11 @@ with tempfile.TemporaryDirectory() as directory:
     syntax(narrower, provider, caller, error="effect bound of 'step' exceeds the caller's declared bound")
     wrong_domain = write("wrong_domain.cpp", metadata.replace("&run, Read", "&run, fx::set<net::Read>"))
     syntax(wrong_domain, provider, caller, error="effect bound of 'step' exceeds the caller's declared bound")
+    # Each target checks the bodies in its own semantic world (#1991).
+    for checked in ("--target=arm64-apple-darwin", "--target=x86_64-linux-gnu", "--target=aarch64-unknown-linux-gnu"):
+        invoke([*base, "--no-daemon", checked, "-fsyntax-only", *sources])
+        invoke([*base, "--no-daemon", checked, "-fsyntax-only", narrower, provider, caller],
+               error="effect bound of 'step' exceeds the caller's declared bound")
     conflicting = write("conflicting.cpp", """\
         #include "effects.hpp"
         using CheckedWrite = fx::contract<Write>;
@@ -152,7 +160,7 @@ with tempfile.TemporaryDirectory() as directory:
     syntax(write("large_missing.cpp", large.replace(", Tag<143>>;", ">;")),
            error="effect bound of 'tail' exceeds the caller's declared bound")
 
-    with tempfile.TemporaryDirectory(prefix="yef-", dir="/tmp") as sockets:
+    with tempfile.TemporaryDirectory(prefix="yef-", dir=runtime_root("yef-")) as sockets:
         env = {key: value for key, value in os.environ.items() if key not in ("YCXX_DAEMON", "YCXX_NO_DAEMON")}
         env.update(YCXX_RUNTIME_DIR=sockets, YCXX_ROOT=str(root), YCXX_THREADS="2")
 
@@ -404,7 +412,7 @@ with tempfile.TemporaryDirectory() as directory:
     wrapper = write("dispatch.hpp", wrapper_source)
     local_handler = write("local_handler.cpp", checked_handler_source.replace(
         "<ycxx/effects/handler.hpp>", '"dispatch.hpp"'))
-    with tempfile.TemporaryDirectory(prefix="yef-handler-", dir="/tmp") as sockets:
+    with tempfile.TemporaryDirectory(prefix="yef-handler-", dir=runtime_root("yef-handler-")) as sockets:
         handler_env = dict(env, YCXX_RUNTIME_DIR=sockets)
         resident_handler = [*base, "--daemon=require", "-fsyntax-only", local_handler]
         try:
@@ -552,7 +560,7 @@ with tempfile.TemporaryDirectory() as directory:
         obj = root / f"edited-tag-{suffix}.o"
         command = ["-c", editable, "-o", obj]
         resident = ["--daemon=require" if option == "--no-daemon" else option for option in target]
-        with tempfile.TemporaryDirectory(prefix="yef-tag-", dir="/tmp") as sockets:
+        with tempfile.TemporaryDirectory(prefix="yef-tag-", dir=runtime_root("yef-tag-")) as sockets:
             cache_env = dict(env, YCXX_RUNTIME_DIR=sockets)
             try:
                 invoke([*resident, *command], env=cache_env)
@@ -578,6 +586,10 @@ with tempfile.TemporaryDirectory() as directory:
     verify_effect_tag_exports(darwin, "darwin", sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64"))
     verify_effect_tag_exports([*base, "--no-daemon", "--target=x86_64-linux-gnu", "-nostdlib"], "linux",
                               sys.platform.startswith("linux") and platform.machine() == "x86_64")
+    # PARITY: by design: cross-link AArch64 ELF everywhere and run it only on an arm64 Linux host.
+    aarch64_linux = [*base, "--no-daemon", "--target=aarch64-unknown-linux-gnu", "-nostdlib"]
+    aarch64_linux_host = sys.platform.startswith("linux") and platform.machine() in ("arm64", "aarch64")
+    verify_effect_tag_exports(aarch64_linux, "aarch64-linux", aarch64_linux_host)
     darwin_capability = root / "darwin-capability"
     invoke([*darwin, capability, "-o", darwin_capability])
     assert darwin_capability.read_bytes().startswith(bytes.fromhex("cffaedfe"))
@@ -702,6 +714,10 @@ with tempfile.TemporaryDirectory() as directory:
 
     joint_darwin = root / "joint-darwin"
     verify_joint_proofs(darwin, joint_darwin)
+    joint_aarch64_linux = root / "joint-aarch64-linux"
+    verify_joint_proofs(aarch64_linux, joint_aarch64_linux)
+    if aarch64_linux_host:
+        subprocess.run([joint_aarch64_linux], check=True, timeout=10)
     assert joint_darwin.read_bytes().startswith(bytes.fromhex("cffaedfe"))
     # PARITY: by design: only native arm64 Darwin can execute the Mach-O output.
     if sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64"):
@@ -812,7 +828,7 @@ with tempfile.TemporaryDirectory() as directory:
 
         resident_leaf = root / "resident_leaf.o"
         resident_leaf.write_bytes(payload)
-        with tempfile.TemporaryDirectory(prefix="yef-link-", dir="/tmp") as sockets:
+        with tempfile.TemporaryDirectory(prefix="yef-link-", dir=runtime_root("yef-link-")) as sockets:
             link_env = dict(env, YCXX_RUNTIME_DIR=sockets)
             resident_native = [arg if arg != "--no-daemon" else "--daemon=require" for arg in native]
             args = [*resident_native, "-o", executable, obj_entry, obj_stage, resident_leaf]

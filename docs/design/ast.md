@@ -208,7 +208,7 @@ struct DeclSema { EntityId entity; QualType type; u8 kind, linkage, storage, acc
                   SeqId<AnnotationSema> annotations; // type, constant, and offset inside the item
                   ConstId constraints;          // associated constraints' normal form (§6.6)
                   NodeId contracts;             // non-members only, this declaration's own (§7.5)
-                  SeqId<ParamSema> params; };   // flags include explicit_object (§5.4)
+                  SeqId<ParamSema> params; bool explicit_object; };   // §5.4
 struct ClassDef { SeqId<BaseSpec> bases; SeqId<MemberRec> members; SeqId<MemberRec> friends;
                   SeqId<DeclSema> synthesized;  // class-1 declarations (§4.1)
                   SeqId<EntityId> nested; EntityId injected_class_name; u16 flags; };
@@ -371,6 +371,9 @@ contextual cell, and its result is context-free.
 Block-scope declarations, lambdas, local classes and bindings are plain data of the body tree.
 Those that can be named from outside the body get an `EntityId` (§4.3); tooling locates them by
 `Loc`.
+
+Amended (#117): a local class's definition is an item of its own, owned by the item whose body
+holds it; its id is that of any item, not the body's ([local-classes.md](local-classes.md)).
 
 *Reason:* a `DeclId` inside a body would need the `BodyId` to be unambiguous (one item has as many
 bodies as there are expansions of its macros, §B1.2), and with the `BodyId` it would change on
@@ -550,6 +553,17 @@ An operand whose type uses a stand-in for an unsupported dependent construct can
 operation in a canonical position.
 Dependent array bounds using these operations, conversions to other template parameter types, and
 mangling the unresolved operations require further support under #209.
+
+**Dependent operators (#1748).** A `VDepOp` whose `op` is an operator (`ast::is_operator`:
+`op_plus` … `op_or_assign`) is a built-in or overloaded unary, binary or assignment operator
+applied to its value operands, as written in a declaration's template argument. An operand is a
+`VDepMember` (a dependent qualified name), a `VDepParam`, a literal, a `VEntity` (a named variable,
+kept for its object and its ABI name), or another operator `VDepOp`. Its type is unknown
+(`Builtin::dependent`) unless the parser knew it. Substitution keeps a `VDepMember` operand as a
+name with its qualifier substituted; once no operand depends on a parameter, the expression is
+formed again and evaluated, and its value and type are the argument's ([temp.deduct.general]/7).
+An invalid or non-constant expression is a substitution failure. `decltype(X)` of a placeholder
+parameter bound to such a value is the type `TDecltype{value}` until substitution gives the type.
 
 A `VDepOp` for logical negation holds one canonical `bool` value operand. In a `bool` template
 argument or default, a chain of `!` over a qualified dependent `bool` variable template-id

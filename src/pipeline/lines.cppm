@@ -134,8 +134,12 @@ std::string SourceLocations::at(pp::TokLoc loc) {
   const std::string& name = main ? source_.path : region_.files[loc.file];
   auto it = lines_.find(loc.file);
   if (it == lines_.end()) {
+    // With `-fproposal=`, offsets are into the lowered text, which keeps the original lines.
+    const auto lowered = [&](std::string_view text) {
+      return pp::lowered_text(source_.config.proposals, pp::Files::normalize(name), std::string(text));
+    };
     if (main && source_.config.view == pp::View::disk)
-      it = lines_.try_emplace(loc.file, cx_.fetch<pp::FileText>(file_)).first;
+      it = lines_.try_emplace(loc.file, lowered(cx_.fetch<pp::FileText>(file_))).first;
     else if (!main && name == "<built-in>") {
       pp::Session& ps = pp::session_for(source_.config);
       std::lock_guard lock(ps.mutex);
@@ -143,7 +147,7 @@ std::string SourceLocations::at(pp::TokLoc loc) {
     } else {
       const auto& text = pp::source_content(cx_, source_, name);
       if (!text) return {};
-      it = lines_.try_emplace(loc.file, *text).first;
+      it = lines_.try_emplace(loc.file, lowered(*text)).first;
     }
   }
   const LineColumn lc = it->second.line_column(loc.offset);

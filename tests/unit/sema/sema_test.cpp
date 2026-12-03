@@ -8,6 +8,7 @@ import ycxx.engine;
 import ycxx.pp;
 import ycxx.items;
 import ycxx.lex;
+import ycxx.interp;
 import ycxx.sema;
 import ycxx.parse;
 import ycxx.unit;
@@ -312,7 +313,6 @@ void invalid_declaration_annotations() {
 void unsupported_bit_fields() {
   for (std::string_view source : {
            "struct F { unsigned a : 0; };",
-           "struct F { unsigned a : 33; };",
            "struct F { unsigned a : -1; };",
            "struct F { unsigned a : 3.0; };",
            "int n; struct F { unsigned a : n; };",
@@ -320,7 +320,6 @@ void unsupported_bit_fields() {
            "struct F { unsigned (a) : 1; };",
            "struct F { volatile int a : 1; };",
            "using I = const int; struct F { I a : 1; };",
-           "struct F { long a : 1; };",
            "struct F { static int a : 1; };",
            "struct F { unsigned a : 1 = 1; };",
            "union F { unsigned a : 1; };",
@@ -330,6 +329,8 @@ void unsupported_bit_fields() {
            "struct __attribute__((packed)) F { unsigned a : 1; };"}) {
     check(!Analysed(source).diags().empty(), source);
   }
+  check(Analysed("struct F { unsigned a : 33; };").diags().empty(), "an over-width unsigned bit-field");
+  check(Analysed("struct F { long a : 1; };").diags().empty(), "a long bit-field");
   for (std::string_view source : {
            "unsigned* test(F& f) { return &(f.a); }",
            "unsigned* test(F& f) { return &(f.a = 1); }",
@@ -431,10 +432,13 @@ void diagnostics() {
   check(a.ins.names.spelling(ast::NameId(ast::u32(ds[0].args[0].raw))) == "x", "the name is the argument");
   check(ds[1].id == sema::diag_id(sema::Diag::return_value_in_void), "return 1 in a void function");
   check(a.p->byte_offset(ds[0].at) == 22, "rendered to the byte offset of x");
-  // Beyond the subset: one diagnostic for the class (virtual bases are not supported yet), none
-  // for its members, and no crash while its declared names get placeholder records.
-  Analysed c("struct B {}; struct S : virtual B { int x; }; int y = 1;");
-  check(c.diags().size() == 1 && c.diags()[0].id == sema::diag_id(sema::Diag::not_supported), "virtual base: one diagnostic");
+  // Beyond the subset: one diagnostic for the class (elaborated base-specifier not supported),
+  // none for its members, and no crash while its declared names get placeholder records.
+  Analysed c("template <class B> struct S : struct B { int x; }; int y = 1;");
+  check(c.diags().size() == 1 && c.diags()[0].id == sema::diag_id(sema::Diag::not_supported), "unsupported base: one diagnostic");
+  // Base-specifier pack expansion (#1645) succeeds with zero diagnostics.
+  Analysed bp("struct A { int a; }; struct B { int b; }; template <class... Bs> struct S : Bs... { int x; }; S<> s0; S<A, B> s2;");
+  check(bp.diags().empty(), "base pack: no diagnostics");
   // A struct's member missing its `;` is one diagnostic, in the member's item.
   Analysed d("struct S { int x }; int y = 1;");
   check(d.diags().size() == 1 && d.diags()[0].id == sema::diag_id(sema::Diag::expected_token), "struct: one diagnostic");
@@ -601,6 +605,135 @@ int probe;
   check(feature.pre.diags.empty() && feature.diags().empty(), "__has_builtin(__is_trivially_copyable) remains zero");
 }
 
+// A group's Program (#947) reads the explicit and partial specializations that can specialize
+// what it asks about, not every one before it (#1704): with `<iostream>` each main-file group
+// had analysed all of the headers' specializations at its first question.
+void group_reads_only_related_specializations() {
+  const std::string_view text = R"cpp(
+template <class T> struct Other {};
+template <> struct Other<int> { int other; };
+template <class T> struct Other<T*> { int pointer; };
+template <class T> struct Used {};
+template <> struct Used<int> { int used; };
+template <class T> struct Used<T*> { int pointer; };
+namespace a { template <class T, int N> struct Buffer { T data_[N]; }; }
+namespace c { Used<int> u{}; Used<char*> q{}; int f() { a::Buffer<int, 2> x{}; return u.used + q.pointer + x.data_[0]; } }
+)cpp";
+  struct Group {
+    pp::Preprocessed pre;
+    items::Items its;
+    ast::Interners ins;
+    sema::World w{ins};
+    std::optional<parse::Program> p;
+    ast::u32 first = 0, end = 0;
+    Group(std::string_view text, std::size_t top) : pre(pp::preprocess(text)), its(items::split(pre.region, {})) {
+      p.emplace(w, pre.region, its);
+      if (top >= its.top.size()) return;
+      first = end = its.top[top];
+      while (!its.items[end].members.empty()) end = its.items[end].members.back();
+      p->analyze_group(first, ++end);
+    }
+    bool read(std::size_t top) const { return p->analysed_item(its.top[top]) != nullptr; }
+  };
+  Group buffer(text, 6);
+  check(buffer.its.top.size() == 8 && buffer.end > buffer.first, "eight top-level items");
+  if (buffer.its.top.size() != 8) return;
+  check(buffer.p->diagnostics(buffer.first, buffer.end).empty(), "the class template is valid");
+  check(!buffer.read(1) && !buffer.read(2) && !buffer.read(4) && !buffer.read(5),
+        "naming its own parameter in a class template reads no specialization");
+  Group user(text, 7);
+  check(!user.read(1) && !user.read(2), "a group does not read another template's specializations");
+  check(user.read(4) && user.read(5), "it reads those of the templates it uses");
+  check(user.p->diagnostics(user.first, user.end).empty(),
+        "the group's own items are valid: the explicit and partial specializations are used");
+}
+
+// #1595: constant use of undefined variable template specializations reports Reason::not_usable
+// (not Reason::ill_formed) on reads, and succeeds on valid constant address expressions.
+void undefined_variable_template_constant_use() {
+  auto check_not_usable = [](std::string_view code, std::string_view label) {
+    Analysed a(code);
+    const auto ds = a.diags();
+    check(a.pre.diags.empty() && ds.size() == 1, std::string(label) + ": one diagnostic");
+    if (ds.size() == 1) {
+      check(ds[0].id == sema::diag_id(sema::Diag::not_constant), std::string(label) + ": Diag::not_constant");
+      check(ds[0].args.size() == 1 && ds[0].args[0].raw == sema::reason_arg({interp::Reason::not_usable, 0, {}}),
+            std::string(label) + ": Reason::not_usable (not ill_formed)");
+    }
+  };
+  check_not_usable("template <class T> extern const int w; static_assert(w<int> == 8);",
+                   "undefined namespace variable template");
+  check_not_usable("struct N { template <class T> static const int m; }; static_assert(N::m<int> == 8);",
+                   "undefined static data member template");
+  check_not_usable("template <class U> struct S { template <class T> static const U m; }; static_assert(S<char>::m<int> == 8);",
+                   "undefined class-template static data member template");
+  check_not_usable("template <class T> extern const int w; template <class T> extern const int w<T*>; static_assert(w<int*> == 8);",
+                   "undefined partial variable template specialization");
+
+  // Ambiguous partial specialization: reports ambiguous_partial without an internal IR error
+  // or spurious secondary not_usable diagnostics across repeated queries.
+  {
+    Analysed ambig(R"cpp(
+template <class T, class U> extern const int w;
+template <class T> constexpr int w<T, int> = 1;
+template <class U> constexpr int w<int, U> = 2;
+struct B {
+  static_assert(w<int, int> == 1);
+  static_assert(w<int, int> == 2);
+};
+)cpp");
+    const auto ds = ambig.diags();
+    check(ambig.pre.diags.empty() && ds.size() == 1 && ds[0].id == sema::diag_id(sema::Diag::ambiguous_partial),
+          "ambiguous partial variable template specialization: single ambiguous_partial diagnostic across repeated queries");
+  }
+
+  // Valid constant address uses, complete-class member body (including last-member template read),
+  // dependent member types on partial specializations, and later-defined partial specialization.
+  {
+    Analysed ok(R"cpp(
+template <class T> extern const int w;
+static_assert(&w<int> != nullptr);
+constexpr const int* pw = &w<int>;
+template <const int* P> struct H { static constexpr const int* value = P; };
+static_assert(H<&w<int>>::value == pw);
+
+template <class T> extern const T arr[4];
+static_assert(&arr<int>[2] - &arr<int>[0] == 2);
+
+struct N {
+  static constexpr void ok() { static_assert(&m<int> != nullptr); }
+  template <class T> static const int m;
+};
+static_assert(&N::m<int> != nullptr);
+
+struct Outer {
+  static constexpr void ok() { static_assert(later_tmpl<int> == 1); }
+  template <class T> static constexpr int later_tmpl = 1;
+};
+
+template <class U> struct S { template <class T> static const U m; };
+static_assert(&S<char>::m<int> != nullptr);
+
+template <class T> struct Box { using type = const T; };
+template <class T> extern typename Box<T>::type boxed;
+static_assert(&boxed<int> != nullptr);
+
+template <class T> struct PtrBox { using type = const T*; };
+template <class T> extern const int dp;
+template <class T> extern typename PtrBox<T>::type dp<T*>;
+static_assert(__is_same(decltype(dp<int*>), const int*));
+constexpr const int** dp_addr = &dp<int*>;
+
+template <class T> extern const int wp;
+template <class T> extern const int wp<T*>;
+constexpr const int* p = &wp<int*>;
+template <class T> constexpr int wp<T*> = 7;
+static_assert(*p == 7);
+)cpp");
+    check(ok.pre.diags.empty() && ok.diags().empty(), "valid undefined variable template constant addresses");
+  }
+}
+
 int main() {
   constant_evaluation();
   class_trivial_copyability();
@@ -619,5 +752,7 @@ int main() {
   diagnostics();
   control_flow();
   handler_kinds();
+  group_reads_only_related_specializations();
+  undefined_variable_template_constant_use();
   return unit::result("unit.sema");
 }

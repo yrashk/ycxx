@@ -194,10 +194,15 @@ def main():
             assert set(covered) == {functions[name][1:] for name in expected}
 
         check_scalar_aggregate_unwind(compile, run, check_scalar_aggregate, peer)
-        for name in ('unsupported_cleanup', 'unsupported_result_cleanup'):
-            compile('-c', scalar_aggregate_fixtures / f'{name}.cpp', '-o', f'{name}.o',
-                    status=1, error='unsupported local unwind cleanup')
-            assert not (scope / f'{name}.o').exists()
+        # A landing pad destroys the guard when the result's initializer throws (#1929).
+        compile('-c', scalar_aggregate_fixtures / 'unsupported_result_cleanup.cpp', '-o', 'result_cleanup.o')
+        metadata = run(readelf, '--wide', '--sections', '--relocs', 'result_cleanup.o')
+        assert '.gcc_except_table' in metadata and '_Unwind_Resume' in metadata, metadata
+        # A default member initializer can throw after the aggregate's earlier members are built,
+        # which the landing pads do not model yet.
+        compile('-c', scalar_aggregate_fixtures / 'unsupported_cleanup.cpp', '-o', 'unsupported_cleanup.o',
+                status=1, error='unsupported local unwind cleanup')
+        assert not (scope / 'unsupported_cleanup.o').exists()
 
         omissions = {
             'guard': ('guarded_path',),

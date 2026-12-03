@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Record the pipeline that ycxx.org's pipeline page shows (#1989).
+
+    tools/site/pipeline-trace --ycxx build/bin/ycxx --out build/site-data/pipeline-HOST.json
+
+Compiles tools/site/pipeline/area.cpp with `ycxx cxx --trace-engine=json` (docs/TRACE.md), runs
+the program, applies the edit its `// edit:` comment names and compiles again through the same
+daemon. The JSON keeps the source, each function's L1 IR, L2 IR and machine code (the values the
+trace shows for FunctionIr, Lower and Codegen), the query kinds that ran, and what the edit re-ran.
+CI runs it on main after its builds (macOS arm64, Linux x86-64) and uploads the file as the
+`site-pipeline-HOST` artifact, which tools/site/build --fetch downloads. It needs only Python's
+standard library, so it runs in CI's build containers.
+"""
+
+import argparse
+import collections
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+EXAMPLE = HERE / 'pipeline' / 'area.cpp'
+STAGES = {'FunctionIr': 'l1', 'Lower': 'l2', 'Codegen': 'code'}
+
+
+def short(kind):
+    return re.split(r'::', kind)[-1]
+
+
+def run(cmd, cwd, timeout=300):
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    return p.returncode, p.stdout, p.stderr
+
+
+def trace(lines):
+    """The events, the summary and the compile's result from a JSON Lines trace."""
+    events, summary, result, other = [], {}, {}, []
+    for line in lines.splitlines():
+        line = line.strip()
+        if not line.startswith('{'):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if 'kind' in obj and 'outcome' in obj:
+            events.append(obj)
+        elif 'summary' in obj:
+            summary = obj['summary']
+        elif 'exit_status' in obj:
+            result = obj
+        elif 'restart' in obj:
+            events, summary = [], {}
+        else:
+            other.append(obj)
+    return events, summary, result, other
+
+
+def functions(events, source_name):
+    """{function: {span, l1, l2, code}} from the cells that carry a function's values."""
+    out = {}
+    for e in events:
+        stage = STAGES.get(short(e['kind']))
+        if not stage or not e.get('value'):
+            continue
+        span = e.get('span') or {}
+        if span.get('file') and not span['file'].endswith(source_name):
+            continue
+        f = out.setdefault(e['key'], {'name': e['key'], 'line': span.get('line', 0), 'end_line': span.get('end_line', 0)})
+        f[stage] = e['value']
+    return sorted(out.values(), key=lambda f: (f['line'], f['name']))
+
+
+def outcomes(events):
+    by_kind = collections.defaultdict(collections.Counter)
+    for e in events:
+        by_kind[short(e['kind'])][e['outcome']] += 1 + max(0, e.get('repeat', 1) - 1)
+    return {k: dict(v) for k, v in sorted(by_kind.items())}
+
+
+def reran(events, source_name):
+    """The cells the edit executed again, with where they are in the source."""
+    out = []
+    for e in events:
+        if e['outcome'] in ('executed', 'cutoff'):
+            span = e.get('span') or {}
+            out.append({'kind': short(e['kind']), 'key': e['key'][:120], 'outcome': e['outcome'],
+                        'line': span.get('line', 0) if (span.get('file') or '').endswith(source_name) else 0,
+                        'ns': e.get('duration_ns', 0)})
+    return out
+
+
+LISTING = re.compile(r'^\s*[0-9a-f]+:\s+[0-9a-f]{8}\s', re.M)
+
+
+def disassemble(obj, functions):
+    """Fill in the machine code of functions whose trace value is only a size (x86-64: #1994)
+    from `objdump -d` of the object ycxx compiled (an executable ycxx links has no symbol table).
+    Disassembling ycxx's own output with any tool is allowed (DECISIONS §2.3). Returns whether
+    any function was filled in."""
+    wanted = [f for f in functions if f.get('code') and not LISTING.search(f['code'])]
+    if not wanted or not shutil.which('objdump'):
+        return False
+    code, so, _ = run(['objdump', '-d', '-C', '--no-show-raw-insn', '--no-addresses', str(obj)], obj.parent)
+    if code != 0:
+        return False
+    blocks = {}
+    for m in re.finditer(r'^<(.+?)>:\n(.*?)(?=\n\n|\Z)', so, re.M | re.S):
+        blocks.setdefault(m.group(1), m.group(2))
+    filled = False
+    for f in wanted:
+        # A trace key is the function's name ("area", "square<int>"); objdump -C gives its
+        # signature ("area(Circle)", "int square<int>(int)"). Overloads share a key: take them all.
+        names = [n for n in blocks if n == f['name'] or re.search(r'(^|\s|::)' + re.escape(f['name']) + r'\(', n)]
+        if names:
+            listing = '\n\n'.join(f'<{n}>:\n' + '\n'.join(line.strip() for line in blocks[n].splitlines()) for n in names)
+            f['code'] = f['code'].rstrip() + '\n' + listing
+            f['code_from'] = 'objdump'
+            filled = True
+    return filled
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--ycxx', required=True)
+    ap.add_argument('--out', required=True)
+    ap.add_argument('--host', default=f'{platform.system().lower()}-{platform.machine().lower()}')
+    args = ap.parse_args()
+    ycxx = str(Path(args.ycxx).resolve())
+    source = EXAMPLE.read_text()
+    edit = re.search(r'^(.*?)(\S.*?)\s*// edit: (.*)$', source, re.M)
+    edited = source.replace(edit.group(0), edit.group(1) + edit.group(3))
+
+    out = {'host': args.host, 'commit': os.environ.get('GITHUB_SHA', ''), 'source': source,
+           'edit': {'line': source[:edit.start()].count('\n') + 1, 'before': edit.group(2), 'after': edit.group(3)}}
+    work = Path(tempfile.mkdtemp(prefix='ycxx-pipeline-'))
+    try:
+        (work / 'area.cpp').write_text(source)
+        code, so, se = run([ycxx, '--version'], work)
+        out['version'] = (so or se).strip().splitlines()[0] if (so or se).strip() else ''
+        code, so, se = run([ycxx, '-dumpmachine'], work)
+        out['target'] = (so or se).strip()
+        code, so, se = run([ycxx, 'cxx', '--trace-engine=json', 'area.cpp', '-o', 'area'], work)
+        events, summary, result, _ = trace(se)
+        out['cold'] = {'exit': code, 'summary': summary, 'diagnostics': result.get('diagnostics', ''),
+                       'outcomes': outcomes(events), 'functions': functions(events, 'area.cpp'), 'events': len(events)}
+        if code == 0 and (work / 'area').exists():
+            # In-process, so that the daemon's state for the edit below is the cold build's.
+            env = {**os.environ, 'YCXX_NO_DAEMON': '1'}
+            obj = subprocess.run([ycxx, 'cxx', '-c', 'area.cpp', '-o', 'area.o'], cwd=work, env=env,
+                                 capture_output=True, text=True, timeout=300)
+            if obj.returncode == 0 and disassemble(work / 'area.o', out['cold']['functions']):
+                out['code_from'] = 'objdump -d of the object ycxx compiled'
+            rc, so, se = run([str(work / 'area')], work, timeout=30)
+            out['run'] = {'exit': rc, 'stdout': so[-2000:], 'stderr': se[-2000:]}
+        (work / 'area.cpp').write_text(edited)
+        code, so, se = run([ycxx, 'cxx', '--trace-engine=json', 'area.cpp', '-o', 'area'], work)
+        events, summary, result, _ = trace(se)
+        out['rebuild'] = {'exit': code, 'summary': summary, 'diagnostics': result.get('diagnostics', ''),
+                          'outcomes': outcomes(events), 'reran': reran(events, 'area.cpp'),
+                          'functions': functions(events, 'area.cpp'), 'events': len(events)}
+        run([ycxx, 'ctl', 'shutdown'], work, timeout=60)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.out).write_text(json.dumps(out, indent=1) + '\n')
+    ok = out.get('cold', {}).get('exit') == 0 and out['cold']['functions']
+    print(f'pipeline-trace: {args.out}: {len(out["cold"]["functions"])} functions, '
+          f'{out["cold"]["events"]} events cold, {out["rebuild"]["events"]} after the edit', file=sys.stderr)
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

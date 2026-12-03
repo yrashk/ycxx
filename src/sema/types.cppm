@@ -56,7 +56,7 @@ constexpr std::string_view spelling(Builtin b) {
 
 enum class TypeKind : u8 {
   builtin, pointer, array, function, class_, reference, enum_, template_param, dep_name, pack_expansion, transform,
-  placeholder, dep_spec, builtin_spec, member_pointer, pack_index, deferred_alias, other
+  placeholder, dep_spec, builtin_spec, member_pointer, pack_index, deferred_alias, decltype_, other
 };
 
 // The canonical form of a type, read out by value.
@@ -85,6 +85,7 @@ struct TypeRec {
   ast::SeqId<ast::TemplateArg> args{};  // a specialization's or a placeholder's written arguments
   bool alias_type_default = false;  // a deferred alias in a template type parameter default
   bool decltype_auto = false;  // a placeholder's: `decltype(auto)`, not `auto`
+  EntityId deduced_class = EntityId::none;  // a deduced class type placeholder's class template
 };
 
 class Types {
@@ -146,6 +147,7 @@ public:
   QualType transform(u8 trait, QualType arg) { return ins_->intern_type(ast::TTransform{trait, arg}); }
   // `T...[I]` while dependent ([dcl.type.pack.index]): `pack` is the pack's own parameter type;
   // with `elems`, that pack is bound to them and `index` is the dependent part.
+  QualType decltype_of_value(ConstId value) { return ins_->intern_type(ast::TDecltype{value}); }
   QualType pack_index(QualType pack, ConstId index, ConstId written = ConstId::none) {
     return ins_->intern_type(ast::TPackIndex{pack, index, {}, 0, written});
   }
@@ -155,6 +157,28 @@ public:
   // A placeholder ([dcl.spec.auto.general]); a bare type-constraint has no written arguments.
   QualType placeholder(bool decltype_auto, EntityId concept_ = EntityId::none) {
     return ins_->intern_type(ast::TAuto{u8(decltype_auto), concept_});
+  }
+  // The placeholder for a deduced class type that names class template `t` ([dcl.type.class.deduct]).
+  QualType deduced_class(EntityId t) { return ins_->intern_type(ast::TAuto{0, EntityId::none, {}, t}); }
+  // The class template of `q`'s placeholder for a deduced class type, cv-qualified or not; none
+  // for any other type.
+  EntityId deduced_class_template(QualType q) const {
+    TypeRec r = rec(q);
+    return r.kind == TypeKind::placeholder ? r.deduced_class : EntityId::none;
+  }
+  // The class template of a placeholder for a deduced class type that `q` holds as the type or
+  // as what it points or refers to, an array's element or a function's return type; none if none.
+  EntityId deduced_class_in(QualType q) const {
+    TypeRec r = rec(q);
+    switch (r.kind) {
+    case TypeKind::placeholder: return r.deduced_class;
+    case TypeKind::pointer:
+    case TypeKind::member_pointer:
+    case TypeKind::reference:
+    case TypeKind::array:
+    case TypeKind::function: return deduced_class_in(r.inner);
+    default: return EntityId::none;
+    }
   }
   // Whether a declared type holds a placeholder still to be deduced ([dcl.type.auto.deduct]): as
   // the type, or as what it points or refers to, an array's element or a function's return type.
@@ -249,6 +273,7 @@ public:
       r.decltype_auto = p.decltype_auto != 0;
       r.entity = p.concept_;
       r.args = p.args;
+      r.deduced_class = p.deduced_class;
     } else if (t.is<ast::TDepSpec>(c)) {
       auto d = t.get<ast::TDepSpec>(c);
       r.kind = TypeKind::dep_spec;
@@ -278,6 +303,9 @@ public:
       r.written_index = x.written;
       r.pack = x.bound != 0;  // the pack is bound to `args`
       r.args = x.elems;
+    } else if (t.is<ast::TDecltype>(c)) {
+      r.kind = TypeKind::decltype_;
+      r.bound_value = t.get<ast::TDecltype>(c).value;
     } else if (t.is<ast::TTemplateParam>(c)) {
       auto p = t.get<ast::TTemplateParam>(c);
       r.kind = TypeKind::template_param;
@@ -300,6 +328,7 @@ public:
     case TypeKind::transform:
     case TypeKind::dep_spec:
     case TypeKind::deferred_alias:
+    case TypeKind::decltype_:
     case TypeKind::builtin_spec: return true;
     case TypeKind::builtin: return r.builtin == Builtin::dependent;
     case TypeKind::array:
@@ -456,9 +485,13 @@ private:
       return cvs + std::string(lex::type_trait_info(lex::TypeTrait(r.trait)).name) + "(" + spell(r.inner) + ")" +
              (inner.empty() ? "" : " " + inner);
     case TypeKind::placeholder:
-      return cvs + (r.decltype_auto ? "decltype(auto)" : "auto") + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
+      return cvs + (r.deduced_class != EntityId::none ? (class_name ? class_name(r.deduced_class) : "<template>")
+                    : r.decltype_auto                    ? "decltype(auto)"
+                                                         : "auto") +
+             (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
     case TypeKind::deferred_alias:
       return cvs + (class_name ? class_name(r.entity) : "<alias>") + "<…>" + (inner.empty() ? "" : " " + inner);
+    case TypeKind::decltype_: return cvs + "decltype(…)" + (inner.empty() ? "" : " " + inner);
     case TypeKind::dep_spec:
     case TypeKind::builtin_spec: {
       std::string name = r.kind == TypeKind::builtin_spec ? std::string("__make_integer_seq")
@@ -544,10 +577,12 @@ public:
       r.wide = negative ? i.bits.hi != ~u64{0} || i64(i.bits.lo) >= 0 : i.bits.hi != 0;
     } else if (v.is<ast::VFloat>(c)) {
       auto f = v.get<ast::VFloat>(c);
-      r.kind = ValueKind::floating;
       r.type = f.type;
       r.bits = f.bits.lo;
-      r.real = ast::float_double(*ins_, *target_, c);
+      if (ast::computes(ast::float_format(*ins_, *target_, f.type))) {
+        r.kind = ValueKind::floating;
+        r.real = ast::float_double(*ins_, *target_, c);
+      }
     } else if (v.is<ast::VString>(c)) {
       auto s = v.get<ast::VString>(c);
       r.kind = ValueKind::string;
@@ -587,7 +622,10 @@ enum class EntityKind : u8 {
   deleting_destructor,  // an Itanium D0 entry, with its class as `scope`
   type_info,  // an external Itanium type information object, with its class as `scope`
   base_object_destructor,  // an Itanium D2 entry, with its class as `scope`
-  template_parameter_object  // a const object, identified by its one canonical value argument
+  template_parameter_object,  // a const object, identified by its one canonical value argument
+  // A this-adjusting entry of a secondary virtual table (#1154): `scope` is the function it calls,
+  // `ordinal` the bytes it subtracts from `this`.
+  this_adjusting_entry
 };
 
 // The structure behind an entity id (§4.3): for a function `(scope, name, canonical type)`, with
@@ -609,7 +647,7 @@ struct EntityRec {
   DeclId first{};  // internal linkage only
   EntityId scope = EntityId::none;
   Fp128 head{};                          // a template head, scope discriminator or builtin class identity
-  Fp128 constraints{};                   // a function template's constraints (ast.md §4.3)
+  Fp128 constraints{};                   // a function template's constraints, or a function's trailing requires-clause (ast.md §4.3)
   EntityId templ = EntityId::none;       // a specialization's template
   std::vector<ast::TemplateArg> args{};  // a specialization's template arguments
   // A closure type's number among its context's closures of its signature (ast.md §4.3); its
@@ -622,11 +660,24 @@ struct EntityRec {
   // An unnamed enumeration's first enumerator and canonical underlying `type` denote it for
   // linkage purposes ([dcl.enum]/12). Neither binds the type's name in source lookup.
   std::optional<NameId> enum_linkage_name{};
-  // A closure type of a template's definition, outside function bodies: a dependent type, which
-  // each instantiation's own closure types replace (docs/design/closures.md).
+  // A closure type of a template's definition, outside function bodies, or a local class of a
+  // template's definition: a dependent type, which each instantiation's own replaces
+  // (docs/design/closures.md, docs/design/local-classes.md).
   bool closure_pattern = false;
+  // A local class ([class.local]): `scope` is its function; `ordinal` numbers the local classes of
+  // that function with its name, in token order (Itanium C++ ABI §5.1.6 discriminators).
+  bool local_class = false;
+  // The head of a captureless generic lambda's synthesized static invoker template.
+  ast::SeqId<ast::TemplateParamSema> generic_invoker_head{};
   // The initial value of compiler-created immutable storage without a declaration.
   ConstId constant_object = ConstId::none;
+  // Lambda constraints use the template head of the declaration which contains their spelling.
+  ConstId lambda_constraints = ConstId::none;
+  ast::WrittenConstraint lambda_head_constraint{};
+  ast::WrittenConstraint lambda_trailing_constraint{};
+  u16 lambda_constraint_depth = 0;
+  Fp128 lambda_signature{};
+  bool static_closure = false;
 };
 
 class Entities {
@@ -656,8 +707,11 @@ public:
     f = ast::mix(f, ins_->names.fp(r.name));
     if (r.scope != EntityId::none) f = ast::mix(f, ins_->entities.fp(r.scope));
     // A variable's type is not part of its identity; a function's is ([basic.link]).
+    // A data member is never redeclared with a different type in the same class, and two units or
+    // revisions in a shared World may define distinct classes of the same name with different
+    // member types (#1730): include its canonical type so `rec(e).type` is never stale.
     if (r.kind == EntityKind::function || r.kind == EntityKind::constructor || r.kind == EntityKind::destructor ||
-        r.kind == EntityKind::function_template)
+        r.kind == EntityKind::function_template || r.kind == EntityKind::data_member)
       f = ast::mix(f, types_->fp(types_->canonical(r.type)));
     if (r.kind == EntityKind::variable) f = ast::mix(f, std::to_underlying(r.lang));
     // A static local's number among its function's statics of its name ([stmt.dcl]/3).
@@ -667,6 +721,11 @@ public:
         r.kind == EntityKind::namespace_)
       f = ast::mix(f, r.head);
     if (r.kind == EntityKind::function_template) f = ast::mix(f, r.constraints);
+    // A non-template function's trailing requires-clause ([basic.scope.scope]/4): its tokens'
+    // fingerprint. Zero, and not mixed, without one.
+    if ((r.kind == EntityKind::function || r.kind == EntityKind::constructor || r.kind == EntityKind::destructor) &&
+        r.constraints != Fp128{})
+      f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.trailing-constraints")), r.constraints);
     // A closure's `head` includes its signature and ordinal in its scope (docs/design/closures.md).
     // A compiler-owned class uses `head` to distinguish it from declarations of the same name.
     if (r.kind == EntityKind::class_) f = ast::mix(f, r.head);
@@ -686,6 +745,7 @@ public:
         f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.constrained-partial")), r.constraints);
     }
     if (r.kind == EntityKind::template_parameter_object) f = mix_arg(f, r.args.front());
+    if (r.kind == EntityKind::this_adjusting_entry) f = ast::mix(f, u64(r.ordinal));
     f = ast::mix(f, std::to_underlying(r.linkage));
     if (r.linkage == ast::Linkage::internal)
       f = ast::mix(ast::mix(f, ins_->items.fp(r.first.item)), std::to_underlying(r.first.ord));
@@ -743,10 +803,12 @@ struct FieldRec {
   bool no_unique_address = false;  // the member is potentially overlapping ([intro.object])
   u8 explicit_alignment = 0;
   u8 written_alignment = 0;
+  u8 wide_bit_width = 0;
 };
 
-// Classification of a defaulted copy affected by an explicit in-class definition. Deletion
-// takes precedence over an unsupported or nontrivial subobject operation.
+// What a complete class makes of a special member explicitly defaulted on its first declaration,
+// or of an implicit copy affected by one ([dcl.fct.def.default]). Deletion takes precedence over
+// an unsupported or nontrivial subobject operation. `ordinary`: not defaulted there.
 enum class CopyState : u8 { ordinary, trivial, nontrivial, unsupported, deleted };
 
 // What `class_def(C)` (ast.md §3.6) says of a class that member lookup and the layout need, kept
@@ -762,6 +824,8 @@ struct MemberDeclRec {
   EntityId entity = EntityId::none;
   QualType type{};
   bool is_function = false;
+  // Static, or with `explicit_object` a member function with an explicit object parameter: one
+  // with no implicit object parameter ([over.match.funcs.general]/2).
   bool is_static = false;
   bool is_ctor = false;
   bool is_dtor = false;
@@ -773,12 +837,30 @@ struct MemberDeclRec {
   std::vector<ast::NodeId> defaults;  // a function's default arguments by parameter, or empty
   CopyAssignment copy_assignment = CopyAssignment::none;
   bool explicit_defaulted_assignment = false;
+  CopyState defaulted = CopyState::ordinary;  // a constructor defaulted on its first declaration
+  // A trivial defaulted member that is called, not lowered to a representation copy: its exception
+  // specification, or that of an operation its definition calls, is potentially-throwing.
+  bool trivial_call = false;
   bool is_virtual = false;
   bool is_explicit = false;
   EntityId overridden_virtual = EntityId::none;
   bool is_final = false;
   bool is_pure = false;
   bool is_consteval = false;  // an immediate function ([dcl.constexpr])
+  // Its first parameter is its explicit object parameter ([dcl.fct]/6): the call's object
+  // expression is its first argument ([over.match.funcs.general]/4, [expr.call]/7).
+  bool explicit_object = false;
+  // A non-template member function's trailing requires-clause in normal form, the specialization's
+  // in a class template specialization; none without one ([class.mem.general]). A candidate only
+  // while satisfied ([over.match.viable]/3).
+  ast::ConstId constraints = ast::ConstId::none;
+  // A special member that is not eligible ([special]/6): its constraints are not satisfied, or
+  // another of its kind is more constrained. Still user-declared, it is no candidate and does not
+  // count for the class's triviality ([class.prop]).
+  bool ineligible = false;
+  // A trailing requires-clause or a template's constraints: it corresponds to no unconstrained
+  // declaration ([basic.scope.scope]/4, [namespace.udecl]/11).
+  bool constrained = false;
 };
 
 struct NestedType {
@@ -792,7 +874,7 @@ struct BaseRec {
   EntityId cls = EntityId::none;
   ast::Access access = ast::Access::public_;
   bool dependent_in_pattern = false;
-  // Named by a virtual base-specifier ([class.mi]). The base-clause parser admits none yet (#310).
+  // Named by a virtual base-specifier ([class.mi]).
   bool virtual_ = false;
 };
 
@@ -808,13 +890,32 @@ struct VirtualSlot {
   bool pure = false;  // [class.abstract]: the slot holds the pure virtual handler
 };
 
-// A dynamic class laid out by the general single-inheritance rules (#309): a root whose vptr is
-// at offset zero, or a class whose single public nonvirtual base is dynamic and primary. Its
-// table extends the primary base's: overriders replace inherited slots, and the declarations
-// that override nothing follow in declaration order. Immediate functions have no slots, including
-// in a class whose only virtuals are immediate (Itanium C++ ABI §2.5.2).
+// A dynamic class laid out by the general rules for nonvirtual bases (#309, #1154): a root whose
+// vptr is at offset zero, or a class whose first nonvirtual dynamic base is primary and shares
+// its vptr; its other bases follow in declaration order, each dynamic one with a secondary
+// table. Its primary table extends the primary base's: overriders replace inherited slots, and
+// the declarations that override no primary-base function follow in declaration order, an
+// overrider of a secondary base's included. Immediate functions have no slots, including in a
+// class whose only virtuals are immediate (Itanium C++ ABI §2.5.2).
+// A secondary virtual table of a dynamic class's table group (Itanium C++ ABI §2.5.2): the one of
+// a dynamic nonvirtual base subobject that does not share the class's vptr. `path` names the
+// subobject: each step indexes the bases of the class the previous step reached, from the class
+// itself. Its slots follow that subobject's class's primary table, each holding the final
+// overrider in the class; `depths[i]` steps of `path` reach the subobject of the class that
+// declares slot i's overrider, whose `this` the slot's entry adjusts to (a thunk, §3.2.4).
+struct SecondaryTable {
+  std::vector<u32> path;
+  std::vector<VirtualSlot> slots;
+  std::vector<u32> depths;  // parallel to slots
+};
+
 struct DynamicClass {
-  bool primary_base = false;  // the single base supplies the vptr at offset zero
+  bool primary_base = false;  // a base supplies the vptr at offset zero
+  // The primary base's index in `ClassRec::bases`: its first nonvirtual dynamic base (§2.4),
+  // allocated first, at offset zero.
+  u32 primary = 0;
+  // Its secondary tables, in inheritance graph preorder (#1154).
+  std::vector<SecondaryTable> secondaries;
   // The first non-pure virtual function not inline at the end of the class definition
   // (Itanium C++ ABI §5.2.3): the unit defining it owns the table. Else every user emits it.
   EntityId key_function = EntityId::none;
@@ -824,6 +925,24 @@ struct DynamicClass {
       if (slots[i].function == function && slots[i].kind == kind) return i;
     return std::nullopt;
   }
+};
+
+// The Itanium C++ ABI §2.4 layout of a class with virtual bases (#310): its own vptr at offset
+// zero unless its first nonvirtual dynamic base is primary and shares it; its nonvirtual bases,
+// the primary first; then its virtual bases, direct and indirect, in inheritance graph order.
+// A nearly empty virtual base that would be primary is not supported yet.
+struct VirtualBaseLayout {
+  bool vptr = false;
+  std::vector<u32> nonvirtual;          // indices into `ClassRec::bases`, in allocation order
+  std::vector<EntityId> virtual_bases;  // in inheritance graph order
+  // Its tables' vbase offsets ([Itanium §2.5.2]): the primary base's first, then its other
+  // virtual bases in inheritance graph order. Entry i is i + 3 words before the address point.
+  std::vector<EntityId> vbase_offsets;
+  std::optional<u32> vbase_index(EntityId base) const {
+    const auto at = std::ranges::find(vbase_offsets, base);
+    return at == vbase_offsets.end() ? std::nullopt : std::optional(u32(at - vbase_offsets.begin()));
+  }
+  bool operator==(const VirtualBaseLayout&) const = default;
 };
 
 // Eligibility and triviality for [class.prop] and [special]. An absent or deleted operation is
@@ -872,10 +991,22 @@ struct ClassRec {
   EntityId peer_automatic_primary_base = EntityId::none;
   // A polymorphic class outside the peer profiles above, with its own table and constructors.
   std::optional<DynamicClass> dynamic;
+  // A class with virtual bases, direct or indirect, whose layout is supported (#310).
+  std::optional<VirtualBaseLayout> vbase_layout;
   // The implicitly defined default constructor of a dynamic class without user-declared ones.
   EntityId implicit_default_ctor = EntityId::none;
   std::vector<FieldRec> fields;        // in declaration order
   std::vector<MemberDeclRec> members;  // member functions and static data members
+  // The base member functions its using-declarations introduce ([namespace.udecl]/1), each as
+  // its base declares it (`entity` is the base's), except those a member of its own with the
+  // same name, parameter-type-list, cv-qualification and ref-qualifier hides or overrides
+  // (/11). Lookup finds them as members of this class ([class.member.lookup]); access is the
+  // using-declaration's (/16), in `access`.
+  std::vector<MemberDeclRec> introduced;
+  // The enumerations its using-enum-declarations name ([enum.udecl]/2): their enumerators are
+  // found as members of this class. A non-member enumeration's entry in `access` is the
+  // declaration's.
+  std::vector<EntityId> using_enums;
   // Member alias templates ([temp.alias], [temp.mem]): `type` is the pattern, at the member's own
   // depth; named only with arguments (`Sema::member_alias_template`), so not among `types`.
   std::vector<NestedType> alias_templates;
@@ -889,11 +1020,9 @@ struct ClassRec {
   // (/1); with a lambda-capture, its default constructor and copy assignment are deleted (/13).
   bool closure = false;
   bool default_deleted = false;
-  // Written zero-parameter defaulting, with the completed class's supported no-op proof.
+  // The default constructor defaulted on its first declaration, and whether it is trivial.
   EntityId defaulted_default_ctor = EntityId::none;
   bool trivial_defaulted_default_ctor = false;
-  // The supported nonempty defaulted constructor initializes one pointer to null.
-  bool null_pointer_defaulted_default_ctor = false;
   EntityId declared_destructor = EntityId::none;  // retains the access of a written trivial destructor
   EntityId destructor = EntityId::none;
   EntityId destructor_declaration() const {
@@ -902,7 +1031,6 @@ struct ClassRec {
   EntityId copy_ctor = EntityId::none;
   bool copy_deleted = false;
   bool copy_deleted_by_class_subobject = false;
-  std::vector<EntityId> defaulted_copy_declarations;
   CopyState defaulted_copy = CopyState::ordinary;
   bool defaulted_copy_const = true;  // the implicit parameter when it depends on a defaulted copy
   // The move constructor ([class.copy.ctor]/8): whether one is declared and not deleted, and
@@ -1113,8 +1241,8 @@ public:
         entry->second.standard_layout = false;
         return entry->second;
       };
-      // BaseRec contains only nonvirtual edges. The base-clause parser rejects virtual bases.
-      if (record->polymorphic) return reject();
+      // No virtual functions and no virtual base classes ([class.prop]/3).
+      if (record->polymorphic || std::ranges::any_of(record->bases, &BaseRec::virtual_)) return reject();
 
       Facts facts;
       bool proved = true;
@@ -1226,6 +1354,35 @@ public:
     if (!c) return false;
     return c->move_usable ? c->move_nontrivial : c->copy_nontrivial();
   }
+  // Whether a non-static member of `r` is a volatile class object, or an array of them.
+  bool has_volatile_class_member(const ClassRec& r) const {
+    return std::ranges::any_of(r.fields, [&](const FieldRec& f) {
+      QualType t = types_->canonical(f.type);
+      while (types_->is_array(t)) t = types_->canonical(types_->add_cv(types_->rec(t).inner, Types::cv(t)));
+      return types_->is_class(t) && Types::is_volatile(t);
+    });
+  }
+  // Whether the implicit move constructor of `c` is not the copy that ycxx uses for it: a subobject
+  // is moved by a constructor of its own (#244). False when `c` declares a move constructor. With
+  // `defaulted`, only by one defaulted on its first declaration.
+  bool implicit_move_differs(EntityId c, bool defaulted = false) const {
+    const ClassRec* r = find(c);
+    if (!r || !r->move_usable || declared_move(c, *r)) return false;
+    const auto moved = [&](QualType t) {
+      t = types_->canonical(t);
+      while (types_->is_array(t)) t = types_->canonical(types_->add_cv(types_->rec(t).inner, Types::cv(t)));
+      if (Types::is_const(t)) return false;  // a const source binds no move constructor of its class
+      const TypeRec type = types_->rec(t);
+      const ClassRec* sub = type.kind == TypeKind::class_ ? find(type.entity) : nullptr;
+      if (!sub) return false;
+      if (const MemberDeclRec* m = declared_move(type.entity, *sub))
+        return !m->is_deleted && !(m->defaulted == CopyState::trivial && !sub->copy_nontrivial()) &&
+               !(defaulted && m->defaulted == CopyState::ordinary);
+      return implicit_move_differs(type.entity, defaulted);
+    };
+    return std::ranges::any_of(r->bases, [&](const BaseRec& b) { return moved(types_->class_type(b.cls)); }) ||
+           std::ranges::any_of(r->fields, [&](const FieldRec& f) { return moved(f.type); });
+  }
   // Whether a `t` can be neither copied nor moved: its copy constructor deleted and no move
   // constructor usable; for an array, its elements'.
   bool unmovable(QualType t) const {
@@ -1247,6 +1404,21 @@ public:
     // GCC passes classes with implicitly deleted subobject copies directly in this case.
     if (rule == ast::CallTriviality::gcc && c->copy_deleted_by_class_subobject && !c->move_nontrivial) return true;
     return !c->copy_deleted || c->move_usable;
+  }
+
+  // The move constructor class `c` declares, not a template's; none if it declares none.
+  const MemberDeclRec* declared_move(EntityId c, const ClassRec& r) const {
+    const auto m = std::ranges::find_if(r.members, [&](const MemberDeclRec& m) {
+      if (!m.is_ctor || m.is_template) return false;
+      const auto params = types_->rec(m.type).params;
+      if (params.empty() || !types_->is_reference(params.front())) return false;
+      // [class.copy.ctor]/2: every parameter after the first has a default argument.
+      for (std::size_t i = 1; i < params.size(); ++i)
+        if (i >= m.defaults.size() || m.defaults[i] == ast::NodeId::none) return false;
+      return types_->rec(params.front()).rvalue_ref &&
+             Types::unqualified(types_->canonical(types_->referee(params.front()))) == types_->class_type(c);
+    });
+    return m == r.members.end() ? nullptr : &*m;
   }
 
 private:
@@ -1345,11 +1517,15 @@ struct World {
     if (target.va_list == ast::VaList::sysv_x86_64)
       sysv_va_list_tag_ = entities.entity({.kind = EntityKind::class_, .name = ins.names.intern("__va_list_tag"),
                                           .head = ast::seed("ycxx.sema.builtin.sysv_va_list_tag")});
+    if (target.va_list == ast::VaList::aapcs64)
+      sysv_va_list_tag_ = entities.entity({.kind = EntityKind::class_, .name = ins.names.intern("__va_list"),
+                                          .head = ast::seed("ycxx.sema.builtin.aapcs64_va_list")});
     types.class_name = [this](EntityId e) {
       const EntityRec& r = entities.rec(e);
-      if (r.unnamed_type_ordinal) return std::string("(unnamed union)");
+      if (r.unnamed_type_ordinal) return std::string("(unnamed class)");
       if (r.enum_linkage_name) return std::string("(unnamed enum)");
       std::string n(ins.names.spelling(r.name));
+      if (n.empty() && r.local_class) return std::string("(unnamed class)");
       return n.empty() ? std::string("(lambda)") : n;  // a closure type ([expr.prim.lambda.closure])
     };
     types.dep_name_spelling = [this](NameId n) { return std::string(ins.names.spelling(n)); };
@@ -1470,6 +1646,19 @@ struct World {
     return fn.params.size() == 2 || fn.params[1] == types.enum_type(alignment_enum());
   }
 
+  // [new.delete.single]: the replaceable global allocation and deallocation functions, the usual
+  // ones and their `const std::nothrow_t&` forms. `__builtin_operator_new` and
+  // `__builtin_operator_delete` must select one (docs/EXTENSIONS.md).
+  bool replaceable_allocation_function(std::string_view name, QualType written) {
+    if (matches_allocation_function(name, written)) return true;
+    const TypeRec fn = types.rec(written);
+    if (!matches_tagged_allocation_function(name, written, fn.fn_noexcept)) return false;
+    const EntityRec& tag = entities.rec(types.rec(types.rec(fn.params.back()).inner).entity);
+    if (tag.scope == EntityId::none || ins.names.spelling(tag.name) != "nothrow_t") return false;
+    const EntityRec& ns = entities.rec(tag.scope);
+    return ns.kind == EntityKind::namespace_ && ns.scope == EntityId::none && ins.names.spelling(ns.name) == "std";
+  }
+
   // [new.delete.placement]: the written non-allocating library signatures. They are separate
   // from the implicit, replaceable allocation functions.
   bool matches_reserved_placement_function(std::string_view name, QualType written) {
@@ -1498,14 +1687,16 @@ struct World {
     switch (target.va_list) {
     case ast::VaList::char_pointer: return types.pointer(types.builtin(Builtin::char_));
     case ast::VaList::sysv_x86_64: return types.array(types.class_type(sysv_va_list_tag_), 1);
+    case ast::VaList::aapcs64: return types.class_type(sysv_va_list_tag_);
     }
     std::unreachable();
   }
 
   void install_builtin_classes(Classes& classes) {
     if (sysv_va_list_tag_ == EntityId::none) return;
-    // System V AMD64 psABI §3.5.7. The record is complete in every Linux translation unit and
-    // has no namespace declaration. Its ordinary class layout gives the array's size and alignment.
+    // System V AMD64 psABI §3.5.7, or AAPCS64's appendix "Variable argument lists". The record is
+    // complete in every translation unit and has no namespace declaration. Its ordinary class
+    // layout gives the va_list's size and alignment (24 or 32 bytes, 8-aligned).
     ClassRec rec;
     rec.defined = true;
     rec.move_usable = true;
@@ -1519,10 +1710,18 @@ struct World {
                                          .scope = sysv_va_list_tag_});
       rec.fields.push_back({name, type, entity});
     };
-    field("gp_offset", offset);
-    field("fp_offset", offset);
-    field("overflow_arg_area", area);
-    field("reg_save_area", area);
+    if (target.va_list == ast::VaList::aapcs64) {
+      field("__stack", area);
+      field("__gr_top", area);
+      field("__vr_top", area);
+      field("__gr_offs", types.builtin(Builtin::int_));
+      field("__vr_offs", types.builtin(Builtin::int_));
+    } else {
+      field("gp_offset", offset);
+      field("fp_offset", offset);
+      field("overflow_arg_area", area);
+      field("reg_save_area", area);
+    }
     rec.member_declarations_valid = true;
     classes.publish(sysv_va_list_tag_, std::move(rec));
   }
