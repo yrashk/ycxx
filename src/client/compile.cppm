@@ -2,6 +2,11 @@
 // exit status and the output files out. The daemon and the in-process path run this same handler,
 // so `ycxx cxx` behaves the same with or without a daemon. Files are read through a `pp::Host`
 // (the daemon's file table, or the disk); the client writes the outputs (`write_outputs`).
+module;
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
 export module ycxx.compile;
 
 import std;
@@ -11,13 +16,15 @@ import ycxx.pipeline;
 import ycxx.engine;
 import ycxx.pp;
 import ycxx.ast.target;
+import ycxx.hash;
 
 export namespace ycxx::compile {
 
 // The environment variables the driver reads, in one table both paths read (§3.2). All of them
 // are configuration variables today; none only renders.
-inline constexpr std::array<std::string_view, 5> environment = {"SDKROOT", "DEVELOPER_DIR", "CPATH", "CPLUS_INCLUDE_PATH",
-                                                                  "SOURCE_DATE_EPOCH"};
+inline constexpr std::array<std::string_view, 7> environment = {"SDKROOT", "DEVELOPER_DIR", "CPATH", "CPLUS_INCLUDE_PATH",
+                                                                  "SOURCE_DATE_EPOCH",
+    "YCXX_ENGINE_SNAPSHOT_DIR", "YCXX_ENGINE_PAGING_DIR"};
 
 // One request. `argv` follows the front's name, with response files expanded by the client;
 // relative paths in it are relative to `cwd`.
@@ -35,11 +42,17 @@ struct Request {
   Trace trace = Trace::off;
 };
 
+struct DependencyFile {
+  std::string path;
+  std::string rule;
+};
+
 // A file the client writes, at a path relative to its working directory.
 struct Output {
   std::string path;
   std::vector<std::uint8_t> bytes;
   bool executable = false;
+  std::optional<DependencyFile> dependency_file = std::nullopt;  // written after this object
 };
 
 // What a request cost and where it was answered (§8.1). The in-process path answers at revision 0.
@@ -103,20 +116,23 @@ std::optional<std::string> first_input(std::span<const std::string> argv);
 // names for them); none when its command line is malformed.
 std::vector<std::string> sources_of(const Request& r);
 
-// The request that checks one of `r`'s units: `-fsyntax-only` with `r`'s preprocessing and
-// language options, `source` (absolute, lexically normal) spelled as `r` spells it. Nothing when
-// `r` does not compile `source`.
+// The `-fsyntax-only` request for one of `r`'s units keeps preprocessing and language options
+// and warning controls. It spells `source` (absolute and lexically normal) as `r` spells it.
+// Returns nothing when `r` does not compile `source`.
 std::optional<Request> check_one(const Request& r, std::string_view source);
 
 // The check of `source` (absolute) with another compiler's command line (`compile_commands.json`'s,
-// daemon design §6.4; `args` without the compiler's name), relative to `cwd`: its preprocessing
-// options and template depth, as for `check_one`; its other options are that compiler's.
+// daemon design §6.4; `args` without the compiler's name), relative to `cwd`. It keeps supported
+// preprocessing options, language modes and warning controls, as for `check_one`.
 Request check_command(std::span<const std::string> args, std::string cwd, std::string_view source,
                       std::vector<std::pair<std::string, std::string>> env);
 
 // Splits a response file's text into arguments: whitespace separates them, and quotes and
 // backslashes escape as in a shell's words.
 std::vector<std::string> split_words(std::string_view text);
+
+// Writes the requested files, adding any write errors to the reply.
+void write_outputs(Done& d);
 
 // Writes the outputs and prints stdout and stderr; the exit status. A failed write is reported on
 // stderr after the request's own diagnostics, with status 1.
@@ -132,20 +148,124 @@ std::optional<pipeline::FileOffset> definition(const Request& r, pp::Host& host,
 namespace ycxx::compile {
 namespace {
 
+// `pedantic` selects no warning: ycxx accepts the extensions it implements (docs/EXTENSIONS.md)
+// silently. Tests pass `-Wno-pedantic` so that the oracles accept them under `-pedantic-errors`.
+enum class WarningFlag : std::uint8_t {
+  all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large,
+  bit_field_width, overflow, literal_range, pedantic, count
+};
+
+struct WarningSelection {
+  WarningFlag flag;
+  bool enabled;
+  bool as_error;
+};
+
+std::optional<WarningSelection> warning_option(std::string_view arg) {
+  if (!arg.starts_with("-W")) return std::nullopt;
+  arg.remove_prefix(2);
+  const bool enabled = !arg.starts_with("no-");
+  if (!enabled) arg.remove_prefix(3);
+  const bool as_error = arg.starts_with("error=");
+  if (as_error) arg.remove_prefix(6);
+  constexpr std::pair<std::string_view, WarningFlag> names[] = {
+      {"all", WarningFlag::all}, {"extra", WarningFlag::extra}, {"multichar", WarningFlag::multichar},
+      {"attributes", WarningFlag::attributes}, {"sized-deallocation", WarningFlag::sized_deallocation},
+      {"constant-conversion", WarningFlag::constant_conversion},
+      {"enum-too-large", WarningFlag::enum_too_large},
+      {"bitfield-width", WarningFlag::bit_field_width},
+      {"overflow", WarningFlag::overflow},
+      {"literal-range", WarningFlag::literal_range},
+      {"pedantic", WarningFlag::pedantic}};
+  for (const auto& [name, flag] : names)
+    if (arg == name && (!as_error || flag == WarningFlag::enum_too_large || flag == WarningFlag::overflow ||
+                        flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width))
+      return WarningSelection{flag, enabled, as_error};
+  return std::nullopt;
+}
+
+// Warning flags affect presentation only. Requests with different selections can reuse the
+// same preprocessing and semantic results.
+class WarningOptions {
+ public:
+  void select(WarningSelection selection) {
+    const auto index = std::to_underlying(selection.flag);
+    if (selection.as_error) errors_[index] = selection.enabled;
+    if (!selection.as_error || selection.enabled) flags_[index] = selection.enabled;
+  }
+  void compatibility(ast::Compatibility mode) { multichar_in_all_ = mode != ast::Compatibility::gcc; }
+  void suppress_warnings() { suppress_warnings_ = true; }
+  void warnings_as_errors(bool enabled) { warnings_as_errors_ = enabled; }
+  void pedantic_errors() { pedantic_errors_ = true; }
+
+  bool is_error(bool error, lex::Warning warning) const {
+    if (error) return true;
+    const auto promoted = [&](WarningFlag flag, bool forced = false) {
+      return errors_[std::to_underlying(flag)].value_or(forced || warnings_as_errors_);
+    };
+    switch (warning) {
+      case lex::Warning::enum_too_large: return promoted(WarningFlag::enum_too_large, pedantic_errors_);
+      case lex::Warning::bit_field_width: return promoted(WarningFlag::bit_field_width);
+      case lex::Warning::overflow: return promoted(WarningFlag::overflow);
+      case lex::Warning::literal_range: return promoted(WarningFlag::literal_range);
+      default: return warnings_as_errors_;
+    }
+  }
+
+  bool emits(bool error, lex::Warning warning) const {
+    if (error) return true;
+    if (suppress_warnings_) return false;
+    const auto selected = [this](WarningFlag flag) { return flags_[std::to_underlying(flag)]; };
+    // The last selection of a flag wins. A specific warning overrides its group in either order.
+    switch (warning) {
+      case lex::Warning::uncontrolled: return true;
+      case lex::Warning::multichar:
+        return selected(WarningFlag::multichar).value_or(!multichar_in_all_ || selected(WarningFlag::all).value_or(true));
+      case lex::Warning::attributes: return selected(WarningFlag::attributes).value_or(true);
+      case lex::Warning::sized_deallocation:
+        return selected(WarningFlag::sized_deallocation).value_or(selected(WarningFlag::extra).value_or(false));
+      case lex::Warning::constant_conversion: return selected(WarningFlag::constant_conversion).value_or(true);
+      case lex::Warning::enum_too_large: return selected(WarningFlag::enum_too_large).value_or(true);
+      case lex::Warning::bit_field_width: return selected(WarningFlag::bit_field_width).value_or(true);
+      case lex::Warning::overflow: return selected(WarningFlag::overflow).value_or(true);
+      case lex::Warning::literal_range: return selected(WarningFlag::literal_range).value_or(true);
+    }
+    std::unreachable();
+  }
+
+ private:
+  std::array<std::optional<bool>, std::to_underlying(WarningFlag::count)> flags_{};
+  std::array<std::optional<bool>, std::to_underlying(WarningFlag::count)> errors_{};
+  bool suppress_warnings_ = false;
+  bool warnings_as_errors_ = false;
+  bool multichar_in_all_ = true;
+  bool pedantic_errors_ = false;
+};
+
 // What the c++-compatible command line asks for.
 struct Options {
   enum class Stop { link, object, syntax, preprocess } stop = Stop::link;
   enum class Query { none, include, machine } query = Query::none;
   pp::Config pp;  // include paths, macros and target
+  WarningOptions warnings;
   bool nostdlib = false;
-  bool nostdlibxx = false;  // `-nostdlib++`: no libycxx runtime in a Darwin link
-  std::optional<std::string> output, interpreter;
+  bool nostdlibxx = false;  // `-nostdlib++`: no libycxx runtime in a Darwin or hosted Linux link
+  bool hosted_linux = false;  // a Linux executable with the target C runtime (#390, #1991)
+  std::string sysroot;        // `--sysroot`, as written: the target's libraries too
+  bool check_policies = false;
+  pipeline::OptimizationMode optimization = pipeline::OptimizationMode::none;
+  bool shared = false;
+  bool dynamiclib = false;
+  std::optional<std::string> output, interpreter, soname, install_name;
+  bool dependencies = false;  // `-MD`
+  std::optional<std::string> dependency_path;  // `-MF`
+  std::vector<std::string> dependency_targets;  // `-MT`, in command-line order
   std::vector<std::string> sources;  // translation units
   std::vector<std::string> objects;  // objects named on the command line
   std::vector<std::string> archives;
-  std::size_t explicit_archive_count = 0;  // subsequent archives are appended by the driver
   std::vector<pipeline::LinkOperand> operands;
   std::vector<std::string> libraries;  // shared objects in command-line order
+  std::vector<std::string> dylibs;  // explicit Mach-O dylib inputs in command-line order
   std::vector<std::string> undefined;  // names an archive link starts with as referenced
 };
 
@@ -172,6 +292,7 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   Options o;
   o.pp.target = pp::native_target;
   std::vector<std::string_view> other_inputs;
+  std::string_view clang_bit_field_warning;
   using Kind = pipeline::LinkOperand::Kind;
   const auto add_operand = [&](Kind kind, std::vector<std::string>& paths, std::string_view path) {
     o.operands.push_back({kind, paths.size()});
@@ -182,14 +303,46 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     auto pp_option = pp::take_option(args, i, o.pp);
     if (!pp_option) return std::unexpected(pp_option.error());
     if (*pp_option) continue;
+    // This spelling explicitly selects the existing automatic-variable initialization behavior.
+    if (a == "-ftrivial-auto-var-init=uninitialized") continue;
     if (auto query = query_option(a); query != Options::Query::none) {
       if (o.query != Options::Query::machine) o.query = query;
     } else if (a == "-c") o.stop = Options::Stop::object;
     else if (a == "-fsyntax-only") o.stop = Options::Stop::syntax;
+    else if (a == "-fcheck-policies") o.check_policies = true;
+    else if (a == "-O0") o.optimization = pipeline::OptimizationMode::none;
+    else if (a == "-fycxx-optimize=heuristic") o.optimization = pipeline::OptimizationMode::heuristic;
+    else if (a == "-fycxx-optimize=solver") o.optimization = pipeline::OptimizationMode::solver;
     else if (a == "-E") o.stop = Options::Stop::preprocess;
-    else if (a == "-nostdlib") o.nostdlib = true;
+    else if (a == "-MD") o.dependencies = true;
+    else if (a.starts_with("-MF") || a.starts_with("-MT")) {
+      const auto option = a.substr(0, 3);
+      if (a == option && i + 1 == args.size()) return std::unexpected(std::format("argument to '{}' is missing", option));
+      const auto value = a == option ? args[++i] : a.substr(option.size());
+      if (value.empty()) return std::unexpected(std::format("argument to '{}' is empty", option));
+      if (option == "-MF") o.dependency_path = value;
+      else o.dependency_targets.emplace_back(value);
+    } else if (a == "-nostdlib") o.nostdlib = true;
     else if (a == "-nostdlib++") o.nostdlibxx = true;
-    else if (a == "--dynamic-linker" || a.starts_with("--dynamic-linker=")) {
+    else if (a == "-shared") o.shared = true;
+    else if (a == "-dynamiclib") o.dynamiclib = true;
+    else if (a == "-Wl,-soname" || a == "-Wl,--soname")
+      return std::unexpected("a SONAME is required after '-Wl,-soname,'");
+    else if (a.starts_with("-Wl,-soname,") || a.starts_with("-Wl,--soname,")) {
+      if (o.soname) return std::unexpected("duplicate SONAME option");
+      const std::string_view prefix = a.starts_with("-Wl,-soname,") ? "-Wl,-soname," : "-Wl,--soname,";
+      const auto name = a.substr(prefix.size());
+      if (name.contains(',')) return std::unexpected("the SONAME option takes one name");
+      o.soname = name;
+    } else if (a == "-Wl,-install_name") {
+      return std::unexpected("an install name is required after '-Wl,-install_name,'");
+    } else if (a.starts_with("-Wl,-install_name,")) {
+      if (o.install_name) return std::unexpected("duplicate install-name option");
+      constexpr std::string_view prefix = "-Wl,-install_name,";
+      const auto name = a.substr(prefix.size());
+      if (name.contains(',')) return std::unexpected("the install-name option takes one name");
+      o.install_name = name;
+    } else if (a == "--dynamic-linker" || a.starts_with("--dynamic-linker=")) {
       if (a == "--dynamic-linker" && (i + 1 == args.size() || args[i + 1].starts_with('-')))
         return std::unexpected("argument to '--dynamic-linker' is missing");
       if (o.interpreter) return std::unexpected("duplicate '--dynamic-linker' option");
@@ -225,56 +378,110 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     }
     // Reflection and contracts are part of C++26, and ycxx's diagnostics are always plain:
     // what other compilers need these flags for is always on here.
-    else if (a == "-pedantic-errors" || a == "-freflection" || a == "-fcontracts" || a == "-fdiagnostics-plain-output" ||
+    else if (a == "-pedantic-errors") o.warnings.pedantic_errors();
+    else if (a == "-w") o.warnings.suppress_warnings();
+    else if (a == "-Werror" || a == "-Wno-error") o.warnings.warnings_as_errors(a == "-Werror");
+    else if (a == "-freflection" || a == "-fcontracts" || a == "-fdiagnostics-plain-output" ||
              a == "-fno-color-diagnostics")
       continue;
+    else if (auto warning = warning_option(a)) {
+      if (warning->flag == WarningFlag::bit_field_width && (warning->as_error || warning->enabled)) clang_bit_field_warning = a;
+      o.warnings.select(*warning);
+    }
     else if (a.starts_with("-") && a != "-") return std::unexpected(std::format("unsupported option '{}'", a));
     else if (a.ends_with(".o")) add_operand(Kind::object, o.objects, a);
     else if (a.ends_with(".a")) add_operand(Kind::archive, o.archives, a);
     else if (is_source(a)) add_operand(Kind::source, o.sources, a);
     else other_inputs.push_back(a);
   }
+  if (o.pp.compatibility == ast::Compatibility::gcc && !clang_bit_field_warning.empty())
+    return std::unexpected(std::format("unsupported option '{}'", clang_bit_field_warning));
+  o.warnings.compatibility(o.pp.compatibility);
   if (!o.pp.target)
     return std::unexpected("no default target for this build. Use '--target=x86_64-pc-linux-gnu' or '--target=arm64-apple-darwin'");
   if (o.query != Options::Query::none) return o;
+  if (!o.pp.target->code_generation && (o.stop == Options::Stop::link || o.stop == Options::Stop::object))
+    return std::unexpected(std::format("code generation for '{}' is not implemented yet (#1991); use '-fsyntax-only' or '-E', "
+                                       "or '--target=x86_64-pc-linux-gnu'", o.pp.target->triple));
   const bool linux_link = o.pp.target == &ast::x86_64_linux && o.stop == Options::Stop::link;
   const bool darwin_link = o.pp.target == &ast::aarch64_darwin && o.stop == Options::Stop::link;
-  if (o.interpreter && !linux_link)
+  const bool aarch64_linux_link = o.pp.target == &ast::aarch64_linux && o.stop == Options::Stop::link;
+  o.sysroot = o.pp.sysroot;
+  if (o.dynamiclib && !darwin_link) return std::unexpected("'-dynamiclib' requires an arm64 Darwin link");
+  o.shared = o.shared || o.dynamiclib;
+  if (o.shared && !linux_link && !darwin_link)
+    return std::unexpected("'-shared' requires an x86-64 Linux or arm64 Darwin link");
+  if (o.soname && !o.shared) return std::unexpected("the SONAME option requires '-shared'");
+  if (o.soname && !linux_link) return std::unexpected("the SONAME option requires x86-64 Linux shared output");
+  const bool darwin_shared = darwin_link && o.shared;
+  if (o.install_name && !darwin_shared)
+    return std::unexpected("the install-name option requires arm64 Darwin shared output");
+  if (o.interpreter && (!linux_link || o.shared))
     return std::unexpected("'--dynamic-linker' requires an x86-64 Linux executable link");
   for (std::string_view path : other_inputs) {
-    if (is_shared_object(path) || o.interpreter) o.libraries.emplace_back(path);
+    if (darwin_link && !o.shared && path.ends_with(".dylib")) o.dylibs.emplace_back(path);
+    else if (is_shared_object(path) || o.interpreter || (o.shared && path.ends_with(".dylib")))
+      o.libraries.emplace_back(path);
+    else if (path.ends_with(".dylib"))
+      return std::unexpected("Mach-O dylib inputs require an arm64 Darwin executable link");
     else return std::unexpected(std::format("'{}': unknown kind of input file", path));
   }
+  if (o.shared) {
+    if (!o.archives.empty() || !o.libraries.empty())
+      return std::unexpected("'-shared' does not support archive or shared object inputs");
+    if (!o.nostdlib) return std::unexpected("'-shared' requires '-nostdlib'");
+    if (!o.sources.empty() && o.pp.pic == 0)
+      return std::unexpected("'-shared' source compilation requires '-fPIC' or '-fpic'");
+    if (o.check_policies) return std::unexpected("'-shared' does not support '-fcheck-policies'");
+    auto& name = darwin_shared ? o.install_name : o.soname;
+    if (!name) name = std::filesystem::path(o.output.value_or("a.out")).filename().native();
+    if (name->empty() || name->contains('\0') || (!darwin_shared && name->contains('/')))
+      return std::unexpected(darwin_shared ? "invalid Mach-O dylib install name" : "invalid ELF shared object SONAME");
+  }
+  // Without '-nostdlib', a Linux executable links the target C runtime (#390, #1991).
+  o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared;
+  if (o.hosted_linux && linux_link && !o.sysroot.empty())
+    return std::unexpected("'--sysroot' is not supported for hosted x86-64 Linux links yet; their C runtime is the one "
+                           "ycxx was built with");
+  if (o.hosted_linux && linux_link && pipeline::linux_runtime().interpreter.empty())
+    return std::unexpected("hosted Linux linking needs a ycxx built on x86-64 Linux. Use '-nostdlib' for a freestanding executable");
+  if (o.hosted_linux && o.interpreter)
+    return std::unexpected("'--dynamic-linker' requires '-nostdlib'; a hosted Linux link uses the target loader");
   if (!o.archives.empty()) {
-    if (!linux_link && !darwin_link) return std::unexpected("archive inputs require an executable link");
-    if (o.interpreter || !o.libraries.empty())
+    if (!linux_link && !darwin_link && !aarch64_linux_link)
+      return std::unexpected("archive inputs require an executable link");
+    if (!o.hosted_linux && (o.interpreter || !o.libraries.empty()))
       return std::unexpected("archive inputs cannot be combined with explicit Linux dynamic linking");
     if (o.sources.empty() && o.objects.empty())
       return std::unexpected("an archive link requires at least one source or ordinary object");
   }
-  if (!o.libraries.empty() && !linux_link)
-    return std::unexpected("shared object inputs require an x86-64 Linux executable link");
-  if (o.interpreter || !o.libraries.empty()) {
+  if (!o.libraries.empty() && !linux_link && !(aarch64_linux_link && o.hosted_linux))
+    return std::unexpected("shared object inputs require a Linux executable link");
+  if (!o.hosted_linux && (o.interpreter || !o.libraries.empty())) {
     if (!o.nostdlib) return std::unexpected("explicit Linux dynamic linking requires '-nostdlib'");
     if (!o.interpreter || !o.interpreter->starts_with('/') || o.interpreter->contains('\0'))
       return std::unexpected("Linux dynamic linking requires an absolute '--dynamic-linker' path");
     if (o.libraries.empty()) return std::unexpected("Linux dynamic linking requires an explicit shared object");
   }
-  if (o.pp.target != &ast::x86_64_linux && o.nostdlib)
+  if (o.pp.target != &ast::x86_64_linux && o.pp.target != &ast::aarch64_linux && !darwin_shared && o.nostdlib)
     return std::unexpected("unsupported option '-nostdlib'");
   if (o.pp.call_triviality == ast::CallTriviality::apple && !o.pp.target->apple_calls)
     return std::unexpected("invalid value in '-fclass-call-abi=apple'");
   if (o.sources.empty() && o.objects.empty()) return std::unexpected("no input files");
-  o.explicit_archive_count = o.archives.size();
   // An executable for arm64 macOS links libycxx's runtime after the operands (#842).
-  if (darwin_link && !o.nostdlibxx) {
-    for (const auto& archive : pipeline::darwin_runtime().archives) add_operand(Kind::archive, o.archives, archive);
+  if (darwin_link && !darwin_shared && !o.nostdlibxx) {
+    for (const auto& archive : pipeline::darwin_runtime().archives)
+      add_operand(Kind::darwin_runtime_archive, o.archives, archive);
     o.undefined = pipeline::darwin_runtime().undefined;
   }
-  if (linux_link && !o.nostdlib)
-    return std::unexpected("hosted Linux linking is not supported. Use '-nostdlib' for a freestanding executable");
   if (o.output && o.stop == Options::Stop::object && o.sources.size() > 1)
     return std::unexpected("cannot specify '-o' with '-c' and several input files");
+  if (!o.dependencies && (o.dependency_path || !o.dependency_targets.empty()))
+    return std::unexpected("'-MF' and '-MT' require '-MD'");
+  if (o.dependencies && (o.stop != Options::Stop::object || o.sources.empty()))
+    return std::unexpected("'-MD' requires an object-producing '-c' invocation");
+  if (o.dependency_path && o.sources.size() > 1)
+    return std::unexpected("cannot specify '-MF' with several input files");
   return o;
 }
 
@@ -285,7 +492,7 @@ std::vector<std::string_view> views(std::span<const std::string> argv) {
 // A path of the request, as the daemon or this process opens it: relative to the request's `cwd`.
 std::string in_cwd(const Request& r, const std::string& path) {
   if (path.starts_with('/') || r.cwd.empty()) return path;
-  return (std::filesystem::path(r.cwd) / path).native_encoded_string();
+  return (std::filesystem::path(r.cwd) / path).native();
 }
 
 pp::Config preprocessing_config(pp::Config config, const Request& r) {
@@ -336,16 +543,21 @@ std::optional<obj::archive::input> read_archive(const std::string& name, const s
 // reads).
 class Renderer {
  public:
-  Renderer(std::string& err, std::string_view path) : err_(&err), path_(path) {}
-  void diagnostic(const pipeline::Message& m) {
+  Renderer(std::string& err, std::string_view path, const WarningOptions& warnings)
+      : err_(&err), path_(path), warnings_(warnings) {}
+  bool diagnostic(const pipeline::Message& m) {
+    if (!warnings_.emits(m.error, m.warning)) return false;
+    const bool error = warnings_.is_error(m.error, m.warning);
     std::format_to(std::back_inserter(*err_), "{}: {}: {}\n", m.where.empty() ? path_ : std::string_view(m.where),
-                   m.error ? "error" : "warning", m.text);
+                   error ? "error" : "warning", m.text);
+    return error;
   }
   void file_level(std::string_view message) { std::format_to(std::back_inserter(*err_), "{}: error: {}\n", path_, message); }
 
  private:
   std::string* err_;
   std::string_view path_;
+  const WarningOptions& warnings_;
 };
 
 // The object a `-c` without `-o` writes: the source's file name with `.o`.
@@ -354,7 +566,8 @@ std::filesystem::path object_name(const std::string& source) {
 }
 
 // Preprocesses one source to `d.out` (`-E`), with no engine work; false after reporting errors.
-bool preprocess_unit(Done& d, const pp::Config& config, const std::string& path, const std::string& text) {
+bool preprocess_unit(Done& d, const pp::Config& config, const WarningOptions& warnings, const std::string& path,
+                     const std::string& text) {
   pp::Session& ps = pp::session_for(config);
   std::unique_lock lock(ps.mutex);
   auto [out, messages] = pp::preprocess_to_text(ps, text, path);
@@ -362,9 +575,11 @@ bool preprocess_unit(Done& d, const pp::Config& config, const std::string& path,
   d.out += out;
   bool errors = false;
   for (const pp::Message& m : messages) {
-    std::format_to(std::back_inserter(d.err), "{}:{}:{}: {}: {}\n", m.file, m.line, m.column, m.error ? "error" : "warning",
+    if (!warnings.emits(m.error, m.warning)) continue;
+    const bool error = warnings.is_error(m.error, m.warning);
+    std::format_to(std::back_inserter(d.err), "{}:{}:{}: {}: {}\n", m.file, m.line, m.column, error ? "error" : "warning",
                    m.text);
-    errors = errors || m.error;
+    errors = errors || error;
   }
   return !errors;
 }
@@ -445,7 +660,166 @@ namespace {
 std::string absolute_in(const Request& r, std::string_view path) {
   std::filesystem::path p(path);
   if (p.is_relative() && !r.cwd.empty()) p = std::filesystem::path(r.cwd) / p;
-  return p.lexically_normal().generic_native_encoded_string();
+  return p.lexically_normal().generic_string<char>();
+}
+
+// Quote a file name in a make rule. A semicolon is read during both recipe splitting and
+// file-name parsing. Ninja's gcc depfile reader uses a smaller grammar for unusual names.
+// An explicit `-MT` supplies make syntax and is written literally.
+std::optional<std::size_t> append_make_path(std::string& rule, std::string_view path, bool target = false) {
+  if (path.find_first_of("\r\n") != path.npos) return std::nullopt;
+  std::size_t backslashes = 0;
+  for (char c : path) {
+    if (c == ';') rule.append(3 * backslashes + 3, '\\');
+    else if (c == ' ' || c == '\t' || c == '#' || c == ':' || c == '*' || c == '?' || c == '[' ||
+             (target ? c == '%' : c == '|'))
+      rule.append(backslashes + 1, '\\');
+    else if (c == '$') rule += '$';
+    rule += c;
+    backslashes = c == '\\' ? backslashes + 1 : 0;
+  }
+  return backslashes;
+}
+
+std::expected<DependencyFile, std::string> make_dependencies(
+    const Request& r, const Options& opts, const std::string& object, const std::vector<std::string>& dependencies) {
+  DependencyFile out;
+  out.path = opts.dependency_path
+                 ? *opts.dependency_path
+                 : std::filesystem::path(object).replace_extension(".d").native();
+  const auto bad_path = std::unexpected("a dependency path cannot contain a newline");
+  if (opts.dependency_targets.empty()) {
+    const auto trailing = append_make_path(out.rule, object, true);
+    if (!trailing) return bad_path;
+    out.rule.append(*trailing, '\\');
+  }
+  for (const std::string& target : opts.dependency_targets) {
+    if (target.find_first_of("\r\n") != target.npos) return std::unexpected("'-MT' cannot contain a newline");
+    if (!out.rule.empty()) out.rule += ' ';
+    out.rule += target;
+  }
+  out.rule += ':';
+  // Use the preprocessor's physical main path and each header's first observed spelling.
+  std::set<std::string> seen;
+  std::size_t trailing = 0;
+  for (const std::string& path : dependencies) {
+    if (!seen.insert(absolute_in(r, path)).second) continue;
+    out.rule.append(trailing, '\\');
+    out.rule += ' ';
+    const auto slashes = append_make_path(out.rule, path);
+    if (!slashes) return bad_path;
+    trailing = *slashes;
+  }
+  // Keep a final backslash separate from the newline so it cannot continue the rule.
+  if (trailing != 0) out.rule += ' ';
+  out.rule += '\n';
+  return out;
+}
+
+// The writers replace the leaf, including a symlink there. Resolve the parent as the
+// filesystem does so paths through directory aliases name the same destination.
+std::optional<std::filesystem::path> output_destination(const std::filesystem::path& path) {
+  std::error_code ec;
+  const auto parent = path.parent_path();
+  auto directory = std::filesystem::canonical(parent.empty() ? std::filesystem::path(".") : parent, ec);
+  if (ec) return std::nullopt;
+  return directory / path.filename();
+}
+
+std::optional<struct stat> output_entry(const std::filesystem::path& path) {
+  struct stat status{};
+  if (::lstat(path.c_str(), &status) != 0) return std::nullopt;
+  return status;
+}
+
+bool same_inode(const struct stat& a, const struct stat& b) {
+  return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+// Stage a complete rule beside its destination, using a unique temporary file for each writer.
+std::expected<std::filesystem::path, std::string> stage_dependencies(
+    const DependencyFile& dep, const std::filesystem::path& path) {
+  std::error_code ec;
+  using std::filesystem::file_type;
+  const auto type = std::filesystem::symlink_status(path, ec).type();
+  if (type != file_type::regular && type != file_type::symlink && type != file_type::not_found)
+    return std::unexpected(std::format("cannot write dependency file '{}'", dep.path));
+  auto staging = (path.parent_path() / ".ycxx-dep-XXXXXX").native();
+  const int fd = ::mkstemp(staging.data());
+  if (fd < 0) return std::unexpected(std::format("cannot open dependency file '{}' for writing", dep.path));
+  if (std::FILE* stream = ::fdopen(fd, "wb")) {
+    const auto written = std::fwrite(dep.rule.data(), 1, dep.rule.size(), stream);
+    if (std::fclose(stream) == 0 && written == dep.rule.size()) return std::filesystem::path(staging);
+  } else ::close(fd);
+  std::filesystem::remove(staging, ec);
+  return std::unexpected(std::format("cannot write dependency file '{}'", dep.path));
+}
+
+// Publish a complete regular object with the usual creation permissions. Devices and pipes
+// still use the ordinary writer and have no newly installed file to retire.
+std::expected<std::optional<struct stat>, std::string> write_paired_object(
+    const Output& output, const std::filesystem::path& path) {
+  std::error_code ec;
+  using std::filesystem::file_type;
+  const auto type = std::filesystem::symlink_status(path, ec).type();
+  if (type != file_type::regular && type != file_type::symlink && type != file_type::not_found) {
+    if (auto error = pipeline::write_file(path, output.bytes, output.executable)) return std::unexpected(*error);
+    return std::nullopt;
+  }
+
+  auto name = (path.parent_path() / ".ycxx-obj-XXXXXX").native();
+  if (!::mkdtemp(name.data())) return std::unexpected(std::format("cannot stage object file '{}'", output.path));
+  const std::filesystem::path directory(name);
+  const auto staged = directory / "object";
+  const auto entry = pipeline::write_file(staged, output.bytes, output.executable) ? std::nullopt : output_entry(staged);
+  const bool ready = entry && S_ISREG(entry->st_mode);
+  std::error_code install;
+  if (ready) std::filesystem::rename(staged, path, install);
+  if (!ready || install) std::filesystem::remove(staged, ec);
+  std::filesystem::remove(directory, ec);
+  if (!ready) return std::unexpected(std::format("cannot stage object file '{}'", output.path));
+  if (install) return std::unexpected(std::format("cannot write '{}': {}", output.path, install.message()));
+  return entry;
+}
+
+std::optional<std::string> write_object_and_dependencies(const Output& output, const DependencyFile& dep) {
+  const auto object_path = output_destination(output.path);
+  if (!object_path) return std::format("cannot open '{}' for writing", output.path);
+  const auto dep_path = output_destination(dep.path);
+  if (!dep_path) return std::format("cannot open dependency file '{}' for writing", dep.path);
+  constexpr auto collision = "the dependency file and object output must be different paths";
+  if (*object_path == *dep_path) return collision;
+  // A single link proves two spellings name one existing entry. Distinct links can share an inode.
+  if (const auto before = output_entry(*object_path); before && before->st_nlink == 1) {
+    if (const auto existing = output_entry(*dep_path); existing && same_inode(*before, *existing)) return collision;
+  }
+  auto staged = stage_dependencies(dep, *dep_path);
+  if (!staged) return staged.error();
+
+  std::error_code ec;
+  const auto published = write_paired_object(output, *object_path);
+  if (!published) {
+    std::filesystem::remove(*staged, ec);
+    return published.error();
+  }
+  std::string error;
+  const auto existing = output_entry(*dep_path);
+  if (*published && existing && same_inode(**published, *existing)) {
+    // The second spelling can resolve to the fresh object on a case-insensitive filesystem.
+    error = collision;
+  } else {
+    std::filesystem::rename(*staged, *dep_path, ec);
+    if (!ec) return std::nullopt;
+    error = std::format("cannot write dependency file '{}': {}", dep.path, ec.message());
+  }
+  // A fresh object with an old depfile could make the next build miss required work.
+  const auto current = output_entry(*object_path);
+  if (*published && current && same_inode(**published, *current)) {
+    std::filesystem::remove(*object_path, ec);
+    if (ec) error += std::format(" (cannot remove newly written object '{}': {})", output.path, ec.message());
+  }
+  std::filesystem::remove(*staged, ec);
+  return error;
 }
 
 }  // namespace
@@ -488,12 +862,17 @@ std::vector<std::string> split_words(std::string_view text) {
 
 namespace {
 
-// The arguments of `args` a check keeps: the preprocessing options, the template depth and the
-// class call ABI, and with `std` the language standard (ycxx's own command lines; another
-// compiler's may name one ycxx does not take).
+// A check keeps preprocessing options, template depth, class call ABI, warning controls and
+// policy checking. With `std` it also keeps the language standard. Another compiler may name one
+// ycxx does not take.
 void checking_options(std::span<const std::string_view> args, bool std, std::vector<std::string>& out) {
   pp::Config scratch;
   for (std::size_t i = 0; i < args.size(); ++i) {
+    // Dependency-output operands are not options of the syntax check, even if they start with '-'.
+    if (args[i] == "-MF" || args[i] == "-MT") {
+      ++i;
+      continue;
+    }
     const std::size_t from = i;
     if (auto taken = pp::take_option(args, i, scratch); taken && *taken) {
       for (std::size_t k = from; k <= i; ++k) out.emplace_back(args[k]);
@@ -503,12 +882,14 @@ void checking_options(std::span<const std::string_view> args, bool std, std::vec
         out.emplace_back(args[i + 1]);
       }
       ++i;
-    } else if (args[i].starts_with("--target=") && ast::target_for_triple(args[i].substr(9))) {
-      out.emplace_back(args[i]);
+    } else if (args[i].starts_with("--target=")) {
+      if (ast::target_for_triple(args[i].substr(9))) out.emplace_back(args[i]);
     } else if (args[i] == "-o" || args[i] == "--dynamic-linker") {
       ++i;
     } else if ((std && args[i].starts_with("-std=")) || args[i].starts_with("-ftemplate-depth=") ||
-               args[i].starts_with("-fclass-call-abi=")) {
+               args[i].starts_with("-fclass-call-abi=") || args[i].starts_with("-fcompat=") || args[i] == "-fcompat" ||
+               warning_option(args[i]) || args[i] == "-w" || args[i] == "-Werror" || args[i] == "-Wno-error" ||
+               args[i] == "-fcheck-policies") {
       out.emplace_back(args[i]);
     }
   }
@@ -573,7 +954,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         failed = true;
         continue;
       }
-      failed = !preprocess_unit(d, config, s, *text) || failed;
+      failed = !preprocess_unit(d, config, opts->warnings, s, *text) || failed;
     }
     count_regions();
     if (failed) d.exit_status = 1;
@@ -582,25 +963,87 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
 
   // The units, named by what they are (#139), and the whole request as one root.
   pipeline::BuildKey key;
+  key.check_policies = opts->check_policies;
+  key.optimization = opts->optimization;
   key.until = opts->stop == Options::Stop::syntax ? pipeline::Until::syntax
               : opts->stop == Options::Stop::object ? pipeline::Until::object
                                                     : pipeline::Until::link;
+  key.want_dependencies = opts->dependencies;
   for (const std::string& s : opts->sources)
-    key.units.push_back(session.unit({s, r.cwd, config, object_name(s).native_encoded_string()}));
+    key.units.push_back(session.unit({s, r.cwd, config, object_name(s).native()}));
   std::filesystem::path out = opts->output.value_or("a.out");
   // An unusable link input is reported after the units' diagnostics, and only when they compiled.
   std::optional<std::string> bad_input;
   if (key.until == pipeline::Until::link) {
     std::vector<obj::object> objects;
     std::vector<obj::archive::input> archives;
-    const bool linux_target = config.target == &ast::x86_64_linux;
+    const bool linux_target = config.target->object_format == ast::ObjectFormat::elf;
     // Snapshot disk inputs at ingress, outside the file table (§5.2).
     using Kind = pipeline::LinkOperand::Kind;
+    std::optional<pipeline::HostedLinuxInputs> hosted;
+    if (opts->hosted_linux) {
+      hosted.emplace();
+      // AArch64's runtime is found at run time, beside this binary and under the sysroot.
+      const std::string sysroot = opts->sysroot.empty() ? std::string() : in_cwd(r, opts->sysroot);
+      std::expected<pipeline::LinuxRuntime, std::string> found =
+          config.target == &ast::aarch64_linux
+              ? pipeline::aarch64_linux_runtime(pp::detail::executable_path().value_or(""), sysroot)
+              : std::expected<pipeline::LinuxRuntime, std::string>(pipeline::linux_runtime());
+      if (!found) bad_input = found.error();
+      const pipeline::LinuxRuntime runtime = found.value_or(pipeline::LinuxRuntime{});
+      hosted->options.interpreter = runtime.interpreter;
+      if (!opts->nostdlibxx) {
+        hosted->options.undefined = runtime.undefined;
+        hosted->options.export_dynamic = runtime.export_dynamic;
+      }
+      namespace hl = link::elf::hosted;
+      // A linker script (glibc's libc.so and libm.so) stands for the inputs it lists.
+      const auto add = [&](this const auto& self, const std::string& path, bool configured, bool as_needed,
+                           int depth) -> bool {
+        auto file = read_archive(path, in_cwd(r, path), configured);
+        if (!file) {
+          bad_input = std::format("cannot read '{}'", path);
+          return false;
+        }
+        if (const auto kind = hl::classify(file->bytes())) {
+          hosted->operands.push_back({false, hosted->files.size()});
+          hosted->files.push_back({*kind, std::move(*file), as_needed});
+          return true;
+        }
+        auto listed = hl::read_script(file->bytes());
+        if (!listed || depth > 4) {
+          bad_input = std::format("{}: {}", path, listed ? "linker scripts nest too deeply" : listed.error());
+          return false;
+        }
+        // A script under the sysroot names the sysroot's files by their paths on the target.
+        for (const auto& item : *listed) {
+          std::string listed_path = item.path;
+          if (!sysroot.empty() && path.starts_with(sysroot) && !listed_path.starts_with(sysroot))
+            listed_path = (std::filesystem::path(sysroot) / std::filesystem::path(listed_path).relative_path()).native();
+          if (!self(listed_path, configured, as_needed || item.as_needed, depth + 1)) return false;
+        }
+        return true;
+      };
+      bool ok = !bad_input;
+      for (const auto& path : runtime.startup) ok = ok && add(path, true, false, 0);
+      for (const auto [kind, index] : opts->operands) {
+        if (!ok) break;
+        if (kind == Kind::source) hosted->operands.push_back({true, index});
+        else ok = add(kind == Kind::object ? opts->objects[index] : opts->archives[index], false, false, 0);
+      }
+      for (const auto& path : opts->libraries) ok = ok && add(path, false, false, 0);
+      if (!opts->nostdlibxx)
+        for (const auto& path : runtime.cxx) ok = ok && add(path, true, false, 0);
+      for (const auto& path : runtime.system) ok = ok && add(path, true, false, 0);
+      for (const auto& path : runtime.finish) ok = ok && add(path, true, false, 0);
+    }
     for (const auto [kind, index] : opts->operands) {
+      if (hosted) break;
       if (kind == Kind::source) continue;
-      const auto& path = kind == Kind::archive ? opts->archives[index] : opts->objects[index];
-      if (kind == Kind::archive) {
-        const bool configured_runtime = index >= opts->explicit_archive_count;
+      const bool configured_runtime = kind == Kind::darwin_runtime_archive;
+      const bool archive_input = kind == Kind::archive || configured_runtime;
+      const auto& path = archive_input ? opts->archives[index] : opts->objects[index];
+      if (archive_input) {
         auto archive = read_archive(path, in_cwd(r, path), configured_runtime);
         if (!archive) {
           bad_input = configured_runtime
@@ -643,14 +1086,33 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         dynamic->libraries.push_back(std::move(*library));
       }
     }
+    std::vector<pipeline::DarwinDylibInput> darwin_dylibs;
+    if (!bad_input) {
+      for (const std::string& path : opts->dylibs) {
+        auto text = read_disk(in_cwd(r, path));
+        if (!text) {
+          bad_input = std::format("cannot read '{}'", path);
+          break;
+        }
+        const std::span bytes(reinterpret_cast<const std::uint8_t*>(text->data()), text->size());
+        auto library = link::read_dylib(bytes, path);
+        if (!library) {
+          bad_input = std::move(library.error());
+          break;
+        }
+        darwin_dylibs.push_back({path, std::move(*library), fingerprint128(bytes)});
+      }
+    }
     std::optional<pipeline::ArchiveLinkInputs> archive_link;
-    if (!archives.empty())
+    if (!archives.empty() && !hosted)
       archive_link.emplace(pipeline::ArchiveLinkInputs{
-          linux_target ? obj::target::x86_64_linux : obj::target::aarch64_macos, std::move(opts->operands),
+          pipeline::object_target(*config.target), std::move(opts->operands),
           std::move(archives), std::move(opts->undefined)});
     if (bad_input) key.until = pipeline::Until::object;
     else key.program = session.program(
-        {key.units, std::move(objects), out.filename().native_encoded_string(), std::move(dynamic), std::move(archive_link)});
+        {key.units, std::move(objects), out.filename().native(), std::move(dynamic),
+         std::move(archive_link), key.check_policies, std::move(opts->soname), key.optimization,
+         std::move(opts->install_name), std::move(darwin_dylibs), std::move(hosted)});
   }
   const pipeline::Until until = bad_input ? pipeline::Until::link : key.until;
   pipeline::RunStats rs;
@@ -672,9 +1134,10 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       failed = true;
       continue;
     }
-    Renderer render(d.err, path);
-    for (const pipeline::Message& m : u.messages) render.diagnostic(m);
-    if (u.front_failed) {
+    Renderer render(d.err, path, opts->warnings);
+    bool has_errors = u.front_failed;
+    for (const pipeline::Message& m : u.messages) has_errors |= render.diagnostic(m);
+    if (has_errors) {
       failed = true;
       continue;
     }
@@ -685,16 +1148,27 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       continue;
     }
     if (until == pipeline::Until::object) {
-      std::string o = opts->output ? *opts->output : object_name(path).native_encoded_string();
-      if (u.object->arch == obj::target::x86_64_linux) {
+      Output output;
+      output.path = opts->output ? *opts->output : object_name(path).native();
+      if (opts->dependencies) {
+        auto dep = make_dependencies(r, *opts, output.path, u.dependencies);
+        if (!dep) {
+          render.file_level(dep.error());
+          failed = true;
+          continue;
+        }
+        output.dependency_file = std::move(*dep);
+      }
+      if (obj::is_elf(u.object->arch)) {
         auto bytes = obj::elf::write_object(*u.object);
         if (!bytes) {
           render.file_level(bytes.error());
           failed = true;
           continue;
         }
-        d.outputs.push_back({std::move(o), std::move(*bytes), false});
-      } else d.outputs.push_back({std::move(o), obj::macho::write_object(*u.object), false});
+        output.bytes = std::move(*bytes);
+      } else output.bytes = obj::macho::write_object(*u.object);
+      d.outputs.push_back(std::move(output));
     }
   }
   if (failed || until != pipeline::Until::link) {
@@ -711,7 +1185,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     d.exit_status = 1;
     return d;
   }
-  d.outputs.push_back({out.native_encoded_string(), image.image, true});
+  d.outputs.push_back({out.native(), image.image, !opts->shared});
   return d;
 }
 
@@ -723,15 +1197,21 @@ std::optional<pipeline::FileOffset> definition(const Request& r, pp::Host& host,
   config.view = units.view;
   pp::configure(config, host);
   const std::string& s = opts->sources.front();
-  const pipeline::TuId tu = session.unit({s, r.cwd, config, object_name(s).native_encoded_string()});
+  const pipeline::TuId tu = session.unit({s, r.cwd, config, object_name(s).native()});
   auto found = session.run<pipeline::DefinitionAt>({tu, pp::path_id(file), offset});
   return found ? *found : std::nullopt;
 }
 
-int finish(Done& d) {
+void write_outputs(Done& d) {
   for (const Output& o : d.outputs) {
-    if (auto err = pipeline::write_file(o.path, o.bytes, o.executable)) fail(d, *err);
+    auto err = o.dependency_file ? write_object_and_dependencies(o, *o.dependency_file)
+                                 : pipeline::write_file(o.path, o.bytes, o.executable);
+    if (err) fail(d, *err);
   }
+}
+
+int finish(Done& d) {
+  write_outputs(d);
   std::cout << d.out << std::flush;
   std::cerr << d.err << std::flush;
   return d.exit_status;

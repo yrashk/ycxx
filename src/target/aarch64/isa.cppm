@@ -63,6 +63,9 @@ export enum class Field : std::uint8_t {
   rel14,    // [18:5], likewise
   tbit,     // the bit number of TBZ/TBNZ: b5 at [31], b40 at [23:19]
   imm7x8,   // [21:15], a signed byte offset divided by 8 (64-bit pairs)
+  ar,       // [23:22], an atomic memory operation's ordering: acquire (A, 2) and release (R, 1)
+  lo0,      // CAS's ordering: acquire (L at [22], 2) and release (o0 at [15], 1)
+  crm,      // [11:8], a barrier's option
 };
 
 // How the width (`sf`) or access size bits are chosen.
@@ -132,12 +135,15 @@ export enum class Form : std::uint16_t {
   TST1 [[=f(0x72000000 | 31, Size::fixed, {U(rn)})]],  // ANDS wzr, Wn, #1
   // Data processing, 3 source and 2 source.
   MADD [[=f(0x1B000000, Size::sf, {D(), U(rn), U(rm), U(ra)})]],
+  UMULH [[=f(0x9BC07C00, Size::fixed, {D(), U(rn), U(rm)})]],
   MSUB [[=f(0x1B008000, Size::sf, {D(), U(rn), U(rm), U(ra)})]],
   SDIV [[=f(0x1AC00C00, Size::sf, {D(), U(rn), U(rm)})]],
   UDIV [[=f(0x1AC00800, Size::sf, {D(), U(rn), U(rm)})]],
   LSLV [[=f(0x1AC02000, Size::sf, {D(), U(rn), U(rm)})]],
   LSRV [[=f(0x1AC02400, Size::sf, {D(), U(rn), U(rm)})]],
   ASRV [[=f(0x1AC02800, Size::sf, {D(), U(rn), U(rm)})]],
+  RBIT [[=f(0x5AC00000, Size::sf, {D(), U(rn)})]],
+  CLZ [[=f(0x5AC01000, Size::sf, {D(), U(rn)})]],
   // Conditional select.
   CSEL [[=f(0x1A800000, Size::sf, {D(), U(rn), U(rm), C(cc)})]],
   CSINC [[=f(0x1A800400, Size::sf, {D(), U(rn), U(rm), C(cc)})]],
@@ -163,6 +169,22 @@ export enum class Form : std::uint16_t {
   STRuiF [[=f(0x3D000000, Size::mem, {UV(rd), U(rn), I(uoff12)})]],
   LDRloF [[=f(0x3D400000, Size::mem, {DV(), U(rn), S()}, Reloc::pageoff12)]],
   STRloF [[=f(0x3D000000, Size::mem, {UV(rd), U(rn), S()}, Reloc::pageoff12)]],
+  // Load-acquire and store-release (C6.2: LDAR, STLR), by access size.
+  LDAR [[=f(0x08DFFC00, Size::mem, {D(), U(rn)})]],
+  STLR [[=f(0x089FFC00, Size::mem, {U(rd), U(rn)})]],
+  // Atomic memory operations (FEAT_LSE; C6.2: LDADD, LDCLR, LDEOR, LDSET, SWP): Rt receives the
+  // old value and Rs is the operand. LDCLR clears the bits set in Rs.
+  LDADD [[=f(0x38200000, Size::mem, {U(rm), D(), U(rn), I(ar)})]],
+  LDCLR [[=f(0x38201000, Size::mem, {U(rm), D(), U(rn), I(ar)})]],
+  LDEOR [[=f(0x38202000, Size::mem, {U(rm), D(), U(rn), I(ar)})]],
+  LDSET [[=f(0x38203000, Size::mem, {U(rm), D(), U(rn), I(ar)})]],
+  SWP [[=f(0x38208000, Size::mem, {U(rm), D(), U(rn), I(ar)})]],
+  // Compare and swap (FEAT_LSE; C6.2: CAS): Rs holds the expected value and receives the value
+  // observed in memory, which Rt replaces when they are equal. By access size.
+  CAS [[=f(0x08A07C00, Size::mem, {U(rm), U(rd), U(rn), I(lo0)})]],
+  // Data memory barrier, inner shareable (C6.2: DMB): option 11 orders all accesses (ISH), 9
+  // loads before later accesses (ISHLD).
+  DMB [[=f(0xD50330BF, Size::fixed, {I(crm)})]],
   STPpre [[=f(0xA9800000, Size::fixed, {U(rd), U(rt2), D(rn), I(imm7x8)})]],   // 64-bit, pre-index
   LDPpost [[=f(0xA8C00000, Size::fixed, {D(rd), D(rt2), D(rn), I(imm7x8)})]],  // 64-bit, post-index
   // Floating point, scalar (C7.2), single or double precision by `wide`.
@@ -173,6 +195,11 @@ export enum class Form : std::uint16_t {
   FNEG [[=f(0x1E214000, Size::ftype, {DV(), UV(rn)})]],
   FABS [[=f(0x1E20C000, Size::ftype, {DV(), UV(rn)})]],
   FMOVrr [[=f(0x1E204000, Size::ftype, {DV(), UV(rn)})]],     // FMOV (register)
+  // A whole 128-bit SIMD&FP register (a binary128 value), and its upper doubleword (C7.2: ORR
+  // (vector, register) as MOV Vd.16B, INS (general), UMOV).
+  MOVq [[=f(0x4EA01C00, Size::fixed, {DV(), UV(rn), UV(rm)})]],  // ORR Vd.16B, Vn.16B, Vm.16B
+  INSd1 [[=f(0x4E181C00, Size::fixed, {UV(rd), U(rn)})]],        // INS Vd.D[1], Xn
+  UMOVd1 [[=f(0x4E183C00, Size::fixed, {D(), UV(rn)})]],         // UMOV Xd, Vn.D[1]
   FCMP [[=f(0x1E202000, Size::ftype, {UV(rn), UV(rm)})]],
   FCSEL [[=f(0x1E200C00, Size::ftype, {DV(), UV(rn), UV(rm), C(cc)})]],
   FCVTsd [[=f(0x1E22C000, Size::fixed, {DV(), UV(rn)})]],     // FCVT Dd, Sn
@@ -268,6 +295,9 @@ constexpr std::pair<std::uint32_t, std::uint32_t> place(Field f) {  // (lsb, wid
     case Field::rel26: return {0, 26};
     case Field::rel14: return {5, 14};
     case Field::imm7x8: return {15, 7};
+    case Field::ar: return {22, 2};
+    case Field::crm: return {8, 4};
+    case Field::lo0:
     case Field::tbit:
     case Field::none: return {0, 0};
   }
@@ -283,7 +313,12 @@ export std::expected<std::uint32_t, std::string> encode(const Encodable& in) {
     case Size::fixed: break;
     case Size::sf: if (in.wide) w |= 1u << 31; break;
     case Size::sfn: if (in.wide) w |= 1u << 31 | 1u << 22; break;
-    case Size::mem: w |= std::uint32_t(in.access) << 30; break;
+    // A 16-byte access is a SIMD&FP form's Q register: size 00 with opc's high bit (C7.2).
+    case Size::mem:
+      if (in.access == 4 && (s.bits & 1u << 26)) w |= 1u << 23;
+      else if (in.access > 3) return std::unexpected(std::format("{}: no {}-byte access", info(in.form).name, 1 << in.access));
+      else w |= std::uint32_t(in.access) << 30;
+      break;
     case Size::ftype: if (in.wide) w |= 1u << 22; break;
     case Size::sfft: if (in.wide) w |= 1u << 31 | 1u << 22; break;
   }
@@ -319,6 +354,10 @@ export std::expected<std::uint32_t, std::string> encode(const Encodable& in) {
       case Field::tbit:
         if (v < 0 || v > 63) return fail("bit number out of range");
         w |= std::uint32_t(v >> 5) << 31 | std::uint32_t(v & 31) << 19;
+        continue;
+      case Field::lo0:
+        if (v < 0 || v > 3) return fail("value out of range");
+        w |= std::uint32_t(v >> 1) << 22 | std::uint32_t(v & 1) << 15;
         continue;
       default: break;
     }

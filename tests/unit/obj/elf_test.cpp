@@ -715,7 +715,7 @@ void reject_bad_files(std::span<const std::uint8_t> file) {
   reject(file.first(file.size() - 1), "truncated ELF section header table");
   change(5, 1, 2, "little-endian ELF64");
   change(16, 2, 2, "relocatable ELF object");
-  change(18, 2, 183, "x86-64 relocatable ELF object");
+  change(18, 2, 243, "x86-64 or AArch64 relocatable ELF object");  // EM_RISCV
   change(40, 8, std::numeric_limits<std::uint64_t>::max() - 7, "invalid or truncated ELF section header table");
   change(60, 2, 0, "extended ELF section numbering");
   change(62, 2, 11, "invalid section name table index");
@@ -741,7 +741,7 @@ void reject_bad_files(std::span<const std::uint8_t> file) {
   change(symtab + 24 + 8, 8, 9, "out-of-section value");
   change(rela, 8, std::uint64_t{1} << 32, "relocation offset exceeds 32 bits");
   change(rela, 8, 17, "relocation lies outside its section");
-  change(rela + 8, 4, 9, "unsupported x86-64 relocation type");
+  change(rela + 8, 4, 10, "unsupported x86-64 relocation type");
   change(rela + 12, 4, 0, "invalid ELF relocation symbol");
   change(rela + 12, 4, 8, "invalid ELF relocation symbol");
   change(rela + 24, 8, 5, "composed ELF relocations");
@@ -776,7 +776,7 @@ int main(int argc, char** argv) {
 
   auto bad = o;
   bad.arch = obj::target::aarch64_macos;
-  rejects("expected an x86-64 Linux object", bad);
+  rejects("expected an x86-64 or AArch64 Linux object", bad);
   bad = o;
   bad.sections[0].relocs[0].kind = obj::reloc_kind::branch26;
   rejects("unsupported x86-64 relocation", bad);

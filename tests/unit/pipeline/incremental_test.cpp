@@ -5,12 +5,16 @@
 import std;
 import ycxx.ast;
 import ycxx.engine;
+import ycxx.obj;
+import ycxx.obj.archive;
+import ycxx.obj.macho;
 import ycxx.pipeline;
 import ycxx.pp;
 import ycxx.unit;
 
 namespace ast = ycxx::ast;
 namespace engine = ycxx::engine;
+namespace obj = ycxx::obj;
 namespace pl = ycxx::pipeline;
 namespace pp = ycxx::pp;
 using ycxx::unit::check;
@@ -79,7 +83,7 @@ Runs runs(pl::Session& s, ast::EntityId f) {
   const auto& unit = s.get<pl::UnitQ>(k);
   std::uint32_t optimized = unit.unit ? db.runs<pl::Optimized>({*unit.unit, ycxx::obj::target::aarch64_macos, 0}) : 0;
   return {db.runs<pl::FunctionGen>(k), db.runs<pl::FunctionIr>(k), db.runs<pl::Lower>(k), db.runs<pl::UnitQ>(k),
-          db.runs<pl::Codegen>(k), optimized};
+          db.runs<pl::Codegen>({k}), optimized};
 }
 
 void incremental() {
@@ -115,7 +119,7 @@ void incremental() {
         "a whitespace edit executes nothing past the front end");
 
   // One body: only its function's cells, `tu` and the link run.
-  const std::uint32_t tu0 = s.db().runs<pl::Tu>(tu), link0 = s.db().runs<pl::Link>(program);
+  const std::uint32_t tu0 = s.db().runs<pl::Tu>(pl::Tu::Key{tu}), link0 = s.db().runs<pl::Link>(program);
   build(s, v2);
   const std::vector<std::uint8_t> edited = s.get<pl::Link>(program).image;
   check(!edited.empty() && edited != image, "the edit changes the image");
@@ -125,7 +129,7 @@ void incremental() {
   check(square1.gen == square0.gen + 1 && square1.ir == square0.ir + 1 && square1.lower == square0.lower + 1 &&
             square1.unit == square0.unit + 1 && square1.codegen == square0.codegen + 1 && square1.optimized == 1,
         "the edited function's cells run once each, and its new unit is optimized once");
-  check(s.db().runs<pl::Tu>(tu) == tu0 + 1 && s.db().runs<pl::Link>(program) == link0 + 1, "tu and the link run again");
+  check(s.db().runs<pl::Tu>(pl::Tu::Key{tu}) == tu0 + 1 && s.db().runs<pl::Link>(program) == link0 + 1, "tu and the link run again");
 
   // A function inserted first, which this session numbers after every other entity.
   build(s, v3);
@@ -164,7 +168,8 @@ const char* name() {{ return "m{0}"; }}
 }
 
 void one_module_edit() {
-  pl::Session s;
+  engine::Pool pool(4);
+  pl::Session s(pool);
   build(s, modules(5, false));
   check(s.get<pl::Link>(program).errors.empty(), "the modules link");
   auto executed = [&](const std::string& text) {
@@ -234,6 +239,29 @@ void one_module_edit() {
         std::format("a changed signature analyses its callers' groups ({} analysed)", after_signature.first - before_signature.first));
 }
 
+void one_virtual_module_edit() {
+  auto source = [](int value) {
+    auto text = modules(value, false);
+    const std::string_view member = "  int get()";
+    for (std::size_t at = 0; (at = text.find(member, at)) != std::string::npos; at += member.size() + 8)
+      text.insert(at + 2, "virtual ");
+    return text;
+  };
+  engine::Pool pool(4, 7);
+  pl::Session session(pool);
+  build(session, source(5));
+  const auto& initial = session.get<pl::Link>(program);
+  check(initial.errors.empty() && !initial.image.empty(), "ordinary virtual groups link");
+  const auto before = session.group_counts();
+  const auto edited = source(6);
+  build(session, edited);
+  const auto& rebuilt = session.get<pl::Link>(program);
+  check(rebuilt.errors.empty() && rebuilt.image == cold(edited), "virtual edit matches an inline cold build");
+  const auto after = session.group_counts();
+  check(after.first - before.first == 1 && after.second - before.second == 12,
+        "one virtual namespace edit reuses all other groups");
+}
+
 // A warning the preprocessor reports holds its byte offset: a comment before it moves it, and
 // only whether there is an error reaches the analysis (#947).
 void moved_warning() {
@@ -263,7 +291,7 @@ void two_units() {
 
   s.set_source(a, "a.cpp", "int f() { return 1 }\n", "a.o");
   check(s.get<pl::TuFront>(a).has_errors(), "the front end reports the error");
-  check(!s.get<pl::Tu>(a).object, "a unit with front-end errors has no object");
+  check(!s.get<pl::Tu>(pl::Tu::Key{a}).object, "a unit with front-end errors has no object");
   const pl::Linked& broken = s.get<pl::Link>(program);
   check(broken.image.empty() && !broken.errors.empty(), "a unit with front-end errors keeps the program from linking");
 
@@ -284,7 +312,7 @@ void headers() {
   write(dir / "a" / "v.h", "#define V 1\n");
   write(dir / "b" / "v.h", "#define V 2\n");
   auto build_in = [&](pl::Session& s, const fs::path& cwd) {
-    s.set_source(tu, "m.cpp", main_text, "m.o", cwd.native_encoded_string());
+    s.set_source(tu, "m.cpp", main_text, "m.o", cwd.native());
     s.set_program(program, {{tu}, {}, "m"});
     return s.get<pl::Link>(program).image;
   };
@@ -300,7 +328,7 @@ void headers() {
   build_in(s, dir / "a");
   check(s.db().stats().executed == 0, "rebuilt with no edit: nothing executes");
 
-  const pp::PathId h = pp::path_id((dir / "a" / "v.h").lexically_normal().generic_native_encoded_string());
+  const pp::PathId h = pp::path_id((dir / "a" / "v.h").lexically_normal().generic_string<char>());
   write(dir / "a" / "v.h", "#define V 3\n");
   check(s.db().set<pp::FileContent>(h, std::string("#define V 3\n")), "the header's input changes");
   s.db().reset_stats();
@@ -310,6 +338,43 @@ void headers() {
   // The same argument vector and text in another directory: its own header.
   std::vector<std::uint8_t> b = build_in(s, dir / "b");
   check(b == cold_in(dir / "b") && b != a3, "the same text in another directory reads its own header");
+  fs::remove_all(dir);
+}
+
+void template_heavy_header_groups() {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / std::format("ycxx-template-headers-{}", std::random_device{}());
+  fs::create_directories(dir);
+  std::string templates = "template<int> struct Tag;\n";
+  for (int i = 0; i < 32; ++i)
+    templates += std::format("template<> struct Tag<{}> {{ static constexpr int value = {}; }};\n", i, i + 1);
+  std::ofstream(dir / "templates.h") << templates;
+  std::ofstream(dir / "tail.h") << "inline int extra() { return 6; }\n";
+  auto link = [&](pl::Session& s, int value) {
+    const auto text = std::format(
+        "#include \"templates.h\"\n"
+        "int first() {{ return Tag<0>::value; }}\n"
+        "int second() {{ return 2; }}\n"
+        "#include \"tail.h\"\n"
+        "int tail() {{ return first() + extra(); }}\n"
+        "int main() {{ return tail() + second() - {}; }}\n", value);
+    s.set_source(tu, "m.cpp", text, "m.o", dir.native());
+    s.set_program(program, {{tu}, {}, "m"});
+    const auto& linked = s.get<pl::Link>(program);
+    check(linked.errors.empty() && !linked.image.empty(), "a unit with template-heavy headers links");
+    return linked.image;
+  };
+  engine::Pool pool(4, 7);
+  pl::Session warm(pool);
+  const auto first = link(warm, 9);
+  const auto before = warm.group_counts();
+  check(before.first == 4, "two headers and two small source runs have four groups");
+  const auto edited = link(warm, 10);
+  const auto after = warm.group_counts();
+  check(after.first - before.first == 1 && after.second - before.second == 3,
+        "editing a small source run reuses the headers and the other source run");
+  pl::Session cold;
+  check(edited != first && edited == link(cold, 10), "a pooled edit matches the inline cold build");
   fs::remove_all(dir);
 }
 
@@ -324,9 +389,9 @@ void editor_view() {
   const std::string main_text = "#include \"v.h\"\nint main() { return V - 1; }\n";
   write(dir / "m.cpp", main_text);
   write(dir / "v.h", "#define V 1\n");
-  auto id = [&](std::string_view name) { return pp::path_id((dir / name).lexically_normal().generic_native_encoded_string()); };
+  auto id = [&](std::string_view name) { return pp::path_id((dir / name).lexically_normal().generic_string<char>()); };
   auto build_in = [&](pl::Session& s) {
-    s.set_source(tu, "m.cpp", main_text, "m.o", dir.native_encoded_string());
+    s.set_source(tu, "m.cpp", main_text, "m.o", dir.native());
     s.set_program(program, {{tu}, {}, "m"});
     return s.get<pl::Link>(program).image;
   };
@@ -334,7 +399,7 @@ void editor_view() {
   pp::Config editor_config;
   editor_config.view = pp::View::editor;
   auto check_editor = [&](pl::Session& s) {
-    s.set_source(editor, "m.cpp", "", "m.o", dir.native_encoded_string(), editor_config);
+    s.set_source(editor, "m.cpp", "", "m.o", dir.native(), editor_config);
     return !s.get<pl::TuFront>(editor).has_errors();
   };
 
@@ -363,6 +428,76 @@ void editor_view() {
   s.db().reset_stats();
   check(build_in(s) == disk && s.db().stats().executed == 0 && s.db().stats().validated == 0, "the build is still the disk's");
   fs::remove_all(dir);
+}
+
+// Virtual sources and headers are distinct path inputs. Earlier disk candidates still matter,
+// and a file under the virtual directory has no fallback to a stale file on disk.
+void generated_view() {
+  const std::string root = "/ycxx-generated-view-test";
+  const std::string generated = root + "/.ycxx/virtual/wire";
+  const std::string source_path = generated + "/wire.cpp";
+  const std::string header_path = generated + "/wire.h";
+  const std::string disk_header = root + "/include/wire.h";
+  const std::string disk_source = "int wire() { return 99; }\n";
+  const std::string main_text = "#include <wire.h>\nint main() { return VALUE; }\n";
+  const auto put_disk = [](engine::Db& db, const std::string& path, std::optional<std::string> text) {
+    db.set<pp::FileContent>(pp::path_id(path), std::move(text));
+  };
+
+  pl::Session s;
+  pp::Config cfg;
+  cfg.view = pp::View::build;
+  cfg.angle_dirs = {root + "/include", generated};
+  cfg.system_from = cfg.angle_dirs.size();
+  const auto main = s.unit({"main.cpp", root, cfg, "main.o"});
+  const auto wire = s.unit({source_path, root, cfg, "wire.o"});
+  const auto request = s.request({.units = {main, wire}, .until = pl::Until::object});
+  const pp::FileId main_file{main.n};
+  s.apply([&](engine::Db& db) {
+    put_disk(db, root + "/main.cpp", main_text);
+    put_disk(db, source_path, disk_source);
+    s.set_generated(source_path, "#include \"wire.h\"\nint wire() { return VALUE; }\n");
+    s.set_generated(header_path, "#define VALUE 3\n");
+  });
+  const pl::Built first = s.get<pl::Build>(request);
+  check(first.units[0].object && first.units[1].object,
+        "native build can read a generated source and header: " + pl::Build::errors(first));
+  if (!first.units[0].object || !first.units[1].object) return;
+  const auto object_bytes = [](const pl::UnitBuilt& unit) {
+    return unit.object ? obj::macho::write_object(*unit.object) : std::vector<std::uint8_t>{};
+  };
+  const auto main_first = object_bytes(first.units[0]);
+  const auto wire_first = object_bytes(first.units[1]);
+  const auto main_pp = s.db().runs<pp::Pp>(main_file);
+
+  s.apply([&](engine::Db&) {
+    s.set_generated(source_path, "#include \"wire.h\"\nint wire() { return VALUE + 2; }\n");
+    check(!s.set_generated(header_path, "#define VALUE 3\n"), "an equal generated header input stays equal");
+  });
+  const pl::Built second = s.get<pl::Build>(request);
+  check(object_bytes(second.units[0]) == main_first && s.db().runs<pp::Pp>(main_file) == main_pp,
+        "editing a generated sibling leaves a consumer of the header green");
+  check(second.units[1].object && object_bytes(second.units[1]) != wire_first,
+        "the generated source itself recompiles");
+
+  s.apply([&](engine::Db& db) { put_disk(db, disk_header, "#define VALUE 4\n"); });
+  const pl::Built shadowed = s.get<pl::Build>(request);
+  check(shadowed.units[0].object && object_bytes(shadowed.units[0]) != main_first &&
+        s.db().runs<pp::Pp>(main_file) > main_pp, "a newly appearing earlier include candidate shadows the generated one");
+  check(object_bytes(shadowed.units[1]) == object_bytes(second.units[1]),
+        "the generated source finds its sibling through quoted include lookup");
+
+  s.apply([&](engine::Db&) { s.set_generated(header_path, "\n#error changed generated header\n"); });
+  const auto diagnostic = s.get<pl::Build>(request);
+  check(std::ranges::any_of(diagnostic.units[1].messages, [&](const pl::Message& message) {
+          return message.where.starts_with(header_path + ":2:") && message.text.contains("changed generated header");
+        }), "generated diagnostics report the location in the virtual file");
+
+  s.apply([&](engine::Db&) { s.set_generated(source_path, std::nullopt); });
+  check(!s.get<pl::Build>(request).units[1].readable, "the build view cannot consume a removed virtual source from disk");
+  s.set_source(tu, source_path, disk_source, "ordinary.o", root);
+  const auto ordinary = s.request({.units = {tu}, .until = pl::Until::object});
+  check(s.get<pl::Build>(ordinary).units[0].object.has_value(), "the normal compiler view still reads disk at the same path");
 }
 
 // A session on a pool (#137): every worker is bound to the session's universe, and the program's
@@ -436,7 +571,7 @@ int S::get() const { return x + p.id + q.id + (k == Kind::b ? 2 : 0) + on; }
       } else {
         text += std::format("int f{0}() {{ S s({0}); Part t; return s.get() + t.id + {1}; }}\n", i, i == 3 ? edit : 0);
       }
-      s.set_source({i}, std::format("u{}.cpp", i), text, std::format("u{}.o", i), dir.native_encoded_string());
+      s.set_source({i}, std::format("u{}.cpp", i), text, std::format("u{}.o", i), dir.native());
       tus.push_back({i});
     }
     s.set_program(program, {tus, {}, "pooled"});
@@ -467,7 +602,7 @@ int S::get() const { return x + p.id + q.id + (k == Kind::b ? 2 : 0) + on; }
     engine::Pool pool(threads);
     pl::Session s(pool);
     for (std::uint32_t i = 0; i < 2; ++i)
-      s.set_source({i}, std::format("l{}.cpp", i), "#include \"late.h\"\n", std::format("l{}.o", i), dir.native_encoded_string());
+      s.set_source({i}, std::format("l{}.cpp", i), "#include \"late.h\"\n", std::format("l{}.o", i), dir.native());
     s.set_program(program, {{{0}, {1}}, {}, "late"});
     s.get<pl::Link>(program);
     check(s.get<pl::TuFront>({0}).has_errors() && s.get<pl::TuFront>({1}).has_errors(),
@@ -484,7 +619,7 @@ int S::get() const { return x + p.id + q.id + (k == Kind::b ? 2 : 0) + on; }
       engine::Pool pool(threads, 7);
       pl::Session s(pool);
       for (std::uint32_t i = 0; i < 2; ++i)
-        s.set_source({i}, std::format("n{}.cpp", i), texts[i ^ swapped], std::format("n{}.o", i), dir.native_encoded_string());
+        s.set_source({i}, std::format("n{}.cpp", i), texts[i ^ swapped], std::format("n{}.o", i), dir.native());
       s.set_program(program, {{{0}, {1}}, {}, "named"});
       const pl::Linked& l = s.get<pl::Link>(program);
       check(!s.get<pl::TuFront>({0}).has_errors() && !s.get<pl::TuFront>({1}).has_errors() && l.errors.empty(),
@@ -523,7 +658,11 @@ void records() {
 
 void virtual_declarations() {
   const std::string plain = "struct Root { int field; int value() const { return field; } };\n";
-  const std::string polymorphic = "struct Root { int field; virtual int value() const { return field; } };\n";
+  // A polymorphic class in an unnamed namespace is not a dynamic class yet (#1155): it keeps the
+  // virtual layout guard. A dynamic root lays out and emits code (#309).
+  const std::string polymorphic =
+      "namespace { struct Root { int field; virtual int value() const { return field; } }; }\n";
+  const std::string dynamic = "struct Root { int field; virtual int value() const { return field; } };\n";
   const std::string interfaces = R"cpp(
 struct Outer { Root elements[2]; };
 const Root& pass(const Root* pointer) { return *pointer; }
@@ -538,7 +677,13 @@ int main() { return 0; }
 
   pl::Session warm;
   build(warm, plain + interfaces + layout);
-  check(warm.get<pl::Tu>(tu).object.has_value(), "ordinary member and array layouts produce an object");
+  check(warm.get<pl::Tu>(pl::Tu::Key{tu}).object.has_value(), "ordinary member and array layouts produce an object");
+
+  build(warm, dynamic + interfaces + layout);
+  const auto& dynamic_front = warm.get<pl::TuFront>(tu);
+  check(!dynamic_front.has_errors() && blocked_shapes(dynamic_front) == 0, pl::TuFront::errors(dynamic_front));
+  check(warm.get<pl::Link>(program).image == cold(dynamic + interfaces + layout),
+        "a dynamic root and its containing class: equal to a cold build");
 
   build(warm, polymorphic + interfaces + layout);
   const auto& laid_out = warm.get<pl::TuFront>(tu);
@@ -554,7 +699,7 @@ int main() { return 0; }
   const auto& declarations = warm.get<pl::TuFront>(tu);
   check(!declarations.has_errors(), pl::TuFront::errors(declarations));
   check(blocked_shapes(declarations) == 2, "safe interfaces retain the cached layout requirement");
-  const auto& native = warm.get<pl::Tu>(tu);
+  const auto& native = warm.get<pl::Tu>(pl::Tu::Key{tu});
   check(!native.object && pl::Tu::errors(native).find("native output for a translation unit with virtual member functions") !=
                               std::string::npos,
         "a semantically checked unused virtual body cannot produce native output");
@@ -564,7 +709,7 @@ int main() { return 0; }
   check(!restored.has_errors() && blocked_shapes(restored) == 0, "removing virtual restores class layout");
   check(warm.get<pl::Link>(program).image == cold(plain + interfaces + layout), "restored native output matches a cold build");
 
-  build(warm, "struct Root { virtual int value() const; };\nint Root::value() const { return 1; }\n");
+  build(warm, "namespace { struct Root { virtual int value() const; }; }\nint Root::value() const { return 1; }\n");
   const auto key_error = pl::TuFront::errors(warm.get<pl::TuFront>(tu));
   check(key_error.find("an out-of-class definition of a virtual member function") != std::string::npos,
         "an external key definition receives its own semantic diagnostic");
@@ -612,7 +757,7 @@ int main() {
   build(s, text);
   const auto& front = s.get<pl::TuFront>(tu);
   check(!front.has_errors(), pl::TuFront::errors(front));
-  const auto& result = s.get<pl::Tu>(tu);
+  const auto& result = s.get<pl::Tu>(pl::Tu::Key{tu});
   check(result.object.has_value(), pl::Tu::errors(result));
   if (!result.object) return;
   auto bytes_of = [](const auto& obj, std::string_view name) -> std::span<const std::uint8_t> {
@@ -628,7 +773,7 @@ int main() {
 
   text.replace(text.find("1 + 2"), 5, "1 + 3");
   build(s, text);
-  const auto& edited = s.get<pl::Tu>(tu);
+  const auto& edited = s.get<pl::Tu>(pl::Tu::Key{tu});
   check(edited.object.has_value(), pl::Tu::errors(edited));
   if (!edited.object) return;
   auto repacked = bytes_of(*edited.object, "_packed");
@@ -673,7 +818,7 @@ int main() {
     check(!peer_front.has_errors() && front.shapes.classes.size() == 5 &&
               std::ranges::equal(front.shapes.classes, peer_front.shapes.classes, {}, &pl::ClassShape::entity, &pl::ClassShape::entity),
           "unnamed nested union identities correspond across translation units");
-    const auto& result = s.get<pl::Tu>(tu);
+    const auto& result = s.get<pl::Tu>(pl::Tu::Key{tu});
     check(result.object.has_value(), pl::Tu::errors(result));
     if (!result.object) continue;
     const char* first = swapped ? "__Z10spare_typePN5StateUt_E" : "__Z10value_typePN5StateUt_E";
@@ -687,10 +832,76 @@ int main() {
 
   for (const std::string source : {
            "struct S { union { int variant; } member; }; int get(S* s) { return s->variant; }",
-           "struct S { union { int variant; }; };",
+           "struct S { union { int f(); int variant; }; };",  // [class.union.anon]/1: no functions
            "class S { union { int variant; } member; }; int get(S* s) { return s->member.variant; }",
            "struct S { union { int& variant; } member; };",
            "struct S { union { int f() { return 0; } int variant; } member; };"}) {
+    build(s, source);
+    check(s.get<pl::TuFront>(tu).has_errors(), source);
+  }
+}
+
+void unnamed_struct_members() {
+  const std::string pair = "  struct { short lo, hi; } pair, mirror;\n";
+  const std::string spare = "  struct { short lo, hi; } spare;\n";
+  const std::string rest = R"cpp(};
+union Storage {
+  struct { short lo, hi; } pair;
+  int word;
+};
+static_assert(__is_same(decltype(Outer::pair), decltype(Outer::mirror)));
+static_assert(!__is_same(decltype(Outer::pair), decltype(Outer::spare)));
+static_assert(!__is_same(decltype(Outer::pair), decltype(Storage::pair)));
+void pair_type(decltype(Outer::pair)*) {}
+void spare_type(decltype(Outer::spare)*) {}
+int main() {
+  Outer x{{19, 23}, {1, 2}, {3, 4}};
+  Storage y{{23, 19}};
+  return x.pair.lo + y.pair.lo == 42 ? 0 : 1;
+}
+)cpp";
+  pl::Session s;
+  for (bool swapped : {false, true}) {
+    std::string text = "struct Outer {\n" + (swapped ? spare + pair : pair + spare) + rest;
+    if (swapped) {
+      // Adjust initializer order when `spare` comes first: Outer has spare, pair, mirror.
+      const auto pos = text.find("Outer x{{19, 23}, {1, 2}, {3, 4}};");
+      text.replace(pos, 34, "Outer x{{3, 4}, {19, 23}, {1, 2}};");
+    }
+    build(s, text);
+    constexpr pl::TuId peer{1};
+    s.set_source(peer, "struct-peer.cpp", text, "struct-peer.o");
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(!front.has_errors(), pl::TuFront::errors(front));
+    const auto& peer_front = s.get<pl::TuFront>(peer);
+    check(!peer_front.has_errors() && front.shapes.classes.size() == 5 &&
+              std::ranges::equal(front.shapes.classes, peer_front.shapes.classes, {}, &pl::ClassShape::entity, &pl::ClassShape::entity),
+          "unnamed nested struct identities correspond across translation units");
+    const auto& result = s.get<pl::Tu>(pl::Tu::Key{tu});
+    check(result.object.has_value(), pl::Tu::errors(result));
+    if (!result.object) continue;
+    const char* first = swapped ? "__Z10spare_typePN5OuterUt_E" : "__Z9pair_typePN5OuterUt_E";
+    const char* second = swapped ? "__Z9pair_typePN5OuterUt0_E" : "__Z10spare_typePN5OuterUt0_E";
+    check(std::ranges::contains(result.object->symbols, std::string_view(first), &ycxx::obj::symbol::name_view) &&
+              std::ranges::contains(result.object->symbols, std::string_view(second), &ycxx::obj::symbol::name_view),
+          "unnamed sibling struct types mangle in lexical order");
+    const pl::Linked& l = s.get<pl::Link>(program);
+    check(l.errors.empty() && l.image == cold(text), "after changing struct order, incremental equals cold");
+  }
+
+  for (const std::string source : {
+           "struct S { struct { int x; } member; }; int get(S* s) { return s->x; }",
+           "struct S { struct { int x; }; };",
+           "struct S { class { int priv = 1; } c; int get() { return c.priv; } };",
+           "struct S { struct { static int v; } member; };",
+           "struct S { struct { int x; } f(); };",
+           "struct S { struct { int x; } (*fp)(); };",
+           "struct S { const const struct { int x; } m{}; };",
+           "struct S { constinit struct { int x; } m{1}; };",
+           "struct S { alignas(16) typedef struct { int x; } *P; };",
+           "struct S { struct { int x; } alignas(16) m; };",
+           "struct S { struct { int x; } typedef T; };",
+           "struct S { typedef struct { int x; } *P, T; };"}) {
     build(s, source);
     check(s.get<pl::TuFront>(tu).has_errors(), source);
   }
@@ -721,21 +932,184 @@ void too_deep() {
   check(s.get<pl::Link>(program).image == cold(v0), "the session goes on after a too-deep unit");
 }
 
+// [temp.inst]/16's limit is reported once per unit at the first source-ordered demand,
+// cold or after edits, including a unit with an unsupported virtual layout (#993).
+void depth_limit_once() {
+  pp::Config config;
+  config.template_depth = 7;
+  const std::string first = "template<int N> struct First { static constexpr int value = First<N+1>::value; };\n"
+                            "int first = First<1>::value;\n";
+  const std::string fixed = "template<int N> struct First { static constexpr int value = N; };\n"
+                            "int first = First<1>::value;\n";
+  const std::string second = "template<int N> struct Second { static constexpr int value = Second<N+1>::value; };\n"
+                             "int second = Second<1>::value;\n";
+  const std::string unsupported = "namespace { struct Virtual { virtual void f() {} }; }\n";
+  auto messages = [&](pl::Session& s, const std::string& text) {
+    s.set_source(tu, "depth.cpp", text, "depth.o", {}, config);
+    std::vector<std::string> texts;
+    for (const pl::Message& m : s.get<pl::TuFront>(tu).messages) texts.push_back(m.text);
+    return texts;
+  };
+  auto cold_messages = [&](const std::string& text) {
+    pl::Session s;
+    return messages(s, text);
+  };
+  auto depth = [](const std::vector<std::string>& texts) {
+    return std::ranges::count_if(texts, [](const std::string& t) { return t.contains("nest more than 7 deep"); });
+  };
+  const auto grouped = cold_messages(first + second), with_virtual = cold_messages(first + second + unsupported);
+  check(depth(grouped) == 1, "grouped: the depth limit is reported once");
+  check(depth(with_virtual) == 1, "with virtual: the depth limit is reported once");
+  check(grouped == with_virtual, "an unrelated virtual layout leaves the messages unchanged");
+  engine::Pool pool(4, 7);
+  pl::Session s(pool);
+  check(messages(s, first + second) == grouped, "a pooled session's first build equals cold");
+  // Both families' groups reused: the first reports it, as cold.
+  auto before = s.group_counts();
+  const auto third = messages(s, first + second + "int third = 3;\n");
+  auto after = s.group_counts();
+  check(after.first - before.first == 1 && after.second - before.second == 4,
+        std::format("an unrelated edit analyses its group alone ({} analysed, {} reused)", after.first - before.first,
+                    after.second - before.second));
+  check(depth(third) == 1 && third == cold_messages(first + second + "int third = 3;\n"),
+        "an unrelated edit: still once, as cold");
+  const auto only_second = messages(s, fixed + second);
+  check(depth(only_second) == 1 && only_second == cold_messages(fixed + second), "the first family fixed: the second's, as cold");
+  check(depth(messages(s, first + second)) == 1, "the first family back: once again");
+  // A function template's body reaches the limit only in the END worklist, which the whole unit
+  // runs after every item: a later class template's, reached while its item is analysed, is the
+  // one reported.
+  const std::string late = "template<int N> int f() { return f<N+1>(); }\nint g() { return f<1>(); }\n";
+  auto at = [](pl::Session& s) {
+    for (const pl::Message& m : s.get<pl::TuFront>(tu).messages)
+      if (m.text.contains("nest more than")) return m.where.substr(m.where.find(':'));
+    return std::string{};
+  };
+  pl::Session grouped_late, virtual_late;
+  const auto g = messages(grouped_late, late + second), w = messages(virtual_late, unsupported + late + second);
+  check(depth(g) == 1 && depth(w) == 1, "a limit reached at the end and one in an item: once");
+  check(at(grouped_late) == ":3:33" && at(virtual_late) == ":4:33", "the item's is reported, both ways");
+}
+
+// A BSD archive with a ranlib index for a single Mach-O object. The test runs on either host.
+obj::archive::input runtime_archive(const obj::object& object) {
+  namespace mo = obj::macho;
+  constexpr std::string_view name = "_runtime_helper";
+  mo::byte_writer archive, index;
+  archive.raw("!<arch>\n");
+  index.u32(8);  // one ranlib entry
+  index.u32(0);  // name offset
+  index.u32(0);  // member header offset, filled below
+  index.u32(static_cast<std::uint32_t>(name.size() + 1));
+  index.raw(name);
+  index.u8(0);
+  constexpr std::size_t header_size = 60;
+  const auto member_offset = archive.size() + header_size + index.size() + index.size() % 2;
+  mo::store32(index.bytes, 8, static_cast<std::uint32_t>(member_offset));
+  const auto append = [&](std::string_view member, std::span<const std::uint8_t> bytes) {
+    archive.raw(std::format("{:16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", member, 0, 0, 0, 644, bytes.size()));
+    archive.raw(bytes);
+    if (bytes.size() % 2) archive.u8('\n');
+  };
+  append("__.SYMDEF", index.bytes);
+  append("runtime.o", mo::write_object(object));
+  return {"runtime.a", std::string(reinterpret_cast<const char*>(archive.bytes.data()), archive.size())};
+}
+
+void implicit_runtime_policies() {
+  pl::Session s;
+  const pl::TuId entry{0}, second{1}, peer{2}, runtime{3};
+  const std::string peer_source = "extern \"C\" int peer() { return 2; }";
+  s.set_source(entry, "main.cpp", "int second(); int main() { return second() != 42; }", "main.o");
+  s.set_source(second, "second.cpp", "extern \"C\" int runtime_helper(); extern \"C\" int peer(); int second() { "
+               "return runtime_helper() + peer(); }", "second.o");
+  s.set_source(peer, "peer.cpp", peer_source, "peer.o");
+  s.set_source(runtime, "runtime.cpp", "extern \"C\" int runtime_helper() { return 40; }", "runtime.o");
+  // Build checks path-keyed readability before consuming the translation unit's FileText.
+  s.db().set<pp::FileContent>(pp::path_id("peer.cpp"), peer_source);
+  const auto& checked = s.get<pl::Build>(s.request({
+      .units = {peer}, .until = pl::Until::object, .check_policies = true}));
+  const auto& compiled_runtime = s.get<pl::Tu>(pl::Tu::Key{runtime});
+  const auto& compiled_peer = s.get<pl::Tu>(pl::Tu::Key{peer});
+  const auto& member = compiled_runtime.object;
+  const auto& unchecked = compiled_peer.object;
+  const bool built = checked.units.size() == 1 && checked.units[0].object && member && unchecked;
+  check(built, "ordinary and runtime fixtures build: " + pl::Build::errors(checked) +
+               pl::Tu::errors(compiled_runtime) + pl::Tu::errors(compiled_peer));
+  if (!built) return;
+  const auto darwin = obj::target::aarch64_macos;
+  const bool mach = checked.units[0].object->arch == darwin && member->arch == darwin && unchecked->arch == darwin;
+  check(mach, "ordinary and runtime fixtures target arm64 Mach-O");
+  if (!mach) return;
+
+  using Kind = pl::LinkOperand::Kind;
+  pl::ProgramInputs automatic{{entry, second}, {*checked.units[0].object}, "checked-runtime",
+      std::nullopt, pl::ArchiveLinkInputs{obj::target::aarch64_macos,
+        {{Kind::object, 0}, {Kind::source, 1}, {Kind::darwin_runtime_archive, 0}, {Kind::source, 0}},
+        {runtime_archive(*member)}}, true};
+  const auto implicit = s.program(automatic);
+  const auto linked = s.get<pl::Link>(implicit);
+  check(linked.errors.empty() && !linked.image.empty(), "checked sources retain coverage across interleaved inputs");
+
+  auto explicit_archive = automatic;
+  explicit_archive.archive_link->operands[2].kind = Kind::archive;
+  const auto explicit_id = s.program(std::move(explicit_archive));
+  check(implicit != explicit_id, "program identity distinguishes explicit and driver runtime archives");
+  check(s.get<pl::Link>(explicit_id).errors ==
+        std::vector<std::string>{"checked ownership links require explicit objects and source inputs"},
+        "the same archive bytes supplied explicitly are rejected");
+
+  auto missing_coverage = automatic;
+  missing_coverage.objects[0] = *unchecked;
+  check(s.get<pl::Link>(s.program(std::move(missing_coverage))).errors ==
+        std::vector<std::string>{"peer.o: missing checked policy coverage"},
+        "ordinary object coverage remains mandatory");
+
+  auto forged_member = *member;
+  auto& caller = automatic.objects.front();
+  const auto attach = [](obj::object& object, std::string_view function, std::string_view kind) {
+    const auto symbol = std::ranges::find(object.symbols, function, &obj::symbol::name_view);
+    check(symbol != object.symbols.end() && symbol->defined(), "the test function has a text definition");
+    if (symbol == object.symbols.end() || !symbol->defined()) return;
+    const auto section = symbol->section;
+    const auto offset = symbol->offset;
+    std::erase_if(object.symbols, [](const auto& symbol) {
+      return symbol.name_view().starts_with("__ycxx_policy.1.checked.");
+    });
+    object.symbols.push_back({"__ycxx_policy.1.checked.1", obj::binding::local, 0, 0});
+    object.symbols.push_back({std::format("__ycxx_policy.3.effect.{}.{}._runtime_helper", kind, std::string(32, '0')),
+                              obj::binding::local, section, offset});
+  };
+  attach(caller, "_peer", "need");
+  attach(forged_member, "_runtime_helper", "have");
+  automatic.archive_link->archives[0] = runtime_archive(forged_member);
+  const auto denied = s.get<pl::Link>(s.program(std::move(automatic)));
+  check(denied.image.empty() && denied.errors == std::vector<std::string>{
+        "peer.o: verified effect bound '_runtime_helper' has no matching guarantee in runtime.a(runtime.o)"},
+        "the selected runtime member resolves the name and supplies no guarantee");
+}
+
 }  // namespace
 
 int main() {
   incremental();
   one_module_edit();
+  one_virtual_module_edit();
   moved_warning();
   two_units();
   headers();
+  template_heavy_header_groups();
   editor_view();
+  generated_view();
   pooled();
   pooled_units();
   records();
   virtual_declarations();
   bit_fields();
   unnamed_union_members();
+  unnamed_struct_members();
   too_deep();
+  depth_limit_once();
+  implicit_runtime_policies();
   return ycxx::unit::result("unit.pipeline_incremental");
 }

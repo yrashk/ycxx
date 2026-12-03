@@ -1,0 +1,60 @@
+#!/bin/bash
+# The playground base image's packages and set-up (#1990), run as root inside it by the
+# Dockerfile, on Debian's root file system with gcc:16's /usr/local and rootfs/ already copied in.
+#
+# Packages come from snapshot.debian.org at the date the root file system names in
+# debian.sources, the same date as the package lists unkernel's Debian build bakes into the image,
+# so the installed versions are the ones apt in the playground sees as current. debian.sources
+# itself is left as it is, and apt's lists and caches are emptied again: unkernel's build checks
+# and fills them. PLAYGROUND_SNAPSHOT_MIRROR overrides http://snapshot.debian.org.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+def=$(cd "$(dirname "$0")" && pwd)
+sources=/etc/apt/sources.list.d/debian.sources
+mirror=${PLAYGROUND_SNAPSHOT_MIRROR:-http://snapshot.debian.org}
+
+# The packages: ours (packages) and the ones unkernel's build installs (unkernel-packages,
+# written by base context), so that its install inside the VM has nothing left to fetch.
+pkgs=$(cat "$def/packages" "$def/unkernel-packages" 2>/dev/null | sed 's/#.*//' | tr -s ' \t\n' '\n' | sort -u | tr '\n' ' ')
+snapshot=$(sed -n 's|^# http://snapshot.debian.org/archive/debian/\([0-9TZ]*\)$|\1|p' "$sources" | head -1)
+[ -n "$snapshot" ] || { echo "setup-base: $sources names no snapshot date" >&2; exit 1; }
+echo "setup-base: Debian $(cat /etc/debian_version), snapshot $snapshot: $pkgs"
+
+mv "$sources" /tmp/debian.sources.orig
+cat > /etc/apt/sources.list.d/playground-snapshot.sources <<EOF
+Types: deb
+URIs: $mirror/archive/debian/$snapshot
+Suites: trixie trixie-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+
+Types: deb
+URIs: $mirror/archive/debian-security/$snapshot
+Suites: trixie-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+EOF
+apt=(apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 -q)
+"${apt[@]}" update
+# shellcheck disable=SC2086
+"${apt[@]}" install -y --no-install-recommends $pkgs
+rm /etc/apt/sources.list.d/playground-snapshot.sources
+mv /tmp/debian.sources.orig "$sources"
+apt-get dist-clean
+mkdir -p /var/lib/apt/lists/partial
+
+# GCC 16 from /usr/local as the system's compiler: its runtime first for the loader
+# (rootfs/etc/ld.so.conf.d), cc and c++ (no Debian gcc is installed), and g++-16 beside g++.
+ldconfig
+update-alternatives --install /usr/bin/cc cc /usr/local/bin/gcc 999
+update-alternatives --install /usr/bin/c++ c++ /usr/local/bin/g++ 999
+for t in gcc g++ cpp; do ln -sfn "$t" "/usr/local/bin/$t-16"; done
+
+# What the image promises, checked here once: GCC builds and runs C++26, the editors highlight.
+work=$(mktemp -d)
+printf '#include <print>\nint main() { std::println("{}", __cplusplus); }\n' > "$work/t.cpp"
+g++ -std=c++26 -o "$work/t" "$work/t.cpp"
+"$work/t"
+rm -rf "$work"
+"$def/check-editors"
+g++ --version | head -1

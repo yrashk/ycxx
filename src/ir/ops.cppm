@@ -53,8 +53,38 @@ export enum class Storage : std::uint8_t { automatic, temporary, dynamic, except
 // Initial state of an allocation's bytes ([dcl.init.general], P2795).
 export enum class Init : std::uint8_t { erroneous, indeterminate, zero };
 
+// What a `builtin` op computes; its u32 immediate. The C library builtins use this op on the
+// constant edge of `consteval_br` and call the corresponding library function on the runtime edge.
+//   - `memchr` (!state, s, c, n) -> (!state, pointer): the first of the n bytes at `s` equal to
+//     `c` converted to unsigned char, or null; the bytes are read in order up to the match.
+//   - `memcmp` (!state, a, b, n) -> (!state, int): the sign of the first difference between the
+//     n bytes at `a` and at `b`, as unsigned char, or 0; both must hold n bytes.
+//   - `nansl` (!state) -> (!state, long double): GCC's `__builtin_nansl("")`, the signaling NaN
+//     of `long double`'s format; native code generation diagnoses it as unsupported.
+export enum class BuiltinFn : std::uint8_t { memchr, memcmp, nansl, memcmp_distinct_row_operands };
+
+// The semantic call forms represented by call_virtual. A qualified ordinary member call is
+// a direct call, including during constant evaluation.
+export enum class VirtualCallKind : std::uint8_t { ordinary, immediate, qualified_immediate };
+
 export enum class MemOrder : std::uint8_t { relaxed, consume, acquire, release, acq_rel, seq_cst };
 export enum class Rmw : std::uint8_t { xchg, add, sub, and_, or_, xor_, max, min };
+
+export constexpr bool atomic_load_order(MemOrder order) {
+  return order == MemOrder::relaxed || order == MemOrder::consume ||
+         order == MemOrder::acquire || order == MemOrder::seq_cst;
+}
+
+export constexpr bool atomic_store_order(MemOrder order) {
+  return order == MemOrder::relaxed || order == MemOrder::release || order == MemOrder::seq_cst;
+}
+
+// A compare-exchange failure is a load. It cannot be stronger than the read side of success.
+export constexpr bool atomic_failure_order(MemOrder success, MemOrder failure) {
+  if (success == MemOrder::release) success = MemOrder::relaxed;
+  if (success == MemOrder::acq_rel) success = MemOrder::acquire;
+  return atomic_load_order(failure) && failure <= success;
+}
 
 // One step of a typed access path ([basic.lval], [class.mem]): the i-th non-static data member,
 // direct base, virtual base, or array element with a constant index. Union members are fields.
@@ -67,11 +97,27 @@ export struct PathStep {
 
 // Per-node flags (§2.3: `nsw`/`nuw`/`exact` on arithmetic; `volatile` and non-constexpr callees
 // make an operation non-constant). The enumerator is the bit position.
-// `call_body` marks reads of a lowered builtin body, which are indeterminately sequenced with
-// the caller's other evaluations ([intro.execution]).
-export enum class Flag : std::uint8_t { nsw, nuw, exact, volatile_, not_constexpr, variadic, call_body, explicit_trap };
-export using Flags = std::uint8_t;
+// `call_body` marks accesses of a lowered builtin body, which are indeterminately sequenced with
+// the caller's other evaluations ([intro.execution]). `explicit_trap` and `assumed_unreachable`
+// mark an `unreachable` that `__builtin_trap()` and `__builtin_unreachable()` lower to.
+export enum class Flag : std::uint8_t {
+  nsw, nuw, exact, volatile_, not_constexpr, variadic, call_body, explicit_trap, assumed_unreachable,
+  outside_lifetime,  // obj.begin imports a local whose lifetime began outside an evaluation
+  outside_unknown,   // obj.begin imports a record's identity without a readable value
+  unknown_reference, // the record is the unknown referent of a parameter
+  count_zero_gcc,    // GCC mode returns the operand width for zero in constant evaluation
+  switch_bypassed_lifetime,  // switch dispatch entered the scope of a vacuously initialized local
+  observes_context,  // consteval_br of `if consteval`: its edge is the program's observation
+  ordered_subobjects,  // alloc selects a named scalar-array aggregate; store initializes a tracked leaf
+  // A `__builtin_bit_cast` leaf whose bits are padding of an x87 representation ([bit.cast]/2). A
+  // load reads a source leaf that only the result's padding receives; a store writes a result leaf
+  // that receives bits of the source's padding. The interpreter applies the -fcompat rule.
+  bit_cast_padding,
+};
+export using Flags = std::uint32_t;  // one bit per `Flag`
 export constexpr Flags bit(Flag f) { return Flags(1u << std::to_underlying(f)); }
+// A flag past the width of `Flags` would be dropped silently (#1911).
+static_assert(std::meta::enumerators_of(^^Flag).size() <= 8 * sizeof(Flags));
 
 // Traits of the op itself.
 export enum class Trait : std::uint8_t {
@@ -164,6 +210,7 @@ export enum class Op : std::uint16_t {
   and_ [[=pure({V, V}, {V}).with({commutative})]],
   or_ [[=pure({V, V}, {V}).with({commutative})]],
   xor_ [[=pure({V, V}, {V}).with({commutative})]],
+  ctz [[=pure({V}, {V}).accepts({count_zero_gcc})]],  // trailing zero bits of an integer
   icmp [[=pure({V, V}, {V}).imms({pred})]],
   select [[=pure({V, V, V}, {V})]],
 
@@ -191,26 +238,29 @@ export enum class Op : std::uint16_t {
   ptr_member [[=pure({V}, {V}).imms({type, path})]],    // subobject: member, base
   ptr_derived [[=pure({V}, {V}).imms({type, path})]],   // base to derived, undoing `path`
   ptr_cast [[=pure({V}, {V}).imms({type})]],            // static_cast through void*
-  ptr_reinterpret [[=pure({V}, {V}).imms({type}).with({nonconstant})]],
+  ptr_reinterpret [[=pure({V}, {V}).imms({type}).with({nonconstant})]],  // [expr.reinterpret.cast]
   ptr_to_int [[=pure({V}, {V}).with({nonconstant})]],
   int_to_ptr [[=pure({V}, {V}).with({nonconstant})]],
 
   // Memory and object lifetime ([basic.life], [basic.stc], [class.union]).
-  alloc [[=state({S}, {S, V}).imms({type, storage, init})]],
+  alloc [[=state({S}, {S, V}).imms({type, storage, init}).accepts({ordered_subobjects})]],
   dealloc [[=state({S, V}, {S}).imms({storage})]],
-  obj__begin [[=state({S, V}, {S}).imms({type})]],
+  obj__begin [[=state({S, V}, {S}).imms({type}).accepts({
+    outside_lifetime, outside_unknown, unknown_reference, switch_bypassed_lifetime
+  })]],
   obj__end [[=state({S, V}, {S})]],
   union__activate [[=state({S, V}, {S}).imms({path})]],
-  load [[=state({S, V}, {V}).imms({type, path}).accepts({volatile_, call_body})]],
-  store [[=state({S, V, V}, {S}).imms({type, path}).accepts({volatile_})]],
+  load [[=state({S, V}, {V}).imms({type, path}).accepts({volatile_, call_body, bit_cast_padding})]],
+  store [[=state({S, V, V}, {S}).imms({type, path}).accepts({volatile_, call_body, ordered_subobjects, bit_cast_padding})]],
   bit_field_load [[=state({S, V}, {V}).imms({u32}).with({nonconstant})]],  // record pointer and field index
   bit_field_store [[=state({S, V, V}, {S}).imms({u32}).with({nonconstant})]],
   copy [[=state({S, V, V}, {S}).imms({type})]],  // trivial copy of an object: dst, src
-  atomic__load [[=state({S, V}, {S, V}).imms({type, order}).accepts({volatile_})]],
-  atomic__store [[=state({S, V, V}, {S}).imms({type, order}).accepts({volatile_})]],
-  atomic__rmw [[=state({S, V, V}, {S, V}).imms({type, rmw, order}).accepts({volatile_})]],
-  atomic__cmpxchg [[=state({S, V, V, V}, {S, V, V}).imms({type, order, order}).accepts({volatile_})]],
-  fence [[=state({S}, {S}).imms({order})]],
+  atomic__load [[=state({S, V}, {S, V}).imms({type, order}).accepts({volatile_}).with({nonconstant})]],
+  atomic__store [[=state({S, V, V}, {S}).imms({type, order}).accepts({volatile_}).with({nonconstant})]],
+  atomic__rmw [[=state({S, V, V}, {S, V}).imms({type, rmw, order}).accepts({volatile_}).with({nonconstant})]],
+  // Address, expected value, desired value. The data results are the prior value and success.
+  atomic__cmpxchg [[=state({S, V, V, V}, {S, V, V}).imms({type, order, order}).accepts({volatile_}).with({nonconstant})]],
+  fence [[=state({S}, {S}).imms({order}).with({nonconstant})]],
 
   // Dynamic dispatch and RTTI. The vptr is a typed field holding `vtable_addr(C)`.
   vfunc [[=state({S, V}, {V}).imms({entity, u32})]],  // the function in a class's vtable slot
@@ -228,7 +278,7 @@ export enum class Op : std::uint16_t {
   // `variadic` records the callee type even when the ellipsis matches zero arguments.
   call [[=state({S, Vs}, {S, Vs}).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic})]],
   call_ind [[=state({S, V, Vs}, {S, Vs}).imms({u32, u32, u32}).accepts({not_constexpr, variadic})]],
-  builtin [[=state({S, Vs}, {S, Vs}).imms({u32})]],
+  builtin [[=state({S, Vs}, {S, Vs}).imms({u32})]],  // a `BuiltinFn` handled by constant evaluation
   asm_ [[=state({S, Vs}, {S, Vs}).imms({constant}).with({nonconstant})]],
 
   // Constant evaluation ([expr.const]): `true` in constant mode, `false` in runtime mode.
@@ -265,12 +315,13 @@ export enum class Op : std::uint16_t {
   cond_br [[=control({V}, {}, 2)]],                      // true, false
   switch_ [[=control({V}, {}, 1, true).imms({consts})]],  // default, then one per case value
   ret [[=control({S, Vs}, {}, 0)]],
-  // The flags distinguish an explicit trap and a static definition ([expr.const]) from falling off the end.
-  unreachable [[=control({}, {}, 0).accepts({not_constexpr, explicit_trap})]],
-  consteval_br [[=control({}, {}, 2)]],                  // consteval, runtime ([stmt.if])
-  // normal, unwind; the u32 as for `call`
-  invoke [[=control({S, Vs}, {S, Vs}, 2).imms({entity, u32}).accepts({not_constexpr})]],
-  invoke_ind [[=control({S, V, Vs}, {S, Vs}, 2).imms({u32}).accepts({not_constexpr})]],
+  // The flags distinguish an explicit trap, `__builtin_unreachable()` and a static definition
+  // ([expr.const]) from falling off the end.
+  unreachable [[=control({}, {}, 0).accepts({not_constexpr, explicit_trap, assumed_unreachable})]],
+  consteval_br [[=control({}, {}, 2).accepts({observes_context})]],  // consteval, runtime ([stmt.if])
+  // `call` and `call_ind` with an unwind edge: normal, unwind; the immediates and flags as theirs.
+  invoke [[=control({S, Vs}, {S, Vs}, 2).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic})]],
+  invoke_ind [[=control({S, V, Vs}, {S, Vs}, 2).imms({u32, u32, u32}).accepts({not_constexpr, variadic})]],
   throw_ [[=control({S, V}, {}, 0, true).imms({type})]],  // the exception object; optional unwind
   rethrow [[=control({S}, {}, 0, true)]],
   resume [[=control({S, X}, {}, 0, true)]],               // keep unwinding
@@ -295,6 +346,19 @@ export enum class Op : std::uint16_t {
 
   // The implicit object of an ordinary member call must designate valid storage ([basic.life]).
   obj__check_receiver [[=state({S, V}, {S})]],
+
+  // Constant-evaluated signed intmax arithmetic yields the converted value, then overflow.
+  sadd_overflow [[=pinned({V, V}, {V, V}).with({commutative})]],
+  smul_overflow [[=pinned({V, V}, {V, V}).with({commutative})]],
+
+  // A virtual member invocation for constant evaluation: receiver, converted arguments,
+  // selected function, and VirtualCallKind ([expr.call], [expr.const.core]).
+  call_virtual [[=state({S, V, Vs}, {S, Vs}).imms({entity, u32})]],
+
+  clz [[=pure({V}, {V}).accepts({count_zero_gcc})]],  // leading zero bits of an integer
+
+  // Empty GNU extended asm with a memory clobber orders all memory accesses.
+  compiler_memory_barrier [[=state({S}, {S}).with({nonconstant})]],
 };
 
 export constexpr std::size_t op_count = std::meta::enumerators_of(^^Op).size();

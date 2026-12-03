@@ -16,7 +16,46 @@ makes that pointer the first L2 argument on both sides, so it takes RDI ahead of
 the emitter returns it in RAX (AMD64 psABI §3.2.3; Itanium C++ ABI §3.1.3). A class argument
 not trivial for calls passes by the address of the caller's object, as on AArch64 (Itanium
 §3.1.2.3). A trivially copyable argument of more than two eightbytes is passed by value on the
-stack (MEMORY), which is not implemented yet.
+stack (MEMORY): its words are integer values in consecutive eightbyte stack slots, aligned to
+two slots for a 16-byte-aligned record, and it uses no register. Records aligned beyond 16
+stay unsupported.
+
+SSE and mixed records (#642). `QueryLayout::sysv_eightbytes` walks a record of up to 16 bytes
+through its bases, member classes, array elements and union members down to scalars, each
+merging its class into the eightbytes its bytes occupy (AMD64 psABI §3.2.3): INTEGER for
+integral and enum values, pointers, references and pointers to members, SSE for `float` and
+`double`. INTEGER wins over SSE, so a union of `long long` and `double` is INTEGER, and an `int`
+sharing an eightbyte with a `float` makes it INTEGER. The layout carries the present eightbytes
+and the SSE ones. `lower` gives each SSE piece the L2 type `f64`, or `f32` when only four of its
+bytes belong to the object (a trailing `float`); two floats travel as one double's bits, which
+no L2 pass reinterprets. A record's INTEGER and SSE eightbytes are reserved together: if either
+class lacks registers, the whole record goes to the stack as integer words, and later arguments
+can still use both register files. The emitter returns results by class in eightbyte order:
+INTEGER in RAX then RDX, SSE in XMM0 then XMM1. Bit-fields and alignment specifiers above
+eight (#1933), x87 members (#1910) and other floating types leave the record unclassified.
+
+A class with class-type members has no trivial-copyability facts yet, so a class not trivial
+for calls is normally rejected as uncertain. One shape is settled from its declarations: a copy
+constructor deleted on its first declaration with no move constructor declared leaves no usable
+copy or move constructor ([class.copy.ctor]/8), so the class passes by address and returns
+through the hidden pointer (libycxx's `__fmt_context`). The general case is #1934. `tests/unit/pipeline/linux_sse_aggregates`
+exercises each shape, register exhaustion of either class and MEMORY arguments against GCC in
+both directions.
+
+An ordinary empty, naturally laid out one-byte class trivial for calls has only NO_CLASS in a
+fixed direct argument (AMD64 psABI §3.2.3, Itanium C++ ABI §3.1.2.6). L1 evaluates and
+materializes the argument as usual. L2 omits its transport before assigning registers and stack
+slots. The callee gives each such parameter separate one-byte storage. A constructor's `this`
+and a following owner reference therefore occupy the first two INTEGER registers.
+
+A fixed direct result with the same empty layout also uses NO_CLASS (AMD64 psABI §3.2.3).
+The result has zero ABI value components, and explicit arguments keep their usual positions.
+The callee executes the return operand using local storage for its result. L1 keeps the
+class type and uses ordinary destination or temporary storage at the call site ([stmt.return],
+[class.temporary]). Itanium C++ ABI §3.1.3.4 describes a one-byte C record for empty class
+results. The Linux GCC and Clang object checks in #641 verify the no-hidden-pointer contract
+with callers that ignore the contents of RAX. This also covers equally empty captureless
+closure results. [#641](https://github.com/yrashk/ycxx/issues/641)
 
 The front end records when a layout attribute or active packing directive makes the
 computed natural layout uncertain. The by-value ABI check rejects those shapes even

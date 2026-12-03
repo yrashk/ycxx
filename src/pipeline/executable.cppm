@@ -1,8 +1,10 @@
-// Linking a program (#43) through ycxx's linkers. x86-64 Linux produces an ELF executable.
-// arm64 macOS links the objects and libSystem into a signed Mach-O executable. Imports are checked
-// against the export list of the SDK's `usr/lib/libSystem.B.tbd`. The SDK is `$SDKROOT`, else what
-// `xcrun --show-sdk-path` prints, else the Command Line Tools' SDK. The SDK is located and its
-// export list read once per process.
+// Linking a program (#43) through ycxx's linkers. x86-64 Linux produces an ELF executable
+// or a leaf shared library (#391), AArch64 Linux a static ELF executable (#1991); hosted
+// executables of both come from the hosted linker (`ycxx.link.elf.hosted`).
+// arm64 macOS produces a signed Mach-O executable or a freestanding leaf dylib (#393).
+// Executable imports use the SDK's `usr/lib/libSystem.B.tbd` and explicit leaf dylibs (#392).
+// The SDK is `$SDKROOT`, else what `xcrun --show-sdk-path` prints, else the Command Line Tools'
+// SDK. The SDK is located and its export list read once per process.
 //
 // `link(P)` is the engine query over a program's translation units and disk inputs. Static
 // archive links follow operand order: GNU archives in x86-64 Linux links, Darwin archives in
@@ -15,9 +17,14 @@ export module ycxx.pipeline:executable;
 import std;
 import ycxx.ast;
 import ycxx.engine;
+import ycxx.hash;
+import ycxx.obj.elf;
 export import ycxx.link;
 export import ycxx.link.elf;
+export import ycxx.link.elf.hosted;
 import :back;
+import :policies;
+import :policy_objects;
 
 export namespace ycxx::pipeline {
 
@@ -28,10 +35,17 @@ const std::optional<std::filesystem::path>& sdk_path();
 // accepted (the loader then reports a missing one).
 const link::dylib& libsystem();
 
+struct DarwinDylibInput {
+  std::string path;
+  link::dylib library;
+  Fp128 contents;
+};
+
 // The executable's bytes, or the linker's errors. `identifier` names the Mach-O code signature.
 // Linux uses the pipeline's startup with `main`, or a static executable can define `_start`.
 std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executable(
-    std::span<const obj::object> objects, std::string identifier, const link::elf::dynamic_options* dynamic = nullptr);
+    std::span<const obj::object> objects, std::string identifier, const link::elf::dynamic_options* dynamic = nullptr,
+    std::span<const DarwinDylibInput> darwin_dylibs = {});
 
 // Writes bytes to `path`, replacing a regular file or a symbolic link, and makes a new file
 // executable when `executable` is set; an error message on failure.
@@ -46,7 +60,7 @@ struct ProgramId {
 // A program in engine traces (#245): its output's name, once a session has named it.
 void trace_describe(std::string& out, ProgramId p);
 struct LinkOperand {
-  enum class Kind : std::uint8_t { source, object, archive };
+  enum class Kind : std::uint8_t { source, object, archive, darwin_runtime_archive };
   Kind kind;
   std::size_t index;  // into the corresponding input vector
 };
@@ -58,16 +72,48 @@ struct ArchiveLinkInputs {
   std::vector<std::string> undefined = {};  // names referenced from the start (Darwin only)
 };
 
+// A hosted Linux link (#390, #1991): every operand in link order. A source operand names the
+// translation unit at `index` in `tus`; any other operand is the snapshot at `index` in `files`
+// (the target CRT objects, archives, shared objects and the C++ runtime around the user's
+// operands, with linker scripts already expanded).
+struct HostedLinuxOperand {
+  bool source = false;
+  std::size_t index = 0;
+};
+struct HostedLinuxInputs {
+  std::vector<HostedLinuxOperand> operands;
+  std::vector<link::elf::hosted::input> files;
+  link::elf::hosted::options options;
+};
+
 // Ordinarily, translation units precede disk objects. Archive links carry a positional manifest
 // of all operands and the archive snapshots. Linux dynamic links carry their target interpreter
-// and ordered shared inputs. `identifier` names the Mach-O code signature.
+// and ordered shared inputs. `identifier` names the Mach-O code signature. A shared SONAME
+// requests Linux shared output with no executable startup. A dylib install name requests leaf
+// Darwin shared output. Darwin executable links carry the ordered dylib snapshots.
 struct ProgramInputs {
   std::vector<TuId> tus;
   std::vector<obj::object> objects;
   std::string identifier;
   std::optional<link::elf::dynamic_options> dynamic = std::nullopt;
   std::optional<ArchiveLinkInputs> archive_link = std::nullopt;
+  bool check_policies = false;
+  std::optional<std::string> shared_soname = std::nullopt;
+  OptimizationMode optimization = OptimizationMode::none;
+  std::optional<std::string> dylib_install_name = std::nullopt;
+  std::vector<DarwinDylibInput> darwin_dylibs = {};
+  std::optional<HostedLinuxInputs> hosted_linux = std::nullopt;
 };
+
+EffectVerification effect_link_verification(const ProgramInputs& in) {
+  if (in.dynamic || in.shared_soname || in.dylib_install_name || !in.darwin_dylibs.empty() || in.hosted_linux)
+    return EffectVerification::unavailable;
+  if (const auto& archive = in.archive_link;
+      archive && (archive->target != obj::target::aarch64_macos ||
+                  std::ranges::contains(archive->operands, LinkOperand::Kind::archive, &LinkOperand::kind)))
+    return EffectVerification::unavailable;
+  return in.objects.empty() ? EffectVerification::complete_sources : EffectVerification::deferred_objects;
+}
 struct [[=engine::input{engine::Durability::low}]] ProgramIn {
   using Key = ProgramId;
   using Value = ProgramInputs;
@@ -217,10 +263,56 @@ obj::object linux_startup(std::int64_t init_array_size, bool dynamic) {
   return startup;
 }
 
+// The AArch64 counterpart, for a static executable. The Linux initial stack holds argc at sp and
+// argv after it (the ELF auxiliary vector layout the kernel builds), and sp is 16-byte aligned.
+// x19 to x21 are callee-saved (AAPCS64 §6.1.1), so the initializers preserve the saved stack
+// pointer and the table cursor. The instruction words are from the Arm ARM's encodings.
+obj::object aarch64_linux_startup(std::int64_t init_array_size) {
+  obj::object startup;
+  startup.name = "<ycxx Linux startup>";
+  startup.arch = obj::target::aarch64_linux;
+  const auto text = startup.add_section(obj::standard_section::text);
+  std::optional<std::uint32_t> init_end;
+  if (init_array_size != 0) {
+    const auto marker = startup.add_section(obj::standard_section::init_array);
+    init_end = startup.define("__ycxx_init_array_end", obj::binding::local, marker);
+  }
+  startup.define("_start", obj::binding::hidden, text);
+  auto& code = startup.sections[text];
+  code.emit32(0xaa1f03fd);  // mov x29, xzr: the outermost frame record
+  code.emit32(0xaa1f03fe);  // mov x30, xzr
+  code.emit32(0x910003f3);  // mov x19, sp
+  if (init_end) {
+    // The table is contiguous and this object's empty .init_array marks its end.
+    code.emit32(0x90000014);  // adrp x20, begin
+    code.relocate(obj::reloc_kind::page21, *init_end, -init_array_size);
+    code.emit32(0x91000294);  // add x20, x20, :lo12:begin
+    code.relocate(obj::reloc_kind::pageoff12, *init_end, -init_array_size);
+    code.emit32(0x90000015);  // adrp x21, end
+    code.relocate(obj::reloc_kind::page21, *init_end);
+    code.emit32(0x910002b5);  // add x21, x21, :lo12:end
+    code.relocate(obj::reloc_kind::pageoff12, *init_end);
+    code.emit32(0xeb15029f);  // loop: cmp x20, x21
+    code.emit32(0x54000080);  // b.eq done (+16)
+    code.emit32(0xf8408690);  // ldr x16, [x20], #8
+    code.emit32(0xd63f0200);  // blr x16
+    code.emit32(0x17fffffc);  // b loop (-16)
+  }
+  // Initializers may clobber argument registers. Set them just before calling main.
+  code.emit32(0xb9400260);  // done: ldr w0, [x19]: argc
+  code.emit32(0x91002261);  // add x1, x19, #8: argv
+  code.emit32(0x94000000);  // bl main
+  code.relocate(obj::reloc_kind::branch26, startup.reference("main"));
+  code.emit32(0xd2800ba8);  // mov x8, #93 (Linux exit); main's result is in w0
+  code.emit32(0xd4000001);  // svc #0
+  return startup;
+}
+
 std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_linux_executable(
     std::span<const obj::object> objects, const link::elf::dynamic_options* dynamic) {
-  const auto link_elf = [&](std::span<const obj::object> input, std::string_view entry) {
-    return link::elf::link(input, entry, dynamic).transform_error([](std::string message) {
+  const bool aarch64 = !objects.empty() && objects.front().arch == obj::target::aarch64_linux;
+  const auto link_elf = [&](std::string_view entry, std::optional<obj::object> startup = std::nullopt) {
+    return link::elf::link(objects, entry, dynamic, std::move(startup)).transform_error([](std::string message) {
       return std::vector<link::error>{{std::move(message)}};
     });
   };
@@ -253,22 +345,23 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_linux_ex
       return std::unexpected(std::vector<link::error>{{"a custom '_start' is unsupported for dynamic ELF linking"}});
     if (init_array_size != 0)
       return std::unexpected(std::vector<link::error>{{"a custom '_start' with a nonempty ELF .init_array is unsupported"}});
-    return link_elf(objects, "_start");
+    return link_elf("_start");
   }
 
   // Let the ELF linker diagnose missing or invalid definitions, along with any other input errors.
-  if (!main || *main->section >= main_object->sections.size()) return link_elf(objects, "main");
+  if (!main || *main->section >= main_object->sections.size()) return link_elf("main");
   const auto& section = main_object->sections[*main->section];
   if (section.segment != "__TEXT" || section.name != "__text" || main->offset >= section.size())
-    return link_elf(objects, "main");
+    return link_elf("main");
 
   // The object model only describes the code symbol. The source caller checks main's type.
-  std::vector<obj::object> with_startup(objects.begin(), objects.end());
-  with_startup.push_back(linux_startup(static_cast<std::int64_t>(init_array_size), dynamic != nullptr));
-  return link_elf(with_startup, "_start");
+  if (aarch64) return link_elf("_start", aarch64_linux_startup(static_cast<std::int64_t>(init_array_size)));
+  return link_elf("_start", linux_startup(static_cast<std::int64_t>(init_array_size), dynamic != nullptr));
 }
 
 }  // namespace
+
+constexpr std::string_view cxxabi_install_name = "/usr/lib/libc++abi.dylib";
 
 // /usr/lib/libc++abi.dylib, the C++ ABI runtime (`__cxa_guard_acquire`, Itanium C++ ABI §3.3.3),
 // with its exports from the SDK's stub; none without one.
@@ -278,7 +371,7 @@ const std::optional<link::dylib>& libcxxabi() {
       std::ifstream in(*sdk / "usr/lib/libc++abi.tbd", std::ios::binary);
       if (in) {
         std::string text{std::istreambuf_iterator<char>(in), {}};
-        return link::dylib{"/usr/lib/libc++abi.dylib", link::tbd_exports(text), 0x08981b00, 0x00010000};  // 2200.27, 1.0
+        return link::dylib{std::string(cxxabi_install_name), link::tbd_exports(text), 0x08981b00, 0x00010000};  // 2200.27, 1.0
       }
     }
     return std::nullopt;
@@ -287,17 +380,20 @@ const std::optional<link::dylib>& libcxxabi() {
 }
 
 std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executable(
-    std::span<const obj::object> objects, std::string identifier, const link::elf::dynamic_options* dynamic) {
+    std::span<const obj::object> objects, std::string identifier, const link::elf::dynamic_options* dynamic,
+    std::span<const DarwinDylibInput> darwin_dylibs) {
   const auto target = objects.empty() ? (dynamic ? obj::target::x86_64_linux : obj::target::aarch64_macos)
                                       : objects.front().arch;
   for (const auto& object : objects) {
-    if (object.arch != obj::target::aarch64_macos && object.arch != obj::target::x86_64_linux)
+    if (object.arch != obj::target::aarch64_macos && !obj::is_elf(object.arch))
       return std::unexpected(std::vector<link::error>{{std::format("{}: unsupported executable object target", object.name)}});
     if (object.arch != target)
       return std::unexpected(std::vector<link::error>{{
-          std::format("{}: cannot mix arm64 Mach-O and x86-64 Linux objects", object.name)}});
+          std::format("{}: cannot mix objects of arm64 Mach-O, x86-64 Linux and AArch64 Linux", object.name)}});
   }
-  if (target == obj::target::x86_64_linux) {
+  if (obj::is_elf(target)) {
+    if (!darwin_dylibs.empty())
+      return std::unexpected(std::vector<link::error>{{"Mach-O dylib inputs require an arm64 Darwin executable link"}});
     if (std::ranges::none_of(objects, [](const obj::object& o) { return !o.comdat_groups.empty(); }))
       return link_linux_executable(objects, dynamic);
     std::vector<obj::object> selected(objects.begin(), objects.end());
@@ -305,16 +401,31 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
       return std::unexpected(std::vector<link::error>{{std::move(selection.error())}});
     return link_linux_executable(selected, dynamic);
   }
-  if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require x86-64 Linux objects"}});
+  if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require Linux objects"}});
 
   link::options opts;
   opts.dylibs = {libsystem()};
+  if (!darwin_dylibs.empty()) {
+    // The SDK-less fallback accepts all names in ordinary executable links. With explicit
+    // providers it must leave their exports and missing names to normal symbol resolution.
+    if (!opts.dylibs.front().exports) opts.dylibs.front().exports.emplace();
+    opts.dylibs.reserve(darwin_dylibs.size() + 2);
+    std::set<std::string_view> install_names{opts.dylibs.front().install_name, cxxabi_install_name};
+    for (const auto& input : darwin_dylibs) {
+      if (!install_names.insert(input.library.install_name).second)
+        return std::unexpected(std::vector<link::error>{{std::format(
+            "{}: duplicate Mach-O dylib install name '{}'", input.path, input.library.install_name)}});
+      opts.dylibs.push_back(input.library);
+    }
+  }
   // libc++abi when the objects need a name only it exports.
   const auto& abi = libcxxabi();
-  const auto& sys = libsystem().exports;
-  if (abi && sys && std::ranges::any_of(objects, [&](const obj::object& o) {
+  if (abi && opts.dylibs.front().exports && std::ranges::any_of(objects, [&](const obj::object& o) {
         return std::ranges::any_of(o.symbols, [&](const obj::symbol& s) {
-          return !s.defined() && !sys->contains(s.name_view()) && abi->exports->contains(s.name_view());
+          return !s.defined() && abi->exports->contains(s.name_view()) &&
+                 std::ranges::none_of(opts.dylibs, [&](const link::dylib& lib) {
+                   return !lib.exports || lib.exports->contains(s.name_view());
+                 });
         });
       }))
     opts.dylibs.push_back(*abi);
@@ -331,22 +442,22 @@ std::optional<std::string> write_file(const std::filesystem::path& path, std::sp
   std::error_code ec;
   auto st = std::filesystem::symlink_status(path, ec);
   if (st.type() == std::filesystem::file_type::directory)
-    return std::format("cannot write '{}': it is a directory", path.display_string());
+    return std::format("cannot write '{}': it is a directory", path.native());
   bool regular = st.type() == std::filesystem::file_type::regular || st.type() == std::filesystem::file_type::symlink ||
                  st.type() == std::filesystem::file_type::not_found;
   if (st.type() == std::filesystem::file_type::regular || st.type() == std::filesystem::file_type::symlink)
     std::filesystem::remove(path, ec);
   {
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) return std::format("cannot open '{}' for writing", path.display_string());
+    if (!f) return std::format("cannot open '{}' for writing", path.native());
     f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     f.close();
-    if (!f) return std::format("cannot write '{}'", path.display_string());
+    if (!f) return std::format("cannot write '{}'", path.native());
   }
   if (executable && regular) {
     using enum std::filesystem::perms;
     std::filesystem::permissions(path, owner_exec | group_exec | others_exec, std::filesystem::perm_options::add, ec);
-    if (ec) return std::format("cannot make '{}' executable: {}", path.display_string(), ec.message());
+    if (ec) return std::format("cannot make '{}' executable: {}", path.native(), ec.message());
   }
   return std::nullopt;
 }
@@ -354,12 +465,73 @@ std::optional<std::string> write_file(const std::filesystem::path& path, std::sp
 engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   const ProgramInputs& in = cx.fetch<ProgramIn>(p);
   Linked out;
-  const auto tus = co_await cx.par_map<Tu>(in.tus);
+  if (in.shared_soname && (in.dynamic || in.archive_link || !in.darwin_dylibs.empty())) {
+    out.errors.push_back("shared ELF output requires source or ordinary object inputs");
+    co_return out;
+  }
+  if (in.dylib_install_name && (in.dynamic || in.archive_link || in.shared_soname || !in.darwin_dylibs.empty())) {
+    out.errors.push_back("Mach-O shared output requires source or ordinary object inputs");
+    co_return out;
+  }
+  const auto effects = effect_link_verification(in);
+  if (in.check_policies && effects == EffectVerification::unavailable) {
+    out.errors.push_back("checked ownership links require explicit objects and source inputs");
+    co_return out;
+  }
+  const auto compile_keys = in.tus | std::views::transform([&](TuId tu) {
+    return Tu::Key{tu, in.check_policies, in.optimization};
+  });
+  const auto tus = co_await cx.par_map<Tu>(compile_keys);
   for (std::size_t i = 0; i < in.tus.size(); ++i) {
     if (!tus[i].get().object) out.errors.push_back(std::format("translation unit {} did not compile", in.tus[i].n));
   }
   if (!out.errors.empty()) co_return out;
 
+  std::vector<obj::object> checked_sources;
+  if (in.check_policies) {
+    const auto units = in.tus | std::views::transform(&TuId::n) | std::ranges::to<std::vector>();
+    const auto sources = universe().in->intern_seq<ast::u32>(units);
+    const auto keys = in.tus | std::views::transform([sources, effects](TuId unit) {
+      return PolicyCheckUnit{sources, unit, true, effects};
+    });
+    const auto policies = co_await cx.par_map<CheckPolicies>(keys);
+    checked_sources.reserve(tus.size());
+    for (std::size_t i = 0; i < policies.size(); ++i) {
+      const auto& policy = policies[i].get();
+      if (!policy.messages.empty()) {
+        for (const auto& message : policy.messages) out.errors.push_back(message.text);
+        continue;
+      }
+      // Tag each source object before the archive operands put it in command-line order.
+      auto& object = checked_sources.emplace_back(*tus[i].get().object);
+      if (auto error = embed_policy_contracts(object, tus[i].get(), policy.contracts))
+        out.errors.push_back(std::format("{}: {}", object.name, *error));
+    }
+    if (!out.errors.empty()) co_return out;
+  }
+  if (const auto& hosted = in.hosted_linux) {
+    // ycxx's own objects enter the hosted linker as relocatable ELF, like every other operand.
+    std::vector<link::elf::hosted::input> inputs;
+    inputs.reserve(hosted->operands.size());
+    for (const auto [source, index] : hosted->operands) {
+      if (!source) {
+        inputs.push_back(hosted->files[index]);
+        continue;
+      }
+      const obj::object& object = *tus[index].get().object;
+      auto file = obj::elf::write_object(object);
+      if (!file) {
+        out.errors.push_back(std::format("{}: {}", object.name, file.error()));
+        co_return out;
+      }
+      inputs.push_back({link::elf::hosted::input_kind::object,
+                        obj::archive::input(object.name, std::string(file->begin(), file->end()))});
+    }
+    auto image = link::elf::hosted::link(inputs, hosted->options);
+    if (image) out.image = std::move(*image);
+    else out.errors.push_back(std::move(image.error()));
+    co_return out;
+  }
   std::vector<obj::object> objects;
   if (const auto& archive_link = in.archive_link) {
     if (in.dynamic) {
@@ -370,12 +542,17 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
     operands.reserve(archive_link->operands.size());
     for (const auto [kind, index] : archive_link->operands) {
       switch (kind) {
-        case LinkOperand::Kind::source: operands.emplace_back(std::cref(*tus[index].get().object)); break;
+        case LinkOperand::Kind::source:
+          operands.emplace_back(std::cref(in.check_policies ? checked_sources[index] : *tus[index].get().object));
+          break;
         case LinkOperand::Kind::object: operands.emplace_back(std::cref(in.objects[index])); break;
-        case LinkOperand::Kind::archive: operands.emplace_back(std::cref(archive_link->archives[index])); break;
+        case LinkOperand::Kind::archive:
+        case LinkOperand::Kind::darwin_runtime_archive:
+          operands.emplace_back(std::cref(archive_link->archives[index]));
+          break;
       }
     }
-    auto selected = archive_link->target == obj::target::x86_64_linux ? link::elf::select_archive_members(operands)
+    auto selected = obj::is_elf(archive_link->target) ? link::elf::select_archive_members(operands)
                                                                        : link::select_archive_members(operands, archive_link->undefined);
     if (!selected) {
       out.errors.push_back(std::move(selected.error()));
@@ -383,20 +560,39 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
     }
     objects = std::move(*selected);
   } else {
+    objects = std::move(checked_sources);
     objects.reserve(in.tus.size() + in.objects.size());
-    for (const TuValue& t : tus) objects.push_back(*t.object);
+    if (!in.check_policies)
+      for (const TuValue& t : tus) objects.push_back(*t.object);
     objects.append_range(in.objects);
+  }
+  if (in.check_policies) {
+    // The Darwin selector retains the ordinary inputs as a prefix before runtime members.
+    out.errors = check_object_policies(objects, in.tus.size() + in.objects.size());
+    if (!out.errors.empty()) co_return out;
+  }
+  if (in.shared_soname) {
+    auto image = link::elf::link_shared(objects, *in.shared_soname);
+    if (image) out.image = std::move(*image);
+    else out.errors.push_back(std::move(image.error()));
+    co_return out;
+  }
+  if (in.dylib_install_name) {
+    auto image = link::link(objects, {.identifier = in.identifier, .dylibs = {}, .install_name = in.dylib_install_name});
+    if (image) out.image = std::move(*image);
+    else for (const link::error& error : image.error()) out.errors.push_back(error.message);
+    co_return out;
   }
   if (auto selection = link::elf::select_comdat_groups(objects, in.dynamic.has_value()); !selection) {
     out.errors.push_back(std::move(selection.error()));
     co_return out;
   }
-  auto image = link_executable(objects, in.identifier, in.dynamic ? &*in.dynamic : nullptr);
+  auto image = link_executable(objects, in.identifier, in.dynamic ? &*in.dynamic : nullptr, in.darwin_dylibs);
   if (!image) {
     for (const link::error& e : image.error()) out.errors.push_back(e.message);
     co_return out;
   }
-  if (!objects.empty() && objects.front().arch == obj::target::x86_64_linux &&
+  if (!objects.empty() && obj::is_elf(objects.front().arch) &&
       !std::ranges::any_of(objects, [](const obj::object& o) { return defines_symbol(o, "_start"); })) {
     for (std::size_t i = 0; i < in.tus.size(); ++i) {
       if (!defines_symbol(*tus[i].get().object, "main")) continue;

@@ -81,14 +81,15 @@ struct MacroDef {
   // relative to the name, but not where it is, so a region that uses it is reused wherever an
   // equal definition is in scope (its includer binds the location).
   Fp128 fp;
-  // The macros whose replacement the preprocessor computes ([cpp.predefined]): `__LINE__`,
-  // `__FILE__`, `__COUNTER__`, `__DATE__`, `__TIME__`.
-  enum class Dynamic : u8 { none, line, file, counter, date, time } dynamic = Dynamic::none;
+  // The macros whose replacement the preprocessor computes ([cpp.predefined], DECISIONS §1.5):
+  // `__LINE__`, `__FILE__`, `__COUNTER__`, `__DATE__`, `__TIME__`, `__has_builtin`.
+  enum class Dynamic : u8 { none, line, file, counter, date, time, has_builtin } dynamic = Dynamic::none;
 
   // [cpp.replace.general]/2: the same parameters and replacement list, whitespace separations
   // compared by presence.
   bool same_as(const MacroDef& o) const {
-    if (function_like != o.function_like || variadic != o.variadic || params != o.params) return false;
+    if (dynamic != o.dynamic || function_like != o.function_like || variadic != o.variadic || params != o.params)
+      return false;
     if (body.size() != o.body.size()) return false;
     for (std::size_t i = 0; i < body.size(); ++i) {
       const Tok& a = body[i];
@@ -230,6 +231,16 @@ struct Region {
   std::vector<Tok> tokens;
   // Parallel to `tokens`; the eof's offset is the main file's size.
   std::vector<TokLoc> locs;
+  // Presumed lines parallel to tokens when the expanded unit observes a source location.
+  std::vector<u32> presumed_lines;
+  // The descriptor builtin additionally observes the presumed file and one-based byte column.
+  struct PresumedSite {
+    u32 file = 0;  // an index in presumed_files
+    u32 column = 0;
+    bool operator==(const PresumedSite&) const = default;
+  };
+  std::vector<PresumedSite> presumed_sites;
+  std::vector<std::string> presumed_files;
   // Identifier and ud-suffix spellings in UTF-8, universal-character-names replaced; an
   // identifier's payload indexes them. Numbered in order of appearance.
   std::vector<std::string> names;
@@ -242,6 +253,8 @@ struct Region {
   std::vector<std::string> file_names;
   // The expansions `TokLoc::expansion` indexes; [0] is unused.
   std::vector<Expansion> expansions{Expansion{}};
+  // Directive messages keyed by text fingerprint, independent of session spelling numbers.
+  std::vector<std::pair<Fp128, std::string>> directive_messages;
   // Engine trace details, rendered while the source files of this preprocessing run are open.
   std::string error_details;
   // Token ranges where a pack pragma can change a record's layout. Layout still uses its
@@ -251,6 +264,9 @@ struct Region {
   std::optional<u32> first_visibility_pragma;
   // A Clang attribute pragma can attach ABI attributes without changing declaration tokens.
   bool has_clang_attribute_pragma = false;
+  // Physical inputs in first-read order, starting with the main file. Separate from the
+  // location table, which can contain presumed names and omit inputs that produced no tokens.
+  std::vector<std::string> dependencies;
   bool operator==(const Region&) const = default;
 
   std::size_t size() const { return tokens.size(); }

@@ -92,19 +92,20 @@ def main():
         finally:
             run([ycxx, 'ctl', 'shutdown'], scope, base)
 
-        unresolved_copy = ('struct Leaf { volatile int value; };\n'
-                           'struct Wrapper { Leaf leaf; Wrapper(const Wrapper&) = default; };\n')
-        cases = (
-            (unresolved_copy + 'double f(Wrapper, double value) { return value; }',
-             'defaulted copy ABI classification is unavailable for a parameter'),
-            (unresolved_copy + 'Wrapper f(double) { for (;;) {} }',
-             'defaulted copy ABI classification is unavailable for the result'),
-        )
-        for source, error in cases:
-            (scope / 'unsupported.cpp').write_text(source + '\n')
-            compile('-fsyntax-only', 'unsupported.cpp')
-            compile('-c', 'unsupported.cpp', error=error)
-            assert not (scope / 'unsupported.o').exists()
+        # A trivial copy ([class.copy.ctor]/11), in a nested record: one INTEGER eightbyte (#642).
+        nested_record = ('struct Leaf { volatile int value; };\n'
+                         'struct Wrapper { Leaf leaf; Wrapper(const Wrapper&) = default; };\n')
+        for source in (nested_record + 'double f(Wrapper, double value) { return value; }',
+                       nested_record + 'Wrapper f(double) { for (;;) {} }'):
+            (scope / 'nested.cpp').write_text(source + '\n')
+            compile('-c', 'nested.cpp')
+            assert (scope / 'nested.o').exists()
+            (scope / 'nested.o').unlink()
+        # A record holding an x87 value stays unclassified (#1910).
+        (scope / 'unsupported.cpp').write_text('struct X { long double v; };\ndouble f(X, double d) { return d; }\n')
+        compile('-fsyntax-only', 'unsupported.cpp')
+        compile('-c', 'unsupported.cpp', error='unsupported aggregate parameter layout')
+        assert not (scope / 'unsupported.o').exists()
 
 
 if __name__ == '__main__':

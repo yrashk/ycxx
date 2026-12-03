@@ -45,9 +45,18 @@ export struct CleanupSite {
   std::uint32_t landing;     // byte offset of its exceptional successor
 };
 
+// A call instruction, and where an exception from it goes: the landing pad's byte offset, or
+// none when it leaves the function (#1991).
+export struct CallSite {
+  std::uint32_t call;                   // byte offset of the BL or BLR
+  std::optional<std::uint32_t> landing;
+  bool handler = false;                 // the landing pad holds a catch clause
+};
+
 export struct Emission {
   std::vector<FrameRow> frame_rows;
   std::optional<CleanupSite> cleanup;
+  std::vector<CallSite> calls;  // in code order
 };
 
 // Appends the function's code to `text` and describes the frame transitions for the Apple frame
@@ -69,16 +78,18 @@ void allocate_slots(MFunction& f, const CallingConvention& cc) {
       std::size_t next = 0, next_fp = 0;
       auto ops = spec_of(in.form).ops.view();
       auto fp = [&](std::uint8_t i) { return l2::is_float(f.vregs[in.ops[i].v]); };
+      // A slot holds 8 bytes, or an f128's 16 (a whole Q register).
+      auto access = [&](std::uint8_t i) { return std::uint8_t(f.vregs[in.ops[i].v] == l2::Type::f128 ? 4 : 3); };
       for (std::uint8_t i = 0; i < in.nops; ++i) {
         if (in.ops[i].kind != MK::vreg || ops[i].role != Role::use) continue;
         R s = fp(i) ? cc.fp_scratch[next_fp++] : cc.scratch[next++];
-        out.push_back({Form::LDRfi, true, 3, 3, {MOp::preg(s), {MK::slot, in.ops[i].v}, MOp::imm(0)}, in.origin});
+        out.push_back({Form::LDRfi, true, access(i), 3, {MOp::preg(s), {MK::slot, in.ops[i].v}, MOp::imm(0)}, in.origin});
         r.ops[i] = MOp::preg(s);
       }
       for (std::uint8_t i = 0; i < in.nops; ++i) {
         if (in.ops[i].kind != MK::vreg || ops[i].role != Role::def) continue;
         R s = fp(i) ? cc.fp_scratch[0] : cc.scratch[0];
-        after.push_back({Form::STRfi, true, 3, 3, {MOp::preg(s), {MK::slot, in.ops[i].v}, MOp::imm(0)}, in.origin});
+        after.push_back({Form::STRfi, true, access(i), 3, {MOp::preg(s), {MK::slot, in.ops[i].v}, MOp::imm(0)}, in.origin});
         r.ops[i] = MOp::preg(s);
       }
       out.push_back(r);
@@ -93,15 +104,19 @@ namespace {
 
 struct Frame {
   std::uint64_t size = 0;  // below the frame record, a multiple of 16
-  std::uint64_t slot0 = 0;
+  std::vector<std::uint64_t> slot;  // each virtual register's, from sp
   std::vector<std::uint64_t> object;
 };
 
 Frame layout(const MFunction& f, const CallingConvention& cc) {
   Frame fr;
   std::uint64_t at = f.outgoing;
-  fr.slot0 = at;
-  at += 8 * f.vregs.size();
+  for (const l2::Type t : f.vregs) {
+    const std::uint64_t size = t == l2::Type::f128 ? 16 : 8;  // an f128's slot is 16-byte aligned too
+    at = (at + size - 1) / size * size;
+    fr.slot.push_back(at);
+    at += size;
+  }
   for (const FrameObject& o : f.objects) {
     std::uint64_t a = std::max<std::uint64_t>(o.align, 1);
     at = (at + a - 1) / a * a;
@@ -128,6 +143,12 @@ class Expander {
   std::vector<std::uint64_t> label_at;  // instruction index of each label
   std::vector<FrameRow> frame_rows;
   std::optional<std::size_t> cleanup_call;
+  // Each call's instruction index, and the landing pad label of one an `unwinds` entry protects.
+  struct Call {
+    std::size_t at;
+    const UnwindInvoke* unwind;
+  };
+  std::vector<Call> calls;
   std::string error;
 
   void run() {
@@ -141,6 +162,10 @@ class Expander {
       for (const MInst& in : b.insts) {
         if (f_.cleanup && in.form == Form::BL && in.origin == raw(f_.cleanup->call))
           cleanup_call = code.size();
+        if (in.form == Form::BL || in.form == Form::BLR) {
+          const auto unwind = std::ranges::find_if(f_.unwinds, [&](const UnwindInvoke& u) { return raw(u.call) == in.origin; });
+          calls.push_back({code.size(), unwind == f_.unwinds.end() ? nullptr : &*unwind});
+        }
         inst(in);
       }
     }
@@ -196,7 +221,7 @@ class Expander {
   }
 
   std::uint64_t frame_address(const MOp& m) const {
-    if (m.kind == MK::slot) return fr_.slot0 + 8 * std::uint64_t(m.v);
+    if (m.kind == MK::slot) return fr_.slot[std::size_t(m.v)];
     return fr_.object[m.v];
   }
 
@@ -267,7 +292,8 @@ class Expander {
         put(Form::CSINC, in.wide, {reg(op(0)), enc(R::zr), enc(R::zr), std::to_underlying(invert(Cond(op(1).v)))});
         return;
       case Form::MOVrr:
-        if (is_fp(R(op(0).v)) && is_fp(R(op(1).v))) put(Form::FMOVrr, true, {reg(op(0)), reg(op(1))});
+        if (is_fp(R(op(0).v)) && is_fp(R(op(1).v)) && in.access == 4) put(Form::MOVq, true, {reg(op(0)), reg(op(1)), reg(op(1))});
+        else if (is_fp(R(op(0).v)) && is_fp(R(op(1).v))) put(Form::FMOVrr, true, {reg(op(0)), reg(op(1))});
         else if (is_fp(R(op(0).v))) put(Form::FMOVtoF, true, {reg(op(0)), reg(op(1))});
         else if (is_fp(R(op(1).v))) put(Form::FMOVtoI, true, {reg(op(0)), reg(op(1))});
         else if (R(op(0).v) == R::sp || R(op(1).v) == R::sp) put(Form::ADDri, true, {reg(op(0)), reg(op(1)), 0});
@@ -337,13 +363,26 @@ emit(const MFunction& f, obj::section& text, std::function_ref<std::uint32_t(ir:
   if (!x.error.empty()) return std::unexpected(x.error);
   if (x.code.size() > std::numeric_limits<std::uint32_t>::max() / 4)
     return std::unexpected("the function exceeds the object offset limit");
-  Emission emission{std::move(x.frame_rows), std::nullopt};
+  Emission emission{std::move(x.frame_rows), std::nullopt, {}};
   if (f.cleanup) {
     const auto label = raw(f.cleanup->landing);
     if (!x.cleanup_call || label >= x.label_at.size() || x.label_at[label] >= x.code.size())
       return std::unexpected("missing hosted cleanup call or landing pad");
     emission.cleanup = CleanupSite{static_cast<std::uint32_t>(*x.cleanup_call * 4),
                                    static_cast<std::uint32_t>(x.label_at[label] * 4)};
+  }
+  for (const UnwindInvoke& u : f.unwinds)
+    if (std::ranges::count(x.calls, &u, &Expander::Call::unwind) != 1)
+      return std::unexpected("a protected call is not one call instruction");
+  for (const auto& [at, unwind] : x.calls) {
+    CallSite site{static_cast<std::uint32_t>(at * 4), std::nullopt, unwind && unwind->handler};
+    if (unwind) {
+      const auto label = raw(unwind->landing);
+      if (label >= x.label_at.size() || x.label_at[label] >= x.code.size())
+        return std::unexpected("a landing pad has no code");
+      site.landing = static_cast<std::uint32_t>(x.label_at[label] * 4);
+    }
+    emission.calls.push_back(site);
   }
   text.align(2);
   for (std::size_t i = 0; i < x.code.size(); ++i) {

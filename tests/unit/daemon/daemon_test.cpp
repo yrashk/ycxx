@@ -19,7 +19,7 @@ fs::path temp_dir(std::string_view name) {
   fs::path base = fs::temp_directory_path() / std::format("ycxx-daemon-test-{}-{}", my_pid(), name);
   fs::remove_all(base);
   fs::create_directories(base);
-  return fs::path(*real_path(base.native_encoded_string()));
+  return fs::path(*real_path(base.native()));
 }
 
 void write(const fs::path& p, std::string_view text) {
@@ -27,7 +27,7 @@ void write(const fs::path& p, std::string_view text) {
   std::ofstream(p, std::ios::binary | std::ios::trunc) << text;
 }
 
-std::string s(const fs::path& p) { return p.native_encoded_string(); }
+std::string s(const fs::path& p) { return p.native(); }
 
 // --- framing ---------------------------------------------------------------------------------
 
@@ -80,8 +80,11 @@ void framing() {
 void roots() {
   fs::path t = temp_dir("roots");
   std::string home = s(t / "home");
-  fs::create_directories(t / "home" / "loose");
-  check(find_root(s(t / "home" / "loose"), home) == home, "no marker: the home scope");
+  fs::create_directories(t / "home");
+  // A real start under TMPDIR can have project markers above it.
+  fs::create_directories(t / ".git");
+  check(find_root({}, home) == home, "no path to walk: the home scope");
+  check(find_root(home, home) == s(t), "an enclosing repository takes precedence over home");
 
   // A repository, a worktree of it (a `.git` file into .git/worktrees) and a submodule (a `.git`
   // file into .git/modules).
@@ -98,12 +101,19 @@ void roots() {
   write(t / "wt" / "sub" / "d.cpp", "");
   check(find_root(s(t / "wt" / "sub" / "d.cpp"), home) == s(t / "wt"), "a worktree's submodule belongs to the worktree");
 
-  // `.ycxx`: the nearest marker wins, and `root =` widens.
-  write(t / "repo" / "vendor" / "lib" / ".ycxx", "");
-  write(t / "repo" / "vendor" / "lib" / "e.cpp", "");
-  check(find_root(s(t / "repo" / "vendor" / "lib" / "e.cpp"), home) == s(t / "repo" / "vendor" / "lib"), "a .ycxx marker");
-  write(t / "repo" / "vendor" / "lib" / ".ycxx", "# widen\nroot = ../..\n");
-  check(find_root(s(t / "repo" / "vendor" / "lib" / "e.cpp"), home) == s(t / "repo"), "a .ycxx root = widens the scope");
+  fs::path project = t / "repo" / "vendor" / "lib";
+  write(project / "e.cpp", "");
+  fs::create_directory(project / "build.ycxx");
+  check(find_root(s(project / "e.cpp"), home) == s(t / "repo"), "a directory named build.ycxx is not a marker");
+  fs::remove(project / "build.ycxx");
+  write(project / "build.ycxx", "");
+  check(find_root(s(project / "e.cpp"), home) == s(project), "a build manifest defines its own scope");
+
+  // `.ycxx` at the same directory still takes precedence, and `root =` widens.
+  write(project / ".ycxx", "");
+  check(find_root(s(project / "e.cpp"), home) == s(project), "a .ycxx marker");
+  write(project / ".ycxx", "# widen\nroot = ../..\n");
+  check(find_root(s(project / "e.cpp"), home) == s(t / "repo"), "a .ycxx root = widens the scope");
 
   // A symbolic link is walked from its target.
   fs::create_directory_symlink(t / "repo" / "src", t / "home" / "link");

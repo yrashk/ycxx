@@ -84,6 +84,27 @@ def main():
             return {row[-1]: row for line in run(readelf, '-Ws', *options, obj).splitlines()
                     if len(row := line.split(maxsplit=7)) == 8 and row[0].endswith(':')}
 
+        addresses = fixtures / 'object-address-members'
+        shared = '_ZN6config5ProbeIXadL_ZNS_6sharedEEEE4readEv'
+        local = '_ZN6config5ProbeIXadL_ZL13private_valueEEE4readEv'
+        for part in ('main', 'peer'):
+            obj = f'object-address-{part}.o'
+            compile(addresses / f'{part}.cpp', obj)
+            table = symbols(obj)
+            assert table[local][3:5] == ['FUNC', 'LOCAL'] and table[local][6] != 'UND', table[local]
+            assert table[shared][4] == 'GLOBAL' and (table[shared][6] != 'UND') == (part == 'main'), table[shared]
+            run(host_cxx, '-std=c++20', '-pedantic-errors', '-O0', '-fno-pie', '-c', addresses / f'{part}.cpp',
+                '-o', f'host-object-address-{part}.o')
+        for objects in (('object-address-main.o', 'object-address-peer.o'),
+                        ('object-address-peer.o', 'object-address-main.o')):
+            link(*objects)
+            run('./program')
+        for pairing in (('object-address-main.o', 'host-object-address-peer.o'),
+                        ('host-object-address-main.o', 'object-address-peer.o')):
+            for objects in (pairing, pairing[::-1]):
+                run(host_cxx, '-no-pie', *objects, '-o', 'host-program')
+                run('./host-program')
+
         weak_runtime_providers(Path(temp), Path(libycxx_source), host_cxx, readelf, compile, link, symbols, run)
 
         hidden = fixtures / 'inline-hidden'
@@ -126,6 +147,31 @@ def main():
                 run(host_cxx, '-no-pie', *order, '-o', 'host-program')
                 run('./host-program')
 
+        # A separate object refers to a private inline definition by its raw linker name.
+        # A constant-evaluated call to a different helper in the provider leaves it available.
+        (Path(temp) / 'raw-name-provider.cpp').write_text('''\
+class Hidden {
+    static constexpr int helper(int x) { return x + 9; }
+    static constexpr int evaluated(int x) { return x + 1; }
+public:
+    static constexpr int choose(int x) {
+        if consteval { return evaluated(x); } else { return x; }
+    }
+};
+''')
+        (Path(temp) / 'raw-name-consumer.cpp').write_text('''\
+int demand(int) __asm__("_ZN6Hidden6helperEi");
+int main() { return demand(33) - 42; }
+''')
+        compile('raw-name-provider.cpp', 'raw-name-provider.o')
+        compile('raw-name-consumer.cpp', 'raw-name-consumer.o')
+        entry = symbols('raw-name-provider.o').get('_ZN6Hidden6helperEi')
+        assert entry and entry[3:5] == ['FUNC', 'WEAK'] and entry[6] != 'UND', entry
+        for objects in (('raw-name-consumer.o', 'raw-name-provider.o'),
+                        ('raw-name-provider.o', 'raw-name-consumer.o')):
+            link(*objects)
+            run('./program')
+
         inline_symbols = ('_Z12inline_firsti', '_Z12inline_lateri', '_ZN9Operation6memberEi',
                           '_ZN14DeclaredMember6memberEi', '_Z15implicit_inlinei')
         for name in ('main', 'peer'):
@@ -161,7 +207,8 @@ def main():
             obj = f'friend-{name}.o'
             compile(friend / f'{name}.cpp', obj)
             table = symbols(obj)
-            for symbol in ('_ZN14inline_address4readERKNS_4ItemE', '_ZN14inline_addressplERKNS_4ItemEi'):
+            for symbol in ('_ZN14inline_address4readERKNS_4ItemE', '_ZN14inline_addressplERKNS_4ItemEi',
+                           '_ZN15inline_template4takeERKNS_4CellIiEE'):
                 entry = table[symbol]
                 assert entry[4] == 'WEAK' and entry[6] != 'UND', entry
         for objects in (('friend-main.o', 'friend-peer.o'), ('friend-peer.o', 'friend-main.o')):
@@ -225,6 +272,81 @@ def main():
             link(*objects)
             run('./program')
 
+        constructors = fixtures / 'inline-constructors'
+        for name in ('main', 'peer'):
+            compile(constructors / f'{name}.cpp', f'ctor-{name}.o')
+        for objects in (('ctor-main.o', 'ctor-peer.o'), ('ctor-peer.o', 'ctor-main.o')):
+            link(*objects)
+            run('./program')
+        strong_ctor = '_ZN9OutOfLineC1Ei'
+        for name in ('main', 'peer'):
+            table = symbols(f'ctor-{name}.o')
+            for ctor, binding in (
+                ('_ZN7InClassC1Ei', 'WEAK'), ('_ZN12OnDefinitionC1Ei', 'WEAK'),
+                ('_ZN13OnDeclarationC1Ei', 'WEAK'), ('_ZN12_GLOBAL__N_19LocalCtorC1Ei', 'LOCAL'),
+            ):
+                entry = table[ctor]
+                assert entry[4] == binding and entry[6] != 'UND', (name, entry)
+            entry = table[strong_ctor]
+            assert entry[4] == 'GLOBAL' and (entry[6] != 'UND') == (name == 'main'), (name, entry)
+        compile(constructors / 'peer.cpp', 'duplicate-ctor.o', '-DDUPLICATE_CONSTRUCTOR')
+        for objects in (('ctor-main.o', 'duplicate-ctor.o'), ('duplicate-ctor.o', 'ctor-main.o')):
+            link(*objects, status=1, error=f"duplicate symbol '{strong_ctor}'")
+
+        destructors = fixtures / 'inline-destructors'
+        for fixture, binding, names in (
+            ('shared', 'WEAK', ('_ZN6MemberIiED1Ev', '_ZN6MemberIbED1Ev', '_ZN5OwnerD1Ev')),
+            ('local', 'LOCAL', ('_ZN6MemberIN12_GLOBAL__N_13TagEED1Ev', '_ZN5OwnerIN12_GLOBAL__N_13TagEED1Ev')),
+        ):
+            first, second = f'{fixture}-dtor-first.o', f'{fixture}-dtor-second.o'
+            compile(destructors / fixture / 'first.cpp', first)
+            compile(destructors / fixture / 'second.cpp', second)
+            for obj in (first, second):
+                table = symbols(obj)
+                for name in names:
+                    assert table[name][4] == binding and table[name][6] != 'UND', (obj, table[name])
+            for objects in ((first, second), (second, first)):
+                link(*objects)
+                run('./program')
+
+        compile(destructors / 'enum-value.cpp', 'enum-dtor.o')
+        table = symbols('enum-dtor.o')
+        for name, binding in (('_ZN6MemberILN12_GLOBAL__N_13TagE7EED1Ev', 'LOCAL'),
+                              ('_ZN12PublicMemberIL9PublicTag7EED1Ev', 'WEAK')):
+            assert table[name][4] == binding and table[name][6] != 'UND', table[name]
+        link('enum-dtor.o')
+        run('./program')
+
+        ordinary = destructors / 'out-of-line'
+        compile(ordinary / 'first.cpp', 'strong-dtor-first.o')
+        compile(ordinary / 'second.cpp', 'strong-dtor-second.o')
+        entry = symbols('strong-dtor-first.o')['_ZN5OwnerD1Ev']
+        assert entry[4] == 'GLOBAL' and entry[6] != 'UND', entry
+        link('strong-dtor-first.o', 'strong-dtor-second.o')
+        run('./program')
+        compile(ordinary / 'second.cpp', 'duplicate-dtor.o', '-DDUPLICATE_DESTRUCTOR')
+        link('strong-dtor-first.o', 'duplicate-dtor.o', status=1, error="duplicate symbol '_ZN5OwnerD1Ev'")
+
+        specialized = destructors / 'specialized'
+        symbol = '_ZN4CellIiED1Ev'
+        for name, flags, binding in (
+            ('written', ('-DWRITTEN_INLINE',), 'WEAK'),
+            ('declared', ('-DDECLARED_INLINE',), 'WEAK'),
+            ('strong', (), 'GLOBAL'),
+        ):
+            main_obj, peer_obj = f'{name}-specialized-main.o', f'{name}-specialized-peer.o'
+            compile(specialized / 'main.cpp', main_obj, *flags)
+            compile(specialized / 'peer.cpp', peer_obj, *flags)
+            for obj in (main_obj, peer_obj):
+                entry = symbols(obj)[symbol]
+                assert entry[4] == binding and entry[6] != 'UND', (obj, entry)
+            if binding == 'GLOBAL':
+                link(main_obj, peer_obj, status=1, error=f"duplicate symbol '{symbol}'")
+            else:
+                for objects in ((main_obj, peer_obj), (peer_obj, main_obj)):
+                    link(*objects)
+                    run('./program')
+
         compile(data / 'bindings.cpp', 'data-controls.o')
         table = symbols('data-controls.o')
         entry = table['_ZN6Public6scalarE']
@@ -234,6 +356,82 @@ def main():
         for name in ('external_constant', 'backing', 'relocated', '_ZN8Ordinary5valueE',
                      '_Z11specializedIiE', '_Z11specializedI9NamedTypeE'):
             assert table[name][4] == 'GLOBAL' and table[name][6] != 'UND', table[name]
+
+        static_members = fixtures / 'inline-template-statics'
+        for case, expected in (
+            ('constant', {}),
+            ('address', {'_ZN7ProfileILj2EE5limitE': 'WEAK', '_ZN7ProfileILj4EE5limitE': 'WEAK'}),
+            ('local', {'_ZN7ProfileIN12_GLOBAL__N_13TagEE5limitE': 'LOCAL'}),
+            ('strong-member', {'_ZN7ProfileILj2EE5limitE': 'GLOBAL'}),
+        ):
+            objects = tuple(f'static-{case}-{unit}.o' for unit in ('main', 'peer'))
+            for unit, obj in zip(('main', 'peer'), objects):
+                compile(static_members / case / f'{unit}.cpp', obj)
+                table = symbols(obj)
+                for name, binding in expected.items():
+                    entry = table[name]
+                    assert entry[4] == binding and entry[6] != 'UND', entry
+            if case == 'strong-member':
+                link(*objects, status=1, error="duplicate symbol '_ZN7ProfileILj2EE5limitE'")
+            else:
+                for order in (objects, objects[::-1]):
+                    link(*order)
+                    run('./program')
+
+        run(host_cxx, '-std=c++20', '-O0', '-fno-pie', '-c', static_members / 'address/peer.cpp',
+            '-o', 'host-static-address-peer.o')
+        run(host_cxx, '-no-pie', 'static-address-main.o', 'host-static-address-peer.o', '-o', 'host-program')
+        run('./host-program')
+
+        compile(static_members / 'enum-nttp.cpp', 'static-enum.o')
+        table = symbols('static-enum.o')
+        for name, binding in (('_ZN14PrivateProfileILN12_GLOBAL__N_18LocalTagE11EE5limitE', 'LOCAL'),
+                              ('_ZN13PublicProfileIL9PublicTag29EE5limitE', 'WEAK')):
+            entry = table[name]
+            assert entry[4] == binding and entry[6] != 'UND', entry
+        link('static-enum.o')
+        run('./program')
+
+        template_members = fixtures / 'inline-template-members'
+        include = f'-I{template_members / "shared"}'
+        public_spend = '_ZN6BudgetILj2EE5spendEv'
+        for case, expected in (
+            ('state', {public_spend: 'WEAK'}),
+            ('static-address', {'_ZN6BudgetILj2EE7initialEv': 'WEAK', '_ZN6BudgetILj4EE7initialEv': 'WEAK'}),
+            ('local', {'_ZN11LocalBudgetIN12_GLOBAL__N_13TagEE5spendEv': 'LOCAL'}),
+            ('strong', {public_spend: 'GLOBAL'}),
+        ):
+            objects = tuple(f'member-{case}-{unit}.o' for unit in ('main', 'peer'))
+            for unit, obj in zip(('main', 'peer'), objects):
+                compile(template_members / case / f'{unit}.cpp', obj, include)
+                table = symbols(obj)
+                for name, binding in expected.items():
+                    entry = table[name]
+                    assert entry[4] == binding and entry[6] != 'UND', entry
+            for order in (objects, objects[::-1]):
+                if case == 'strong':
+                    link(*order, status=1, error=f"duplicate symbol '{public_spend}'")
+                else:
+                    link(*order)
+                    run('./program')
+
+        for case in ('state', 'static-address'):
+            host_peer = f'host-member-{case}-peer.o'
+            run(host_cxx, '-std=c++20', '-O0', '-fno-pie', include, '-c', template_members / case / 'peer.cpp',
+                '-o', host_peer)
+            objects = (f'member-{case}-main.o', host_peer)
+            for order in (objects, objects[::-1]):
+                run(host_cxx, '-no-pie', *order, '-o', 'host-program')
+                run('./host-program')
+
+        compile(template_members / 'enum-nttp.cpp', 'member-enum.o')
+        table = symbols('member-enum.o')
+        for name, binding in (('_ZN13PrivateBudgetILN12_GLOBAL__N_18LocalTagE11EE6chargeEv', 'LOCAL'),
+                              ('_ZN12PublicBudgetIL9PublicTag29EE6chargeEv', 'WEAK')):
+            entry = table[name]
+            assert entry[4] == binding and entry[6] != 'UND', entry
+        link('member-enum.o')
+        run('./program')
 
 
 if __name__ == '__main__':

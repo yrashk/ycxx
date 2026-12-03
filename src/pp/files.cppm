@@ -11,6 +11,7 @@ import std;
 import ycxx.hash;
 import ycxx.lex;
 import ycxx.ast.target;
+import ycxx.proposals;
 import :spell;
 
 export namespace ycxx::pp {
@@ -38,6 +39,16 @@ public:
     return std::string{std::istreambuf_iterator<char>(in), {}};
   }
 };
+
+// A file's text as the preprocessor reads it: lowered by the proposals of `-fproposal=`
+// (`proposals::rewrite`, keeping lines). `path` is the file's normalized path. Whatever counts
+// lines and columns in what the preprocessor read uses this text.
+std::string lowered_text(proposals::Set set, const std::string& path, std::string text) {
+  if (set.empty() || path.starts_with('<')) return text;
+  proposals::Options options = proposals::options_for(proposals::mode::compile);
+  options.path = path;
+  return proposals::rewrite(text, set, options).text;
+}
 
 // Files by path, with their contents read once per generation (the daemon starts a new generation
 // when files change; a one-shot compile has one).
@@ -67,13 +78,17 @@ public:
     auto it = contents_.find(f);
     if (it == contents_.end()) {
       std::optional<Content> c;
-      if (auto text = host_->read(path(f))) c = Content{*text, fingerprint128(*text)};
+      if (auto text = host_->read(path(f))) {
+        std::string lowered = lower(path(f), std::move(*text));
+        c = Content{lowered, fingerprint128(lowered)};
+      }
       it = contents_.emplace(f, std::move(c)).first;
     }
     return it->second ? &*it->second : nullptr;
   }
   // Sets the text of a file (a pseudo-file, or a file the driver has in memory).
   void set_content(FileId f, std::string text) {
+    text = lower(path(f), std::move(text));
     Fp128 fp = fingerprint128(text);
     contents_.insert_or_assign(f, Content{std::move(text), fp});
   }
@@ -84,20 +99,47 @@ public:
   // The lexically normal form of a path; `<...>` names are kept as they are.
   static std::string normalize(std::string_view path) {
     if (path.starts_with('<')) return std::string(path);
-    std::string s = std::filesystem::path(path).lexically_normal().generic_native_encoded_string();
+    std::string s = std::filesystem::path(path).lexically_normal().generic_string<char>();
     return s.empty() ? std::string(".") : s;
   }
 
+  // The proposals whose lowering every file's text goes through (`-fproposal=`).
+  proposals::Set proposals;
+
 private:
+  std::string lower(const std::string& p, std::string text) const { return lowered_text(proposals, p, std::move(text)); }
+
   Host* host_;
   std::vector<std::string> paths_;
   std::map<std::string, FileId, std::less<>> ids_;
   std::map<FileId, std::optional<Content>> contents_;
 };
 
-// Which files a configuration reads (daemon design §6.1): the disk's, or the editor's open buffers
-// over them.
-enum class View : u8 { disk, editor };
+// The disk, the editor's open buffers over it (daemon design §6.1), or the disk with the
+// build's generated files under a reserved virtual directory for its output scope.
+enum class View : u8 { disk, editor, build, explicit_target_build };
+
+// Immutable generated host files, shared by the translation units of a host build.
+// Keys are absolute, lexically normal paths. An empty file still has a value.
+class HostOverlay {
+public:
+  using Files = std::map<std::string, std::optional<std::string>, std::less<>>;
+
+  explicit HostOverlay(Files files)
+      : files_(present_files(std::move(files))), fingerprint_(ycxx::fingerprint(files_)) {}
+
+  const Files& files() const noexcept { return files_; }
+  Fp128 fingerprint() const noexcept { return fingerprint_; }
+
+private:
+  static Files present_files(Files files) {
+    std::erase_if(files, [](const auto& file) { return !file.second; });
+    return files;
+  }
+
+  const Files files_;
+  const Fp128 fingerprint_;
+};
 
 // The configuration of a translation unit's preprocessing (§B1.1's root): search paths,
 // command-line macros and the view. Its fingerprint keys every region a session caches.
@@ -117,7 +159,9 @@ struct Config {
   bool freestanding = false;
   // `-fno-exceptions` disables exception handling in semantic analysis and native lowering.
   bool exceptions_enabled = true;
-  // The root of every prefix (§6.1): an editor-view region is never a disk-view one's.
+  // `-fno-rtti` disables runtime type operations and the typeinfo word's relocation in vtables.
+  bool rtti_enabled = true;
+  // The root of every prefix (§6.1): regions are shared only within the same view.
   View view = View::disk;
   // A language option the unit's front end reads: `-ftemplate-depth=N`, the limit on nested
   // template instantiations ([temp.inst]/16, [implimits]).
@@ -126,10 +170,28 @@ struct Config {
   // An ABI option the unit's front end reads: `-fclass-call-abi=itanium|apple`, which classes pass
   // in registers (DECISIONS §1.6). None: the target's default.
   std::optional<ast::CallTriviality> call_triviality;
+  ast::Compatibility compatibility = ast::Compatibility::spec;
+  // `-fproposal=<list>`: proposals implemented ahead of adoption, lowered from each file's text
+  // before preprocessing (docs/design/p2688-match.md).
+  proposals::Set proposals;
+  // The PIC level `-fpic` (1) and `-fPIC` (2) ask for, which `__PIC__` and `__pic__` name; `-fno-pic`
+  // is 0. A target that is always PIC ignores it (`Target::always_pic`).
+  u8 pic = 0;
   // Setup options consumed by with_system_dirs. Queries use the effective directory lists.
   bool nostdinc = false;
   bool nostdincxx = false;
-  ast::CallTriviality calls() const { return call_triviality.value_or(target->call_triviality); }
+  std::string resource_dir;
+  std::string target_include_dir;
+  // `--sysroot=DIR`: the target's C library headers are DIR/usr/include/<multiarch> and
+  // DIR/usr/include (#2005). The driver also links against DIR's libraries.
+  std::string sysroot;
+  // An opted-in disk view reserves .ycxx/host/virtual for these exact bytes.
+  std::shared_ptr<const HostOverlay> host_overlay;
+  ast::CallTriviality calls() const {
+    if (call_triviality) return *call_triviality;
+    if (compatibility == ast::Compatibility::gcc) return ast::CallTriviality::gcc;
+    return target->call_triviality;
+  }
 
   // Whether a file found in directory `found` (an index into quote then angle directories, as
   // `Resolved::dir`) is a system header: found in a system directory, or included by a system
@@ -152,6 +214,11 @@ struct Config {
     if (call_triviality) h.uint(u8(3)).uint(std::to_underlying(*call_triviality));
     if (freestanding) h.uint(u8(4));
     if (!exceptions_enabled) h.uint(u8(5));
+    if (!rtti_enabled) h.uint(u8(6));
+    if (pic != 0 && !target->always_pic) h.uint(u8(7)).uint(pic);  // always PIC: the options change nothing
+    h.uint(u8(8)).uint(std::to_underlying(compatibility));
+    if (host_overlay) h.uint(u8(9)).fp(host_overlay->fingerprint());
+    if (!proposals.empty()) h.uint(u8(10)).uint(proposals.bits);
     return h.finish();
   }
 };

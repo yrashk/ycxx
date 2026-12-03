@@ -16,6 +16,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     cannot regenerate data that needs a build, and `merge=ours` keeps it silently stale.
   - Rule: DECISIONS §6.9. Learned on #366.
 
+- **Give subagents the exact stage-named test command, and commit only after they stop.**
+  - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
+    runs `tools/build`, which started a second build in the session's `build/` and broke the
+    session's own build of modules.
+  - Separately, `git add tests` while the author was still writing swept two unfinished files
+    into a commit.
+  - Do: brief with `tools/test --cxx clang core <path>`, never a bare path. Wait for the author's
+    report before staging its directory, or stage files by name.
+  - Learned on #356.
 - **A session cannot run on a model above its parent's.** A session asked to run on Fable
   silently started on Opus.
   - Do: run sessions on Opus and reach Fable through Agent subagents with `model: "fable"`.
@@ -29,6 +38,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     fetch, or the base recorded at branch creation, then check `git diff --stat HEAD~1` lists
     only your files. Recover from the reflog (`git reflog`) by re-parenting the tree.
   - Learned on #234.
+- **Branch from `origin/main`, not the local `main`, in a worktree.** Worktrees share refs, and
+  other sessions move the local `main`. On #1825, `git switch -c X main` took a `main` that was
+  one merge behind (no #1760). The `<iostream>` error count went up by 36 for reasons unrelated to
+  the change, and it took a bisect to see why.
+  - Do: `git fetch origin` and `git switch -c X origin/main`. Then check that
+    `git merge-base HEAD origin/main` is the commit you meant.
+  - Learned on #1825.
 - **Force-push may be blocked in a session**, so rebasing a pushed branch onto `main` fails.
   - Do: merge `main` into the branch instead. History stays readable, and nobody has to approve
     a force-push.
@@ -97,6 +113,63 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Rule: AGENTS.md, "PRs and branches".
   - Learned on #139, 2026-11-18.
 
+- **`gh pr merge --auto` merges at once in this repository.** Auto-merge is disabled for
+  yrashk/ycxx, so `--auto` does not wait for checks: #721 merged before its macOS job had run.
+  - Do: wait for the checks yourself (`gh pr checks N`), then merge without `--auto`, with
+    `--match-head-commit <sha>` so a later push cannot slip in.
+  - Learned on #721, 2026-11-22.
+
+- **A draft batch tests the final integration of several PRs.** After each merge the others
+  fell behind again. Each "merge main, wait for CI" round took 30–40 minutes, and on a loaded
+  host local runs only timed out. #1124 through #1166 took four such rounds.
+  - Merge the PR heads onto `main` in order in a scratch worktree. If every merge is clean,
+    use a draft PR titled `[do not merge]` to test the exact combined tree. A later PR can mask
+    a failure in an earlier prefix.
+  - For separate merges, require a green gate for every exact prefix, each against the
+    then-current `main`. Recheck the base and head before every merge and use
+    `--match-head-commit` for the tested head. Retest if either changes. After the last merge,
+    check `git diff --stat <batch> origin/main` to confirm the final trees match, then close the
+    draft and delete its branch.
+  - A single authorized combined PR can use the gate for its exact combined tree against
+    current `main`.
+  - Put a test expectation update that needs two PRs in the last PR. Test that prefix with
+    both changes present and require the earlier prefixes to pass with their own expectations.
+    #1209 found the `temp.friend-3` XPASS, which needs both #1194 and #1204.
+  - Learned on #1165 and #1209, 2026-11-24.
+
+- **Read the jobs behind a green or red status.** The hourly sweep looked only at PR checks, so the
+  nightly failed on at least six nights unnoticed (#1331). A red CI run on `main` had skipped the
+  macOS tests, because a step before them got a 502 (#1356); it was first reported as "the tests
+  passed". #1303 was green while a destructor silently never ran.
+  - Do: check the nightly in each sweep, and read the failing step and what was skipped after it
+    (`gh run view N --json jobs`) before saying what passed. Mark a green PR with a known P0 as a draft.
+  - Learned on #1331, #1356 and #1303.
+- **A merge pass cannot see review state, so state it in the PR body.** Asked to merge "green PRs
+  with complete reviews", a pass over 27 open PRs found four with no review on record (#1912,
+  #1917, #1838, #1732), and several Codex PRs whose "review" comments said gates were still pending.
+  Telling these apart took reading every body, review and comment, then running reviews before
+  merging. One of them, #1838, had a P2 that rejects code `main` accepts. Three PRs were merged
+  meanwhile before their reviews came back.
+  - Do: end each PR body with one line that a merger can check at a glance, updated when it changes:
+    `Review: <reviewer>, <sha>, none at P0–P2` or `Review: <reviewer>, <sha>, P1 open (<link>)` or
+    `Review: none yet`. The sha is the head that was reviewed. A later push other than a merge from
+    `main` makes the line stale. A PR without the line has not been reviewed.
+  - Do, when merging: read that line and the head sha, not the green checks. Merge only PRs whose
+    review covers the current head, after a green run on the exact tree (see the draft batch lesson).
+  - Learned merging #1912 through #1474, 2026-12-01.
+- **Changes made after the review carry the next bug.** On #1303 each narrow review of a post-review
+  fix found a P0 or P1. One of a hand-resolved merge found a P0 that, by its reading, was there before
+  the merge, so earlier reviews had missed it.
+  - Do: limit such a review to the new diff, have it probe with programs on the built binary, keep
+    the probes, and rerun them on the fix. Agree a stop rule first: a new P0 or P1 in a fix is
+    reverted or diagnosed, not patched and reviewed again. Whether this binds everyone is #1357.
+  - Learned on #1303 and #1166.
+- **Old worktrees' builds fill the disk.** A full build is nearly 4 GB, and one checkout's worktrees
+  held about 174 GB of them on 2026-11-25, mostly merged and unchanged. #1303's build stopped with
+  "No space left on device".
+  - Do: check `df` before a new full build, and reuse a build directory. A rule for cleanup is #1357.
+  - Learned on #1303.
+
 - **Commits pushed to a PR's branch after it merges never reach main.** #233's Apple-ABI change
   was pushed to `claude/byvalue-116` after the coordinator had merged #233, so it never reached
   main (the same trap as #198, from the other side).
@@ -138,13 +211,72 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **`tools/test <paths>` with no stage name runs every stage, `build` included.** Meant to
   check a few tests in a fresh worktree, it started a full build there.
   - Do: name the stages, as in `YCXX=<binary> tools/test core own/pp/x`, or `policy` alone.
+  - Hit again on #218, with oracles (`--cxx clang`): it built beside a background `tools/build`,
+    and two Ninja runs in one directory broke a module ("imports must be built before being
+    imported"). The rebuild cost 15 minutes on a loaded machine. Oracle runs need no build either.
+  - Hit again on #309: a test-writing subagent's oracle run built for 37 minutes beside the
+    implementer's build. Give a test author's brief `tools/test --cxx clang affected <path>`.
+  - Hit again on #259: `tools/test --cxx clang own/x` built beside a background build, and the
+    build stage's CTests then failed 9 timeouts that all passed alone. For a binary other than
+    `build/bin/ycxx`, set `YCXX=<path>`.
   - Learned on #659.
+  - Rule: AGENTS.md, "While working".
 - **A reviewer running your binary blocks your rebuilds.** On #337 the reviewer probed with the
   worktree's `build/bin/ycxx`, so the next step could not be built for 15 minutes.
   - Do: build the next step into a build directory in the scratchpad
     (`YCXX_BUILD_DIR=<scratchpad>/build-b tools/build --no-tests`, about 30 s from a warm cache) and
     run tests with `YCXX=<that>/bin/ycxx tools/test --state <scratchpad>/state-b …`.
   - Learned on #337.
+- **Editing sources during `tools/test --fast` spoils the run.** On #218 two fast runs were
+  stopped, about 15 minutes lost, because a source edit landed while their build stage was
+  compiling the same build directory: the result would not have described any commit.
+  - Do: commit, start the fast run, and spend its 10 minutes on documents, issues and the PR body.
+    To keep coding meanwhile, build into a scratchpad build directory (the entry above).
+  - Stopping a `tools/test` that waits on a running `tools/build` in the same directory leaves
+    half-built modules ("failed to read compiled module"). Let the build finish, then rebuild.
+- **`clang++` on this Mac is Apple's, not the oracle.** On #338 a mangling difference seen with it
+  was "fixed" to match, and a 6-minute rebuild later Clang 23 turned out to agree with the old name:
+  Apple Clang numbers substitutions after a `<closure-prefix>` differently.
+  - Do: compare symbols with the toolchain's Clang (`~/.local/share/ycxx/toolchains/llvm-*/bin`),
+    the one `tools/test --cxx clang` runs. Learned on #338.
+- **A loaded machine can cause timeouts in the fast gate.** On #330, with other sessions
+  building and load averages of 120–250, two fast runs failed. The CTests had 10 s executable
+  timeouts, `daemon.trace_tui` has a 2 s budget, and draft tests that include `<iostream>` have
+  a 60 s timeout. Every one of them passed on a re-run. About an hour went to re-running and
+  checking.
+  - Check `uptime` first. To isolate a timeout, rerun `ctest --test-dir build -R '<names>'`,
+    then `tools/test failed affected core` to skip the rebuild. A test that times out only under
+    the driver may be waiting in the daemon's queue. `YCXX_DAEMON=0 /usr/bin/time -p build/bin/ycxx …`
+    shows its own CPU time. Require the exact merge candidate to pass its gate under suitable
+    load or in CI.
+  - Learned on #330.
+  - Learned on #218.
+  - Hit again on the merge checks of #1124, #1131 and #1129, at load 16 to 87. Each time the build
+    stage's six timed-out CTests passed when run alone. At load 87 every stage timed out, and
+    CI on a head containing `main` became the combined test.
+  - Rule: AGENTS.md, "While working".
+  - Load is not the whole cause. The 10 s program timeouts (`unit.policies_*`) also failed whole
+    gates of #1294 and #1306, one of them started at load 5. #1295's and #1304's gates passed on the
+    same Mac the same day. #1123 measured about 10 s for the first launch of a new executable: macOS
+    assesses each new one unless the launching app is listed under Developer Tools
+    (docs/BUILDING.md, "macOS: slow first launch of new binaries").
+  - On #296, at load 14, the first launch of a trivial program took 20 s, so the daemon
+    compatibility groups (20 s run timeouts) failed in functions the change did not touch. Do: time
+    a fresh trivial program first; if it is slow, apply the BUILDING.md fix or check new daemon
+    functions on their own with the run timeout raised.
+- **Search open PRs for a feature before implementing it, even inside a broader batch.** #1416
+  implemented placeholder constant template parameters for #1244, with a comment on #286. Twelve
+  hours later, #1533 implemented bare `auto` parameters a second way as part of a compatibility
+  batch: it kept the `auto` placeholder as the parameter's type, while #1416 gave the parameter
+  its own position as its type. #1533 merged first. Merging `main` into #1416 then meant choosing
+  one representation, moving #1533's GCC array-bound rule onto it, and deleting #1533's code
+  paths. Those paths could no longer match a parameter, though the merge itself was clean.
+  - Do: before writing code for a language feature, run `gh pr list -R yrashk/ycxx --search
+    '<feature>'` and read the feature's issue comments. If another PR has it, build on that PR
+    or leave the feature to it. On a merge that brings in a second implementation, keep one
+    representation and move the other's mode-specific rules onto it. Delete the paths that no
+    longer apply, and say so in the PR.
+  - Learned on #1244.
 
 ## Working with Fable subagents
 
@@ -251,6 +383,36 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **An LSDA without a call-site row terminates `pthread_exit` too.** On #1991, frames whose cleanups
+  ycxx does not model (constructors, partly built aggregates) got an LSDA with no rows so that an
+  exception would terminate there. GCC's personality terminates forced unwinding the same way, so
+  a thread that called `pthread_exit` through such a frame aborted with "terminate called without
+  an active exception". GCC itself does this only for noexcept functions, where the standard asks
+  for it.
+  - Do: give a terminating LSDA only to noexcept functions and destructors. Leave the other
+    undescribed frames without an FDE, as x86-64 Linux does. A test that only throws does not catch
+    this, so test `pthread_exit` through any frame kind you change.
+
+- **GNU ld reads `.rela.eh_frame` in offset order.** On #1991, GCC's link of ycxx's AArch64
+  objects printed `error in frames.o(.eh_frame); no .eh_frame_hdr table will be created` for the
+  objects with a `zPLR` CIE, and still linked and ran. The CIE's personality relocation had been
+  added after the first FDE's initial-location relocation, so it came out of order.
+  - Do: add an unwind record's relocations in the order of their fields: the CIE's personality,
+    then each FDE's initial location and LSDA. When a peer links ycxx's objects, check its
+    linker's stderr for `.eh_frame`, since that warning does not fail the link.
+
+- **`until ! pgrep -f 'tools/build …'` never ends.** The loop's own shell has the pattern in its
+  command line, so `pgrep` always finds it. Three such waits ran on after the build had finished.
+  - Do: wait for a line the command writes, such as `echo rc=$? >> log` after it and
+    `until grep -q '^rc=' log`, or run the command itself in the background and wait for its
+    notification.
+  - Learned on #1280.
+
+- **GCC's stock contract runtime needs the link driver flag.** Compile and link with
+  `-fcontracts` in the system standard-library configuration. The driver adds
+  `libstdc++exp`, which contains the default contract handler and its reporter.
+  The libycxx configuration gets its handler from libycxx's own runtime.
+
 - **A sandbox command's `/dev/shm` is private to that command.** A compiler built there by one
   command was inaccessible to the next.
   - Do: build and test in the same command when using `/dev/shm`. Copy the binary and test logs
@@ -284,6 +446,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     /vol/build -G Ninja` and `cmake --build`, not `tools/build`, whose submodule sync cannot see a
     worktree's `.git`. Run CTest fixtures (`ctest -R unit.linux_…`) there. The first build
     took about 25 minutes under Rosetta, and incremental ones take a few.
+  - Do: check the image has `cmake`, `ninja` and `rsync` before a long run. The shared
+    `ycxx-gcc16-amd64` image has none of them. Build your own image `FROM` it with
+    `apt-get install cmake ninja-build rsync python3`; do not retag the shared one. Learned on
+    #390.
+  - Do: keep the tools in your build volume rather than in an image of your own. Another
+    session's `docker image prune` removed a freshly built tools image within minutes on #1929.
+    Download the `.deb`s once into the volume (`apt-get install -d`, copy
+    `/var/cache/apt/archives/*.deb`), then `dpkg -i` them at the start of each
+    `ycxx-gcc16-amd64` run.
+  - Do: seed a new volume from a finished session's build volume (mount it `:ro`, `cp -a` its
+    `src` and `build` into yours), then rsync your tree over it. Ninja rebuilds only what
+    changed. On #1914 that took a few minutes instead of the cold build's 25.
   - Do: the test driver calls ycxx without `--target`, and a Linux host still defaults to
     Darwin. Until the driver passes the target, run the own run suite through a wrapper that adds
     `--target=x86_64-pc-linux-gnu -nostdlib` (#646).
@@ -308,6 +482,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     verbatim and reduce them. #283's trigger was an inline constructor in an *intermediate*
     module, and #46's was a template specialization instantiated in the imported interface.
   - Learned on #726.
+- **An in-tree package and its consumers need the same `std` module provider.**
+  The standalone benchmark target brought its own module flags and dependency
+  into the compiler build. CMake generated a second `std` BMI for its
+  consumers, and GCC on macOS reported a CRC mismatch when a test also imported
+  `ycxx.unit`.
+  - Do: pass the compiler's shared options target to the in-tree package.
+    Keep the standalone dependency path for external consumers. Compare the
+    `std` entries in the generated `.modmap` files when diagnosing a mismatch.
+  - Learned on #1414.
+
 - **A module import added during a build can miss the dependency scan.** CMake scanned a test's
   imports before an edit and GCC compiled it afterward, so its module mapper lacked the new import.
   - Do: rerun Ninja in the same build directory after changing imports during a build.
@@ -409,6 +593,25 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Key a selection by the cells it covers, never by row numbers: a live feed, a sort or a
     filter moves the rows under it (#636's one P1).
   - Learned on #635 and #636.
+- **Trace the signal and its wakeup separately when a PTY resize hangs under ThreadSanitizer.**
+  `TIOCSWINSZ` succeeded and the browser got `SIGWINCH` while blocked in `select`. The handler
+  wrote to the self-pipe only after keyboard input woke the browser again.
+  - Do: follow the PTY request, signal delivery, and self-pipe read and write with `strace -f`.
+    Reuse the browser's terminal code and PTY harness in a small instrumented probe. A standalone
+    selector without the browser's clipboard path passed even though the integration test hung.
+  - Learned on #1375.
+- **Show a terminal UI's change as pictures, rendered from a pty.** Polishing the trace browser's
+  layout (#1119) needed screenshots at fixed sizes, before and after, for the user to steer.
+  - Do: run the program under Python's `pty.fork` with `TIOCSWINSZ` set, send keys with pauses,
+    feed the output to `pyte`, and draw its cells with Pillow. Feed only the last frame (from
+    the last `ESC [ 1 ; 1 H`); a live build draws thousands, and pyte took minutes on all of them.
+    pyte ignores SGR 2 (faint), so map it to an attribute the program never uses before feeding.
+  - Copy a rebuilt binary to a new path (`rm` first). macOS kills a binary overwritten in place
+    with `SIGKILL` and no output, which looks like a crash.
+  - Give a scratch folder a `.git`, and stop its daemon when you replace the binary. The daemon's
+    root is the nearest `.git`, so a folder under `/tmp` without one was rooted at `$HOME`, and
+    runs hung behind stale daemons of replaced binaries until they were killed.
+  - Learned on #1119.
 - **Reduce a compiler crash from the build system's exact command, with a script.** A GCC ICE
   under CMake seemed to vanish when re-run by hand. Two things cost about 20 minutes of
   bisecting:
@@ -479,6 +682,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `docker run --rm -v "$PWD":/src:ro gcc:16 …`, copying the tree and running cmake and ctest
     directly (`tools/sync-submodules` cannot see a worktree's `.git` from inside the container).
   - Learned on #96/#97.
+- **Choose the module partition before starting the build.** The action runner's platform
+  helper was added after CMake had produced the active Ninja graph. That build had no mapping
+  for its import. On regeneration, an interface partition imported privately was rejected.
+  - Do: stop the active build before changing module edges, let CMake regenerate, and use an
+    implementation partition for a helper imported only by the primary module.
+  - Learned on #1255.
+- **Include `<unistd.h>` for `mkdtemp` in host tests.** The new publication test found
+  the declaration through `<stdlib.h>` on Linux, and the macOS build required
+  `<unistd.h>`. The existing build-action test includes both.
+  - Learned on #1329.
 - **A watcher test that passes at once may not test the race.** The FSEvents test of "an edit
   between the read and the new stream" passed with the replay removed: a stream created "since
   now" still saw an event `fseventsd` had not journaled yet.
@@ -502,6 +715,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: commit (or stash with a tag) before mutating, or undo with the same `sed` reversed, and
     check `git diff --stat` after.
   - Learned on #337.
+- **Let a worktree's first build finish before editing its sources.** On #340 the first
+  `tools/build` of a fresh worktree compiled some modules before the edits and some after, so it
+  failed. With no `main` binary, seeing the new tests fail meant saving the edits as a patch,
+  restoring `src`, rebuilding and reapplying. Start the build, write the tests and read code while
+  it runs, then edit. If you must edit early, build `main` in its own `YCXX_BUILD_DIR`.
+  - On #295, edits made during that build went into the binary meant to show the new tests failing.
+    A sibling worktree's binary of `main` served instead: check its commit with
+    `git merge-base --is-ancestor`, copy it to the scratchpad, and run it as
+    `YCXX=<copy> tools/test …`. Two `cmake --build` runs started in one build directory also
+    collide, and one stops with "subcommand failed".
 - **A mutation that does not build leaves the old binary under test.** On #647 a mutation
   left a variable unused, `-Werror` stopped the build, and the test passed against the
   previous, correct binary. The "surviving" mutation looked like a test gap.
@@ -515,8 +738,58 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Rule: DECISIONS §5.6.
   - Learned on #33.
 
+- **Linux x86-64 run tests can be checked from the Mac without building ycxx in Docker.** Compile
+  with the Mac's ycxx (`ycxx cxx --target=x86_64-pc-linux-gnu -c`), then link and run with `g++`
+  in the `ycxx-linux-amd64` image (`docker run --platform linux/amd64 -v dir:/w`), or in `gcc:16`
+  with `--pull never` where that platform of it is already local (#1153). On #309 this
+  ran 13 mixed-object tests in about a minute, against 25 minutes for an emulated build.
+  - Learned on #309.
+- **Without that image, a freestanding static ELF in `busybox` runs the same tests.** Compile with
+  the Mac's ycxx, add a small Clang-built `_start` that runs `.init_array`, calls `main` and exits
+  with its result, link with `ld.lld -static`, and run it with `docker run --platform linux/amd64`.
+  Rosetta rejects some `.bss` segments ("bss_size overflow"), so a linker script puts `.bss` in
+  `.data`. Include a control whose `main` returns 7. No image of several gigabytes is needed, which
+  mattered when the disk was full.
+  - Learned on #157.
+- **Classify by what overload resolution selects, everywhere.** Defaulted special members were
+  classified by resolving each subobject's operation, but array elements, implicit moves and
+  trivial operations with a written `noexcept(false)` still followed older structural shortcuts.
+  An independent review found four P0s there, all where the two disagreed.
+  - Learned on #157.
+
 ## Data the front end needs
 
+- **A target picked by a bool sends every new target to the other branch.** The policy body
+  queries chose their semantic world with `linux_target ? x86_64_linux : aarch64_darwin`. On
+  #1991, AArch64 Linux bodies were read in the Darwin world: effect checks aborted on a missing
+  entity and ownership checks gave a wrong finding, so slice 2 refused `-fcheck-policies`.
+  - Do: key a target-dependent query by `obj::target` and map it with `source_target`, or pass
+    the `ast::Target`. When adding a target, grep for `x86_64_linux :` and `? ast::` ternaries.
+
+- **A replay skips what the template's analysis measured; it does not re-scan tokens.** On #340,
+  a class template specialization skipped a static data member template's initializer by
+  balancing `()[]{}` up to `;` or `,`, so `P<N, 1>::value` ended at the comma (a review P0). The
+  splitter cannot tell `<` from less-than either.
+  - Do: record the extent in the pattern's analysis (`Program::set_static_initializer`) and
+    `seek` to it in the replay, as lazy static members do.
+- **Small semantic groups can repeat large headers.** On #978, the seven main-file groups of one
+  standard-library fixture each analysed thousands of the same header items. The largest
+  costs were in semantic analysis and the END worklist, and collecting the dependency trace
+  took under a tenth of a second per group in the isolated profile.
+  - Compare CPU time as well as wall time, and time item analysis, END and tracing
+    separately. Test the largest header fixtures together, as the Linux test driver does.
+    A small source run can share the specialization work in one group and run concurrently
+    with the headers.
+
+- **A point is not an item.** `Program::is_complete(c, item)` and its kin also get points past
+  the item table (`end()`, an instantiation point). On #117 a helper that walked `items[k].parent`
+  from such a point read past the table, and the `<iostream>` run segfaulted with no diagnostic
+  (exit 139, an empty log that first read as "0 errors"). Bound-check any per-item helper a point
+  can reach, and check a compiler run's exit status before its error count.
+- **Items inside bodies need their owner in their identity.** Local classes (#117) are items whose
+  scope paths name no function, so same-shaped classes of two functions got one id: `instance()`
+  threw, diagnostics landed in the other function, and group reuse switched off. The review found
+  it with two functions; a test with one local class per program could not.
 - **Deferred analysis reads committed parameter lists.** On #713, the exception-specification
   replay read a declaration copied by `Program::declared` before its item committed. A draft
   `SeqId<ParamSema>` happened to name a different parameter list in the global interner.
@@ -548,7 +821,96 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     rather than remembered.
   - Learned on the α slice (#39), 2026-11-18.
 
+- **A helper whose "no" also means "not modelled" misleads its next caller.**
+  `unique_public_base` returned null both for "no unique public base" and for "a polymorphic
+  class, which the value conversions do not model". On #218 pointer convertibility read the
+  null as "no", so `std::derived_from` was false for every polymorphic hierarchy (the review's
+  P1).
+  - Do: give a bounded query a tri-state result (`yes`, `no`, `unknown`), as `base_path` and
+    `PointerConversion` now do, and let each caller decide what `unknown` means.
+  - Learned on #218.
+
+- **Order-dependent wrong bodies or false "redeclaration" errors: check entity identity first.**
+  On #1417 two members of a class template that differed only in their trailing requires-clauses
+  got one `EntityId`, because `Entities::identity` mixed `EntityRec::constraints` only for function
+  templates. The first record published won, so whichever declaration came first supplied the
+  other's body, and same-signature copy constructors were "redeclarations". Swapping the two
+  declarations' order flipped the result, which is what pointed at identity.
+  - Do: when a new property distinguishes declarations ([basic.scope.scope]/4), add it to
+    `identity` in the same change, and test both declaration orders.
+  - Learned on #1417.
+
+- **`Program`'s per-entity maps hold only the items analysed so far.** Top-level items are
+  analysed one group at a time and earlier ones only when asked (#947). So `class_items_` and
+  `decls_` can miss an earlier definition. On #306 a second `struct O::I { … }` was accepted
+  because the first had not been analysed. In-class checks passed, because `earlier_member`
+  analyses the earlier members itself.
+  - Do: call `ensure_declared(entity, item)` before reading these maps for an entity that no
+    lookup reached, and test a redefinition across two top-level items.
+  - The same review found that `is_complete` judged completeness by item order alone. The
+    enclosing class's implicit constructor then treated its own nested class as incomplete and
+    emitted an empty body. Test a construct that adds a later item inside an earlier one with a
+    field of that type, not only with uses after the closing brace.
+  - Learned on #306.
+
+- **A query that every lookup asks must not start analyses.** On #1150 a `Questions` hook that
+  unqualified name lookup calls (`dependent_member_using`) ran `item_sema` on the class's using items
+  to be sure they were recorded. On `<iostream>` it re-entered an item whose analysis was running
+  (a contract violation in `item_sema`). The own tests all passed, and the crash was in a worker,
+  so lldb showed no stack.
+  - Do: have such a hook read only what is recorded, and rely on the order the definition
+    analyses items in (member items before bodies). Run the `<iostream>` hello program after every
+    change to lookup, not only the gate.
+  - Learned on #1150.
+- **Two items with the same `ItemId` share one index entry, and nothing reports it.** An item's id
+  hashes its scope path, its declaration-part tokens and an ordinal among its siblings.
+  `Program::make_index` keeps the first item for each id. The splitter's qualifier walk stopped
+  at `>`, so the scope of the members of `basic_istream<C, T>::sentry` was just `sentry`, the same
+  as for `basic_ostream`'s. Alike members such as `~sentry() {}` then mapped back to
+  `basic_ostream`'s items. Every `basic_istream` input function ended in an uncaught
+  `std::map::at` in `Program::instance`. The issue's header-free reductions missed it because
+  their two classes' members were not declared alike.
+  - Do: when a lookup keyed by (member item, class) misses, print the item's parent and the
+    class's own member items. A member that points into a sibling class means colliding ids. Any
+    scope component the splitter drops can cause such a collision.
+  - Learned on #1892.
+
+- **A new `ir::Flag` past the width of `ir::Flags` was dropped without a word.** On #1911 the
+  17th flag, `bit_cast_padding`, was bit 16 of a 16-bit `Flags`: `bit()` returned 0, IR
+  generation set it, and the interpreter never saw it. Tracing the store from irgen to the
+  interpreter took half an hour.
+  - Do: `ir::Flags` is now 32 bits with a `static_assert` that every `Flag` fits. When a flag
+    seems to vanish between IR generation and evaluation, print `node.flags` at both ends first.
+
 ## Evidence and tests
+
+- **When a test is many times slower on one OS, profile one process launch before tuning
+  the schedule.** Hosted macOS ran `daemon.compatibility` in 1,500 s, against 126 s on Linux.
+  Two scheduling studies (#1230, #1525) moved its start without changing that runtime. The cause
+  turned out to be a fixed tax on every launch. The Mach-O `ycxx` exported about 41k weak C++
+  definitions, and dyld resolved each one by name at launch, about 135 ms per process. The test
+  launches ycxx 5,438 times.
+  - Do: time a trivial invocation (`ycxx --version`) on both hosts. Count the launches by
+    wrapping `subprocess.run`. On macOS, profile the launch (`xcrun xctrace record --template
+    'Time Profiler' --launch -- <exe>`) and count weak binds
+    (`dyld_info -fixups <exe> | grep -c weak-def-coalesce`).
+  - Do: a freshly linked program's first launch on macOS also waits on the system's assessment of
+    it (about 3 s locally, then about 12 ms). Expect that cost per new executable a test runs.
+  - Learned on #1729.
+
+- **Check libycxx's headers for a cross Linux target through a symlinked include path.** ycxx
+  searches `/usr/include` only for its native target, so `--target=aarch64-unknown-linux-gnu` on
+  an x86-64 host finds no C library, and libycxx's `#include_next <math.h>` fails. An `-isystem`
+  of the cross C library comes before libycxx's own directories, where `#include_next` never
+  looks, and an `-isystem` naming a system directory is searched at the system directory's
+  place, so passing libycxx's directory again changes nothing.
+  - Do: link libycxx's `include` and generated `include` directories and ycxx's
+    `resources/linux/include` under new names (`ln -s`), and pass those, then the cross C library
+    (Debian's `/usr/aarch64-linux-gnu/include`), with `-isystem` in that order. Without the
+    resource directory, libycxx's `<stddef.h>` never reaches the one that declares `max_align_t`,
+    and every header stops at `cstddef.hpp` (#2004). Compare the errors with x86-64 Linux's for
+    the same file.
+  - Learned on #1997 and #2004.
 
 - **Map a header chain past its first wall with an overlay, and check both gates.** Every
   header on `<iostream>`'s path stopped at one line of `move.hpp`, which showed nothing behind it.
@@ -561,6 +923,44 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Clang and GCC disagreed on the mangling there (#777), which made it a decision, not a fix.
   - Learned on #776.
 
+- **Build your own baseline: another worktree's `build/bin/ycxx` may predate its checkout.**
+  #1721 took the `<iostream>` baseline from a sibling worktree whose HEAD was the same `main`
+  commit, but whose binary was built 12 hours earlier, before several merges. Its 251 errors were
+  really 419 at that commit, and a `less<>` ambiguity it lacked looked like a regression of the
+  fix. An hour went to reducing and debugging it before the binary's mtime showed the cause.
+  - Do: measure the baseline with a binary you built from the base yourself. Commit or copy the
+    fix aside, restore the touched file, rebuild incrementally, copy `build/bin/ycxx` to the
+    scratchpad, and restore. Compare against `git log -1 --format=%cd` before trusting any other
+    binary.
+  - Do: debug with `ycxx cxx --no-daemon`. Through the daemon, the compiler's own stderr
+    (temporary prints) never reaches your terminal.
+  - Learned on #1721.
+
+- **A `PEER:` test runs under every oracle, and the peer is always Clang's.** #1778's
+  `own/abi/dependent-operator-args.run.cpp` passed with ycxx and Clang. Under `tools/test --cxx gcc`
+  the GCC-built test linked against the Clang-built peer, and the `decltype(X)` default (`DT` in
+  Clang, `Dt` in GCC) left six symbols undefined. Main's oracles job was red for every PR until
+  the follow-up.
+  - Do: put only forms Clang and GCC mangle alike in a peer test, and check that with
+    `diff <(nm clang.o) <(nm gcc.o)` on the test's own object. Test a mode-dependent symbol per
+    `-fcompat` mode in `tests/daemon/compatibility.py`, with that mode's own peer compiler.
+  - Do: run `tools/test --cxx gcc core own/abi` and `--cxx clang` before pushing a new peer test.
+    `tools/test --fast` runs only ycxx.
+  - Learned on #1748.
+
+- **A failed CI check blocks a merge, whatever the local gate says.** #1778 merged on the
+  merger's local gate (`tools/test policy build failed affected core`), which runs neither the
+  GCC/Clang oracle suites nor the feature-map check, while its own CI showed both oracles jobs
+  failing. Main's oracles job then failed for every PR. The merge script now refuses such a PR.
+
+- **Check that a test's library header compiles before writing tests around it.** On #295 the
+  first eight `<=>` tests included `<compare>`. On main that header stopped at unrelated
+  `<type_traits>` gaps, so every test failed for reasons the feature could not fix, and the tests
+  were rewritten.
+  - Do: compile `#include <header>` alone with ycxx first. If it fails, give the tests a small
+    stand-in header under `inputs/` that declares what the feature needs, as the draft specifies
+    it. Keep one XFAIL test on the real header, citing the blocking issues.
+  - Learned on #295.
 - **A feature probe must use nothing but the feature.** On #282, 40 of the first 150 probes failed
   on something else: `auto` to hold a lambda, a nested `struct`, a default argument, `alignas`.
   Each would have filed the wrong status and the wrong failing example.
@@ -636,9 +1036,21 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   interned (often `int`). The interpreter used it as "no pointee" for `std::nullptr_t`, and so
   skipped its `void*` cast check for every `int*`. The unit tests' world happened to intern `int`
   first, which is how it showed.
+  The same happened three times on #88: `EntityId{}` in a new `TemplateArg::templ` field made every
+  dependent template argument name entity 0 (the first class template declared), `ConstId{}` did
+  the same in step 6, and an empty `SeqId<TemplateParamSema>` crashed until list 0 was interned as
+  the empty one.
   - Do: say "none" with a flag or `std::optional`, or with the kind's `none` enumerator where the
-    handle has one (`ConstId::none`, `NodeId::none`), never with `T{}`.
-  - Learned on #25.
+    handle has one (`ConstId::none`, `NodeId::none`), never with `T{}`. Give a new handle field
+    `= X::none` (or intern the empty list as index 0), and test with the argument declared first.
+  - Rule: AGENTS.md, "While working".
+  - Learned on #25 and #88 steps 6 and 8.
+- **The global namespace is `EntityId::none`.** On #1549 a fallback owner bailed out when its
+  scope was `EntityId::none`, meaning "no scope". That guard silently dropped every case at global
+  namespace scope, which was most of the tests.
+  - Do: before treating `EntityId::none` as "nothing there", check whether the place can mean the
+    global namespace (an enclosing namespace, a scope, a lookup context). Test at global scope and
+    inside a named namespace.
 - **Test blocked storage past its first block.** #107's chunked pools passed a concurrency test
   that never left block 0; the review found that any list longer than the next block aborted,
   which one 3,000-statement function triggers.
@@ -800,14 +1212,37 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     member-specification is being read (`Sema::current_class`), or when matching an out-of-class
     member definition against its own class.
   - Learned on #88 step 5.
-- **The item splitter must learn every token-level construct that looks like `name(`.** It decides
-  what a namespace-scope item declares from tokens alone, and a miss is silent: `typedef
-  __remove_cv(const int) T;` was split as a function named `__remove_cv`, so `T` never existed and
-  only its uses failed, far away.
+- **Accepting a template can make a header reach an analysis order nothing reached before.** #1243
+  made `numeric_limits` a class. Its base is completed while another class's member is declared,
+  which analysed later partial specializations and re-entered that class (`<vector>` crashed).
+  Every own test passed; only the `<vector>` draft examples in the core stage crashed.
+  - Do: before the review, compile a list of standard headers with the base's binary and yours, and
+    compare error counts and crashes. The check itself must read an item only after `passes`, or
+    `unit.pipeline_incremental` re-analyses unrelated groups (#947).
+  - Run `git status` after `git merge -q … | tail`: the pipe hides a conflict's exit code, and a gate
+    ran for half an hour on a half-merged tree.
+  - Learned on #1243.
+- **The item splitter guesses from tokens, and a wrong guess is silent.** It decides what a
+  namespace-scope item or member declares from tokens alone.
+  - `typedef __remove_cv(const int) T;` was split as a function named `__remove_cv`, so `T` never
+    existed and only its uses failed, far away (#211).
+  - It read `requires` after any `&&` as a requires-expression. While templated members with `&&`
+    were rejected, that guess was never reached. Once #311 accepted them,
+    `int a() && requires (C) { … }` took its `(…)` and `{…}` as the expression's parts and ran the
+    next member's body: a miscompile that every own test missed and an independent review caught.
   - Do: when adding a specifier that takes parentheses (`decltype`, `__attribute__`, the type-trait
-    built-ins), teach `items.cppm`'s declarator scan and its function detection, and test a
-    namespace-scope typedef, variable and function template whose type begins with it.
-  - Learned on #211.
+    built-ins), or when a gate stops rejecting a token form, grep `items.cppm` for the token. Test
+    the form in a namespace-scope typedef, variable and function template, and as a member followed
+    by each thing that can come next (a requires-clause, `noexcept`, `->`, `= 0`, `= delete`, a
+    body, another member).
+  - Rule: AGENTS.md ("While working"). Learned on #211 and #311.
+- **Bound splitter lookahead at the delimiter it classifies.** Two base-clause prototypes in
+  #1454 searched for a matching closing angle. Repeated failures rescanned the suffix, and a
+  false match skipped a real class body and reached a trailing declarator. For the supported
+  braced casts, the tokens immediately before the brace cannot end a valid base-specifier.
+  Restrict the scan to that brace group and stop at another opening brace. Keep a valid class
+  with a relational base argument and a trailing declarator in the recovery checks. Count token
+  reads on repeated unsuccessful comparisons before extending an ambiguous scan.
 - **The Clang oracle is upstream Clang (the driver's toolchain), not `/usr/bin/clang++`.** Apple
   Clang and upstream Clang differ in ABI corners: on arm64 macOS, Apple Clang 21 passes a class
   with a user-provided move constructor in registers, while Clang 23 and GCC pass it by address
@@ -853,14 +1288,6 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     sema needs them, and collect the declarations used by each unit for code generation.
   - Learned on #293.
 
-- **A handle's `{}` is index 0, a real entity or list, not `none`.** `EntityId{}` in a new
-  `TemplateArg::templ` field made every dependent template argument name entity 0, which was the
-  first class template declared, so `W<Box>` became `W`'s own current instantiation and was never
-  instantiated. `ConstId{}` did the same in step 6, and an empty `SeqId<TemplateParamSema>` crashed
-  until list 0 was interned as the empty one.
-  - Do: give a new handle field `= X::none` (or intern the empty list as index 0 in `Interners()`),
-    and test with the argument declared first in the file.
-  - Learned on #88 steps 6 and 8.
 - **An issue body rewritten through a pipe can come out empty, and `gh issue edit` takes it.**
   `gh issue view … | sed … > body.md && gh issue edit --body-file body.md` blanked #88's body once:
   the view returned nothing that time, and the `&&` only checked the redirection.
@@ -876,8 +1303,100 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     target only where the code is target-specific (object format, calling convention). Before
     porting a feature, compile its fixtures for both targets and diff the results.
   - Learned on #650.
+- **Name target capabilities for the operation a caller needs.** The first #1241
+  version used `int3_statement_asm`, exposing the x86 mnemonic in a capability
+  check. Use a name such as `breakpoint_statement_asm`. Keep the accepted
+  mnemonic in the target profile and the machine encoding in the backend.
+  When reviewing a capability, ask whether its name would still fit a second
+  target that implements the same operation.
+  Learned on #1012.
 - **On macOS the configured C++ compiler is Homebrew GCC, not the platform's C++ ABI.** Apple's
   arm64 RTTI convention (private-external vague-linkage descriptors, bit 63 on the name pointer)
   and libc++ are Clang's, so a test that exchanges RTTI or `typeid` with peers needs `clang++`
   (`find_program(... clang++)`), not `${CMAKE_CXX_COMPILER}`.
   - Learned on #650.
+- **A tentative parse decides on syntax diagnostics, not on errors or on where it stopped.** The
+  first #1190 version took a template argument as a type-id only if its parse gave no error. That
+  accepted the ill-formed type-id `IC<P(P(p))[1]>` as an expression and hid type errors behind
+  expression diagnostics. The second version took "the parse reached `>`" instead. But the
+  declarator parser reports `unexpected identifier` and then keeps going to the argument's end,
+  so `bool(&g)` stayed a type-id.
+  - Do: use `Sema::has_syntax_error_since` (expected or unexpected tokens) together with the end
+    position. When both readings fail, report the diagnostics of the reading the grammar prefers.
+  - Learned on #1190.
+- **Draft and published AST node handles use separate storage.** The parser can read a draft
+  through its builder. A tree walked after commit uses the interner. The numeric handle does
+  not identify which storage owns it.
+  - Pass the storage context when a helper reads both. For a draft that adopts a published node,
+    look up the adopted node through the builder before reading it from the interner.
+  - The discarded-cast and `noexcept` probes exercise both paths.
+- **A trait that answers "no conversion" must find every conversion the language provides,
+  recorded or not.** The first #1680 version answered `__is_convertible(closure, int (*)(int))`
+  false. A closure's conversion function is not a recorded member, so the class looked like it
+  had none. Overload resolution finds it as the invoker (`closure_invoker`). The old code
+  diagnosed the case. The new code gave a wrong answer without any diagnostic.
+  - Do: before a new path turns "unsupported" into `false`, probe closures, members of bases,
+    templates and implicitly declared members against both oracles. Answer `no` only where every
+    source of the conversion has been looked at. Otherwise keep the diagnostic.
+  - While iterating on a change, use `tools/build --no-smoke`. The full smoke ctest took over 20
+    minutes at a load average of about 20, and its daemon timeouts said nothing about the change.
+  - Learned on #1680.
+- **Select a conversion function on the operand itself, never on its lvalue-to-rvalue copy.**
+  `static_cast_to` and the end of `convert` call `rvalue(e)` before the standard conversions.
+  For a class operand that copy is a non-const prvalue, so a `&&`-qualified or non-const
+  conversion function looked viable on a `const` or lvalue object, and two reject tests were
+  accepted. The first gate run of #340 caught it.
+  - Do: try `select_conversion` before any `rvalue(e)`. If nothing is viable on the real operand,
+    report the failure from there and do not fall through to a path that copies it.
+  - Learned on #340.
+- **A trial built on `convert` inherits every gap `convert` reports as `no_conversion`.** #1772
+  ran each trait's operation (`T t(declval<Args>()...)`, `declval<T>() = declval<U>()`,
+  `To test() { return declval<From>(); }`) as an unevaluated trial, and read immediate-context
+  diagnostics as `false`. `convert` reports qualification conversions through arrays of unknown
+  bound and member-pointer levels as `no_conversion`, so four true traits came out false. Two
+  more wrong answers followed. The copy- and direct-initialization answers agreed while
+  selecting different conversion functions, so the nothrow check read the wrong one. And
+  `__is_trivially_assignable` shares `assignability_expr` and reached the trial as plain
+  well-formedness.
+  - Do: before trusting a trial's `no`, guard the operand forms its builder is known not to model
+    (here `similar_types` returning none). Grep every caller of the function you route through
+    for trait variants you did not mean to change. Probe a broad set against both oracles, and
+    compare all ycxx-XFAIL tests before and after: `tools/test --fast` skips them, so a wrong
+    answer hides there.
+  - Learned on #1772.
+- **`Classes::classes()` is a span over a growing vector: copy it before a loop that calls into
+  `Program`.** #1154 added `Program::base_offsets` calls (a fresh `Sema`, which can analyse and
+  publish classes on demand) to `unit_of`. An existing loop over `classes.classes()` then read a
+  freed buffer and failed `Classes::rec`'s precondition, but only when compiling and linking in
+  one command, and not every time, so it first looked like a stale daemon.
+  - Do: iterate `std::vector<EntityId>(classes.classes().begin(), classes.classes().end())`, as
+    `unit_of`'s first class loop already did. Reproduce a flaky front-end crash with
+    `YCXX_NO_DAEMON=1` in a loop under `lldb -o run -k bt`.
+  - Learned on #1154.
+- **A header fix can turn draft XFAILs into XPASSes, which `--fast` does not run.** #1855 fixed
+  `ycxx/core/urbg.hpp` on `<utility>`'s path. Three draft examples that include `<utility>`, and
+  one that #1775's change in the same PR fixed, then passed while still listed in
+  `tests/features/ycxx.xfail`. CI's core stage failed on the XPASSes. The local `--fast` gate
+  (and `--skip-xfail`) had skipped them.
+  - Do: after a change that removes errors from a libycxx header or a common language form, run
+    `tools/test core` without `--fast` and remove each XPASS row before pushing.
+  - Learned on #1868.
+- **A change to what `__has_builtin` answers fails the `compat` CTests, which `--fast` does not
+  run.** #645 made the `long double` built-ins native on x86-64 Linux, so `__has_builtin
+  (__builtin_fabsl)` became 1 there. `tests/daemon/compatibility.py` still expected 0, and CI
+  failed on both hosts after a green local `--fast` gate.
+  - Do: when a change alters a `__has_builtin` answer, a predefined macro or a diagnostic text,
+    grep `tests/daemon/compatibility.py` and the other `tests/**/*.py` for it, and run
+    `ctest --test-dir build -L compat` before pushing.
+  - Learned on #645.
+- **A bug that reproduces only on the phone can be the order of events, not the device.** The
+  playground's terminals showed stray characters after one was closed and another opened (#1990).
+  Desktop runs were clean, so the first guesses were touch input and screen sizes. The trigger was
+  closing a terminal and opening one while the page was expanded, which only phones do: ghostty-web
+  0.4.0 hands memory a closed terminal frees to the next one without clearing it. Checking the
+  terminal's own buffer, rather than the pixels, and then a run with WebAssembly frees disabled,
+  settled it in two steps.
+  - Do: reproduce the user's exact sequence (`tap`, close, new) in Playwright with the device
+    emulated. Compare the text written to the terminal with the terminal's buffer before suspecting
+    input or fonts.
+  - Learned on #1990.

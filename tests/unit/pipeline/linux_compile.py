@@ -278,8 +278,8 @@ system_leaf:
         finally:
             run([ycxx, 'ctl', 'shutdown'], scope, base)
 
-        parameters = 'only bool, 8-, 16-, 32- and 64-bit integer, pointer and reference parameters'
-        results = 'only void, bool, 8-, 16-, 32- and 64-bit integer, pointer and reference results'
+        parameters = 'only bool, integer, pointer and reference parameters'
+        results = 'only void, bool, integer, pointer and reference results'
         for name in ('direct-results', 'explicit-results'):
             source = source_dir / 'deduced-results' / f'{name}.cpp'
             compile(target, '-nostdlib', source, '-o', name)
@@ -293,6 +293,12 @@ system_leaf:
                                 'member-aggregate-provider', 'member-aggregate-client')
         integer_aggregate_calls(compile, target, aggregates, scope, cold, cc,
                                 'final-byval-calls', 'final-byval-main')
+        empty_parameters = source_dir / 'linux_empty_parameters'
+        for case, client in (('constructor', 'consumer'), ('addressed', 'caller'), ('mixed-records', 'caller')):
+            integer_aggregate_calls(compile, target, empty_parameters / case, scope, cold, cc, 'provider', client)
+        compile(target, '-c', empty_parameters / 'nontrivial/provider.cpp', '-o', 'nontrivial-empty.o',
+                error='unsupported aggregate parameter layout')
+        assert not (scope / 'nontrivial-empty.o').exists()
         compile(target, '-isystem', libycxx / 'include', '-nostdlib',
                 aggregates / 'pointer-aggregate-empty-list.cpp', libycxx / 'src/runtime/linkage/static.cpp',
                 '-o', 'aggregate-empty-list')
@@ -304,6 +310,9 @@ system_leaf:
         # Two ycxx objects can both emit Held's implicit destructor as strong (#422).
         integer_aggregate_calls(compile, target, memory_records, scope, cold, cc, 'held-provider', 'held-client',
                                 without_unwind, native_split=False)
+        # SSE and mixed INTEGER/SSE eightbytes, merged unions (#642) and MEMORY arguments (#641).
+        integer_aggregate_calls(compile, target, source_dir / 'linux_sse_aggregates', scope, cold, cc,
+                                'provider', 'client')
         initializer_lists = source_dir / 'linux_initializer_list'
         compile(target, '-isystem', libycxx / 'include', '-nostdlib',
                 initializer_lists / 'direct-reference.cpp', libycxx / 'src/runtime/linkage/static.cpp',
@@ -333,16 +342,14 @@ system_leaf:
         aggregate_parameter = 'unsupported aggregate parameter layout'
         aggregate_result = 'unsupported aggregate result layout'
         cases = (
-            ('long double f(long double x) { return x; }', 'x87 long double parameters and results are unsupported'),
-            ('struct X { double x; }; auto f() { return X{1.0}; }', aggregate_result),
-            ('struct X { long a, b, c; }; int f(X) { return 1; }', aggregate_parameter),
-            ('struct X {}; int f(X) { return 1; }', aggregate_parameter),
-            ('struct X { double a; int b; }; int f(X x) { return x.b; }', aggregate_parameter),
-            ('struct X { int a[2]; }; int f(X x) { return x.a[0]; }', aggregate_parameter),
-            ('struct M { int a; }; struct X { M m; }; int f(X x) { return x.m.a; }', aggregate_parameter),
-            ('struct B { int a; }; struct X : B { int b; }; int f(X x) { return x.b; }', aggregate_parameter),
-            ('struct X { int a : 3; }; int f(X x) { return x.a; }', aggregate_parameter),
-            ('union X { int a; unsigned b; }; int f(X x) { return x.a; }', aggregate_parameter),
+            ('struct X { long double x; }; auto f() { return X{1.0}; }', aggregate_result),  # X87 (#1910)
+            ('struct X { long double x; }; int f(X) { return 1; }', aggregate_parameter),
+            ('struct X {}; int f(int (*g)(X)) { return g(X{}); }', f'call: {aggregate_parameter}'),
+            ('struct X {}; int f(X (*g)()) { X x = g(); return sizeof(x); }', f'call: {aggregate_result}'),
+            ('struct X { int a : 3; }; int f(X x) { return x.a; }', aggregate_parameter),  # #1933
+            ('struct M { int a : 3; }; struct X { M m; double d; }; int f(X x) { return x.m.a; }',
+             aggregate_parameter),
+            ('struct alignas(16) X { long a; }; int f(X x) { return 1; }', aggregate_parameter),  # #1933
             ('struct __attribute__((packed)) X { char a; int b; }; int f(X x) { return x.b; }',
              aggregate_parameter),
             ('struct X [[gnu::packed]];\nstruct X { char a; int b; }; int f(X x) { return x.b; }',
@@ -371,9 +378,10 @@ system_leaf:
             ('template<class T> struct X { char a; T b; };\n'
              'template<class T> struct __attribute__((packed)) X<T*> { char a; int b; };\n'
              'int f(X<int*> x) { return x.b; }', aggregate_parameter),
-            ('struct X { double a; }; int g(X); int f() { return g(X{1.0}); }',
+            ('struct X { long double a; }; int g(X); int f() { return g(X{1.0}); }',
              f'call: {aggregate_parameter}'),
-            ('struct X { long a, b, c; }; long f(X x) { return x.a; }', aggregate_parameter),
+            ('struct __attribute__((packed)) X { char tag; long a, b; }; long f(X x) { return x.a; }',
+             aggregate_parameter),
             # Source packing that native layout does not apply stays out of memory passing (#641).
             ('struct __attribute__((packed)) X { char tag; long a, b; }; X g(); long f() { return g().a; }',
              f'call: {aggregate_result}'),
@@ -386,7 +394,6 @@ system_leaf:
             ('struct __attribute__((packed)) X { char tag; int value; }; '
              'struct Y : X { long a, b; }; Y g(); int f() { return g().value; }',
              f'call: {aggregate_result}'),
-            ('int f(long double, ...) { return 1; }', 'x87 long double parameters and results are unsupported'),
             ('struct X { int x; }; int f(X, ...) { return 1; }', parameters),
             ('struct X { int x; }; int f(int (*g)(X, ...)) { return g(X{1}); }', f'call: {parameters}'),
             ('struct X { int x; }; int f(int (*g)(int, ...), X x) { return g(2, x); }',
@@ -403,19 +410,14 @@ system_leaf:
             compile(target, '-fsyntax-only', 'unsupported.cpp')
             compile(target, '-c', 'unsupported.cpp', error=f'x86-64 System V ABI: {error}')
             assert not (scope / 'unsupported.o').exists()
-        (scope / 'unsupported.cpp').write_text('int f() { return sizeof(__builtin_infl()); }\n')
-        compile(target, '-fsyntax-only', 'unsupported.cpp', error='extended floating-point types are not supported')
-        (scope / 'unsupported.cpp').write_text('long double x{};\n')
-        compile(target, '-fsyntax-only', 'unsupported.cpp', error='the expression cannot be evaluated yet')
-        (scope / 'unsupported.cpp').write_text('struct Box { long double value; }; Box box{};\n')
-        compile(target, '-fsyntax-only', 'unsupported.cpp')
-        compile(target, '-c', 'unsupported.cpp', error='an extended floating-point format is not supported yet')
-        for body in ('static long double x{}; return sizeof(x);', 'static long double x; ++x; return 0;'):
-            (scope / 'unsupported.cpp').write_text(f'int f() {{ {body} }}\n')
-            compile(target, '-fsyntax-only', 'unsupported.cpp')
-            compile(target, '-c', 'unsupported.cpp', error='an extended floating-point format is not supported yet')
-        (scope / 'storage.cpp').write_text('int f() { static long double x; return sizeof(x); }\n')
-        compile(target, '-c', 'storage.cpp')
+        # x87 long double values, parameters, results and objects (#645); unit.linux_x87 runs them.
+        for source in ('long double f(long double x) { return x; }', 'int f(long double, ...) { return 1; }',
+                       'int f() { return sizeof(__builtin_infl()); }', 'long double x{};',
+                       'struct Box { long double value; }; Box box{};',
+                       'int f() { static long double x{}; return sizeof(x); }',
+                       'int f() { static long double x; ++x; return 0; }'):
+            (scope / 'storage.cpp').write_text(source + '\n')
+            compile(target, '-c', 'storage.cpp')
 
 
 if __name__ == '__main__':

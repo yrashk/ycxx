@@ -45,6 +45,7 @@ pattern neg_sub      : (sub (const 0) ?a)               => SUBrr ?d zr ?a
 pattern sub          : (sub ?a ?b)                      => SUBrr ?d ?a ?b
 pattern neg          : (neg ?a)                         => SUBrr ?d zr ?a
 pattern mul          : (mul ?a ?b)                      => MADD ?d ?a ?b zr
+pattern umulh        : (umulh ?a ?b)                    => UMULH ?d ?a ?b
 pattern sdiv         : (sdiv ?a ?b)                     => SDIV ?d ?a ?b                        where wide(?a)
 pattern udiv         : (udiv ?a ?b)                     => UDIV ?d ?a ?b                        where wide(?a)
 pattern srem         : (srem ?a ?b)                     => SDIV ?t0 ?a ?b ; MSUB ?d ?t0 ?b ?a   where wide(?a)
@@ -56,6 +57,8 @@ pattern not          : (xor ?a (const -1))              => ORNrr ?d zr ?a
 pattern and          : (and ?a ?b)                      => ANDrr ?d ?a ?b
 pattern or           : (or ?a ?b)                       => ORRrr ?d ?a ?b
 pattern xor          : (xor ?a ?b)                      => EORrr ?d ?a ?b
+pattern ctz          : (ctz ?a)                         => RBIT ?t0 ?a ; CLZ ?d ?t0
+pattern clz          : (clz ?a)                         => CLZ ?d ?a
 
 # Narrow operands are extended to 32 bits where the upper bits matter (a register holding an
 # i1, i8 or i16 leaves the bits above its width unspecified).
@@ -106,6 +109,9 @@ pattern ptradd_frame : (ptradd (alloca ?o) (const ?c))  => ADDfi ?d ?o ?c       
 pattern ptradd       : (ptradd ?p ?o)                   => ADDrr ?d ?p ?o
 pattern ptr2int      : (ptr2int ?p)                     => MOVrr ?d ?p
 pattern int2ptr      : (int2ptr ?i)                     => MOVrr ?d ?i
+
+# Reinterpreting bits between a floating and a general register: MOVrr across the classes is FMOV.
+pattern bitcast      : (bitcast ?a)                     => MOVrr ?d ?a
 
 # Loads and stores. The access size is the loaded or stored type's.
 pattern load_frame   : (load (alloca ?o))                         => LDRfi ?d ?o #0

@@ -10,6 +10,7 @@
 export module ycxx.pipeline:session;
 
 import std;
+import ycxx.execution;
 import ycxx.ast;
 import ycxx.engine;
 import ycxx.items;
@@ -17,6 +18,8 @@ import ycxx.pp;
 import ycxx.sema;
 import :back;
 import :front;
+import :policies;
+import :policy_objects;
 import :executable;
 import :lines;
 
@@ -50,6 +53,9 @@ struct BuildKey {
   std::vector<TuId> units;
   Until until = Until::link;
   ProgramId program{};  // with `link`
+  bool want_dependencies = false;
+  bool check_policies = false;
+  OptimizationMode optimization = OptimizationMode::none;
   bool operator==(const BuildKey&) const = default;
 };
 // A request, numbered by the registry (`Session::request`): a key holds no vector.
@@ -69,6 +75,7 @@ struct UnitBuilt {
   bool front_failed = false;
   std::optional<obj::object> object;  // with `object` or `link`, when the back end succeeded
   std::vector<Message> errors;  // the back end's
+  std::vector<std::string> dependencies;  // with `want_dependencies`, when the back end succeeded
 };
 struct Built {
   std::vector<UnitBuilt> units;
@@ -108,7 +115,7 @@ struct RunStats {
 };
 
 // Optional process-test checkpoint, after the pooled Build has read and analysed its sources.
-using BuildCheckpoint = std::function<void(std::string_view, std::inplace_stop_token)>;
+using BuildCheckpoint = std::function<void(std::string_view, ycxx::exec::inplace_stop_token)>;
 
 class Session {
  public:
@@ -142,7 +149,7 @@ class Session {
 
  private:
   void init() {
-    for (obj::target t : {obj::target::aarch64_macos, obj::target::x86_64_linux}) {
+    for (obj::target t : {obj::target::aarch64_macos, obj::target::x86_64_linux, obj::target::aarch64_linux}) {
       db_.set<CostModelIn>(t, {});
       db_.set<OptCacheSnapshot>(t, {});
       db_.set<OptLevel>(t, 0);
@@ -152,6 +159,7 @@ class Session {
     db_.set_provider<pp::FileContent>(pp::read_disk);
     // No editor buffer is open until the owner sets one (daemon design §6.1).
     db_.set_provider<pp::Buffer>(pp::no_buffer);
+    db_.set_provider<pp::GeneratedFile>(pp::no_generated_file);
     // Named units and programs (`unit`, `program`) are provided from the registry.
     db_.set_provider<pp::SourceOf>([this](pp::FileId f) {
       std::lock_guard lock(registry_m_);
@@ -160,10 +168,15 @@ class Session {
     });
     db_.set_provider<pp::FileText>([this](pp::FileId f) {
       std::string path;
+      const std::optional<std::string>* overlay;
       {
         std::lock_guard lock(registry_m_);
-        path = absolute(unit_at(std::to_underlying(f)));
+        const UnitSpec& u = unit_at(std::to_underlying(f));
+        overlay = pp::host_overlay_content(u.config, u.cwd, u.path);
+        if (!overlay) path = absolute(u);
       }
+      // Registry entries retain their immutable overlays after releasing the lock.
+      if (overlay) return engine::provided<std::string>{overlay->value_or(std::string{}), engine::Durability::low};
       return engine::provided<std::string>{read_(path).value_or(std::string{}), engine::Durability::low};
     });
     db_.set_provider<TuSourceIn>([this](TuId tu) {
@@ -202,7 +215,7 @@ class Session {
   static std::string absolute(const UnitSpec& u) {
     std::filesystem::path p(u.path);
     if (p.is_relative() && !u.cwd.empty()) p = std::filesystem::path(u.cwd) / p;
-    return p.lexically_normal().generic_native_encoded_string();
+    return p.lexically_normal().generic_string<char>();
   }
 
  public:
@@ -210,14 +223,15 @@ class Session {
 
   // A translation unit from a source file: `path` names it (and locates its `#include "..."`),
   // `object` is the object's name; relative paths are relative to `cwd`, and `config` is its
-  // preprocessing configuration. The driver's file number is the unit's. An editor-view unit reads
-  // its text through the view (`pp::Buffer`), so `text` is not set for it.
+  // preprocessing configuration. The driver's file number is the unit's. Only a disk-view
+  // unit outside its host overlay uses `text`. The editor and build views read their path inputs.
   void set_source(TuId tu, std::string path, std::string text, std::string object, std::string cwd = {},
                   pp::Config config = {}) {
     Bind bind(universe_);  // input values may hold handles, fingerprinted by their interners
     const pp::FileId file{tu.n};
     const bool disk = config.view == pp::View::disk;
-    pp::name_file(file, std::filesystem::path(path).filename().native_encoded_string());
+    if (const auto* overlay = pp::host_overlay_content(config, cwd, path)) text = overlay->value_or(std::string{});
+    pp::name_file(file, std::filesystem::path(path).filename().native());
     db_.set<pp::SourceOf>(file, {std::move(path), std::move(cwd), std::move(config)});
     if (disk) db_.set<pp::FileText>(file, std::move(text));
     db_.set<TuSourceIn>(tu, {std::move(object), tu.n, {}});
@@ -229,15 +243,16 @@ class Session {
 
   // The unit `u` names (#139): the same number for the same unit, in every request, so concurrent
   // requests never set each other's inputs and naming one needs no quiescence. Its inputs are
-  // provided from this registry, its main file's text by the session's reader.
+  // provided from this registry. Its main file's text comes from its overlay or the reader.
   TuId unit(UnitSpec u) {
     Bind bind(universe_);  // a configuration may hold handles, fingerprinted by their interners
     const Fp128 key = fingerprint(std::tuple{pp::Source{u.path, u.cwd, u.config}, u.object});
     std::lock_guard lock(registry_m_);
     auto [it, fresh] = unit_numbers_.try_emplace(key, registry_base + static_cast<std::uint32_t>(named_.size()));
     if (fresh) {
-      if (u.config.view == pp::View::disk) by_path_[absolute(u)].push_back(it->second);
-      pp::name_file(pp::FileId{it->second}, std::filesystem::path(u.path).filename().native_encoded_string());
+      if (u.config.view == pp::View::disk && !pp::host_overlay_content(u.config, u.cwd, u.path))
+        by_path_[absolute(u)].push_back(it->second);
+      pp::name_file(pp::FileId{it->second}, std::filesystem::path(u.path).filename().native());
       named_.push_back(std::move(u));
     }
     return TuId{it->second};
@@ -264,21 +279,22 @@ class Session {
       for (TuId u : k.units) {
         if (!name.empty()) name += ' ';
         if (u.n >= registry_base && u.n - registry_base < named_.size())
-          name += std::filesystem::path(named_[u.n - registry_base].path).filename().native_encoded_string();
+          name += std::filesystem::path(named_[u.n - registry_base].path).filename().native();
       }
       if (k.until == Until::syntax) name += " -fsyntax-only";
       else if (k.until == Until::object) name += " -c";
       else if (k.program.n >= registry_base && k.program.n - registry_base < programs_.size())
         name += " → " + programs_[k.program.n - registry_base].identifier;
+      if (k.check_policies) name += " -fcheck-policies";
       name_for_trace(trace_names().requests, it->second, std::move(name));
       requests_.push_back(std::move(k));
     }
     return RequestId{it->second};
   }
-  // How registered units' main files are read: from the disk unless the owner says otherwise
-  // (the daemon's file table). Set before any unit is named.
+  // How disk-backed main files are read: the disk or the owner's file table.
+  // Set before any unit is named.
   void set_reader(std::function<std::optional<std::string>(const std::string&)> read) { read_ = std::move(read); }
-  // The file at `absolute` changed: the main-file text of every registered unit of it. At
+  // The file at `absolute` changed: the main-file text of every disk-backed unit of it. At
   // quiescence (inside `apply`); whether any input changed.
   bool set_main_file(const std::string& absolute, const std::optional<std::string>& text) {
     std::vector<std::uint32_t> ns;
@@ -289,6 +305,13 @@ class Session {
     bool changed = false;
     for (std::uint32_t n : ns) changed = db_.set<pp::FileText>(pp::FileId{n}, text.value_or(std::string{})) || changed;
     return changed;
+  }
+
+  // Updates a virtual file in the build view. The caller writes a batch under `apply`.
+  bool set_generated(std::string_view absolute_path, std::optional<std::string> contents)
+    pre(absolute_path.starts_with('/'))
+  {
+    return db_.set<pp::GeneratedFile>(pp::path_id(pp::Files::normalize(absolute_path)), std::move(contents));
   }
 
   // A request's root (#139). On a pooled session it is spawned into the current epoch: a batch
@@ -393,9 +416,10 @@ class Session {
   ast::Interners ins_;
   sema::World world_{ins_};
   sema::World linux_world_{ins_, ast::x86_64_linux};
+  sema::World aarch64_linux_world_{ins_, ast::aarch64_linux};
   ValueConstants consts_{world_};
   UnitStore units_;
-  Universe universe_{&ins_, &consts_, &ast::aarch64_darwin, &world_, &units_, &linux_world_};
+  Universe universe_{&ins_, &consts_, &ast::aarch64_darwin, &world_, &units_, &linux_world_, &aarch64_linux_world_};
   engine::Db db_;
   engine::Pool* pool_ = nullptr;
   BuildCheckpoint checkpoint_;
@@ -409,7 +433,7 @@ class Session {
   std::mutex registry_m_;
   std::deque<UnitSpec> named_;  // by number - registry_base
   std::map<Fp128, std::uint32_t> unit_numbers_;
-  std::map<std::string, std::vector<std::uint32_t>> by_path_;  // disk-view units by main file
+  std::map<std::string, std::vector<std::uint32_t>> by_path_;  // disk-backed units by main file
   std::deque<ProgramInputs> programs_;
   std::map<Fp128, std::uint32_t> program_numbers_;
   std::deque<BuildKey> requests_;
@@ -424,6 +448,7 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
   const BuildKey& k = cx.fetch<BuildIn>(r);
   Built out;
   bool all = true;
+  std::vector<std::reference_wrapper<const CheckedPolicies>> policies;
   // Check each main file in this revision (the file table's, in the daemon).
   const pp::Source* first = nullptr;
   std::vector<TuId> readable;
@@ -431,7 +456,7 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
     const pp::Source& src = cx.fetch<pp::SourceOf>(pp::FileId{tu.n});
     if (!first) first = &src;
     UnitBuilt& u = out.units.emplace_back();
-    u.readable = source_content(cx, src, src.path).has_value();
+    u.readable = pp::source_content(cx, src, src.path).has_value();
     if (u.readable) readable.push_back(tu);
     else all = false;
   }
@@ -450,10 +475,34 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
     (*checkpoint)(first->path, cx.stop_token());
     co_await cx.stop_point();
   }
+  if (k.check_policies) {
+    std::vector<ast::u32> checked;
+    for (std::size_t i = 0; i < k.units.size(); ++i)
+      if (out.units[i].readable && !out.units[i].front_failed) checked.push_back(k.units[i].n);
+    const auto sources = universe().in->intern_seq<ast::u32>(checked);
+    auto effects = EffectVerification::complete_sources;
+    if (k.until == Until::object) effects = EffectVerification::deferred_objects;
+    if (k.until == Until::link) effects = effect_link_verification(cx.fetch<ProgramIn>(k.program));
+    const auto units = checked | std::views::transform([sources, defer = k.until != Until::syntax, effects](ast::u32 unit) {
+      return PolicyCheckUnit{sources, TuId{unit}, defer, effects};
+    });
+    policies = co_await cx.par_map<CheckPolicies>(units);
+    std::size_t j = 0;
+    for (UnitBuilt& u : out.units) {
+      if (!u.readable || u.front_failed) continue;
+      const auto& messages = policies[j++].get().messages;
+      u.messages.append_range(messages);
+      u.front_failed = !messages.empty();
+      all = all && !u.front_failed;
+    }
+    // A failed input can withhold part of the policy used to check every other input.
+    if (!all) co_return out;
+  }
   if (k.until == Until::syntax) co_return out;
-  std::vector<TuId> compiled;
+  std::vector<Tu::Key> compiled;
   for (std::size_t i = 0; i < k.units.size(); ++i)
-    if (out.units[i].readable && !out.units[i].front_failed) compiled.push_back(k.units[i]);
+    if (out.units[i].readable && !out.units[i].front_failed)
+      compiled.push_back({k.units[i], k.check_policies, k.optimization});
   {
     const auto tus = co_await cx.par_map<Tu>(compiled);
     std::size_t j = 0;
@@ -462,7 +511,18 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
       const TuValue& v = tus[j++];
       UnitBuilt& u = out.units[i];
       u.object = v.object;
+      if (k.want_dependencies && u.object) {
+        const pp::Region& region = co_await cx.fetch<pp::Pp>(pp::FileId{k.units[i].n});
+        u.dependencies = region.dependencies;
+      }
       all = all && v.object.has_value();
+      if (u.object && k.check_policies && k.until == Until::object) {
+        if (auto error = embed_policy_contracts(*u.object, v, policies[i].get().contracts)) {
+          u.errors.push_back({std::nullopt, true, std::move(*error), {}});
+          u.object.reset();
+          all = false;
+        }
+      }
       for (const BackError& e : v.errors) {
         if (e.source) u.errors.push_back({e.source->offset, true, e.message, e.source->where});
         else u.errors.push_back({std::nullopt, true, e.message, {}});

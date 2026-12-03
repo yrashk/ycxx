@@ -41,7 +41,8 @@
 // α slice (#39) and δ's aggregates (#86): scalars, pointers, string literals and aggregates; no
 // cleanups or exceptions, and no class parameters or results yet.
 // Ordinary calls let exceptions leave the function. A certified hosted handler uses
-// an `invoke` with explicit normal and exceptional continuations.
+// an `invoke` with explicit normal and exceptional continuations, and so does a call with
+// pending local destructors under `FunctionInput::unwind_cleanups` (#1929).
 export module ycxx.irgen:gen;
 
 import std;
@@ -65,8 +66,8 @@ struct FunctionInput {
   std::uint32_t body_offset = 0;  // the declaration part's length in tokens
   // For the thunk of a constant expression (`{ return e; }`, query-engine.md §B7): the values of
   // the enclosing function's locals usable in constant expressions ([expr.const]), by local
-  // index. Each becomes a const object of the thunk, made at its entry; a local without a value
-  // becomes an object outside its lifetime.
+  // index. The thunk sets up their values at entry. A supported opaque record is available
+  // only as an object designator. Other locals have no usable object.
   bool thunk = false;
   std::span<const std::optional<ast::ConstId>> local_values{};
   // A non-static member function's `this` type ([expr.prim.this]): its implicit object argument,
@@ -86,27 +87,65 @@ struct FunctionInput {
   ast::NodeId cleanup_call = ast::NodeId::none;  // the certified hosted cleanup call
   ast::EntityId constructor_cleanup = ast::EntityId::none;  // the selected union member's destructor
   UnwindCleanupChecks unwind_cleanup_checks = UnwindCleanupChecks::none;
+  // A potentially throwing call with pending local destructors becomes an `invoke` whose unwind
+  // edge destroys them and resumes (#1929; [except.ctor]/2). A function whose other exceptional
+  // obligations (subobjects, guards, partial aggregates) could also be pending is generated
+  // without this, so its frame gets no unwind information and an exception terminates there.
+  bool unwind_cleanups = false;
+  bool unwind_structor = false;  // a constructor or destructor: its subobjects are not modeled
   bool exceptions_enabled = true;  // native lowering's language mode
-  bool native_array_delete = false;  // the backend's Linux x86-64 cookie-free array deletion
-  bool native_array_new = false;  // the backend's Linux x86-64 allocation in a certified frame
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
   ast::EntityId destructor_table = ast::EntityId::none;
+  // The table a dynamic class's constructor installs once its base subobject is initialized (#309).
+  ast::EntityId constructor_table = ast::EntityId::none;
+  // The secondary vptrs installed with the primary one, from the same table group (Itanium C++
+  // ABI §2.5.2, #1154): each one's byte offset in the object and its address point's in the group.
+  struct SecondaryVptr {
+    std::uint64_t object_offset = 0;
+    std::uint64_t address_point = 0;
+  };
+  std::span<const SecondaryVptr> secondary_vptrs{};
+  // A this-adjusting entry of a secondary table (Itanium C++ ABI §2.5.2 "thunk", #1154): its body
+  // calls `adjusted_target` with the same arguments, `this` moved by `this_adjustment` bytes.
+  ast::EntityId adjusted_target = ast::EntityId::none;
+  std::int64_t this_adjustment = 0;
   // The initialized prefix of a flat aggregate while evaluating one selected default.
   struct InitializedFields {
     ast::EntityId owner = ast::EntityId::none;
     std::span<const ast::ConstId> values{};
   } initialized_fields{};
+  // Record parameters, their supported reference referents, and direct automatic receivers
+  // available to a thunk. Their lifetimes began outside the evaluation and their values are unknown.
+  // Sorted by local index.
+  std::span<const std::uint32_t> opaque_record_locals{};
+  // Named record reference parameters in the thunk's enclosing frame, sorted by local index.
+  std::span<const std::uint32_t> discardable_reference_parameters{};
 };
 
 struct FunctionIr {
   ir::Function body;
   ir::FunctionDebug debug;  // keyed by `body`'s node ids
+  // The body has landing pads for every object a potentially throwing call would leave pending
+  // (`FunctionInput::unwind_cleanups`, #1929): an exception may leave the frame where no pad
+  // takes it.
+  bool unwinds = false;
+  // The function is noexcept, its destructor's implicit specification included, and the unit has
+  // exceptions: an exception reaching its frame calls std::terminate ([except.spec]/5).
+  bool terminates = false;
+};
+
+// A constant-evaluation thunk binds one receiver while computing the byte range.
+// The site is valid only in the thunk returned by constant_byte_capture_ir.
+struct ConstantByteCapture {
+  ast::Child receiver, size, data;
+  std::uint32_t local;
+  ir::NodeId site{ir::none};
 };
 
 // Namespace-scope reference initialization cannot extend the lifetime of a temporary in the
 // startup function's frame (#367).
 bool materializes_temporary(const ast::Ast& ast, ast::NodeId n) {
-  if (n == ast::NodeId::none) return false;
+  if (n == ast::NodeId::none || ast.is<ast::ConstantProbe>(n)) return false;
   if (ast.is<ast::Materialize>(n)) return true;
   bool found = false;
   ast::dispatch<ast::Nodes>(ast::kind_of(n), [&]<class T>(std::type_identity<T>) {
@@ -120,9 +159,20 @@ bool materializes_temporary(const ast::Ast& ast, ast::NodeId n) {
   return found;
 }
 
+// What IR generation refuses, and where: the function's body unless `at` names the construct's
+// own item-relative offset (as `ast::Loc`'s).
+struct Refusal {
+  std::string message;
+  std::optional<std::uint32_t> at{};
+};
+
 // Fails, naming the construct, on what the α slice does not generate yet.
 template <Facts F>
-std::expected<FunctionIr, std::string> function_ir(const ast::Interners& in, const FunctionInput& fn, F& facts);
+std::expected<FunctionIr, Refusal> function_ir(const ast::Interners& in, const FunctionInput& fn, F& facts);
+
+template <Facts F>
+std::expected<FunctionIr, Refusal> constant_byte_capture_ir(const ast::Interners& in, const FunctionInput& fn,
+                                                           F& facts, ConstantByteCapture& capture);
 
 }  // namespace ycxx::irgen
 
@@ -132,11 +182,15 @@ using std::uint32_t;
 using ast::NodeId;
 using ir::ValueId;
 
+// Only the destination walked by the local initializer carries this information.
+enum class SubobjectInit : std::uint8_t { none, record_array, flat_record, scalar_array_record, scalar_array, scalar };
+
 // An lvalue designates an addressable object or a bit-field projected from its record pointer.
 struct Place {
   ValueId ptr{};
   ast::QualType type{};
   std::optional<std::uint32_t> bit_field{};
+  SubobjectInit subobject_init = SubobjectInit::none;
 };
 
 // A node of the tree and its item-relative token offset (the red view's position, ast.md §3.5).
@@ -147,31 +201,45 @@ struct At {
 
 struct Unsupported {
   std::string what;
+  std::optional<uint32_t> at{};  // `Refusal::at`
 };
 
 template <Facts F>
 class Gen {
  public:
   Gen(const ast::Interners& in, const FunctionInput& fn, F& facts,
-      const std::set<uint32_t>* planned_bypasses = nullptr)
-      : in_(in), ast_(in.ast), fn_(fn), facts_(facts), planned_bypasses_(planned_bypasses) {}
+      const std::set<uint32_t>* planned_bypasses = nullptr, ConstantByteCapture* capture = nullptr)
+      : in_(in), ast_(in.ast), fn_(fn), facts_(facts), planned_bypasses_(planned_bypasses), capture_(capture) {}
 
-  std::expected<FunctionIr, std::string> run() {
+  std::expected<FunctionIr, Refusal> run() {
+    unwinding_ = fn_.unwind_cleanups && !fn_.thunk && !fn_.unwind_structor && !fn_.hosted_catch &&
+                 fn_.cleanup_call == ast::NodeId::none && fn_.constructor_cleanup == ast::EntityId::none &&
+                 fn_.exceptions_enabled && !noexcept_function();
     try {
       body();
     } catch (const Unsupported& u) {
-      return std::unexpected(std::format("function_ir: {} is not supported yet", u.what));
+      return std::unexpected(Refusal{std::format("function_ir: {} is not supported yet", u.what), u.at});
+    }
+    if (unwind_incomplete_) {
+      // An exception could need cleanup that landing pads do not express here: emit the
+      // function without them, as frames with no unwind information.
+      FunctionInput without = fn_;
+      without.unwind_cleanups = false;
+      return Gen(in_, without, facts_, planned_bypasses_, capture_).run();
     }
     // Only functions with actual bypasses need a second emission, with their bindings available
     // from the entry block. Discover them from the same scope transitions used by final emission.
-    if (!bypassed_locals_.empty()) return Gen(in_, fn_, facts_, &bypassed_locals_).run();
+    if (!bypassed_locals_.empty()) return Gen(in_, fn_, facts_, &bypassed_locals_, capture_).run();
     auto built = b_.finish();
-    if (!built) return std::unexpected("function_ir: " + built.error());
+    if (!built) return std::unexpected(Refusal{"function_ir: " + built.error()});
+    if (capture_) capture_->site = built->node_of[ir::raw(capture_->site)];
     FunctionIr out;
     out.debug = debug_.remap(built->node_of, uint32_t(built->function.nodes.size()));
     out.body = std::move(built->function);
     out.body.byval_params = byval_params_;
     out.body.result_param = result_param_;
+    out.unwinds = unwinding_;
+    out.terminates = fn_.exceptions_enabled && noexcept_function();
     return out;
   }
 
@@ -182,6 +250,11 @@ class Gen {
   ir::Ty vty(ast::QualType q) { return ir::Ty::of(ty(q)); }
   static std::uint64_t word(auto h) { return std::to_underlying(h); }
   TypeClass cls(ast::QualType q) { return facts_.classify(q); }
+  // An array whose innermost elements are not records.
+  bool scalar_array(ast::QualType q) {
+    while (cls(q) == TypeClass::array) q = facts_.element(q);
+    return cls(q) != TypeClass::record;
+  }
   bool same_type(ast::QualType a, ast::QualType b) { return facts_.canonical(a) == facts_.canonical(b); }
   bool is_signed(ast::QualType q) { return facts_.integer(q).is_signed; }
   bool is_nullptr(ast::QualType q) { return ast::builtin_of(in_, q) == ast::Builtin::nullptr_t; }
@@ -235,7 +308,7 @@ class Gen {
     std::uint64_t imms[] = {word(ty(p.type)), 0};  // the type, then an empty path
     return b_.result(emit(ir::Op::load, r, ops, imms, access_flags(p.type) | flags));
   }
-  void store(const Place& p, ValueId v) {
+  void store(const Place& p, ValueId v, ir::Flags flags = 0) {
     ValueId ops[] = {p.ptr, v};
     if (p.bit_field) {
       std::uint64_t imms[] = {*p.bit_field};
@@ -243,7 +316,12 @@ class Gen {
       return;
     }
     std::uint64_t imms[] = {word(ty(p.type)), 0};
-    stateful(ir::Op::store, {}, ops, imms, access_flags(p.type));
+    stateful(ir::Op::store, {}, ops, imms, access_flags(p.type) | flags);
+  }
+  void store_initializer(const Place& p, ValueId value) {
+    const bool ordered = p.subobject_init == SubobjectInit::scalar;
+    store(p, value, ordered ? ir::bit(ir::Flag::ordered_subobjects) : 0);
+    if (ordered) begin_lifetime(p);
   }
   // A nullptr_t initializer writes storage before the qualified object's lifetime begins.
   Place initializing_place(Place p) {
@@ -292,10 +370,12 @@ class Gen {
 
   // ------------------------------------------------------------------ objects and scopes
 
-  Place begin_object(ast::QualType type, ir::Init init, ir::Storage storage = ir::Storage::automatic) {
+  Place begin_object(ast::QualType type, ir::Init init, ir::Storage storage = ir::Storage::automatic,
+                     ir::Flags flags = 0) {
     ir::Ty r[] = {vty(facts_.pointer_to(type))};
-    std::uint64_t imms[] = {word(ty(type)), std::to_underlying(storage), std::to_underlying(init)};
-    ir::NodeId n = stateful(ir::Op::alloc, r, {}, imms);
+    // The allocated object retains its declared cv even when an access changes the glvalue type.
+    std::uint64_t imms[] = {word(in_.canonical(type)), std::to_underlying(storage), std::to_underlying(init)};
+    ir::NodeId n = stateful(ir::Op::alloc, r, {}, imms, flags);
     return {b_.result(n, 1), type};
   }
   // An object a scope ends: its destructor (none if trivial) runs, then its lifetime and storage
@@ -307,10 +387,10 @@ class Gen {
     std::optional<uint32_t> vacuous_local = {};  // a declaration a jump can bypass
     bool conditional = false;  // a null pointer denotes a temporary that was not created
   };
-  void begin_lifetime(const Place& p) {
+  void begin_lifetime(const Place& p, ir::Flags flags = 0) {
     ValueId ops[] = {p.ptr};
     std::uint64_t imms[] = {word(ty(p.type))};
-    stateful(ir::Op::obj__begin, {}, ops, imms);
+    stateful(ir::Op::obj__begin, {}, ops, imms, flags);
   }
   void start_lifetime(const Place& p, ast::EntityId destructor = ast::EntityId::none,
                       std::optional<uint32_t> vacuous_local = {}) {
@@ -318,6 +398,7 @@ class Gen {
     scopes_.back().push_back({p, destructor, ir::Storage::automatic, vacuous_local});
   }
   void end_lifetime(const Ending& e) {
+    Cleaning cleaning(*this);
     Place p = e.place;
     if (e.vacuous_local)
       if (auto b = jump_bindings_.find(*e.vacuous_local); b != jump_bindings_.end()) p.ptr = load(b->second);
@@ -327,7 +408,7 @@ class Gen {
     std::uint64_t imms[] = {std::to_underlying(e.storage)};
     stateful(ir::Op::dealloc, {}, ops, imms);
   }
-  void begin_bypassed(At at, const Ending& e) {
+  void begin_bypassed(At at, const Ending& e, ir::Flags flags = 0) {
     // Sema has rejected bypassing nonvacuous initialization ([stmt.dcl]/2).
     if (!e.vacuous_local) unsupported(at, "past a declaration");
     if (!planned_bypasses_) {
@@ -335,7 +416,7 @@ class Gen {
       return;
     }
     Place p = begin_object(e.place.type, ir::Init::erroneous);
-    begin_lifetime(p);
+    begin_lifetime(p, flags);
     store(jump_bindings_.at(*e.vacuous_local), p.ptr);
   }
   // Calls `destructor` on the object at `p`; an array's elements, the last first ([class.dtor]).
@@ -411,6 +492,8 @@ class Gen {
     if (fn_.this_type) this_ = b_.param(block_, 1);
     if (result_param_) result_ = Place{b_.param(block_, result_param_), rt};
     loc_ = fn_.body_offset;
+    if (fn_.adjusted_target != ast::EntityId::none) return adjusting_entry(first);
+    pending_constructor_table_ = this_ ? fn_.constructor_table : ast::EntityId::none;
     push_scope();
     // The parameters are the first body locals (#41), named by `LocalRef` like the others.
     slots_.assign(in_.seqs.size(fn_.body.locals), std::nullopt);
@@ -432,16 +515,38 @@ class Gen {
       start_lifetime(p);
       slots_[i] = p;
     }
-    // A thunk's locals: those with values are const objects; any other is an object whose
-    // lifetime has ended, so reading or modifying it fails.
+    // The thunk imports known values and supported opaque record identities. Other
+    // scalar objects have ended lifetimes and other record slots stay absent.
     for (uint32_t i = 0; fn_.thunk && i < slots_.size(); ++i) {
       if (slots_[i]) continue;
       const ast::LocalRec rec = in_.seqs.at(fn_.body.locals, i);
       if (rec.flags & ast::local_flag::requires_parameter) continue;
       ast::QualType t = rec.type;
-      // A class or array local is never usable in a constant expression: naming it is
-      // unsupported, so it needs no object.
-      if (cls(t) == TypeClass::record || cls(t) == TypeClass::array || facts_.is_reference(t) ||
+      if (std::ranges::binary_search(fn_.opaque_record_locals, i)) {
+        const bool reference = facts_.is_reference(t);
+        const Place p = begin_object(reference ? facts_.referee(t) : t, ir::Init::indeterminate);
+        ir::Flags flags = ir::bit(ir::Flag::outside_unknown);
+        if (reference) flags |= ir::bit(ir::Flag::unknown_reference);
+        begin_lifetime(p, flags);
+        slots_[i] = p;
+        continue;
+      }
+      // A record, or an array of scalars, with a known value: a constexpr local of the enclosing
+      // frame ([expr.const]), its elements from that value. (An array of records is not
+      // imported yet: #1872.)
+      if (cls(t) == TypeClass::record || (cls(t) == TypeClass::array && scalar_array(t))) {
+        if (i >= fn_.local_values.size() || !fn_.local_values[i]) continue;
+        const auto value = *fn_.local_values[i];
+        if (!in_.values.is<ast::VAggregate>(value)) continue;
+        const auto type = in_.values.get<ast::VAggregate>(value).type;
+        if (!same_type(ast::without_cv(t), ast::without_cv(type))) continue;
+        const Place p = begin_object(t, ir::Init::indeterminate);
+        initialize_constant({p.ptr, type}, value);
+        begin_lifetime(p, ir::bit(ir::Flag::outside_lifetime));
+        slots_[i] = p;
+        continue;
+      }
+      if (cls(t) == TypeClass::array || facts_.is_reference(t) ||
           in_.types.is<ast::TMemberPtr>(in_.types.canon(t)))
         continue;
       // An enclosing automatic nullptr_t can be converted without reading its object (CWG 2907).
@@ -468,7 +573,17 @@ class Gen {
         start_lifetime(binding);
         jump_bindings_.emplace(local, binding);
       }
-    stmt({fn_.body.tree, fn_.body_offset});
+    if (capture_) {
+      full_expression([&] {
+        const At thunk{fn_.body.tree, fn_.body_offset};
+        slots_[capture_->local] = lvalue(child(thunk, capture_->receiver));
+        const ValueId range[] = {rvalue(child(thunk, capture_->size)), rvalue(child(thunk, capture_->data))};
+        // This generated call is observed by the interpreter before the receiver is destroyed.
+        const std::uint64_t imms[] = {word(ast::EntityId::none), 0, 0, 0};
+        capture_->site = stateful(ir::Op::call, {}, range, imms);
+        return 0;
+      });
+    } else stmt({fn_.body.tree, fn_.body_offset});
     if (!gotos_.empty()) throw Unsupported{"a goto to a label that is not defined"};  // sema rejects it
     if (live_) {
       // Flowing off the end ([stmt.return]): `main` returns 0 ([basic.start.main]); any other
@@ -546,6 +661,24 @@ class Gen {
     return f();
   }
 
+  template <class Body>
+  auto with_default_source(At a, Body&& f) {
+    const auto context = get<ast::DefaultSourceContext>(a);
+    struct Restore {
+      uint32_t& line;
+      uint32_t saved_line;
+      ast::ConstId& descriptor;
+      ast::ConstId saved_descriptor;
+      ~Restore() {
+        line = saved_line;
+        descriptor = saved_descriptor;
+      }
+    } restore{source_line_, source_line_, source_descriptor_, source_descriptor_};
+    if (source_line_ == 0) source_line_ = context.line;
+    if (source_descriptor_ == ast::ConstId::none) source_descriptor_ = context.descriptor_address;
+    return f(child(a, context.arg));
+  }
+
   // A substatement is in a scope of its own even if it is not a compound statement ([stmt.pre]).
   void substmt(At a) {
     push_scope();
@@ -567,7 +700,7 @@ class Gen {
     const ValueId arg = argument(child(call_at, ast_.children(call.args).front()));
     const ValueId args[] = {state_, arg};
     const ir::Ty results[] = {ir::Ty::state(), vty(call.info.type)};
-    const std::uint64_t imms[] = {word(call.function), 0};
+    const std::uint64_t imms[] = {word(call.function), 0, 0, 0};
     const ir::SuccRef succs[] = {{normal, {}}, {exceptional, {}}};
     ir::NodeId invoke;
     {
@@ -598,10 +731,81 @@ class Gen {
     stmt(child(handler_at, handler.body));
   }
 
+  // A virtual base subobject of `*object` ([class.mi]), at the offset its vbase offset entry
+  // holds: entry `index` is `index + 3` words before the address point that the vptr at offset
+  // zero of `*object` holds (Itanium C++ ABI §2.5.2). `to` is a pointer to the base.
+  ValueId virtual_base_address(At a, ValueId object, ast::QualType to, std::uint32_t index) {
+    if constexpr (F::evaluating_constants) unsupported(a, "through a virtual base in constant evaluation");
+    if (fn_.thunk) unsupported(a, "through a virtual base in constant evaluation");
+    const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const auto diff = facts_.ptrdiff_type();
+    const auto entry_type = facts_.pointer_to(diff);
+    const auto vptr_type = facts_.pointer_to(entry_type);
+    const ValueId vptr = pure(ir::Op::ptr_cast, vptr_type, {object}, {word(ty(vptr_type))});
+    const ValueId table = load({vptr, entry_type});
+    const ValueId at = int_constant(diff, -std::int64_t(index) - 3);
+    const ValueId entry = pure(ir::Op::ptr_add, entry_type, {table, at}, {word(ty(diff))});
+    const ValueId offset = load({entry, diff});
+    const auto bytes_type = facts_.pointer_to(byte);
+    const ValueId bytes = pure(ir::Op::ptr_cast, bytes_type, {object}, {word(ty(bytes_type))});
+    const ValueId moved = pure(ir::Op::ptr_add, bytes_type, {bytes, offset}, {word(ty(byte))});
+    return pure(ir::Op::ptr_cast, to, {moved}, {word(ty(to))});
+  }
+
+  // Itanium ABI §2.5.2: offset-to-top and RTTI precede the table's address point, which the
+  // vptr at offset zero of `*this` holds.
+  void install_vptr(ast::EntityId table_entity) {
+    const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const auto table_type = facts_.pointer_to(byte);
+    const auto vptr_type = facts_.pointer_to(table_type);
+    const auto table = pure(ir::Op::global, table_type, {}, {word(table_entity)});
+    const auto header_size = int_constant(facts_.ptrdiff_type(), 2 * ast::x86_64_linux.pointer_size);
+    const auto address_point = pure(ir::Op::ptr_add, table_type, {table, header_size}, {word(ty(byte))});
+    const auto vptr = pure(ir::Op::ptr_cast, vptr_type, {*this_}, {word(ty(vptr_type))});
+    store({vptr, table_type}, address_point);
+    const auto bytes_type = facts_.pointer_to(byte);
+    const auto bytes = pure(ir::Op::ptr_cast, bytes_type, {*this_}, {word(ty(bytes_type))});
+    for (const FunctionInput::SecondaryVptr& secondary : fn_.secondary_vptrs) {
+      const auto at = int_constant(facts_.ptrdiff_type(), std::int64_t(secondary.object_offset));
+      const auto field = pure(ir::Op::ptr_add, bytes_type, {bytes, at}, {word(ty(byte))});
+      const auto slot = pure(ir::Op::ptr_cast, vptr_type, {field}, {word(ty(vptr_type))});
+      const auto point = int_constant(facts_.ptrdiff_type(), std::int64_t(secondary.address_point));
+      store({slot, table_type}, pure(ir::Op::ptr_add, table_type, {table, point}, {word(ty(byte))}));
+    }
+  }
+
+  // A this-adjusting entry (`FunctionInput::adjusted_target`): the scalar arguments pass through.
+  void adjusting_entry(std::uint32_t first) {
+    if (!this_) throw Unsupported{"a this-adjusting entry without an object parameter"};
+    if (facts_.ellipsis_after(fn_.adjusted_target)) throw Unsupported{"a this-adjusting entry of a variadic function"};
+    const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const auto bytes_type = facts_.pointer_to(byte);
+    const auto bytes = pure(ir::Op::ptr_cast, bytes_type, {*this_}, {word(ty(bytes_type))});
+    const auto by = int_constant(facts_.ptrdiff_type(), fn_.this_adjustment);
+    const auto moved = pure(ir::Op::ptr_add, bytes_type, {bytes, by}, {word(ty(byte))});
+    // The overrider takes the same value parameters after `this`: the caller's result address
+    // and its argument objects' addresses pass through, so nothing is copied ([expr.call]/7).
+    std::vector<ValueId> args{pure(ir::Op::ptr_cast, *fn_.this_type, {moved}, {word(ty(*fn_.this_type))})};
+    if (result_param_) args.push_back(result_->ptr);
+    for (std::uint32_t i = 0, n = std::uint32_t(in_.seqs.size(fn_.decl.params)); i < n; ++i)
+      args.push_back(b_.param(block_, first + i));
+    const ast::QualType result = facts_.return_type(fn_.decl.type);
+    const auto value = call_fn(fn_.adjusted_target, result, args, ImplicitObject::constructor_or_destructor, false,
+                               byval_params_, result_param_);
+    ret_(value);
+  }
+
   void stmt(At a) {
     if (a.id == NodeId::none) return;
     ensure_live();
     Position here(*this, a.offset);
+    // [class.cdtor], [class.base.init]: a dynamic class's constructor installs its own table
+    // after its base subobject and before its members. A delegating constructor's target does.
+    if (pending_constructor_table_ != ast::EntityId::none && a.id != fn_.body.tree &&
+        !(is<ast::MemberInit>(a) && get<ast::MemberInit>(a).field == ~0u)) {
+      if (!is<ast::DelegatingInit>(a)) install_vptr(pending_constructor_table_);
+      pending_constructor_table_ = ast::EntityId::none;
+    }
     if (is<ast::Compound>(a)) {
       auto s = get<ast::Compound>(a);
       push_scope();
@@ -622,7 +826,10 @@ class Gen {
       // A field of `~0u` is the base class subobject of type `type`.
       Place self{*this_, facts_.pointee(*fn_.this_type)};
       Place p = m.field == ~0u ? subobject(self, ir::Step::base, std::to_underlying(facts_.class_entity(m.type)), m.type)
-                               : subobject(self, ir::Step::field, m.field, m.type);
+              : m.variant == ~0u ? subobject(self, ir::Step::field, m.field, m.type)
+                                 : subobject(subobject(self, ir::Step::field, m.field,
+                                                       *facts_.field_type(facts_.class_entity(self.type), m.field)),
+                                             ir::Step::field, m.variant, m.type);
       full_expression([&] {
         initialize(p, child(a, m.init), false);
         return 0;
@@ -639,18 +846,8 @@ class Gen {
       });
     } else if (is<ast::Destructor>(a)) {
       auto d = get<ast::Destructor>(a);
-      if (fn_.destructor_table != ast::EntityId::none) {
-        // Itanium ABI §2.5.2: offset-to-top and RTTI precede the table's address point.
-        // [class.cdtor]: virtual calls during destruction use the destructor's class.
-        const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
-        const auto table_type = facts_.pointer_to(byte);
-        const auto vptr_type = facts_.pointer_to(table_type);
-        const auto table = pure(ir::Op::global, table_type, {}, {word(fn_.destructor_table)});
-        const auto header_size = int_constant(facts_.ptrdiff_type(), 2 * ast::x86_64_linux.pointer_size);
-        const auto address_point = pure(ir::Op::ptr_add, table_type, {table, header_size}, {word(ty(byte))});
-        const auto vptr = pure(ir::Op::ptr_cast, vptr_type, {*this_}, {word(ty(vptr_type))});
-        store({vptr, table_type}, address_point);
-      }
+      // [class.cdtor]: virtual calls during destruction use the destructor's class.
+      if (fn_.destructor_table != ast::EntityId::none) install_vptr(fn_.destructor_table);
       for (ast::Child c : ast_.children(d.members)) epilogue_.push_back(child(a, c));
       stmt(child(a, d.body));
     } else if (is<ast::DeclStmt>(a)) {
@@ -670,20 +867,41 @@ class Gen {
       // A void operand is evaluated and the function returns nothing ([stmt.return]); a
       // reference result is the address of its object. The operand's temporaries end first.
       At value = child(a, r.value);
+      const bool was_selecting = selecting_initializer_;
+      const bool was_selecting_return = selecting_return_;
       if (result_ && r.value.id != NodeId::none) {
+        const At written = strip_parens(value);
+        const bool selection = !F::evaluating_constants && !fn_.thunk &&
+                               is<ast::Conditional>(written) && class_prvalue(info(written));
+        const bool sequence = fn_.thunk && is<ast::OrderedBinary>(written) &&
+                              get<ast::OrderedBinary>(written).op == ast::OrderedOp::comma;
+        if (selection) {
+          selecting_initializer_ = true;
+          selecting_return_ = true;
+        }
         // A class result initializes the caller's object ([stmt.return], [dcl.init.general]/16.6).
         full_expression([&] {
-          initialize(*result_, value, false);
+          // The immediate evaluator can also sequence a static member's receiver.
+          initialize(*result_, value, false, selection || sequence);
+          // The selected arm's temporaries join the condition's in this full-expression.
+          if (selection) begin_lifetime(*result_);
           return 0;
         });
       } else if (r.value.id != NodeId::none) {
         v = full_expression([&] { return is_lvalue(value) ? std::optional(address(value)) : rvalue_or_void(value); });
       }
       ret_(v);
+      selecting_initializer_ = was_selecting;
+      selecting_return_ = was_selecting_return;
     } else if (is<ast::If>(a)) {
       if_(a);
     } else if (is<ast::IfConsteval>(a)) {
       if_consteval(a);
+    } else if (is<ast::Asm>(a)) {
+      const std::uint64_t text[] = {word(get<ast::Asm>(a).text)};
+      stateful(ir::Op::asm_, {}, {}, text);
+    } else if (is<ast::AsmMemoryBarrier>(a)) {
+      stateful(ir::Op::compiler_memory_barrier, {}, {});
     } else if (is<ast::StaticAssert>(a)) {
       // Checked when it was analysed; it has no effect ([dcl.pre]).
     } else if (is<ast::While>(a)) {
@@ -745,19 +963,33 @@ class Gen {
       const auto alloc = stateful(ir::Op::alloc_peer_root, results, {}, imms);
       p = {b_.result(alloc, 1), rec.type};
     } else {
-      p = begin_object(rec.type, zeroed ? ir::Init::zero
-                                  : indeterminate ? ir::Init::indeterminate
-                                                  : ir::Init::erroneous);
+      const ir::Init init = zeroed ? ir::Init::zero : indeterminate ? ir::Init::indeterminate : ir::Init::erroneous;
+      bool ordered = false;
+      if constexpr (F::evaluating_constants) {
+        if (has_init && cls(rec.type) == TypeClass::record && v.destructor == ast::EntityId::none) {
+          const At direct = strip_parens(initializer);
+          const bool direct_aggregate = is<ast::InitList>(direct) || is<ast::ValueInit>(direct) ||
+              is<ast::DefaultInit>(direct) ||
+              (is<ast::Literal>(direct) && in_.values.is<ast::VAggregate>(get<ast::Literal>(direct).value));
+          ordered = direct_aggregate && facts_.uses_local_scalar_array_layout(rec.type);
+        }
+      }
+      p = begin_object(rec.type, init, ir::Storage::automatic, ordered ? ir::bit(ir::Flag::ordered_subobjects) : 0);
+      if (ordered) p.subobject_init = SubobjectInit::scalar_array_record;
     }
     debug_.vars.push_back({ir::LocalId(v.local), {last_node()}});
     // The name is in scope in its own initializer ([basic.scope.pdecl]); reading it there reads an
     // object whose lifetime has not begun.
-    slots_[v.local] = p;
+    slots_[v.local] = Place{p.ptr, p.type};
     if (auto b = jump_bindings_.find(v.local); b != jump_bindings_.end()) store(b->second, p.ptr);
     if (has_init && !peer_root) {
       selecting_initializer_ = selection;
       full_expression([&] {
-        initialize(initializing_place(p), initializer, zeroed, selection);
+        Place destination = initializing_place(p);
+        if (v.destructor == ast::EntityId::none && cls(p.type) == TypeClass::array &&
+            cls(facts_.element(p.type)) == TypeClass::record)
+          destination.subobject_init = SubobjectInit::record_array;
+        initialize(destination, initializer, zeroed, selection);
         if (selection) begin_lifetime(p);
         return 0;
       });
@@ -775,12 +1007,27 @@ class Gen {
            class_prvalue(info(e));
   }
 
+  // Follow the value of a class selection so a discarded bit cast still has
+  // a result object. A supported cast proves trivial destruction for the result type.
+  bool has_bit_cast_result(At e) {
+    e = strip_parens(e);
+    if (is<ast::BitCast>(e)) {
+      const auto cast = get<ast::BitCast>(e);
+      return cast.supported && class_prvalue(cast.info);
+    }
+    if (!class_selection(e)) return false;
+    if (is<ast::OrderedBinary>(e)) return has_bit_cast_result(child(e, get<ast::OrderedBinary>(e).rhs));
+    const auto choice = get<ast::Conditional>(e);
+    return has_bit_cast_result(child(e, choice.then_)) || has_bit_cast_result(child(e, choice.else_));
+  }
+
   // A later aggregate initializer clause can run before earlier temporaries are destroyed.
   // Check the whole initializer for throwing evaluation and cleanup when it contains a selection.
   bool selects_class_initializer(At e) {
     e = strip_parens(e);
     if (class_selection(e)) return true;
     if (is<ast::DefaultArg>(e)) return selects_class_initializer(child(e, get<ast::DefaultArg>(e).arg));
+    if (is<ast::DefaultSourceContext>(e)) return selects_class_initializer(child(e, get<ast::DefaultSourceContext>(e).arg));
     if (is<ast::DefaultMemberInit>(e))
       return selects_class_initializer(child(e, get<ast::DefaultMemberInit>(e).init));
     if (!is<ast::InitList>(e)) return false;
@@ -852,6 +1099,8 @@ class Gen {
   }
 
   // A class prvalue initializes its result object directly ([dcl.init], [class.copy.elision]).
+  // Landing pads model the arms: each arm's temporaries sit on its own `temps_` level until the
+  // join, and the result object is pending only once its initialization completes ([except.ctor]/2).
   void initialize_selection(const Place& p, At e, bool zeroed) {
     if (is<ast::OrderedBinary>(e)) {
       const auto comma = get<ast::OrderedBinary>(e);
@@ -859,6 +1108,8 @@ class Gen {
       return initialize(p, child(e, comma.rhs), zeroed, true);
     }
     const auto choice = get<ast::Conditional>(e);
+    if (selecting_return_ && (choice.info.flags & ast::Conditional::unchecked_class_copy))
+      unsupported(e, "with an unresolved class copy in a return selection");
     const auto then_value = child(e, choice.then_), else_value = child(e, choice.else_);
     if (!class_prvalue(info(then_value)) || !class_prvalue(info(else_value)))
       unsupported(e, "with a non-value arm in a class initializer");
@@ -882,6 +1133,7 @@ class Gen {
     if (is<ast::CtorCall>(e)) return get<ast::CtorCall>(e).zero_first != 0;
     if (is<ast::Paren>(e)) return value_initializes(child(e, get<ast::Paren>(e).operand));
     if (is<ast::DefaultArg>(e)) return value_initializes(child(e, get<ast::DefaultArg>(e).arg));
+    if (is<ast::DefaultSourceContext>(e)) return value_initializes(child(e, get<ast::DefaultSourceContext>(e).arg));
     if (is<ast::OrderedBinary>(e)) {
       const auto binary = get<ast::OrderedBinary>(e);
       if (binary.op == ast::OrderedOp::comma) return value_initializes(child(e, binary.rhs));
@@ -908,7 +1160,18 @@ class Gen {
     if (step == ir::Step::field && facts_.bit_field_width(facts_.class_entity(p.type), index) != 0)
       return {p.ptr, t, index};
     std::uint64_t path[] = {1, ir::encode({step, index})};
-    return {pure(ir::Op::ptr_member, facts_.pointer_to(t), {p.ptr}, {word(ty(t)), path[0], path[1]}), t};
+    Place result{pure(ir::Op::ptr_member, facts_.pointer_to(t), {p.ptr}, {word(ty(t)), path[0], path[1]}), t};
+    if (step == ir::Step::elem) {
+      if (p.subobject_init == SubobjectInit::record_array) result.subobject_init = SubobjectInit::flat_record;
+      if (p.subobject_init == SubobjectInit::scalar_array) result.subobject_init = SubobjectInit::scalar;
+    } else if (step == ir::Step::field) {
+      if (p.subobject_init == SubobjectInit::scalar_array_record)
+        result.subobject_init = cls(t) == TypeClass::array ? SubobjectInit::scalar_array : SubobjectInit::scalar;
+      if (p.subobject_init == SubobjectInit::flat_record &&
+          (cls(t) == TypeClass::bool_ || cls(t) == TypeClass::integer))
+        result.subobject_init = SubobjectInit::scalar;
+    }
+    return result;
   }
 
   // The enclosing object recovered by undoing a checked nonvirtual base path ([expr.static.cast]).
@@ -943,26 +1206,34 @@ class Gen {
     return b_.param(join, 1);
   }
 
-  // [dcl.struct.bind]/1: copy in element order and retain each access's own cv-qualifiers.
-  void copy_array(const Place& dst, const Place& src) {
-    Place dst_first = subobject(dst, ir::Step::elem, 0, facts_.element(dst.type));
-    Place src_first = subobject(src, ir::Step::elem, 0, facts_.element(src.type));
-    ast::QualType index_type = facts_.ptrdiff_type();
-    ValueId count = int_constant(index_type, std::int64_t(facts_.bound(dst.type)));
+  void for_array_indices(ast::QualType array, auto&& emit_element) {
+    const ast::QualType index_type = facts_.ptrdiff_type();
+    const ValueId count = int_constant(index_type, std::int64_t(facts_.bound(array)));
     ir::BlockId head = new_block({index_type}), body = new_block(), done = new_block();
     br(head, {int_constant(index_type, 0)});
     enter(head);
-    ValueId index = b_.param(head, 1);
+    const ValueId index = b_.param(head, 1);
     cond_br(pure(ir::Op::icmp, facts_.bool_type(), {index, count}, {std::to_underlying(ir::Pred::slt)}), edge(body), edge(done));
     enter(body);
-    auto element = [&](const Place& first) -> Place {
-      return {pure(ir::Op::ptr_add, facts_.pointer_to(first.type), {first.ptr, index}, {word(ty(first.type))}), first.type};
-    };
-    Place dst_element = element(dst_first), src_element = element(src_first);
-    if (cls(dst_element.type) == TypeClass::array) copy_array(dst_element, src_element);
-    else store(dst_element, load(src_element));
+    emit_element(index);
     br(head, {arith(ast::BinaryOp::add, index_type, index, int_constant(index_type, 1))});
     enter(done);
+  }
+
+  Place indexed_element(Place first, ValueId index) {
+    first.ptr = pure(ir::Op::ptr_add, facts_.pointer_to(first.type), {first.ptr, index}, {word(ty(first.type))});
+    return first;
+  }
+
+  // [dcl.struct.bind]/1: copy in element order and retain each access's own cv-qualifiers.
+  void copy_array(const Place& dst, const Place& src) {
+    const Place dst_first = subobject(dst, ir::Step::elem, 0, facts_.element(dst.type));
+    const Place src_first = subobject(src, ir::Step::elem, 0, facts_.element(src.type));
+    for_array_indices(dst.type, [&](ValueId index) {
+      const Place dst_element = indexed_element(dst_first, index), src_element = indexed_element(src_first, index);
+      if (cls(dst_element.type) == TypeClass::array) copy_array(dst_element, src_element);
+      else store(dst_element, load(src_element));
+    });
   }
 
   // [class.ctor]: the constructor initializes the supplied object in place.
@@ -970,7 +1241,7 @@ class Gen {
     Position here(*this, e.offset);
     if (!is<ast::CtorCall>(e)) unsupported(e, "as a constructor target");
     auto c = get<ast::CtorCall>(e);
-    if (c.zero_first && !zeroed) unsupported(e, "value-initializing an object that is not new");
+    if (c.zero_first && !zeroed) zero_fill({object, info(e).type});
     std::vector<ValueId> args{object};
     uint32_t byval = 0;
     for (ast::Child arg : ast_.children(c.args)) {
@@ -986,7 +1257,7 @@ class Gen {
   void initialize_constant(const Place& p, ast::ConstId value) {
     const TypeClass kind = cls(p.type);
     if (kind != TypeClass::array && kind != TypeClass::record) {
-      store(p, constant(p.type, value));
+      store_initializer(p, constant(p.type, value));
       return;
     }
     if (!in_.values.is<ast::VAggregate>(value)) throw Unsupported{"an aggregate constant of the wrong kind"};
@@ -1010,13 +1281,57 @@ class Gen {
     }
   }
 
+  // [expr.spaceship]: compares the operands once, then copies the comparison category's static
+  // member that names the result ([cmp.categories]): less, equal, greater, or for a NaN operand
+  // (a partial ordering's fourth member) unordered.
+  void three_way(const Place& p, At e) {
+    const auto tw = get<ast::ThreeWay>(e);
+    const At l = child(e, tw.lhs), r = child(e, tw.rhs);
+    ValueId x{}, y{};
+    unsequenced(std::array{l, r}, [&](std::size_t i, At o) { (i ? y : x) = rvalue(o); });
+    const auto results = in_.seqs.elements(tw.results);
+    if (results.size() < 3) throw Unsupported{"a comparison category without its values"};
+    const ast::QualType ot = info(l).type, b = facts_.bool_type(), ptr = facts_.pointer_to(p.type);
+    // `x < y`, `x == y` or `x > y` in the operands' common type, as `binary` compares.
+    auto compare = [&](ast::BinaryOp op) {
+      using enum ast::BinaryOp;
+      switch (cls(ot)) {
+        case TypeClass::pointer:
+        case TypeClass::floating: {
+          const ir::Pred p = op == lt ? ir::Pred::lt : op == gt ? ir::Pred::gt : ir::Pred::eq;
+          const ir::Op k = cls(ot) == TypeClass::pointer ? ir::Op::ptr_cmp : ir::Op::fcmp;
+          return pure(k, b, {x, y}, {std::to_underlying(p)});
+        }
+        default: {
+          const bool s = is_signed(ot);
+          const ir::Pred p = op == lt ? (s ? ir::Pred::slt : ir::Pred::ult) : op == gt ? (s ? ir::Pred::sgt : ir::Pred::ugt)
+                                      : ir::Pred::eq;
+          return pure(ir::Op::icmp, b, {x, y}, {std::to_underlying(p)});
+        }
+      }
+    };
+    auto value = [&](std::size_t i) { return pure(ir::Op::global, ptr, {}, {word(results[i])}); };
+    const ValueId less = compare(ast::BinaryOp::lt), equal = compare(ast::BinaryOp::eq);
+    ValueId otherwise = value(2);
+    if (results.size() > 3) {
+      // Ordered: false when either operand is a NaN ([expr.rel]), which leaves `unordered`.
+      otherwise = pure(ir::Op::select, ptr, {compare(ast::BinaryOp::gt), value(2), value(3)});
+    }
+    const ValueId source = pure(ir::Op::select, ptr, {less, value(0), pure(ir::Op::select, ptr, {equal, value(1), otherwise})});
+    copy(p, {source, p.type});
+  }
+
   // Initializes the object at `p` from the prvalue `e` ([dcl.init]). In a `zeroed` object, a
   // value-initialized element is already zero.
   void initialize(const Place& p, At e, bool zeroed, bool select_class = false) {
     Position here(*this, e.offset);
+    // An array of class objects can be partly constructed ([except.ctor]/3).
+    Unmodeled elements(*this, cls(p.type) == TypeClass::array && !scalar_array(p.type));
     if (is<ast::Paren>(e)) return initialize(p, child(e, get<ast::Paren>(e).operand), zeroed, select_class);
     if (is<ast::DefaultArg>(e))
       return pinned([&] { initialize(p, child(e, get<ast::DefaultArg>(e).arg), zeroed, select_class); });
+    if (is<ast::DefaultSourceContext>(e))
+      return with_default_source(e, [&](At arg) { initialize(p, arg, zeroed, select_class); });
     if (facts_.is_reference(p.type)) {
       store(p, address(e));  // a reference member holds its object's address
       return;
@@ -1040,7 +1355,14 @@ class Gen {
       return;
     }
     if (is<ast::CtorCall>(e)) return call_constructor(p.ptr, e, zeroed);
+    if (is<ast::ThreeWay>(e)) return three_way(p, e);
+    if (is<ast::BitCast>(e) && cls(p.type) == TypeClass::record) {
+      bit_cast(e, p);
+      return;
+    }
     if (is<ast::InitList>(e)) {
+      // A later element's initializer can throw after an earlier one is complete ([dcl.init.aggr]).
+      Unmodeled elements(*this, ast_.children(get<ast::InitList>(e).elems).size() > 1);
       bool array = cls(p.type) == TypeClass::array;
       // A class's elements are its direct bases, then its members ([dcl.init.aggr]/2).
       ast::EntityId owner = array ? ast::EntityId::none : facts_.class_entity(p.type);
@@ -1085,7 +1407,7 @@ class Gen {
           }
           // [basic.life], [dcl.init.aggr]: a later default can read an earlier initialized
           // scalar member before initialization of the complete aggregate finishes.
-          if (!array && bases.empty() && !destination.bit_field) {
+          if (!array && bases.empty() && !destination.bit_field && destination.subobject_init != SubobjectInit::scalar) {
             TypeClass kind = cls(type);
             if (kind == TypeClass::bool_ || kind == TypeClass::integer) begin_lifetime(destination);
           }
@@ -1095,6 +1417,7 @@ class Gen {
       return;
     }
     if (is<ast::Lambda>(e)) {
+      Unmodeled captures(*this, ast_.children(get<ast::Lambda>(e).inits).size() > 1);
       // A closure object: each capture's member initialized in order ([expr.prim.lambda.capture]/15).
       for (ast::Child c : ast_.children(get<ast::Lambda>(e).inits)) {
         At x = child(e, c);
@@ -1103,18 +1426,46 @@ class Gen {
       }
       return;
     }
-    if (is<ast::DefaultInit>(e)) return;
-    if (is<ast::ValueInit>(e)) {
-      if (zeroed) return;
-      if (cls(p.type) == TypeClass::record || cls(p.type) == TypeClass::array) unsupported(e, "of an aggregate");
-      store(p, zero(p.type));
+    if (is<ast::DefaultInit>(e) || is<ast::ValueInit>(e)) {
+      const bool value = is<ast::ValueInit>(e);
+      if (p.subobject_init == SubobjectInit::scalar_array) {
+        const auto type = facts_.element(p.type);
+        const Place first = subobject(p, ir::Step::elem, 0, type);
+        // Complete even an omitted array before evaluating the next member's initializer.
+        for_array_indices(p.type, [&](ValueId index) {
+          const Place leaf = indexed_element(first, index);
+          if (value && !zeroed) store_initializer(leaf, zero(type));
+          else begin_lifetime(leaf);
+        });
+        return;
+      }
+      if (p.subobject_init == SubobjectInit::scalar) {
+        if (value && !zeroed) store_initializer(p, zero(p.type));
+        else begin_lifetime(p);
+        return;
+      }
+      if (!value) return;
+      if (zeroed) {
+        // An omitted flat record can be represented as one ValueInit rather than a list.
+        // Commit each field's lifetime before the next array element is evaluated.
+        if (p.subobject_init == SubobjectInit::flat_record) {
+          const auto owner = facts_.class_entity(p.type);
+          for (uint32_t i = 0; auto type = facts_.field_type(owner, i); ++i)
+            if (cls(*type) == TypeClass::bool_ || cls(*type) == TypeClass::integer)
+              begin_lifetime(subobject(p, ir::Step::field, i, *type));
+        }
+        return;
+      }
+      if (cls(p.type) == TypeClass::record || cls(p.type) == TypeClass::array) zero_fill(p);
+      else store_initializer(p, zero(p.type));
       return;
     }
     if (cls(p.type) == TypeClass::record || cls(p.type) == TypeClass::array) {
       copy(p, class_source(e));
       return;
     }
-    store(p, rvalue(e));
+    // Lower the complete operand before attaching initialization authority to the store.
+    store_initializer(p, rvalue(e));
   }
 
   // An argument: a glvalue binds a reference parameter, so it passes its object's address.
@@ -1122,21 +1473,29 @@ class Gen {
 
   // A temporary ([class.temporary]): initialized from a prvalue, ended with the full-expression
   // or, when a reference it is bound to extends it, with that reference's scope.
-  Place materialize(At a) {
-    auto m = get<ast::Materialize>(a);
-    if (m.extended == 1 && (selecting_initializer_ || branches_ > 0))
-      unsupported(a, "requiring lifetime extension in a conditional operand or class initializer selection");
-    At v = child(a, m.operand);
-    bool zeroed = value_initializes(v);
-    Place p = begin_object(m.info.type, zeroed ? ir::Init::zero : ir::Init::indeterminate, ir::Storage::temporary);
-    initialize(p, v, zeroed);
+  Place materialize_value(At site, At value, ast::QualType type,
+                          ast::EntityId destructor = ast::EntityId::none,
+                          uint32_t extended = 0, bool select_class = false) {
+    Position here(*this, site.offset);
+    if (extended == 1 && (selecting_initializer_ || branches_ > 0))
+      unsupported(site, "requiring lifetime extension in a conditional operand or class initializer selection");
+    bool zeroed = value_initializes(value);
+    Place p = begin_object(type, zeroed ? ir::Init::zero : ir::Init::indeterminate, ir::Storage::temporary);
+    initialize(p, value, zeroed, select_class);
     begin_lifetime(p);
-    Ending end{p, m.destructor, ir::Storage::temporary};
-    if (m.extended == 1) scopes_.back().push_back(end);
-    else if (temps_.empty()) unsupported(a, "outside a full-expression");
-    else if (branches_ > 0 && m.destructor != ast::EntityId::none) unsupported(a, "with a destructor, created conditionally");
+    Ending end{p, destructor, ir::Storage::temporary};
+    if (extended == 1) scopes_.back().push_back(end);
+    else if (temps_.empty()) unsupported(site, "outside a full-expression");
+    else if (branches_ > 0 && destructor != ast::EntityId::none) unsupported(site, "with a destructor, created conditionally");
     else temps_.back().push_back(end);
     return p;
+  }
+
+  Place materialize(At a, bool select_class = false) {
+    const auto m = get<ast::Materialize>(a);
+    const At value = child(a, m.operand);
+    return materialize_value(a, value, m.info.type, m.destructor, m.extended,
+                             select_class || has_bit_cast_result(value));
   }
 
   // The object a class prvalue is copied from: a glvalue of the class converted to a prvalue
@@ -1144,6 +1503,7 @@ class Gen {
   Place class_source(At e) {
     while (is<ast::Paren>(e) || is<ast::DefaultArg>(e))
       e = child(e, is<ast::Paren>(e) ? get<ast::Paren>(e).operand : get<ast::DefaultArg>(e).arg);
+    if (is<ast::DefaultSourceContext>(e)) return with_default_source(e, [&](At arg) { return class_source(arg); });
     if (is<ast::ImplicitConversion>(e)) {
       auto c = get<ast::ImplicitConversion>(e);
       if (c.conversion == ast::ConversionKind::lvalue_to_rvalue) return lvalue(child(e, c.operand));
@@ -1154,6 +1514,17 @@ class Gen {
     ValueId ops[] = {dst.ptr, src.ptr};
     std::uint64_t imms[] = {word(ty(dst.type))};
     stateful(ir::Op::copy, {}, ops, imms);
+  }
+  // Zero-initializes ([dcl.init.general]) an object whose storage was not allocated zero: copies
+  // the representation of one that is.
+  void zero_fill(const Place& p) {
+    const Place zeros = begin_object(p.type, ir::Init::zero, ir::Storage::temporary);
+    begin_lifetime(zeros);
+    copy(p, zeros);
+    ValueId ops[] = {zeros.ptr};
+    stateful(ir::Op::obj__end, {}, ops);
+    std::uint64_t imms[] = {std::to_underlying(ir::Storage::temporary)};
+    stateful(ir::Op::dealloc, {}, ops, imms);
   }
   ValueId zero(ast::QualType t) {
     if (in_.types.is<ast::TMemberPtr>(in_.types.canon(t))) throw Unsupported{"value-initializing a pointer to member"};
@@ -1189,7 +1560,7 @@ class Gen {
     ir::BlockId then_b = new_block(), join = new_block();
     ir::BlockId else_b = s.else_.id != NodeId::none ? new_block() : join;
     ir::SuccRef succs[] = {edge(s.negated ? else_b : then_b), edge(s.negated ? then_b : else_b)};
-    emit(ir::Op::consteval_br, {}, {}, {}, 0, succs);
+    emit(ir::Op::consteval_br, {}, {}, {}, ir::bit(ir::Flag::observes_context), succs);
     live_ = false;
     enter(then_b);
     substmt(child(a, s.then_));
@@ -1306,11 +1677,13 @@ class Gen {
     cond_br(taken, edge(init_b), edge(join));
     enter(init_b);
     const Place p = static_place(rec);
-    if (s.init.id != NodeId::none && s.value == ast::ConstId::none)
+    if (s.init.id != NodeId::none && s.value == ast::ConstId::none) {
+      Unmodeled guarded(*this);  // an exception would need __cxa_guard_abort (Itanium C++ ABI §3.3.3)
       full_expression([&] {
         initialize(p, child(a, s.init), false);
         return 0;
       });
+    }
     if (s.destructor != ast::EntityId::none) at_exit(p, s.destructor, fn_.atexit, fn_.dso);
     call_fn(fn_.guard_release, facts_.int_type(), guard, ImplicitObject::none, true);
     br(join);
@@ -1452,7 +1825,7 @@ class Gen {
       if (live_) br(target);
       enter(b->second);
       for (const auto& scope : entered)
-        for (const Ending& e : scope) begin_bypassed(a, e);
+        for (const Ending& e : scope) begin_bypassed(a, e, ir::bit(ir::Flag::switch_bypassed_lifetime));
       br(target);
     } else if (live_) {
       br(target);
@@ -1546,14 +1919,54 @@ class Gen {
   // Evaluates an expression for its side effects ([expr.context]).
   void discard(At a) {
     if (a.id == NodeId::none) return;
+    // A discarded three-way comparison: only its operands' evaluations remain.
+    const At written = strip_parens(a);
+    if (is<ast::ThreeWay>(written)) {
+      const auto tw = get<ast::ThreeWay>(written);
+      unsequenced(std::array{child(written, tw.lhs), child(written, tw.rhs)},
+                  [&](std::size_t, At operand) { discard(operand); });
+      return;
+    }
     const auto expr = info(a);
     if (expr.category == ast::ValueCategory::prvalue) {
-      rvalue_or_void(a);
+      if (class_prvalue(expr) && has_bit_cast_result(written)) {
+        materialize_value(written, written, expr.type, ast::EntityId::none, /*extended=*/0, /*select_class=*/true);
+      } else {
+        rvalue_or_void(a);
+      }
       return;
     }
     // Discarding a nonvolatile direct field designator does not read its value.
     const auto cv = ast::cv_of(expr.type);
-    if ((cv == ast::Cv::none || cv == ast::Cv::const_) && default_field(a)) return;
+    if (cv == ast::Cv::none || cv == ast::Cv::const_) {
+      if (default_field(a)) return;
+      // In a thunk, discarding a record glvalue evaluates its effects without requiring
+      // the object's address. Preserve the sequence and selected arm of compound expressions.
+      if (fn_.thunk && cls(expr.type) == TypeClass::record && access_flags(expr.type) == 0) {
+        const At operand = strip_parens(a);
+        if (is<ast::OrderedBinary>(operand)) {
+          const auto sequence = get<ast::OrderedBinary>(operand);
+          if (sequence.op == ast::OrderedOp::comma) {
+            discard(child(operand, sequence.lhs));
+            discard(child(operand, sequence.rhs));
+            return;
+          }
+        }
+        if (is<ast::Conditional>(operand)) {
+          conditional(operand, /*glvalue=*/false, ast::builtin(facts_.interners(), ast::Builtin::void_));
+          return;
+        }
+        if (is<ast::DeclRef>(operand) && !get<ast::DeclRef>(operand).reference) return;
+        if (is<ast::LocalRef>(operand)) {
+          const auto local = get<ast::LocalRef>(operand).local;
+          // Naming a reference parameter need not observe the referent when the result is
+          // discarded ([expr.const.core]). An actual use still needs its binding.
+          if (!facts_.is_reference(in_.seqs.at(fn_.body.locals, local).type) ||
+              std::ranges::binary_search(fn_.discardable_reference_parameters, local))
+            return;
+        }
+      }
+    }
     lvalue(a);
   }
 
@@ -1568,7 +1981,7 @@ class Gen {
   // with the caller's other evaluations, not unsequenced ([intro.execution]), so it is outside
   // any `useq` group.
   int effects(At a) {
-    if (a.id == NodeId::none) return 0;
+    if (a.id == NodeId::none || is<ast::ConstantProbe>(a)) return 0;
     if (is<ast::Assign>(a) || is<ast::ExplicitDestroy>(a)) return 2;
     if (is<ast::VariadicBuiltin>(a) && get<ast::VariadicBuiltin>(a).op != ast::VaOp::end) return 2;
     if (is<ast::Unary>(a)) {
@@ -1578,6 +1991,7 @@ class Gen {
         return 2;
     }
     int e = is<ast::DynamicCastVoid>(a) || is<ast::DynamicCastPointer>(a) ? 1 : 0;
+    if (is<ast::BitCast>(a) && is_lvalue(child(a, get<ast::BitCast>(a).source))) e = 1;
     if (is<ast::ImplicitConversion>(a)) {
       auto c = get<ast::ImplicitConversion>(a);
       if (c.conversion == ast::ConversionKind::lvalue_to_rvalue && !is_nullptr(c.info.type)) e = 1;
@@ -1611,8 +2025,17 @@ class Gen {
     ast::QualType t = ei.type;
     if (in_.types.is<ast::TMemberPtr>(in_.types.canon(t))) unsupported(a, "with a pointer-to-member value");
     if (is<ast::Literal>(a)) return constant(t, get<ast::Literal>(a).value);
+    if (is<ast::ConstantProbe>(a)) return int_constant(t, get<ast::ConstantProbe>(a).proved);
+    if (is<ast::BitCast>(a)) return bit_cast(a);
+    if (is<ast::SourceLine>(a))
+      return int_constant(t, source_line_ != 0 ? source_line_ : get<ast::SourceLine>(a).lexical_line);
+    if (is<ast::SourceLocation>(a)) {
+      if (source_descriptor_ == ast::ConstId::none) unsupported(a, "without a bound source location");
+      return constant(t, source_descriptor_);
+    }
     if (is<ast::Paren>(a)) return rvalue_or_void(child(a, get<ast::Paren>(a).operand));
     if (is<ast::DefaultArg>(a)) return pinned([&] { return rvalue_or_void(child(a, get<ast::DefaultArg>(a).arg)); });
+    if (is<ast::DefaultSourceContext>(a)) return with_default_source(a, [&](At arg) { return rvalue_or_void(arg); });
     if (is<ast::ImplicitConversion>(a)) return conversion(a);
     if (is<ast::DynamicCastVoid>(a)) return dynamic_cast_void(a);
     if (is<ast::DynamicCastPointer>(a)) return dynamic_cast_pointer(a);
@@ -1640,17 +2063,31 @@ class Gen {
     if (is<ast::Call>(a)) return call(a);
     if (member_call_expression(a)) return member_call(a);
     if (is<ast::VariadicBuiltin>(a)) return variadic_builtin(a);
+    if (is<ast::AtomicCall>(a)) return atomic_builtin(a);
     if (is<ast::Throw>(a)) {
       if (selecting_initializer_) unsupported(a, "inside a class initializer selection");
+      // A throw expression has no unwind edge to the landing pads.
+      if (unwinding_ && (cleaning_ || unmodeled_ || !pending_cleanups().empty())) unwind_incomplete_ = true;
       auto expr = get<ast::Throw>(a);
       if (expr.operand.id == NodeId::none) {
         ValueId ops[] = {state_};
         emit(ir::Op::rethrow, {}, ops);
       } else {
         At operand = child(a, expr.operand);
-        ValueId value = rvalue(operand);
+        const auto exception_type = ast::without_cv(ty(info(operand).type));
+        ValueId value;
+        if (expr.exception_class == ast::EntityId::none) {
+          value = rvalue(operand);
+        } else {
+          // Stage the trivial representation before entering the runtime. If the initializer
+          // throws, there is no allocated exception object to release.
+          const Place payload = begin_object(exception_type, ir::Init::indeterminate, ir::Storage::temporary);
+          initialize(payload, operand, false);
+          begin_lifetime(payload);
+          value = payload.ptr;
+        }
         ValueId ops[] = {state_, value};
-        std::uint64_t type[] = {word(ty(info(operand).type))};
+        std::uint64_t type[] = {word(exception_type)};
         emit(ir::Op::throw_, {}, ops, type);
       }
       live_ = false;
@@ -1659,19 +2096,64 @@ class Gen {
     }
     if (is<ast::BuiltinCall>(a)) {
       auto b = get<ast::BuiltinCall>(a);
-      if (b.op == ast::BuiltinOp::trap) {
-        emit(ir::Op::unreachable, {}, {}, {}, ir::bit(ir::Flag::explicit_trap));
+      if (b.op == ast::BuiltinOp::trap || b.op == ast::BuiltinOp::unreachable) {
+        // Native code traps on both; constant evaluation names which was reached ([expr.const]).
+        const auto flag = b.op == ast::BuiltinOp::trap ? ir::Flag::explicit_trap : ir::Flag::assumed_unreachable;
+        emit(ir::Op::unreachable, {}, {}, {}, ir::bit(flag));
         live_ = false;
         // A parent expression can still emit its remaining operands or join edge.
         ensure_live();
         return std::nullopt;
       }
-      At arg = child(a, ast_.children(b.args)[0]);
-      ValueId value = rvalue(arg);
+      const auto args = ast_.children(b.args);
       switch (b.op) {
-        case ast::BuiltinOp::fabs: return pure(ir::Op::fabs, t, {value});
-        case ast::BuiltinOp::strlen: return string_length(t, info(arg).type, value);
-        case ast::BuiltinOp::trap: std::unreachable();
+        case ast::BuiltinOp::fabs: return pure(ir::Op::fabs, t, {rvalue(child(a, args[0]))});
+        case ast::BuiltinOp::fp_isnan:
+        case ast::BuiltinOp::fp_issignaling:
+        case ast::BuiltinOp::fp_signbit: return float_class(b.op, t, child(a, args[0]));
+        case ast::BuiltinOp::ctz:
+        case ast::BuiltinOp::ctz_gcc_zero:
+        case ast::BuiltinOp::clzll: {
+          const auto op = b.op == ast::BuiltinOp::clzll ? ir::Op::clz : ir::Op::ctz;
+          const auto flags = b.op == ast::BuiltinOp::ctz ? ir::Flags{0} : ir::bit(ir::Flag::count_zero_gcc);
+          return pure(op, t, {rvalue(child(a, args[0]))}, {}, flags);
+        }
+        case ast::BuiltinOp::nansl: {
+          const ir::Ty result[] = {vty(t)};
+          const std::uint64_t fn[] = {word(ir::BuiltinFn::nansl)};
+          return b_.result(stateful(ir::Op::builtin, result, {}, fn), 1);
+        }
+        case ast::BuiltinOp::strlen: {
+          const At arg = child(a, args[0]);
+          return string_length(t, info(arg).type, rvalue(arg));
+        }
+        case ast::BuiltinOp::add_overflow:
+        case ast::BuiltinOp::mul_overflow: {
+          const At left = child(a, args[0]);
+          const ValueId operands[] = {rvalue(left), rvalue(child(a, args[1]))};
+          const At output = child(a, args[2]);
+          const ValueId destination = rvalue(output);
+          const ast::QualType integer = info(left).type;
+          if (ast::builtin_of(in_, integer) == ast::Builtin::unsigned_int128) {
+            // Sema widened the operands to hold the exact unsigned result.
+            const auto op = b.op == ast::BuiltinOp::add_overflow ? ir::Op::add : ir::Op::mul;
+            const ValueId exact = pure(op, integer, {operands[0], operands[1]});
+            const ast::QualType object = facts_.pointee(info(output).type);
+            const ast::QualType narrowed_type = ast::without_cv(ty(object));
+            const ValueId narrowed = arithmetic(integer, narrowed_type, exact);
+            const ValueId restored = arithmetic(narrowed_type, integer, narrowed);
+            const ValueId overflow = pure(ir::Op::icmp, t, {exact, restored}, {word(ir::Pred::ne)});
+            store({destination, object}, narrowed, ir::bit(ir::Flag::call_body));
+            return overflow;
+          }
+          const ir::Ty results[] = {vty(integer), vty(t)};
+          const auto op = b.op == ast::BuiltinOp::add_overflow ? ir::Op::sadd_overflow : ir::Op::smul_overflow;
+          const ir::NodeId checked = emit(op, results, operands);
+          store({destination, integer}, b_.result(checked), ir::bit(ir::Flag::call_body));
+          return b_.result(checked, 1);
+        }
+        case ast::BuiltinOp::trap:
+        case ast::BuiltinOp::unreachable: std::unreachable();
       }
       std::unreachable();
     }
@@ -1682,6 +2164,257 @@ class Gen {
     if (is<ast::Conditional>(a)) return conditional(a, false).value;
     if (is<ast::ValueInit>(a) && cls(t) != TypeClass::record && cls(t) != TypeClass::array) return zero(t);
     unsupported(a);
+  }
+
+  std::optional<ValueId> atomic_builtin(At a) {
+    const auto operation = get<ast::AtomicCall>(a);
+    const auto args = ast_.children(operation.args);
+    std::array<ValueId, 6> values;
+    for (std::size_t i = 0; i < args.size(); ++i) values[i] = rvalue(child(a, args[i]));
+    const std::uint64_t order[]{operation.order};
+    if (operation.op == ast::AtomicOp::fence) {
+      stateful(ir::Op::fence, {}, {}, order);
+      return std::nullopt;
+    }
+
+    const ast::QualType object = facts_.pointee(info(child(a, args[0])).type);
+    const auto integer = ast::without_cv(ty(object));
+    const ir::Flags flags = access_flags(object);
+    const ir::Ty word_result[]{vty(integer)};
+    const std::uint64_t access[]{word(integer), operation.order};
+    switch (operation.op) {
+      case ast::AtomicOp::load:
+        return b_.result(stateful(ir::Op::atomic__load, word_result, std::span(values).first(1), access, flags), 1);
+      case ast::AtomicOp::store:
+        stateful(ir::Op::atomic__store, {}, std::span(values).first(2), access, flags);
+        return std::nullopt;
+      case ast::AtomicOp::compare_exchange: {
+        const Place expected{values[1], facts_.pointee(info(child(a, args[1])).type)};
+        const ValueId compare = load(expected, ir::bit(ir::Flag::call_body));
+        const ValueId operands[]{values[0], compare, values[2]};
+        const ir::Ty results[]{vty(integer), vty(facts_.bool_type())};
+        const std::uint64_t orders[]{word(integer), operation.order, operation.failure_order};
+        const auto cas = stateful(ir::Op::atomic__cmpxchg, results, operands, orders, flags);
+        const auto success = b_.result(cas, 2);
+        const auto miss = new_block(), done = new_block();
+        cond_br(success, edge(done), edge(miss));
+        enter(miss);
+        store(expected, b_.result(cas, 1), ir::bit(ir::Flag::call_body));
+        br(done);
+        enter(done);
+        return success;
+      }
+      case ast::AtomicOp::rmw: {
+        const std::uint64_t update[]{word(integer), operation.update, operation.order};
+        const auto n = stateful(ir::Op::atomic__rmw, word_result, std::span(values).first(2), update, flags);
+        const auto old = b_.result(n, 1);
+        if (!operation.returns_new) return old;
+        ir::Op arithmetic;
+        switch (ir::Rmw(operation.update)) {
+          case ir::Rmw::add: arithmetic = ir::Op::add; break;
+          case ir::Rmw::sub: arithmetic = ir::Op::sub; break;
+          case ir::Rmw::and_: arithmetic = ir::Op::and_; break;
+          case ir::Rmw::or_: arithmetic = ir::Op::or_; break;
+          case ir::Rmw::xor_: arithmetic = ir::Op::xor_; break;
+          default: std::unreachable();
+        }
+        // The GNU operations use modular arithmetic even for signed operands.
+        return pure(arithmetic, integer, {old, values[1]});
+      }
+      case ast::AtomicOp::fence: std::unreachable();
+    }
+    std::unreachable();
+  }
+
+  // Sema proved that the fields fill both representations in target byte order. Use
+  // ordinary typed reads and initialization so both evaluation paths check the same objects.
+  // GNU `__builtin_isnan`, `__builtin_issignaling` and `__builtin_signbit` of a binary32,
+  // binary64, x87 or binary128 operand, as an `int` 0 or 1. The latter two test the operand's bits, so a signaling
+  // NaN is never quieted by an arithmetic operation first (IEEE 754-2019 §6.2.1).
+  ValueId float_class(ast::BuiltinOp op, ast::QualType result, At operand) {
+    const ast::QualType type = info(operand).type;
+    const ValueId x = rvalue(operand);
+    const ast::QualType b = facts_.bool_type();
+    ValueId test;
+    if (op == ast::BuiltinOp::fp_isnan) {
+      test = pure(ir::Op::fcmp, b, {x, x}, {std::to_underlying(ir::Pred::ne)});  // unordered with itself
+    } else {
+      const auto bits_type = facts_.float_bits_type(type, op == ast::BuiltinOp::fp_signbit);
+      if (!bits_type) throw Unsupported{"an extended floating-point format"};
+      const ast::FloatFormat format = facts_.float_format(type);
+      if (format == ast::FloatFormat::x87_extended) return pure(ir::Op::iconv, result, {x87_class(op, x)});
+      const ValueId bits = pure(ir::Op::bit_cast, *bits_type, {x});
+      if (op == ast::BuiltinOp::fp_signbit) {
+        test = pure(ir::Op::icmp, b, {bits, int_constant(*bits_type, 0)}, {std::to_underlying(ir::Pred::slt)});
+      } else if (format == ast::FloatFormat::binary128) {
+        test = binary128_signaling(bits);
+      } else {
+        // A signaling NaN has an all-ones exponent, a clear quiet bit and a nonzero rest of the
+        // significand: its magnitude lies strictly between infinity's and the first quiet NaN's.
+        const bool single = facts_.integer(*bits_type).width == 32;
+        const std::int64_t magnitude_mask = single ? 0x7fff'ffff : 0x7fff'ffff'ffff'ffff;
+        const std::int64_t infinity = single ? 0x7f80'0000 : 0x7ff0'0000'0000'0000;
+        const std::int64_t quiet = single ? 0x0040'0000 : 0x0008'0000'0000'0000;
+        const ValueId magnitude = pure(ir::Op::and_, *bits_type, {bits, int_constant(*bits_type, magnitude_mask)});
+        const ValueId above = pure(ir::Op::sub, *bits_type, {magnitude, int_constant(*bits_type, infinity + 1)});
+        test = pure(ir::Op::icmp, b, {above, int_constant(*bits_type, quiet - 1)}, {std::to_underlying(ir::Pred::ult)});
+      }
+    }
+    return pure(ir::Op::iconv, result, {test});
+  }
+
+  // `__builtin_issignaling` of a binary128 value from `bits`, its encoding: as for binary64, with
+  // the high 64 bits, of which the lowest is set when any of the low 64 bits is.
+  ValueId binary128_signaling(ValueId bits) {
+    ast::Interners& in = facts_.interners();
+    const ast::QualType wide = ast::builtin(in, ast::Builtin::unsigned_int128);
+    const ast::QualType word = ast::builtin(in, ast::Builtin::unsigned_long_long);
+    const ast::QualType b = facts_.bool_type();
+    const ValueId high = pure(ir::Op::iconv, word, {pure(ir::Op::lshr, wide, {bits, int_constant(wide, 64)})});
+    const ValueId low = pure(ir::Op::iconv, word, {bits});
+    const ValueId low_set = pure(ir::Op::iconv, word, {pure(ir::Op::icmp, b, {low, int_constant(word, 0)},
+                                                            {std::to_underlying(ir::Pred::ne)})});
+    const ValueId magnitude = pure(ir::Op::or_, word, {pure(ir::Op::and_, word, {high, int_constant(word, 0x7fff'ffff'ffff'ffff)}), low_set});
+    constexpr std::int64_t infinity = 0x7fff'0000'0000'0000, quiet = 0x0000'8000'0000'0000;
+    const ValueId above = pure(ir::Op::sub, word, {magnitude, int_constant(word, infinity + 1)});
+    return pure(ir::Op::icmp, b, {above, int_constant(word, quiet - 1)}, {std::to_underlying(ir::Pred::ult)});
+  }
+
+  // `__builtin_signbit` and `__builtin_issignaling` of an x87 value, from its encoding: the
+  // significand (with its explicit integer bit 63) and the sign and exponent above it. As GCC
+  // has it, an encoding with a nonzero exponent and a clear integer bit (a pseudo-NaN,
+  // pseudo-infinity or unnormal) is signaling: x87 arithmetic rejects it as an invalid operand.
+  ValueId x87_class(ast::BuiltinOp op, ValueId x) {
+    ast::Interners& in = facts_.interners();
+    const ast::QualType wide = ast::builtin(in, ast::Builtin::unsigned_int128);
+    const ast::QualType word = ast::builtin(in, ast::Builtin::unsigned_long_long);
+    const ast::QualType sword = ast::builtin(in, ast::Builtin::long_long);
+    const ast::QualType b = facts_.bool_type(), i = facts_.int_type();
+    const auto cmp = [&](ir::Pred p, ast::QualType t, ValueId l, std::int64_t r) {
+      return pure(ir::Op::icmp, b, {l, int_constant(t, r)}, {std::to_underlying(p)});
+    };
+    const ValueId bits = pure(ir::Op::bit_cast, wide, {x});
+    const ValueId high = pure(ir::Op::iconv, word, {pure(ir::Op::lshr, wide, {bits, int_constant(wide, 64)})});
+    if (op == ast::BuiltinOp::fp_signbit) return cmp(ir::Pred::ne, word, pure(ir::Op::and_, word, {high, int_constant(word, 0x8000)}), 0);
+    const ValueId exponent = pure(ir::Op::and_, word, {high, int_constant(word, 0x7fff)});
+    const ValueId significand = pure(ir::Op::iconv, word, {bits});
+    const auto as_int = [&](ValueId t) { return pure(ir::Op::iconv, i, {t}); };
+    // A nonzero exponent with a clear integer bit.
+    const ValueId invalid = pure(ir::Op::and_, i, {as_int(cmp(ir::Pred::ne, word, exponent, 0)),
+                                                  as_int(cmp(ir::Pred::sge, sword, pure(ir::Op::iconv, sword, {significand}), 0))});
+    // A NaN with a clear quiet bit: the fraction below the integer bit lies strictly between
+    // infinity's and the first quiet NaN's.
+    const ValueId fraction = pure(ir::Op::and_, word, {significand, int_constant(word, 0x7fff'ffff'ffff'ffff)});
+    const ValueId below_quiet = cmp(ir::Pred::ult, word, pure(ir::Op::sub, word, {fraction, int_constant(word, 1)}),
+                                    0x3fff'ffff'ffff'ffff);
+    const ValueId signaling = pure(ir::Op::and_, i, {as_int(cmp(ir::Pred::eq, word, exponent, 0x7fff)), as_int(below_quiet)});
+    return cmp(ir::Pred::ne, i, pure(ir::Op::or_, i, {invalid, signaling}), 0);
+  }
+
+  std::optional<ValueId> bit_cast(At a, std::optional<Place> into = {}) {
+    const auto cast = get<ast::BitCast>(a);
+    if (!cast.supported || (cls(cast.info.type) == TypeClass::record && !into))
+      throw Unsupported{"evaluating __builtin_bit_cast with this object representation"};
+
+    struct FieldValue {
+      ast::QualType type;
+      ValueId value;
+      uint32_t bits;
+    };
+    std::vector<FieldValue> source;
+    const At operand = child(a, cast.source);
+    const auto from_type = info(operand).type;
+    // An x87 representation is its 80-bit encoding, then padding ([bit.cast]/2); binary128 has none.
+    const auto x87 = [&](ast::QualType type) {
+      return cls(type) == TypeClass::floating && facts_.float_format(type) == ast::FloatFormat::x87_extended;
+    };
+    constexpr uint32_t x87_encoding_bits = 80;
+    const bool padded_result = x87(cast.info.type), padded_source = x87(from_type);
+    uint32_t source_bits = 0;
+    auto add_field = [&](ast::QualType type, ValueId value) {
+      source.push_back({type, value, facts_.integer(type).width});
+      source_bits += source.back().bits;
+    };
+    if (cls(from_type) == TypeClass::record) {
+      const Place from = is<ast::Materialize>(operand)
+          ? materialize(operand, /*select_class=*/true) : lvalue(operand);
+      // An array field is its elements in order.
+      const auto add_object = [&](this const auto& self, const Place& p, ast::QualType type) -> void {
+        if (cls(type) != TypeClass::array) {
+          const bool padding = padded_result && source_bits >= x87_encoding_bits;
+          return add_field(type, load(p, padding ? ir::bit(ir::Flag::bit_cast_padding) : ir::Flags{0}));
+        }
+        const ast::QualType element = facts_.element(type);
+        for (std::uint64_t i = 0; i < facts_.bound(type); ++i)
+          self(subobject(p, ir::Step::elem, uint32_t(i), element), element);
+      };
+      const auto owner = facts_.class_entity(from_type);
+      for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
+        add_object(subobject(from, ir::Step::field, i, *field), *field);
+    } else {
+      ValueId value = is_lvalue(operand) ? load_glvalue(operand, from_type) : rvalue(operand);
+      ast::QualType type = from_type;
+      if (cls(from_type) == TypeClass::floating) {
+        // Sema admits binary32, binary64, x87 and binary128 scalars: their bits are an unsigned integer's.
+        const auto bits = facts_.float_bits_type(from_type, false);
+        if (!bits) throw Unsupported{"evaluating __builtin_bit_cast with this object representation"};
+        value = pure(ir::Op::bit_cast, *bits, {value});
+        type = *bits;
+      }
+      add_field(type, value);
+    }
+
+    // Each step consumes a contiguous slice of the current source field. Logical shifts
+    // discard earlier bits, and conversion and left shift discard bits above the result field.
+    std::size_t source_index = 0;
+    uint32_t consumed = 0;
+    auto result_field = [&](ast::QualType type) {
+      const auto width = facts_.integer(type).width;
+      ValueId result{};
+      for (uint32_t written = 0; written < width;) {
+        const auto& field = source[source_index];
+        auto value = field.value;
+        if (consumed != 0)
+          value = shift(false, field.type, value, int_constant(facts_.int_type(), consumed));
+        value = arithmetic(field.type, type, value);
+        if (written == 0) {
+          result = value;
+        } else {
+          value = shift(true, type, value, int_constant(facts_.int_type(), written));
+          result = pure(ir::Op::or_, type, {result, value});
+        }
+        const auto count = std::min(width - written, field.bits - consumed);
+        written += count;
+        consumed += count;
+        if (consumed == field.bits) {
+          ++source_index;
+          consumed = 0;
+        }
+      }
+      return result;
+    };
+
+    if (!into && cls(cast.info.type) == TypeClass::floating) {
+      const auto bits = facts_.float_bits_type(cast.info.type, false);
+      if (!bits) throw Unsupported{"evaluating __builtin_bit_cast with this object representation"};
+      return pure(ir::Op::bit_cast, cast.info.type, {result_field(*bits)});
+    }
+    if (!into) return result_field(cast.info.type);
+    uint32_t result_bits = 0;
+    const auto store_object = [&](this const auto& self, const Place& p, ast::QualType type) -> void {
+      if (cls(type) != TypeClass::array) {
+        result_bits += facts_.integer(type).width;
+        const bool padding = padded_source && result_bits > x87_encoding_bits;
+        return store(p, result_field(type), padding ? ir::bit(ir::Flag::bit_cast_padding) : ir::Flags{0});
+      }
+      const ast::QualType element = facts_.element(type);
+      for (std::uint64_t i = 0; i < facts_.bound(type); ++i)
+        self(subobject(p, ir::Step::elem, uint32_t(i), element), element);
+    };
+    const auto owner = facts_.class_entity(into->type);
+    for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
+      store_object(subobject(*into, ir::Step::field, i, *field), *field);
+    return std::nullopt;
   }
 
   ValueId dynamic_cast_void(At a) {
@@ -1856,6 +2589,7 @@ class Gen {
       case ast::ConversionKind::floating_integral: return arithmetic(info(from).type, t, rvalue(from));
       case ast::ConversionKind::pointer_to_integral: return pure(ir::Op::ptr_to_int, t, {rvalue(from)});
       case ast::ConversionKind::integral_to_pointer: return pure(ir::Op::int_to_ptr, t, {rvalue(from)});
+      case ast::ConversionKind::reinterpret: return pure(ir::Op::ptr_reinterpret, t, {rvalue(from)}, {word(ty(t))});
       case ast::ConversionKind::boolean: return pure(ir::Op::tobool, t, {rvalue(from)});
       case ast::ConversionKind::array_to_pointer: {
         Place arr = lvalue(from);
@@ -1874,9 +2608,20 @@ class Gen {
         // subobject's address, a null pointer to a null pointer.
         ValueId v = rvalue(from);
         ast::QualType b = facts_.pointee(t);
+        ast::QualType ft = info(from).type;
+        if (const auto index = facts_.virtual_base_index(facts_.class_entity(facts_.pointee(ft)), c.function)) {
+          // Only a non-null pointer has a table to read the virtual base's offset from.
+          ValueId null = pure(ir::Op::ptr_cmp, facts_.bool_type(), {v, constant(ft, facts_.null_constant(ft))},
+                              {std::to_underlying(ir::Pred::eq)});
+          ir::BlockId nonnull = new_block(), join = new_block({t});
+          cond_br(null, edge(join, {constant(t, facts_.null_constant(t))}), edge(nonnull));
+          enter(nonnull);
+          br(join, {virtual_base_address(a, v, t, *index)});
+          enter(join);
+          return b_.param(join, 1);
+        }
         std::uint64_t path[] = {1, ir::encode({ir::Step::base, std::to_underlying(c.function)})};
         ValueId moved = pure(ir::Op::ptr_member, t, {v}, {word(ty(b)), path[0], path[1]});
-        ast::QualType ft = info(from).type;
         ValueId null = pure(ir::Op::ptr_cmp, ast::builtin(facts_.interners(), ast::Builtin::bool_), {v, constant(ft, facts_.null_constant(ft))},
                             {std::to_underlying(ir::Pred::eq)});
         return pure(ir::Op::select, t, {null, constant(t, facts_.null_constant(t)), moved});
@@ -2027,7 +2772,6 @@ class Gen {
       case add: case sub:
         if (cls(t) == TypeClass::pointer || cls(ot) == TypeClass::pointer) return pointer_arith(bn.op, t, l, x, r, y);
         return arith(bn.op, t, x, y);
-      case spaceship: unsupported(a, "<=>");
       default: return arith(bn.op, t, x, y);
     }
   }
@@ -2066,13 +2810,16 @@ class Gen {
   // The scalar initialization may run after storage is acquired only when it cannot throw.
   // Calls and temporaries need an exception analysis or an EH cleanup edge ([expr.new]).
   bool nonthrowing_initializer(At a) {
+    if (is<ast::ConstantProbe>(a)) return true;
     if (is<ast::ImplicitConversion>(a) &&
         get<ast::ImplicitConversion>(a).conversion == ast::ConversionKind::user_defined) return false;
     if (!(is<ast::Literal>(a) || is<ast::DeclRef>(a) || is<ast::LocalRef>(a) || is<ast::This>(a) ||
           is<ast::ValueInit>(a) || is<ast::DefaultInit>(a) || is<ast::Paren>(a) || is<ast::Unary>(a) ||
           is<ast::Binary>(a) || is<ast::OrderedBinary>(a) || is<ast::Assign>(a) || is<ast::Conditional>(a) ||
           is<ast::Subscript>(a) || is<ast::Member>(a) || is<ast::ImplicitConversion>(a) ||
-          is<ast::BuiltinCall>(a) || is<ast::VariadicBuiltin>(a)))
+          is<ast::BuiltinCall>(a) || is<ast::AtomicCall>(a) || is<ast::VariadicBuiltin>(a) ||
+          is<ast::ThreeWay>(a) || is<ast::BitCast>(a) ||
+          is<ast::SourceLine>(a) || is<ast::SourceLocation>(a) || is<ast::DefaultSourceContext>(a)))
       return false;
     bool proven = true;
     ast::Red(ast_, a.id).for_each_child([&](const ast::Red& c) {
@@ -2084,10 +2831,15 @@ class Gen {
   ValueId new_object(At a) {
     auto n = get<ast::NewObject>(a);
     At init = child(a, n.init);
-    if (!fn_.thunk && !nonthrowing_initializer(init))
+    ast::QualType p = n.info.type;
+    // A class's constructor may throw, and [expr.new]/28 then calls the deallocation function.
+    // That needs an exceptional edge no frame gets yet (#1135, #1932). The pipeline's unwind
+    // proof admits no NewObject, and local cleanups (`Unmodeled` below) give up their landing
+    // pads, so the frame has no unwind information and such an exception terminates the program
+    // there, before a caller could observe the unreleased storage.
+    if (!fn_.thunk && cls(facts_.pointee(p)) != TypeClass::record && !nonthrowing_initializer(init))
       throw Unsupported{"cleanup for a potentially throwing new-initializer"};
     ValueId storage = rvalue(child(a, n.allocation));
-    ast::QualType p = n.info.type;
     if (n.placement) {
       ValueId objects[] = {storage};
       std::uint64_t types[] = {word(ty(facts_.pointee(p)))};
@@ -2098,18 +2850,80 @@ class Gen {
     // initializer can then fall back to runtime without evaluating the new-initializer.
     if (fn_.thunk) return object;
     ast::QualType t = facts_.pointee(p);
-    initialize({object, t}, init, false);
+    // [dcl.init.general]/9: value-initialization zero-initializes a class object before any
+    // constructor runs, and the allocated storage is not zero. Copy a zero object into it.
+    // Zero it in place: a zero temporary would put the whole object on the stack.
+    const bool zeroed = cls(t) == TypeClass::record && value_initializes(init);
+    if (zeroed) zero_bytes(storage, allocated_size(child(a, n.allocation)));
+    {
+      Unmodeled allocated(*this);  // [expr.new]/28 releases the storage if initialization throws
+      initialize({object, t}, init, zeroed);
+    }
     ValueId objects[] = {object};
     std::uint64_t types[] = {word(ty(t))};
     stateful(ir::Op::obj__begin, {}, objects, types);
     return object;
   }
 
+  // The byte count a new-expression passes to its allocation function: sema's `sizeof(T)`.
+  std::uint64_t allocated_size(At allocation) {
+    if (!is<ast::Call>(allocation)) unsupported(allocation, "as an allocation");
+    const auto args = ast_.children(get<ast::Call>(allocation).args);
+    At size = args.empty() ? At{} : strip_parens(child(allocation, args.front()));
+    if (args.empty() || !is<ast::Literal>(size) || !in_.values.is<ast::VInt>(get<ast::Literal>(size).value))
+      unsupported(allocation, "with a computed size");
+    return in_.values.get<ast::VInt>(get<ast::Literal>(size).value).bits.lo;
+  }
+  // Stores zero to each of `count` bytes from `storage`, in a loop.
+  void zero_bytes(ValueId storage, std::uint64_t count) {
+    zero_bytes(storage, int_constant(facts_.ptrdiff_type(), std::int64_t(count)), ir::Pred::slt);
+  }
+  // The same for a computed count of type `index_type`, compared with `below`.
+  void zero_bytes(ValueId storage, ValueId end, ir::Pred below, std::optional<ast::QualType> count_type = std::nullopt) {
+    const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const auto bytes = facts_.pointer_to(byte);
+    const ValueId first = pure(ir::Op::ptr_cast, bytes, {storage}, {word(ty(bytes))});
+    const ast::QualType index_type = count_type.value_or(facts_.ptrdiff_type());
+    ir::BlockId head = new_block({index_type}), body = new_block(), done = new_block();
+    br(head, {int_constant(index_type, 0)});
+    enter(head);
+    const ValueId index = b_.param(head, 1);
+    cond_br(pure(ir::Op::icmp, facts_.bool_type(), {index, end}, {std::to_underlying(below)}), edge(body), edge(done));
+    enter(body);
+    store({pure(ir::Op::ptr_add, bytes, {first, index}, {word(ty(byte))}), byte}, zero(byte));
+    br(head, {arith(ast::BinaryOp::add, index_type, index, int_constant(index_type, 1))});
+    enter(done);
+  }
+
   ValueId new_array(At a) {
     const auto n = get<ast::NewArray>(a);
-    if (!fn_.native_array_new || n.allocation.id == NodeId::none) throw Unsupported{"array allocation"};
-    // Scalar default-initialization leaves the bytes alone. The allocator returned the array address.
-    ValueId storage = rvalue(child(a, n.allocation));
+    if (n.allocation == ast::EntityId::none) throw Unsupported{"array allocation"};
+    if (fn_.thunk) unsupported(a, "in constant evaluation");
+    // [expr.new]/9: the bound, then the allocation of bound × sizeof(T) bytes. A product past
+    // SIZE_MAX asks for SIZE_MAX bytes, which the allocator cannot provide. Sema folded a bound
+    // of literal arithmetic, and its product is within the limit it checked.
+    const At bound = child(a, n.bound);
+    const ast::QualType size_type = info(bound).type;
+    const std::uint64_t element = n.element_size;
+    ValueId bytes;
+    if (is<ast::Literal>(bound) && in_.values.is<ast::VInt>(get<ast::Literal>(bound).value)) {
+      bytes = int_constant(size_type, std::int64_t(in_.values.get<ast::VInt>(get<ast::Literal>(bound).value).bits.lo * element));
+    } else {
+      const ValueId count = rvalue(bound);
+      const ValueId most = int_constant(size_type, std::int64_t(~std::uint64_t{0} / element));
+      const ValueId fits = pure(ir::Op::icmp, facts_.bool_type(), {count, most}, {std::to_underlying(ir::Pred::ule)});
+      const ValueId product = arith(ast::BinaryOp::mul, size_type, count, int_constant(size_type, std::int64_t(element)));
+      bytes = pure(ir::Op::select, size_type, {fits, product, int_constant(size_type, -1)});
+    }
+    // The usual operator new[] is potentially throwing.
+    if (unwind_cleanup_pending()) refuse_unwind_cleanup(a);
+    ast::QualType void_pointer = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
+    const ValueId storage = *call_fn(n.allocation, void_pointer, std::span(&bytes, 1));
+    // Scalar default-initialization leaves the bytes alone; value-initialization zeroes them
+    // ([dcl.init.general]/9). The allocator returned the array address.
+    const At init = child(a, n.element_init);
+    if (is<ast::ValueInit>(init)) zero_bytes(storage, bytes, ir::Pred::ult, size_type);
+    else if (!is<ast::DefaultInit>(init)) unsupported(a, "with this initializer");
     return pure(ir::Op::ptr_cast, n.info.type, {storage}, {word(ty(n.info.type))});
   }
 
@@ -2126,16 +2940,25 @@ class Gen {
   void delete_object(At a) {
     if (fn_.thunk) unsupported(a, "in constant evaluation");
     auto d = get<ast::DeleteObject>(a);
-    ValueId addr = rvalue(child(a, d.address));
-    if_nonnull(addr, [&] {
-      stateful(ir::Op::obj__end, {}, std::span(&addr, 1));
-      ValueId args[] = {addr, rvalue(child(a, d.size))};
+    At operand = child(a, d.address);
+    ValueId object = rvalue(operand);
+    if_nonnull(object, [&] {
+      // [expr.delete]/6: the destructor ends the object, then its storage is released.
+      if (d.destructor != ast::EntityId::none) {
+        Unmodeled released(*this);  // the storage is released even if the destructor throws ([expr.delete])
+        ValueId self[] = {object};
+        call_fn(d.destructor, facts_.int_type(), self, ImplicitObject::constructor_or_destructor, true);
+      }
+      stateful(ir::Op::obj__end, {}, std::span(&object, 1));
+      ast::QualType void_pointer = facts_.pointer_to(d.info.type);
+      ValueId address = pure(ir::Op::ptr_cast, void_pointer, {object}, {word(ty(void_pointer))});
+      ValueId args[] = {address, rvalue(child(a, d.size))};
       call_fn(d.function, d.info.type, args);
     });
   }
 
   void delete_array(At a) {
-    if (!fn_.native_array_delete) throw Unsupported{"array deallocation"};
+    if (fn_.thunk) unsupported(a, "in constant evaluation");
     auto d = get<ast::DeleteArray>(a);
     ValueId operand = rvalue(child(a, d.operand));
     if_nonnull(operand, [&] {
@@ -2144,6 +2967,150 @@ class Gen {
       // The call releases the allocation root, including a zero-length array ([basic.life]).
       call_fn(d.function, d.info.type, std::span(&address, 1));
     });
+  }
+
+  // ------------------------------------------------------------------ local unwind cleanups (#1929)
+
+  // Whether a function of type `fn` (a function or pointer-to-function type) may throw ([except.spec]).
+  bool potentially_throwing_type(ast::QualType fn) {
+    const auto function = in_.types.canon(fn);
+    if (!in_.types.is<ast::TFunction>(function)) return true;
+    const auto spec = in_.types.get<ast::TFunction>(function).noexcept_;
+    return spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0;
+  }
+  bool noexcept_function() { return !potentially_throwing_type(fn_.decl.type); }
+
+  // While emitting the end of objects' lifetimes, normally or on an unwind edge, a throwing
+  // destructor would leave the others in an order no landing pad here expresses.
+  struct Cleaning {
+    Gen& gen;
+    explicit Cleaning(Gen& g) : gen(g) { ++gen.cleaning_; }
+    ~Cleaning() { --gen.cleaning_; }
+  };
+  // Code whose partially built objects an exception would also have to destroy or release
+  // ([except.ctor]/3, [expr.new]/28, [stmt.dcl]/3): an aggregate's earlier elements, a new
+  // expression's storage, a static's guard. The stacks do not record them.
+  struct Unmodeled {
+    Gen& gen;
+    bool on;
+    Unmodeled(Gen& g, bool when = true) : gen(g), on(when) { gen.unmodeled_ += on; }
+    ~Unmodeled() { gen.unmodeled_ -= on; }
+  };
+
+  // The objects an exception here must destroy, the oldest first: block locals and extended
+  // temporaries, then the open full-expressions' temporaries. Each is recorded once its
+  // initialization has completed ([except.ctor]/2, [class.temporary]).
+  std::vector<Ending> pending_cleanups() const {
+    std::vector<Ending> out;
+    for (const auto* stack : {&scopes_, &temps_})
+      for (const auto& level : *stack)
+        for (const Ending& e : level)
+          if (e.destructor != ast::EntityId::none) out.push_back(e);
+    return out;
+  }
+
+  // Where an exception from a call that may throw goes: a landing pad that destroys the pending
+  // objects, or nowhere when none is pending and the exception leaves the function.
+  std::optional<ir::BlockId> unwind_destination(bool may_throw) {
+    if (!unwinding_ || !may_throw) return std::nullopt;
+    if (cleaning_ || unmodeled_) {
+      unwind_incomplete_ = true;
+      return std::nullopt;
+    }
+    const auto pending = pending_cleanups();
+    if (pending.empty()) return std::nullopt;
+    return landing_pad(pending);
+  }
+
+  // A landing pad ends the newest pending object, then goes on to the pad of the rest, the last
+  // of which resumes unwinding (Itanium C++ ABI §2.5.3). Calls with the same pending objects
+  // share their pads, which take (!state, !exn).
+  using PadKey = std::tuple<std::uint32_t, std::uint32_t, std::uint8_t, bool, std::int64_t>;
+  static PadKey pad_key(const Ending& e) {
+    return {ir::raw(e.place.ptr), std::to_underlying(e.destructor), std::to_underlying(e.storage), e.conditional,
+            e.vacuous_local ? std::int64_t(*e.vacuous_local) : -1};
+  }
+  ir::BlockId landing_pad(std::span<const Ending> pending) {
+    std::vector<PadKey> key;
+    for (const Ending& e : pending) key.push_back(pad_key(e));
+    if (auto found = pads_.find(key); found != pads_.end()) return found->second;
+    const ir::BlockId rest = pending.size() > 1 ? landing_pad(pending.first(pending.size() - 1)) : resume_pad();
+    const auto saved_block = block_;
+    const auto saved_state = state_;
+    const bool saved_live = live_;
+    const ir::Ty params[] = {ir::Ty::state(), ir::Ty::exn()};
+    const ir::BlockId pad = b_.add_block(params);
+    enter(pad);
+    const ValueId exception = b_.param(pad, 1);
+    const Ending& newest = pending.back();
+    if (newest.conditional) if_nonnull(newest.place.ptr, [&] { end_lifetime(newest); });
+    else end_lifetime(newest);
+    br(rest, {exception});
+    block_ = saved_block;
+    state_ = saved_state;
+    live_ = saved_live;
+    pads_.emplace(std::move(key), pad);
+    return pad;
+  }
+  ir::BlockId resume_pad() {
+    if (resume_pad_) return *resume_pad_;
+    const ir::Ty params[] = {ir::Ty::state(), ir::Ty::exn()};
+    resume_pad_ = b_.add_block(params);
+    const ValueId operands[] = {b_.param(*resume_pad_, 0), b_.param(*resume_pad_, 1)};
+    const auto saved_block = block_;
+    block_ = *resume_pad_;
+    emit(ir::Op::resume, {}, operands);
+    block_ = saved_block;
+    return *resume_pad_;
+  }
+
+  // A call node, or an invoke continuing in a new block when the call may unwind to a pad.
+  ir::NodeId call_node(ir::Op call, ir::Op invoke, std::span<const ir::Ty> extra, std::span<const ValueId> operands,
+                       std::span<const std::uint64_t> imms, ir::Flags flags, bool may_throw) {
+    const auto pad = unwind_destination(may_throw);
+    if (!pad) return stateful(call, extra, operands, imms, flags);
+    std::vector<ir::Ty> results{ir::Ty::state()};
+    results.insert(results.end(), extra.begin(), extra.end());
+    std::vector<ValueId> ops{state_};
+    ops.insert(ops.end(), operands.begin(), operands.end());
+    const auto normal = b_.add_block({});
+    const ir::SuccRef successors[] = {{normal, {}}, {*pad, {}}};
+    const ir::NodeId n = emit(invoke, results, ops, imms, flags, successors);
+    // The normal edge has no arguments and carries the invoke's own results.
+    block_ = normal;
+    state_ = b_.result(n, 0);
+    return n;
+  }
+
+  // Whether a potentially throwing call here would need to destroy a local object, which the
+  // frame's unwind information cannot do yet.
+  bool unwind_cleanup_pending() {
+    if (unwinding_) return false;  // landing pads destroy them, or the function is generated again
+
+    const auto checks = fn_.unwind_cleanup_checks;
+    // An exception terminates in a noexcept function ([except.spec]); its locals need no cleanup.
+    if (noexcept_function()) return false;
+    const bool check_unwind = checks == UnwindCleanupChecks::all_calls ||
+                              (checks == UnwindCleanupChecks::aggregate_defaults && in_aggregate_default_);
+    return check_unwind && std::ranges::any_of(scopes_, [](const auto& scope) {
+      return std::ranges::any_of(scope, [](const Ending& e) { return e.destructor != ast::EntityId::none; });
+    });
+  }
+  // At the call itself, so that the diagnostic shows which call it refuses.
+  [[noreturn]] void refuse_unwind_cleanup(At call) {
+    throw Unsupported{"a potentially throwing call with an unsupported local unwind cleanup", pinned_ ? loc_ : call.offset};
+  }
+  void check_unwind_cleanup(At a, const ast::Call& c) {
+    if (unwind_cleanup_pending()) {
+      ast::QualType callee = info(child(a, c.callee)).type;
+      if (c.function == ast::EntityId::none) callee = facts_.pointee(callee);
+      const auto function = in_.types.canon(callee);
+      if (in_.types.is<ast::TFunction>(function)) {
+        const auto spec = in_.types.get<ast::TFunction>(function).noexcept_;
+        if (spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0)
+          refuse_unwind_cleanup(a);
+      }
+    }
   }
 
   // A call to a named function ([expr.call]). The callee is not evaluated: naming a function has
@@ -2157,7 +3124,7 @@ class Gen {
       const auto exceptional = b_.add_block(pending);
       const ValueId args[] = {state_};
       const ir::Ty results[] = {ir::Ty::state()};
-      const std::uint64_t imms[] = {word(c.function), 0};
+      const std::uint64_t imms[] = {word(c.function), 0, 0, 0};
       const ir::SuccRef successors[] = {{normal, {}}, {exceptional, {}}};
       const auto invoke = emit(ir::Op::invoke, results, args, imms, ir::bit(ir::Flag::not_constexpr), successors);
       enter(exceptional);
@@ -2172,21 +3139,7 @@ class Gen {
       state_ = b_.result(invoke, 0);
       return std::nullopt;
     }
-    const auto checks = fn_.unwind_cleanup_checks;
-    const bool check_unwind = checks == UnwindCleanupChecks::all_calls ||
-                              (checks == UnwindCleanupChecks::aggregate_defaults && in_aggregate_default_);
-    if (check_unwind && std::ranges::any_of(scopes_, [](const auto& scope) {
-          return std::ranges::any_of(scope, [](const Ending& e) { return e.destructor != ast::EntityId::none; });
-        })) {
-      ast::QualType callee = info(child(a, c.callee)).type;
-      if (c.function == ast::EntityId::none) callee = facts_.pointee(callee);
-      const auto function = in_.types.canon(callee);
-      if (in_.types.is<ast::TFunction>(function)) {
-        const auto spec = in_.types.get<ast::TFunction>(function).noexcept_;
-        if (spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0)
-          throw Unsupported{"a potentially throwing call with an unsupported local unwind cleanup"};
-      }
-    }
+    check_unwind_cleanup(a, c);
     if (class_prvalue(c.info) && !into) unsupported(a, "of class type outside an initialization");
     std::vector<ValueId> args;
     // A call through a pointer to function ([expr.call]/1): the callee, a prvalue pointer, is
@@ -2211,7 +3164,83 @@ class Gen {
       args.push_back(argument(x));
     }
     if (through) return call_pointer(*through, result_type(c.info), args, byval, into ? 1 : 0);
+    if (c.builtin != ast::LibraryBuiltin::none) return library_builtin(a, c, args);
     return call_fn(c.function, result_type(c.info), args, ImplicitObject::none, false, byval, into ? 1 : 0);
+  }
+  enum class MemcmpOperand { unknown, written_row, pointer_load };
+
+  // Retain the direct argument form before pointer conversions erase it. Only classify cases
+  // where a written subscript or a named pointer load remains visible through the conversions.
+  MemcmpOperand memcmp_operand(At a) {
+    using enum ast::ConversionKind;
+    for (;;) {
+      a = strip_parens(a);
+      if (is<ast::Binary>(a)) {
+        const auto binary = get<ast::Binary>(a);
+        if (binary.op != ast::BinaryOp::add && binary.op != ast::BinaryOp::sub) break;
+        At base = child(a, binary.lhs), index = child(a, binary.rhs);
+        if (binary.op == ast::BinaryOp::add && cls(info(index).type) == TypeClass::pointer)
+          std::swap(base, index);
+        index = strip_parens(index);
+        if (!is<ast::Literal>(index)) break;
+        const auto constant = get<ast::Literal>(index).value;
+        if (!in_.values.is<ast::VInt>(constant)) break;
+        const auto bits = in_.values.get<ast::VInt>(constant).bits;
+        if (bits.lo != 0 || bits.hi != 0) break;
+        a = base;
+        continue;
+      }
+      if (!is<ast::ImplicitConversion>(a)) break;
+      const auto conversion = get<ast::ImplicitConversion>(a);
+      const At operand = strip_parens(child(a, conversion.operand));
+      if (conversion.conversion == pointer || conversion.conversion == qualification) {
+        a = operand;
+        continue;
+      }
+      if (conversion.conversion == lvalue_to_rvalue && cls(info(operand).type) == TypeClass::pointer &&
+          (is<ast::DeclRef>(operand) || is<ast::LocalRef>(operand)))
+        return MemcmpOperand::pointer_load;
+      if (conversion.conversion != array_to_pointer || !is<ast::Subscript>(operand)) break;
+      const At base = strip_parens(child(operand, get<ast::Subscript>(operand).base));
+      if (!is<ast::ImplicitConversion>(base)) break;
+      const auto decay = get<ast::ImplicitConversion>(base);
+      if (decay.conversion != array_to_pointer) break;
+      const At array = strip_parens(child(base, decay.operand));
+      if (is<ast::DeclRef>(array) || is<ast::LocalRef>(array)) return MemcmpOperand::written_row;
+      break;
+    }
+    return MemcmpOperand::unknown;
+  }
+
+  // A builtin's call of a C library function, its arguments evaluated: in constant evaluation the
+  // interpreter reads the bytes (`ir::BuiltinFn`); at run time it is the library call, and `lower`
+  // keeps only that edge.
+  ValueId library_builtin(At a, const ast::Call& c, std::span<const ValueId> args) {
+    const ast::QualType result = result_type(c.info);
+    const ir::BlockId evaluated = new_block(), library = new_block(), join = new_block({result});
+    const ir::SuccRef succs[] = {edge(evaluated), edge(library)};
+    emit(ir::Op::consteval_br, {}, {}, {}, 0, succs);
+    enter(evaluated);
+    const ir::Ty value[] = {vty(result)};
+    auto fn = c.builtin == ast::LibraryBuiltin::memchr ? ir::BuiltinFn::memchr : ir::BuiltinFn::memcmp;
+    // GCC may fold differently in an authored constexpr function body. Keep the distinction at
+    // the synthetic entry used to evaluate a written constant expression.
+    if (fn_.thunk && fn == ir::BuiltinFn::memcmp) {
+      const auto written = ast_.children(c.args);
+      const auto left = memcmp_operand(child(a, written[0]));
+      const auto right = memcmp_operand(child(a, written[1]));
+      const bool distinct = (left == MemcmpOperand::written_row && right == MemcmpOperand::pointer_load) ||
+                            (right == MemcmpOperand::written_row && left == MemcmpOperand::pointer_load);
+      fn = distinct ? ir::BuiltinFn::memcmp_distinct_row_operands : ir::BuiltinFn::memcmp;
+    }
+    const std::uint64_t imms[] = {word(fn)};
+    const ValueId computed = b_.result(stateful(ir::Op::builtin, value, args, imms), 1);
+    br(join, {computed});
+    enter(library);
+    const ValueId called = *call_fn(c.function, result, args);
+    br(join, {called});
+    enter(join);
+    return b_.param(join, 1);
   }
   // A call through a function pointer, `args[0]`, of function type `fn`: `call_fn`'s `call_ind`.
   // `byval` and `result_arg` already exclude the callee pointer from their indices.
@@ -2222,7 +3251,7 @@ class Gen {
     bool has_value = !result_arg && cls(result) != TypeClass::void_;
     if (has_value) results.push_back(vty(result));
     auto f = in_.types.get<ast::TFunction>(in_.types.canon(fn));
-    if (selecting_initializer_ && fn_.exceptions_enabled) {
+    if (selection_unwinds()) {
       const auto spec = f.noexcept_;
       if (spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0)
         throw Unsupported{"a potentially throwing indirect call in a class initializer selection"};
@@ -2231,39 +3260,77 @@ class Gen {
     std::size_t through_ellipsis = f.variadic && passed > named ? passed - named : 0;
     std::uint64_t imms[] = {through_ellipsis, byval, result_arg};
     ir::Flags flags = f.variadic ? ir::bit(ir::Flag::variadic) : 0;
-    ir::NodeId n = stateful(ir::Op::call_ind, results, args, imms, flags);
+    ir::NodeId n = call_node(ir::Op::call_ind, ir::Op::invoke_ind, results, args, imms, flags,
+                             potentially_throwing_type(fn));
     if (has_value) return b_.result(n, 1);
     return std::nullopt;
   }
   // Itanium ABI §3.2.4: the address point sits at offset zero in this root subobject.
-  std::optional<ValueId> virtual_member_call(At a) {
-    if (fn_.thunk) unsupported(a, "in constant evaluation");
+  std::optional<ValueId> virtual_member_call(At a, std::optional<ValueId> into = std::nullopt) {
     const auto c = get<ast::VirtualMemberCall>(a);
+    const auto selection = in_.seqs.at(c.selection, 0);
+    if constexpr (F::evaluating_constants) {
+      if (selection.function != ast::EntityId::none && c.info.category == ast::ValueCategory::prvalue &&
+          !class_prvalue(c.info) && !facts_.ellipsis_after(selection.function))
+        return evaluated_virtual_call(a, c.info, selection.function, c.object, c.args, ir::VirtualCallKind::ordinary);
+    }
+    if (fn_.thunk) unsupported(a, "in constant evaluation");
+    if (class_prvalue(c.info) && !into) unsupported(a, "of class type outside an initialization");
     const ValueId receiver = rvalue(child(a, c.object));
     const auto table_type = facts_.pointer_to(c.callee);
     const auto receiver_type = facts_.pointer_to(table_type);
     const ValueId vptr = pure(ir::Op::ptr_cast, receiver_type, {receiver}, {word(ty(receiver_type))});
     const ValueId table = load({vptr, table_type});
-    const ValueId index = int_constant(facts_.ptrdiff_type(), c.slot);
+    const ValueId index = int_constant(facts_.ptrdiff_type(), selection.slot);
     const ValueId slot = pure(ir::Op::ptr_add, table_type, {table, index}, {word(ty(c.callee))});
+    // As `member_call`: the receiver, then the address of the object a class result initializes
+    // ([stmt.return]), then the arguments, a class one being its argument object's address
+    // ([expr.call]/7). `call_pointer`'s masks do not count the callee.
     std::vector<ValueId> args{load({slot, c.callee}), receiver};
-    // Records by value need the by-value bits and result object of `member_call`; sema admits
-    // only scalar virtual signatures so far (#309), and the back end no longer rejects records
-    // on indirect calls (#640).
-    if (class_prvalue(c.info)) unsupported(a, "of a virtual function returning a class");
+    if (into) args.push_back(*into);
+    uint32_t byval = 0;
     for (ast::Child arg : ast_.children(c.args)) {
       At x = child(a, arg);
-      if (argument_object(x)) unsupported(a, "of a virtual function taking a class by value");
+      if (argument_object(x)) {
+        const std::size_t index = args.size() - 1;
+        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
+        byval |= 1u << index;
+      }
       args.push_back(argument(x));
     }
-    return call_pointer(facts_.pointee(c.callee), result_type(c.info), args, 0, 0);
+    return call_pointer(facts_.pointee(c.callee), result_type(c.info), args, byval, into ? 2 : 0);
   }
+  std::optional<ValueId> evaluated_virtual_call(At a, ast::ExprInfo info, ast::EntityId function,
+                                                ast::Child object, ast::ChildList arguments, ir::VirtualCallKind kind) {
+    Position here(*this, a.offset);
+    std::vector<ValueId> args{rvalue(child(a, object))};
+    for (ast::Child arg : ast_.children(arguments)) {
+      At x = child(a, arg);
+      if (argument_object(x)) unsupported(a, "of a virtual function with a by-value class argument");
+      args.push_back(argument(x));
+    }
+    if (args.size() > 32) unsupported(a, "with more than 32 arguments");
+    const auto result = result_type(info);
+    const ir::Ty value[] = {vty(result)};
+    const bool has_value = cls(result) != TypeClass::void_;
+    const std::uint64_t imms[] = {word(function), word(kind)};
+    const auto n = stateful(ir::Op::call_virtual, std::span(value).first(has_value ? 1 : 0), args, imms);
+    return has_value ? std::optional(b_.result(n, 1)) : std::nullopt;
+  }
+  std::optional<ValueId> immediate_virtual_call(At a) {
+    const auto call = get<ast::ImmediateVirtualCall>(a);
+    const auto kind = call.qualified ? ir::VirtualCallKind::qualified_immediate : ir::VirtualCallKind::immediate;
+    return evaluated_virtual_call(a, call.info, call.function, call.object, call.args, kind);
+  }
+
   bool member_call_expression(At a) {
-    return is<ast::MemberCall>(a) || is<ast::VirtualMemberCall>(a) || is<ast::AssignmentCall>(a);
+    return is<ast::MemberCall>(a) || is<ast::VirtualMemberCall>(a) || is<ast::ImmediateVirtualCall>(a) ||
+           is<ast::AssignmentCall>(a);
   }
   // A non-static member function's call: the object's address is the first ABI argument.
   std::optional<ValueId> member_call(At a, std::optional<ValueId> into = std::nullopt) {
-    if (is<ast::VirtualMemberCall>(a)) return virtual_member_call(a);
+    if (is<ast::VirtualMemberCall>(a)) return virtual_member_call(a, into);
+    if (is<ast::ImmediateVirtualCall>(a)) return immediate_virtual_call(a);
     if (is<ast::AssignmentCall>(a)) {
       auto c = get<ast::AssignmentCall>(a);
       if (class_prvalue(c.info) && !into) unsupported(a, "of class type outside an initialization");
@@ -2317,7 +3384,7 @@ class Gen {
                                  ir::Flags flags = 0) {
     // The selected arm has a normal cleanup edge. An exception would also need to destroy
     // any completed argument, older condition temporaries and, during cleanup, the result.
-    if (selecting_initializer_ && fn_.exceptions_enabled && !std::ranges::binary_search(fn_.nonthrowing_functions, f))
+    if (selection_unwinds() && !std::ranges::binary_search(fn_.nonthrowing_functions, f))
       throw Unsupported{"a potentially throwing call in a class initializer selection"};
     std::vector<ir::Ty> results;
     if (args.size() > 32) throw Unsupported{"a call with more than 32 arguments"};
@@ -2335,7 +3402,8 @@ class Gen {
     if (object == ImplicitObject::member && !(flags & ir::bit(ir::Flag::not_constexpr)))
       stateful(ir::Op::obj__check_receiver, {}, args.first(1));
     if (named) flags |= ir::bit(ir::Flag::variadic);
-    ir::NodeId n = stateful(ir::Op::call, results, args, imms, flags);
+    ir::NodeId n = call_node(ir::Op::call, ir::Op::invoke, results, args, imms, flags,
+                             !std::ranges::binary_search(fn_.nonthrowing_functions, f));
     if (has_value) return b_.result(n, 1);
     return std::nullopt;
   }
@@ -2408,10 +3476,20 @@ class Gen {
     // subobject, named by the base class's entity.
     if (is<ast::ImplicitConversion>(a)) {
       const auto c = get<ast::ImplicitConversion>(a);
-      if (c.conversion == ast::ConversionKind::derived_to_base)
-        return subobject(lvalue(child(a, c.operand)), ir::Step::base, std::to_underlying(c.function), t);
+      if (c.conversion == ast::ConversionKind::derived_to_base) {
+        Place p = lvalue(child(a, c.operand));
+        if (const auto index = facts_.virtual_base_index(facts_.class_entity(p.type), c.function))
+          return {virtual_base_address(a, p.ptr, facts_.pointer_to(t), *index), t};
+        return subobject(p, ir::Step::base, std::to_underlying(c.function), t);
+      }
       if (c.conversion == ast::ConversionKind::base_to_derived)
         return {derived_address(a, t, /*pointer=*/false), t};
+      if (c.conversion == ast::ConversionKind::reinterpret) {
+        // [expr.reinterpret.cast]/11: the same object through a glvalue of another type.
+        Place p = lvalue(child(a, c.operand));
+        const auto ptr_type = facts_.pointer_to(t);
+        return {pure(ir::Op::ptr_reinterpret, ptr_type, {p.ptr}, {word(ty(ptr_type))}), t};
+      }
       if (c.conversion == ast::ConversionKind::qualification) {
         // An explicit xvalue cast preserves storage while carrying the target type's qualifiers.
         Place p = lvalue(child(a, c.operand));
@@ -2440,6 +3518,7 @@ class Gen {
     }
     if (is<ast::Paren>(a)) return lvalue(child(a, get<ast::Paren>(a).operand));
     if (is<ast::DefaultArg>(a)) return pinned([&] { return lvalue(child(a, get<ast::DefaultArg>(a).arg)); });
+    if (is<ast::DefaultSourceContext>(a)) return with_default_source(a, [&](At arg) { return lvalue(arg); });
     if (is<ast::Unary>(a)) {
       auto u = get<ast::Unary>(a);
       At o = child(a, u.operand);
@@ -2496,7 +3575,8 @@ class Gen {
   // promoted type); the left is loaded once, converted to it, and the result converted back.
   Place assign(At a) {
     auto s = get<ast::Assign>(a);
-    if (cls(s.info.type) == TypeClass::record) return assign_class(a);
+    // An array is assigned as a whole only in a defaulted or implicit assignment operator's definition.
+    if (cls(s.info.type) == TypeClass::record || s.op == ast::AssignOp::trivial_class_copy) return assign_class(a);
     ValueId v = rvalue(child(a, s.rhs));
     At rhs = child(a, s.rhs);
     Place p = lvalue(child(a, s.lhs));
@@ -2589,27 +3669,52 @@ class Gen {
   std::vector<PendingGoto> gotos_;                 // before their labels
   std::vector<std::optional<Place>> slots_;  // by local index
   const std::set<uint32_t>* planned_bypasses_;
+  ConstantByteCapture* capture_;
   std::set<uint32_t> bypassed_locals_;       // discovered from scope transitions during first emission
   std::map<uint32_t, Place> jump_bindings_;  // local index to the address of its current instance
   std::optional<ValueId> this_;              // a non-static member function's `this`
+  ast::EntityId pending_constructor_table_ = ast::EntityId::none;  // installed before the first member
   std::optional<Place> result_;              // the object a class result initializes
   uint32_t byval_params_ = 0, result_param_ = 0;  // as ir::Function's
   std::vector<std::vector<Ending>> temps_;   // the open full-expressions' temporaries
   std::vector<At> epilogue_;                 // a destructor's DestroyMember statements
   std::optional<Place> initialized_member_;  // a constructor's exceptional cleanup only
   int branches_ = 0;                         // conditionally evaluated operands entered
-  bool selecting_initializer_ = false;      // local class initializer selection and its cleanup
+  bool selecting_initializer_ = false;      // class initializer selection and its cleanup
+  // Whether an exception from a call in the selected arm could unwind through this frame's
+  // cleanups. Only a certified hosted catch or cleanup frame has unwind information with
+  // cleanups: an exception reaching any other frame terminates there ([except.terminate]), and
+  // a cleanup-free frame has nothing to destroy (#219).
+  bool selection_unwinds() const {
+    return selecting_initializer_ && fn_.exceptions_enabled && (fn_.hosted_catch || fn_.cleanup_call != ast::NodeId::none);
+  }
+  bool selecting_return_ = false;           // a return selection requires checked class copies
   bool in_aggregate_default_ = false;        // evaluating a selected default member initializer
+  bool unwinding_ = false;                   // calls may unwind to landing pads (FunctionInput)
+  bool unwind_incomplete_ = false;           // and something the pads cannot express may throw
+  int cleaning_ = 0;                         // ending objects' lifetimes (`Cleaning`)
+  int unmodeled_ = 0;                        // building objects the stacks do not record (`Unmodeled`)
+  std::map<std::vector<PadKey>, ir::BlockId> pads_;
+  std::optional<ir::BlockId> resume_pad_;
   int pinned_ = 0;                           // depth inside trees from other items (`Position`)
+  uint32_t source_line_ = 0;                 // outermost active default argument's invocation line
+  ast::ConstId source_descriptor_ = ast::ConstId::none;  // its descriptor address
 };
 
 template <Facts F>
-std::expected<FunctionIr, std::string> function_ir(const ast::Interners& in, const FunctionInput& fn, F& facts) {
+std::expected<FunctionIr, Refusal> function_ir(const ast::Interners& in, const FunctionInput& fn, F& facts) {
   // BOOTSTRAP: contracts: `pre` on a function template is dropped when it is instantiated through
   // an import (STATUS), so the precondition is asserted here. A dependent tree cannot reach IR
   // generation (ast.md §3.7); the check joins this one once #33 has dependent kinds.
   contract_assert(in.ast.contains(fn.body.tree));
   return Gen<F>(in, fn, facts).run();
+}
+
+template <Facts F>
+std::expected<FunctionIr, Refusal> constant_byte_capture_ir(const ast::Interners& in, const FunctionInput& fn,
+                                                           F& facts, ConstantByteCapture& capture) {
+  contract_assert(fn.thunk && fn.entity == ast::EntityId::none);
+  return Gen<F>(in, fn, facts, nullptr, &capture).run();
 }
 
 }  // namespace ycxx::irgen

@@ -69,10 +69,11 @@ def rel(ctx, path):
 
 # --- accept / reject --------------------------------------------------------------------------
 
-def expected_errors(files, severity='error'):
+def expected_errors(files, severity='error', *, compiler=None):
     """{(realpath, line, col or None)} from the `//!` markers of files (paths)."""
     return {(os.path.realpath(f), line, col) for f in files
-            for line, col in markers_in(Path(f).read_text(encoding='utf-8', errors='replace'), severity)}
+            for line, col in markers_in(Path(f).read_text(encoding='utf-8', errors='replace'),
+                                        severity, compiler=compiler)}
 
 
 def warning_problems(ctx, r, expected, cwd):
@@ -148,16 +149,43 @@ def verdict_problems(ctx, r, expected, cwd):
     return problems, actual
 
 
-def run_verify(test, ctx, tr, flags, timeout):
+def lower_proposals(test, ctx, tr, flags, timeout, work):
+    """An oracle has no `-fproposal=`: `ycxx rewrite --keep-lines` lowers the test into C++26
+    that the oracle compiles with ycxx's support headers (docs/design/p2688-match.md). The
+    rewritten file keeps the test's lines and names it in `#line` directives, so error markers
+    and diagnostics stay where they were. Returns (source, flags) for the compiler under test,
+    and the rewriter's output when it reported errors (they count as the compiler's)."""
+    wanted = [f for f in flags if f.startswith('-fproposal=')]
+    if not wanted or ctx.cut.name not in toolchain.ORACLES:
+        return test.path, flags, None
+    ycxx = ctx.compilers['ycxx']
+    if not ycxx.available:
+        raise Unsupported(f'lowering {" ".join(wanted)} needs ycxx ({ycxx.why_missing})')
+    out = Path(work) / test.path.name
+    r = run(tr, 'ycxx rewrite', [ycxx.exe, 'rewrite', '--keep-lines', *wanted, str(test.path), '-o', str(out)], timeout,
+            cwd=test.path.parent)
+    if crashed(r.status):
+        raise Failed(f'ycxx rewrite crashed (exit {r.status})')
+    d = run(tr, 'ycxx rewrite --print-support-dir', [ycxx.exe, 'rewrite', '--print-support-dir'], timeout)
+    support = d.stdout.strip()
+    rest = [f for f in flags if not f.startswith('-fproposal=')]
+    extra = ['-iquote', str(test.path.parent), '-I', support]
+    if ctx.cut.name == 'gcc':
+        extra.append('-freflection')
+    return out, [*extra, *rest], (r if r.status != 0 else None)
+
+
+def run_verify(test, ctx, tr, flags, timeout, work=None):
     need(ctx.cut, 'syntax')
+    src, flags, failed = lower_proposals(test, ctx, tr, flags, timeout, work) if work else (test.path, flags, None)
     files = with_headers(test.path, flags)
-    expected = expected_errors(files)
+    expected = expected_errors(files, compiler=ctx.cut.name)
     warnings = expected_errors(files, 'warning')
     if test.kind == 'accept' and expected:
         raise Unresolved('an accept test has //! error markers (make it a .reject.cpp)')
     if test.kind == 'reject' and not expected:
         raise Unresolved('a reject test needs at least one //! error marker: where must it fail?')
-    r = run(tr, 'syntax', ctx.cut.syntax(test.path, flags), timeout, cwd=test.path.parent)
+    r = failed or run(tr, 'syntax', ctx.cut.syntax(src, flags), timeout, cwd=test.path.parent)
     problems, actual = verdict_problems(ctx, r, expected, test.path.parent)
     tr.check(f'{len(expected)} error location(s) expected, {len(actual)} error(s) reported')
     if warnings:
@@ -273,8 +301,11 @@ def peer_objects(test, ctx, tr, timeout, work):
 
 def run_run(test, ctx, tr, flags, timeout, work):
     need(ctx.cut, 'run')
+    src, flags, failed = lower_proposals(test, ctx, tr, flags, timeout, work)
+    if failed:
+        raise Failed(f'ycxx rewrite failed (exit {failed.status})')
     flags = [*flags, *peer_objects(test, ctx, tr, timeout, work)]
-    ok, st, out = build_and_run(ctx.cut, test.path, ctx, tr, flags, timeout, work)
+    ok, st, out = build_and_run(ctx.cut, src, ctx, tr, flags, timeout, work)
     if not ok:
         raise Failed(f'did not compile (exit {st})')
     want = int(test.one('EXIT', '0'))
@@ -366,7 +397,7 @@ def execute(test, ctx):
             else:
                 raise Unresolved(f'unknown REQUIRES "{req}"')
         if test.kind in ('accept', 'reject'):
-            run_verify(test, ctx, tr, flags, timeout)
+            run_verify(test, ctx, tr, flags, timeout, work)
         elif test.kind == 'preprocess':
             run_preprocess(test, ctx, tr, flags, timeout, work)
         elif test.kind == 'run':

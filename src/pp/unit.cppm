@@ -34,7 +34,9 @@ export namespace ycxx::pp {
 class Session {
 public:
   explicit Session(Host& host, Config cfg = {})
-      : files(host), build_time(now()), config(std::move(cfg)), config_fp(config.fingerprint()) {}
+      : files(host), build_time(now()), config(std::move(cfg)), config_fp(config.fingerprint()) {
+    files.proposals = config.proposals;
+  }
   Session(const Session&) = delete;
 
   // Held by whoever reads or extends the session (`Pp`, rendering a diagnostic, `-E`), so engine
@@ -77,7 +79,7 @@ public:
 
   // The predefined macros and the command line's, as the text of `<built-in>` ([cpp.predefined]).
   std::string builtin_text() const {
-    std::string s = predefined_text(*config.target, config.freestanding);
+    std::string s = predefined_text(*config.target, config.freestanding, config.pic, config.compatibility);
     for (const auto& [name, value] : config.macros) {
       if (value) s += std::format("#define {} {}\n", name, *value);
       else s += std::format("#undef {}\n", name);
@@ -102,7 +104,7 @@ public:
   explicit Unit(Session& s) : s_(&s) {
     using enum MacroDef::Dynamic;
     for (auto [name, kind] : {std::pair{"__LINE__", line}, {"__FILE__", file}, {"__COUNTER__", counter},
-                              {"__DATE__", date}, {"__TIME__", time}}) {
+                              {"__DATE__", date}, {"__TIME__", time}, {"__has_builtin", has_builtin}}) {
       auto d = std::make_shared<MacroDef>();
       d->name = s_->spellings.name(name);
       d->dynamic = kind;
@@ -243,7 +245,8 @@ private:
     f->presumed = presumed;
     f->text = c.text;
     f->counter_entry = counter_;
-    f->src = std::make_unique<lex::Source>(c.text, f->lex_diags);
+    // Editor-view buffers may contain unsaved source. Do not write them to a CI artifact.
+    f->src = std::make_unique<lex::Source>(c.text, f->lex_diags, s_->config.view == View::disk);
     f->lexer = std::make_unique<lex::Lexer>(*f->src, f->tables, f->lex_diags);
     f->out.file = file;
     f->out.presumed = key.presumed;
@@ -1070,16 +1073,15 @@ private:
   // name.
   PTok dynamic(Frame& f, const PTok& name, const MacroDef& def) {
     using enum MacroDef::Dynamic;
+    if (def.dynamic == has_builtin) return this->has_builtin(f, name);
     u32 e = static_cast<u32>(f.out.expansions.size());
     f.out.expansions.push_back(Expansion{ExpansionKind::builtin, def.name, name.loc.expansion, name.loc.file, name.loc.offset,
                                          name.loc.file, name.loc.offset, 0, 0});
     std::string text;
     switch (def.dynamic) {
     case line: {
-      // The presumed line where the name's replacement ends: its own line, or that of the `)` of
-      // the outermost invocation that produced it, as Clang has it.
-      // Walking out: a token written in an argument is on its own line; one a function-like
-      // macro's replacement produced, on the line of that invocation's `)`.
+      // A token written in an argument is on its own line. A token from a function-like macro's
+      // replacement uses its invocation's closing line, or the opening site in GCC mode.
       u32 at = site(f, name);
       for (TokLoc l = name.loc; l.expansion != 0;) {
         const Expansion& x = f.out.expansions[l.expansion];
@@ -1087,7 +1089,8 @@ private:
           at = l.offset;
           break;
         }
-        if (x.kind == ExpansionKind::function && x.operand_a != 0) {
+        if (s_->config.compatibility != ast::Compatibility::gcc &&
+            x.kind == ExpansionKind::function && x.operand_a != 0) {
           at = x.operand_a - 1;
           break;
         }
@@ -1107,6 +1110,7 @@ private:
       ask(Question{Ask::time, 0, 0, 0, 0, time_answer()});
       text = def.dynamic == date ? s_->build_time.first : s_->build_time.second;
       break;
+    case has_builtin:
     case none: std::unreachable();
     }
     PTok t = lex_one(text).value();
@@ -1353,9 +1357,27 @@ private:
   }
 
   // Skips the lines of groups not included, up to the group to include or the #if's `#endif`.
-  // Only conditional directives are looked at. Skipped lines are still lexed, and what phase 3
-  // reports there stands ([lex.pptoken]/2: an unmatched ' is ill-formed, skipped or not).
+  // Only conditional directives are looked at. Skipped lines are still lexed ([lex.phases]).
+  // For an unmatched quote in skipped source, GCC warns and Clang suppresses the diagnostic.
   void skip_groups(Frame& f) {
+    const auto mode = s_->config.compatibility;
+    auto skip_line_text = [&](const PTok& first, bool header_probes = false) {
+      rest_of_line(f, header_probes);
+      if (mode == ast::Compatibility::spec || f.lex_diags.empty()) return;
+      const u32 next = f.pending.front().loc.offset;
+      const auto unmatched = [&](const lex::LexDiagnostic& d) {
+        return d.offset >= first.loc.offset && d.offset < next &&
+               (d.kind == lex::LexDiag::unterminated_char || d.kind == lex::LexDiag::unterminated_string);
+      };
+      if (mode == ast::Compatibility::clang) {
+        std::erase_if(f.lex_diags, unmatched);
+      } else {
+        for (auto& d : f.lex_diags)
+          if (unmatched(d))
+            d.kind = d.kind == lex::LexDiag::unterminated_char ? lex::LexDiag::skipped_unterminated_char
+                                                            : lex::LexDiag::skipped_unterminated_string;
+      }
+    };
     std::size_t depth = 0;
     for (;;) {
       if (fatal_) return;
@@ -1365,7 +1387,7 @@ private:
         return;
       }
       if (t.tok.kind != Tk::hash || !t.tok.has(tok_flag::line_start)) {
-        rest_of_line(f);
+        skip_line_text(t);
         continue;
       }
       PTok d = lex_next(f);
@@ -1383,7 +1405,7 @@ private:
             return;
           }
         }
-        rest_of_line(f, word == "if" || word == "elif" || word == "embed");
+        skip_line_text(t, word == "if" || word == "elif" || word == "embed");
       };
       if (word == "if" || word == "ifdef" || word == "ifndef") {
         ++depth;
@@ -1442,14 +1464,12 @@ private:
   }
 
   // The operators of a #if expression that are not macros ([cpp.cond]/1).
-  enum class CondOp { none, defined, has_include, has_include_next, has_embed, has_attribute, has_builtin };
+  enum class CondOp { none, defined, has_include, has_include_next, has_embed, has_attribute };
   CondOp condition_operator(u32 name) const {
     std::string_view n = s_->spellings.name(name);
     if (n == "__has_include") return CondOp::has_include;
     if (n == "__has_include_next") return CondOp::has_include_next;
     if (n == "__has_embed") return CondOp::has_embed;
-    // DECISIONS §1.5: `__has_builtin` reports the built-ins ycxx supports on this target.
-    if (n == "__has_builtin") return CondOp::has_builtin;
     if (n == "__has_cpp_attribute" || n == "__has_attribute" || n == "__has_c_attribute" ||
         n == "__has_feature" || n == "__has_extension")
       return CondOp::has_attribute;
@@ -1461,6 +1481,77 @@ private:
     Literal l;
     l.spelling = std::to_string(v);
     return PTok{Tok{Tk::pp_number, u8(at.tok.flags & tok_flag::whitespace), s_->spellings.literal(std::move(l))}, at.loc, false};
+  }
+
+  // A builtin feature query's numeric replacement, in an expansion of kind builtin at the operator.
+  PTok builtin_number(Frame& f, const PTok& at, u64 v) {
+    u32 e = static_cast<u32>(f.out.expansions.size());
+    f.out.expansions.push_back(Expansion{ExpansionKind::builtin, at.tok.payload, at.loc.expansion, at.loc.file,
+                                         at.loc.offset, at.loc.file, at.loc.offset, 0, 0});
+    PTok out = number_token(at, v);
+    out.loc = TokLoc{at.loc.file, e, at.loc.offset};
+    return out;
+  }
+
+  // DECISIONS §1.5: `__has_builtin ( identifier )` in `#if` and ordinary C++ expressions (#1626).
+  PTok has_builtin(Frame& f, const PTok& t) {
+    const bool gcc = s_->config.compatibility == ast::Compatibility::gcc;
+    const bool saved_cond = f.in_condition;
+    const bool saved_embed = f.in_embed_probe;
+    if (gcc) {
+      f.in_condition = false;
+      f.in_embed_probe = false;
+    }
+    struct Restore {
+      Frame& f;
+      bool cond;
+      bool embed;
+      ~Restore() {
+        f.in_condition = cond;
+        f.in_embed_probe = embed;
+      }
+    } restore{f, saved_cond, saved_embed};
+    auto step = [&] { return gcc ? next(f) : read(f); };
+    PTok open = step();
+    if (open.tok.kind != Tk::l_paren) {
+      report(f, open.tok.kind == Tk::eof ? t : open, lex::LexDiag::cond_expected_lparen);
+      return builtin_number(f, t, 0);
+    }
+    std::vector<PTok> operand;
+    PTok close;
+    for (std::size_t depth = 0;;) {
+      PTok a = step();
+      if (a.tok.kind == Tk::eof) {
+        report(f, t, lex::LexDiag::cond_expected_rparen);
+        return builtin_number(f, t, 0);
+      }
+      if (a.tok.kind == Tk::l_paren) ++depth;
+      if (a.tok.kind == Tk::r_paren && depth-- == 0) {
+        close = a;
+        break;
+      }
+      operand.push_back(a);
+    }
+    if (!saved_cond)
+      f.out.continuations.push_back({static_cast<u32>(f.out.tokens.size()), site(f, t), site(f, close)});
+    if (operand.size() != 1 || operand[0].tok.kind != Tk::identifier) {
+      const PTok& bad = operand.empty() ? close : operand[0].tok.kind != Tk::identifier ? operand[0] : operand[1];
+      report(f, bad, lex::LexDiag::cond_expected_rparen);
+      return builtin_number(f, t, 0);
+    }
+    std::string_view name = s_->spellings.name(operand[0].tok.payload);
+    if (name == lex::builtin_offsetof_name) return builtin_number(f, t, 1);
+    const bool variadic = lex::va_builtin(name).has_value();
+    const auto* function = lex::builtin_function(name);
+    const bool ordinary = function && function->advertised && (function->type != 'l' ||
+        ast::native_values((*s_->config.target)[ast::Builtin::long_double].format)) &&
+        (function->function != lex::BuiltinFunction::source_location ||
+         s_->config.target->triple == ast::x86_64_linux.triple) &&
+        (function->function != lex::BuiltinFunction::atomic ||
+         s_->config.target->supports(ast::NativeOperation::gnu_atomic32));
+    const auto* trait = lex::type_trait(name);
+    const bool supported = (trait && trait->advertised) || lex::builtin_template(name) || ordinary || variadic;
+    return builtin_number(f, t, supported ? 1 : 0);
   }
 
   // Applies `defined` or a `__has_*` operator whose name `t` was read in a #if expression; its
@@ -1501,22 +1592,6 @@ private:
       operand.push_back(a);
     }
     if (op == CondOp::has_attribute) return number_token(t, 0);
-    if (op == CondOp::has_builtin) {
-      // Its operand is one identifier ([cpp.cond]-style, as GCC and Clang take it).
-      if (operand.size() != 1 || operand[0].tok.kind != Tk::identifier) {
-        report(f, operand.empty() ? t : operand.size() > 1 ? operand[1] : operand[0], lex::LexDiag::cond_expected_rparen);
-        return number_token(t, 0);
-      }
-      if (s_->spellings.name(operand[0].tok.payload) == lex::builtin_offsetof_name) return number_token(t, 1);
-      std::string_view name = s_->spellings.name(operand[0].tok.payload);
-      const bool variadic = lex::va_builtin(name).has_value();
-      const auto* function = lex::builtin_function(name);
-      const bool ordinary = function && (function->type != 'l' ||
-          ast::computes((*s_->config.target)[ast::Builtin::long_double].format));
-      const auto* trait = lex::type_trait(name);
-      const bool supported = (trait && trait->advertised) || lex::builtin_template(name) || ordinary || variadic;
-      return number_token(t, supported ? 1 : 0);
-    }
     // [cpp.cond]/? the header, as for #include: a string literal, `<...>`, or tokens that become
     // one after replacement.
     if (operand.empty() || (operand[0].tok.kind != Tk::string_lit && operand[0].tok.kind != Tk::less))
@@ -1578,7 +1653,8 @@ private:
         report(f, at, lex::LexDiag::embed_bad_parameter);
         return std::nullopt;
       }
-      std::string_view name = s_->spellings.name(at.tok.payload);
+      const std::string_view name = s_->spellings.name(at.tok.payload);
+      const auto compatibility = s_->config.compatibility;
       std::optional<EmbedParam> parameter;
       const bool scoped = i < line.size() && line[i].tok.kind == Tk::coloncolon;
       if (scoped) {
@@ -1587,8 +1663,13 @@ private:
           report(f, at, lex::LexDiag::embed_bad_parameter);
           return std::nullopt;
         }
+        const std::string_view member = s_->spellings.name(line[i - 1].tok.payload);
+        if ((compatibility == ast::Compatibility::gcc && (name == "gnu" || name == "__gnu__") &&
+             (member == "offset" || member == "__offset__")) ||
+            (compatibility == ast::Compatibility::clang && name == "clang" && member == "offset"))
+          parameter = EmbedParam::offset;
       } else if (name == "limit") parameter = EmbedParam::limit;
-      else if (name == "offset") parameter = EmbedParam::offset;
+      else if (name == "offset" && compatibility == ast::Compatibility::spec) parameter = EmbedParam::offset;
       else if (name == "prefix") parameter = EmbedParam::prefix;
       else if (name == "suffix") parameter = EmbedParam::suffix;
       else if (name == "if_empty") parameter = EmbedParam::if_empty;
@@ -1883,7 +1964,9 @@ private:
     }
     def->fp = fingerprint(*def);
     std::shared_ptr<const MacroDef> old = lookup(def->name);
-    if (old && !old->same_as(*def)) report(f, *name, lex::LexDiag::macro_redefined);
+    // Clang treats redefinitions in system headers as warnings and hides them there.
+    const bool clang_system = f.system && s_->config.compatibility == ast::Compatibility::clang;
+    if (old && !old->same_as(*def) && !clang_system) report(f, *name, lex::LexDiag::macro_redefined);
     macros_.insert_or_assign(def->name, std::move(def));
     touch(name->tok.payload);
   }

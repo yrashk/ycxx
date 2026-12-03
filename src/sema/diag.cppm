@@ -18,6 +18,7 @@ using lex::Severity;
 struct message {
   Severity severity;
   char text[120];
+  lex::Warning warning = lex::Warning::uncontrolled;
 };
 
 enum class Diag : std::uint32_t {
@@ -25,21 +26,32 @@ enum class Diag : std::uint32_t {
   expected_token [[=message{Severity::error, "expected '{0:k}'"}]] = 1,
   expected_expression [[=message{Severity::error, "expected an expression"}]],
   type_as_expression [[=message{Severity::error, "unexpected type name '{0:n}': expected an expression"}]],
+  local_class_odr_use [[=message{Severity::error, "a member of a local class cannot use '{0:n}', a variable of the enclosing function"}]],
+  local_class_member_template [[=message{Severity::error, "a local class cannot have a member template"}]],
+  local_class_static_data_member [[=message{Severity::error, "a local class cannot have a static data member"}]],
+  local_class_friend_definition [[=message{Severity::error, "a friend function cannot be defined in a local class"}]],
+  elaborated_template_param [[=message{Severity::error, "template parameter '{0:n}' after a class-key"}]],
   elaborated_typedef [[=message{Severity::error, "typedef-name '{0:n}' after a class-key or 'enum'"}]],
   typedef_definition [[=message{Severity::error, "a function definition cannot be declared 'typedef'"}]],
   using_namespace_name [[=message{Severity::error, "using-declaration names the namespace '{0:n}'"}]],
   using_class_member [[=message{Severity::error, "a using-declaration at namespace scope names the class member '{0:n}'"}]],
+  // [namespace.udecl]/3: a member using-declarator names a member of a base class.
+  using_not_base [[=message{Severity::error, "a member using-declaration names '{0:t}', which is not a base class of '{1:t}'"}]],
+  using_namespace_member [[=message{Severity::error, "a member using-declaration names the namespace member '{0:n}'"}]],
   attributes_not_allowed [[=message{Severity::error, "an attribute-specifier cannot appear here"}]],
   array_initializer [[=message{Severity::error, "an array is initialized by a braced list or, for characters, a string literal"}]],
   asm_label_conflict [[=message{Severity::error, "'{0:n}' is given another asm label"}]],
   asm_label_string [[=message{Severity::error, "an asm label is an ordinary string literal"}]],
   sizeof_incomplete [[=message{Severity::error, "the size of '{0:t}', which is incomplete or a function type"}]],
   union_reference [[=message{Severity::error, "a union cannot have a reference member '{0:n}'"}]],
+  anonymous_union_access [[=message{Severity::error, "member '{0:n}' of an anonymous union is not public"}]],
+  anonymous_union_type [[=message{Severity::error, "a type cannot be declared in an anonymous union"}]],
   union_constructor_unwind [[=message{Severity::error, "potentially throwing union construction with a nontrivial member requires unsupported exception cleanup"}]],
   function_definition_in_block [[=message{Severity::error, "a function cannot be defined in a block (is a '}' missing?)"}]],
   extraneous_brace [[=message{Severity::error, "a '}' that closes nothing"}]],
   operator_member_only [[=message{Severity::error, "'{0:n}' must be a member function"}]],
   operator_arity [[=message{Severity::error, "'{0:n}' has the wrong number of parameters"}]],
+  operator_postfix_parameter [[=message{Severity::error, "the second parameter of '{0:n}' must have type 'int'"}]],
   operator_needs_class [[=message{Severity::error, "'{0:n}' needs a parameter of class or enumeration type"}]],
   operator_static [[=message{Severity::error, "'{0:n}' cannot be a static member function"}]],
   conversion_decl_type [[=message{Severity::error, "a conversion function cannot specify a separate return type"}]],
@@ -55,6 +67,8 @@ enum class Diag : std::uint32_t {
   integer_literal_operator_conflict [[=message{Severity::error, "both a raw literal operator and a numeric literal operator template are visible"}]],
   integer_literal_operator_unsupported [[=message{Severity::error, "raw and template integer literal calls are not supported yet"}]],
   enum_no_type [[=message{Severity::error, "no integral type can hold every value of '{0:n}'"}]],
+  enum_increment_truncation [[=message{Severity::warning, "incremented enumerator value {0:i} is not representable in the largest integer type", lex::Warning::enum_too_large}]],
+  enum_range_truncation [[=message{Severity::warning, "enumeration values exceed range of largest integer", lex::Warning::enum_too_large}]],
   enum_base_required [[=message{Severity::error, "this declaration of unscoped enumeration '{0:n}' requires an underlying type"}]],
   enum_base_not_integral [[=message{Severity::error, "an enumeration base must name an integral type"}]],
   enum_base_mismatch [[=message{Severity::error, "enumeration '{0:n}' redeclared with a different underlying type"}]],
@@ -69,8 +83,11 @@ enum class Diag : std::uint32_t {
   unexpected_token [[=message{Severity::error, "unexpected '{0:k}'"}]],
   unexpected_identifier [[=message{Severity::error, "unexpected identifier '{0:n}'"}]],
   not_supported [[=message{Severity::error, "'{0:k}' is not supported yet"}]],
+  not_supported_name [[=message{Severity::error, "'{0:n}' is not supported yet"}]],
   extended_float_not_supported [[=message{Severity::error, "extended floating-point types are not supported yet"}]],
-  static_member_definition_not_supported [[=message{Severity::error, "defining a static data member of a class template outside the class is not supported yet"}]],
+  float_literal_out_of_range [[=message{Severity::warning, "floating-point literal is out of the range of its type; it is infinity"}]],
+  float_literal_underflow_gcc [[=message{Severity::warning, "floating constant truncated to zero", lex::Warning::overflow}]],
+  float_literal_underflow_clang [[=message{Severity::warning, "floating-point literal is too small for type '{0:t}' and rounds to zero", lex::Warning::literal_range}]],
   extraneous_template_head [[=message{Severity::error, "extraneous template parameter list: only a member template of a class template is declared after two"}]],
   // [dcl.spec], [dcl.type]
   duplicate_specifier [[=message{Severity::error, "duplicate '{0:k}'"}]],
@@ -83,6 +100,16 @@ enum class Diag : std::uint32_t {
   auto_inconsistent [[=message{Severity::error, "'{0:t}' deduced as '{1:t}' here and as '{2:t}' before"}]],
   auto_list [[=message{Severity::error, "cannot deduce a placeholder type from a braced list of {0} elements"}]],
   auto_used_in_initializer [[=message{Severity::error, "'{0:n}' is used in its own initializer, which deduces its type"}]],
+  // [dcl.type.class.deduct], [over.match.class.deduct], [temp.deduct.guide]
+  class_deduction_uninitialized [[=message{Severity::error, "'{0:n}' has a deduced class type and no initializer to deduce it from"}]],
+  class_deduction_declarator [[=message{Severity::error, "the deduced class type '{0:t}' is not the whole declared type of '{1:n}'"}]],
+  class_deduction_context [[=message{Severity::error, "use of class template '{0:n}' requires template arguments here"}]],
+  class_deduction_failed [[=message{Severity::error, "no deduction guide of class template '{0:n}' matches the initializer"}]],
+  class_deduction_explicit [[=message{Severity::error, "copy-list-initialization of '{0:n}' selects an explicit deduction guide"}]],
+  class_deduction_inconsistent [[=message{Severity::error, "'{0:n}' deduced as '{1:t}' here and as '{2:t}' before"}]],
+  deduction_guide_result [[=message{Severity::error, "a deduction guide for '{0:n}' must return a specialization of it"}]],
+  deduction_guide_scope [[=message{Severity::error, "a deduction guide for '{0:n}' must be declared in the scope of the class template"}]],
+  deduction_guide_template [[=message{Severity::error, "'{0:n}' does not name a class template a deduction guide can be declared for"}]],
   auto_undeduced [[=message{Severity::error, "'{0:n}' is used before its return type is deduced"}]],
   decltype_auto_alone [[=message{Severity::error, "'decltype(auto)' must be the whole declared type"}]],
   auto_not_allowed [[=message{Severity::error, "a placeholder type is not allowed here"}]],
@@ -103,12 +130,10 @@ enum class Diag : std::uint32_t {
   binding_temporary_lifetime [[=message{Severity::error, "this structured binding initializer needs unsupported temporary lifetime extension"}]],
   not_captured [[=message{Severity::error, "'{0:n}' is not captured: the lambda has no capture-default"}]],
   cannot_capture [[=message{Severity::error, "'{0:n}' cannot be captured: it is not a local variable"}]],
-  namespace_lambda_capture_default [[=message{Severity::error, "a namespace-scope lambda cannot have a capture-default"}]],
-  namespace_lambda_init_capture [[=message{Severity::error, "init-capture in a namespace-scope lambda is not supported yet"}]],
-  namespace_lambda_generic [[=message{Severity::error, "generic namespace-scope lambdas are not supported yet"}]],
-  namespace_lambda_init [[=message{Severity::error, "a namespace-scope lambda must directly initialize the variable in this subset"}]],
+  nonlocal_lambda_capture_default [[=message{Severity::error, "a non-local lambda cannot have a capture-default"}]],
   capture_twice [[=message{Severity::error, "'{0:n}' is captured twice"}]],
   closure_assignment [[=message{Severity::error, "'{0:t}' has a lambda-capture: its copy assignment is deleted"}]],
+  static_lambda_specifier_conflict [[=message{Severity::error, "a static lambda cannot have a capture or be mutable"}]],
   capture_redundant [[=message{Severity::error, "'{0:n}' is captured the way the capture-default already captures"}]],
   this_not_captured [[=message{Severity::error, "'this' is not captured: the lambda has no capture-default"}]],
   trailing_return_needs_auto [[=message{Severity::error, "a function with a trailing return type is declared with 'auto' alone"}]],
@@ -117,10 +142,16 @@ enum class Diag : std::uint32_t {
   void_parameter [[=message{Severity::error, "a parameter cannot have type 'void'"}]],
   bound_not_constant [[=message{Severity::error, "an array bound must be a positive integral constant expression"}]],
   invalid_array_element [[=message{Severity::error, "an array element cannot have type '{0:t}'"}]],
-  bit_field_width [[=message{Severity::error, "a bit-field width must be an integral constant expression between 1 and 32"}]],
+  bit_field_width [[=message{Severity::error, "a bit-field width must be an integral constant expression between 1 and 255"}]],
+  bit_field_excess_width [[=message{Severity::warning, "width of '{0:n}::{1:n}' exceeds its type"}]],
+  bit_field_truncated_width [[=message{Severity::warning, "width of bit-field '{0:n}' ({1} bits) exceeds its type and is truncated to {2} bits", lex::Warning::bit_field_width}]],
   bit_field_declaration [[=message{Severity::error, "only named, unqualified int and unsigned int bit-fields in ordinary records are supported"}]],
   bit_field_initializer [[=message{Severity::error, "a default member initializer on a bit-field is not supported yet"}]],
   bit_field_address [[=message{Severity::error, "a bit-field has no address"}]],
+  const_cast_bit_field [[=message{Severity::error, "const_cast cannot cast a bit-field to a reference"}]],
+  reinterpret_casts_away_qualifiers [[=message{Severity::error, "reinterpret_cast from '{0:t}' to '{1:t}' casts away qualifiers"}]],
+  reinterpret_rvalue_reference [[=message{Severity::error, "reinterpret_cast cannot cast a prvalue to the reference type '{0:t}'"}]],
+  reinterpret_bit_field [[=message{Severity::error, "reinterpret_cast cannot cast a bit-field to a reference"}]],
   bit_field_size [[=message{Severity::error, "sizeof cannot be applied to a bit-field"}]],
   bit_field_reference [[=message{Severity::error, "binding a reference to a bit-field is not supported yet"}]],
   volatile_bit_field [[=message{Severity::error, "access to a volatile bit-field is not supported yet"}]],
@@ -138,6 +169,9 @@ enum class Diag : std::uint32_t {
   pointer_to_reference [[=message{Severity::error, "cannot form a pointer to a reference type '{0:t}'"}]],
   indirection_to_qualified_function [[=message{Severity::error, "cannot form a pointer or reference to qualified function type '{0:t}'"}]],
   noexcept_narrowing [[=message{Severity::error, "narrowing conversion from '{0:t}' to 'bool' in a noexcept-specifier"}]],
+  explicit_narrowing [[=message{Severity::error, "narrowing conversion from '{0:t}' to 'bool' in an explicit-specifier"}]],
+  explicit_condition_type [[=message{Severity::error, "an explicit-specifier's condition of type '{0:t}' is not a constant convertible to 'bool'"}]],
+  explicit_class_condition [[=message{Severity::error, "an explicit-specifier's condition of class type '{0:t}' is not supported yet"}]],
   recursive_noexcept [[=message{Severity::error, "exception specification depends on itself"}]],
   function_returns_function [[=message{Severity::error, "a function cannot return a function or an array"}]],
   function_initialized [[=message{Severity::error, "function '{0:n}' cannot have an initializer"}]],
@@ -147,6 +181,9 @@ enum class Diag : std::uint32_t {
   allocation_declaration [[=message{Severity::error, "unsupported declaration of '{0:n}'; expected an ordinary global allocation or deallocation function"}]],
   negative_new_bound [[=message{Severity::error, "array new bound is negative"}]],
   oversized_new_bound [[=message{Severity::error, "array new bound exceeds the maximum allocation size"}]],
+  array_too_large [[=message{Severity::error, "array exceeds the maximum object size"}]],
+  record_too_large [[=message{Severity::error, "class exceeds the maximum object size"}]],
+  new_bound_conversion [[=message{Severity::warning, "converting the array new bound to size_t changes its value from {0:i} to {1:i}", lex::Warning::constant_conversion}]],
   const_uninitialized [[=message{Severity::error, "const variable '{0:n}' must be initialized"}]],
   redefinition [[=message{Severity::error, "redefinition of '{0:n}'"}]],
   default_arg_redefined [[=message{Severity::error, "redefinition of a default argument"}]],
@@ -155,9 +192,17 @@ enum class Diag : std::uint32_t {
   default_arg_dependent [[=message{Severity::error, "default arguments of templates are not supported yet"}]],
   default_arg_template_redeclared [[=message{Severity::error, "a redeclaration of a function template cannot add default arguments"}]],
   default_arg_not_allowed [[=message{Severity::error, "a default argument is not allowed here"}]],
+  default_arg_not_yet_defined [[=message{Severity::error, "the selected default argument has not yet been defined"}]],
+  default_arg_recursive [[=message{Severity::error, "default argument would use itself"}]],
+  default_arg_source_line_immediate [[=message{Severity::error, "an immediate invocation that observes the call-site line of a default argument is not supported yet"}]],
+  default_arg_source_location_immediate [[=message{Severity::error, "an immediate invocation that observes the call-site location of a default argument is not supported yet"}]],
+  source_location_default_member [[=message{Severity::error, "source location in a default member initializer is not supported yet"}]],
+  source_location_target [[=message{Severity::error, "__builtin_source_location is not supported on this target"}]],
+  source_location_descriptor [[=message{Severity::error, "__builtin_source_location requires the std::source_location::__impl descriptor"}]],
   conflicting_declaration [[=message{Severity::error, "conflicting declaration of '{0:n}'"}]],
   expected_namespace_name [[=message{Severity::error, "expected a namespace name"}]],
   nested_namespace_inline [[=message{Severity::error, "a nested namespace definition cannot be 'inline'"}]],
+  namespace_reopened_inline [[=message{Severity::error, "namespace '{0:n}' was first defined without 'inline' and cannot be made inline when reopened"}]],
   nested_namespace_attributes [[=message{Severity::error, "a nested namespace definition takes no attributes"}]],
   overload_not_supported [[=message{Severity::error, "overloading '{0:n}' is not supported yet"}]],
   linkage_conflict [[=message{Severity::error, "'{0:n}' was declared with a different language linkage"}]],
@@ -165,14 +210,18 @@ enum class Diag : std::uint32_t {
   nonconstant_initializer [[=message{Severity::error, "dynamic initialization of a namespace-scope variable is not supported yet: {0:r}"}]],
   // [dcl.constexpr], [dcl.pre], [expr.const]
   not_constant [[=message{Severity::error, "not a constant expression: {0:r}"}]],
+  gcc_static_guard_transform [[=message{Severity::error, "cannot name a static initialization guard for a function signature containing the built-in type trait '{0:n}'"}]],
   static_assert_failed [[=message{Severity::error, "static assertion failed"}]],
   static_assert_failed_message [[=message{Severity::error, "static assertion failed: {0:c}"}]],
   constexpr_uninitialized [[=message{Severity::error, "constexpr variable '{0:n}' must be initialized"}]],
   constexpr_specifiers [[=message{Severity::error, "at most one of 'constexpr', 'consteval' and 'constinit' may appear"}]],
   consteval_not_function [[=message{Severity::error, "'consteval' can only declare a function"}]],
+  consteval_destructor [[=message{Severity::error, "a destructor cannot be 'consteval'"}]],
   constinit_automatic [[=message{Severity::error, "'constinit' can only declare a variable with static storage duration"}]],
   constinit_function [[=message{Severity::error, "'constinit' can only declare a variable"}]],
   expected_string_literal [[=message{Severity::error, "expected a string literal"}]],
+  pretty_function_context [[=message{Severity::error, "__PRETTY_FUNCTION__ is supported only in namespace-scope function bodies"}]],
+  pretty_function_spelling [[=message{Severity::error, "cannot spell this function or template argument for __PRETTY_FUNCTION__"}]],
   unevaluated_string [[=message{Severity::error, "this string cannot have an encoding prefix or a suffix"}]],
   consteval_redeclared [[=message{Severity::error, "'{0:n}' is declared both 'consteval' and not"}]],
   constexpr_redeclared [[=message{Severity::error, "'{0:n}' is declared both 'constexpr' and not"}]],
@@ -189,6 +238,9 @@ enum class Diag : std::uint32_t {
   not_assignable [[=message{Severity::error, "expression is not assignable"}]],
   assign_to_const [[=message{Severity::error, "cannot assign to a variable of const-qualified type '{0:t}'"}]],
   invalid_operands [[=message{Severity::error, "invalid operands to binary expression ('{0:t}' and '{1:t}')"}]],
+  subscript_arguments [[=message{Severity::error, "the built-in subscript operator for type '{0:t}' takes exactly one argument, not {1}"}]],
+  comma_subscript [[=message{Severity::warning, "a top-level comma in a built-in subscript is read as a comma expression"}]],
+  braced_subscript [[=message{Severity::error, "a braced-init-list cannot be the index of the built-in subscript operator"}]],
   invalid_operand [[=message{Severity::error, "invalid argument type '{0:t}' to unary expression"}]],
   increment_bool [[=message{Severity::error, "ISO C++17 does not allow incrementing or decrementing a bool"}]],
   not_lvalue_address [[=message{Severity::error, "cannot take the address of an rvalue of type '{0:t}'"}]],
@@ -197,6 +249,7 @@ enum class Diag : std::uint32_t {
   too_few_arguments [[=message{Severity::error, "too few arguments in call: expected {0}, have {1}"}]],
   too_many_arguments [[=message{Severity::error, "too many arguments in call: expected {0}, have {1}"}]],
   no_conversion [[=message{Severity::error, "cannot convert '{0:t}' to '{1:t}'"}]],
+  ambiguous_conversion [[=message{Severity::error, "conversion from '{0:t}' to '{1:t}' is ambiguous"}]],
   dynamic_cast_target [[=message{Severity::error, "invalid dynamic_cast target type '{0:t}'"}]],
   dynamic_cast_operand [[=message{Severity::error, "invalid dynamic_cast operand of type '{0:t}'"}]],
   dynamic_cast_polymorphic [[=message{Severity::error, "runtime dynamic_cast requires a polymorphic source, but '{0:t}' is not polymorphic"}]],
@@ -229,15 +282,18 @@ enum class Diag : std::uint32_t {
   throw_class_unsupported [[=message{Severity::error, "constructing a class exception object of type '{0:t}' is not supported yet"}]],
   incomplete_type [[=message{Severity::error, "'{0:t}' is an incomplete type"}]],
   no_member [[=message{Severity::error, "no member named '{0:n}' in '{1:t}'"}]],
+  no_conversion_member [[=message{Severity::error, "no conversion function to '{0:t}' in '{1:t}'"}]],
   // [class.derived], [class.mi]
   base_not_class [[=message{Severity::error, "a base must be a class; '{0:t}' is not one"}]],
   base_substitution [[=message{Severity::error, "substitution could not form the base type '{0:t}'"}]],
   duplicate_base [[=message{Severity::error, "base class '{0:t}' named more than once"}]],
+  not_direct_base [[=message{Severity::error, "'{0:t}' is not a direct base of '{1:t}'"}]],
   final_base [[=message{Severity::error, "cannot derive from final class '{0:t}'"}]],
   union_with_base [[=message{Severity::error, "a union cannot have base classes"}]],
   ambiguous_base [[=message{Severity::error, "'{0:t}' is an ambiguous base of '{1:t}'"}]],
   inaccessible_base [[=message{Severity::error, "'{0:t}' is an inaccessible base of '{1:t}'"}]],
   ambiguous_member [[=message{Severity::error, "member '{0:n}' found in more than one base of '{1:t}'"}]],
+  ambiguous_conversion_member [[=message{Severity::error, "conversion function to '{0:t}' found in more than one base of '{1:t}'"}]],
   // [class.access]
   private_member [[=message{Severity::error, "'{0:n}' is a private member of '{1:t}'"}]],
   protected_member [[=message{Severity::error, "'{0:n}' is a protected member of '{1:t}'"}]],
@@ -249,9 +305,16 @@ enum class Diag : std::uint32_t {
   braces_for_scalar [[=message{Severity::error, "too many braces around the initializer of '{0:t}'"}]],
   bad_designator [[=message{Severity::error, "designator '{0:n}' does not name a later member of '{1:t}'"}]],
   not_a_type [[=message{Severity::error, "'{0:n}' does not name a class"}]],
+  using_enum_dependent [[=message{Severity::error, "a using-enum-declarator cannot name dependent type '{0:t}'"}]],
   const_member_assign [[=message{Severity::error, "'{0:t}' has a const member, so its copy assignment is deleted"}]],
   unsupported_copy_assignment [[=message{Severity::error, "defaulted copy assignment of '{0:t}' is unsupported for this operation"}]],
-  defaulted_copy_assignment_declaration [[=message{Severity::error, "defaulted copy assignment does not match a supported copy assignment declaration"}]],
+  defaulted_copy_assignment_declaration [[=message{Severity::error, "a defaulted assignment operator of this class takes a reference to it and returns an lvalue reference to it"}]],
+  defaulted_comparison_declaration [[=message{Severity::error, "a defaulted comparison of '{0:t}' takes two parameters of type 'const {0:t}&' or two of type '{0:t}'"}]],
+  defaulted_equality_return [[=message{Severity::error, "a defaulted 'operator==' returns 'bool'"}]],
+  defaulted_three_way_placeholder [[=message{Severity::error, "a defaulted 'operator<=>' deduces its return type only from plain 'auto'"}]],
+  rewritten_equality_return [[=message{Severity::error, "'operator==' selected for a rewritten comparison returns '{0:t}', not 'bool'"}]],
+  three_way_narrowing [[=message{Severity::error, "narrowing conversion from '{0:t}' to '{1:t}' in a three-way comparison"}]],
+  comparison_category_missing [[=message{Severity::error, "the built-in '<=>' yields 'std::{0:n}', which is not declared as <compare> declares it; include <compare>"}]],
   mixed_designators [[=message{Severity::error, "either every initializer clause is designated or none is"}]],
   unknown_bound_member [[=message{Severity::error, "a non-static data member cannot be an array of unknown bound"}]],
   class_redefinition [[=message{Severity::error, "redefinition of class '{0:n}'"}]],
@@ -271,10 +334,14 @@ enum class Diag : std::uint32_t {
   base_unusable_destructor [[=message{Severity::error, "initializing base class '{0:t}' requires a usable destructor"}]],
   return_unusable_destructor [[=message{Severity::error, "returning '{0:t}' requires a usable destructor"}]],
   base_initializer_list_constructor [[=message{Severity::error, "initializer-list constructor overloads for a polymorphic base are not supported yet"}]],
-  defaulted_copy_declaration [[=message{Severity::error, "only an ordinary in-class copy constructor taking C& or const C& can be explicitly defaulted here"}]],
-  defaulted_copy_unsupported [[=message{Severity::error, "defaulted copy construction of '{0:t}' is not supported for this class"}]],
-  defaulted_default_constructor [[=message{Severity::error, "an explicitly defaulted default constructor is not supported for this class"}]],
+  defaulted_copy_declaration [[=message{Severity::error, "only a default, copy or move constructor without default arguments can be defaulted"}]],
+  defaulted_copy_unsupported [[=message{Severity::error, "defaulted copy or move construction of '{0:t}' is not supported for this class"}]],
+  defaulted_default_constructor [[=message{Severity::error, "default construction of '{0:t}' by its explicitly defaulted constructor is not supported"}]],
+  defaulted_default_constructor_definition [[=message{Severity::error, "explicitly defaulting a default constructor outside its class is not supported for this class"}]],
+  defaulted_const_uninitialized [[=message{Severity::error, "default initialization of const type '{0:t}' requires initialized subobjects"}]],
   defaulted_default_delegation [[=message{Severity::error, "delegation to an explicitly defaulted default constructor is not supported yet"}]],
+  defaulted_destructor [[=message{Severity::error, "an explicitly defaulted destructor is not supported for this class"}]],
+  defaulted_destructor_out_of_class [[=message{Severity::error, "explicitly defaulting a destructor outside its class is not supported yet"}]],
   reference_uninitialized [[=message{Severity::error, "a reference must be initialized"}]],
   bind_to_lvalue [[=message{Severity::error, "an rvalue reference to '{0:t}' cannot bind to an lvalue"}]],
   bind_to_rvalue [[=message{Severity::error, "a non-const lvalue reference to '{0:t}' cannot bind to a temporary"}]],
@@ -292,16 +359,28 @@ enum class Diag : std::uint32_t {
   virtual_placement [[=message{Severity::error, "'virtual' is only allowed on the first declaration of a non-static member function"}]],
   virtual_constructor [[=message{Severity::error, "a constructor cannot be 'virtual'"}]],
   virtual_member_template [[=message{Severity::error, "a member function template cannot be 'virtual'"}]],
+  // [temp.pre]/2, [class.mem.general]: a variable template in a class is a static data member.
+  data_member_template [[=message{Severity::error, "non-static data member '{0:n}' cannot be declared as a template"}]],
+  // [class.static.data]/5: an unnamed class cannot have a static data member.
+  unnamed_class_static_data_member [[=message{Severity::error, "static data member '{0:n}' is not allowed in an unnamed class"}]],
+  // [dcl.fct]/12: types cannot be defined in a function's return type.
+  new_type_in_return_type [[=message{Severity::error, "types cannot be defined in a return type"}]],
+  // [temp.names]/1: a variable template is named with its template arguments.
+  variable_template_without_arguments [[=message{Severity::error, "use of variable template '{0:n}' requires template arguments"}]],
   virtual_union_member [[=message{Severity::error, "a union cannot have a virtual member function"}]],
   virtual_placeholder_return [[=message{Severity::error, "a virtual function cannot have a deduced return type"}]],
   pure_specifier [[=message{Severity::error, "a pure-specifier must be '= 0'"}]],
   abstract_object [[=message{Severity::error, "cannot form an object of abstract type {0:t}"}]],
   virtual_constraints [[=message{Severity::error, "a virtual function cannot have a requires clause"}]],
+  nontemplated_constraints [[=message{Severity::error, "a non-templated function cannot have a requires clause"}]],
+  destructor_unselected [[=message{Severity::error, "no prospective destructor of '{0:t}' has satisfied constraints"}]],
+  destructor_ambiguous [[=message{Severity::error, "the destructor of '{0:t}' is ambiguous: more than one prospective destructor is eligible"}]],
   override_without_base [[=message{Severity::error, "'override' requires a matching virtual function in a base class"}]],
   duplicate_override [[=message{Severity::error, "duplicate 'override' specifier"}]],
   final_nonvirtual [[=message{Severity::error, "'final' is only allowed on a virtual member function"}]],
   duplicate_final [[=message{Severity::error, "duplicate 'final' specifier"}]],
   virtual_override_final [[=message{Severity::error, "cannot override a virtual function marked 'final'"}]],
+  virtual_override_consteval [[=message{Severity::error, "a virtual function and its override must agree on 'consteval'"}]],
   virtual_override_return [[=message{Severity::error, "the return type differs from the overridden function (covariant returns are not supported yet)"}]],
   virtual_override_noexcept [[=message{Severity::error, "the overriding function must have a non-throwing exception specification"}]],
   virtual_destructor_noexcept [[=message{Severity::error, "the exception specification of the overriding destructor is not supported yet"}]],
@@ -309,22 +388,35 @@ enum class Diag : std::uint32_t {
   ref_qualified_operator_candidates [[=message{Severity::error, "ranking a ref-qualified member operator against a nonmember operator is not supported yet"}]],
   virtual_ref_call [[=message{Severity::error, "a call involving a ref-qualified virtual function is not supported yet"}]],
   virtual_layout [[=message{Severity::error, "object layout requiring virtual function support is not supported yet: {0:t}"}]],
-  virtual_base_class [[=message{Severity::error, "a base class with virtual member functions is not supported yet: {0:t}"}]],
+  virtual_base_cast [[=message{Severity::error, "cannot cast from '{0:t}' to the derived class '{1:t}': it is a virtual base or a base of one"}]],
   virtual_definition [[=message{Severity::error, "an out-of-class definition of a virtual member function is not supported yet"}]],
   virtual_call [[=message{Severity::error, "a call to a virtual member function is not supported yet"}]],
+  virtual_immediate_call [[=message{Severity::error, "an evaluated call to a consteval virtual member function is not supported yet"}]],
   qualified_constructor [[=message{Severity::error, "a constructor cannot have a cv- or ref-qualifier"}]],
-  explicit_constructor_placement [[=message{Severity::error, "'explicit' is only allowed on a constructor declaration within its class"}]],
+  explicit_placement [[=message{Severity::error, "'explicit' is only allowed on a constructor or conversion function declaration within its class"}]],
   copy_list_explicit_constructor [[=message{Severity::error, "copy-list-initialization of '{0:t}' selects an explicit constructor"}]],
   constructor_namespace [[=message{Severity::error, "constructor definition is outside a namespace enclosing its class"}]],
+  member_class_namespace [[=message{Severity::error, "definition of class '{0:n}' is outside a namespace enclosing its class"}]],
+  // [temp.expl.spec]/2, [dcl.meaning.general]/2.3: a qualified explicit specialization.
+  specialization_namespace [[=message{Severity::error, "explicit specialization of '{0:n}' is outside a namespace enclosing it"}]],
   no_member_declared [[=message{Severity::error, "'{1:t}' declares no member '{0:n}' with this type"}]],
   cv_on_non_member [[=message{Severity::error, "only a non-static member function can have a cv-qualifier"}]],
+  // [dcl.fct]/6
+  explicit_object_position [[=message{Severity::error, "an explicit object parameter is allowed only as the first parameter of a member function declaration"}]],
+  explicit_object_specifier [[=message{Severity::error, "a member function with an explicit object parameter cannot be '{0:k}'"}]],
+  explicit_object_qualifier [[=message{Severity::error, "a member function with an explicit object parameter cannot have a cv- or ref-qualifier"}]],
   bound_member_not_called [[=message{Severity::error, "a reference to the non-static member function '{0:n}' must be called"}]],
   // [temp]
   invalid_template_parameter_type [[=message{Severity::error, "a non-type template parameter must have a structural type"}]],
+  concept_dependent_template_head [[=message{Severity::error, "a template template parameter cannot have a concept-dependent constraint"}]],
   template_args_mismatch [[=message{Severity::error, "the template arguments do not match the parameters of '{0:n}'"}]],
+  template_argument_narrowing [[=message{Severity::error, "narrowing conversion of {0:i} from '{1:t}' to '{2:t}' in a template argument"}]],
   not_a_template [[=message{Severity::error, "'{0:n}' is not a template"}]],
   instantiation_depth [[=message{Severity::error, "template instantiations nest more than {0} deep"}]],
   nested_too_deeply [[=message{Severity::error, "nested too deeply to analyse: half of the stack is in use"}]],
+  friend_template_default [[=message{Severity::error, "a friend class template declaration cannot give a default template argument"}]],
+  friend_function_template_default [[=message{Severity::error, "a friend function template declaration that is not a definition cannot give a default template argument"}]],
+  friend_template_head_not_supported [[=message{Severity::error, "comparing dependent parameter types in friend class template '{0:n}' is not supported yet"}]],
   default_not_last [[=message{Severity::error, "a template parameter after one with a default argument needs a default argument too"}]],
   default_redefined [[=message{Severity::error, "a template parameter's default argument is given again"}]],
   mutable_placement [[=message{Severity::error, "'mutable' requires a non-static data member of non-const, non-reference type"}]],
@@ -344,18 +436,25 @@ enum class Diag : std::uint32_t {
   not_a_pack [[=message{Severity::error, "'{0:n}' is not a parameter pack"}]],
   unexpanded_pack [[=message{Severity::error, "the parameter pack '{0:n}' is used without '...'"}]],
   expansion_without_pack [[=message{Severity::error, "the pattern of a pack expansion names no parameter pack"}]],
+  mem_initializer_expansion_not_base_pack [[=message{Severity::error, "a mem-initializer followed by '...' must name a pack of base classes"}]],
   empty_fold [[=message{Severity::error, "a fold over an empty pack needs an initial value for this operator"}]],
   pack_not_last [[=message{Severity::error, "a template parameter pack is followed by a parameter that is neither deduced nor defaulted"}]],
   pack_index_range [[=message{Severity::error, "pack index {0} is out of range for a pack of {1} elements"}]],
   pack_index_not_constant [[=message{Severity::error, "a pack index must be a non-negative integral constant expression"}]],
   member_named_as_class [[=message{Severity::error, "a member type cannot have the name of its class '{0:n}'"}]],
   trait_not_applicable [[=message{Severity::error, "this type trait does not apply to '{0:t}'"}]],
+  mixed_concept_fold_packs [[=message{Severity::error, "a concept parameter pack fold cannot expand other kinds of packs"}]],
   constraint_not_bool [[=message{Severity::error, "an atomic constraint must be of type bool, not '{0:t}'"}]],
   constraint_not_constant [[=message{Severity::error, "an atomic constraint is not a constant expression: {0:r}"}]],
   constraints_not_satisfied [[=message{Severity::error, "the constraints of '{0:n}' are not satisfied"}]],
   not_a_concept [[=message{Severity::error, "'{0:n}' is not a concept"}]],
   not_a_type_concept [[=message{Severity::error, "'{0:n}' is not a type concept"}]],
   concept_constrained [[=message{Severity::error, "the concept '{0:n}' cannot have associated constraints"}]],
+  bit_cast_object [[=message{Severity::error, "'__builtin_bit_cast' requires an object type, but this operand has type '{0:t}'"}]],
+  bit_cast_array_result [[=message{Severity::error, "'__builtin_bit_cast' cannot produce a value of array type '{0:t}'"}]],
+  bit_cast_incomplete [[=message{Severity::error, "'__builtin_bit_cast' requires a complete operand type, but '{0:t}' is incomplete"}]],
+  bit_cast_nontrivial [[=message{Severity::error, "'__builtin_bit_cast' requires a trivially copyable type, but '{0:t}' is not"}]],
+  bit_cast_size [[=message{Severity::error, "'__builtin_bit_cast' requires equal sizes, but '{0:t}' and '{1:t}' have sizes {2} and {3}"}]],
   offsetof_type [[=message{Severity::error, "offsetof requires a complete class type, but '{0:t}' is not one"}]],
   offsetof_member [[=message{Severity::error, "offsetof requires a direct non-static data member named '{0:n}' in '{1:t}'"}]],
   offsetof_bit_field [[=message{Severity::error, "offsetof cannot be applied to a bit-field"}]],
@@ -363,7 +462,22 @@ enum class Diag : std::uint32_t {
   // A GNU built-in function the SDK's or libycxx's headers use and ycxx does not have yet
   // (docs/EXTENSIONS.md), named where lookup finds nothing else.
   builtin_unsupported [[=message{Severity::error, "built-in function '{0:n}' is not supported yet"}]],
+  builtin_addressof_pack [[=message{Severity::error, "'__builtin_addressof' cannot use a pack expansion in GCC compatibility mode"}]],
   builtin_nan_string [[=message{Severity::error, "the argument of __builtin_nan must be a string literal spelling an integer"}]],
+  builtin_overflow_operand [[=message{Severity::error, "checked integer builtin requires an argument of type '{0:t}', got '{1:t}'"}]],
+  builtin_overflow_unsigned_operand [[=message{Severity::error, "checked unsigned integer builtin requires a standard unsigned integer operand up to 64 bits, got '{0:t}'"}]],
+  builtin_overflow_unsigned_result [[=message{Severity::error, "checked integer builtin requires a pointer to a writable standard unsigned integer up to 64 bits, got '{0:t}'"}]],
+  builtin_ctzg_operand [[=message{Severity::error, "the supported form of '__builtin_ctzg' requires an 'unsigned int' operand but got '{0:t}'"}]],
+  builtin_fp_classify_operand [[=message{Severity::error, "floating-point classification requires an operand of floating-point type but got '{0:t}'"}]],
+  builtin_allocation_not_replaceable [[=message{Severity::error, "call to '{0:n}' does not select a replaceable global allocation function"}]],
+  builtin_ctzg_fallback [[=message{Severity::error, "'__builtin_ctzg' with a fallback argument is not supported yet"}]],
+  builtin_atomic_target [[=message{Severity::error, "GNU atomics are not supported on this target"}]],
+  builtin_atomic_pointer [[=message{Severity::error, "this GNU atomic requires a pointer to a naturally aligned integer or enumeration of a width this target supports"}]],
+  builtin_atomic_const [[=message{Severity::error, "this GNU atomic requires a writable object"}]],
+  builtin_atomic_expected [[=message{Severity::error, "compare-exchange requires an expected pointer to unqualified '{0:t}'"}]],
+  builtin_atomic_order [[=message{Severity::error, "invalid GNU atomic memory order for this operation"}]],
+  builtin_atomic_failure_order [[=message{Severity::error, "invalid GNU atomic compare-exchange failure order"}]],
+  builtin_atomic_lock_free [[=message{Severity::error, "this GNU lock-free query requires size 3 or a native atomic width and a constant null alignment argument"}]],
   va_start_context [[=message{Severity::error, "va_start requires an enclosing variadic function"}]],
   va_list_operand [[=message{Severity::error, "expected a mutable va_list cursor, got '{0:t}'"}]],
   va_arg_type [[=message{Severity::error, "va_arg type '{0:t}' is outside the supported x86-64 System V integer, pointer and double subset"}]],
@@ -378,11 +492,18 @@ enum class Diag : std::uint32_t {
   class_alignment_not_constant [[=message{Severity::error, "a class alignment requires an integral constant expression or a type"}]],
   class_alignment_invalid [[=message{Severity::error, "a class alignment must be zero or a positive power of two"}]],
   class_alignment_unsupported [[=message{Severity::error, "class alignment greater than 16 bytes is not supported yet"}]],
+  gnu_alignment_invalid [[=message{Severity::error, "the requested alignment must be a positive power of two"}]],
   class_alignment_weak [[=message{Severity::error, "the requested alignment is weaker than the class's natural alignment"}]],
   class_alignment_mismatch [[=message{Severity::error, "the class is redeclared with a different alignment requirement"}]],
   class_alignment_missing [[=message{Severity::error, "the class definition must specify alignment when a declaration specifies it"}]],
+  class_alignment_zero [[=message{Severity::warning, "a zero class alignment is not a positive power of two", lex::Warning::attributes}]],
+  class_alignment_ignored [[=message{Severity::warning, "class alignment is ignored after the class is defined", lex::Warning::attributes}]],
   post_definition_layout_attribute [[=message{Severity::error, "layout- or ABI-affecting attributes after a class or enum definition are not supported yet"}]],
   class_alignment_uncertain_layout [[=message{Severity::error, "class alignment depends on attributes or packing whose layout is not supported yet"}]],
+  field_alignment_not_constant [[=message{Severity::error, "a member alignment requires an integral constant expression or a type"}]],
+  field_alignment_invalid [[=message{Severity::error, "a member alignment must be zero or a positive power of two"}]],
+  field_alignment_unsupported [[=message{Severity::error, "member alignment greater than 16 bytes is not supported yet"}]],
+  field_alignment_weak [[=message{Severity::error, "the requested alignment is weaker than the member type's natural alignment"}]],
   constructibility_target_pack [[=message{Severity::error, "a pack expansion as the target of '{0:n}' is not supported yet"}]],
   constructibility_substitution [[=message{Severity::error, "substitution of the operand type '{0:t}' in '{1:n}' failed"}]],
   recursive_default_member_initializer [[=message{Severity::error, "default member initializer for '{0:n}' would use itself"}]],
@@ -397,6 +518,9 @@ enum class Diag : std::uint32_t {
   base_of_dependent [[=message{Severity::error, "dependent operands of '__is_base_of' are not supported yet"}]],
   base_of_incomplete [[=message{Severity::error, "incomplete derived class type '{0:t}' cannot be queried by '__is_base_of'"}]],
   base_of_unsupported [[=message{Severity::error, "'__is_base_of' for '{0:t}' and '{1:t}' is not supported yet"}]],
+  class_relation_dependent [[=message{Severity::error, "dependent operands of '{0:n}' are not supported yet"}]],
+  class_relation_incomplete [[=message{Severity::error, "incomplete type '{0:t}' cannot be queried by '{1:n}'"}]],
+  class_relation_unsupported [[=message{Severity::error, "'{0:n}' for '{1:t}' and '{2:t}' is not supported yet"}]],
   empty_incomplete [[=message{Severity::error, "incomplete class type '{0:t}' cannot be queried by '__is_empty'"}]],
   empty_unsupported [[=message{Severity::error, "'__is_empty' for '{0:t}' is not supported yet"}]],
   convertibility_incomplete [[=message{Severity::error, "incomplete type '{0:t}' cannot be queried by '{1:n}'"}]],
@@ -407,6 +531,19 @@ enum class Diag : std::uint32_t {
   annotation_not_supported [[=message{Severity::error, "this declaration annotation is not supported yet"}]],
   annotation_mixed_list [[=message{Severity::error, "annotations and ordinary attributes require separate attribute-specifiers"}]],
   exceptions_disabled [[=message{Severity::error, "cannot use '{0:k}' with exceptions disabled by '-fno-exceptions'"}]],
+  rtti_disabled [[=message{Severity::error, "cannot use '{0:k}' with RTTI disabled by '-fno-rtti'"}]],
+  namespace_asm_directive [[=message{Severity::error, "namespace-scope constant asm requires one '.hidden SYMBOL' directive"}]],
+  // A trait operand uses the ordinary incomplete-type message and stays an error in substitution.
+  virtual_class_trait_incomplete [[=message{Severity::error, "'{0:t}' is an incomplete type"}]],
+  standard_layout_incomplete [[=message{Severity::error, "incomplete type '{0:t}' cannot be queried by '__is_standard_layout'"}]],
+  standard_layout_unsupported [[=message{Severity::error, "'__is_standard_layout' for '{0:t}' is not supported yet"}]],
+  implicit_lifetime_incomplete [[=message{Severity::error, "incomplete type '{0:t}' cannot be queried by '__builtin_is_implicit_lifetime'"}]],
+  implicit_lifetime_unsupported [[=message{Severity::error, "'__builtin_is_implicit_lifetime' for '{0:t}' is not supported yet"}]],
+  unique_object_representations_incomplete [[=message{Severity::error, "incomplete type '{0:t}' cannot be queried by '__has_unique_object_representations'"}]],
+  unique_object_representations_unsupported [[=message{Severity::error, "'__has_unique_object_representations' for '{0:t}' is not supported yet"}]],
+  trivial_or_pod_incomplete [[=message{Severity::error, "incomplete type '{0:t}' cannot be queried by '{1:n}'"}]],
+  trivial_or_pod_unsupported [[=message{Severity::error, "'{1:n}' for '{0:t}' is not supported yet"}]],
+  builtin_nansl_string [[=message{Severity::error, "the supported form of '__builtin_nansl' requires an empty ordinary string literal"}]],
 };
 
 // A `{N:r}` argument: why an evaluation was not constant. 0 is an expression the front end
@@ -472,9 +609,16 @@ constexpr bool is_type_trait_failure(engine::DiagId id) {
          id == diag_id(Diag::nothrow_constructibility_unsupported) ||
          id == diag_id(Diag::trivial_constructibility_unsupported) || id == diag_id(Diag::assignability_unsupported) ||
          id == diag_id(Diag::convertibility_unsupported) || id == diag_id(Diag::base_of_incomplete) ||
-         id == diag_id(Diag::base_of_unsupported) || id == diag_id(Diag::empty_incomplete) ||
+         id == diag_id(Diag::base_of_unsupported) || id == diag_id(Diag::class_relation_incomplete) ||
+         id == diag_id(Diag::class_relation_unsupported) || id == diag_id(Diag::empty_incomplete) ||
          id == diag_id(Diag::empty_unsupported) || id == diag_id(Diag::convertibility_incomplete) ||
-         id == diag_id(Diag::destructibility_incomplete) || id == diag_id(Diag::destructibility_unsupported);
+         id == diag_id(Diag::destructibility_incomplete) || id == diag_id(Diag::destructibility_unsupported) ||
+         id == diag_id(Diag::virtual_class_trait_incomplete) || id == diag_id(Diag::standard_layout_incomplete) ||
+         id == diag_id(Diag::standard_layout_unsupported) || id == diag_id(Diag::implicit_lifetime_incomplete) ||
+         id == diag_id(Diag::implicit_lifetime_unsupported) ||
+         id == diag_id(Diag::unique_object_representations_incomplete) ||
+         id == diag_id(Diag::unique_object_representations_unsupported) ||
+         id == diag_id(Diag::trivial_or_pod_incomplete) || id == diag_id(Diag::trivial_or_pod_unsupported);
 }
 // Whether a diagnostic stays an error where a substitution failure means "not satisfied": a limit
 // of ycxx's, an atomic constraint that is not a `bool` constant ([temp.constr.atomic]/3), or a
@@ -483,11 +627,14 @@ constexpr bool is_type_trait_failure(engine::DiagId id) {
 constexpr bool survives_substitution(engine::DiagId id) {
   return is_limit(id) || id == diag_id(Diag::constraint_not_bool) || id == diag_id(Diag::constraint_not_constant) ||
          id == diag_id(Diag::not_a_concept) || id == diag_id(Diag::not_a_type_concept) ||
-         id == diag_id(Diag::exceptions_disabled) ||
+         id == diag_id(Diag::exceptions_disabled) || id == diag_id(Diag::rtti_disabled) ||
          id == diag_id(Diag::trivial_copyability_incomplete) ||
          id == diag_id(Diag::constructibility_incomplete) || id == diag_id(Diag::base_of_incomplete) ||
-         id == diag_id(Diag::empty_incomplete) || id == diag_id(Diag::convertibility_incomplete) ||
-         id == diag_id(Diag::destructibility_incomplete);
+         id == diag_id(Diag::class_relation_incomplete) || id == diag_id(Diag::empty_incomplete) ||
+         id == diag_id(Diag::convertibility_incomplete) ||
+         id == diag_id(Diag::destructibility_incomplete) || id == diag_id(Diag::virtual_class_trait_incomplete) ||
+         id == diag_id(Diag::standard_layout_incomplete) || id == diag_id(Diag::implicit_lifetime_incomplete) ||
+         id == diag_id(Diag::unique_object_representations_incomplete) || id == diag_id(Diag::trivial_or_pod_incomplete);
 }
 
 constexpr std::string_view diag_name(Diag d) {
@@ -514,7 +661,7 @@ std::string render(Diag d, std::span<const std::uint64_t> args, Spell&& spell) {
     std::uint64_t v = n < args.size() ? args[n] : 0;
     char how = spec.size() > 2 ? spec[2] : 'd';
     if (how == 'k') out += lex::spelling(lex::Tk(v));
-    else if (how == 'n' || how == 't' || how == 'c' || how == 'r') out += spell(how, v);
+    else if (how == 'n' || how == 't' || how == 'c' || how == 'i' || how == 'r') out += spell(how, v);
     else out += std::format("{}", v);
     i = close;
   }

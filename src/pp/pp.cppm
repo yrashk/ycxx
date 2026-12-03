@@ -13,7 +13,7 @@
 //   :cond    #if expressions ([cpp.cond])
 //
 // `pp(file)` is an engine query over the main file's text and its `Source` (its name, working
-// directory and configuration). Every file it includes is read as a `FileContent` input, provided
+// directory and configuration). Every disk file it includes is read as a `FileContent` input, provided
 // on first read (daemon design §5.1, #93), so editing a header invalidates the `pp` cells that read
 // it. The region cache of the process's session for the configuration still shares regions between
 // units, where their traces verify; contextual queries (#16) will replace it.
@@ -21,19 +21,23 @@ export module ycxx.pp;
 
 import std;
 import ycxx.engine;
+import ycxx.proposals;
 export import ycxx.lex;
 export import :spell;
 export import :files;
 export import :region;
 export import :unit;
 export import :tu;
+export import :system_os;
 export import :system;
 export import :predefined;
 export import :cond;
 
 namespace {
-// Keep the original freestanding boolean's encoding when exceptions are enabled.
-constexpr std::uint8_t freestanding_bit = 1, no_exceptions_bit = 2;
+// Preserve the bit values of earlier source configurations.
+constexpr std::uint8_t freestanding_bit = 1, no_exceptions_bit = 2, no_rtti_bit = 4, pic_bit = 0x08, small_pic_bit = 0x10;
+constexpr std::uint8_t compatibility_shift = 5, compatibility_mask = 0x60;
+constexpr std::uint8_t host_overlay_bit = 0x80;
 }
 
 export namespace ycxx::pp {
@@ -67,18 +71,21 @@ void trace_describe(std::string& out, FileId f);
 Preprocessed preprocess(Session& s, std::string_view text, std::string_view path);
 Preprocessed preprocess(std::string_view text, std::string_view path = "<stdin>");
 // A diagnostic ready to print: the presumed file name, line and column (1-based, columns in
-// bytes), severity and message.
+// bytes), severity, message and warning category.
 struct Message {
   std::string file;
   u32 line = 0;
   u32 column = 0;
   bool error = true;
   std::string text;
+  lex::Warning warning = lex::Warning::uncontrolled;
 };
 Message message(Session& s, FileId file, std::string_view presumed, const Diag& d);
 // The same, from the text of the file the diagnostic is in and the spellings of the session that
 // preprocessed it.
 Message message(const Spellings& sp, std::string_view text, std::string_view presumed, const Diag& d);
+// Render a diagnostic emitted by Pp, whose directive text lives in the returned region.
+std::string render_diagnostic(const Region& region, lex::LexDiag kind, std::span<const u64> args);
 // The process's session for a configuration (the one `Pp` uses for a unit with that `SourceOf`).
 // Sessions live as long as the process: the regions `Pp` returns hold their spellings' numbers.
 Session& session_for(const Config& cfg);
@@ -124,6 +131,16 @@ struct [[=engine::input{engine::Durability::editor}]] Buffer {
   using Value = std::optional<std::string>;
 };
 engine::provided<std::optional<std::string>> no_buffer(PathId);
+
+// A generated path in the build view. Read and negative include probes record the
+// individual artifact. The build coordinator sets these inputs only at quiescence.
+struct [[=engine::input{engine::Durability::low}]] GeneratedFile {
+  using Key = PathId;
+  using Value = std::optional<std::string>;
+  static std::string show(const Value& v) { return FileContent::show(v); }
+};
+engine::provided<std::optional<std::string>> no_generated_file(PathId);
+
 // A provider of `FileContent` that reads the disk, for a `Db` with no daemon behind it.
 engine::provided<std::optional<std::string>> read_disk(PathId p);
 
@@ -134,6 +151,16 @@ struct Source {
   std::string cwd;
   Config config;
 };
+// A null pointer leaves the path to the file table. A disengaged value is a miss
+// in the immutable host overlay. An engaged empty string is an empty file.
+const std::optional<std::string>* host_overlay_content(const Config& config, std::string_view cwd,
+                                                       std::string_view name);
+// Read a path in the source's view. A build view reserves a virtual directory for
+// generated contents under the workspace's selected build state directory. A disk
+// view with a host overlay serves its reserved directory from the configuration.
+const std::optional<std::string>& source_content(engine::SyncCtx& cx, const Source& source, std::string_view name);
+const std::string* peek_source_content(const engine::Db& db, const Source& source, std::string_view name);
+
 // The configuration's target is a pointer to a known target: a `Source` is fingerprinted by the
 // configuration's fingerprint and stored with the target's triple.
 void hash_into(Hasher& h, const Source& s) { h.bytes(s.path).uint(u8(0)).bytes(s.cwd).uint(u8(0)).fp(s.config.fingerprint()); }
@@ -148,10 +175,23 @@ void serialize_into(engine::Sink& out, const Source& s) {
   engine::serialize(out, static_cast<std::uint64_t>(s.config.view));
   engine::serialize(out, static_cast<std::uint64_t>(s.config.template_depth));
   engine::serialize(out, static_cast<std::uint64_t>(s.config.call_triviality ? 1 + std::to_underlying(*s.config.call_triviality) : 0));
-  std::uint8_t modes = 0;
+  std::uint8_t modes = std::to_underlying(s.config.compatibility) << compatibility_shift;
   if (s.config.freestanding) modes |= freestanding_bit;
   if (!s.config.exceptions_enabled) modes |= no_exceptions_bit;
+  if (!s.config.rtti_enabled) modes |= no_rtti_bit;
+  if (s.config.pic == 2) modes |= pic_bit;
+  if (s.config.pic == 1) modes |= small_pic_bit;
+  if (s.config.host_overlay) modes |= host_overlay_bit;
   engine::serialize(out, modes);
+  engine::serialize(out, static_cast<std::uint64_t>(s.config.proposals.bits));
+  if (s.config.host_overlay) {
+    const auto& files = s.config.host_overlay->files();
+    engine::serialize(out, static_cast<std::uint64_t>(files.size()));
+    for (const auto& [path, contents] : files) {
+      engine::serialize(out, path);
+      engine::serialize(out, *contents);
+    }
+  }
 }
 Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
   Source s;
@@ -164,16 +204,33 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
   if (auto target = ast::target_for_triple(engine::deserialize<std::string>(in))) s.config.target = target;
   else in.fail();
   const auto view = engine::deserialize<std::uint64_t>(in);
-  if (view > std::to_underlying(View::editor)) in.fail();
+  if (view > std::to_underlying(View::explicit_target_build)) in.fail();
   s.config.view = static_cast<View>(view);
   s.config.template_depth = static_cast<std::uint32_t>(engine::deserialize<std::uint64_t>(in));
   const auto calls = engine::deserialize<std::uint64_t>(in);
   if (calls > 1 + std::to_underlying(ast::CallTriviality::apple)) in.fail();
   if (calls != 0) s.config.call_triviality = static_cast<ast::CallTriviality>(calls - 1);
   const auto modes = engine::deserialize<std::uint8_t>(in);
-  if ((modes & ~(freestanding_bit | no_exceptions_bit)) != 0) in.fail();
+  const auto compatibility = (modes & compatibility_mask) >> compatibility_shift;
+  if (compatibility > std::to_underlying(ast::Compatibility::clang) ||
+      (modes & (pic_bit | small_pic_bit)) == (pic_bit | small_pic_bit))
+    in.fail();
   s.config.freestanding = (modes & freestanding_bit) != 0;
   s.config.exceptions_enabled = (modes & no_exceptions_bit) == 0;
+  s.config.rtti_enabled = (modes & no_rtti_bit) == 0;
+  s.config.pic = (modes & pic_bit) != 0 ? 2 : (modes & small_pic_bit) != 0 ? 1 : 0;
+  s.config.compatibility = static_cast<ast::Compatibility>(compatibility);
+  s.config.proposals.bits = static_cast<std::uint32_t>(engine::deserialize<std::uint64_t>(in));
+  if (modes & host_overlay_bit) {
+    HostOverlay::Files files;
+    const auto count = in.length();
+    for (std::size_t i = 0; i < count && !in.failed(); ++i) {
+      auto path = engine::deserialize<std::string>(in);
+      auto contents = engine::deserialize<std::string>(in);
+      if (!files.emplace(std::move(path), std::move(contents)).second) in.fail();
+    }
+    if (!in.failed()) s.config.host_overlay = std::make_shared<const HostOverlay>(std::move(files));
+  }
   return s;
 }
 
@@ -240,26 +297,43 @@ Paths& paths() {
   return p;
 }
 
-// Inside `Pp`: every file read is a `FileContent` fetch, relative paths against the source's
-// working directory, so the cell records each one (negatives included). In the editor view an
-// open buffer comes first (§6.1); a disk-view read never fetches a `Buffer`, so no disk-view cell
-// takes the `editor` durability.
+std::string normalized_source_path(std::string_view cwd, std::string_view name) {
+  std::filesystem::path path(name);
+  if (path.is_relative() && !cwd.empty()) path = std::filesystem::path(cwd) / path;
+  return path.lexically_normal().generic_string<char>();
+}
+
+bool is_generated_path(const Source& source, std::string_view path) {
+  const auto view = source.config.view;
+  if (view != View::build && view != View::explicit_target_build) return false;
+  auto state = std::filesystem::path(source.cwd) / ".ycxx";
+  if (view == View::explicit_target_build) state = state / "targets" / source.config.target->triple;
+  const auto root = (state / "virtual").lexically_normal();
+  const std::string prefix = root.generic_string<char>() + '/';
+  return path.starts_with(prefix);
+}
+
+const std::optional<std::string>* host_overlay_at(const Config& config, std::string_view cwd, std::string_view path) {
+  if (config.view != View::disk || !config.host_overlay) return nullptr;
+  const auto root = (std::filesystem::path(cwd) / ".ycxx/host/virtual").lexically_normal();
+  const auto prefix = root.generic_string<char>();
+  if (!path.starts_with(prefix) || (path.size() > prefix.size() && path[prefix.size()] != '/'))
+    return nullptr;
+  const auto& files = config.host_overlay->files();
+  const auto found = files.find(path);
+  static const std::optional<std::string> absent;
+  return found == files.end() ? &absent : &found->second;
+}
+
+// Each attempted include records the input that answered it, including misses.
 class EngineHost final : public Host {
  public:
-  EngineHost(engine::Ctx& cx, std::string_view cwd, View view) : cx_(&cx), cwd_(cwd), view_(view) {}
-  std::optional<std::string> read(const std::string& path) override {
-    std::filesystem::path p(path);
-    if (p.is_relative() && !cwd_.empty()) p = std::filesystem::path(cwd_) / p;
-    const PathId id = path_id(p.lexically_normal().generic_native_encoded_string());
-    if (view_ == View::editor)
-      if (const auto& open = cx_->fetch<Buffer>(id)) return *open;
-    return cx_->fetch<FileContent>(id);
-  }
+  EngineHost(engine::Ctx& cx, const Source& source) : cx_(cx), source_(source) {}
+  std::optional<std::string> read(const std::string& path) override { return source_content(cx_, source_, path); }
 
  private:
-  engine::Ctx* cx_;
-  std::string_view cwd_;
-  View view_;
+  engine::Ctx& cx_;
+  const Source& source_;
 };
 
 // Points a session's files at a host for a scope, starting and ending with a new generation, so
@@ -286,6 +360,10 @@ struct FileNames {
 FileNames& file_names() {
   static FileNames n;
   return n;
+}
+
+bool has_directive_text(lex::LexDiag kind) {
+  return kind == lex::LexDiag::error_directive || kind == lex::LexDiag::warning_directive;
 }
 
 }  // namespace ycxx::pp
@@ -395,17 +473,63 @@ engine::provided<std::optional<std::string>> read_disk(PathId p) {
 
 engine::provided<std::optional<std::string>> no_buffer(PathId) { return {std::nullopt, engine::Durability::editor}; }
 
+engine::provided<std::optional<std::string>> no_generated_file(PathId) { return {std::nullopt, engine::Durability::low}; }
+
+const std::optional<std::string>* host_overlay_content(const Config& config, std::string_view cwd,
+                                                       std::string_view name) {
+  if (!config.host_overlay) return nullptr;
+  return host_overlay_at(config, cwd, normalized_source_path(cwd, name));
+}
+
+const std::optional<std::string>& source_content(engine::SyncCtx& cx, const Source& source, std::string_view name) {
+  const auto path = normalized_source_path(source.cwd, name);
+  if (const auto* overlay = host_overlay_at(source.config, source.cwd, path)) return *overlay;
+  const PathId id = path_id(path);
+  if (source.config.view == View::editor)
+    if (const auto& open = cx.fetch<Buffer>(id)) return open;
+  if (is_generated_path(source, path)) return cx.fetch<GeneratedFile>(id);
+  return cx.fetch<FileContent>(id);
+}
+
+const std::string* peek_source_content(const engine::Db& db, const Source& source, std::string_view name) {
+  const auto path = normalized_source_path(source.cwd, name);
+  if (const auto* overlay = host_overlay_at(source.config, source.cwd, path)) return *overlay ? &**overlay : nullptr;
+  const PathId id = path_id(path);
+  if (source.config.view == View::editor)
+    if (const auto* open = db.peek<Buffer>(id); open && *open) return &**open;
+  const auto* content = is_generated_path(source, path) ? db.peek<GeneratedFile>(id) : db.peek<FileContent>(id);
+  return content && *content ? &**content : nullptr;
+}
+
 Preprocessed preprocess(Session& s, std::string_view text, std::string_view path) {
   FileId main = s.files.id(path);
   s.files.set_content(main, std::string(text));
   Tree t = Unit(s).run(main, path);
-  return to_region(s, flatten(s, t));
+  Preprocessed out = to_region(s, flatten(s, t));
+  if (!t.main) return out;
+  out.region.dependencies.push_back(s.files.path(main));
+  // The main region's trace includes each child's content reads, including those replayed
+  // from cached regions. An include search or __has_include probe alone records no such read.
+  for (const Question& q : t.main->trace) {
+    if (q.ask != Ask::content || q.answer == Fp128{} || FileId{q.a} == main) continue;
+    out.region.dependencies.push_back(s.files.path(FileId{q.a}));
+  }
+  return out;
 }
 
 Preprocessed preprocess(std::string_view text, std::string_view path) {
   Session& s = session();
   std::lock_guard g(s.mutex);
   return preprocess(s, text, path);
+}
+
+std::string render_diagnostic(const Region& region, lex::LexDiag kind, std::span<const u64> args) {
+  if (has_directive_text(kind)) {
+    const auto it = std::ranges::find(region.directive_messages, Fp128{args[0], args[1]},
+                                      &std::pair<Fp128, std::string>::first);
+    if (it != region.directive_messages.end()) return it->second;
+  }
+  return lex::render(kind, args);
 }
 
 Message message(Session& s, FileId file, std::string_view presumed, const Diag& d) {
@@ -418,15 +542,16 @@ Message message(const Spellings& s, std::string_view file_text, std::string_view
   auto at = std::ranges::upper_bound(starts, d.offset);
   std::string text = lex::render(d.kind, d.args);
   // #error and #warning say their line's text, a spelling of the session.
-  if (d.kind == lex::LexDiag::error_directive || d.kind == lex::LexDiag::warning_directive)
+  if (has_directive_text(d.kind))
     text = s.name(static_cast<u32>(d.args[0]));
   u32 line = static_cast<u32>(at - starts.begin());
   std::string name(presumed);
   // [cpp.line]: the presumed line and name its region resolved.
   if (d.presumed_line != 0) line = d.presumed_line;
   if (d.presumed_name) name = s.name(*d.presumed_name);
-  return Message{std::move(name), line, d.offset - *(at - 1) + 1, lex::message_of(d.kind).severity == lex::Severity::error,
-                 std::move(text)};
+  const auto spec = lex::message_of(d.kind);
+  return Message{std::move(name), line, d.offset - *(at - 1) + 1, spec.severity == lex::Severity::error,
+                 std::move(text), spec.warning};
 }
 
 std::pair<std::string, std::vector<Message>> preprocess_to_text(Session& s, std::string_view text, std::string_view path) {
@@ -443,12 +568,39 @@ std::pair<std::string, std::vector<Message>> preprocess_to_text(Session& s, std:
 
 std::expected<bool, std::string> take_option(std::span<const std::string_view> args, std::size_t& i, Config& cfg) {
   std::string_view a = args[i];
+  constexpr std::string_view compat = "-fcompat=";
+  if (a.starts_with(compat)) {
+    const auto mode = a.substr(compat.size());
+    if (mode == "spec") cfg.compatibility = ast::Compatibility::spec;
+    else if (mode == "gcc") cfg.compatibility = ast::Compatibility::gcc;
+    else if (mode == "clang") cfg.compatibility = ast::Compatibility::clang;
+    else return std::unexpected(std::format("invalid value in '{}'; expected spec, gcc, or clang", a));
+    return true;
+  }
+  if (a == "-fcompat") return std::unexpected("'-fcompat' requires '=spec', '=gcc', or '=clang'");
+  constexpr std::string_view proposal = "-fproposal=";
+  if (a.starts_with(proposal)) {
+    auto set = proposals::parse_list(a.substr(proposal.size()), cfg.proposals);
+    if (!set) return std::unexpected(set.error());
+    cfg.proposals = *set;
+    return true;
+  }
   if (a == "-nostdinc") {
     cfg.nostdinc = true;
     return true;
   }
   if (a == "-nostdinc++") {
     cfg.nostdincxx = true;
+    return true;
+  }
+  if (a == "--sysroot" || a.starts_with("--sysroot=")) {
+    if (a == "--sysroot") {
+      if (i + 1 == args.size()) return std::unexpected("argument to '--sysroot' is missing");
+      cfg.sysroot = args[++i];
+    } else {
+      cfg.sysroot = a.substr(std::string_view("--sysroot=").size());
+    }
+    if (cfg.sysroot.empty()) return std::unexpected("'--sysroot' requires a directory");
     return true;
   }
   for (std::string_view opt : {"-isystem", "-iquote", "-I", "-D", "-U"}) {
@@ -476,6 +628,15 @@ std::expected<bool, std::string> take_option(std::span<const std::string_view> a
     cfg.exceptions_enabled = false;
     return true;
   }
+  if (a == "-frtti" || a == "-fno-rtti") {
+    cfg.rtti_enabled = a == "-frtti";
+    return true;
+  }
+  // The last of `-fpic`, `-fPIC` and `-fno-pic` wins, as with Clang and GCC.
+  if (a == "-fpic" || a == "-fPIC" || a == "-fno-pic" || a == "-fno-PIC") {
+    cfg.pic = a == "-fPIC" ? 2 : a == "-fpic" ? 1 : 0;
+    return true;
+  }
   return false;
 }
 
@@ -483,13 +644,20 @@ Config with_system_dirs(Config cfg, std::string_view cwd, std::string_view sdkro
   auto normal = [&](std::string_view d) {
     std::filesystem::path p(d);
     if (p.is_relative() && !cwd.empty()) p = std::filesystem::path(cwd) / p;
-    std::string s = p.lexically_normal().generic_native_encoded_string();
+    std::string s = p.lexically_normal().generic_string<char>();
     while (s.size() > 1 && s.ends_with('/')) s.pop_back();
     return s;
   };
   std::vector<std::string> dirs;
   const bool include_libycxx = !std::exchange(cfg.nostdincxx, false);
-  if (!std::exchange(cfg.nostdinc, false)) dirs = system_dirs(*cfg.target, sdkroot, include_libycxx);
+  std::string resource_dir = std::exchange(cfg.resource_dir, {});
+  std::string target_include_dir = std::exchange(cfg.target_include_dir, {});
+  std::string sysroot = std::exchange(cfg.sysroot, {});
+  if (!sysroot.empty()) sysroot = normal(sysroot);
+  if (!resource_dir.empty()) resource_dir = normal(resource_dir);
+  if (!target_include_dir.empty()) target_include_dir = normal(target_include_dir);
+  if (!std::exchange(cfg.nostdinc, false))
+    dirs = system_dirs(*cfg.target, sdkroot, include_libycxx, resource_dir, target_include_dir, sysroot);
   auto system = dirs | std::views::transform(normal) | std::ranges::to<std::vector>();
   // A `-I` or `-isystem` directory that is a system directory is searched at the system
   // directory's place only. -isystem directories are system directories too: a `-I` directory
@@ -515,24 +683,32 @@ Config with_system_dirs(Config cfg, std::string_view cwd, std::string_view sdkro
 engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
   const Source& src = cx.fetch<SourceOf>(file);
   Session& s = session_for(src.config);
-  EngineHost host(cx, src.cwd, src.config.view);
-  // The editor view reads the unit's own text through the view too (§6.1), so a keystroke in it
-  // changes an `editor` input, never the `low` `FileText` (which it leaves unset). A unit the view
-  // cannot read is empty: its driver reports that before asking.
-  std::string own;
-  if (src.config.view == View::editor) own = host.read(src.path).value_or(std::string());
+  EngineHost host(cx, src);
+  // The editor and build views read the main file through their path inputs too. A unit the
+  // view cannot read is empty here: its request checks readability before fetching Pp.
+  std::string_view text;
+  if (src.config.view == View::disk) text = cx.fetch<FileText>(file);
+  else if (const auto& own = source_content(cx, src, src.path)) text = *own;
   Preprocessed p = [&] {
     std::lock_guard g(s.mutex);
     HostScope scope(s.files, host);
-    Preprocessed result = preprocess(s, src.config.view == View::editor ? std::string_view(own) : cx.fetch<FileText>(file), src.path);
+    Preprocessed result = preprocess(s, text, src.path);
     // Trace the errors at the same physical positions as the compiler's diagnostics (#404).
     struct FileLines {
       u32 size = 0;
       std::vector<u32> starts;
     };
     std::map<u16, FileLines> files;
-    for (const Diag& d : result.diags) {
+    for (Diag& d : result.diags) {
       const lex::message info = lex::message_of(d.kind);
+      if (has_directive_text(d.kind)) {
+        const std::string_view text = s.spellings.name(static_cast<u32>(d.args[0]));
+        const Fp128 key = fingerprint128(text);
+        auto& messages = result.region.directive_messages;
+        if (std::ranges::find(messages, key, &std::pair<Fp128, std::string>::first) == messages.end())
+          messages.emplace_back(key, text);
+        d.args = {key.lo, key.hi};
+      }
       if (info.severity != lex::Severity::error || info.text[0] == 0) continue;
       auto [it, fresh] = files.try_emplace(d.file);
       if (fresh) {
@@ -547,7 +723,7 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
         std::format_to(std::back_inserter(result.region.error_details), "{}:{}:{}: ", name,
                        line - starts.begin(), offset - *(line - 1) + 1);
       }
-      result.region.error_details += lex::render(d.kind, d.args);
+      result.region.error_details += render_diagnostic(result.region, d.kind, d.args);
       result.region.error_details += '\n';
     }
     return result;

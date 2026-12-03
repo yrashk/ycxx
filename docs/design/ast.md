@@ -208,7 +208,7 @@ struct DeclSema { EntityId entity; QualType type; u8 kind, linkage, storage, acc
                   SeqId<AnnotationSema> annotations; // type, constant, and offset inside the item
                   ConstId constraints;          // associated constraints' normal form (§6.6)
                   NodeId contracts;             // non-members only, this declaration's own (§7.5)
-                  SeqId<ParamSema> params; };   // flags include explicit_object (§5.4)
+                  SeqId<ParamSema> params; bool explicit_object; };   // §5.4
 struct ClassDef { SeqId<BaseSpec> bases; SeqId<MemberRec> members; SeqId<MemberRec> friends;
                   SeqId<DeclSema> synthesized;  // class-1 declarations (§4.1)
                   SeqId<EntityId> nested; EntityId injected_class_name; u16 flags; };
@@ -372,6 +372,9 @@ Block-scope declarations, lambdas, local classes and bindings are plain data of 
 Those that can be named from outside the body get an `EntityId` (§4.3); tooling locates them by
 `Loc`.
 
+Amended (#117): a local class's definition is an item of its own, owned by the item whose body
+holds it; its id is that of any item, not the body's ([local-classes.md](local-classes.md)).
+
 *Reason:* a `DeclId` inside a body would need the `BodyId` to be unambiguous (one item has as many
 bodies as there are expansions of its macros, §B1.2), and with the `BodyId` it would change on
 every body edit.
@@ -511,7 +514,9 @@ Constant values live in the `values` interner as `ConstId`s:
   atomic constraint: its tokens, its parameter mapping, its dependent calls, and whether it names
   a function parameter), `VConstraint{u8 op; SeqId<ConstId> operands}` (a conjunction or disjunction
   in normal form), and `VType{QualType unqualified; u8 cv}` (a type argument in a mapping; a value
-  holds only unqualified canonical types, so the cv-qualifiers ride beside it).
+  holds only unqualified canonical types, so the cv-qualifiers ride beside it), and
+  `VConstraintEnum{QualType type; ConstId value}` (an enum argument in a mapping, with its
+  nominal type alongside the underlying integer value).
 
 A function's own type never contains its own `EntityId`; parameters it mentions are
 `VDepFnParam`, so `decltype(x + y)` and `decltype(a + b)` in two declarations of one template are
@@ -548,6 +553,17 @@ An operand whose type uses a stand-in for an unsupported dependent construct can
 operation in a canonical position.
 Dependent array bounds using these operations, conversions to other template parameter types, and
 mangling the unresolved operations require further support under #209.
+
+**Dependent operators (#1748).** A `VDepOp` whose `op` is an operator (`ast::is_operator`:
+`op_plus` … `op_or_assign`) is a built-in or overloaded unary, binary or assignment operator
+applied to its value operands, as written in a declaration's template argument. An operand is a
+`VDepMember` (a dependent qualified name), a `VDepParam`, a literal, a `VEntity` (a named variable,
+kept for its object and its ABI name), or another operator `VDepOp`. Its type is unknown
+(`Builtin::dependent`) unless the parser knew it. Substitution keeps a `VDepMember` operand as a
+name with its qualifier substituted; once no operand depends on a parameter, the expression is
+formed again and evaluated, and its value and type are the argument's ([temp.deduct.general]/7).
+An invalid or non-constant expression is a substitution failure. `decltype(X)` of a placeholder
+parameter bound to such a value is the type `TDecltype{value}` until substitution gives the type.
 
 A `VDepOp` for logical negation holds one canonical `bool` value operand. In a `bool` template
 argument or default, a chain of `!` over a qualified dependent `bool` variable template-id
@@ -767,7 +783,12 @@ mappings (/1.4); any other operand is a `VAtom`.
 - **Subsumption** ([temp.constr.order]) puts the left side in disjunctive and the right in
   conjunctive normal form and compares atoms by identity, with a budget of 65536 clauses beyond
   which neither subsumes.
-- **Mangling** carries no constraints, as Darwin's Clang emits today; Itanium's is #236.
+- **Mangling** preserves written constraints separately from their satisfaction normal forms.
+  Current GCC and upstream Clang use `Q` for template-head and trailing requires-clauses and
+  `Tk` for constrained type parameters. The supported forms follow the selected compatibility
+  mode and the current [Itanium ABI proposal](https://github.com/itanium-cxx-abi/cxx-abi/issues/24).
+  Other retained clauses use a distinct ycxx encoding. The remaining forms are tracked in
+  [#236](https://github.com/yrashk/ycxx/issues/236) and [the compatibility table](../compatibility.toml).
 
 `if constexpr` ([stmt.if]/2) evaluates its condition while parsing. A dependent condition keeps
 both branches; otherwise only the kept one is in the tree. In an instantiation the discarded
@@ -908,6 +929,9 @@ longer be shared.
 ### 7.6 Pack indexing and binding packs
 
 `T...[I]` is `TPackIndex` while dependent and otherwise the selected element, with no sugar.
+The node stores the index value used in substitution. GCC and Clang modes also retain the
+written constant name, enum value, or supported operator expression when it affects dependent
+type identity and mangling.
 `e...[I]` is `PackIndex{Child pack; Child index}`, `VDepPackIndex` in canonical positions, and is
 replaced at substitution by the selected element's node ([expr.prim.pack.index]). A structured
 binding pack (P1061) with a dependent initializer is a pack `LocalRec` used through

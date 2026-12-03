@@ -30,6 +30,7 @@ inline constexpr std::array feature_macros{
     FeatureMacro{"__cpp_generic_lambdas", "201304L"},           // θ step 3 (#281): not yet requires-clauses (#350)
     FeatureMacro{"__cpp_hex_float", "201603L"},                 // ycxx.lex
     FeatureMacro{"__cpp_init_captures", "201304L"},             // θ step 2 (#280): not yet packs (#281)
+    FeatureMacro{"__cpp_multidimensional_subscript", "202211L"},  // #296
     FeatureMacro{"__cpp_named_character_escapes", "202606L"},   // ycxx.lex
     FeatureMacro{"__cpp_pp_embed", "202606L"},                  // ycxx.pp (#125)
     FeatureMacro{"__cpp_raw_strings", "200710L"},               // ycxx.lex
@@ -128,18 +129,27 @@ void float_family(std::string& out, std::string_view prefix, FloatFormat f, std:
   const int decimal_dig = static_cast<int>(std::ceil(1 + p * log2));
   const double max_significand = 2.0 - std::ldexp(1.0, 1 - p);
   const int digits = exact ? 0 : decimal_dig;
-  // The x87 limits rounded to 21 significant digits. Host long double can be binary64,
-  // so generate those spellings from the target format without host floating-point conversion.
-  auto limit = [&](double significand, int exponent, std::string_view x87) {
-    if (f == FloatFormat::x87_extended) return std::format("{}{}", x87, suf);
+  // The limits beyond binary64's range, as GCC spells them: rounded to `decimal_dig` significant
+  // digits, x87's to 21 and binary128's to 36. Host long double can be binary64, so they are not
+  // computed with host floating-point conversion.
+  struct Spellings {
+    std::string_view max, min, epsilon, denorm_min;
+  };
+  constexpr Spellings x87{"1.18973149535723176502e+4932", "3.36210314311209350626e-4932", "1.08420217248550443401e-19",
+                          "3.64519953188247460253e-4951"};
+  constexpr Spellings binary128{"1.18973149535723176508575932662800702e+4932", "3.36210314311209350626267781732175260e-4932",
+                                "1.92592994438723585305597794258492732e-34", "6.47517511943802511092443895822764655e-4966"};
+  const Spellings* spelled = f == FloatFormat::x87_extended ? &x87 : f == FloatFormat::binary128 ? &binary128 : nullptr;
+  auto limit = [&](double significand, int exponent, std::string_view Spellings::* name) {
+    if (spelled) return std::format("{}{}", spelled->*name, suf);
     return floating(std::ldexp(significand, exponent), digits, suf);
   };
-  auto max = limit(max_significand, max_exp - 1, "1.18973149535723176502e+4932");
+  auto max = limit(max_significand, max_exp - 1, &Spellings::max);
   auto def = [&](std::string_view name, std::string value) { out += std::format("#define __{}_{}__ {}\n", prefix, name, value); };
   def("DECIMAL_DIG", std::to_string(decimal_dig));
-  def("DENORM_MIN", limit(1.0, min_exp - p, "3.64519953188247460253e-4951"));
+  def("DENORM_MIN", limit(1.0, min_exp - p, &Spellings::denorm_min));
   def("DIG", std::to_string(dig));
-  def("EPSILON", limit(1.0, 1 - p, "1.08420217248550443401e-19"));
+  def("EPSILON", limit(1.0, 1 - p, &Spellings::epsilon));
   def("HAS_DENORM", "1");
   def("HAS_INFINITY", "1");
   def("HAS_QUIET_NAN", "1");
@@ -149,11 +159,11 @@ void float_family(std::string& out, std::string_view prefix, FloatFormat f, std:
   def("MAX", max);
   def("MIN_10_EXP", std::format("({})", static_cast<int>(std::ceil((min_exp - 1) * log2))));
   def("MIN_EXP", std::format("({})", min_exp));
-  def("MIN", limit(1.0, min_exp - 1, "3.36210314311209350626e-4932"));
+  def("MIN", limit(1.0, min_exp - 1, &Spellings::min));
   def("NORM_MAX", max);
 }
 
-std::string target_macros(const ast::Target& t) {
+std::string target_macros(const ast::Target& t, ast::Compatibility compatibility) {
   std::string out;
   auto def = [&](std::string_view name, auto value) { out += std::format("#define {} {}\n", name, value); };
   auto bits = [&](Builtin b) { return 8u * t[b].size; };
@@ -163,9 +173,7 @@ std::string target_macros(const ast::Target& t) {
     std::uint64_t m = n == 64 ? (uns ? ~0ull : ~0ull >> 1) : (uns ? (1ull << n) - 1 : (1ull << (n - 1)) - 1);
     return std::format("{}{}", m, suffix(b));
   };
-  const bool darwin = t.triple == ast::aarch64_darwin.triple;
-  const bool linux_target = t.triple == ast::x86_64_linux.triple;
-  const bool aarch64 = t.triple.starts_with("arm64") || t.triple.starts_with("aarch64");
+  const bool darwin = t.operating_system == ast::OperatingSystem::darwin;
   if (darwin) {
     def("__APPLE__", 1);
     def("__MACH__", 1);
@@ -174,21 +182,25 @@ std::string target_macros(const ast::Target& t) {
       def(std::format("TARGET_OS_{}", os), 0);
     def("TARGET_OS_MAC", 1);
     def("TARGET_OS_OSX", 1);
-    def("__USER_LABEL_PREFIX__", "_");
   }
-  if (linux_target) {
-    for (std::string_view macro : {"__ELF__", "__gnu_linux__", "__linux", "__linux__", "__unix", "__unix__"})
+  if (t.object_format == ast::ObjectFormat::elf) def("__ELF__", 1);
+  if (t.operating_system == ast::OperatingSystem::linux_) {
+    for (std::string_view macro : {"__gnu_linux__", "__linux", "__linux__", "__unix", "__unix__"})
       def(macro, 1);
-    def("__USER_LABEL_PREFIX__", "");
+    // GCC 16 and Clang 23 define it for C++ on Linux, hosted or not, and glibc declares the GNU
+    // and C23 names libycxx's <cstdlib> uses (strfromd) only under it (#1914). Every -fcompat
+    // mode: the name is reserved ([lex.name]), so the draft leaves it to the implementation.
+    def("_GNU_SOURCE", 1);
   }
-  if (aarch64) {
+  def("__USER_LABEL_PREFIX__", t.object_format == ast::ObjectFormat::macho ? "_" : "");
+  if (t.architecture == ast::Architecture::aarch64) {
     def("__aarch64__", 1);
     if (darwin) {
       def("__arm64", 1);
       def("__arm64__", 1);
     }
   }
-  if (t.triple.starts_with("x86_64")) {
+  if (t.architecture == ast::Architecture::x86_64) {
     for (std::string_view macro : {"__amd64", "__amd64__", "__x86_64", "__x86_64__"}) def(macro, 1);
   }
   if (t.pointer_size == 8 && t[Builtin::long_].size == 8) {
@@ -211,6 +223,8 @@ std::string target_macros(const ast::Target& t) {
   def("__SIZEOF_INT__", t[Builtin::int_].size);
   def("__SIZEOF_LONG__", t[Builtin::long_].size);
   def("__SIZEOF_LONG_LONG__", t[Builtin::long_long].size);
+  // GCC's and Clang's name for "__int128 is available" (docs/EXTENSIONS.md, #1172).
+  if (t.has(Builtin::int128)) def("__SIZEOF_INT128__", t[Builtin::int128].size);
   def("__SIZEOF_POINTER__", t.pointer_size);
   def("__SIZEOF_FLOAT__", t[Builtin::float_].size);
   def("__SIZEOF_DOUBLE__", t[Builtin::double_].size);
@@ -265,6 +279,8 @@ std::string target_macros(const ast::Target& t) {
   formats("UINTMAX", unsigned_of(t.intmax_type));
   formats("INTPTR", t.intptr_type);
   formats("UINTPTR", unsigned_of(t.intptr_type));
+  // glibc uses the spaced form. Clang mode uses Clang's compact replacement list.
+  const std::string_view paste = compatibility == ast::Compatibility::clang ? "##" : " ## ";
   for (Builtin b : t.exact_width_int_types) {
     auto n = bits(b);
     for (Builtin x : {b, unsigned_of(b)}) {
@@ -279,16 +295,13 @@ std::string target_macros(const ast::Target& t) {
       std::string c = std::format("{}INT{}", u, n);
       def(std::format("__{}_C_SUFFIX__", c), suffix(x));
       std::string_view s = suffix(x);
-      // `c ## L` as GCC and glibc spell it: glibc's <stdint.h> redefines __INT64_C and
-      // __UINT64_C, and a redefinition must match in white-space separation too (#657). The
-      // others follow GCC's spelling for uniformity.
       if (s.empty()) out += std::format("#define __{}_C(c) c\n", c);
-      else out += std::format("#define __{}_C(c) c ## {}\n", c, s);
+      else out += std::format("#define __{}_C(c) c{}{}\n", c, paste, s);
     }
   }
   for (auto [name, b] : {std::pair{"INTMAX", t.intmax_type}, {"UINTMAX", unsigned_of(t.intmax_type)}}) {
     def(std::format("__{}_C_SUFFIX__", name), suffix(b));
-    out += std::format("#define __{}_C(c) c ## {}\n", name, suffix(b));
+    out += std::format("#define __{}_C(c) c{}{}\n", name, paste, suffix(b));
   }
   // The standard floating types and the _Float16 extension.
   def("__FLT_RADIX__", 2);
@@ -307,7 +320,7 @@ std::string target_macros(const ast::Target& t) {
 export namespace ycxx::pp {
 
 // The text of `<built-in>` for a language mode and target.
-std::string predefined_text(const ast::Target& t, bool freestanding = false) {
+std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast::Compatibility compatibility) {
   std::string s;
   auto def = [&](std::string_view name, auto value) { s += std::format("#define {} {}\n", name, value); };
   def("__ycxx__", 1);
@@ -320,12 +333,37 @@ std::string predefined_text(const ast::Target& t, bool freestanding = false) {
   def("__GNUC__", 4);
   def("__GNUC_MINOR__", 2);
   def("__GNUC_PATCHLEVEL__", 1);
-  // [cpp.predefined]/1.
-  def("__cplusplus", "202400L");
+  if (t.supports(ast::NativeOperation::gnu_atomic32)) {
+    def("__ATOMIC_RELAXED", 0);
+    def("__ATOMIC_CONSUME", 1);
+    def("__ATOMIC_ACQUIRE", 2);
+    def("__ATOMIC_RELEASE", 3);
+    def("__ATOMIC_ACQ_REL", 4);
+    def("__ATOMIC_SEQ_CST", 5);
+    // GCC's and Clang's answers for libycxx's ATOMIC_*_LOCK_FREE: 2 where
+    // `__atomic_always_lock_free` is true for the type's size, 0 otherwise. Not
+    // `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_*` or `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`, which promise
+    // built-ins ycxx does not have (`__sync_*`, `__atomic_test_and_set`; docs/compatibility.toml).
+    auto lock_free = [&](std::string_view name, std::uint64_t size) {
+      def(std::format("__GCC_ATOMIC_{}_LOCK_FREE", name), t.gnu_atomic_width(size) ? 2 : 0);
+    };
+    for (auto [name, b] : {std::pair{"BOOL", Builtin::bool_}, {"CHAR", Builtin::char_}, {"CHAR8_T", Builtin::char8_t_},
+                           {"CHAR16_T", Builtin::char16_t_}, {"CHAR32_T", Builtin::char32_t_},
+                           {"WCHAR_T", Builtin::wchar_t_}, {"SHORT", Builtin::short_}, {"INT", Builtin::int_},
+                           {"LONG", Builtin::long_}, {"LLONG", Builtin::long_long}})
+      lock_free(name, t[b].size);
+    lock_free("POINTER", t.pointer_size);
+  }
+  // [cpp.predefined]/1 and config.tex at tests/draft/PINS. GCC 16 and Clang 23 use 202400L.
+  def("__cplusplus", compatibility == ast::Compatibility::spec ? "202603L" : "202400L");
   def("__STDC_EMBED_NOT_FOUND__", 0);
   def("__STDC_EMBED_FOUND__", 1);
   def("__STDC_EMBED_EMPTY__", 2);
   def("__STDC_HOSTED__", freestanding ? 0 : 1);
+  if (const int level = t.always_pic ? 2 : pic; level != 0) {
+    def("__PIC__", level);
+    def("__pic__", level);
+  }
   def("__STDCPP_DEFAULT_NEW_ALIGNMENT__", std::format("{}UL", 2 * t.pointer_size));
   def("__STDCPP_THREADS__", 1);
   // [cpp.predefined]/2: the extended floating-point types the target has, once ycxx supports
@@ -338,7 +376,7 @@ std::string predefined_text(const ast::Target& t, bool freestanding = false) {
   if (floating_values && t.has(Builtin::float128)) def("__STDCPP_FLOAT128_T__", 1);
   if (floating_values && t.has(Builtin::bfloat16)) def("__STDCPP_BFLOAT16_T__", 1);
   for (const FeatureMacro& m : feature_macros) def(m.name, m.value);
-  return s + target_macros(t);
+  return s + target_macros(t, compatibility);
 }
 
 }  // namespace ycxx::pp

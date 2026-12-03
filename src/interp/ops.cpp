@@ -5,6 +5,7 @@ module ycxx.interp;
 
 import std;
 import ycxx.ast;
+import ycxx.fp;
 import ycxx.ir;
 
 namespace ycxx::interp {
@@ -12,6 +13,81 @@ namespace ycxx::interp {
 using ir::Op;
 using M = Machine;
 using N = NodeId;
+
+bool Machine::is_initialized_global_row_start(const Value& p) {
+  if (p.kind != VKind::object || p.past || p.bits == 0) return false;
+  const auto& element = paths_[u32(p.bits)];
+  if (element.step != PathStep{ir::Step::elem, 0} || element.parent == 0) return false;
+  const auto& row = paths_[element.parent];
+  if (row.step.step != ir::Step::elem || row.parent != 0) return false;
+
+  const auto& object = objects_[p.ref];
+  if (object.origin != Origin::global || !object.usable) return false;
+  const auto global = global_info_.find(std::to_underlying(object.entity));
+  if (global == global_info_.end() || !global->second || !global->second->value) return false;
+  const Shape array_type = shape(object.type);
+  if (array_type.kind != Kind::array || row.step.index >= array_type.bound) return false;
+  const Shape row_type = shape(array_type.inner);
+  if (row_type.kind != Kind::array || row_type.bound == 0) return false;
+  using enum ast::Builtin;
+  const auto type = ast::builtin_of(*in_, row_type.inner);
+  return type && (*type == char_ || *type == signed_char || *type == unsigned_char || *type == char8_t_);
+}
+
+// BOOTSTRAP: modules: GCC 16.2 cannot read the machine partition built against stock
+// libstdc++ if this definition is in the interface.
+// C's memcmp: both objects must hold the n bytes, which C's memcmp may read in any order. The
+// result is the sign of the first difference.
+Machine::Flow Machine::compare_bytes(const Value& a, const Value& b, u64 n, bool distinct_row_operands, Value& out) {
+  out = Value::integer(0);
+  const bool read_full_range = config_.compatibility == ast::Compatibility::gcc;
+  // GCC checks the row bounds in a direct comparison of a written array decay with a loaded
+  // pointer, even when resolving the pointers produces the same path. Identical operands still fold.
+  if (n == 0 || (read_full_range && (a.kind == VKind::object || a.kind == VKind::null) && a == b &&
+                 !(distinct_row_operands && is_initialized_global_row_start(a))))
+    return Flow::next;
+  Bytes left, right;
+  if (Flow f = bytes_at(a, left, read_full_range); f != Flow::next) return f;
+  if (Flow f = bytes_at(b, right, read_full_range); f != Flow::next) return f;
+  if (read_full_range && a.ref == b.ref) {
+    // A scalar array and its first element have the same GCC fold as two equal pointers.
+    const auto array_and_first = [](const Bytes& array, const Bytes& first) {
+      return array.strides.size() == 1 && first.strides.empty() && array.base == first.base &&
+             first.index == 0 && first.start == 0;
+    };
+    if (array_and_first(left, right) || array_and_first(right, left)) return Flow::next;
+
+    // A row's one-past position and the following row's first element compare through
+    // the latter's readable range. A preceding element reached by going back from a row
+    // start retains its out-of-bounds path and cannot use this rule.
+    const auto next_row = [&](const Bytes& end, const Bytes& first) {
+      if (end.single || first.single || !end.strides.empty() || !first.strides.empty() ||
+          end.index != end.bound || first.index != 0 || first.start != 0 || !similar(end.type, first.type))
+        return false;
+      const u32 last = u32(end.base.bits), next = u32(first.base.bits);
+      if (last == 0 || next == 0) return false;
+      const auto& l = paths_[last];
+      const auto& r = paths_[next];
+      return l.parent == r.parent && l.step.step == ir::Step::elem && r.step.step == ir::Step::elem &&
+             u64(l.step.index) + 1 == r.step.index;
+    };
+    if (next_row(left, right)) left = right;
+    else if (next_row(right, left)) right = left;
+  }
+  if (config_.compatibility != ast::Compatibility::clang &&
+      (n > left.remaining() || n > right.remaining()))
+    return fail(Reason::past_end_access);
+  for (u64 i = 0; i < n; ++i) {
+    u8 x = 0, y = 0;
+    if (Flow f = read_byte(left, i, x); f != Flow::next) return f;
+    if (Flow f = read_byte(right, i, y); f != Flow::next) return f;
+    if (out.bits == 0 && x != y) {
+      out = Value::integer(x < y ? u64(-1) : 1);
+      if (!read_full_range) return Flow::next;
+    }
+  }
+  return Flow::next;
+}
 
 struct Ops {
   using Flow = M::Flow;
@@ -52,6 +128,8 @@ struct Ops {
   static Flow add(M& m, Frame& f, N n) { return m.arith(f, n); }
   static Flow sub(M& m, Frame& f, N n) { return m.arith(f, n); }
   static Flow mul(M& m, Frame& f, N n) { return m.arith(f, n); }
+  static Flow sadd_overflow(M& m, Frame& f, N n) { return m.arith(f, n); }
+  static Flow smul_overflow(M& m, Frame& f, N n) { return m.arith(f, n); }
   static Flow neg(M& m, Frame& f, N n) { return m.arith(f, n); }
   static Flow and_(M& m, Frame& f, N n) { return m.arith(f, n); }
   static Flow or_(M& m, Frame& f, N n) { return m.arith(f, n); }
@@ -64,9 +142,28 @@ struct Ops {
   static Flow lshr(M& m, Frame& f, N n) { return m.shift(f, n); }
   static Flow ashr(M& m, Frame& f, N n) { return m.shift(f, n); }
 
+  static Flow count_zeros(M& m, Frame& f, N n, bool leading) {
+    const Value arg = m.operand(f, n, 0);
+    if (arg.kind != VKind::integer) return m.fail(Reason::ill_formed);
+    const ast::Bits128 bits{arg.bits, arg.hi};
+    const bool zero = ast::wide::is_zero(bits);
+    if (zero && (!constant(m) || m.config_.compatibility != ast::Compatibility::gcc ||
+                 !has(f, n, ir::Flag::count_zero_gcc)))
+      return m.fail(leading ? Reason::clz_zero : Reason::ctz_zero);
+    if (!leading && !zero) return m.set(f, n, Value::integer(ast::wide::countr_zero(bits)));
+
+    const M::Shape* type;
+    if (Flow fl = m.int_shape(f, m.type_of(f, f.fn->operands_of(n)[0]), type); fl != Flow::next) return fl;
+    return m.set(f, n, Value::integer(type->width - ast::wide::bit_width(bits)));
+  }
+  static Flow ctz(M& m, Frame& f, N n) { return count_zeros(m, f, n, false); }
+  static Flow clz(M& m, Frame& f, N n) { return count_zeros(m, f, n, true); }
+
   static Flow icmp(M& m, Frame& f, N n) {
     Value a = m.operand(f, n, 0), b = m.operand(f, n, 1);
     if (a.kind != VKind::integer || b.kind != VKind::integer) return m.fail(Reason::ill_formed);
+    if (const M::Shape& s = m.shape(m.type_of(f, f.fn->operands_of(n)[0])); s.kind == M::Kind::integer && s.width == 128)
+      return icmp128(m, f, n, M::wide_of(a, s), M::wide_of(b, s));
     i64 sa = i64(a.bits), sb = i64(b.bits);
     u64 ua = a.bits, ub = b.bits;
     bool r;
@@ -82,6 +179,25 @@ struct Ops {
     case ule: r = ua <= ub; break;
     case ugt: r = ua > ub; break;
     case uge: r = ua >= ub; break;
+    default: return m.fail(Reason::ill_formed);
+    }
+    return m.set(f, n, Value::integer(r));
+  }
+
+  static Flow icmp128(M& m, Frame& f, N n, ast::Bits128 a, ast::Bits128 b) {
+    using ast::wide::slt, ast::wide::ult;
+    bool r;
+    switch (ir::Pred(imms(f, n)[0])) {
+    case ir::Pred::eq: r = a == b; break;
+    case ir::Pred::ne: r = a != b; break;
+    case ir::Pred::slt: r = slt(a, b); break;
+    case ir::Pred::sle: r = !slt(b, a); break;
+    case ir::Pred::sgt: r = slt(b, a); break;
+    case ir::Pred::sge: r = !slt(a, b); break;
+    case ir::Pred::ult: r = ult(a, b); break;
+    case ir::Pred::ule: r = !ult(b, a); break;
+    case ir::Pred::ugt: r = ult(b, a); break;
+    case ir::Pred::uge: r = !ult(a, b); break;
     default: return m.fail(Reason::ill_formed);
     }
     return m.set(f, n, Value::integer(r));
@@ -111,32 +227,56 @@ struct Ops {
     const M::Shape* s;
     if (Flow fl = m.int_shape(f, m.result_type(f, n), s); fl != Flow::next) return fl;
     if (a.kind != VKind::integer) return m.fail(Reason::ill_formed);
+    // A source the machine has no integer shape for is read as its low 64 bits.
+    const M::Shape& from = m.shape(m.type_of(f, f.fn->operands_of(n)[0]));
+    ast::Bits128 x = from.kind == M::Kind::integer ? M::wide_of(a, from) : ast::Bits128{a.bits, 0};
     // [expr.static.cast]/8 checks the original value when there is no fixed underlying type.
     if (s->enum_range && constant(m)) {
-      const M::Shape* from;
-      if (Flow fl = m.int_shape(f, m.type_of(f, f.fn->operands_of(n)[0]), from); fl != Flow::next) return fl;
+      if (from.kind != M::Kind::integer) return m.fail(Reason::ill_formed);
       auto [minimum, maximum] = *s->enum_range;
-      if (from->is_signed && i64(a.bits) < 0 ? i64(a.bits) < minimum : a.bits > maximum)
-        return m.fail(Reason::enum_range);
+      const bool negative = from.is_signed && ast::is_negative(x);
+      const bool outside = negative ? ast::wide::slt(x, minimum) : ast::wide::ult(maximum, x);
+      if (outside) return m.fail(Reason::enum_range);
     }
     // To bool it is the boolean conversion ([conv.integral]/1 defers to [conv.bool]).
-    if (s->integer_type == ast::Builtin::bool_) return m.set(f, n, Value::integer(a.bits != 0));
-    return m.set(f, n, Value::integer(M::norm(a.bits, s->width, s->is_signed)));
+    if (s->integer_type == ast::Builtin::bool_) return m.set(f, n, Value::integer(!ast::wide::is_zero(x)));
+    return m.set(f, n, M::of_wide(x, *s));
   }
   static Flow fconv(M& m, Frame& f, N n) { return m.float_convert(f, n); }
   static Flow f2i(M& m, Frame& f, N n) { return m.float_convert(f, n); }
   static Flow i2f(M& m, Frame& f, N n) { return m.float_convert(f, n); }
-  static Flow bit_cast(M& m, Frame&, N n) { return m.unsupported(n); }
+  // The bits of a floating value as the integer of its width, or the reverse: what
+  // `__builtin_bit_cast` of scalars and the GNU classification builtins read. A NaN keeps its
+  // payload and its quiet bit ([bit.cast]/2). An x87 or binary128 value is a 128-bit integer.
+  static Flow bit_cast(M& m, Frame& f, N n) {
+    const Value a = m.operand(f, n, 0);
+    const M::Shape& from = m.shape(m.type_of(f, f.fn->operands_of(n)[0]));
+    const M::Shape& to = m.shape(m.result_type(f, n));
+    // An x87 value's 16 bytes are its significand, then its sign and exponent, then 6 zero bytes;
+    // binary128's are its encoding.
+    const auto encoding = [](const M::Shape& s) { return s.width == 128 ? ~u64{0} : (u64{1} << (s.width - 64)) - 1; };
+    if (from.kind == M::Kind::floating && from.width > 64 && to.kind == M::Kind::integer && to.width == 128 &&
+        a.kind == VKind::floating)
+      return m.set(f, n, M::of_wide({a.bits, a.hi & encoding(from)}, to));
+    if (from.kind == M::Kind::integer && from.width == 128 && to.kind == M::Kind::floating && to.width > 64 &&
+        a.kind == VKind::integer)
+      return m.set(f, n, Value::floating(a.bits, a.hi & encoding(to)));
+    if (from.width != to.width || (from.width != 32 && from.width != 64)) return m.unsupported(n);
+    const u64 mask = from.width == 32 ? 0xffff'ffffu : ~u64{0};
+    if (a.kind == VKind::floating && to.kind == M::Kind::integer) return m.set(f, n, M::of_wide({a.bits & mask, 0}, to));
+    if (a.kind == VKind::integer && to.kind == M::Kind::floating) return m.set(f, n, Value::floating(a.bits & mask));
+    return m.unsupported(n);
+  }
 
   // [conv.bool]: zero and the null pointer are false; a floating zero of either sign is, and a NaN
   // is not. A pointer to an object or a function is never null.
   static Flow tobool(M& m, Frame& f, N n) {
     Value a = m.operand(f, n, 0);
     switch (a.kind) {
-    case VKind::integer: return m.set(f, n, Value::integer(a.bits != 0));
+    case VKind::integer: return m.set(f, n, Value::integer((a.bits | a.hi) != 0));
     case VKind::floating: {
-      u64 magnitude = m.shape(m.type_of(f, f.fn->operands_of(n)[0])).width == 32 ? a.bits & 0x7fff'ffffu : a.bits & ~(u64{1} << 63);
-      return m.set(f, n, Value::integer(magnitude != 0));
+      const fp::Format format = ast::fp_format(m.shape(m.type_of(f, f.fn->operands_of(n)[0])).format);
+      return m.set(f, n, Value::integer(fp::classify(format, {a.bits, a.hi}) != fp::Class::zero));
     }
     case VKind::null: return m.set(f, n, Value::integer(0));
     case VKind::object:
@@ -155,9 +295,12 @@ struct Ops {
     const M::Shape* is;
     if (Flow fl = m.int_shape(f, m.type_of(f, f.fn->operands_of(n)[1]), is); fl != Flow::next) return fl;
     if (i.kind != VKind::integer) return m.fail(Reason::ill_formed);
-    bool negative = is->is_signed && i64(i.bits) < 0;
-    if (!negative && i.bits > u64(std::numeric_limits<i64>::max())) return m.fail(Reason::pointer_bounds);
-    i64 by = i64(i.bits);
+    ast::Bits128 x = M::wide_of(i, *is);
+    bool negative = is->is_signed && ast::is_negative(x);
+    // The offset is within an array only if it fits 64 bits.
+    if (negative ? x.hi != ~u64{0} || i64(x.lo) >= 0 : x.hi != 0 || x.lo > u64(std::numeric_limits<i64>::max()))
+      return m.fail(Reason::pointer_bounds);
+    i64 by = i64(x.lo);
     if (p.kind == VKind::null) {
       if (by != 0) return m.fail(Reason::pointer_bounds);
       return m.set(f, n, p);
@@ -167,15 +310,33 @@ struct Ops {
     u64 bound = 0;
     bool single = false;
     if (Flow fl = m.pointer_index(p, imm_type(f, n), base, index, bound, single); fl != Flow::next) return fl;
-    // `index` is in [0, bound], so negating it cannot overflow, while negating `by` could.
-    if ((by > 0 && index > i64(bound) - by) || (by < 0 && by < -index)) return m.fail(Reason::pointer_bounds);
-    i64 at = index + by;
+    using ast::bits_of;
+    const auto at = M::signed_offset(ast::wide::add(bits_of(index), bits_of(by)));
+    if (!at || !std::in_range<i64>(bound)) return m.fail(Reason::pointer_bounds);
+    const i64 limit = i64(bound);
+    if (p.gcc_nested_end && *at < limit) return m.fail(Reason::pointer_bounds);
+    const bool displaced = *at < 0 || *at > limit;
+    if (displaced && (!constant(m) || m.config_.compatibility != ast::Compatibility::gcc))
+      return m.fail(Reason::pointer_bounds);
+    // In GCC mode an out-of-bounds address retains its array. Access still requires a
+    // valid element, so store the displacement separately from the path to that array.
+    const i64 anchor = single && displaced ? 0 : std::clamp(*at, i64{0}, limit);
     Value r{VKind::object, false, p.ref, 0};
+    r.gcc_nested_end = p.gcc_nested_end;
     if (single) {
       r.bits = base;
-      r.past = at == 1;
+      r.past = anchor == 1;
     } else {
-      r.bits = m.child(base, {ir::Step::elem, u32(at)});
+      r.bits = m.child(base, {ir::Step::elem, u32(anchor)});
+    }
+    if (displaced) {
+      const u64 size = m.storage_extent(imm_type(f, n), m.objects_[p.ref].array_record).bytes;
+      if (size == 0 || !std::in_range<i64>(size)) return m.fail(Reason::pointer_bounds);
+      const auto relative = ast::wide::mul(bits_of(*at - anchor), bits_of(size));
+      const auto delta = M::signed_offset(relative);
+      if (!delta || !M::signed_offset(ast::wide::add(bits_of(m.offset_of(r)), relative)))
+        return m.fail(Reason::pointer_bounds);
+      r.hi = u64(*delta);
     }
     return m.set(f, n, r);
   }
@@ -194,9 +355,9 @@ struct Ops {
     if (Flow fl = m.pointer_index(a, imm_type(f, n), ba, ia, na, sa); fl != Flow::next) return fl;
     if (Flow fl = m.pointer_index(b, imm_type(f, n), bb, ib, nb, sb); fl != Flow::next) return fl;
     if (ba != bb || sa != sb) return m.fail(Reason::pointer_difference);
-    i64 d = ia - ib;
-    if (!M::fits(d, s->width)) return m.fail(Reason::signed_overflow);
-    return m.set(f, n, Value::integer(u64(d)));
+    const auto d = M::signed_offset(ast::wide::sub(ast::bits_of(ia), ast::bits_of(ib)));
+    if (!d || !M::fits(*d, s->width)) return m.fail(Reason::signed_overflow);
+    return m.set(f, n, Value::integer(u64(*d)));
   }
 
   static Flow ptr_cmp(M& m, Frame& f, N n) {
@@ -221,7 +382,8 @@ struct Ops {
   static Flow ptr_derived(M& m, Frame&, N n) { return m.unsupported(n); }
 
   // static_cast between pointers through `void*` ([expr.static.cast]/14): in constant evaluation
-  // converting from `void*` requires a pointer to a similar object or a null pointer ([expr.const]).
+  // [expr.const] requires a pointer to a similar object or a null pointer. The compiler
+  // modes also accept one-past array pointers and Clang accepts a one-past singleton.
   static Flow ptr_cast(M& m, Frame& f, N n) {
     Value p = m.operand(f, n, 0);
     if (p.kind == VKind::object && constant(m)) {
@@ -235,7 +397,25 @@ struct Ops {
         if (!pl || !m.similar(pl->type, to)) return m.fail(Reason::void_cast_type);
         if (p.past || past) {
           QualType from = m.type_of(f, f.fn->operands_of(n)[0]);
-          if (ast::is_void(*m.in_, m.shape(from).inner)) return m.fail(Reason::void_cast_type);
+          const auto mode = m.config_.compatibility;
+          if (ast::is_void(*m.in_, m.shape(from).inner)) {
+            if (mode == ast::Compatibility::spec || (mode == ast::Compatibility::gcc && p.past))
+              return m.fail(Reason::void_cast_type);
+            // GCC treats an address inside a nested array as a position in its complete
+            // array, so the end of one row designates the start of the next row.
+            const auto& object = m.objects_[p.ref];
+            if (mode == ast::Compatibility::gcc && m.shape(object.type).kind == M::Kind::array) {
+              const i64 offset = m.offset_of(p);
+              if (offset >= 0 && u64(offset) < m.complete_size(object)) {
+                if (Flow fl = m.address(p.ref, to, offset, p); fl != Flow::next) return fl;
+              } else if (offset >= 0 && u64(offset) == m.complete_size(object) &&
+                         p.bits != 0 && m.paths_[u32(p.bits)].parent != 0) {
+                // The terminal position has no following row. Preserve the equal byte address
+                // and row distance, but reject going back into the preceding row.
+                p.gcc_nested_end = true;
+              }
+            }
+          }
         }
       }
     }
@@ -253,11 +433,26 @@ struct Ops {
     auto storage = ir::Storage(imms(f, n)[1]);
     auto init = ir::Init(imms(f, n)[2]);
     if (storage != ir::Storage::automatic && storage != ir::Storage::temporary) return m.unsupported(n);
-    const auto* record = constant(m) ? m.record_storage(t) : nullptr;
-    const u64 leaves = record ? record->ncells : m.shape(t).leaves;
-    if (!m.can_allocate(leaves) || (leaves == 0 && !record)) return m.unsupported(n);
-    u32 o = m.make_object(t, M::Origin::automatic, record);
-    const M::Object& ob = m.objects_[o];
+    // Lay out the record independently of cv. The object below retains it for access checks.
+    const bool scalar_array_record = has(f, n, ir::Flag::ordered_subobjects);
+    const QualType record_type = ast::without_cv(t);
+    const auto* record = constant(m) ? (scalar_array_record ? m.local_scalar_array_storage(record_type)
+                                                           : m.record_storage(record_type)) : nullptr;
+    if (scalar_array_record && (storage != ir::Storage::automatic || !record)) return m.unsupported(n);
+    const auto& shape = m.shape(t);
+    const M::RecordStorage* array_record = nullptr;
+    if (constant(m) && storage == ir::Storage::automatic && shape.kind == M::Kind::array &&
+        m.in_->types.is<ast::TClass>(shape.inner)) {
+      array_record = m.record_storage(ast::without_cv(shape.inner));
+      if (!array_record || !array_record->flat_array_element) return m.unsupported(n);
+    }
+    const auto extent = m.storage_extent(t, array_record);
+    const u64 leaves = record ? record->ncells : extent.cells;
+    if (!m.can_allocate(leaves) || (leaves == 0 && !record) || (array_record && extent.bytes == 0))
+      return m.unsupported(n);
+    u32 o = m.make_object(t, M::Origin::automatic, record, array_record);
+    M::Object& ob = m.objects_[o];
+    ob.local_scalar_array_record = scalar_array_record;
     if (init == ir::Init::zero) {
       m.fill_zero(ob);
     } else {
@@ -293,6 +488,29 @@ struct Ops {
     M::Place pl;
     if (Flow fl = m.locate(p, {}, imm_type(f, n), M::Use::lifetime, false, pl); fl != Flow::next) return fl;
     if (Flow fl = lifetime_change(m, p); fl != Flow::next) return fl;
+    auto& object = m.objects_[pl.obj];
+    const bool unknown = has(f, n, ir::Flag::outside_unknown);
+    if (object.orders_subobject_initialization()) {
+      if (unknown || has(f, n, ir::Flag::outside_lifetime)) return m.unsupported(n);
+      if (p.bits == 0) {
+        // The local's final marker completes either all direct initializers or a bulk
+        // zero/vacuous initialization with no element expressions.
+        if (object.record_life != M::Life::before ||
+            (object.initialized_subobjects != 0 && object.initialized_subobjects != object.ncells))
+          return m.unsupported(n);
+      } else {
+        if (!m.pending_subobject(pl)) return m.unsupported(n);
+        ++object.initialized_subobjects;
+      }
+    }
+    if (unknown || has(f, n, ir::Flag::outside_lifetime)) {
+      if (p.bits != 0 || object.origin != M::Origin::automatic || (unknown && !object.record))
+        return m.fail(Reason::ill_formed);
+      object.outside = true;
+      object.usable = !unknown;
+      object.unknown_reference = unknown && has(f, n, ir::Flag::unknown_reference);
+    }
+    if (has(f, n, ir::Flag::switch_bypassed_lifetime)) object.switch_bypassed = true;
     m.set_lifetime(pl, p.bits == 0, M::Life::alive);
     return Flow::next;
   }
@@ -305,6 +523,9 @@ struct Ops {
     auto pl = m.resolve(p, {}, past);
     if (!pl || past) return m.fail(Reason::past_end_access);
     if (Flow fl = lifetime_change(m, p); fl != Flow::next) return fl;
+    const auto& object = m.objects_[pl->obj];
+    if (object.orders_subobject_initialization() && (p.bits != 0 || object.record_life != M::Life::alive))
+      return m.unsupported(n);
     m.set_lifetime(*pl, p.bits == 0, M::Life::after);
     return Flow::next;
   }
@@ -312,20 +533,29 @@ struct Ops {
   static Flow obj__reuse(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow union__activate(M& m, Frame&, N n) { return m.unsupported(n); }
 
-  static Flow obj__check_receiver(M& m, Frame& f, N n) {
-    if (!constant(m)) return Flow::next;
+  static Flow check_member_receiver(M& m, Frame& f, N n, M::Place& place) {
     const auto& pointer = m.shape(m.type_of(f, f.fn->operands_of(n)[1]));
     if (pointer.kind != M::Kind::pointer || pointer.is_nullptr ||
         !m.in_->types.is<ast::TClass>(m.in_->canonical(pointer.inner)))
       return m.fail(Reason::ill_formed);
     const Value receiver = m.operand(f, n, 1);
-    M::Place place;
-    if (Flow fl = m.locate(receiver, {}, pointer.inner, M::Use::lifetime, false, place); fl != Flow::next) return fl;
+    const bool gcc = m.config_.compatibility == ast::Compatibility::gcc;
+    const auto use = gcc ? M::Use::gcc_member_receiver : M::Use::lifetime;
+    if (Flow fl = m.locate(receiver, {}, pointer.inner, use, false, place); fl != Flow::next) return fl;
     // [class.cdtor] permits calls during construction and destruction. Check a completed
     // lifetime independently of the fields, which the call need not read.
     const auto& object = m.objects_[place.obj];
-    if (receiver.bits == 0 && object.record_life == M::Life::after) return m.fail(Reason::outside_lifetime);
+    if (object.local_record_array()) return m.unsupported(n);
+    if (!gcc && (object.record_life == M::Life::after ||
+                 (place.primary_base && object.primary_base_life == M::Life::after)))
+      return m.fail(Reason::outside_lifetime);
     return Flow::next;
+  }
+
+  static Flow obj__check_receiver(M& m, Frame& f, N n) {
+    if (!constant(m)) return Flow::next;
+    M::Place place;
+    return check_member_receiver(m, f, n, place);
   }
 
   static Flow nullptr_value(M& m, Frame& f, N n) {
@@ -347,22 +577,43 @@ struct Ops {
       return fl;
     const auto kind = m.shape(t).kind;
     if (pl.ncells != 1 || kind == M::Kind::array || kind == M::Kind::other) return m.unsupported(n);
+    // [bit.cast]/2: a source bit that only the result's padding receives need not have a value.
+    // GCC reads every byte of the source.
+    if (has(f, n, ir::Flag::bit_cast_padding) && padding_rule(m) && m.cells_[pl.cell0].fill != M::Fill::value &&
+        m.cells_[pl.cell0].fill != M::Fill::constant)
+      return m.set(f, n, Value::integer(0));
     Value value;
     if (Flow fl = m.read_cell(t, pl.cell0, value); fl != Flow::next) return fl;
     return m.set(f, n, value);
   }
+
+  // Whether constant evaluation applies [bit.cast]/2 to the padding of an x87 representation. GCC
+  // treats those 6 bytes as zeros (docs/compatibility.toml, `bit-cast-x87-padding`).
+  static bool padding_rule(M& m) { return constant(m) && m.config_.compatibility != ast::Compatibility::gcc; }
 
   static Flow store(M& m, Frame& f, N n) {
     QualType t = imm_type(f, n);
     Value v = m.operand(f, n, 2);
     if (v.kind == VKind::none) return m.fail(Reason::ill_formed);
     M::Place pl;
-    if (Flow fl = m.locate(m.operand(f, n, 1), imm_path(f, n, 1), t, M::Use::write, has(f, n, ir::Flag::volatile_), pl);
+    const M::Use use = has(f, n, ir::Flag::call_body) ? M::Use::callee_write :
+                       has(f, n, ir::Flag::ordered_subobjects) ? M::Use::initialize : M::Use::write;
+    if (Flow fl = m.locate(m.operand(f, n, 1), imm_path(f, n, 1), t, use, has(f, n, ir::Flag::volatile_), pl);
         fl != Flow::next)
       return fl;
     const auto kind = m.shape(t).kind;
     if (pl.ncells != 1 || kind == M::Kind::array || kind == M::Kind::other) return m.unsupported(n);
+    if (use == M::Use::initialize &&
+        (!m.objects_[pl.obj].orders_subobject_initialization() || !m.pending_subobject(pl)))
+      return m.unsupported(n);
     M::Cell& c = m.cells_[pl.cell0];
+    // [bit.cast]/2: a result bit from the source's padding is indeterminate. That leaves an
+    // `unsigned char` indeterminate and any other object undefined.
+    if (has(f, n, ir::Flag::bit_cast_padding) && padding_rule(m)) {
+      if (m.shape(t).integer_type != ast::Builtin::unsigned_char) return m.fail(Reason::bit_cast_indeterminate);
+      c.fill = M::Fill::indeterminate;
+      return Flow::next;
+    }
     c.fill = M::Fill::value;
     c.v = v;
     return Flow::next;
@@ -377,8 +628,10 @@ struct Ops {
     M::Place from, to;
     if (Flow fl = m.locate(src, {}, t, M::Use::read, false, from); fl != Flow::next) return fl;
     if (Flow fl = m.locate(dst, {}, t, M::Use::write, false, to); fl != Flow::next) return fl;
-    if (src.bits != 0 || dst.bits != 0 || !m.objects_[from.obj].record || !m.objects_[to.obj].record ||
-        from.ncells != to.ncells)
+    const auto* src_record = m.objects_[from.obj].record;
+    const auto* dst_record = m.objects_[to.obj].record;
+    if (src.bits != 0 || dst.bits != 0 || !src_record || !dst_record ||
+        src_record->dynamic || dst_record->dynamic || from.ncells != to.ncells)
       return m.unsupported(n);
     return m.copy_record(to, from);
   }
@@ -398,7 +651,8 @@ struct Ops {
 
   // A call to `e`: its body is fetched once per evaluation; in constant mode it must be a defined
   // constexpr function ([expr.const]).
-  static Flow call_entity(M& m, Frame& f, N n, EntityId e, u32 first_arg) {
+  static Flow call_entity(M& m, Frame& f, N n, EntityId e, u32 first_arg,
+                          std::optional<Value> adjusted_receiver = {}) {
     if (constant(m) && has(f, n, ir::Flag::not_constexpr)) return m.fail(Reason::not_constexpr);
     auto it = m.bodies_.find(std::to_underlying(e));
     if (it == m.bodies_.end()) {
@@ -408,21 +662,111 @@ struct Ops {
     }
     if (!it->second.body) return m.fail(it->second.unsupported ? Reason::callee_unsupported : Reason::undefined_function);
     if (constant(m) && !it->second.is_constexpr) return m.fail(Reason::not_constexpr);
-    return m.enter(f, n, it->second.body, e, f.fn->operands_of(n).subspan(first_arg));
+    const auto args = f.fn->operands_of(n).subspan(first_arg);
+    std::optional<Value> initializing;
+    if (it->second.default_constructs != EntityId::none) {
+      if (args.empty()) return m.fail(Reason::ill_formed);
+      const auto& pointer = m.shape(m.type_of(f, args.front()));
+      if (pointer.kind != M::Kind::pointer || pointer.is_nullptr) return m.fail(Reason::ill_formed);
+      const auto type = m.in_->canonical(pointer.inner);
+      if (!m.in_->types.is<ast::TClass>(type) || m.in_->types.get<ast::TClass>(type).entity != it->second.default_constructs)
+        return m.fail(Reason::ill_formed);
+      const Value receiver = m.reg(f, args.front());
+      M::Place place;
+      if (Flow fl = m.locate(receiver, {}, type, M::Use::lifetime, false, place); fl != Flow::next) return fl;
+      const auto& object = m.objects_[place.obj];
+      if (object.outside || !object.record || !object.record->dynamic || object.record_life != M::Life::before)
+        return m.unsupported(n);
+      initializing = receiver;
+    }
+    const Flow flow = m.enter(f, n, it->second.body, e, args, adjusted_receiver, it->second.lifetime_class);
+    if (flow == Flow::called) m.frames_.back().initializing_dynamic_subobject = initializing;
+    return flow;
   }
-  static Flow call(M& m, Frame& f, N n) { return call_entity(m, f, n, EntityId(u32(imms(f, n)[0])), 1); }
+  static Flow call(M& m, Frame& f, N n) {
+    const EntityId callee{u32(imms(f, n)[0])};
+    if (m.byte_capture_ && n == m.byte_capture_->site && m.frames_.size() == 1 &&
+        callee == EntityId::none && constant(m)) {
+      const auto data_type = m.type_of(f, f.fn->operands_of(n)[2]);
+      return m.capture_bytes(m.operand(f, n, 1), m.operand(f, n, 2), data_type);
+    }
+    return call_entity(m, f, n, callee, 1);
+  }
   static Flow call_ind(M& m, Frame& f, N n) {
     Value c = m.operand(f, n, 1);
     if (c.kind == VKind::null) return m.fail(Reason::null_call);
     if (c.kind != VKind::function) return m.fail(Reason::ill_formed);
     return call_entity(m, f, n, EntityId(c.ref), 2);
   }
-  static Flow builtin(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow call_virtual(M& m, Frame& f, N n) {
+    if (!constant(m)) return m.unsupported(n);
+    const auto kind = ir::VirtualCallKind(imms(f, n)[1]);
+    M::Place place;
+    if (Flow fl = check_member_receiver(m, f, n, place); fl != Flow::next) return fl;
+    const EntityId selected{u32(imms(f, n)[0])};
+    const auto& object = m.objects_[place.obj];
+    if (kind == ir::VirtualCallKind::qualified_immediate) {
+      // [class.cdtor]/1: using a non-static member before construction starts is undefined.
+      // The completed-object profile and opaque reference imports both have a live receiver.
+      if (object.record_life != M::Life::alive || (place.primary_base && object.primary_base_life != M::Life::alive))
+        return m.fail(Reason::outside_lifetime);
+      return call_entity(m, f, n, selected, 1);
+    }
+
+    if (object.outside) return m.fail(Reason::unknown_dynamic_type);
+    if (!object.record || !object.record->dynamic || !m.config_.virtual_target) return m.unsupported(n);
+    const bool immediate = kind == ir::VirtualCallKind::immediate;
+    if (!object.dynamic_initialized || object.record_life != M::Life::alive ||
+        (place.primary_base && object.primary_base_life != M::Life::alive))
+      return m.fail(immediate ? Reason::immediate_dispatch_phase : Reason::virtual_dispatch_phase);
+    const auto cls = [&](QualType t) { return m.in_->types.get<ast::TClass>(m.in_->canonical(t)).entity; };
+    const EntityId receiver_class = cls(place.type);
+    const EntityId dynamic_class = cls(object.type);
+    const auto target = m.config_.virtual_target(selected, receiver_class, dynamic_class, immediate);
+    if (!target) return m.unsupported(n);
+    if (!target->is_constexpr) return m.fail(Reason::not_constexpr);
+    if (target->owner == receiver_class) return call_entity(m, f, n, target->function, 1);
+    if (target->owner != dynamic_class) return m.fail(Reason::ill_formed);
+    // The supported override is declared in the complete class. Discard the verified
+    // direct-base path and pass the address of that same complete object.
+    const Value self{VKind::object, false, place.obj, 0};
+    return call_entity(m, f, n, target->function, 1, self);
+  }
+
+  // `ir::BuiltinFn`; supported builtin evaluations run only in constant mode (`consteval_br`).
+  static Flow builtin(M& m, Frame& f, N n) {
+    const auto fn = ir::BuiltinFn(imms(f, n)[0]);
+    if (fn == ir::BuiltinFn::nansl) {
+      // GCC's `__builtin_nansl("")`: the positive signaling NaN with only the bit below the quiet
+      // bit set.
+      const auto format = (*m.target_)[ast::Builtin::long_double].format;
+      if (!ast::native_values(format)) return m.fail(Reason::nansl_unsupported);
+      const fp::Bits nan = fp::signaling_nan(ast::fp_format(format), {});
+      return m.set(f, n, Value::floating(nan.lo, nan.hi), 1);
+    }
+    if (!constant(m) || f.fn->operands_of(n).size() != 4) return m.unsupported(n);
+    const Value count = m.operand(f, n, 3);
+    if (count.kind != VKind::integer) return m.fail(Reason::ill_formed);
+    Value result;
+    Flow fl = Flow::next;
+    switch (fn) {
+    case ir::BuiltinFn::memchr: fl = m.find_byte(m.operand(f, n, 1), m.operand(f, n, 2), count.bits, result); break;
+    case ir::BuiltinFn::memcmp:
+    case ir::BuiltinFn::memcmp_distinct_row_operands:
+      fl = m.compare_bytes(m.operand(f, n, 1), m.operand(f, n, 2), count.bits,
+                           fn == ir::BuiltinFn::memcmp_distinct_row_operands, result);
+      break;
+    default: return m.unsupported(n);
+    }
+    if (fl != Flow::next) return fl;
+    return m.set(f, n, result, 1);
+  }
   static Flow va_start(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow va_arg(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow va_copy(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow va_end(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow asm_(M& m, Frame&, N n) { return constant(m) ? m.fail(Reason::asm_) : m.unsupported(n); }
+  static Flow compiler_memory_barrier(M& m, Frame& f, N n) { return asm_(m, f, n); }
 
   // ---------------------------------------------------------------- constant evaluation
 
@@ -481,11 +825,15 @@ struct Ops {
     for (u32 i = 0; i < cases.size(); ++i) {
       Value c;
       if (Flow fl = m.constant(ConstId(u32(cases[i])), t, c); fl != Flow::next) return fl;
-      if (c.bits == v.bits) return m.jump(f, n, i + 1);
+      if (c.bits == v.bits && c.hi == v.hi) return m.jump(f, n, i + 1);
     }
     return m.jump(f, n, 0);
   }
-  static Flow consteval_br(M& m, Frame& f, N n) { return m.jump(f, n, constant(m) ? 0 : 1); }
+  static Flow consteval_br(M& m, Frame& f, N n) {
+    // `if consteval` lets the program see that it is constant-evaluated ([stmt.if]/5).
+    if (constant(m) && has(f, n, ir::Flag::observes_context)) m.observed_constant_context_ = true;
+    return m.jump(f, n, constant(m) ? 0 : 1);
+  }
 
   // Returns to the caller, whose call node receives the state, then the values.
   static Flow ret(M& m, Frame& f, N n) {
@@ -499,6 +847,16 @@ struct Ops {
     for (ir::ValueId v : ops.subspan(1)) {
       vals.push_back(m.reg(f, v));
       types.push_back(m.type_of(f, v));
+    }
+    if (const auto init = f.initializing_dynamic_subobject) {
+      auto& object = m.objects_[init->ref];
+      if (init->bits != 0) {
+        // Initializing a base does not finish the enclosing object.
+        object.primary_base_life = M::Life::alive;
+      } else {
+        if (object.record->primary_base && object.primary_base_life != M::Life::alive) return m.fail(Reason::outside_lifetime);
+        object.dynamic_initialized = true;
+      }
     }
     std::size_t depth = m.frames_.size() - 1;
     std::erase_if(m.groups_, [&](const M::Group& g) { return g.frame >= depth; });
@@ -520,6 +878,7 @@ struct Ops {
 
   static Flow unreachable(M& m, Frame& f, N n) {
     if (has(f, n, ir::Flag::explicit_trap)) return m.fail(Reason::explicit_trap);
+    if (has(f, n, ir::Flag::assumed_unreachable)) return m.fail(Reason::assumed_unreachable);
     return m.fail(has(f, n, ir::Flag::not_constexpr) ? Reason::static_definition : Reason::unreachable);
   }
   static Flow invoke(M& m, Frame&, N n) { return m.unsupported(n); }

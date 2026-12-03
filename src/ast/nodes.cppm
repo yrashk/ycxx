@@ -51,13 +51,25 @@ struct Unary {
 };
 
 // The binary operators whose operands are unsequenced ([intro.execution]).
-enum class BinaryOp : u8 { mul, div, rem, add, sub, lt, gt, le, ge, spaceship, eq, ne, bit_and, bit_xor, bit_or };
+enum class BinaryOp : u8 { mul, div, rem, add, sub, lt, gt, le, ge, eq, ne, bit_and, bit_xor, bit_or };
 
 struct Binary {
   ExprInfo info;
   BinaryOp op;
   [[=unsequenced]] Child lhs;
   [[=unsequenced]] Child rhs;
+};
+
+// The built-in three-way comparison `a <=> b` ([expr.spaceship]): `lhs` and `rhs` are prvalues of
+// their common arithmetic or object pointer type. The result, a prvalue of a comparison category
+// type ([cmp.categories]), is a copy of one of `results`: the static data members of that type
+// that name its values, `less`, `equal` (`equivalent`), `greater` and, for
+// `std::partial_ordering`, `unordered`.
+struct ThreeWay {
+  ExprInfo info;
+  [[=unsequenced]] Child lhs;
+  [[=unsequenced]] Child rhs;
+  SeqId<EntityId> results;
 };
 
 // The binary operators whose left operand is sequenced before the right: shifts ([expr.shift]),
@@ -96,6 +108,8 @@ struct Assign {
 // and only one of `then_` and `else_` is evaluated. The condition is converted to bool; the two
 // operands are converted to the result type.
 struct Conditional {
+  // In ExprInfo::flags when a class glvalue used the legacy value conversion.
+  static constexpr u8 unchecked_class_copy = 0x80;
   ExprInfo info;
   [[=sequenced(0)]] Child condition;
   [[=sequenced(1)]] Child then_;
@@ -109,6 +123,10 @@ struct Subscript {
   [[=sequenced(1)]] Child index;
 };
 
+// A builtin that is a call of a C library function (docs/EXTENSIONS.md). Constant evaluation
+// reads the bytes itself; at run time it stays the library call.
+enum class LibraryBuiltin : u8 { none, memchr, memcmp };
+
 // A call: the callee is sequenced before the arguments, which are indeterminately sequenced
 // with each other ([expr.call]).
 struct Call {
@@ -116,9 +134,10 @@ struct Call {
   EntityId function;  // none for a call through a pointer or object
   [[=sequenced(0)]] Child callee;
   [[=indeterminately_sequenced(1)]] ChildList args;
+  LibraryBuiltin builtin = LibraryBuiltin::none;
 };
 
-// A scalar new-expression ([expr.new]): allocation is sequenced before initialization.
+// A single-object new-expression ([expr.new]): allocation is sequenced before initialization.
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
@@ -126,22 +145,28 @@ struct NewObject {
   bool placement = false;
 };
 
-// Single-object delete of a complete scalar ([expr.delete]): the operand has been converted
-// to void*. The deallocation function is called only when the address is non-null.
+// Single-object delete of a complete scalar or class object ([expr.delete]): the operand is
+// the typed pointer prvalue. When it is non-null, the destructor (none when trivial) ends the
+// object, and the usual sized deallocation function releases its storage.
 struct DeleteObject {
   ExprInfo info;
   EntityId function;
   [[=sequenced(0)]] Child address;
   [[=sequenced(1)]] Child size;
+  EntityId destructor = EntityId::none;
 };
 
-// One-dimensional array new ([expr.new]). The bound is converted to size_t, and the
-// initializer describes each element. A validated cookie-free allocation has a call.
+// One-dimensional array new ([expr.new]). The bound is converted to size_t, a literal when sema
+// folded written literal arithmetic, and the initializer describes each element. A cookie-free
+// allocation calls the usual operator new[] `allocation` (none: not supported yet) for bound ×
+// `element_size` bytes, or for SIZE_MAX bytes past that product's range, which no allocation
+// can satisfy ([expr.new]/9).
 struct NewArray {
   ExprInfo info;
   [[=sequenced(0)]] Child bound;
-  [[=sequenced(1)]] Child allocation;
-  [[=sequenced(2)]] Child element_init;
+  [[=sequenced(1)]] Child element_init;
+  EntityId allocation = EntityId::none;
+  u32 element_size = 0;
 };
 
 // Array delete ([expr.delete]) preserves the typed pointer operand and the usual unsized deallocator.
@@ -152,11 +177,43 @@ struct DeleteArray {
 };
 
 // Built-in functions handled during evaluation (docs/EXTENSIONS.md).
-enum class BuiltinOp : u8 { fabs, strlen, trap };
+enum class BuiltinOp : u8 {
+  fabs, strlen, trap, unreachable, add_overflow, mul_overflow, ctz, nansl, ctz_gcc_zero, clzll,
+  fp_isnan, fp_issignaling, fp_signbit,  // GNU classification of a binary32, binary64 or x87 operand, as int
+};
 struct BuiltinCall {
   ExprInfo info;
   BuiltinOp op;
   [[=indeterminately_sequenced]] ChildList args;
+};
+
+// GNU atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
+enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence };
+struct AtomicCall {
+  ExprInfo info;
+  AtomicOp op;
+  u8 order;
+  u8 failure_order;
+  u8 update;
+  bool returns_new;
+  [[=indeterminately_sequenced]] ChildList args;
+};
+
+// The written destination type and source expression of __builtin_bit_cast.
+struct BitCast {
+  ExprInfo info;
+  QualType destination;
+  [[=sequenced]] Child source;
+  u32 type_at;
+  bool supported;
+};
+
+// A folded __builtin_constant_p result. The operand is retained for expression analysis,
+// including noexcept, but is never executed.
+struct ConstantProbe {
+  ExprInfo info;
+  [[=sequenced]] Child operand;
+  bool proved;
 };
 
 // Variadic operations ([cstdarg.syn]). Operands are the normalized cursor addresses.
@@ -180,6 +237,7 @@ enum class ConversionKind : u8 {
   array_copy,  // [dcl.struct.bind]: initialize the hidden array, element by element
   base_to_derived,  // [expr.static.cast]: undo a direct base adjustment
   pointer_to_integral, integral_to_pointer,  // [expr.reinterpret.cast]
+  reinterpret,  // [expr.reinterpret.cast]: the value or glvalue as another type, never constant
 };
 
 // A conversion node of width zero beyond its operand (§3.3). `function` names a user-defined
@@ -250,13 +308,32 @@ struct ExplicitDestroy {
   [[=sequenced]] Child object;  // the object's address
 };
 
-// A virtual call on an opaque root. The slot is relative to the table's address point.
+// The ABI slot relative to the table's address point, and the statically selected member
+// that supplies the default arguments.
+struct VirtualMemberSelection {
+  u32 slot;
+  EntityId function = EntityId::none;  // none for peer-only virtual call profiles
+  constexpr bool operator==(const VirtualMemberSelection&) const = default;
+};
+
+// An unqualified ordinary virtual call ([class.virtual]).
 struct VirtualMemberCall {
   ExprInfo info;
   QualType callee;  // pointer to the ABI function type, which includes the receiver parameter
-  u32 slot;
+  SeqId<VirtualMemberSelection> selection;  // one record keeps the payload within the inline budget
   [[=sequenced(0)]] Child object;
   [[=indeterminately_sequenced(1)]] ChildList args;
+};
+
+// An immediate virtual member call ([expr.const.core], [class.virtual]). `function` is the
+// statically selected member, which also supplies any default arguments. Only an unqualified
+// call needs the receiver's dynamic type.
+struct ImmediateVirtualCall {
+  ExprInfo info;
+  EntityId function;
+  [[=sequenced(0)]] Child object;
+  [[=indeterminately_sequenced(1)]] ChildList args;
+  u8 qualified;
 };
 
 // `dynamic_cast<cv void*>(p)` ([expr.dynamic.cast]): the address of the most derived object.
@@ -374,6 +451,14 @@ struct IfConsteval {
   Child else_;
 };
 
+// A statement-position asm-declaration ([dcl.asm]) with an ordinary string.
+struct Asm {
+  ConstId text;
+};
+
+// GNU extended asm with an empty template, no operands and a single memory clobber.
+struct AsmMemoryBarrier {};
+
 // [dcl.pre]: `static_assert(condition, message)`, checked when it was analysed. The condition is
 // converted to bool; the message is a string literal's `VString`, or none.
 struct StaticAssert {
@@ -460,6 +545,29 @@ struct DefaultArg {
   SeqId<u32> dependent_calls{};
 };
 
+// A source-line expression in a default argument. An early constant evaluation uses its
+// lexical line. Evaluation at an actual call uses the enclosing source-line context.
+struct SourceLine {
+  ExprInfo info;
+  u32 lexical_line;
+};
+
+// A source-location descriptor pointer in a default argument. Its value is bound at the call.
+struct SourceLocation {
+  ExprInfo info;
+};
+
+// A default expression that observes the invocation site, including through nested defaults.
+// The declaration records the observations; use of the argument supplies the values.
+struct DefaultSourceContext {
+  ExprInfo info;
+  [[=sequenced]] Child arg;
+  bool observes_line = false;
+  u32 line = 0;
+  EntityId descriptor_type = EntityId::none;
+  ConstId descriptor_address = ConstId::none;
+};
+
 // ---------------------------------------------------------------- declarations (item trees)
 
 // One declarator of an item ([dcl.decl]): the ordinal of its record in `ItemSema::decls`, its
@@ -493,6 +601,9 @@ struct MemberInit {
   u32 field;
   QualType type;  // the member's declared type
   Child init;
+  // A variant member of the anonymous union `field` holds ([class.union.anon]): its index in
+  // that union, which this initializes, with `type` its type; ~0u for `field` itself.
+  u32 variant = ~0u;
 };
 
 // A delegating constructor initializes the same complete object before its body ([class.base.init]).
@@ -549,6 +660,7 @@ struct Attribute {
 struct Throw {
   ExprInfo info;
   [[=sequenced]] Child operand;
+  EntityId exception_class = EntityId::none;  // a certified class exception object
 };
 
 // [except.pre], [except.handle]: the protected block and its ordered handlers.
@@ -574,7 +686,9 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           DepName, CondDecl, Switch, Case, Default, Label, Goto, BuiltinCall, Lambda, DefaultArg,
                           StaticInit, StaticVar, NewObject, DeleteObject, VariadicBuiltin, AssignmentCall,
                           NewArray, DeleteArray, DelegatingInit, VirtualMemberCall, Throw, TryBlock, Handler,
-                          DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer>;
+                          DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer, Asm,
+                          ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
+                          ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier>;
 
 static_assert(Nodes::size < max_node_kinds);
 

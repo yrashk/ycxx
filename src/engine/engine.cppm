@@ -15,8 +15,10 @@ export import ycxx.hash;
 export import :serial;
 export import :pool;
 export import :arena;
+export import :storage;
 import ycxx.memory;
 import std;
+import ycxx.execution;
 
 export namespace ycxx::engine {
 
@@ -339,8 +341,9 @@ std::uint64_t heap_footprint(const T& v) {
 // `Db::note`. `cutoff` is an execution whose value did not change; `input` an input read for the
 // first time (counted nowhere; later reads are `reused`); `recomputed` a cheap cell computed
 // privately while another frame owned it; `waited` a fetch that found it owned and waited;
-// `failed` a frame that left without publishing (an internal error, or a stop; counted nowhere).
-enum class Outcome : std::uint8_t { executed, cutoff, verified, reused, durable, input, recomputed, waited, failed };
+// `failed` and `stopped` leave without publishing because of an error or cancellation (counted
+// nowhere).
+enum class Outcome : std::uint8_t { executed, cutoff, verified, reused, durable, input, recomputed, waited, failed, stopped };
 
 // Where in the source a cell is (#638): a file, and the part of it from `line`:`column` to
 // `end_line`:`end_column`, where its last token starts (1-based; columns in bytes). `line` 0: the
@@ -534,6 +537,7 @@ struct Cell {
   Fp128 key_fp;             // kind seed and key
   Fp128 fp;                 // value, diagnostics, demand list and has_diags (§A1.5)
   std::vector<std::uint32_t> deps;
+  std::unique_ptr<std::vector<Fp128>> imported_inputs;  // only until an imported cell verifies
   std::vector<Diagnostic> diags;
   std::vector<Demand> demands;
 
@@ -676,7 +680,7 @@ struct Root {
   Db* db;
   CellId cell;
   Priority priority;
-  std::inplace_stop_source stop;
+  ycxx::exec::inplace_stop_source stop;
   std::atomic<std::uint32_t> holds{1};
   Counters* counters = nullptr;  // what its frames do (daemon design §8.1)
   Tracer* tracer = nullptr;      // what its frames do, one cell at a time (#245)
@@ -740,7 +744,7 @@ struct Wait final : Task {
   std::atomic<bool> stopped{false};
   std::vector<Waiter> links;
   std::vector<std::exception_ptr> errors;
-  std::optional<std::inplace_stop_callback<OnStop>> on_stop;
+  std::optional<ycxx::exec::inplace_stop_callback<OnStop>> on_stop;
 };
 
 // `ensure_green` over a group of cells for a frame (§A1.5, §A3.1): cells verified at this
@@ -859,6 +863,8 @@ struct KindTable final : KindTableBase {
   };
   std::array<Shard, shard_count> shards;
   Arena<Slot> slots;
+
+  explicit KindTable(const ArenaBacking* backing) : slots(backing) {}
 
   Shard& shard_of(const Key& k) noexcept { return shards[local_hash(k).hi % shard_count]; }
   std::coroutine_handle<> make_frame(Db& db, CellId c, std::uint32_t id, Root& root, bool validate, std::uint64_t old,
@@ -1019,6 +1025,8 @@ public:
   const std::vector<Diagnostic>& diags_of(const typename Q::Key& k);
 
   Revision revision() const noexcept { return revision_.load(std::memory_order_relaxed); }
+  // Reserve an event ID for coordinator work observed alongside queries in this database.
+  std::uint64_t reserve_trace_id() noexcept { return trace_ids_.fetch_add(1, std::memory_order_relaxed); }
   // Frames started and not yet finished.
   std::size_t live_frames() const noexcept { return live_.load(std::memory_order_acquire); }
   Stats stats() const noexcept;
@@ -1046,6 +1054,17 @@ public:
   // A cell's demand list (§A1.7).
   template <MemoQuery Q>
   std::vector<Demand> demands(const typename Q::Key& k) const;
+
+  // Save/load an explicitly selected, portable query record at quiescence. The caller supplies
+  // the query's complete list of input keys in first-fetch order. Inputs must already have been
+  // set by the consumer; the first request validates the recorded fingerprints.
+  // Keys and values must serialize without referring to this process's interners or registries.
+  template <MemoQuery Q, InputKind... Inputs>
+    requires (!InputKind<Q> && !DemandedQuery<Q>)
+  bool export_cell(const std::string& path, Fp128 build, const typename Q::Key& key, q<Inputs>... inputs);
+  template <MemoQuery Q, InputKind... Inputs>
+    requires (!InputKind<Q> && !DemandedQuery<Q>)
+  bool import_cell(const std::string& path, Fp128 build, const typename Q::Key& key, q<Inputs>... inputs);
 
   // The memo-table comparison of incremental == cold (§A9): every cell `cold` executed and still
   // holds valid at its last revision, found here by its key's fingerprint and brought up to date,
@@ -1106,7 +1125,9 @@ private:
   }
   Durability durability_now(const Cell& e) const noexcept { return e.durability.load(std::memory_order_relaxed); }
   bool durable(const Cell& e, std::uint64_t w) const noexcept {
-    return verified_of(w) >= last_changed_[std::to_underlying(durability_now(e))].load(std::memory_order_relaxed);
+    const auto verified = verified_of(w);
+    return verified != 0 &&
+           verified >= last_changed_[std::to_underlying(durability_now(e))].load(std::memory_order_relaxed);
   }
 
   // One step of `ensure_green` for a frame (§A1.5): ready, or busy because it is now claimed for a
@@ -1181,6 +1202,8 @@ private:
   // `first`: its first value.
   void retain(Cell& e, std::int64_t bytes, bool first) noexcept;
 
+  // Configured through YCXX_ENGINE_PAGING_DIR; frames and their registry remain on the heap.
+  const std::optional<ArenaBacking> arena_backing_;
   Arena<Cell> cells_;
   mutable std::array<std::atomic<KindTableBase*>, max_kinds> tables_{};
   std::array<std::atomic<Revision>, durability_levels> last_changed_{};
@@ -1460,6 +1483,97 @@ private:
   Frame* frame_;
 };
 
+// Runs synchronous work on the request's pool without blocking its workers.
+template <class F>
+class parallel_for_awaitable {
+public:
+  parallel_for_awaitable(Frame& frame, std::size_t count, F work)
+      : frame_(&frame), count_(count), work_(std::move(work)) {}
+
+  bool await_ready() const noexcept {
+    const Pool* pool = frame_->db->pool();
+    return count_ < 2 || !pool || pool->size() < 2;
+  }
+
+  bool await_suspend(std::coroutine_handle<> continuation) {
+    Pool& pool = *frame_->db->pool();
+    const Priority priority = frame_->root->priority;
+    lanes_ = std::min<std::size_t>(count_, pool.size());
+    tasks_ = std::make_unique<Lane[]>(lanes_);
+    continuation_ = continuation;
+    // The submitting thread holds one count until the last task has been queued.
+    pending_.store(lanes_ + 1, std::memory_order_relaxed);
+    for (std::size_t i = 0; i < lanes_; ++i) {
+      Lane& lane = tasks_[i];
+      lane.owner = this;
+      lane.run = [](Task* task) noexcept {
+        auto& lane = *static_cast<Lane*>(task);
+        auto& batch = *lane.owner;
+        {
+          memory::Target target(&lane.usage);
+          try {
+            batch.run();
+          } catch (...) {
+            lane.error = std::current_exception();
+          }
+        }
+        if (batch.pending_.fetch_sub(1, std::memory_order_acq_rel) == 1)
+          batch.continuation_.resume();
+      };
+      pool.push(&lane, priority);
+    }
+    memory::exchange_target(nullptr);
+    return pending_.fetch_sub(1, std::memory_order_acq_rel) != 1;
+  }
+
+  void await_resume() {
+    if (!tasks_) {
+      run();
+      return;
+    }
+    memory::exchange_target(&frame_->mem);
+    auto& mem = frame_->mem;
+    const auto before = memory::snapshot(mem);
+    std::int64_t peak_bound = before.net;
+    std::exception_ptr error;
+    for (std::size_t i = 0; i < lanes_; ++i) {
+      const auto usage = memory::snapshot(tasks_[i].usage);
+      mem.allocated.fetch_add(usage.allocated, std::memory_order_relaxed);
+      mem.count.fetch_add(usage.count, std::memory_order_relaxed);
+      mem.net.fetch_add(usage.net, std::memory_order_relaxed);
+      peak_bound += usage.peak;
+      if (!error) error = tasks_[i].error;
+    }
+    // Individual peaks may occur at different times.
+    mem.peak.store(std::max(before.peak, peak_bound), std::memory_order_relaxed);
+    if (error) std::rethrow_exception(error);
+  }
+
+private:
+  struct Lane : Task {
+    parallel_for_awaitable* owner = nullptr;
+    memory::Usage usage;
+    std::exception_ptr error;
+  };
+
+  void run() {
+    const auto stop = frame_->root->stop.get_token();
+    while (!stop.stop_requested()) {
+      const std::size_t i = next_.fetch_add(1, std::memory_order_relaxed);
+      if (i >= count_) break;
+      std::as_const(work_)(i);
+    }
+  }
+
+  Frame* frame_;
+  std::size_t count_;
+  F work_;
+  std::size_t lanes_ = 0;
+  std::unique_ptr<Lane[]> tasks_;
+  std::atomic<std::size_t> next_{0}, pending_{0};
+  std::coroutine_handle<> continuation_;
+};
+
 }  // namespace ycxx::engine
 
 export namespace ycxx::engine {
@@ -1496,13 +1610,36 @@ public:
     for (auto&& k : keys) cells.push_back(db_->cell_for<Q>(k));
     return {*db_, *frame_, std::move(cells)};
   }
+  // Runs indexed, synchronous work with up to one lane per pool worker. The callback
+  // must not use this context. Follow with a stop point before consuming the results.
+  template <class F>
+  auto parallel_for(std::size_t count, F work) {
+    return parallel_for_awaitable<F>(*frame_, count, std::move(work));
+  }
+  // Direct input keys in the fetched parent's dependency order. Inspection records no reads.
+  // Fetch the returned inputs to track their changes when the parent's value stays equal.
+  template <InputKind Input, MemoQuery Parent>
+    requires (!InputKind<Parent>)
+  std::vector<typename Input::Key> observed_input_keys(const typename Parent::Key& k) const {
+    const auto parent = db_->find_cell<Parent>(k);
+    if (!parent || frame_->position_of(*parent) == ~0u || !db_->is_current(*parent))
+      throw std::logic_error("observed_input_keys requires a fetched current parent");
+
+    std::vector<typename Input::Key> keys;
+    const auto kind = kind_slot<Input>();
+    for (const std::uint32_t marked : db_->cells_[*parent].deps) {
+      const CellId dependency = marked & ~group_start;
+      if (db_->cells_[dependency].kind == kind) keys.push_back(db_->key_of<Input>(dependency));
+    }
+    return keys;
+  }
   // A key for `DiagsOf`; records nothing.
   template <MemoQuery Q>
   CellRef cell_of(const typename Q::Key& k) {
     return db_->ref(db_->cell_for<Q>(k));
   }
   // The request's stop token (§A4.1), for leaves that poll.
-  std::inplace_stop_token stop_token() const noexcept { return frame_->root->stop.get_token(); }
+  ycxx::exec::inplace_stop_token stop_token() const noexcept { return frame_->root->stop.get_token(); }
   // A budget checkpoint of a long-running leaf (§A3.5): completes stopped if the request was
   // cancelled, so the query never resumes and stores nothing.
   stop_awaitable stop_point() noexcept { return stop_awaitable(*frame_); }
@@ -1589,34 +1726,34 @@ export namespace ycxx::engine {
 template <MemoQuery Q>
 class cell_sender {
 public:
-  using sender_concept = std::execution::sender_tag;
+  using sender_concept = ycxx::exec::sender_tag;
   template <class Self, class... Env>
   static consteval auto get_completion_signatures() {
-    return std::execution::completion_signatures<std::execution::set_value_t(const typename Q::Value&),
-                                                 std::execution::set_error_t(std::exception_ptr), std::execution::set_stopped_t()>();
+    return ycxx::exec::completion_signatures<ycxx::exec::set_value_t(const typename Q::Value&),
+                                                 ycxx::exec::set_error_t(std::exception_ptr), ycxx::exec::set_stopped_t()>();
   }
 
   template <class R>
   class op : Request {
   public:
-    using operation_state_concept = std::execution::operation_state_tag;
+    using operation_state_concept = ycxx::exec::operation_state_tag;
     op(Db& db, CellId c, Priority p, Counters* counters, Tracer* tracer, R r) : Request(db, c, p), rcvr_(std::move(r)) {
       this->counters = counters;
       this->tracer = tracer;
     }
 
     void start() & noexcept {
-      auto token = std::get_stop_token(std::execution::get_env(rcvr_));
+      auto token = ycxx::exec::get_stop_token(ycxx::exec::get_env(rcvr_));
       if (token.stop_requested()) {
-        std::execution::set_stopped(std::move(rcvr_));
+        ycxx::exec::set_stopped(std::move(rcvr_));
         return;
       }
-      if constexpr (!std::unstoppable_token<token_t>) forward_.emplace(token, Forward{this});
+      if constexpr (!ycxx::exec::unstoppable_token<token_t>) forward_.emplace(token, Forward{this});
       begin();
     }
 
   private:
-    using token_t = std::stop_token_of_t<std::execution::env_of_t<R>>;
+    using token_t = ycxx::exec::stop_token_of_t<ycxx::exec::env_of_t<R>>;
     struct Forward {
       Root* root;
       void operator()() const noexcept { root->stop.request_stop(); }
@@ -1624,13 +1761,13 @@ public:
 
     void complete() noexcept override {
       forward_.reset();
-      if (stopped) std::execution::set_stopped(std::move(rcvr_));
-      else if (error) std::execution::set_error(std::move(rcvr_), error);
-      else std::execution::set_value(std::move(rcvr_), db->value_of<Q>(cell));
+      if (stopped) ycxx::exec::set_stopped(std::move(rcvr_));
+      else if (error) ycxx::exec::set_error(std::move(rcvr_), error);
+      else ycxx::exec::set_value(std::move(rcvr_), db->value_of<Q>(cell));
     }
 
     R rcvr_;
-    std::optional<std::stop_callback_for_t<token_t, Forward>> forward_;
+    std::optional<ycxx::exec::stop_callback_for_t<token_t, Forward>> forward_;
   };
 
   template <class R>
@@ -1672,7 +1809,7 @@ public:
 
   private:
     friend class Epochs;
-    std::inplace_stop_source client_;
+    ycxx::exec::inplace_stop_source client_;
     Counters counters_;
     std::uint64_t executed_at_restart_ = 0;
     std::atomic<std::size_t> restarts_{0};
@@ -1688,7 +1825,7 @@ public:
     std::size_t starved = 0;
   };
 
-  explicit Epochs(Db& db) : db_(&db), scope_(std::make_unique<std::execution::counting_scope>()) {}
+  explicit Epochs(Db& db) : db_(&db), scope_(std::make_unique<ycxx::exec::counting_scope>()) {}
   Epochs(const Epochs&) = delete;
   Epochs& operator=(const Epochs&) = delete;
   ~Epochs() {
@@ -1704,7 +1841,7 @@ public:
   // `tracer`, when given, gets the request's events, through every restart (#245).
   template <MemoQuery Q, class F, class G>
   std::shared_ptr<Ticket> spawn(const typename Q::Key& k, Priority p, F on_value, G on_error, Tracer* tracer = nullptr) {
-    namespace ex = std::execution;
+    namespace ex = ycxx::exec;
     auto ticket = std::make_shared<Ticket>();
     auto callbacks = std::make_shared<std::pair<F, G>>(std::move(on_value), std::move(on_error));
     ticket->launch_ = [this, t = ticket.get(), k, p, callbacks, tracer] {
@@ -1728,7 +1865,7 @@ public:
                       interrupted(self);
                       ended(self);
                     }),
-                scope_->get_token(), ex::prop(std::get_stop_token, t->client_.get_token()));
+                scope_->get_token(), ex::prop(ycxx::exec::get_stop_token, t->client_.get_token()));
     };
     std::lock_guard lock(m_);
     ticket->launch_();
@@ -1739,7 +1876,7 @@ public:
   void join() {
     std::lock_guard lock(m_);
     finish(false);
-    scope_ = std::make_unique<std::execution::counting_scope>();
+    scope_ = std::make_unique<ycxx::exec::counting_scope>();
   }
 
   // Stops and joins the current epoch, runs `write(db)` at quiescence (it sets inputs), opens
@@ -1750,7 +1887,7 @@ public:
   Applied apply(F&& write) {
     std::lock_guard lock(m_);
     finish(true);
-    scope_ = std::make_unique<std::execution::counting_scope>();
+    scope_ = std::make_unique<ycxx::exec::counting_scope>();
     std::exception_ptr failure;
     try {
       std::forward<F>(write)(*db_);
@@ -1779,7 +1916,7 @@ private:
   void finish(bool stop) {
     if (stop) scope_->request_stop();
     scope_->close();
-    std::this_thread::sync_wait(scope_->join());
+    ycxx::exec::sync_wait(scope_->join());
     contract_assert(db_->live_frames() == 0);
   }
   // A request completed stopped: by its client, for good, or by the epoch, to run again.
@@ -1791,7 +1928,7 @@ private:
 
   Db* db_;
   std::mutex m_;
-  std::unique_ptr<std::execution::counting_scope> scope_;
+  std::unique_ptr<ycxx::exec::counting_scope> scope_;
   std::mutex stopped_m_;
   std::vector<std::shared_ptr<Ticket>> stopped_;
 };
@@ -1950,7 +2087,7 @@ std::coroutine_handle<> Settle::step() noexcept {
         w->resolve(i, nullptr);
       }
     }
-    const std::inplace_stop_token token = frame_->root->stop.get_token();
+    const ycxx::exec::inplace_stop_token token = frame_->root->stop.get_token();
     w->on_stop.emplace(token, Wait::OnStop{w});
     start_children();
     std::uint8_t expected = Wait::suspending;
@@ -2154,7 +2291,8 @@ void Db::validate_sync(CellId c, std::uint64_t old, const Frame* chain) {
       do {
         const CellId dep = e.deps[k] & ~group_start;
         while (!ensure_sync(dep, &vf)) std::this_thread::yield();
-        changed = changed || cells_[dep].changed_at > since;
+        changed = changed || (e.imported_inputs ? cells_[dep].fp != (*e.imported_inputs)[k]
+                                                : cells_[dep].changed_at > since);
         d = std::min(d, durability_now(cells_[dep]));
         ++k;
       } while (k < e.deps.size() && !(e.deps[k] & group_start));
@@ -2165,6 +2303,7 @@ void Db::validate_sync(CellId c, std::uint64_t old, const Frame* chain) {
     throw;
   }
   if (!changed) {
+    e.imported_inputs.reset();
     e.durability.store(d, std::memory_order_relaxed);
     note(Outcome::verified, &vf, c, &vf.span);
     publish(c);
@@ -2321,13 +2460,16 @@ frame_task Db::run_frame(Db& db, CellId c, std::uint32_t id, Root& root, bool va
       co_await settle_group(f, group);
       memory::exchange_target(&f.mem);
       if (f.error || f.stopped) {
-        db.note(Outcome::failed, &f, c, &f.span);
+        db.note(f.error ? Outcome::failed : Outcome::stopped, &f, c, &f.span);
         db.abort(c, restore, f.error);
         db.finish(f);
         co_return;
       }
+      auto dep_index = k - group.size();
       for (CellId m : group) {
-        changed = changed || db.cells_[m].changed_at > since;
+        changed = changed || (e.imported_inputs ? db.cells_[m].fp != (*e.imported_inputs)[dep_index]
+                                                : db.cells_[m].changed_at > since);
+        ++dep_index;
         d = std::min(d, db.durability_now(db.cells_[m]));
       }
     }
@@ -2337,6 +2479,7 @@ frame_task Db::run_frame(Db& db, CellId c, std::uint32_t id, Root& root, bool va
       // dependency was visited, so the minimum is exact; a cell green by the shortcut needs no
       // update, since lowering a dependency's durability takes a re-execution somewhere below it,
       // caused by an input change that also moved `last_changed_` at this cell's level.
+      e.imported_inputs.reset();
       e.durability.store(d, std::memory_order_relaxed);
       db.note(Outcome::verified, &f, c, &f.span);
       db.publish(c);
@@ -2378,7 +2521,7 @@ frame_task Db::run_frame(Db& db, CellId c, std::uint32_t id, Root& root, bool va
       }
     }
   }
-  db.note(Outcome::failed, &f, c, &f.span);
+  db.note(f.error ? Outcome::failed : Outcome::stopped, &f, c, &f.span);
   db.abort(c, restore, f.error);
   db.finish(f);
 }
@@ -2433,6 +2576,7 @@ void Db::store(CellId c, typename Q::Value v, Frame& f) {
   } else {
     (void)typename Q::Value(std::move(v));  // early cutoff keeps the old value: the new one goes now
   }
+  e.imported_inputs.reset();
   e.deps = std::move(f.deps);
   e.diags = std::move(f.diags);
   e.demands = std::move(f.demands);
@@ -2558,7 +2702,8 @@ void Db::note(Outcome what, const Frame* by, CellId c, const Span* span, Tracer*
     case Outcome::recomputed: counts[n++] = Counter::recomputed; break;
     case Outcome::waited: counts[n++] = Counter::contended; break;
     case Outcome::input:
-    case Outcome::failed: break;
+    case Outcome::failed:
+    case Outcome::stopped: break;
   }
   if (n > 0) {
     const std::size_t stripe = pool_ ? pool_->worker_index().value_or(pool_->size()) : 0;
@@ -2574,7 +2719,7 @@ void Db::note(Outcome what, const Frame* by, CellId c, const Span* span, Tracer*
 
 Span Db::open_span() noexcept {
   Span s;
-  s.id = trace_ids_.fetch_add(1, std::memory_order_relaxed);
+  s.id = reserve_trace_id();
   s.start = std::chrono::steady_clock::now();
   s.worker = worker_now();
   return s;
@@ -2609,13 +2754,15 @@ void Db::trace(Tracer* t, const Frame* by, CellId c, Outcome o, const Span* span
   ev.alloc_bytes = run.allocated;
   ev.allocs = run.count;
   ev.peak_bytes = run.peak;
-  if (o != Outcome::failed && o != Outcome::waited && o != Outcome::recomputed && e.has_value) ev.retained_bytes = e.retained;
+  // Only a cell with a settled value can expose it. An abandoned run may be replacing old data.
+  const bool settled = o != Outcome::failed && o != Outcome::stopped &&
+                       o != Outcome::waited && o != Outcome::recomputed && e.has_value;
+  if (settled) ev.retained_bytes = e.retained;
   try {
     ev.key = describe(c);
     ev.cell = e.key_fp.lo ^ e.key_fp.hi;
     ev.span = table.span(*this, e.slot);
-    // Only a cell that is done (not one another frame is computing) is read.
-    if (o != Outcome::failed && o != Outcome::waited && o != Outcome::recomputed && e.has_value) {
+    if (settled) {
       if (t->values()) ev.value = table.show(e.slot);
       ev.errors = table.errors(e.slot, e.diags);  // the kind's say: its diagnostics may be warnings
     }
@@ -2679,7 +2826,15 @@ std::string Db::describe(CellId c) const {
   return tables_[e.kind].load(std::memory_order_acquire)->describe(e.slot);
 }
 
-Db::Db() { (void)registry_.emplace(); }  // id 0 is never an owner that waits
+std::optional<ArenaBacking> paging_from_environment() {
+  const char* path = std::getenv("YCXX_ENGINE_PAGING_DIR");
+  if (!path || path[0] != '/') return std::nullopt;
+  return ArenaBacking(std::string(path));
+}
+
+Db::Db() : arena_backing_(paging_from_environment()), cells_(arena_backing_ ? &*arena_backing_ : nullptr) {
+  (void)registry_.emplace();  // id 0 is never an owner that waits
+}
 
 Db::Db(Pool& pool) : Db() { pool_ = &pool; }
 
@@ -2720,7 +2875,7 @@ KindTable<Q>& Db::table() const {
   KindTableBase* t = tables_[s].load(std::memory_order_acquire);
   if (!t) {
     memory::Target none(nullptr);  // the engine's own tables count for no cell (#274)
-    auto fresh = std::make_unique<KindTable<Q>>();
+    auto fresh = std::make_unique<KindTable<Q>>(arena_backing_ ? &*arena_backing_ : nullptr);
     fresh->name = kind_name<Q>();
     fresh->seed = kind_seed<Q>();
     if (tables_[s].compare_exchange_strong(t, fresh.get(), std::memory_order_acq_rel, std::memory_order_acquire)) t = fresh.release();
@@ -2760,6 +2915,94 @@ CellId Db::cell_for(const typename Q::Key& k) {
   cell.key_fp = h.finish();
   shard.index.emplace(k, c);
   return c;
+}
+
+// Single-cell segments use the structural codec and an explicit compatibility envelope. The
+// storage layer maps bytes without interpreting or assuming the layout of a process object.
+inline constexpr std::uint64_t cell_snapshot_version = 0x3150414e53584359;  // YCXSNAP1
+inline constexpr std::size_t max_cell_snapshot = 64u * 1024u * 1024u;
+inline constexpr std::uint64_t cell_snapshot_layout =
+    (std::numeric_limits<unsigned char>::digits << 24) | (sizeof(void*) << 16) | (sizeof(std::size_t) << 8) |
+    (std::endian::native == std::endian::little ? 1 : 2);
+
+template <MemoQuery Q, InputKind... Inputs>
+  requires (!InputKind<Q> && !DemandedQuery<Q>)
+bool Db::export_cell(const std::string& path, Fp128 build, const typename Q::Key& key, q<Inputs>... inputs) {
+  contract_assert(live_frames() == 0);
+  const auto c = find_cell<Q>(key);
+  if (!c || !is_current(*c)) return false;
+  const Cell& e = cells_[*c];
+  if (e.has_diags || !e.demands.empty() || e.deps.size() != sizeof...(Inputs)) return false;
+  const std::array<CellId, sizeof...(Inputs)> ids{cell_for<Inputs>(inputs.key)...};
+  Sink out;
+  out.uint(cell_snapshot_version);
+  out.uint(cell_snapshot_layout);
+  serialize(out, build);
+  serialize(out, kinds<Q, Inputs...>::schema_hash);
+  serialize(out, e.key_fp);
+  serialize(out, e.fp);
+  const auto& value = value_of<Q>(*c);
+  if (heap_footprint(value) > max_cell_snapshot) return false;
+  serialize(out, value);
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    if ((e.deps[i] & ~group_start) != ids[i]) return false;
+    const Cell& input = cells_[ids[i]];
+    serialize(out, input.key_fp);
+    serialize(out, input.fp);
+    serialize(out, (e.deps[i] & group_start) != 0);
+  }
+  serialize(out, fingerprint128(out.bytes()));
+  return out.bytes().size() <= max_cell_snapshot && write_snapshot(path, out.bytes());
+}
+
+template <MemoQuery Q, InputKind... Inputs>
+  requires (!InputKind<Q> && !DemandedQuery<Q>)
+bool Db::import_cell(const std::string& path, Fp128 build, const typename Q::Key& key, q<Inputs>... inputs) {
+  contract_assert(live_frames() == 0);
+  constexpr std::size_t fingerprint_bytes = 16;
+  const auto mapping = std::make_shared<const SnapshotMapping>(path);
+  const auto bytes = mapping->bytes();
+  if (bytes.size() < fingerprint_bytes || bytes.size() > max_cell_snapshot) return false;
+  const auto record = bytes.first(bytes.size() - fingerprint_bytes);
+  Source checksum(bytes.last(fingerprint_bytes));
+  if (deserialize<Fp128>(checksum) != fingerprint128(record)) return false;
+
+  Source in(record, mapping);
+  if (in.uint<std::uint64_t>() != cell_snapshot_version || in.uint<std::uint64_t>() != cell_snapshot_layout ||
+      deserialize<Fp128>(in) != build || deserialize<Fp128>(in) != kinds<Q, Inputs...>::schema_hash) return false;
+  const auto c = cell_for<Q>(key);
+  Cell& e = cells_[c];
+  if (e.state() != State::empty || deserialize<Fp128>(in) != e.key_fp) return false;
+  const auto expected_value = deserialize<Fp128>(in);
+  auto value = deserialize<typename Q::Value>(in);
+  Hasher value_hash;
+  hash_append(value_hash, value);
+  hash_append(value_hash, e.diags);
+  hash_append(value_hash, e.demands);
+  hash_append(value_hash, false);
+  if (in.failed() || value_hash.finish() != expected_value) return false;
+
+  const std::array<CellId, sizeof...(Inputs)> ids{cell_for<Inputs>(inputs.key)...};
+  std::vector<std::uint32_t> deps;
+  auto expected = std::make_unique<std::vector<Fp128>>();
+  for (const CellId id : ids) {
+    if (!is_current(id) || deserialize<Fp128>(in) != cells_[id].key_fp) return false;
+    expected->push_back(deserialize<Fp128>(in));
+    const bool first_of_group = deserialize<bool>(in);
+    if (deps.empty() && !first_of_group) return false;
+    deps.push_back(id | (first_of_group ? group_start : 0));
+  }
+  if (in.failed() || !in.done()) return false;
+
+  const auto retained = static_cast<std::int64_t>(heap_footprint(value));
+  table<Q>().slots[e.slot].value = std::move(value);
+  retain(e, retained, true);
+  e.fp = expected_value;
+  e.deps = std::move(deps);
+  e.imported_inputs = std::move(expected);
+  e.has_value = true;
+  e.word.store(make_word(State::done, 0, 0), std::memory_order_release);
+  return true;
 }
 
 template <MemoQuery Q>

@@ -19,6 +19,10 @@
 export module ycxx.daemon:server;
 
 import std;
+import ycxx.execution;
+import ycxx.ast;
+import ycxx.build.plan;
+import ycxx.build.project;
 import ycxx.compile;
 import ycxx.engine;
 import ycxx.lsp;
@@ -109,7 +113,7 @@ class Server {
     // A relative SDK override is resolved against each request's directory and watched when read.
     const char* sdkroot = std::getenv("SDKROOT");
     for (const std::string& d : pp::all_system_dirs(sdkroot ? sdkroot : ""))
-      system_dirs_.push_back(std::filesystem::path(d).lexically_normal().generic_native_encoded_string());
+      system_dirs_.push_back(std::filesystem::path(d).lexically_normal().generic_string<char>());
     start_watching();
     log(std::format("serving {} on {} (watcher: {})", paths_.root, paths_.socket(), watcher_state_));
     if (o_.ready_fd) {
@@ -187,7 +191,7 @@ class Server {
     if (stat_path(dir)) return;
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    ensure_private_dir(dir);
+    static_cast<void>(ensure_private_dir(dir));  // renewal is best effort
     if (dir.ends_with("/.ycxx-cookies")) create_new_file(dir + "/.gitignore", "*\n");
     if (watcher_) watcher_->renew(dir);
   }
@@ -220,14 +224,23 @@ class Server {
       ++connections_;
     }
     // A request recurses as deep in the daemon as in-process, on a main thread's stack (#178).
-    std::thread(std::thread::stack_size_hint(request_stack), [this, c = std::move(c)]() mutable {
-      serve_connection(c.get());
-      c.reset();
+    exec::worker_thread worker;
+    try {
+      exec::start_worker(worker, request_stack, [this, c = std::move(c)]() mutable {
+        serve_connection(c.get());
+        c.reset();
+        std::lock_guard g(conn_mu_);
+        --connections_;
+        last_activity_ = Clock::now();
+        conn_cv_.notify_all();
+      });
+    } catch (...) {
       std::lock_guard g(conn_mu_);
       --connections_;
-      last_activity_ = Clock::now();
       conn_cv_.notify_all();
-    }).detach();
+      throw;
+    }
+    worker.detach();
   }
 
   void serve_connection(int fd) {
@@ -263,6 +276,9 @@ class Server {
         return;
       case Kind::await_change:
         if (auto r = decode<AwaitChange>(*frame)) serve_await_change(fd, *r);
+        return;
+      case Kind::project_build:
+        if (auto r = decode<ProjectBuildRequest>(*frame)) serve_project_build(fd, *r);
         return;
       case Kind::compile:
         if (auto r = decode<compile::Request>(*frame)) serve_compile(fd, *r);
@@ -529,11 +545,17 @@ class Server {
     log(dropped ? "a trace watcher fell behind and was dropped" : "a trace watcher detached");
   }
 
-  // `ycxx cxx --watch` between builds (#245): answers once the revision is past the one the last
-  // build started from, whoever applied the batch (another request, the LSP, or this wait, which
+  // Waits between watch builds (#245, #1263). An observed plan change wakes a project build even
+  // if no compiler file input changed. Otherwise the revision must pass the one the last build
+  // started from, whoever applied the batch (another request, the LSP, or this wait, which
   // applies batches as a request's tick would). Ends unanswered on a hang-up or the stop, which
   // shuts it down like an LSP session.
   void serve_await_change(int fd, const AwaitChange& r) {
+    const ast::Target* native_target = nullptr;
+    if (r.project && r.project->target_triple) {
+      native_target = ast::target_for_triple(*r.project->target_triple);
+      if (!native_target) return;
+    }
     const auto revision = [&] {
       std::lock_guard g(stats_mu_);
       return stats_.revision;
@@ -549,24 +571,107 @@ class Server {
     }
     // No build answered (refused, failed): wait from now, never answer at once.
     const std::uint64_t since = r.instance == 0 ? revision() : r.since;
-    send(fd, Kind::watching, WatchedFiles{table_.present_keys()});
+    std::vector<std::string> paths = table_.present_keys();
+    const auto observe_project = [&] {
+      (void)session();
+      return build_->watch_state(r.project->cwd, r.project->target, r.project->tool_path, native_target);
+    };
+    bool plan_changed = false;
+    if (r.project) {
+      auto observed = observe_project();
+      paths.append_range(std::move(observed.paths));
+      std::ranges::sort(paths);
+      paths.erase(std::ranges::unique(paths).begin(), paths.end());
+      plan_changed = observed.stamp != r.project->stamp;
+    }
+    send(fd, Kind::watching, WatchedFiles{std::move(paths)});
     // Without a watcher a batch is a rescan of the whole table: less often.
     const auto every = watcher_ ? std::chrono::milliseconds(150) : std::chrono::milliseconds(1000);
     do {
-      if (const std::uint64_t now = revision(); now > since) {
-        send(fd, Kind::changed, Changed{now - since});
+      if (const std::uint64_t now = revision(); now > since || plan_changed) {
+        send(fd, Kind::changed, Changed{now > since ? now - since : 1});
         break;
       }
       {
         std::lock_guard g(conn_mu_);
         if (lsp_closed_) break;
       }
-      std::unique_lock strand(strand_mu_, std::try_to_lock);
-      if (strand && (running_ == 0 || admission_.may_apply(Clock::now())) && apply_batch(false) > 0)
-        admission_.applied(Clock::now());
-    } while (!wait_readable(fd, every));
+      {
+        std::unique_lock strand(strand_mu_, std::try_to_lock);
+        if (strand && (running_ == 0 || admission_.may_apply(Clock::now())) && apply_batch(false) > 0)
+          admission_.applied(Clock::now());
+      }
+      if (wait_readable(fd, every)) break;
+      if (r.project) plan_changed = observe_project().stamp != r.project->stamp;
+    } while (true);
     std::lock_guard g(conn_mu_);
     lsp_fds_.erase(fd);
+  }
+
+  void serve_project_build(int fd, const ProjectBuildRequest& r) {
+    auto cwd = real_path(r.cwd);
+    if (!cwd || r.target.empty() || r.target == "." || r.target == ".." ||
+        r.target.contains('/') || r.target.contains('\0')) {
+      send(fd, Kind::project_build_done, ProjectBuildDone{1, {}, {"invalid workspace or target name"}, 0});
+      return;
+    }
+    const ast::Target* native_target = nullptr;
+    if (r.target_triple) {
+      native_target = ast::target_for_triple(*r.target_triple);
+      if (!native_target) {
+        send(fd, Kind::project_build_done, ProjectBuildDone{
+            1, {}, {std::format("unsupported target '{}'", *r.target_triple)}, 0});
+        return;
+      }
+    }
+    auto& sess = session();
+    auto mode = compile::Trace::off;
+    if (r.trace) mode = r.trace_live ? compile::Trace::live : r.trace_values ? compile::Trace::values : compile::Trace::events;
+    auto label = "build " + r.target;
+    if (native_target) label += std::format(" --target={}", native_target->triple);
+    auto traced = trace_for(fd, mode, std::move(label));
+    std::optional<WatchedProject> watched;
+    if (r.watch) {
+      const auto observed = build_->watch_state(*cwd, r.target, r.tool_path, native_target);
+      watched = WatchedProject{*cwd, r.target, observed.stamp, r.tool_path};
+      if (native_target) watched->target_triple.emplace(native_target->triple);
+    }
+    std::optional<std::uint64_t> started_at;
+    auto refresh = [&] {
+      std::lock_guard strand(strand_mu_);
+      catch_up();
+      if (!started_at && watched) {
+        std::lock_guard g(stats_mu_);
+        started_at = stats_.revision;
+      }
+    };
+    auto cancelled = [&] { return hung_up(fd); };
+    auto apply = [&](const std::function<void(engine::Db&)>& write) {
+      std::lock_guard strand(strand_mu_);
+      restarted(sess.apply(write));
+    };
+    auto publish = [&](engine::Revision revision, const std::function<void()>& write) {
+      std::lock_guard strand(strand_mu_);
+      if (cancelled()) return false;
+      catch_up();
+      if (sess.db().revision() != revision || cancelled()) return false;
+      write();
+      return true;
+    };
+    auto tick = [&] {
+      if (traced && !cancelled()) traced->pump(), traced->flush_client();
+    };
+    auto report = build_->run(*cwd, r.target, r.tool_path, r.watch, r.probe_toolchain,
+                              refresh, cancelled, apply, publish, tick, traced ? traced->tracer() : nullptr,
+                              native_target);
+    if (watched && report.watch_stamp) watched->stamp = *report.watch_stamp;
+    if (traced) {
+      traced->finish();
+      if (!cancelled()) traced->flush_client();
+    }
+    if (!cancelled()) send(fd, Kind::project_build_done, ProjectBuildDone{
+        report.status, std::move(report.output), std::move(report.diagnostics), report.actions_executed,
+        started_at.value_or(0), std::move(watched)});
   }
 
   void serve_compile(int fd, const compile::Request& r) {
@@ -611,8 +716,8 @@ class Server {
   static std::string canonical(const std::string& path) {
     if (auto r = real_path(path)) return *r;
     const std::filesystem::path p(path);
-    if (auto dir = real_path(p.parent_path().native_encoded_string()))
-      return (std::filesystem::path(*dir) / p.filename()).native_encoded_string();
+    if (auto dir = real_path(p.parent_path().native()))
+      return (std::filesystem::path(*dir) / p.filename()).native();
     return path;
   }
 
@@ -632,7 +737,7 @@ class Server {
   // translation unit ycxx compiles (a header, a C file). The file is read again when it changes
   // (its identity: size and times).
   std::optional<compile::Request> listed_request(const std::string& real) {
-    const std::string path = (std::filesystem::path(paths_.root) / "compile_commands.json").native_encoded_string();
+    const std::string path = (std::filesystem::path(paths_.root) / "compile_commands.json").native();
     std::lock_guard g(listed_mu_);
     if (const std::optional<Identity> id = stat_path(path); id != listed_identity_) {
       listed_identity_ = id;
@@ -687,7 +792,7 @@ class Server {
       args = std::move(expanded);
       std::filesystem::path f(*file->string());
       if (f.is_relative()) f = std::filesystem::path(*dir->string()) / f;
-      listed_.try_emplace(canonical(f.lexically_normal().native_encoded_string()), Listed{std::move(args), *dir->string()});
+      listed_.try_emplace(canonical(f.lexically_normal().native()), Listed{std::move(args), *dir->string()});
     }
   }
 
@@ -700,7 +805,7 @@ class Server {
       if (auto it = commands_.find(real); it != commands_.end()) return compile::check_one(*it->second.request, it->second.source);
     }
     if (auto listed = listed_request(real)) return listed;
-    compile::Request alone{{"-fsyntax-only", real}, std::filesystem::path(real).parent_path().native_encoded_string(), env_, 0};
+    compile::Request alone{{"-fsyntax-only", real}, std::filesystem::path(real).parent_path().native(), env_, 0};
     if (compile::sources_of(alone).empty()) return std::nullopt;
     return alone;
   }
@@ -955,6 +1060,7 @@ class Server {
       session_ = std::make_unique<pipeline::Session>(*pool_, o_.build_checkpoint);
       session_->db().set_provider<pp::FileContent>([this](pp::PathId id) { return provide(id); });
       session_->set_reader([this](const std::string& path) { return table_.read(path); });
+      build_ = std::make_unique<build::Coordinator>(*session_, executable_path(), build_hash());
     });
     return *session_;
   }
@@ -1009,6 +1115,7 @@ class Server {
   std::once_flag session_once_;
   std::unique_ptr<engine::Pool> pool_;           // outlives the session
   std::unique_ptr<pipeline::Session> session_;  // created once, for the daemon's life
+  std::unique_ptr<build::Coordinator> build_;
   std::mutex provided_mu_;
   std::set<std::string> provided_;  // the table keys provided to session_'s FileContent cells
   std::vector<std::string> system_dirs_;
@@ -1022,7 +1129,7 @@ class Server {
       if (open) {
         std::filesystem::path p(path);
         if (p.is_relative() && !cwd.empty()) p = std::filesystem::path(cwd) / p;
-        if (auto it = open->find(p.lexically_normal().generic_native_encoded_string()); it != open->end()) return it->second;
+        if (auto it = open->find(p.lexically_normal().generic_string<char>()); it != open->end()) return it->second;
       }
       return table_->read(path);
     }

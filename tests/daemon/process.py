@@ -4,8 +4,8 @@
     tests/daemon/process.py <ycxx> <ycxxc_daemon_process>
 
 Covered, each answer compared with a cold (in-process) compile of the same files:
-- an edit that lands while a build runs: the build is restarted (§4.1), and its answer is the
-  final state's, with the restart counted (§8.1);
+- a source or policy-header edit during a build: the build is restarted (§4.1), and its answer
+  is the final state's, with the restart counted (§8.1);
 - a client killed mid-compile: its request stops (§3.2), the daemon counts it cancelled, and the
   next request is right;
 - the daemon killed mid-request: the client starts a new one and asks again (§7.2);
@@ -26,9 +26,12 @@ import os, platform, shutil, signal, socket, subprocess, sys, tempfile, time
 from contextlib import ExitStack
 from pathlib import Path
 
+from runtime_dir import runtime_root
+
 failures = []
 GATES = {
     'mid.cpp': 'stop',
+    'policy.cpp': 'stop',
     'moved.cpp': 'stop',
     'deleted.cpp': 'stop',
     'cancel.cpp': 'stop',
@@ -54,7 +57,7 @@ class Env:
     def __init__(self, ycxx, driver=None):
         self.ycxx = ycxx
         self.driver = ycxx if driver is None else driver
-        self.runtime = tempfile.mkdtemp(prefix='yp', dir='/tmp')  # sun_path holds 104 bytes on macOS
+        self.runtime = tempfile.mkdtemp(prefix='yp', dir=runtime_root('yp'))
         os.chmod(self.runtime, 0o700)
         self.scope = Path(tempfile.mkdtemp(prefix='ycxx-process-'))
         (self.scope / '.ycxx').write_text('')
@@ -298,6 +301,49 @@ def edit_error_during_build(env):
             fail(f'edit of {name}: the client reported no restart')
 
 
+def edit_policy_during_build(env):
+    """Restart a checked build when its included policy changes without changing size or mtime."""
+    d = env.scope / 'edit-policy'
+    d.mkdir()
+    include = Path(__file__).resolve().parents[2] / 'packages/ycxx-policies/include'
+    args = ['-fcheck-policies', '-fsyntax-only', '-I', str(include), 'policy.cpp']
+    affine = '''\
+#include <ycxx/ownership.hpp>
+namespace own = ycxx::ownership;
+struct Receipt { int value; };
+Receipt issue() noexcept;
+using Rules = own::use_policy<own::affine<Receipt>, own::creates<decltype(&issue), &issue>>;
+'''
+    rules = d / 'rules.hpp'
+    rules.write_text(affine)
+    stamp = rules.stat()
+    (d / 'policy.cpp').write_text('#include "rules.hpp"\nvoid check() { auto pending = issue(); }\n')
+    replacement = d / 'replacement'
+    replacement.write_text(affine.replace('own::affine', 'own::linear'))
+    os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    client = env.start(args, d)
+    env.expect_gate('policy.cpp', b'P')
+    replacement.replace(rules)
+    updated = rules.stat()
+    assert (updated.st_size, updated.st_mtime_ns) == (stamp.st_size, stamp.st_mtime_ns)
+    env.expect_gate('policy.cpp', b'S')
+    out, err = client.communicate(timeout=60)
+    want_code, want_out, want_err = env.cxx(args, d, env.cold)
+    got_err = b''.join(line + b'\n' for line in err.splitlines() if not line.startswith(b'ycxx: answered by daemon'))
+    if (want_code != 1 or b"linear resource 'pending' may leave its scope" not in want_err or
+            (client.returncode, out, got_err) != (want_code, want_out, want_err)):
+        fail(f'policy edit during a build: {client.returncode} {got_err!r:.300} != cold {want_code} {want_err!r:.300}')
+    if (restarts_of(err) or 0) < 1:
+        fail('policy edit during a build: the client reported no restart')
+
+    replacement.write_text(affine)
+    os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    replacement.replace(rules)
+    result = env.cxx(args, d, env.daemon)
+    if result != (0, b'', b''):
+        fail(f'restored affine policy: the resident compile returned {result[0]} with {result[2]!r:.300}')
+
+
 def killed_client(env):
     """A client killed mid-compile: its request stops and is counted; the next one is right."""
     d = env.scope / 'killed-client'
@@ -447,6 +493,36 @@ def live_trace(env):
                 pass
 
 
+def same_named_class_member_types(env):
+    # #1730: a resident daemon shares one sema::World across translation units and revisions.
+    # Two units (or two revisions of one unit) defining classes of the same name with differently
+    # typed data members must not reuse a stale member type when replaying default member
+    # initializers.
+    d = env.scope / 'member_types'
+    d.mkdir()
+    (d / 'array_member.cpp').write_text('struct A { int y[3]; };\n')
+    (d / 'scalar_member.cpp').write_text('class A { public: int y = 0; };\nint use(A a) { return a.y; }\n')
+    code1, _, err1 = env.cxx(['-std=c++26', '-fsyntax-only', 'array_member.cpp'], d, env.daemon)
+    if code1 != 0:
+        fail(f'same_named_class_member_types: array_member.cpp failed ({code1}): {err1}')
+        return
+    code2, _, err2 = env.cxx(['-std=c++26', '-fsyntax-only', 'scalar_member.cpp'], d, env.daemon)
+    if code2 != 0:
+        fail(f'same_named_class_member_types: scalar_member.cpp failed under daemon ({code2}): {err2}')
+        return
+    # Also verify changing a member's type in place in the same translation unit.
+    edit = d / 'edit_member.cpp'
+    edit.write_text('struct B { int y[3] = {1, 2, 3}; };\n')
+    code3, _, err3 = env.cxx(['-std=c++26', '-fsyntax-only', 'edit_member.cpp'], d, env.daemon)
+    if code3 != 0:
+        fail(f'same_named_class_member_types: edit_member.cpp v1 failed ({code3}): {err3}')
+        return
+    edit.write_text('struct B { int y = 0; };\nint use_b(B b) { return b.y; }\n')
+    code4, _, err4 = env.cxx(['-std=c++26', '-fsyntax-only', 'edit_member.cpp'], d, env.daemon)
+    if code4 != 0:
+        fail(f'same_named_class_member_types: edit_member.cpp v2 failed under daemon ({code4}): {err4}')
+
+
 def main():
     ycxx, driver = map(os.path.abspath, sys.argv[1:])
     env = Env(ycxx, driver)
@@ -459,7 +535,9 @@ def main():
                 env.pid() != env.fixture_daemon.pid):
             fail('the first request through the daemon failed: no test can run')
             return 1
-        for test in (edit_during_build, edit_error_during_build, killed_client, concurrent_clients, live_trace, killed_daemon, restart):
+        for test in (same_named_class_member_types, edit_during_build, edit_error_during_build,
+                     edit_policy_during_build, killed_client, concurrent_clients, live_trace,
+                     killed_daemon, restart):
             t0 = time.monotonic()
             pid = env.pid()
             if pid is None:

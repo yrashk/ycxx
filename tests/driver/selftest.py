@@ -7,6 +7,7 @@ the parts that need no compiler: markers, the incremental format, sharding, stat
 """
 import json, os, re, runpy, subprocess, sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 
 from . import discover, incremental, kinds, state, toolchain
 
@@ -79,6 +80,14 @@ class Parts(unittest.TestCase):
         self.assertEqual(discover.markers_in(text), [(3, None)])
         self.assertEqual(discover.markers_in(text, 'warning'), [(1, None), (4, 3)])
 
+    def test_compiler_specific_markers(self):
+        text = ('a //! error\n'
+                'b //! error[gcc]@+1:4\n'
+                'c //! error[clang]\n')
+        self.assertEqual(discover.markers_in(text, compiler='gcc'), [(1, None), (3, 4)])
+        self.assertEqual(discover.markers_in(text, compiler='clang'), [(1, None), (3, None)])
+        self.assertEqual(discover.markers_in(text, compiler='ycxx'), [(1, None)])
+
     def test_incremental_format(self):
         states = incremental.parse('// h\n--- a.cpp\nx\n--- b.h\ny\n=== edit\n--- b.h\nz\n=== edit\n--- delete b.h\n')
         self.assertEqual(states, [{'a.cpp': 'x\n', 'b.h': 'y\n'}, {'a.cpp': 'x\n', 'b.h': 'z\n'}, {'a.cpp': 'x\n'}])
@@ -86,6 +95,18 @@ class Parts(unittest.TestCase):
                     '--- a\nx\n=== edit\n--- delete b\n'):
             with self.assertRaises(ValueError, msg=bad):
                 incremental.parse(bad)
+
+    def test_incremental_daemon_runtime_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            scope = Path(d) / 'scope'
+            runtime = Path(d) / 'runtime'
+            runtime.mkdir()
+            for root, expected in (('/short temp', '/short temp'), ('/' + 'x' * 108, '/tmp')):
+                with (self.subTest(root=root), mock.patch.dict(os.environ, TMPDIR=root),
+                      mock.patch.object(incremental.tempfile, 'mkdtemp', return_value=str(runtime)) as mkdir):
+                    daemon = incremental.Daemon('unused', scope)
+                    mkdir.assert_called_once_with(prefix='yi', dir=expected)
+                    self.assertEqual(daemon.env['YCXX_RUNTIME_DIR'], str(runtime))
 
     def test_normalize_pp(self):
         self.assertEqual(kinds.normalize_pp('# 1 "a.cpp"\n\nint   x =  1 ;\n#line 3\n#pragma once\n'),
@@ -268,12 +289,21 @@ class Parts(unittest.TestCase):
             self.assertEqual(status('core', inc, '--no-unsupported'), 1)
 
     def test_affected(self):
-        tests = [discover.Test('own/a.run.cpp', Path(), 'own', 'run'), discover.Test('own/b.run.cpp', Path(), 'own', 'run')]
+        tests = [
+            discover.Test('own/a.run.cpp', Path(), 'own', 'run'),
+            discover.Test('own/b.run.cpp', Path(), 'own', 'run'),
+            discover.Test('own/pp/macros.pp.cpp', Path(), 'own', 'preprocess'),
+            discover.Test('own/smoke/ok.accept.cpp', Path(), 'own', 'accept'),
+        ]
         self.assertEqual([t.id for t in state.affected(['tests/own/a.run.cpp.stdout', 'README.md'], tests)[0]],
                          ['own/a.run.cpp'])
-        self.assertEqual(len(state.affected(['tests/driver/kinds.py'], tests)[0]), 2)
-        self.assertEqual(state.affected(['src/parse.cpp'], tests)[0], [])
+        self.assertEqual(len(state.affected(['tests/driver/kinds.py'], tests)[0]), len(tests))
+        self.assertEqual(sorted(t.id for t in state.affected(['src/pp/unit.cppm'], tests)[0]),
+                         ['own/pp/macros.pp.cpp', 'own/smoke/ok.accept.cpp'])
+        self.assertEqual(state.affected(['src/unknown.cpp'], tests)[0], [])
         self.assertEqual(state.affected(None, tests)[0], [])
+        self.assertEqual(state.affected_ctest_labels(['src/pp/unit.cppm', 'tests/unit/lex/lex_test.cpp']),
+                         ['area:lex', 'area:pp'])
 
     def test_parity_requires_aarch64_load_patterns(self):
         patterns = 'src/target/aarch64/aarch64.patterns'
@@ -298,6 +328,24 @@ class Parts(unittest.TestCase):
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('L2 `load`: the x86_64 back end handles it and aarch64 does not', result.stderr)
+
+    def test_path_filter_skips_build_and_skip_xfail(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run([sys.executable, str(REPO / 'tools' / 'test'), '--list', '--cxx', 'clang',
+                                '--state', d, '--branch', 'b', 'own/smoke'],
+                               capture_output=True, text=True, check=True)
+            self.assertNotIn('# build:', p.stdout)
+            self.assertIn('own/smoke/empty-main.accept.cpp', p.stdout)
+
+            full = subprocess.run([sys.executable, str(REPO / 'tools' / 'test'), '--list', '--cxx', 'ycxx',
+                                   '--state', d, '--branch', 'b', 'core', 'draft'],
+                                  capture_output=True, text=True, check=True)
+            skipped = subprocess.run([sys.executable, str(REPO / 'tools' / 'test'), '--list', '--cxx', 'ycxx',
+                                      '--state', d, '--branch', 'b', '--skip-xfail', 'core', 'draft'],
+                                     capture_output=True, text=True, check=True)
+            full_ids = [l.split('\t')[0] for l in full.stdout.splitlines() if l and not l.startswith('#')]
+            skip_ids = [l.split('\t')[0] for l in skipped.stdout.splitlines() if l and not l.startswith('#')]
+            self.assertLess(len(skip_ids), len(full_ids))
 
 
 if __name__ == '__main__':

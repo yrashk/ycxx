@@ -53,6 +53,16 @@ def main():
         for args in ((), ('',), ('q',), ('', 'offset'), ('q', 'offset')):
             run(['./strlen-program', *args])
 
+        for fixture in ('bit-cast-representation.run.cpp', 'bit-cast-discard-result.run.cpp'):
+            bit_cast = tests / 'own' / 'builtins' / fixture
+            compile(target, '-std=c++26', '-nostdlib', str(bit_cast), '-o', 'bit-cast-program')
+            run(['./bit-cast-program'])
+            run(['./bit-cast-program', 'different-input'])
+
+        pretty_function = tests / 'own' / 'templates' / 'pretty-function.run.cpp'
+        compile(target, '-std=c++26', '-nostdlib', str(pretty_function), '-o', 'pretty-function-program')
+        run(['./pretty-function-program'])
+
         source('trap.cpp', """int main(int argc, char**) {
   return argc > 1 ? (__builtin_trap(), 91) : 37;
 }""")
@@ -179,10 +189,12 @@ int main() { return earlier + hook.value; }""")
         reject('teardown.cpp', error=teardown_error)
         compile(target, '-c', 'teardown.cpp', status=1, error=teardown_error)
         assert not (scope / 'teardown.o').exists()
-        compile(target, 'trivial.cpp', status=1, error='hosted Linux linking is not supported')
+        compile(target, 'trivial.cpp', '-o', 'hosted-trivial')  # glibc's startup (#390)
+        run(['./hosted-trivial'])
         compile(target, '-c', 'main.cpp')
         compile(target, '-c', 'bias.cpp')
-        compile(target, 'main.o', 'bias.o', status=1, error='hosted Linux linking is not supported')
+        compile(target, 'main.o', 'bias.o', '-o', 'hosted-objects')
+        run(['./hosted-objects', 'A', '!'], status=105)
         compile(target, '-nostdlib', 'main.o', 'bias.o', '-o', 'object-program', env=dict(cold, PATH=''))
         run(['./object-program', 'A', '!'], status=105)
         compile(target, '-nostdlib', 'bias.o', 'main.cpp', '-o', 'mixed-program')
@@ -229,8 +241,8 @@ int main() { static int base = 20; return base + outer::tick() + outer::tick(); 
 #error expected the Linux x86-64 host target
 #endif
 int main() { return 27; }""")
-        compile('host-default.cpp', '-o', 'host-hosted', status=1, error='hosted Linux linking is not supported')
-        assert not (scope / 'host-hosted').exists()
+        compile('host-default.cpp', '-o', 'host-hosted')
+        run(['./host-hosted'], status=27)
         preprocessed = compile('-E', 'host-default.cpp')
         assert preprocessed == compile(target, '-E', 'host-default.cpp')
         compile('-c', 'host-default.cpp', '-o', 'host-default.o')

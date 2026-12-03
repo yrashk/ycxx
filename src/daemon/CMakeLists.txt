@@ -7,7 +7,7 @@ else()
   set(YCXXC_DAEMON_OS os_linux.cppm)
   set(YCXXC_DAEMON_WATCH watch_linux.cppm)
 endif()
-add_library(ycxxc_daemon STATIC)
+add_library(ycxxc_daemon ${YCXXC_COMPONENT_TYPE})
 target_sources(ycxxc_daemon PUBLIC FILE_SET CXX_MODULES FILES
   ${YCXXC_DAEMON_OS}
   posix.cppm
@@ -20,7 +20,7 @@ target_sources(ycxxc_daemon PUBLIC FILE_SET CXX_MODULES FILES
   ${YCXXC_DAEMON_WATCH}
   server.cppm
   daemon.cppm)
-target_link_libraries(ycxxc_daemon PUBLIC ycxxc_compile ycxxc_engine ycxxc_lsp ycxxc_pp ycxxc_trace)
+target_link_libraries(ycxxc_daemon PUBLIC ycxxc_compile ycxxc_project_build ycxxc_engine ycxxc_lsp ycxxc_pp ycxxc_trace)
 if(APPLE)
   # FSEvents.h alone: CoreServices.h pulls in headers with blocks, which GCC cannot parse.
   set_source_files_properties(watch_darwin.cppm PROPERTIES COMPILE_OPTIONS

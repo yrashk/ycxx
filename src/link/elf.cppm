@@ -1,4 +1,6 @@
-// Linux x86-64 executables, from the ELF gABI and the System V AMD64 psABI.
+// Linux x86-64 executables, from the ELF gABI and the System V AMD64 psABI, and static AArch64
+// Linux executables, from ELF for the Arm 64-bit Architecture (aaelf64) and the Arm ARM's
+// instruction encodings.
 export module ycxx.link.elf;
 
 export import ycxx.obj;
@@ -25,15 +27,24 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(std:
 // Remove duplicate COMDAT groups before examining startup symbols and assigning addresses.
 std::expected<void, std::string> select_comdat_groups(std::span<obj::object> objects, bool dynamic);
 
-// Link in-memory x86-64 Linux objects. The caller supplies the entry definition in code and
+// Link in-memory x86-64 or AArch64 Linux objects, all of one machine. AArch64 links are static
+// and apply aaelf64's CALL26, JUMP26, ADR_PREL_PG_HI21, ADD and LDSTn_ABS_LO12_NC,
+// ADR_GOT_PAGE, LD64_GOT_LO12_NC, ABS64, ABS32, PREL32 and PREL64 relocations, with GOT
+// slots filled at link time. The caller supplies the entry definition in code and
 // handles process startup and exit, after selecting any COMDAT groups. Standard sections support ABS64, PC32 and PLT32
-// relocations. Static links also relax canonical REX_GOTPCRELX address loads.
+// relocations. Static links support GOTPCREL and canonical REX_GOTPCRELX address loads.
 // The ET_EXEC image has load segments and a non-executable stack.
 // It has no section table. `entry` names a nonlocal symbol. Dynamic links support direct calls
-// to functions provided by the supplied libraries.
+// to functions provided by the supplied libraries. `startup`, when supplied, is generated
+// for this output and is not a relocatable input to the GNU property merge.
 std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::object> objects,
                                                         std::string_view entry = "_start",
-                                                        const dynamic_options* dynamic = nullptr);
+                                                        const dynamic_options* dynamic = nullptr,
+                                                        std::optional<obj::object> startup = std::nullopt);
+
+// Emit a leaf ET_DYN shared object without imports or loader-time relocations.
+std::expected<std::vector<std::uint8_t>, std::string> link_shared(std::span<const obj::object> objects,
+                                                               std::string_view soname);
 
 }  // namespace ycxx::link::elf
 
@@ -44,7 +55,7 @@ using bytes = std::vector<std::uint8_t>;
 using obj::binding;
 using obj::reloc_kind;
 
-constexpr std::uint16_t et_exec = 2, em_x86_64 = 62;
+constexpr std::uint16_t et_exec = 2, et_dyn = 3, em_x86_64 = 62, em_aarch64 = 183;
 constexpr std::uint16_t header_size = 64, program_header_size = 56;
 constexpr std::uint32_t pt_load = 1, pt_dynamic = 2, pt_interp = 3, pt_phdr = 6, pt_gnu_stack = 0x6474e551;
 constexpr std::uint64_t dt_null = 0, dt_needed = 1, dt_hash = 4, dt_strtab = 5, dt_symtab = 6;
@@ -56,6 +67,10 @@ constexpr std::uint64_t image_base = 0x400000, page_size = 0x1000;
 // Keep the image below the 4-level x86-64 user address limit and keep file offsets representable.
 constexpr std::uint64_t image_size_limit = (std::uint64_t{1} << 47) - image_base;
 constexpr auto max_align_log2 = std::countr_zero(image_base);
+// AArch64 Linux kernels use 4, 16 or 64 KiB pages. Each load segment's addresses start on a page
+// of the largest size of its own, congruent with its file offset modulo that size, so the
+// image loads with any of them while file offsets stay 4 KiB-aligned.
+constexpr std::uint64_t aarch64_max_page = 0x10000;
 
 enum class group { text, read_only, data, init_array, bss, count };
 
@@ -77,17 +92,37 @@ constexpr std::array section_kinds{
     section_kind{"__DATA", "__init_array", regular, group::init_array},
     section_kind{"__DATA", "__bss", zerofill, group::bss},
 };
+// AArch64 LSDAs, beside the frames that point at them (#1991).
+constexpr section_kind aarch64_exception_tables{"__TEXT", "__gcc_except", regular, group::read_only};
 
 struct section_ref { std::size_t object, section; };
 struct definition { std::size_t object; const obj::symbol* symbol; };
 using definitions = std::map<std::string_view, definition, std::less<>>;
 
+using got_key = std::variant<std::string_view, std::pair<std::size_t, std::uint32_t>>;
+
+struct got_slot {
+  std::size_t index;
+  std::optional<definition> target;
+};
+
+got_key slot_key(std::size_t object, std::uint32_t index, const obj::symbol& symbol) {
+  if (symbol.bind == binding::local) return std::pair{object, index};
+  return symbol.name_view();
+}
+
+bool is_got_address(reloc_kind kind) {
+  return kind == reloc_kind::got_rel32 || kind == reloc_kind::x86_64_rex_gotpcrelx ||
+         kind == reloc_kind::got_page21 || kind == reloc_kind::got_pageoff12;
+}
+
 struct load_segment {
   std::uint32_t flags;
   std::uint64_t offset, file_size, memory_size;
+  std::uint64_t bias = 0;  // added to image_base + offset for the segment's addresses (AArch64)
 };
 
-enum class patch_kind { ordinary, import_call, relax_got };
+enum class patch_kind { ordinary, import_call, got_load, relax_got };
 
 struct patch {
   std::uint64_t offset, value;
@@ -96,10 +131,13 @@ struct patch {
   patch_kind kind;
   std::string_view symbol;
 
+  bool is_got_load() const { return kind == patch_kind::got_load || kind == patch_kind::relax_got; }
+
   std::size_t prefix_size() const {
     switch (kind) {
       case patch_kind::ordinary: return 0;
       case patch_kind::import_call: return 1;
+      case patch_kind::got_load:
       case patch_kind::relax_got: return 3;
     }
     std::unreachable();
@@ -200,12 +238,12 @@ void write_program_header(bytes& out, std::uint32_t type, std::uint32_t flags, s
   append(out, alignment);
 }
 
-bytes write_headers(std::uint64_t entry, std::uint16_t program_count, std::span<const load_segment> loads,
-                    const dynamic_layout* dynamic, std::uint64_t interpreter_size) {
+bytes write_headers(std::uint16_t machine, std::uint64_t entry, std::uint16_t program_count,
+                    std::span<const load_segment> loads, const dynamic_layout* dynamic, std::uint64_t interpreter_size) {
   bytes out{0x7f, 'E', 'L', 'F', 2, 1, 1};  // ELFCLASS64, ELFDATA2LSB, EV_CURRENT
   out.resize(16, 0);                        // ELFOSABI_NONE and padding
   append(out, et_exec);
-  append(out, em_x86_64);
+  append(out, machine);
   append(out, std::uint32_t{1});           // e_version
   append(out, entry);
   append(out, std::uint64_t{header_size}); // e_phoff
@@ -224,8 +262,9 @@ bytes write_headers(std::uint64_t entry, std::uint16_t program_count, std::span<
                          interpreter_size, interpreter_size, 1);
   }
   for (const auto& segment : loads) {
-    write_program_header(out, pt_load, segment.flags, segment.offset, image_base + segment.offset,
-                         segment.file_size, segment.memory_size, page_size);
+    write_program_header(out, pt_load, segment.flags, segment.offset, image_base + segment.offset + segment.bias,
+                         segment.file_size, segment.memory_size,
+                         machine == em_aarch64 ? aarch64_max_page : page_size);
   }
   if (dynamic) {
     const auto size = dynamic->table_size();
@@ -330,6 +369,231 @@ std::expected<void, std::string> write_dynamic(bytes& image, const dynamic_layou
   return {};
 }
 
+// Shared output uses both program headers for loaders and section headers for link editors.
+enum shared_index : std::uint16_t { null_section, shared_text, shared_rodata, shared_data, shared_bss,
+                                  shared_dynstr, shared_dynsym, shared_hash, shared_dynamic, shared_shstrtab,
+                                  shared_section_count };
+
+struct shared_section {
+  std::string_view name;
+  std::uint32_t type;
+  std::uint64_t flags;
+  std::uint64_t offset = 0;
+  std::uint64_t size = 0;
+  std::uint64_t align = 1;
+  std::uint64_t entry_size = 0;
+  std::uint32_t link = 0;
+  std::uint32_t info = 0;
+};
+
+using shared_sections = std::array<shared_section, shared_section_count>;
+using shared_inputs = std::array<std::vector<section_ref>, shared_section_count>;
+
+constexpr std::uint16_t shared_program_count = 5;
+constexpr std::uint64_t shared_headers_end = header_size + shared_program_count * program_header_size;
+constexpr std::uint64_t shared_dynamic_size = 7 * dynamic_entry_size;
+
+bytes write_shared_headers(std::span<const load_segment> loads, const shared_section& dynamic,
+                           std::uint64_t section_table) {
+  bytes out{0x7f, 'E', 'L', 'F', 2, 1, 1};
+  out.resize(16);
+  append(out, et_dyn);
+  append(out, em_x86_64);
+  append(out, std::uint32_t{1});    // e_version
+  append(out, std::uint64_t{0});    // no entry point
+  append(out, std::uint64_t{header_size});
+  append(out, section_table);
+  append(out, std::uint32_t{0});    // e_flags
+  append(out, header_size);
+  append(out, program_header_size);
+  append(out, shared_program_count);
+  append(out, std::uint16_t{64});   // e_shentsize
+  append(out, std::uint16_t{shared_section_count});
+  append(out, std::uint16_t{shared_shstrtab});
+  for (const auto& segment : loads)
+    write_program_header(out, pt_load, segment.flags, segment.offset, segment.offset,
+                         segment.file_size, segment.memory_size, page_size);
+  write_program_header(out, pt_dynamic, pf_r | pf_w, dynamic.offset, dynamic.offset, dynamic.size, dynamic.size, 8);
+  write_program_header(out, pt_gnu_stack, pf_r | pf_w, 0, 0, 0, 0, 16);
+  return out;
+}
+
+void write_shared_section(bytes& out, const shared_section& section, std::uint32_t name) {
+  append(out, name);
+  append(out, section.type);
+  append(out, section.flags);
+  append(out, section.flags == 0 ? std::uint64_t{0} : section.offset);
+  append(out, section.offset);
+  append(out, section.size);
+  append(out, section.link);
+  append(out, section.info);
+  append(out, section.align);
+  append(out, section.entry_size);
+}
+
+std::expected<shared_index, std::string> shared_section_for(const obj::object& object, const obj::section& section) {
+  const auto kind = std::ranges::find_if(section_kinds, [&](const section_kind& spec) {
+    return section.segment == spec.segment && section.name == spec.name;
+  });
+  if (kind == section_kinds.end() || kind->output == group::init_array)
+    return section_error(object, section, "unsupported ELF shared output section");
+  const auto flags = kind->output == group::text ? section.flags & ~instruction_flags : section.flags;
+  if (flags != kind->flags) return section_error(object, section, "unsupported ELF section flags");
+  if (section.is_zerofill() ? !section.bytes.empty() || !section.relocs.empty() : section.zerofill_size != 0)
+    return section_error(object, section, "invalid zero-fill section contents");
+  if (section.align_log2 > std::countr_zero(page_size))
+    return section_error(object, section, "ELF shared output alignment exceeds one page");
+  switch (kind->output) {
+    case group::text: return shared_text;
+    case group::read_only: return shared_rodata;
+    case group::data: return shared_data;
+    case group::bss: return shared_bss;
+    default: std::unreachable();
+  }
+}
+
+std::expected<std::vector<patch>, std::string> shared_patches(
+    std::span<const obj::object> objects, const definitions& globals, const std::set<std::string_view>& hidden,
+    const std::vector<std::vector<std::uint64_t>>& offsets) {
+  std::vector<patch> patches;
+  for (std::size_t oi = 0; oi < objects.size(); ++oi) {
+    const auto& object = objects[oi];
+    for (std::size_t si = 0; si < object.sections.size(); ++si) {
+      const auto& section = object.sections[si];
+      for (const auto& reloc : section.relocs) {
+        const bool relax = reloc.kind == reloc_kind::x86_64_rex_gotpcrelx;
+        if (reloc.minus || (!relax && reloc.kind != reloc_kind::x86_64_pc32 && reloc.kind != reloc_kind::x86_64_plt32))
+          return section_error(object, section, "unsupported relocation for position-independent ELF shared output");
+        constexpr std::size_t width = 4;
+        if (reloc.offset > section.size() || width > section.size() - reloc.offset)
+          return section_error(object, section, "ELF relocation is outside its section");
+        if (reloc.symbol >= object.symbols.size())
+          return section_error(object, section, "invalid ELF relocation symbol index");
+        const auto& symbol = object.symbols[reloc.symbol];
+        definition resolved{oi, &symbol};
+        if (symbol.bind != binding::local) {
+          const auto global = globals.find(symbol.name_view());
+          if (global == globals.end())
+            return section_error(object, section, std::format("undefined symbol '{}'", symbol.name_view()));
+          resolved = global->second;
+          if (!hidden.contains(symbol.name_view()))
+            return section_error(object, section,
+                                 std::format("ELF shared reference to interposable symbol '{}' is unsupported",
+                                             symbol.name_view()));
+        }
+        if (relax && !canonical_got_load(section, reloc))
+          return section_error(object, section, "shared REX_GOTPCRELX requires a canonical 64-bit RIP-relative MOV");
+        const auto offset = offsets[oi][si] + reloc.offset;
+        const auto address = offsets[resolved.object][*resolved.symbol->section] + resolved.symbol->offset;
+        const auto value = displacement(address, offset, reloc.addend);
+        if (!value) return section_error(object, section, "ELF shared PC-relative relocation overflows");
+        patches.push_back({offset, *value, width, {oi, si}, relax ? patch_kind::relax_got : patch_kind::ordinary,
+                           symbol.name_view()});
+      }
+    }
+  }
+  std::ranges::sort(patches, {}, &patch::offset);
+  const patch* previous = nullptr;
+  for (const auto& p : patches) {
+    if (previous && p.offset - p.prefix_size() < previous->offset + previous->width) {
+      const auto& object = objects[p.source.object];
+      return section_error(object, object.sections[p.source.section], "overlapping ELF relocations are unsupported");
+    }
+    previous = &p;
+  }
+  return patches;
+}
+
+// Instruction fields (Arm ARM C4.1).
+std::uint32_t read_instruction(const obj::section& s, std::uint32_t at) {
+  return s.bytes[at] | s.bytes[at + 1] << 8 | s.bytes[at + 2] << 16 | std::uint32_t(s.bytes[at + 3]) << 24;
+}
+bool is_adrp(std::uint32_t insn) { return (insn & 0x9f000000) == 0x90000000; }
+bool is_add_immediate(std::uint32_t insn) { return (insn & 0x7f800000) == 0x11000000; }
+bool is_load_store_unsigned_offset(std::uint32_t insn) { return (insn & 0x3b000000) == 0x39000000; }
+bool is_branch(std::uint32_t insn) { return (insn & 0x7c000000) == 0x14000000; }  // B or BL
+std::uint32_t load_store_scale(std::uint32_t insn) {
+  const std::uint32_t size = insn >> 30;
+  const bool simd = (insn >> 26) & 1, opc_high = (insn >> 23) & 1;
+  return simd && opc_high && size == 0 ? 4 : size;  // a 128-bit Q register access
+}
+
+constexpr std::string_view aarch64_name(reloc_kind kind) {
+  switch (kind) {
+    case reloc_kind::branch26: return "R_AARCH64_CALL26/JUMP26";
+    case reloc_kind::page21: return "R_AARCH64_ADR_PREL_PG_HI21";
+    case reloc_kind::pageoff12: return "R_AARCH64_ADD/LDST_ABS_LO12_NC";
+    case reloc_kind::got_page21: return "R_AARCH64_ADR_GOT_PAGE";
+    case reloc_kind::got_pageoff12: return "R_AARCH64_LD64_GOT_LO12_NC";
+    case reloc_kind::abs64: return "R_AARCH64_ABS64";
+    case reloc_kind::abs32: return "R_AARCH64_ABS32";
+    case reloc_kind::prel32: return "R_AARCH64_PREL32";
+    case reloc_kind::prel64: return "R_AARCH64_PREL64";
+    default: return {};
+  }
+}
+
+// aaelf64 §5.7: the patched word at P for a relocation of `kind` whose value is `x` (S + A, or
+// for the GOT kinds, GOT(S) + A). A call to an undefined weak function, `undefined_call`,
+// branches to the next instruction. Returns why it cannot be represented.
+std::expected<std::uint64_t, std::string_view> aarch64_patch(const obj::section& s, const obj::reloc& r,
+                                                            std::uint64_t x, std::uint64_t p, bool undefined_call) {
+  const auto delta = [&] { return static_cast<std::int64_t>(x - p); };
+  switch (r.kind) {
+    case reloc_kind::abs64: return x;
+    case reloc_kind::prel64: return x - p;
+    case reloc_kind::abs32: {
+      const auto v = static_cast<std::int64_t>(x);
+      if (v < std::numeric_limits<std::int32_t>::min() || v > std::numeric_limits<std::uint32_t>::max())
+        return std::unexpected("the value does not fit in 32 bits");
+      return x & 0xffffffff;
+    }
+    case reloc_kind::prel32: {
+      const auto v = delta();
+      if (v < std::numeric_limits<std::int32_t>::min() || v > std::numeric_limits<std::uint32_t>::max())
+        return std::unexpected("the displacement does not fit in 32 bits");
+      return static_cast<std::uint64_t>(v) & 0xffffffff;
+    }
+    default: break;
+  }
+  if (!executable(s)) return std::unexpected("an instruction relocation outside code");
+  const auto insn = read_instruction(s, r.offset);
+  switch (r.kind) {
+    case reloc_kind::branch26: {
+      if (!is_branch(insn)) return std::unexpected("the instruction is not B or BL");
+      const auto d = undefined_call ? 4 : delta();
+      if (d % 4 != 0 || d < -(std::int64_t{1} << 27) || d >= (std::int64_t{1} << 27))
+        return std::unexpected("the branch target is out of range");
+      return (insn & 0xfc000000) | (static_cast<std::uint32_t>(d >> 2) & 0x03ffffff);
+    }
+    case reloc_kind::page21:
+    case reloc_kind::got_page21: {
+      if (!is_adrp(insn)) return std::unexpected("the instruction is not ADRP");
+      const auto pages = static_cast<std::int64_t>((x & ~std::uint64_t{0xfff}) - (p & ~std::uint64_t{0xfff})) >> 12;
+      if (pages < -(std::int64_t{1} << 20) || pages >= (std::int64_t{1} << 20))
+        return std::unexpected("the page is out of ADRP's range");
+      const auto v = static_cast<std::uint32_t>(pages);
+      return (insn & 0x9f00001f) | (v & 3) << 29 | ((v >> 2) & 0x7ffff) << 5;
+    }
+    case reloc_kind::pageoff12:
+    case reloc_kind::got_pageoff12: {
+      std::uint32_t scale = 0;
+      if (r.kind == reloc_kind::got_pageoff12) {
+        if ((insn & 0xffc00000) != 0xf9400000) return std::unexpected("the instruction is not a 64-bit LDR");
+        scale = 3;
+      } else if (is_load_store_unsigned_offset(insn)) {
+        scale = load_store_scale(insn);
+      } else if (!is_add_immediate(insn)) {
+        return std::unexpected("the instruction is neither ADD nor a load or store");
+      }
+      const auto low = static_cast<std::uint32_t>(x & 0xfff);
+      if (low % (1u << scale) != 0) return std::unexpected("the address is not aligned to the access size");
+      return (insn & ~(0xfffu << 10)) | (low >> scale) << 10;
+    }
+    default: return std::unexpected("unsupported AArch64 ELF relocation kind");
+  }
+}
+
 }  // namespace
 
 std::expected<std::vector<obj::object>, std::string> select_archive_members(std::span<const static_operand> operands) {
@@ -337,8 +601,11 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(std:
   std::deque<obj::object> objects;
   definitions globals;
   std::set<std::string_view, std::less<>> outstanding;
+  std::optional<obj::target> arch;
   const auto include = [&](obj::object object, const auto& offer) -> std::expected<void, std::string> {
-    if (object.arch != obj::target::x86_64_linux) return object_error(object, "expected an x86-64 Linux object");
+    if (!obj::is_elf(object.arch) || object.arch != arch.value_or(object.arch))
+      return object_error(object, "expected an ELF object of the link's machine");
+    arch = object.arch;
     if (!object.comdat_groups.empty()) return object_error(object, "ELF COMDAT groups are unsupported in archive links");
     const auto& o = objects.emplace_back(std::move(object));
     if (auto registered = register_symbols(o, objects.size() - 1, globals); !registered) return registered;
@@ -465,7 +732,9 @@ std::expected<void, std::string> select_comdat_groups(std::span<obj::object> obj
 }
 
 std::expected<bytes, std::string> link(std::span<const obj::object> objects, std::string_view entry,
-                                     const dynamic_options* dynamic) {
+                                     const dynamic_options* dynamic, std::optional<obj::object> startup) {
+  if (dynamic && !objects.empty() && objects.front().arch == obj::target::aarch64_linux)
+    return std::unexpected("dynamic AArch64 ELF linking is not supported yet (#1991)");
   if (dynamic) {
     if (!dynamic->interpreter.starts_with('/') || dynamic->interpreter.contains('\0'))
       return std::unexpected("ELF dynamic linking requires an absolute interpreter path");
@@ -479,19 +748,46 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
     }
   }
 
+  // The AMD64 psABI keeps only features claimed by every participating relocatable object.
+  // Archive selection has already decoded the participating members and validated their notes.
+  std::uint32_t feature_1_and = objects.empty() ? 0 : ~std::uint32_t{0};
+  for (const auto& object : objects) {
+    if (dynamic && object.elf_x86_feature_1_and)
+      return object_error(object, "ELF GNU property notes are unsupported in dynamic links");
+    feature_1_and &= object.elf_x86_feature_1_and.value_or(0);
+  }
+  if (feature_1_and != 0)
+    return std::unexpected(std::format("nonzero ELF GNU property FEATURE_1_AND result {:#x} is unsupported",
+                                       feature_1_and));
+
+  std::vector<obj::object> with_startup;
+  if (startup) {
+    with_startup.assign(objects.begin(), objects.end());
+    with_startup.push_back(std::move(*startup));
+    objects = with_startup;
+  }
+  const auto arch = objects.empty() ? obj::target::x86_64_linux : objects.front().arch;
+  const bool aarch64 = arch == obj::target::aarch64_linux;
+
   std::array<std::vector<section_ref>, std::to_underlying(group::count)> sections;
   definitions globals;
   for (std::size_t oi = 0; oi < objects.size(); ++oi) {
     const auto& o = objects[oi];
-    if (o.arch != obj::target::x86_64_linux) return object_error(o, "expected an x86-64 Linux object");
+    if (!obj::is_elf(o.arch) || o.arch != arch)
+      return object_error(o, aarch64 ? "expected an AArch64 Linux object" : "expected an x86-64 Linux object");
     if (!o.comdat_groups.empty()) return object_error(o, "select ELF COMDAT groups before layout");
     for (std::size_t si = 0; si < o.sections.size(); ++si) {
       const auto& s = o.sections[si];
-      if (s.is_gcc_except_table()) return section_error(o, s, "native ELF linking of exception handlers is unsupported");
-      const auto kind = std::ranges::find_if(section_kinds, [&](const section_kind& k) {
+      // AArch64 objects describe every frame, and a frame an exception may not leave has an LSDA
+      // (#1991): its tables are kept as read-only data, as `.eh_frame` is.
+      if (s.is_gcc_except_table() && (!aarch64 || dynamic))
+        return section_error(o, s, "native ELF linking of exception handlers is unsupported");
+      const auto found = std::ranges::find_if(section_kinds, [&](const section_kind& k) {
         return s.segment == k.segment && s.name == k.name;
       });
-      if (kind == section_kinds.end()) return section_error(o, s, "unsupported ELF section");
+      const section_kind* kind = s.is_gcc_except_table() ? &aarch64_exception_tables
+                                 : found == section_kinds.end() ? nullptr : &*found;
+      if (!kind) return section_error(o, s, "unsupported ELF section");
       const auto flags = kind->output == group::text ? s.flags & ~instruction_flags : s.flags;
       if (flags != kind->flags) return section_error(o, s, "unsupported ELF section flags");
       if (s.is_zerofill() ? !s.bytes.empty() || !s.relocs.empty() : s.zerofill_size != 0) {
@@ -506,7 +802,7 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       }
       if (dynamic) {
         for (const auto& r : s.relocs) {
-          if (r.kind != reloc_kind::x86_64_rex_gotpcrelx) continue;
+          if (!is_got_address(r.kind)) continue;
           if (r.symbol >= o.symbols.size()) return section_error(o, s, "invalid ELF relocation symbol index");
           return section_error(o, s, std::format("native dynamic ELF GOT address for '{}' is unsupported",
                                                   o.symbols[r.symbol].name_view()));
@@ -523,6 +819,13 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
     for (const auto& s : o.symbols) {
       const auto name = s.name_view();
       if (s.defined() || s.weak || globals.contains(name)) continue;
+      // Without the C++ runtime there is no unwinder to call a personality routine: a frame's
+      // personality cell holds zero, as an undefined weak reference would (#1991). Landing pads
+      // still need `_Unwind_Resume`.
+      if (aarch64 && !dynamic && name == "__gxx_personality_v0") continue;
+      if (!dynamic && name == "_Unwind_Resume")
+        return object_error(o, "undefined symbol '_Unwind_Resume': exception landing pads need the C++ runtime's "
+                               "unwinder; compile freestanding code with -fno-exceptions");
       if (!dynamic || s.bind != binding::global)
         return object_error(o, std::format("undefined symbol '{}'", name));
       if (imports.contains(name)) continue;
@@ -541,14 +844,44 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
     return std::unexpected(std::format("ELF entry symbol '{}' is not inside executable code", entry));
   }
 
+  auto resolve = [&](std::size_t oi, const obj::symbol& s) -> std::optional<definition> {
+    if (s.bind == binding::local) return definition{oi, &s};
+    const auto global = globals.find(s.name_view());
+    if (global == globals.end()) return std::nullopt;
+    return global->second;
+  };
+
+  std::map<got_key, got_slot> got_slots;
+  if (!dynamic) {
+    for (std::size_t oi = 0; oi < objects.size(); ++oi) {
+      const auto& o = objects[oi];
+      for (const auto& s : o.sections) {
+        for (const auto& r : s.relocs) {
+          if (!is_got_address(r.kind)) continue;
+          if (r.symbol >= o.symbols.size()) return section_error(o, s, "invalid ELF relocation symbol index");
+          const auto& symbol = o.symbols[r.symbol];
+          // The undefined-symbol scan has already rejected missing strong definitions. A relaxable
+          // x86-64 load needs a slot only for an undefined weak symbol.
+          const bool always = r.kind != reloc_kind::x86_64_rex_gotpcrelx;
+          if (!always && (symbol.defined() || !symbol.weak)) continue;
+          const auto def = resolve(oi, symbol);
+          if (always || !def)
+            got_slots.try_emplace(slot_key(oi, r.symbol, symbol), got_slot{got_slots.size(), def});
+        }
+      }
+    }
+  }
+
   const auto& bss = sections[std::to_underlying(group::bss)];
   const auto& init_array = sections[std::to_underlying(group::init_array)];
-  const bool has_read_only = !sections[std::to_underlying(group::read_only)].empty() || !init_array.empty();
+  const bool has_read_only = !sections[std::to_underlying(group::read_only)].empty() ||
+                             !init_array.empty() || !got_slots.empty();
   const bool has_data = !sections[std::to_underlying(group::data)].empty() || !bss.empty();
   // Both layouts have RX and GNU_STACK. Dynamic links always have R, RW, PHDR, INTERP and DYNAMIC.
   const auto program_count = static_cast<std::uint16_t>(dynamic ? 7 : 2 + has_read_only + has_data);
   const std::uint64_t headers_end = header_size + program_count * program_header_size;
   std::uint64_t file_end = headers_end;
+  std::uint64_t got_start = 0;
   std::optional<dynamic_layout> layout;
   if (dynamic) {
     auto metadata = layout_dynamic(*dynamic, imports, headers_end);
@@ -580,6 +913,13 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
   constexpr auto data = std::pair{group::data, pf_r | pf_w};
   const auto load_groups = dynamic ? std::array{read_only, text, data} : std::array{text, read_only, data};
   std::vector<load_segment> loads;
+  // Each input section's address bias, its segment's (AArch64). Addresses are given by section,
+  // never by file offset: a symbol at the end of a section that ends where the next segment's
+  // file bytes start belongs to its own segment.
+  std::vector<std::vector<std::uint64_t>> biases;
+  biases.reserve(objects.size());
+  for (const auto& o : objects) biases.emplace_back(o.sections.size());
+  std::uint64_t got_bias = 0;
   for (const auto& [kind, flags] : load_groups) {
     if (!dynamic && ((kind == group::read_only && !has_read_only) || (kind == group::data && !has_data))) continue;
     const auto begin = loads.empty() ? 0 : align_up(file_end, page_size);
@@ -588,6 +928,12 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       layout->table = begin;
       layout->slots = begin + layout->table_size();
       input_begin = layout->slots + imports.size() * slot_size;
+    }
+    if (kind == group::read_only && !got_slots.empty()) {
+      got_start = align_up(input_begin, slot_size);
+      if (got_start > image_size_limit || got_slots.size() > (image_size_limit - got_start) / slot_size)
+        return std::unexpected("ELF static GOT exceeds the image address limit");
+      input_begin = got_start + got_slots.size() * slot_size;
     }
     auto initialized = place(sections[std::to_underlying(kind)], input_begin);
     if (!initialized) return std::unexpected(initialized.error());
@@ -603,18 +949,31 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
     const auto memory = kind == group::data ? place(bss, *initialized) : initialized;
     if (!memory) return std::unexpected(memory.error());
     file_end = *initialized;
-    loads.push_back({flags, begin, file_end - begin, *memory - begin});
+    std::uint64_t bias = 0;
+    if (aarch64 && !loads.empty()) {
+      // Past the largest page that holds the previous segment's last byte, keeping the bias a
+      // multiple of the largest page.
+      const auto& last = loads.back();
+      const auto previous_end = align_up(image_base + last.offset + last.bias + last.memory_size, aarch64_max_page);
+      bias = last.bias;
+      if (image_base + begin + bias < previous_end) bias += align_up(previous_end - (image_base + begin + bias), aarch64_max_page);
+      if (*memory + bias > image_size_limit) return std::unexpected("ELF load segment exceeds the image address limit");
+    }
+    loads.push_back({flags, begin, file_end - begin, *memory - begin, bias});
+    auto in_segment = [&](std::span<const section_ref> inputs) {
+      for (const auto [oi, si] : inputs) biases[oi][si] = bias;
+    };
+    in_segment(sections[std::to_underlying(kind)]);
+    if (kind == group::read_only) {
+      in_segment(init_array);
+      got_bias = bias;
+    }
+    if (kind == group::data) in_segment(bss);
   }
 
-  auto address = [&](definition d) {
-    return image_base + offsets[d.object][*d.symbol->section] + d.symbol->offset;
-  };
-  auto resolve = [&](std::size_t oi, const obj::symbol& s) -> std::optional<definition> {
-    if (s.bind == binding::local) return definition{oi, &s};
-    const auto global = globals.find(s.name_view());
-    if (global == globals.end()) return std::nullopt;
-    return global->second;
-  };
+  auto section_address = [&](std::size_t oi, std::size_t si) { return image_base + offsets[oi][si] + biases[oi][si]; };
+  auto address = [&](definition d) { return section_address(d.object, *d.symbol->section) + d.symbol->offset; };
+  auto got_address = [&](std::size_t index) { return image_base + got_start + got_bias + index * slot_size; };
 
   std::vector<patch> patches;
   std::vector<std::uint8_t> import_has_call(imports.size());
@@ -624,10 +983,45 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       const auto& s = o.sections[si];
       const bool is_init_array = s.is_init_array();
       for (const auto& r : s.relocs) {
+        if (aarch64) {
+          if (r.minus) return section_error(o, s, "ELF symbol-difference relocations are unsupported");
+          const auto relocation = aarch64_name(r.kind);
+          if (relocation.empty()) return section_error(o, s, "unsupported AArch64 ELF relocation kind");
+          if (is_init_array && (r.kind != reloc_kind::abs64 || r.offset % 8 != 0))
+            return section_error(o, s, ".init_array requires an aligned R_AARCH64_ABS64 relocation per slot");
+          const std::size_t width = obj::reloc_width(r.kind);
+          if (r.offset > s.size() || width > s.size() - r.offset || s.is_zerofill())
+            return section_error(o, s, "ELF relocation is outside its section");
+          if (r.symbol >= o.symbols.size()) return section_error(o, s, "invalid ELF relocation symbol index");
+          const auto offset = offsets[oi][si] + r.offset;
+          const auto& symbol = o.symbols[r.symbol];
+          const auto def = resolve(oi, symbol);
+          if (is_init_array && !def) return section_error(o, s, ".init_array relocation has no defined target");
+          // An undefined weak symbol without a definition has value zero (ELF gABI, Symbol Binding).
+          auto target = def ? address(*def) : 0;
+          if (is_got_address(r.kind)) {
+            // aaelf64 gives a GOT relocation GDAT(S + A), a slot per symbol and addend. GCC and
+            // ycxx emit A = 0, the only form slots keyed by symbol hold.
+            if (r.addend != 0)
+              return section_error(o, s, std::format("{} for '{}' with a nonzero addend is unsupported", relocation,
+                                                     symbol.name_view()));
+            target = got_address(got_slots.at(slot_key(oi, r.symbol, symbol)).index);
+          }
+          const bool undefined_call = !def && r.kind == reloc_kind::branch26;
+          auto value = aarch64_patch(s, r, target + static_cast<std::uint64_t>(r.addend), section_address(oi, si) + r.offset,
+                                     undefined_call);
+          if (!value)
+            return section_error(o, s, std::format("{} for '{}' at {:#x}: {}", relocation, symbol.name_view(),
+                                                   r.offset, value.error()));
+          patches.push_back({offset, *value, width, {oi, si}, patch_kind::ordinary, symbol.name_view()});
+          continue;
+        }
         const bool absolute = r.kind == reloc_kind::abs64;
-        const bool got = r.kind == reloc_kind::x86_64_rex_gotpcrelx;
+        const bool got_load = r.kind == reloc_kind::x86_64_rex_gotpcrelx;
+        const bool plain_got = r.kind == reloc_kind::got_rel32;
         if (r.minus) return section_error(o, s, "ELF symbol-difference relocations are unsupported");
-        if (!absolute && !got && r.kind != reloc_kind::x86_64_pc32 && r.kind != reloc_kind::x86_64_plt32) {
+        if (!absolute && !got_load && !plain_got &&
+            r.kind != reloc_kind::x86_64_pc32 && r.kind != reloc_kind::x86_64_plt32) {
           return section_error(o, s, "unsupported x86-64 ELF relocation kind");
         }
         if (is_init_array && (!absolute || r.offset % 8 != 0))
@@ -641,15 +1035,9 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
         const auto& symbol = o.symbols[r.symbol];
         const auto name = symbol.name_view();
         const auto def = resolve(oi, symbol);
-        if (got) {
-          // The undefined-symbol scan above has already rejected missing strong definitions.
-          if (!def)
-            return section_error(o, s, std::format("R_X86_64_REX_GOTPCRELX for undefined weak symbol '{}' is unsupported",
-                                                    name));
-          if (!canonical_got_load(s, r))
-            return section_error(o, s, std::format("R_X86_64_REX_GOTPCRELX for '{}' requires a canonical "
-                                                    "64-bit RIP-relative MOV with addend -4", name));
-        }
+        if (got_load && !canonical_got_load(s, r))
+          return section_error(o, s, std::format("R_X86_64_REX_GOTPCRELX for '{}' requires a canonical "
+                                                  "64-bit RIP-relative MOV with addend -4", name));
         const auto imported = def ? imports.end() : imports.find(name);
         if (!def && imported == imports.end() && dynamic && symbol.weak && symbol.bind == binding::global &&
             provided_symbol(*dynamic, name))
@@ -669,6 +1057,10 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
         }
         // An undefined weak symbol without a definition has value zero (ELF gABI, Symbol Binding).
         auto target = def ? address(*def) : 0;
+        if (plain_got || (got_load && !def)) {
+          const auto& slot = got_slots.at(slot_key(oi, r.symbol, symbol));
+          target = got_address(slot.index);
+        }
         if (imported != imports.end()) {
           const auto index = imported->second;
           import_has_call[index] = 1;
@@ -676,17 +1068,17 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
         }
         auto value = target + static_cast<std::uint64_t>(r.addend);  // R_X86_64_64: S + A modulo 2^64
         if (!absolute) {
-          // Static GOT loads relax to the symbol. An imported call targets its thunk instead.
-          const auto delta = displacement(target, image_base + offset, r.addend);
+          const auto delta = displacement(target, section_address(oi, si) + r.offset, r.addend);
           if (!delta) {
-            const auto kind = got ? "R_X86_64_REX_GOTPCRELX"
-                                 : r.kind == reloc_kind::x86_64_pc32 ? "R_X86_64_PC32" : "R_X86_64_PLT32";
+            const auto kind = got_load ? "R_X86_64_REX_GOTPCRELX"
+                            : plain_got ? "R_X86_64_GOTPCREL"
+                            : r.kind == reloc_kind::x86_64_pc32 ? "R_X86_64_PC32" : "R_X86_64_PLT32";
             return section_error(o, s, std::format("{} displacement overflows for '{}'", kind, name));
           }
           value = *delta;
         }
-        const auto kind = got ? patch_kind::relax_got
-                              : imported != imports.end() ? patch_kind::import_call : patch_kind::ordinary;
+        const auto kind = got_load ? (def ? patch_kind::relax_got : patch_kind::got_load)
+                        : imported != imports.end() ? patch_kind::import_call : patch_kind::ordinary;
         patches.push_back({offset, value, width, {oi, si}, kind, name});
       }
     }
@@ -698,10 +1090,9 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
   std::ranges::stable_sort(patches, {}, &patch::offset);
   const patch* previous = nullptr;
   for (const auto& p : patches) {
-    // Protect the opcode of an imported call and the full MOV being relaxed.
+    // Protect the opcode of an imported call and the full canonical GOT load.
     if (previous && p.offset - p.prefix_size() < previous->offset + previous->width) {
-      const auto* got = p.kind == patch_kind::relax_got ? &p
-                      : previous->kind == patch_kind::relax_got ? previous : nullptr;
+      const auto* got = p.is_got_load() ? &p : previous->is_got_load() ? previous : nullptr;
       if (got) {
         const auto& o = objects[got->source.object];
         return section_error(o, o.sections[got->source.section],
@@ -714,7 +1105,8 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
     previous = &p;
   }
 
-  auto image = write_headers(address(start->second), program_count, loads, layout ? &*layout : nullptr,
+  auto image = write_headers(aarch64 ? em_aarch64 : em_x86_64, address(start->second), program_count, loads,
+                             layout ? &*layout : nullptr,
                              dynamic ? dynamic->interpreter.size() + 1 : 0);
   if (file_end > image.max_size()) return std::unexpected("ELF image exceeds the maximum file buffer size");
   image.resize(file_end);
@@ -729,10 +1121,197 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
     if (p.kind == patch_kind::relax_got) image[p.offset - 2] = 0x8d;  // MOV -> LEA
     write_word(std::span(image).subspan(p.offset, p.width), p.value);
   }
+  for (const auto& [key, slot] : got_slots) {
+    const auto offset = got_start + slot.index * slot_size;
+    write_word(std::span(image).subspan(offset, slot_size), slot.target ? address(*slot.target) : 0);
+  }
   if (layout) {
     auto written = write_dynamic(image, *layout, *dynamic);
     if (!written) return std::unexpected(written.error());
   }
+  return image;
+}
+
+std::expected<bytes, std::string> link_shared(std::span<const obj::object> objects, std::string_view soname) {
+  if (soname.empty() || soname.contains('/') || soname.contains('\0') ||
+      soname.size() >= std::numeric_limits<std::uint32_t>::max() - 1)
+    return std::unexpected("ELF shared output needs a nonempty, slash-free SONAME");
+
+  shared_inputs inputs;
+  definitions globals;
+  std::set<std::string_view> hidden;
+  std::vector<std::vector<std::uint64_t>> offsets;
+  offsets.reserve(objects.size());
+  for (std::size_t oi = 0; oi < objects.size(); ++oi) {
+    const auto& object = objects[oi];
+    if (object.arch != obj::target::x86_64_linux) return object_error(object, "expected an x86-64 Linux object");
+    if (object.elf_x86_feature_1_and)
+      return object_error(object, "ELF GNU property notes are unsupported in shared links");
+    if (!object.comdat_groups.empty()) return object_error(object, "select ELF COMDAT groups before layout");
+    offsets.emplace_back(object.sections.size());
+    for (std::size_t si = 0; si < object.sections.size(); ++si) {
+      auto index = shared_section_for(object, object.sections[si]);
+      if (!index) return std::unexpected(index.error());
+      inputs[*index].push_back({oi, si});
+    }
+    if (auto result = register_symbols(object, oi, globals); !result) return std::unexpected(result.error());
+    for (const auto& symbol : object.symbols)
+      if (symbol.bind == binding::hidden) hidden.insert(symbol.name_view());
+  }
+  // ELF visibility follows the most constraining declaration, even a reference in another object.
+  for (const auto& object : objects)
+    for (const auto& symbol : object.symbols)
+      if (symbol.bind != binding::local && !symbol.defined() && !symbol.weak &&
+          hidden.contains(symbol.name_view()) && !globals.contains(symbol.name_view()))
+        return object_error(object, std::format("undefined hidden symbol '{}'", symbol.name_view()));
+
+  constexpr std::uint32_t sht_progbits = 1, sht_strtab = 3, sht_hash = 5, sht_dynamic = 6,
+                          sht_nobits = 8, sht_dynsym = 11;
+  constexpr std::uint64_t shf_write = 1, shf_alloc = 2, shf_exec = 4;
+  shared_sections sections{{
+      {.name = "", .type = 0, .flags = 0, .align = 0},
+      {".text", sht_progbits, shf_alloc | shf_exec},
+      {".rodata", sht_progbits, shf_alloc},
+      {".data", sht_progbits, shf_alloc | shf_write},
+      {".bss", sht_nobits, shf_alloc | shf_write},
+      {".dynstr", sht_strtab, shf_alloc},
+      {.name = ".dynsym", .type = sht_dynsym, .flags = shf_alloc,
+       .align = 8, .entry_size = symbol_size, .link = shared_dynstr, .info = 1},
+      {.name = ".hash", .type = sht_hash, .flags = shf_alloc, .align = 4, .entry_size = 4, .link = shared_dynsym},
+      {.name = ".dynamic", .type = sht_dynamic, .flags = shf_alloc | shf_write, .size = shared_dynamic_size,
+       .align = 8, .entry_size = dynamic_entry_size, .link = shared_dynstr},
+      {".shstrtab", sht_strtab, 0},
+  }};
+
+  struct shared_export { std::uint32_t name; definition def; };
+  std::vector<shared_export> exports;
+  bytes dynstr{0};
+  constexpr std::uint32_t soname_offset = 1;
+  dynstr.append_range(soname);
+  dynstr.push_back(0);
+  for (const auto& [name, def] : globals) {
+    const auto& symbol = *def.symbol;
+    if (hidden.contains(name)) continue;
+    const auto& object = objects[def.object];
+    const auto& section = object.sections[*symbol.section];
+    if (symbol.weak || !symbol.function_size || !executable(section) ||
+        std::max<std::uint64_t>(*symbol.function_size, 1) > section.size() - symbol.offset)
+      return object_error(object, std::format("ELF shared export '{}' must be a strong function in executable code", name));
+    if (name.size() >= std::numeric_limits<std::uint32_t>::max() - dynstr.size())
+      return std::unexpected("ELF shared output symbol names exceed the string table limit");
+    exports.push_back({static_cast<std::uint32_t>(dynstr.size()), def});
+    dynstr.append_range(name);
+    dynstr.push_back(0);
+  }
+
+  const auto symbol_count = static_cast<std::uint32_t>(exports.size() + 1);
+  sections[shared_dynstr].size = dynstr.size();
+  sections[shared_dynsym].size = symbol_count * symbol_size;
+  sections[shared_hash].size = (std::uint64_t{symbol_count} + 3) * 4;
+
+  const auto place = [&](shared_index index, std::uint64_t start) -> std::expected<std::uint64_t, std::string> {
+    auto& section = sections[index];
+    for (const auto [oi, si] : inputs[index])
+      section.align = std::max(section.align, std::uint64_t{1} << objects[oi].sections[si].align_log2);
+    section.offset = align_up(start, section.align);
+    auto next = section.offset + section.size;
+    for (const auto [oi, si] : inputs[index]) {
+      const auto& input = objects[oi].sections[si];
+      next = align_up(next, std::uint64_t{1} << input.align_log2);
+      if (next > image_size_limit || input.size() > image_size_limit - next)
+        return section_error(objects[oi], input, "section exceeds the ELF image address limit");
+      offsets[oi][si] = next;
+      next += input.size();
+    }
+    section.size = next - section.offset;
+    return next;
+  };
+
+  auto readable_end = place(shared_dynstr, shared_headers_end);
+  for (auto section : {shared_dynsym, shared_hash, shared_rodata}) {
+    if (!readable_end) return std::unexpected(readable_end.error());
+    readable_end = place(section, *readable_end);
+  }
+  if (!readable_end) return std::unexpected(readable_end.error());
+  const auto code_start = align_up(*readable_end, page_size);
+  const auto code_end = place(shared_text, code_start);
+  if (!code_end) return std::unexpected(code_end.error());
+  const auto data_start = align_up(std::max(*code_end, code_start + 1), page_size);
+  const auto dynamic_end = place(shared_dynamic, data_start);
+  if (!dynamic_end) return std::unexpected(dynamic_end.error());
+  const auto data_end = place(shared_data, *dynamic_end);
+  if (!data_end) return std::unexpected(data_end.error());
+  const auto memory_end = place(shared_bss, *data_end);
+  if (!memory_end) return std::unexpected(memory_end.error());
+
+  const auto patches = shared_patches(objects, globals, hidden, offsets);
+  if (!patches) return std::unexpected(patches.error());
+  const std::array loads{
+      load_segment{pf_r, 0, *readable_end, *readable_end},
+      load_segment{pf_r | pf_x, code_start, *code_end - code_start, *code_end - code_start},
+      load_segment{pf_r | pf_w, data_start, *data_end - data_start, *memory_end - data_start},
+  };
+
+  bytes section_names;
+  std::array<std::uint32_t, shared_section_count> name_offsets{};
+  for (std::size_t i = 0; i < sections.size(); ++i) {
+    name_offsets[i] = static_cast<std::uint32_t>(section_names.size());
+    section_names.append_range(sections[i].name);
+    section_names.push_back(0);
+  }
+  sections[shared_shstrtab].offset = *data_end;
+  sections[shared_shstrtab].size = section_names.size();
+  const auto section_table = align_up(*data_end + section_names.size(), 8);
+  auto image = write_shared_headers(loads, sections[shared_dynamic], section_table);
+  if (section_table > image.max_size() - sections.size() * 64)
+    return std::unexpected("ELF shared output exceeds the maximum file buffer size");
+  image.resize(section_table);
+  for (std::size_t oi = 0; oi < objects.size(); ++oi) {
+    for (std::size_t si = 0; si < objects[oi].sections.size(); ++si) {
+      const auto& input = objects[oi].sections[si];
+      if (!input.bytes.empty()) std::ranges::copy(input.bytes, image.data() + offsets[oi][si]);
+    }
+  }
+  const auto word = [&](std::uint64_t offset, std::size_t width, std::uint64_t value) {
+    write_word(std::span(image).subspan(offset, width), value);
+  };
+  for (const auto& p : *patches) {
+    if (p.kind == patch_kind::relax_got) image[p.offset - 2] = 0x8d;  // MOV -> LEA
+    word(p.offset, p.width, p.value);
+  }
+
+  const auto hash = sections[shared_hash].offset;
+  word(hash, 4, 1);  // All symbols hash into the same bucket.
+  word(hash + 4, 4, symbol_count);
+  if (!exports.empty()) word(hash + 8, 4, 1);
+  for (std::size_t i = 0; i < exports.size(); ++i) {
+    const auto& item = exports[i];
+    const auto& def = item.def;
+    const auto st = sections[shared_dynsym].offset + (i + 1) * symbol_size;
+    word(st, 4, item.name);
+    word(st + 4, 1, 0x12);  // STB_GLOBAL / STT_FUNC
+    word(st + 6, 2, shared_text);
+    word(st + 8, 8, offsets[def.object][*def.symbol->section] + def.symbol->offset);
+    word(st + 16, 8, *def.symbol->function_size);
+    if (i + 1 < exports.size()) word(hash + 12 + (i + 1) * 4, 4, i + 2);
+  }
+  auto dynamic = sections[shared_dynamic].offset;
+  const auto tag = [&](std::uint64_t kind, std::uint64_t value) {
+    word(dynamic, 8, kind);
+    word(dynamic + 8, 8, value);
+    dynamic += dynamic_entry_size;
+  };
+  constexpr std::uint64_t dt_soname = 14;
+  tag(dt_strtab, sections[shared_dynstr].offset);
+  tag(dt_strsz, dynstr.size());
+  tag(dt_symtab, sections[shared_dynsym].offset);
+  tag(dt_syment, symbol_size);
+  tag(dt_hash, hash);
+  tag(dt_soname, soname_offset);
+  tag(dt_null, 0);
+  std::ranges::copy(dynstr, image.data() + sections[shared_dynstr].offset);
+  std::ranges::copy(section_names, image.data() + sections[shared_shstrtab].offset);
+  for (std::size_t i = 0; i < sections.size(); ++i) write_shared_section(image, sections[i], name_offsets[i]);
   return image;
 }
 

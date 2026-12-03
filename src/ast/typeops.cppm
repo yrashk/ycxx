@@ -14,6 +14,7 @@ import ycxx.ast.types;
 import ycxx.ast.values;
 import ycxx.ast.target;
 import ycxx.ast.interner;
+import ycxx.fp;
 
 export namespace ycxx::ast {
 
@@ -123,7 +124,7 @@ Builtin underlying(const Target& t, Builtin b)
 }
 
 bool is_signed(const Target& t, Builtin b) {
-  return is_integral(b) && b != Builtin::bool_ && is_standard_signed(underlying(t, b));
+  return is_integral(b) && b != Builtin::bool_ && is_signed_integer(underlying(t, b));
 }
 
 // The width in bits of an integral type's values: 1 for bool, its size in bits otherwise (no
@@ -135,7 +136,8 @@ u32 width_of(const Target& t, Builtin b)
 }
 
 // Integer conversion rank ([conv.rank]): bool lowest; a character type has its underlying type's
-// rank; an unsigned type its signed counterpart's.
+// rank; an unsigned type its signed counterpart's. The 128-bit extended types are wider than every
+// standard type, so they rank above them all.
 u32 integer_rank(const Target& t, Builtin b)
   pre(is_integral(b))
 {
@@ -146,6 +148,7 @@ u32 integer_rank(const Target& t, Builtin b)
     case Builtin::int_: case Builtin::unsigned_int: return 4;
     case Builtin::long_: case Builtin::unsigned_long: return 5;
     case Builtin::long_long: case Builtin::unsigned_long_long: return 6;
+    case Builtin::int128: case Builtin::unsigned_int128: return 7;
     default: std::unreachable();
   }
 }
@@ -159,7 +162,7 @@ bool represents(const Target& t, Builtin to, u32 width, bool is_signed_) {
 }
 
 Builtin unsigned_counterpart(Builtin b)
-  pre(is_standard_signed(b) || is_standard_unsigned(b))
+  pre(is_signed_integer(b) || is_unsigned_integer(b))
 {
   switch (b) {
     case Builtin::signed_char: return Builtin::unsigned_char;
@@ -167,6 +170,7 @@ Builtin unsigned_counterpart(Builtin b)
     case Builtin::int_: return Builtin::unsigned_int;
     case Builtin::long_: return Builtin::unsigned_long;
     case Builtin::long_long: return Builtin::unsigned_long_long;
+    case Builtin::int128: return Builtin::unsigned_int128;
     default: return b;
   }
 }
@@ -310,10 +314,25 @@ ConstId convert_integral(Interners& in, const Target& t, ConstId c, QualType to)
 
 // ---------------------------------------------------------------- floating constants
 
-// Whether ycxx computes with values of format `f`: those of the host's `float` and `double`, IEEE
-// binary32 and binary64, in round-to-nearest-even. Values of the other formats are not supported
-// yet (#336).
+// Whether ycxx computes with values of format `f` on the host's `float` and `double`: IEEE
+// binary32 and binary64, in round-to-nearest-even, and readable as a `double` (`float_double`).
 constexpr bool computes(FloatFormat f) { return f == FloatFormat::binary32 || f == FloatFormat::binary64; }
+
+// Whether ycxx holds values of format `f`: constant evaluation converts, compares, classifies and
+// computes with them, the formats it `computes` with on the host's types and x87 extended and
+// binary128 in software (ycxx.fp). Native code holds them where the target's code generation
+// does: x87 extended on x86-64 Linux, binary128 on AArch64 Linux (#1991, #2025).
+constexpr bool native_values(FloatFormat f) {
+  return computes(f) || f == FloatFormat::x87_extended || f == FloatFormat::binary128;
+}
+
+// Format `f` as ycxx.fp describes it; `f` is not `none`.
+constexpr fp::Format fp_format(FloatFormat f) {
+  const FloatShape shape = shape_of(f);
+  return {shape.precision, shape.exponent, f == FloatFormat::x87_extended};
+}
+constexpr fp::Bits fp_bits(Bits128 b) { return {b.lo, b.hi}; }
+constexpr Bits128 bits_of(fp::Bits b) { return {b.lo, b.hi}; }
 
 // The format of floating type `q` on target `t`.
 FloatFormat float_format(const Interners& in, const Target& t, QualType q) {
@@ -335,7 +354,9 @@ ConstId float_value(Interners& in, const Target& t, QualType q, Bits128 bits) {
 // becomes an infinity.
 ConstId float_value(Interners& in, const Target& t, QualType q, double v) {
   FloatFormat f = float_format(in, t, q);
-  contract_assert(computes(f));
+  contract_assert(native_values(f));
+  if (!computes(f))
+    return float_value(in, t, q, bits_of(fp::convert(fp_format(f), fp::binary64, {std::bit_cast<u64>(v), 0}).bits));
   u64 bits = f == FloatFormat::binary32 ? std::bit_cast<std::uint32_t>(static_cast<float>(v)) : std::bit_cast<u64>(v);
   return float_value(in, t, q, Bits128{bits, 0});
 }

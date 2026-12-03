@@ -158,6 +158,72 @@ void* pointer = NULL;
         "libycxx's full cstddef finds max_align_t after a partial stddef.h include");
 }
 
+void explicit_and_relocated_resources() {
+  check(pp::resource_include_dir(ast::x86_64_linux, "/opt/ycxx/resources/") == "/opt/ycxx/resources/linux/include",
+        "explicit Linux resource_include_dir normalizes trailing slash");
+  check(pp::resource_include_dir(ast::aarch64_darwin, "/opt/ycxx/resources/") == "/opt/ycxx/resources/common/include",
+        "explicit Darwin resource_include_dir resolves common/include");
+
+  auto linux_dirs = pp::system_dirs(ast::x86_64_linux, {}, true, "/opt/ycxx/resources", "/opt/ycxx/target/include/");
+  check(linux_dirs.size() >= 3 && linux_dirs[0] == "/opt/ycxx/target/include" &&
+            linux_dirs[1] == "/opt/ycxx/resources/linux/include" &&
+            linux_dirs[2] == "/opt/ycxx/resources/common/include",
+        "explicit system_dirs places target include before Linux and common resources");
+
+  auto darwin_dirs = pp::system_dirs(ast::aarch64_darwin, {}, false, "/opt/ycxx/resources", "/opt/ycxx/target/include");
+  check(!darwin_dirs.empty() && darwin_dirs[0] == "/opt/ycxx/resources/common/include" &&
+            !std::ranges::contains(darwin_dirs, std::string_view("/opt/ycxx/target/include")) &&
+            !std::ranges::contains(darwin_dirs, std::string_view("/opt/ycxx/resources/linux/include")),
+        "explicit system_dirs honors include_libycxx=false and Darwin resource layout");
+
+  pp::Config cfg;
+  cfg.target = &ast::x86_64_linux;
+  cfg.resource_dir = "sdk/resources";
+  cfg.target_include_dir = "sdk/target/include";
+  cfg.angle_dirs = {"/work/sdk/resources/linux/include", "/work/user"};
+  cfg.system_from = 2;
+  cfg = pp::with_system_dirs(std::move(cfg), "/work");
+  check(cfg.resource_dir.empty() && cfg.target_include_dir.empty(),
+        "with_system_dirs consumes explicit resource_dir and target_include_dir");
+  check(cfg.system_from == 1 && cfg.angle_dirs.size() >= 4 && cfg.angle_dirs[0] == "/work/user" &&
+            cfg.angle_dirs[1] == "/work/sdk/target/include" &&
+            cfg.angle_dirs[2] == "/work/sdk/resources/linux/include" &&
+            cfg.angle_dirs[3] == "/work/sdk/resources/common/include",
+        "with_system_dirs normalizes relative overrides against cwd and deduplicates -I");
+
+  MemHost h;
+  h.files["/work/sdk/target/include/stddef.h"] = "#define FROM_EXPLICIT_TARGET 1\n#include_next <stddef.h>\n";
+  h.files["/work/sdk/resources/linux/include/stddef.h"] = "#define FROM_EXPLICIT_LINUX_RES 1\ntypedef unsigned long size_t;\n";
+  h.files["/work/sdk/resources/common/include/stdarg.h"] = "#define FROM_EXPLICIT_COMMON_RES 1\n";
+  h.files["main.cpp"] =
+      "#include <stddef.h>\n#include <stdarg.h>\n"
+      "int ok = FROM_EXPLICIT_TARGET + FROM_EXPLICIT_LINUX_RES + FROM_EXPLICIT_COMMON_RES;\nsize_t n;\n";
+  pp::Session s(h, cfg);
+  auto p = run(s, h);
+  check(p.diags.empty() && text(p.region) == "typedef unsigned long size_t ; int ok = 1 + 1 + 1 ; size_t n ;",
+        "explicit resource_dir and target_include_dir resolve stddef.h and stdarg.h");
+
+  pp::Config nostd;
+  nostd.target = &ast::x86_64_linux;
+  nostd.nostdinc = true;
+  nostd.resource_dir = "/opt/ycxx/resources";
+  nostd.target_include_dir = "/opt/ycxx/target/include";
+  nostd = pp::with_system_dirs(std::move(nostd));
+  check(nostd.angle_dirs.empty() && nostd.resource_dir.empty() && nostd.target_include_dir.empty(),
+        "-nostdinc omits explicit resource_dir and target_include_dir too");
+
+  pp::Config nostdxx;
+  nostdxx.target = &ast::x86_64_linux;
+  nostdxx.nostdincxx = true;
+  nostdxx.resource_dir = "/opt/ycxx/resources";
+  nostdxx.target_include_dir = "/opt/ycxx/target/include";
+  nostdxx = pp::with_system_dirs(std::move(nostdxx));
+  check(nostdxx.resource_dir.empty() && nostdxx.target_include_dir.empty() &&
+            !std::ranges::contains(nostdxx.angle_dirs, std::string_view("/opt/ycxx/target/include")) &&
+            std::ranges::contains(nostdxx.angle_dirs, std::string_view("/opt/ycxx/resources/linux/include")),
+        "-nostdinc++ omits target_include_dir while keeping explicit resource_dir");
+}
+
 void source_target() {
   for (auto target : {&ast::aarch64_darwin, &ast::x86_64_linux}) {
     pp::Source source{"main.cpp", {}, {}};
@@ -578,7 +644,7 @@ void pool() {
   auto preprocess_all = [&](engine::Db& db) {
     db.set_provider<pp::FileContent>(pp::read_disk);
     for (u32 i = 0; i < n; ++i) {
-      db.set<pp::SourceOf>(pp::FileId{i}, {std::format("u{}.cpp", i), dir.native_encoded_string(), {}});
+      db.set<pp::SourceOf>(pp::FileId{i}, {std::format("u{}.cpp", i), dir.native(), {}});
       db.set<pp::FileText>(pp::FileId{i}, std::format("#include \"own{0}.h\"\n#include \"shared.h\"\nint f{1}() {{ return SHARED + OWN{0} + {1}; }}\n", i % 3, i));
     }
     return db.get<AllPp>(n);
@@ -593,12 +659,200 @@ void pool() {
   fs::remove_all(dir);
 }
 
+void has_builtin_expressions() {
+  // Target-specific and general answers agree between `#if` and ordinary expressions.
+  for (const ast::Target* target : {&ast::aarch64_darwin, &ast::x86_64_linux, &ast::aarch64_linux}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      MemHost host;
+      pp::Config cfg;
+      cfg.target = target;
+      cfg.compatibility = mode;
+      pp::Session s(host, cfg);
+      const bool linux_target = target == &ast::x86_64_linux;
+      auto p = pp::preprocess(s, R"cpp(
+#if !__has_builtin(__builtin_memcmp) || __has_builtin(__ycxx_missing) || __has_builtin(__is_constructible)
+#error unexpected directive answer
+#endif
+int memcmp_ok = __has_builtin(__builtin_memcmp);
+int missing_ok = __has_builtin(__ycxx_missing);
+int partial_ok = __has_builtin(__is_constructible);
+int offset_ok = __has_builtin(__builtin_offsetof);
+int srcloc_ok = __has_builtin(__builtin_source_location);
+int atomic_ok = __has_builtin(__atomic_load_n);
+)cpp", "probe.cpp");
+      check(p.diags.empty(), "ordinary and directive __has_builtin probes preprocess cleanly");
+      std::string want = std::format(
+          "int memcmp_ok = 1 ; int missing_ok = 0 ; int partial_ok = 0 ; int offset_ok = 1 ; "
+          "int srcloc_ok = {} ; int atomic_ok = {} ;",
+          linux_target ? 1 : 0, 1);
+      check(text(p.region) == want, "ordinary __has_builtin matches target and advertisement answers");
+    }
+  }
+
+  // Provenance: direct builtin expansion and nested expansion through an includer's macro binding.
+  {
+    MemHost host;
+    host.files["use.h"] = "int b = WRAP(__builtin_memcmp);\n";
+    std::string main_src = "#define WRAP(x) __has_builtin(x)\nint a = __has_builtin(__builtin_memcmp);\n#include \"use.h\"\n";
+    host.files["main.cpp"] = main_src;
+    pp::Session s(host);
+    auto p = run(s, host);
+    const pp::Region& r = p.region;
+    check(p.diags.empty() && text(r) == "int a = 1 ; int b = 1 ;", "direct and macro-wrapped __has_builtin");
+    // Token 3 is `1` in `int a = 1 ;`; token 8 is `1` in `int b = 1 ;`.
+    const u32 direct_pos = static_cast<u32>(main_src.find("__has_builtin(__builtin_memcmp)"));
+    const u32 body_pos = static_cast<u32>(main_src.find("__has_builtin(x)"));
+    const u32 wrap_site = static_cast<u32>(host.files["use.h"].find("WRAP"));
+    const pp::TokLoc direct_loc = r.locs.at(3);
+    check(direct_loc.file == 0 && direct_loc.offset == direct_pos && direct_loc.expansion != 0,
+          "direct __has_builtin keeps its spelling offset and expansion");
+    const pp::Expansion& direct_exp = r.expansions.at(direct_loc.expansion);
+    check(direct_exp.kind == pp::ExpansionKind::builtin &&
+              r.names.at(direct_exp.macro) == "__has_builtin" &&
+              direct_exp.parent == 0 &&
+              direct_exp.site_file == 0 && direct_exp.site_offset == direct_pos,
+          "direct __has_builtin records a builtin expansion");
+
+    const pp::TokLoc wrapped_loc = r.locs.at(8);
+    const pp::Expansion& wrapped_exp = r.expansions.at(wrapped_loc.expansion);
+    check(wrapped_exp.kind == pp::ExpansionKind::builtin &&
+              r.names.at(wrapped_exp.macro) == "__has_builtin" &&
+              wrapped_exp.parent != 0 &&
+              wrapped_exp.site_file == 0 && wrapped_exp.site_offset == body_pos &&
+              r.expansions.at(wrapped_exp.parent).kind == pp::ExpansionKind::function &&
+              r.names.at(r.expansions.at(wrapped_exp.parent).macro) == "WRAP" &&
+              r.site(8) == pp::TokLoc{1, 0, wrap_site},
+          "macro-wrapped __has_builtin chains its builtin expansion under the outer macro");
+
+    auto [printed, msgs] = pp::preprocess_to_text(s, "int a = __has_builtin(\n  __builtin_memcmp\n) + 5;\n", "line.cpp");
+    check(msgs.empty() && printed == "# 1 \"line.cpp\"\nint a = 1 + 5;\n",
+          "multi-line __has_builtin continues its output line in -E");
+
+    auto [with_pragma, pragma_msgs] =
+        pp::preprocess_to_text(s, "int a = __has_builtin(\n#pragma probe\n  __builtin_memcmp);\n", "pragma.cpp");
+    check(pragma_msgs.empty() && with_pragma.contains("#pragma probe\n") && with_pragma.contains("1\n"),
+          "direct multi-line __has_builtin allows passthrough #pragma");
+  }
+
+  // `#undef __has_builtin` and `#define __has_builtin` participate in macro lookup and cached header traces.
+  {
+    MemHost host;
+    host.files["probe.h"] =
+        "#ifdef __has_builtin\n"
+        "#if defined(__has_builtin)\n"
+        "int def = __has_builtin(__builtin_memcmp);\n"
+        "#endif\n"
+        "#else\n"
+        "int __has_builtin = 9;\n"
+        "#endif\n";
+    host.files["default.cpp"] = "#include \"probe.h\"\n";
+    host.files["undef.cpp"] = "#undef __has_builtin\n#include \"probe.h\"\n";
+    host.files["custom.cpp"] = "#undef __has_builtin\n#define __has_builtin(x) 42\n#include \"probe.h\"\n";
+    pp::Session warm(host);
+    auto d = run(warm, host, "default.cpp");
+    auto u = run(warm, host, "undef.cpp");
+    auto c = run(warm, host, "custom.cpp");
+    pp::Session cold_u(host), cold_c(host);
+    check(d.diags.empty() && text(d.region) == "int def = 1 ;", "default __has_builtin in header");
+    check(u.diags.empty() && text(u.region) == "int __has_builtin = 9 ;" && u.region == run(cold_u, host, "undef.cpp").region,
+          "#undef __has_builtin invalidates cached header and leaves identifier ordinary");
+    check(c.diags.empty() && text(c.region) == "int def = 42 ;" && c.region == run(cold_c, host, "custom.cpp").region,
+          "redefining __has_builtin after #undef overrides both #if and expression probes");
+
+    auto direct_redef = pp::preprocess(warm, "#define __has_builtin(x) 42\nint v = __has_builtin(foo);\n", "redef.cpp");
+    check(kinds(direct_redef) == std::vector{lex::LexDiag::macro_redefined} && text(direct_redef.region) == "int v = 42 ;",
+          "redefining __has_builtin without #undef reports macro_redefined and applies replacement");
+  }
+
+  // Compatibility modes and cached header traces when a macro shadows or names the operand.
+  for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    host.files["h.h"] =
+        "int alias = __has_builtin(ALIAS);\n"
+        "int shadowed = __has_builtin(__builtin_strlen);\n"
+        "#if __has_builtin(ALIAS)\nint dir_alias = 1;\n#else\nint dir_alias = 0;\n#endif\n"
+        "#if __has_builtin(__builtin_strlen)\nint dir_shadowed = 1;\n#else\nint dir_shadowed = 0;\n#endif\n";
+    host.files["plain.cpp"] = "#include \"h.h\"\n";
+    host.files["macros.cpp"] = "#define ALIAS __builtin_memcmp\n#define __builtin_strlen custom_len\n#include \"h.h\"\n";
+    pp::Config cfg;
+    cfg.compatibility = mode;
+    pp::Session warm(host, cfg);
+    auto first = run(warm, host, "plain.cpp");
+    auto second = run(warm, host, "macros.cpp");
+    pp::Session cold(host, cfg);
+    auto fresh = run(cold, host, "macros.cpp");
+    check(first.diags.empty() && second.diags.empty(), "mode macro-operand probe has no diagnostics");
+    check(second.region == fresh.region && second.diags == fresh.diags, "warm header trace matches cold session");
+    if (mode == ast::Compatibility::gcc) {
+      check(text(second.region) == "int alias = 1 ; int shadowed = 0 ; int dir_alias = 1 ; int dir_shadowed = 0 ;",
+            "GCC mode macro-expands __has_builtin operands in directives and expressions");
+    } else {
+      check(text(second.region) == "int alias = 0 ; int shadowed = 1 ; int dir_alias = 0 ; int dir_shadowed = 1 ;",
+            "spec and Clang modes inspect the unexpanded __has_builtin identifier");
+    }
+
+    auto self = pp::preprocess(cold, "#define M __has_builtin(M\nint x = M);\n", "self.cpp");
+    check(self.diags.empty() && text(self.region) == "int x = 0 ;",
+          "active macro read into __has_builtin operand stays painted");
+    auto mutual = pp::preprocess(cold, "#define N M\n#define M __has_builtin(N\nint x = M);\n", "mutual.cpp");
+    check(mutual.diags.empty() && text(mutual.region) == "int x = 0 ;",
+          "mutual macro cycle across split-paren __has_builtin stays painted");
+
+    auto delims = pp::preprocess(
+        cold,
+        "#define LP (\n#define RP )\n#define EMPTY\n#define ARG __builtin_memcmp\n"
+        "int a = __has_builtin LP ARG RP;\nint b = __has_builtin EMPTY (__builtin_memcmp);\n",
+        "delims.cpp");
+    if (mode == ast::Compatibility::gcc) {
+      check(delims.diags.empty() && text(delims.region) == "int a = 1 ; int b = 1 ;",
+            "GCC mode macro-expands parentheses and empty macros before __has_builtin");
+      auto nested_open = pp::preprocess(cold, "#define M __has_builtin(\nint x = __has_builtin(M __builtin_memcmp));\n", "nested.cpp");
+      check(kinds(nested_open) == std::vector{lex::LexDiag::cond_expected_rparen} && text(nested_open.region) == "int x = 0 ;",
+            "GCC mode evaluates nested macro-supplied __has_builtin( cleanly");
+    } else {
+      check(kinds(delims) == std::vector{lex::LexDiag::cond_expected_lparen, lex::LexDiag::cond_expected_lparen},
+            "spec and Clang modes require an unexpanded '(' immediately after __has_builtin");
+    }
+  }
+
+  // Malformed operands preserve physical byte offsets across UTF-8, splices and macro arguments.
+  {
+    MemHost host;
+    pp::Session s(host);
+    std::string src =
+        "/* αβγ */ int a = __has_builtin();\n"
+        "int b = \\\n__has_builtin(123, 456);\n"
+        "int c = __has_builtin(__builtin_memcmp, 1);\n"
+        "#define M(x) __has_builtin(x)\n"
+        "int d = M(99);\n"
+        "int e = __has_builtin 0;\n"
+        "int f = __has_builtin(__builtin_memcmp";
+    auto p = pp::preprocess(s, src, "bad.cpp");
+    check(kinds(p) == std::vector{lex::LexDiag::cond_expected_rparen, lex::LexDiag::cond_expected_rparen,
+                                  lex::LexDiag::cond_expected_rparen, lex::LexDiag::cond_expected_rparen,
+                                  lex::LexDiag::cond_expected_lparen, lex::LexDiag::cond_expected_rparen},
+          "malformed __has_builtin diagnostics");
+    std::vector<u32> offsets;
+    for (const pp::Diag& d : p.diags) offsets.push_back(d.offset);
+    const std::vector<u32> want_offsets{
+        static_cast<u32>(src.find(");")),
+        static_cast<u32>(src.find("123")),
+        static_cast<u32>(src.find(", 1)")),
+        static_cast<u32>(src.find("99")),
+        static_cast<u32>(src.find("0;")),
+        static_cast<u32>(src.rfind("__has_builtin")),
+    };
+    check(offsets == want_offsets, "malformed __has_builtin diagnostics preserve exact byte offsets");
+  }
+}
+
 }  // namespace
 
 int main() {
   includes();
   linux_system_includes();
   linux_stddef();
+  explicit_and_relocated_resources();
   source_target();
   object_like();
   function_like();
@@ -609,6 +863,7 @@ int main() {
   roots_and_depth();
   incremental_equals_cold();
   embed_resources();
+  has_builtin_expressions();
   spacing();
   pool();
   return unit::result("unit.pp");
