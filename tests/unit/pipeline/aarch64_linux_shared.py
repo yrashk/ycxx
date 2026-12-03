@@ -1,9 +1,13 @@
 """AArch64 Linux shared objects and dynamic links (#1991, #2022): `-shared` output and its image,
 interposition of default-visible definitions but not of hidden ones, data across the boundary
-through the GOT and through COPY relocations, `dlopen`, an explicit `--dynamic-linker` link, the
-GOT relaxed to direct addresses in executables, and exceptions through a ycxx shared object. With
-a GCC for the target, its shared objects and executables take ycxx's place on either side.
-Programs run natively on an arm64 Linux host or under an emulator with the target's root.
+through the GOT and through COPY relocations, `dlopen`, `dlsym` and `dlclose`, a GOT and PLT
+larger than a page, an explicit `--dynamic-linker` link, the GOT relaxed to direct addresses in
+executables, a library's imports defined by the executable's archives, and exceptions through a
+ycxx shared object. With a GCC for the target, its shared objects and executables take ycxx's
+place on either side, and its objects bring what ycxx's front end does not write: weak and
+hidden references, destructors registered with __cxa_atexit, STB_GNU_UNIQUE, protected data and
+a GOT relocation with an addend. Programs run natively on an arm64 Linux host or under an
+emulator with the target's root.
 
     aarch64_linux_shared.py YCXX SOURCES READELF [--emulator EXE] [--peer CXX] [--sysroot DIR]
 """
@@ -95,11 +99,12 @@ def main():
         ycxx = [options.ycxx, 'cxx', TARGET, '-std=c++26']
         shared = [*ycxx, '-shared', '-nostdlib', '-fPIC']
 
-        def execute(program, status=0, arguments=()):
+        def execute(program, status=0, arguments=(), output=None):
             result = subprocess.run([*through, f'./{program}', *arguments], cwd=scope, env=loading,
                                     capture_output=True, timeout=60)
             assert result.returncode == status, \
                 f'{program} exited {result.returncode}, expected {status}\n{result.stdout}{result.stderr}'
+            assert output is None or result.stdout == output, f'{program} printed {result.stdout!r}, expected {output!r}'
 
         def readelf(*arguments):
             return run([options.readelf, '-W', *arguments], scope, env).stdout
@@ -156,6 +161,28 @@ def main():
             run([*arguments, '-o', 'rejected.so'], scope, env, status=1, error=error)
             assert not (scope / 'rejected.so').exists()
 
+        # An explicit dynamic link exports nothing, so a library that calls back into the program
+        # is refused rather than left for the loader to fail on.
+        run([*shared, 'callback.cpp', '-o', 'libcallback.so'], scope, env)
+        reject([*ycxx, '-nostdlib', f'--dynamic-linker={LOADER}', 'callback_main.cpp', 'libcallback.so'],
+               "libcallback.so: undefined symbol 'host' is defined by the executable")
+
+        # A library whose PLT and GOT each span more than a page: 600 default-visible functions it
+        # calls through its PLT and 600 data definitions it reads through its GOT.
+        count = 600
+        (scope / 'big.cpp').write_text(
+            ''.join(f'int f{i}() {{ return {i}; }}\nint d{i} = {i};\n' for i in range(count)) +
+            'int call_all() { return ' + ' + '.join(f'f{i}()' for i in range(count)) + '; }\n' +
+            'int read_all() { return ' + ' + '.join(f'd{i}' for i in range(count)) + '; }\n')
+        (scope / 'big_main.cpp').write_text(
+            'int call_all();\nint read_all();\n'
+            f'int main() {{ return call_all() == {sum(range(count))} && read_all() == {sum(range(count))} ? 0 : 1; }}\n')
+        run([*shared, 'big.cpp', '-o', 'libbig.so'], scope, env)
+        sections = readelf('-S', 'libbig.so')
+        for name in ('.plt', '.got'):
+            size = re.search(rf'\s{re.escape(name)}\s+\S+\s+[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)', sections)
+            assert size and int(size.group(1), 16) > 4096, f'{name}: {sections}'
+
         reject([*ycxx, '-shared', '-nostdlib', 'provider.cpp'], "requires '-fPIC' or '-fpic'")
         reject([*shared, '-Wl,-soname,dir/libprovider.so', 'provider.cpp'], 'SONAME')
         reject([*ycxx, '-shared', '-fPIC', 'provider.cpp'], "'-shared' requires '-nostdlib'")
@@ -181,6 +208,29 @@ def main():
             run([*shared, 'plugin.cpp', '-o', 'libplugin.so'], scope, env)
             run([*ycxx, *sysroot, 'loader.cpp', '-o', 'loader'], scope, env)
             execute('loader', 0, [str(scope / 'libplugin.so')])
+            run([*ycxx, *sysroot, 'big_main.cpp', 'libbig.so', '-o', 'big'], scope, env)
+            execute('big')
+            # Every name a library exports is found, after it is closed and opened again too.
+            run([*ycxx, *sysroot, 'symbols.cpp', '-o', 'symbols'], scope, env)
+            big = [name for name, details in dynamic_symbols(readelf('--dyn-syms', 'libbig.so')).items()
+                   if details[3] != 'UND']
+            assert len(big) == 2 * count + 2, big
+            execute('symbols', 0, [str(scope / 'libbig.so'), *big])
+            # A library's import is a reference: an archive member defines it, and the executable
+            # exports the definition. With no definition, the link fails, not the loader.
+            run([*shared, 'importer.cpp', '-o', 'libimporter.so'], scope, env)
+            run([*ycxx, '-c', 'imported.cpp', '-o', 'imported.o'], scope, env)
+            run([options.ycxx, 'archive', '-o', 'libimported.a', 'imported.o'], scope, env)
+            run([*ycxx, *sysroot, 'importer_main.cpp', 'libimporter.so', 'libimported.a', '-o', 'importer'], scope, env)
+            assert dynamic_symbols(readelf('--dyn-syms', 'importer')).get('imported_value', ())[3:] != ('UND',)
+            execute('importer')
+            reject([*ycxx, *sysroot, 'importer_main.cpp', 'libimporter.so'],
+                   "undefined symbol 'imported_value' (referenced from libimporter.so)")
+            # libycxx's runtime is hidden in the executable (#2057): a library that needs it, for a
+            # cleanup or a vtable's type information, is refused at link time.
+            run([*shared, 'unwind_library.cpp', '-o', 'libunwind_library.so'], scope, env)
+            reject([*ycxx, *sysroot, 'through_main.cpp', 'libunwind_library.so'],
+                   "hidden symbol '__gxx_personality_v0'")
         else:
             print('No libycxx runtime for aarch64-unknown-linux-gnu beside ycxx, or no sysroot for the emulator: '
                   'the hosted checks are skipped', flush=True)
@@ -225,6 +275,66 @@ def main():
         run([*ycxx, *sysroot, 'copy_main.cpp', 'copy_user.o', 'libprovider.so', '-o', 'copy'], scope, env)
         assert ('R_AARCH64_COPY', 'counter') in relocations(readelf('-r', 'copy'))
         execute('copy')
+        # ... but not of protected data, which the library's own code reads in place.
+        run([*peer, '-fPIC', '-shared', '-Wl,-soname,libprotected.so', 'protected_library.cpp', '-o',
+             'peer/libprotected.so'], scope, env)
+        run([*peer, '-fno-pie', '-c', 'protected_user.cpp', '-o', 'protected_user.o'], scope, env)
+        reject([*ycxx, *sysroot, 'protected_user.o', 'peer/libprotected.so'],
+               "copy relocation against non-copyable protected symbol 'protected_value'")
+
+        # Weak references in a shared object: a hidden name nothing defines is null, in code and in
+        # data, with no dynamic symbol; a default-visible one is the loader's to bind.
+        run([*peer, '-fPIC', '-O2', '-c', 'weak_hooks.cpp', '-o', 'weak_hooks.o'], scope, env)
+        run([*ycxx, '-shared', '-nostdlib', 'weak_hooks.o', '-o', 'libweak.so'], scope, env)
+        weak = dynamic_symbols(readelf('--dyn-syms', 'libweak.so'))
+        assert not {'hidden_hook', 'hidden_hook_data'} & weak.keys(), weak
+        for name in ('default_hook', 'default_hook_data'):
+            assert weak.get(name, ())[1:] == ('WEAK', 'DEFAULT', 'UND'), f'{name}: {weak.get(name)}'
+        relocated = relocations(readelf('-r', 'libweak.so'))
+        assert ('R_AARCH64_ABS64', 'default_hook') in relocated and ('R_AARCH64_ABS64', 'default_hook_data') in relocated
+        assert not any('hidden_hook' in symbol for _, symbol in relocated), relocated
+        run([*ycxx, *sysroot, 'weak_main.cpp', 'libweak.so', '-o', 'weak'], scope, env)
+        execute('weak')
+        run([*ycxx, *sysroot, 'weak_absent.cpp', 'libweak.so', '-o', 'weak-absent'], scope, env)
+        execute('weak-absent')
+
+        # Destructors registered with __cxa_atexit run when dlclose unloads the library: it calls
+        # __cxa_finalize for its own __dso_handle, weakly, from its .fini_array.
+        run([*peer, '-fPIC', '-fno-exceptions', '-O2', '-c', 'atexit_library.cpp', '-o', 'atexit_library.o'], scope, env)
+        run([*ycxx, '-shared', '-nostdlib', 'atexit_library.o', '-o', 'libatexit.so'], scope, env)
+        assert re.search(r'\(FINI_ARRAY\)', readelf('-d', 'libatexit.so'))
+        assert dynamic_symbols(readelf('--dyn-syms', 'libatexit.so')).get('__cxa_finalize', ())[1:] == \
+            ('WEAK', 'DEFAULT', 'UND')
+        run([*ycxx, *sysroot, 'reload.cpp', '-o', 'reload'], scope, env)
+        execute('reload', 0, [str(scope / 'libatexit.so')], output=b'ctor\ndtor\nclosed\n' * 2)
+
+        # One definition of each C++ inline variable and static local for the process: the library
+        # exports GCC's STB_GNU_UNIQUE definitions as such, and GCC's executable binds to them.
+        run([*peer, '-fPIC', '-O2', '-c', 'unique_library.cpp', '-o', 'unique_library.o'], scope, env)
+        run([*ycxx, '-shared', '-nostdlib', 'unique_library.o', '-o', 'peer/libunique.so'], scope, env)
+        assert 'UNIX - GNU' in readelf('-h', 'peer/libunique.so')
+        unique = dynamic_symbols(readelf('--dyn-syms', 'peer/libunique.so'))
+        for name in ('_ZZ14unique_countervE5count', 'unique_inline', '_ZN6UniqueIiE5valueE'):
+            assert unique.get(name, ())[1] == 'UNIQUE', f'{name}: {unique.get(name)}'
+        run([*peer, 'unique_main.cpp', 'peer/libunique.so', '-o', 'unique'], scope, env)
+        execute('unique')
+
+        # A GOT relocation with an addend, relaxed to the element's address, in a static and a
+        # hosted executable.
+        run([*peer, '-c', 'addend.s', '-o', 'addend.o'], scope, env)
+        run([*ycxx, '-nostdlib', 'addend_main.cpp', 'addend.o', '-o', 'addend-static'], scope, env)
+        subprocess.run([*emulator, './addend-static'], cwd=scope, env=env, timeout=60, check=True)
+        run([*ycxx, *sysroot, 'addend_main.cpp', 'addend.o', '-o', 'addend'], scope, env)
+        execute('addend')
+
+        # The explicit link's exit callback runs the library's .fini_array: the loader's
+        # finalization, which ycxx's startup calls after main returns.
+        run([*peer, '-fPIC', '-O2', '-c', 'farewell.cpp', '-o', 'farewell.o'], scope, env)
+        run([*ycxx, '-shared', '-nostdlib', '-Wl,-soname,libfarewell.so', 'farewell.o', '-o', 'libfarewell.so'],
+            scope, env)
+        run([*ycxx, '-nostdlib', f'--dynamic-linker={LOADER}', 'farewell_main.cpp', 'libfarewell.so', '-o', 'farewell'],
+            scope, env)
+        execute('farewell', 7, output=b'farewell\n')
 
 
 if __name__ == '__main__':

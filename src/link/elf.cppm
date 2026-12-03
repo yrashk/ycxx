@@ -860,6 +860,19 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       imports.try_emplace(name);
     }
   }
+  // This link exports nothing, so a library's own undefined names must come from the other
+  // libraries: the loader would not bind them to the executable's definitions.
+  if (dynamic) {
+    for (const auto& library : dynamic->libraries) {
+      for (const auto& name : library.strong_imports) {
+        if (provided_symbol(*dynamic, name)) continue;
+        if (globals.contains(name))
+          return std::unexpected(std::format("{}: undefined symbol '{}' is defined by the executable, which an explicit "
+                                             "dynamic link does not export", library.name, name));
+        return std::unexpected(std::format("{}: undefined symbol '{}'", library.name, name));
+      }
+    }
+  }
 
   const auto start = globals.find(entry);
   if (start == globals.end()) return std::unexpected(std::format("ELF entry symbol '{}' is undefined", entry));
