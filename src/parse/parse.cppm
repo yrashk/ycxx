@@ -8203,17 +8203,30 @@ std::optional<bool> Program::atom_satisfied(ConstId c, u32 point) {
 
 std::optional<engine::Loc> Program::diagnostic_declaration(EntityId entity) {
   const auto declaration = [&](EntityId candidate) -> std::optional<engine::Loc> {
-    const u32 key = std::to_underlying(candidate);
-    std::optional<u32> idx;
-    if (const auto entry = decls_.find(key); entry != decls_.end() && !entry->second.empty())
-      idx = entry->second.front().first;
-    else if (const auto member = member_decl(candidate))
-      idx = index(member->item);
-    if (!idx) return std::nullopt;
-    const auto& item = items_->items[*idx];
-    const auto name = w_->ins.names.spelling(w_->entities.rec(candidate).name);
-    const auto token = std::ranges::find(item.names, name, &items::DeclName::name);
-    return engine::Loc{std::to_underlying(id(*idx)), token == item.names.end() ? 0 : token->offset};
+    if (const auto member = member_decl(candidate)) {
+      const auto& names = items_->items[index(member->item)].names;
+      const auto token = std::ranges::find(names, ast::number_of(member->ord), &items::DeclName::ordinal);
+      if (token != names.end()) return engine::Loc{std::to_underlying(member->item), token->offset};
+    }
+
+    const auto entry = decls_.find(std::to_underlying(candidate));
+    if (entry == decls_.end()) return std::nullopt;
+    const auto spelling = w_->ins.names.spelling(w_->entities.rec(candidate).name);
+    for (const auto& [idx, indexed] : entry->second) {
+      const auto& names = items_->items[idx].names;
+      // The declaration ordinal links the semantic record to the corresponding skeleton name.
+      // Only consult committed records here: forming a diagnostic must not analyze another item.
+      if (const auto* analysed = analysed_item(idx)) {
+        const auto decls = analysed->decls;
+        for (const auto& name : names)
+          if (name.ordinal < w_->ins.seqs.size(decls) && w_->ins.seqs.at(decls, name.ordinal).entity == indexed.entity)
+            return engine::Loc{std::to_underlying(id(idx)), name.offset};
+      }
+      const auto token = std::ranges::find(names, spelling, &items::DeclName::name);
+      if (token != names.end() && std::ranges::find(std::next(token), names.end(), spelling, &items::DeclName::name) == names.end())
+        return engine::Loc{std::to_underlying(id(idx)), token->offset};
+    }
+    return std::nullopt;
   };
   if (auto location = declaration(entity)) return location;
   const auto pattern = w_->entities.rec(entity).templ;

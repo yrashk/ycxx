@@ -11,7 +11,7 @@ lex.string-1	lex.string	5	source/lex.tex:1969	run	Bind each raw literal to an ob
 lex.string-2	lex.string	8	source/lex.tex:2006	run	Compare the concatenated bytes to check that escape sequences retain their original token boundaries.
 lex.ext-1	lex.ext	1	source/lex.tex:2235	skip	no code: the example is prose
 lex.ext-2	lex.ext	7	source/lex.tex:2336	reject	
-lex.ext-3	lex.ext	9	source/lex.tex:2361	reject	
+lex.ext-3	lex.ext	9	source/lex.tex:2361	reject	Declare the suffixes assumed by the example and verify the wide-string control's code units.
 basic.def-1	basic.def	2	source/basic.tex:299	accept	
 basic.def-2	basic.def	3	source/basic.tex:339	accept	The draft shows the implicit special members and their equivalent definitions in separate code blocks.
 basic.def.odr-1	basic.def.odr	3	source/basic.tex:450	skip	fragment: both oracles report errors an incomplete example produces (line 3: use of undeclared identifier 'b')
@@ -867,15 +867,15 @@ cpp.include-1	cpp.include	12	source/preprocessor.tex:822	pp	reviewed draft examp
 cpp.embed.gen-1	cpp.embed.gen	10	source/preprocessor.tex:941	skip	an error annotation on a line without code
 cpp.embed.gen-2	cpp.embed.gen	13	source/preprocessor.tex:971	skip	fragment: both oracles report errors an incomplete example produces (line 11: 'data.dat' file not found)
 cpp.embed.gen-3	cpp.embed.gen	13	source/preprocessor.tex:1005	accept	reviewed draft example harness
-cpp.embed.gen-4	cpp.embed.gen	14	source/preprocessor.tex:1054	skip	fragment: both oracles report errors an incomplete example produces (line 5: 'myfile.rsc' file not found)
-cpp.embed.param.limit-1	cpp.embed.param.limit	2	source/preprocessor.tex:1091	accept	
-cpp.embed.param.limit-2	cpp.embed.param.limit	2	source/preprocessor.tex:1106	skip	an error annotation on a line without code
+cpp.embed.gen-4	cpp.embed.gen	14	source/preprocessor.tex:1054	pp	Check the shown prefix expansion with a local resource and a macro-formed quoted name.
+cpp.embed.param.limit-1	cpp.embed.param.limit	2	source/preprocessor.tex:1091	accept	Check that both the undefined limit and the explicit zero see an existing resource as empty.
+cpp.embed.param.limit-2	cpp.embed.param.limit	2	source/preprocessor.tex:1106	pp	Check the emitted byte and attach the prose diagnostic to the forbidden nested query.
 cpp.embed.param.limit-3	cpp.embed.param.limit	3	source/preprocessor.tex:1119	accept	reviewed draft example harness
-cpp.embed.param.offset-1	cpp.embed.param.offset	4	source/preprocessor.tex:1150	skip	fragment: both oracles report errors an incomplete example produces (line 3: 'sdk/jump.wav' file not found)
-cpp.embed.param.suffix-1	cpp.embed.param.suffix	2	source/preprocessor.tex:1201	skip	fragment: both oracles report errors an incomplete example produces (line 2: 'ches.glsl' file not found)
+cpp.embed.param.offset-1	cpp.embed.param.offset	4	source/preprocessor.tex:1150	accept	Use the local five-byte resource from the limit example and check the resulting array bounds.
+cpp.embed.param.suffix-1	cpp.embed.param.suffix	2	source/preprocessor.tex:1201	accept	Check nonempty and empty fixtures using unsigned comparisons for the three prefix bytes.
 cpp.embed.param.if.empty-1	cpp.embed.param.if.empty	2	source/preprocessor.tex:1232	accept	reviewed draft example harness
 cpp.embed.param.if.empty-2	cpp.embed.param.if.empty	2	source/preprocessor.tex:1246	accept	reviewed draft example harness
-cpp.embed.param.if.empty-3	cpp.embed.param.if.empty	2	source/preprocessor.tex:1263	skip	fragment: both oracles report errors an incomplete example produces (line 3: expected unqualified-id)
+cpp.embed.param.if.empty-3	cpp.embed.param.if.empty	2	source/preprocessor.tex:1263	pp	Supply the one-byte resource and check the replacement printed by the example.
 cpp.module-1	cpp.module	3	source/preprocessor.tex:1332	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
 cpp.module-2	cpp.module	3	source/preprocessor.tex:1353	reject	
 cpp.module-3	cpp.module	3	source/preprocessor.tex:1360	accept	
