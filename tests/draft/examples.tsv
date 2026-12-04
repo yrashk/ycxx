@@ -20,7 +20,7 @@ basic.def.odr-3	basic.def.odr	10	source/basic.tex:638	reject
 basic.def.odr-4	basic.def.odr	11	source/basic.tex:654	reject	
 basic.def.odr-5	basic.def.odr	12	source/basic.tex:682	accept	
 basic.def.odr-6	basic.def.odr	14	source/basic.tex:711	accept	
-basic.def.odr-7	basic.def.odr	17	source/basic.tex:864	skip	several translation units in one code block: needs a multi-unit test
+basic.def.odr-7	basic.def.odr	17	source/basic.tex:864	skip	Ill-formed, no diagnostic required: the two definitions of the implicit D constructor violate the ODR across ordinary translation units.
 basic.def.odr-8	basic.def.odr	19	source/basic.tex:927	accept	
 basic.scope.scope-1	basic.scope.scope	4	source/basic.tex:1120	accept	
 basic.scope.scope-2	basic.scope.scope	4	source/basic.tex:1131	reject	
@@ -35,7 +35,7 @@ basic.scope.block-1	basic.scope.block	1	source/basic.tex:1443	run	Run the statem
 basic.scope.block-2	basic.scope.block	2	source/basic.tex:1472	reject	Provide f and a function body, preserving both invalid redeclarations.
 basic.scope.namespace-1	basic.scope.namespace	1	source/basic.tex:1547	accept	
 basic.scope.class-1	basic.scope.class	1	source/basic.tex:1575	reject	
-basic.lookup.general-1	basic.lookup.general	2	source/basic.tex:1721	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+basic.lookup.general-1	basic.lookup.general	2	source/basic.tex:1721	run	Build Q and its re-export R before checking that the importer returns 81.
 class.member.lookup-1	class.member.lookup	6	source/basic.tex:1844	accept	
 class.member.lookup-2	class.member.lookup	8	source/basic.tex:1883	reject	
 class.member.lookup-3	class.member.lookup	9	source/basic.tex:1915	reject	
@@ -82,17 +82,17 @@ class.temporary-6	class.temporary	12	source/basic.tex:5079	accept
 basic.types.general-1	basic.types.general	4	source/basic.tex:5242	reject	
 basic.types.trivial-1	basic.types.trivial	3	source/basic.tex:5401	run	Choose int as the trivially copyable type and demonstrate restoring its value after a modification.
 basic.types.trivial-2	basic.types.trivial	4	source/basic.tex:5421	run	Choose int as the trivially copyable type and initialize the pointers to distinct objects.
-basic.fundamental-1	basic.fundamental	3	source/basic.tex:5499	skip	no code: the example is prose
+basic.fundamental-1	basic.fundamental	3	source/basic.tex:5499	run	Compare the object representations using the corresponding narrow character types, which have no padding bits.
 basic.fundamental-2	basic.fundamental	17	source/basic.tex:5774	accept	
-basic.compound-1	basic.compound	3	source/basic.tex:5999	skip	no code: the example is prose
+basic.compound-1	basic.compound	3	source/basic.tex:5999	run	Check the pointer-to-int and pointer-to-X types and use each pointer to modify its object.
 basic.type.qualifier-1	basic.type.qualifier	3	source/basic.tex:6230	accept	
-basic.type.qualifier-2	basic.type.qualifier	6	source/basic.tex:6273	skip	no code: the example is prose
+basic.type.qualifier-2	basic.type.qualifier	6	source/basic.tex:6273	accept	Check the top-level qualifiers of the three exact type-ids and verify that their nested qualifiers are preserved.
 intro.execution-1	intro.execution	2	source/basic.tex:6427	accept	
 intro.execution-2	intro.execution	5	source/basic.tex:6509	accept	
 intro.execution-3	intro.execution	10	source/basic.tex:6652	accept	
 intro.execution-4	intro.execution	13	source/basic.tex:6705	skip	no code: the example is prose
 intro.progress-1	intro.progress	4	source/basic.tex:7169	skip	no code: the example is prose
-basic.start.main-1	basic.start.main	3	source/basic.tex:7383	skip	no code: the example is prose
+basic.start.main-1	basic.start.main	3	source/basic.tex:7383	run	Use main as a class name, enumeration name, member function name, and namespace function name in a runnable program.
 basic.start.dynamic-1	basic.start.dynamic	5	source/basic.tex:7580	skip	includes a file the example does not provide
 basic.start.term-1	basic.start.term	4	source/basic.tex:7706	accept	
 basic.contract.eval-1	basic.contract.eval	5	source/basic.tex:7888	accept	
@@ -425,7 +425,7 @@ dcl.attr.annotation-1	dcl.attr.annotation	1	source/declarations.tex:10455	skip	f
 dcl.attr.annotation-2	dcl.attr.annotation	3	source/declarations.tex:10480	accept	
 dcl.attr.annotation-3	dcl.attr.annotation	3	source/declarations.tex:10491	accept	
 dcl.attr.annotation-4	dcl.attr.annotation	4	source/declarations.tex:10501	reject	
-module.unit-1	module.unit	4	source/modules.tex:79	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
+module.unit-1	module.unit	4	source/modules.tex:79	accept	Compile both partitions before the primary interface and its implementation unit.
 module.unit-2	module.unit	8	source/modules.tex:169	skip	5 translation unit(s) (codeblocktu): needs a multi-unit test
 module.interface-1	module.interface	4	source/modules.tex:244	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
 module.interface-2	module.interface	5	source/modules.tex:272	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
@@ -442,7 +442,7 @@ module.private.frag-1	module.private.frag	3	source/modules.tex:853	reject
 module.context-1	module.context	9	source/modules.tex:943	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
 module.reach-1	module.reach	3	source/modules.tex:1051	reject	
 module.reach-2	module.reach	5	source/modules.tex:1092	skip	5 translation unit(s) (codeblocktu): needs a multi-unit test
-module.reach-3	module.reach	6	source/modules.tex:1132	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
+module.reach-3	module.reach	6	source/modules.tex:1132	reject	Compile A before checking the importer. The exported alias works and its underlying name is hidden.
 class.pre-1	class.pre	3	source/classes.tex:105	accept	
 class.pre-2	class.pre	5	source/classes.tex:134	accept	
 class.prop-1	class.prop	3	source/classes.tex:244	accept	
@@ -474,7 +474,7 @@ class.copy.assign-2	class.copy.assign	4	source/classes.tex:1829	accept	Compile t
 class.copy.assign-3	class.copy.assign	12	source/classes.tex:1975	accept	
 class.dtor-1	class.dtor	16	source/classes.tex:2276	accept	
 class.dtor-2	class.dtor	17	source/classes.tex:2317	accept	
-class.dtor-3	class.dtor	18	source/classes.tex:2340	skip	no code: the example is prose
+class.dtor-3	class.dtor	18	source/classes.tex:2340	skip	Leaving the block after explicitly destroying the automatic object invokes its destructor again, with undefined behavior and no required diagnostic or runtime result.
 class.conv.general-1	class.conv.general	4	source/classes.tex:2396	reject	
 class.conv.ctor-1	class.conv.ctor	1	source/classes.tex:2420	accept	
 class.conv.ctor-2	class.conv.ctor	2	source/classes.tex:2448	reject	
@@ -486,13 +486,13 @@ class.conv.fct-5	class.conv.fct	6	source/classes.tex:2618	reject
 class.conv.fct-6	class.conv.fct	8	source/classes.tex:2644	reject	
 class.static.general-1	class.static.general	1	source/classes.tex:2665	accept	
 class.static.data-1	class.static.data	3	source/classes.tex:2735	accept	Declare the initializer helper while preserving the unqualified static member lookup.
-class.static.data-2	class.static.data	3	source/classes.tex:2758	skip	no code: the example is prose
+class.static.data-2	class.static.data	3	source/classes.tex:2758	run	Observe both distinct static members and their initialization without constructing a process object.
 class.bit-1	class.bit	4	source/classes.tex:2874	accept	
 class.free-1	class.free	2	source/classes.tex:2901	reject	
 class.free-2	class.free	3	source/classes.tex:2926	accept	
 class.free-3	class.free	4	source/classes.tex:2952	accept	
 class.free-4	class.free	4	source/classes.tex:2997	accept	
-class.free-5	class.free	5	source/classes.tex:3021	skip	no code: the example is prose
+class.free-5	class.free	5	source/classes.tex:3021	reject	Check access to the base deallocator through the pointer's static type. Deletion through the derived pointer is valid.
 class.nest-1	class.nest	1	source/classes.tex:3045	reject	
 class.nest-2	class.nest	2	source/classes.tex:3078	accept	
 class.union.general-1	class.union.general	4	source/classes.tex:3166	accept	
@@ -670,7 +670,7 @@ temp.constr.op-1	temp.constr.op	4	source/templates.tex:1782	accept	Put the illus
 temp.constr.op-2	temp.constr.op	5	source/templates.tex:1811	reject	
 temp.constr.atomic-1	temp.constr.atomic	2	source/templates.tex:1879	accept	
 temp.constr.atomic-2	temp.constr.atomic	2	source/templates.tex:1909	skip	ill-formed, no diagnostic required: no verdict to test
-temp.constr.atomic-3	temp.constr.atomic	3	source/templates.tex:1940	skip	an error annotation on a line without code
+temp.constr.atomic-3	temp.constr.atomic	3	source/templates.tex:1940	reject	Require the diagnostic at the non-bool constraint and check that explicitly converting it to bool is accepted.
 temp.constr.concept-1	temp.constr.concept	4	source/templates.tex:1997	accept	
 temp.constr.decl-1	temp.constr.decl	3	source/templates.tex:2127	accept	
 temp.constr.decl-2	temp.constr.decl	4	source/templates.tex:2172	accept	
@@ -681,7 +681,7 @@ temp.constr.normal-4	temp.constr.normal	3	source/templates.tex:2363	accept
 temp.constr.normal-5	temp.constr.normal	3	source/templates.tex:2391	reject	
 temp.constr.order-1	temp.constr.order	1	source/templates.tex:2451	skip	no code: the example is prose
 temp.constr.order-2	temp.constr.order	5	source/templates.tex:2502	accept	Put the illustrative calls in a function.
-temp.constr.order-3	temp.constr.order	5	source/templates.tex:2518	skip	fragment: both oracles report errors an incomplete example produces (line 11: a type specifier is required for all declarations)
+temp.constr.order-3	temp.constr.order	5	source/templates.tex:2518	run	Run the illustrative call and check the return value of the overload named by the pinned example.
 temp.type-1	temp.type	3	source/templates.tex:2635	accept	Compile the three code blocks independently and assert their stated type identities.
 temp.class.general-1	temp.class.general	2	source/templates.tex:2781	accept	
 temp.class.general-2	temp.class.general	3	source/templates.tex:2822	skip	ill-formed, no diagnostic required: no verdict to test

@@ -1213,6 +1213,17 @@ public:
     return fits ? complete(decl, parameters, std::move(mapped)) : std::nullopt;
   }
 
+  // A normalized constraint contains a concept-dependent constraint ([temp.constr.concept]).
+  bool concept_dependent_constraint(ConstId c) {
+    if (ins().values.is<ast::VConceptParameter>(c)) return true;
+    if (ins().values.is<ast::VFoldConstraint>(c))
+      return concept_dependent_constraint(ins().values.get<ast::VFoldConstraint>(c).operand);
+    if (ins().values.is<ast::VConstraint>(c))
+      return std::ranges::any_of(ins().seqs.elements(ins().values.get<ast::VConstraint>(c).operands),
+                                 [&](ConstId operand) { return concept_dependent_constraint(operand); });
+    return false;
+  }
+
   // Whether an atom's mapping still names a template parameter: its satisfaction waits for them.
   bool constraint_dependent(ConstId c) {
     if (c == ConstId::none) return false;
