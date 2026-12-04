@@ -113,17 +113,60 @@ reason = "Put the illustrative overload call in a function."
 replace = [{from = "\nf('a');", to = "\nvoid verify() {\nf('a');"}]
 append = "}\n"
 
+["temp.constr.atomic-3"]
+fingerprint = "1894024454e4e407"
+reason = "Require the diagnostic at the non-bool constraint and check that explicitly converting it to bool is accepted."
+prepend = "// XFAIL: clang Clang 23 accepts the call without checking the non-bool constraint #2246\n"
+errors = [9]
+append = '''
+
+template<typename T> requires (bool(S<T>{}))
+void control(T);
+void control(int);
+void check_bool_constraint() { control(0); }
+'''
+
 ["temp.constr.order-2"]
 fingerprint = "2da39d6686d0735e"
 reason = "Put the illustrative calls in a function."
 replace = [{from = "\nf(0);", to = "\nvoid verify() {\nf(0);"}]
 append = "}\n"
 
+["temp.constr.order-3"]
+fingerprint = "b1eb81c85c34f38b"
+reason = "Run the illustrative call and check the return value of the overload named by the pinned example."
+kind = "run"
+xfail = "The example expects overload 1, but the constraints do not share a subsuming atom and the call is ambiguous #2246."
+prepend = '''
+// XFAIL: clang Clang 23 diagnoses an ambiguous call #2246
+// XFAIL: gcc GCC 16 lacks concept template parameters #2246
+'''
+replace = [
+  {from = "f(S<A, int>{});                 // ok, select #1 because #2 is not eligible for subsumption", to = "int main() {\n  // The example selects #1 because #2 is not eligible for subsumption.\n  return f(S<A, int>{}) == 42 ? 0 : 1;\n}"},
+]
+
 ["temp.variadic-2"]
 fingerprint = "7602604bd3402707"
 reason = "Put the three pack-deduction calls in a function."
 replace = [{from = "\nf();", to = "\nvoid verify() {\nf();"}]
 append = "}\n"
+
+["temp.variadic-3"]
+fingerprint = "986e6977beb39b55"
+reason = "Provide bar, invoke the closure, and check zero and one captured arguments separately."
+kind = "run"
+prepend = '''
+int observed = -1;
+void bar() { observed = 0; }
+void bar(int value) { observed = value; }
+
+'''
+replace = [
+  {from = "\n    };", to = "\n    }();"},
+  {from = "\nfoo();", to = "\nint main() {\n    foo();"},
+  {from = "\nfoo(1);", to = "\n    if (observed != 0) return 1;\n    foo(1);"},
+]
+append = "    return observed != 1;\n}\n"
 
 ["temp.deduct.partial-1"]
 fingerprint = "e002cf0580d19a74"

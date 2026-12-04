@@ -77,6 +77,46 @@ class Fixtures(unittest.TestCase):
             manifest_test.write_text('// DRAFT-PART: ../outside.cpp\n')
             self.assertIn('DRAFT-PART', check('UNRESOLVED'))
 
+    def test_draft_units_check_dependencies_runtime_and_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.run.cpp'
+            provider = '// DRAFT-UNIT: provider.cpp Fixture\n'
+            importer = '// DRAFT-UNIT: importer.cpp\n'
+            (chapter / 'provider.cpp').write_text('export module Fixture;\nexport int value() { return 7; }\n')
+            consumer = chapter / 'importer.cpp'
+            for name in toolchain.ORACLES:
+                compiler = self.compilers[name]
+                if not compiler.available:
+                    continue
+                ctx = kinds.Ctx(REPO, compiler, self.compilers, 'clang', self.ctx.work, self.ctx.timeout)
+
+                def check(want):
+                    test, = discover.discover(root)
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, want, output)
+                    return output
+
+                with self.subTest(compiler=name):
+                    consumer.write_text('import Fixture;\nint main() { return value(); }\n')
+                    primary.write_text(provider + importer + '// EXIT: 7\n')
+                    test, = discover.discover(root)
+                    self.assertEqual(state.affected(['tests/draft/provider.cpp'], [test])[0], [test])
+                    self.assertIn('exit status 7, expected 7', check('PASS'))
+                    primary.write_text(importer + provider + '// EXIT: 7\n')
+                    check('FAIL')
+                    primary.write_text(provider + importer + '// EXIT: 0\n')
+                    self.assertIn('exit status 7, expected 0', check('FAIL'))
+                    reject = primary.rename(chapter / 'example.reject.cpp')
+                    reject.write_text(provider + importer)
+                    consumer.write_text('import Fixture;\nint x = missing; //! error\n')
+                    check('PASS')
+                    consumer.write_text('import Fixture; //! error\nint x = missing;\n')
+                    self.assertIn('unexpected error', check('FAIL'))
+                    reject.rename(primary)
+
     def test_preprocess_expectations_use_tokens_and_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

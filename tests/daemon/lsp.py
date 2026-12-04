@@ -31,14 +31,15 @@ UNDECLARED = "use of undeclared identifier 'gg'"
 class Editor:
     """An LSP client over `ycxx lsp`'s stdio."""
 
-    def __init__(self, env, root):
+    def __init__(self, env, root, capabilities=None):
         self.p = subprocess.Popen([env.ycxx, 'lsp'], cwd=root, env=env.base, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         env.clients.append(self.p)
         self.messages = queue.Queue()
         self.next_id = 0
         threading.Thread(target=self._read, daemon=True).start()
-        init = self.request('initialize', {'processId': os.getpid(), 'rootUri': Path(root).as_uri(), 'capabilities': {}})
+        init = self.request('initialize', {'processId': os.getpid(), 'rootUri': Path(root).as_uri(),
+                                           'capabilities': capabilities or {}})
         reply = self.wait(lambda m: m.get('id') == init, 'initialize')
         self.capabilities = reply['result']['capabilities'] if reply is not None else {}
         if reply is not None and reply['result']['capabilities']['textDocumentSync']['change'] != 1:

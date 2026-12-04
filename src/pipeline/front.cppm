@@ -30,6 +30,7 @@ struct DiagnosticNote {
 struct DiagnosticInsertion {
   std::string file;
   LineColumn at;
+  std::uint32_t utf16_column;
   std::string text;
   bool operator==(const DiagnosticInsertion&) const = default;
 };
@@ -50,7 +51,7 @@ struct Message {
   std::string clause{};
   std::string help{};
 
-  void append_trace_error(std::string& out) const;
+  void append_trace_error(std::string& out, const engine::Tracer* tracer) const;
 };
 
 // Both the command line and the engine trace use this text layout. The trace stores plain text
@@ -166,9 +167,10 @@ struct TuFront {
   static engine::query_task<Value> run(engine::Ctx& cx, TuId tu);
   static engine::SourceSpan trace_span(const engine::Db& db, TuId tu) { return tu_span(db, tu); }
   // For traces (#245): its errors, with the same source excerpts as the compiler.
-  static std::string errors(const Value& v) {
+  static std::string errors(const Value& v, const engine::Tracer& tracer) { return errors(v, &tracer); }
+  static std::string errors(const Value& v, const engine::Tracer* tracer = nullptr) {
     std::string out;
-    for (const Message& m : v.messages) m.append_trace_error(out);
+    for (const Message& m : v.messages) m.append_trace_error(out, tracer);
     return out;
   }
 };
@@ -2999,6 +3001,16 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
       m.code = "lex.multichar";
       m.clause = "lex.ccon";
       m.help = "use a string literal for text, or spell out the integer value if that is what you intend";
+    } else if (*kind == lex::LexDiag::too_few_arguments || *kind == lex::LexDiag::too_many_arguments) {
+      m.code = "pp.macro_arity";
+      m.clause = "cpp.replace.general";
+    }
+    for (const auto& note : d.notes) {
+      const auto note_kind = lex::lex_diag_of(note.id);
+      if (!note_kind || !note.range) continue;
+      const auto definition = note.range->first;
+      const pp::TokLoc token{static_cast<std::uint16_t>(lex::file_level - definition.item), 0, definition.offset};
+      m.notes.push_back({lex::render(*note_kind, {}), locations.range(token, token, false)});
     }
     // The first token at or after the position in its file, else (a header of only directives)
     // the first token of a file included after it (files are numbered as they are first met).
@@ -3020,6 +3032,10 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   for (const SemaMessage& m : sema.messages) {
     const auto token = std::min<std::size_t>(m.token, region.locs.size() - 1);
     const pp::TokLoc at = region.site(token);
+    // A rejected macro invocation leaves its name behind for recovery. The arity error already
+    // explains that token. Keep undeclared names at every other written position.
+    if (m.details.code == "sema.undeclared" && region.locs[token].expansion == 0 &&
+        std::ranges::contains(region.unexpanded_macro_calls, at)) continue;
     Message placed{at.offset, m.error, m.text, locations.at(at), m.token, m.warning};
     auto& in = *universe().in;
     placed.source = m.details.range ? locations.tokens(in, *m.details.range) : locations.tokens(token, token);
@@ -3031,7 +3047,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     if (const auto& insert = m.details.insertion) {
       const auto source = locations.tokens(in, {insert->after, 1});
       if (source && source->editable)
-        placed.insertion = DiagnosticInsertion{source->file, source->end, insert->text};
+        placed.insertion = DiagnosticInsertion{source->file, source->end, source->end_utf16, insert->text};
     }
     out.messages.push_back(std::move(placed));
   }

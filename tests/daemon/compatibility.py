@@ -3664,6 +3664,23 @@ int main() {{ return call(7) != 7; }}
                     subprocess.run([scope / 'concept-dependent-head'], cwd=scope, check=True, capture_output=True, timeout=20)
 
 
+def concept_dependent_subsumption(world):
+    fixture = Path(__file__).resolve().parents[1] / 'own/concepts/concept-dependent-subsumption.reject.cpp'
+    source = world.scope / fixture.name
+    shutil.copyfile(fixture, source)
+    for target in (LINUX, DARWIN):
+        for mode in MODES:
+            flags = [target, '-fcompat=' + mode, '-fsyntax-only']
+            if mode == 'clang':
+                flags.append('-DCLANG_COMPAT')
+            for extra in ([], ['-DADDRESS'], ['-DCONVERSION']):
+                args = [*flags, *extra, source.name]
+                cold, warm = (world.cxx(args, world.scope, env) for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == int(mode != 'clang'), (target, mode, extra, cold, warm)
+                if mode == 'spec':
+                    assert warm[2].count(b'error:') == 1 and b'ambiguous' in warm[2], warm[2]
+
+
 def constrained_lambda_members(world, gxx):
     scope = world.scope
     (scope / 'constrained-lambda.cpp').write_text('''\
@@ -5537,6 +5554,7 @@ def constraint_pack_tests(world, gxx):
     constrained_parameter_packs(world, gxx)
     concept_template_parameters(world)
     concept_dependent_template_heads(world)
+    concept_dependent_subsumption(world)
     constraint_expression_symbols(world, gxx)
     constrained_lambda_members(world, gxx)
     written_trait_constraint_symbols(world, gxx)
@@ -5563,6 +5581,7 @@ def constraint_mode_tests(world, gxx):
     constrained_parameter_packs(world, gxx)
     concept_template_parameters(world)
     concept_dependent_template_heads(world)
+    concept_dependent_subsumption(world)
     constraint_expression_symbols(world, gxx)
     constrained_lambda_members(world, gxx)
     written_trait_constraint_symbols(world, gxx)
