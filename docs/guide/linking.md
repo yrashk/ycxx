@@ -380,9 +380,8 @@ later element throws. A `throw` of an `int`, or of a class on x86-64 Linux, dest
 pending in its function as a throwing call does.
 
 A function with nothing to destroy lets an exception through, and a `noexcept` function
-terminates it ([except.spec]). A function whose written exception specification ycxx does not
-track yet has no unwind information, so an exception through it terminates. A destructor that
-may throw while other objects end is refused, and the error points at that call.
+terminates it ([except.spec]). A destructor that may throw while other objects end is refused,
+and the error points at that call.
 [#1929](https://github.com/yrashk/ycxx/issues/1929) · [#1931](https://github.com/yrashk/ycxx/issues/1931) ·
 [#2162](https://github.com/yrashk/ycxx/issues/2162) · [#1938](https://github.com/yrashk/ycxx/issues/1938)
 

@@ -6,6 +6,7 @@ extern "C" int through_inline(int);
 extern "C" int through_template(int);
 extern "C" int through_lambda(int);
 extern "C" int through_nested(int*, int);
+extern "C" int thrown_through(int);
 
 namespace {
 int throw_at = -1;
@@ -44,5 +45,8 @@ int main() {
   if (outcome(7, [&] { return through_nested(&count, 7); }) != 107 || count != 1) return 9;
   count = 0;
   if (outcome(-1, [&] { return through_nested(&count, 8); }) != 8 || count != 1) return 10;
+  if (outcome(-1, [] { return thrown_through(9); }) != 109) return 11;
+  if (outcome(-1, [] { return thrown_through(10); }) != 110) return 12;
+  if (outcome(-1, [] { return thrown_through(3); }) != 4) return 13;
   return 0;
 }

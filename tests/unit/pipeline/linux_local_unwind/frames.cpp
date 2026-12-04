@@ -54,3 +54,14 @@ extern "C" int through_nested(int* count, int at) {
   counted(count, at);
   return relay(at);
 }
+
+// A throw-expression in frames with nothing to destroy and no landing pad (#2162).
+inline int checked(int at) {
+  if (at > 9) throw at;
+  return at;
+}
+
+extern "C" int thrown_through(int at) {
+  if (at == 9) throw 9;
+  return checked(at) + 1;
+}

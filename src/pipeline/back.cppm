@@ -1909,9 +1909,9 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
     }
-    // A throw needs the frame's unwind information, which x86-64 Linux writes only for a frame
-    // with landing pads (#1931): elsewhere it is still refused (#2162).
-    if (def.unwind_throws && config.unwind_cleanups && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
+    // A throw needs the frame's unwind information, which x86-64 Linux writes as AArch64 Linux
+    // does (#1931): a throw with nothing to destroy unwinds through the frame as well (#2162).
+    if (def.unwind_throws && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
     // Extend outgoing narrow results for interoperability. Lowering truncates incoming results
     // to the declared width, as the System V AMD64 psABI §3.2.3 leaves excess bits unspecified.
     config.min_result_bits = 32;

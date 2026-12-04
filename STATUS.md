@@ -55,8 +55,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   pad as its unwind successor; lowering ends `__cxa_throw`'s block with `unwind_br`, whose normal
   successor is an unreachable block of its own.
 - `pipeline::front` certifies the throws of every landing-pad frame (`certify_throws`). A throw
-  with nothing to destroy lowers in any AArch64 Linux frame, and on x86-64 Linux in a frame with
-  landing pads, since x86-64 Linux describes no other frame yet (#1931).
+  with nothing to destroy lowers in any AArch64 or x86-64 Linux frame, since both describe every
+  frame that lets an exception through (#1931).
 - `unit.linux_local_unwind` and `unit.aarch64_linux`'s peer runs check nested scopes, a class
   exception object, an operand that throws first, a throw with nothing left to destroy, and a
   constructor's throw against GCC 16 and Clang 23. AArch64 Linux throws no class object yet
@@ -1461,9 +1461,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   frame whose body calls a function that may throw, or throws, gets a `zPLR` FDE and an LSDA with
   no call sites (`x86_64::terminating_lsda`), so the personality calls std::terminate
   ([except.spec]). A noexcept frame that cannot raise one keeps a plain FDE, so C links need no
-  `__gxx_personality_v0` (`irgen::FunctionIr::throws`). A frame with a written `noexcept(false)`
-  redeclaration, whose exception specification irgen does not track, stays undescribed. Without exceptions, only certified frames are described, as before. The static
-  linker keeps x86-64 LSDAs as it keeps AArch64's and refuses an object with a handler
+  `__gxx_personality_v0` (`irgen::FunctionIr::throws`). Without exceptions, only certified frames
+  are described, as before. The static linker keeps x86-64 LSDAs as it keeps AArch64's and
+  refuses an object with a handler
   (`__cxa_begin_catch`). `unit.linux_local_unwind` throws through such frames (`frames.cpp`) and
   into a noexcept frame (`terminating.cpp`), against GCC's and Clang's own builds, and
   `unit.linux_cleanup_free_unwind` checks which frames are described and how.

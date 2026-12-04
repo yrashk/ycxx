@@ -235,15 +235,15 @@ def main():
 
         # Which frames are described, and how (#1931): a frame lets an exception through ("zR")
         # unless it is noexcept, whose LSDA has no call sites, so the exception terminates there
-        # ("zPLR", [except.spec]). A frame whose written exception specification irgen does not
-        # track has none.
+        # ("zPLR", [except.spec]). A `noexcept(false)` redeclaration, before or after the
+        # definition, leaves the frame potentially throwing.
         frames = {
             'inline': {'inline_path': 'zR'},
             'local-cleanup': {'cleanup_path': 'zR'},
             'noexcept': {'terminating_path': 'zPLR'},
             'synthetic-lambda': {'__invoke': 'zR', '_clEi': 'zR', 'request_lambda_path': 'zR'},
             'template': {'generated_pathI': 'zR', 'request_generated_path': 'zR'},
-            'written-redeclarations': {'prior': None, 'later': None, 'explicitly_nonthrowing': 'zPLR'},
+            'written-redeclarations': {'prior': 'zR', 'later': 'zR', 'explicitly_nonthrowing': 'zPLR'},
         }
         for fixture, expected in frames.items():
             compile('-c', fixtures / 'omission' / f'{fixture}.cpp', '-o', 'omission.o')
