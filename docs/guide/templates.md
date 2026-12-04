@@ -27,6 +27,11 @@ outermost call visible. [#2197](https://github.com/yrashk/ycxx/issues/2197)
 
 ### Lookup, `if constexpr` and native calls
 
+A call can deduce a boolean template parameter from an ordinary function pointer's
+`noexcept(B)` specification. A throwing pointer supplies `false` and a non-throwing
+pointer supplies `true`. Deductions from the exception specification and the other
+parts of the argument type must agree. [#2348](https://github.com/yrashk/ycxx/issues/2348)
+
 On macOS, templates support `if constexpr`, deferred template static assertion failures, and
 two-phase lookup, with Itanium names identical to Clang's. Also on macOS:
 

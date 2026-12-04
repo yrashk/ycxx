@@ -6,4 +6,3 @@
 // DRAFT-PART: temp.deduct.type-3.part-3.cpp
 // DRAFT-PART: temp.deduct.type-3.part-4.cpp
 // DRAFT-PART: temp.deduct.type-3.part-5.cpp
-// XFAIL: ycxx #2348: Deduction of the dependent noexcept-specifier in a function pointer parameter.

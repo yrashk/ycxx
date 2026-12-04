@@ -230,7 +230,6 @@ parts = [
   {blocks = [4]},
   {blocks = [5]},
 ]
-xfail = "#2348: Deduction of the dependent noexcept-specifier in a function pointer parameter."
 
 ["temp.type-1"]
 fingerprint = "79151b69303c6fe7"
