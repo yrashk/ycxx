@@ -2255,6 +2255,8 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   declaration order, `Destructor`/`DestroyMember` for members after the body. Implicit copy
   constructors and destructors that are not trivial are synthesized (`Program::synthesized`).
   A class with user-declared constructors is not an aggregate.
+  Spec and Clang modes diagnose temporaries bound to reference members by a mem-initializer
+  or by a default member initializer selected by a constructor ([class.base.init], #2215).
   Ordinary constructor declarations and definitions accept `constexpr`, and the specifier is
   checked across an out-of-class definition ([dcl.constexpr], #157). These constructors use the
   ordinary runtime construction path. Constant evaluation of class objects is tracked in #25,

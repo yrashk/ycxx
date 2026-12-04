@@ -1557,6 +1557,15 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       diag(begin, Diag::defaulted_default_delegation);
       return fail;
     }
+    // Selecting this constructor uses the default member initializer ([class.base.init]/13).
+    if (compatibility() != ast::Compatibility::gcc) {
+      for (const FieldRec& field : cr->fields) {
+        if (!field.dmi || !types().is_reference(field.type)) continue;
+        if (const auto init = q_->replay_default_member(*this, field.entity);
+            init && (*init == NodeId::none || !check_binding_lifetime({*init, begin, end, {}}, false, begin)))
+          return fail;
+      }
+    }
     if (defaulted == CopyState::trivial && !trivial_call) {
       ExprInfo info{ut, ValueCategory::prvalue, 0};
       // [dcl.init.general]: value-initialization zero-initializes before the trivial constructor.

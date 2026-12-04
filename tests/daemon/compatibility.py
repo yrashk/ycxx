@@ -5130,6 +5130,44 @@ static_assert(f<int>() == 5);
                 assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
 
 
+def reference_member_temporaries(world):
+    scope = world.scope / 'reference-member-temporaries'
+    scope.mkdir(exist_ok=True)
+    (scope / 'member.cpp').write_text('''\
+struct Value { int n; };
+struct R { const int& ref; R() : ref((Value{42}).n) {} };
+''')
+    (scope / 'selected.cpp').write_text('''\
+struct R {
+    R() = default;
+    explicit R(const int& value) : ref(value) {}
+    const int& ref = 42;
+};
+#ifdef USE_DEFAULT
+R selected;
+#else
+int main() { int value = 17; R selected(value); return selected.ref != value; }
+#endif
+''')
+    (scope / 'unrelated.cpp').write_text('''\
+int value = 17;
+const int& select(const int&) { return value; }
+struct R { const int& ref; R() : ref(select(42)) {} };
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            cases = [('member.cpp', [], mode == 'gcc'),
+                     ('selected.cpp', ['-DUSE_DEFAULT'], mode == 'gcc'),
+                     ('selected.cpp', [], True), ('unrelated.cpp', [], True)]
+            for unit, flags, accepted in cases:
+                cold, warm = (world.cxx([*options, *flags, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == (0 if accepted else 1), (mode, target, unit, flags, cold, warm)
+                if not accepted:
+                    assert b'a reference member cannot bind to a temporary' in warm[2], (mode, target, unit, warm)
+
+
 def general_core_tests(world, _gxx):
     pid = preprocess_and_syntax(world)
     mangling(world)
@@ -5172,6 +5210,7 @@ def general_syntax_tests(world, gxx):
     subscript_expression_lists(world)
     anonymous_union_nested_types(world)
     parenthesized_scalar_multi_clause_pack(world)
+    reference_member_temporaries(world)
     world.same_daemon('compatibility general syntax modes', pid)
 
 
@@ -5199,6 +5238,7 @@ def general_mode_tests(world, gxx):
     has_builtin_expressions(world)
     using_enum_lookup(world)
     subscript_expression_lists(world)
+    reference_member_temporaries(world)
     compile_database(world)
     world.same_daemon('compatibility modes', pid)
 
