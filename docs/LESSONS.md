@@ -986,6 +986,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     parenthesized form separately: GCC 16 moves `return (x);` but not `throw (x);`.
   - Learned on #2050.
 
+- **A stand-in keyed on a broad property outlives its reason.** #569 kept every lambda that
+  returns a polymorphic class out of native code, because such classes had no native layout then.
+  #309 later gave most of them one, but the flag still keyed on `polymorphic`, so libycxx's
+  error factories stayed without code until #2360.
+  - Do: key a stand-in on the exact fact it waits for (here `virtual_layout_unsupported`, which
+    `require_supported_virtual_layout` reads), so that it lifts by itself when that fact changes.
+  - Learned on #2360.
+
 - **Reduce the header's own path before naming the wall behind a refusal.** #2050 traced
   libycxx's `error.hpp:89` failure ("the function type is unavailable") to the throw lowering, and
   planned class exception objects to remove it. With them done, the same error remained: the

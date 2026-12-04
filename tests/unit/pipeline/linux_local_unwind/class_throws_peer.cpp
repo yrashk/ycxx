@@ -76,10 +76,10 @@ int main() {
   try {
     throw_raised(7);
     return 13;
-  } catch (const Counted& c) {
-    if (c.code != 7 || !empty()) return 14;
+  } catch (const Problem& p) {
+    if (p.code != 7 || p.kind() != 1 || !logged({17})) return 14;
   }
-  if (!logged({47})) return 15;
+  if (!logged({37})) return 15;
 
   // The constructor's argument throws first: no object is built or destroyed, and the int
   // arrives as thrown.
