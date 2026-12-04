@@ -1485,6 +1485,8 @@ clauses = ['namespace.def']
 std = 'C++11'
 detect = '\binline\s+namespace\b'
 status = 'done'
+coverage_tests = ['own/namespaces/inline-using-directive-templates.run.cpp']
+issues = [2373]
 probe = '''
 namespace lib { inline namespace v1 { int f() { return 0; } } }
 int main() { return lib::f(); }

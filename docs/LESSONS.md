@@ -1634,6 +1634,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: before treating `EntityId::none` as "nothing there", check whether the place can mean the
     global namespace (an enclosing namespace, a scope, a lookup context). Test at global scope and
     inside a named namespace.
+- **Qualified lookup follows directives throughout the inline namespace set.** The visible-name
+  index can answer a direct search without visiting each inline child. If that search finds
+  nothing, the directive fallback must still visit the children, including nested inline
+  namespaces. Check qualified class and function templates and a direct declaration that hides
+  the nominated namespace's declaration.
+  - Learned on #2373.
 - **Test blocked storage past its first block.** #107's chunked pools passed a concurrency test
   that never left block 0; the review found that any list longer than the next block aborted,
   which one 3,000-statement function triggers.
