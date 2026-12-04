@@ -21,7 +21,7 @@ int main() {
   auto partly = []<class T, class U>(U u) { return static_cast<T>(u); };
   if (partly.template operator()<long>(5) != 5L) return 5;
   if (sizeof(partly.template operator()<char>(5)) != 1) return 6;
-  const Callable f;
+  const Callable f{};
   if (f.operator()(3) != 2) return 7;
   if (f.operator()<int>(3) != 4) return 8;
   if (f.template operator()<>(3) != 4) return 9;
