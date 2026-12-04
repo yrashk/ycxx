@@ -122,7 +122,6 @@ prepend = "#include <type_traits>\n"
 replace = [{ from = '... &B::i ...', to = 'static_assert(std::is_same_v<decltype(&B::i), int A::*>);' },
            { from = 'int a;', to = "int main() {\nint a;" }]
 append = "return !b;\n}"
-xfail = 'this use of a pointer-to-member value is not supported yet'
 
 ['expr.new-1']
 fingerprint = "be696884de85654d"

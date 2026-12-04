@@ -5046,8 +5046,10 @@ public:
     c = f->owner;
     const EntityId accessed = !f->field ? f->member->entity
                               : f->anonymous.empty() ? f->field->entity : f->anonymous.front().field->entity;
+    const bool unevaluated_field_address = f->field && address_at && unevaluated != 0;
     if (!(f->member && f->member->is_function) &&
-        !check_access(f->via != EntityId::none ? f->via : c, accessed, name, name_at, naming, check_all_bases))
+        !check_access(f->via != EntityId::none ? f->via : c, accessed, name, name_at, naming,
+                      check_all_bases || unevaluated_field_address))
       return fail;
     if (f->field) {
       const FieldRec& field = *f->field;
@@ -5064,11 +5066,15 @@ public:
           diag(name_at, Diag::member_pointer_type, field.type);
           return fail;
         }
-        if (naming != c) {
+        const auto access = class_rec(c)->access_of(field.entity);
+        // An unevaluated address of a public inherited field uses the class that declares it
+        // ([expr.unary.op]). Evaluated inherited member pointers and protected qualification
+        // still need separate handling.
+        if (naming != c && (!unevaluated_field_address || access != ast::Access::public_)) {
           diag(name_at, Diag::member_pointer_values);
           return fail;
         }
-        if (class_rec(c)->access_of(field.entity) == ast::Access::protected_ && !accessible(c, ast::Access::private_)) {
+        if (access == ast::Access::protected_ && !accessible(c, ast::Access::private_)) {
           diag(name_at, Diag::member_pointer_protected, name);
           return fail;
         }
