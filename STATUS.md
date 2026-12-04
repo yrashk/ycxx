@@ -2940,13 +2940,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   leaves the member unconstructed unless a mem-initializer names it ([class.base.init]/9), and
   its written destructor leaves it alive ([class.dtor]/13). Placement new and an explicit
   destructor call manage it, and constant evaluation lays such a class out.
-- Every mode applies the deletion rules GCC and Clang implement. The union's implicit default
+- Anonymous unions still apply the deletion rules GCC and Clang implement. The union's implicit default
   constructor is deleted by a variant with a nontrivial, deleted or missing default constructor
   when no variant has a default member initializer. Its destructor is deleted by a nontrivial
   variant destructor. An enclosing class that does not write the member is deleted with it. The
-  default-constructor rule also covers named unions and classes with a member of their type. The
-  pinned draft's trivial union members (P3074) are #203 (`docs/compatibility.toml`,
-  `trivial-union-special-members`).
+  default-constructor rule also covers named unions and classes with a member of their type
+  in GCC and Clang modes. In spec mode, a named union with no variant default member
+  initializer has an implicit default constructor even when a variant has a nontrivial,
+  deleted or missing default constructor (#2285). Anonymous union constructors and the rest
+  of the P3074 destructor rules are #203 (`docs/compatibility.toml`, `trivial-union-special-members`).
 - A variant member can also have a nontrivial copy or move constructor or assignment (#2146), as
   `std::map<std::string, …>`'s nodes need. It deletes the union's matching implicit operation
   ([class.copy.ctor]/10, [class.copy.assign]/7). An enclosing class that does not write its own

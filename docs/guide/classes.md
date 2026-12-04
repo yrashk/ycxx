@@ -77,6 +77,11 @@ are not done yet.
 
 ## Unions
 
+In spec mode, default initialization of a named union with no variant default member
+initializer does not call a variant constructor. A variant with an unusable constructor
+can be left inactive. This also works when the named union is a class member.
+[#2285](https://github.com/yrashk/ycxx/issues/2285)
+
 On macOS, ordinary named unions with a written destructor can hold nontrivially destructible
 members. A member with a nontrivial copy constructor or assignment deletes the union's own copy
 operations, as in GCC and Clang. An explicit union constructor
