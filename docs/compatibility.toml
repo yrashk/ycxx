@@ -2757,3 +2757,16 @@ constexpr P p = P();
 static_assert(p.a == 0 && p.slot.value == 2);
 '''
 evidence = ["tests/own/classes/class-default-member-init/constexpr-value-init.accept.cpp"]
+
+[[divergence]]
+id = "constructor-reference-member-temporary"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.base.init]/8 and /13, CWG1696, #2215"
+prior = "Accept both bindings."
+spec = "Diagnose when a constructor's mem-initializer or selected default member initializer binds a reference member to a temporary."
+gcc = "Accept both bindings."
+clang = "Diagnose both bindings."
+gcc_observed = "GCC 16.2 accepts both pinned examples."
+clang_observed = "Clang 23 rejects both. Its defaulted-constructor diagnostic points to the initializer's declaration."
+evidence = ["tests/draft/class/class.base.init-5.reject.cpp", "tests/draft/class/class.base.init-8.reject.cpp", "tests/daemon/compatibility.py"]

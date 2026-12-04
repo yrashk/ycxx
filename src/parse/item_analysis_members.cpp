@@ -3461,6 +3461,10 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
       r.dependent_bases = true;
       return true;
     }
+    // [class.base.init]/8: the member cannot bind to a temporary or to its subobject.
+    if (init.ok() && s_.types().is_reference(ft) && s_.compatibility() != ast::Compatibility::gcc &&
+        !s_.check_binding_lifetime(init, false, at))
+      init = {};
     if (delegates) r.delegation = init;
     else if (variant) {
       // [class.base.init]/5: at most one variant member of a union is initialized.
@@ -3603,8 +3607,15 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
              !std::ranges::any_of(p_->classes_.rec(s_.types().class_of(f.type)).fields, &sema::FieldRec::dmi))
       continue;
     // The early scalar value may have been folded before all class members were visible.
-    else if (auto d = p_->dmi(f.entity)) init = member_initializer(f, *d);
-    else if (f.init != ConstId::none) init = s_.literal(sema::Types::unqualified(f.type), f.init, ast::ValueCategory::prvalue, 0, 0);
+    else if (auto d = p_->dmi(f.entity)) {
+      init = member_initializer(f, *d);
+      // An explicitly defaulted constructor also uses this body for its exception specification.
+      // Sema::construct checks its binding when the definition is required ([class.base.init]/13).
+      if (s_.current_function != rec.defaulted_default_ctor && init.ok() && s_.types().is_reference(f.type) &&
+          s_.compatibility() != ast::Compatibility::gcc &&
+          !s_.check_binding_lifetime(init, false, init.begin))
+        init = {};
+    } else if (f.init != ConstId::none) init = s_.literal(sema::Types::unqualified(f.type), f.init, ast::ValueCategory::prvalue, 0, 0);
     else if (s_.types().is_reference(f.type)) s_.diag(0, Diag::reference_uninitialized);  // [class.base.init]/10
     else init = s_.default_init(f.type, 0, 0);
     if (!init.ok()) continue;
