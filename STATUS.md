@@ -4632,6 +4632,8 @@ and `typename A<U>::type`, in the class and in out-of-class member definitions. 
 converting-constructor pattern of `allocator`, `pair` and `optional`. The class's constructors
 share its name but are not found by lookup ([class.ctor]/1). They no longer hide it
 (`Sema::injected_class_template`). Plain `A` is still the current specialization.
+- A namespace qualifier names the class template. A pointer data member uses
+  `::A<T>*` or `N::A<T>*` with explicit arguments ([temp.local]/5, #2252).
 - Tests: `tests/own/temp-local/injected-template-name.run.cpp`, `injected-template-name-args.reject.cpp`,
   `base-injected-class-name.run.cpp`, `base-injected-class-name.reject.cpp`,
   `tests/own/inherit/unqualified-elaborated-injected-base-access.reject.cpp`.
