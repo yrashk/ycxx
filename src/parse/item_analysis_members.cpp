@@ -1428,6 +1428,10 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
       p_->special_member_exception_tokens_.emplace(sem.entity, *d.noexcept_tokens);
     else if (d.noexcept_tokens || (member_template_ && d.has_noexcept && !d.noexcept_condition))
       p_->member_exceptions_.emplace(sem.entity, Program::MemberException{k_, d.noexcept_tokens});
+    // A member template's trailing return type, read again in its class for a specialization
+    // whose substitution cannot form it ([temp.deduct.general]/7, #1893).
+    if (member_template_ && d.trailing_tokens)
+      p_->trailing_returns_.emplace(sem.entity, Program::MemberException{k_, d.trailing_tokens});
     if (overridden) p_->overridden_virtuals_.emplace(sem.entity, overridden->entity);
     remember_member_defaults(sem.entity, d.params);
   } else if (member_template_ && !var_) {
@@ -1610,6 +1614,8 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
         init = s_.list_init(d.type, *bounded, form, /*extend_reference=*/true);
       } else {
         const Parser::TemplateArgumentReplayScope replay(ps_, initializer_replay);
+        // Each specialization reads a const member's initializer again, too.
+        const Parser::ReplayedInitializerScope replayed(ps_, s_.templated() && !early);
         const auto layout_arguments = ps_.dependent_layout_arguments();
         Ex e = early ? *early : ps_.assignment_expression();
         if (!inst_)
@@ -1780,16 +1786,9 @@ auto ItemAnalysis::variant_member(const parse::Declarator& d) -> bool {
     s_.diag(d.name_at, Diag::union_reference, d.name);
     return false;
   }
-  QualType et = d.type;
-  while (types.is_array(et)) et = types.rec(et).inner;
-  // A named union, at namespace scope, nested in a class, or a member of a class template
-  // ([class.union.general]); its special members follow from its variant members either way.
-  const bool named = p_->items().items[it_->parent].unnamed_type_ordinal == items::none;
-  if (q_.classes().copy_of(et).first ||
-      (!named && (s_.destructor_of(et) != EntityId::none || s_.has_member_inits(et)))) {
-    s_.diag(d.name_at, Diag::not_supported, Tk::kw_union);
-    return false;
-  }
+  // A named union, at namespace scope, nested in a class, or a member of a class template, or an
+  // anonymous union ([class.union.general], [class.union.anon]); its special members follow from
+  // its variant members either way. A variant's nontrivial copy or move deletes the union's (#2146).
   bool earlier = std::ranges::any_of(s_.own, [](const auto& o) { return o.sema.kind == ast::DeclKind::data_member; });
   for (u32 m : p_->items().items[it_->parent].members) {
     if (m == k_ || earlier) break;
@@ -2880,6 +2879,12 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
 auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution_failed) -> std::optional<bool> {
   auto& ins = p_->world().ins;
   s_.current_class = atom_.lookup_class;
+  // Whether a constrained special member is eligible is decided before its class specialization
+  // is published ([special]/6): a name in the atom is that specialization's member declared so
+  // far, not its template's (#2156).
+  if (atom_.lookup_class != EntityId::none && !p_->classes_.find(atom_.lookup_class) &&
+      p_->class_patterns_.contains(std::to_underlying(atom_.lookup_class)))
+    q_.instantiating = atom_.lookup_class;
   // A lambda in it belongs to no declaration: its closure type is this satisfaction's own.
   s_.satisfying_atom = true;
   s_.declaration_part = true;
@@ -3112,6 +3117,17 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
     for (const ast::ParamSema& prm : p_->world().ins.seqs.elements(f->params)) {
       if (prm.flags & sema::param_flag::pack_element) s_.declare_pack_element(prm.name, prm.type);
       else param_locals.push_back(s_.declare_local(prm.name, prm.type, sema::local_flag::parameter, 0, false));
+    }
+    // [dcl.fct.def.general]/2: a definition's class parameter and return types are complete in
+    // its body, which instantiates a specialization among them ([temp.inst]/2), so that the
+    // calling convention can classify them whether or not anything else does (#2165).
+    if (!keeps) {
+      const auto require_complete_class = [&](QualType t) {
+        t = s_.types().canonical(t);
+        if (s_.types().is_class(t) && !s_.types().is_dependent(t)) s_.require_complete(t, ps_.pos());
+      };
+      require_complete_class(signature.inner);
+      for (const QualType t : signature.params) require_complete_class(t);
     }
     bool ctor = f->flags & sema::decl_flag::constructor;
     ConstructorInitializers inits;
@@ -3447,6 +3463,10 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
       r.dependent_bases = true;
       return true;
     }
+    // [class.base.init]/8: the member cannot bind to a temporary or to its subobject.
+    if (init.ok() && s_.types().is_reference(ft) && s_.compatibility() != ast::Compatibility::gcc &&
+        !s_.check_binding_lifetime(init, false, at))
+      init = {};
     if (delegates) r.delegation = init;
     else if (variant) {
       // [class.base.init]/5: at most one variant member of a union is initialized.
@@ -3508,6 +3528,91 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
     }
   } while (ps_.accept(Tk::comma));
   return r;
+}
+
+void Program::check_delegation_cycles(u32 first, u32 group_end) {
+  // [class.base.init]/6: an indirect cycle is ill-formed with no required diagnostic.
+  // GCC diagnoses only a direct self-delegation, which is checked while choosing the target.
+  if (compatibility() == ast::Compatibility::gcc) return;
+  struct Edge {
+    EntityId target;
+    u32 item;
+    u32 offset;
+    bool instantiated;
+  };
+  std::map<EntityId, Edge> edges;
+  std::vector<EntityId> roots;
+  const auto remember = [&](EntityId constructor, u32 item, const Result<ast::BodySema>& body,
+                            bool instantiated) {
+    const auto& nodes = w_->ins.ast;
+    if (body.value.tree == NodeId::none || !valid_member_declarations(body.diags) ||
+        !nodes.is<ast::Compound>(body.value.tree)) return false;
+    const auto stmts = nodes.children(nodes.get<ast::Compound>(body.value.tree).stmts);
+    if (stmts.empty() || !nodes.is<ast::DelegatingInit>(stmts.front().id)) return false;
+    const ast::Child call = nodes.get<ast::DelegatingInit>(stmts.front().id).call;
+    if (call.id == NodeId::none || !nodes.is<ast::CtorCall>(call.id)) return false;
+    const EntityId target = nodes.get<ast::CtorCall>(call.id).ctor;
+    if (target == EntityId::none || target == constructor) return false;
+    const items::Item& source = items_->items[item];
+    edges.emplace(constructor, Edge{target, item, source.body_begin - source.begin + stmts.front().at, instantiated});
+    return true;
+  };
+  for (u32 item = first; item < group_end; ++item) {
+    if (!body_cells_[item] || !item_cells_[item]) continue;
+    const auto decls = item_cells_[item]->value.decls;
+    if (w_->ins.seqs.size(decls) == 0) continue;
+    const EntityId function = w_->ins.seqs.at(decls, 0).entity;
+    if (function != EntityId::none && w_->entities.rec(function).kind == sema::EntityKind::constructor &&
+        !templated_body(item) && remember(function, item, *body_cells_[item], false)) roots.push_back(function);
+  }
+  for (const Instance* in : instance_order_)
+    if (!in->failed && w_->entities.rec(in->spec).kind == sema::EntityKind::constructor &&
+        remember(in->spec, in->item, in->body, true)) roots.push_back(in->spec);
+
+  // Ordinary out-of-class definitions may belong to different incremental groups. The group
+  // containing the last edge of a cycle reads the earlier definitions and reports it once.
+  const auto successor = [&](EntityId ctor) -> const Edge* {
+    if (auto already = edges.find(ctor); already != edges.end()) return &already->second;
+    // The END worklist discovered every reached constructor instance and its edges.
+    if (member_patterns_.contains(std::to_underlying(ctor)) || w_->entities.rec(ctor).templ != EntityId::none)
+      return nullptr;
+    ensure_declared(ctor, group_end - 1);
+    const auto found = definitions_.find(std::to_underlying(ctor));
+    if (found == definitions_.end() || declared_at(found->second) >= group_end || !member_body_ready(found->second))
+      return nullptr;
+    if (!remember(ctor, found->second, analyze_body(found->second), false)) return nullptr;
+    return &edges.at(ctor);
+  };
+  // A constructor has at most one successor. Mark the current path with its root so a tail into
+  // a previously checked path is distinct from an edge that closes a new cycle.
+  std::map<EntityId, EntityId> visited;
+  for (EntityId root : roots) {
+    if (visited.contains(root)) continue;
+    EntityId ctor = root;
+    for (;;) {
+      const auto [prior, inserted] = visited.emplace(ctor, root);
+      if (!inserted) {
+        if (prior->second == root && edges.contains(ctor)) {
+          const Edge* last = &edges.at(ctor);
+          bool instantiated = last->instantiated;
+          for (EntityId member = last->target; member != ctor; member = edges.at(member).target) {
+            const Edge& edge = edges.at(member);
+            instantiated |= edge.instantiated;
+            if (std::pair{edge.item, edge.offset} > std::pair{last->item, last->offset}) last = &edge;
+          }
+          if (instantiated || declared_at(last->item) >= first) {
+            const engine::Diagnostic diagnostic{{std::to_underlying(id(last->item)), last->offset},
+                sema::diag_id(sema::Diag::indirect_delegating_constructor_cycle), {}};
+            if (!std::ranges::contains(end_diags_, diagnostic)) end_diags_.push_back(diagnostic);
+          }
+        }
+        break;
+      }
+      const Edge* edge = successor(ctor);
+      if (!edge) break;
+      ctor = edge->target;
+    }
+  }
 }
 
 auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool nonthrowing) -> Ex {
@@ -3583,9 +3688,21 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     }
     if (auto it = inits.subobjects.find(i); it != inits.subobjects.end()) init = it->second;
     else if (rec.union_ && (!inits.subobjects.empty() || !f.dmi)) continue;
+    // [class.base.init]/9: an anonymous union member is not initialized, unless one of its variant
+    // members has a default member initializer (#2135).
+    else if (s_.anonymous_union_field(f) &&
+             !std::ranges::any_of(p_->classes_.rec(s_.types().class_of(f.type)).fields, &sema::FieldRec::dmi))
+      continue;
     // The early scalar value may have been folded before all class members were visible.
-    else if (auto d = p_->dmi(f.entity)) init = member_initializer(f, *d);
-    else if (f.init != ConstId::none) init = s_.literal(sema::Types::unqualified(f.type), f.init, ast::ValueCategory::prvalue, 0, 0);
+    else if (auto d = p_->dmi(f.entity)) {
+      init = member_initializer(f, *d);
+      // An explicitly defaulted constructor also uses this body for its exception specification.
+      // Sema::construct checks its binding when the definition is required ([class.base.init]/13).
+      if (s_.current_function != rec.defaulted_default_ctor && init.ok() && s_.types().is_reference(f.type) &&
+          s_.compatibility() != ast::Compatibility::gcc &&
+          !s_.check_binding_lifetime(init, false, init.begin))
+        init = {};
+    } else if (f.init != ConstId::none) init = s_.literal(sema::Types::unqualified(f.type), f.init, ast::ValueCategory::prvalue, 0, 0);
     else if (s_.types().is_reference(f.type)) s_.diag(0, Diag::reference_uninitialized);  // [class.base.init]/10
     else init = s_.default_init(f.type, 0, 0);
     if (!init.ok()) continue;

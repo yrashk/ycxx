@@ -149,11 +149,14 @@ struct Call {
 };
 
 // A single-object new-expression ([expr.new]): allocation is sequenced before initialization.
+// If the initialization throws, the usual sized `deallocation` function releases the storage
+// ([expr.new]/28); none for a placement new so far (#1135).
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
   bool placement = false;
+  EntityId deallocation = EntityId::none;
 };
 
 // Single-object delete of a complete scalar or class object ([expr.delete]): the operand is
@@ -674,11 +677,16 @@ struct Attribute {
   ChildList args;
 };
 
-// [expr.throw]: a rethrow has no operand.
+// [expr.throw]: a rethrow has no operand. A class exception object's operand is its
+// copy-initialization ([except.throw]/3), and `destructor` the destructor it potentially invokes
+// (none when trivial). `staged` 1 marks a trivial one-field class built in a temporary and copied
+// into the runtime's storage; otherwise the object is built in place.
 struct Throw {
   ExprInfo info;
   [[=sequenced]] Child operand;
-  EntityId exception_class = EntityId::none;  // a certified class exception object
+  EntityId exception_class = EntityId::none;
+  EntityId destructor = EntityId::none;
+  u32 staged = 0;
 };
 
 // [except.pre], [except.handle]: the protected block and its ordered handlers.

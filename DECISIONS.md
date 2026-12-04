@@ -519,6 +519,11 @@ specified by the accepted [optimization design](docs/design/optimization.md) (#3
       `ycxx build --watch` uses the daemon's watch loop and reobserves the project plan.
       `ycxx show` resolves the plan and its provenance without executing build actions.
 
+12. **Rich compiler diagnostics.** The [diagnostics design](docs/design/diagnostics.md) (#1857)
+    keeps source ranges and explanatory evidence with the diagnostic value. The translation unit
+    places them against its current source snapshot. The CLI, editor, and trace consume the same
+    placed diagnostics. Terminal presentation and warning selection belong to the request.
+
 ## 5. Development process
 
 libycxx's process (`deps/libycxx/DECISIONS.md` §6) applies, adapted:
@@ -604,20 +609,20 @@ project must survive any session ending.
    Either way the source then links to that issue. A follow-up that lives only in a comment is a
    defect. A handover, closing comment or PR description is incomplete until every follow-up in
    it carries its issue link, and the coordinator does not merge a PR until it does.
-8. **The README and the guides tell the truth about status.** The README's Status section is a
-   one-screen overview, not a log: what a user can do today, grouped by area, with a link to each
-   area's guide, what is not done yet, and which slices are in progress, with links to their
-   epics, under one "as of" date. The detail of what works lives in the user guides,
-   `docs/guide/<topic>.md`, which ycxx.org renders as they are: sections by topic, short
-   paragraphs, a bullet per supported form, and the examples listed at the end of their section.
-   Per-change history belongs in STATUS.md and the issues. A PR that changes what a user can do
-   updates the topic's guide in the same PR, in place rather than appended, and the README's
-   overview when the overview changes; a PR that completes, starts or drops a slice updates the
-   overview. The coordinator does not merge it otherwise. Neither ever describes a goal as if it
-   were already working.
+8. **The guides tell the truth about status; the README links to them.** The README's Status
+   section is a link to STATUS.md and the generated feature map, with no hand-written summary.
+   The detail of what works lives in the user guides, `docs/guide/<topic>.md`, which ycxx.org
+   renders as they are: sections by topic, short paragraphs, a bullet per supported form, and the
+   examples listed at the end of their section. What is not done yet and the slices in progress,
+   with links to their epics, are the guide `docs/guide/roadmap.md`. Per-change history belongs
+   in STATUS.md and the issues. A PR that changes what a user can do updates the topic's guide in
+   the same PR, in place rather than appended; a PR that completes, starts or drops a slice
+   updates the roadmap guide. The coordinator does not merge it otherwise. No guide ever
+   describes a goal as if it were already working.
    - *Reason:* the README's "What you can do today" had grown to about 1,300 lines in 117
      paragraphs, the longest 435 lines, each change appended to the nearest paragraph. It could
-     not be read on GitHub or on the website (#1989).
+     not be read on GitHub or on the website (#1989). The one-screen overview that replaced it
+     went stale between edits too, so the README now only links.
 
 9. **The feature map is the source of the roadmap** (#282). It lists every feature of the pinned
    draft at the grain a user names, ranked older and more used first, with its status on `main`
@@ -637,6 +642,11 @@ project must survive any session ending.
      macOS, after the build, `feature-map probe` and `check --probes` fail the run when a probe
      passes for a row marked missing or fails for one marked done. Moving the draft pin adds
      rows for new clauses; a recount (`feature-map fetch`, `count`) commits `counts.tsv`.
+   - **Coverage uses verified test results.** Linux x86-64 and macOS arm64 run
+     `feature-map measure` against the pinned draft tests and selected conformance cases.
+     Partial rows with too few attributable draft examples use the selected cases.
+     The published map uses the macOS report for the matching revision and case inventory.
+     `feature-map audit` tracks skipped examples and features with insufficient evidence.
    - *Reason:* issues used to come only out of slices, so features no slice touched had none:
      `auto` and lambdas until θ, and default arguments, nested classes, inheritance and virtual
      functions, `new`, range-based `for` and block-scope statics until the map. Generated files

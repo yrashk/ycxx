@@ -78,7 +78,8 @@ are not done yet.
 ## Unions
 
 On macOS, ordinary named unions with a written destructor can hold nontrivially destructible
-members. The member's copy constructor can be trivial or deleted. An explicit union constructor
+members. A member with a nontrivial copy constructor or assignment deletes the union's own copy
+operations, as in GCC and Clang. An explicit union constructor
 initializes its selected member. A nonthrowing constructor works on both targets, and the hosted
 Linux subset can unwind the construction.
 [#203](https://github.com/yrashk/ycxx/issues/203) · [#738](https://github.com/yrashk/ycxx/issues/738)
@@ -91,6 +92,15 @@ On macOS, namespace-scope union templates, and named unions nested in classes an
 templates, support the same rules for concrete nontrivially destructible variants after
 instantiation.
 [#203](https://github.com/yrashk/ycxx/issues/203) · [#1756](https://github.com/yrashk/ycxx/issues/1756)
+
+On arm64 macOS and Linux x86-64, an anonymous union member of a class or class template can hold
+a variant with a nontrivial constructor or destructor. The class's own constructor and
+destructor neither construct nor destroy it, so you manage it with a mem-initializer, placement
+new and an explicit destructor call. As in GCC and Clang, such a variant deletes the implicit
+default constructor or destructor of the union and of a class that does not write its own. A
+variant with a nontrivial copy constructor or assignment deletes those of the union and of such
+a class in the same way, so a class that needs copies writes them and copies the active member.
+[#2135](https://github.com/yrashk/ycxx/issues/2135) · [#2146](https://github.com/yrashk/ycxx/issues/2146)
 
 ## Bit-fields and alignment
 
@@ -121,8 +131,9 @@ writes it, raises the class's alignment to N and never lowers it.
 
 On macOS, programs can use:
 
-- implicit lvalue copy assignment for ordinary classes without bases, including class members
-  with their own assignment operators. [#360](https://github.com/yrashk/ycxx/issues/360)
+- implicit copy and move assignment, which assign each base and member with its own operator,
+  an array element by element, also in class templates and local classes. A class whose base or
+  member cannot be assigned gets a deleted operator. [#360](https://github.com/yrashk/ycxx/issues/360)
 - copy and move assignment defaulted in the class, for ordinary classes and class templates.
   The written operator keeps its access and assigns supported members in declaration order.
   [#244](https://github.com/yrashk/ycxx/issues/244)
@@ -189,6 +200,15 @@ initializer takes precedence.
 The same rules apply to ordinary non-inline namespace objects, whose dynamic initialization runs
 in definition order. [#118](https://github.com/yrashk/ycxx/issues/118)
 
+A member of class type can have any default member initializer: `KV slot{1, 2};`, `T slot{};`
+in a class template, `S s = {…};` or `S s = S(…);`, including one that calls a constructor or an
+initializer-list constructor. It applies wherever the object is default-initialized (automatic,
+static and `new` objects, arrays and enclosing classes), in constructors that do not
+mem-initialize the member, in value-initialization and in constant evaluation. Aggregate
+initialization that omits the member uses it too, unless the default may throw
+([#2160](https://github.com/yrashk/ycxx/issues/2160)).
+[#118](https://github.com/yrashk/ycxx/issues/118)
+
 An array member of scalars with a constant default member initializer, such as `T w[N] = {};` in
 a class template or an ordinary class, is initialized by `S s;`, `S{}`, `new S` and aggregate
 initialization that omits it, with omitted elements zero, in constant evaluation too.
@@ -204,6 +224,9 @@ Lookup and checking of default member initializers:
 - YCXX checks the non-dependent parts of a written default member initializer once the class is
   complete, even if no initialization selects that default.
   [#732](https://github.com/yrashk/ycxx/issues/732)
+- Spec and Clang modes diagnose a reference member bound to a temporary by a constructor.
+  A default member initializer is checked for this binding when the constructor uses it.
+  GCC mode follows GCC's acceptance of the same bindings. [#2215](https://github.com/yrashk/ycxx/issues/2215)
 
 In non-template code, ordinary scalar aggregates evaluate written defaults in:
 
@@ -338,6 +361,10 @@ Unevaluated operands can name a preceding non-static data member without an obje
 `sizeof(member)` in an initializer and `decltype(member)` as an underlying type. A call in an
 unevaluated operand can select a preceding static member from an overload set.
 [#760](https://github.com/yrashk/ycxx/issues/760)
+
+The same holds anywhere in the member-specification: `static constexpr int n = sizeof(v);`,
+`sizeof(A::v)`, a member function's leading `decltype(a)&`, an alias or an array bound, also in
+class templates. [#1299](https://github.com/yrashk/ycxx/issues/1299)
 
 ## Lookup in classes
 

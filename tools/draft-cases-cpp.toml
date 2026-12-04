@@ -1,0 +1,243 @@
+["cpp.pre-3"]
+fingerprint = "a514603604dd5a8d"
+kind = "pp"
+output = '''
+# include <file.h>
+'''
+
+["cpp.include-1"]
+fingerprint = "ceeabb821d2673d6"
+kind = "pp"
+files = {"versN.h" = "int included_version = 100;\n"}
+output = '''
+int included_version = 100;
+'''
+
+["cpp.embed.gen-3"]
+fingerprint = "64ed62e4c35c796d"
+files = {"i.dat" = "1", "s.dat" = "123456789"}
+prepend = '''
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
+'''
+
+["cpp.embed.gen-4"]
+fingerprint = "f37d5575c7178b33"
+kind = "pp"
+reason = "Check the shown prefix expansion with a local resource and a macro-formed quoted name."
+blocks = [1]
+files = {"myfile.rsc" = "A"}
+prepend = '''
+#define STRINGIZE_IMPL(name) #name
+#define STRINGIZE(name) STRINGIZE_IMPL(name)
+'''
+replace = [
+  {from = '<myfile.rsc>', to = '"myfile.rsc"'},
+  {from = '<X.Y>', to = 'STRINGIZE(X.Y)'},
+]
+output = "42 65\n42 65\n"
+
+["cpp.embed.param.limit-1"]
+fingerprint = "895ce93bbcc7a0bb"
+reason = "Check that both the undefined limit and the explicit zero see an existing resource as empty."
+files = {"embed-limit.dat" = "D"}
+replace = [
+  {from = '#if __has_embed(<data.dat> limit(DATA_LIMIT))', to = "#if __has_embed(\"embed-limit.dat\" limit(DATA_LIMIT)) != __STDC_EMBED_EMPTY__\n#error an undefined limit must see an empty resource"},
+  {from = '#if __has_embed(<data.dat> limit(0))', to = "#if __has_embed(\"embed-limit.dat\" limit(0)) != __STDC_EMBED_EMPTY__\n#error a zero limit must see an empty resource"},
+]
+prepend = '''
+#if !defined(__STDC_EMBED_EMPTY__) || __STDC_EMBED_EMPTY__ == __STDC_EMBED_NOT_FOUND__
+#error missing embed status macros
+#endif
+'''
+
+["cpp.embed.param.limit-2"]
+fingerprint = "36f6e09850ab6c53"
+kind = "pp"
+reason = "Check the emitted byte and attach the prose diagnostic to the forbidden nested query."
+files = {"embed-limit.dat" = "D", "embed-limit.h" = ""}
+prepend = '''
+// XFAIL: clang Clang 23 accepts __has_include inside __has_embed #2214
+// XFAIL: gcc GCC 16 accepts __has_include inside __has_embed #2214
+'''
+replace = [
+  {from = '#embed <data.dat> limit(__has_include("a.h"))', to = '#embed "embed-limit.dat" limit(__has_include("embed-limit.h"))'},
+  {from = '#if __has_embed(<data.dat> limit(__has_include("a.h")))', to = '#if __has_embed("embed-limit.dat" limit(__has_include("embed-limit.h"))) //! error'},
+]
+output = "68\n"
+
+["cpp.embed.param.limit-3"]
+fingerprint = "805d2f065f56f800"
+files = {"jump.wav" = "ABCDE"}
+replace = [{from = '#embed <sdk/jump.wav>', to = '#embed "jump.wav"'}]
+prepend = '''
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
+'''
+
+["cpp.embed.param.offset-1"]
+fingerprint = "3787ef21cb610054"
+reason = "Use the local five-byte resource from the limit example and check the resulting array bounds."
+files = {"jump.wav" = "ABCDE"}
+prepend = '''
+// XFAIL: clang Clang 23 rejects the standard unscoped offset parameter #125
+// XFAIL: gcc GCC 16 rejects the standard unscoped offset parameter #125
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
+'''
+replace = [
+  {from = "#embed <sdk/jump.wav>\n", to = "#embed \"jump.wav\"\n"},
+  {from = '#embed <sdk/jump.wav> offset(2)', to = '#embed "jump.wav" offset(2)'},
+  {from = '#embed <sdk/jump.wav> offset(1) limit(1)', to = '#embed "jump.wav" offset(1) limit(1)'},
+]
+append = '''
+static_assert(sizeof(offset_arr) == 3);
+static_assert(sizeof(offset_limit_arr) == 1);
+'''
+
+["cpp.embed.param.suffix-1"]
+fingerprint = "39074417d43682f2"
+reason = "Check nonempty and empty fixtures using unsigned comparisons for the three prefix bytes."
+files = {"ches.glsl" = "AB", "empty.glsl" = ""}
+[["cpp.embed.param.suffix-1".parts]]
+prepend = '''
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
+'''
+# The draft compares unsigned bytes against plain char literals, which can be negative.
+replace = [{from = "whl[0] == '\\xEF' && whl[1] == '\\xBB' && whl[2] == '\\xBF'", to = 'whl[0] == 0xEF && whl[1] == 0xBB && whl[2] == 0xBF'}]
+append = '''
+static_assert(is_not_empty && sizeof(whl) == 6 && whl[3] == 'A' && whl[4] == 'B');
+'''
+[["cpp.embed.param.suffix-1".parts]]
+prepend = '''
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
+'''
+replace = [
+  {from = '"ches.glsl"', to = '"empty.glsl"'},
+  {from = "whl[0] == '\\xEF' && whl[1] == '\\xBB' && whl[2] == '\\xBF'", to = 'whl[0] == 0xEF && whl[1] == 0xBB && whl[2] == 0xBF'},
+]
+append = '''
+static_assert(is_empty);
+'''
+
+["cpp.embed.param.if.empty-1"]
+fingerprint = "64355fa868dd9066"
+blocks = [1]
+files = {"uwurandom" = "x"}
+replace = [{from = '#embed </owo/uwurandom>', to = '#embed "uwurandom"'}]
+prepend = '''
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
+constexpr int embedded =
+'''
+append = '''
+;
+static_assert(embedded == 42203);
+'''
+
+["cpp.embed.param.if.empty-2"]
+fingerprint = "b3c37017d3f51042"
+files = {"uwurandom" = "x"}
+replace = [{from = '__has_embed(</owo/uwurandom>', to = '__has_embed("uwurandom"'}]
+prepend = '''
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
+'''
+
+["cpp.embed.param.if.empty-3"]
+fingerprint = "671e2a661ada97e3"
+kind = "pp"
+reason = "Supply the one-byte resource and check the replacement printed by the example."
+blocks = [1]
+files = {"single_byte" = "Q"}
+prepend = '''
+// XFAIL: clang Clang 23 rejects the standard unscoped offset parameter #125
+// XFAIL: gcc GCC 16 rejects the standard unscoped offset parameter #125
+'''
+replace = [{from = '<single_byte>', to = '"single_byte"'}]
+output = "42203\n"
+
+["cpp.replace.general-1"]
+fingerprint = "2ca2f5beeb03c4e8"
+# The draft identifies the entire second block as invalid redefinitions.
+errors = [8, 9, 10, 11]
+
+["cpp.subst-2"]
+fingerprint = "c7da1064c86e1051"
+kind = "pp"
+blocks = [1]
+output = '''
+fprintf(stderr, "Flag");
+fprintf(stderr, "X = %d\n", x);
+puts("The first, second, and third items.");
+((x>y) ? puts("x>y") : printf("x is %d but y is %d", x, y));
+'''
+
+["cpp.subst-3"]
+fingerprint = "b338f3cfed30325c"
+kind = "pp"
+errors = [17]
+output = '''
+f(0, a, b, c)
+f(0)
+f(0)
+f(0, a, b, c)
+f(0, a)
+f(0, a)
+S foo;
+S bar = { 1, 2 };
+ab, c, d
+""
+a b
+ab
+'''
+
+["cpp.concat-1"]
+fingerprint = "3f0dd416a40fca3f"
+kind = "pp"
+blocks = [1]
+files = {"vers2.h" = "int version2;\n"}
+output = '''
+printf("x" "1" "= %d, x" "2" "= %s", x1, x2);
+fputs("strncmp(\"abc\\0d\", \"abc\", '\\4') == 0" ": @\n", s);
+int version2;
+"hello";
+"hello" ", world"
+'''
+
+["cpp.concat-2"]
+fingerprint = "8bd269f5375000da"
+kind = "pp"
+blocks = [1]
+output = '''
+char p[] = "x ## y";
+'''
+
+["cpp.concat-3"]
+fingerprint = "75b86de299031df1"
+kind = "pp"
+blocks = [1]
+output = '''
+int j[] = { 123, 45, 67, 89,
+  10, 11, 12, };
+'''
+
+["cpp.rescan-1"]
+fingerprint = "4cbbd19cb0be0bae"
+kind = "pp"
+blocks = [1]
+output = '''
+f(2 * (y+1)) + f(2 * (f(2 * (z[0])))) % f(2 * (0)) + t(1);
+f(2 * (2+(3,4)-0,1)) | f(2 * (~ 5)) & f(2 * (0,1))^m(0,1);
+int i[] = { 1, 23, 4, 5, };
+char c[2][6] = { "hello", "" };
+'''

@@ -739,6 +739,23 @@ static_assert(!__is_same(Identity<Original>, Identity<Owner::Member>));
 static_assert(!__is_same(Identity<Original>, Selected<Owner>));
 #endif
 ''')
+    (world.scope / 'throw-copies.cpp').write_text('''\
+struct Deleted { Deleted(int); Deleted(const Deleted&) = delete; };
+class Private { Private(const Private&); public: Private(int); };
+struct MoveOnly { MoveOnly(int); MoveOnly(MoveOnly&&); };
+struct Picky { Picky(int); Picky(const Picky&); Picky(Picky&) = delete; Picky(Picky&&); };
+#if defined(DELETED)
+void raise() { throw Deleted(1); }
+#elif defined(PRIVATE)
+void raise() { throw Private(1); }
+#elif defined(MOVED)
+void raise() { MoveOnly only(1); throw only; }
+#elif defined(PARENTHESIZED)
+void raise() { Picky picky(1); throw (picky); }
+#else
+void raise() { Picky picky(1); throw picky; }
+#endif
+''')
     (world.scope / 'memchr.cpp').write_text('static_assert(__builtin_memchr("abc", \'a\', 10) != nullptr);\n')
     (world.scope / 'memcmp.cpp').write_text('static_assert(__builtin_memcmp("abc", "bbc", 10) < 0);\n')
     memcmp_fixtures = Path(__file__).with_name('builtin_memcmp')
@@ -1458,6 +1475,12 @@ int use() { return transform(7); }
         if mode != 'gcc':
             invoke(*flags, '-fsyntax-only', 'dependent-template-qualifier.cpp', status=1)
         invoke(*flags, '-fsyntax-only', 'alias-identity.cpp')
+        # [except.throw]/5 and [expr.prim.id.unqual]/4 (docs/compatibility.toml, throw-copy-unrelated-context
+        # and throw-parenthesized-move).
+        invoke(*flags, '-fsyntax-only', 'throw-copies.cpp')
+        for case in ('DELETED', 'PRIVATE', 'MOVED'):
+            invoke(*flags, f'-D{case}', '-fsyntax-only', 'throw-copies.cpp', status=mode == 'spec')
+        invoke(*flags, '-DPARENTHESIZED', '-fsyntax-only', 'throw-copies.cpp', status=mode == 'gcc')
         invoke(*flags, '-fsyntax-only', 'memchr.cpp', status=mode == 'gcc')
         invoke(*flags, '-fsyntax-only', 'memcmp.cpp', status=mode != 'clang')
         for target in (LINUX, DARWIN):
@@ -3664,6 +3687,23 @@ int main() {{ return call(7) != 7; }}
                     subprocess.run([scope / 'concept-dependent-head'], cwd=scope, check=True, capture_output=True, timeout=20)
 
 
+def concept_dependent_subsumption(world):
+    fixture = Path(__file__).resolve().parents[1] / 'own/concepts/concept-dependent-subsumption.reject.cpp'
+    source = world.scope / fixture.name
+    shutil.copyfile(fixture, source)
+    for target in (LINUX, DARWIN):
+        for mode in MODES:
+            flags = [target, '-fcompat=' + mode, '-fsyntax-only']
+            if mode == 'clang':
+                flags.append('-DCLANG_COMPAT')
+            for extra in ([], ['-DADDRESS'], ['-DCONVERSION']):
+                args = [*flags, *extra, source.name]
+                cold, warm = (world.cxx(args, world.scope, env) for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == int(mode != 'clang'), (target, mode, extra, cold, warm)
+                if mode == 'spec':
+                    assert warm[2].count(b'error:') == 1 and b'ambiguous' in warm[2], warm[2]
+
+
 def constrained_lambda_members(world, gxx):
     scope = world.scope
     (scope / 'constrained-lambda.cpp').write_text('''\
@@ -5130,6 +5170,89 @@ static_assert(f<int>() == 5);
                 assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
 
 
+def indirect_delegating_constructor_cycles(world):
+    scope = world.scope / 'indirect-delegating-constructor-cycles'
+    scope.mkdir(exist_ok=True)
+    (scope / 'ordinary.cpp').write_text('''\
+struct C { C(int); C(char); C(double); };
+C::C(int) : C(1.0) {}
+#ifdef ACYCLIC
+C::C(char) {}
+#else
+C::C(char) : C(1) {}
+#endif
+C::C(double) : C('a') {}
+''')
+    (scope / 'specialized.cpp').write_text('''\
+template<class T> struct C {
+    C(int) : C(T()) {}
+    C(T) : C(0) {}
+};
+void use() { C<long> c(1); }
+''')
+    (scope / 'mixed.cpp').write_text('''\
+struct C {
+    C() : C(1) {}
+    template<class T> C(T) : C() {}
+};
+void use() { C c; }
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            cases = [('ordinary.cpp', []), ('ordinary.cpp', ['-DACYCLIC']),
+                     ('specialized.cpp', []), ('mixed.cpp', [])]
+            for unit, flags in cases:
+                cold, warm = (world.cxx([*options, *flags, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                rejected = mode != 'gcc' and not flags
+                assert cold == warm and warm[0] == int(rejected), (mode, target, unit, flags, cold, warm)
+                if rejected:
+                    assert warm[2].count(b'constructor delegation forms a cycle') == 1, (mode, target, unit, warm)
+
+
+def reference_member_temporaries(world):
+    scope = world.scope / 'reference-member-temporaries'
+    scope.mkdir(exist_ok=True)
+    (scope / 'member.cpp').write_text('''\
+struct Value { int n; };
+struct R { const int& ref; R() : ref((Value{42}).n) {} };
+''')
+    (scope / 'selected.cpp').write_text('''\
+struct R {
+    R() = default;
+    explicit R(const int& value) : ref(value) {}
+    const int& ref = 42;
+};
+#ifdef USE_DEFAULT
+R selected;
+#elif defined(UNEVALUATED)
+using Result = decltype(R());
+static_assert(noexcept(R()));
+#else
+int main() { int value = 17; R selected(value); return selected.ref != value; }
+#endif
+''')
+    (scope / 'unrelated.cpp').write_text('''\
+int value = 17;
+const int& select(const int&) { return value; }
+struct R { const int& ref; R() : ref(select(42)) {} };
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            cases = [('member.cpp', [], mode == 'gcc'),
+                     ('selected.cpp', ['-DUSE_DEFAULT'], mode == 'gcc'),
+                     ('selected.cpp', ['-DUNEVALUATED'], True),
+                     ('selected.cpp', [], True), ('unrelated.cpp', [], True)]
+            for unit, flags, accepted in cases:
+                cold, warm = (world.cxx([*options, *flags, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == (0 if accepted else 1), (mode, target, unit, flags, cold, warm)
+                if not accepted:
+                    assert b'a reference member cannot bind to a temporary' in warm[2], (mode, target, unit, warm)
+
+
 def general_core_tests(world, _gxx):
     pid = preprocess_and_syntax(world)
     mangling(world)
@@ -5169,9 +5292,11 @@ def general_syntax_tests(world, gxx):
     skipped_quote_diagnostics(world)
     has_builtin_expressions(world)
     using_enum_lookup(world)
+    indirect_delegating_constructor_cycles(world)
     subscript_expression_lists(world)
     anonymous_union_nested_types(world)
     parenthesized_scalar_multi_clause_pack(world)
+    reference_member_temporaries(world)
     world.same_daemon('compatibility general syntax modes', pid)
 
 
@@ -5198,7 +5323,9 @@ def general_mode_tests(world, gxx):
     skipped_quote_diagnostics(world)
     has_builtin_expressions(world)
     using_enum_lookup(world)
+    indirect_delegating_constructor_cycles(world)
     subscript_expression_lists(world)
+    reference_member_temporaries(world)
     compile_database(world)
     world.same_daemon('compatibility modes', pid)
 
@@ -5430,6 +5557,7 @@ def constraint_pack_tests(world, gxx):
     constrained_parameter_packs(world, gxx)
     concept_template_parameters(world)
     concept_dependent_template_heads(world)
+    concept_dependent_subsumption(world)
     constraint_expression_symbols(world, gxx)
     constrained_lambda_members(world, gxx)
     written_trait_constraint_symbols(world, gxx)
@@ -5456,6 +5584,7 @@ def constraint_mode_tests(world, gxx):
     constrained_parameter_packs(world, gxx)
     concept_template_parameters(world)
     concept_dependent_template_heads(world)
+    concept_dependent_subsumption(world)
     constraint_expression_symbols(world, gxx)
     constrained_lambda_members(world, gxx)
     written_trait_constraint_symbols(world, gxx)
