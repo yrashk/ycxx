@@ -1124,6 +1124,20 @@ auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics
   // A prvalue initialized from the list cannot bind a non-const lvalue reference ([dcl.init.ref]/5).
   const bool binds = !types().is_reference(parameter) || types().rec(parameter).rvalue_ref ||
                      object_cv(object) == Cv::const_;
+  // [over.ics.list]/5: std::initializer_list<X> takes the worst conversion of an element to X.
+  if (const auto element = initializer_list_element(Types::unqualified(types().canonical(object)))) {
+    Ics worst{true};
+    for (const Braced::Clause& c : list.clauses) {
+      if (c.designated) return std::nullopt;
+      std::optional<Ics> x = c.list ? list_ics(*c.list, *element)
+                             : c.expr.ok() ? std::optional(ics(c.expr, *element, /*constructor_conversion=*/true))
+                                           : std::optional(Ics{});
+      if (!x) return std::nullopt;
+      if (!x->viable) return Ics{};
+      if (worst < *x) worst = *x;
+    }
+    return binds ? worst : Ics{};
+  }
   // [over.ics.list]/7: a class whose list-initialization selects an initializer-list constructor
   // ([over.match.list]/1.1) converts by a user-defined conversion sequence with an identity second
   // conversion, whatever its other constructors are. Two such constructors of the class leave the
@@ -1140,10 +1154,11 @@ auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics
   }
   // [over.ics.list]/10: a scalar from `{}` is the identity conversion, from `{e}` e's conversion.
   // Narrowing does not affect the sequence; it makes the selected initialization ill-formed.
-  if (types().is_scalar(parameter)) {
+  // A reference to a scalar binds `{e}` as it binds e, and `{}` as a temporary ([over.ics.list]/9).
+  if (types().is_scalar(object)) {
     if (!flat || list.clauses.size() > 1) return Ics{};
-    if (types().is_member_pointer(parameter)) return std::nullopt;
-    if (list.clauses.empty()) return Ics{true};
+    if (types().is_member_pointer(object)) return std::nullopt;
+    if (list.clauses.empty()) return binds ? Ics{true} : Ics{};
     const Ex& expr = list.clauses.front().expr;
     if (expr.ok() && types().is_class(expr.type())) return std::nullopt;
     return ics(expr, parameter);

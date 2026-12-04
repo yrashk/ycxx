@@ -5130,6 +5130,47 @@ static_assert(f<int>() == 5);
                 assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
 
 
+def indirect_delegating_constructor_cycles(world):
+    scope = world.scope / 'indirect-delegating-constructor-cycles'
+    scope.mkdir(exist_ok=True)
+    (scope / 'ordinary.cpp').write_text('''\
+struct C { C(int); C(char); C(double); };
+C::C(int) : C(1.0) {}
+#ifdef ACYCLIC
+C::C(char) {}
+#else
+C::C(char) : C(1) {}
+#endif
+C::C(double) : C('a') {}
+''')
+    (scope / 'specialized.cpp').write_text('''\
+template<class T> struct C {
+    C(int) : C(T()) {}
+    C(T) : C(0) {}
+};
+void use() { C<long> c(1); }
+''')
+    (scope / 'mixed.cpp').write_text('''\
+struct C {
+    C() : C(1) {}
+    template<class T> C(T) : C() {}
+};
+void use() { C c; }
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            cases = [('ordinary.cpp', []), ('ordinary.cpp', ['-DACYCLIC']),
+                     ('specialized.cpp', []), ('mixed.cpp', [])]
+            for unit, flags in cases:
+                cold, warm = (world.cxx([*options, *flags, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                rejected = mode != 'gcc' and not flags
+                assert cold == warm and warm[0] == int(rejected), (mode, target, unit, flags, cold, warm)
+                if rejected:
+                    assert warm[2].count(b'constructor delegation forms a cycle') == 1, (mode, target, unit, warm)
+
+
 def reference_member_temporaries(world):
     scope = world.scope / 'reference-member-temporaries'
     scope.mkdir(exist_ok=True)
@@ -5229,6 +5270,7 @@ def general_syntax_tests(world, gxx):
     skipped_quote_diagnostics(world)
     has_builtin_expressions(world)
     using_enum_lookup(world)
+    indirect_delegating_constructor_cycles(world)
     subscript_expression_lists(world)
     anonymous_union_nested_types(world)
     parenthesized_scalar_multi_clause_pack(world)
@@ -5260,6 +5302,7 @@ def general_mode_tests(world, gxx):
     skipped_quote_diagnostics(world)
     has_builtin_expressions(world)
     using_enum_lookup(world)
+    indirect_delegating_constructor_cycles(world)
     subscript_expression_lists(world)
     reference_member_temporaries(world)
     explicit_class_specialization_member_default(world)

@@ -25,14 +25,28 @@ public:
   virtual bool write(std::string_view bytes) = 0;
 };
 
-// One diagnostic of a translation unit, in the compiler's terms: a file, a 1-based line and byte
-// column.
+// The compiler resolved these positions against the same snapshot it used to diagnose.
+struct DiagnosticSpan {
+  std::string path;
+  std::uint32_t first_line, first_utf16, end_line, end_utf16;
+};
+
+struct DiagnosticNote {
+  DiagnosticSpan span;
+  std::string text;
+};
+
+// The byte position is for legacy diagnostics. A placed span supplies both UTF-16 endpoints.
 struct Diagnostic {
   std::string path;  // absolute
   std::uint32_t line = 0;
   std::uint32_t column = 0;
   int severity = 1;  // LSP's: 1 error, 2 warning, 3 information, 4 hint
   std::string message;
+  std::optional<DiagnosticSpan> span = std::nullopt;
+  std::vector<DiagnosticNote> related{};
+  std::string code{};
+  std::string clause{};
 };
 
 // The open documents: absolute path -> text.
@@ -85,16 +99,36 @@ namespace {
 struct Position {
   std::uint32_t line = 0;       // 0-based
   std::uint32_t character = 0;  // UTF-16 code units
+  bool operator==(const Position&) const = default;
 };
 struct Range {
   Position start;
   Position end;
+  bool operator==(const Range&) const = default;
+};
+struct LspLocation {
+  std::string uri;
+  Range range;
+  bool operator==(const LspLocation&) const = default;
+};
+struct RelatedInformation {
+  LspLocation location;
+  std::string message;
+  bool operator==(const RelatedInformation&) const = default;
+};
+struct CodeDescription {
+  std::string href;
+  bool operator==(const CodeDescription&) const = default;
 };
 struct LspDiagnostic {
   Range range;
   int severity = 1;
   std::string source = "ycxx";
   std::string message;
+  std::optional<std::string> code = std::nullopt;
+  std::optional<CodeDescription> codeDescription = std::nullopt;
+  std::optional<std::vector<RelatedInformation>> relatedInformation = std::nullopt;
+  bool operator==(const LspDiagnostic&) const = default;
 };
 struct PublishDiagnostics {
   std::string uri;
@@ -143,10 +177,6 @@ struct Capabilities {
 struct TextDocumentPosition {
   DocumentId textDocument;
   Position position;
-};
-struct LspLocation {
-  std::string uri;
-  Range range;
 };
 struct InitializeResult {
   Capabilities capabilities;
@@ -327,23 +357,38 @@ private:
     std::map<std::string, std::optional<std::string>> texts;  // of files not open
     for (const Diagnostic& d : diagnose_(paths, open_)) {
       if (d.path.empty()) continue;  // about no file
-      const std::uint32_t line = d.line ? d.line - 1 : 0;
-      std::uint32_t character = d.column ? d.column - 1 : 0;
-      if (const auto doc = open_.find(d.path); doc != open_.end()) {
-        character = utf16_column(doc->second, d.line, d.column);
+      const auto range_of = [](const DiagnosticSpan& span) -> Range {
+        return {{span.first_line - 1, span.first_utf16}, {span.end_line - 1, span.end_utf16}};
+      };
+      LspDiagnostic x;
+      if (d.span) {
+        x.range = range_of(*d.span);
       } else {
-        auto [t, fresh] = texts.try_emplace(d.path);
-        if (fresh) t->second = read_disk(d.path);
-        if (t->second) character = utf16_column(*t->second, d.line, d.column);
+        const std::uint32_t line = d.line ? d.line - 1 : 0;
+        std::uint32_t character = d.column ? d.column - 1 : 0;
+        if (const auto doc = open_.find(d.path); doc != open_.end()) {
+          character = utf16_column(doc->second, d.line, d.column);
+        } else {
+          auto [t, fresh] = texts.try_emplace(d.path);
+          if (fresh) t->second = read_disk(d.path);
+          if (t->second) character = utf16_column(*t->second, d.line, d.column);
+        }
+        x.range = {{line, character}, {line, character}};
+      }
+      x.severity = d.severity;
+      x.message = d.message;
+      if (!d.code.empty()) x.code = d.code;
+      if (!d.clause.empty()) x.codeDescription = CodeDescription{"https://eel.is/c++draft/" + d.clause};
+      if (!d.related.empty()) {
+        auto& related = x.relatedInformation.emplace();
+        for (const auto& note : d.related) {
+          const auto uri = uris_.find(note.span.path);
+          related.push_back({{uri == uris_.end() ? uri_of(note.span.path) : uri->second, range_of(note.span)}, note.text});
+        }
       }
       // Once, though several documents include the file and report it.
       std::vector<LspDiagnostic>& list = found[d.path];
-      const LspDiagnostic x{{{line, character}, {line, character}}, d.severity, "ycxx", d.message};
-      if (std::ranges::none_of(list, [&](const LspDiagnostic& y) {
-            return y.range.start.line == line && y.range.start.character == character && y.severity == x.severity &&
-                   y.message == x.message;
-          }))
-        list.push_back(x);
+      if (!std::ranges::contains(list, x)) list.push_back(std::move(x));
     }
     for (const std::string& path : paths) send_diagnostics(path, std::move(found[path]));
     std::set<std::string> elsewhere;
