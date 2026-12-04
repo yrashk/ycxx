@@ -800,7 +800,15 @@ group = 'expr'
 clauses = ['expr.dynamic.cast', 'expr.typeid']
 std = 'C++98'
 detect = '\b(?:dynamic_cast|typeid)\b'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/rtti/dynamic-pointer-upcast.run.cpp',
+  'own/rtti/dynamic-reference-upcast.run.cpp',
+  'own/rtti/dynamic-reference-upcast.reject.cpp',
+  'own/rtti/runtime-downcast.run.cpp',
+  'own/rtti/polymorphic-typeid.run.cpp',
+]
+note = 'Pointer and reference upcasts work for accessible unambiguous nonvirtual bases. Linux x86-64 supports some borrowed-pointer RTTI profiles. Standalone runtime downcasts and polymorphic typeid remain unsupported.'
 probe = '''
 struct B { virtual ~B() {} }; struct D : B {};
 int main() { D d; B* b = &d; return dynamic_cast<D*>(b) == &d ? 0 : 1; }
