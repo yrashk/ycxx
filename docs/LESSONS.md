@@ -57,6 +57,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
 
+- **A lambda with a dependent parameter can read an enclosing constant member by value.**
+  An independent local value avoids GCC 16's internal error on the original combined
+  arithmetic expression and preserves the member's lvalue-to-rvalue conversion.
+  - Do: pair the value read with a reference binding to the same member. The binding
+    needs capture, so it checks the other side of the odr-use rule.
+  - Learned on #2060.
+
 - **Keep a namespace-scope default argument's closure with its declaration item.** The default
   is bound where it is declared and used at each call that omits the argument. Give its closure
   internal linkage and let the existing item query supply the body. Learned on #2210.
