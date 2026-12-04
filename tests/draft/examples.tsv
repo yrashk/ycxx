@@ -186,7 +186,7 @@ expr.reflect-2	expr.reflect	5	source/expressions.tex:6971	reject
 expr.reflect-3	expr.reflect	5	source/expressions.tex:7033	reject	
 expr.reflect-4	expr.reflect	7	source/expressions.tex:7118	reject	
 expr.cast-1	expr.cast	4	source/expressions.tex:7213	reject	
-expr.mptr.oper-1	expr.mptr.oper	6	source/expressions.tex:7329	accept	
+expr.mptr.oper-1	expr.mptr.oper	6	source/expressions.tex:7329	run	Supply a receiver and a pointer to its member function, then check which object the call updates.
 expr.add-1	expr.add	6	source/expressions.tex:7511	accept	
 expr.rel-1	expr.rel	1	source/expressions.tex:7699	accept	Instantiate the prose’s chained comparison with values that distinguish left association from conjunction. Suppress the warning about the intentional chaining.
 expr.eq-1	expr.eq	5	source/expressions.tex:7887	accept	
@@ -288,7 +288,7 @@ dcl.ref-1	dcl.ref	1	source/declarations.tex:3211	reject
 dcl.ref-2	dcl.ref	3	source/declarations.tex:3242	accept	Give both statements that illustrate reference effects a function scope.
 dcl.ref-3	dcl.ref	6	source/declarations.tex:3347	accept	
 dcl.ref-4	dcl.ref	7	source/declarations.tex:3373	accept	
-dcl.mptr-1	dcl.mptr	3	source/declarations.tex:3435	skip	fragment: both oracles report errors an incomplete example produces (line 14: unknown type name 'obj')
+dcl.mptr-1	dcl.mptr	3	source/declarations.tex:3435	run	Keep the four member-pointer declarations and verify the member assignment and call.
 dcl.array-1	dcl.array	4	source/declarations.tex:3565	accept	
 dcl.array-2	dcl.array	5	source/declarations.tex:3579	accept	
 dcl.array-3	dcl.array	8	source/declarations.tex:3621	reject	
