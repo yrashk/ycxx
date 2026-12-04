@@ -1865,6 +1865,7 @@ public:
   // operations ([meta.unary.prop], [class.default.ctor], [class.copy.ctor], [class.dtor]): none
   // where the records do not tell.
   std::optional<bool> trivially_initializes(Ex e, QualType target);
+  std::optional<bool> trivially_assigns(Ex e);
   // Reference binding follows the category of declval<From>() ([meta.rel], [dcl.init.ref]).
   Ex convertibility_expr(ast::DepOp op, NameId name, QualType source, QualType target, u32 begin, u32 end);
   // `__reference_converts_from_temporary(T, U)` and `__reference_constructs_from_temporary(T, U)`
@@ -3038,6 +3039,9 @@ public:
     if (it == list_elems_.end()) return {};
     return it->second;
   }
+  // The lists another frame built as drafts of the same builder, as a replayed default member
+  // initializer's, which this frame's constant evaluation reads.
+  void adopt_list_elements(Sema& other) { list_elems_.merge(other.list_elems_); }
 
   // Keep the written origin and the brace-relative child locations. The normalized list
   // also contains synthesized initializers, so its elements alone cannot prove this form.
@@ -5416,7 +5420,7 @@ public:
 
   // [over.ics.list]: rank a braced argument before initializing the selected parameter.
   // A disengaged result is a list conversion this slice does not classify.
-  std::optional<Ics> list_ics(const Braced& list, QualType parameter, bool scalar_list_arguments);
+  std::optional<Ics> list_ics(const Braced& list, QualType parameter);
 
   static Ics implicit_object_rank(const TypeRec& function, Cv object_cv, bool object_rvalue) {
     if (!cv_within(object_cv, function.fn_cv)) return {};
@@ -5477,7 +5481,7 @@ public:
       std::span<const Candidate> cands, std::span<const Ex> all_args, u32 at, NameId name,
       std::optional<Cv> object_cv, std::optional<QualType> ctor_of = std::nullopt,
       std::span<const Braced* const> lists = {}, bool object_rvalue = false, bool defer_no_viable = false,
-      bool scalar_list_arguments = false, std::optional<int> operator_object = std::nullopt) {
+      std::optional<int> operator_object = std::nullopt) {
     contract_assert(!operator_object || (lists.empty() && !all_args.empty()));
     const bool argument_conversions = !ctor_of || std::exchange(constructor_argument_conversions_, false);
     std::vector<std::pair<std::size_t, std::vector<Ics>>> viable;
@@ -5490,7 +5494,8 @@ public:
     for (std::size_t i = 0; i < cands.size(); ++i) {
       const std::span<const Ex> args = arguments_of(i);
       TypeRec fr = types().rec(cands[i].type);
-      const bool template_list = first_list && cands[i].pattern;
+      // A function template whose specialization deduction could not form for a list argument.
+      const bool template_list = first_list && cands[i].pattern && types().is_dependent(cands[i].type);
       const bool pack = template_list && !fr.params.empty() && types().kind(fr.params.back()) == TypeKind::pack_expansion;
       const std::size_t fixed = fr.params.size() - (pack ? 1 : 0);
       if (args.size() < cands[i].required(fixed) || (args.size() > fixed && !fr.variadic && !pack)) continue;
@@ -5525,7 +5530,7 @@ public:
       if (first_list && !template_list) {
         for (std::size_t k = 0; k < args.size() && k < fixed && ok; ++k) {
           if (!lists[k]) continue;
-          auto c = list_ics(*lists[k], fr.params[k], scalar_list_arguments);
+          auto c = list_ics(*lists[k], fr.params[k]);
           if (c) {
             ok = c->viable;
             seq[k + 1] = *c;
@@ -6127,6 +6132,7 @@ public:
 
   // [lex.ext]: ordinary lookup selects the integer call form before the value is checked as nULL.
   Ex integer_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end);
+  Ex string_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end);
 
   // [lex.fcon]: choose the target's representation of `double`, `float` or `long double`.
   // The extended types' suffixes (`f16`, `bf16`, …) have no values yet (#336).
@@ -6476,6 +6482,16 @@ public:
   }
 
   ArgShape argument_shape(const Ex& a) {
+    if (const Braced* list = braced_list(a)) {
+      // Its elements deduce a std::initializer_list<P'> parameter ([temp.deduct.call]/1).
+      ArgShape shape{a.type(), false, false};
+      shape.list = true;
+      for (const Braced::Clause& c : list->clauses) {
+        if (c.list || c.designated || !c.expr.ok()) shape.elements.push_back({QualType{}, false, false});
+        else shape.elements.push_back(argument_shape(c.expr));
+      }
+      return shape;
+    }
     auto set = address_set(a);
     if (!set) return {a.type(), a.cat() == ValueCategory::lvalue, !is_bound_member(a) && !is_braced(a)};
     ArgShape shape{a.type(), !set->address, false};
@@ -6530,7 +6546,7 @@ public:
       return trailing_constraints_satisfied(trailing_constraints(d));
     if (d.constraints == ConstId::none) return true;
     std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(d.template_params);
-    auto nf = templates().substitute_constraint(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, args));
+    auto nf = templates().substitute_for_satisfaction(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, args));
     return nf && q_->satisfied(*nf).value_or(true);
   }
 
@@ -7207,7 +7223,7 @@ public:
 
   // Follow the glvalue designator through the operations in [class.temporary]. A temporary
   // reached through a conditional branch or array subscript needs additional lowering (#157).
-  bool check_binding_lifetime(Ex e, bool unsupported_path = false);
+  bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> reference_member_at = {});
 
   // [dcl.struct.bind]/1, /8: initialize one hidden object or reference and project its data
   // members in declaration order. This slice uses only addressable public fields of a root class.
@@ -7781,8 +7797,17 @@ public:
       if (braced != args.end())
         for (const Ex& a : args) lists.push_back(braced_list(a));
       std::vector<ArgShape> shapes;
-      if (lists.empty())
-        for (const Ex& a : args) shapes.push_back(argument_shape(a));
+      for (const Ex& a : args) shapes.push_back(argument_shape(a));
+      // [temp.deduct.call]/1: a braced list deducing an array parameter's bound and element is
+      // not supported yet.
+      auto deduces_array_from_list = [&](const ast::DeclSema& d) {
+        const TypeRec f = types().rec(d.type);
+        for (std::size_t k = 0; k < lists.size() && k < f.params.size(); ++k) {
+          const QualType p = types().canonical(types().referee(f.params[k]));
+          if (lists[k] && types().is_array(p) && types().is_dependent(p)) return true;
+        }
+        return false;
+      };
       // [over.match.oper]: for a binary operator with no class operand, a nonmember
       // candidate needs an enum or enum-reference parameter matching its operand.
       auto eligible_operator_type = [&](QualType type) {
@@ -7811,9 +7836,8 @@ public:
           decls.push_back(&d);
           continue;
         }
-        if (!lists.empty()) {
-          // General deduction from a braced list is deferred (#231). Keep a possible
-          // candidate so it cannot disappear before viability is checked.
+        if (!lists.empty() && deduces_array_from_list(d)) {
+          // Keep a possible candidate so it cannot disappear before viability is checked (#231).
           cands.push_back({d.entity, d.type, true, deleted, &d, found_defaults(d)});
           decls.push_back(&d);
           continue;
@@ -7827,7 +7851,7 @@ public:
         // [over.match.viable]/3).
         if (d.constraints != ConstId::none) {
           std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(d.template_params);
-          auto nf = t.substitute_constraint(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
+          auto nf = t.substitute_for_satisfaction(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
           auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
           if (sat && !*sat) continue;
         }
@@ -8118,6 +8142,15 @@ public:
   // argument. None when none is viable, or `{}` meets a default constructor ([dcl.init.list]/3.5):
   // then the elements are the arguments (/1.2).
   std::optional<Ex> initializer_list_construction(QualType t, const Braced& list, Construction form);
+  // The first phase of [over.match.list]/1.1 for class `t` and `list`: each viable
+  // initializer-list constructor's distinct std::initializer_list<E>, with the worst of the
+  // elements' conversions to E ([over.ics.list]/5). None also when `{}` meets a default
+  // constructor ([dcl.init.list]/3.5), which skips the phase.
+  struct InitializerListCandidate {
+    QualType list_type;
+    Ics worst;
+  };
+  std::vector<InitializerListCandidate> initializer_list_candidates(QualType t, const Braced& list);
 
   // A class reference can bind directly to a single reference-related expression.
   const Ex* class_reference_list_operand(QualType type, const Braced& list) {

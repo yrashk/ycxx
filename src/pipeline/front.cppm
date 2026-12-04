@@ -2365,8 +2365,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   for (const auto& initializer : program.member_initializers())
     if (initializer.emits_closures())
       closures_of(initializer.closures, program.id(initializer.item), 0, true);
-  // Alias template specializations' closures (#1549), emitted where referred to.
-  for (const auto& alias : program.alias_closures()) closures_of(alias.closures, program.id(alias.item), 0, true);
+  for (const auto& part : program.replayed_closures()) closures_of(part.closures, program.id(part.item), 0, true);
   for (const parse::Program::MemberInstance& m : program.member_instances()) {
     if (!m.cell->diags.empty() || world.types.is_dependent(world.types.class_type(m.spec))) continue;
     const ast::ItemSema& is = m.cell->value;

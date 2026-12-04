@@ -44,6 +44,60 @@ class Fixtures(unittest.TestCase):
                 code, output, _ = kinds.execute(t, self.ctx)
                 self.assertEqual(code, want, output)
 
+    def test_draft_parts_compile_independently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.reject.cpp'
+            first = chapter / 'example.part-1.cpp'
+            second = chapter / 'example.part-2.cpp'
+            first.write_text('int repeated;\n')
+            second.write_text('int repeated;\n#error expected //! error\n')
+            manifest = f'// DRAFT-PART: {first.name}\n// DRAFT-PART: {second.name}\n'
+            primary.write_text(manifest)
+
+            def check(want):
+                test, = discover.discover(root)
+                code, output, _ = kinds.execute(test, self.ctx)
+                self.assertEqual(code, want, output)
+                return output
+
+            output = check('PASS')
+            self.assertIn(first.name, output)
+            self.assertIn(second.name, output)
+            second.write_text('int repeated;\n//! error\n')
+            check('FAIL')
+            second.write_text('int repeated;\n')
+            check('UNRESOLVED')
+            manifest_test = primary.rename(chapter / 'example.accept.cpp')
+            check('PASS')
+            manifest_test.write_text(manifest + f'// DRAFT-PART: {second.name}\n')
+            self.assertIn('duplicate DRAFT-PART', check('UNRESOLVED'))
+            manifest_test.write_text('// DRAFT-PART: ../outside.cpp\n')
+            self.assertIn('DRAFT-PART', check('UNRESOLVED'))
+
+    def test_preprocess_expectations_use_tokens_and_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            path = chapter / 'example.pp.cpp'
+            ctx = kinds.Ctx(REPO, self.ctx.cut, {}, 'unavailable', self.ctx.work, self.ctx.timeout)
+
+            def check(text, want):
+                path.write_text(text)
+                test, = discover.discover(root)
+                code, output, _ = kinds.execute(test, ctx)
+                self.assertEqual(code, want, output)
+
+            check('#define PICK(x) x\nPICK(a)+ + b\n// PP-EXPECT: a + + b\n', 'PASS')
+            check('#define PICK(x) x\nPICK(a)+ + b\n// PP-EXPECT: a ++ b\n', 'FAIL')
+            check('#define HASH #\nHASH 3\n// PP-EXPECT: # 3\n', 'PASS')
+            check('"//! error"\n// PP-EXPECT: "//! error"\n', 'PASS')
+            check('#error expected //! error\n// PP-EXPECT:\n', 'PASS')
+            check('#error unexpected\n// PP-EXPECT:\n', 'FAIL')
+
 
 class Parts(unittest.TestCase):
     @unittest.skipUnless(all(shutil.which(t) for t in ('cmake', 'ctest', 'ninja')), 'needs CMake and Ninja')
@@ -161,6 +215,27 @@ endif()
         self.assertIsNone(fragment(placeholder, (clang, (1, [(3, gcc_message)]))))
         self.assertIsNone(fragment(placeholder + 'int main(\n',
                                    (clang, (1, [*gcc[1], (4, "expected ')' at end of input")]))))
+
+    def test_draft_error_at_numbered_line(self):
+        extractor = runpy.run_path(str(REPO / 'tools' / 'draft-examples'))
+
+        def example_with(*blocks):
+            example = extractor['Example']('basic.scope.class', 'basic', 1, 1, 'fixture.tex', 1)
+            example.blocks.extend(('codeblock', '', block.splitlines()) for block in blocks)
+            example.build()
+            return example
+
+        example = example_with('std::size_t n; // #1\nint a; // error at #1',
+                               '// error at #2a\nint b; // #2a\nint c; // error')
+        self.assertEqual(example.skip, '')
+        self.assertEqual(example.kind, 'reject')
+        self.assertEqual(example.marked('error'), {2, 6, 7})
+        self.assertEqual(discover.markers_in('// generated header\n' + example.body()),
+                         [(3, None), (7, None), (8, None)])
+        self.assertEqual(extractor['verdict'](example, 1, [(2, ''), (6, ''), (7, '')]), 'agree')
+
+        self.assertIn('#1', example_with('int a; // error at #1').skip)
+        self.assertIn('#1', example_with('int a; // #1\nint b; // #1\nint c; // error at #1').skip)
 
     def test_markers(self):
         text = 'a //! error\n//! error@+1:5\nb\nc //! error@1 //! error@-1:2\n'

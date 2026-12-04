@@ -199,6 +199,15 @@ initializer takes precedence.
 The same rules apply to ordinary non-inline namespace objects, whose dynamic initialization runs
 in definition order. [#118](https://github.com/yrashk/ycxx/issues/118)
 
+A member of class type can have any default member initializer: `KV slot{1, 2};`, `T slot{};`
+in a class template, `S s = {…};` or `S s = S(…);`, including one that calls a constructor or an
+initializer-list constructor. It applies wherever the object is default-initialized (automatic,
+static and `new` objects, arrays and enclosing classes), in constructors that do not
+mem-initialize the member, in value-initialization and in constant evaluation. Aggregate
+initialization that omits the member uses it too, unless the default may throw
+([#2160](https://github.com/yrashk/ycxx/issues/2160)).
+[#118](https://github.com/yrashk/ycxx/issues/118)
+
 An array member of scalars with a constant default member initializer, such as `T w[N] = {};` in
 a class template or an ordinary class, is initialized by `S s;`, `S{}`, `new S` and aggregate
 initialization that omits it, with omitted elements zero, in constant evaluation too.
@@ -214,6 +223,9 @@ Lookup and checking of default member initializers:
 - YCXX checks the non-dependent parts of a written default member initializer once the class is
   complete, even if no initialization selects that default.
   [#732](https://github.com/yrashk/ycxx/issues/732)
+- Spec and Clang modes diagnose a reference member bound to a temporary by a constructor.
+  A default member initializer is checked for this binding when the constructor uses it.
+  GCC mode follows GCC's acceptance of the same bindings. [#2215](https://github.com/yrashk/ycxx/issues/2215)
 
 In non-template code, ordinary scalar aggregates evaluate written defaults in:
 

@@ -121,6 +121,42 @@ selects nothing; changes under `src/<area>/` map via coarse area tables (`AREA_T
 `AREA_CTEST_LABELS`) to the directly relevant `tests/own/` suites and CTest `area:<dir>` labels.
 Later: ycxx's own query engine (§9.2.3).
 
+## Keeping the feature map current
+
+The case inventory comes from the pinned draft's `tests/draft/examples.tsv` and the
+`coverage_tests` lists in `tools/feature-map/features.toml`. The inventory counts each distinct
+test once. The audit reports skipped draft examples and cases without a unique feature owner.
+The map uses a partial feature's attributable draft tests when two or more apply. With fewer
+than two, it uses the explicitly selected cases if two or more apply. That denominator is the
+set of checked cases. Conditions of the standard without tests still need review.
+
+```sh
+tools/feature-map/feature-map measure -j 4
+tools/feature-map/feature-map audit --measurements build/feature-map/measurements.json
+tools/feature-map/feature-map svg --measurements build/feature-map/measurements.json
+```
+
+CI runs the inventory on macOS arm64 and Linux x86-64. It records each outcome, including
+expected failures, and treats an unexpected failure, unexpected pass, timeout or infrastructure
+error as a failed measurement. The published SVG uses the macOS result for the same revision,
+host and case inventory. The website labels its checkout estimates until that result is available.
+Run `audit` without a report for the expected counts before building the compiler.
+
+When a feature, a draft pin or its tests change, use the audit as the agent's work list.
+
+1. Start with the highest-ranked partial feature with insufficient evidence. Read its pinned
+   clauses, feature note and linked issues. Review unassigned and skipped draft examples for
+   distinct behaviors that the inventory misses.
+2. Reuse a test that isolates the behavior, or add a minimal `tests/own` case. Include supported
+   forms and a known gap where it can be tested. For a new case, verify the intended behavior
+   with the draft and applicable black-box oracles.
+3. Add the test's exact ID to the feature's `coverage_tests` when the draft sample is too small.
+   Link any verified expected failure to its issue. Check host requirements and run `measure`
+   again. Review removed or skipped cases as changes to the denominator.
+4. Investigate unexpected outcomes before changing an expectation. An unexpected pass usually
+   calls for removing an XFAIL and reviewing the feature's status. A crash or timeout needs
+   diagnosis. An unmeasurable behavior stays visible in the audit until it has a valid case.
+
 ## Writing tests
 
 For a behavior in [the compatibility table](compatibility.toml), exercise each affected
@@ -144,7 +180,7 @@ reports key on it. Its kind comes from its suffix:
 |---|---|---|
 | `.accept.cpp` | accept | `-fsyntax-only` succeeds with no error |
 | `.reject.cpp` | reject | it fails with errors exactly at the `//!` markers' locations (never the wording) |
-| `.pp.cpp` | preprocess | `-E` equals the oracle's after normalization |
+| `.pp.cpp` | preprocess | `-E` matches the specified tokens and diagnostics or equals the oracle's output after normalization |
 | `.run.cpp` | run | it builds and runs with the expected exit status and stdout |
 | `.diff.cpp` | diff | the compiler under test agrees with Clang and GCC, which agree with each other |
 | `.incr` | incremental | each state's incremental result equals a cold run of it |
@@ -179,6 +215,8 @@ or reject test with any warning marker must get warnings exactly at its warning 
   `gcc@darwin-arm64` (or `*@linux-x86_64`) limits the expectation to a host (`darwin-arm64`,
   `linux-x86_64`), for an oracle whose answer differs between them.
 - `FLAGS: -O2`, `TIMEOUT: 120` (seconds per command), `TIER: nightly`.
+- `DRAFT-PART: name.part-1.cpp` (repeatable) compiles each sibling independently with its own
+  diagnostic markers and reports one result for the primary syntax test.
 - Proposal tests: with `FLAGS: -fproposal=<list>`, an oracle compiles the output of
   `ycxx rewrite --keep-lines` (which keeps lines and names the test in `#line` directives) with
   `-I` the support headers, and GCC also gets `-freflection` (docs/design/p2688-match.md).
@@ -189,6 +227,8 @@ or reject test with any warning marker must get warnings exactly at its warning 
   Apple Clang (`xcrun clang++`) instead, for tests of `-fclass-call-abi=apple` (§1.6).
 - Preprocess tests: `ORACLE: gcc` (default Clang); `PP-COMPARE: exact` keeps whitespace
   (default: line markers and blank lines dropped, whitespace runs collapsed).
+  Repeated `PP-EXPECT: text` lines specify the expected preprocessing tokens directly.
+  The driver also checks any `//! error` markers in the source at preprocessing time.
 - Diff tests: `DIFF: run` (default: verdict, exit status and stdout), `verdict` or `preprocess`.
 - Incremental tests: `ACTION: syntax|preprocess|run`, `MAIN: main.cpp`.
 
