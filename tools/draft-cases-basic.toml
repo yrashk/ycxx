@@ -6,6 +6,10 @@ parts = [
     { blocks = [2], prepend = "#include <string>\n#include <utility>\n" },
 ]
 
+['basic.def.odr-7']
+fingerprint = "f426cf13c1753565"
+skip = 'Ill-formed, no diagnostic required: the two definitions of the implicit D constructor violate the ODR across ordinary translation units.'
+
 ['basic.scope.pdecl-1']
 fingerprint = "70590a34a8d44545"
 reason = 'Place the compound statement in a function for syntax checking. The draft describes undefined behavior, so the test does not execute it.'
@@ -46,6 +50,18 @@ void example() {
 '''
 append = '}'
 errors = [4, 7]
+
+['basic.lookup.general-1']
+fingerprint = "6b7b1dbc053eee6c"
+reason = 'Build Q and its re-export R before checking that the importer returns 81.'
+kind = 'run'
+exit = 81
+translation_units = [
+    { blocks = [1], module = 'Q' },
+    { blocks = [2], module = 'R' },
+    { blocks = [3] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
 
 ['basic.lookup.qual.general-2']
 fingerprint = "a6b5d5f9967c1206"
