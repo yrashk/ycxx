@@ -35,6 +35,8 @@ two-phase lookup, with Itanium names identical to Clang's. Also on macOS:
 - The compiler supports Clang's `__make_integer_seq`.
 - Template type arguments can use terminal namespace-qualified alias specializations that expand
   to dependent member types.
+- Inside a class template `N::X<T>`, `X*` uses the injected class name. A namespace-qualified
+  pointer declaration uses the template arguments, as in `N::X<T>*`.
 
 [#406](https://github.com/yrashk/ycxx/issues/406) · [#630](https://github.com/yrashk/ycxx/issues/630)
 

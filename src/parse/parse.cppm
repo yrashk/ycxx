@@ -1861,6 +1861,7 @@ public:
   // The end of the translation unit (§B6.2): every specialization whose definition a cell
   // requires is instantiated, in order of first demand, and so are those its instance requires.
   void instantiate_all(u32 first = 0);
+  void check_delegation_cycles(u32 first, u32 group_end);
   void instantiate_variable_demands(std::span<const sema::Demand> demands, u32 point);
   void references(NodeId n, std::vector<EntityId>& out) const;
   void references(ConstId value, std::vector<EntityId>& out) const;
@@ -1947,6 +1948,7 @@ public:
     }
     const bool reported = depth_reported_;
     instantiate_all(first);
+    check_delegation_cycles(first, end);
     depth_reported_at_end_ = !reported && depth_reported_;
   }
   // Whether the instantiation-depth limit was first reached by the END worklist (instantiate_all)

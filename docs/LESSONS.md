@@ -76,6 +76,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   omitted its suffix operators, so both oracles diagnosed the valid control too. A fingerprinted
   harness can provide the missing declarations and preserve the intended rejection. Learned on #2212.
 
+- **Preserve the primary template's defaults in an alias deduction harness.** The illustrative
+  allocator differs from the omitted primary's allocator. Keep that distinction, and check that
+  the explicit alias and deduced primary calls both compile. Learned on #2242.
+
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
     runs `tools/build`, which started a second build in the session's `build/` and broke the
@@ -979,6 +983,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`static_assert(P<int>)` and `static_assert(!P<char>)`) shows it.
   - Learned on #2156.
 
+- **A rejected member candidate can have a declaration outside the ordinary declaration index.**
+  Use `Program::member_decl` when placing its note, and verify the written declaration in a
+  separate header through the editor path. Explicit-object member candidates include the
+  receiver when ranked, so their argument numbers in the report must count only the written
+  arguments. Learned on #2200.
+
 - **Two `Templates` objects, two sets of hooks.** On #2163, once the alias mangled, the body of
   `template <class V> V from(Rep<V> r) { return r; }` failed in irgen with "Dependent". The
   call's deduction used `Sema::templates()`, which evaluates static members, operators and
@@ -1253,6 +1263,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: resolve the numbered target before comparing oracle locations, and emit a relative
     marker so added headers and test metadata do not move the expectation.
   - Learned on #1804.
+
+- **Track earlier constructor bodies read by a delegation-cycle check.** An out-of-class
+  definition can close a cycle that crosses incremental groups. Follow the resolved constructor
+  identities and read the earlier bodies through the program's existing queries. Edit an earlier
+  delegation edge to check that the later diagnostic is updated. Learned on #1751.
 
 - **A container of a new element type first needs `new` and `delete` of that type.** On #329,
   `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase
@@ -1806,6 +1821,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **A written template call and a synthetic demand can share one worklist (#2197).** Keep the
   source range explicitly on written calls. Attach the caller path when collecting diagnostics
   from the worklist so a reused specialization can report the first caller of the current build.
+
+- **A cached warning can be an error for one request.** Apply the command's warning options
+  when rendering trace details. Test promotion, ordinary reporting and suppression against
+  the same reused build. Learned on #2227.
 
 - **A tentative parse decides on syntax diagnostics, not on errors or on where it stopped.** The
   first #1190 version took a template argument as a type-id only if its parse gave no error. That

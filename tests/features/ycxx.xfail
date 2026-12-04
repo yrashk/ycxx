@@ -35,7 +35,6 @@ draft/class/class.access.general-5.reject.cpp errors elsewhere: 'class' not supp
 draft/class/class.access.spec-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.access.virt-1.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.base.init-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/class/class.base.init-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.bit-1.accept.cpp 'enum' not supported yet
 draft/class/class.cdtor-4.accept.cpp 'struct' not supported yet
 draft/class/class.cdtor-5.accept.cpp preprocessing directives are not supported yet
@@ -288,7 +287,6 @@ draft/temp/temp.inst-6.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.inst-7.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.local-2.accept.cpp 'template' not supported yet
 draft/temp/temp.local-3.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.local-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.local-5.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.mem-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.mem-3.accept.cpp 'template' not supported yet
