@@ -3061,6 +3061,14 @@ public:
       if (param.name != s_->no_name())
         s_->declare_local(param.name, param.type,
                           sema::local_flag::parameter | sema::local_flag::default_argument_parameter, param.at, false);
+    if (in_params_ == 1 && s_->declaration_part && s_->current_class == EntityId::none && s_->template_scopes.empty()) {
+      // [dcl.fct.default]: a namespace declaration supplies lookup for this TU-local closure.
+      const auto item = s_->ins().items.fp(s_->item());
+      const auto discriminator = ast::mix(ast::mix(ast::seed("ycxx.parse.parameter-default-closure"), item), u64(pos()));
+      const sema::Sema::ClosureOwnerScope owner(
+          *s_, sema::Sema::ClosureOwner{questions().enclosing_namespace(), ast::Linkage::internal, discriminator});
+      return default_argument(type);
+    }
     return default_argument(type);
   }
 

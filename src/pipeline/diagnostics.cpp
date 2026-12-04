@@ -95,7 +95,7 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
     if (!note.source) continue;
     if (i + 1 < m.notes.size()) {
       const auto& next = m.notes[i + 1].source;
-      if (next && note.source->file == next->file && note.source->first.line == next->first.line) continue;
+      if (next && *note.source == *next) continue;
     }
     excerpt(out, *note.source, related);
   }

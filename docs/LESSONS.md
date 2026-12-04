@@ -52,6 +52,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
 
+- **Keep a namespace-scope default argument's closure with its declaration item.** The default
+  is bound where it is declared and used at each call that omits the argument. Give its closure
+  internal linkage and let the existing item query supply the body. Learned on #2210.
+
 - **Exercise the default feature-map probe command before pushing.** The policy check and
   `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
   `--ycxx` to support toolchain discovery left the probe validating the optional argument before
@@ -63,6 +67,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   encodings, code units and suffix of adjacent string tokens. Pass the array with its added
   terminator and take the length from the decoded units before that terminator is appended
   ([lex.ext], #2202).
+
+- **Supply the declarations a draft example assumes.** The literal concatenation example
+  omitted its suffix operators, so both oracles diagnosed the valid control too. A fingerprinted
+  harness can provide the missing declarations and preserve the intended rejection. Learned on #2212.
 
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
@@ -903,6 +911,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
+  failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
+  comparison is a hidden friend. `Sema::overloaded` added the instantiation's ADL candidates for
+  a binary operator only on non-template classes (`ordinary_classes`), a restriction from the
+  first version of that lookup (793572937) with no comment or test. Removing it broke nothing.
+  The reduction took longest: the failure needed a class template, an operator rather than a
+  call, and no other use of the operator.
+  - Do: when a reduction passes in one shape and fails in a near one, vary one axis at a time
+    (template or not, operator or call, namespace or not) before reading code.
+  - Learned on #2186.
+
 - **Substituting a normal form is not checking it.** On #2156, `std::pair`'s constructor
   overloads failed with "'tuple_size' is an incomplete type" at `tuple_like.hpp:36`.
   `Templates::substitute_constraint` substituted every atom's mapping before satisfaction was
@@ -1155,6 +1174,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   read until all required rows have arrived. Keep a slave descriptor open while reading
   short-lived commands because Darwin can discard buffered output at the final slave close.
   Learned on #1857.
+- **Remove cached oracle verdicts when adding a reviewed draft case.** macOS regeneration reruns
+  the automatic fragments and leaves reviewed cases to the driver. #2218 caught old rows that
+  ordinary regeneration had left behind. Both modes now keep the same set of eligible examples.
 
 - **Compile the phase the example actually describes.** The draft's macro-concatenation example
   gives both an input and its expansion. Joining them into one syntax test redefined an array.
@@ -1713,6 +1735,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
+- **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
+  ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 
 - **A tentative parse decides on syntax diagnostics, not on errors or on where it stopped.** The
   first #1190 version took a template argument as a type-id only if its parse gave no error. That
