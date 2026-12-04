@@ -321,7 +321,11 @@ Both targets support UTF-16, UTF-32 and wide string literals (`u`, `U` and `L`),
 
 Both targets support cooked integer user-defined literals through namespace-scope literal
 operators with an `unsigned long long` parameter, including constant evaluation.
-[#289](https://github.com/yrashk/ycxx/issues/289)
+Cooked string operators take a pointer to a const code unit of the matching encoding and a
+`size_t` length that excludes the terminating null. Raw strings and adjacent concatenation
+use the same call form. String literal operator template selection remains tracked in
+[#289](https://github.com/yrashk/ycxx/issues/289).
+[#2202](https://github.com/yrashk/ycxx/issues/2202)
 
 ### Binary resources with #embed
 

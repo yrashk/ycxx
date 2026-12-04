@@ -6237,8 +6237,8 @@ public:
       while (is(Tk::string_lit) && tok().has(lex::tok_flag::continued)) bump();  // phase 5 joined them
       if (l.bad) return {NodeId::none, begin, pos()};
       if (l.ud_suffix != lex::no_name) {
-        s_->diag(begin, Diag::not_supported, Tk::string_lit);
-        return {NodeId::none, begin, pos()};
+        auto name = s_->ins().names.intern(lex::literal_operator_name(r_->names[l.ud_suffix]));
+        return immediate(s_->string_user_literal(name, l, begin, pos()));
       }
       return s_->string_literal(l, begin, pos());
     }
