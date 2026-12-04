@@ -2042,7 +2042,10 @@ public:
             const bool saved_writing = std::exchange(writing_trailing_return_, written);
             const auto object = l.named && in_params_ == 0 ? declarator_object(l, suffix) : std::nullopt;
             const auto saved_this = object ? std::exchange(s_->this_type, object) : s_->this_type;
+            const bool no_object = l.named && in_params_ == 0 && (static_member_declarator || suffix.explicit_object_at);
+            const bool saved_forbidden = std::exchange(s_->implicit_object_forbidden, s_->implicit_object_forbidden || no_object);
             suffix.trailing = type_id(/*placeholder_ok=*/true);
+            s_->implicit_object_forbidden = saved_forbidden;
             s_->this_type = saved_this;
             writing_trailing_return_ = saved_writing;
             written_function_parameters_ = std::move(saved_parameters);
@@ -2472,6 +2475,8 @@ public:
   // The class of a non-static member's declarator in its class's member-specification: `this`
   // names its object in the declarator's trailing return type ([expr.prim.this]/3).
   std::optional<QualType> member_object_class;
+  // A static member's declarator in its class's member-specification.
+  bool static_member_declarator = false;
 
   // Whether the `(` here begins a parameter-declaration-clause rather than an initializer
   // ([dcl.ambig.res]: what can be a declaration is one).

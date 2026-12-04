@@ -362,6 +362,10 @@ Unevaluated operands can name a preceding non-static data member without an obje
 unevaluated operand can select a preceding static member from an overload set.
 [#760](https://github.com/yrashk/ycxx/issues/760)
 
+The same holds anywhere in the member-specification: `static constexpr int n = sizeof(v);`,
+`sizeof(A::v)`, a member function's leading `decltype(a)&`, an alias or an array bound, also in
+class templates. [#1299](https://github.com/yrashk/ycxx/issues/1299)
+
 ## Lookup in classes
 
 - Qualified value lookup can read earlier static data members and injected unscoped enumerators
