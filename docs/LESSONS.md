@@ -37,6 +37,54 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     cannot regenerate data that needs a build, and `merge=ours` keeps it silently stale.
   - Rule: DECISIONS §6.9. Learned on #366.
 
+- **A shared draft clause gives weak evidence for individual features.** The feature map cannot
+  assign examples from a clause cited by several rows. Pick conformance cases that exercise the
+  specific feature and include its known gaps where possible. Run `feature-map measure` to check
+  the cases and their host-specific expectations before using their pass rate on the map.
+  - Learned on #2192.
+
+- **Call the closure when checking a draft example of pack capture.** A function template that
+  only defines a closure does not exercise initializer replay or the expanded call arguments.
+  Use the empty and nonempty specializations. For a move init-capture, make the move constructor
+  observable so a simple copy capture fails the same test. Learned on #350.
+
+- **Render the website treemap from the same layout as the README.** A second layout flattened
+  the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's
+  feature data and let the browser add tooltips and filter dimming. This keeps links and labels
+  available before the script runs. Learned on #2209.
+
+- **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
+  still used a copy into a closure member. The general subobject copy implementation in #2033
+  already handled that address, so #1694 needed a regression test and a map update.
+
+- **Keep a namespace-scope default argument's closure with its declaration item.** The default
+  is bound where it is declared and used at each call that omits the argument. Give its closure
+  internal linkage and let the existing item query supply the body. Learned on #2210.
+
+- **Keep closures from the complete-class pass with replayed declarations.** A member default
+  is parsed after the initial member item. Register its closure bodies for constant evaluation
+  and native emission when the deferred expression is bound. Learned on #2236.
+
+- **Exercise the default feature-map probe command before pushing.** The policy check and
+  `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
+  `--ycxx` to support toolchain discovery left the probe validating the optional argument before
+  it resolved its default path. Run the same `probe`, `measure`, `render` and `check --probes`
+  sequence CI uses.
+  - Learned on #2193.
+
+- **Use the merged string token for cooked literal calls.** Phase 5 already joins the
+  encodings, code units and suffix of adjacent string tokens. Pass the array with its added
+  terminator and take the length from the decoded units before that terminator is appended
+  ([lex.ext], #2202).
+
+- **Supply the declarations a draft example assumes.** The literal concatenation example
+  omitted its suffix operators, so both oracles diagnosed the valid control too. A fingerprinted
+  harness can provide the missing declarations and preserve the intended rejection. Learned on #2212.
+
+- **Preserve the primary template's defaults in an alias deduction harness.** The illustrative
+  allocator differs from the omitted primary's allocator. Keep that distinction, and check that
+  the explicit alias and deduced primary calls both compile. Learned on #2242.
+
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
     runs `tools/build`, which started a second build in the session's `build/` and broke the
@@ -425,6 +473,36 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **`gdb` on the `Dev` build finds which entity a check reads.** On #2156, a constrained
+  special member's `requires fast` failed with "not usable in constant expressions" while
+  `static_assert(fast)` in the same class passed. Reading code did not show why. `gdb` showed
+  it in minutes: the `Dev` build (`-O1 -g1`) has line tables but no locals, and its module
+  functions are named `Program@ycxx.parse::…`, so `break Program::member_value` fails.
+  - Do: run `YCXX_NO_DAEMON=1 gdb -batch -x cmds --args build/bin/ycxx cxx t.cpp -o t`, break by
+    `file.cppm:line` or by the address `break` prints, and use `commands … printf "%u\n", $rsi`
+    on the entry address to print the first `EntityId` argument. Comparing the ids that
+    `lazy_member` registered with those `member_value` read showed that the atom found the
+    template's member (9), not the specialization's (15).
+  - Learned on #2156.
+
+- **A GCC or Clang object for a freestanding ycxx link needs its flags chosen.** On #400, linking
+  GCC's and Clang's objects with `ycxx -nostdlib` took five rounds, each ending on a different input
+  ycxx's static linker refuses:
+  - `-fno-pie` code carries `R_X86_64_32`.
+  - Unwind tables of COMDAT code relocate against the group's section symbols from `.eh_frame`.
+  - Ubuntu's GCC 13 marks IBT and SHSTK, which the generated startup does not.
+  - Clang adds `.llvm_addrsig`, and Ubuntu's Clang 18 an empty `.linker-options` (#489).
+  - Do: build such peers with `-fpie -fno-exceptions -fno-asynchronous-unwind-tables
+    -fno-stack-protector -fcf-protection=none`, and Clang's with `-fno-addrsig`. Skip a Clang
+    older than the Clang 23 oracle, as `unit.linux_exit_runtime` does.
+
+- **A build killed in the middle leaves a module that does not match its importers.** On #368 a
+  background `flock … tools/build` ran under a 10-minute background time limit. It waited for the
+  shared lock, then the limit killed it in the middle of the build. The next build failed with
+  "module 'ycxx.pipeline' CRC mismatch". Rerunning the build under the lock repaired it.
+  - Do: start a background build or gate with the longest time limit, since the lock wait counts
+    toward it. After a killed build, rebuild before reading any error.
+
 - **An LSDA without a call-site row terminates `pthread_exit` too.** On #1991, frames whose cleanups
   ycxx does not model (constructors, partly built aggregates) got an LSDA with no rows so that an
   exception would terminate there. GCC's personality terminates forced unwinding the same way, so
@@ -434,6 +512,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give a terminating LSDA only to noexcept functions and destructors. Leave the other
     undescribed frames without an FDE, as x86-64 Linux does. A test that only throws does not catch
     this, so test `pthread_exit` through any frame kind you change.
+
+- **A terminating LSDA names the C++ personality, which a C link does not have.** On #1931,
+  describing x86-64 Linux frames gave every noexcept function an LSDA. A `gcc` link of a ycxx
+  object without the C++ runtime then failed on an undefined `__gxx_personality_v0`
+  (`unit.linux_compile`), for functions that only call noexcept functions. GCC and Clang give such
+  a frame no LSDA. The first fix still failed: irgen got the unit's nonthrowing functions only for
+  functions with landing pads, so every other call looked as if it might throw.
+  - Do: give a noexcept frame a terminating LSDA only when its body may raise an exception
+    (`irgen::FunctionIr::throws`), and give irgen the nonthrowing functions for every frame that
+    flag decides. After changing which frames are described, link a ycxx object with the C driver.
+  - Learned on #1931.
 
 - **GNU ld reads `.rela.eh_frame` in offset order.** On #1991, GCC's link of ycxx's AArch64
   objects printed `error in frames.o(.eh_frame); no .eh_frame_hdr table will be created` for the
@@ -531,10 +620,30 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `std` entries in the generated `.modmap` files when diagnosing a mismatch.
   - Learned on #1414.
 
+- **On the shared build lock, a queued build is cheaper to cancel than to waste.** Sessions share
+  one `flock` on the build lock, and on #1724 a build waited behind four others for 20 minutes.
+  Editing sources while my queued build might start at any moment risked Ninja recording outputs
+  newer than an edit made mid-compile, and waiting for a build of code about to change wasted a
+  slot. A `kill` of the queued `flock` was refused as destructive.
+  - Do: start a build in the background only after the edits it should test. To change sources
+    while it is still queued, stop its background task (TaskStop), check with
+    `pgrep -f 'flock .*build.lock'` and `/proc/<pid>/cwd` that none is yours, edit, then queue
+    again. Wait for a marker line the command writes (`build-exit=`), not `pgrep`, which matches
+    the waiting loop itself.
+  - Learned on #1724 and #329.
+
 - **A module import added during a build can miss the dependency scan.** CMake scanned a test's
   imports before an edit and GCC compiled it afterward, so its module mapper lacked the new import.
   - Do: rerun Ninja in the same build directory after changing imports during a build.
   - Learned on #101.
+
+- **An edit saved while its file compiles leaves a stale object that Ninja calls current.** On
+  #1787 a second parser edit landed while `parser.cppm` was compiling. The object was newer than
+  the source, so the next build did no work, and probes kept failing on code that was already
+  fixed.
+  - Do: finish editing before you start a build. If you edited during one, `touch` the file and
+    build again. Before you debug a fix that "did nothing", check that the object is newer than
+    your last edit.
 
 - **Find where an incremental build's time goes with the trace's counts and a sampler's times.**
   On #938 the JSON trace of a 1 MB file had 280k events and doubled the build. Its per-kind self
@@ -820,6 +929,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     directly, and record-warm traces with unkernel's tools outside it.
   - Learned on #1990.
 
+- **A pinned URL can disappear while its bytes still exist.** From 2026-12-04 the playground
+  image failed on every push to `main` with a bare `curl: (22) … 404`. unkernel's Debian build
+  fetches xwayland-satellite's signed RPM from Fedora's Koji, which had dropped its signed copies
+  of the build. The updates mirror still served the same file, byte for byte. The job runs on
+  `main` only, so no PR showed the failure.
+  - Do: to find the URL behind a bare 404, test the pinned URLs from the build's pins file
+    directly. For a file pinned by hash, look for the same bytes elsewhere. `build-image` now puts
+    the RPM where unkernel's fetch looks first, from the pinned URL or a Fedora mirror, checked
+    against the pinned SHA-256.
+  - Learned on #1990.
+
 - **A new builtin rarely needs a new IR operation.** The type-generic bit builtins
   (`__builtin_ctzg` and five more, #468) looked like they needed new `ctz`/`clz`/`popcount`
   widths in both back ends, and the AArch64 back end was held by another session. Built in irgen
@@ -831,8 +951,237 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     operations both back ends already lower; check the zero and overflow cases in each `select`
     arm.
   - Learned on #468.
+- **A form that a declaration rejects as unsupported can miscompile as a call argument.**
+  `const int& r = {};` reported "ValueInit as a prvalue where a glvalue is expected". The same
+  list as an argument for `f(const int&)` compiled and crashed when `f` read the reference. Both
+  go through `list_init`. Only the declaration's IR generation noticed the missing temporary.
+  Separately, the template half of #329 was first built on `main`, where `list_ics` could not rank
+  a list against `const int&` or `std::initializer_list<X>`. #2168 had reworked that function, and
+  the work had to move onto it.
+  - Do: when a list-initialization form reaches a parameter, run it with a body that reads the
+    parameter, not one that ignores it. Before fixing a call path, check which open PR changes
+    the functions it depends on (`gh pr list`, then its diff), and stack on that PR from the start.
+  - Learned on #329.
 
 ## Data the front end needs
+
+- **Check whether a form the type already holds just isn't recorded yet.** #1191 sat for a week
+  after its member slice, described as needing "a `VDepOp`-style value in the type". Array types
+  already held any `VDep*` bound, and template arguments already recorded operators and layout
+  queries in that form. Turning the recording on for a declarator's bound took a few lines, plus
+  substitution, deduction and mangling for the general case. The alias forms had also become a
+  parser crash (`pattern_packs_.back()` on an empty stack) that nobody had re-measured.
+  - Do: re-run an open issue's repro on current main before planning. Then look for an existing
+    representation the new context can feed before designing a new one.
+  - Learned on #1191.
+
+- **An allowlist of contexts for a general rule leaves the rest broken.** `incomplete_class_member`
+  let an unevaluated operand name a data member without an object only in a nested enumeration
+  or a class assertion, the two contexts its first issues needed. `sizeof(v)` in a static data
+  member's initializer, a member's leading `decltype(a)` and an array bound kept failing with
+  "needs an object" for months (#1299, #1191).
+  - Do: when a rule is general ([expr.prim.id.general]/4: any unevaluated operand), state its
+    condition as the rule does, and carve out only the exceptions the draft names.
+  - Learned on #1299.
+
+- **irgen emits both arms of `if consteval`, so a run-time-only refusal belongs in lowering.**
+  The design check for #2050 put the refusal of a class exception object built in place in irgen.
+  irgen emits the constant-evaluation arm too (`consteval_br`), and only lowering drops it. An
+  irgen refusal would have failed every run-time function whose `if consteval` arm throws, as
+  libycxx's `__raise_std` does.
+  - Do: refuse a construct that only run-time code cannot handle where lowering meets it on a
+    reachable edge, and test it with a run test that has it only in an `if consteval` arm
+    (`tests/own/throw-expression/consteval-arm-class.run.cpp`).
+  - Do: when a check depends on an oracle's reading of "possibly parenthesized", probe the
+    parenthesized form separately: GCC 16 moves `return (x);` but not `throw (x);`.
+  - Learned on #2050.
+
+- **A stand-in keyed on a broad property outlives its reason.** #569 kept every lambda that
+  returns a polymorphic class out of native code, because such classes had no native layout then.
+  #309 later gave most of them one, but the flag still keyed on `polymorphic`, so libycxx's
+  error factories stayed without code until #2360.
+  - Do: key a stand-in on the exact fact it waits for (here `virtual_layout_unsupported`, which
+    `require_supported_virtual_layout` reads), so that it lifts by itself when that fact changes.
+  - Learned on #2360.
+
+- **Reduce the header's own path before naming the wall behind a refusal.** #2050 traced
+  libycxx's `error.hpp:89` failure ("the function type is unavailable") to the throw lowering, and
+  planned class exception objects to remove it. With them done, the same error remained: the
+  throw's operand calls a lambda that returns a polymorphic class, and closures with such a
+  result have no native code (#569's stand-in, now #2360).
+  - Do: reduce the failing header line to a few lines without the suspected feature (here, the
+    lambda call without `throw`) before planning, and check that the reduction fails for the
+    reason the plan removes.
+  - Do: `finish_unit` no longer has the class records. Note the class facts a later step needs
+    in `UnitPart` while `unit_of` has them, as `described_exception_classes` does.
+  - Learned on #2050.
+
+- **A member's declarator is read while its class is incomplete.** On #2181, giving a member
+  function's trailing return type `this` was not enough: `this->base` failed with "'B' is an
+  incomplete type" and `base` with "needs an object". Class member access needs a complete class,
+  and an unqualified member name goes through `Sema::incomplete_class_member`, which finds only
+  the members declared so far (`earlier_member`) and had no object to name them through.
+  - Do: for anything in a member declaration that refers to the class's members (trailing return
+    types, default arguments, noexcept-specifiers, requires-clauses), test it in the class's own
+    member-specification, not only in an out-of-class definition, where the class is complete.
+  - Do: when a symbol fails with "a type the front end left dependent", find which operand of the
+    written `decltype` has no written form (`Parser::written_atom`).
+  - Learned on #2181.
+
+- **A quick special-member check that cannot decide must fall back to overload resolution.**
+  `declare_copy_assignment` read each subobject's own record. A member whose class had an
+  explicitly defaulted, or a second, `operator=` was "not sole", so the class got `memberwise` or
+  `unsupported` without asking which operator is selected. `HoldsDefaulted { Defaulted d; }` was
+  then not trivially assignable, and a requires-expression read "unsupported" as "not satisfied"
+  (#360, #1303).
+  - Do: let the quick checks decide only what they can prove (trivial, a const or reference
+    member), and classify the rest with `classify_special_member`, as defaulted operators are.
+  - Do: before you add a second implicit member (such as the implicit move), grep for
+    `implicit_copy_assignment()` and `count(…, "operator=")` callers that assume one operator.
+  - Learned on #360.
+
+- **A stand-in that runs a different operation is a miscompile, not a limit.** Until #244, ycxx
+  had no implicit move constructor for most classes, and the implicit copy stood in for it.
+  A guard (`stands_for_move`) refused only when a defaulted operation was involved. With
+  user-provided moves, `struct L : D {}` silently copied its `D`. Six probes (member, base,
+  array, class template, nested and local class) ran the copy constructor. The defaulted path
+  already defined such a move (`copy_constructor_root` with `move`), so the fix was declaring
+  the member.
+  - Do: when an operation is approximated by another, probe the cases the guard does not
+    cover with GCC and Clang as oracles before relying on it. Prefer refusing everything the
+    stand-in cannot prove equivalent.
+  - Do: give an implicitly declared function its exception specification in its type
+    ([except.spec]/8). `Program::defaulted_nonthrowing` answers `noexcept(…)`, but the ownership
+    policy checker and other pipeline code read `fn_noexcept` from the type. The first #2368 head
+    failed `unit.policies_contracts` because of it.
+  - Learned on #244.
+
+- **`instantiating()` is true inside a member template of a class specialization.** On #1893,
+  `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
+  an unsupported fundamental type": the parser kept the written `decltype` only when
+  `!s_->instantiating()`, so in the instantiated class the member template's own head, still
+  unbound, got the `dependent` builtin as its return type. Member templates of plain classes
+  worked, which hid it.
+  - Do: to ask "is this still a template definition?", use `Sema::in_template_definition()`
+    (some parameter in scope is unbound), not `!instantiating()` (no parameter is bound).
+  - Do: test a member template of a class template whenever a change touches member templates.
+  - Learned on #1893.
+
+- **A constant-evaluation reason can lose the location that explains it.** The interpreter
+  reports the innermost failing function and IR node. Use that callee's debug table while
+  constructing the related note. Item ID zero can name the first written declaration, so
+  test a failing callee in the first item. The expression that required evaluation remains
+  the primary location. Learned on #2204.
+
+- **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
+  failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
+  comparison is a hidden friend. `Sema::overloaded` added the instantiation's ADL candidates for
+  a binary operator only on non-template classes (`ordinary_classes`), a restriction from the
+  first version of that lookup (793572937) with no comment or test. Removing it broke nothing.
+  The reduction took longest: the failure needed a class template, an operator rather than a
+  call, and no other use of the operator.
+  - Do: when a reduction passes in one shape and fails in a near one, vary one axis at a time
+    (template or not, operator or call, namespace or not) before reading code.
+  - Learned on #2186.
+
+- **A cached macro error still needs the current definition's position.** When a phase-4
+  diagnostic points to a macro definition, record its normal region binding and resolve that
+  binding while flattening. Test a call in one header with the definition in another, then move
+  the definition without changing its expansion. Learned on #2207.
+
+- **Substituting a normal form is not checking it.** On #2156, `std::pair`'s constructor
+  overloads failed with "'tuple_size' is an incomplete type" at `tuple_like.hpp:36`.
+  `Templates::substitute_constraint` substituted every atom's mapping before satisfaction was
+  checked. For `__tuple_like<_Src> && … && __elems_constructible<_TT, __get_types_t<_Src>>` it
+  instantiated `tuple_size_v<_Src>` for a `_Src` that the first operand had already ruled out.
+  A backtrace from the `incomplete_type` diagnostic (`gdb`, see Toolchain) showed
+  `construct` → `substitute_constraint` → `substitute_variable_value`.
+  - Do: where a substituted normal form is only checked for satisfaction, use
+    `substitute_for_satisfaction`, which stops at the operand that decides
+    ([temp.constr.op]/2,3). Keep `substitute_constraint` where the form is compared
+    (subsumption, redeclarations). Class template members still substitute eagerly (#2170).
+  - Learned on #2156.
+  - Do: when a stored normal form must stay comparable, shorten it only where nothing compares
+    it. On #2170 a member's clause stops at an unsatisfied conjunct (the member is not viable),
+    but not at a satisfied disjunct, whose whole form subsumption still reads. Checking the
+    clause only when the member is used is #2178.
+  - Learned on #2170.
+
+
+- **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
+  libycxx's `Aligned<T, alignof(T)>` (`core/ptrtag.hpp`) failed with "'template' is not supported
+  yet", and once the parser kept its `VDepOp`, the concept was silently false: substitution
+  returned no value for a concrete operand, because only token replay (aliases, class bases,
+  variable templates) evaluated layout queries. Recorded `VDep*` forms also carry the `dependent`
+  builtin type, so `alignof(T) + 1` failed again as an operator's operand.
+  - Do: when a `VDep*` form reaches a new context, check both directions: the parser records it
+    (`dependent_values_`), and `Templates::substitute_value` evaluates it for concrete arguments
+    with the right type. A wrong value there says nothing; only a test with both outcomes
+    (`static_assert(P<int>)` and `static_assert(!P<char>)`) shows it.
+  - Learned on #2156.
+
+- **A rejected member candidate can have a declaration outside the ordinary declaration index.**
+  Use `Program::member_decl` when placing its note, and verify the written declaration in a
+  separate header through the editor path. Explicit-object member candidates include the
+  receiver when ranked, so their argument numbers in the report must count only the written
+  arguments. Learned on #2200.
+
+- **Two `Templates` objects, two sets of hooks.** On #2163, once the alias mangled, the body of
+  `template <class V> V from(Rep<V> r) { return r; }` failed in irgen with "Dependent". The
+  call's deduction used `Sema::templates()`, which evaluates static members, operators and
+  layout queries; `Program::instance` built the specialization's parameters with
+  `Program::templates()`, which had none of those hooks, and `substitute(...).value_or(p.type)`
+  kept the template's dependent type without a word. `R<V::n>*` failed the same way.
+  - Do: when a substitution result falls back to its input, check which hooks the `Templates`
+    has. A breakpoint on `Sema::dependent_node` in `gdb` showed the dependent operand in the
+    instantiated body.
+  - Learned on #2163.
+
+- **A union's special members are decided in three places that must agree.** On #2146, lifting
+  the variant-member gate let `special_members` (`src/parse/parse.cppm`) synthesize a memberwise
+  copy constructor for a union. `class_trivial_copyability` (`src/parse/special_member_facts.cpp`)
+  already called that copy deleted, and `declare_copy_assignment` called the assignment
+  unsupported.
+  - Do: when you change which variant members a union accepts, check the implicit copy and move
+    in `special_members`, the assignment in `declare_copy_assignment` and the facts in
+    `class_trivial_copyability`. Also check `classify_special_member`'s union branch, which
+    handles defaulted ones.
+  - Learned on #2146.
+
+- **"The interpreter does not evaluate 'alloc'" can mean the record has no constant layout.** On
+  #2135, a constexpr function that only declared a local of a class holding an anonymous union
+  failed with this message. Nothing allocated: `constant_record_layout` (`src/sema/eval.cppm`)
+  refuses a record whose `destructor_usable` is false, and the anonymous union's deleted
+  destructor made it refuse the enclosing class.
+  - Do: when that message names a plain local, check what `constant_record_layout` says about its
+    class and each subobject's class before looking at allocation.
+  - Do: implicit default constructors are deleted (`ClassRec::default_deleted`) only where a rule
+    sets the flag; there is no general derivation. Before you rely on `S s;` being rejected,
+    probe a named union and a class holding one: on #2135 both were accepted.
+  - Learned on #2135.
+
+- **What an atomic constraint needs from the template arguments can wait.** On #2106, a
+  one-element `std::tuple` lost a member because its requires-clause's `_Types...[1]` was
+  diagnosed when the class was instantiated. The parser reads every atomic constraint under
+  `Sema::ConstraintAtomScope` and reads it again with the parameter mapping when satisfaction is
+  checked, where a failed substitution means "not satisfied" ([temp.constr.atomic]/3).
+  - Do: when a check inside a constraint would be a hard error only because the arguments are
+    already bound, test `in_constraint_atom_` and return a dependent form that fails on
+    substitution (as `pack_index_type` does), instead of a diagnostic.
+  - Learned on #2106.
+
+- **A class's destructor facts are already in `trivial_copyability.destructor`.** For #218's
+  destructibility traits, `destructor_usable` looked like the answer, but it is false for a
+  user-provided destructor whose subobject's destructor is deleted (GCC and Clang call that class
+  destructible) and true for a union whose implicit destructor a variant member deletes. The
+  special-member facts already say ineligible (deleted, or defined as deleted), trivial or
+  nontrivial; only the class's own access and the `unknown` cases (constrained prospective
+  destructors, unions with nontrivial variants) need more. A trait that is "not supported" for a
+  class whose member declarations were lost to an error also hid the real first error (#297).
+  - Do: start a class trait from `TrivialCopyability`, check the class's own access from an
+    unrelated context, and fail without a second diagnostic when `member_declarations_valid` is
+    false.
+  - Learned on #218.
 
 - **A property every definition has needs one decision, not an opt-in per kind.** Vague
   linkage was granted case by case over a dozen slices (scalar members, in-class functions,
@@ -873,6 +1222,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   splitter cannot tell `<` from less-than either.
   - Do: record the extent in the pattern's analysis (`Program::set_static_initializer`) and
     `seek` to it in the replay, as lazy static members do.
+- **A parser mode that every template-id resets cannot describe what encloses the argument.**
+  On #2133, `template_argument_list` resets `template_argument_replay_` to `none`, so a template
+  argument could not tell that it sat in an initializer each specialization reads again, and a
+  member call such as `bc<!value<T>.f()>` was refused in a variable template's initializer.
+  - Do: keep a fact about the enclosing context, such as `replayed_initializer_`, in its own flag
+    that nested template-ids and type-ids keep. Check where each existing mode is reset before
+    reusing it for a new question.
 - **Small semantic groups can repeat large headers.** On #978, the seven main-file groups of one
   standard-library fixture each analysed thousands of the same header items. The largest
   costs were in semantic analysis and the END worklist, and collecting the dependency trace
@@ -982,6 +1338,31 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   interpreter took half an hour.
   - Do: `ir::Flags` is now 32 bits with a `static_assert` that every `Flag` fits. When a flag
     seems to vanish between IR generation and evaluation, print `node.flags` at both ends first.
+- **A back-end "unsupported type" can be a completeness rule the front end skips.** #2165
+  reported an x86-64 ABI error for `void f(std::initializer_list<double>) {}`. The calling
+  convention was fine. ycxx never required a definition's parameter types complete
+  ([dcl.fct.def.general]/2), so the specialization stayed uninstantiated and reached the back
+  end without a layout. The same gap accepted `struct X; void f(X) {}`.
+  - Do: when the back end rejects a type only while nothing else uses it, check first which
+    rule in the front end should have completed it, and test the incomplete non-template form
+    against GCC and Clang too.
+  - Learned on #2165.
+
+- **A stale PR can hide a small fix that other work needs.** On #2156, `<map>` stopped at
+  `pair.hpp:224`: the mangler took a member template's own value parameters to be at depth 0.
+  The 3-line fix had sat for a day in #2136, a large PR that conflicted with `main`, while other
+  PRs re-fixed its overlapping parts.
+  - Do: before you reduce a blocker, grep the open PRs' diffs for the message's code path. When a
+    large PR goes stale, land its independent pieces on their own, one PR each.
+  - Learned on #2136.
+
+- **Check a fix against the program that failed, not only its reduction.** #2186 reduced
+  `std::map`'s `rbegin() != rend()` to `x != y` on a hidden friend and fixed that. The header
+  compares `__x.base() != y.base()`: a member call, which was not marked type-dependent, so it
+  still got no ADL at instantiation. The fix for that had been in #2136 for a day.
+  - Do: before you close a reduced bug, rerun the original program. When it still fails, reduce
+    again from it.
+  - Learned on #2136.
 
 ## Evidence and tests
 
@@ -992,6 +1373,133 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     current wording of the clause before treating the library as wrong, and cite the clause in
     the check's comment.
   - Learned on #1293.
+
+- **A target's record layout needs no sysroot: read constants from Clang's assembly.** For #307,
+  unnamed bit-fields lay out differently on aarch64-linux-gnu (their types align the record)
+  than on x86-64 Linux and arm64 Darwin, and no GCC cross compiler was at hand.
+  - Do: write `extern const int s = sizeof(T), a = alignof(T), o = __builtin_offsetof(T, m);`
+    without headers and run `clang++ --target=<triple> -S -o -` for each triple; the `.word` or
+    `.long` after each label is the answer. Do the same with GCC for the host.
+  - Do: probe a by-value parameter of the record in the same file. GCC and Clang classified
+    `struct { float f; int : 32; }` differently on x86-64 (INTEGER and SSE), which a layout
+    probe alone would not have shown.
+  - Learned on #307.
+
+- **A native unwind scenario's caller needs unwind information too.** On #2162, a constructor's
+  landing pads were right, yet its scenario terminated: the `extern "C"` function that called the
+  constructor had nothing to destroy, so it had no landing pad, and x86-64 Linux writes no FDE
+  for such a frame (#1931). The unwinder stopped there.
+  - Do: when a native scenario terminates, list the FDEs (`readelf --debug-dump=frames`) of every
+    ycxx frame between the thrower and the catcher. Give each scenario function an object to
+    destroy until #1931 lands.
+  - Learned on #2162.
+
+- **A peer's optimizer can remove what an unwind test observes.** On #1932, the native
+  `allocated` scenario passed with ycxx's object and with GCC's at `-O0`, and failed with GCC's at
+  `-O1`: GCC removed the `new`/`delete` pair of an object that did not escape, so the counting
+  sized `operator delete` never ran ([expr.new]/14 allows that).
+  - Do: in a native scenario that counts allocation or deallocation calls, pass the pointer to an
+    external function (`keep(p)`) so it escapes, and run the peer's own build at `-O0` and `-O2`.
+  - Learned on #1932.
+
+- **`has_written_noexcept` is true for `noexcept(false)`.** On #1932, a class whose destructor was
+  written `noexcept(false)` had its functions refused, because `pipeline::front` left out every
+  function with a written exception specification from the landing-pad set. Only a non-throwing
+  one ([except.spec]) needs no pads, and irgen already asks `noexcept_function()` for that.
+  - Do: decide on the evaluated exception specification, not on whether one was written.
+  - Learned on #1932.
+
+- **New landing pads reach freestanding tests.** When #1932 gave a guarded static's initializer
+  a pad, the freestanding static links of `unit.linux_exit_runtime` and `unit.aarch64_linux`
+  failed on an undefined `_Unwind_Resume`: no unwinder is linked there.
+  - Do: build freestanding fixtures with `-fno-exceptions`, as GCC's freestanding code does, and
+    keep the hosted build of the same source with exceptions.
+  - Learned on #1932.
+
+- **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
+  offset check. Test a request above and below the element type’s natural alignment, and
+  check the buffer’s size and offset as well as the enclosing type’s alignment. Verify that
+  removing the stronger request fails the test. Learned on #2229.
+
+- **Remove cached oracle verdicts when adding a reviewed draft case.** macOS regeneration reruns
+  the automatic fragments and leaves reviewed cases to the driver. #2218 caught old rows that
+  ordinary regeneration had left behind. Both modes now keep the same set of eligible examples.
+
+- **Compile the phase the example actually describes.** The draft's macro-concatenation example
+  gives both an input and its expansion. Joining them into one syntax test redefined an array.
+  Check the expansion as preprocessing tokens, compile independent alternative code blocks
+  separately, and keep one result for the whole draft example.
+
+- **Draft expectations can drift from the compiler's coverage.** An expected-failure row can
+  hide a newly passing case from the dashboard, and an unexpected failure can leave the published
+  pass count unchanged. Join every draft test to a result from the same CI revision and target,
+  and count `PASS` and `XPASS` from the report. Display the measured revision beside the score.
+
+- **An example can name the diagnostic line in another comment.** In [basic.scope.class]/1,
+  `error at #1` appears on the line that instantiates a template, and `#1` labels the declaration
+  that must be diagnosed. All three compilers reported the declaration line, while the generated
+  test expected the instantiation line.
+  - Do: resolve the numbered target before comparing oracle locations, and emit a relative
+    marker so added headers and test metadata do not move the expectation.
+  - Learned on #1804.
+
+- **Track earlier constructor bodies read by a delegation-cycle check.** An out-of-class
+  definition can close a cycle that crosses incremental groups. Follow the resolved constructor
+  identities and read the earlier bodies through the program's existing queries. Edit an earlier
+  delegation edge to check that the later diagnostic is updated. Learned on #1751.
+
+- **A container of a new element type first needs `new` and `delete` of that type.** On #329,
+  `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase
+  worked. The error was `'new' is not supported yet` in `memory_base.hpp`'s `construct_at`
+  concept, because `new` allowed only integral and pointer types. `std::vector<int>` had hidden
+  that gap.
+  - Do: before you chase a library error for a new element type `T`, compile
+    `::new (p) T(x)`, `delete new T(x)` and `new T[n]` on their own.
+  - Learned on #329.
+
+- **A local oracle run can pass by skipping the oracle.** On #2135, two new reject tests passed
+  locally and failed CI's oracle job. A container restart had removed Clang 23 (apt-installed
+  `clang-23` does not survive one), and `tools/test` skips a missing compiler unless told not to.
+  GCC 16.2 was found, but a probe that compared only exit codes missed its extra errors: it
+  reports why a special member is deleted on the variant member and the class head. Every error
+  must sit on a `//!` marker.
+  - Do: before every push, run CI's check on the tests you touched:
+    `tools/test --cxx gcc --require-oracles <own/... paths>`, and the same with `--cxx clang`.
+    After a container restart, check that both report "(under test)".
+  - Do: give an oracle's extra error lines `//! error[gcc]` or `//! error[clang]`, which apply
+    to that compiler only.
+  - Learned on #2135 and #2155.
+
+- **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
+  alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
+  declared, the call reported "no matching function". A single candidate goes straight to
+  initialization. An overload set first ranks implicit conversion sequences, and `constructor_ics`
+  answered "unmodelled" for every class template specialization. That made both candidates
+  silently not viable.
+  - Do: when an overloaded call fails, try each candidate alone and then a non-template class of
+    the same shape. A difference points at the ranking (`Sema::ics`), not the conversion.
+  - Learned on #2129.
+
+- **A constant test that ends an object's lifetime needs an object nothing ends again.** On #765,
+  the first `std::destroy_at` constant tests destroyed a local `int`. GCC 16.2 and Clang 23 both
+  rejected them ("destroying 'i' outside its lifetime"), because the scope's implicit destruction
+  ends the object a second time ([basic.life]/9), even for a scalar. ycxx accepted them. Rebuilding
+  the object with `std::construct_at`, or using `new` and `delete`, ran into separate gaps in ycxx
+  and in Clang.
+  - Do: in a constant test, destroy a subobject of an object with a trivial destructor (a member
+    or an array element), and run the oracles before writing the ycxx side.
+  - Learned on #765.
+
+- **A run test checks only the order the draft guarantees.** #368's
+  `own/dynamic-init/inline-variables.run.cpp` expected inline variables to initialize in declaration
+  order with the unit's other variables. GCC and ycxx do that, so the test passed locally. CI's
+  Clang oracle failed it: Clang runs inline variables before the unit's ordered ones, which
+  [basic.start.dynamic]/1 allows, since it leaves a partially-ordered variable unordered with an
+  ordered one defined before it.
+  - Do: before writing an initialization-order test, list which pairs the draft orders. Assert
+    only those pairs. If a ycxx choice beyond them matters, check it in a unit fixture.
+  - Do: run the new own tests with `--cxx clang` and `--cxx gcc` before pushing, as the #86 lesson
+    says.
 
 - **Keep libycxx's namespace attributes in a header reduction.** Nine headers stopped at
   `ratio.hpp:120` (`'class' is not supported yet`), and standalone reductions of the struct, the
@@ -1229,6 +1737,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run checks about what work did (sums, allocations, executions) on a build that re-runs
     something, and assert the total is non-zero.
   - Learned on #274.
+- **Editor aliases can have different unsaved contents.** Before offering an edit, compare the
+  target buffer with the source snapshot that supplied the range. Attach the edit to that
+  document's version. Test divergent open aliases and confirm that matching buffers receive
+  the action again. Learned on #2221.
+
 - **Fuzz incremental == cold on every derived output, diagnostics included.** The engine's
   values, dependency lists and executions matched cold runs from the start, but `diags_of` was
   wrong in 119 of 300 edits: pruning by `has_diags` missed a backdated cell whose subgraph gained
@@ -1475,6 +1988,28 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and libc++ are Clang's, so a test that exchanges RTTI or `typeid` with peers needs `clang++`
   (`find_program(... clang++)`), not `${CMAKE_CXX_COMPILER}`.
   - Learned on #650.
+- **An interactive terminal can deliver a frame in several reads.** In an ANSI diagnostic test,
+  read until all required rows have arrived. Keep a slave descriptor open while reading
+  short-lived commands because Darwin can discard buffered output at the final slave close.
+  Learned on #1857.
+- **Keep diagnostic evidence through rendering (#1857).** When overload resolution rejects a
+  candidate, its declaration and failure reason are still available. Keep them on the diagnostic
+  value and resolve its positions from the current source snapshot. Reconstructing diagnostics
+  from stderr loses secondary locations and editor ranges.
+- **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
+  ordinal before looking up its name token. Show distinct underlines when notes share a source line.
+- **An unreadable input still has an origin.** Keep the operand as written in the per-input build
+  result so the compiler and the build trace can identify the same failed input. Test several
+  missing operands alongside a readable file with its own diagnostic. Learned on #2220.
+
+- **A written template call and a synthetic demand can share one worklist (#2197).** Keep the
+  source range explicitly on written calls. Attach the caller path when collecting diagnostics
+  from the worklist so a reused specialization can report the first caller of the current build.
+
+- **A cached warning can be an error for one request.** Apply the command's warning options
+  when rendering trace details. Test promotion, ordinary reporting and suppression against
+  the same reused build. Learned on #2227.
+
 - **A tentative parse decides on syntax diagnostics, not on errors or on where it stopped.** The
   first #1190 version took a template argument as a type-id only if its parse gave no error. That
   accepted the ill-formed type-id `IC<P(P(p))[1]>` as an expression and hid type errors behind
@@ -1549,6 +2084,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     grep `tests/daemon/compatibility.py` and the other `tests/**/*.py` for it, and run
     `ctest --test-dir build -L compat` before pushing.
   - Learned on #645.
+- **A standard-library reproducer can stand for several gaps in a row.** #2169 was filed with
+  `std::vector<std::string> v{"a", "bcd"}` failing at `__is_trivially_assignable`. With the trait
+  fixed, the same line failed at `construct_at`: on `main`, a string literal does not convert to
+  the `initializer_list<std::string>` element (#2168), so the iterator-pair constructor wins. A
+  reduced copy then hit the by-value `initializer_list` ABI gap (#2165).
+  - Do: after a fix, rerun the library reproducer and reduce each new error to a library-free
+    probe checked against GCC and Clang before deciding which issue it belongs to. Test the fix
+    itself with library uses that do not cross the other gaps (copy, assign, insert, erase).
+  - Learned on #2169.
 - **A bug that reproduces only on the phone can be the order of events, not the device.** The
   playground's terminals showed stray characters after one was closed and another opened (#1990).
   Desktop runs were clean, so the first guesses were touch input and screen sizes. The trigger was
@@ -1569,3 +2113,32 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give a frequently updated bar no transition, and check a bar by its rendered width in
     Playwright, not by the value the code sets.
   - Learned on #1990.
+- **A shared probe prelude can fail every probe for one unrelated reason.** #231's probes shared a
+  prelude with an unused `ILd(std::initializer_list<double>) {}` constructor. Each probe then
+  reported an x86-64 ABI error at the prelude's line, which looked like a by-value class
+  regression in the change. The cause was #2165: a by-value parameter of a specialization that
+  nothing instantiates fails the ABI classification even in an uncalled function.
+  - Do: when several probes fail at the same line of a shared prelude, compile the prelude alone
+    first. Keep preludes to the declarations every probe uses, and put the rest in the probe.
+  - Learned on #231.
+
+- **A user-written form that already works is the model for the implicit one, and a replayed
+  frame's side tables do not travel with its nodes.** #118 looked like a new constructor-synthesis
+  path. A first probe showed that `P() = default;` with the same class-type default already
+  worked, constexpr and noexcept included, so the implicit constructor joined the defaulted ones.
+  The one bug left was silent: `constexpr P p{};` stored zeros. A replayed default is parsed by
+  its own `Sema`, which recorded the nested list's elements in its own `list_elems_`. The caller's
+  evaluator found none and folded an empty aggregate instead of failing.
+  - Do: before building a path for an implicit or generated form, probe the written equivalent
+    (`= default`, an explicit mem-initializer) and reuse its machinery if it works. When a replay
+    returns draft nodes to a caller, hand over every per-frame table those nodes are read through.
+    Make a reader refuse, not default, when that table is missing.
+  - Learned on #118.
+
+- **An example comment can disagree with the adopted wording.** The concept-template ordering
+  example names a winner even though its two constraints have no shared atom. The rule in the
+  draft and the design discussion in P2841R7 point to ambiguity. A second example from the paper
+  exposed a real ordering bug in the same code.
+  - Do: compile the pinned example and a reduction from the normative rule separately. Record
+    the example's expected failure and use the reduction to verify the compiler fix.
+  - Learned on #2246 and #2247.

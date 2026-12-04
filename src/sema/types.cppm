@@ -806,6 +806,17 @@ struct FieldRec {
   u8 wide_bit_width = 0;
 };
 
+// An unnamed bit-field ([class.bit]/2). It is not a member, so aggregate initialization, defaulted
+// comparison and copies pass it by ([dcl.init.aggr]/2, [class.compare.default]); only the layout
+// sees it, before the field `before` (`fields.size()` after the last).
+struct UnnamedBitFieldRec {
+  u32 before = 0;
+  QualType type{};
+  u8 bit_width = 0;  // zero for `T : 0`, which moves the next field to T's next allocation unit
+  u8 wide_bit_width = 0;
+  bool operator==(const UnnamedBitFieldRec&) const = default;
+};
+
 // What a complete class makes of a special member explicitly defaulted on its first declaration,
 // or of an implicit copy affected by one ([dcl.fct.def.default]). Deletion takes precedence over
 // an unsupported or nontrivial subobject operation. `ordinary`: not defaulted there.
@@ -996,6 +1007,7 @@ struct ClassRec {
   // The implicitly defined default constructor of a dynamic class without user-declared ones.
   EntityId implicit_default_ctor = EntityId::none;
   std::vector<FieldRec> fields;        // in declaration order
+  std::vector<UnnamedBitFieldRec> unnamed_bit_fields;  // in declaration order
   std::vector<MemberDeclRec> members;  // member functions and static data members
   // The base member functions its using-declarations introduce ([namespace.udecl]/1), each as
   // its base declares it (`entity` is the base's), except those a member of its own with the
@@ -1007,6 +1019,15 @@ struct ClassRec {
   // found as members of this class. A non-member enumeration's entry in `access` is the
   // declaration's.
   std::vector<EntityId> using_enums;
+  // The base data members, static data members and enumerators its using-declarations name
+  // ([namespace.udecl]/1), by name and nominated base class, in which lookup finds them again
+  // as members of this class ([class.member.lookup]). Their access is the declaration's (/16),
+  // in `access` under the declaration lookup found (`Sema::Found::access_entity`).
+  struct UsingMember {
+    NameId name{};
+    EntityId base = EntityId::none;
+  };
+  std::vector<UsingMember> using_members;
   // Member alias templates ([temp.alias], [temp.mem]): `type` is the pattern, at the member's own
   // depth; named only with arguments (`Sema::member_alias_template`), so not among `types`.
   std::vector<NestedType> alias_templates;
@@ -1032,7 +1053,7 @@ struct ClassRec {
   bool copy_deleted = false;
   bool copy_deleted_by_class_subobject = false;
   CopyState defaulted_copy = CopyState::ordinary;
-  bool defaulted_copy_const = true;  // the implicit parameter when it depends on a defaulted copy
+  bool defaulted_copy_const = true;  // whether the implicit copy constructor takes `const C&` ([class.copy.ctor]/7)
   // The move constructor ([class.copy.ctor]/8): whether one is declared and not deleted, and
   // whether it is then not trivial (user-provided, or implicit and a member's move is not).
   bool move_usable = false;
@@ -1384,8 +1405,12 @@ public:
   bool implicit_move_differs(EntityId c, bool defaulted = false) const {
     const ClassRec* r = find(c);
     if (!r || !r->move_usable || declared_move(c, *r)) return false;
-    // It moves a subobject with a constructor template (#2079).
-    if (r->move_template_nontrivial) return true;
+    return moves_subobject(*r, defaulted);
+  }
+  // Whether an implicit move constructor of `r` moves a subobject by a constructor of the
+  // subobject's own, or by a constructor template (#2079), rather than by its copy.
+  bool moves_subobject(const ClassRec& r, bool defaulted = false) const {
+    if (r.move_template_nontrivial) return true;
     const auto moved = [&](QualType t) {
       t = types_->canonical(t);
       while (types_->is_array(t)) t = types_->canonical(types_->add_cv(types_->rec(t).inner, Types::cv(t)));
@@ -1398,8 +1423,8 @@ public:
                !(defaulted && m->defaulted == CopyState::ordinary);
       return implicit_move_differs(type.entity, defaulted);
     };
-    return std::ranges::any_of(r->bases, [&](const BaseRec& b) { return moved(types_->class_type(b.cls)); }) ||
-           std::ranges::any_of(r->fields, [&](const FieldRec& f) { return moved(f.type); });
+    return std::ranges::any_of(r.bases, [&](const BaseRec& b) { return moved(types_->class_type(b.cls)); }) ||
+           std::ranges::any_of(r.fields, [&](const FieldRec& f) { return moved(f.type); });
   }
   // Whether a `t` can be neither copied nor moved: its copy constructor deleted and no move
   // constructor usable; for an array, its elements'.

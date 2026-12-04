@@ -111,6 +111,7 @@ export enum class Flag : std::uint8_t {
   // load reads a source leaf that only the result's padding receives; a store writes a result leaf
   // that receives bits of the source's padding. The interpreter applies the -fcompat rule.
   bit_cast_padding,
+  in_place,  // throw_ throws the object exc.alloc made, not a staged copy
 };
 export using Flags = std::uint32_t;  // one bit per `Flag`
 export constexpr Flags bit(Flag f) { return Flags(1u << std::to_underlying(f)); }
@@ -320,7 +321,9 @@ export enum class Op : std::uint16_t {
   // `call` and `call_ind` with an unwind edge: normal, unwind; the immediates and flags as theirs.
   invoke [[=control({S, Vs}, {S, Vs}, 2).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic})]],
   invoke_ind [[=control({S, V, Vs}, {S, Vs}, 2).imms({u32, u32, u32}).accepts({not_constexpr, variadic})]],
-  throw_ [[=control({S, V}, {}, 0, true).imms({type})]],  // the exception object; optional unwind
+  // The exception object; optional unwind. With `in_place`, the operand is the address exc.alloc
+  // returned, whose object is constructed, and the runtime owns it from here on.
+  throw_ [[=control({S, V}, {}, 0, true).imms({type}).accepts({in_place})]],
   rethrow [[=control({S}, {}, 0, true)]],
   resume [[=control({S, X}, {}, 0, true)]],               // keep unwinding
   coro__suspend [[=control({S, C}, {}, 2).imms({u32})]],  // resume, destroy; u32 is `final`
@@ -338,6 +341,11 @@ export enum class Op : std::uint16_t {
 
   // Reuse the returned storage for a placement new-expression before initialization ([basic.life]).
   obj__reuse [[=state({S, V}, {S}).imms({type})]],
+
+  // [except.throw]/3: the storage of an exception object of the type, allocated by the runtime
+  // before its initialization, and its release when that initialization exits by an exception.
+  exc__alloc [[=state({S}, {S, V}).imms({type}).with({nonconstant})]],
+  exc__free [[=state({S, V}, {S}).with({nonconstant})]],
 
   // Allocate and default-initialize an automatic root with an external Itanium vtable.
   alloc_peer_root [[=state({S}, {S, V}).imms({type, entity}).with({nonconstant})]],
