@@ -1,0 +1,24 @@
+// Changing an earlier out-of-class definition can close the delegation cycle in a later group.
+--- main.cpp
+#include "constructor.hpp"
+C::C(int) : C(1.0) {}
+C::C(double) : C('a') {}
+--- constructor.hpp
+struct C { C(int); C(char); C(double); };
+inline C::C(char) {}
+=== edit
+--- main.cpp
+#include "constructor.hpp"
+C::C(int) : C(1.0) {}
+C::C(double) : C('a') {} //! error
+--- constructor.hpp
+struct C { C(int); C(char); C(double); };
+inline C::C(char) : C(1) {}
+=== edit
+--- main.cpp
+#include "constructor.hpp"
+C::C(int) : C(1.0) {}
+C::C(double) : C('a') {}
+--- constructor.hpp
+struct C { C(int); C(char); C(double); };
+inline C::C(char) {}

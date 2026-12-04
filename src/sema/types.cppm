@@ -1019,6 +1019,15 @@ struct ClassRec {
   // found as members of this class. A non-member enumeration's entry in `access` is the
   // declaration's.
   std::vector<EntityId> using_enums;
+  // The base data members, static data members and enumerators its using-declarations name
+  // ([namespace.udecl]/1), by name and nominated base class, in which lookup finds them again
+  // as members of this class ([class.member.lookup]). Their access is the declaration's (/16),
+  // in `access` under the declaration lookup found (`Sema::Found::access_entity`).
+  struct UsingMember {
+    NameId name{};
+    EntityId base = EntityId::none;
+  };
+  std::vector<UsingMember> using_members;
   // Member alias templates ([temp.alias], [temp.mem]): `type` is the pattern, at the member's own
   // depth; named only with arguments (`Sema::member_alias_template`), so not among `types`.
   std::vector<NestedType> alias_templates;

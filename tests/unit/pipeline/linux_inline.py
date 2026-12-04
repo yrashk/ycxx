@@ -240,8 +240,9 @@ int main() { return demand(33) - 42; }
                 assert entry[4] == 'WEAK' and sections.get(entry[6]) == section, entry
                 assert any('R_X86_64_64' in line.split() and symbol in line.split() for line in relocations), symbol
 
-            rodata = re.search(r'\]\s+\.rodata\s+PROGBITS\s+\w+\s+([0-9a-fA-F]+)', headers)
-            assert rodata, headers
+            # Each weak definition has a section of its own (its COMDAT group's).
+            offsets = {index: int(offset, 16) for index, offset in
+                       re.findall(r'\[\s*(\d+)\]\s+\.[^\s]+\s+\S+\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)', headers)}
             contents = (Path(temp) / obj).read_bytes()
             for symbol, payload in {'_ZN6Record4seedE': struct.pack('<i', 42),
                                     '_ZN6Record10descriptorE': struct.pack('<ii', 23, 47)}.items():
@@ -249,7 +250,7 @@ int main() { return demand(33) - 42; }
                 assert entry[4] == 'WEAK' and sections.get(entry[6]) == '.rodata', entry
                 # Ordinary data can omit ELF symbol size. Verify the stored bytes in either case.
                 assert int(entry[2]) == len(payload) or (entry[3] == 'NOTYPE' and entry[2] == '0'), entry
-                offset = int(rodata[1], 16) + int(entry[1], 16)
+                offset = offsets[entry[6]] + int(entry[1], 16)
                 assert contents[offset:offset + len(payload)] == payload, (obj, symbol)
             local = table['_ZN12_GLOBAL__N_111LocalRecord4seedE']
             assert local[4] == 'LOCAL' and sections.get(local[6]) == '.rodata', local
@@ -349,12 +350,12 @@ int main() { return demand(33) - 42; }
 
         compile(data / 'bindings.cpp', 'data-controls.o')
         table = symbols('data-controls.o')
-        entry = table['_ZN6Public6scalarE']
-        assert entry[4] == 'WEAK' and entry[6] != 'UND', entry
+        # Inline ones are weak, also with a relocated value or a class-type argument (#1928).
+        for name in ('_ZN6Public6scalarE', 'relocated', '_Z11specializedI9NamedTypeE'):
+            assert table[name][4] == 'WEAK' and table[name][6] != 'UND', table[name]
         for name in ('ordinary_constant', 'local_inline', '_ZN6Public1pE', '_ZN6Public1kE'):
             assert table[name][4] == 'LOCAL', table[name]
-        for name in ('external_constant', 'backing', 'relocated', '_ZN8Ordinary5valueE',
-                     '_Z11specializedIiE', '_Z11specializedI9NamedTypeE'):
+        for name in ('external_constant', 'backing', '_ZN8Ordinary5valueE', '_Z11specializedIiE'):
             assert table[name][4] == 'GLOBAL' and table[name][6] != 'UND', table[name]
 
         static_members = fixtures / 'inline-template-statics'

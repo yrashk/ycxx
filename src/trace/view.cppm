@@ -1696,7 +1696,11 @@ class Browser {
     }
     if (!e.errors.empty()) {
       wrapped("errors", "1;4;31");
-      wrapped(e.errors, error_sgr);
+      std::string_view emphasis = error_sgr;
+      for (auto part : e.errors | std::views::split('\n')) {
+        const std::string_view line(part.begin(), part.end());
+        wrapped(line, diagnostic_line_sgr(line, emphasis));
+      }
       add("");
     }
     if (!e.value.empty()) {

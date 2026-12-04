@@ -2,40 +2,40 @@ id	subclause	pnum	source	result	reason
 lex.phases-1	lex.phases	1	source/lex.tex:156	skip	no code: the example is prose
 lex.phases-2	lex.phases	1	source/lex.tex:258	skip	not C++: uses draft notation (math)
 lex.pptoken-1	lex.pptoken	6	source/lex.tex:672	reject	
-lex.pptoken-2	lex.pptoken	7	source/lex.tex:680	skip	no code: the example is prose
-lex.pptoken-3	lex.pptoken	8	source/lex.tex:693	skip	no code: the example is prose
-lex.icon-1	lex.icon	2	source/lex.tex:1317	skip	no code: the example is prose
-lex.fcon-1	lex.fcon	2	source/lex.tex:1794	skip	no code: the example is prose
+lex.pptoken-2	lex.pptoken	7	source/lex.tex:680	reject	Prose-derived probe for the single preprocessing numbers 0xe+foo and 1E1, with macros and a spaced control.
+lex.pptoken-3	lex.pptoken	8	source/lex.tex:693	reject	Prose-derived probe for maximal munch of x+++++y and the valid alternate spacing.
+lex.icon-1	lex.icon	2	source/lex.tex:1317	accept	Prose-derived assertions for the equal values of literals in different bases and with digit separators.
+lex.fcon-1	lex.fcon	2	source/lex.tex:1794	accept	Prose-derived assertions for equivalent decimal, hexadecimal, and digit-separated floating-point spellings.
 lex.fcon-2	lex.fcon	3	source/lex.tex:1810	accept	
-lex.string-1	lex.string	5	source/lex.tex:1969	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected unqualified-id)
-lex.string-2	lex.string	8	source/lex.tex:2006	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected unqualified-id)
+lex.string-1	lex.string	5	source/lex.tex:1969	run	Bind each raw literal to an object and compare its bytes with the equivalent ordinary literal in the draft.
+lex.string-2	lex.string	8	source/lex.tex:2006	run	Compare the concatenated bytes to check that escape sequences retain their original token boundaries.
 lex.ext-1	lex.ext	1	source/lex.tex:2235	skip	no code: the example is prose
 lex.ext-2	lex.ext	7	source/lex.tex:2336	reject	
-lex.ext-3	lex.ext	9	source/lex.tex:2361	reject	
+lex.ext-3	lex.ext	9	source/lex.tex:2361	reject	Declare the suffixes assumed by the example and verify the wide-string control's code units.
 basic.def-1	basic.def	2	source/basic.tex:299	accept	
-basic.def-2	basic.def	3	source/basic.tex:339	skip	not C++: uses draft notation (rlap, textit)
+basic.def-2	basic.def	3	source/basic.tex:339	accept	The draft shows the implicit special members and their equivalent definitions in separate code blocks.
 basic.def.odr-1	basic.def.odr	3	source/basic.tex:450	skip	fragment: both oracles report errors an incomplete example produces (line 3: use of undeclared identifier 'b')
 basic.def.odr-2	basic.def.odr	5	source/basic.tex:541	reject	
 basic.def.odr-3	basic.def.odr	10	source/basic.tex:638	reject	
 basic.def.odr-4	basic.def.odr	11	source/basic.tex:654	reject	
 basic.def.odr-5	basic.def.odr	12	source/basic.tex:682	accept	
 basic.def.odr-6	basic.def.odr	14	source/basic.tex:711	accept	
-basic.def.odr-7	basic.def.odr	17	source/basic.tex:864	skip	several translation units in one code block: needs a multi-unit test
+basic.def.odr-7	basic.def.odr	17	source/basic.tex:864	skip	Ill-formed, no diagnostic required: the two definitions of the implicit D constructor violate the ODR across ordinary translation units.
 basic.def.odr-8	basic.def.odr	19	source/basic.tex:927	accept	
 basic.scope.scope-1	basic.scope.scope	4	source/basic.tex:1120	accept	
 basic.scope.scope-2	basic.scope.scope	4	source/basic.tex:1131	reject	
 basic.scope.scope-3	basic.scope.scope	6	source/basic.tex:1202	reject	
 basic.scope.scope-4	basic.scope.scope	7	source/basic.tex:1240	accept	
-basic.scope.pdecl-1	basic.scope.pdecl	1	source/basic.tex:1273	skip	fragment: both oracles report errors an incomplete example produces (line 2: expected unqualified-id)
-basic.scope.pdecl-2	basic.scope.pdecl	2	source/basic.tex:1288	skip	fragment: both oracles report errors an incomplete example produces (line 2: expected unqualified-id)
-basic.scope.pdecl-3	basic.scope.pdecl	5	source/basic.tex:1316	skip	fragment: both oracles report errors an incomplete example produces (line 2: expected unqualified-id)
+basic.scope.pdecl-1	basic.scope.pdecl	1	source/basic.tex:1273	accept	Place the compound statement in a function for syntax checking. The draft describes undefined behavior, so the test does not execute it.
+basic.scope.pdecl-2	basic.scope.pdecl	2	source/basic.tex:1288	accept	Place the declarations in block scope and check the array bound given in the draft.
+basic.scope.pdecl-3	basic.scope.pdecl	5	source/basic.tex:1316	accept	Put the enum in a nested block and check that its initializer finds the outer x.
 basic.scope.pdecl-4	basic.scope.pdecl	6	source/basic.tex:1331	accept	
 basic.scope.pdecl-5	basic.scope.pdecl	12	source/basic.tex:1370	accept	
-basic.scope.block-1	basic.scope.block	1	source/basic.tex:1443	skip	fragment: both oracles report errors an incomplete example produces (line 4: expected unqualified-id)
-basic.scope.block-2	basic.scope.block	2	source/basic.tex:1472	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected unqualified-id)
+basic.scope.block-1	basic.scope.block	1	source/basic.tex:1443	run	Run the statements in a function and check the values produced with the two scopes of i.
+basic.scope.block-2	basic.scope.block	2	source/basic.tex:1472	reject	Provide f and a function body, preserving both invalid redeclarations.
 basic.scope.namespace-1	basic.scope.namespace	1	source/basic.tex:1547	accept	
 basic.scope.class-1	basic.scope.class	1	source/basic.tex:1575	reject	
-basic.lookup.general-1	basic.lookup.general	2	source/basic.tex:1721	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+basic.lookup.general-1	basic.lookup.general	2	source/basic.tex:1721	run	Build Q and its re-export R before checking that the importer returns 81.
 class.member.lookup-1	class.member.lookup	6	source/basic.tex:1844	accept	
 class.member.lookup-2	class.member.lookup	8	source/basic.tex:1883	reject	
 class.member.lookup-3	class.member.lookup	9	source/basic.tex:1915	reject	
@@ -47,11 +47,11 @@ basic.lookup.argdep-1	basic.lookup.argdep	1	source/basic.tex:2156	reject
 basic.lookup.argdep-2	basic.lookup.argdep	5	source/basic.tex:2321	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
 basic.lookup.argdep-3	basic.lookup.argdep	6	source/basic.tex:2367	accept	
 basic.lookup.qual.general-1	basic.lookup.qual.general	1	source/basic.tex:2407	reject	
-basic.lookup.qual.general-2	basic.lookup.qual.general	2	source/basic.tex:2469	skip	fragment: both oracles report errors an incomplete example produces (line 1: use of undeclared identifier 'N')
+basic.lookup.qual.general-2	basic.lookup.qual.general	2	source/basic.tex:2469	accept	Provide the declarations for the member-qualified expression shown in the draft.
 basic.lookup.qual.general-3	basic.lookup.qual.general	3	source/basic.tex:2496	reject	
 basic.lookup.qual.general-4	basic.lookup.qual.general	4	source/basic.tex:2548	accept	
 class.qual-1	class.qual	1	source/basic.tex:2596	reject	
-namespace.qual-1	namespace.qual	1	source/basic.tex:2624	skip	an error annotation on a line without code
+namespace.qual-1	namespace.qual	1	source/basic.tex:2624	reject	The draft puts each ill-formed verdict in the continuation of the relevant trailing comment.
 namespace.qual-2	namespace.qual	2	source/basic.tex:2682	accept	
 namespace.qual-3	namespace.qual	3	source/basic.tex:2724	accept	
 namespace.qual-4	namespace.qual	4	source/basic.tex:2756	reject	
@@ -62,37 +62,37 @@ basic.link-2	basic.link	10	source/basic.tex:3106	skip	3 translation unit(s) (cod
 basic.link-3	basic.link	11	source/basic.tex:3173	reject	
 basic.link-4	basic.link	19	source/basic.tex:3330	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
 intro.memory-1	intro.memory	5	source/basic.tex:3444	accept	
-intro.object-1	intro.object	3	source/basic.tex:3549	skip	fragment: both oracles report errors an incomplete example produces (line 6: use of undeclared identifier 'max')
+intro.object-1	intro.object	3	source/basic.tex:3549	accept	Provide the max overload used by the example’s two-type AlignedUnion instantiation.
 intro.object-2	intro.object	10	source/basic.tex:3680	accept	
 intro.object-3	intro.object	12	source/basic.tex:3726	reject	
 intro.object-4	intro.object	15	source/basic.tex:3797	accept	
 basic.align-1	basic.align	2	source/basic.tex:3855	accept	
 basic.life-1	basic.life	2	source/basic.tex:3967	accept	
 basic.life-2	basic.life	7	source/basic.tex:4051	accept	
-basic.life-3	basic.life	10	source/basic.tex:4139	skip	fragment: both oracles report errors an incomplete example produces (line 19: a type specifier is required for all declarations)
+basic.life-3	basic.life	10	source/basic.tex:4139	run	Put the final statements in main and give C::f observable effects across object replacement.
 basic.life-4	basic.life	11	source/basic.tex:4186	accept	
 basic.life-5	basic.life	12	source/basic.tex:4205	accept	
-basic.indet-1	basic.indet	2	source/basic.tex:4318	skip	fragment: both oracles report errors an incomplete example produces (line 13: use of undeclared identifier 'assert')
+basic.indet-1	basic.indet	2	source/basic.tex:4318	accept	Supply the declaration of assert and check syntax without executing the examples of erroneous behavior.
 class.temporary-1	class.temporary	2	source/basic.tex:4777	accept	
-class.temporary-2	class.temporary	6	source/basic.tex:4953	skip	fragment: both oracles report errors an incomplete example produces (line 6: use of undeclared identifier 'cond')
+class.temporary-2	class.temporary	6	source/basic.tex:4953	accept	Declare the condition that chooses which temporary has its lifetime extended.
 class.temporary-3	class.temporary	6	source/basic.tex:4969	accept	
 class.temporary-4	class.temporary	6	source/basic.tex:4978	accept	
 class.temporary-5	class.temporary	6	source/basic.tex:5003	accept	
 class.temporary-6	class.temporary	12	source/basic.tex:5079	accept	
 basic.types.general-1	basic.types.general	4	source/basic.tex:5242	reject	
-basic.types.trivial-1	basic.types.trivial	3	source/basic.tex:5401	skip	fragment: both oracles report errors an incomplete example produces (line 3: use of undeclared identifier 'T')
-basic.types.trivial-2	basic.types.trivial	4	source/basic.tex:5421	skip	fragment: both oracles report errors an incomplete example produces (line 2: unknown type name 'T')
-basic.fundamental-1	basic.fundamental	3	source/basic.tex:5499	skip	no code: the example is prose
+basic.types.trivial-1	basic.types.trivial	3	source/basic.tex:5401	run	Choose int as the trivially copyable type and demonstrate restoring its value after a modification.
+basic.types.trivial-2	basic.types.trivial	4	source/basic.tex:5421	run	Choose int as the trivially copyable type and initialize the pointers to distinct objects.
+basic.fundamental-1	basic.fundamental	3	source/basic.tex:5499	run	Compare the object representations using the corresponding narrow character types, which have no padding bits.
 basic.fundamental-2	basic.fundamental	17	source/basic.tex:5774	accept	
-basic.compound-1	basic.compound	3	source/basic.tex:5999	skip	no code: the example is prose
+basic.compound-1	basic.compound	3	source/basic.tex:5999	run	Check the pointer-to-int and pointer-to-X types and use each pointer to modify its object.
 basic.type.qualifier-1	basic.type.qualifier	3	source/basic.tex:6230	accept	
-basic.type.qualifier-2	basic.type.qualifier	6	source/basic.tex:6273	skip	no code: the example is prose
+basic.type.qualifier-2	basic.type.qualifier	6	source/basic.tex:6273	accept	Check the top-level qualifiers of the three exact type-ids and verify that their nested qualifiers are preserved.
 intro.execution-1	intro.execution	2	source/basic.tex:6427	accept	
 intro.execution-2	intro.execution	5	source/basic.tex:6509	accept	
 intro.execution-3	intro.execution	10	source/basic.tex:6652	accept	
 intro.execution-4	intro.execution	13	source/basic.tex:6705	skip	no code: the example is prose
 intro.progress-1	intro.progress	4	source/basic.tex:7169	skip	no code: the example is prose
-basic.start.main-1	basic.start.main	3	source/basic.tex:7383	skip	no code: the example is prose
+basic.start.main-1	basic.start.main	3	source/basic.tex:7383	run	Use main as a class name, enumeration name, member function name, and namespace function name in a runnable program.
 basic.start.dynamic-1	basic.start.dynamic	5	source/basic.tex:7580	skip	includes a file the example does not provide
 basic.start.term-1	basic.start.term	4	source/basic.tex:7706	accept	
 basic.contract.eval-1	basic.contract.eval	5	source/basic.tex:7888	accept	
@@ -102,15 +102,15 @@ expr.pre-1	expr.pre	4	source/expressions.tex:92	reject
 basic.lval-1	basic.lval	4	source/expressions.tex:259	accept	
 expr.type-1	expr.type	3	source/expressions.tex:469	accept	
 conv.lval-1	conv.lval	2	source/expressions.tex:694	accept	
-conv.lval-2	conv.lval	3	source/expressions.tex:729	skip	fragment: both oracles report errors an incomplete example produces (line 4: use of undeclared identifier 'memcpy')
+conv.lval-2	conv.lval	3	source/expressions.tex:729	accept	Include the declaration of memcpy. Check syntax only because the draft illustrates undefined behavior.
 conv.rval-1	conv.rval	1	source/expressions.tex:804	accept	
-conv.qual-1	conv.qual	1	source/expressions.tex:832	skip	no code: the example is prose
+conv.qual-1	conv.qual	1	source/expressions.tex:832	accept	Express the three qualification decompositions described in the prose as equivalent types.
 conv.fctptr-1	conv.fctptr	1	source/expressions.tex:1201	reject	
 expr.prim.this-1	expr.prim.this	4	source/expressions.tex:1373	accept	
 expr.prim.this-2	expr.prim.this	6	source/expressions.tex:1395	reject	
 expr.prim.id.general-1	expr.prim.id.general	2	source/expressions.tex:1476	reject	
-expr.prim.id.general-2	expr.prim.id.general	3	source/expressions.tex:1496	skip	no code: the example is prose
-expr.prim.id.general-3	expr.prim.id.general	3	source/expressions.tex:1507	skip	no code: the example is prose
+expr.prim.id.general-2	expr.prim.id.general	3	source/expressions.tex:1496	run	Instantiate the object member access described in the prose with an anonymous union member.
+expr.prim.id.general-3	expr.prim.id.general	3	source/expressions.tex:1507	run	Instantiate the namespace-qualified access from the prose with a static anonymous union variable.
 expr.prim.id.general-4	expr.prim.id.general	4	source/expressions.tex:1531	accept	
 expr.prim.id.general-5	expr.prim.id.general	6	source/expressions.tex:1556	reject	
 expr.prim.id.unqual-1	expr.prim.id.unqual	4	source/expressions.tex:1657	accept	
@@ -121,14 +121,14 @@ expr.prim.lambda.general-1	expr.prim.lambda.general	1	source/expressions.tex:218
 expr.prim.lambda.general-2	expr.prim.lambda.general	3	source/expressions.tex:2210	accept	
 expr.prim.lambda.general-3	expr.prim.lambda.general	5	source/expressions.tex:2245	reject	
 expr.prim.lambda.general-4	expr.prim.lambda.general	6	source/expressions.tex:2259	accept	
-expr.prim.lambda.closure-1	expr.prim.lambda.closure	5	source/expressions.tex:2329	skip	fragment: both oracles report errors an incomplete example produces (line 18: a type specifier is required for all declarations)
+expr.prim.lambda.closure-1	expr.prim.lambda.closure	5	source/expressions.tex:2329	run	Run the two standalone calls in main and check both printer calls and the recursive factorial result.
 expr.prim.lambda.closure-2	expr.prim.lambda.closure	6	source/expressions.tex:2369	reject	
 expr.prim.lambda.closure-3	expr.prim.lambda.closure	7	source/expressions.tex:2415	reject	
-expr.prim.lambda.closure-4	expr.prim.lambda.closure	8	source/expressions.tex:2429	skip	fragment: both oracles report errors an incomplete example produces (line 20: a type specifier is required for all declarations)
-expr.prim.lambda.closure-5	expr.prim.lambda.closure	9	source/expressions.tex:2462	skip	fragment: both oracles report errors an incomplete example produces (line 2: expected expression)
+expr.prim.lambda.closure-4	expr.prim.lambda.closure	8	source/expressions.tex:2429	reject	Place the runtime assertion in a function and preserve the constant-expression rejection. GCC also diagnoses the lvalue read in the lambda body.
+expr.prim.lambda.closure-5	expr.prim.lambda.closure	9	source/expressions.tex:2462	accept	Define the three illustrative concepts and exercise combinations of accepted and constrained arguments.
 expr.prim.lambda.closure-6	expr.prim.lambda.closure	10	source/expressions.tex:2490	reject	
 expr.prim.lambda.closure-7	expr.prim.lambda.closure	13	source/expressions.tex:2589	reject	
-expr.prim.lambda.closure-8	expr.prim.lambda.closure	14	source/expressions.tex:2628	skip	fragment: both oracles report errors an incomplete example produces (line 4: a type specifier is required for all declarations)
+expr.prim.lambda.closure-8	expr.prim.lambda.closure	14	source/expressions.tex:2628	run	Call the converted function pointer in main and check its output and return value.
 expr.prim.lambda.closure-9	expr.prim.lambda.closure	15	source/expressions.tex:2640	reject	
 expr.prim.lambda.closure-10	expr.prim.lambda.closure	16	source/expressions.tex:2657	accept	
 expr.prim.lambda.capture-1	expr.prim.lambda.capture	2	source/expressions.tex:2766	reject	
@@ -141,22 +141,22 @@ expr.prim.lambda.capture-7	expr.prim.lambda.capture	9	source/expressions.tex:301
 expr.prim.lambda.capture-8	expr.prim.lambda.capture	11	source/expressions.tex:3060	accept	
 expr.prim.lambda.capture-9	expr.prim.lambda.capture	12	source/expressions.tex:3080	accept	
 expr.prim.lambda.capture-10	expr.prim.lambda.capture	13	source/expressions.tex:3100	accept	
-expr.prim.lambda.capture-11	expr.prim.lambda.capture	14	source/expressions.tex:3125	skip	fragment: both oracles report errors an incomplete example produces (line 11: a type specifier is required for all declarations)
+expr.prim.lambda.capture-11	expr.prim.lambda.capture	14	source/expressions.tex:3125	run	Place the captures and their variables in block scope and check the draft’s output.
 expr.prim.lambda.capture-12	expr.prim.lambda.capture	16	source/expressions.tex:3167	accept	
-expr.prim.lambda.capture-13	expr.prim.lambda.capture	18	source/expressions.tex:3191	accept	
+expr.prim.lambda.capture-13	expr.prim.lambda.capture	18	source/expressions.tex:3191	run	Define g and invoke f to observe the copy capture and the move init-capture.
 expr.prim.fold-1	expr.prim.fold	3	source/expressions.tex:3262	reject	
 expr.prim.req.general-1	expr.prim.req.general	3	source/expressions.tex:3325	accept	
 expr.prim.req.general-2	expr.prim.req.general	4	source/expressions.tex:3360	reject	
 expr.prim.req.general-3	expr.prim.req.general	5	source/expressions.tex:3394	skip	ill-formed, no diagnostic required: no verdict to test
 expr.prim.req.simple-1	expr.prim.req.simple	1	source/expressions.tex:3419	accept	
 expr.prim.req.type-1	expr.prim.req.type	1	source/expressions.tex:3455	accept	
-expr.prim.req.compound-1	expr.prim.req.compound	1	source/expressions.tex:3525	skip	not C++: uses draft notation (cdots, math)
+expr.prim.req.compound-1	expr.prim.req.compound	1	source/expressions.tex:3525	accept	Instantiate the types and expressions in the two equivalent requires-expressions and exercise positive and negative inputs.
 expr.prim.req.compound-2	expr.prim.req.compound	2	source/expressions.tex:3544	accept	
 expr.prim.req.nested-1	expr.prim.req.nested	1	source/expressions.tex:3595	accept	
 expr.prim.splice-1	expr.prim.splice	1	source/expressions.tex:3622	reject	
-expr.call-1	expr.call	5	source/expressions.tex:3957	skip	fragment: both oracles report errors an incomplete example produces (line 16: expected unqualified-id)
+expr.call-1	expr.call	5	source/expressions.tex:3957	skip	Requires contracts on virtual functions and a reflection splice. GCC rejects virtual contracts and Clang lacks the syntax used by the example.
 expr.call-2	expr.call	7	source/expressions.tex:4017	reject	
-expr.call-3	expr.call	7	source/expressions.tex:4052	skip	no code: the example is prose
+expr.call-3	expr.call	7	source/expressions.tex:4052	run	Exercise the prose’s access checks at the call site and verify that the callee’s function-try-block handles neither parameter construction nor destruction.
 expr.call-4	expr.call	8	source/expressions.tex:4090	accept	
 expr.call-5	expr.call	8	source/expressions.tex:4106	accept	
 expr.type.conv-1	expr.type.conv	1	source/expressions.tex:4285	accept	
@@ -164,18 +164,18 @@ expr.ref-1	expr.ref	8	source/expressions.tex:4481	accept
 expr.ref-2	expr.ref	10	source/expressions.tex:4526	accept	
 expr.dynamic.cast-1	expr.dynamic.cast	4	source/expressions.tex:4630	accept	
 expr.dynamic.cast-2	expr.dynamic.cast	10	source/expressions.tex:4699	reject	
-expr.typeid-1	expr.typeid	7	source/expressions.tex:4809	skip	fragment: both oracles report errors an incomplete example produces (line 6: expected unqualified-id)
-expr.static.cast-1	expr.static.cast	2	source/expressions.tex:4867	skip	fragment: both oracles report errors an incomplete example produces (line 6: expected unqualified-id)
-expr.static.cast-2	expr.static.cast	12	source/expressions.tex:5047	skip	fragment: both oracles report errors an incomplete example produces (line 1: unknown type name 'T')
+expr.typeid-1	expr.typeid	7	source/expressions.tex:4809	run	Evaluate all four equality checks in main and initialize the empty const object without changing its type.
+expr.static.cast-1	expr.static.cast	2	source/expressions.tex:4867	run	Place the object, base reference and downcast in a function, then check the identity of the referred object.
+expr.static.cast-2	expr.static.cast	12	source/expressions.tex:5047	run	Supply a concrete object type, check that the pointer round trip preserves the address, and release the allocation.
 expr.const.cast-1	expr.const.cast	4	source/expressions.tex:5293	accept	
-expr.unary.op-1	expr.unary.op	3	source/expressions.tex:5464	skip	fragment: both oracles report errors an incomplete example produces (line 3: a type specifier is required for all declarations)
+expr.unary.op-1	expr.unary.op	3	source/expressions.tex:5464	run	Express the type claim as a static assertion and check the one-past pointer comparison.
 expr.await-1	expr.await	6	source/expressions.tex:5756	reject	
 expr.sizeof-1	expr.sizeof	4	source/expressions.tex:5869	accept	
-expr.new-1	expr.new	2	source/expressions.tex:6024	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected unqualified-id)
+expr.new-1	expr.new	2	source/expressions.tex:6024	accept	Put the first allocation in a function and verify the three deduced types.
 expr.new-2	expr.new	3	source/expressions.tex:6041	reject	
-expr.new-3	expr.new	4	source/expressions.tex:6054	skip	fragment: both oracles report errors an incomplete example produces (line 6: expected unqualified-id)
-expr.new-4	expr.new	6	source/expressions.tex:6084	skip	no code: the example is prose
-expr.new-5	expr.new	16	source/expressions.tex:6291	skip	fragment: both oracles report errors an incomplete example produces (line 10: use of undeclared identifier 'g')
+expr.new-3	expr.new	4	source/expressions.tex:6054	reject	Put all three expressions in a function and preserve both annotated errors and the valid parenthesized allocation.
+expr.new-4	expr.new	6	source/expressions.tex:6084	reject	Compile the four array allocations listed in the prose with the stated nonconstant bound.
+expr.new-5	expr.new	16	source/expressions.tex:6291	accept	Declare the callee that consumes the allocated buffers. Both allocation examples can then be syntax-checked.
 expr.new-6	expr.new	21	source/expressions.tex:6384	accept	
 expr.new-7	expr.new	31	source/expressions.tex:6555	reject	
 expr.new-8	expr.new	31	source/expressions.tex:6570	accept	
@@ -188,13 +188,13 @@ expr.reflect-4	expr.reflect	7	source/expressions.tex:7118	reject
 expr.cast-1	expr.cast	4	source/expressions.tex:7213	reject	
 expr.mptr.oper-1	expr.mptr.oper	6	source/expressions.tex:7329	accept	
 expr.add-1	expr.add	6	source/expressions.tex:7511	accept	
-expr.rel-1	expr.rel	1	source/expressions.tex:7699	skip	no code: the example is prose
+expr.rel-1	expr.rel	1	source/expressions.tex:7699	accept	Instantiate the prose’s chained comparison with values that distinguish left association from conjunction. Suppress the warning about the intentional chaining.
 expr.eq-1	expr.eq	5	source/expressions.tex:7887	accept	
 expr.eq-2	expr.eq	5	source/expressions.tex:7909	accept	
-expr.yield-1	expr.yield	1	source/expressions.tex:8286	skip	fragment: both oracles report errors an incomplete example produces (line 19: use of undeclared identifier 'pair'; did you mean 'std::pair'?)
-expr.throw-1	expr.throw	3	source/expressions.tex:8357	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected unqualified-id)
-expr.assign-1	expr.assign	8	source/expressions.tex:8500	skip	fragment: both oracles report errors an incomplete example produces (line 1: no template named 'complex')
-expr.comma-1	expr.comma	2	source/expressions.tex:8546	skip	fragment: both oracles report errors an incomplete example produces (line 1: a type specifier is required for all declarations)
+expr.yield-1	expr.yield	1	source/expressions.tex:8286	reject	Declare the omitted promise and iterator operations and supply the library names used by the example. Preserve both invalid yield expressions.
+expr.throw-1	expr.throw	3	source/expressions.tex:8357	run	Throw a value in the illustrated try block and verify that the outer handler receives it after rethrow.
+expr.assign-1	expr.assign	8	source/expressions.tex:8500	reject	Supply a class with the indicated assignment operators, put the assignments in a function, and preserve the final syntax error.
+expr.comma-1	expr.comma	2	source/expressions.tex:8546	run	Supply the called function and variables and verify the comma expression supplies the value 5 after assigning 3.
 expr.const.general-1	expr.const.general	2	source/expressions.tex:8587	accept	
 expr.const.core-1	expr.const.core	2	source/expressions.tex:8637	accept	
 expr.const.core-2	expr.const.core	2	source/expressions.tex:8725	reject	
@@ -202,7 +202,7 @@ expr.const.core-3	expr.const.core	2	source/expressions.tex:8744	accept
 expr.const.core-4	expr.const.core	2	source/expressions.tex:8859	reject	
 expr.const.core-5	expr.const.core	5	source/expressions.tex:8937	reject	
 expr.const.core-6	expr.const.core	8	source/expressions.tex:9010	reject	
-expr.const.core-7	expr.const.core	9	source/expressions.tex:9047	skip	fragment: both oracles report errors an incomplete example produces (line 2: unknown type name 'size_t'; did you mean 'std::size_t'?)
+expr.const.core-7	expr.const.core	9	source/expressions.tex:9047	reject	Bring the size_t name into scope and preserve the accepted and rejected constant expressions.
 expr.const.const-1	expr.const.const	3	source/expressions.tex:9139	reject	
 expr.const.const-2	expr.const.const	5	source/expressions.tex:9185	reject	
 expr.const.const-3	expr.const.const	7	source/expressions.tex:9221	reject	
@@ -212,15 +212,15 @@ expr.const.init-3	expr.const.init	9	source/expressions.tex:9449	reject
 expr.const.imm-1	expr.const.imm	2	source/expressions.tex:9499	reject	
 expr.const.imm-2	expr.const.imm	2	source/expressions.tex:9509	reject	
 expr.const.imm-3	expr.const.imm	5	source/expressions.tex:9555	reject	
-expr.const.reflect-1	expr.const.reflect	4	source/expressions.tex:9671	skip	an error annotation on a line without code
+expr.const.reflect-1	expr.const.reflect	4	source/expressions.tex:9671	skip	The rejection depends on consteval block reflection. Clang lacks the feature and GCC diagnoses multiple errors at the definition being instantiated.
 expr.const.reflect-2	expr.const.reflect	5	source/expressions.tex:9790	accept	
 expr.const.defns-1	expr.const.defns	1	source/expressions.tex:9843	reject	
-stmt.if-1	stmt.if	2	source/statements.tex:338	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected unqualified-id)
+stmt.if-1	stmt.if	2	source/statements.tex:338	accept	Put the constexpr if in a function so the array size can be tested as a condition.
 stmt.if-2	stmt.if	2	source/statements.tex:347	accept	
 stmt.if-3	stmt.if	4	source/statements.tex:400	reject	
-stmt.iter.general-1	stmt.iter.general	2	source/statements.tex:560	skip	fragment: both oracles report errors an incomplete example produces (line 1: while loop outside of a function)
-stmt.while-1	stmt.while	2	source/statements.tex:629	skip	fragment: both oracles report errors an incomplete example produces (line 8: while loop outside of a function)
-stmt.ranged-1	stmt.ranged	1	source/statements.tex:762	skip	fragment: both oracles report errors an incomplete example produces (line 2: expected unqualified-id)
+stmt.iter.general-1	stmt.iter.general	2	source/statements.tex:560	run	Supply the loop counter and check both forms leave it at the same value without leaking the local declaration.
+stmt.while-1	stmt.while	2	source/statements.tex:629	run	Put the loop in a function and count construction and destruction on both condition evaluations.
+stmt.ranged-1	stmt.ranged	1	source/statements.tex:762	run	Put the range-based for in a function and check that the reference updates each array element.
 stmt.ranged-2	stmt.ranged	1	source/statements.tex:773	accept	
 stmt.expand-1	stmt.expand	6	source/statements.tex:952	accept	
 stmt.expand-2	stmt.expand	7	source/statements.tex:968	accept	
@@ -228,11 +228,11 @@ stmt.expand-3	stmt.expand	8	source/statements.tex:983	accept
 stmt.return-1	stmt.return	3	source/statements.tex:1116	reject	
 stmt.return-2	stmt.return	6	source/statements.tex:1161	reject	
 stmt.contract.assert-1	stmt.contract.assert	3	source/statements.tex:1268	accept	
-stmt.dcl-1	stmt.dcl	2	source/statements.tex:1327	skip	fragment: both oracles report errors an incomplete example produces (line 6: unknown type name 'X')
+stmt.dcl-1	stmt.dcl	2	source/statements.tex:1327	reject	Declare the example's non-trivial class. GCC diagnoses the destination label of the same invalid jump.
 stmt.dcl-2	stmt.dcl	3	source/statements.tex:1369	accept	
-stmt.ambig-1	stmt.ambig	2	source/statements.tex:1408	skip	fragment: both oracles report errors an incomplete example produces (line 1: unknown type name 'T')
+stmt.ambig-1	stmt.ambig	2	source/statements.tex:1408	reject	Supply the type and operators, and mark the pointer initialization that the draft prose says is ill-formed.
 stmt.ambig-2	stmt.ambig	2	source/statements.tex:1429	accept	
-stmt.ambig-3	stmt.ambig	3	source/statements.tex:1461	accept	
+stmt.ambig-3	stmt.ambig	3	source/statements.tex:1461	skip	ill-formed, no diagnostic required: a lookup in a template argument binds to part of the declaration being parsed
 stmt.ambig-4	stmt.ambig	4	source/statements.tex:1486	accept	
 dcl.pre-1	dcl.pre	4	source/declarations.tex:169	accept	
 dcl.pre-2	dcl.pre	6	source/declarations.tex:208	reject	
@@ -256,10 +256,10 @@ dcl.constexpr-2	dcl.constexpr	3	source/declarations.tex:958	reject
 dcl.constexpr-3	dcl.constexpr	5	source/declarations.tex:1016	reject	
 dcl.constexpr-4	dcl.constexpr	6	source/declarations.tex:1036	reject	
 dcl.constinit-1	dcl.constinit	3	source/declarations.tex:1083	reject	
-dcl.type.cv-1	dcl.type.cv	4	source/declarations.tex:1303	skip	fragment: both oracles report errors an incomplete example produces (line 6: a type specifier is required for all declarations)
+dcl.type.cv-1	dcl.type.cv	4	source/declarations.tex:1303	reject	Put the declarations and statements in a function scope.
 dcl.type.elab-1	dcl.type.elab	7	source/declarations.tex:1692	accept	
 dcl.type.decltype-1	dcl.type.decltype	1	source/declarations.tex:1748	accept	
-dcl.type.decltype-2	dcl.type.decltype	2	source/declarations.tex:1794	skip	an error annotation on a line without code
+dcl.type.decltype-2	dcl.type.decltype	2	source/declarations.tex:1794	reject	The comment continuing the deleted-destructor error describes the same diagnostic.
 dcl.spec.auto.general-1	dcl.spec.auto.general	5	source/declarations.tex:1902	reject	
 dcl.spec.auto.general-2	dcl.spec.auto.general	9	source/declarations.tex:1949	reject	
 dcl.spec.auto.general-3	dcl.spec.auto.general	11	source/declarations.tex:1967	reject	
@@ -269,23 +269,23 @@ dcl.spec.auto.general-6	dcl.spec.auto.general	15	source/declarations.tex:2030	ac
 dcl.spec.auto.general-7	dcl.spec.auto.general	16	source/declarations.tex:2046	reject	
 dcl.spec.auto.general-8	dcl.spec.auto.general	19	source/declarations.tex:2091	accept	
 dcl.type.auto.deduct-1	dcl.type.auto.deduct	3	source/declarations.tex:2210	reject	
-dcl.type.auto.deduct-2	dcl.type.auto.deduct	3	source/declarations.tex:2220	skip	fragment: both oracles report errors an incomplete example produces (line 1: use of undeclared identifier 'expr')
+dcl.type.auto.deduct-2	dcl.type.auto.deduct	3	source/declarations.tex:2220	accept	Declare a concrete operand for the example's placeholder expression.
 dcl.type.auto.deduct-3	dcl.type.auto.deduct	4	source/declarations.tex:2239	reject	
 dcl.type.class.deduct-1	dcl.type.class.deduct	1	source/declarations.tex:2277	reject	
 dcl.type.class.deduct-2	dcl.type.class.deduct	3	source/declarations.tex:2310	reject	
 dcl.type.splice-1	dcl.type.splice	1	source/declarations.tex:2344	reject	
 dcl.decl.general-1	dcl.decl.general	5	source/declarations.tex:2496	reject	
-dcl.name-1	dcl.name	1	source/declarations.tex:2668	skip	fragment: both oracles report errors an incomplete example produces (line 3: expected unqualified-id)
+dcl.name-1	dcl.name	1	source/declarations.tex:2668	accept	Give the six standalone type-ids a valid context in alias declarations.
 dcl.ambig.res-1	dcl.ambig.res	1	source/declarations.tex:2728	accept	
 dcl.ambig.res-2	dcl.ambig.res	2	source/declarations.tex:2764	reject	
-dcl.ambig.res-3	dcl.ambig.res	3	source/declarations.tex:2805	reject	
+dcl.ambig.res-3	dcl.ambig.res	3	source/declarations.tex:2805	reject	The draft introduces the second block as another example and repeats the class definition.
 dcl.meaning.general-1	dcl.meaning.general	3	source/declarations.tex:2911	reject	
 dcl.meaning.general-2	dcl.meaning.general	3	source/declarations.tex:2936	reject	
 dcl.meaning.general-3	dcl.meaning.general	3	source/declarations.tex:2960	reject	
 dcl.meaning.general-4	dcl.meaning.general	6	source/declarations.tex:3033	accept	
-dcl.ptr-1	dcl.ptr	2	source/declarations.tex:3109	skip	fragment: both oracles report errors an incomplete example produces (line 4: a type specifier is required for all declarations)
+dcl.ptr-1	dcl.ptr	2	source/declarations.tex:3109	reject	Put the declarations and statements in a function scope.
 dcl.ref-1	dcl.ref	1	source/declarations.tex:3211	reject	
-dcl.ref-2	dcl.ref	3	source/declarations.tex:3242	skip	fragment: both oracles report errors an incomplete example produces (line 4: unknown type name 'f')
+dcl.ref-2	dcl.ref	3	source/declarations.tex:3242	accept	Give both statements that illustrate reference effects a function scope.
 dcl.ref-3	dcl.ref	6	source/declarations.tex:3347	accept	
 dcl.ref-4	dcl.ref	7	source/declarations.tex:3373	accept	
 dcl.mptr-1	dcl.mptr	3	source/declarations.tex:3435	skip	fragment: both oracles report errors an incomplete example produces (line 14: unknown type name 'obj')
@@ -294,18 +294,18 @@ dcl.array-2	dcl.array	5	source/declarations.tex:3579	accept
 dcl.array-3	dcl.array	8	source/declarations.tex:3621	reject	
 dcl.array-4	dcl.array	9	source/declarations.tex:3648	accept	
 dcl.fct-1	dcl.fct	3	source/declarations.tex:3840	reject	
-dcl.fct-2	dcl.fct	4	source/declarations.tex:3877	skip	fragment: both oracles report errors an incomplete example produces (line 3: a type specifier is required for all declarations)
+dcl.fct-2	dcl.fct	4	source/declarations.tex:3877	accept	Give the variadic calls function scope and supply their two integer arguments.
 dcl.fct-3	dcl.fct	5	source/declarations.tex:3925	reject	
 dcl.fct-4	dcl.fct	7	source/declarations.tex:3966	reject	
 dcl.fct-5	dcl.fct	11	source/declarations.tex:4030	reject	
 dcl.fct-6	dcl.fct	12	source/declarations.tex:4052	accept	
-dcl.fct-7	dcl.fct	14	source/declarations.tex:4074	skip	fragment: both oracles report errors an incomplete example produces (line 1: unknown type name 'FILE')
+dcl.fct-7	dcl.fct	14	source/declarations.tex:4074	accept	Include the declaration of FILE.
 dcl.fct-8	dcl.fct	19	source/declarations.tex:4110	reject	
 dcl.fct-9	dcl.fct	21	source/declarations.tex:4129	accept	
 dcl.fct-10	dcl.fct	23	source/declarations.tex:4236	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected expression)
-dcl.fct-11	dcl.fct	24	source/declarations.tex:4266	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected expression)
+dcl.fct-11	dcl.fct	24	source/declarations.tex:4266	accept	Give the placeholder concept a valid constraint expression.
 dcl.fct-12	dcl.fct	26	source/declarations.tex:4301	accept	
-dcl.fct.default-1	dcl.fct.default	2	source/declarations.tex:4346	skip	fragment: both oracles report errors an incomplete example produces (line 3: a type specifier is required for all declarations)
+dcl.fct.default-1	dcl.fct.default	2	source/declarations.tex:4346	accept	Give the three calls that illustrate default arguments a function scope.
 dcl.fct.default-2	dcl.fct.default	4	source/declarations.tex:4407	reject	
 dcl.fct.default-3	dcl.fct.default	5	source/declarations.tex:4460	accept	
 dcl.fct.default-4	dcl.fct.default	6	source/declarations.tex:4500	reject	
@@ -329,7 +329,7 @@ dcl.init.aggr-2	dcl.init.aggr	4	source/declarations.tex:5677	reject
 dcl.init.aggr-3	dcl.init.aggr	5	source/declarations.tex:5703	accept	
 dcl.init.aggr-4	dcl.init.aggr	5	source/declarations.tex:5739	accept	
 dcl.init.aggr-5	dcl.init.aggr	5	source/declarations.tex:5769	accept	
-dcl.init.aggr-6	dcl.init.aggr	7	source/declarations.tex:5839	skip	fragment: both oracles report errors an incomplete example produces (line 5: unknown type name 'string')
+dcl.init.aggr-6	dcl.init.aggr	7	source/declarations.tex:5839	accept	Supply the declaration and unqualified name of std::string.
 dcl.init.aggr-7	dcl.init.aggr	11	source/declarations.tex:5898	accept	
 dcl.init.aggr-8	dcl.init.aggr	11	source/declarations.tex:5907	accept	
 dcl.init.aggr-9	dcl.init.aggr	11	source/declarations.tex:5928	reject	
@@ -338,7 +338,7 @@ dcl.init.aggr-11	dcl.init.aggr	13	source/declarations.tex:5968	reject
 dcl.init.aggr-12	dcl.init.aggr	14	source/declarations.tex:5990	accept	
 dcl.init.aggr-13	dcl.init.aggr	15	source/declarations.tex:6051	accept	
 dcl.init.aggr-14	dcl.init.aggr	15	source/declarations.tex:6078	reject	
-dcl.init.aggr-15	dcl.init.aggr	16	source/declarations.tex:6085	accept	
+dcl.init.aggr-15	dcl.init.aggr	16	source/declarations.tex:6085	accept	Compile each equivalent initialization of y independently.
 dcl.init.aggr-16	dcl.init.aggr	17	source/declarations.tex:6142	accept	
 dcl.init.aggr-17	dcl.init.aggr	18	source/declarations.tex:6163	accept	
 dcl.init.aggr-18	dcl.init.aggr	21	source/declarations.tex:6211	reject	
@@ -356,13 +356,13 @@ dcl.init.list-3	dcl.init.list	3	source/declarations.tex:6673	reject
 dcl.init.list-4	dcl.init.list	3	source/declarations.tex:6700	accept	
 dcl.init.list-5	dcl.init.list	3	source/declarations.tex:6716	accept	
 dcl.init.list-6	dcl.init.list	3	source/declarations.tex:6725	reject	
-dcl.init.list-7	dcl.init.list	3	source/declarations.tex:6747	skip	fragment: both oracles report errors an incomplete example produces (line 14: unknown type name 'uint32_t')
+dcl.init.list-7	dcl.init.list	3	source/declarations.tex:6747	reject	Supply uint32_t and evaluate the call in a function scope.
 dcl.init.list-8	dcl.init.list	3	source/declarations.tex:6778	reject	
 dcl.init.list-9	dcl.init.list	3	source/declarations.tex:6798	reject	
 dcl.init.list-10	dcl.init.list	3	source/declarations.tex:6824	accept	
 dcl.init.list-11	dcl.init.list	3	source/declarations.tex:6832	reject	
 dcl.init.list-12	dcl.init.list	4	source/declarations.tex:6875	accept	
-dcl.init.list-13	dcl.init.list	6	source/declarations.tex:6917	accept	
+dcl.init.list-13	dcl.init.list	6	source/declarations.tex:6917	accept	The second block illustrates an implementation and assumes a nonstandard initializer_list constructor.
 dcl.init.list-14	dcl.init.list	6	source/declarations.tex:6956	reject	
 dcl.init.list-15	dcl.init.list	7	source/declarations.tex:7021	reject	
 dcl.fct.def.general-1	dcl.fct.def.general	3	source/declarations.tex:7107	accept	
@@ -380,14 +380,14 @@ dcl.struct.bind-2	dcl.struct.bind	6	source/declarations.tex:7896	skip	fragment: 
 dcl.struct.bind-3	dcl.struct.bind	8	source/declarations.tex:7985	accept	
 dcl.enum-1	dcl.enum	1	source/declarations.tex:8073	reject	
 dcl.enum-2	dcl.enum	2	source/declarations.tex:8117	accept	
-dcl.enum-3	dcl.enum	11	source/declarations.tex:8255	skip	fragment: both oracles report errors an incomplete example produces (line 4: expected unqualified-id)
+dcl.enum-3	dcl.enum	11	source/declarations.tex:8255	reject	Give the two conditional statements function scope and supply the omitted first body.
 dcl.enum-4	dcl.enum	12	source/declarations.tex:8298	reject	
 enum.udecl-1	enum.udecl	1	source/declarations.tex:8344	accept	
 enum.udecl-2	enum.udecl	3	source/declarations.tex:8368	accept	
 enum.udecl-3	enum.udecl	4	source/declarations.tex:8387	reject	
 basic.namespace.general-1	basic.namespace.general	2	source/declarations.tex:8422	accept	
 namespace.def.general-1	namespace.def.general	3	source/declarations.tex:8507	accept	
-namespace.def.general-2	namespace.def.general	8	source/declarations.tex:8567	accept	
+namespace.def.general-2	namespace.def.general	8	source/declarations.tex:8567	accept	Compile the two equivalent namespace definitions independently.
 namespace.unnamed-1	namespace.unnamed	1	source/declarations.tex:8605	reject	
 namespace.udir-1	namespace.udir	4	source/declarations.tex:8714	reject	
 namespace.udir-2	namespace.udir	5	source/declarations.tex:8751	reject	
@@ -403,16 +403,16 @@ namespace.udecl-8	namespace.udecl	10	source/declarations.tex:9130	reject
 namespace.udecl-9	namespace.udecl	11	source/declarations.tex:9179	reject	
 namespace.udecl-10	namespace.udecl	15	source/declarations.tex:9280	reject	
 namespace.udecl-11	namespace.udecl	16	source/declarations.tex:9307	reject	
-dcl.link-1	dcl.link	3	source/declarations.tex:9408	skip	fragment: both oracles report errors an incomplete example produces (line 1: unknown type name 'complex'; did you mean '_Complex'?)
+dcl.link-1	dcl.link	3	source/declarations.tex:9408	accept	Declare complex so the example can focus on language linkage.
 dcl.link-2	dcl.link	5	source/declarations.tex:9436	accept	
 dcl.link-3	dcl.link	5	source/declarations.tex:9475	accept	
 dcl.link-4	dcl.link	7	source/declarations.tex:9514	reject	
 dcl.link-5	dcl.link	8	source/declarations.tex:9543	reject	
 dcl.attr.grammar-1	dcl.attr.grammar	2	source/declarations.tex:9680	reject	
 dcl.attr.grammar-2	dcl.attr.grammar	9	source/declarations.tex:9786	reject	
-dcl.align-1	dcl.align	5	source/declarations.tex:9842	reject	
+dcl.align-1	dcl.align	5	source/declarations.tex:9842	reject	Check the weak alignment at the class head where the offending specifier appears.
 dcl.align-2	dcl.align	6	source/declarations.tex:9863	skip	ill-formed, no diagnostic required: no verdict to test
-dcl.align-3	dcl.align	7	source/declarations.tex:9875	skip	fragment: both oracles report errors an incomplete example produces (line 1: use of undeclared identifier 'T')
+dcl.align-3	dcl.align	7	source/declarations.tex:9875	accept	Use a data member to verify buffer size and placement with weaker and stronger alignment requests.
 dcl.align-4	dcl.align	8	source/declarations.tex:9888	reject	
 dcl.attr.assume-1	dcl.attr.assume	3	source/declarations.tex:9932	accept	
 dcl.attr.fallthrough-1	dcl.attr.fallthrough	3	source/declarations.tex:10039	reject	
@@ -420,12 +420,12 @@ dcl.attr.likelihood-1	dcl.attr.likelihood	3	source/declarations.tex:10157	accept
 dcl.attr.unused-1	dcl.attr.unused	5	source/declarations.tex:10224	skip	fragment: both oracles report errors an incomplete example produces (line 4: use of undeclared identifier 'assert')
 dcl.attr.nodiscard-1	dcl.attr.nodiscard	5	source/declarations.tex:10308	accept	
 dcl.attr.noreturn-1	dcl.attr.noreturn	4	source/declarations.tex:10366	accept	
-dcl.attr.nouniqueaddr-1	dcl.attr.nouniqueaddr	2	source/declarations.tex:10406	skip	fragment: both oracles report errors an incomplete example produces (line 7: unknown type name 'Bucket')
+dcl.attr.nouniqueaddr-1	dcl.attr.nouniqueaddr	2	source/declarations.tex:10406	accept	Declare the omitted Bucket type used only through a pointer.
 dcl.attr.annotation-1	dcl.attr.annotation	1	source/declarations.tex:10455	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected unqualified-id)
 dcl.attr.annotation-2	dcl.attr.annotation	3	source/declarations.tex:10480	accept	
 dcl.attr.annotation-3	dcl.attr.annotation	3	source/declarations.tex:10491	accept	
 dcl.attr.annotation-4	dcl.attr.annotation	4	source/declarations.tex:10501	reject	
-module.unit-1	module.unit	4	source/modules.tex:79	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
+module.unit-1	module.unit	4	source/modules.tex:79	accept	Compile both partitions before the primary interface and its implementation unit.
 module.unit-2	module.unit	8	source/modules.tex:169	skip	5 translation unit(s) (codeblocktu): needs a multi-unit test
 module.interface-1	module.interface	4	source/modules.tex:244	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
 module.interface-2	module.interface	5	source/modules.tex:272	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
@@ -442,7 +442,7 @@ module.private.frag-1	module.private.frag	3	source/modules.tex:853	reject
 module.context-1	module.context	9	source/modules.tex:943	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
 module.reach-1	module.reach	3	source/modules.tex:1051	reject	
 module.reach-2	module.reach	5	source/modules.tex:1092	skip	5 translation unit(s) (codeblocktu): needs a multi-unit test
-module.reach-3	module.reach	6	source/modules.tex:1132	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
+module.reach-3	module.reach	6	source/modules.tex:1132	reject	Compile A before checking the importer. The exported alias works and its underlying name is hidden.
 class.pre-1	class.pre	3	source/classes.tex:105	accept	
 class.pre-2	class.pre	5	source/classes.tex:134	accept	
 class.prop-1	class.prop	3	source/classes.tex:244	accept	
@@ -463,41 +463,41 @@ class.mfct-2	class.mfct	4	source/classes.tex:1024	accept
 special-1	special	2	source/classes.tex:1100	accept	
 special-2	special	4	source/classes.tex:1126	skip	no code: the example is prose
 class.ctor.general-1	class.ctor.general	1	source/classes.tex:1198	accept	
-class.ctor.general-2	class.ctor.general	2	source/classes.tex:1218	skip	fragment: both oracles report errors an incomplete example produces (line 1: unknown type name 'complex'; did you mean '_Complex'?)
+class.ctor.general-2	class.ctor.general	2	source/classes.tex:1218	accept	Declare the example's complex type and print function, and put the statements in a function.
 class.copy.ctor-1	class.copy.ctor	1	source/classes.tex:1402	accept	
 class.copy.ctor-2	class.copy.ctor	2	source/classes.tex:1425	accept	
 class.copy.ctor-3	class.copy.ctor	3	source/classes.tex:1441	accept	
 class.copy.ctor-4	class.copy.ctor	4	source/classes.tex:1467	reject	
 class.copy.ctor-5	class.copy.ctor	5	source/classes.tex:1488	accept	
 class.copy.assign-1	class.copy.assign	1	source/classes.tex:1742	reject	
-class.copy.assign-2	class.copy.assign	4	source/classes.tex:1829	accept	
+class.copy.assign-2	class.copy.assign	4	source/classes.tex:1829	accept	Compile the copy-only definition and the explicitly defaulted move-assignment alternative independently.
 class.copy.assign-3	class.copy.assign	12	source/classes.tex:1975	accept	
 class.dtor-1	class.dtor	16	source/classes.tex:2276	accept	
 class.dtor-2	class.dtor	17	source/classes.tex:2317	accept	
-class.dtor-3	class.dtor	18	source/classes.tex:2340	skip	no code: the example is prose
+class.dtor-3	class.dtor	18	source/classes.tex:2340	skip	Leaving the block after explicitly destroying the automatic object invokes its destructor again, with undefined behavior and no required diagnostic or runtime result.
 class.conv.general-1	class.conv.general	4	source/classes.tex:2396	reject	
 class.conv.ctor-1	class.conv.ctor	1	source/classes.tex:2420	accept	
 class.conv.ctor-2	class.conv.ctor	2	source/classes.tex:2448	reject	
 class.conv.fct-1	class.conv.fct	3	source/classes.tex:2538	reject	
-class.conv.fct-2	class.conv.fct	4	source/classes.tex:2557	skip	fragment: both oracles report errors an incomplete example produces (line 12: unknown type name 'X')
+class.conv.fct-2	class.conv.fct	4	source/classes.tex:2557	reject	Restore the implicit conversion used by the second function from the preceding example.
 class.conv.fct-3	class.conv.fct	5	source/classes.tex:2592	reject	
 class.conv.fct-4	class.conv.fct	5	source/classes.tex:2601	reject	
 class.conv.fct-5	class.conv.fct	6	source/classes.tex:2618	reject	
 class.conv.fct-6	class.conv.fct	8	source/classes.tex:2644	reject	
 class.static.general-1	class.static.general	1	source/classes.tex:2665	accept	
-class.static.data-1	class.static.data	3	source/classes.tex:2735	skip	fragment: both oracles report errors an incomplete example produces (line 6: use of undeclared identifier 'get_main')
-class.static.data-2	class.static.data	3	source/classes.tex:2758	skip	no code: the example is prose
+class.static.data-1	class.static.data	3	source/classes.tex:2735	accept	Declare the initializer helper while preserving the unqualified static member lookup.
+class.static.data-2	class.static.data	3	source/classes.tex:2758	run	Observe both distinct static members and their initialization without constructing a process object.
 class.bit-1	class.bit	4	source/classes.tex:2874	accept	
 class.free-1	class.free	2	source/classes.tex:2901	reject	
 class.free-2	class.free	3	source/classes.tex:2926	accept	
 class.free-3	class.free	4	source/classes.tex:2952	accept	
 class.free-4	class.free	4	source/classes.tex:2997	accept	
-class.free-5	class.free	5	source/classes.tex:3021	skip	no code: the example is prose
+class.free-5	class.free	5	source/classes.tex:3021	reject	Check access to the base deallocator through the pointer's static type. Deletion through the derived pointer is valid.
 class.nest-1	class.nest	1	source/classes.tex:3045	reject	
 class.nest-2	class.nest	2	source/classes.tex:3078	accept	
 class.union.general-1	class.union.general	4	source/classes.tex:3166	accept	
 class.union.general-2	class.union.general	5	source/classes.tex:3229	accept	
-class.union.general-3	class.union.general	6	source/classes.tex:3260	skip	fragment: both oracles report errors an incomplete example produces (line 2: unknown type name 'u')
+class.union.general-3	class.union.general	6	source/classes.tex:3260	accept	Materialize the two non-trivial union members described in the prose and put the statements in a function.
 class.union.anon-1	class.union.anon	1	source/classes.tex:3301	accept	
 class.union.anon-2	class.union.anon	3	source/classes.tex:3327	reject	
 class.union.anon-3	class.union.anon	4	source/classes.tex:3354	reject	
@@ -535,7 +535,7 @@ class.friend-1	class.friend	1	source/classes.tex:4853	accept
 class.friend-2	class.friend	2	source/classes.tex:4883	accept	
 class.friend-3	class.friend	2	source/classes.tex:4898	reject	
 class.friend-4	class.friend	3	source/classes.tex:4928	reject	
-class.friend-5	class.friend	4	source/classes.tex:4973	skip	fragment: both oracles report errors an incomplete example produces (line 2: use of undeclared identifier 'X')
+class.friend-5	class.friend	4	source/classes.tex:4973	accept	Supply the class and members named by the qualified friend declarations.
 class.friend-6	class.friend	5	source/classes.tex:4988	accept	
 class.friend-7	class.friend	9	source/classes.tex:5024	reject	
 class.friend-8	class.friend	10	source/classes.tex:5055	reject	
@@ -545,14 +545,14 @@ class.access.virt-1	class.access.virt	1	source/classes.tex:5183	reject
 class.paths-1	class.paths	1	source/classes.tex:5221	accept	
 class.access.nest-1	class.access.nest	1	source/classes.tex:5248	reject	
 class.expl.init-1	class.expl.init	1	source/classes.tex:5319	accept	
-class.expl.init-2	class.expl.init	2	source/classes.tex:5350	skip	fragment: both oracles report errors an incomplete example produces (line 1: unknown type name 'complex'; did you mean '_Complex'?)
+class.expl.init-2	class.expl.init	2	source/classes.tex:5350	accept	Use the class declaration from the preceding example that introduced the constructors.
 class.base.init-1	class.base.init	3	source/classes.tex:5475	accept	
 class.base.init-2	class.base.init	4	source/classes.tex:5492	reject	
-class.base.init-3	class.base.init	6	source/classes.tex:5527	reject	
+class.base.init-3	class.base.init	6	source/classes.tex:5527	reject	Check the cycle diagnostic at the final delegating initializer.
 class.base.init-4	class.base.init	7	source/classes.tex:5549	accept	
 class.base.init-5	class.base.init	8	source/classes.tex:5579	reject	
-class.base.init-6	class.base.init	9	source/classes.tex:5637	reject	
-class.base.init-7	class.base.init	12	source/classes.tex:5674	skip	fragment: both oracles report errors an incomplete example produces (line 2: expected expression)
+class.base.init-6	class.base.init	9	source/classes.tex:5637	reject	Expect the missing default constructor diagnostic at the constructor that initializes the member.
+class.base.init-7	class.base.init	12	source/classes.tex:5674	run	Fill the default initializer placeholder with a counted side effect and check that the constructor skips it.
 class.base.init-8	class.base.init	13	source/classes.tex:5696	reject	
 class.base.init-9	class.base.init	16	source/classes.tex:5753	accept	
 class.base.init-10	class.base.init	17	source/classes.tex:5794	accept	
@@ -561,19 +561,19 @@ class.base.init-12	class.base.init	20	source/classes.tex:5898	accept
 class.inhctor.init-1	class.inhctor.init	1	source/classes.tex:5931	reject	
 class.inhctor.init-2	class.inhctor.init	1	source/classes.tex:5979	accept	
 class.inhctor.init-3	class.inhctor.init	2	source/classes.tex:5999	reject	
-class.cdtor-1	class.cdtor	1	source/classes.tex:6052	accept	
-class.cdtor-2	class.cdtor	2	source/classes.tex:6092	skip	fragment: both oracles report errors an incomplete example produces (line 14: use of undeclared identifier 'cout')
+class.cdtor-1	class.cdtor	1	source/classes.tex:6052	accept	Compile the two independent code blocks in separate translation units so they can reuse X and Y.
+class.cdtor-2	class.cdtor	2	source/classes.tex:6092	accept	Supply the standard stream that the example uses unqualified.
 class.cdtor-3	class.cdtor	3	source/classes.tex:6145	accept	
 class.cdtor-4	class.cdtor	4	source/classes.tex:6189	accept	
 class.cdtor-5	class.cdtor	6	source/classes.tex:6271	accept	
 class.copy.elision-1	class.copy.elision	2	source/classes.tex:6384	reject	
 class.copy.elision-2	class.copy.elision	3	source/classes.tex:6429	reject	
-class.copy.elision-3	class.copy.elision	4	source/classes.tex:6482	skip	fragment: both oracles report errors an incomplete example produces (line 9: expected expression)
+class.copy.elision-3	class.copy.elision	4	source/classes.tex:6482	reject	Replace the condition placeholder with an ordinary bool expression while preserving the out-of-scope use of y.
 class.compare.default-1	class.compare.default	1	source/classes.tex:6539	reject	
 class.compare.default-2	class.compare.default	4	source/classes.tex:6604	accept	
 class.eq-1	class.eq	4	source/classes.tex:6666	accept	
 class.compare.secondary-1	class.compare.secondary	3	source/classes.tex:6843	accept	
-over.pre-1	over.pre	2	source/overloading.tex:31	skip	fragment: both oracles report errors an incomplete example produces (line 4: a type specifier is required for all declarations)
+over.pre-1	over.pre	2	source/overloading.tex:31	accept	Put the calls in a function and check which overload each selects.
 over.match.funcs.general-1	over.match.funcs.general	4	source/overloading.tex:197	skip	no code: the example is prose
 over.match.funcs.general-2	over.match.funcs.general	6	source/overloading.tex:250	reject	
 over.match.funcs.general-3	over.match.funcs.general	9	source/overloading.tex:337	accept	
@@ -598,19 +598,19 @@ over.match.best.general-7	over.match.best.general	2	source/overloading.tex:2040	
 over.match.best.general-8	over.match.best.general	3	source/overloading.tex:2108	reject	
 over.best.ics.general-1	over.best.ics.general	4	source/overloading.tex:2203	reject	
 over.best.ics.general-2	over.best.ics.general	7	source/overloading.tex:2247	skip	no code: the example is prose
-over.best.ics.general-3	over.best.ics.general	12	source/overloading.tex:2292	reject	
+over.best.ics.general-3	over.best.ics.general	12	source/overloading.tex:2292	reject	Check each call in its own function so it sees the overload set shown at that point in the example.
 over.ics.ref-1	over.ics.ref	1	source/overloading.tex:2461	accept	
 over.ics.ref-2	over.ics.ref	4	source/overloading.tex:2511	skip	no code: the example is prose
 over.ics.list-1	over.ics.list	2	source/overloading.tex:2551	reject	
-over.ics.list-2	over.ics.list	5	source/overloading.tex:2594	skip	fragment: both oracles report errors an incomplete example produces (line 5: a type specifier is required for all declarations)
-over.ics.list-3	over.ics.list	7	source/overloading.tex:2650	skip	fragment: both oracles report errors an incomplete example produces (line 7: a type specifier is required for all declarations)
-over.ics.list-4	over.ics.list	8	source/overloading.tex:2688	skip	fragment: both oracles report errors an incomplete example produces (line 7: a type specifier is required for all declarations)
-over.ics.list-5	over.ics.list	9	source/overloading.tex:2707	skip	fragment: both oracles report errors an incomplete example produces (line 7: a type specifier is required for all declarations)
-over.ics.list-6	over.ics.list	10	source/overloading.tex:2729	skip	fragment: both oracles report errors an incomplete example produces (line 2: a type specifier is required for all declarations)
-over.ics.list-7	over.ics.list	10	source/overloading.tex:2739	skip	fragment: both oracles report errors an incomplete example produces (line 2: a type specifier is required for all declarations)
+over.ics.list-2	over.ics.list	5	source/overloading.tex:2594	reject	Put the calls in functions and preserve the narrowing diagnostic. A deleted competing constructor checks the choice for the numeric list.
+over.ics.list-3	over.ics.list	7	source/overloading.tex:2650	reject	Check each call where its overloads are visible and preserve the narrowing and ambiguity diagnostics.
+over.ics.list-4	over.ics.list	8	source/overloading.tex:2688	reject	Put the braced-argument calls in function scope.
+over.ics.list-5	over.ics.list	9	source/overloading.tex:2707	reject	Put the braced-argument calls in function scope.
+over.ics.list-6	over.ics.list	10	source/overloading.tex:2729	reject	Put the braced-argument calls in function scope.
+over.ics.list-7	over.ics.list	10	source/overloading.tex:2739	accept	Put the empty-braced-list call in function scope.
 over.ics.rank-1	over.ics.rank	3	source/overloading.tex:2804	accept	
-over.ics.rank-2	over.ics.rank	3	source/overloading.tex:2815	skip	fragment: both oracles report errors an incomplete example produces (line 5: a type specifier is required for all declarations)
-over.ics.rank-3	over.ics.rank	3	source/overloading.tex:2865	skip	fragment: both oracles report errors an incomplete example produces (line 16: expected unqualified-id)
+over.ics.rank-2	over.ics.rank	3	source/overloading.tex:2815	accept	Give the three array-reference overloads distinct return types to check each annotated choice.
+over.ics.rank-3	over.ics.rank	3	source/overloading.tex:2865	accept	Distinguish reference-category and member versus nonmember overloads by their return types.
 over.ics.rank-4	over.ics.rank	3	source/overloading.tex:2897	accept	
 over.ics.rank-5	over.ics.rank	3	source/overloading.tex:2915	accept	
 over.ics.rank-6	over.ics.rank	3	source/overloading.tex:2937	reject	
@@ -621,14 +621,14 @@ over.ics.rank-10	over.ics.rank	4	source/overloading.tex:3109	accept
 over.over-1	over.over	6	source/overloading.tex:3285	reject	
 over.over-2	over.over	6	source/overloading.tex:3308	reject	
 over.over-3	over.over	6	source/overloading.tex:3325	reject	
-over.oper.general-1	over.oper.general	4	source/overloading.tex:3443	skip	fragment: both oracles report errors an incomplete example produces (line 2: unknown type name 'complex'; did you mean '_Complex'?)
+over.oper.general-1	over.oper.general	4	source/overloading.tex:3443	run	Supply the operands and run the explicit member and allocation calls. Compare the sum with infix notation and release the allocation.
 over.assign-1	over.assign	3	source/overloading.tex:3627	accept	
 over.sub-1	over.sub	2	source/overloading.tex:3702	skip	fragment: both oracles report errors an incomplete example produces (line 3: unknown type name 'Z')
 over.inc.general-1	over.inc.general	1	source/overloading.tex:3785	accept	
 over.inc.default-1	over.inc.default	1	source/overloading.tex:3844	reject	
 over.inc.default-2	over.inc.default	4	source/overloading.tex:3893	reject	
 over.literal-1	over.literal	8	source/overloading.tex:4346	skip	ill-formed, no diagnostic required: no verdict to test
-temp.pre-1	temp.pre	3	source/templates.tex:87	skip	fragment: both oracles report errors an incomplete example produces (line 9: no template named 'hermitian_matrix')
+temp.pre-1	temp.pre	3	source/templates.tex:87	run	Define the matrix and imaginary literal and check all three static member templates.
 temp.pre-2	temp.pre	5	source/templates.tex:136	reject	
 temp.pre-3	temp.pre	7	source/templates.tex:172	reject	
 temp.pre-4	temp.pre	9	source/templates.tex:234	reject	
@@ -653,7 +653,7 @@ temp.names-7	temp.names	15	source/templates.tex:1073	accept
 temp.arg.general-1	temp.arg.general	1	source/templates.tex:1095	accept	
 temp.arg.general-2	temp.arg.general	4	source/templates.tex:1171	accept	
 temp.arg.general-3	temp.arg.general	5	source/templates.tex:1189	reject	
-temp.arg.general-4	temp.arg.general	5	source/templates.tex:1209	reject	
+temp.arg.general-4	temp.arg.general	5	source/templates.tex:1209	reject	The access error occurs where the specialization's private member is named.
 temp.arg.general-5	temp.arg.general	6	source/templates.tex:1231	reject	
 temp.arg.general-6	temp.arg.general	7	source/templates.tex:1246	accept	
 temp.arg.general-7	temp.arg.general	10	source/templates.tex:1286	accept	
@@ -666,11 +666,11 @@ temp.arg.template-1	temp.arg.template	2	source/templates.tex:1552	accept
 temp.arg.template-2	temp.arg.template	4	source/templates.tex:1607	accept	
 temp.arg.template-3	temp.arg.template	4	source/templates.tex:1626	reject	
 temp.arg.template-4	temp.arg.template	4	source/templates.tex:1646	reject	
-temp.constr.op-1	temp.constr.op	4	source/templates.tex:1782	skip	fragment: both oracles report errors an incomplete example produces (line 10: a type specifier is required for all declarations)
+temp.constr.op-1	temp.constr.op	4	source/templates.tex:1782	accept	Put the illustrative overload call in a function.
 temp.constr.op-2	temp.constr.op	5	source/templates.tex:1811	reject	
 temp.constr.atomic-1	temp.constr.atomic	2	source/templates.tex:1879	accept	
 temp.constr.atomic-2	temp.constr.atomic	2	source/templates.tex:1909	skip	ill-formed, no diagnostic required: no verdict to test
-temp.constr.atomic-3	temp.constr.atomic	3	source/templates.tex:1940	skip	an error annotation on a line without code
+temp.constr.atomic-3	temp.constr.atomic	3	source/templates.tex:1940	reject	Require the diagnostic at the non-bool constraint and check that explicitly converting it to bool is accepted.
 temp.constr.concept-1	temp.constr.concept	4	source/templates.tex:1997	accept	
 temp.constr.decl-1	temp.constr.decl	3	source/templates.tex:2127	accept	
 temp.constr.decl-2	temp.constr.decl	4	source/templates.tex:2172	accept	
@@ -680,13 +680,13 @@ temp.constr.normal-3	temp.constr.normal	3	source/templates.tex:2344	accept
 temp.constr.normal-4	temp.constr.normal	3	source/templates.tex:2363	accept	
 temp.constr.normal-5	temp.constr.normal	3	source/templates.tex:2391	reject	
 temp.constr.order-1	temp.constr.order	1	source/templates.tex:2451	skip	no code: the example is prose
-temp.constr.order-2	temp.constr.order	5	source/templates.tex:2502	skip	fragment: both oracles report errors an incomplete example produces (line 9: a type specifier is required for all declarations)
-temp.constr.order-3	temp.constr.order	5	source/templates.tex:2518	skip	fragment: both oracles report errors an incomplete example produces (line 11: a type specifier is required for all declarations)
-temp.type-1	temp.type	3	source/templates.tex:2635	skip	fragment: both oracles report errors an incomplete example produces (line 6: use of undeclared identifier 'error_handler1')
+temp.constr.order-2	temp.constr.order	5	source/templates.tex:2502	accept	Put the illustrative calls in a function.
+temp.constr.order-3	temp.constr.order	5	source/templates.tex:2518	run	Run the illustrative call and check the return value of the overload named by the pinned example.
+temp.type-1	temp.type	3	source/templates.tex:2635	accept	Compile the three code blocks independently and assert their stated type identities.
 temp.class.general-1	temp.class.general	2	source/templates.tex:2781	accept	
 temp.class.general-2	temp.class.general	3	source/templates.tex:2822	skip	ill-formed, no diagnostic required: no verdict to test
-temp.mem.func-1	temp.mem.func	1	source/templates.tex:2881	reject	
-temp.mem.func-2	temp.mem.func	2	source/templates.tex:2927	skip	fragment: both oracles report errors an incomplete example produces (line 1: no template named 'Array')
+temp.mem.func-1	temp.mem.func	1	source/templates.tex:2881	reject	Declare the ordinary error-reporting function used by the example.
+temp.mem.func-2	temp.mem.func	2	source/templates.tex:2927	run	Define the omitted types and check both selected subscript operators at runtime.
 temp.deduct.guide-1	temp.deduct.guide	2	source/templates.tex:2963	accept	
 temp.static-1	temp.static	1	source/templates.tex:3029	accept	
 temp.static-2	temp.static	2	source/templates.tex:3049	accept	
@@ -698,8 +698,8 @@ temp.mem-4	temp.mem	3	source/templates.tex:3148	reject
 temp.mem-5	temp.mem	4	source/templates.tex:3161	accept	
 temp.mem-6	temp.mem	5	source/templates.tex:3181	accept	
 temp.variadic-1	temp.variadic	1	source/templates.tex:3210	reject	
-temp.variadic-2	temp.variadic	2	source/templates.tex:3224	skip	fragment: both oracles report errors an incomplete example produces (line 3: a type specifier is required for all declarations)
-temp.variadic-3	temp.variadic	3	source/templates.tex:3238	skip	fragment: both oracles report errors an incomplete example produces (line 8: a type specifier is required for all declarations)
+temp.variadic-2	temp.variadic	2	source/templates.tex:3224	accept	Put the three pack-deduction calls in a function.
+temp.variadic-3	temp.variadic	3	source/templates.tex:3238	run	Provide bar, invoke the closure, and check zero and one captured arguments separately.
 temp.variadic-4	temp.variadic	4	source/templates.tex:3255	accept	
 temp.variadic-5	temp.variadic	6	source/templates.tex:3364	accept	
 temp.variadic-6	temp.variadic	8	source/templates.tex:3389	skip	an error annotation on a line without code
@@ -723,7 +723,7 @@ temp.spec.partial.order-2	temp.spec.partial.order	2	source/templates.tex:4092	ac
 temp.spec.partial.member-1	temp.spec.partial.member	1	source/templates.tex:4120	reject	
 temp.spec.partial.member-2	temp.spec.partial.member	2	source/templates.tex:4170	accept	
 temp.fct.general-1	temp.fct.general	1	source/templates.tex:4191	accept	
-temp.over.link-1	temp.over.link	1	source/templates.tex:4226	skip	several translation units in one code block: needs a multi-unit test
+temp.over.link-1	temp.over.link	1	source/templates.tex:4226	run	Link the two translation units and check that each calls its own specialization.
 temp.over.link-2	temp.over.link	4	source/templates.tex:4284	skip	fragment: both oracles report errors an incomplete example produces (line 1: no template named 'A')
 temp.over.link-3	temp.over.link	5	source/templates.tex:4331	skip	ill-formed, no diagnostic required: no verdict to test
 temp.over.link-4	temp.over.link	5	source/templates.tex:4364	accept	
@@ -733,15 +733,15 @@ temp.func.order-3	temp.func.order	7	source/templates.tex:4604	accept
 temp.func.order-4	temp.func.order	7	source/templates.tex:4620	reject	
 temp.func.order-5	temp.func.order	7	source/templates.tex:4636	accept	
 temp.func.order-6	temp.func.order	8	source/templates.tex:4706	accept	
-temp.alias-1	temp.alias	2	source/templates.tex:4760	skip	fragment: both oracles report errors an incomplete example produces (line 2: no template named 'vector')
+temp.alias-1	temp.alias	2	source/templates.tex:4760	reject	Supply the primary template and check alias identity, redefinition, and deduction.
 temp.alias-2	temp.alias	3	source/templates.tex:4789	reject	
 temp.alias-3	temp.alias	4	source/templates.tex:4801	reject	
 temp.alias-4	temp.alias	5	source/templates.tex:4817	accept	
 temp.concept-1	temp.concept	2	source/templates.tex:4847	accept	
 temp.res.general-1	temp.res.general	1	source/templates.tex:4914	accept	
-temp.res.general-2	temp.res.general	1	source/templates.tex:4924	skip	fragment: both oracles report errors an incomplete example produces (line 7: use of undeclared identifier 'dd')
+temp.res.general-2	temp.res.general	1	source/templates.tex:4924	reject	The diagnostic on dd++ follows the dependency explanation in the comment.
 temp.res.general-3	temp.res.general	1	source/templates.tex:4945	accept	
-temp.res.general-4	temp.res.general	3	source/templates.tex:4998	reject	
+temp.res.general-4	temp.res.general	3	source/templates.tex:4998	reject	The hiding member causes a type error in the instantiated declaration.
 temp.res.general-5	temp.res.general	4	source/templates.tex:5075	skip	ill-formed, no diagnostic required: no verdict to test
 temp.res.general-6	temp.res.general	5	source/templates.tex:5107	reject	
 temp.res.general-7	temp.res.general	6	source/templates.tex:5218	skip	fragment: both oracles report errors an incomplete example produces (line 11: expected expression)
@@ -768,7 +768,7 @@ temp.dep.candidate-3	temp.dep.candidate	4	source/templates.tex:6409	skip	3 trans
 temp.dep.candidate-4	temp.dep.candidate	5	source/templates.tex:6436	skip	8 translation unit(s) (codeblocktu): needs a multi-unit test
 temp.spec.general-1	temp.spec.general	3	source/templates.tex:6548	accept	
 temp.spec.general-2	temp.spec.general	7	source/templates.tex:6610	accept	
-temp.spec.general-3	temp.spec.general	8	source/templates.tex:6637	reject	
+temp.spec.general-3	temp.spec.general	8	source/templates.tex:6637	reject	Instantiation makes the static data member's declaration ill-formed.
 temp.inst-1	temp.inst	2	source/templates.tex:6689	accept	
 temp.inst-2	temp.inst	2	source/templates.tex:6708	reject	
 temp.inst-3	temp.inst	3	source/templates.tex:6733	reject	
@@ -794,11 +794,11 @@ temp.expl.spec-7	temp.expl.spec	14	source/templates.tex:7592	accept
 temp.expl.spec-8	temp.expl.spec	15	source/templates.tex:7628	accept	
 temp.expl.spec-9	temp.expl.spec	16	source/templates.tex:7660	reject	
 temp.fct.spec.general-1	temp.fct.spec.general	2	source/templates.tex:7723	accept	
-temp.arg.explicit-1	temp.arg.explicit	1	source/templates.tex:7761	skip	fragment: both oracles report errors an incomplete example produces (line 1: no template named 'Array')
+temp.arg.explicit-1	temp.arg.explicit	1	source/templates.tex:7761	accept	Forward-declare the array template and complex type used by references.
 temp.arg.explicit-2	temp.arg.explicit	4	source/templates.tex:7815	reject	
 temp.arg.explicit-3	temp.arg.explicit	6	source/templates.tex:7855	reject	
 temp.arg.explicit-4	temp.arg.explicit	9	source/templates.tex:7905	accept	
-temp.deduct.general-1	temp.deduct.general	1	source/templates.tex:7928	skip	fragment: both oracles report errors an incomplete example produces (line 1: use of undeclared identifier 'dcomplex'; did you mean '_Complex'?)
+temp.deduct.general-1	temp.deduct.general	1	source/templates.tex:7928	accept	Supply the declarations that the example's deduction calls refer to.
 temp.deduct.general-2	temp.deduct.general	3	source/templates.tex:7955	skip	no code: the example is prose
 temp.deduct.general-3	temp.deduct.general	3	source/templates.tex:7964	accept	
 temp.deduct.general-4	temp.deduct.general	5	source/templates.tex:8004	reject	
@@ -820,12 +820,12 @@ temp.deduct.call-3	temp.deduct.call	3	source/templates.tex:8478	accept
 temp.deduct.call-4	temp.deduct.call	3	source/templates.tex:8495	reject	
 temp.deduct.call-5	temp.deduct.call	4	source/templates.tex:8579	accept	
 temp.deduct.call-6	temp.deduct.call	7	source/templates.tex:8631	accept	
-temp.deduct.call-7	temp.deduct.call	8	source/templates.tex:8642	skip	an error annotation on a line without code
+temp.deduct.call-7	temp.deduct.call	8	source/templates.tex:8642	accept	The opening comment explains the non-deduced context.
 temp.deduct.call-8	temp.deduct.call	9	source/templates.tex:8653	accept	
 temp.deduct.call-9	temp.deduct.call	10	source/templates.tex:8664	accept	
-temp.deduct.partial-1	temp.deduct.partial	8	source/templates.tex:8902	skip	fragment: both oracles report errors an incomplete example produces (line 5: a type specifier is required for all declarations)
+temp.deduct.partial-1	temp.deduct.partial	8	source/templates.tex:8902	accept	Put the three function-template calls in a function.
 temp.deduct.partial-2	temp.deduct.partial	12	source/templates.tex:8968	accept	
-temp.deduct.partial-3	temp.deduct.partial	13	source/templates.tex:8984	skip	fragment: both oracles report errors an incomplete example produces (line 6: a type specifier is required for all declarations)
+temp.deduct.partial-3	temp.deduct.partial	13	source/templates.tex:8984	accept	Put the four Tuple overload calls in a function.
 temp.deduct.type-1	temp.deduct.type	5	source/templates.tex:9132	reject	
 temp.deduct.type-2	temp.deduct.type	6	source/templates.tex:9147	skip	no code: the example is prose
 temp.deduct.type-3	temp.deduct.type	7	source/templates.tex:9180	skip	fragment: both oracles report errors an incomplete example produces (line 44: unknown template name 'B')
@@ -841,55 +841,55 @@ temp.deduct.type-12	temp.deduct.type	18	source/templates.tex:9538	reject
 temp.deduct.type-13	temp.deduct.type	20	source/templates.tex:9598	reject	
 temp.deduct.type-14	temp.deduct.type	21	source/templates.tex:9662	reject	
 temp.deduct.type-15	temp.deduct.type	22	source/templates.tex:9683	reject	
-temp.deduct.type-16	temp.deduct.type	23	source/templates.tex:9701	skip	fragment: both oracles report errors an incomplete example produces (line 5: unknown type name 'f')
+temp.deduct.type-16	temp.deduct.type	23	source/templates.tex:9701	accept	Put the template-template parameter deduction call in a function.
 temp.deduct.type-17	temp.deduct.type	24	source/templates.tex:9717	accept	
 temp.over-1	temp.over	2	source/templates.tex:9805	reject	
 temp.over-2	temp.over	3	source/templates.tex:9832	accept	
 temp.over-3	temp.over	4	source/templates.tex:9848	accept	
 temp.over-4	temp.over	5	source/templates.tex:9870	accept	
 except.pre-1	except.pre	3	source/exceptions.tex:77	reject	
-except.pre-2	except.pre	3	source/exceptions.tex:114	skip	not C++: uses draft notation (grammarterm)
+except.pre-2	except.pre	3	source/exceptions.tex:114	run	Check destruction order when the jump leaves the try blocks and which handler runs if either destructor throws.
 except.pre-3	except.pre	4	source/exceptions.tex:166	accept	
-except.throw-1	except.throw	1	source/exceptions.tex:206	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected unqualified-id)
+except.throw-1	except.throw	1	source/exceptions.tex:206	run	Connect each throw to its illustrated handler in a function and check that both handlers run.
 except.throw-2	except.throw	9	source/exceptions.tex:357	accept	
 except.ctor-1	except.ctor	2	source/exceptions.tex:403	accept	
-except.handle-1	except.handle	3	source/exceptions.tex:581	skip	fragment: both oracles report errors an incomplete example produces (line 8: use of undeclared identifier 'g')
+except.handle-1	except.handle	3	source/exceptions.tex:581	run	Define the example's throwing function and check handler selection for each of the four exception types.
 except.handle-2	except.handle	7	source/exceptions.tex:650	accept	
 except.spec-1	except.spec	2	source/exceptions.tex:793	reject	
 except.spec-2	except.spec	5	source/exceptions.tex:834	reject	
 except.spec-3	except.spec	12	source/exceptions.tex:961	accept	
 cpp.pre-1	cpp.pre	2	source/preprocessor.tex:238	skip	fragment: both oracles report errors an incomplete example produces (line 4: header file <string> (aka '~/.local/share/ycxx/toolchains/llvm-23.1.5/bin/../include/c++/v1/string') cannot be imported because it is not known to be a header unit)
 cpp.pre-2	cpp.pre	3	source/preprocessor.tex:266	accept	
-cpp.pre-3	cpp.pre	8	source/preprocessor.tex:318	skip	fragment: both oracles report errors an incomplete example produces (line 2: expected unqualified-id)
+cpp.pre-3	cpp.pre	8	source/preprocessor.tex:318	pp	reviewed draft example harness
 cpp.cond-1	cpp.cond	14	source/preprocessor.tex:646	accept	
 cpp.cond-2	cpp.cond	15	source/preprocessor.tex:670	accept	
-cpp.include-1	cpp.include	12	source/preprocessor.tex:822	skip	fragment: both oracles report errors an incomplete example produces (line 8: 'versN.h' file not found)
+cpp.include-1	cpp.include	12	source/preprocessor.tex:822	pp	reviewed draft example harness
 cpp.embed.gen-1	cpp.embed.gen	10	source/preprocessor.tex:941	skip	an error annotation on a line without code
 cpp.embed.gen-2	cpp.embed.gen	13	source/preprocessor.tex:971	skip	fragment: both oracles report errors an incomplete example produces (line 11: 'data.dat' file not found)
-cpp.embed.gen-3	cpp.embed.gen	13	source/preprocessor.tex:1005	skip	fragment: both oracles report errors an incomplete example produces (line 2: 'i.dat' file not found)
-cpp.embed.gen-4	cpp.embed.gen	14	source/preprocessor.tex:1054	skip	fragment: both oracles report errors an incomplete example produces (line 5: 'myfile.rsc' file not found)
-cpp.embed.param.limit-1	cpp.embed.param.limit	2	source/preprocessor.tex:1091	accept	
-cpp.embed.param.limit-2	cpp.embed.param.limit	2	source/preprocessor.tex:1106	skip	an error annotation on a line without code
-cpp.embed.param.limit-3	cpp.embed.param.limit	3	source/preprocessor.tex:1119	skip	fragment: both oracles report errors an incomplete example produces (line 3: 'sdk/jump.wav' file not found)
-cpp.embed.param.offset-1	cpp.embed.param.offset	4	source/preprocessor.tex:1150	skip	fragment: both oracles report errors an incomplete example produces (line 3: 'sdk/jump.wav' file not found)
-cpp.embed.param.suffix-1	cpp.embed.param.suffix	2	source/preprocessor.tex:1201	skip	fragment: both oracles report errors an incomplete example produces (line 2: 'ches.glsl' file not found)
-cpp.embed.param.if.empty-1	cpp.embed.param.if.empty	2	source/preprocessor.tex:1232	skip	fragment: both oracles report errors an incomplete example produces (line 1: '/owo/uwurandom' file not found)
-cpp.embed.param.if.empty-2	cpp.embed.param.if.empty	2	source/preprocessor.tex:1246	accept	
-cpp.embed.param.if.empty-3	cpp.embed.param.if.empty	2	source/preprocessor.tex:1263	skip	fragment: both oracles report errors an incomplete example produces (line 3: expected unqualified-id)
+cpp.embed.gen-3	cpp.embed.gen	13	source/preprocessor.tex:1005	accept	reviewed draft example harness
+cpp.embed.gen-4	cpp.embed.gen	14	source/preprocessor.tex:1054	pp	Check the shown prefix expansion with a local resource and a macro-formed quoted name.
+cpp.embed.param.limit-1	cpp.embed.param.limit	2	source/preprocessor.tex:1091	accept	Check that both the undefined limit and the explicit zero see an existing resource as empty.
+cpp.embed.param.limit-2	cpp.embed.param.limit	2	source/preprocessor.tex:1106	pp	Check the emitted byte and attach the prose diagnostic to the forbidden nested query.
+cpp.embed.param.limit-3	cpp.embed.param.limit	3	source/preprocessor.tex:1119	accept	reviewed draft example harness
+cpp.embed.param.offset-1	cpp.embed.param.offset	4	source/preprocessor.tex:1150	accept	Use the local five-byte resource from the limit example and check the resulting array bounds.
+cpp.embed.param.suffix-1	cpp.embed.param.suffix	2	source/preprocessor.tex:1201	accept	Check nonempty and empty fixtures using unsigned comparisons for the three prefix bytes.
+cpp.embed.param.if.empty-1	cpp.embed.param.if.empty	2	source/preprocessor.tex:1232	accept	reviewed draft example harness
+cpp.embed.param.if.empty-2	cpp.embed.param.if.empty	2	source/preprocessor.tex:1246	accept	reviewed draft example harness
+cpp.embed.param.if.empty-3	cpp.embed.param.if.empty	2	source/preprocessor.tex:1263	pp	Supply the one-byte resource and check the replacement printed by the example.
 cpp.module-1	cpp.module	3	source/preprocessor.tex:1332	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
 cpp.module-2	cpp.module	3	source/preprocessor.tex:1353	reject	
 cpp.module-3	cpp.module	3	source/preprocessor.tex:1360	accept	
 cpp.module-4	cpp.module	3	source/preprocessor.tex:1368	accept	
 cpp.module-5	cpp.module	3	source/preprocessor.tex:1376	accept	
 cpp.import-1	cpp.import	7	source/preprocessor.tex:1504	skip	7 translation unit(s) (codeblocktu): needs a multi-unit test
-cpp.replace.general-1	cpp.replace.general	3	source/preprocessor.tex:1581	accept	
+cpp.replace.general-1	cpp.replace.general	3	source/preprocessor.tex:1581	reject	reviewed draft example harness
 cpp.replace.general-2	cpp.replace.general	12	source/preprocessor.tex:1687	accept	
 cpp.replace.general-3	cpp.replace.general	15	source/preprocessor.tex:1741	accept	
 cpp.subst-1	cpp.subst	1	source/preprocessor.tex:1803	accept	
-cpp.subst-2	cpp.subst	3	source/preprocessor.tex:1819	skip	fragment: both oracles report errors an incomplete example produces (line 4: a type specifier is required for all declarations)
-cpp.subst-3	cpp.subst	4	source/preprocessor.tex:1866	skip	fragment: both oracles report errors an incomplete example produces (line 6: a type specifier is required for all declarations)
-cpp.concat-1	cpp.concat	4	source/preprocessor.tex:2003	skip	not C++: uses draft notation (textit, textrm)
-cpp.concat-2	cpp.concat	5	source/preprocessor.tex:2045	skip	fragment: both oracles report errors an incomplete example produces (line 7: expected unqualified-id)
-cpp.concat-3	cpp.concat	6	source/preprocessor.tex:2072	accept	
-cpp.rescan-1	cpp.rescan	2	source/preprocessor.tex:2098	skip	fragment: both oracles report errors an incomplete example produces (line 16: a type specifier is required for all declarations)
+cpp.subst-2	cpp.subst	3	source/preprocessor.tex:1819	pp	reviewed draft example harness
+cpp.subst-3	cpp.subst	4	source/preprocessor.tex:1866	pp	reviewed draft example harness
+cpp.concat-1	cpp.concat	4	source/preprocessor.tex:2003	pp	reviewed draft example harness
+cpp.concat-2	cpp.concat	5	source/preprocessor.tex:2045	pp	reviewed draft example harness
+cpp.concat-3	cpp.concat	6	source/preprocessor.tex:2072	pp	reviewed draft example harness
+cpp.rescan-1	cpp.rescan	2	source/preprocessor.tex:2098	pp	reviewed draft example harness
 cpp.pragma.op-1	cpp.pragma.op	2	source/preprocessor.tex:2606	accept	
