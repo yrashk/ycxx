@@ -3,6 +3,30 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Linux: try blocks with a catch (...) handler, and rethrow (#2184, 2026-12-04)
+
+- On x86-64 and AArch64 Linux, a block `try` whose one handler is `catch (...)` takes every
+  exception from its compound statement ([except.handle]): its calls and throw-expressions unwind
+  to landing pads that destroy the objects created in the try block, then to a dispatch block
+  that calls `__cxa_begin_catch` and runs the handler. Leaving the handler in any way (falling
+  off, `return`, `break`, `continue`, or an exception) calls `__cxa_end_catch` once
+  ([except.handle]/16): irgen records the caught exception as an `end_catch` ending on the
+  handler's scope. Try blocks nest, in handlers and in lambdas too.
+- `throw;` lowers to `__cxa_rethrow` with an unwind successor, so it may have objects to destroy
+  ([expr.throw]/4). `pipeline::front` declares `__cxa_rethrow` with the handler runtime for a
+  function with a try block or a rethrow (`handles_exceptions`, `FunctionDef::catches`).
+- IR: a call, throw or rethrow whose pad leads to a handler carries `Flag::caught`, which
+  lowering passes to its `unwind_br`. The x86-64 and AArch64 LSDAs give such a call the catch
+  (...) action (filter 1, a null type entry), any number of times per frame. A noexcept function
+  with try blocks lists only its pad calls, so an exception from any other terminates
+  ([except.spec]/5).
+- Not yet: typed handlers (#89); a try block in a function where something the stacks do not
+  record could throw is refused; Darwin (#1930). A forced unwind (`pthread_exit`) through a
+  catch (...) runs it in a link with GCC's driver, and aborts in ycxx's own link, as through any
+  cleanup there (yrashk/libycxx#174).
+- `own/block-try-catch/catch-all.run.cpp` covers libycxx's `__guarded_io` and ostream sentry
+  shapes; `noexcept-escape.run.cpp` the terminating noexcept frame.
+
 ## Unnamed bit-fields (#307, 2026-12-03)
 
 - Classes that can have bit-fields can declare unnamed ones, `T : width` and `T : 0`, alone or
@@ -85,8 +109,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   braces, a partial list, a member array of an implicit default or copy constructor), whose
   obligations #1932 records. Its `arrays` scenarios check the five forms natively. A class
   `new[]` is not supported yet (#293).
-- Left in #2162: a rethrow with objects to destroy, and a destructor that may throw while other
-  objects end, are refused.
+- Left in #2162: a destructor that may throw while other objects end is refused. A rethrow with
+  objects to destroy lowers since #2184.
 
 ## Linux: exceptional obligations as landing-pad cleanups (#1932, 2026-12-03)
 
@@ -1484,8 +1508,8 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   last call. The frame gets an FDE with the `zPLR` CIE and a cleanup-only LSDA with one
   call-site row per call; this includes weak (inline) definitions. Noexcept functions get no
   pads, so their exceptions terminate. A function in which something the stacks do not record
-  could throw is generated without pads. A throwing destructor while other objects end, and a
-  rethrow with pending objects, are refused (#2162). #1932 gave pads to constructor and destructor
+  could throw is generated without pads. A throwing destructor while other objects end is
+  refused (#2162); a rethrow with pending objects lowers since #2184. #1932 gave pads to constructor and destructor
   bodies, partly built aggregates and class arrays, a class `new` and a guarded static's
   initializer, and #2162 to throw-expressions. How frames without pads are
   described is below (#1931); arm64 Darwin adopts the IR in
@@ -6289,7 +6313,13 @@ static argument tracked in #1301 and #209.
   test links Clang's uses, two XFAIL for the gaps below).
   `<iostream>` on macOS arm64: errors 2,468 → 2,423 at `07e6d567`; `basic_string.hpp` 156 → 111.
   Its remaining `__sv_like` errors are `__is_convertible` gaps (#1399, #218).
-- Not yet: partial and explicit specializations (#1594). Defining one of a class template outside
+- **Partially specialized** in the class, in a class or a class template
+  (`template<class T> static constexpr int v<T*> = …;`, [temp.spec.partial.member]): the
+  specialization's entity is registered as the template's partial, lookup does not find it, and a
+  matching specialization is instantiated from it with the class's arguments bound. Partial
+  ordering chooses among several (`tests/own/templates/member-variable-template-partial.run.cpp`).
+- Not yet: explicit specializations, and partial specializations declared outside the class
+  (#1594). Defining one of a class template outside
   the class is #256's section. Found on the way: #1595 (an undefined specialization's constant use reports an
   internal error).
 
@@ -7280,9 +7310,10 @@ native final link diagnoses the hosted runtime requirement.
 [Design](docs/design/linux-hosted-catch-all.md#hosted-by-value-int-handler-919)
 · [#583](https://github.com/yrashk/ycxx/issues/583) · [#919](https://github.com/yrashk/ycxx/issues/919)
 
-Same-translation-unit callees, other typed handlers, multiple or nested
-handlers, rethrow, combined handler cleanup and freestanding runtime discovery
-remain in [#89](https://github.com/yrashk/ycxx/issues/89).
+Same-translation-unit callees, other typed handlers, multiple handlers and
+freestanding runtime discovery remain in [#89](https://github.com/yrashk/ycxx/issues/89).
+A general block `try` with one `catch (...)`, nested try blocks, rethrow and handler
+cleanups lower since [#2184](https://github.com/yrashk/ycxx/issues/2184) (top of this file).
 Darwin parity is tracked in [#648](https://github.com/yrashk/ycxx/issues/648).
 
 ## Unevaluated calls to known-return function templates (#565)

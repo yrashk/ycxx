@@ -111,6 +111,9 @@ export struct CatchAllRuntime {
   EntityId begin;
   EntityId end;
   EntityId resume;
+  // `void __cxa_rethrow()` (Itanium C++ ABI §2.5.4), for `throw;` in a function with landing
+  // pads (`LowerConfig::unwind_cleanups`); none for a hosted handler.
+  EntityId rethrow = EntityId::none;
 };
 
 // Target and function facts `lower` reads.
@@ -899,9 +902,11 @@ class Lowering {
     landings_.push_back({landing, edges[1].target, n, edges[0].target});
     const l2::Builder::SuccArgs paths[] = {{BlockId(block_map_[raw(edges[0].target)]), {map_[raw(l1_result(n))]}},
                                            {landing, {}}};
-    b_.emit(Op2::unwind_br, {}, {}, {}, 0, paths, origin());
+    b_.emit(Op2::unwind_br, {}, {}, {}, caught(n), paths, origin());
     return {};
   }
+  // Whether an invoke's, throw's or rethrow's pad leads to a handler (`ir::Flag::caught`).
+  Flags caught(NodeId n) const { return f_.node(n).flags & bit(Flag::caught); }
 
   // A throw's `__cxa_throw` call unwinds to its landing pad like an invoke's call, when the
   // L1 throw has an unwind successor ([except.ctor]/2).
@@ -921,7 +926,7 @@ class Lowering {
     landing_blocks_ += 2;
     landings_.push_back({landing, f_.succs_of(n)[0].target, n, BlockId(none)});
     const l2::Builder::SuccArgs paths[] = {{BlockId(raw(landing) + 1), {state}}, {landing, {}}};
-    b_.emit(Op2::unwind_br, {}, {}, {}, 0, paths, origin());
+    b_.emit(Op2::unwind_br, {}, {}, {}, caught(n), paths, origin());
   }
 
   void emit_landing_pads() {
@@ -1486,7 +1491,10 @@ class Lowering {
       }
       case Op::catch__begin:
       case Op::catch__end: {
-        if (!catch_edges_ || nd.block != raw(catch_edges_->handler))
+        // A try block's handler in a function with landing pads (#2184) enters and ends its catch
+        // wherever irgen put them; a hosted handler only in its handler block.
+        const bool handler_ops = config_.unwind_cleanups && config_.catch_all && config_.catch_all->rethrow != EntityId::none;
+        if (!handler_ops && (!catch_edges_ || nd.block != raw(catch_edges_->handler)))
           return fail("unsupported hosted catch operation");
         const bool begin = nd.op == Op::catch__begin;
         const T results[] = {T::state, T::ptr};
@@ -1604,6 +1612,22 @@ class Lowering {
         const ValueId throw_args[] = {state, payload, type_info, destroy};
         const std::uint64_t throw_call[] = {raw(abi.throw_), 0, 0, 0};
         const NodeId thrown = b_.emit(Op2::call, state_result, throw_args, throw_call, 0, {}, o);
+        if (nd.nsucc) unwind_throw(n, b_.peek().result(thrown));
+        else b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
+        return {};
+      }
+      case Op::rethrow: {
+        // [expr.throw]/4: `__cxa_rethrow` (Itanium C++ ABI §2.5.4), unwinding to its pad as a
+        // throw's call does.
+        if (!config_.catch_all || config_.catch_all->rethrow == EntityId::none ||
+            nd.nsucc > (config_.unwind_cleanups ? 1u : 0u))
+          return fail("`throw;` is not supported yet");
+        if (nd.nsucc && f_.succs_of(n)[0].nargs) return fail("unsupported rethrow successor");
+        const T state_result[] = {T::state};
+        const ValueId args[] = {in(n, 0)};
+        const std::uint64_t call[] = {raw(config_.catch_all->rethrow), 0, 0, 0};
+        const auto o = origin();
+        const NodeId thrown = b_.emit(Op2::call, state_result, args, call, 0, {}, o);
         if (nd.nsucc) unwind_throw(n, b_.peek().result(thrown));
         else b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
         return {};
