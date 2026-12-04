@@ -4277,7 +4277,12 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   (`Templates::substitute_for_satisfaction`): an unsatisfied operand of a conjunction (a
   satisfied one of a disjunction) decides it, and the later operands' mappings, whose
   substitution can instantiate an ill-formed variable such as `tuple_size_v<T>`, are not
-  substituted ([temp.constr.op]/2,3, #2156).
+  substituted ([temp.constr.op]/2,3, #2156). A non-template member's requires-clause, substituted
+  when its class template is instantiated (`Templates::substitute_member_constraint`), stops at an
+  unsatisfied conjunct, so a later conjunct's mapping is not instantiated with the class; a clause
+  that can still be satisfied keeps its whole form for subsumption ([temp.inst]/17, #2170). Its
+  other atoms' mappings are still instantiated with the class, not when the member is used
+  (#2178).
 - **Overload resolution** drops candidates whose constraints are not satisfied
   ([over.match.viable]/3) and, between templates that are otherwise equally specialized, prefers
   the one whose constraints subsume the other's ([temp.constr.order], [temp.func.order]/6).

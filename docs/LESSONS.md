@@ -43,6 +43,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
+- **Render the website treemap from the same layout as the README.** A second layout flattened
+  the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's
+  feature data and let the browser add tooltips and filter dimming. This keeps links and labels
+  available before the script runs. Learned on #2209.
+
 - **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
@@ -910,6 +915,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     ([temp.constr.op]/2,3). Keep `substitute_constraint` where the form is compared
     (subsumption, redeclarations). Class template members still substitute eagerly (#2170).
   - Learned on #2156.
+  - Do: when a stored normal form must stay comparable, shorten it only where nothing compares
+    it. On #2170 a member's clause stops at an unsatisfied conjunct (the member is not viable),
+    but not at a satisfied disjunct, whose whole form subsumption still reads. Checking the
+    clause only when the member is used is #2178.
+  - Learned on #2170.
 
 
 - **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
