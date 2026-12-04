@@ -903,7 +903,7 @@ std = 'C++23'
 ftm = '__cpp_multidimensional_subscript'
 detect = '\boperator\s*\[\s*\]\s*\([^()]*,'
 status = 'done'
-note = "A class object's `operator[]` takes the expression-list, with pack expansions, in templates, `noexcept` and `decltype` (#296). The built-in operator takes one index; `-fcompat=gcc` reads a top-level comma as a comma expression with a warning. Braced arguments of member calls are #1786; packs in constraint symbols are #1789."
+note = "A class object's `operator[]` takes the expression-list, with pack expansions, in templates, `noexcept` and `decltype` (#296). The built-in operator takes one index; `-fcompat=gcc` reads a top-level comma as a comma expression with a warning. A braced argument of a class's `operator[]` is ranked as for any member call (#1786); packs in constraint symbols are #1789."
 probe = '''
 struct M { int operator[](int i, int j) const { return i * 10 + j; } };
 int main() { M m; return m[1, 2] == 12 ? 0 : 1; }
@@ -1077,11 +1077,13 @@ ftm = '__cpp_init_captures'
 detect = '(?:^|[=(,{;:?!]|\breturn)\s*\[[^\[\]]*\.\.\.[^\[\]]*\]\s*[({<m]'
 status = 'partial'
 coverage_tests = [
+  'draft/expr/expr.prim.lambda.capture-13.run.cpp',
+  'draft/temp/temp.variadic-3.run.cpp',
   'own/lambda/p3-impl-packs.run.cpp',
   'own/lambda/p3-impl-pack-capture.reject.cpp',
   'own/feature-map/lambda-init-capture-pack.run.cpp',
 ]
-note = '`[xs...]`; not yet init-capture packs `[...ys = xs]`'
+note = 'Simple pack captures and init-capture packs by copy and reference, including empty expansions.'
 issues = [350]
 probe = '''
 template<class... T> int sum(T... t) { auto f = [...u = t] { return (0 + ... + u); }; return f(); }
