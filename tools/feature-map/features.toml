@@ -1005,6 +1005,7 @@ coverage_tests = [
   'own/lambda/p3-constexpr-capture.run.cpp',
   'own/lambda/p3-constexpr-function-template.run.cpp',
   'own/lambda/p3-constexpr-not-constant.reject.cpp',
+  'own/lambda/constexpr-capture-chain.accept.cpp',
 ]
 note = 'not captures by reference in constant evaluation, nor consteval lambdas'
 issues = [262, 350]
