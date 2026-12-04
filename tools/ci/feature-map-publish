@@ -13,7 +13,7 @@ cd "$root"
 repo=${GITHUB_REPOSITORY:?set GITHUB_REPOSITORY to owner/name}
 branch=feature-map-assets
 out=build/feature-map
-host=darwin-arm64   # the probes' host: the draft-example ratios count its ycxx.xfail entries
+host=darwin-arm64   # the sharded run measured by the feature-map job
 
 readme=$(mktemp)
 trap 'rm -f "$readme"' EXIT
@@ -54,7 +54,7 @@ done
 [ -n "$sha" ] || { echo "feature-map-publish: could not push $branch" >&2; exit 1; }
 echo "feature map: https://github.com/$repo/tree/$sha"
 
-tools/feature-map/feature-map issue --host "$host" \
+tools/feature-map/feature-map issue --host "$host" --draft-results "$out/draft-results.json" \
   --map-base "https://raw.githubusercontent.com/$repo/$sha" >"$out/issue.md"
 for attempt in 1 2 3; do
   gh issue edit 282 -R "$repo" --body-file "$out/issue.md" && exit 0

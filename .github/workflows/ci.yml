@@ -242,12 +242,12 @@ jobs:
   # The feature map's picture and tracking issue (#282, #1920), on main only. A job of its own, so
   # that a failure here (a 502 from GitHub) cannot skip a test (#1356), and the only job that
   # writes: it appends the map to the feature-map-assets branch (never to main, DECISIONS §6.9)
-  # and rewrites the issue's body. It needs no build: Linux, counting the draft examples by the
-  # macOS probes' expectations. `feature-map check` in tools/check-policy renders the map on
-  # every PR.
+  # and rewrites the issue's body. It combines the two macOS test reports into one validated
+  # draft measurement for both the feature map and Pages.
   feature-map:
     name: feature map (#282, main only)
-    if: github.event_name == 'push'
+    needs: [macos-arm64-tests]
+    if: ${{ !cancelled() && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -256,8 +256,30 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Download macOS test reports
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: test-logs-macos-arm64-shard-*
+          path: build/draft-reports
+
+      - name: Verify and combine the draft results
+        run: |
+          mkdir -p build/feature-map
+          python3 tools/feature-map/draft_results.py --host darwin-arm64 --revision "$GITHUB_SHA" \
+            build/draft-reports/*/report.json > build/feature-map/draft-results.json
+          tools/feature-map/feature-map render --host darwin-arm64 --draft-results build/feature-map/draft-results.json
+
+      - name: Draft results for Pages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: draft-results
+          path: |
+            build/feature-map/draft-results.json
+            build/feature-map/feature-map.md
+          if-no-files-found: error
+
       - name: Render the map (tools/feature-map/feature-map svg)
-        run: tools/feature-map/feature-map svg --host darwin-arm64
+        run: tools/feature-map/feature-map svg --host darwin-arm64 --draft-results build/feature-map/draft-results.json
 
       - name: Publish it and rewrite #282 (tools/ci/feature-map-publish)
         env:

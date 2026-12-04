@@ -68,3 +68,12 @@ macOS: Clang on Linux uses libstdc++, so its header-dependent verdicts differ fr
 
 Sources are downloaded once into `build/spec-cache`. Moving the draft pin renumbers examples
 whose subclause gained or lost one. The test identities change, and so do their state and history.
+
+## Published coverage
+
+CI combines the macOS arm64 ycxx test reports from a single revision and checks that each
+generated example has exactly one result. `PASS` and `XPASS` both count as passes. Skipped
+examples are reported separately, and unsupported generated tests remain in the denominator.
+Missing, duplicate, timed-out or unresolved results prevent a new measurement from publishing.
+The dashboard shows the measured revision, and can display an earlier result when its draft
+test suite is identical. [Draft coverage](https://ycxx.org/draft/)

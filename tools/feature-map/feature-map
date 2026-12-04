@@ -13,7 +13,7 @@ how often real code uses it, with its status on main.
                                             -> build/feature-map/feature-map-{light,dark}.svg
     tools/feature-map/feature-map issue     print the tracking issue's body (the same tables)
     tools/feature-map/feature-map json      print every feature, its rank, usage, coverage and
-                                            probe, and the draft examples per clause, as JSON
+                                            probe, and measured draft examples per clause, as JSON
                                             (for ycxx.org: tools/site/build)
     tools/feature-map/feature-map issue --map-base URL
                                             ... with the map, URL/feature-map-{light,dark}.svg, on top
@@ -24,10 +24,10 @@ how often real code uses it, with its status on main.
 
 Only the inputs are committed: features.toml, and counts.tsv, corpus.tsv and clauses.tsv, which
 change only with a recount or a new draft pin. probes.tsv and feature-map.md are generated into
-build/feature-map/: CI's macOS and x86-64 Linux jobs run `probe` and `check --probes` after the
-build (#646), macOS uploads both files, and on main CI's feature-map job publishes the map and rewrites the tracking issue's
-body (tools/ci/feature-map-publish; #366, DECISIONS §6.9). Committed, they conflicted in every
-pair of feature PRs.
+build/feature-map/. CI's macOS and x86-64 Linux jobs check the probes after the build (#646).
+On main, the feature-map job combines the macOS test shards, renders the measured table and
+publishes the map (tools/ci/feature-map-publish; #366, DECISIONS §6.9). Pass the snapshot via
+--draft-results to include measured results in any local rendering.
 
 Inputs:
 - features.toml: one [[feature]] per feature a user would name, with its clauses (stable names
@@ -67,10 +67,12 @@ if sys.version_info < (3, 11):
 import tomllib
 from pathlib import Path
 
+import draft_results
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO))
-from tests.driver.toolchain import HOST, ycxx_xfails
+from tests.driver.toolchain import HOST
 
 FEATURES = HERE / 'features.toml'
 COUNTS = HERE / 'counts.tsv'
@@ -366,21 +368,6 @@ def owners(feats, parents):
 
 # --- draft examples -----------------------------------------------------------------------------
 
-def draft_examples(host=HOST):
-    """{clause: (passing, total)} from ycxx.xfail's expectations on host (the rendering host's
-    unless --host names another, as CI's Linux job names darwin-arm64)."""
-    xfail = ycxx_xfails(REPO, host)
-    out = {}
-    for t in sorted((REPO / 'tests' / 'draft').rglob('*.cpp')):
-        m = re.match(r'(.+)-\d+\.(?:accept|reject)\.cpp$', t.name)
-        if not m:
-            continue
-        rel = 'draft/' + t.relative_to(REPO / 'tests' / 'draft').as_posix()
-        ok, total = out.get(m.group(1), (0, 0))
-        out[m.group(1)] = (ok + (rel not in xfail), total + 1)
-    return out
-
-
 # --- probes -------------------------------------------------------------------------------------
 
 def run(cmd, cwd, env=None, timeout=60):
@@ -543,14 +530,20 @@ def summary(feats):
     return f'{len(feats)} features: {by["done"]} done, {by["partial"]} partial, {by["missing"]} missing.'
 
 
-def build(link, clause_limit, host=HOST):
+def measured_draft(args):
+    try:
+        return draft_results.load(REPO, args.draft_results, args.host)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        sys.exit(f'draft coverage: {e}')
+
+
+def build(examples=None):
     groups, feats = load_features()
     ranks, corpus = rank(feats)
     owned = owners(feats, clause_tree())
-    examples = draft_examples(host)
     lines = sum(int(r['lines']) for r in corpus)
     corpus_line = ', '.join(f'{r["project"]} `{r["commit"][:10]}`' for r in corpus)
-    return groups, feats, ranks, owned, examples, lines, corpus_line
+    return groups, feats, ranks, owned, examples or {}, lines, corpus_line
 
 
 HOW = """\
@@ -565,7 +558,7 @@ HOW = """\
   {n} projects use it. *core*: every program uses it. *n/m*: not measured (no reliable
   detector); ranked at the median.
 - **Draft examples:** of the draft's examples (tests/draft) in clauses only this feature cites,
-  how many ycxx passes on the host rendering the table. An example often needs other features
+  how many ycxx passed on the host that ran the suite. An example often needs other features
   too, so a done feature can have failing examples.
 - **Status:** on `main`, judged from a probe program (`feature-map probe`), tests/own, the draft
   examples, STATUS.md and the open issues. *partial* means the common case works.
@@ -575,7 +568,8 @@ HOW = """\
 
 
 def cmd_render(args):
-    groups, feats, ranks, owned, examples, lines, corpus_line = build(link=True, clause_limit=None, host=args.host)
+    measured, measurement = measured_draft(args) if args.draft_results else (None, None)
+    groups, feats, ranks, owned, examples, lines, corpus_line = build(measured)
     out = ['# The C++26 feature map', '',
            'Every language feature ycxx must support, ranked by age and by how often real code uses it,',
            'with its status on `main` and its issue. Generated by '
@@ -583,6 +577,7 @@ def cmd_render(args):
            'edit that, then run the script. '
            f'Tracked in [#{TRACKING}]({REPO_URL}/issues/{TRACKING}).', '',
            summary(feats), '',
+           draft_measurement_note(args.host, measurement), '',
            '## How to read it', '', HOW.format(n=len(read_tsv(CORPUS_TSV))),
            f'Corpus: {lines:,} lines in {corpus_line}.', '',
            '## Work list', '', 'Every feature not done, most important first.', '',
@@ -834,15 +829,16 @@ def map_svg(groups, rows, theme):
     return '\n'.join(out) + '\n'
 
 
-def map_files(host=HOST):
+def map_files(examples=None):
     """{theme: svg text} for the current data."""
-    groups, feats, ranks, owned, examples, _, _ = build(link=False, clause_limit=None, host=host)
+    groups, feats, ranks, owned, examples, _, _ = build(examples)
     rows = map_rows(feats, ranks, owned, examples)
     return {t: map_svg(groups, rows, t) for t in THEMES}, rows
 
 
 def cmd_svg(args):
-    svgs, rows = map_files(args.host)
+    measured = measured_draft(args)[0] if args.draft_results else None
+    svgs, rows = map_files(measured)
     OUT.mkdir(parents=True, exist_ok=True)
     for theme, text in svgs.items():
         (OUT / f'feature-map-{theme}.svg').write_text(text)
@@ -875,6 +871,13 @@ def check_map():
 TRACKING = 282
 
 
+def draft_measurement_note(host, measurement):
+    if measurement is None:
+        return 'Draft example results are unavailable for this rendering.'
+    revision = measurement['revision']
+    return f'Draft examples measured on {host} at [{revision[:12]}]({REPO_URL}/commit/{revision}).'
+
+
 def map_picture(base, rows):
     """The map for a Markdown page: GitHub picks the variant for the reader's theme."""
     return ['<picture>',
@@ -885,17 +888,19 @@ def map_picture(base, rows):
 
 
 def cmd_issue(args):
-    groups, feats, ranks, owned, examples, lines, corpus_line = build(link=False, clause_limit=3, host=args.host)
+    measured, measurement = measured_draft(args) if args.draft_results else (None, None)
+    groups, feats, ranks, owned, examples, lines, corpus_line = build(measured)
     rows = map_rows(feats, ranks, owned, examples)
     out = [*(map_picture(args.map_base.rstrip('/'), rows) if args.map_base else []), 'The path to full C++26: every language feature ycxx must support, ranked (older and more used',
            'first), with its status on `main` and its issue. **CI rewrites this body on every push to `main`**',
            '(`tools/feature-map/feature-map issue`, from `tools/feature-map/features.toml`); do not edit it by hand.',
-           'The full table with every clause and the method is `feature-map.md` in the macOS job\'s',
-           '`feature-map` artifact, or `tools/feature-map/feature-map render` locally.', '',
+           'The full table with every clause and the method is `feature-map.md` in the main CI run\'s',
+           '`draft-results` artifact, or `tools/feature-map/feature-map render --draft-results FILE` locally.', '',
            '**A PR that completes or advances a feature changes only its row in features.toml; CI\'s probe run',
            'fails when a status contradicts its probe (DECISIONS §6.9).**', '',
            summary(feats) + f' Usage over {lines:,} lines of {len(read_tsv(CORPUS_TSV))} projects. '
            f'Impact-weighted coverage: {fmt_coverage(rows)}; the map\'s method is in tools/feature-map/feature-map.', '',
+           draft_measurement_note(args.host, measurement), '',
            *tables(groups, feats, ranks, owned, examples, link=False, clause_limit=3)]
     print('\n'.join(out).rstrip())
 
@@ -903,13 +908,25 @@ def cmd_issue(args):
 def cmd_json(args):
     """The map's data for tools that show it (ycxx.org, #1989): what render and svg compute."""
     import json
-    groups, feats, ranks, owned, examples, lines, corpus_line = build(link=False, clause_limit=None, host=args.host)
+    from collections import Counter
+    if args.draft_results:
+        measured, measurement = measured_draft(args)
+        clause_examples = measured
+    else:
+        tests, skipped, _ = draft_results.inventory(REPO)
+        measured, measurement = {}, {'revision': None, 'outcomes': {}, 'skipped': skipped}
+        clause_examples = {c: (None, count) for c, count in Counter(tests.values()).items()}
+    groups, feats, ranks, owned, examples, lines, _ = build(measured)
     rows = {x['id']: x for x in map_rows(feats, ranks, owned, examples)}
     cov, lo, hi = weighted_coverage(list(rows.values()))
     corpus = read_tsv(CORPUS_TSV)
+    clauses = read_tsv(CLAUSES)
+    if unknown := clause_examples.keys() - {r['clause'] for r in clauses}:
+        sys.exit('draft coverage: unknown clauses ' + ', '.join(sorted(unknown)))
     out = {
         'host': args.host,
-        'draft': (REPO / 'tests' / 'draft' / 'PINS').read_text().split('draft = ', 1)[-1].split()[0],
+        'draft': draft_pin(),
+        'draft_measurement': measurement,
         'corpus': [{'project': r['project'], 'commit': r['commit'], 'lines': int(r['lines'])} for r in corpus],
         'corpus_lines': lines,
         'coverage': {'weighted': cov, 'low': lo, 'high': hi},
@@ -917,8 +934,8 @@ def cmd_json(args):
         'features': [],
         'clauses': [{'clause': r['clause'], 'level': int(r['level']), 'parent': r['parent'],
                      'chapter': r['chapter'], 'title': r['title'],
-                     'examples': list(examples.get(r['clause'], (0, 0))),
-                     'features': owned.get(r['clause'], [])} for r in read_tsv(CLAUSES)],
+                     'examples': list(clause_examples.get(r['clause'], (0, 0))),
+                     'features': owned.get(r['clause'], [])} for r in clauses],
     }
     for f in sorted(feats, key=lambda f: ranks[f['id']]['rank']):
         r, m = ranks[f['id']], rows[f['id']]
@@ -995,7 +1012,8 @@ def main():
     ap.add_argument('--only', help='probe only these feature ids (comma-separated)')
     ap.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 4, help='probes run at once')
     ap.add_argument('--probes', action='store_true', help='check: also check statuses against probes.tsv')
-    ap.add_argument('--host', default=HOST, help='whose ycxx.xfail expectations count the draft examples')
+    ap.add_argument('--host', default=HOST, help='target host of the draft results')
+    ap.add_argument('--draft-results', type=Path, help='validated draft result snapshot for render, svg, issue or json')
     ap.add_argument('--map-base', help='issue: embed the map from this URL (a directory holding feature-map-*.svg)')
     args = ap.parse_args()
     globals()['cmd_' + args.command](args)

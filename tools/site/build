@@ -6,12 +6,13 @@
 """Build ycxx.org (#1989) into build/site/.
 
     tools/site/build                        from the checkout alone: no issue graph, no pipeline trace
-    tools/site/build --fetch                also fetch the issues and PRs, and CI's latest pipeline
-                                            traces, with `gh api` (GH_TOKEN; CI's Pages workflow)
+    tools/site/build --fetch                also fetch the issues and PRs, CI's pipeline traces
+                                            and draft results with `gh api` (CI's Pages workflow)
     tools/site/build --issues FILE          the issue data from a file --fetch cached
                                             (build/site-data/issues-raw.json)
     tools/site/build --pipeline DIR         the pipeline traces from DIR/pipeline-*.json
                                             (tools/site/pipeline-trace)
+    tools/site/build --draft-results FILE   draft measurements assembled from ycxx test reports
 
 site/ holds what is served as it is (styles, scripts, fonts) and the hand-written page sources
 (site/pages/); everything else is generated from the repository: the README's sections, the
@@ -38,10 +39,10 @@ sys.path.insert(0, str(HERE))
 from sitegen import features, issues, layout, pages, playground, proposals  # noqa: E402
 from sitegen.md import Linker, Renderer  # noqa: E402
 
-HOST = 'darwin-arm64'   # whose ycxx.xfail expectations count the draft examples, as CI's feature map
+HOST = 'darwin-arm64'   # the target measured by main CI's feature-map job
 
 
-def fetch_artifacts(repo, out, names):
+def fetch_artifacts(repo, out, names, preferred_commit=None):
     """CI's newest artifacts from main of these names, extracted into `out`."""
     out.mkdir(parents=True, exist_ok=True)
     got = []
@@ -51,8 +52,10 @@ def fetch_artifacts(repo, out, names):
         except subprocess.CalledProcessError as e:
             print(f'site: cannot list {name}: {e.stderr.strip()}', file=sys.stderr)
             continue
-        art = next((a for a in listing.get('artifacts', []) if not a['expired']
-                    and (a.get('workflow_run') or {}).get('head_branch') == 'main'), None)
+        candidates = [a for a in listing.get('artifacts', []) if not a['expired']
+                      and (a.get('workflow_run') or {}).get('head_branch') == 'main']
+        art = next((a for a in candidates if preferred_commit and a['workflow_run'].get('head_sha') == preferred_commit),
+                   candidates[0] if candidates else None)
         if not art:
             print(f'site: no {name} artifact from main', file=sys.stderr)
             continue
@@ -135,9 +138,12 @@ def check_links(out):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', default=str(REPO / 'build' / 'site'))
-    ap.add_argument('--fetch', action='store_true', help='fetch issues, PRs and CI\'s pipeline traces with gh api')
+    ap.add_argument('--fetch', action='store_true', help='fetch issues, PRs, pipeline traces and draft results with gh api')
     ap.add_argument('--issues', help='raw issue data cached by an earlier --fetch')
     ap.add_argument('--pipeline', help='a directory of pipeline-*.json')
+    ap.add_argument('--draft-results', type=Path, help='a validated draft measurement snapshot')
+    ap.add_argument('--draft-host', default=HOST, choices=(HOST, 'linux-x86_64', 'linux-arm64'),
+                    help='target of a local draft measurement')
     ap.add_argument('--demo', help='the home page\'s recorded demo (tools/site/demo-record), an asciicast')
     ap.add_argument('--playground-image', help='the playground image CI built (a directory with ycxx.erofs and image.json); '
                     'without it, /try/ boots unkernel\'s Alpine as a preview')
@@ -148,8 +154,27 @@ def main():
     cache.mkdir(parents=True, exist_ok=True)
 
     # Inputs
-    fm = json.loads(subprocess.run([sys.executable, str(REPO / 'tools/feature-map/feature-map'), 'json', '--host', HOST],
-                                   check=True, capture_output=True, text=True).stdout)
+    commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True, text=True).stdout.strip() or 'unknown'
+    results = args.draft_results
+    if args.fetch and not results:
+        dest = cache / 'draft'
+        snapshot = dest / 'draft-results.json'
+        try:
+            snapshot.unlink(missing_ok=True)
+            if fetch_artifacts(args.repo, dest, ['draft-results'], preferred_commit=commit):
+                results = snapshot
+        except (OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
+            print(f'site: cannot fetch draft measurements: {e}', file=sys.stderr)
+    fm_cmd = [sys.executable, str(REPO / 'tools/feature-map/feature-map'), 'json', '--host', args.draft_host]
+    command = fm_cmd + (['--draft-results', str(results)] if results else [])
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode and results and not args.draft_results:
+        print(f'site: {result.stderr.strip()}', file=sys.stderr)
+        result = subprocess.run(fm_cmd, capture_output=True, text=True)
+    if result.returncode:
+        sys.exit(result.stderr.strip())
+    fm = json.loads(result.stdout)
+    fm['checkout'] = commit
     raw = None
     if args.fetch:
         # PR sizes persist between builds (pages.yml caches build/site-data/pr-sizes.json).
@@ -182,7 +207,6 @@ def main():
             image = cache / 'playground-image'
     if image and not (image / 'ycxx.erofs').is_file():
         image = None
-    commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True, text=True).stdout.strip() or 'unknown'
     build = {'commit': commit, 'date': datetime.now(timezone.utc).strftime('%Y-%m-%d')}
 
     # Output: site/ as it is, without the page sources
