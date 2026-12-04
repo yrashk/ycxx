@@ -2093,7 +2093,13 @@ public:
           while (kind(offset) == Tk::l_paren) ++offset;
           if (kind(offset) == Tk::kw_sizeof) layout_argument_at_ = pos() + offset;
         }
+        // Any other bound in a declaration keeps its value-dependent operators, layout queries
+        // and qualified names as `VDep*` values, as a template argument does: they are part of
+        // the declared type ([temp.dep.constexpr], [temp.over.link]/5, #1191).
+        const auto saved_value_argument = in_template_value_argument_;
+        if (!array_member) in_template_value_argument_ = s_->unevaluated;
         Ex e = s_->promote(constant_expression());
+        in_template_value_argument_ = saved_value_argument;
         layout_argument_at_ = saved_layout;
         sema::Evaluated ev = sema::Evaluator(*s_, questions()).evaluate(e);
         auto v = ev.value;
@@ -2102,12 +2108,10 @@ public:
           // evaluates the bound there ([temp.inst]/3), so the pattern keeps any value-dependent
           // bound: a member constant, `sizeof...`, a conditional, arithmetic ([temp.dep.constexpr]).
           const bool saved_bound = std::exchange(replayed_member_array_bound_, array_member);
+          const bool saved_array_bound = std::exchange(reading_array_bound_, !array_member);
           s.dependent_bound = template_value(e, s_->types().canonical(e.type()));
+          reading_array_bound_ = saved_array_bound;
           replayed_member_array_bound_ = saved_bound;
-          if (s.dependent_bound && !array_member && s_->ins().values.is<ast::VDepOp>(*s.dependent_bound)) {
-            s_->diag(e.begin, Diag::not_supported, Tk::l_square);
-            s.dependent_bound.reset();
-          }
           ok = expect(Tk::r_square) && ok && s.dependent_bound.has_value();
           l.suffixes.push_back(std::move(s));
           continue;
@@ -3773,7 +3777,9 @@ public:
         if (!replayed_member_array_bound_)
           if (auto formed = recorded_dependent_value(e); formed && s_->ins().values.is<ast::VDepOp>(formed->value))
             if (const auto op = s_->ins().values.get<ast::VDepOp>(formed->value).op;
-                op == ast::DepOp::sizeof_type || op == ast::DepOp::alignof_type) {
+                op == ast::DepOp::sizeof_type || op == ast::DepOp::alignof_type || reading_array_bound_) {
+              // So is an alias's array bound: dependent arguments substitute its operators and
+              // the bound checks the value, concrete ones replay it (#1191).
               ++formed_layout_arguments_;
               return formed->value;
             }
@@ -9395,7 +9401,8 @@ private:
   bool in_type_requirement_ = false;
   std::optional<u32> layout_argument_at_;  // written operator at the start of a replayable argument
   u32 dependent_layout_arguments_ = 0;
-  u32 formed_layout_arguments_ = 0;  // replayed layout queries kept as their `VDepOp` form
+  u32 formed_layout_arguments_ = 0;  // replayed layout queries and bounds kept as their `VDepOp` form
+  bool reading_array_bound_ = false;  // a declarator's array bound, other than a member's
   TemplateArgumentReplay template_argument_replay_ = TemplateArgumentReplay::none;
   bool in_template_id_lookahead_ = false;
   bool alias_constraints_enabled_ = true;

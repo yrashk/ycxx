@@ -232,25 +232,32 @@ public:
         return std::nullopt;
       if (r.bound_value == ConstId::none) return types().array_unknown(*e);
       if (ins().values.is_dependent(r.bound_value)) {
-        // A bound that is a non-type parameter; one that is any other dependent expression is
-        // known only to an instantiation of the body (#88).
-        if (!ins().values.is<ast::VDepParam>(r.bound_value)) return std::nullopt;
-        auto p = ins().values.get<ast::VDepParam>(r.bound_value);
-        auto a = b.at(p.depth, p.index);
-        if (!a) return p.depth == dependent_depth ? std::nullopt : std::optional(types().array_dependent(*e, r.bound_value));
-        if (a->kind != TemplateArgKind::value) return std::nullopt;
-        if (ins().values.is<ast::VDepParam>(a->value)) return types().array_dependent(*e, a->value);  // a unique value
-        if (!ins().values.is<ast::VInt>(a->value)) return std::nullopt;
+        ConstId value = r.bound_value;
+        if (ins().values.is<ast::VDepParam>(r.bound_value)) {
+          // A bound that is a non-type parameter.
+          auto p = ins().values.get<ast::VDepParam>(r.bound_value);
+          auto a = b.at(p.depth, p.index);
+          if (!a) return p.depth == dependent_depth ? std::nullopt : std::optional(types().array_dependent(*e, r.bound_value));
+          if (a->kind != TemplateArgKind::value) return std::nullopt;
+          value = a->value;
+        } else {
+          // Any other value-dependent bound in a declaration: an operator, `sizeof(T)`, a member
+          // constant ([temp.dep.constexpr], #1191), the value of its expression formed again.
+          auto a = substitute_arg(value_arg(types().builtin(Builtin::dependent), r.bound_value), b);
+          if (!a || a->kind != TemplateArgKind::value) return std::nullopt;
+          value = a->value;
+        }
+        if (ins().values.is_dependent(value)) return types().array_dependent(*e, value);  // still dependent, or a unique value
+        if (!ins().values.is<ast::VInt>(value)) return std::nullopt;
         // [dcl.array]/1: a positive converted constant expression of type std::size_t.
-        const auto bits = ast::int_bits(ins(), a->value);
-          const auto value_type = ins().values.get<ast::VInt>(a->value).type;
-          const auto builtin = types().builtin_of(value_type);
-          if (!builtin || (ast::is_signed(w_->target, *builtin) && ast::is_negative(bits)))
-          return std::nullopt;
+        const auto bits = ast::int_bits(ins(), value);
+        const auto value_type = ins().values.get<ast::VInt>(value).type;
+        const auto builtin = types().builtin_of(value_type);
+        if (!builtin || (ast::is_signed(w_->target, *builtin) && ast::is_negative(bits))) return std::nullopt;
         const auto width = ast::width_of(w_->target, w_->target.size_type);
         if (ast::wide::is_zero(bits) || ast::wrap(bits, width, false) != bits) return std::nullopt;
         if (!check_array_fits(*e, bits.lo)) return std::nullopt;
-        return types().array_dependent(*e, a->value);
+        return types().array_dependent(*e, value);
       }
       if (!check_array_fits(*e, r.bound)) return std::nullopt;
       return types().array(*e, r.bound);
@@ -1668,6 +1675,16 @@ public:
           return deduce(pr.inner, ar.inner, depth, out, {.more_cv = allow.more_cv});
         }
       }
+      // [temp.deduct.type]/5.3: a bound that is any other expression naming a parameter being
+      // deduced is a non-deduced context; substitution checks it against the argument (#1191).
+      if (pr.bound_value != ConstId::none && ins().values.is_dependent(pr.bound_value) &&
+          !ins().values.is<ast::VDepParam>(pr.bound_value) && pr.bound_value != ar.bound_value &&
+          ar.bound_value != ConstId::none && [&] {
+            std::vector<std::pair<u16, u16>> refs;
+            params_in(pr.bound_value, refs);
+            return std::ranges::any_of(refs, [&](auto ref) { return ref.first == depth; });
+          }())
+        return deduce(pr.inner, ar.inner, depth, out, {.more_cv = allow.more_cv});
       // An array's cv-qualifiers are its elements' ([basic.type.qualifier]/3).
       return pr.bound == ar.bound && pr.bound_value == ar.bound_value &&
              deduce(pr.inner, ar.inner, depth, out, {.more_cv = allow.more_cv});

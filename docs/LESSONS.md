@@ -965,6 +965,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Check whether a form the type already holds just isn't recorded yet.** #1191 sat for a week
+  after its member slice, described as needing "a `VDepOp`-style value in the type". Array types
+  already held any `VDep*` bound, and template arguments already recorded operators and layout
+  queries in that form. Turning the recording on for a declarator's bound took a few lines, plus
+  substitution, deduction and mangling for the general case. The alias forms had also become a
+  parser crash (`pattern_packs_.back()` on an empty stack) that nobody had re-measured.
+  - Do: re-run an open issue's repro on current main before planning. Then look for an existing
+    representation the new context can feed before designing a new one.
+  - Learned on #1191.
+
 - **An allowlist of contexts for a general rule leaves the rest broken.** `incomplete_class_member`
   let an unevaluated operand name a data member without an object only in a nested enumeration
   or a class assertion, the two contexts its first issues needed. `sizeof(v)` in a static data

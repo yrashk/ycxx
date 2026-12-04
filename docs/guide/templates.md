@@ -238,6 +238,11 @@ Examples are `C buf[len]` and `int a[sizeof...(A) == 0 ? 1 : sizeof...(A)]`. Eac
 evaluates and checks the bound when it is completed.
 [#1191](https://github.com/yrashk/ycxx/issues/1191)
 
+Alias templates and function template parameters can use such bounds too:
+`template <class A> using bytes = char[sizeof(A)];` and
+`template <int M> int f(int (&a)[M + 1]);`. A function parameter's bound is not deduced, so `M`
+comes from an explicit argument or another parameter.
+
 ### Ref-qualifiers and deleted assignment
 
 Member functions and member templates of class templates can carry `&` and `&&` ref-qualifiers,
