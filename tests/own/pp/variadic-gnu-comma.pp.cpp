@@ -6,6 +6,7 @@
 // GCC's ISO modes keep the comma of `H()`; Clang and GCC's gnu++ modes drop it, as ycxx does
 // (docs/compatibility.toml, gnu-comma-elision).
 // ORACLE: clang
+// XFAIL: gcc GCC's ISO modes keep the comma of `H()`
 #define ONE 1
 #define V(a, ...) v(a, ## __VA_ARGS__)
 #define G(a, rest...) g(a, ## rest)
