@@ -342,8 +342,8 @@ operands, including dependent operands in supported class-template bases and var
 initializers. [Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
 
 - `__is_trivially_assignable` also answers for class destinations, so `std::vector<std::string>`
-  can be copied, assigned, inserted into and erased from. It is unsupported where the assignment
-  itself is: implicit assignment with nontrivial bases or in a class-template specialization
+  can be copied, assigned, inserted into and erased from. That includes implicit assignment with
+  nontrivial bases or members and in a class-template specialization
   ([#360](https://github.com/yrashk/ycxx/issues/360)).
 
 ### Convertibility
