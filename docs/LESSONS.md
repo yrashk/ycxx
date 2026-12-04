@@ -1196,6 +1196,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A native unwind scenario's caller needs unwind information too.** On #2162, a constructor's
+  landing pads were right, yet its scenario terminated: the `extern "C"` function that called the
+  constructor had nothing to destroy, so it had no landing pad, and x86-64 Linux writes no FDE
+  for such a frame (#1931). The unwinder stopped there.
+  - Do: when a native scenario terminates, list the FDEs (`readelf --debug-dump=frames`) of every
+    ycxx frame between the thrower and the catcher. Give each scenario function an object to
+    destroy until #1931 lands.
+  - Learned on #2162.
+
 - **A peer's optimizer can remove what an unwind test observes.** On #1932, the native
   `allocated` scenario passed with ycxx's object and with GCC's at `-O0`, and failed with GCC's at
   `-O1`: GCC removed the `new`/`delete` pair of an object that did not escape, so the counting

@@ -160,6 +160,7 @@ struct FunctionDef {
   std::vector<irgen::FunctionInput::StaticGuard> guards{};
   EntityId guard_acquire = EntityId::none, guard_release = EntityId::none, atexit = EntityId::none, dso = EntityId::none;
   EntityId guard_abort = EntityId::none;  // with `unwind_cleanups` (#1932)
+  bool unwind_throws = false;              // with `unwind_cleanups`: it has a throw-expression (#2162)
   // A definition with vague linkage (Itanium C++ ABI §5.2), which every unit using it may emit: a
   // weak definition, coalesced by the linker (ELF #422, Mach-O #124). `front`'s `vague_linkage`
   // decides it for the whole unit.
@@ -1903,6 +1904,9 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
     }
+    // A throw needs the frame's unwind information, which x86-64 Linux writes only for a frame
+    // with landing pads (#1931): elsewhere it is still refused (#2162).
+    if (def.unwind_throws && config.unwind_cleanups && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
     // Extend outgoing narrow results for interoperability. Lowering truncates incoming results
     // to the declared width, as the System V AMD64 psABI §3.2.3 leaves excess bits unspecified.
     config.min_result_bits = 32;
@@ -1921,6 +1925,9 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
     }
+    // Every AArch64 Linux frame has its unwind information (aarch64::FrameUnwind), so a throw
+    // with nothing to destroy unwinds through it as well (#2162).
+    if (def.unwind_throws && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
   } else if (!config.unreachable_body && std::ranges::contains(f.body->nodes, ir::Op::invoke, &ir::Node::op)) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;

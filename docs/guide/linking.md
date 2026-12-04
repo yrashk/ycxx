@@ -373,10 +373,13 @@ a `new`-expression's storage when the constructor throws, and a guarded static w
 throws, which can be initialized again.
 [#1932](https://github.com/yrashk/ycxx/issues/1932)
 
-A class array built element by element still gives its function no unwind information, and so do
-most functions with nothing to destroy on x86-64 Linux, so an exception through them terminates.
-On AArch64 Linux, only the former lack it. A destructor that may throw while other objects end,
-and a `throw` with objects to destroy, are refused, and the error points at that call.
+An array of a class is destroyed element by element, the last first, when the constructor of a
+later element throws. A `throw` of an `int`, or of a class on x86-64 Linux, destroys the objects
+pending in its function as a throwing call does.
+
+On x86-64 Linux, most functions with nothing to destroy still have no unwind information, so an
+exception through them terminates. A destructor that may throw while other objects end is
+refused, and the error points at that call.
 [#1929](https://github.com/yrashk/ycxx/issues/1929) · [#1931](https://github.com/yrashk/ycxx/issues/1931) ·
 [#2162](https://github.com/yrashk/ycxx/issues/2162) · [#1938](https://github.com/yrashk/ycxx/issues/1938)
 
