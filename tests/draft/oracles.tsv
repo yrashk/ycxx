@@ -337,8 +337,6 @@ cpp.cond-1	1af707b0e89e9a18	clang	0
 cpp.cond-1	1af707b0e89e9a18	gcc	0	
 cpp.cond-2	66c48ff3237e8a50	clang	0	
 cpp.cond-2	66c48ff3237e8a50	gcc	0	
-cpp.embed.gen-2	eb888d9e1737d5a1	clang	1	11: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 11: 'data.dat' file not found
-cpp.embed.gen-2	eb888d9e1737d5a1	gcc	1	11: no include path in which to search for data.dat ;; 14: no include path in which to search for data.dat ;; 10: zero-size array 'd' ;; 21: ISO C++ forbids zero-size array 'runtime_d' [-Wpedantic]
 cpp.module-2	bc6edd904b2de158	clang	1	2: unexpected preprocessing token '.' after module name, only ';' and '[' (start of attribute specifier sequence) are allowed
 cpp.module-2	bc6edd904b2de158	gcc	1	1: 'module' does not name a type
 cpp.module-3	378365ae760a65ff	clang	0	
