@@ -410,24 +410,19 @@ The source is <a href="{gh("tools/site/pipeline/area.cpp")}"><code>tools/site/pi
 # ---- guides --------------------------------------------------------------------------------------
 
 def guide_pages(repo, renderer, config):
-    """The guides: each a file in docs/guide/ (DECISIONS §6.8) rendered as it is, or README
-    sections; then the reference documents."""
-    readme = (repo / 'README.md').read_text()
-    listed = {g['path'] for g in config['guide'] if 'path' in g}
+    """The guides: each a file in docs/guide/ (DECISIONS §6.8) rendered as it is; then the
+    reference documents."""
+    listed = {g['path'] for g in config['guide']}
     unlisted = sorted(p.relative_to(repo).as_posix() for p in (repo / 'docs/guide').glob('*.md')
                       if p.relative_to(repo).as_posix() not in listed)
     if unlisted:
         raise SystemExit(f'tools/site/guides.toml: list {", ".join(unlisted)} as a [[guide]]')
     guides = []
     for g in config['guide']:
-        if 'path' in g:
-            text = (repo / g['path']).read_text()
-            m = re.match(r'# (.*)\n', text)
-            g = {**g, 'title': g.get('title') or (m.group(1) if m else g['slug'])}
-            guides.append((g, re.sub(r'\A# .*\n', '', text), g['path']))
-        else:
-            parts = [f'## {sec}\n\n' + section(readme, sec) for sec in g.get('readme_sections', [])]
-            guides.append((g, '\n\n'.join(parts), 'README.md'))
+        text = (repo / g['path']).read_text()
+        m = re.match(r'# (.*)\n', text)
+        g = {**g, 'title': g.get('title') or (m.group(1) if m else g['slug'])}
+        guides.append((g, re.sub(r'\A# .*\n', '', text), g['path']))
     pages_ = []
     sub = [(g['title'], f'guides/{g["slug"]}/') for g, _, _ in guides]
     sub_docs = [(d['title'], f'guides/{d["slug"]}/') for d in config.get('document', [])]
@@ -564,7 +559,7 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
     <p class="lede">ycxx compiles and links C++26 for Linux and macOS: one program, from preprocessor to linker,
     written from the C++ working draft independently of GCC and Clang. It stays running between builds, so after
     an edit it recomputes only what the edit can affect.</p>
-    <div class="cta"><a class="btn pri" href="try/">Try it in your browser</a><a class="btn" href="guides/get-started/">Get started</a><a class="btn" href="features/">Feature map</a><a class="btn" href="{REPO_URL}">GitHub</a></div>
+    <div class="cta"><a class="btn pri" href="try/">Try it in your browser</a><a class="btn" href="guides/get-started/">Get started</a><a class="btn" href="features/">Feature map</a></div>
   </div>
   <div><div class="term" id="term" aria-label="A compile traced by ycxx">{trace}</div><div class="term-cap">{cap}</div></div>
 </div>
