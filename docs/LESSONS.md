@@ -935,6 +935,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A quick special-member check that cannot decide must fall back to overload resolution.**
+  `declare_copy_assignment` read each subobject's own record. A member whose class had an
+  explicitly defaulted, or a second, `operator=` was "not sole", so the class got `memberwise` or
+  `unsupported` without asking which operator is selected. `HoldsDefaulted { Defaulted d; }` was
+  then not trivially assignable, and a requires-expression read "unsupported" as "not satisfied"
+  (#360, #1303).
+  - Do: let the quick checks decide only what they can prove (trivial, a const or reference
+    member), and classify the rest with `classify_special_member`, as defaulted operators are.
+  - Do: before you add a second implicit member (such as the implicit move), grep for
+    `implicit_copy_assignment()` and `count(…, "operator=")` callers that assume one operator.
+  - Learned on #360.
+
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
   `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
   an unsupported fundamental type": the parser kept the written `decltype` only when
@@ -962,6 +974,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a reduction passes in one shape and fails in a near one, vary one axis at a time
     (template or not, operator or call, namespace or not) before reading code.
   - Learned on #2186.
+
+- **A cached macro error still needs the current definition's position.** When a phase-4
+  diagnostic points to a macro definition, record its normal region binding and resolve that
+  binding while flattening. Test a call in one header with the definition in another, then move
+  the definition without changing its expansion. Learned on #2207.
 
 - **Substituting a normal form is not checking it.** On #2156, `std::pair`'s constructor
   overloads failed with "'tuple_size' is an incomplete type" at `tuple_like.hpp:36`.

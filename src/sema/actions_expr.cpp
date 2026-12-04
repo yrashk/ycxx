@@ -2520,6 +2520,18 @@ auto Sema::assign_list(Ex l, const Braced& b, u32 op_at) -> Ex {
       return {NodeId::none, begin, end};
     const auto* cls = class_rec(types().class_of(l.type()));
     const auto* copy = cls ? cls->implicit_copy_assignment() : nullptr;
+    // Only the implicit copy and move: each is initialized from the list, so `x = {…}` assigns a
+    // temporary initialized from it, as `x = T{…}` with copy-list-initialization does.
+    const NameId assignment = ins().names.intern("operator=");
+    if (copy && (copy->copy_assignment == CopyAssignment::memberwise ||
+                 std::ranges::count(cls->members, assignment, &MemberDeclRec::name) > 1) &&
+        std::ranges::all_of(cls->members, [&](const MemberDeclRec& m) {
+          return m.name != assignment || (m.copy_assignment != CopyAssignment::none && !m.explicit_defaulted_assignment);
+        })) {
+      Ex temporary = list_init(Types::unqualified(l.type()), b, Construction::copy_list);
+      if (!temporary.ok()) return {NodeId::none, begin, end};
+      return assign(AsgOp::assign, l, temporary, op_at);
+    }
     CopyAssignment state = CopyAssignment::unsupported;
     if (copy && std::ranges::count(cls->members, copy->name, &MemberDeclRec::name) == 1)
       state = copy->copy_assignment == CopyAssignment::memberwise ? CopyAssignment::unsupported
