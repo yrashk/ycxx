@@ -16,7 +16,7 @@ MESSAGE = "macro 'ONE' expects 1 argument, but received 2"
 def compile_cases(env):
     definition = env.scope / 'definitions.hpp'
     (env.scope / 'invocation.hpp').write_text(TOO_MANY)
-    (env.scope / 'macro.cpp').write_text(INCLUDE + '#include "invocation.hpp"\n')
+    (env.scope / 'macro.cpp').write_text(INCLUDE + '#include "invocation.hpp"\nint y = unresolved;\n')
     flags = ['-ffreestanding', '-fsyntax-only', 'macro.cpp']
     for blank_lines in (0, 2):
         definition.write_text('\n' * blank_lines + DEFINITIONS)
@@ -27,6 +27,7 @@ def compile_cases(env):
         assert f'invocation.hpp:1:16: error: {MESSAGE}' in report and '^~~' in report, report
         assert f'definitions.hpp:{blank_lines + 1}:9: note: macro defined here' in report, report
         assert '[cpp.replace.general]' in report, report
+        assert report.count(': error:') == 2 and "use of undeclared identifier 'unresolved'" in report, report
 
     trace = env.cxx(['--trace-engine=json', *flags], env.scope, env.cold)
     events = [json.loads(line) for line in trace[2].splitlines()]

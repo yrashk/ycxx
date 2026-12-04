@@ -710,8 +710,9 @@ private:
       // A reused region names the entry-state definition through a binding.
       const TokLoc definition{binding.outer ? u16(bound_file | binding.binding) : binding.file, 0,
                               binding.outer ? 0 : binding.offset};
+      const auto written_call = name.loc.expansion == 0 ? std::optional(name.loc) : std::nullopt;
       report(f, at, kind, named, args.size());
-      f.out.diags.back().macro_arity = Diag::MacroArity{def.name, definition, def.variadic};
+      f.out.diags.back().macro_arity = Diag::MacroArity{def.name, definition, written_call, def.variadic};
     };
     if (k < named) {
       report_arity(name, lex::LexDiag::too_few_arguments);
