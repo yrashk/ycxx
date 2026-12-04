@@ -204,10 +204,35 @@ DiagArg diag_arg(const A& a) {
   else return {static_cast<std::uint64_t>(a), fingerprint(a)};
 }
 
+// The inclusive first and last tokens of a source range. Both belong to the same item.
+struct DiagnosticRange {
+  Loc first;
+  std::uint32_t tokens = 1;
+  bool operator==(const DiagnosticRange&) const = default;
+};
+
+struct DiagnosticNote {
+  std::optional<DiagnosticRange> range;
+  DiagId id{};
+  std::vector<DiagArg> args;
+  bool help = false;
+  bool operator==(const DiagnosticNote&) const = default;
+};
+
+// An insertion immediately after a written token.
+struct DiagnosticInsertion {
+  Loc after;
+  std::string text;
+  bool operator==(const DiagnosticInsertion&) const = default;
+};
+
 struct Diagnostic {
   Loc at;
   DiagId id{};
   std::vector<DiagArg> args;
+  std::optional<DiagnosticRange> range = std::nullopt;
+  std::vector<DiagnosticNote> notes{};
+  std::optional<DiagnosticInsertion> insertion = std::nullopt;
   bool operator==(const Diagnostic&) const = default;
 };
 void serialize_into(Sink& out, const DiagArg& a) {

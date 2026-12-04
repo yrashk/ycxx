@@ -172,8 +172,12 @@ are accepted and select no warning. [#1014](https://github.com/yrashk/ycxx/issue
 
 ### Errors and diagnostics
 
-Errors are reported as `file:line:col: error: …`. Errors during replay of a written default member
-initializer point to the initializer. [#806](https://github.com/yrashk/ycxx/issues/806)
+Errors and warnings start with `file:line:col`. Source excerpts, related notes and fix suggestions
+follow when the compiler has that information. Terminal output highlights the severity and source
+underlines in color. Use `-fno-color-diagnostics` or set `NO_COLOR` to turn off color, and use
+`-fdiagnostics-plain-output` for one line per diagnostic.
+
+Errors during replay of a written default member initializer point to the initializer. [#806](https://github.com/yrashk/ycxx/issues/806)
 
 `ycxx cxx` reports the text of `#error` and `#warning` directives in source files and included
 headers. [#172](https://github.com/yrashk/ycxx/issues/172)

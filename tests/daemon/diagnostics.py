@@ -1,0 +1,149 @@
+"""Exercise rich diagnostic output through cold, resident, terminal and editor entry points."""
+import errno
+import json
+import os
+import pty
+import subprocess
+import sys
+
+from lsp import Editor
+from process import Env
+
+
+HEADER = """template<class T> concept Number = requires(T a) { a + a; };
+auto twice(Number auto x) { return x + x; }
+"""
+CALL = '#include "number.hpp"\nstruct Point {};\nint f() { /* 🌱 */ return twice(Point{}); }\n'
+FALLBACK = """template<class T>
+    requires requires(T value) { value.ready(); }
+constexpr int choose(T) { return 1; }
+constexpr int choose(long) { return 2; }
+static_assert(choose(0) == 2);
+"""
+AMBIGUOUS = 'void choose(int, long);\nvoid choose(long, int);\nvoid f() { choose(0, 0); }\n'
+SYNTAX = "auto tag() { return 'az'; }\nstruct Record { int value; }\n"
+
+
+def terminal(env, args, **variables):
+    master, slave = pty.openpty()
+    try:
+        settings = dict(env.daemon, TERM='xterm-256color', NO_COLOR='')
+        settings.update(variables)
+        with subprocess.Popen([env.ycxx, 'cxx', *args], cwd=env.scope, env=settings, stderr=slave) as child:
+            os.close(slave)
+            slave = -1
+            child.wait(timeout=30)
+            chunks = []
+            while True:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:  # Linux PTY reports EIO at EOF.
+                        raise
+                    break
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            return child.returncode, b''.join(chunks).replace(b'\r\n', b'\n')
+    finally:
+        if slave != -1:
+            os.close(slave)
+        os.close(master)
+
+
+def command_line(env):
+    def compile_file(path, *flags, status=1):
+        args = ['-ffreestanding', '-fsyntax-only', *flags, path]
+        cold = env.cxx(args, env.scope, env.cold)
+        warm = env.cxx(args, env.scope, env.daemon)
+        assert cold == warm and cold[0] == status, (args, cold, warm)
+        return cold[2]
+
+    report = compile_file('call.cpp')
+    assert b"no matching function for call to 'twice'" in report, report
+    assert report.count(b': error:') == 1 and b'\x1b' not in report, report
+    assert b"number.hpp:1:" in report and b"constraint 'Number<Point>'" in report and b'a + a' in report, report
+    assert b"operator '+' cannot be used with 'Point' and 'Point'" in report and b'help: pass a type' in report, report
+    plain = compile_file('call.cpp', '-fdiagnostics-plain-output')
+    assert plain.splitlines() == report.splitlines()[:1], (plain, report)
+    assert compile_file('fallback.cpp', status=0) == b''
+    ambiguous = compile_file('ambiguous.cpp')
+    assert ambiguous.count(b'note: viable candidate') == 2 and b'better than every other' in ambiguous, ambiguous
+
+    syntax = compile_file('syntax.cpp')
+    assert b"insert ';' at syntax.cpp:2:29" in syntax and b"[dcl.pre]" in syntax, syntax
+    assert b"'az'" in syntax and b'[lex.ccon]' in syntax, syntax
+    assert b'multicharacter' not in compile_file('syntax.cpp', '-Wno-multichar')
+    assert b': error: multicharacter' in compile_file('syntax.cpp', '-Werror')
+    (env.scope / 'fixed.cpp').write_text(SYNTAX[:-1] + ';\n')
+    assert compile_file('fixed.cpp', '-Wno-multichar', status=0) == b''
+
+    flags = ('-ffreestanding', '-fsyntax-only', 'syntax.cpp')
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;33mwarning' in colored and b'\x1b[1;31m^' in colored, colored
+    assert b'\x1b[1;32mhelp' in colored, colored
+    status, text = terminal(env, [*flags, '-fdiagnostics-color=never'])
+    assert status == 1 and text == syntax, text
+    status, text = terminal(env, flags, NO_COLOR='1')
+    assert status == 1 and text == syntax, text
+
+    (env.scope / 'number.hpp').write_text('\n' + HEADER)
+    moved = compile_file('call.cpp')
+    assert b'number.hpp:2:' in moved and moved != report, moved
+    (env.scope / 'number.hpp').write_text(HEADER)
+
+    args = ['--trace-engine=json', '-ffreestanding', '-fsyntax-only', 'call.cpp']
+    result = env.cxx(args, env.scope, env.cold)
+    records = [json.loads(line) for line in result[2].splitlines()]
+    details = [r['errors'] for r in records if r.get('kind') == 'TuFront' and 'errors' in r]
+    assert details and 'Number<Point>' in details[0] and '^~~~~' in details[0], details
+    assert '\x1b' not in details[0], details
+
+
+def editor_snapshot(env):
+    editor = Editor(env, env.scope)
+    unit = env.scope / 'call.cpp'
+    header = env.scope / 'number.hpp'
+    editor.open(header, '\n' + HEADER)
+    editor.open(unit, CALL)
+    def diagnostic(version):
+        uri = unit.as_uri()
+        msg = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                          m['params']['uri'] == uri and m['params'].get('version') == version,
+                          'structured diagnostics with related header ranges')
+        [diagnostic] = msg['params']['diagnostics']
+        return diagnostic
+
+    def location(line, column):
+        return dict(line=line, character=column)
+
+    d = diagnostic(1)
+    call_line = CALL.splitlines()[2]
+    start = len(call_line[:call_line.index('twice')].encode('utf-16-le')) // 2
+    assert d['range'] == dict(start=location(2, start), end=location(2, start + len('twice(Point{})'))), d
+    assert d['code'] == 'overload.no_viable' and d['codeDescription']['href'].endswith('over.match.viable'), d
+    related = d['relatedInformation']
+    assert len(related) == 3 and all(note['location']['uri'] == header.as_uri() for note in related), d
+    assert related[-1]['location']['range']['start'] == location(1, HEADER.index('a + a')), d
+
+    editor.change(header, '\n\n' + HEADER, 2)
+    editor.change(unit, CALL + '\n', 2)
+    moved = diagnostic(2)
+    assert moved['relatedInformation'][-1]['location']['range']['start'] == location(2, HEADER.index('a + a')), moved
+    assert editor.finish() == 0
+
+
+def main():
+    env = Env(os.path.abspath(sys.argv[1]))
+    try:
+        for name, source in (('number.hpp', HEADER), ('call.cpp', CALL), ('fallback.cpp', FALLBACK),
+                             ('ambiguous.cpp', AMBIGUOUS), ('syntax.cpp', SYNTAX)):
+            (env.scope / name).write_text(source)
+        command_line(env)
+        editor_snapshot(env)
+    finally:
+        env.close()
+
+
+if __name__ == '__main__':
+    main()

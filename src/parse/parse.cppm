@@ -1026,7 +1026,10 @@ public:
   // evaluation is the program's (/3: a different result elsewhere is ill-formed, no diagnostic
   // required).
   std::optional<bool> atom_satisfied(ConstId c, u32 point);
+  std::span<const engine::DiagnosticNote> constraint_failure(ConstId c);
+  std::optional<engine::Loc> diagnostic_declaration(EntityId entity);
   std::map<u32, std::optional<bool>> atoms_;
+  std::map<ConstId, std::vector<engine::DiagnosticNote>> constraint_failures_;
   // The normal forms of concept-ids by (concept, interned arguments) (`Sema::concept_constraint`).
   std::map<std::pair<u32, u32>, ConstId> concept_normal_forms_;
   // A value-dependent explicit-specifier's condition, atom `c` with its mapping substituted
@@ -2971,6 +2974,8 @@ public:
   std::optional<QualType> specialization_type(EntityId v) override { return p_->specialization_type(v, point()); }
   const std::vector<sema::Expansion>* pattern_expansions() override { return at_point ? p_->expansions(item_, 0) : nullptr; }
   std::optional<bool> satisfied(ConstId c) override { return p_->satisfied(c, point()); }
+  std::span<const engine::DiagnosticNote> constraint_failure(ConstId c) override { return p_->constraint_failure(c); }
+  std::optional<engine::Loc> diagnostic_declaration(EntityId entity) override { return p_->diagnostic_declaration(entity); }
   std::map<std::pair<u32, u32>, ConstId>* concept_normal_forms() override { return &p_->concept_normal_forms_; }
   std::optional<bool> explicit_value(ConstId c) override { return p_->explicit_value(c, point()); }
   void record_nested_constraint_operand(u32 begin, u32 end) override {
@@ -4196,6 +4201,8 @@ public:
   std::optional<QualType> specialization_type(EntityId v) override { return p_->specialization_type(v, p_->end()); }
   const std::vector<sema::Expansion>* pattern_expansions() override { return p_->expansions(item_, 1); }
   std::optional<bool> satisfied(ConstId c) override { return p_->satisfied(c, p_->end()); }
+  std::span<const engine::DiagnosticNote> constraint_failure(ConstId c) override { return p_->constraint_failure(c); }
+  std::optional<engine::Loc> diagnostic_declaration(EntityId entity) override { return p_->diagnostic_declaration(entity); }
   std::map<std::pair<u32, u32>, ConstId>* concept_normal_forms() override { return at_.concept_normal_forms(); }
   std::optional<bool> explicit_value(ConstId c) override { return p_->explicit_value(c, p_->end()); }
   void record_nested_constraint_operand(u32 begin, u32 end) override {
@@ -8102,6 +8109,7 @@ public:
   // Satisfied or not. An empty result means the initializer already reported a hard error.
   // `substitution_failed`, if given, is set when the expression is invalid for the mapping.
   std::optional<bool> run(std::vector<engine::Diagnostic>& hard, bool* substitution_failed = nullptr);
+  auto release_requirement_failure() { return std::move(ps_.failed_requirement); }
 
 private:
   // An explicit-specifier's condition with the arguments substituted ([dcl.fct.spec]). Where it
@@ -8152,7 +8160,32 @@ std::optional<bool> Program::atom_satisfied(ConstId c, u32 point) {
   if (std::ranges::contains(running_, index(atom.item))) return std::nullopt;
   atoms_[key] = true;  // its own evaluation asks for itself only through a cycle, which [temp.constr.atomic] does not satisfy
   std::vector<engine::Diagnostic> hard;
-  auto r = AtomAnalysis(*this, atom, point, fold ? std::optional(fold->op == 1) : std::nullopt).run(hard);
+  AtomAnalysis analysis(*this, atom, point, fold ? std::optional(fold->op == 1) : std::nullopt);
+  auto r = analysis.run(hard);
+  if (r == false && hard.empty()) {
+    auto& notes = constraint_failures_[c];
+    const auto& item = items_->items[index(atom.item)];
+    if (item.begin + atom.begin < item.end && !item.names.empty()) {
+      const auto& declared = item.names.front();
+      const auto name_token = item.begin + declared.offset;
+      const auto mappings = w_->ins.seqs.elements(atom.mapping);
+      if (name_token > item.begin && name_token < item.end && r_->tokens[name_token - 1].kind == Tk::kw_concept &&
+          mappings.size() == 1 && mappings.front() != ConstId::none) {
+        const auto bound = t.mapping_arg(mappings.front());
+        if (bound.kind == ast::TemplateArgKind::type) {
+          const auto name = w_->ins.names.intern(declared.name);
+          notes.push_back({engine::DiagnosticRange{{std::to_underlying(atom.item), declared.offset}, 1},
+                           sema::diag_id(Diag::concept_failed),
+                           {{std::to_underlying(bound.type), w_->types.fp(bound.type)},
+                            {std::to_underlying(name), w_->ins.names.fp(name)}}});
+        }
+      }
+    }
+    if (auto requirement = analysis.release_requirement_failure()) {
+      notes.push_back(std::move(*requirement));
+    } else notes.push_back({engine::DiagnosticRange{{std::to_underlying(atom.item), atom.begin}, atom.end - atom.begin},
+                          sema::diag_id(Diag::constraint_false), {}});
+  }
   if (!r || !hard.empty()) atom_errors_.insert(key);
   // A limit met in the atom's tokens may have been met already where they were first analysed.
   const std::vector<engine::Diagnostic>& seen = item_sema(index(atom.item)).diags;
@@ -8160,6 +8193,28 @@ std::optional<bool> Program::atom_satisfied(ConstId c, u32 point) {
     if (!std::ranges::contains(end_diags_, d) && !std::ranges::contains(seen, d)) end_diags_.push_back(std::move(d));
   atoms_[key] = r.value_or(false);
   return atoms_[key];
+}
+
+std::optional<engine::Loc> Program::diagnostic_declaration(EntityId entity) {
+  if (!decls_.contains(std::to_underlying(entity))) {
+    const auto pattern = w_->entities.rec(entity).templ;
+    if (pattern != EntityId::none) entity = pattern;
+  }
+  const auto entry = decls_.find(std::to_underlying(entity));
+  if (entry == decls_.end() || entry->second.empty()) return std::nullopt;
+  const auto idx = entry->second.front().first;
+  const auto& item = items_->items[idx];
+  const auto name = w_->ins.names.spelling(w_->entities.rec(entity).name);
+  const auto token = std::ranges::find(item.names, name, &items::DeclName::name);
+  return engine::Loc{std::to_underlying(id(idx)), token == item.names.end() ? 0 : token->offset};
+}
+
+std::span<const engine::DiagnosticNote> Program::constraint_failure(ConstId c) {
+  if (const auto saved = constraint_failures_.find(c); saved != constraint_failures_.end()) return saved->second;
+  if (w_->ins.values.is<ast::VConstraint>(c))
+    for (ConstId operand : w_->ins.seqs.elements(w_->ins.values.get<ast::VConstraint>(c).operands))
+      if (auto notes = constraint_failure(operand); !notes.empty()) return notes;
+  return {};
 }
 
 std::optional<bool> Program::explicit_value(ConstId c, u32 point) {

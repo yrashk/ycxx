@@ -152,6 +152,24 @@ Work that never reaches `main` is lost. Twice, finished and reviewed work landed
     up on disagreements. Attribute conclusions you use. Keep writing, implementation,
     verification and issue bookkeeping in the owning session.
 
+## Compiler diagnostics
+
+Use the existing diagnostic catalogs and shared path in
+[the diagnostics design](docs/design/diagnostics.md). Record a diagnostic where the compiler can
+name its actual cause, and attach notes and source edits to that diagnostic. A headline must
+make sense on its own. Put the primary span on the smallest expression or token that explains the
+problem, and label related declarations, arguments, or instantiation sites when they explain why.
+
+For overloads and templates, record the first applicable failing conversion, deduction, or constraint
+while the compiler is checking it. A discarded candidate or speculative parse is evidence only if
+that path becomes the final error. Keep the report short in the default view and preserve the
+compiler's existing accept/reject behavior and warning controls.
+
+Offer a fix-it for an exact, verified edit and optional help for choices that depend on intent.
+Use a stable diagnostic code and cite the pinned draft by clause name when helpful. Check the
+location, cause and help on a reduced example. For data that is cached or shown by LSP, check
+that edits move all the ranges and that cold and resident compilation agree.
+
 ## File references in shared artifacts
 
 Use repository-relative paths in issues, PR descriptions and comments, Markdown files,

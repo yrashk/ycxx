@@ -47,9 +47,9 @@ class Tui:
     writes how it ended and the terminal's modes then (`DONE status=… icanon=… echo=…`): a slave
     read by anyone else after the leader exits is revoked on macOS."""
 
-    def __init__(self, ycxx, scope, env, source='a.cpp'):
+    def __init__(self, ycxx, scope, env, source='a.cpp', size=(30, 120)):
         self.fd, slave = os.openpty()
-        set_size(self.fd, 30, 120)
+        set_size(self.fd, *size)
         r, w = os.pipe()
         leader = os.fork()
         if leader == 0:
@@ -252,6 +252,24 @@ def main(ycxx):
     t.wait()
     time.sleep(6)
     check(not marker.exists(), 'the command was killed, with what it started')
+
+    (scope / 'bad.cpp').write_text(
+        'template<class T> concept Addable = requires(T a) { a + a; };\n'
+        'auto twice(Addable auto x) { return x + x; }\n'
+        'struct Point {};\n'
+        'int f() { return twice(Point{}); }\n')
+    t = Tui(ycxx, scope, env, 'bad.cpp', size=(45, 170))
+    check(t.read_until(lambda o: b'the build has ended' in o), 'the failing build has ended')
+    t.send(b'x')
+    check(t.read_until(lambda o: b'\x1b[1;36m' in o and b'Addable<Point>' in o, timeout=15),
+          'the error detail pane shows a related constraint in cyan')
+    screen = t.last_frame()
+    check(any('a + a' in line for line in plain_lines(screen)), 'the detail pane shows the failed source')
+    check(any('^~~~' in line for line in plain_lines(screen)), 'the detail pane underlines a source range')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'leaving a failed trace gives back the terminal and the compile error')
 
     for sig in (signal.SIGTERM, signal.SIGABRT):
         t = Tui(ycxx, scope, env)
