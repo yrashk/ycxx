@@ -994,6 +994,18 @@ probe = 'template<template<class> concept C, template<C> class TT> struct Box;'
 evidence = ["tests/draft/temp/temp.param-11.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 syntax, template argument matching and ELF and Mach-O primary symbols", "Cold and resident ycxx object and diagnostic comparisons on both targets and a native Linux Clang caller"]
 
 [[divergence]]
+id = "concept-dependent-function-template-subsumption"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.constr.order]/3-5, [temp.func.order], P2841R7"
+prior = "Order two constrained function templates whose normal forms share a concept-dependent constraint."
+spec = "Exclude concept-dependent constraints from subsumption against another constrained function template. A viable constrained candidate can still outrank an unconstrained template."
+gcc = "GCC 16.2 rejects concept template parameters before overload ordering."
+clang = "Clang 23.1.6 selects the refined constraint in the tested overload set that shares a concept-dependent constraint."
+probe = "In the P2841R7 example, choose between a constraint A<X> and a refinement B<X> that normalizes to true and A<X>."
+evidence = ["tests/own/concepts/concept-dependent-subsumption.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 strict C++26 syntax probes"]
+
+[[divergence]]
 id = "constrained-builtin-predicate-symbol"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
