@@ -3660,6 +3660,7 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
     return {NodeId::none, begin, end};
   }
   if (ctx == lambdas_.size()) return source_expr(ctx, key, begin, end);
+  if (local) unused_locals_.erase({ctx, key});
   // A function parameter pack of a template's definition: its uses are expanded, and captured,
   // in each instantiation ([temp.variadic], [expr.prim.lambda.capture]/17).
   if (local && types().kind(local->type) == TypeKind::pack_expansion) {

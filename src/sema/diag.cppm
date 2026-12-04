@@ -570,6 +570,10 @@ enum class Diag : std::uint32_t {
   constraint_false [[=message{Severity::error, "this constraint evaluated to false"}]],
   instantiated_here [[=message{Severity::error, "instantiation of '{0:n}' required here"}]],
   instantiation_sites_omitted [[=message{Severity::error, "{0} intermediate instantiation sites omitted"}]],
+
+  // [dcl.attr.unused]
+  unused_label [[=message{Severity::warning, "unused label '{0:n}'", lex::Warning::unused_label}]],
+  unused_local [[=message{Severity::warning, "unused variable '{0:n}'", lex::Warning::unused_variable}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
