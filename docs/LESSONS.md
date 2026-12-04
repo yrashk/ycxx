@@ -1645,6 +1645,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
 
+- **A written template call and a synthetic demand can share one worklist (#2197).** Keep the
+  source range explicitly on written calls. Attach the caller path when collecting diagnostics
+  from the worklist so a reused specialization can report the first caller of the current build.
+
 - **A tentative parse decides on syntax diagnostics, not on errors or on where it stopped.** The
   first #1190 version took a template argument as a type-id only if its parse gave no error. That
   accepted the ill-formed type-id `IC<P(P(p))[1]>` as an expression and hid type errors behind

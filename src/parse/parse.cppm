@@ -2016,7 +2016,16 @@ public:
       const auto& cell = class_member_cells_.at(key);
       r.insert(r.end(), cell.diags.begin(), cell.diags.end());
     }
-    for (const Instance* in : instance_order_) r.insert(r.end(), in->body.diags.begin(), in->body.diags.end());
+    for (const Instance* in : instance_order_) {
+      const auto sites = instantiation_sites_.find(in->spec);
+      for (auto diagnostic : in->body.diags) {
+        if (w_->entities.rec(in->spec).templ != EntityId::none) {
+          diagnostic.specialization = w_->ins.entities.fp(in->spec);
+          if (sites != instantiation_sites_.end()) diagnostic.demand_sites = sites->second;
+        }
+        r.push_back(std::move(diagnostic));
+      }
+    }
     for (const VarInstance& v : var_instances_) r.insert(r.end(), v.cell.diags.begin(), v.cell.diags.end());
     r.insert(r.end(), end_diags_.begin(), end_diags_.end());
     std::ranges::stable_sort(r, {}, [&](const engine::Diagnostic& d) {
@@ -2299,6 +2308,7 @@ private:
   std::map<EntityId, PendingMoveConstructor> move_constructors_;
   std::deque<Instance> instances_;               // a deque: instances are referred to as they are added
   std::vector<const Instance*> instance_order_;  // the completed ones, in order of instantiation
+  std::map<EntityId, std::vector<engine::DiagnosticNote>> instantiation_sites_;
   std::set<EntityId> type_only_instances_;  // specializations instantiated for type checking
   std::set<EntityId> pattern_probe_instances_;  // checked for immediate status in an uninstantiated body
   std::map<u32, std::size_t> instance_index_;    // by specialization: its slot in `instances_`
@@ -10926,6 +10936,44 @@ void Program::instantiate_all(u32 first) {
   };
   walk_synthesized();
   std::vector<u32> depth(work.size(), 1);
+  // Only explicit demands inherit a parent. AST and synthesized references appended by
+  // required_part, walk_synthesized, and promotions may have no written call.
+  std::vector<std::optional<std::size_t>> parent;
+  auto record_instantiation = [&](std::size_t i, const Instance& instance) {
+    if (instance.body.diags.empty() || !work[i].call || instantiation_sites_.contains(instance.spec)) return;
+    std::vector<engine::DiagnosticNote>& notes = instantiation_sites_[instance.spec];
+    constexpr std::size_t inner_limit = 4;
+    std::size_t count = 0;
+    std::size_t last = i;
+    auto note = [&](std::size_t site) {
+      const auto& demand = work[site];
+      const auto& entity = w_->entities.rec(demand.spec);
+      ast::Builder builder(w_->ins, &arena_);
+      AtItem questions(*this, index(demand.at.item), false);
+      std::vector<engine::Diagnostic> unused;
+      sema::Sema spelling(*w_, builder, questions, unused, demand.at.item, 0);
+      std::string pretty;
+      if (spelling.append_pretty_name(pretty, demand.spec, true)) {
+        if (pretty.starts_with("::")) pretty.erase(0, 2);
+      } else {
+        pretty = w_->ins.names.spelling(entity.name);
+      }
+      const auto name = w_->ins.names.intern(pretty);
+      return engine::DiagnosticNote{demand.call, sema::diag_id(Diag::instantiated_here),
+                                    {{std::to_underlying(name), w_->ins.names.fp(name)}}};
+    };
+    for (std::optional<std::size_t> at = i; at; at = parent[*at]) {
+      if (!work[*at].call) continue;
+      if (++count <= inner_limit) notes.push_back(note(*at));
+      last = *at;
+    }
+    if (count > inner_limit) {
+      if (count > inner_limit + 1)
+        notes.push_back({{}, sema::diag_id(Diag::instantiation_sites_omitted),
+                         {engine::diag_arg(count - inner_limit - 1)}});
+      notes.push_back(note(last));
+    }
+  };
   const u32 limit = instantiation_limit;
   std::set<u32> seen;
   std::size_t walked_members = 0;
@@ -11006,7 +11054,12 @@ void Program::instantiate_all(u32 first) {
     } while (walked_initializers < member_initializers_.size() || walked_members < class_member_order_.size() ||
              walked_member_values < used_members_.size() || walked_promotions < promoted_initializers.size());
     if (i == work.size()) break;
-    if (!seen.insert(std::to_underlying(work[i].spec)).second) continue;
+    parent.resize(work.size());
+    if (!seen.insert(std::to_underlying(work[i].spec)).second) {
+      if (const auto prior = instance_index_.find(std::to_underlying(work[i].spec)); prior != instance_index_.end())
+        record_instantiation(i, instances_[prior->second]);
+      continue;
+    }
     type_only_instances_.erase(work[i].spec);
     pattern_probe_instances_.erase(work[i].spec);
     required_.push_back(work[i].spec);
@@ -11022,6 +11075,7 @@ void Program::instantiate_all(u32 first) {
     if (const VarInstance* v = variable_instance(work[i].spec, end())) {
       if (v->cell.diags.empty()) {
         work.append_range(v->cell.demands);
+        parent.resize(work.size(), i);
         required_part(NodeId::none, v->cell.value.closures, id(v->item));
         require_static_values(v->cell.value, id(v->item));
         walk_synthesized();
@@ -11030,9 +11084,12 @@ void Program::instantiate_all(u32 first) {
       continue;
     }
     const Instance* in = instance(work[i].spec, end());
-    if (!in || in->failed || !in->body.diags.empty()) continue;  // what an erroneous instance demands is not code
+    if (!in) continue;
+    record_instantiation(i, *in);
+    if (in->failed || !in->body.diags.empty()) continue;  // what an erroneous instance demands is not code
     for (const sema::Demand& d : in->body.demands) {
       work.push_back(d);
+      parent.push_back(i);
       depth.push_back(depth[i] + 1);
     }
     required_part(in->body.value.tree, in->body.value.closures, id(in->item));

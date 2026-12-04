@@ -4617,6 +4617,9 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - Ordinary overload calls list a bounded set of candidates and why they failed. A failed
   simple concept requirement can point into the concept definition. Class declarations
   missing their semicolon have an insertion hint at a written closing brace.
+- Errors inside function-template bodies can show the ordinary calls that required them.
+  The diagnostic shows one source-backed path per failed specialization and keeps the outermost
+  call when it shortens a long chain. [#2197](https://github.com/yrashk/ycxx/issues/2197)
 - `daemon.diagnostics` checks text, warning controls, terminal color, editor ranges and
   cold/resident agreement.
 

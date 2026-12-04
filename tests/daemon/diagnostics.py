@@ -100,6 +100,47 @@ def command_line(env):
     assert '\x1b' not in details[0], details
 
 
+def instantiation_paths(env):
+    header = env.scope / 'template.hpp'
+    header.write_text(
+        'template<class T> int step(T value) { return value.count(); }\n'
+        'template<class T> int run(T value) { return step(value); }\n')
+    source = env.scope / 'instantiate.cpp'
+    prefix = '#include "template.hpp"\nstruct Request {};\n'
+    first = 'int first() { return run(Request{}); }\n'
+    second = 'int second() { return run(Request{}); }\n'
+
+    def report(text):
+        source.write_text(text)
+        args = ['-ffreestanding', '-fsyntax-only', source.name]
+        cold = env.cxx(args, env.scope, env.cold)
+        warm = env.cxx(args, env.scope, env.daemon)
+        assert cold == warm and cold[0] == 1, (cold, warm)
+        return cold[2].decode()
+
+    shared = report(prefix + first + second)
+    assert shared.count(': error:') == 1 and shared.count('required here') == 2, shared
+    assert "no member named 'count'" in shared and 'step<' in shared and 'run<' in shared, shared
+    assert '[temp.inst]' in shared, shared
+    assert 'template.hpp:2:' in shared and 'instantiate.cpp:3:' in shared and 'return run(Request{})' in shared, shared
+    assert 'instantiate.cpp:4:' not in shared, shared
+    moved = report(prefix + '\n' + second)
+    assert 'instantiate.cpp:4:' in moved and 'instantiate.cpp:3:' not in moved, moved
+
+    distinct = report(
+        'template<class T> int fail(T) { static_assert(sizeof(T) == 0, "too big"); return 0; }\n'
+        'int a() { return fail(1); }\nint b() { return fail(1L); }\n')
+    assert distinct.count(': error:') == 2 and 'fail<int>' in distinct and 'fail<long>' in distinct, distinct
+
+    many = ('template<class T> int leaf(T value) { return value.count(); }\n' +
+            ''.join(f'template<class T> int f{i}(T x) {{ return {prior}(x); }}\n'
+                    for i, prior in enumerate(['leaf', 'f0', 'f1', 'f2', 'f3', 'f4'])) +
+            'struct Request {};\nint root() { return f5(Request{}); }\n')
+    deep = report(many)
+    assert deep.count('required here') == 5 and '2 intermediate instantiation sites omitted' in deep, deep
+    assert 'return f5(Request{})' in deep and 'leaf<' in deep, deep
+
+
 def editor_snapshot(env):
     scope = env.scope.resolve()
     editor = Editor(env, scope)
@@ -140,8 +181,12 @@ def main():
         for name, source in (('number.hpp', HEADER), ('call.cpp', CALL), ('fallback.cpp', FALLBACK),
                              ('ambiguous.cpp', AMBIGUOUS), ('syntax.cpp', SYNTAX)):
             (env.scope / name).write_text(source)
-        command_line(env)
-        editor_snapshot(env)
+        if sys.argv[2:] == ['instantiations']:
+            instantiation_paths(env)
+        else:
+            command_line(env)
+            editor_snapshot(env)
+            instantiation_paths(env)
     finally:
         env.close()
 
