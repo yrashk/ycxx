@@ -610,6 +610,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     verbatim and reduce them. #283's trigger was an inline constructor in an *intermediate*
     module, and #46's was a template specialization instantiated in the imported interface.
   - Learned on #726.
+- **Use the associated function to check a module lookup witness.** Compile the provider first,
+  then check that the importing module can instantiate the call. Remove the associated function
+  once as a control and verify that both oracles diagnose the dependent call. This confirms
+  that the ordered harness exercises lookup across the module boundary.
+  - Learned on #2378.
 - **An in-tree package and its consumers need the same `std` module provider.**
   The standalone benchmark target brought its own module flags and dependency
   into the compiler build. CMake generated a second `std` BMI for its
