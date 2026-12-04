@@ -3695,10 +3695,32 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
   }
   const u32 item = slot->second.item;
   const auto tokens = *slot->second.condition_tokens;
-  // The declaration in the item that wrote the tokens, for its parameters' names.
+  // The declaration that wrote the tokens, for its parameters' names: a member template's in its
+  // class (#1893), a namespace-scope function template's in its item.
+  const bool member_of_class = (tmpl.flags & sema::decl_flag::member) != 0;
+  const EntityId cls = member_of_class ? p_->world().entities.rec(tmpl.entity).scope : EntityId::none;
   ast::DeclSema written = tmpl;
-  for (const ast::DeclSema& d : ins.seqs.elements(p_->item_sema(item).value.decls))
-    if (d.entity == tmpl.entity) written = d;
+  if (member_of_class) {
+    const auto member = p_->member_decl(tmpl.entity);
+    if (!member) return type;
+    const auto& cell = p_->member_patterns_.contains(std::to_underlying(tmpl.entity))
+        ? p_->class_member_sema(item, cls)
+        : p_->item_sema(item).value;
+    written = ins.seqs.at(cell.decls, ast::number_of(member->ord));
+  } else {
+    for (const ast::DeclSema& d : ins.seqs.elements(p_->item_sema(item).value.decls))
+      if (d.entity == tmpl.entity) written = d;
+  }
+  // A member's tokens are read in its class, with `this` ([expr.prim.this]/3) and the class
+  // specialization's arguments, as its exception specification is (`replay_member_exception`).
+  const auto enter_class = [&](sema::Sema& s) {
+    if (!member_of_class) return;
+    s.current_class = cls;
+    if (p_->this_type(written)) {
+      auto& types = p_->world().types;
+      s.this_type = types.pointer(types.add_cv(types.class_type(cls), types.rec(written.type).fn_cv));
+    }
+  };
   auto head = ins.seqs.elements(written.template_params);
   if (head.empty()) return type;
   const u32 item_begin = p_->items().items[item].begin;
@@ -3710,6 +3732,11 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
     AtItem pattern_source(*p_, item, false);
     std::vector<engine::Diagnostic> pattern_diagnostics;
     sema::Sema pattern(p_->world(), caller.builder(), pattern_source, pattern_diagnostics, p_->id(item), 0);
+    enter_class(pattern);
+    if (member_of_class) {
+      if (auto outer = p_->class_args_.find(std::to_underlying(cls)); outer != p_->class_args_.end())
+        pattern.template_args = outer->second;
+    }
     pattern.template_scopes = p_->enclosing_heads(item);
     pattern.template_scopes.push_back(std::vector<ast::TemplateParamSema>(head.begin(), head.end()));
     pattern.push_scope();
@@ -3731,8 +3758,10 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
   AtItem source(*p_, item, false);
   source.at_point = default_instantiation_point.value_or(point());
   source.instantiation_calls = calls->second;
+  if (cls != EntityId::none) source.completing_class = cls;
   std::vector<engine::Diagnostic> diagnostics;
   sema::Sema replay(p_->world(), caller.builder(), source, diagnostics, p_->id(item), 0);
+  enter_class(replay);
   const auto before = replay.diag_count();
   auto& active = p_->replaying_trailing_returns_;
   if (p_->too_deep(active.size(), item, tokens.first - item_begin)) return std::nullopt;
@@ -3744,6 +3773,10 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
   } end_replay{active, key};
   replay.template_scopes = p_->enclosing_heads(item);
   replay.template_scopes.push_back(std::vector<ast::TemplateParamSema>(head.begin(), head.end()));
+  if (member_of_class) {
+    if (auto outer = p_->class_args_.find(std::to_underlying(cls)); outer != p_->class_args_.end())
+      replay.template_args = outer->second;
+  }
   auto bound = sema::Bindings::of(depth, args);
   replay.template_args.levels.resize(depth + 1);
   replay.template_args.levels[depth] = std::move(bound.levels[depth]);

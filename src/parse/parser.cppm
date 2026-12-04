@@ -2002,7 +2002,9 @@ public:
           if (has_trailing) {
             TypeAliasCheckScope aliases{*this, l.named && s_->templated(), /*type_default=*/false};
             const u32 trailing_begin = index();
-            const bool written = l.named && s_->templated() && !s_->instantiating();
+            // A member template of a class specialization is still a template definition: its
+            // own head is unbound (#1893).
+            const bool written = l.named && s_->templated() && (!s_->instantiating() || s_->in_template_definition());
             auto saved_parameters = std::exchange(written_function_parameters_,
                                                   written ? std::move(written_parameters) : std::map<u32, ast::VDepFnParam>{});
             const bool saved_writing = std::exchange(writing_trailing_return_, written);

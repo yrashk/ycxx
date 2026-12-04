@@ -915,6 +915,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **`instantiating()` is true inside a member template of a class specialization.** On #1893,
+  `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
+  an unsupported fundamental type": the parser kept the written `decltype` only when
+  `!s_->instantiating()`, so in the instantiated class the member template's own head, still
+  unbound, got the `dependent` builtin as its return type. Member templates of plain classes
+  worked, which hid it.
+  - Do: to ask "is this still a template definition?", use `Sema::in_template_definition()`
+    (some parameter in scope is unbound), not `!instantiating()` (no parameter is bound).
+  - Do: test a member template of a class template whenever a change touches member templates.
+  - Learned on #1893.
+
 - **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
   failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
   comparison is a hidden friend. `Sema::overloaded` added the instantiation's ADL candidates for
