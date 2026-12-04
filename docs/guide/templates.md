@@ -335,6 +335,11 @@ replay. [Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/
 operands, including dependent operands in supported class-template bases and variable-template
 initializers. [Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
 
+- `__is_trivially_assignable` also answers for class destinations, so `std::vector<std::string>`
+  can be copied, assigned, inserted into and erased from. It is unsupported where the assignment
+  itself is: implicit assignment with nontrivial bases or in a class-template specialization
+  ([#360](https://github.com/yrashk/ycxx/issues/360)).
+
 ### Convertibility
 
 `__is_convertible` and `__is_nothrow_convertible` work for:
@@ -396,6 +401,9 @@ constructors, prospective destructors and defaulted or deleted special members:
 - A member is a candidate only while satisfied.
 - The more constrained one wins.
 - An ineligible special member does not count for the class's triviality.
+- The clause can name a static data member of the class, as in
+  `Tuple& operator=(const Tuple&) requires trivial = default;`.
+  [#2156](https://github.com/yrashk/ycxx/issues/2156)
 
 [#1417](https://github.com/yrashk/ycxx/issues/1417)
 

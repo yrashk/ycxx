@@ -2873,6 +2873,12 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
 auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution_failed) -> std::optional<bool> {
   auto& ins = p_->world().ins;
   s_.current_class = atom_.lookup_class;
+  // Whether a constrained special member is eligible is decided before its class specialization
+  // is published ([special]/6): a name in the atom is that specialization's member declared so
+  // far, not its template's (#2156).
+  if (atom_.lookup_class != EntityId::none && !p_->classes_.find(atom_.lookup_class) &&
+      p_->class_patterns_.contains(std::to_underlying(atom_.lookup_class)))
+    q_.instantiating = atom_.lookup_class;
   // A lambda in it belongs to no declaration: its closure type is this satisfaction's own.
   s_.satisfying_atom = true;
   s_.declaration_part = true;
@@ -3105,6 +3111,17 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
     for (const ast::ParamSema& prm : p_->world().ins.seqs.elements(f->params)) {
       if (prm.flags & sema::param_flag::pack_element) s_.declare_pack_element(prm.name, prm.type);
       else param_locals.push_back(s_.declare_local(prm.name, prm.type, sema::local_flag::parameter, 0, false));
+    }
+    // [dcl.fct.def.general]/2: a definition's class parameter and return types are complete in
+    // its body, which instantiates a specialization among them ([temp.inst]/2), so that the
+    // calling convention can classify them whether or not anything else does (#2165).
+    if (!keeps) {
+      const auto require_complete_class = [&](QualType t) {
+        t = s_.types().canonical(t);
+        if (s_.types().is_class(t) && !s_.types().is_dependent(t)) s_.require_complete(t, ps_.pos());
+      };
+      require_complete_class(signature.inner);
+      for (const QualType t : signature.params) require_complete_class(t);
     }
     bool ctor = f->flags & sema::decl_flag::constructor;
     ConstructorInitializers inits;

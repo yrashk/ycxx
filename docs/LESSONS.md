@@ -425,6 +425,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **`gdb` on the `Dev` build finds which entity a check reads.** On #2156, a constrained
+  special member's `requires fast` failed with "not usable in constant expressions" while
+  `static_assert(fast)` in the same class passed. Reading code did not show why. `gdb` showed
+  it in minutes: the `Dev` build (`-O1 -g1`) has line tables but no locals, and its module
+  functions are named `Program@ycxx.parse::…`, so `break Program::member_value` fails.
+  - Do: run `YCXX_NO_DAEMON=1 gdb -batch -x cmds --args build/bin/ycxx cxx t.cpp -o t`, break by
+    `file.cppm:line` or by the address `break` prints, and use `commands … printf "%u\n", $rsi`
+    on the entry address to print the first `EntityId` argument. Comparing the ids that
+    `lazy_member` registered with those `member_value` read showed that the atom found the
+    template's member (9), not the specialization's (15).
+  - Learned on #2156.
+
 - **A GCC or Clang object for a freestanding ycxx link needs its flags chosen.** On #400, linking
   GCC's and Clang's objects with `ycxx -nostdlib` took five rounds, each ending on a different input
   ycxx's static linker refuses:
@@ -1081,6 +1093,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   interpreter took half an hour.
   - Do: `ir::Flags` is now 32 bits with a `static_assert` that every `Flag` fits. When a flag
     seems to vanish between IR generation and evaluation, print `node.flags` at both ends first.
+- **A back-end "unsupported type" can be a completeness rule the front end skips.** #2165
+  reported an x86-64 ABI error for `void f(std::initializer_list<double>) {}`. The calling
+  convention was fine. ycxx never required a definition's parameter types complete
+  ([dcl.fct.def.general]/2), so the specialization stayed uninstantiated and reached the back
+  end without a layout. The same gap accepted `struct X; void f(X) {}`.
+  - Do: when the back end rejects a type only while nothing else uses it, check first which
+    rule in the front end should have completed it, and test the incomplete non-template form
+    against GCC and Clang too.
+  - Learned on #2165.
 
 ## Evidence and tests
 
@@ -1693,6 +1714,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     grep `tests/daemon/compatibility.py` and the other `tests/**/*.py` for it, and run
     `ctest --test-dir build -L compat` before pushing.
   - Learned on #645.
+- **A standard-library reproducer can stand for several gaps in a row.** #2169 was filed with
+  `std::vector<std::string> v{"a", "bcd"}` failing at `__is_trivially_assignable`. With the trait
+  fixed, the same line failed at `construct_at`: on `main`, a string literal does not convert to
+  the `initializer_list<std::string>` element (#2168), so the iterator-pair constructor wins. A
+  reduced copy then hit the by-value `initializer_list` ABI gap (#2165).
+  - Do: after a fix, rerun the library reproducer and reduce each new error to a library-free
+    probe checked against GCC and Clang before deciding which issue it belongs to. Test the fix
+    itself with library uses that do not cross the other gaps (copy, assign, insert, erase).
+  - Learned on #2169.
 - **A bug that reproduces only on the phone can be the order of events, not the device.** The
   playground's terminals showed stray characters after one was closed and another opened (#1990).
   Desktop runs were clean, so the first guesses were touch input and screen sizes. The trigger was
@@ -1713,3 +1743,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give a frequently updated bar no transition, and check a bar by its rendered width in
     Playwright, not by the value the code sets.
   - Learned on #1990.
+- **A shared probe prelude can fail every probe for one unrelated reason.** #231's probes shared a
+  prelude with an unused `ILd(std::initializer_list<double>) {}` constructor. Each probe then
+  reported an x86-64 ABI error at the prelude's line, which looked like a by-value class
+  regression in the change. The cause was #2165: a by-value parameter of a specialization that
+  nothing instantiates fails the ABI classification even in an uncalled function.
+  - Do: when several probes fail at the same line of a shared prelude, compile the prelude alone
+    first. Keep preludes to the declarations every probe uses, and put the rest in the probe.
+  - Learned on #231.
+
+- **A user-written form that already works is the model for the implicit one, and a replayed
+  frame's side tables do not travel with its nodes.** #118 looked like a new constructor-synthesis
+  path. A first probe showed that `P() = default;` with the same class-type default already
+  worked, constexpr and noexcept included, so the implicit constructor joined the defaulted ones.
+  The one bug left was silent: `constexpr P p{};` stored zeros. A replayed default is parsed by
+  its own `Sema`, which recorded the nested list's elements in its own `list_elems_`. The caller's
+  evaluator found none and folded an empty aggregate instead of failing.
+  - Do: before building a path for an implicit or generated form, probe the written equivalent
+    (`= default`, an explicit mem-initializer) and reuse its machinery if it works. When a replay
+    returns draft nodes to a caller, hand over every per-frame table those nodes are read through.
+    Make a reader refuse, not default, when that table is missing.
+  - Learned on #118.
