@@ -9,7 +9,19 @@ wall-time.json; CI uploads it, so the history is in the artifacts), and warns wh
 is over its tier's budget. The time to the first failed step is reported too: the PR tier's
 budget for it is about 5 minutes (DECISIONS §9.3).
 """
-import datetime, json, os, subprocess, sys
+import datetime, json, os, subprocess, sys, time
+
+
+def gh(*args):
+    """`gh api ARGS`, retried with backoff: one 5xx from the API must not fail the run (#2187)."""
+    for delay in (5, 15, 45, None):
+        try:
+            return subprocess.check_output(["gh", "api", *args], text=True)
+        except subprocess.CalledProcessError:
+            if delay is None:
+                raise
+            print(f"gh api {' '.join(args)}: failed, retrying in {delay} s", file=sys.stderr)
+            time.sleep(delay)
 
 
 def parse(t):
@@ -24,12 +36,11 @@ def main(tier, budget, out="wall-time.json"):
     repo, run_id = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"]
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     me = os.environ.get("GITHUB_JOB", "")
-    run = json.loads(subprocess.check_output(
-        ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}"]))
+    run = json.loads(gh(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}"))
     # One compact JSON object per line, across pages.
-    jobs = [json.loads(line) for line in subprocess.check_output(
-        ["gh", "api", "--paginate", f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs",
-         "--jq", ".jobs[] | tojson"], text=True).splitlines() if line]
+    jobs = [json.loads(line) for line in gh(
+        "--paginate", f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs",
+        "--jq", ".jobs[] | tojson").splitlines() if line]
     start = parse(run["run_started_at"])
     now = datetime.datetime.now(datetime.timezone.utc)
     first_failure = None
