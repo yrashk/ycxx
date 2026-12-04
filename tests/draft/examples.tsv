@@ -670,7 +670,7 @@ temp.constr.op-1	temp.constr.op	4	source/templates.tex:1782	accept	Put the illus
 temp.constr.op-2	temp.constr.op	5	source/templates.tex:1811	reject	
 temp.constr.atomic-1	temp.constr.atomic	2	source/templates.tex:1879	accept	
 temp.constr.atomic-2	temp.constr.atomic	2	source/templates.tex:1909	skip	ill-formed, no diagnostic required: no verdict to test
-temp.constr.atomic-3	temp.constr.atomic	3	source/templates.tex:1940	skip	an error annotation on a line without code
+temp.constr.atomic-3	temp.constr.atomic	3	source/templates.tex:1940	reject	Require the diagnostic at the non-bool constraint and check that explicitly converting it to bool is accepted.
 temp.constr.concept-1	temp.constr.concept	4	source/templates.tex:1997	accept	
 temp.constr.decl-1	temp.constr.decl	3	source/templates.tex:2127	accept	
 temp.constr.decl-2	temp.constr.decl	4	source/templates.tex:2172	accept	
@@ -681,7 +681,7 @@ temp.constr.normal-4	temp.constr.normal	3	source/templates.tex:2363	accept
 temp.constr.normal-5	temp.constr.normal	3	source/templates.tex:2391	reject	
 temp.constr.order-1	temp.constr.order	1	source/templates.tex:2451	skip	no code: the example is prose
 temp.constr.order-2	temp.constr.order	5	source/templates.tex:2502	accept	Put the illustrative calls in a function.
-temp.constr.order-3	temp.constr.order	5	source/templates.tex:2518	skip	fragment: both oracles report errors an incomplete example produces (line 11: a type specifier is required for all declarations)
+temp.constr.order-3	temp.constr.order	5	source/templates.tex:2518	run	Run the illustrative call and check the return value of the overload named by the pinned example.
 temp.type-1	temp.type	3	source/templates.tex:2635	accept	Compile the three code blocks independently and assert their stated type identities.
 temp.class.general-1	temp.class.general	2	source/templates.tex:2781	accept	
 temp.class.general-2	temp.class.general	3	source/templates.tex:2822	skip	ill-formed, no diagnostic required: no verdict to test
