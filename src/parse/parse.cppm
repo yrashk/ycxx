@@ -5084,6 +5084,12 @@ private:
   void enum_declarators(EntityId cls, QualType t, u32 at, bool td);
 
   void static_assert_declaration() {
+    // [expr.prim.lambda.closure]: the surrounding class or namespace owns the assertion's
+    // closures for lookup. The assertion has no name that can give them linkage.
+    const EntityId around = s_.current_class != EntityId::none ? s_.current_class : ns_entity();
+    const Fp128 discriminator =
+        ast::mix(ast::seed("ycxx.parse.static-assert-closure"), s_.world().ins.items.fp(p_->id(k_)));
+    const sema::Sema::ClosureOwnerScope owner(s_, sema::Sema::ClosureOwner{around, ast::Linkage::internal, discriminator});
     tree_ = ps_.static_assert_declaration().id;
     if (!ps_.at_end()) s_.diag(ps_.pos(), Diag::unexpected_token, ps_.kind());
   }
@@ -10548,9 +10554,16 @@ const Program::Instance* Program::instance(EntityId spec, u32 point) {
   ast::Builder parameter_builder(w_->ins, &arena_);
   sema::Sema parameter_sema(*w_, parameter_builder, parameter_questions, parameter_diagnostics, id(k), 0);
   sema::Templates t = templates();
-  t.call_constant = [&parameter_sema](EntityId templ, std::span<const ast::TemplateArg> args) {
-    return parameter_sema.evaluate_dependent_call(templ, args, 0);
-  };
+  // A value-dependent argument in a parameter's type is evaluated as the call's deduction did
+  // (#2163): otherwise the parameter kept the template's dependent type, and the body with it.
+  {
+    const sema::Templates values = parameter_sema.templates();
+    t.call_constant = values.call_constant;
+    t.member_constant = values.member_constant;
+    t.concept_constant = values.concept_constant;
+    t.operator_constant = values.operator_constant;
+    t.layout_constant = values.layout_constant;
+  }
   // A deferred alias in a parameter's type is read again with the bound arguments ([temp.alias]/2).
   t.alias_type = [&parameter_sema](const ast::DeclSema& alias, std::span<const ast::TemplateArg> args,
                                    const sema::Bindings& b, sema::AliasSubstitution use) {

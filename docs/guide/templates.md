@@ -161,6 +161,14 @@ On macOS, programs can use these dependent forms in template arguments:
 - Dependent `alignof(type-id)` and `sizeof(type-id)` arguments to namespace variable templates
   replay when an initializer or a nested record's direct field array bound needs them. This
   includes pack expansions. [#1371](https://github.com/yrashk/ycxx/issues/1371)
+- Dependent `alignof(type-id)` and `sizeof(type-id)`, alone or as an operator's operand, as
+  arguments of a concept-id in a concept's definition, as a non-type parameter's default, and
+  in a function template's signature: `Aligned<T, alignof(T)>`, `size_t N = sizeof(T)`.
+  [#2156](https://github.com/yrashk/ycxx/issues/2156)
+- An alias template whose argument is a dependent `sizeof` or `alignof`,
+  `template <class V> using Rep = typename R<sizeof(V)>::type;`, in a function template's
+  signature, with the Itanium mangling GCC and Clang use.
+  [#2163](https://github.com/yrashk/ycxx/issues/2163)
 
 ## Specialization
 
@@ -405,6 +413,12 @@ On macOS:
 
 - A failed dependent type requirement can end substitution before later requirements instantiate
   their types. [#1283](https://github.com/yrashk/ycxx/issues/1283)
+- When a function template's constraints are checked, an unsatisfied operand of `&&` (a satisfied
+  one of `||`) ends the check before the later operands' arguments are instantiated, as in
+  `TupleLike<T> && Fits<Seq<tuple_size_v<T>>>`. [#2156](https://github.com/yrashk/ycxx/issues/2156)
+- A class template's non-template member with such a requires-clause, `int f() requires
+  FromPair<U>`, no longer instantiates the later operands' arguments when its class is
+  instantiated and an earlier `&&` operand is not satisfied. [#2170](https://github.com/yrashk/ycxx/issues/2170)
 - Non-template code outside requires-expression bodies also checks constraints on directly named
   primary namespace variable templates with explicit non-dependent type arguments.
 - Directly written namespace alias-template IDs check constraints before expansion in

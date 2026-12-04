@@ -1425,7 +1425,7 @@ auto Sema::joint_operator_choice(NameId name, std::span<const Ex> operands, std:
     if (!targs) return std::nullopt;
     if (td.constraints != ConstId::none) {
       std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
-      auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
+      auto nf = t.substitute_for_satisfaction(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
       auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
       if (sat && !*sat) return std::nullopt;
     }
@@ -1505,11 +1505,11 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
   auto set = ordinary_operator_nonmembers(name);
   if (binary) {
     add_operator_adl(set, name, operands, /*at_instantiation=*/false);
+    // A class template specialization's hidden friends count too: `__rb_iter`'s `operator==`
+    // for `reverse_iterator`'s `__x != y` (#2186).
     const bool ordinary_classes = !enum_only && std::ranges::all_of(operands, [&](const Ex& operand) {
       const QualType type = types().referee(operand.type());
-      if (!types().is_class(type)) return true;
-      const auto& entity = w_->entities.rec(types().class_of(type));
-      return entity.kind == EntityKind::class_ && entity.templ == EntityId::none;
+      return !types().is_class(type) || w_->entities.rec(types().class_of(type)).kind == EntityKind::class_;
     });
     if (ordinary_classes && q_->dependent_call(op_at))
       add_operator_adl(set, name, operands, /*at_instantiation=*/true);
@@ -1587,8 +1587,8 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
       if (!args) return std::nullopt;
       if (pattern.constraints != ConstId::none) {
         auto params = ins().seqs.elements(pattern.template_params);
-        auto constraint = t.substitute_constraint(pattern.constraints,
-                                                   Bindings::of(params.empty() ? 0 : params[0].depth, *args));
+        auto constraint = t.substitute_for_satisfaction(pattern.constraints,
+                                                         Bindings::of(params.empty() ? 0 : params[0].depth, *args));
         auto satisfied = constraint ? q_->satisfied(*constraint) : std::optional<bool>(false);
         if (satisfied && !*satisfied) return std::nullopt;
       }

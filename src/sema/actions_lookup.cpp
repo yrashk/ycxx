@@ -3330,6 +3330,18 @@ auto Sema::templates() -> Templates {
   };
   t.variable_global = [this](EntityId spec) { return q_->global(spec); };
   t.variable_specialization_type = [this](EntityId spec) { return q_->specialization_type(spec); };
+  t.satisfied_constraint = [this](ConstId c) { return q_->satisfied(c); };
+  t.layout_constant = [this](QualType type, bool align) -> std::optional<ConstId> {
+    const std::size_t before = diag_count();
+    const Ex r = size_of(type, align, 0, 0);
+    const auto value = r.ok() ? as<ast::Literal>(r) : std::nullopt;
+    // An invalid query is a substitution failure: the caller says what it substitutes into.
+    if (!value) {
+      drop_failures(before);
+      return std::nullopt;
+    }
+    return value->value;
+  };
   t.trailing_return = [this](const ast::DeclSema& tmpl, std::span<const TemplateArg> args, QualType type) {
     return q_->replay_trailing_return(*this, tmpl, args, type);
   };
