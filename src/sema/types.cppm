@@ -714,9 +714,11 @@ public:
     // A variable's type is not part of its identity; a function's is ([basic.link]).
     // A data member is never redeclared with a different type in the same class, and two units or
     // revisions in a shared World may define distinct classes of the same name with different
-    // member types (#1730): include its canonical type so `rec(e).type` is never stale.
+    // member types (#1730): include its canonical type so `rec(e).type` is never stale. So does
+    // each constructor's base-object entry (#1780).
     if (r.kind == EntityKind::function || r.kind == EntityKind::constructor || r.kind == EntityKind::destructor ||
-        r.kind == EntityKind::function_template || r.kind == EntityKind::data_member)
+        r.kind == EntityKind::function_template || r.kind == EntityKind::data_member ||
+        r.kind == EntityKind::base_object_constructor)
       f = ast::mix(f, types_->fp(types_->canonical(r.type)));
     if (r.kind == EntityKind::variable) f = ast::mix(f, std::to_underlying(r.lang));
     // A static local's number among its function's statics of its name ([stmt.dcl]/3).

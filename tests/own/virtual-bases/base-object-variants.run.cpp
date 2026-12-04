@@ -10,6 +10,8 @@ int trace[32];
 int n;
 void log(int v) { trace[n++] = v; }
 B::B() : A(7), b(a + x) { log(70); }
+B::B(int k) : A(k + 1), b(k) { log(71); }
+B::B(const B& other) : X(other), A(other.a + 1), b(other.b + 1) { log(72); }
 B::~B() { log(80 + a); }
 
 template <class... T> int expect(T... want) {
@@ -39,5 +41,15 @@ int main() {
     if (peer_reads(local) != 729) r |= 32;
   }
   if (expect(17, 50, 70, 87, 60, 27)) r |= 64;
+  // Each constructor has its own base-object entry: the peer's D(int) calls B(int)'s, and its
+  // implicit copy constructor calls B's copy constructor's. Neither runs A's initializer here.
+  d = make_d(4);
+  if (expect(11, 50, 71, 91) || d->a != 1 || d->b != 4 || d->d != 4) r |= 128;
+  D* copy = copy_d(*d);
+  if (n != 1 || trace[0] != 72 || copy->a != 1 || copy->b != 5 || copy->x != 2 || copy->d != 4) r |= 256;
+  n = 0;
+  destroy_d(copy);
+  destroy_d(d);
+  n = 0;
   return r;
 }

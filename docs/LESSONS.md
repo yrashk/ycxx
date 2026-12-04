@@ -19,6 +19,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `issue_comment`, `pull_request_review`, `pull_request_review_comment`. libycxx has the same.
   - Learned on #2083.
 
+- **Cancelling superseded runs on a busy `main` means no run on `main` finishes.** On
+  2026-12-04, `main` took a merge about every ten minutes, and `ci.yml` cancelled the running run
+  on each push. No `ci` run on `main` finished after 07:00 UTC: 24 in a row were cancelled. The
+  macOS tests, the feature-map publish and the playground image all stopped, while each PR's own
+  run still looked fine.
+  - Do: cancel in progress only for pull requests (`cancel-in-progress: ${{ github.event_name ==
+    'pull_request' }}`, as `pages.yml` already did). On `main`, GitHub keeps the running run and
+    the newest pending one, and drops older pending runs.
+  - Do: when a job that runs only on `main` looks stuck, check how its recent runs ended, not only
+    the last failure.
+  - Learned on #1990.
+
 - **Several sessions merging into one `main` make each other's CI stale.** When three sessions
   merged in turn, each merge left the others' green runs out of date (AGENTS.md: CI must have run
   after the last merge to `main`). #2061 and #2068 each spent two or three 25-minute CI rounds
@@ -1098,6 +1110,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     policy checker and other pipeline code read `fn_noexcept` from the type. The first #2368 head
     failed `unit.policies_contracts` because of it.
   - Learned on #244.
+
+- **A new entity kind is distinct only by what its identity mixes in.** #2409 gave each
+  constructor of a class with virtual bases a base-object entry (C2), made with
+  `destructor_variant`: kind, name, type and scope. `Entities::identity` mixes in the type
+  only for some kinds, so every constructor of a class got the same C2 entity: one `_ZN1BC2Ev`
+  and no `_ZN1BC2Ei`. A peer calling `B(int)`'s C2 failed to link.
+  - Do: when you add an `EntityKind`, check which fields `identity` mixes in for it, and test
+    two entities of the kind that differ only in the field you rely on (two constructors).
+  - Learned on #1780.
 
 - **Code behind a refusal is untested, however old.** Sema had built the constructor bodies of
   classes with virtual bases since #1796, but the back end refused to emit them. When #1780
