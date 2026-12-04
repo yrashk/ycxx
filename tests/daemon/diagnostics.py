@@ -101,9 +101,10 @@ def command_line(env):
 
 
 def editor_snapshot(env):
-    editor = Editor(env, env.scope)
-    unit = env.scope / 'call.cpp'
-    header = env.scope / 'number.hpp'
+    scope = env.scope.resolve()
+    editor = Editor(env, scope)
+    unit = scope / 'call.cpp'
+    header = scope / 'number.hpp'
     editor.open(header, '\n' + HEADER)
     editor.open(unit, CALL)
     def diagnostic(version):
