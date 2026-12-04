@@ -85,7 +85,8 @@ class Constants {
 // An entity the translation unit declares (or defines): what its symbol is made of.
 // These symbols use special Itanium encodings (§5.1.4.3, §5.1.4.5).
 enum class Special : std::uint8_t {
-  none, constructor, destructor, virtual_table, deleting_destructor, type_info, base_object_destructor, template_parameter_object,
+  none, constructor, destructor, virtual_table, deleting_destructor, type_info, base_object_destructor, base_object_constructor,
+  template_parameter_object,
   this_adjusting_entry  // `scope` is its target: `Th <offset> _` before the target's encoding (§5.1.4.5)
 };
 struct Entity {
@@ -181,6 +182,10 @@ struct FunctionDef {
   EntityId constructor_table = EntityId::none;
   // The secondary vptrs installed with `constructor_table` or `destructor_table` (#1154).
   std::vector<irgen::FunctionInput::SecondaryVptr> secondary_vptrs{};
+  std::uint64_t address_point = 0;  // `irgen::FunctionInput::address_point`
+  // A base-object variant of a class with virtual bases (#1780): `irgen::FunctionInput::vtt_parameter`.
+  bool vtt_parameter = false;
+  std::vector<EntityId> skipped_bases{};
   // A this-adjusting entry of a secondary table: calls this target with `this` moved (#1154).
   EntityId adjusted_target = EntityId::none;
   std::int64_t this_adjustment = 0;
@@ -289,6 +294,7 @@ struct DynamicTable {
   bool vmi = false;
   std::uint32_t vmi_flags = 0;
   std::vector<std::pair<EntityId, std::int64_t>> vmi_bases{};
+  std::vector<std::int64_t> vbase_offsets{};  // the primary table's (#1780), entry i is i + 3 words before its address point
 };
 
 struct AsmHiddenSymbol {
@@ -1145,16 +1151,16 @@ bool QueryLayout::contains_mutable_field(QualType type) const {
 // System V AMD64 psABI §3.2.3, for a record of at most two eightbytes. Each scalar it holds,
 // through bases, member classes, arrays and union members, merges its class into the eightbytes
 // its bytes occupy: INTEGER for an integral or enum value, any pointer, reference or pointer to
-// member; SSE for a float or double; X87 for an x87 long double's significand and X87UP for its
-// sign and exponent eightbyte. Padding leaves NO_CLASS. Two classes merge as the psABI's rule
+// member, and any bit-field, over the bytes its bits occupy; SSE for a float or double; X87 for an
+// x87 long double's significand and X87UP for its sign and exponent eightbyte. Padding leaves
+// NO_CLASS, and so does an alignment specifier's padding (#1933). Two classes merge as the psABI's rule
 // (c)-(f) has it: MEMORY wins, then INTEGER, X87 or X87UP with any other class is MEMORY, and two
 // SSE stay SSE. Enums use their known underlying integer type ([dcl.enum]/8). After the merge, an
 // X87UP not preceded by X87 makes the record MEMORY, and X87 then X87UP is a long double's own
-// pair (#1910). Bit-fields and other floating types leave the record unclassified.
+// pair (#1910). Bit-fields wider than their type and other floating types leave the record
+// unclassified.
 QueryLayout::SysvEightbytes QueryLayout::sysv_eightbytes(const ClassShape& shape, const ClassLayout& l) const {
-  // Only a 128-bit integer member raises the alignment above 8: an alignment-specifier is refused.
-  if (!shape.trivial_calls || shape.layout_uncertain || l.size == 0 || l.size > 16 ||
-      (l.align > 8 && (shape.explicit_alignment || !shape.field_alignments.empty()))) return {};
+  if (!shape.trivial_calls || shape.layout_uncertain || l.size == 0 || l.size > 16) return {};
   const ast::Interners& in = *universe().in;
   enum class Class : std::uint8_t { none, integer, sse, x87, x87up, memory };
   Class classes[2] = {Class::none, Class::none};
@@ -1176,8 +1182,7 @@ QueryLayout::SysvEightbytes QueryLayout::sysv_eightbytes(const ClassShape& shape
   };
   auto record = [&](this auto&& record, const ClassShape& s, const ClassLayout& r, std::uint64_t at) -> bool {
     // GCC classifies an unnamed bit-field's eightbyte INTEGER and Clang leaves it to the others.
-    if (!s.bit_widths.empty() || !s.wide_bit_fields.empty() || !s.unnamed_bit_fields.empty() || s.layout_uncertain)
-      return false;
+    if (!s.wide_bit_fields.empty() || !s.unnamed_bit_fields.empty() || s.layout_uncertain) return false;
     auto object = [&](this auto&& object, QualType t, std::uint64_t offset) -> bool {
       const QualType c = in.types.canon(t);
       if (in.types.is<ast::TArray>(c)) {
@@ -1194,7 +1199,7 @@ QueryLayout::SysvEightbytes QueryLayout::sysv_eightbytes(const ClassShape& shape
         const ClassShape* nested = shape_of(in.types.get<ast::TClass>(c).entity);
         const auto nested_layout = class_layout(c);
         if (!nested || !nested_layout || m.layout_uncertain || m.unusable_class_alignment || m.copy_abi_unknown ||
-            (m.align > 8 && m.contains_explicit_alignment) || offset % m.align || offset + m.size > l.size)
+            offset % m.align || offset + m.size > l.size)
           return false;
         return record(*nested, *nested_layout, offset);
       }
@@ -1228,8 +1233,15 @@ QueryLayout::SysvEightbytes QueryLayout::sysv_eightbytes(const ClassShape& shape
     };
     for (const ir::SubObject& b : r.bases)
       if (!object(b.type, at + b.offset)) return false;
-    for (const ir::SubObject& f : r.fields)
-      if (!object(f.type, at + f.offset)) return false;
+    for (const ir::SubObject& f : r.fields) {
+      if (f.bit_field) {  // INTEGER, whatever its declared type (psABI §3.2.3 classifies fields)
+        const std::uint64_t first = at + f.offset, last = first + f.bit_field.bytes() - 1;
+        if (last >= l.size) return false;
+        for (std::uint64_t e = first / 8; e <= last / 8; ++e) merge(e, Class::integer);
+      } else if (!object(f.type, at + f.offset)) {
+        return false;
+      }
+    }
     return true;
   };
   if (!record(shape, l, 0)) return {};
@@ -1623,6 +1635,9 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   input.destructor_table = d.destructor_table;
   input.constructor_table = d.constructor_table;
   input.secondary_vptrs = d.secondary_vptrs;
+  input.address_point = d.address_point;
+  input.vtt_parameter = d.vtt_parameter;
+  input.skipped_bases = d.skipped_bases;
   input.adjusted_target = d.adjusted_target;
   input.this_adjustment = d.this_adjustment;
   const auto& seqs = universe().in->seqs;
@@ -2629,6 +2644,7 @@ struct DynamicTableOut {
   bool vmi = false;
   std::uint32_t vmi_flags = 0;
   std::vector<std::pair<std::string, std::int64_t>> vmi_bases{};  // by type encoding
+  std::vector<std::int64_t> vbase_offsets{};  // `DynamicTable::vbase_offsets`
 };
 
 // Itanium C++ ABI §2.5.2, §2.9.5 and §5.2.3–4 for the general dynamic classes (#309): the table
@@ -2666,7 +2682,8 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     descriptors.emplace(table.type_encoding, table_symbol);
     return;
   }
-  const std::uint64_t table_size = rtti_address_point * (1 + table.secondaries.size()) + rtti_pointer_size * slots.size();
+  const std::uint64_t table_size = rtti_address_point * (1 + table.secondaries.size()) +
+                                  rtti_pointer_size * (slots.size() + table.vbase_offsets.size());
   const auto pointers = section(S::data_const);
   o.sections[pointers].align(3);
   auto& symbol = o.symbols[table_symbol];
@@ -2687,6 +2704,9 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     else o.sections[pointers].emit64(0);
     for (std::size_t i = 0; i < count; ++i) emit_rtti_pointer(o, pointers, slots[next++]);
   };
+  // The primary table's vbase offsets precede its offset-to-top, the last first (§2.5.2).
+  for (auto offset = table.vbase_offsets.rbegin(); offset != table.vbase_offsets.rend(); ++offset)
+    o.sections[pointers].emit64(std::uint64_t(*offset));
   emit_table(0, slots.size() - secondary_slots);
   for (const auto& [offset, count] : table.secondaries) emit_table(offset, count);
   if (!typeinfo) return;
@@ -3532,7 +3552,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         if (!named_bases) continue;
         dynamic_tables.push_back({e.id, *encoding, dynamic->slots, std::move(base), dynamic->weak, emit_table_type_info,
                                   dynamic->rtti_only, dynamic->secondaries, dynamic->vmi, dynamic->vmi_flags,
-                                  std::move(vmi_bases)});
+                                  std::move(vmi_bases), dynamic->vbase_offsets});
       }
       if (!table && tu.keyless_type_info.contains(e.id)) keyless_type_info.push_back({e.id, std::move(*encoding)});
       continue;
@@ -3551,6 +3571,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     const std::string_view entry = e.special == Special::constructor ? "C1" :
                                    e.special == Special::destructor ? "D1" :
                                    e.special == Special::base_object_destructor ? "D2" :
+                                   e.special == Special::base_object_constructor ? "C2" :
                                    e.special == Special::deleting_destructor ? "D0" : std::string_view(e.name);
     auto name = encode_symbol(e, entry);
     if (!name) {
