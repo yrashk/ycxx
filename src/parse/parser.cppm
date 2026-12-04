@@ -5319,7 +5319,18 @@ public:
     u32 begin = pos();
     if (const sema::Expansion* x = s_->expansion_at(begin)) {
       sema::Expansion e = *x;
+      const std::size_t before = s_->diag_count();
       auto n = s_->expansion_length(e, begin);
+      if (!n && !constraint && s_->diag_count() == before) {
+        // A pack not bound yet, as a generic lambda's own in its enclosing function's
+        // instantiation: the fold stays dependent, and its pattern is read, so that a lambda
+        // captures what it names ([expr.prim.lambda.capture]).
+        s_->begin_pattern();
+        (void)cast_expression();
+        s_->end_pattern(true, begin, e.end);
+        i_ = begin_ + e.end;
+        return std::nullopt;
+      }
       std::vector<Ex> out;
       if (!constraint) replayed_expression_fold = true;
       if (n)

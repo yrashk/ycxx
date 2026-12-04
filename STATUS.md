@@ -4521,6 +4521,17 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   binary operator adds the associated candidates at the point of instantiation for class
   template specializations as for other classes, so a specialization's hidden friend
   `operator==` serves `x != y` in a requires-expression ([temp.dep.candidate], #2186).
+- A member access or call whose object, callee or argument has a dependent type is
+  type-dependent ([temp.dep.expr]/3, /5), so an operator on it, as `t.value == u.value` or
+  `__x.base() != y.base()` in `std::reverse_iterator`, adds ADL at the point of instantiation.
+  ADL there instantiates a class template specialization that only the instantiation's arguments
+  name, where its arguments are complete ([temp.point]). A generic lambda's fold over its own
+  pack, read in its enclosing function's instantiation, captures what it names. `std::pair`
+  compares and `std::map` iterates in reverse. Tests:
+  `tests/own/dependent-operators/member-operand-adl.run.cpp`,
+  `tests/own/templates/adl-specialization-point.run.cpp`,
+  `tests/own/lambda/generic-fold-capture.run.cpp`, `tests/own/headers/{map,pair}.run.cpp`
+  (from #2136).
 - The unary operators `+ - ! ~ * &`, prefix `++` and `--`, and the compound assignments find
   hidden friends by ADL, on class and enumeration operands and, for a dependent operand, at the
   point of instantiation (#1178). With no class operand only a candidate with an enumeration

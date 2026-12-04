@@ -7921,7 +7921,13 @@ public:
       all.reserve(1 + args.size());
       all.push_back(callee);
       all.append_range(args);
-      return dependent_node(all, begin, end);
+      // With a type-dependent argument or callee the call is type-dependent ([temp.dep.expr]/3):
+      // an operator applied to it adds argument-dependent lookup at instantiation
+      // ([temp.dep.candidate]), as `get<I>(t) == get<I>(u)` in std::tuple's `==`.
+      const bool type_dependent =
+          std::ranges::any_of(all, [&](const Ex& a) { return has_proven_dependent_type(a) || types().is_dependent(a.type()); });
+      return dependent_node(all, begin, end, std::nullopt, ValueCategory::prvalue,
+                            type_dependent ? expr_flag::type_dependent : u8{0});
     }
     // Keep the direct initialization path for a sole known function
     // ([dcl.init.list]/1).

@@ -2665,9 +2665,13 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
     class_parameter = parameter || (decl && w_->entities.rec(decl->entity).kind == EntityKind::template_parameter_object);
   }
   // A member of the current instantiation or of an unknown specialization is looked up when the
-  // template is instantiated ([temp.dep.expr]/5).
+  // template is instantiated ([temp.dep.expr]/5). It is type-dependent when the object's type is,
+  // so that an operator applied to it adds argument-dependent lookup at instantiation
+  // ([temp.dep.candidate]): `t.value == u.value`.
   if (dependent(object) && !parameter)
-    return dependent_node({object}, begin, end, std::nullopt, ValueCategory::lvalue);
+    return dependent_node({object}, begin, end, std::nullopt, ValueCategory::lvalue,
+                          has_proven_dependent_type(object) || types().is_dependent(object.type()) ? expr_flag::type_dependent
+                                                                                                   : u8{0});
   if (arrow) {
     object = rvalue(object);
     if (!types().is_pointer(object.type()) || !types().is_class(types().pointee(object.type()))) {
