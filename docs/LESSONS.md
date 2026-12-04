@@ -1188,6 +1188,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   splitter cannot tell `<` from less-than either.
   - Do: record the extent in the pattern's analysis (`Program::set_static_initializer`) and
     `seek` to it in the replay, as lazy static members do.
+- **A parser mode that every template-id resets cannot describe what encloses the argument.**
+  On #2133, `template_argument_list` resets `template_argument_replay_` to `none`, so a template
+  argument could not tell that it sat in an initializer each specialization reads again, and a
+  member call such as `bc<!value<T>.f()>` was refused in a variable template's initializer.
+  - Do: keep a fact about the enclosing context, such as `replayed_initializer_`, in its own flag
+    that nested template-ids and type-ids keep. Check where each existing mode is reset before
+    reusing it for a new question.
 - **Small semantic groups can repeat large headers.** On #978, the seven main-file groups of one
   standard-library fixture each analysed thousands of the same header items. The largest
   costs were in semantic analysis and the END worklist, and collecting the dependency trace
