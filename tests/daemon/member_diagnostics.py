@@ -89,6 +89,27 @@ def editor_snapshot(env):
     assert moved['range'] == diagnostic['range'], moved
     moved_lines = {note['location']['range']['start']['line'] for note in moved['relatedInformation']}
     assert moved_lines == {line + 1 for line in by_line}, moved
+
+    header = scope / 'grouped-member.hpp'
+    unit = scope / 'grouped-member.cpp'
+    declaration = 'struct Writer { void write(int), write(int*); };\n'
+    source = '#include "grouped-member.hpp"\nstruct Arg {};\nvoid test(Writer& w) { w.write(Arg{}); }\n'
+    editor.open(header, declaration)
+    editor.open(unit, source)
+
+    def grouped(line, version):
+        notes = report(version)['relatedInformation']
+        assert len(notes) == 2 and all(note['location']['uri'] == header.as_uri() for note in notes), notes
+        by_type = {note['message'].rsplit("'", 2)[1]: note['location']['range']['start'] for note in notes}
+        assert by_type == {
+            'int': {'line': line, 'character': declaration.index('write')},
+            'int *': {'line': line, 'character': declaration.rindex('write')},
+        }, notes
+
+    grouped(0, 1)
+    editor.change(header, '\n' + declaration, 2)
+    editor.change(unit, source + '\n', 2)
+    grouped(1, 2)
     assert editor.finish() == 0
 
 
