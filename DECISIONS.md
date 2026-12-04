@@ -112,6 +112,10 @@ reasoning; do not leave decisions only in issue threads.
    - **Feature-test macros:** a `__cpp_*` macro is defined only for a feature ycxx implements,
      from `src/pp/predefined.cppm`'s table. A slice that completes a feature updates the table.
      `__cplusplus` follows the pinned draft in spec mode and the selected compiler in GCC or Clang mode.
+   - **`__cpp_exceptions`** (SD-6; the draft's table does not list it) is `199711L` on a target
+     whose header matrix and driver suite pass at least as much with it as without, in a unit
+     with exceptions, with the same value in every `-fcompat` mode (the flip rule, #2050). x86-64
+     and AArch64 Linux have it; arm64 Darwin waits for its landing pads (#1930).
    - *Reason:* a header that tests for a compiler or a feature must get the truth about ycxx.
    - *Rejected:* mimicking Clang (its extensions would all be owed at once), and defining every
      feature-test macro now (libycxx would enable code sema cannot compile).

@@ -3,6 +3,20 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Linux: `__cpp_exceptions` (#2050, 2026-12-04)
+
+- On x86-64 and AArch64 Linux, a unit with exceptions predefines `__cpp_exceptions` as `199711L`,
+  as GCC and Clang do, in every `-fcompat` mode (`pp::exceptions_macro`). libycxx's headers then
+  take their throwing paths: `<stdexcept>`'s classes, `vector::at`, the iostream sentries and
+  `__guarded_io`. `-fno-exceptions` leaves it undefined, and so does arm64 Darwin until its
+  frames have landing pads (#1930). The draft's feature-test table does not list the macro; the
+  flip rule that sets it is in DECISIONS §1.5.
+- Measured before the flip on x86-64 Linux: the 94-header matrix passes 63 syntax and 62 object
+  gates either way, and `tools/test core` gives the same results test by test. AArch64 Linux is
+  checked by CI's linux-arm64 job.
+- `tests/own/pp/predefined-exceptions-*` check the macro against Clang per target;
+  `tests/daemon/no_exceptions.py` checks it resident and cold with and without -fno-exceptions.
+
 ## Linux: try blocks with a catch (...) handler, and rethrow (#2184, 2026-12-04)
 
 - On x86-64 and AArch64 Linux, a block `try` whose one handler is `catch (...)` takes every
@@ -7266,9 +7280,9 @@ bases' (tests/unit/pipeline/linux_local_unwind/class_throws.cpp). A class with a
 a polymorphic class outside the supported dynamic profiles, and an alignment above 16 bytes
 ([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A class in a
 namespace with a visibility attribute, as libycxx's are, gets its descriptor under its table's
-rules. With `-D__cpp_exceptions=199711L`, `std::vector::at` throws `std::out_of_range` from
-libycxx's runtime (tests/own/headers/vector-at-exceptions.run.cpp). The macro stays undefined
-until the header matrix is measured with it ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
+rules. On Linux `__cpp_exceptions` is defined (top of this file), so `std::vector::at` throws
+`std::out_of_range` from libycxx's runtime (tests/own/headers/vector-at-exceptions.run.cpp)
+([#2050](https://github.com/yrashk/ycxx/issues/2050)).
 
 More general exception-object construction, native class handlers and exceptional
 cleanup remain under [#89](https://github.com/yrashk/ycxx/issues/89) and
