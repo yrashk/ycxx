@@ -1554,6 +1554,21 @@ limits = "A gcc-mode rule needs the copied erroneous value to stay unreadable in
 evidence = ["tests/own/consteval/record-subobjects/copy-erroneous.reject.cpp"]
 
 [[divergence]]
+id = "static-assert-unevaluated-message"
+status = "recorded"
+mode_status = { spec = "pending", gcc = "pending", clang = "pending" }
+reference = "[dcl.pre], P2741, #323, #2326"
+prior = "The parser requires an unevaluated string literal for the second argument."
+spec = "A successful static assertion requires the message interface, while the message operand is unevaluated."
+gcc = "Pending support for user-generated messages and the unevaluated success path."
+clang = "Pending support for user-generated messages and Clang's diagnostic on the non-constant operand."
+gcc_observed = "GCC 16.2 accepts a successful assertion with a non-constexpr message function and non-constexpr size and data members."
+clang_observed = "Clang 23.1.6 diagnoses the non-constant message even when the assertion is true, under -Winvalid-static-assert-message."
+limits = "Both peers render the range selected by data and size on the failing assertion. This observation concerns the successful assertion only."
+evidence = ["tests/own/static-assert-messages/unevaluated-message.accept.cpp",
+            "tests/own/static-assert-messages/character-range.reject.cpp"]
+
+[[divergence]]
 id = "later-element-read"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
