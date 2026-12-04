@@ -417,11 +417,11 @@ dcl.align-4	dcl.align	8	source/declarations.tex:9888	reject
 dcl.attr.assume-1	dcl.attr.assume	3	source/declarations.tex:9932	accept	
 dcl.attr.fallthrough-1	dcl.attr.fallthrough	3	source/declarations.tex:10039	reject	
 dcl.attr.likelihood-1	dcl.attr.likelihood	3	source/declarations.tex:10157	accept	
-dcl.attr.unused-1	dcl.attr.unused	5	source/declarations.tex:10224	skip	fragment: both oracles report errors an incomplete example produces (line 4: use of undeclared identifier 'assert')
+dcl.attr.unused-1	dcl.attr.unused	5	source/declarations.tex:10224	accept	Check suppression with assertions enabled and disabled. Each translation includes an unmarked control that must warn.
 dcl.attr.nodiscard-1	dcl.attr.nodiscard	5	source/declarations.tex:10308	accept	
 dcl.attr.noreturn-1	dcl.attr.noreturn	4	source/declarations.tex:10366	accept	
 dcl.attr.nouniqueaddr-1	dcl.attr.nouniqueaddr	2	source/declarations.tex:10406	accept	Declare the omitted Bucket type used only through a pointer.
-dcl.attr.annotation-1	dcl.attr.annotation	1	source/declarations.tex:10455	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected unqualified-id)
+dcl.attr.annotation-1	dcl.attr.annotation	1	source/declarations.tex:10455	accept	Include the reflection declarations so the draft's assertions check parameter and variable annotation identity.
 dcl.attr.annotation-2	dcl.attr.annotation	3	source/declarations.tex:10480	accept	
 dcl.attr.annotation-3	dcl.attr.annotation	3	source/declarations.tex:10491	accept	
 dcl.attr.annotation-4	dcl.attr.annotation	4	source/declarations.tex:10501	reject	

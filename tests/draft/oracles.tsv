@@ -373,8 +373,6 @@ dcl.array-3	1fa4af89da34f44c	clang	1	11: invalid application of 'sizeof' to an i
 dcl.array-3	1fa4af89da34f44c	gcc	1	11: invalid application of 'sizeof' to incomplete type 'int []'
 dcl.array-4	aa6a15ec7c61a042	clang	0	
 dcl.array-4	aa6a15ec7c61a042	gcc	0	
-dcl.attr.annotation-1	81ea0bf26d8a7c3e	clang	1	1: expected ']' ;; 1: expected parameter declarator ;; 1: expected ')' ;; 1: expected function body after function declarator ;; 1: expected unqualified-id ;; 2: expected ']' ;; 2: expected parameter declarator ;; 2: expected ')' ;; 2: expected function body after function declarator ;; 2: expected unqualified-id
-dcl.attr.annotation-1	81ea0bf26d8a7c3e	gcc	1	3: 'parameters_of' was not declared in this scope ;; 4: 'variable_of' was not declared in this scope ;; 7: 'annotations_of' was not declared in this scope
 dcl.attr.annotation-2	16f10fb324d34cff	clang	1	1: expected ']' ;; 1: expected unqualified-id ;; 2: expected ']' ;; 2: expected unqualified-id ;; 3: expected ']' ;; 3: variable has incomplete type 'void' ;; 3: expected ';' after top level declarator
 dcl.attr.annotation-2	16f10fb324d34cff	gcc	0	
 dcl.attr.annotation-3	de3490d7190a7757	clang	1	1: expected ']' ;; 1: extraneous ']' before ';' ;; 2: type name requires a specifier or qualifier ;; 2: block pointer to non-function type is invalid ;; 2: expected expression ;; 2: type name requires a specifier or qualifier ;; 2: block pointer to non-function type is invalid ;; 2: expected expression
@@ -395,8 +393,6 @@ dcl.attr.nodiscard-1	0a0cd8399756f90f	clang	0
 dcl.attr.nodiscard-1	0a0cd8399756f90f	gcc	0	
 dcl.attr.noreturn-1	1aa357bf7e351ec8	clang	0	
 dcl.attr.noreturn-1	1aa357bf7e351ec8	gcc	0	
-dcl.attr.unused-1	eb4c256988e7f1b6	clang	1	4: use of undeclared identifier 'assert'
-dcl.attr.unused-1	eb4c256988e7f1b6	gcc	1	4: 'assert' was not declared in this scope
 dcl.constexpr-1	90dca42f87de966f	clang	1	3: struct cannot be marked constexpr ;; 11: constexpr variable 'small' must be initialized by a constant expression ;; 18: function parameter cannot be constexpr ;; 21: constexpr variable declaration must be a definition
 dcl.constexpr-1	90dca42f87de966f	gcc	1	3: 'constexpr' cannot be used for type declarations ;; 10: 'constexpr void square(int&)' used before its definition ;; 18: a parameter cannot be declared 'constexpr' ;; 21: declaration of 'constexpr' variable 'memsz' is not a definition
 dcl.constexpr-2	a10efbe3f7b8e539	clang	0	
