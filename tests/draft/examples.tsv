@@ -143,7 +143,7 @@ expr.prim.lambda.capture-9	expr.prim.lambda.capture	12	source/expressions.tex:30
 expr.prim.lambda.capture-10	expr.prim.lambda.capture	13	source/expressions.tex:3100	accept	
 expr.prim.lambda.capture-11	expr.prim.lambda.capture	14	source/expressions.tex:3125	run	Place the captures and their variables in block scope and check the draft’s output.
 expr.prim.lambda.capture-12	expr.prim.lambda.capture	16	source/expressions.tex:3167	accept	
-expr.prim.lambda.capture-13	expr.prim.lambda.capture	18	source/expressions.tex:3191	accept	
+expr.prim.lambda.capture-13	expr.prim.lambda.capture	18	source/expressions.tex:3191	run	Define g and invoke f to observe the copy capture and the move init-capture.
 expr.prim.fold-1	expr.prim.fold	3	source/expressions.tex:3262	reject	
 expr.prim.req.general-1	expr.prim.req.general	3	source/expressions.tex:3325	accept	
 expr.prim.req.general-2	expr.prim.req.general	4	source/expressions.tex:3360	reject	
@@ -699,7 +699,7 @@ temp.mem-5	temp.mem	4	source/templates.tex:3161	accept
 temp.mem-6	temp.mem	5	source/templates.tex:3181	accept	
 temp.variadic-1	temp.variadic	1	source/templates.tex:3210	reject	
 temp.variadic-2	temp.variadic	2	source/templates.tex:3224	accept	Put the three pack-deduction calls in a function.
-temp.variadic-3	temp.variadic	3	source/templates.tex:3238	skip	fragment: both oracles report errors an incomplete example produces (line 8: a type specifier is required for all declarations)
+temp.variadic-3	temp.variadic	3	source/templates.tex:3238	run	Provide bar, invoke the closure, and check zero and one captured arguments separately.
 temp.variadic-4	temp.variadic	4	source/templates.tex:3255	accept	
 temp.variadic-5	temp.variadic	6	source/templates.tex:3364	accept	
 temp.variadic-6	temp.variadic	8	source/templates.tex:3389	skip	an error annotation on a line without code
