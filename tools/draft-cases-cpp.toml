@@ -1,0 +1,135 @@
+["cpp.pre-3"]
+fingerprint = "a514603604dd5a8d"
+kind = "pp"
+output = '''
+# include <file.h>
+'''
+
+["cpp.include-1"]
+fingerprint = "ceeabb821d2673d6"
+kind = "pp"
+files = {"versN.h" = "int included_version = 100;\n"}
+output = '''
+int included_version = 100;
+'''
+
+["cpp.embed.gen-3"]
+fingerprint = "64ed62e4c35c796d"
+files = {"i.dat" = "1", "s.dat" = "123456789"}
+prepend = '''
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
+'''
+
+["cpp.embed.param.limit-3"]
+fingerprint = "805d2f065f56f800"
+files = {"jump.wav" = "ABCDE"}
+replace = [{from = '#embed <sdk/jump.wav>', to = '#embed "jump.wav"'}]
+prepend = '''
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
+'''
+
+["cpp.embed.param.if.empty-1"]
+fingerprint = "64355fa868dd9066"
+blocks = [1]
+files = {"uwurandom" = "x"}
+replace = [{from = '#embed </owo/uwurandom>', to = '#embed "uwurandom"'}]
+prepend = '''
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
+constexpr int embedded =
+'''
+append = '''
+;
+static_assert(embedded == 42203);
+'''
+
+["cpp.embed.param.if.empty-2"]
+fingerprint = "b3c37017d3f51042"
+files = {"uwurandom" = "x"}
+replace = [{from = '__has_embed(</owo/uwurandom>', to = '__has_embed("uwurandom"'}]
+prepend = '''
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
+'''
+
+["cpp.replace.general-1"]
+fingerprint = "2ca2f5beeb03c4e8"
+# The draft identifies the entire second block as invalid redefinitions.
+errors = [8, 9, 10, 11]
+
+["cpp.subst-2"]
+fingerprint = "c7da1064c86e1051"
+kind = "pp"
+blocks = [1]
+output = '''
+fprintf(stderr, "Flag");
+fprintf(stderr, "X = %d\n", x);
+puts("The first, second, and third items.");
+((x>y) ? puts("x>y") : printf("x is %d but y is %d", x, y));
+'''
+
+["cpp.subst-3"]
+fingerprint = "b338f3cfed30325c"
+kind = "pp"
+errors = [17]
+output = '''
+f(0, a, b, c)
+f(0)
+f(0)
+f(0, a, b, c)
+f(0, a)
+f(0, a)
+S foo;
+S bar = { 1, 2 };
+ab, c, d
+""
+a b
+ab
+'''
+
+["cpp.concat-1"]
+fingerprint = "3f0dd416a40fca3f"
+kind = "pp"
+blocks = [1]
+files = {"vers2.h" = "int version2;\n"}
+output = '''
+printf("x" "1" "= %d, x" "2" "= %s", x1, x2);
+fputs("strncmp(\"abc\\0d\", \"abc\", '\\4') == 0" ": @\n", s);
+int version2;
+"hello";
+"hello" ", world"
+'''
+
+["cpp.concat-2"]
+fingerprint = "8bd269f5375000da"
+kind = "pp"
+blocks = [1]
+output = '''
+char p[] = "x ## y";
+'''
+
+["cpp.concat-3"]
+fingerprint = "75b86de299031df1"
+kind = "pp"
+blocks = [1]
+output = '''
+int j[] = { 123, 45, 67, 89,
+  10, 11, 12, };
+'''
+
+["cpp.rescan-1"]
+fingerprint = "4cbbd19cb0be0bae"
+kind = "pp"
+blocks = [1]
+output = '''
+f(2 * (y+1)) + f(2 * (f(2 * (z[0])))) % f(2 * (0)) + t(1);
+f(2 * (2+(3,4)-0,1)) | f(2 * (~ 5)) & f(2 * (0,1))^m(0,1);
+int i[] = { 1, 23, 4, 5, };
+char c[2][6] = { "hello", "" };
+'''

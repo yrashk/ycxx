@@ -180,7 +180,7 @@ reports key on it. Its kind comes from its suffix:
 |---|---|---|
 | `.accept.cpp` | accept | `-fsyntax-only` succeeds with no error |
 | `.reject.cpp` | reject | it fails with errors exactly at the `//!` markers' locations (never the wording) |
-| `.pp.cpp` | preprocess | `-E` equals the oracle's after normalization |
+| `.pp.cpp` | preprocess | `-E` matches the specified tokens and diagnostics or equals the oracle's output after normalization |
 | `.run.cpp` | run | it builds and runs with the expected exit status and stdout |
 | `.diff.cpp` | diff | the compiler under test agrees with Clang and GCC, which agree with each other |
 | `.incr` | incremental | each state's incremental result equals a cold run of it |
@@ -215,6 +215,8 @@ or reject test with any warning marker must get warnings exactly at its warning 
   `gcc@darwin-arm64` (or `*@linux-x86_64`) limits the expectation to a host (`darwin-arm64`,
   `linux-x86_64`), for an oracle whose answer differs between them.
 - `FLAGS: -O2`, `TIMEOUT: 120` (seconds per command), `TIER: nightly`.
+- `DRAFT-PART: name.part-1.cpp` (repeatable) compiles each sibling independently with its own
+  diagnostic markers and reports one result for the primary syntax test.
 - Proposal tests: with `FLAGS: -fproposal=<list>`, an oracle compiles the output of
   `ycxx rewrite --keep-lines` (which keeps lines and names the test in `#line` directives) with
   `-I` the support headers, and GCC also gets `-freflection` (docs/design/p2688-match.md).
@@ -225,6 +227,8 @@ or reject test with any warning marker must get warnings exactly at its warning 
   Apple Clang (`xcrun clang++`) instead, for tests of `-fclass-call-abi=apple` (§1.6).
 - Preprocess tests: `ORACLE: gcc` (default Clang); `PP-COMPARE: exact` keeps whitespace
   (default: line markers and blank lines dropped, whitespace runs collapsed).
+  Repeated `PP-EXPECT: text` lines specify the expected preprocessing tokens directly.
+  The driver also checks any `//! error` markers in the source at preprocessing time.
 - Diff tests: `DIFF: run` (default: verdict, exit status and stdout), `verdict` or `preprocess`.
 - Incremental tests: `ACTION: syntax|preprocess|run`, `MAIN: main.cpp`.
 

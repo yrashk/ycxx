@@ -153,13 +153,17 @@ def index_md(fm):
 
 def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
     clauses = fm['clause_examples']
+    measured = fm['draft_measurement']['revision'] is not None
     cl = ''.join(
         f'<li><a href="{DRAFT_URL}{escape(c)}">[{escape(c)}]</a>'
-        + (f' <span class="muted">{clauses[c][0]} of {clauses[c][1]} draft examples pass</span>' if clauses.get(c, (0, 0))[1] else '')
+        + (f' <span class="muted">{clauses[c][0]} of {clauses[c][1]} draft examples pass</span>'
+           if measured and clauses.get(c, (0, 0))[1] else '')
         + f' <a class="muted" href="{root}draft/#c-{escape(c)}">coverage</a></li>' for c in f['clauses'])
     iss = ''.join(f'<li>{issue_link(n, issues)}</li>' for n in f['issues']) or '<li class="muted">none</li>'
     ok, total = f['examples']
     ex = f'{ok} of {total} pass' if total else 'none in the clauses only this feature cites'
+    if not measured:
+        ex = 'measurement unavailable'
     cases = f['coverage_tests']
     case_summary = f'{sum(t["expected"] == "PASS" for t in cases)} of {len(cases)} pass'
     case_links = [(f'{REPO_URL}/blob/main/tests/{t["id"]}', t['id'].rsplit('/', 1)[-1],

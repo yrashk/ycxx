@@ -1,0 +1,107 @@
+["temp.deduct.call-7"]
+fingerprint = "e66a76bd6d116c05"
+reason = "The opening comment explains the non-deduced context."
+errors = []
+
+["temp.res.general-2"]
+fingerprint = "c43a2634fd6ce372"
+reason = "The diagnostic on dd++ follows the dependency explanation in the comment."
+errors = [7]
+
+["temp.arg.general-4"]
+fingerprint = "e947df6381ad582a"
+reason = "The access error occurs where the specialization's private member is named."
+errors = [2]
+
+["temp.res.general-4"]
+fingerprint = "b75fac2079cd44f6"
+reason = "The hiding member causes a type error in the instantiated declaration."
+errors = [9]
+
+["temp.spec.general-3"]
+fingerprint = "3d997c4f27d4475c"
+reason = "Instantiation makes the static data member's declaration ill-formed."
+errors = [2]
+
+["temp.mem.func-1"]
+fingerprint = "3a567cb7d564c168"
+reason = "Declare the ordinary error-reporting function used by the example."
+prepend = "void error(const char*);\n"
+errors = [28]
+
+["temp.constr.op-1"]
+fingerprint = "df47309b7d5ae799"
+reason = "Put the illustrative overload call in a function."
+replace = [{from = "\nf('a');", to = "\nvoid verify() {\nf('a');"}]
+append = "}\n"
+
+["temp.constr.order-2"]
+fingerprint = "2da39d6686d0735e"
+reason = "Put the illustrative calls in a function."
+replace = [{from = "\nf(0);", to = "\nvoid verify() {\nf(0);"}]
+append = "}\n"
+
+["temp.variadic-2"]
+fingerprint = "7602604bd3402707"
+reason = "Put the three pack-deduction calls in a function."
+replace = [{from = "\nf();", to = "\nvoid verify() {\nf();"}]
+append = "}\n"
+
+["temp.deduct.partial-1"]
+fingerprint = "e002cf0580d19a74"
+reason = "Put the three function-template calls in a function."
+replace = [{from = "\nf();", to = "\nvoid verify() {\nf();"}]
+append = "}\n"
+
+["temp.deduct.partial-3"]
+fingerprint = "d91bca975d61a3b1"
+reason = "Put the four Tuple overload calls in a function."
+replace = [{from = "\ng(Tuple<>());", to = "\nvoid verify() {\ng(Tuple<>());"}]
+append = "}\n"
+
+["temp.deduct.type-16"]
+fingerprint = "2e61ac5831d3ec07"
+reason = "Put the template-template parameter deduction call in a function."
+replace = [{from = "\nf(ab);", to = "\nvoid verify() {\nf(ab);"}]
+append = "}\n"
+
+["temp.arg.explicit-1"]
+fingerprint = "b3997cbcdcae8e5d"
+reason = "Forward-declare the array template and complex type used by references."
+prepend = "template<class> struct Array;\nstruct dcomplex;\n"
+
+["temp.deduct.general-1"]
+fingerprint = "6084c7c8e8c951b7"
+reason = "Supply the declarations that the example's deduction calls refer to."
+prepend = "template<class> struct Array;\nstruct dcomplex;\ntemplate<class T> void sort(Array<T>&);\ntemplate<class U, class V> U convert(V);\n"
+
+["temp.type-1"]
+fingerprint = "79151b69303c6fe7"
+reason = "Compile the three code blocks independently and assert their stated type identities."
+parts = [
+  {blocks = [1], prepend = "#include <type_traits>\n", append = "\nstatic_assert(std::is_same_v<decltype(x), decltype(y)>);\n"},
+  {blocks = [2], prepend = "#include <type_traits>\nvoid error_handler1();\nvoid error_handler2();\n", append = "\nstatic_assert(std::is_same_v<decltype(x2), decltype(x3)>);\nstatic_assert(!std::is_same_v<decltype(x1), decltype(x2)>);\nstatic_assert(!std::is_same_v<decltype(x2), decltype(x4)>);\n"},
+  {blocks = [3], prepend = "#include <type_traits>\n", append = "\nstatic_assert(std::is_same_v<decltype(y), decltype(z)>);\n"},
+]
+
+["temp.over.link-1"]
+fingerprint = "86b5d6c3ffcd6604"
+reason = "Link the two translation units and check that each calls its own specialization."
+kind = "run"
+blocks = [1]
+append = '''
+int first = 0;
+int second = 0;
+template<class T> void f(T*) { ++first; }
+void h(int*);
+
+int main() {
+  int value = 0;
+  g(&value);
+  h(&value);
+  return first != 1 || second != 1;
+}
+'''
+units = [
+  {blocks = [2], append = "extern int second;\ntemplate<class T> void f(T) { ++second; }\n"},
+]

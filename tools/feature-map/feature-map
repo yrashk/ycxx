@@ -73,6 +73,8 @@ if sys.version_info < (3, 11):
 import tomllib
 from pathlib import Path
 
+import draft_results
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO))
@@ -375,23 +377,9 @@ def owners(feats, parents):
 
 def draft_cases():
     """Generated tests, keyed by their manifest ID. Every inventory row is testable or skipped."""
-    root = REPO / 'tests'
-    out = {}
-    for path in sorted((root / 'draft').rglob('*.cpp')):
-        m = re.fullmatch(r'(.+-\d+)\.(accept|reject)\.cpp', path.name)
-        if m:
-            if m[1] in out:
-                raise ValueError(f'duplicate draft test ID {m[1]}')
-            out[m[1]] = case_from_path(path, m[2])
-    manifest = read_tsv(root / 'draft' / 'examples.tsv')
-    if len({r['id'] for r in manifest}) != len(manifest):
-        raise ValueError('duplicate example ID in tests/draft/examples.tsv')
-    planned = {r['id']: r['result'] for r in manifest if r['result'] != 'skip'}
-    actual = {k: t.kind for k, t in out.items()}
-    if actual != planned:
-        changed = sorted(k for k in planned.keys() | actual.keys() if planned.get(k) != actual.get(k))
-        raise ValueError(f'draft test inventory differs from examples.tsv: {", ".join(changed)}')
-    return out
+    _, examples, _ = draft_results.inventory(REPO)
+    return {e['id']: case_from_path(path, discover.kind_of(path))
+            for e in examples if e['test'] for path in (REPO / 'tests' / e['test'],)}
 
 
 def case_from_path(path, kind):
@@ -473,6 +461,8 @@ def measurement_plan(feats, host):
 
 def plan_digest(plan):
     checksum = hashlib.sha256()
+    _, _, draft_fingerprint = draft_results.inventory(REPO)
+    checksum.update(draft_fingerprint.encode())
     for path in (FEATURES, CLAUSES, PINS, REPO / 'tests/draft/examples.tsv',
                  REPO / 'tests/features/ycxx.txt', REPO / 'tests/features/ycxx.xfail'):
         checksum.update(hashlib.sha256(path.read_bytes()).digest())
@@ -1133,9 +1123,18 @@ def cmd_json(args):
     rows = {x['id']: x for x in map_rows(feats, ranks, owned, examples, cases)}
     cov, lo, hi = weighted_coverage(list(rows.values()))
     corpus = read_tsv(CORPUS_TSV)
+    if args.draft_results:
+        draft_counts, draft_measurement = draft_results.load(REPO, args.draft_results, args.host)
+    else:
+        draft_counts, draft_measurement = draft_results.unmeasured(REPO)
+    skipped = Counter(e['clause'] for e in draft_measurement['example_results'] if e['kind'] == 'skip')
+    clauses = read_tsv(CLAUSES)
+    if unknown := (draft_counts.keys() | skipped.keys()) - {r['clause'] for r in clauses}:
+        raise ValueError('draft coverage: unknown clauses ' + ', '.join(sorted(unknown)))
     out = {
         'host': args.host,
         'draft': draft_pin(),
+        'draft_measurement': draft_measurement,
         'inventory': coverage_inventory(owned, examples, cases, args.measurements),
         'corpus': [{'project': r['project'], 'commit': r['commit'], 'lines': int(r['lines'])} for r in corpus],
         'corpus_lines': lines,
@@ -1144,8 +1143,8 @@ def cmd_json(args):
         'features': [],
         'clauses': [{'clause': r['clause'], 'level': int(r['level']), 'parent': r['parent'],
                      'chapter': r['chapter'], 'title': r['title'],
-                     'examples': list(examples.get(r['clause'], (0, 0))),
-                     'features': owned.get(r['clause'], [])} for r in read_tsv(CLAUSES)],
+                     'examples': list(draft_counts.get(r['clause'], (0, 0))), 'skipped': skipped[r['clause']],
+                     'features': owned.get(r['clause'], [])} for r in clauses],
     }
     for f in sorted(feats, key=lambda f: ranks[f['id']]['rank']):
         r, m = ranks[f['id']], rows[f['id']]
@@ -1226,6 +1225,7 @@ def main():
     ap.add_argument('--host', default=HOST, help='whose ycxx.xfail expectations count the draft examples')
     ap.add_argument('--map-base', help='issue: embed the map from this URL (a directory holding feature-map-*.svg)')
     ap.add_argument('--measurements', help='measurement JSON to write with measure or read when rendering or auditing')
+    ap.add_argument('--draft-results', type=Path, help='complete CI draft results for the per-example JSON report')
     args = ap.parse_args()
     try:
         globals()['cmd_' + args.command](args)

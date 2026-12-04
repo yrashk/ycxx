@@ -288,6 +288,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: tools/ci/feature-map-publish build/feature-map/measurements.json
 
+  draft-results:
+    name: Publish the measured draft inventory
+    needs: [macos-arm64-tests]
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download macOS test reports
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: test-logs-macos-arm64-shard-*
+          path: build/draft-reports
+
+      - name: Verify and combine the draft results
+        run: |
+          mkdir -p build/feature-map
+          python3 tools/feature-map/draft_results.py --host darwin-arm64 --revision "$GITHUB_SHA" \
+            build/draft-reports/*/report.json > build/feature-map/draft-results.json
+
+      - name: Draft results for Pages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: draft-results
+          path: build/feature-map/draft-results.json
+          if-no-files-found: error
+
   # Duration-balanced sharding for macos-arm64 language tests (DECISIONS §9.4).
   macos-arm64-tests:
     name: macos-arm64 (shard ${{ matrix.shard }}/2)
