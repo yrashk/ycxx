@@ -65,6 +65,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   is parsed after the initial member item. Register its closure bodies for constant evaluation
   and native emission when the deferred expression is bound. Learned on #2236.
 
+- **A push can cancel the measurement job before it acquires a runner.** Six consecutive
+  main-tier runs lost their macOS coverage job as newer commits arrived. Let the active main
+  run publish its verified snapshot and retain the newest pending revision in the queue.
+  Keep the revision in the published report. Learned on #2351.
+
 - **Exercise the default feature-map probe command before pushing.** The policy check and
   `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
   `--ycxx` to support toolchain discovery left the probe validating the optional argument before
