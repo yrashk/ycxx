@@ -913,15 +913,15 @@ def cmd_json(args):
         measured, measurement = measured_draft(args)
         clause_examples = measured
     else:
-        tests, skipped, _ = draft_results.inventory(REPO)
-        measured, measurement = {}, {'revision': None, 'outcomes': {}, 'skipped': skipped}
-        clause_examples = {c: (None, count) for c, count in Counter(tests.values()).items()}
+        measured = {}
+        clause_examples, measurement = draft_results.unmeasured(REPO)
+    skipped = Counter(e['clause'] for e in measurement['example_results'] if e['kind'] == 'skip')
     groups, feats, ranks, owned, examples, lines, _ = build(measured)
     rows = {x['id']: x for x in map_rows(feats, ranks, owned, examples)}
     cov, lo, hi = weighted_coverage(list(rows.values()))
     corpus = read_tsv(CORPUS_TSV)
     clauses = read_tsv(CLAUSES)
-    if unknown := clause_examples.keys() - {r['clause'] for r in clauses}:
+    if unknown := (clause_examples.keys() | skipped.keys()) - {r['clause'] for r in clauses}:
         sys.exit('draft coverage: unknown clauses ' + ', '.join(sorted(unknown)))
     out = {
         'host': args.host,
@@ -935,6 +935,7 @@ def cmd_json(args):
         'clauses': [{'clause': r['clause'], 'level': int(r['level']), 'parent': r['parent'],
                      'chapter': r['chapter'], 'title': r['title'],
                      'examples': list(clause_examples.get(r['clause'], (0, 0))),
+                     'skipped': skipped[r['clause']],
                      'features': owned.get(r['clause'], [])} for r in clauses],
     }
     for f in sorted(feats, key=lambda f: ranks[f['id']]['rank']):
@@ -953,11 +954,19 @@ def cmd_json(args):
 def cmd_check(args):
     groups, feats = load_features()
     bad = []
+    try:
+        _, draft_inventory, _ = draft_results.inventory(REPO)
+    except (OSError, ValueError, KeyError) as e:
+        bad.append(f'draft coverage: {e}')
+        draft_inventory = []
     for f in feats:
         if f['status'] != 'done' and not f.get('issues'):
             bad.append(f'{f["id"]}: {f["status"]} without an issue')
     parents = clause_tree()
     known = set(parents)
+    unknown = {example['clause'] for example in draft_inventory} - known
+    if unknown:
+        bad.append('draft coverage: unknown clauses ' + ', '.join(sorted(unknown)))
     children = {}
     for c, par in parents.items():
         children.setdefault(par, []).append(c)

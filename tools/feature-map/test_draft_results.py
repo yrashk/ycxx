@@ -15,11 +15,17 @@ class DraftResults(unittest.TestCase):
         draft = self.repo / 'tests/draft'
         (draft / 'basic').mkdir(parents=True)
         (draft / 'PINS').write_text('draft = example\n')
-        (draft / 'examples.tsv').write_text('id\tsubclause\tresult\n' + ''.join(
-            f'basic-{n}\tbasic\taccept\n' for n in range(1, 6)) + 'basic-6\tbasic\tskip\n')
-        self.tests = [f'draft/basic/basic-{n}.accept.cpp' for n in range(1, 6)]
+        kinds = ('accept', 'reject', 'pp', 'run', 'accept')
+        (draft / 'examples.tsv').write_text('id\tsubclause\tsource\tresult\treason\n' + ''.join(
+            f'basic-{n}\tbasic\tsource/basic.tex:{n}\t{kind}\t{"expected expansion" if kind == "pp" else ""}\n'
+            for n, kind in enumerate(kinds, 1))
+            + 'basic.sub-1\tbasic.sub\tsource/basic.tex:6\tskip\tprose only\n')
+        self.tests = [f'draft/basic/basic-{n}.{kind}.cpp' for n, kind in enumerate(kinds, 1)]
         for test in self.tests:
             (self.repo / 'tests' / test).write_text('int x;\n')
+        self.auxiliary = draft / 'basic/support/part.cpp'
+        self.auxiliary.parent.mkdir()
+        self.auxiliary.write_text('int auxiliary;\n')
         self.host = 'darwin-arm64'
         self.revision = '1' * 40
 
@@ -41,10 +47,32 @@ class DraftResults(unittest.TestCase):
         path.write_text(json.dumps(self.collect(a, b)))
         counts, meta = draft_results.load(self.repo, path, self.host)
         self.assertEqual(counts, {'basic': (2, 5)})
-        self.assertEqual(meta, {'revision': self.revision, 'outcomes': dict.fromkeys(codes, 1), 'skipped': 1})
-        (self.repo / 'tests' / self.tests[0]).write_text('int y;\n')
+        self.assertEqual(meta['revision'], self.revision)
+        self.assertEqual(meta['outcomes'], dict.fromkeys(codes, 1))
+        self.assertEqual(meta['pinned_examples'], 6)
+        self.assertEqual(meta['skipped'], 1)
+        self.assertEqual([e['outcome'] for e in meta['example_results']], [*codes, None])
+        self.assertEqual(meta['example_results'][2], {'id': 'basic-3', 'clause': 'basic', 'source': 'source/basic.tex:3',
+                         'kind': 'pp', 'test': self.tests[2], 'harness': 'expected expansion',
+                         'skip_reason': None, 'outcome': 'FAIL'})
+        self.assertEqual(meta['example_results'][5], {'id': 'basic.sub-1', 'clause': 'basic.sub', 'source': 'source/basic.tex:6',
+                         'kind': 'skip', 'test': None, 'harness': None, 'skip_reason': 'prose only', 'outcome': None})
+        self.auxiliary.write_text('int changed;\n')
         with self.assertRaisesRegex(ValueError, 'suite differs'):
             draft_results.load(self.repo, path, self.host)
+
+    def test_unmeasured_inventory_does_not_claim_results(self):
+        counts, meta = draft_results.unmeasured(self.repo)
+        self.assertEqual(counts, {'basic': (None, 5)})
+        self.assertIsNone(meta['revision'])
+        self.assertEqual(meta['outcomes'], {})
+        self.assertEqual(len(meta['example_results']), 6)
+        self.assertTrue(all(e['outcome'] is None for e in meta['example_results']))
+
+    def test_discoverable_test_requires_manifest_row(self):
+        self.auxiliary.rename(self.auxiliary.with_name('unlisted.run.cpp'))
+        with self.assertRaisesRegex(ValueError, 'generated draft tests do not match'):
+            draft_results.unmeasured(self.repo)
 
     def test_reports_cannot_omit_or_duplicate_tests(self):
         a = self.report('a.json', [(self.tests[0], 'PASS')])

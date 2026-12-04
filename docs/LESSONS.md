@@ -1094,6 +1094,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Compile the phase the example actually describes.** The draft's macro-concatenation example
+  gives both an input and its expansion. Joining them into one syntax test redefined an array.
+  Check the expansion as preprocessing tokens, compile independent alternative code blocks
+  separately, and keep one result for the whole draft example.
+
 - **Draft expectations can drift from the compiler's coverage.** An expected-failure row can
   hide a newly passing case from the dashboard, and an unexpected failure can leave the published
   pass count unchanged. Join every draft test to a result from the same CI revision and target,

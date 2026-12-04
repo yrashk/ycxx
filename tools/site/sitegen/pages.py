@@ -105,11 +105,13 @@ def draft_data(fm):
     def total(c):
         ok, n = c['examples']
         ok = ok or 0
+        skipped = c['skipped']
         for k in kids.get(c['clause'], []):
-            a, b = total(k)
+            a, b, s = total(k)
             ok += a or 0
             n += b
-        tot[c['clause']] = (ok if measured else None, n)
+            skipped += s
+        tot[c['clause']] = (ok if measured else None, n, skipped)
         return tot[c['clause']]
     for c in clauses:
         if c['level'] == 0:
@@ -125,23 +127,22 @@ def draft_page(fm):
     revision = measurement['revision']
     all_ok = sum(tot[c['clause']][0] for c in chapters) if revision else None
     all_n = sum(tot[c['clause']][1] for c in chapters)
-    skipped = measurement['skipped']
+    inventory = (f'The pinned draft has {measurement["pinned_examples"]} examples. '
+                 f'The suite contains {all_n} tests and records {measurement["skipped"]} skips.')
     unsupported = measurement['outcomes'].get('UNSUPPORTED', 0)
     if revision:
-        score = f'ycxx passed {all_ok} of {all_n} ({all_ok / max(1, all_n):.0%}).'
+        score = f'ycxx passed {all_ok} of {all_n} tests ({all_ok / max(1, all_n):.0%}).'
         source = 'Measured' if revision == fm['checkout'] else 'Last measured'
         provenance = (f'{source} on {fm["host"]} at '
                       f'<a href="{REPO_URL}/commit/{revision}"><code>{revision[:12]}</code></a>.')
         provenance_md = f'{source} on {fm["host"]} at [{revision[:12]}]({REPO_URL}/commit/{revision}).'
         legend = 'Each square is a leaf clause. Red means none passed, blue means all passed, and gray marks clauses without a test.'
     else:
-        score = f'The suite contains {all_n} tests. Measured coverage is unavailable for this build.'
+        score = 'Measured coverage is unavailable for this build.'
         provenance = ''
         provenance_md = ''
         legend = ''
-    exclusions = f'The extractor skipped {skipped} examples.'
-    if unsupported:
-        exclusions += f' The run reported {unsupported} generated tests as unsupported.'
+    exclusions = f'The run reported {unsupported} tests as unsupported.' if unsupported else ''
 
     def score_for(ok, n):
         return f'{ok}/{n}' if ok is not None and n else '—'
@@ -151,50 +152,54 @@ def draft_page(fm):
         return [c] if not ks else [x for k in ks for x in leaves(k)]
     cards, details = [], []
     for ch in chapters:
-        ok, n = tot[ch['clause']]
+        ok, n, skipped = tot[ch['clause']]
         cells = ''.join(
             f'<a href="#c-{escape(x["clause"])}" style="background:{coverage_color(*x["examples"])}" '
             f'title="[{escape(x["clause"])}] {escape(x["title"])}: {score_for(*x["examples"])}"></a>' for x in leaves(ch))
-        chapter_score = f'{ok} of {n} examples pass · {ok / n:.0%}' if ok is not None and n else f'{n} examples'
+        chapter_score = f'{ok} of {n} tests pass · {ok / n:.0%}' if ok is not None and n else f'{n} tests'
+        chapter_score += f' · {skipped} skipped'
         cards.append(f'<div class="dc-ch"><b><a href="#c-{ch["clause"]}">{escape(ch["title"])} [{ch["clause"]}]</a></b>'
                      f'<small>{chapter_score}</small><div class="dc-cells">{cells}</div></div>')
         rows = []
 
         def walk(c):
-            a, b = tot[c['clause']]
+            a, b, s = tot[c['clause']]
             owners = ', '.join(f'<a href="../features/{f}/">{inline(feat_names[f], False)}</a>' for f in c['features'] if f in feat_names)
             bar = f'<div class="bar"><i style="width:{100 * a / b:.0f}%"></i></div>' if a is not None and b else ''
             rows.append(f'<tr class="l{c["level"]}" id="c-{escape(c["clause"])}"><td><a href="{DRAFT_URL}{escape(c["clause"])}">[{escape(c["clause"])}]</a></td>'
-                        f'<td>{escape(c["title"])}</td><td class="num">{score_for(a, b)}</td><td class="r">{bar}</td><td>{owners}</td></tr>')
+                        f'<td>{escape(c["title"])}</td><td class="num">{score_for(a, b)}</td><td class="r">{bar}</td>'
+                        f'<td class="num">{s}</td><td>{owners}</td></tr>')
             for k in kids.get(c['clause'], []):
                 walk(k)
         for k in kids.get(ch['clause'], []):
             walk(k)
         details.append(f'<details class="dc-chapter" id="c-{ch["clause"]}"><summary><b>{escape(ch["title"])} [{ch["clause"]}]</b>'
                        f'<span>{chapter_score}</span></summary>'
-                       '<div class="table-wrap"><table class="data dc"><thead><tr><th>Clause</th><th>Title</th><th class="num">Pass</th><th></th><th>Feature</th></tr></thead>'
+                       '<div class="table-wrap"><table class="data dc"><thead><tr><th>Clause</th><th>Title</th><th class="num">Pass</th>'
+                       '<th></th><th class="num">Skipped</th><th>Feature</th></tr></thead>'
                        f'<tbody>{"".join(rows)}</tbody></table></div></details>')
     body = f'''<div class="label">Draft coverage</div>
 <h1>The working draft, clause by clause</h1>
 <p class="lede">The C++ working draft's own examples, extracted from its LaTeX sources at
-<a href="https://github.com/cplusplus/draft/tree/{fm["draft"]}"><code>{fm["draft"][:10]}</code></a> into accept and reject
-tests (<a href="{gh("tests/draft/README.md")}"><code>tests/draft</code></a>). {score} {legend}</p>
+<a href="https://github.com/cplusplus/draft/tree/{fm["draft"]}"><code>{fm["draft"][:10]}</code></a>, form the
+<a href="{gh("tests/draft/README.md")}">draft suite</a>. {inventory} {score} {provenance}</p>
+<p><a href="../data/draft-coverage.json">Per-example results and skip reasons (JSON)</a></p>
 <div class="dc-chapters">{"".join(cards)}</div>
-<p class="note">{provenance} {exclusions} An example can need features beyond its own clause.
-See <a href="{gh("tests/draft/DISAGREEMENTS.md")}"><code>DISAGREEMENTS.md</code></a> for GCC and Clang results.
-Raw: <a href="../data/draft-coverage.json">data/draft-coverage.json</a>.</p>
+<p class="note">{legend} {exclusions} An example can need features beyond its own clause.
+See <a href="{gh("tests/draft/DISAGREEMENTS.md")}"><code>DISAGREEMENTS.md</code></a> for GCC and Clang results.</p>
 {"".join(details)}'''
     md = ['# Draft coverage', '',
-          f'The C++ working draft\'s examples (pinned at {fm["draft"]}) as tests. {score} {exclusions}', '',
+          f'The C++ working draft\'s examples (pinned at {fm["draft"]}) as tests. {inventory} {score} {exclusions}'.rstrip(), '',
           *([provenance_md, ''] if provenance_md else []),
-          'Raw data: https://ycxx.org/data/draft-coverage.json', '',
-          '| Clause | Title | Passing | Examples |', '|---|---|---:|---:|']
+          '[Per-example results and skip reasons (JSON)](https://ycxx.org/data/draft-coverage.json)', '',
+          '| Clause | Title | Passing | Tests | Skipped |', '|---|---|---:|---:|---:|']
     for c in fm['clauses']:
-        a, b = tot.get(c['clause'], (0, 0))
-        md.append(f'| {"  " * c["level"]}[{c["clause"]}] | {c["title"]} | {a if a is not None else "—"} | {b} |')
+        a, b, s = tot[c['clause']]
+        md.append(f'| {"  " * c["level"]}[{c["clause"]}] | {c["title"]} | {a if a is not None else "—"} | {b} | {s} |')
     data = {'draft': fm['draft'], 'checkout': fm['checkout'], 'host': fm['host'], 'passing': all_ok, 'examples': all_n,
             **measurement,
-            'clauses': [{**c, 'subtree': list(tot.get(c['clause'], (0, 0)))} for c in fm['clauses']]}
+            'clauses': [{**c, 'subtree': list(tot[c['clause']][:2]), 'subtree_skipped': tot[c['clause']][2]}
+                        for c in fm['clauses']]}
     return Page(path='draft/', title='Draft coverage', description='The C++ working draft\'s examples ycxx passes, clause by clause.',
                 nav='draft', body=body, markdown='\n'.join(md) + '\n'), data
 

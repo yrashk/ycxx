@@ -5,34 +5,48 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO))
+from tests.driver.discover import kind_of
+
+KINDS = {'accept', 'reject', 'pp', 'run'}
 PASSING = {'PASS', 'XPASS'}
 OUTCOMES = PASSING | {'FAIL', 'XFAIL', 'UNSUPPORTED'}
 
 
 def inventory(repo):
-    """Return the path-to-clause map, number of skipped examples and suite fingerprint."""
+    """Return test paths, every pinned example, and the fingerprint of the suite and its inputs."""
     root = repo / 'tests/draft'
-    with (root / 'examples.tsv').open(newline='') as f:
+    manifest = root / 'examples.tsv'
+    with manifest.open(newline='') as f:
         rows = list(csv.DictReader(f, delimiter='\t'))
-    expected = {f'{r["id"]}.{r["result"]}.cpp': r['subclause'] for r in rows
-                if r['result'] in ('accept', 'reject')}
-    skipped = sum(r['result'] == 'skip' for r in rows)
-    files = sorted(root.rglob('*.cpp'))
-    if (not expected or len({r['id'] for r in rows}) != len(rows) or len(rows) != len(expected) + skipped
-            or len(files) != len(expected) or {p.name for p in files} != expected.keys()):
+    if not rows or len({r['id'] for r in rows}) != len(rows):
+        raise ValueError('examples.tsv must contain one row per pinned example')
+    expected = {f'{r["id"]}.{r["result"]}.cpp' for r in rows if r['result'] in KINDS}
+    if any(r['result'] not in KINDS and (r['result'] != 'skip' or not r['reason'].strip()) for r in rows):
+        raise ValueError('examples.tsv must provide a test kind or a skip reason for every example')
+    files = sorted(p for p in root.rglob('*') if p.is_file() and (p.parent != root or kind_of(p)))
+    suites = [p for p in files if kind_of(p)]
+    paths = {p.name: p.relative_to(repo / 'tests').as_posix() for p in suites}
+    if len(suites) != len(expected) or paths.keys() != expected:
         raise ValueError('generated draft tests do not match examples.tsv')
-    digest = hashlib.sha256((root / 'PINS').read_bytes())
-    tests = {}
-    for p in files:
-        test = p.relative_to(repo / 'tests').as_posix()
-        tests[test] = expected[p.name]
-        digest.update(test.encode() + b'\0' + tests[test].encode() + b'\0')
-        digest.update(hashlib.sha256(p.read_bytes()).digest())
-    return tests, skipped, digest.hexdigest()
+
+    digest = hashlib.sha256()
+    for path in [root / 'PINS', manifest, *files]:
+        digest.update(path.relative_to(root).as_posix().encode() + b'\0')
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+
+    examples = [{'id': r['id'], 'clause': r['subclause'], 'source': r['source'], 'kind': r['result'],
+                 'test': paths.get(f'{r["id"]}.{r["result"]}.cpp'),
+                 'harness': (r['reason'] or None) if r['result'] != 'skip' else None,
+                 'skip_reason': r['reason'] if r['result'] == 'skip' else None}
+                for r in rows]
+    tests = {e['test']: e['clause'] for e in examples if e['test'] is not None}
+    return tests, examples, digest.hexdigest()
 
 
 def verify_results(tests, outcomes):
@@ -70,7 +84,7 @@ def collect(repo, paths, host, revision):
 
 
 def load(repo, path, host):
-    tests, skipped, fingerprint = inventory(repo)
+    tests, examples, fingerprint = inventory(repo)
     snapshot = json.loads(path.read_text())
     if snapshot['host'] != host or not re.fullmatch(r'[0-9a-f]{40}', snapshot['revision']):
         raise ValueError(f'{path}: invalid draft measurement provenance for {host}')
@@ -78,13 +92,21 @@ def load(repo, path, host):
         raise ValueError(f'{path}: measured draft suite differs from the checkout')
     outcomes = snapshot['results']
     verify_results(tests, outcomes)
-    by_clause = {}
-    for name, code in outcomes.items():
-        counts = by_clause.setdefault(tests[name], Counter())
-        counts[code] += 1
-    examples = {c: (sum(counts[p] for p in PASSING), sum(counts.values())) for c, counts in by_clause.items()}
-    return examples, {'revision': snapshot['revision'], 'outcomes': dict(Counter(outcomes.values())),
-                      'skipped': skipped}
+    return summarize(tests, examples, outcomes, snapshot['revision'])
+
+
+def unmeasured(repo):
+    tests, examples, _ = inventory(repo)
+    return summarize(tests, examples, {}, None)
+
+
+def summarize(tests, examples, outcomes, revision):
+    generated = Counter(tests.values())
+    passing = Counter(tests[name] for name, code in outcomes.items() if code in PASSING)
+    clauses = {c: (passing[c] if revision else None, n) for c, n in generated.items()}
+    return clauses, {'revision': revision, 'outcomes': dict(Counter(outcomes.values())),
+                     'pinned_examples': len(examples), 'skipped': len(examples) - len(tests),
+                     'example_results': [e | {'outcome': outcomes.get(e['test'])} for e in examples]}
 
 
 def main():
