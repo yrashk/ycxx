@@ -1428,6 +1428,10 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
       p_->special_member_exception_tokens_.emplace(sem.entity, *d.noexcept_tokens);
     else if (d.noexcept_tokens || (member_template_ && d.has_noexcept && !d.noexcept_condition))
       p_->member_exceptions_.emplace(sem.entity, Program::MemberException{k_, d.noexcept_tokens});
+    // A member template's trailing return type, read again in its class for a specialization
+    // whose substitution cannot form it ([temp.deduct.general]/7, #1893).
+    if (member_template_ && d.trailing_tokens)
+      p_->trailing_returns_.emplace(sem.entity, Program::MemberException{k_, d.trailing_tokens});
     if (overridden) p_->overridden_virtuals_.emplace(sem.entity, overridden->entity);
     remember_member_defaults(sem.entity, d.params);
   } else if (member_template_ && !var_) {

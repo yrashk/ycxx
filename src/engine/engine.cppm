@@ -233,6 +233,9 @@ struct Diagnostic {
   std::optional<DiagnosticRange> range = std::nullopt;
   std::vector<DiagnosticNote> notes{};
   std::optional<DiagnosticInsertion> insertion = std::nullopt;
+  // Attached when collecting a failed template body, outside its cached diagnostics.
+  std::optional<Fp128> specialization = std::nullopt;
+  std::vector<DiagnosticNote> demand_sites{};
   bool operator==(const Diagnostic&) const = default;
 };
 void serialize_into(Sink& out, const DiagArg& a) {

@@ -21,6 +21,10 @@ On macOS, programs can use:
 - template template parameters
 - concepts and requires-expressions (see [Concepts and constraints](#concepts-and-constraints))
 
+When an ordinary call instantiates a function-template body that fails, the diagnostic points to
+the failing expression and shows the calls that required the specialization. Long chains keep the
+outermost call visible. [#2197](https://github.com/yrashk/ycxx/issues/2197)
+
 ### Lookup, `if constexpr` and native calls
 
 On macOS, templates support `if constexpr`, deferred template static assertion failures, and
