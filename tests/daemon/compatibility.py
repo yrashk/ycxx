@@ -739,6 +739,23 @@ static_assert(!__is_same(Identity<Original>, Identity<Owner::Member>));
 static_assert(!__is_same(Identity<Original>, Selected<Owner>));
 #endif
 ''')
+    (world.scope / 'throw-copies.cpp').write_text('''\
+struct Deleted { Deleted(int); Deleted(const Deleted&) = delete; };
+class Private { Private(const Private&); public: Private(int); };
+struct MoveOnly { MoveOnly(int); MoveOnly(MoveOnly&&); };
+struct Picky { Picky(int); Picky(const Picky&); Picky(Picky&) = delete; Picky(Picky&&); };
+#if defined(DELETED)
+void raise() { throw Deleted(1); }
+#elif defined(PRIVATE)
+void raise() { throw Private(1); }
+#elif defined(MOVED)
+void raise() { MoveOnly only(1); throw only; }
+#elif defined(PARENTHESIZED)
+void raise() { Picky picky(1); throw (picky); }
+#else
+void raise() { Picky picky(1); throw picky; }
+#endif
+''')
     (world.scope / 'memchr.cpp').write_text('static_assert(__builtin_memchr("abc", \'a\', 10) != nullptr);\n')
     (world.scope / 'memcmp.cpp').write_text('static_assert(__builtin_memcmp("abc", "bbc", 10) < 0);\n')
     memcmp_fixtures = Path(__file__).with_name('builtin_memcmp')
@@ -1458,6 +1475,12 @@ int use() { return transform(7); }
         if mode != 'gcc':
             invoke(*flags, '-fsyntax-only', 'dependent-template-qualifier.cpp', status=1)
         invoke(*flags, '-fsyntax-only', 'alias-identity.cpp')
+        # [except.throw]/5 and [expr.prim.id.unqual]/4 (docs/compatibility.toml, throw-copy-unrelated-context
+        # and throw-parenthesized-move).
+        invoke(*flags, '-fsyntax-only', 'throw-copies.cpp')
+        for case in ('DELETED', 'PRIVATE', 'MOVED'):
+            invoke(*flags, f'-D{case}', '-fsyntax-only', 'throw-copies.cpp', status=mode == 'spec')
+        invoke(*flags, '-DPARENTHESIZED', '-fsyntax-only', 'throw-copies.cpp', status=mode == 'gcc')
         invoke(*flags, '-fsyntax-only', 'memchr.cpp', status=mode == 'gcc')
         invoke(*flags, '-fsyntax-only', 'memcmp.cpp', status=mode != 'clang')
         for target in (LINUX, DARWIN):

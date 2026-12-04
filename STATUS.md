@@ -7066,6 +7066,28 @@ the exception object and copies the target-layout bytes. The ELF object emits th
 root-class type identity with both `-frtti` and `-fno-rtti`. Mixed GCC and Clang
 links catch the record by const reference and observe the signed payload.
 
+Semantic analysis accepts a `throw` of any complete, non-abstract class (#2050). It
+copy-initializes the exception object from the operand, moving an implicitly movable local
+unless a try-block's block scope intervenes ([expr.prim.id.unqual]/4), and requires a usable
+destructor. Spec mode also requires a public copy from a `const T` lvalue even when the copy is
+elided ([except.throw]/5); `-fcompat=gcc|clang` do not, and `-fcompat=gcc` copies a
+parenthesized name (docs/compatibility.toml). irgen builds such an object in the runtime's
+storage (`exc.alloc`), frees that storage (`exc.free`) if its initialization throws, and throws it
+with the `in_place` form of `throw_`. The interpreter refuses both ops, so an `if consteval` arm
+that alone throws one still compiles.
+
+On x86-64 and AArch64 Linux, lowering calls `__cxa_allocate_exception`, `__cxa_free_exception`
+and `__cxa_throw` with the class's `type_info` and its complete-object destructor (D1), or null
+for a trivial one. The `type_info` is the class's table descriptor when it is a supported dynamic
+class (a reference when its key function is elsewhere). For a nonpolymorphic class it is a weak
+COMDAT `__class_type_info`, `__si_class_type_info` or `__vmi_class_type_info`, emitted with its
+bases' (tests/unit/pipeline/linux_local_unwind/class_throws.cpp). A class with a virtual base,
+a polymorphic class outside the supported dynamic profiles, and an alignment above 16 bytes
+([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A lambda that
+returns a polymorphic class has no native code yet, which stops libycxx's `raise` with
+`__cpp_exceptions` defined ([#2360](https://github.com/yrashk/ycxx/issues/2360)); the macro
+stays undefined ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
+
 More general exception-object construction, native class handlers and exceptional
 cleanup remain under [#89](https://github.com/yrashk/ycxx/issues/89) and
 [#135](https://github.com/yrashk/ycxx/issues/135). Darwin parity is

@@ -2793,6 +2793,40 @@ static_assert(p.a == 0 && p.slot.value == 2);
 evidence = ["tests/own/classes/class-default-member-init/constexpr-value-init.accept.cpp"]
 
 [[divergence]]
+id = "throw-copy-unrelated-context"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[except.throw]/5, #2050"
+prior = "A class exception object other than a trivial one-field class was not supported."
+spec = "Copy-initializing the class from a `const T` lvalue must be well-formed and select a public constructor, even when the throw elides or moves the copy. A deleted, non-public or non-const copy constructor makes the throw ill-formed."
+gcc = "Only the initialization the throw performs is checked: a prvalue operand is elided and an implicitly movable local is moved."
+clang = "Same as gcc."
+gcc_observed = "GCC 16.2 accepts `throw T(1);` for a T whose copy constructor is deleted, private or takes `T&`, and `throw t;` for a move-only local t."
+clang_observed = "Clang 23.1.6 accepts the same throws."
+example = '''
+struct MoveOnly { MoveOnly(int); MoveOnly(MoveOnly&&); };
+void raise() { throw MoveOnly(1); }  // error in spec mode; accepted under -fcompat=gcc|clang
+'''
+evidence = ["tests/own/throw-expression/copy-elided.reject.cpp", "tests/own/throw-expression/copy-required.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "throw-parenthesized-move"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.prim.id.unqual]/4, #2050"
+prior = "A class exception object other than a trivial one-field class was not supported."
+spec = "A possibly parenthesized name of an implicitly movable local is moved by `throw`, as by `return`."
+gcc = "A parenthesized name is copied by `throw`; `return` still moves it."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 rejects `throw (p);` and `throw ((p));` for a local or parameter p whose class deletes `T(T&)` and has a move constructor, and accepts `return (p);`."
+clang_observed = "Clang 23.1.6 accepts all of them."
+example = '''
+struct Picky { Picky(int); Picky(const Picky&); Picky(Picky&) = delete; Picky(Picky&&); };
+void raise() { Picky p(1); throw (p); }  // moved; an error under -fcompat=gcc
+'''
+evidence = ["tests/own/throw-expression/implicit-move-parenthesized.accept.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "indirect-delegating-constructor-cycles"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
