@@ -382,8 +382,9 @@ pending in its function as a throwing call does.
 On both Linux targets, a `throw` of a class with a constructor or destructor, or with bases,
 builds the object in the runtime's exception memory and frees that memory if the constructor
 throws. A peer's handler catches it by the class or a public base, and the runtime calls its
-destructor after the handler. Classes with a virtual base and classes aligned above 16 bytes are
-refused at the `throw`. ycxx's own handlers do not catch class objects yet
+destructor after the handler, by a virtual base too when ycxx constructs the class (see
+[Virtual base classes](classes.md#virtual-base-classes)). Other classes with a virtual base, and
+classes aligned above 16 bytes, are refused at the `throw`. ycxx's own handlers do not catch class objects yet
 ([#2184](https://github.com/yrashk/ycxx/issues/2184)).
 [#2050](https://github.com/yrashk/ycxx/issues/2050)
 

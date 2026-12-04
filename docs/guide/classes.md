@@ -446,7 +446,13 @@ bases:
 - lookup and conversions through the shared subobject.
 
 So code can use objects of such classes that GCC or Clang constructed, such as libycxx's
-`std::cout`. Constructing them natively is not supported yet.
+`std::cout`.
+
+- Classes whose virtual bases are all direct, with nothing polymorphic in them, are constructed,
+  copied and destroyed natively. They get their table and type information, and GCC and Clang
+  classes can derive from them.
+- Diamonds, deeper hierarchies and polymorphic virtual bases are not constructed natively yet.
+
 [#310](https://github.com/yrashk/ycxx/issues/310) · [#1780](https://github.com/yrashk/ycxx/issues/1780)
 
 ## Virtual functions

@@ -3637,44 +3637,37 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     return {};
   }
   // [class.base.init]/13: the virtual bases first, in inheritance graph order, then the direct
-  // nonvirtual bases. Their native construction is #1780's.
-  if (rec.vbase_layout)
-    for (std::size_t k = 0; k < rec.vbase_layout->virtual_bases.size(); ++k) {
-      const EntityId base = rec.vbase_layout->virtual_bases[k];
-      if (std::ranges::contains(rec.bases, base, &sema::BaseRec::cls)) continue;  // a direct base, below
-      const QualType bt = s_.types().class_type(base);
-      Ex init;
-      if (auto it = inits.subobjects.find(u32(rec.fields.size() + rec.bases.size() + k)); it != inits.subobjects.end())
-        init = it->second;
-      else if (inits.dependent_bases)
-        continue;
-      else
-        init = s_.default_init(bt, 0, 0);
-      if (!init.ok()) continue;
-      Ex stmt = s_.node(ast::MemberInit{~0u, bt, {init.id, 0}}, init.begin, init.end);
-      stmts.push_back(sema::Sema::at(stmt, 0));
-    }
-  for (std::size_t i = 0; i < rec.bases.size(); ++i) {
-    const EntityId base = rec.bases[i].cls;
+  // nonvirtual bases in declaration order. A base-object constructor skips the virtual ones (#1780).
+  // `key` is the base's mem-initializer key.
+  const auto base_init = [&](EntityId base, u32 key) {
     const QualType bt = s_.types().class_type(base);
     Ex init;
-    if (auto it = inits.subobjects.find(u32(rec.fields.size() + i)); it != inits.subobjects.end()) {
+    if (auto it = inits.subobjects.find(key); it != inits.subobjects.end()) {
       init = it->second;
     } else if (inits.dependent_bases) {
-      continue;
+      return;
     } else if (const auto* record = p_->classes_.find(base); record && record->polymorphic) {
       if (!record->dynamic) {
         s_.check_polymorphic_base_default_init(bt, 0);
-        continue;
+        return;
       }
       init = s_.construct(bt, {}, 0, 0, sema::Construction::default_init, sema::ConstructorDestination::polymorphic_base);
     } else {
       init = s_.default_init(bt, 0, 0);
     }
-    if (!init.ok()) continue;
+    if (!init.ok()) return;
     Ex stmt = s_.node(ast::MemberInit{~0u, bt, {init.id, 0}}, init.begin, init.end);
     stmts.push_back(sema::Sema::at(stmt, 0));
-  }
+  };
+  if (rec.vbase_layout)
+    for (std::size_t k = 0; k < rec.vbase_layout->virtual_bases.size(); ++k) {
+      const EntityId base = rec.vbase_layout->virtual_bases[k];
+      const auto direct = std::ranges::find_if(rec.bases, [&](const sema::BaseRec& b) { return b.virtual_ && b.cls == base; });
+      base_init(base, direct != rec.bases.end() ? u32(rec.fields.size() + (direct - rec.bases.begin()))
+                                                : u32(rec.fields.size() + rec.bases.size() + k));
+    }
+  for (std::size_t i = 0; i < rec.bases.size(); ++i)
+    if (!rec.bases[i].virtual_ || !rec.vbase_layout) base_init(rec.bases[i].cls, u32(rec.fields.size() + i));
   for (u32 i = 0; i < rec.fields.size(); ++i) {
     const sema::FieldRec& f = rec.fields[i];
     Ex init;
