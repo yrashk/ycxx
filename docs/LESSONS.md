@@ -1799,6 +1799,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   from stderr loses secondary locations and editor ranges.
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
+- **An unreadable input still has an origin.** Keep the operand as written in the per-input build
+  result so the compiler and the build trace can identify the same failed input. Test several
+  missing operands alongside a readable file with its own diagnostic. Learned on #2220.
 
 - **A written template call and a synthetic demand can share one worklist (#2197).** Keep the
   source range explicitly on written calls. Attach the caller path when collecting diagnostics

@@ -164,10 +164,26 @@ def main(ycxx):
         header.write_text('/*\n\n */\n' + definition)
         traced_error('diagnostic.cpp', './diagnostic.h:4:29', abi_error,
                      ('Build', 'Tu', 'Lower'), '--target=x86_64-pc-linux-gnu', '-c')
-        absent = cxx('--trace-engine=json', '-fsyntax-only', 'absent.cpp')
+        missing_inputs = ('absent.cpp', './also-absent.cpp')
+        (scope / 'readable.cpp').write_text('int value = undeclared;\n')
+        args = ('-ffreestanding', '-fsyntax-only', missing_inputs[0], 'readable.cpp', missing_inputs[1])
+        absent = cxx('--trace-engine=json', *args)
         records = [json.loads(l) for l in absent.stderr.splitlines() if l.strip()]
-        check(absent.returncode == 1 and any(o.get('kind') == 'Build' and o.get('errors') == 'cannot read a source file\n' for o in records),
-              'a trace still shows a readable error when the source file is absent')
+        detail = next((o.get('errors', '') for o in records if o.get('kind') == 'Build'), '')
+        expected = [f"ycxx: error: cannot read '{path}'" for path in missing_inputs]
+        check(absent.returncode == 1 and all(line in detail.splitlines() for line in expected),
+              f'the trace identifies each unreadable input: {detail}')
+        check("readable.cpp:1:13: error: use of undeclared identifier 'undeclared'" in detail,
+              f'the trace still reports errors from readable inputs: {detail}')
+
+        cold = cxx(*args, env=dict(base, YCXX_NO_DAEMON='1'))
+        resident = cxx(*args)
+        check(cold.returncode == resident.returncode == 1 and cold.stderr == resident.stderr and
+              all(line in cold.stderr.splitlines() for line in expected),
+              f'cold and resident builds name the same unreadable inputs: {cold.stderr} / {resident.stderr}')
+        pp = cxx('-E', *missing_inputs)
+        check(pp.returncode == 1 and pp.stderr.splitlines() == expected,
+              f'preprocessor-only diagnostics use the same headline: {pp.stderr}')
 
         st = ctl('status')
         fields = dict(l.split(': ', 1) for l in st.stdout.splitlines() if ': ' in l and not l.startswith('retained_by_kind'))
