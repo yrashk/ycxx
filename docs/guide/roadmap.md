@@ -38,6 +38,10 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 
 ## In progress
 
+- Compiler diagnostics across parsing, preprocessing, templates, constant evaluation and the
+  driver. The rollout tracks representative reports and their regressions.
+  [#2196](https://github.com/yrashk/ycxx/issues/2196)
+
 - Optimizer groundwork includes the bounded linear constraint model, FlatZinc export, and
   reproducible solver builds. The [optimizer experiments](../../docs/BUILDING.md#optimizer-experiments)
   cover a solver round trip, extraction comparisons, and export timing. Other C++26 projects
