@@ -1735,6 +1735,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
+- **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
+  ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 
 - **A tentative parse decides on syntax diagnostics, not on errors or on where it stopped.** The
   first #1190 version took a template argument as a type-id only if its parse gave no error. That
