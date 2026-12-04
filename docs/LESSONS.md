@@ -57,6 +57,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
 
+- **Replay both evaluations of a closure passed through a deduced reference.** In #1620 the
+  constant assertion and syntax check succeeded while the native call failed. Keep the
+  `if consteval` assertion and call the same template with a volatile input in the run case.
+  The runtime arm's distinct result checks that its call reaches the captured value.
+
 - **Keep a namespace-scope default argument's closure with its declaration item.** The default
   is bound where it is declared and used at each call that omits the argument. Give its closure
   internal linkage and let the existing item query supply the body. Learned on #2210.
