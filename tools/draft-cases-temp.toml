@@ -105,3 +105,30 @@ int main() {
 units = [
   {blocks = [2], append = "extern int second;\ntemplate<class T> void f(T) { ++second; }\n"},
 ]
+
+["temp.over.link-2"]
+fingerprint = "3747bcefc67a5631"
+reason = "Supply A and call both specializations through function pointers with their distinct return types."
+kind = "run"
+prepend = "template<int> struct A { int value; };\n\n"
+replace = [
+  {from = "A<K+L> f(A<K>, A<L>);", to = "A<K+L> f(A<K>, A<L>) { return {11}; }"},
+  {from = "A<I-J> f(A<I>, A<J>);", to = "A<I-J> f(A<I>, A<J>) { return {22}; }"},
+]
+append = '''
+
+int main() {
+  A<7> (*add)(A<5>, A<2>) = &f<5, 2>;
+  A<3> (*subtract)(A<5>, A<2>) = &f<5, 2>;
+  return add({}, {}).value != 11 || subtract({}, {}).value != 22;
+}
+'''
+
+["temp.over.link-4"]
+fingerprint = "cf668383f37bb111"
+reason = "Define both members and instantiate the class so merging the written constraints would produce a duplicate definition."
+replace = [
+  {from = "f() requires C<42>;", to = "f() requires C<42> {}"},
+  {from = "f() requires true;", to = "f() requires true {}"},
+]
+append = "\nA<int> instance;\n"

@@ -724,9 +724,9 @@ temp.spec.partial.member-1	temp.spec.partial.member	1	source/templates.tex:4120	
 temp.spec.partial.member-2	temp.spec.partial.member	2	source/templates.tex:4170	accept	
 temp.fct.general-1	temp.fct.general	1	source/templates.tex:4191	accept	
 temp.over.link-1	temp.over.link	1	source/templates.tex:4226	run	Link the two translation units and check that each calls its own specialization.
-temp.over.link-2	temp.over.link	4	source/templates.tex:4284	skip	fragment: both oracles report errors an incomplete example produces (line 1: no template named 'A')
+temp.over.link-2	temp.over.link	4	source/templates.tex:4284	run	Supply A and call both specializations through function pointers with their distinct return types.
 temp.over.link-3	temp.over.link	5	source/templates.tex:4331	skip	ill-formed, no diagnostic required: no verdict to test
-temp.over.link-4	temp.over.link	5	source/templates.tex:4364	accept	
+temp.over.link-4	temp.over.link	5	source/templates.tex:4364	accept	Define both members and instantiate the class so merging the written constraints would produce a duplicate definition.
 temp.func.order-1	temp.func.order	5	source/templates.tex:4547	accept	
 temp.func.order-2	temp.func.order	6	source/templates.tex:4571	reject	
 temp.func.order-3	temp.func.order	7	source/templates.tex:4604	accept	
