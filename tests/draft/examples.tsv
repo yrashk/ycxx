@@ -90,8 +90,8 @@ basic.type.qualifier-2	basic.type.qualifier	6	source/basic.tex:6273	skip	no code
 intro.execution-1	intro.execution	2	source/basic.tex:6427	accept	
 intro.execution-2	intro.execution	5	source/basic.tex:6509	accept	
 intro.execution-3	intro.execution	10	source/basic.tex:6652	accept	
-intro.execution-4	intro.execution	13	source/basic.tex:6705	skip	no code: the example is prose
-intro.progress-1	intro.progress	4	source/basic.tex:7169	skip	no code: the example is prose
+intro.execution-4	intro.execution	13	source/basic.tex:6705	run	Record the allocation, construction, and implicit conversion calls in order. The tagged placement allocator makes its effect observable.
+intro.progress-1	intro.progress	4	source/basic.tex:7169	skip	The draft attributes abstract execution steps to blocking I/O while waiting, without a portable check count or time bound.
 basic.start.main-1	basic.start.main	3	source/basic.tex:7383	skip	no code: the example is prose
 basic.start.dynamic-1	basic.start.dynamic	5	source/basic.tex:7580	skip	includes a file the example does not provide
 basic.start.term-1	basic.start.term	4	source/basic.tex:7706	accept	
