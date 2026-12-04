@@ -1057,7 +1057,20 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow, bool ig
       bases.push_back(*m);
     }
   }
-  for (const FieldRec& f : c.fields) {
+  // Unnamed bit-fields take their place in the layout, but get no offsets.
+  auto unnamed = c.unnamed_bit_fields.begin();
+  auto unnamed_before = [&](std::size_t before) {
+    for (; unnamed != c.unnamed_bit_fields.end() && unnamed->before == before; ++unnamed) {
+      auto m = place_of(unnamed->type, overflow, ignore_size_limit);
+      if (!m) return false;
+      places.push_back(ast::unnamed_bit_field_placed(*m, w_->target, compatibility(), unnamed->bit_width,
+                                                     unnamed->wide_bit_width));
+    }
+    return true;
+  };
+  for (std::size_t i = 0; i < c.fields.size(); ++i) {
+    const FieldRec& f = c.fields[i];
+    if (!unnamed_before(i)) return std::nullopt;
     auto m = place_of(f.type, overflow, ignore_size_limit);
     if (!m) return std::nullopt;
     m->bit_width = f.bit_width;
@@ -1068,6 +1081,7 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow, bool ig
     m->align = std::max(m->align, u64(f.explicit_alignment));
     places.push_back(*m);
   }
+  if (!unnamed_before(c.fields.size())) return std::nullopt;
   const bool dynamic_root = c.dynamic && !c.dynamic->primary_base;
   const ast::Target* root = c.peer_virtual_layout == PeerVirtualLayout::root || dynamic_root ? &w_->target : nullptr;
   const u64 limit = ignore_size_limit ? std::numeric_limits<u64>::max() : max_record_bytes();
@@ -3120,7 +3134,6 @@ auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at,
       return Ex{NodeId::none, begin, end};
     }
   }
-  const bool assertion = in_class_assertion();
   std::vector<ast::DeclSema> functions;
   if (auto m = q_->earlier_member(name, /*type_only=*/false, &functions)) {
     if (m->kind == ast::DeclKind::enumerator) return enumerator(m->entity, m->type, begin, end);
@@ -3139,7 +3152,11 @@ auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at,
         diag(begin, Diag::incomplete_type, types().class_type(current_class));
         return Ex{NodeId::none, begin, end};
       }
-      if (unevaluated && (nested_enum_members_begin || assertion))
+      // [expr.prim.id.general]/4: an unevaluated operand names a non-static data member without
+      // an object, as in a static data member's initializer or a member's leading `decltype`
+      // (#1299). Not in a static or explicit object member function's own declaration, where the
+      // implicit `(*this)` is ill-formed ([expr.prim.id.general]/2 note).
+      if (unevaluated && !implicit_object_forbidden)
         return unevaluated_data_member(m->entity, m->type, m->bit_width, begin, end);
     }
     if (m->kind != ast::DeclKind::variable) {
