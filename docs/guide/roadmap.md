@@ -12,7 +12,7 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   [#411](https://github.com/yrashk/ycxx/issues/411)
 - 128-bit integers through an ellipsis ([#1247](https://github.com/yrashk/ycxx/issues/1247)),
   and enumerations with a 128-bit underlying type or initializer ([#1176](https://github.com/yrashk/ycxx/issues/1176)).
-- Lambdas in default member initializers and default arguments
+- Lambdas in default member initializers and in member and template function default arguments
   ([#338](https://github.com/yrashk/ycxx/issues/338)),
   tuple-like structured bindings, structured bindings to bit-fields or inherited members,
   and inheriting constructors.

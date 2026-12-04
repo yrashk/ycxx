@@ -960,10 +960,16 @@ def _wrap(text, chars, lines):
     return [_fit(l, chars) for l in out]
 
 
-def _cell(x, cx, cy, cw, ch, th):
+def svg_paint(theme, paint):
+    if theme == 'site':
+        return f'light-dark({paint(THEMES["light"])}, {paint(THEMES["dark"])})'
+    return paint(THEMES[theme])
+
+
+def _cell(x, cx, cy, cw, ch, theme):
     """One feature: its rectangle, its number, and its name where it fits."""
-    fill = ramp(x['cov'], th['stops']) if x['measured'] else 'url(#unmeasured)'
-    ink = ink_on(ramp(x['cov'], th['stops']))
+    fill = svg_paint(theme, lambda th: ramp(x['cov'], th['stops'])) if x['measured'] else 'url(#unmeasured)'
+    ink = svg_paint(theme, lambda th: ink_on(ramp(x['cov'], th['stops'])))
     ok, total = x['examples']
     cov = f'coverage {x["cov"]:.0%}' if x['measured'] else 'coverage not measured'
     use = 'core' if x['core'] else ('usage not measured' if not x['use_measured'] else f'usage {x["impact"]:.2f}')
@@ -971,8 +977,13 @@ def _cell(x, cx, cy, cw, ch, th):
     evidence = f' (conformance cases {passed}/{cases})' if x['basis'] == 'conformance_cases' else (
         f' (draft examples {ok}/{total})' if total else '')
     tip = f'#{x["rank"]} {x["name"]}: {x["status"]}, {cov}{evidence}, {use}'
-    stroke = f' stroke="{th["ink"]}" stroke-width="1" stroke-dasharray="3 2"' if not x['use_measured'] and not x['core'] else ''
-    out = [f'<g><title>{_esc(tip)}</title>',
+    outline = svg_paint(theme, lambda th: th['ink'])
+    stroke = f' stroke="{outline}" stroke-width="1" stroke-dasharray="3 2"' if not x['use_measured'] and not x['core'] else ''
+    interactive = theme == 'site'
+    id_ = _esc(x['id'])
+    wrapper = (f'<a class="tm-tile" data-id="{id_}" href="/features/{id_}/" aria-label="{_esc(tip)}">'
+               if interactive else f'<g><title>{_esc(tip)}</title>')
+    out = [wrapper,
            f'<rect x="{cx:.1f}" y="{cy:.1f}" width="{max(0, cw):.1f}" height="{max(0, ch):.1f}" rx="2" fill="{fill}"{stroke}/>']
     num = str(x['rank'])
     fs = min(13.0, ch - 2, (cw - 2) / (0.62 * len(num)))
@@ -989,21 +1000,22 @@ def _cell(x, cx, cy, cw, ch, th):
         else:
             out.append(f'<text x="{cx + cw / 2:.1f}" y="{cy + ch / 2 + fs * 0.36:.1f}" font-size="{fs:.1f}" '
                        f'font-weight="600" text-anchor="middle" fill="{ink}">{num}</text>')
-    out.append('</g>')
+    out.append('</a>' if interactive else '</g>')
     return out
 
 
 def map_svg(groups, rows, theme):
     """The map as an SVG document: chapters as blocks, features as cells, area by impact."""
-    th = THEMES[theme]
+    th = {key: svg_paint(theme, lambda palette: palette[key]) for key in ('bg', 'ink', 'muted', 'hatch')}
+    role = 'group' if theme == 'site' else 'img'
     W, H, top, bottom = 1280, 860, 72, 40
     cov, lo, hi = weighted_coverage(rows)
     done = sum(1 for x in rows if x['status'] == 'done')
     partial = sum(1 for x in rows if x['status'] == 'partial')
     title = f'C++26 feature map: impact-weighted coverage {cov:.0%}'
-    mid = ramp(0.5, th['stops'])
+    mid = svg_paint(theme, lambda palette: ramp(0.5, palette['stops']))
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
-           f'font-family="{FONT}" role="img" aria-labelledby="t d">',
+           f'font-family="{FONT}" role="{role}" aria-labelledby="t d">',
            f'<title id="t">{_esc(title)}</title>',
            f'<desc id="d">{len(rows)} features: {done} done, {partial} partial, {len(rows) - done - partial} missing. '
            f'Each cell is a feature, numbered as in the table below; its area is how much real code uses it '
@@ -1018,7 +1030,8 @@ def map_svg(groups, rows, theme):
            f'if all 0 or all 1 · numbers are the table\'s #</text>']
     lx, ly = W - 450, 20
     for i in range(40):
-        out.append(f'<rect x="{lx + i * 4}" y="{ly}" width="4.5" height="10" fill="{ramp(i / 39, th["stops"])}"/>')
+        color = svg_paint(theme, lambda palette: ramp(i / 39, palette['stops']))
+        out.append(f'<rect x="{lx + i * 4}" y="{ly}" width="4.5" height="10" fill="{color}"/>')
     out += [f'<text x="{lx}" y="{ly + 23}" font-size="11" fill="{th["muted"]}">missing</text>',
             f'<text x="{lx + 160}" y="{ly + 23}" font-size="11" text-anchor="end" fill="{th["muted"]}">done</text>',
             f'<rect x="{lx + 180}" y="{ly}" width="14" height="10" fill="url(#unmeasured)"/>',
@@ -1039,7 +1052,7 @@ def map_svg(groups, rows, theme):
                    f'{_esc(name)}<tspan dx="5" font-weight="400" fill="{th["muted"]}">{pct}</tspan></text>')
         cells = sorted(members, key=lambda x: (-x['impact'], x['rank']))
         for x, cx, cy, cw, ch in squarify([(x['impact'], x) for x in cells], gx, gy + 16, gw, gh - 16):
-            out += _cell(x, cx + 1, cy + 1, cw - 2, ch - 2, th)
+            out += _cell(x, cx + 1, cy + 1, cw - 2, ch - 2, theme)
     out.append(f'<text x="16" y="{H - 16}" font-size="11" fill="{th["muted"]}">Area: usage over the corpus, log scale '
                f'(core rows at the top). Color: coverage, missing 0 to done 1; partial rows by draft examples or '
                f'conformance cases passed, within 10% to 90%. Chapter percentages are weighted the same way.</text>')
@@ -1047,11 +1060,11 @@ def map_svg(groups, rows, theme):
     return '\n'.join(out) + '\n'
 
 
-def map_files(host=HOST, measurements=None):
+def map_files(host=HOST, measurements=None, *, themes=THEMES):
     """{theme: svg text} for the current data."""
     groups, feats, ranks, owned, examples, cases, _, _ = build(host, measurements)
     rows = map_rows(feats, ranks, owned, examples, cases)
-    return {t: map_svg(groups, rows, t) for t in THEMES}, rows
+    return {t: map_svg(groups, rows, t) for t in themes}, rows
 
 
 def cmd_svg(args):
@@ -1064,11 +1077,11 @@ def cmd_svg(args):
 
 
 def check_map():
-    """Problems with the rendered map: it must parse and carry every feature's number."""
+    """Check the SVG structure and its coverage of the feature inventory."""
     import xml.etree.ElementTree as ET
     bad = []
     try:
-        svgs, rows = map_files()
+        svgs, rows = map_files(themes=(*THEMES, 'site'))
     except Exception as e:  # noqa: BLE001 -- any failure to render is the finding
         return [f'the map does not render: {type(e).__name__}: {e}']
     for theme, text in svgs.items():
@@ -1078,6 +1091,11 @@ def check_map():
             bad.append(f'the {theme} map is not well-formed: {e}')
             continue
         ns = '{http://www.w3.org/2000/svg}'
+        if theme == 'site':
+            links = sorted(a.get('href', '') for a in root.iter(f'{ns}a'))
+            if links != sorted(f'/features/{x["id"]}/' for x in rows):
+                bad.append('the site map does not link once to every feature')
+            continue
         titles = {t.text.split(' ', 1)[0] for g in root.iter(f'{ns}g') for t in g.findall(f'{ns}title')}
         missing = [x['rank'] for x in rows if f'#{x["rank"]}' not in titles]
         if missing:
@@ -1156,6 +1174,8 @@ def cmd_json(args):
             'impact': m['impact'], 'coverage': m['cov'], 'measured': m['measured'],
             'examples': list(m['examples']), 'coverage_basis': m['basis'],
             'coverage_tests': [{'id': t.id, 'expected': verdict} for t, verdict in cases[f['id']]]})
+    if args.site_map:
+        out['site_map'] = map_svg(groups, list(rows.values()), 'site')
     json.dump(out, sys.stdout, indent=None, separators=(',', ':'))
     print()
 
@@ -1224,6 +1244,7 @@ def main():
     ap.add_argument('--probes', action='store_true', help='check: also check statuses against probes.tsv')
     ap.add_argument('--host', default=HOST, help='whose ycxx.xfail expectations count the draft examples')
     ap.add_argument('--map-base', help='issue: embed the map from this URL (a directory holding feature-map-*.svg)')
+    ap.add_argument('--site-map', action='store_true', help='json: include the linked SVG for ycxx.org')
     ap.add_argument('--measurements', help='measurement JSON to write with measure or read when rendering or auditing')
     ap.add_argument('--draft-results', type=Path, help='complete CI draft results for the per-example JSON report')
     args = ap.parse_args()
