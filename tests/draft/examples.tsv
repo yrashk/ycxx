@@ -82,11 +82,11 @@ class.temporary-6	class.temporary	12	source/basic.tex:5079	accept
 basic.types.general-1	basic.types.general	4	source/basic.tex:5242	reject	
 basic.types.trivial-1	basic.types.trivial	3	source/basic.tex:5401	run	Choose int as the trivially copyable type and demonstrate restoring its value after a modification.
 basic.types.trivial-2	basic.types.trivial	4	source/basic.tex:5421	run	Choose int as the trivially copyable type and initialize the pointers to distinct objects.
-basic.fundamental-1	basic.fundamental	3	source/basic.tex:5499	skip	no code: the example is prose
+basic.fundamental-1	basic.fundamental	3	source/basic.tex:5499	run	Compare the object representations using the corresponding narrow character types, which have no padding bits.
 basic.fundamental-2	basic.fundamental	17	source/basic.tex:5774	accept	
 basic.compound-1	basic.compound	3	source/basic.tex:5999	skip	no code: the example is prose
 basic.type.qualifier-1	basic.type.qualifier	3	source/basic.tex:6230	accept	
-basic.type.qualifier-2	basic.type.qualifier	6	source/basic.tex:6273	skip	no code: the example is prose
+basic.type.qualifier-2	basic.type.qualifier	6	source/basic.tex:6273	accept	Check the top-level qualifiers of the three exact type-ids and verify that their nested qualifiers are preserved.
 intro.execution-1	intro.execution	2	source/basic.tex:6427	accept	
 intro.execution-2	intro.execution	5	source/basic.tex:6509	accept	
 intro.execution-3	intro.execution	10	source/basic.tex:6652	accept	
