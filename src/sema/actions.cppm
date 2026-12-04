@@ -4961,8 +4961,9 @@ public:
     return r;
   }
 
+  // `object`: the receiver, when the functions are named through one (`earlier_member_access`).
   Ex bind_prefix_member_functions(EntityId owner, NameId name, const std::vector<ast::DeclSema>& declarations,
-                                  u32 begin, u32 end) {
+                                  u32 begin, u32 end, std::optional<Ex> object = std::nullopt, bool arrow = false) {
     std::vector<MemberDeclRec> records;
     std::vector<ast::DeclSema> statics;
     for (const auto& d : declarations | std::views::reverse) {
@@ -4978,7 +4979,7 @@ public:
     std::vector<const MemberDeclRec*> candidates;
     candidates.reserve(records.size());
     for (const MemberDeclRec& record : records) candidates.push_back(&record);
-    Ex set = bind_members(owner, std::move(candidates), std::nullopt, false, begin, end, begin);
+    Ex set = bind_members(owner, std::move(candidates), object, arrow, begin, end, begin);
     const u32 key = std::to_underlying(set.id);
     // The map's binding owns these records at a stable address. Swapping preserves the candidate pointers.
     bound_.at(key).prefix_candidates.swap(records);
@@ -8269,6 +8270,10 @@ private:
   // Search an incomplete class's earlier members, then its defining bases ([class.member.lookup]).
   std::optional<Ex> incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at, bool unqualified,
                                              bool callee, std::optional<u32> address_at = {});
+  // In an unevaluated operand of a member function declarator's trailing return type, `object.name`
+  // (`object->name` with `arrow`) for an earlier member of the current class, which is not complete
+  // yet ([expr.prim.this]/3, [expr.ref]): none if the class declares no such member before it.
+  std::optional<Ex> earlier_member_access(Ex object, bool arrow, NameId name, u32 begin, u32 end);
 
   World* w_;
   ast::Builder* b_;

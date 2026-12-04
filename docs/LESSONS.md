@@ -876,6 +876,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A member's declarator is read while its class is incomplete.** On #2181, giving a member
+  function's trailing return type `this` was not enough: `this->base` failed with "'B' is an
+  incomplete type" and `base` with "needs an object". Class member access needs a complete class,
+  and an unqualified member name goes through `Sema::incomplete_class_member`, which finds only
+  the members declared so far (`earlier_member`) and had no object to name them through.
+  - Do: for anything in a member declaration that refers to the class's members (trailing return
+    types, default arguments, noexcept-specifiers, requires-clauses), test it in the class's own
+    member-specification, not only in an out-of-class definition, where the class is complete.
+  - Do: when a symbol fails with "a type the front end left dependent", find which operand of the
+    written `decltype` has no written form (`Parser::written_atom`).
+  - Learned on #2181.
+
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
   `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
   an unsupported fundamental type": the parser kept the written `decltype` only when

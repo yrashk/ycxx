@@ -2679,6 +2679,11 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
     object = materialize(object, ct, false);  // [expr.ref]: a class prvalue is materialized
     if (!object.ok()) return fail;
   }
+  // The class being defined, in a member function declarator's trailing return type: only its
+  // earlier members are visible, and it need not be complete ([expr.prim.this]/3).
+  if (unevaluated && this_type && !qualifier && types().is_class(ct) && types().class_of(ct) == current_class &&
+      !q_->is_complete(current_class))
+    if (auto r = earlier_member_access(object, arrow, name, begin, end)) return *r;
   if (!require_complete(ct, op_at)) return fail;
   EntityId c = types().class_of(ct);
   if (qualifier) {
