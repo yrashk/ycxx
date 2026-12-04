@@ -56,6 +56,23 @@ long double ld_calls_native(long double);
 long double ld_discards(long double);
 long double (*ld_pointer())(long double, long double);
 long double ld_through_pointer(long double (*)(long double, int), long double);
+struct LdOne { long double x; };
+struct LdArray { long double x[1]; };
+struct LdEmpty {};
+struct LdBase : LdEmpty { long double x; };
+union LdUnion { long double x; };
+union LdWords { long double x; unsigned long long w[2]; };
+union LdInt { long double x; int i; };
+struct LdTagged { int tag; long double x; };
+LdOne ld_one(LdOne, long double);
+LdArray ld_array(LdArray);
+LdBase ld_base(int, LdBase);
+LdUnion ld_union(LdUnion);
+LdWords ld_words(LdWords);
+LdInt ld_int(LdInt);
+LdTagged ld_tagged(LdTagged, LdOne);
+long double ld_records(LdOne, LdOne, LdOne, LdOne, LdOne, LdOne, LdOne, int, long double, double);
+long double ld_records_native(long double);
 
 long double native_scale(long double x, int k) { return x * k; }
 long double native_mix(int a, long double b, double c, long double d, float e, long long f) {
@@ -63,6 +80,12 @@ long double native_mix(int a, long double b, double c, long double d, float e, l
 }
 long double native_spill(long double a, int b, int c, int d, int e, int f, int g, long double h, double i) {
   return a + b + c + d + e + f + g + h * 2 + i;
+}
+LdOne native_one(LdOne a, int k, LdOne b) { return {a.x * k + b.x}; }
+LdWords native_words(LdWords a) {
+  LdWords r;
+  r.x = a.x * 4;
+  return r;
 }
 
 namespace {
@@ -197,6 +220,27 @@ int main() {
   CHECK(same(ld_discards(third), third + 1));
   CHECK(same(ld_pointer()(third, 1), third + 1));
   CHECK(same(ld_through_pointer(native_scale, third), third * 2));
+
+  // Classes holding a long double (#1910).
+  CHECK(same(ld_one({third}, big / 4).x, third * 2 + big / 4));
+  CHECK(same(ld_array({{third}}).x[0], -third));
+  LdBase base;
+  base.x = third;
+  CHECK(same(ld_base(3, base).x, third * 3));
+  CHECK(same(ld_union({third}).x, third + 1));
+  LdWords words;
+  words.x = third;
+  CHECK(same(ld_words(words).x, third / 2));
+  LdInt with_int;
+  with_int.x = third;
+  CHECK(same(ld_int(with_int).x, third - 1));
+  const LdTagged tagged = ld_tagged({4, third}, {tiny});
+  CHECK(tagged.tag == 5 && same(tagged.x, third + tiny));
+  CHECK(same(ld_records({1}, {2}, {3}, {4}, {5}, {6}, {third}, 8, -third, 0.5),
+             1 + 2.0L * 2 + 3.0L * 3 + 4.0L * 4 + 5.0L * 5 + 6.0L * 6 + third * 7 + 8 * 8 + -third * 9 + 0.5 * 10));
+  LdWords native_w;
+  native_w.x = third;
+  CHECK(same(ld_records_native(third), native_one({third}, 3, {third + 1}).x + native_words(native_w).x));
 
   if (failures) std::printf("%d failures\n", failures);
   return failures != 0;

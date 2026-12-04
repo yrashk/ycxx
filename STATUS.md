@@ -3,6 +3,25 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Unnamed bit-fields (#307, 2026-12-03)
+
+- Classes that can have bit-fields can declare unnamed ones, `T : width` and `T : 0`, alone or
+  among other declarators ([class.bit]/2), as glibc's `<bits/timex.h>` does (`int :32;`). They
+  are not members (`ClassRec::unnamed_bit_fields`, not `fields`): aggregate initialization,
+  designated initializers and defaulted comparison skip them. They count for layout
+  compatibility, as GCC and Clang have it, and a nonzero one makes a class nonempty.
+- `ast::record_layout` places them with the named ones and gives them no offset. `T : 0` moves
+  the next field to `T`'s next allocation unit. Only a field wider than its type raises the
+  record's alignment on x86-64 Linux and arm64 Darwin; on aarch64-linux-gnu every one does
+  (`Target::unnamed_bit_field_alignment`), and so on arm64 Darwin under `-fcompat=gcc`, as
+  Homebrew GCC 16.2 lays it out. Sizes, alignments and offsets match GCC 16.2 and Clang 23 on the
+  three targets, with and without tail-padding reuse by a derived class.
+- A record with one has no native System V classification, like one with a named bit-field
+  (#1910): GCC and Clang classify its eightbytes differently (`docs/compatibility.toml`).
+- A cv-qualified one is rejected (CWG2229) except in `-fcompat=gcc`, which accepts it as GCC does.
+  GCC mode also gives GCC's excess-width warning for one.
+- Tests: `tests/own/classes/unnamed-bit-fields`, `unit.ast_types` and `tests/daemon/compatibility.py`.
+
 ## The trust boundary (#2011, 2026-12-02)
 
 - The accounts in `.github/trusted-principals` (today `yrashk`) speak for the project. An issue,
@@ -742,7 +761,10 @@ one result per draft example from the macOS shards for the per-example dashboard
     lines, argument counts, omitted variable arguments, `#`, `##` with placemarkers,
     `__VA_ARGS__`, `__VA_OPT__`, and the constraints on replacement lists. Arguments are
     replaced in a barrier context. Their tokens sit in expansions of kind argument, and pasted
-    tokens in kind paste, so `Region::site` leads to the invocation;
+    tokens in kind paste, so `Region::site` leads to the invocation. The GNU named variadic
+    parameter `rest...` (`MacroDef::va_name`) and the GNU comma elision `, ## __VA_ARGS__`
+    are accepted in every mode (docs/EXTENSIONS.md)
+    [#2390](https://github.com/yrashk/ycxx/issues/2390);
   - conditional inclusion (`#if`/`#ifdef`/`#ifndef`/`#elif`/`#elifdef`/`#elifndef`/`#else`/
     `#endif`). Lexer diagnostics on skipped lines are dropped. `#if` expressions are evaluated
     in `intmax_t`/`uintmax_t` (`:cond`), with `defined`, `__has_include`,
@@ -1313,7 +1335,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   for loads, stores, exchange, compare-exchange, additive and bitwise updates, and
   thread fences, on 1-, 2-, 4- and 8-byte objects on both targets. The x86-64 back end uses
   plain loads and stores, XCHG, LOCK XADD, and LOCK CMPXCHG (a retry loop for AND, OR and XOR);
-  the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order
+  the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order. A
+  compare-exchange failure order may be stronger than its success order: on AArch64 `CASA`
+  acquires for either (#1293, libycxx's mutex)
   (`tests/own/builtins/gnu-atomics-*.run.cpp`, run on Linux by `unit.linux_gnu_atomics`). Both targets define the six GNU order macros and
   `__GCC_ATOMIC_*_LOCK_FREE` (2 for every type, #2004), and support the null alignment lock-free
   query for size 3 and the native widths. aarch64-linux-gnu accepts the same, without code
@@ -1364,8 +1388,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   `unit.linux_x87` checks exact bits against GCC-compiled code in both call
   directions ([#645](https://github.com/yrashk/ycxx/issues/645),
   [#1908](https://github.com/yrashk/ycxx/issues/1908)). Not yet: `long double`
-  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
-  and classes holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)).
+  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)).
   `__builtin_bit_cast` converts a `long double` to and from a 16-byte class of unsigned members
   ([#1911](https://github.com/yrashk/ycxx/issues/1911)).
 - Fixed-prototype calls pass and return records trivial for calls by value under AMD64 psABI
@@ -1373,14 +1396,22 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   bases, member classes, arrays and union members: integral and enum values, pointers,
   references and pointers to members are INTEGER, `float` and `double` are SSE, INTEGER wins
   over SSE in a shared eightbyte, and padding leaves NO_CLASS ([#642](https://github.com/yrashk/ycxx/issues/642)).
+  An x87 `long double` is X87 then X87UP: a record of one alone (a member, a one-element array,
+  a base, a union member) passes in memory and returns in ST0, as GCC 16.2 and Clang 23.1 do. X87
+  or X87UP sharing an eightbyte with SSE makes the record MEMORY; INTEGER wins over X87 and X87UP,
+  and the record is MEMORY unless INTEGER covers both eightbytes (a union with `long long[2]`:
+  two GPRs). MEMORY records of 16 bytes pass on the stack and return through the hidden pointer
+  (psABI §3.2.3 merge and post-merger rules, [#1910](https://github.com/yrashk/ycxx/issues/1910)).
+  `unit.linux_x87` exchanges them with GCC-compiled code and `own/abi/long-double-records` with
+  Clang's, both ways.
   Enum fields use their known underlying integer layout ([dcl.enum]/8). Unapplied enum layout
   annotations prevent this classification ([#1682](https://github.com/yrashk/ycxx/issues/1682)).
   SSE eightbytes pass in XMM registers (a lone trailing `float` as 4 bytes, two floats as one
   double's bits) and INTEGER ones in GPRs. An argument goes whole to the stack if either class
   lacks registers, and later arguments can use the remaining registers. Results use RAX and RDX,
   XMM0 and XMM1, in eightbyte order. Bit-fields and alignment specifiers above eight
-  ([#1933](https://github.com/yrashk/ycxx/issues/1933)) and `long double` members
-  ([#1910](https://github.com/yrashk/ycxx/issues/1910)) leave a record of up to 16 bytes unsupported.
+  ([#1933](https://github.com/yrashk/ycxx/issues/1933)) leave a record of up to 16 bytes
+  unsupported.
   A class with class-type members, bases or arrays of classes that is not trivial for calls
   passes by address and returns through the hidden pointer once one of its destructor or copy or
   move constructors is proved nontrivial, or both constructors deleted, from its members' facts
@@ -2391,6 +2422,23 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   xvalue. The class retains aggregate initialization, and the inline move definition is emitted
   only on use.
   [Design](docs/design/implicit-move-constructors.md) · [#747](https://github.com/yrashk/ycxx/issues/747)
+- Any other class with an implicit move constructor ([class.copy.ctor]/8) gets it as a member
+  of its own wherever it would differ from the copy: a base or member, or an array of them, has
+  its own move constructor or one selected from a constructor template.
+  - The cases include bases, class template specializations and local classes.
+  - `Program::declare_move_constructor` classifies it with `classify_special_member`. One
+    defined as deleted is not declared, so an rvalue selects the copy.
+  - It is defined as a constructor defaulted on its first declaration is
+    (`defaulted_constructors_`), so its exception specification comes from the moves it calls.
+  - Its ABI matches Clang and GCC. Before, an rvalue of such a class silently ran the copy.
+  - Classes whose layout needs virtual support, unions and closures keep the older paths.
+  [#244](https://github.com/yrashk/ycxx/issues/244)
+- The implicit copy constructor takes `C&` when a subobject's copy takes a non-const reference
+  ([class.copy.ctor]/7), so copying a const `C` is an overload-resolution error.
+  - The exception specification of an implicit copy is still potentially-throwing
+    ([#2078](https://github.com/yrashk/ycxx/issues/2078)).
+  - Copying a `volatile` class object through an implicit copy is
+    [#2364](https://github.com/yrashk/ycxx/issues/2364).
 - **Cleanups** (ast.md §3.7.3 as revised by #135): `LocalVar::destructor`; `function_ir` runs
   destructors on every scope exit from its own scope stack (block end, `return`, `break`,
   `continue`) and ends a full-expression's temporaries at its end. Statements carry no cleanup
@@ -3182,8 +3230,22 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   `{e}` as `e` binds (/9, /10). `std::max({...})` reaches the comparator gap of #1893.
 - Constructor templates of a class without a viable initializer-list constructor (`f({"a", "b"})`
   against `std::vector<int>`'s iterator pair), deducing an array bound and element from a list,
-  class-valued clauses, and array cases remain under #231. Braced arguments in member calls are
-  #1786.
+  class-valued clauses, and array cases remain under #231. So does `m.insert({4, Counted(40)})`
+  on a `std::map`, whose `pair` the list would initialize through constructor templates.
+- Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
+  `p->f({...})`, `b[{1, 2}]`, `b({1, 2})`, explicit object member functions, members of class
+  template specializations and member templates, and `std::vector<P>::push_back({1, 2.0})`
+  (#1786, from #2152).
+  - A reference parameter of class type binds the temporary the list initializes, so
+    `f(P&&)` is better than `f(const P&)` ([over.ics.list]/9, [over.ics.rank]/3.2.3).
+  - `{}` for a class with a single eligible default constructor is a user-defined conversion by
+    it, whatever constructor templates the class has ([over.ics.list]/7, from #2136).
+  - A call with a single non-template candidate selects it whatever its list ranks. Initializing
+    its parameter checks the list, so `a.add({.kind = 2})` with a designated list works
+    ([over.match.best], [dcl.init.list]).
+- `std::tuple` builds, copies, assigns, compares for equality and reads with `get<>`
+  (`tests/own/headers/tuple.run.cpp`, from #2136). Its relational comparison (#1882), `std::string`
+  elements (#1724) and constexpr tuples (#25) stay in `tests/own/headers/tuple-gaps.run.cpp`.
 - Tests: `tests/own/braced-overloads/`.
 
 ## `std::initializer_list` backing array (#329)
@@ -3257,9 +3319,17 @@ template's tokens again with the arguments bound.
   bound and checks the ordinary layout and bound there. Merely naming a pointer to the
   specialization leaves the bound unchecked until a completion demand ([dcl.array],
   [expr.sizeof], [temp.dep.constexpr], [temp.inst], [#1191](https://github.com/yrashk/ycxx/issues/1191)).
-  Tests: `tests/own/templates/dependent-member-array-bound*`. Not yet: an operator bound in a
-  function signature (`int (&)[M + 1]`), which needs the bound's `VDep*` form (#1748). A class
-  template's static array member with a braced initializer is in the #1783 section below.
+  Tests: `tests/own/templates/dependent-member-array-bound*`. A class template's static array
+  member with a braced initializer is in the #1783 section below.
+- Any value-dependent bound in another declaration keeps its `VDep*` form in the array type, as a
+  template argument does: an alias template's (`char[sizeof(A)]`, `T[sizeof(T) + 1]`, a member
+  alias template's `U[sizeof(A)]`) and a function template parameter's (`int (&)[M + 1]`,
+  `T (&)[sizeof(T)]`). Substitution evaluates the bound and checks it is positive; in a function
+  signature the bound is a non-deduced context ([temp.deduct.type]/5), and it mangles as its
+  `<expression>` (`A pl T_ Li1E _`), matching GCC and Clang. An alias with concrete arguments
+  still replays its type-id, which diagnoses a zero or negative bound where it is written
+  ([dcl.array]/1, [temp.dep.constexpr], [temp.alias]/2, #1191). These alias forms used to crash
+  the parser. Tests: `tests/own/templates/dependent-array-bound-*`.
 - Tests: `tests/own/templates/f1-*` (spec-only, plus ten from the review): 47 of 48 pass; the
   other calls through a function pointer (#24). 9 more draft examples pass ([temp.over], [temp.deduct.general],
   [temp.deduct.partial], [temp.arg.general], [temp.deduct.type]).
@@ -3385,7 +3455,7 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   member alias of a dependent base, and `x.S::operator()(i)` where `x.S::f(i)` is supported
   ([expr.prim.id.qual], #1787).
 - Not yet: built-in candidates for a class operand that converts to a pointer or an index that
-  converts to an integer (#219); braced arguments of member calls, `operator[]` included (#1786);
+  converts to an integer (#219);
   a class-qualified member access other than one that suppresses virtual dispatch, for operators
   as for other names (`s.S::operator==(t)`, #1136); pack expansions among the
   indices or arguments of a constraint's written call or subscript, which still use the vendor
@@ -3897,8 +3967,8 @@ session's.*
   specialization makes the operation nontrivial ([over.match.best], #2079). Under
   `-fcompat=gcc`, the trait and the call ABI read GCC's facts, which select no template
   (`ClassRec::gcc_copyability`; docs/compatibility.toml, `trivially-copyable-template-selection`).
-  Moving such a class is diagnosed as unsupported until its implicit move constructor is defined
-  (#244). A selection the facts do not settle stays unknown: a copy taking a non-const
+  Moving such a class calls the template from the class's implicit move constructor (#244).
+  A selection the facts do not settle stays unknown: a copy taking a non-const
   reference, a volatile member, constrained or overloaded special members of one kind, a union
   variant member whose operations are not all trivial (#203), and unions needing
   default-constructor selection ([class.prop], [special], #218, #2077).
@@ -4521,6 +4591,17 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   binary operator adds the associated candidates at the point of instantiation for class
   template specializations as for other classes, so a specialization's hidden friend
   `operator==` serves `x != y` in a requires-expression ([temp.dep.candidate], #2186).
+- A member access or call whose object, callee or argument has a dependent type is
+  type-dependent ([temp.dep.expr]/3, /5), so an operator on it, as `t.value == u.value` or
+  `__x.base() != y.base()` in `std::reverse_iterator`, adds ADL at the point of instantiation.
+  ADL there instantiates a class template specialization that only the instantiation's arguments
+  name, where its arguments are complete ([temp.point]). A generic lambda's fold over its own
+  pack, read in its enclosing function's instantiation, captures what it names. `std::pair`
+  compares and `std::map` iterates in reverse. Tests:
+  `tests/own/dependent-operators/member-operand-adl.run.cpp`,
+  `tests/own/templates/adl-specialization-point.run.cpp`,
+  `tests/own/lambda/generic-fold-capture.run.cpp`, `tests/own/headers/{map,pair}.run.cpp`
+  (from #2136).
 - The unary operators `+ - ! ~ * &`, prefix `++` and `--`, and the compound assignments find
   hidden friends by ADL, on class and enumeration operands and, for a dependent operand, at the
   point of instantiation (#1178). With no class operand only a candidate with an enumeration
@@ -4530,9 +4611,14 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   so where `ordinary_binary_choice` models the conversions; elsewhere the member is tried first
   (#219). A postfix friend can be declared, and called in function notation only (#219). Access
   and deletion are checked for the selected operator. Overloaded compound assignment is not yet
-  sequenced right to left (#1275). A friend function defined in a class nested in non-template classes binds in the innermost
-  enclosing namespace and is found by argument-dependent lookup (#1277); one in a nested class of
-  a class template waits on #1187.
+  sequenced right to left (#1275). A friend function defined in a class nested in non-template classes, or in an explicit
+  specialization, binds in the innermost enclosing namespace and is found by argument-dependent
+  lookup (#1277, #2109).
+  One defined in a named member class of a class template, at any depth, is a templated friend as
+  below: each specialization's member class declares its own (#2109). Tests:
+  `tests/own/argument-dependent-lookup/member-class-template-friend*`. A member class template's
+  friends wait on member class templates (#340). As for a class template's own friends, one that
+  two specializations define is not diagnosed as a redefinition (#1148).
 - **Friends in class templates** ([temp.friend], `templated_friend` in parse.cppm, #259): an
   unqualified friend function definition in a namespace-scope class template (or partial
   specialization) declares, for each specialization, an inline function of the namespace with
@@ -4718,8 +4804,7 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - Tests: `tests/own/templates/s7-*` (11, agreeing with Clang and GCC),
   `tests/incremental/templates/static-members.incr`; 1 more draft example passes.
   `<cstdio>`: 18 → 16 errors.
-- Not yet: an array bound outside a non-static member, or a template argument, that is a
-  dependent expression other than a parameter (`F<N - 1>`, #209); dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
+- Not yet: dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
 
 ## `__GNUC__` and system-header warnings (#229, 2026-11-19)
 
@@ -5987,9 +6072,12 @@ parity are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
   arguments and potentially invoked destructor. The same-class prvalue initializes the
   result directly. An unevaluated call exposes the deduced result type.
 - Ordinary `if consteval` checks both arms. A discarded `if constexpr` arm follows the
-  existing instantiation rules. Invoking the lambda or converting it to a callable function
-  pointer still requires native object lifetime and ABI support.
-  [[stmt.return]](https://eel.is/c++draft/stmt.return) · [#569](https://github.com/yrashk/ycxx/issues/569) · [#309](https://github.com/yrashk/ycxx/issues/309)
+  existing instantiation rules.
+- When the class's layout is one the native ABI supports, the lambda's result is an ordinary
+  class result: it has native code and can be invoked (#2360). Only a class without such a
+  layout keeps the semantic-only check, and invoking that lambda or converting it to a function
+  pointer is refused.
+  [[stmt.return]](https://eel.is/c++draft/stmt.return) · [#569](https://github.com/yrashk/ycxx/issues/569) · [#309](https://github.com/yrashk/ycxx/issues/309) · [#2360](https://github.com/yrashk/ycxx/issues/2360)
 - An immediate-status probe in an uninstantiated function template body can check a specialization
   without adding a native emission root. A later native demand reuses that specialization. So a
   closure from a function template's body passed to a constexpr function template, in `if
@@ -6262,7 +6350,9 @@ checked against Clang 23 and GCC 16 probes).
   keeps each `ClosureDef`.
 - **Calls:** a class object's `operator()` is found and called ([over.call.object]); a member
   function called on a prvalue object materializes it. A captureless closure converts to a
-  pointer to function through its static invoker (assignment, arguments, unary `+`).
+  pointer to function through its static invoker (assignment, arguments, unary `+`). In a
+  template's definition, a lambda whose result is still undeduced or whose signature is dependent
+  is type-dependent, so the conversion happens in each instantiation (#2383).
 - **Emission and ABI:** the front end emits each closure's `operator()` and invoker with the
   body that has it. Mangling: `<local-name>`s with `Ul <lambda-sig> E [n] _`, the invoker
   `8__invoke`, closure types as template arguments; a specialization for a TU-local closure is
@@ -6618,9 +6708,8 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   the guard's first byte is zero, which it then sets. The variable is weak too. Startup needs no
   `__cxa_guard_acquire`, so freestanding links work. `unit.linux_inline_dynamic_init` links two
   units in both orders, in every compatibility mode, with ycxx's and the host linker and with GCC
-  16 and Clang 23 objects for either unit; `unit.darwin_inline_dynamic_init` is the Mach-O side,
-  with an `inline std::string`. Linux refuses such a variable with a destructor until #400. Not
-  yet: an in-class `static inline` member of a class template initialized by code (#368).
+  16 and Clang 23 objects for either unit, and an `inline std::string`, destroyed once at exit
+  (#400); `unit.darwin_inline_dynamic_init` is the Mach-O side. Not yet: an in-class `static inline` member of a class template initialized by code (#368).
 - Not yet:  remaining nonconstant default member initializer forms (#118); array construction as a loop (#370).
 - Tests: `tests/own/dynamic-init/` (spec-only), including a Clang peer with its own initializers
   in `peer.run.cpp`. The Linux executable test runs the scalar reference fixtures with internal
@@ -6664,7 +6753,7 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   sign-extend signed values and stores mask only the field's occupied bytes. Static aggregate
   initialization uses the same layout. Width-aware integer promotions apply in built-in
   arithmetic, shifts, and the other promotion contexts ([conv.prom]).
-- Remaining scope in #307 includes other declared types, unnamed fields, union variants,
+- Remaining scope in #307 includes other declared types, union variants,
   templates, packed layout, default member initializers, reference binding, volatile access,
   bit-field conditional glvalues, and constant evaluation of bit-field access. The preprocessor
   still passes `#pragma pack` through for `-E`.
@@ -7096,10 +7185,11 @@ class (a reference when its key function is elsewhere). For a nonpolymorphic cla
 COMDAT `__class_type_info`, `__si_class_type_info` or `__vmi_class_type_info`, emitted with its
 bases' (tests/unit/pipeline/linux_local_unwind/class_throws.cpp). A class with a virtual base,
 a polymorphic class outside the supported dynamic profiles, and an alignment above 16 bytes
-([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A lambda that
-returns a polymorphic class has no native code yet, which stops libycxx's `raise` with
-`__cpp_exceptions` defined ([#2360](https://github.com/yrashk/ycxx/issues/2360)); the macro
-stays undefined ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
+([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A class in a
+namespace with a visibility attribute, as libycxx's are, gets its descriptor under its table's
+rules. With `-D__cpp_exceptions=199711L`, `std::vector::at` throws `std::out_of_range` from
+libycxx's runtime (tests/own/headers/vector-at-exceptions.run.cpp). The macro stays undefined
+until the header matrix is measured with it ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
 
 More general exception-object construction, native class handlers and exceptional
 cleanup remain under [#89](https://github.com/yrashk/ycxx/issues/89) and
@@ -7566,3 +7656,17 @@ the body. A non-generic lambda body uses its own evaluation context.
   - ycxx emits every inline definition, whether or not it is used (#124).
   - Input streams: #1892. Streams test as bool through the conversion function inherited from
     `basic_ios` (#1891, `tests/own/headers/iostream-stream-test.run.cpp`).
+
+## Member calls in replayed initializers' template arguments (#2133, 2026-12-03)
+
+- A value-dependent template argument with no dependent form of its own, such as the member call
+  in `bc<!value<T>.stop_possible()>::value`, is accepted in an initializer each specialization
+  reads again: a variable template's, a static member template's, and a class template's static
+  data member's, lambdas and pack expansions in them included. The definition keeps a placeholder
+  argument and each specialization evaluates the argument as written
+  (`tests/own/templates/initializer-member-call-argument.run.cpp`).
+- Not yet:
+  - The same arguments in a function template's signature, which needs the member call's
+    dependent form (#209).
+  - The concept atom `requires bc<(!value<T>.stop_possible())>::value` waits for PR #2111.
+  - libycxx's `unstoppable_token` also calls a member on an object of unknown value (P2280, #2140).

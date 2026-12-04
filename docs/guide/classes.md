@@ -38,6 +38,8 @@ matching namespace declaration. This covers friend definitions in:
 
 - namespace-scope classes and class templates;
 - classes nested in non-template classes;
+- member classes of class templates, of their partial specializations and explicit specializations,
+  at any depth, such as an iterator's `operator==` ([#2109](https://github.com/yrashk/ycxx/issues/2109));
 - friend function templates defined there.
 
 Those a class template defines can have a trailing requires-clause, which overload resolution
@@ -107,6 +109,10 @@ a class in the same way, so a class that needs copies writes them and copies the
 On macOS, programs can use named `int` and `unsigned int` bit-fields of width 1 through 32 in
 ordinary unpacked, non-template classes without bases.
 
+- The same classes can declare unnamed bit-fields, `int : 3;` and `int : 0;`, laid out as GCC
+  and Clang lay them out on each target. They are not members: aggregate initialization and
+  defaulted comparison skip them.
+
 Class-head `alignas` requests up to 16 bytes are supported on:
 
 - ordinary named namespace-scope classes and structs;
@@ -142,6 +148,12 @@ On macOS, programs can use:
 - implicit move from an rvalue for ordinary namespace-scope classes without bases when their
   implicit copy is deleted. This covers scalar fields and class fields with proven nonthrowing
   initialization and destruction. [#747](https://github.com/yrashk/ycxx/issues/747)
+- implicit move constructors that move each base and member with its own move constructor,
+  or with a selected constructor template, for classes with bases, arrays, class templates and
+  local classes. An lvalue still copies. [#244](https://github.com/yrashk/ycxx/issues/244)
+- implicit copy constructors that take `C&` when a member's copy constructor takes a
+  non-const reference, so a const `C` cannot be copied.
+  [#244](https://github.com/yrashk/ycxx/issues/244)
 
 An explicit class return can select a written move constructor for an eligible named local or
 parameter. [#749](https://github.com/yrashk/ycxx/issues/749)
