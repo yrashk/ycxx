@@ -11691,6 +11691,7 @@ sema::GenericResult Program::generic_instance(EntityId spec, const sema::Generic
         x.expansions.push_back(std::move(xe));
       }
       x.const_values = w_->ins.seqs.elements(c.const_values);
+      x.using_enums = w_->ins.seqs.elements(c.using_enums);
       g = std::move(x);
     }
   }
