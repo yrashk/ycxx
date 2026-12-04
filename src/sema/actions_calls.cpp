@@ -737,7 +737,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     if (!targs) continue;
     if (td.constraints != ConstId::none) {
       std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
-      auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
+      auto nf = t.substitute_for_satisfaction(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
       auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
       if (sat && !*sat) continue;
     }
@@ -1313,7 +1313,7 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
   for (const Ex& a : args) shapes.push_back(argument_shape(a));
   auto satisfied = [&](ConstId c, std::span<const TemplateArg> targs, u16 depth) {
     if (c == ConstId::none) return true;
-    auto nf = t.substitute_constraint(c, Bindings::of(depth, targs));
+    auto nf = t.substitute_for_satisfaction(c, Bindings::of(depth, targs));
     auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
     return !sat || *sat;
   };
@@ -1414,7 +1414,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       // explicit-specifier is substituted.
       if (td.constraints != ConstId::none) {
         std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
-        auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
+        auto nf = t.substitute_for_satisfaction(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
         auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
         if (sat && !*sat) continue;
       }
@@ -3448,7 +3448,7 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
       if (!targs) continue;
       if (td.constraints != ConstId::none) {  // [temp.deduct.general]/5
         std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
-        auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
+        auto nf = t.substitute_for_satisfaction(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
         auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
         if (sat && !*sat) continue;
       }

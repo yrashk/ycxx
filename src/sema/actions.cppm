@@ -6534,7 +6534,7 @@ public:
       return trailing_constraints_satisfied(trailing_constraints(d));
     if (d.constraints == ConstId::none) return true;
     std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(d.template_params);
-    auto nf = templates().substitute_constraint(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, args));
+    auto nf = templates().substitute_for_satisfaction(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, args));
     return nf && q_->satisfied(*nf).value_or(true);
   }
 
@@ -7831,7 +7831,7 @@ public:
         // [over.match.viable]/3).
         if (d.constraints != ConstId::none) {
           std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(d.template_params);
-          auto nf = t.substitute_constraint(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
+          auto nf = t.substitute_for_satisfaction(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
           auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
           if (sat && !*sat) continue;
         }

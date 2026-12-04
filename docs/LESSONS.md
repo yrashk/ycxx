@@ -889,6 +889,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Substituting a normal form is not checking it.** On #2156, `std::pair`'s constructor
+  overloads failed with "'tuple_size' is an incomplete type" at `tuple_like.hpp:36`.
+  `Templates::substitute_constraint` substituted every atom's mapping before satisfaction was
+  checked. For `__tuple_like<_Src> && … && __elems_constructible<_TT, __get_types_t<_Src>>` it
+  instantiated `tuple_size_v<_Src>` for a `_Src` that the first operand had already ruled out.
+  A backtrace from the `incomplete_type` diagnostic (`gdb`, see Toolchain) showed
+  `construct` → `substitute_constraint` → `substitute_variable_value`.
+  - Do: where a substituted normal form is only checked for satisfaction, use
+    `substitute_for_satisfaction`, which stops at the operand that decides
+    ([temp.constr.op]/2,3). Keep `substitute_constraint` where the form is compared
+    (subsumption, redeclarations). Class template members still substitute eagerly (#2170).
+  - Learned on #2156.
+
+
 - **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
   libycxx's `Aligned<T, alignof(T)>` (`core/ptrtag.hpp`) failed with "'template' is not supported
   yet", and once the parser kept its `VDepOp`, the concept was silently false: substitution
