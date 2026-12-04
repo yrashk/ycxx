@@ -2276,6 +2276,13 @@ extern template struct A<long>;
 int main() { A<int> a; return a.f(); }
 '''
 issues = [315]
+coverage_tests = [
+  'own/explicit-instantiation/function-definition.run.cpp',
+  'own/explicit-instantiation/class-definition.run.cpp',
+  'own/explicit-instantiation/extern-declaration.run.cpp',
+  'own/explicit-instantiation/static-member-definition.accept.cpp',
+]
+note = 'Cases check symbol emission for explicit definitions, separate translation units with extern template, and a static member whose initializer requires a complete type.'
 
 [[feature]]
 id = 'temp-res'

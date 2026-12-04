@@ -1215,6 +1215,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     destroy until #1931 lands.
   - Learned on #2162.
 
+- **Test explicit instantiation across a translation-unit boundary.** A call in the same unit
+  can instantiate the function implicitly and hide a missing explicit definition. Build a peer
+  with just the declarations and link it against the unit that supplies the definition. For
+  `extern template`, use a consumer that sees an incomplete type and a provider that completes
+  it, so a consumer that instantiates the body fails. Learned on #2305.
+
 - **A peer's optimizer can remove what an unwind test observes.** On #1932, the native
   `allocated` scenario passed with ycxx's object and with GCC's at `-O0`, and failed with GCC's at
   `-O1`: GCC removed the `new`/`delete` pair of an object that did not escape, so the counting
