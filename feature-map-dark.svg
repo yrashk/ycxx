@@ -4,7 +4,7 @@
 <defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#4a4a46"/><line x1="0" y1="0" x2="0" y2="6" stroke="#76746d" stroke-width="2"/></pattern></defs>
 <rect width="1280" height="860" rx="8" fill="#0d1117"/>
 <text x="16" y="30" font-size="20" font-weight="600" fill="#f0f6fc">Impact-weighted coverage: 76%</text>
-<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 85 partial, 26 missing · unmeasured partial rows (hatched) count as ½: 75.4% to 75.6% if all 0 or all 1 · numbers are the table's #</text>
+<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 85 partial, 26 missing · unmeasured partial rows (hatched) count as ½: 75.5% to 75.6% if all 0 or all 1 · numbers are the table's #</text>
 <rect x="830" y="20" width="4.5" height="10" fill="#e66767"/>
 <rect x="834" y="20" width="4.5" height="10" fill="#de6665"/>
 <rect x="838" y="20" width="4.5" height="10" fill="#d66564"/>
@@ -889,7 +889,7 @@
 <rect x="824.6" y="527.4" width="13.2" height="22.0" rx="2" fill="#e66767"/>
 <text x="831.3" y="540.5" font-size="6.0" font-weight="600" text-anchor="middle" fill="#ffffff">180</text>
 </g>
-<text x="656.9" y="566.3" font-size="11" font-weight="600" fill="#f0f6fc">Expressions<tspan dx="5" font-weight="400" fill="#9198a1">82%</tspan></text>
+<text x="656.9" y="566.3" font-size="11" font-weight="600" fill="#f0f6fc">Expressions<tspan dx="5" font-weight="400" fill="#9198a1">78%</tspan></text>
 <g><title>#10 Operators, calls, member access, `sizeof`, the conditional and comma operators: done, coverage 100% (draft examples 12/23), core</title>
 <rect x="656.9" y="571.3" width="89.5" height="87.6" rx="2" fill="#3987e5"/>
 <text x="659.9" y="586.3" font-size="13.0" font-weight="600" fill="#ffffff">10</text>
@@ -900,8 +900,8 @@
 <text x="659.9" y="642.3" font-size="10" fill="#ffffff">conditional</text>
 <text x="659.9" y="653.3" font-size="10" fill="#ffffff">and comma …</text>
 </g>
-<g><title>#17 List-initialization (braced initializers) and narrowing checks: partial, coverage 80% (draft examples 4/5), usage 5.61</title>
-<rect x="748.4" y="571.3" width="89.5" height="87.6" rx="2" fill="#4570a3"/>
+<g><title>#17 List-initialization (braced initializers) and narrowing checks: partial, coverage 57% (draft examples 4/7), usage 5.61</title>
+<rect x="748.4" y="571.3" width="89.5" height="87.6" rx="2" fill="#4a535c"/>
 <text x="751.4" y="586.3" font-size="13.0" font-weight="600" fill="#ffffff">17</text>
 <text x="751.4" y="598.3" font-size="10" fill="#ffffff">List-initiali…</text>
 <text x="751.4" y="609.3" font-size="10" fill="#ffffff">(braced</text>
@@ -961,7 +961,7 @@
 <text x="799.1" y="797.9" font-size="13.0" font-weight="600" fill="#ffffff">164</text>
 <text x="799.1" y="809.9" font-size="10" fill="#ffffff">Multi…</text>
 </g>
-<text x="843.9" y="297.1" font-size="11" font-weight="600" fill="#f0f6fc">Attributes<tspan dx="5" font-weight="400" fill="#9198a1">76%</tspan></text>
+<text x="843.9" y="297.1" font-size="11" font-weight="600" fill="#f0f6fc">Attributes<tspan dx="5" font-weight="400" fill="#9198a1">82%</tspan></text>
 <g><title>#43 Attribute syntax (`[[…]]`, `using` prefix, on namespaces, enumerators and members): done, coverage 100% (draft examples 0/2), usage 4.63</title>
 <rect x="843.9" y="302.1" width="66.7" height="93.7" rx="2" fill="#3987e5"/>
 <text x="846.9" y="317.1" font-size="13.0" font-weight="600" fill="#ffffff">43</text>
@@ -1002,8 +1002,8 @@
 <text x="915.6" y="451.0" font-size="10" fill="#ffffff">[[deprecat…</text>
 <text x="915.6" y="462.0" font-size="10" fill="#ffffff">and its …</text>
 </g>
-<g><title>#96 `alignas`: partial, coverage 10% (draft examples 0/2), usage 2.61</title>
-<rect x="982.8" y="366.4" width="77.9" height="44.4" rx="2" fill="#c66361"/>
+<g><title>#96 `alignas`: partial, coverage 67% (draft examples 2/3), usage 2.61</title>
+<rect x="982.8" y="366.4" width="77.9" height="44.4" rx="2" fill="#495f79"/>
 <text x="985.8" y="381.4" font-size="13.0" font-weight="600" fill="#ffffff">96</text>
 <text x="985.8" y="393.4" font-size="10" fill="#ffffff">alignas</text>
 </g>
@@ -1191,8 +1191,8 @@
 <text x="1094.9" y="607.2" font-size="10" fill="#ffffff">constrain…</text>
 </g>
 <text x="1159.9" y="492.2" font-size="11" font-weight="600" fill="#f0f6fc">Overloadi…<tspan dx="5" font-weight="400" fill="#9198a1">37%</tspan></text>
-<g><title>#12 Overload resolution, implicit conversion sequences, address of an overload set: partial, coverage 47% (draft examples 7/15), core</title>
-<rect x="1159.9" y="497.2" width="101.1" height="71.7" rx="2" fill="#554d48"/>
+<g><title>#12 Overload resolution, implicit conversion sequences, address of an overload set: partial, coverage 47% (draft examples 8/17), core</title>
+<rect x="1159.9" y="497.2" width="101.1" height="71.7" rx="2" fill="#534c48"/>
 <text x="1162.9" y="512.2" font-size="13.0" font-weight="600" fill="#ffffff">12</text>
 <text x="1162.9" y="524.2" font-size="10" fill="#ffffff">Overload</text>
 <text x="1162.9" y="535.2" font-size="10" fill="#ffffff">resolution,</text>
