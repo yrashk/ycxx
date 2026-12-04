@@ -989,8 +989,6 @@ over.match.oper-4	64a4e0234448aac3	clang	1	9: invalid operands to binary express
 over.match.oper-4	64a4e0234448aac3	gcc	1	9: no match for 'operator+' in 'Y() + 1.0e+2' (operand types are 'Y' and 'double') ;; 10: no match for 'operator+' in 'Y() + X()' (operand types are 'Y' and 'X')
 over.match.viable-1	f469415d69aeac95	clang	1	1: 'meta' file not found
 over.match.viable-1	f469415d69aeac95	gcc	1	18: default argument mismatch in overload resolution [-fpermissive] ;; 23: cannot take the reflection of a block-scope extern 'g' ;; 31: cannot take the reflection of a block-scope extern 'h' ;; 40: too few arguments to function 'int k(int, Ts ...) [with Ts = {int}]'
-over.oper.general-1	c29c1cf108bdb142	clang	1	2: unknown type name 'complex'; did you mean '_Complex'? ;; 2: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 2: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror] ;; 2: use of undeclared identifier 'a' ;; 2: use of undeclared identifier 'b' ;; 3: use of undeclared identifier 'n'
-over.oper.general-1	c29c1cf108bdb142	gcc	1	2: 'complex' does not name a type ;; 3: 'n' was not declared in this scope
 over.over-1	9442ea2dfee18b0f	clang	1	5: address of overloaded function 'f' does not match required type 'int (...)'
 over.over-1	9442ea2dfee18b0f	gcc	1	5: no matches converting function 'f' to type 'int (*)(...)'
 over.over-2	ff93a4d89baf401a	clang	1	7: address of overloaded function 'f' does not match required type 'int (int)' ;; 9: address of overloaded function 'f' does not match required type 'int (long)' ;; 10: cannot form member pointer of type 'int (X::*)(int)' without '&' and class name
