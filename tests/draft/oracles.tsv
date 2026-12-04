@@ -1339,8 +1339,6 @@ temp.res.general-3	e7187d369d9b71bf	clang	0
 temp.res.general-3	e7187d369d9b71bf	gcc	0	
 temp.res.general-6	02dba3c61eb020a0	clang	1	2: missing 'typename' prior to dependent type name 'Foo::x' (aka 'int')
 temp.res.general-6	02dba3c61eb020a0	gcc	1	2: dependent-name 'T::x' is parsed as a non-type, but instantiation yields a type
-temp.res.general-7	7fd3d5eda3c8f082	clang	1	5: incompatible integer to pointer conversion assigning to 'char *' from 'int' ;; 6: incompatible integer to pointer conversion assigning to 'char *' from 'int' ;; 8: no member named 'h' in 'X<T>' ;; 11: expected expression ;; 16: overloaded 'operator++' must be a unary or binary operator (has 3 parameters) ;; 18: template type parameter pack conflicts with previous template type parameter ;; 19: redefinition of 'A'
-temp.res.general-7	7fd3d5eda3c8f082	gcc	1	8: 'h' is not a member of 'X<T>' [-Wtemplate-body] ;; 11: expected primary-expression before ';' token [-Wtemplate-body] ;; 16: 'void A<T>::operator++(int, T ...)' must have either zero or one argument [-Wtemplate-body] ;; 2: template parameter 'class T' ;; 19: redefinition of 'struct A<T>'
 temp.spec.general-1	f0651f5d522444cc	clang	0	
 temp.spec.general-1	f0651f5d522444cc	gcc	0	
 temp.spec.general-2	33cc107edaf7890e	clang	0	

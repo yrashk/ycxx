@@ -1533,6 +1533,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     nearest existing target: on #1991 only two of 21 failures were the new back end's own.
   - Do: measure the new target from any host first: `tools/test --target TRIPLE --sysroot DIR
     --emulator 'qemu-aarch64 -L DIR'` ran the whole core stage in a minute on four cores.
+- **Check whether a fragment's diagnostic is optional before adding a harness.** The pinned
+  [temp.res.general]/6 example deliberately leaves the invalid templates uninstantiated.
+  Record the draft's reason for skipping the example so a compiler's early syntax diagnostic
+  does not become a required conformance verdict. Learned on #2405.
+
 - **Read `DT_NEEDED` before you conclude a library made no difference.** #2084's reproducer
   linked with `-lc` and still hit glibc 2.39's `_dl_fini` assertion, so the issue blamed the
   loader for every libc-free program. Ubuntu's GCC links `--as-needed` by default, and `-lc` never
