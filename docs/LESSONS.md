@@ -965,6 +965,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Check whether a form the type already holds just isn't recorded yet.** #1191 sat for a week
+  after its member slice, described as needing "a `VDepOp`-style value in the type". Array types
+  already held any `VDep*` bound, and template arguments already recorded operators and layout
+  queries in that form. Turning the recording on for a declarator's bound took a few lines, plus
+  substitution, deduction and mangling for the general case. The alias forms had also become a
+  parser crash (`pattern_packs_.back()` on an empty stack) that nobody had re-measured.
+  - Do: re-run an open issue's repro on current main before planning. Then look for an existing
+    representation the new context can feed before designing a new one.
+  - Learned on #1191.
+
 - **An allowlist of contexts for a general rule leaves the rest broken.** `incomplete_class_member`
   let an unevaluated operand name a data member without an object only in a nested enumeration
   or a class assertion, the two contexts its first issues needed. `sizeof(v)` in a static data
@@ -985,6 +995,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a check depends on an oracle's reading of "possibly parenthesized", probe the
     parenthesized form separately: GCC 16 moves `return (x);` but not `throw (x);`.
   - Learned on #2050.
+
+- **A stand-in keyed on a broad property outlives its reason.** #569 kept every lambda that
+  returns a polymorphic class out of native code, because such classes had no native layout then.
+  #309 later gave most of them one, but the flag still keyed on `polymorphic`, so libycxx's
+  error factories stayed without code until #2360.
+  - Do: key a stand-in on the exact fact it waits for (here `virtual_layout_unsupported`, which
+    `require_supported_virtual_layout` reads), so that it lifts by itself when that fact changes.
+  - Learned on #2360.
 
 - **Reduce the header's own path before naming the wall behind a refusal.** #2050 traced
   libycxx's `error.hpp:89` failure ("the function type is unavailable") to the throw lowering, and
@@ -1188,6 +1206,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   splitter cannot tell `<` from less-than either.
   - Do: record the extent in the pattern's analysis (`Program::set_static_initializer`) and
     `seek` to it in the replay, as lazy static members do.
+- **A parser mode that every template-id resets cannot describe what encloses the argument.**
+  On #2133, `template_argument_list` resets `template_argument_replay_` to `none`, so a template
+  argument could not tell that it sat in an initializer each specialization reads again, and a
+  member call such as `bc<!value<T>.f()>` was refused in a variable template's initializer.
+  - Do: keep a fact about the enclosing context, such as `replayed_initializer_`, in its own flag
+    that nested template-ids and type-ids keep. Check where each existing mode is reset before
+    reusing it for a new question.
 - **Small semantic groups can repeat large headers.** On #978, the seven main-file groups of one
   standard-library fixture each analysed thousands of the same header items. The largest
   costs were in semantic analysis and the END worklist, and collecting the dependency trace
@@ -1324,6 +1349,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #2136.
 
 ## Evidence and tests
+
+- **A target's record layout needs no sysroot: read constants from Clang's assembly.** For #307,
+  unnamed bit-fields lay out differently on aarch64-linux-gnu (their types align the record)
+  than on x86-64 Linux and arm64 Darwin, and no GCC cross compiler was at hand.
+  - Do: write `extern const int s = sizeof(T), a = alignof(T), o = __builtin_offsetof(T, m);`
+    without headers and run `clang++ --target=<triple> -S -o -` for each triple; the `.word` or
+    `.long` after each label is the answer. Do the same with GCC for the host.
+  - Do: probe a by-value parameter of the record in the same file. GCC and Clang classified
+    `struct { float f; int : 32; }` differently on x86-64 (INTEGER and SSE), which a layout
+    probe alone would not have shown.
+  - Learned on #307.
 
 - **A native unwind scenario's caller needs unwind information too.** On #2162, a constructor's
   landing pads were right, yet its scenario terminated: the `extern "C"` function that called the

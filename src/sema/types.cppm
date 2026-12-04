@@ -806,6 +806,17 @@ struct FieldRec {
   u8 wide_bit_width = 0;
 };
 
+// An unnamed bit-field ([class.bit]/2). It is not a member, so aggregate initialization, defaulted
+// comparison and copies pass it by ([dcl.init.aggr]/2, [class.compare.default]); only the layout
+// sees it, before the field `before` (`fields.size()` after the last).
+struct UnnamedBitFieldRec {
+  u32 before = 0;
+  QualType type{};
+  u8 bit_width = 0;  // zero for `T : 0`, which moves the next field to T's next allocation unit
+  u8 wide_bit_width = 0;
+  bool operator==(const UnnamedBitFieldRec&) const = default;
+};
+
 // What a complete class makes of a special member explicitly defaulted on its first declaration,
 // or of an implicit copy affected by one ([dcl.fct.def.default]). Deletion takes precedence over
 // an unsupported or nontrivial subobject operation. `ordinary`: not defaulted there.
@@ -996,6 +1007,7 @@ struct ClassRec {
   // The implicitly defined default constructor of a dynamic class without user-declared ones.
   EntityId implicit_default_ctor = EntityId::none;
   std::vector<FieldRec> fields;        // in declaration order
+  std::vector<UnnamedBitFieldRec> unnamed_bit_fields;  // in declaration order
   std::vector<MemberDeclRec> members;  // member functions and static data members
   // The base member functions its using-declarations introduce ([namespace.udecl]/1), each as
   // its base declares it (`entity` is the base's), except those a member of its own with the

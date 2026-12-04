@@ -3,6 +3,25 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Unnamed bit-fields (#307, 2026-12-03)
+
+- Classes that can have bit-fields can declare unnamed ones, `T : width` and `T : 0`, alone or
+  among other declarators ([class.bit]/2), as glibc's `<bits/timex.h>` does (`int :32;`). They
+  are not members (`ClassRec::unnamed_bit_fields`, not `fields`): aggregate initialization,
+  designated initializers and defaulted comparison skip them. They count for layout
+  compatibility, as GCC and Clang have it, and a nonzero one makes a class nonempty.
+- `ast::record_layout` places them with the named ones and gives them no offset. `T : 0` moves
+  the next field to `T`'s next allocation unit. Only a field wider than its type raises the
+  record's alignment on x86-64 Linux and arm64 Darwin; on aarch64-linux-gnu every one does
+  (`Target::unnamed_bit_field_alignment`), and so on arm64 Darwin under `-fcompat=gcc`, as
+  Homebrew GCC 16.2 lays it out. Sizes, alignments and offsets match GCC 16.2 and Clang 23 on the
+  three targets, with and without tail-padding reuse by a derived class.
+- A record with one has no native System V classification, like one with a named bit-field
+  (#1910): GCC and Clang classify its eightbytes differently (`docs/compatibility.toml`).
+- A cv-qualified one is rejected (CWG2229) except in `-fcompat=gcc`, which accepts it as GCC does.
+  GCC mode also gives GCC's excess-width warning for one.
+- Tests: `tests/own/classes/unnamed-bit-fields`, `unit.ast_types` and `tests/daemon/compatibility.py`.
+
 ## The trust boundary (#2011, 2026-12-02)
 
 - The accounts in `.github/trusted-principals` (today `yrashk`) speak for the project. An issue,
@@ -3257,9 +3276,17 @@ template's tokens again with the arguments bound.
   bound and checks the ordinary layout and bound there. Merely naming a pointer to the
   specialization leaves the bound unchecked until a completion demand ([dcl.array],
   [expr.sizeof], [temp.dep.constexpr], [temp.inst], [#1191](https://github.com/yrashk/ycxx/issues/1191)).
-  Tests: `tests/own/templates/dependent-member-array-bound*`. Not yet: an operator bound in a
-  function signature (`int (&)[M + 1]`), which needs the bound's `VDep*` form (#1748). A class
-  template's static array member with a braced initializer is in the #1783 section below.
+  Tests: `tests/own/templates/dependent-member-array-bound*`. A class template's static array
+  member with a braced initializer is in the #1783 section below.
+- Any value-dependent bound in another declaration keeps its `VDep*` form in the array type, as a
+  template argument does: an alias template's (`char[sizeof(A)]`, `T[sizeof(T) + 1]`, a member
+  alias template's `U[sizeof(A)]`) and a function template parameter's (`int (&)[M + 1]`,
+  `T (&)[sizeof(T)]`). Substitution evaluates the bound and checks it is positive; in a function
+  signature the bound is a non-deduced context ([temp.deduct.type]/5), and it mangles as its
+  `<expression>` (`A pl T_ Li1E _`), matching GCC and Clang. An alias with concrete arguments
+  still replays its type-id, which diagnoses a zero or negative bound where it is written
+  ([dcl.array]/1, [temp.dep.constexpr], [temp.alias]/2, #1191). These alias forms used to crash
+  the parser. Tests: `tests/own/templates/dependent-array-bound-*`.
 - Tests: `tests/own/templates/f1-*` (spec-only, plus ten from the review): 47 of 48 pass; the
   other calls through a function pointer (#24). 9 more draft examples pass ([temp.over], [temp.deduct.general],
   [temp.deduct.partial], [temp.arg.general], [temp.deduct.type]).
@@ -4729,8 +4756,7 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - Tests: `tests/own/templates/s7-*` (11, agreeing with Clang and GCC),
   `tests/incremental/templates/static-members.incr`; 1 more draft example passes.
   `<cstdio>`: 18 → 16 errors.
-- Not yet: an array bound outside a non-static member, or a template argument, that is a
-  dependent expression other than a parameter (`F<N - 1>`, #209); dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
+- Not yet: dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
 
 ## `__GNUC__` and system-header warnings (#229, 2026-11-19)
 
@@ -5998,9 +6024,12 @@ parity are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
   arguments and potentially invoked destructor. The same-class prvalue initializes the
   result directly. An unevaluated call exposes the deduced result type.
 - Ordinary `if consteval` checks both arms. A discarded `if constexpr` arm follows the
-  existing instantiation rules. Invoking the lambda or converting it to a callable function
-  pointer still requires native object lifetime and ABI support.
-  [[stmt.return]](https://eel.is/c++draft/stmt.return) · [#569](https://github.com/yrashk/ycxx/issues/569) · [#309](https://github.com/yrashk/ycxx/issues/309)
+  existing instantiation rules.
+- When the class's layout is one the native ABI supports, the lambda's result is an ordinary
+  class result: it has native code and can be invoked (#2360). Only a class without such a
+  layout keeps the semantic-only check, and invoking that lambda or converting it to a function
+  pointer is refused.
+  [[stmt.return]](https://eel.is/c++draft/stmt.return) · [#569](https://github.com/yrashk/ycxx/issues/569) · [#309](https://github.com/yrashk/ycxx/issues/309) · [#2360](https://github.com/yrashk/ycxx/issues/2360)
 - An immediate-status probe in an uninstantiated function template body can check a specialization
   without adding a native emission root. A later native demand reuses that specialization. So a
   closure from a function template's body passed to a constexpr function template, in `if
@@ -6629,9 +6658,8 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   the guard's first byte is zero, which it then sets. The variable is weak too. Startup needs no
   `__cxa_guard_acquire`, so freestanding links work. `unit.linux_inline_dynamic_init` links two
   units in both orders, in every compatibility mode, with ycxx's and the host linker and with GCC
-  16 and Clang 23 objects for either unit; `unit.darwin_inline_dynamic_init` is the Mach-O side,
-  with an `inline std::string`. Linux refuses such a variable with a destructor until #400. Not
-  yet: an in-class `static inline` member of a class template initialized by code (#368).
+  16 and Clang 23 objects for either unit, and an `inline std::string`, destroyed once at exit
+  (#400); `unit.darwin_inline_dynamic_init` is the Mach-O side. Not yet: an in-class `static inline` member of a class template initialized by code (#368).
 - Not yet:  remaining nonconstant default member initializer forms (#118); array construction as a loop (#370).
 - Tests: `tests/own/dynamic-init/` (spec-only), including a Clang peer with its own initializers
   in `peer.run.cpp`. The Linux executable test runs the scalar reference fixtures with internal
@@ -6675,7 +6703,7 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   sign-extend signed values and stores mask only the field's occupied bytes. Static aggregate
   initialization uses the same layout. Width-aware integer promotions apply in built-in
   arithmetic, shifts, and the other promotion contexts ([conv.prom]).
-- Remaining scope in #307 includes other declared types, unnamed fields, union variants,
+- Remaining scope in #307 includes other declared types, union variants,
   templates, packed layout, default member initializers, reference binding, volatile access,
   bit-field conditional glvalues, and constant evaluation of bit-field access. The preprocessor
   still passes `#pragma pack` through for `-E`.
@@ -7107,10 +7135,11 @@ class (a reference when its key function is elsewhere). For a nonpolymorphic cla
 COMDAT `__class_type_info`, `__si_class_type_info` or `__vmi_class_type_info`, emitted with its
 bases' (tests/unit/pipeline/linux_local_unwind/class_throws.cpp). A class with a virtual base,
 a polymorphic class outside the supported dynamic profiles, and an alignment above 16 bytes
-([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A lambda that
-returns a polymorphic class has no native code yet, which stops libycxx's `raise` with
-`__cpp_exceptions` defined ([#2360](https://github.com/yrashk/ycxx/issues/2360)); the macro
-stays undefined ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
+([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A class in a
+namespace with a visibility attribute, as libycxx's are, gets its descriptor under its table's
+rules. With `-D__cpp_exceptions=199711L`, `std::vector::at` throws `std::out_of_range` from
+libycxx's runtime (tests/own/headers/vector-at-exceptions.run.cpp). The macro stays undefined
+until the header matrix is measured with it ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
 
 More general exception-object construction, native class handlers and exceptional
 cleanup remain under [#89](https://github.com/yrashk/ycxx/issues/89) and
@@ -7577,3 +7606,17 @@ the body. A non-generic lambda body uses its own evaluation context.
   - ycxx emits every inline definition, whether or not it is used (#124).
   - Input streams: #1892. Streams test as bool through the conversion function inherited from
     `basic_ios` (#1891, `tests/own/headers/iostream-stream-test.run.cpp`).
+
+## Member calls in replayed initializers' template arguments (#2133, 2026-12-03)
+
+- A value-dependent template argument with no dependent form of its own, such as the member call
+  in `bc<!value<T>.stop_possible()>::value`, is accepted in an initializer each specialization
+  reads again: a variable template's, a static member template's, and a class template's static
+  data member's, lambdas and pack expansions in them included. The definition keeps a placeholder
+  argument and each specialization evaluates the argument as written
+  (`tests/own/templates/initializer-member-call-argument.run.cpp`).
+- Not yet:
+  - The same arguments in a function template's signature, which needs the member call's
+    dependent form (#209).
+  - The concept atom `requires bc<(!value<T>.stop_possible())>::value` waits for PR #2111.
+  - libycxx's `unstoppable_token` also calls a member on an object of unknown value (P2280, #2140).
