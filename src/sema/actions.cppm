@@ -146,6 +146,7 @@ struct OuterBlock {
     bool type_template = false;
     bool is_tag = false;
     EntityId referent = EntityId::none;
+    std::optional<engine::Loc> unused_local = std::nullopt;
   };
   EntityId function = EntityId::none;  // the enclosing function, or lambda's function call operator
   EntityId cls = EntityId::none;       // the class the function is a member of, if any
@@ -192,6 +193,7 @@ public:
   virtual bool in_default_member_initializer() const { return false; }
   // The block around the local class whose member is analysed here ([class.local]), if any.
   virtual std::shared_ptr<const OuterBlock> local_outer_block() { return nullptr; }
+  virtual void use_outer_local(engine::Loc) {}
   // A use of a global allocation function that may lack a written declaration in the unit.
   // An aligned signature also brings its parameter's enum shape into the unit.
   virtual void use_allocation_function(EntityId, bool = false) {}
@@ -4416,14 +4418,13 @@ public:
 
   // Labels and `goto`s ([stmt.label], [stmt.goto]): a label has function scope, so uses are
   // checked when the body ends (`check_labels`).
-  EntityId label_scope() const { return lambdas_.empty() ? current_function : lambdas_.back().call; }
   void define_label(NameId name, u32 at_, bool maybe_unused) {
-    const EntityId scope = label_scope();
+    const EntityId scope = local_scope();
     if (std::ranges::any_of(labels_, [&](const LabelPoint& l) { return l.scope == scope && l.name == name; }))
       diag(at_, Diag::redefined_label, name);
     else labels_.push_back({name, at_, initialized_in_scope(), scope, maybe_unused});
   }
-  void use_label(NameId name, u32 at_) { gotos_.push_back({name, at_, initialized_in_scope(), label_scope()}); }
+  void use_label(NameId name, u32 at_) { gotos_.push_back({name, at_, initialized_in_scope(), local_scope()}); }
   void check_labels() {
     for (const LabelPoint& g : gotos_) {
       auto l = std::ranges::find_if(labels_, [&](const LabelPoint& label) {

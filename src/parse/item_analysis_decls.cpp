@@ -3058,7 +3058,7 @@ auto ItemAnalysis::member_declaration() -> void {
     static_assert_declaration();
     if (q_.observed_type_trait_failure || q_.observed_variable_instantiation_failure ||
         q_.observed_enum_definition_failure ||
-        !valid_member_declarations(std::span(p_->end_diags_).subspan(before)))
+        !sema::no_errors(std::span(p_->end_diags_).subspan(before)))
       tree_ = NodeId::none;
     return;
   }

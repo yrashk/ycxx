@@ -636,6 +636,13 @@ constexpr message message_of(Diag d) {
   return m;
 }
 
+inline bool no_errors(std::span<const engine::Diagnostic> diagnostics) {
+  return std::ranges::none_of(diagnostics, [](const engine::Diagnostic& d) {
+    const auto kind = sema_diag_of(d.id);
+    return !kind || message_of(*kind).severity == Severity::error;
+  });
+}
+
 // Whether a diagnostic is a limit of ycxx's rather than of the program: something not supported
 // yet, or the instantiation depth. Where an error means "not satisfied" (a requirement, an atomic
 // constraint, [temp.constr.atomic]/3) such a diagnostic stays an error, so a missing feature never
