@@ -161,6 +161,10 @@ On macOS, programs can use these dependent forms in template arguments:
 - Dependent `alignof(type-id)` and `sizeof(type-id)` arguments to namespace variable templates
   replay when an initializer or a nested record's direct field array bound needs them. This
   includes pack expansions. [#1371](https://github.com/yrashk/ycxx/issues/1371)
+- Dependent `alignof(type-id)` and `sizeof(type-id)`, alone or as an operator's operand, as
+  arguments of a concept-id in a concept's definition, as a non-type parameter's default, and
+  in a function template's signature: `Aligned<T, alignof(T)>`, `size_t N = sizeof(T)`.
+  [#2156](https://github.com/yrashk/ycxx/issues/2156)
 
 ## Specialization
 

@@ -876,6 +876,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
+  libycxx's `Aligned<T, alignof(T)>` (`core/ptrtag.hpp`) failed with "'template' is not supported
+  yet", and once the parser kept its `VDepOp`, the concept was silently false: substitution
+  returned no value for a concrete operand, because only token replay (aliases, class bases,
+  variable templates) evaluated layout queries. Recorded `VDep*` forms also carry the `dependent`
+  builtin type, so `alignof(T) + 1` failed again as an operator's operand.
+  - Do: when a `VDep*` form reaches a new context, check both directions: the parser records it
+    (`dependent_values_`), and `Templates::substitute_value` evaluates it for concrete arguments
+    with the right type. A wrong value there says nothing; only a test with both outcomes
+    (`static_assert(P<int>)` and `static_assert(!P<char>)`) shows it.
+  - Learned on #2156.
+
 - **A union's special members are decided in three places that must agree.** On #2146, lifting
   the variant-member gate let `special_members` (`src/parse/parse.cppm`) synthesize a memberwise
   copy constructor for a union. `class_trivial_copyability` (`src/parse/special_member_facts.cpp`)
