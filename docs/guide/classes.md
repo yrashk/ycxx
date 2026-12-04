@@ -38,6 +38,8 @@ matching namespace declaration. This covers friend definitions in:
 
 - namespace-scope classes and class templates;
 - classes nested in non-template classes;
+- member classes of class templates, of their partial specializations and explicit specializations,
+  at any depth, such as an iterator's `operator==` ([#2109](https://github.com/yrashk/ycxx/issues/2109));
 - friend function templates defined there.
 
 Those a class template defines can have a trailing requires-clause, which overload resolution

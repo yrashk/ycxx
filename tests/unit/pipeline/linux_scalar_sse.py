@@ -101,11 +101,11 @@ def main():
             compile('-c', 'nested.cpp')
             assert (scope / 'nested.o').exists()
             (scope / 'nested.o').unlink()
-        # A record holding an x87 value stays unclassified (#1910).
-        (scope / 'unsupported.cpp').write_text('struct X { long double v; };\ndouble f(X, double d) { return d; }\n')
-        compile('-fsyntax-only', 'unsupported.cpp')
-        compile('-c', 'unsupported.cpp', error='unsupported aggregate parameter layout')
-        assert not (scope / 'unsupported.o').exists()
+        # A record holding an x87 value is X87 and X87UP: it passes in memory, and the double after
+        # it still takes XMM0 (#1910; unit.linux_x87 runs such calls).
+        (scope / 'x87.cpp').write_text('struct X { long double v; };\ndouble f(X, double d) { return d; }\n')
+        compile('-c', 'x87.cpp')
+        assert (scope / 'x87.o').exists()
 
 
 if __name__ == '__main__':
