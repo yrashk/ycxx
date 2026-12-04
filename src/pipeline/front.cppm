@@ -1311,8 +1311,10 @@ void validate_unwind(ast::Interners& ins, TranslationUnit& tu, FunctionDef& f, R
     if (!tu.throw_runtime) tu.throw_runtime = runtime.throw_runtime();
     auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
       if (node.is<ast::Throw>()) {
-        const EntityId cls = node.get<ast::Throw>().exception_class;
-        if (cls != EntityId::none && !uncertain_layouts.contains(cls) && !classes_with_unapplied_rtti_abi.contains(cls))
+        const auto thrown = node.get<ast::Throw>();
+        const EntityId cls = thrown.exception_class;
+        if (cls != EntityId::none && thrown.staged && !uncertain_layouts.contains(cls) &&
+            !classes_with_unapplied_rtti_abi.contains(cls))
           runtime.class_throw(tu, cls, ast::Loc{f.item, node.offset()});
       }
       node.for_each_child(visit);

@@ -279,7 +279,6 @@ enum class Diag : std::uint32_t {
   catch_all_not_last [[=message{Severity::error, "catch (...) must be the last handler"}]],
   invalid_exception_declaration [[=message{Severity::error, "invalid exception declaration"}]],
   invalid_handler_type [[=message{Severity::error, "invalid exception handler type '{0:t}'"}]],
-  throw_class_unsupported [[=message{Severity::error, "constructing a class exception object of type '{0:t}' is not supported yet"}]],
   incomplete_type [[=message{Severity::error, "'{0:t}' is an incomplete type"}]],
   no_member [[=message{Severity::error, "no member named '{0:n}' in '{1:t}'"}]],
   no_conversion_member [[=message{Severity::error, "no conversion function to '{0:t}' in '{1:t}'"}]],

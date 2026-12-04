@@ -7068,7 +7068,9 @@ public:
       return {NodeId::none, begin, pos()};
     }
     bump();
+    s_->enter_try_body();
     Ex body = compound_statement(/*barrier=*/true);
+    s_->leave_try_body();
     if (!expect(Tk::kw_catch)) return {NodeId::none, begin, pos()};
     std::vector<ast::Child> handlers;
     std::optional<u32> catch_all_at;

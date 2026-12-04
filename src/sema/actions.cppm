@@ -4281,22 +4281,33 @@ public:
            types().kind(declared_return_) == TypeKind::placeholder && no_return_deduction == 0;
   }
 
+  // [expr.prim.id.unqual]/4: the local that `e`, a possibly parenthesized name, names when it is
+  // implicitly movable: an automatic non-volatile object or rvalue reference to one.
+  std::optional<u32> implicitly_movable_local(Ex e) {
+    if (!e.ok() || e.cat() != ValueCategory::lvalue || dependent(e)) return std::nullopt;
+    Ex name = e;
+    while (auto paren = as<ast::Paren>(name)) name.id = paren->operand.id;
+    const auto ref = as<ast::LocalRef>(name);
+    if (!ref) return std::nullopt;
+    const auto& local = locals_[ref->local];
+    const bool eligible_type = types().is_reference(local.type)
+                                   ? types().rec(local.type).rvalue_ref && types().is_object(e.type())
+                                   : types().is_object(local.type);
+    if (local.entity != EntityId::none || (local.flags & ast::local_flag::structured_binding) || !eligible_type ||
+        !cv_within(object_cv(e.type()), Cv::const_))
+      return std::nullopt;
+    return ref->local;
+  }
+  // The implicitly movable name `e` as an xvalue. Parentheses preserve the category of the named
+  // operand.
+  Ex implicitly_moved(Ex e) {
+    return convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
+  }
+
   // [stmt.return], [expr.prim.id.unqual]: copy-initialize an explicit class result from an
-  // eligible local name as an xvalue. Parentheses preserve the category of the named operand.
+  // eligible local name as an xvalue.
   Ex init_explicit_return(Ex e, QualType type) {
-    if (e.ok() && types().is_class(type) && e.cat() == ValueCategory::lvalue && !dependent(e)) {
-      Ex name = e;
-      while (auto paren = as<ast::Paren>(name)) name.id = paren->operand.id;
-      if (auto ref = as<ast::LocalRef>(name)) {
-        const auto& local = locals_[ref->local];
-        const bool eligible_type = types().is_reference(local.type)
-                                       ? types().rec(local.type).rvalue_ref && types().is_object(e.type())
-                                       : types().is_object(local.type);
-        if (local.entity == EntityId::none && !(local.flags & ast::local_flag::structured_binding) &&
-            eligible_type && cv_within(object_cv(e.type()), Cv::const_))
-          e = convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
-      }
-    }
+    if (types().is_class(type) && implicitly_movable_local(e)) e = implicitly_moved(e);
     return convert(e, type, e.begin);
   }
 
@@ -7646,10 +7657,24 @@ public:
   // [expr.assign]/9: `x = {…}` assigns `T{…}`, list-initialized, to an object of type T.
   Ex assign_list(Ex l, const Braced& b, u32 op_at);
 
+  // Whether `value` throws a trivial one-field class staged in a temporary and copied into the
+  // runtime's storage, the native form x86-64 Linux has had before class objects built in place.
   bool supports_class_throw(EntityId cls, Ex value);
+  // [except.throw]/3–5, [expr.throw]: the copy-initialization of a class exception object, of the
+  // operand's type without top-level cv, from `value`, implicitly moved ([expr.prim.id.unqual]/4).
+  // The class is concrete and its destructor potentially invoked. In spec mode, its
+  // copy-initialization from a `const T` lvalue in an unrelated context is well-formed too, even
+  // when elided; GCC and Clang do not check that (docs/compatibility.toml).
+  Ex class_exception_object(Ex value);
 
   // [expr.throw], [except.throw]: retain the operand, with array and function decay.
   Ex throw_expression(std::optional<Ex> operand, u32 begin, u32 end);
+
+  // [expr.prim.id.unqual]/4: the compound-statement of each try-block around this point, in the
+  // function or lambda body that has it, with the number of locals declared before it. `throw`
+  // moves a local only if it is declared inside the innermost one's block scope, or there is none.
+  void enter_try_body() { try_bodies_.push_back({current_function, lambdas_.size(), u32(locals_.size())}); }
+  void leave_try_body() { try_bodies_.pop_back(); }
 
   // Retain a typed integral operand without reading a named object. The conditional's
   // substitution and the concrete evaluator each read only the chosen alternative.
@@ -8282,6 +8307,12 @@ private:
   EntityId class_prefix_owner_ = EntityId::none;
   std::optional<NameId> static_initializer_name_;
   std::vector<ast::LocalRec> locals_;
+  struct TryBody {
+    EntityId function;
+    std::size_t lambda_depth;
+    u32 first_local;
+  };
+  std::vector<TryBody> try_bodies_;
   std::vector<std::pair<EntityId, NameId>> statics_;  // the static locals so far: (function, name)
   // Packs ([temp.variadic]): the expansions being instantiated, innermost last, each with the
   // element its pattern is read for; the packs each operand being read names; and the function
