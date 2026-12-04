@@ -2540,6 +2540,26 @@ int use() { return plus(C{}).value + linear<5>().value; }
 evidence = ["tests/daemon/compatibility.py", "tests/own/abi/dependent-operator-args.run.cpp", "tests/own/dependent-operators/signature-arguments.run.cpp"]
 
 [[divergence]]
+id = "written-trailing-decltype-clang-forms"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[dcl.type.decltype], [temp.over.link]/5, Itanium C++ ABI §5.1.5.8 and §5.1.6, #1884, #1893, #2182"
+spec = "A function template's trailing `decltype` of a dependent expression is written `DT <expression> E` in its specializations' symbols. A `static_cast<T&&>` operand is `sc OT_ <expression>`. A call stays an unresolved name when the member template's class arguments make its arguments non-type-dependent."
+gcc = "Same as spec."
+clang = "Same as spec. Matching Clang's forms below remains pending (#2182)."
+gcc_observed = "GCC 16.2 on Linux x86-64: `free_less<int&, int>` with `-> decltype(static_cast<T&&>(t) < static_cast<U&&>(u))` is `_Z9free_lessIRiiEDTltscOT_fp_scOT0_fp0_ES2_S4_`. `Box<int>::g<int>` with `-> decltype(h(K(a)))` is `_ZN3BoxIiE1gIiEEDTcl1hcvifp_EET_`."
+clang_observed = "Clang 23.1.6 on Linux x86-64: `_Z9free_lessIRiiEDTltscT_fp_scT0_fp0_EOS1_OS2_`, with the cast's target written without its `O`, and `_ZN3BoxIiE1gIiEEDTclL_Z1hiEcvifp_EET_`, with the callee resolved to `h(int)`."
+limits = "Other written forms, such as calls, member access and operators on unconverted parameters, have the same symbol in both oracles and are checked against a Clang-compiled peer."
+probe = '''
+template <class T, class U>
+auto free_less(T&& t, U&& u) -> decltype(static_cast<T&&>(t) < static_cast<U&&>(u)) { return t < u; }
+int h(int i) { return i + 1; }
+template <class K> struct Box { K k; template <class A> auto g(A a) -> decltype(h(K(a))) { return h(a) + k; } };
+int use(int x) { Box<int> b{5}; return free_less(x, 2) + b.g(1); }
+'''
+evidence = ["tests/own/trailing-return-decltype/symbols.run.cpp", "tests/own/trailing-return-decltype/member-symbols.run.cpp"]
+
+[[divergence]]
 id = "subscript-expression-list"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -2749,6 +2769,18 @@ constexpr P p = P();
 static_assert(p.a == 0 && p.slot.value == 2);
 '''
 evidence = ["tests/own/classes/class-default-member-init/constexpr-value-init.accept.cpp"]
+
+[[divergence]]
+id = "indirect-delegating-constructor-cycles"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.base.init]/6, #1751"
+prior = "Diagnose direct self-delegation and accept the tested indirect cycles."
+spec = "Diagnose indirect delegation cycles even though [class.base.init]/6 leaves the diagnostic optional."
+gcc = "Accept the tested indirect cycles as GCC 16.2 does. Diagnose direct self-delegation."
+clang = "Diagnose the tested indirect cycles, as in spec mode."
+probe = "struct C { C(int) : C('a') {} C(char) : C(1) {} };"
+evidence = ["tests/draft/class/class.base.init-3.reject.cpp", "tests/daemon/compatibility.py", "tests/incremental/constructor-delegation-cycle.incr", "GCC 16.2 and upstream Clang 23.1.6 delegation cycle probes"]
 
 [[divergence]]
 id = "constructor-reference-member-temporary"

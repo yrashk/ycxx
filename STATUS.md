@@ -47,6 +47,50 @@ What is true of the code today. Work in progress and its owners are tracked in
   `pp::Config::resource_dir` / `target_include_dir` and manual `angle_dirs` overrides working
   (#1510). See [the embedding instructions](docs/BUILDING.md#linking-ycxx-into-a-c-application).
 
+## Linux: throw-expressions with objects to destroy (#2162, 2026-12-03)
+
+- On x86-64 and AArch64 Linux, a `throw` of an `int` or a certified class in a frame with pending
+  locals, temporaries or exceptional obligations unwinds to the frame's landing pads, which
+  destroy them newest first and resume ([except.throw], [except.ctor]/2). L1 `throw_` takes the
+  pad as its unwind successor; lowering ends `__cxa_throw`'s block with `unwind_br`, whose normal
+  successor is an unreachable block of its own.
+- `pipeline::front` certifies the throws of every landing-pad frame (`certify_throws`). A throw
+  with nothing to destroy lowers in any AArch64 Linux frame, and on x86-64 Linux in a frame with
+  landing pads, since x86-64 Linux describes no other frame yet (#1931).
+- `unit.linux_local_unwind` and `unit.aarch64_linux`'s peer runs check nested scopes, a class
+  exception object, an operand that throws first, a throw with nothing left to destroy, and a
+  constructor's throw against GCC 16 and Clang 23. AArch64 Linux throws no class object yet
+  (`hosted_trivial_class_throw`, #639).
+- A class array with a destructor whose element constructor throws destroys the elements already
+  built, the last first: sema writes every such array's initializer as a list (defaults, empty
+  braces, a partial list, a member array of an implicit default or copy constructor), whose
+  obligations #1932 records. Its `arrays` scenarios check the five forms natively. A class
+  `new[]` is not supported yet (#293).
+- Left in #2162: a rethrow with objects to destroy, and a destructor that may throw while other
+  objects end, are refused.
+
+## Linux: exceptional obligations as landing-pad cleanups (#1932, 2026-12-03)
+
+- On x86-64 and AArch64 Linux, landing pads now also discharge what a frame owes while an object
+  is under construction or destruction: the completed elements of an aggregate and the captures
+  of a lambda ([dcl.init.aggr], [expr.prim.lambda.capture]); a constructor's completed bases and
+  members, and a delegating constructor's whole object ([except.ctor]/3–4); the members a
+  destructor body has not reached yet ([class.dtor]/13); a class `new`'s storage, released by the
+  usual sized `operator delete` ([expr.new]/28); a `delete`'s storage when the destructor throws
+  ([expr.delete]/7); and a guarded static's guard, through `__cxa_guard_abort` ([stmt.dcl]/3).
+  irgen records each one as an `Obligation` on its scope and temporary stacks, which normal exits
+  skip and pads run newest first. Sema records the deallocation function on `NewObject`.
+- `own/classes/dynamic-bases/interop.run.cpp`, `own/inherit/construction.run.cpp` and
+  `own/inherit/review-fixes.run.cpp` pass on both Linux targets; their six expected failures are
+  gone. A `noexcept(false)` function gets pads too.
+- `unit.linux_local_unwind` and `unit.aarch64_linux`'s peer runs check the obligations natively
+  against the peer compiler's thrower, catcher and deallocation function, and against its own
+  build of the scenarios. Freestanding static links of code with a guarded static build with
+  `-fno-exceptions`, since its pad needs `_Unwind_Resume`.
+- Still without pads: a destructor that may throw while other objects end (#2162). A placement
+  new's deallocation waits for
+  #1135. libycxx's personality aborts a forced unwind through a cleanup (yrashk/libycxx#174).
+
 ## Linux: namespace-scope destruction and guard functions (#400, #655, 2026-12-03)
 
 - x86-64 and AArch64 Linux objects register a namespace-scope object's destructor with
@@ -77,7 +121,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   job. Before, they were UNSUPPORTED there, and a run-time regression showed only on arm64 macOS.
 - Core stage on x86-64 Linux with Clang 23: PASS 3971, XFAIL 446, UNSUPPORTED 9, no failure, in
   63 s on four cores (35 s without the run tests).
-- The expected failures (`@linux-x86_64` rows of `ycxx.xfail`): throwing calls with an unsupported local unwind cleanup (#1932, 3), empty and
+- The expected failures (`@linux-x86_64` rows of `ycxx.xfail`): empty and
   non-trivial-for-calls classes by value (#641, 4), x87 `long double` through an ellipsis (#645,
   3), variadic templates and class results of variadic definitions (#196, 3), and
   `own/runtime/ios-base-init.run.cpp`'s Mach-O asm labels (#2072).
@@ -98,9 +142,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   emulator, has no GCC oracle, and keeps its state in `build/test-state-linux-arm64`.
 - Core stage for linux-arm64, under qemu with Clang 23: PASS 3939, XFAIL 438, UNSUPPORTED 20,
   no failure; wider and rest pass.
-- The expected failures on linux-arm64 (`@linux-arm64` rows of `ycxx.xfail`): throwing calls
-  with an unsupported local unwind cleanup (#1932, 3), which x86-64 Linux shares; `own/runtime/ios-base-init.run.cpp`, whose asm labels
-  are Mach-O names; and `dynamic_cast` to `void*`, an x86-64 Linux native operation
+- The expected failures on linux-arm64 (`@linux-arm64` rows of `ycxx.xfail`):
+  `own/runtime/ios-base-init.run.cpp`, whose asm labels are Mach-O names; and `dynamic_cast` to `void*`, an x86-64 Linux native operation
   (`peer_typed_dynamic_cast`, #294). AArch64 Linux lacks x86-64 Linux's other native operations
   too: typed `dynamic_cast`, the derived virtual destructor and hosted trivial-class throw
   profiles, and `asm("int3")`.
@@ -225,8 +268,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   destroy, a certified one, or one compiled without exceptions. A noexcept function, destructors
   included, gets an LSDA without rows for its other calls, so the personality calls std::terminate,
   as for GCC's code ([except.spec]). A frame irgen could not give pads for every pending object (a
-  constructor's subobjects, a partly built aggregate, a `new` expression, a static's initializer)
-  gets no FDE when it makes calls, as on x86-64 Linux: an exception terminates in `__cxa_throw`
+  rethrow with objects to destroy, #2162) gets no FDE when it makes calls, as on x86-64 Linux: an exception terminates in `__cxa_throw`
   and a forced unwind ends the thread there. An empty LSDA would terminate the forced unwind too.
   Mach-O objects refuse any landing pad but the single cleanup's (#1930).
 - The ELF writer and reader check the handler profile for AArch64 as for x86-64 (return-address
@@ -418,10 +460,11 @@ What is true of the code today. Work in progress and its owners are tracked in
 
 - Draft examples extracted (#6): [`tests/draft`](tests/draft/README.md), generated by
   `tools/draft-examples` from pinned cplusplus/draft and CWG-list commits (`tests/draft/PINS`).
-  - 894 examples in [lex]–[except], [cpp] and [temp]. The suite has 422 accept tests, 350 reject
-    tests, 11 preprocessing tests and 27 run tests, plus 84 examples with recorded skip reasons.
+  - The generated inventory records every pinned example in [lex]–[except], [cpp] and [temp]
+    with its test kind or skip reason.
     Reviewed harnesses can compile independent blocks, check the draft's preprocessing output
     or execute the behavior it describes. The dashboard accounts for every example.
+    [Draft inventory](tests/draft/examples.tsv)
   - The constrained-overload harnesses check a non-bool atomic constraint and the chosen return
     value in the concept-template ordering example. The latter records the discrepancy between
     the example comment and the subsumption rules (#2246). Spec mode excludes concept-dependent
@@ -430,7 +473,7 @@ What is true of the code today. Work in progress and its owners are tracked in
     byte order and null termination for both empty and nonempty input, and when a nested
     `__has_include` is rejected (#2214). The reviewed cases record expected oracle differences
     for the standard `offset` spelling and the nested query.
-  - Clang 23 and GCC 16 disagree with the draft on 185 automatically extracted tests, both on 85.
+  - Clang 23 and GCC 16 disagree with the draft on 184 automatically extracted tests, both on 84.
     The tests carry an `XFAIL` per oracle, and `tests/draft/DISAGREEMENTS.md` lists them with the
     CWG issues on each subclause. The extractor resolves `error at #N` against the example's code lines, so the
     [basic.scope.class] rejection passes with ycxx, Clang and GCC (#1804).
@@ -440,6 +483,8 @@ What is true of the code today. Work in progress and its owners are tracked in
     and overload selection. ycxx passes the reference-category and operator ranking case (#2216).
   - The [dcl.align] tests check the weak class alignment at its declaration and verify buffer
     size and placement under weak and strong member alignment requests (#2229).
+  - The reviewed template fragments check two subscript specializations, the alias and primary
+    template deduction cases, and the three static member template values (#2242).
 - Compiler compatibility modes select behaviors from the pinned draft and ABI (default), GCC
   16.2, or upstream Clang 23.1 with `-fcompat=spec|gcc|clang`. The flag is part of the
   translation-unit configuration and is read from editor compilation commands. The
@@ -1404,9 +1449,10 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   last call. The frame gets an FDE with the `zPLR` CIE and a cleanup-only LSDA with one
   call-site row per call; this includes weak (inline) definitions. Noexcept functions get no
   pads, so their exceptions terminate. A function in which something the stacks do not record
-  could throw is generated without pads: constructor and destructor bodies, partly built
-  aggregates and arrays, a class `new`, a guarded static's initializer, or a throwing destructor
-  while other objects end. #1932 tracks modeling these. Frames without pads get unwind
+  could throw is generated without pads. A throwing destructor while other objects end, and a
+  rethrow with pending objects, are refused (#2162). #1932 gave pads to constructor and destructor
+  bodies, partly built aggregates and class arrays, a class `new` and a guarded static's
+  initializer, and #2162 to throw-expressions. Frames without pads get unwind
   information only through the certificate above (#1931), and arm64 Darwin adopts the IR in
   #1930. `unit.linux_local_unwind` checks nested scopes, temporaries, indirect and member calls,
   inline functions, loops, range-for, structured bindings and class initializer selections
@@ -2375,9 +2421,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   looked up as usual ([class.base.init]/2); while the class has a dependent base, a nondependent
   class name (`n::B<int>` for a base `n::B<T>`) is checked in each specialization (#1760). Tests:
   `tests/own/inherit/qualified-mem-initializer.{run,reject}.cpp`. Constant evaluation
-  of delegation is #1110; delegating to an explicitly defaulted default constructor and
-  diagnosing indirect cycles are #1750 and #1751.
+  of delegation is #1110. Delegating to an explicitly defaulted default constructor is #1750.
   Tests: `tests/own/delegating-constructors/template-*` (11: 10 pass, 1 XFAIL on #1110).
+- The END check follows selected delegation targets across ordinary definitions and instantiated
+  constructors. Spec and Clang modes diagnose each indirect cycle. GCC mode accepts those cycles.
+  The pinned [class.base.init]/6 test and resident edits cover the diagnostic (#1751).
 - Tests: `tests/own/classes/s3-*` (spec-only, plus two from the review): 16 of 16 pass. 10 more draft examples pass.
 - Not yet: temporaries with destructors created in a conditional operand, value-initializing a
   member subobject whose class has an implicit or defaulted nontrivial constructor, and other
@@ -3094,6 +3142,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - A braced argument for a selected class reference parameter binds to a single reference-related
   expression or list-initializes a temporary of the referenced class. The temporary lives until
   the end of the full-expression containing the call ([dcl.init.list], [class.temporary], #503).
+  Any other reference initialized from a list that is not one element binds a list-initialized
+  temporary of its referenced type: `const int& r = {}` and `f({})` for `f(const int&)` read 0,
+  and `const int (&a)[2] = {4, 5}` binds an array ([dcl.init.list]/3.10). A call argument used to
+  read a missing object here.
 - A class whose list-initialization selects an initializer-list constructor ([over.match.list]/1.1,
   `Sema::initializer_list_candidates`) takes a braced argument by a user-defined sequence, whatever
   its other constructors and constructor templates are: `f({1, 2, 3})` picks `f(std::vector<int>)`
@@ -3104,9 +3156,17 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   nested lists by their own sequences ([over.ics.list]/8). Brace elision into a field and a
   class-valued clause of a scalar field remain unsupported. A scalar parameter takes `{e}` of any
   scalar type but a member pointer (/10).
+- A function template takes a braced argument ([temp.deduct.call]/1). The list is a non-deduced
+  context, except that a `std::initializer_list<P'>` parameter deduces `P'` from each element.
+  Elements must agree, and `{}` or nested lists deduce nothing. The specialization then ranks the
+  list as a non-template would, so `take<T>({})` in libycxx's `<tuple>` constraint and
+  `count({1, 2, 3})` work. A `std::initializer_list<X>` parameter takes the worst element
+  conversion to `X` ([over.ics.list]/5). A reference to a scalar takes `{}` as a temporary and
+  `{e}` as `e` binds (/9, /10). `std::max({...})` reaches the comparator gap of #1893.
 - Constructor templates of a class without a viable initializer-list constructor (`f({"a", "b"})`
-  against `std::vector<int>`'s iterator pair), template deduction, class-valued clauses, and array
-  cases remain under #231. Braced arguments in member calls are #1786.
+  against `std::vector<int>`'s iterator pair), deducing an array bound and element from a list,
+  class-valued clauses, and array cases remain under #231. Braced arguments in member calls are
+  #1786.
 - Tests: `tests/own/braced-overloads/`.
 
 ## `std::initializer_list` backing array (#329)
@@ -3324,7 +3384,16 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   constraint writer with the function's parameters as `VDepFnParam`s), so the specialization's
   symbol is `DT <expression> E`, or `Dt` for a member access, with the callee unresolved and the
   parameters `fp_`, as Clang and GCC both write it in every mode
-  (`trailing_decltype_symbols` in `tests/daemon/compatibility.py`).
+  (`trailing_decltype_symbols` in `tests/daemon/compatibility.py`). Clang writes a
+  `static_cast<T&&>` operand and a callee resolved by class substitution differently; ycxx writes
+  GCC's form there in every mode (#2182).
+- Member function templates, also of class templates, record their trailing return tokens where
+  their exception specifications are (`member_exceptions_`), and each specialization reads them
+  again in the class, with `this` and the class specialization's arguments (#1893). A member
+  template of a class specialization keeps its trailing `decltype` as written, the class's
+  arguments substituted: `Box<int>::g<int>` with `-> decltype(h(a) + K())` is
+  `_ZN3BoxIiE1gIiEEDTplcl1hfp_Ecvi_EET_`. libycxx's `std::less<void>`, and with it `std::max`,
+  `std::max_element` and the other comparing algorithms, works.
 - Forming a specialization's type reads the trailing return type's tokens again when
   substitution leaves it dependent (`Templates::trailing_return`,
   `AtItem::replay_trailing_return`): in the template's scope, with its parameters bound and the
@@ -3335,10 +3404,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   constructor of the parameter's class from an argument of another class (`Y(X)`,
   [over.best.ics]/4), so the function left after such a failure can be chosen, as in example 9
   of [temp.deduct.general]/10.
-- Tests: `tests/own/trailing-return-decltype/` (the symbols linked with a Clang peer).
+- Tests: `tests/own/trailing-return-decltype/` (the symbols linked with a Clang peer),
+  `tests/own/headers/algorithm-less.run.cpp`.
 - Not yet: a pack expansion in the operand (`decltype(h(a...))`, #1115), whose symbol has no
-  written form yet; member function templates of classes, whose trailing return types are not
-  recorded for replay (#1893).
+  written form yet; `this` or an implicit member access in a member function's trailing return
+  type (#2181).
 
 ## Operators on value-dependent operands in signatures (#1748)
 
@@ -4642,6 +4712,24 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   `tests/own/builtins/va-list.run.cpp`, `tests/own/builtins/unsupported.reject.cpp`, `tests/own/builtins/unknown-probe.accept.cpp`. `<cstdio>`: 25 errors before and after, and no warning
   (was 1). `<cmath>` and `<cstdlib>` gain errors in the SDK's `__GNUC__` inline functions (local
   unions, floating-point operations, `__builtin_fabs*`), which already had thousands.
+
+## Rich compiler diagnostics (#1857)
+
+- The compiler places diagnostic spans and related notes against the actual source snapshot.
+  The CLI displays source excerpts with ANSI highlights on a terminal. Captured logs use
+  plain text with excerpts, and `-fdiagnostics-plain-output` chooses single-line output.
+- The editor uses the same diagnostic ranges and related notes. The engine trace uses the
+  shared terminal layout and highlights error, note, and help lines in its interactive pane.
+- Ordinary overload calls list a bounded set of candidates and why they failed. A failed
+  simple concept requirement can point into the concept definition. Class declarations
+  missing their semicolon have an insertion hint at a written closing brace.
+- Errors inside function-template bodies can show the ordinary calls that required them.
+  The diagnostic shows one source-backed path per failed specialization and keeps the outermost
+  call when it shortens a long chain. [#2197](https://github.com/yrashk/ycxx/issues/2197)
+- `daemon.diagnostics` checks text, warning controls, terminal color, editor ranges and
+  cold/resident agreement.
+- Unreadable primary inputs share a file-level diagnostic across compilation and the build trace.
+  `daemon.trace` checks multiple failed paths alongside an error in a readable input. (#2220)
 
 ## Warning controls for freestanding builds
 
@@ -6208,7 +6296,10 @@ or a class template), or a variable template, and in a constraint-expression. Th
 - Non-template namespace-scope functions can use lambdas in default arguments (#2210). They
   use declaration-scope lookup, have TU-local linkage, and evaluate only when called without
   that argument. Declaration-scope `static_assert` is supported by #2201.
-- Default member initializers, member and template function default arguments remain under
+- Non-template member functions can also use lambdas in defaults written in their ordinary
+  class definition (#2236).
+  The complete-class pass retains the closure definitions for constant evaluation and emission.
+- Default member initializers and defaults involving class or function templates remain under
   [#338](https://github.com/yrashk/ycxx/issues/338). Unevaluated operands are the next section (#1549). Captures by reference in constant evaluation
   (#262), and weak definitions of variable
   template specializations, closure objects that are class templates' members and static locals

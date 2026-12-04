@@ -1428,6 +1428,10 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
       p_->special_member_exception_tokens_.emplace(sem.entity, *d.noexcept_tokens);
     else if (d.noexcept_tokens || (member_template_ && d.has_noexcept && !d.noexcept_condition))
       p_->member_exceptions_.emplace(sem.entity, Program::MemberException{k_, d.noexcept_tokens});
+    // A member template's trailing return type, read again in its class for a specialization
+    // whose substitution cannot form it ([temp.deduct.general]/7, #1893).
+    if (member_template_ && d.trailing_tokens)
+      p_->trailing_returns_.emplace(sem.entity, Program::MemberException{k_, d.trailing_tokens});
     if (overridden) p_->overridden_virtuals_.emplace(sem.entity, overridden->entity);
     remember_member_defaults(sem.entity, d.params);
   } else if (member_template_ && !var_) {
@@ -3522,6 +3526,91 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
     }
   } while (ps_.accept(Tk::comma));
   return r;
+}
+
+void Program::check_delegation_cycles(u32 first, u32 group_end) {
+  // [class.base.init]/6: an indirect cycle is ill-formed with no required diagnostic.
+  // GCC diagnoses only a direct self-delegation, which is checked while choosing the target.
+  if (compatibility() == ast::Compatibility::gcc) return;
+  struct Edge {
+    EntityId target;
+    u32 item;
+    u32 offset;
+    bool instantiated;
+  };
+  std::map<EntityId, Edge> edges;
+  std::vector<EntityId> roots;
+  const auto remember = [&](EntityId constructor, u32 item, const Result<ast::BodySema>& body,
+                            bool instantiated) {
+    const auto& nodes = w_->ins.ast;
+    if (body.value.tree == NodeId::none || !valid_member_declarations(body.diags) ||
+        !nodes.is<ast::Compound>(body.value.tree)) return false;
+    const auto stmts = nodes.children(nodes.get<ast::Compound>(body.value.tree).stmts);
+    if (stmts.empty() || !nodes.is<ast::DelegatingInit>(stmts.front().id)) return false;
+    const ast::Child call = nodes.get<ast::DelegatingInit>(stmts.front().id).call;
+    if (call.id == NodeId::none || !nodes.is<ast::CtorCall>(call.id)) return false;
+    const EntityId target = nodes.get<ast::CtorCall>(call.id).ctor;
+    if (target == EntityId::none || target == constructor) return false;
+    const items::Item& source = items_->items[item];
+    edges.emplace(constructor, Edge{target, item, source.body_begin - source.begin + stmts.front().at, instantiated});
+    return true;
+  };
+  for (u32 item = first; item < group_end; ++item) {
+    if (!body_cells_[item] || !item_cells_[item]) continue;
+    const auto decls = item_cells_[item]->value.decls;
+    if (w_->ins.seqs.size(decls) == 0) continue;
+    const EntityId function = w_->ins.seqs.at(decls, 0).entity;
+    if (function != EntityId::none && w_->entities.rec(function).kind == sema::EntityKind::constructor &&
+        !templated_body(item) && remember(function, item, *body_cells_[item], false)) roots.push_back(function);
+  }
+  for (const Instance* in : instance_order_)
+    if (!in->failed && w_->entities.rec(in->spec).kind == sema::EntityKind::constructor &&
+        remember(in->spec, in->item, in->body, true)) roots.push_back(in->spec);
+
+  // Ordinary out-of-class definitions may belong to different incremental groups. The group
+  // containing the last edge of a cycle reads the earlier definitions and reports it once.
+  const auto successor = [&](EntityId ctor) -> const Edge* {
+    if (auto already = edges.find(ctor); already != edges.end()) return &already->second;
+    // The END worklist discovered every reached constructor instance and its edges.
+    if (member_patterns_.contains(std::to_underlying(ctor)) || w_->entities.rec(ctor).templ != EntityId::none)
+      return nullptr;
+    ensure_declared(ctor, group_end - 1);
+    const auto found = definitions_.find(std::to_underlying(ctor));
+    if (found == definitions_.end() || declared_at(found->second) >= group_end || !member_body_ready(found->second))
+      return nullptr;
+    if (!remember(ctor, found->second, analyze_body(found->second), false)) return nullptr;
+    return &edges.at(ctor);
+  };
+  // A constructor has at most one successor. Mark the current path with its root so a tail into
+  // a previously checked path is distinct from an edge that closes a new cycle.
+  std::map<EntityId, EntityId> visited;
+  for (EntityId root : roots) {
+    if (visited.contains(root)) continue;
+    EntityId ctor = root;
+    for (;;) {
+      const auto [prior, inserted] = visited.emplace(ctor, root);
+      if (!inserted) {
+        if (prior->second == root && edges.contains(ctor)) {
+          const Edge* last = &edges.at(ctor);
+          bool instantiated = last->instantiated;
+          for (EntityId member = last->target; member != ctor; member = edges.at(member).target) {
+            const Edge& edge = edges.at(member);
+            instantiated |= edge.instantiated;
+            if (std::pair{edge.item, edge.offset} > std::pair{last->item, last->offset}) last = &edge;
+          }
+          if (instantiated || declared_at(last->item) >= first) {
+            const engine::Diagnostic diagnostic{{std::to_underlying(id(last->item)), last->offset},
+                sema::diag_id(sema::Diag::indirect_delegating_constructor_cycle), {}};
+            if (!std::ranges::contains(end_diags_, diagnostic)) end_diags_.push_back(diagnostic);
+          }
+        }
+        break;
+      }
+      const Edge* edge = successor(ctor);
+      if (!edge) break;
+      ctor = edge->target;
+    }
+  }
 }
 
 auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool nonthrowing) -> Ex {

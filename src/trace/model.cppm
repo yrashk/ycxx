@@ -317,6 +317,22 @@ std::string memory_text(const Event& e, const Rollup& r) {
 //   ●   Tu(a.cpp) executed 1.24ms w2
 std::string_view event_sgr(const Event& e) { return !e.errors.empty() ? error_sgr : e.running ? running_sgr : outcome_sgr(e.outcome); }
 
+// The compiler sends the shared text layout without escapes. Color the source underlines by
+// their accompanying headline. Plain query errors still use the original error style.
+std::string_view diagnostic_line_sgr(std::string_view line, std::string_view& emphasis) {
+  if (line.starts_with("  ")) {
+    const auto bar = line.find(" | ");
+    if (bar != std::string_view::npos) {
+      const auto gutter = line.substr(0, bar);
+      return gutter.find_first_not_of(' ') == std::string_view::npos ? emphasis : std::string_view{};
+    }
+  }
+  if (line.starts_with("help: ")) return "1;32";
+  if (line.starts_with("see: ")) return "2";
+  if (line.starts_with("note: ") || line.contains(": note: ")) return emphasis = "1;36";
+  return emphasis = error_sgr;
+}
+
 // `here`: the errors start at this cell (none of its children has any), so the whole line is
 // marked, and its messages follow on their own lines.
 std::string stream_line(const Event& e, const Style& s, bool here = false, std::string_view below = {}, const Rollup& r = {}) {
@@ -337,11 +353,15 @@ std::string stream_line(const Event& e, const Style& s, bool here = false, std::
   if (!e.errors.empty()) body += here ? " ← error here" : std::format(" (error below: {})", below);
   out += here ? sgr(s, error_here_sgr, body) : body;
   if (here) {
+    const bool rich = std::string_view(e.errors).substr(0, e.errors.find('\n')).contains(": error: ");
+    std::string_view emphasis = error_sgr;
     for (auto line : e.errors | std::views::split('\n')) {
       if (line.empty()) continue;
       out += '\n';
       out.append(2 * e.depth + 4, ' ');
-      out += sgr(s, error_sgr, std::format("error: {}", std::string_view(line.begin(), line.end())));
+      const std::string_view text(line.begin(), line.end());
+      if (rich) out += sgr(s, diagnostic_line_sgr(text, emphasis), text);
+      else out += sgr(s, error_sgr, std::format("error: {}", text));
     }
   }
   return out;

@@ -47,6 +47,10 @@ struct ArgShape {
   bool lvalue = false;
   bool deducible = true;  // false for an argument that does not supply one type
   std::vector<QualType> overloads{};  // non-template overloads for trial deduction
+  // A braced-init-list argument: its elements, each deducing a std::initializer_list<P'>
+  // parameter's P' ([temp.deduct.call]/1).
+  bool list = false;
+  std::vector<ArgShape> elements{};
 };
 
 // How far a deduced A may differ from A at the top of a P/A pair ([temp.deduct.call]/4): with
@@ -1904,11 +1908,20 @@ public:
       if (tmpl.has_trailing_return && !valid_return()) return std::nullopt;
     }
     for (std::size_t i = 0; i < fixed && i < args.size(); ++i) {
-      if (!args[i].deducible && args[i].overloads.empty()) continue;
+      if (!args[i].deducible && args[i].overloads.empty() && args[i].elements.empty()) continue;
       auto p0 = explicit_args.empty() ? substitute(f.params[i], given)
                                       : std::optional{explicit_parameters[i]};
       if (!p0) return std::nullopt;
       if (!mentions(*p0, depth)) continue;  // checked by overload resolution as a conversion
+      if (args[i].list) {
+        // [temp.deduct.call]/1: a braced list deduces P' of std::initializer_list<P'> from each
+        // element; for any other P it is a non-deduced context.
+        const auto element = initializer_list_pattern(*p0);
+        if (!element || !mentions(*element, depth)) continue;
+        for (const ArgShape& e : args[i].elements)
+          if (e.deducible && !deduce_fixed_call_argument(*element, e, depth, out)) return std::nullopt;
+        continue;
+      }
       if (!args[i].overloads.empty()) {
         if (!deduce_overload_argument(*p0, args[i], depth, out)) return std::nullopt;
         continue;
@@ -2020,6 +2033,24 @@ public:
       allow.function_conversion = types().is_pointer(p) && types().is_function(types().pointee(p));
     }
     return {p, a, allow};
+  }
+  // P' when `p`, without its reference and cv-qualifiers, is std::initializer_list<P'>
+  // ([temp.deduct.call]/1).
+  std::optional<QualType> initializer_list_pattern(QualType p) {
+    if (types().is_reference(p)) p = types().rec(p).inner;
+    p = types().canonical(p);
+    if (!types().is_class(p)) return std::nullopt;
+    const EntityRec& specialization = w_->entities.rec(types().class_of(p));
+    if (specialization.templ == EntityId::none || specialization.args.size() != 1 ||
+        specialization.args[0].kind != TemplateArgKind::type)
+      return std::nullopt;
+    const EntityRec& primary = w_->entities.rec(specialization.templ);
+    if (primary.name != ins().names.intern("initializer_list") || primary.scope == EntityId::none)
+      return std::nullopt;
+    const EntityRec& ns = w_->entities.rec(primary.scope);
+    if (ns.kind != EntityKind::namespace_ || ns.scope != EntityId::none || ns.name != ins().names.intern("std"))
+      return std::nullopt;
+    return specialization.args[0].type;
   }
   // [temp.deduct.call]/4.3, /5: a fixed class reference or pointer parameter can deduce
   // from a base when its adjusted argument type does not match directly.

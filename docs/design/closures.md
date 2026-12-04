@@ -121,8 +121,10 @@ namespace as their scope and an item discriminator with internal linkage (#2201)
 A non-template namespace-scope function default uses the same internal linkage, with a
 discriminator for the default's position in its declaration (#2210). The declaring item keeps
 the closure bodies for constant evaluation and emission at calls that use the default.
+A non-template function in an ordinary class gets the class as its default's closure scope.
+The complete-class pass saves its closures with the replayed declaration parts (#2236).
 Astra checked the application to internal namespace variables. Default member initializers
-and member and template function defaults remain under
+and defaults involving class or function templates remain under
 [#338](https://github.com/yrashk/ycxx/issues/338).
 
 ## Probes (Clang 23, GCC 16; 2026-11-19)
