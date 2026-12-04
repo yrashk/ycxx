@@ -3332,7 +3332,16 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   constraint writer with the function's parameters as `VDepFnParam`s), so the specialization's
   symbol is `DT <expression> E`, or `Dt` for a member access, with the callee unresolved and the
   parameters `fp_`, as Clang and GCC both write it in every mode
-  (`trailing_decltype_symbols` in `tests/daemon/compatibility.py`).
+  (`trailing_decltype_symbols` in `tests/daemon/compatibility.py`). Clang writes a
+  `static_cast<T&&>` operand and a callee resolved by class substitution differently; ycxx writes
+  GCC's form there in every mode (#2182).
+- Member function templates, also of class templates, record their trailing return tokens where
+  their exception specifications are (`member_exceptions_`), and each specialization reads them
+  again in the class, with `this` and the class specialization's arguments (#1893). A member
+  template of a class specialization keeps its trailing `decltype` as written, the class's
+  arguments substituted: `Box<int>::g<int>` with `-> decltype(h(a) + K())` is
+  `_ZN3BoxIiE1gIiEEDTplcl1hfp_Ecvi_EET_`. libycxx's `std::less<void>`, and with it `std::max`,
+  `std::max_element` and the other comparing algorithms, works.
 - Forming a specialization's type reads the trailing return type's tokens again when
   substitution leaves it dependent (`Templates::trailing_return`,
   `AtItem::replay_trailing_return`): in the template's scope, with its parameters bound and the
@@ -3343,10 +3352,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   constructor of the parameter's class from an argument of another class (`Y(X)`,
   [over.best.ics]/4), so the function left after such a failure can be chosen, as in example 9
   of [temp.deduct.general]/10.
-- Tests: `tests/own/trailing-return-decltype/` (the symbols linked with a Clang peer).
+- Tests: `tests/own/trailing-return-decltype/` (the symbols linked with a Clang peer),
+  `tests/own/headers/algorithm-less.run.cpp`.
 - Not yet: a pack expansion in the operand (`decltype(h(a...))`, #1115), whose symbol has no
-  written form yet; member function templates of classes, whose trailing return types are not
-  recorded for replay (#1893).
+  written form yet; `this` or an implicit member access in a member function's trailing return
+  type (#2181).
 
 ## Operators on value-dependent operands in signatures (#1748)
 
@@ -6216,7 +6226,10 @@ or a class template), or a variable template, and in a constraint-expression. Th
 - Non-template namespace-scope functions can use lambdas in default arguments (#2210). They
   use declaration-scope lookup, have TU-local linkage, and evaluate only when called without
   that argument. Declaration-scope `static_assert` is supported by #2201.
-- Default member initializers, member and template function default arguments remain under
+- Non-template member functions can also use lambdas in defaults written in their ordinary
+  class definition (#2236).
+  The complete-class pass retains the closure definitions for constant evaluation and emission.
+- Default member initializers and defaults involving class or function templates remain under
   [#338](https://github.com/yrashk/ycxx/issues/338). Unevaluated operands are the next section (#1549). Captures by reference in constant evaluation
   (#262), and weak definitions of variable
   template specializations, closure objects that are class templates' members and static locals

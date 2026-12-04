@@ -356,7 +356,12 @@ On macOS, programs can use placeholder types:
 
 On macOS, a function template's trailing `decltype` can name a dependent call, member call or
 operator. It is found by argument-dependent lookup where it is instantiated, with Clang's and
-GCC's names. [#1884](https://github.com/yrashk/ycxx/issues/1884)
+GCC's names. Member function templates, also of class templates, can too, so the algorithms
+that compare through `std::less<>`, such as `std::max` and `std::max_element`, work. A
+`static_cast<T&&>` operand still gets GCC's name in every mode, and `this` cannot appear in a
+member's trailing return type yet.
+[#1884](https://github.com/yrashk/ycxx/issues/1884), [#1893](https://github.com/yrashk/ycxx/issues/1893),
+[#2181](https://github.com/yrashk/ycxx/issues/2181), [#2182](https://github.com/yrashk/ycxx/issues/2182)
 
 ### auto(x) and auto{x}
 
@@ -413,6 +418,8 @@ Programs can use:
   ([#2201](https://github.com/yrashk/ycxx/issues/2201));
 - lambdas in default arguments of non-template namespace-scope functions
   ([#2210](https://github.com/yrashk/ycxx/issues/2210));
+- lambdas in defaults written on non-template member functions inside ordinary class definitions
+  ([#2236](https://github.com/yrashk/ycxx/issues/2236));
 - constexpr lambdas, except captures by reference
   ([#338](https://github.com/yrashk/ycxx/issues/338));
 - captureless lambdas that read enclosing scalar constants and scalar members of supported record
