@@ -52,6 +52,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
 
+- **Verify both sides of a conditional throw in a constant expression.** An escaping throw must
+  fail, and the same function must succeed when the throw is untaken. Test local and caller
+  handlers separately because the latter also requires unwinding an interpreter call.
+  - Learned on #2281.
+
 - **Keep a namespace-scope default argument's closure with its declaration item.** The default
   is bound where it is declared and used at each call that omits the argument. Give its closure
   internal linkage and let the existing item query supply the body. Learned on #2210.
