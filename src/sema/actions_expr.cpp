@@ -1505,11 +1505,11 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
   auto set = ordinary_operator_nonmembers(name);
   if (binary) {
     add_operator_adl(set, name, operands, /*at_instantiation=*/false);
+    // A class template specialization's hidden friends count too: `__rb_iter`'s `operator==`
+    // for `reverse_iterator`'s `__x != y` (#2186).
     const bool ordinary_classes = !enum_only && std::ranges::all_of(operands, [&](const Ex& operand) {
       const QualType type = types().referee(operand.type());
-      if (!types().is_class(type)) return true;
-      const auto& entity = w_->entities.rec(types().class_of(type));
-      return entity.kind == EntityKind::class_ && entity.templ == EntityId::none;
+      return !types().is_class(type) || w_->entities.rec(types().class_of(type)).kind == EntityKind::class_;
     });
     if (ordinary_classes && q_->dependent_call(op_at))
       add_operator_adl(set, name, operands, /*at_instantiation=*/true);

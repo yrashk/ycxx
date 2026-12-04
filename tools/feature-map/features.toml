@@ -248,7 +248,7 @@ static_assert("c++"_length == 3);
 int main() { return 2_k == 2000 && "native"_length == 6 ? 0 : 1; }
 '''
 issues = [289]
-note = 'Cooked integer and string calls through namespace literal operators, including string concatenation and constant evaluation (#2202). Raw, floating-point, character and template calls remain (#289).'
+note = 'Cooked integer and string calls through namespace literal operators, including string concatenation and constant evaluation (#2202). The draft test checks wide-string concatenation and rejects conflicting suffixes (#2212). Raw, floating-point, character and template calls remain (#289).'
 coverage_tests = [
   'own/cooked-literals/forms.run.cpp',
   'own/cooked-literals/string.run.cpp',
@@ -943,13 +943,15 @@ std = 'C++11'
 ftm = '__cpp_lambdas'
 detect = '(?:^|[=(,{;:?!]|\breturn)\s*\[[^\[\]]*\]\s*(?:\(|\{|<|mutable\b|->|constexpr\b|noexcept\b)'
 status = 'partial'
-note = 'Declaration-scope static_assert conditions can call local closures (#2201). Constant evaluation supports explicit copy captures of supported trivial records and captureless reads of enclosing constants in non-odr-uses (#1694, #1447). Default member initializers and default arguments remain partial (#338).'
+note = 'Closures can be called in declaration-scope static_assert conditions and non-template namespace function defaults (#2201, #2210). Constant evaluation supports explicit copy captures of supported trivial records and captureless reads of enclosing constants in non-odr-uses (#1694, #1447). Member and template defaults remain partial (#338).'
 issues = [338]
 coverage_tests = [
   'own/lambda/p2-capture-ref.run.cpp',
   'own/lambda/constexpr-record-copy-capture.accept.cpp',
   'own/lambda-declarations/static-assert.accept.cpp',
   'own/lambda-declarations/static-assert.reject.cpp',
+  'own/default-args/namespace-lambda.run.cpp',
+  'own/default-args/namespace-lambda-capture.reject.cpp',
 ]
 probe = '''
 int main() { int k = 2; int s = 0; [&] { ++s; }(); return ([k](int x) { return x + k; }(1) == 3 && s == 1) ? 0 : 1; }
