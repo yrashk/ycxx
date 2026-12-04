@@ -11,7 +11,7 @@ lex.string-1	lex.string	5	source/lex.tex:1969	run	Bind each raw literal to an ob
 lex.string-2	lex.string	8	source/lex.tex:2006	run	Compare the concatenated bytes to check that escape sequences retain their original token boundaries.
 lex.ext-1	lex.ext	1	source/lex.tex:2235	skip	no code: the example is prose
 lex.ext-2	lex.ext	7	source/lex.tex:2336	reject	
-lex.ext-3	lex.ext	9	source/lex.tex:2361	reject	
+lex.ext-3	lex.ext	9	source/lex.tex:2361	reject	Declare the suffixes assumed by the example and verify the wide-string control's code units.
 basic.def-1	basic.def	2	source/basic.tex:299	accept	
 basic.def-2	basic.def	3	source/basic.tex:339	accept	The draft shows the implicit special members and their equivalent definitions in separate code blocks.
 basic.def.odr-1	basic.def.odr	3	source/basic.tex:450	skip	fragment: both oracles report errors an incomplete example produces (line 3: use of undeclared identifier 'b')

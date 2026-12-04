@@ -59,6 +59,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   terminator and take the length from the decoded units before that terminator is appended
   ([lex.ext], #2202).
 
+- **Supply the declarations a draft example assumes.** The literal concatenation example
+  omitted its suffix operators, so both oracles diagnosed the valid control too. A fingerprinted
+  harness can provide the missing declarations and preserve the intended rejection. Learned on #2212.
+
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
     runs `tools/build`, which started a second build in the session's `build/` and broke the

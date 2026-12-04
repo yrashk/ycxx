@@ -248,7 +248,7 @@ static_assert("c++"_length == 3);
 int main() { return 2_k == 2000 && "native"_length == 6 ? 0 : 1; }
 '''
 issues = [289]
-note = 'Cooked integer and string calls through namespace literal operators, including string concatenation and constant evaluation (#2202). Raw, floating-point, character and template calls remain (#289).'
+note = 'Cooked integer and string calls through namespace literal operators, including string concatenation and constant evaluation (#2202). The draft test checks wide-string concatenation and rejects conflicting suffixes (#2212). Raw, floating-point, character and template calls remain (#289).'
 coverage_tests = [
   'own/cooked-literals/forms.run.cpp',
   'own/cooked-literals/string.run.cpp',
