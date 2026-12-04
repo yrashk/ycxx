@@ -163,6 +163,14 @@ struct Diag {
   // the #line gave one; 0 when there was none.
   u32 presumed_line = 0;
   std::optional<u32> presumed_name;
+  struct MacroArity {
+    u32 name;
+    TokLoc definition;
+    std::optional<TokLoc> written_call;
+    bool variadic;
+    bool operator==(const MacroArity&) const = default;
+  };
+  std::optional<MacroArity> macro_arity = std::nullopt;
   bool operator==(const Diag&) const = default;
 };
 
@@ -253,8 +261,10 @@ struct Region {
   std::vector<std::string> file_names;
   // The expansions `TokLoc::expansion` indexes; [0] is unused.
   std::vector<Expansion> expansions{Expansion{}};
-  // Directive messages keyed by text fingerprint, independent of session spelling numbers.
-  std::vector<std::pair<Fp128, std::string>> directive_messages;
+  // Spelled diagnostics keyed by text fingerprint, independent of session spelling numbers.
+  std::vector<std::pair<Fp128, std::string>> diagnostic_texts;
+  // Function-like macro names still in the token stream after a failed arity check.
+  std::vector<TokLoc> unexpanded_macro_calls;
   // Engine trace details, rendered while the source files of this preprocessing run are open.
   std::string error_details;
   // Token ranges where a pack pragma can change a record's layout. Layout still uses its

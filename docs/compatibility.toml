@@ -994,6 +994,18 @@ probe = 'template<template<class> concept C, template<C> class TT> struct Box;'
 evidence = ["tests/draft/temp/temp.param-11.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 syntax, template argument matching and ELF and Mach-O primary symbols", "Cold and resident ycxx object and diagnostic comparisons on both targets and a native Linux Clang caller"]
 
 [[divergence]]
+id = "concept-dependent-function-template-subsumption"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.constr.order]/3-5, [temp.func.order], P2841R7"
+prior = "Order two constrained function templates whose normal forms share a concept-dependent constraint."
+spec = "Exclude concept-dependent constraints from subsumption against another constrained function template. A viable constrained candidate can still outrank an unconstrained template."
+gcc = "GCC 16.2 rejects concept template parameters before overload ordering."
+clang = "Clang 23.1.6 selects the refined constraint in the tested overload set that shares a concept-dependent constraint."
+probe = "In the P2841R7 example, choose between a constraint A<X> and a refinement B<X> that normalizes to true and A<X>."
+evidence = ["tests/own/concepts/concept-dependent-subsumption.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 strict C++26 syntax probes"]
+
+[[divergence]]
 id = "constrained-builtin-predicate-symbol"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -2546,6 +2558,28 @@ template <class K> struct Box { K k; template <class A> auto g(A a) -> decltype(
 int use(int x) { Box<int> b{5}; return free_less(x, 2) + b.g(1); }
 '''
 evidence = ["tests/own/trailing-return-decltype/symbols.run.cpp", "tests/own/trailing-return-decltype/member-symbols.run.cpp"]
+
+[[divergence]]
+id = "trailing-return-this-oracle-forms"
+status = "partial"
+mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
+reference = "[expr.prim.this]/3, [expr.prim.id.general]/2, Itanium C++ ABI §5.1.6, #2181, #2190"
+spec = "In a member function's trailing return type, a member named without an object is `(*this).name`. A member template's symbol writes it as `dt de fpT <name>`, and a call of it as `cl dt de fpT 1m <args> E`. `this` is rejected in the declaration of a static or explicit object member function, as is a non-static data member named there without an object."
+gcc = "Same as spec. GCC's forms below are pending (#2190)."
+clang = "Same as spec. Clang's forms below are pending (#2190)."
+gcc_observed = "GCC 16.2 on Linux x86-64: for `template <class A> auto c(A a) -> decltype(m(a))` in `struct B`, it writes a non-overloaded `m` resolved: `_ZN1B1cIiEEDTcldtdefpTL_ZNS_1mEiEfp_EET_`. An overloaded `m` is `cldtdefpT1mfp_E`. It also resolves a non-overloaded `this->m(a)`: `clptfpTL_ZNS_1mEiEfp_E`. It accepts `static auto s() -> decltype(base)`, and `this` or `base` in an explicit object member function's trailing return type."
+clang_observed = "Clang 23.1.6 on Linux x86-64: a non-overloaded `m` is `cldtdefpT1mfp_E`, and an overloaded one drops the object: `_ZN1B1cIiEEDTcl1mfp_EET_`. It rejects `static auto s() -> decltype(base)` and accepts `this` or `base` in an explicit object member function's trailing return type."
+limits = "Data members (`dtdefpT4base`) and `this->base` (`ptfpT4base`) have the same symbol in both oracles and are checked against a Clang-compiled peer. `this->m(a)` with an overloaded `m` is `clptfpT1mfp_E` in both."
+probe = '''
+struct B {
+  int base = 1;
+  int m(int i) { return i * 2; }
+  template <class A> auto c(A a) -> decltype(m(a)) { return m(a); }
+  template <class A> auto g(A a) -> decltype(base + a) { return base + a; }
+};
+int use() { B b; return b.c(1) + b.g(1); }
+'''
+evidence = ["tests/own/trailing-return-decltype/this-members.run.cpp", "tests/own/trailing-return-decltype/this-members.reject.cpp", "tests/own/trailing-return-decltype/this-symbols.run.cpp"]
 
 [[divergence]]
 id = "subscript-expression-list"
