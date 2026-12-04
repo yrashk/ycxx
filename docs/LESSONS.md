@@ -43,6 +43,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
+- **Exercise the default feature-map probe command before pushing.** The policy check and
+  `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
+  `--ycxx` to support toolchain discovery left the probe validating the optional argument before
+  it resolved its default path. Run the same `probe`, `measure`, `render` and `check --probes`
+  sequence CI uses.
+  - Learned on #2193.
+
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
     runs `tools/build`, which started a second build in the session's `build/` and broke the

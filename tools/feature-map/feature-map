@@ -587,9 +587,9 @@ def probe_one(f, tools, ycxx):
 
 
 def cmd_probe(args):
-    if not os.access(args.ycxx, os.X_OK):
-        sys.exit(f'{args.ycxx} is not executable: build it (tools/build) or pass --ycxx')
-    sys.path.insert(0, str(REPO))
+    ycxx = str(Path(args.ycxx).resolve()) if args.ycxx else str(REPO / 'build' / 'bin' / 'ycxx')
+    if not os.access(ycxx, os.X_OK):
+        sys.exit(f'{ycxx} is not executable: build it (tools/build) or pass --ycxx')
     found = toolchain.discover(REPO)
     tools = [(n, found[n].exe, fl) for n, fl in (('gcc', ['-freflection', '-fcontracts', '-fmodules']), ('clang', []))
              if found[n].available]
@@ -598,7 +598,6 @@ def cmd_probe(args):
     old = {r['feature']: r for r in read_tsv(PROBES)}
     todo = [f for f in feats if f.get('probe') and (only is None or f['id'] in only)]
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        ycxx = args.ycxx or str(REPO / 'build' / 'bin' / 'ycxx')
         for f, (oracle, verdict, why) in zip(todo, pool.map(lambda f: probe_one(f, tools, ycxx), todo)):
             old[f['id']] = {'feature': f['id'], 'oracle': oracle, 'ycxx': verdict, 'first_error': why.replace('\t', ' ')}
             print(f'{f["id"]}: oracle {oracle}, ycxx {verdict} {why}', file=sys.stderr)
