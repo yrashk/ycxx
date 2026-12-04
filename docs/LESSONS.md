@@ -43,6 +43,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
+- **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
+  still used a copy into a closure member. The general subobject copy implementation in #2033
+  already handled that address, so #1694 needed a regression test and a map update.
+
 - **Exercise the default feature-map probe command before pushing.** The policy check and
   `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
   `--ycxx` to support toolchain discovery left the probe validating the optional argument before

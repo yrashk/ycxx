@@ -6099,11 +6099,14 @@ checked against Clang 23 and GCC 16 probes).
   TU-local. Names and capture layout are checked against Clang objects (`p2-impl-mangle`).
 - Tests: `tests/own/lambda/` (56 spec-only, 1 ABI): 55 pass, 2 XFAIL (default arguments #300,
   block-scope statics #291).
+- Declaration-scope `static_assert` conditions can invoke their closures, which have internal
+  linkage and an assertion-specific discriminator ([#2201](https://github.com/yrashk/ycxx/issues/2201)).
+  The interpreter copies supported trivial records into explicit captures with their values and
+  pointer provenance intact ([#1694](https://github.com/yrashk/ycxx/issues/1694)).
 - Not yet: further lambda declaration contexts ([#338](https://github.com/yrashk/ycxx/issues/338));
   the conversion function's own symbol, conversions in
   contextual and operator contexts, invokers for class or variadic parameters (#339); arrays of
-  non-trivially-copyable classes captured by copy (#353); constant evaluation of explicit copy
-  captures of a record (#1694); weak definitions of closure members in
+  non-trivially-copyable classes captured by copy (#353); weak definitions of closure members in
   inline functions (#124). A constant named by a lambda with a capture-default is captured, where
   Clang captures it only when it is odr-used (a layout difference for such closures, #355).
 
