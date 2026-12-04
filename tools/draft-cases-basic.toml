@@ -137,3 +137,39 @@ append = '''
   return dest == 42 ? 0 : 1;
 }
 '''
+
+['basic.fundamental-1']
+fingerprint = "f4916a0df552ab69"
+reason = 'Compare the object representations using the corresponding narrow character types, which have no padding bits.'
+kind = 'run'
+source = '''
+#include <climits>
+#include <cstring>
+
+int main() {
+  const signed char minus_one = -1;
+  const unsigned char largest = UCHAR_MAX;
+  return std::memcmp(&minus_one, &largest, sizeof minus_one) != 0;
+}
+'''
+
+['basic.type.qualifier-2']
+fingerprint = "a59fc9f6c4f6a73b"
+reason = 'Check the top-level qualifiers of the three exact type-ids and verify that their nested qualifiers are preserved.'
+source = '''
+#include <type_traits>
+
+struct C {};
+using R = const int&;
+using P = volatile int * const;
+using M = void (C::* volatile)(int) const;
+
+static_assert(!std::is_const_v<R> && !std::is_volatile_v<R>);
+static_assert(std::is_const_v<P> && !std::is_volatile_v<P>);
+static_assert(!std::is_const_v<M> && std::is_volatile_v<M>);
+
+static_assert(std::is_same_v<std::remove_reference_t<R>, const int>);
+static_assert(std::is_same_v<std::remove_cv_t<P>, volatile int*>);
+static_assert(std::is_same_v<std::remove_cv_t<M>, void (C::*)(int) const>);
+static_assert(!std::is_same_v<std::remove_cv_t<M>, void (C::*)(int)>);
+'''
