@@ -3423,9 +3423,17 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   of [temp.deduct.general]/10.
 - Tests: `tests/own/trailing-return-decltype/` (the symbols linked with a Clang peer),
   `tests/own/headers/algorithm-less.run.cpp`.
+- A member function's trailing return type has `this`, with the declarator's cv-qualifiers, and
+  names the class's earlier members through `(*this)` though the class is not complete
+  ([expr.prim.this]/3, [expr.prim.id.general]/2; #2181). The parser gives the declarator `this`
+  (`Parser::declarator_object`: a non-static member in its class, or a qualified declarator naming
+  a non-static member function), and Sema forms `object.name` for an earlier member in an
+  unevaluated operand (`Sema::earlier_member_access`). A member template's symbol writes the
+  implicit access as `dt de fpT <name>`. GCC's resolved callee for a non-overloaded implicit
+  member call, Clang's object-less overloaded one, and the oracles' acceptance in static and
+  explicit object members are pending (#2190).
 - Not yet: a pack expansion in the operand (`decltype(h(a...))`, #1115), whose symbol has no
-  written form yet; `this` or an implicit member access in a member function's trailing return
-  type (#2181).
+  written form yet.
 
 ## Operators on value-dependent operands in signatures (#1748)
 

@@ -3040,7 +3040,37 @@ auto Sema::initializer_list_construction(QualType t, const Braced& list, Constru
   return construct(t, {*argument}, list.begin, list.end, form);
 }
 
+auto Sema::earlier_member_access(Ex object, bool arrow, NameId name, u32 begin, u32 end) -> std::optional<Ex> {
+  std::vector<ast::DeclSema> functions;
+  const auto m = q_->earlier_member(name, /*type_only=*/false, &functions);
+  if (!m || !object.ok()) return std::nullopt;
+  if (m->kind == ast::DeclKind::enumerator) return enumerator(m->entity, m->type, begin, end);
+  if (m->kind == ast::DeclKind::variable) return static_member(current_class, m->entity, m->type, begin, end);
+  if (m->kind == ast::DeclKind::function) {
+    if (functions.empty()) functions.push_back(*m);
+    return bind_prefix_member_functions(current_class, name, functions, begin, end, object, arrow);
+  }
+  if (m->kind != ast::DeclKind::data_member) return std::nullopt;
+  // [expr.ref]/7.2: the member's type with the object's cv-qualifiers, but a mutable member's
+  // without const, an lvalue through a pointer or of an lvalue. `decltype` of the unparenthesized
+  // access is the member's declared type ([dcl.type.decltype]/1.3).
+  const QualType receiver = arrow ? types().pointee(object.type()) : object.type();
+  Cv cv = Types::cv(receiver);
+  if (m->is_mutable) cv = Types::is_volatile(receiver) ? Cv::volatile_ : Cv::none;
+  const bool reference = types().is_reference(m->type);
+  const QualType t = reference ? types().referee(m->type) : types().add_cv(m->type, cv);
+  const auto cat = reference || arrow || object.cat() == ValueCategory::lvalue ? ValueCategory::lvalue : ValueCategory::xvalue;
+  ExprInfo info{t, cat, 0, m->bit_width};
+  Ex e = node(ast::DeclRef{info, m->entity}, begin, end, info);
+  declared_types_[std::to_underlying(e.id)] = m->type;
+  return e;
+}
+
 auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at, bool unqualified, bool callee, std::optional<u32> address_at) -> std::optional<Ex> {
+  // A member function declarator's trailing return type: an earlier member is named through
+  // `(*this)` ([expr.prim.id.general]/2, [expr.prim.this]/3).
+  if (this_type && unevaluated && !address_at && q_->earlier_member(name))
+    if (auto r = earlier_member_access(this_expr(begin, begin), /*arrow=*/true, name, begin, end)) return r;
   const auto bases = class_prefix_bases(current_class);
   if (unqualified && !bases.empty()) {
     // This declaration's earlier declarators, and the current one once typed, precede bases.
