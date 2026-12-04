@@ -95,8 +95,8 @@ constexpr std::array section_kinds{
     section_kind{"__DATA", "__init_array", regular, group::init_array},
     section_kind{"__DATA", "__bss", zerofill, group::bss},
 };
-// AArch64 LSDAs, beside the frames that point at them (#1991).
-constexpr section_kind aarch64_exception_tables{"__TEXT", "__gcc_except", regular, group::read_only};
+// Linux LSDAs, beside the frames that point at them (#1991, #1931).
+constexpr section_kind exception_tables{"__TEXT", "__gcc_except", regular, group::read_only};
 
 struct section_ref { std::size_t object, section; };
 struct definition { std::size_t object; const obj::symbol* symbol; };
@@ -615,6 +615,86 @@ std::expected<std::uint64_t, std::string_view> aarch64_patch(const obj::section&
   }
 }
 
+// Removes the sections of each group of `o` whose signature `signatures` already holds, and adds
+// the signatures of the others. A symbol defined in a removed section becomes undefined if a kept
+// section refers to it, and is dropped otherwise. With `keep_groups`, the kept groups stay on the
+// object with renumbered members, so a later selection over the same objects finds no duplicate.
+template <class Signatures>
+std::expected<void, std::string> omit_duplicate_groups(obj::object& o, Signatures& signatures, bool keep_groups) {
+  std::vector<std::uint8_t> omitted(o.sections.size());
+  std::vector<std::uint8_t> duplicates(o.comdat_groups.size());
+  bool any_omitted = false;
+  for (std::size_t gi = 0; gi < o.comdat_groups.size(); ++gi) {
+    const auto& group = o.comdat_groups[gi];
+    const bool duplicate = !signatures.emplace(group.signature.view()).second;
+    for (const auto section : group.members) {
+      if (section >= omitted.size()) return object_error(o, "invalid ELF COMDAT member index");
+      omitted[section] = duplicate;
+    }
+    duplicates[gi] = duplicate;
+    any_omitted |= duplicate;
+  }
+  if (!any_omitted) return {};
+
+  constexpr std::uint8_t live_use = 1, omitted_use = 2;
+  std::vector<std::uint8_t> uses(o.symbols.size());
+  for (std::size_t si = 0; si < o.sections.size(); ++si) {
+    const auto& s = o.sections[si];
+    for (const auto& r : s.relocs) {
+      if (r.symbol >= uses.size()) return section_error(o, s, "invalid ELF relocation symbol index");
+      uses[r.symbol] |= omitted[si] ? omitted_use : live_use;
+    }
+  }
+
+  std::vector<std::uint32_t> section_indices(o.sections.size());
+  std::vector<obj::section> sections;
+  sections.reserve(o.sections.size());
+  for (std::size_t si = 0; si < o.sections.size(); ++si) {
+    if (omitted[si]) continue;
+    section_indices[si] = static_cast<std::uint32_t>(sections.size());
+    sections.push_back(std::move(o.sections[si]));
+  }
+
+  std::vector<std::optional<std::uint32_t>> symbol_indices(o.symbols.size());
+  std::vector<obj::symbol> symbols;
+  symbols.reserve(o.symbols.size());
+  for (std::size_t si = 0; si < o.symbols.size(); ++si) {
+    auto& s = o.symbols[si];
+    if (s.section) {
+      if (*s.section >= omitted.size()) return object_error(o, std::format("symbol '{}' is outside its section", s.name_view()));
+      if (omitted[*s.section]) {
+        if ((uses[si] & live_use) == 0) continue;
+        if (s.bind == binding::local)
+          return object_error(o, "ELF relocation references a local symbol in a discarded group");
+        s.section.reset();
+        s.offset = 0;
+        s.function_size.reset();
+      } else {
+        s.section = section_indices[*s.section];
+      }
+    } else if (uses[si] == omitted_use) {
+      // This final link needs no definition for a reference that only discarded bytes used.
+      continue;
+    }
+    symbol_indices[si] = static_cast<std::uint32_t>(symbols.size());
+    symbols.push_back(std::move(s));
+  }
+  for (auto& s : sections)
+    for (auto& r : s.relocs) r.symbol = *symbol_indices[r.symbol];
+  o.sections = std::move(sections);
+  o.symbols = std::move(symbols);
+  if (keep_groups) {
+    std::vector<obj::comdat_group> kept;
+    for (std::size_t gi = 0; gi < o.comdat_groups.size(); ++gi) {
+      if (duplicates[gi]) continue;
+      auto& group = kept.emplace_back(std::move(o.comdat_groups[gi]));
+      for (auto& section : group.members) section = section_indices[section];
+    }
+    o.comdat_groups = std::move(kept);
+  }
+  return {};
+}
+
 }  // namespace
 
 std::expected<std::vector<obj::object>, std::string> select_archive_members(std::span<const static_operand> operands) {
@@ -622,12 +702,22 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(std:
   std::deque<obj::object> objects;
   definitions globals;
   std::set<std::string_view, std::less<>> outstanding;
+  std::set<std::string, std::less<>> signatures;  // of the groups kept so far
+  std::deque<std::string> discarded_references;   // names `outstanding` holds from removed symbols
   std::optional<obj::target> arch;
   const auto include = [&](obj::object object, const auto& offer) -> std::expected<void, std::string> {
     if (!obj::is_elf(object.arch) || object.arch != arch.value_or(object.arch))
       return object_error(object, "expected an ELF object of the link's machine");
     arch = object.arch;
-    if (!object.comdat_groups.empty()) return object_error(object, "ELF COMDAT groups are unsupported in archive links");
+    // A reference creates archive demand even when only a discarded group made it, as in GNU ld
+    // and LLD; the symbol table entry stays.
+    std::vector<std::string> references;
+    if (!object.comdat_groups.empty())
+      for (const auto& s : object.symbols)
+        if (s.bind != binding::local && !s.defined() && !s.weak) references.emplace_back(s.name_view());
+    // The first group loaded with a signature wins, as in an object link. A later copy's
+    // definitions must neither count as duplicates nor satisfy references.
+    if (auto omitted = omit_duplicate_groups(object, signatures, true); !omitted) return omitted;
     const auto& o = objects.emplace_back(std::move(object));
     if (auto registered = register_symbols(o, objects.size() - 1, globals); !registered) return registered;
     for (const auto& s : o.symbols) {
@@ -635,6 +725,12 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(std:
       const auto name = s.name_view();
       if (s.defined()) outstanding.erase(name);
       else if (!s.weak && !globals.contains(name) && outstanding.emplace(name).second) offer(name);
+    }
+    for (auto& name : references) {
+      if (globals.contains(name) || outstanding.contains(name)) continue;
+      const std::string_view kept = discarded_references.emplace_back(std::move(name));
+      outstanding.emplace(kept);
+      offer(kept);
     }
     return {};
   };
@@ -686,66 +782,7 @@ std::expected<void, std::string> select_comdat_groups(std::span<obj::object> obj
   for (auto& o : objects) {
     if (o.comdat_groups.empty()) continue;
     if (dynamic) return object_error(o, "ELF COMDAT groups are unsupported in dynamic links");
-
-    std::vector<std::uint8_t> omitted(o.sections.size());
-    bool any_omitted = false;
-    for (const auto& group : o.comdat_groups) {
-      const bool duplicate = !signatures.insert(group.signature.view()).second;
-      for (const auto section : group.members) {
-        if (section >= omitted.size()) return object_error(o, "invalid ELF COMDAT member index");
-        omitted[section] = duplicate;
-      }
-      any_omitted |= duplicate;
-    }
-    if (!any_omitted) continue;
-
-    constexpr std::uint8_t live_use = 1, omitted_use = 2;
-    std::vector<std::uint8_t> uses(o.symbols.size());
-    for (std::size_t si = 0; si < o.sections.size(); ++si) {
-      const auto& s = o.sections[si];
-      for (const auto& r : s.relocs) {
-        if (r.symbol >= uses.size()) return section_error(o, s, "invalid ELF relocation symbol index");
-        uses[r.symbol] |= omitted[si] ? omitted_use : live_use;
-      }
-    }
-
-    std::vector<std::uint32_t> section_indices(o.sections.size());
-    std::vector<obj::section> sections;
-    sections.reserve(o.sections.size());
-    for (std::size_t si = 0; si < o.sections.size(); ++si) {
-      if (omitted[si]) continue;
-      section_indices[si] = static_cast<std::uint32_t>(sections.size());
-      sections.push_back(std::move(o.sections[si]));
-    }
-
-    std::vector<std::optional<std::uint32_t>> symbol_indices(o.symbols.size());
-    std::vector<obj::symbol> symbols;
-    symbols.reserve(o.symbols.size());
-    for (std::size_t si = 0; si < o.symbols.size(); ++si) {
-      auto& s = o.symbols[si];
-      if (s.section) {
-        if (*s.section >= omitted.size()) return object_error(o, std::format("symbol '{}' is outside its section", s.name_view()));
-        if (omitted[*s.section]) {
-          if ((uses[si] & live_use) == 0) continue;
-          if (s.bind == binding::local)
-            return object_error(o, "ELF relocation references a local symbol in a discarded group");
-          s.section.reset();
-          s.offset = 0;
-          s.function_size.reset();
-        } else {
-          s.section = section_indices[*s.section];
-        }
-      } else if (uses[si] == omitted_use) {
-        // This final link needs no definition for a reference that only discarded bytes used.
-        continue;
-      }
-      symbol_indices[si] = static_cast<std::uint32_t>(symbols.size());
-      symbols.push_back(std::move(s));
-    }
-    for (auto& s : sections)
-      for (auto& r : s.relocs) r.symbol = *symbol_indices[r.symbol];
-    o.sections = std::move(sections);
-    o.symbols = std::move(symbols);
+    if (auto omitted = omit_duplicate_groups(o, signatures, false); !omitted) return omitted;
   }
   // The signature registry refers to the input objects until selection is complete.
   for (auto& o : objects) o.comdat_groups.clear();
@@ -798,16 +835,21 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
     if (!obj::is_elf(o.arch) || o.arch != arch)
       return object_error(o, aarch64 ? "expected an AArch64 Linux object" : "expected an x86-64 Linux object");
     if (!o.comdat_groups.empty()) return object_error(o, "select ELF COMDAT groups before layout");
+    // A handler needs the C++ runtime's catch routines, which a static link does not have.
+    if (!dynamic && std::ranges::any_of(o.symbols, [](const obj::symbol& s) {
+          return !s.defined() && s.name_view() == "__cxa_begin_catch";
+        }))
+      return object_error(o, "native ELF linking of exception handlers is unsupported");
     for (std::size_t si = 0; si < o.sections.size(); ++si) {
       const auto& s = o.sections[si];
-      // AArch64 objects describe every frame, and a frame an exception may not leave has an LSDA
-      // (#1991): its tables are kept as read-only data, as `.eh_frame` is.
-      if (s.is_gcc_except_table() && (!aarch64 || dynamic))
+      // Linux objects describe their frames, and a frame an exception may not leave has an LSDA
+      // (#1991, #1931): its tables are kept as read-only data, as `.eh_frame` is.
+      if (s.is_gcc_except_table() && dynamic)
         return section_error(o, s, "native ELF linking of exception handlers is unsupported");
       const auto found = std::ranges::find_if(section_kinds, [&](const section_kind& k) {
         return s.segment == k.segment && s.name == k.name;
       });
-      const section_kind* kind = s.is_gcc_except_table() ? &aarch64_exception_tables
+      const section_kind* kind = s.is_gcc_except_table() ? &exception_tables
                                  : found == section_kinds.end() ? nullptr : &*found;
       if (!kind) return section_error(o, s, "unsupported ELF section");
       const auto flags = kind->output == group::text ? s.flags & ~instruction_flags : s.flags;
@@ -846,7 +888,7 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       // Without the C++ runtime there is no unwinder to call a personality routine: a frame's
       // personality cell holds zero, as an undefined weak reference would (#1991). Landing pads
       // still need `_Unwind_Resume`.
-      if (aarch64 && !dynamic && name == "__gxx_personality_v0") continue;
+      if (!dynamic && name == "__gxx_personality_v0") continue;
       if (!dynamic && name == "_Unwind_Resume")
         return object_error(o, "undefined symbol '_Unwind_Resume': exception landing pads need the C++ runtime's "
                                "unwinder; compile freestanding code with -fno-exceptions");

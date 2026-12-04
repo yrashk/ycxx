@@ -1,9 +1,9 @@
 // ycxx.org/try: a program with a mistake, to see how ycxx reports it. Compare with GCC's report:
 //   ycxx cxx oops.cpp -o oops
 //   g++ -std=c++26 oops.cpp -o oops
-// Then fix it: give `twice` a number. (ycxx names the call it could not resolve; naming the
-// candidate and the constraint it failed is #1857.)
-// expect-error: twice
+// Then try passing a number. The diagnostic points to the argument and to the
+// addition requirement in Number.
+// expect-error: Number
 template <typename T>
 concept Number = requires(T a) { a + a; };
 

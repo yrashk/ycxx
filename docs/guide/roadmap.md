@@ -1,0 +1,71 @@
+# Not yet, and in progress
+
+What ycxx does not do yet, and the slices being worked on. What works is in the other guides and
+[STATUS.md](../../STATUS.md); the order of the work is the [roadmap](https://github.com/yrashk/ycxx/issues/12).
+
+## Not yet
+
+- The standard library and its headers. On macOS, C headers such as `<stdio.h>` compile without
+  warnings and `printf` runs. libycxx's `<cstdio>` is still tracked under [#133](https://github.com/yrashk/ycxx/issues/133).
+  `<cmath>` (which `<math.h>` includes) does not compile yet. [#349](https://github.com/yrashk/ycxx/issues/349)
+- Native code generation for member-pointer values and general member-pointer expressions.
+  [#411](https://github.com/yrashk/ycxx/issues/411)
+- 128-bit integers through an ellipsis ([#1247](https://github.com/yrashk/ycxx/issues/1247)),
+  and enumerations with a 128-bit underlying type or initializer ([#1176](https://github.com/yrashk/ycxx/issues/1176)).
+- Lambdas in default member initializers, in default arguments involving templates, and in
+  default arguments added to out-of-class definitions
+  ([#338](https://github.com/yrashk/ycxx/issues/338)),
+  tuple-like structured bindings, structured bindings to bit-fields or inherited members,
+  and inheriting constructors.
+- Broader native construction, virtual dispatch and table emission, constructing classes with
+  virtual bases ([#1780](https://github.com/yrashk/ycxx/issues/1780)),
+  `typeid`, other `dynamic_cast` forms, and virtual destruction for other class shapes.
+  [#309](https://github.com/yrashk/ycxx/issues/309) · [#310](https://github.com/yrashk/ycxx/issues/310) ·
+  [#294](https://github.com/yrashk/ycxx/issues/294) · [#136](https://github.com/yrashk/ycxx/issues/136)
+- Member class templates, and constraints on class
+  templates outside the directly named primary case and constraints on members.
+- Native throwing beyond the Linux `int` slice, typed and multiple handlers, cleanup during
+  source-level unwinding, and unwind discovery in ycxx-linked programs.
+  [#89](https://github.com/yrashk/ycxx/issues/89) · [#558](https://github.com/yrashk/ycxx/issues/558)
+- Optimization (`-O`) and the extended floating-point types (`std::float16_t`, …).
+- Automatic Linux CRT and library selection and general-purpose ELF object interoperability.
+  [#390](https://github.com/yrashk/ycxx/issues/390)
+- Parity between the two native back ends. x86-64 Linux does not yet pass classes with
+  floating members by value, trivially copyable classes over 16 bytes as arguments, or x87
+  `long double` through an ellipsis. AArch64 macOS does not yet have native `int` throws, unwinding through ycxx
+  frames or native array `new`, which x86-64 has. The
+  full table is [#639](https://github.com/yrashk/ycxx/issues/639).
+
+## In progress
+
+- Compiler diagnostics across parsing, preprocessing, templates, constant evaluation and the
+  driver. The rollout tracks representative reports and their regressions.
+  [#2196](https://github.com/yrashk/ycxx/issues/2196)
+
+- Optimizer groundwork includes the bounded linear constraint model, FlatZinc export, and
+  reproducible solver builds. The [optimizer experiments](../../docs/BUILDING.md#optimizer-experiments)
+  cover a solver round trip, extraction comparisons, and export timing. Other C++26 projects
+  can install or vendor the [YCXX Bench package](../../packages/ycxx-bench/README.md).
+- On x86-64 Linux, `-fycxx-optimize=heuristic` enables unsigned power-of-two division
+  rewrites. `-fycxx-optimize=solver` also enables quotient/remainder fusion.
+  [Model, validation and tracing](../../docs/design/optimization.md#93-unsigned-division-on-x86-64).
+- Standard headers, starting with `<cstdio>` ([#133](https://github.com/yrashk/ycxx/issues/133)).
+  The pinned library work includes scalar type traits in class-template bases and variable
+  templates, including triviality and POD queries for non-record types, narrow-character object
+  representations, and supported reference-temporary queries
+  ([#218](https://github.com/yrashk/ycxx/issues/218), [#1318](https://github.com/yrashk/ycxx/issues/1318)).
+- ι: statements and declarations, the C++98/11 core: default arguments, block-scope statics,
+  casts and arrays ([#337](https://github.com/yrashk/ycxx/issues/337)).
+- `auto` and lambdas ([#278](https://github.com/yrashk/ycxx/issues/278)): placeholder types,
+  generic and constexpr lambdas, and declaration-scope assertions with lambdas are available.
+  Captures by reference in constant evaluation wait on the interpreter
+  ([#262](https://github.com/yrashk/ycxx/issues/262)).
+
+- x86-64 ↔ AArch64 back-end parity ([#639](https://github.com/yrashk/ycxx/issues/639)), one
+  gap per PR in priority order.
+- AArch64 Linux, for the [ycxx.org](https://ycxx.org) playground
+  ([#1991](https://github.com/yrashk/ycxx/issues/1991)): ycxx builds on arm64 Linux and links
+  hosted and freestanding executables for `aarch64-unknown-linux-gnu`, and its own test suite
+  runs there.
+
+Next come exceptions ([#89](https://github.com/yrashk/ycxx/issues/89)).

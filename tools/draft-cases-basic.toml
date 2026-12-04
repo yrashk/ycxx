@@ -1,0 +1,230 @@
+['basic.def-2']
+fingerprint = "4fd7784e843e1521"
+reason = 'The draft shows the implicit special members and their equivalent definitions in separate code blocks.'
+parts = [
+    { blocks = [1], kind = 'run' },
+    { blocks = [2], prepend = "#include <string>\n#include <utility>\n" },
+]
+
+['basic.def.odr-7']
+fingerprint = "f426cf13c1753565"
+skip = 'Ill-formed, no diagnostic required: the two definitions of the implicit D constructor violate the ODR across ordinary translation units.'
+
+['basic.scope.pdecl-1']
+fingerprint = "70590a34a8d44545"
+reason = 'Place the compound statement in a function for syntax checking. The draft describes undefined behavior, so the test does not execute it.'
+prepend = 'void example() {'
+append = '}'
+
+['basic.scope.pdecl-2']
+fingerprint = "530b886c27d48f31"
+reason = 'Place the declarations in block scope and check the array bound given in the draft.'
+prepend = 'void example() {'
+replace = [{ from = '{ int i[i]; }', to = '{ int i[i]; static_assert(sizeof(i) == 2 * sizeof(int)); }' }]
+append = '}'
+
+['basic.scope.pdecl-3']
+fingerprint = "2883ee9ec75138d7"
+reason = 'Put the enum in a nested block and check that its initializer finds the outer x.'
+prepend = 'void example() {'
+replace = [{ from = '{ enum { x = x }; }', to = '{ enum { x = x }; static_assert(x == 12); }' }]
+append = '}'
+xfail = 'A local unnamed enum in a block statement is unsupported.'
+
+['basic.scope.block-1']
+fingerprint = "bf28e49bdff6509e"
+reason = 'Run the statements in a function and check the values produced with the two scopes of i.'
+kind = 'run'
+prepend = 'int main() {'
+append = '''
+  return (j == 42 && a[0] == 0 && a[9] == 9) ? 0 : 1;
+}
+'''
+
+['basic.scope.block-2']
+fingerprint = "c23c2d50d026260d"
+reason = 'Provide f and a function body, preserving both invalid redeclarations.'
+prepend = '''
+int f();
+void example() {
+'''
+append = '}'
+errors = [4, 7]
+
+['basic.lookup.general-1']
+fingerprint = "6b7b1dbc053eee6c"
+reason = 'Build Q and its re-export R before checking that the importer returns 81.'
+kind = 'run'
+exit = 81
+translation_units = [
+    { blocks = [1], module = 'Q' },
+    { blocks = [2], module = 'R' },
+    { blocks = [3] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+['basic.lookup.qual.general-2']
+fingerprint = "a6b5d5f9967c1206"
+reason = 'Provide the declarations for the member-qualified expression shown in the draft.'
+prepend = '''
+struct Base { int f(); };
+struct Derived : Base {};
+namespace N { struct C { static Derived m; }; }
+int example() { return
+'''
+append = '; }'
+xfail = 'A qualified base member call following a dot is unsupported.'
+
+['namespace.qual-1']
+fingerprint = "46b1174dd0507c29"
+reason = 'The draft puts each ill-formed verdict in the continuation of the relevant trailing comment.'
+errors = [40, 43]
+
+['intro.object-1']
+fingerprint = "f4da679c21c79241"
+reason = 'Provide the max overload used by the example’s two-type AlignedUnion instantiation.'
+prepend = 'constexpr auto max(unsigned long a, unsigned long b) { return a > b ? a : b; }'
+xfail = 'The aligned declaration alignas(int) A a is unsupported.'
+
+['basic.life-3']
+fingerprint = "b8cfa1213c4f7147"
+reason = 'Put the final statements in main and give C::f observable effects across object replacement.'
+kind = 'run'
+replace = [
+    { from = 'void f();', to = 'void f() { ++i; }' },
+    { from = 'c1 = c2;', to = "int main() {\n  c2.i = 42;\n  c1 = c2;" },
+]
+append = '''
+  return c1.i == 44 ? 0 : 1;
+}
+'''
+
+['basic.compound-1']
+fingerprint = "3c428120827eecc9"
+reason = 'Check the pointer-to-int and pointer-to-X types and use each pointer to modify its object.'
+kind = 'run'
+source = '''
+#include <type_traits>
+
+struct X {
+  int value;
+};
+
+int main() {
+  int number = 17;
+  X object{23};
+  int* to_int = &number;
+  X* to_class = &object;
+  static_assert(std::is_same_v<decltype(&number), int*>);
+  static_assert(std::is_same_v<decltype(&object), X*>);
+
+  *to_int += 2;
+  to_class->value += *to_int;
+  return number == 19 && object.value == 42 ? 0 : 1;
+}
+'''
+
+['basic.start.main-1']
+fingerprint = "306a6b3195862fe4"
+reason = 'Use main as a class name, enumeration name, member function name, and namespace function name in a runnable program.'
+kind = 'run'
+source = '''
+struct main {
+  int value;
+};
+
+struct Member {
+  int main() const { return 2; }
+};
+
+namespace Enumeration {
+  enum class main { value = 4 };
+}
+
+namespace Function {
+  int main() { return 8; }
+}
+
+int main() {
+  struct main object{1};
+  const Member member{};
+  return object.value == 1 && member.main() == 2 &&
+         static_cast<int>(Enumeration::main::value) == 4 &&
+         Function::main() == 8 ? 0 : 1;
+}
+'''
+
+['basic.indet-1']
+fingerprint = "d77ca6f85932ac06"
+reason = 'Supply the declaration of assert and check syntax without executing the examples of erroneous behavior.'
+prepend = '#include <cassert>'
+xfail = 'The libycxx assert macro needs __builtin_FILE and __builtin_FUNCTION.'
+
+['class.temporary-2']
+fingerprint = "475cd373a13d07d1"
+reason = 'Declare the condition that chooses which temporary has its lifetime extended.'
+prepend = 'extern bool cond;'
+xfail = 'Subscripting the array prvalue is unsupported.'
+
+['basic.types.trivial-1']
+fingerprint = "c6ba7259f32a53d6"
+reason = 'Choose int as the trivially copyable type and demonstrate restoring its value after a modification.'
+kind = 'run'
+replace = [
+    { from = 'constexpr std::size_t N', to = "int main() {\n  using T = int;\n  constexpr std::size_t N" },
+    { from = 'T obj;', to = 'T obj = 42;' },
+    { from = 'std::memcpy(&obj, buf, N);', to = "obj = 8;\nstd::memcpy(&obj, buf, N);" },
+]
+append = '''
+  return obj == 42 ? 0 : 1;
+}
+'''
+
+['basic.types.trivial-2']
+fingerprint = "108ab08f12a68bca"
+reason = 'Choose int as the trivially copyable type and initialize the pointers to distinct objects.'
+kind = 'run'
+replace = [
+    { from = 'T* t1p;', to = "int main() {\n  using T = int;\n  T dest = 0;\n  T source = 42;\n  T* t1p = &dest;" },
+    { from = 'T* t2p;', to = 'T* t2p = &source;' },
+]
+append = '''
+  return dest == 42 ? 0 : 1;
+}
+'''
+
+['basic.fundamental-1']
+fingerprint = "f4916a0df552ab69"
+reason = 'Compare the object representations using the corresponding narrow character types, which have no padding bits.'
+kind = 'run'
+source = '''
+#include <climits>
+#include <cstring>
+
+int main() {
+  const signed char minus_one = -1;
+  const unsigned char largest = UCHAR_MAX;
+  return std::memcmp(&minus_one, &largest, sizeof minus_one) != 0;
+}
+'''
+
+['basic.type.qualifier-2']
+fingerprint = "a59fc9f6c4f6a73b"
+reason = 'Check the top-level qualifiers of the three exact type-ids and verify that their nested qualifiers are preserved.'
+source = '''
+#include <type_traits>
+
+struct C {};
+using R = const int&;
+using P = volatile int * const;
+using M = void (C::* volatile)(int) const;
+
+static_assert(!std::is_const_v<R> && !std::is_volatile_v<R>);
+static_assert(std::is_const_v<P> && !std::is_volatile_v<P>);
+static_assert(!std::is_const_v<M> && std::is_volatile_v<M>);
+
+static_assert(std::is_same_v<std::remove_reference_t<R>, const int>);
+static_assert(std::is_same_v<std::remove_cv_t<P>, volatile int*>);
+static_assert(std::is_same_v<std::remove_cv_t<M>, void (C::*)(int) const>);
+static_assert(!std::is_same_v<std::remove_cv_t<M>, void (C::*)(int)>);
+'''

@@ -363,8 +363,7 @@ std::expected<std::string, std::string> write(std::span<const member_input> inpu
     if (object->arch != machine.value_or(object->arch))
       return std::unexpected(std::format("{}: archive members must be ELF objects of one machine", input.path));
     machine = object->arch;
-    if (!object->comdat_groups.empty())
-      return std::unexpected(std::format("{}: ELF COMDAT groups are unsupported in native archive production", input.path));
+    // A member is copied unchanged, COMDAT groups included; the link chooses among groups.
     for (auto& symbol : object->symbols) {
       if (symbol.bind == binding::local) continue;
       const auto name_size = symbol.name_view().size();
