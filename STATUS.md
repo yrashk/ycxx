@@ -4398,7 +4398,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   [#422](https://github.com/yrashk/ycxx/issues/422)
 - Ordinary binary hidden friend operators participate in ADL and compete with nonmember
   overloads from the associated namespaces. Qualified ordinary lookup still requires a
-  namespace declaration. The existing Linux inline gate checks both object orders.
+  namespace declaration. The existing Linux inline gate checks both object orders. A dependent
+  binary operator adds the associated candidates at the point of instantiation for class
+  template specializations as for other classes, so a specialization's hidden friend
+  `operator==` serves `x != y` in a requires-expression ([temp.dep.candidate], #2186).
 - The unary operators `+ - ! ~ * &`, prefix `++` and `--`, and the compound assignments find
   hidden friends by ADL, on class and enumeration operands and, for a dependent operand, at the
   point of instantiation (#1178). With no class operand only a candidate with an enumeration
