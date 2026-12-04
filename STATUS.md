@@ -3103,6 +3103,14 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   the non-members unqualified lookup and argument-dependent lookup find; else the built-in
   operator. `a = b` calls a user-declared member `operator=`. Ranking against the built-in
   candidates, postfix `++`/`--`, `()`, `[]`, `->` and conversion functions are #219.
+- With no operator function selected, a class operand of a binary arithmetic, comparison,
+  bitwise or shift operator reaches the built-in candidate for promoted arithmetic or integral
+  types through its conversion function ([over.match.oper]/3.3, /11, [over.built]/13, /17,
+  `Sema::builtin_class_operands`, #2392): `C{3} + 4`, `W() == 0`, `L() + 1` with a `long`
+  result. Two conversion functions to different types are ambiguous ([over.ics.rank]/3.3), as is
+  a conversion function template; an explicit one is not a candidate. Tests:
+  `tests/own/operators/builtin-class-operands.{run,reject}.cpp`. Unary, pointer, enumeration
+  and member-pointer candidates are #2415.
 - A binary or compound assignment operator ranks the left operand's member candidates and the
   non-member ones as one set (`Sema::joint_operator_choice`, [over.match.oper]/3, #1851): a
   member's implicit object parameter (with a derived-to-base conversion for a base's member) and
@@ -3483,7 +3491,7 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   member alias of a dependent base, and `x.S::operator()(i)` where `x.S::f(i)` is supported
   ([expr.prim.id.qual], #1787).
 - Not yet: built-in candidates for a class operand that converts to a pointer or an index that
-  converts to an integer (#219);
+  converts to an integer (#2415);
   a class-qualified member access other than one that suppresses virtual dispatch, for operators
   as for other names (`s.S::operator==(t)`, #1136); pack expansions among the
   indices or arguments of a constraint's written call or subscript, which still use the vendor
@@ -3575,6 +3583,14 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   concepts and requires-clauses (`Parser::record_dependent_call`). Substitution calls it again;
   its symbol is `cl <expression>+ E`, as Clang and GCC write it (#1855). Tests:
   `tests/own/dependent-operators/qualified-calls.{run,reject}.cpp` (with a Clang peer).
+- An explicit type conversion `T(args…)`, `T{args…}` or `static_cast<T>(e)` is the `VDepOp`
+  `op_construct`, `op_construct_list` or `op_static_cast` whose operands are the type and the
+  arguments, as `<span>` writes `bool_constant<_Tp() == _Tp::value>` and
+  `bool_constant<static_cast<decltype(_Tp::value)>(_Tp()) == _Tp::value>` in a concept
+  (`Parser::record_dependent_construction`). Substitution forms the conversion again; its symbol
+  is `cv <type> <expression>`, `cv <type> _ <expression>* E`, `tl <type> <expression>* E` or
+  `sc <type> <expression>`, as Clang and GCC write it (#2392).
+  Tests: `tests/own/dependent-operators/explicit-type-conversions.run.cpp` (with a Clang peer).
 - An unqualified static data member of the current instantiation whose value is dependent
   (`value` in `cw<(value + R::value)>`, `St` in a data member of type `sz<unsigned long, St>`) is
   that member named through its class, the `VDepMember` `C::name`
