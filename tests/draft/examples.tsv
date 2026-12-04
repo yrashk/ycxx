@@ -11,7 +11,7 @@ lex.string-1	lex.string	5	source/lex.tex:1969	run	Bind each raw literal to an ob
 lex.string-2	lex.string	8	source/lex.tex:2006	run	Compare the concatenated bytes to check that escape sequences retain their original token boundaries.
 lex.ext-1	lex.ext	1	source/lex.tex:2235	skip	no code: the example is prose
 lex.ext-2	lex.ext	7	source/lex.tex:2336	reject	
-lex.ext-3	lex.ext	9	source/lex.tex:2361	reject	
+lex.ext-3	lex.ext	9	source/lex.tex:2361	reject	Declare the suffixes assumed by the example and verify the wide-string control's code units.
 basic.def-1	basic.def	2	source/basic.tex:299	accept	
 basic.def-2	basic.def	3	source/basic.tex:339	accept	The draft shows the implicit special members and their equivalent definitions in separate code blocks.
 basic.def.odr-1	basic.def.odr	3	source/basic.tex:450	skip	fragment: both oracles report errors an incomplete example produces (line 3: use of undeclared identifier 'b')
@@ -410,9 +410,9 @@ dcl.link-4	dcl.link	7	source/declarations.tex:9514	reject
 dcl.link-5	dcl.link	8	source/declarations.tex:9543	reject	
 dcl.attr.grammar-1	dcl.attr.grammar	2	source/declarations.tex:9680	reject	
 dcl.attr.grammar-2	dcl.attr.grammar	9	source/declarations.tex:9786	reject	
-dcl.align-1	dcl.align	5	source/declarations.tex:9842	reject	
+dcl.align-1	dcl.align	5	source/declarations.tex:9842	reject	Check the weak alignment at the class head where the offending specifier appears.
 dcl.align-2	dcl.align	6	source/declarations.tex:9863	skip	ill-formed, no diagnostic required: no verdict to test
-dcl.align-3	dcl.align	7	source/declarations.tex:9875	skip	fragment: both oracles report errors an incomplete example produces (line 1: use of undeclared identifier 'T')
+dcl.align-3	dcl.align	7	source/declarations.tex:9875	accept	Use a data member to verify buffer size and placement with weaker and stronger alignment requests.
 dcl.align-4	dcl.align	8	source/declarations.tex:9888	reject	
 dcl.attr.assume-1	dcl.attr.assume	3	source/declarations.tex:9932	accept	
 dcl.attr.fallthrough-1	dcl.attr.fallthrough	3	source/declarations.tex:10039	reject	
@@ -602,15 +602,15 @@ over.best.ics.general-3	over.best.ics.general	12	source/overloading.tex:2292	rej
 over.ics.ref-1	over.ics.ref	1	source/overloading.tex:2461	accept	
 over.ics.ref-2	over.ics.ref	4	source/overloading.tex:2511	skip	no code: the example is prose
 over.ics.list-1	over.ics.list	2	source/overloading.tex:2551	reject	
-over.ics.list-2	over.ics.list	5	source/overloading.tex:2594	skip	fragment: both oracles report errors an incomplete example produces (line 5: a type specifier is required for all declarations)
-over.ics.list-3	over.ics.list	7	source/overloading.tex:2650	skip	fragment: both oracles report errors an incomplete example produces (line 7: a type specifier is required for all declarations)
+over.ics.list-2	over.ics.list	5	source/overloading.tex:2594	reject	Put the calls in functions and preserve the narrowing diagnostic. A deleted competing constructor checks the choice for the numeric list.
+over.ics.list-3	over.ics.list	7	source/overloading.tex:2650	reject	Check each call where its overloads are visible and preserve the narrowing and ambiguity diagnostics.
 over.ics.list-4	over.ics.list	8	source/overloading.tex:2688	reject	Put the braced-argument calls in function scope.
 over.ics.list-5	over.ics.list	9	source/overloading.tex:2707	reject	Put the braced-argument calls in function scope.
 over.ics.list-6	over.ics.list	10	source/overloading.tex:2729	reject	Put the braced-argument calls in function scope.
 over.ics.list-7	over.ics.list	10	source/overloading.tex:2739	accept	Put the empty-braced-list call in function scope.
 over.ics.rank-1	over.ics.rank	3	source/overloading.tex:2804	accept	
-over.ics.rank-2	over.ics.rank	3	source/overloading.tex:2815	skip	fragment: both oracles report errors an incomplete example produces (line 5: a type specifier is required for all declarations)
-over.ics.rank-3	over.ics.rank	3	source/overloading.tex:2865	skip	fragment: both oracles report errors an incomplete example produces (line 16: expected unqualified-id)
+over.ics.rank-2	over.ics.rank	3	source/overloading.tex:2815	accept	Give the three array-reference overloads distinct return types to check each annotated choice.
+over.ics.rank-3	over.ics.rank	3	source/overloading.tex:2865	accept	Distinguish reference-category and member versus nonmember overloads by their return types.
 over.ics.rank-4	over.ics.rank	3	source/overloading.tex:2897	accept	
 over.ics.rank-5	over.ics.rank	3	source/overloading.tex:2915	accept	
 over.ics.rank-6	over.ics.rank	3	source/overloading.tex:2937	reject	
@@ -867,15 +867,15 @@ cpp.include-1	cpp.include	12	source/preprocessor.tex:822	pp	reviewed draft examp
 cpp.embed.gen-1	cpp.embed.gen	10	source/preprocessor.tex:941	skip	an error annotation on a line without code
 cpp.embed.gen-2	cpp.embed.gen	13	source/preprocessor.tex:971	skip	fragment: both oracles report errors an incomplete example produces (line 11: 'data.dat' file not found)
 cpp.embed.gen-3	cpp.embed.gen	13	source/preprocessor.tex:1005	accept	reviewed draft example harness
-cpp.embed.gen-4	cpp.embed.gen	14	source/preprocessor.tex:1054	skip	fragment: both oracles report errors an incomplete example produces (line 5: 'myfile.rsc' file not found)
-cpp.embed.param.limit-1	cpp.embed.param.limit	2	source/preprocessor.tex:1091	accept	
-cpp.embed.param.limit-2	cpp.embed.param.limit	2	source/preprocessor.tex:1106	skip	an error annotation on a line without code
+cpp.embed.gen-4	cpp.embed.gen	14	source/preprocessor.tex:1054	pp	Check the shown prefix expansion with a local resource and a macro-formed quoted name.
+cpp.embed.param.limit-1	cpp.embed.param.limit	2	source/preprocessor.tex:1091	accept	Check that both the undefined limit and the explicit zero see an existing resource as empty.
+cpp.embed.param.limit-2	cpp.embed.param.limit	2	source/preprocessor.tex:1106	pp	Check the emitted byte and attach the prose diagnostic to the forbidden nested query.
 cpp.embed.param.limit-3	cpp.embed.param.limit	3	source/preprocessor.tex:1119	accept	reviewed draft example harness
-cpp.embed.param.offset-1	cpp.embed.param.offset	4	source/preprocessor.tex:1150	skip	fragment: both oracles report errors an incomplete example produces (line 3: 'sdk/jump.wav' file not found)
-cpp.embed.param.suffix-1	cpp.embed.param.suffix	2	source/preprocessor.tex:1201	skip	fragment: both oracles report errors an incomplete example produces (line 2: 'ches.glsl' file not found)
+cpp.embed.param.offset-1	cpp.embed.param.offset	4	source/preprocessor.tex:1150	accept	Use the local five-byte resource from the limit example and check the resulting array bounds.
+cpp.embed.param.suffix-1	cpp.embed.param.suffix	2	source/preprocessor.tex:1201	accept	Check nonempty and empty fixtures using unsigned comparisons for the three prefix bytes.
 cpp.embed.param.if.empty-1	cpp.embed.param.if.empty	2	source/preprocessor.tex:1232	accept	reviewed draft example harness
 cpp.embed.param.if.empty-2	cpp.embed.param.if.empty	2	source/preprocessor.tex:1246	accept	reviewed draft example harness
-cpp.embed.param.if.empty-3	cpp.embed.param.if.empty	2	source/preprocessor.tex:1263	skip	fragment: both oracles report errors an incomplete example produces (line 3: expected unqualified-id)
+cpp.embed.param.if.empty-3	cpp.embed.param.if.empty	2	source/preprocessor.tex:1263	pp	Supply the one-byte resource and check the replacement printed by the example.
 cpp.module-1	cpp.module	3	source/preprocessor.tex:1332	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
 cpp.module-2	cpp.module	3	source/preprocessor.tex:1353	reject	
 cpp.module-3	cpp.module	3	source/preprocessor.tex:1360	accept	

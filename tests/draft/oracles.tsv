@@ -341,16 +341,6 @@ cpp.cond-2	66c48ff3237e8a50	clang	0
 cpp.cond-2	66c48ff3237e8a50	gcc	0	
 cpp.embed.gen-2	eb888d9e1737d5a1	clang	1	11: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 11: 'data.dat' file not found
 cpp.embed.gen-2	eb888d9e1737d5a1	gcc	1	11: no include path in which to search for data.dat ;; 14: no include path in which to search for data.dat ;; 10: zero-size array 'd' ;; 21: ISO C++ forbids zero-size array 'runtime_d' [-Wpedantic]
-cpp.embed.gen-4	711fdfc80afde01f	clang	1	5: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 5: 'myfile.rsc' file not found
-cpp.embed.gen-4	711fdfc80afde01f	gcc	1	5: no include path in which to search for myfile.rsc ;; 6: no include path in which to search for myfile.rsc ;; 8: no include path in which to search for myfile.rsc ;; 9: no include path in which to search for myfile.rsc
-cpp.embed.param.if.empty-3	db098b7814db0532	clang	1	1: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 1: unknown embed preprocessor parameter 'offset' ;; 3: expected unqualified-id
-cpp.embed.param.if.empty-3	db098b7814db0532	gcc	1	1: unknown embed parameter 'offset' ;; 3: expected unqualified-id before numeric constant
-cpp.embed.param.limit-1	07daf3e27ac3543d	clang	0	
-cpp.embed.param.limit-1	07daf3e27ac3543d	gcc	0	
-cpp.embed.param.offset-1	77ba46e5dd4a4cd1	clang	1	3: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 3: 'sdk/jump.wav' file not found
-cpp.embed.param.offset-1	77ba46e5dd4a4cd1	gcc	1	3: no include path in which to search for sdk/jump.wav ;; 8: unknown embed parameter 'offset' ;; 13: unknown embed parameter 'offset' ;; 1: zero-size array 'arr' ;; 6: zero-size array 'offset_arr' ;; 11: zero-size array 'offset_limit_arr' ;; 16: non-constant condition for static assertion ;; 16: array subscript value '2' is outside the bounds of array 'arr' of type 'const unsigned char [0]' ;; 17: non-constant condition for static assertion ;; 17: array subscript value '3' is outside the bounds of array 'arr' of type 'const unsigned char [0]' ;; 18: non-constant condition for static assertion ;; 18: array subscript value '1' is outside the bounds of array 'arr' of type 'const unsigned char [0]'
-cpp.embed.param.suffix-1	ac06008621b4deec	clang	1	2: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 2: 'ches.glsl' file not found
-cpp.embed.param.suffix-1	ac06008621b4deec	gcc	1	2: ches.glsl: No such file or directory
 cpp.module-2	bc6edd904b2de158	clang	1	2: unexpected preprocessing token '.' after module name, only ';' and '[' (start of attribute specifier sequence) are allowed
 cpp.module-2	bc6edd904b2de158	gcc	1	1: 'module' does not name a type
 cpp.module-3	378365ae760a65ff	clang	0	
@@ -371,10 +361,6 @@ cpp.replace.general-3	299d0032b12c13f5	clang	0
 cpp.replace.general-3	299d0032b12c13f5	gcc	0	
 cpp.subst-1	5d18b505bbc8bec0	clang	0	
 cpp.subst-1	5d18b505bbc8bec0	gcc	0	
-dcl.align-1	dd3b2167ed82beb1	clang	1	2: requested alignment is less than minimum alignment of 8 for type 'U'
-dcl.align-1	dd3b2167ed82beb1	gcc	0	
-dcl.align-3	944e63de0f738e05	clang	1	1: use of undeclared identifier 'T' ;; 1: use of undeclared identifier 'A' ;; 1: unknown type name 'T' ;; 1: use of undeclared identifier 'N'
-dcl.align-3	944e63de0f738e05	gcc	1	1: 'T' was not declared in this scope ;; 1: declaration does not declare anything [-fpermissive]
 dcl.align-4	c42a1c91d21e48d3	clang	1	1: 'alignas' attribute only applies to variables, data members and tag types ;; 4: redeclaration has different alignment requirement (4 vs 8)
 dcl.align-4	c42a1c91d21e48d3	gcc	1	1: 'alignas' on function declaration [-Wattributes]
 dcl.ambig.res-1	b99c9927bc5eaec4	clang	1	12: redefinition of 'a' with a different type: 'S' vs 'double'
@@ -877,8 +863,6 @@ intro.object-4	faad55045df24d97	clang	0
 intro.object-4	faad55045df24d97	gcc	0	
 lex.ext-2	04c0dd4c60f83123	clang	1	10: no matching literal operator for call to 'operator""_w' with arguments of types 'const char *' and '__size_t' (aka 'unsigned long'), and no matching literal operator template
 lex.ext-2	04c0dd4c60f83123	gcc	1	10: unable to find string literal operator 'operator""_w' with 'const char [4]', 'long unsigned int' arguments
-lex.ext-3	9641107d120e23b8	clang	1	2: no matching literal operator for call to 'operator""_x' with arguments of types 'const wchar_t *' and '__size_t' (aka 'unsigned long'), and no matching literal operator template ;; 3: differing user-defined suffixes ('_x' and '_y') in string literal concatenation
-lex.ext-3	9641107d120e23b8	gcc	1	2: unable to find string literal operator 'operator""_x' with 'const wchar_t [4]', 'long unsigned int' arguments ;; 3: inconsistent user-defined literal suffixes '_x' and '_y' in string literal ;; 3: unable to find string literal operator 'operator""_x' with 'const char [4]', 'long unsigned int' arguments
 lex.fcon-2	ff0dcc928e63888a	clang	1	1: 'stdfloat' file not found
 lex.fcon-2	ff0dcc928e63888a	gcc	0	
 lex.pptoken-1	a8c099d3e3f666e9	clang	1	2: invalid character ' ' in raw string delimiter; use PREFIX( )PREFIX to delimit raw string ;; 2: expected expression
@@ -945,18 +929,10 @@ over.call.object-1	52803389d04b5722	clang	0
 over.call.object-1	52803389d04b5722	gcc	0	
 over.ics.list-1	45c1525d5b0008e4	clang	1	9: ISO C++ requires field designators to be specified in declaration order; field 'y' will be initialized after field 'x' [-Werror,-Wreorder-init-list] ;; 11: call to 'g' is ambiguous
 over.ics.list-1	45c1525d5b0008e4	gcc	1	9: designator order for field 'A::x' does not match declaration order in 'A' ;; 11: call of overloaded 'g(<brace-enclosed initializer list>)' is ambiguous
-over.ics.list-2	8d1d4077282183b2	clang	1	5: a type specifier is required for all declarations ;; 6: a type specifier is required for all declarations ;; 7: a type specifier is required for all declarations ;; 8: a type specifier is required for all declarations ;; 18: a type specifier is required for all declarations ;; 22: a type specifier is required for all declarations
-over.ics.list-2	8d1d4077282183b2	gcc	1	5: expected constructor, destructor, or type conversion before '(' token ;; 5: expected unqualified-id before ')' token ;; 6: expected constructor, destructor, or type conversion before '(' token ;; 6: expected unqualified-id before ')' token ;; 7: expected constructor, destructor, or type conversion before '(' token ;; 7: expected unqualified-id before ')' token ;; 8: expected constructor, destructor, or type conversion before '(' token ;; 8: expected unqualified-id before ')' token ;; 18: expected constructor, destructor, or type conversion before '(' token ;; 18: expected unqualified-id before ')' token ;; 22: expected constructor, destructor, or type conversion before '(' token ;; 22: expected unqualified-id before ')' token
-over.ics.list-3	0a85bc358218c571	clang	1	7: a type specifier is required for all declarations ;; 13: a type specifier is required for all declarations ;; 14: a type specifier is required for all declarations ;; 17: a type specifier is required for all declarations ;; 23: a type specifier is required for all declarations ;; 29: a type specifier is required for all declarations
-over.ics.list-3	0a85bc358218c571	gcc	1	7: expected constructor, destructor, or type conversion before '(' token ;; 7: expected unqualified-id before ')' token ;; 13: expected constructor, destructor, or type conversion before '(' token ;; 13: expected unqualified-id before ')' token ;; 14: expected constructor, destructor, or type conversion before '(' token ;; 14: expected unqualified-id before ')' token ;; 17: expected constructor, destructor, or type conversion before '(' token ;; 17: expected unqualified-id before ')' token ;; 23: expected constructor, destructor, or type conversion before '(' token ;; 23: expected unqualified-id before ')' token ;; 29: expected constructor, destructor, or type conversion before '(' token ;; 29: expected unqualified-id before ')' token
 over.ics.rank-1	32a975b31d53a4bd	clang	0	
 over.ics.rank-1	32a975b31d53a4bd	gcc	0	
 over.ics.rank-10	d819c47dcbfd392e	clang	0	
 over.ics.rank-10	d819c47dcbfd392e	gcc	0	
-over.ics.rank-2	6b9f7e1b21979427	clang	1	5: a type specifier is required for all declarations ;; 6: a type specifier is required for all declarations ;; 7: a type specifier is required for all declarations ;; 8: a type specifier is required for all declarations
-over.ics.rank-2	6b9f7e1b21979427	gcc	1	5: expected constructor, destructor, or type conversion before '(' token ;; 5: expected unqualified-id before ')' token ;; 6: expected constructor, destructor, or type conversion before '(' token ;; 6: expected unqualified-id before ')' token ;; 7: expected constructor, destructor, or type conversion before '(' token ;; 7: expected unqualified-id before ')' token ;; 8: expected constructor, destructor, or type conversion before '(' token ;; 8: expected unqualified-id before ')' token
-over.ics.rank-3	023c8bcda271feb2	clang	1	16: expected unqualified-id ;; 17: expected unqualified-id ;; 19: unknown type name 'a' ;; 19: expected unqualified-id ;; 20: unknown type name 'a' ;; 20: expected unqualified-id ;; 21: expected unqualified-id ;; 22: unknown type name 'a' ;; 22: cannot use dot operator on a type
-over.ics.rank-3	023c8bcda271feb2	gcc	1	16: expected constructor, destructor, or type conversion before '<<' token ;; 17: expected constructor, destructor, or type conversion before '<<' token ;; 19: 'a' does not name a type ;; 20: 'a' does not name a type ;; 21: expected constructor, destructor, or type conversion before '.' token ;; 22: 'a' does not name a type
 over.ics.rank-4	e623d3c99cb4dbdb	clang	0	
 over.ics.rank-4	e623d3c99cb4dbdb	gcc	0	
 over.ics.rank-5	877968696039a4ae	clang	1	8: call to 'g' is ambiguous

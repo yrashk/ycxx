@@ -43,9 +43,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
+- **Render the website treemap from the same layout as the README.** A second layout flattened
+  the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's
+  feature data and let the browser add tooltips and filter dimming. This keeps links and labels
+  available before the script runs. Learned on #2209.
+
 - **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
+
+- **Keep a namespace-scope default argument's closure with its declaration item.** The default
+  is bound where it is declared and used at each call that omits the argument. Give its closure
+  internal linkage and let the existing item query supply the body. Learned on #2210.
 
 - **Exercise the default feature-map probe command before pushing.** The policy check and
   `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
@@ -58,6 +67,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   encodings, code units and suffix of adjacent string tokens. Pass the array with its added
   terminator and take the length from the decoded units before that terminator is appended
   ([lex.ext], #2202).
+
+- **Supply the declarations a draft example assumes.** The literal concatenation example
+  omitted its suffix operators, so both oracles diagnosed the valid control too. A fingerprinted
+  harness can provide the missing declarations and preserve the intended rejection. Learned on #2212.
 
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
@@ -898,6 +911,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
+  failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
+  comparison is a hidden friend. `Sema::overloaded` added the instantiation's ADL candidates for
+  a binary operator only on non-template classes (`ordinary_classes`), a restriction from the
+  first version of that lookup (793572937) with no comment or test. Removing it broke nothing.
+  The reduction took longest: the failure needed a class template, an operator rather than a
+  call, and no other use of the operator.
+  - Do: when a reduction passes in one shape and fails in a near one, vary one axis at a time
+    (template or not, operator or call, namespace or not) before reading code.
+  - Learned on #2186.
+
 - **Substituting a normal form is not checking it.** On #2156, `std::pair`'s constructor
   overloads failed with "'tuple_size' is an incomplete type" at `tuple_like.hpp:36`.
   `Templates::substitute_constraint` substituted every atom's mapping before satisfaction was
@@ -910,6 +934,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     ([temp.constr.op]/2,3). Keep `substitute_constraint` where the form is compared
     (subsumption, redeclarations). Class template members still substitute eagerly (#2170).
   - Learned on #2156.
+  - Do: when a stored normal form must stay comparable, shorten it only where nothing compares
+    it. On #2170 a member's clause stops at an unsatisfied conjunct (the member is not viable),
+    but not at a satisfied disjunct, whose whole form subsumption still reads. Checking the
+    clause only when the member is used is #2178.
+  - Learned on #2170.
 
 
 - **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
@@ -1141,15 +1170,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
-- **Editor aliases can have different unsaved contents.** Before offering an edit, compare the
-  target buffer with the source snapshot that supplied the range. Attach the edit to that
-  document's version. Test divergent open aliases and confirm that matching buffers receive
-  the action again. Learned on #2221.
+- **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
+  offset check. Test a request above and below the element type’s natural alignment, and
+  check the buffer’s size and offset as well as the enclosing type’s alignment. Verify that
+  removing the stronger request fails the test. Learned on #2229.
 
-- **An interactive terminal can deliver a frame in several reads.** In an ANSI diagnostic test,
-  read until all required rows have arrived. Keep a slave descriptor open while reading
-  short-lived commands because Darwin can discard buffered output at the final slave close.
-  Learned on #1857.
+- **Remove cached oracle verdicts when adding a reviewed draft case.** macOS regeneration reruns
+  the automatic fragments and leaves reviewed cases to the driver. #2218 caught old rows that
+  ordinary regeneration had left behind. Both modes now keep the same set of eligible examples.
 
 - **Compile the phase the example actually describes.** The draft's macro-concatenation example
   gives both an input and its expansion. Joining them into one syntax test redefined an array.
@@ -1458,6 +1486,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run checks about what work did (sums, allocations, executions) on a build that re-runs
     something, and assert the total is non-zero.
   - Learned on #274.
+- **Editor aliases can have different unsaved contents.** Before offering an edit, compare the
+  target buffer with the source snapshot that supplied the range. Attach the edit to that
+  document's version. Test divergent open aliases and confirm that matching buffers receive
+  the action again. Learned on #2221.
+
 - **Fuzz incremental == cold on every derived output, diagnostics included.** The engine's
   values, dependency lists and executions matched cold runs from the start, but `diags_of` was
   wrong in 119 of 300 edits: pruning by `has_diags` missed a backdated cell whose subgraph gained
@@ -1704,10 +1737,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and libc++ are Clang's, so a test that exchanges RTTI or `typeid` with peers needs `clang++`
   (`find_program(... clang++)`), not `${CMAKE_CXX_COMPILER}`.
   - Learned on #650.
+- **An interactive terminal can deliver a frame in several reads.** In an ANSI diagnostic test,
+  read until all required rows have arrived. Keep a slave descriptor open while reading
+  short-lived commands because Darwin can discard buffered output at the final slave close.
+  Learned on #1857.
 - **Keep diagnostic evidence through rendering (#1857).** When overload resolution rejects a
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
+- **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
+  ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 
 - **A tentative parse decides on syntax diagnostics, not on errors or on where it stopped.** The
   first #1190 version took a template argument as a type-id only if its parse gave no error. That

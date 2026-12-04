@@ -37,8 +37,6 @@ draft/class/class.access.spec-3.reject.cpp errors elsewhere: 'struct' not suppor
 draft/class/class.access.virt-1.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.base.init-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.base.init-3.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/class/class.base.init-5.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/class/class.base.init-8.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.bit-1.accept.cpp 'enum' not supported yet
 draft/class/class.cdtor-4.accept.cpp 'struct' not supported yet
 draft/class/class.cdtor-5.accept.cpp preprocessing directives are not supported yet
@@ -77,7 +75,6 @@ draft/cpp/cpp.module-3.accept.cpp 'export' is not supported yet (modules in sema
 draft/cpp/cpp.module-4.accept.cpp 'export' is not supported yet (modules in sema)
 draft/cpp/cpp.module-5.accept.cpp 'export' is not supported yet (modules in sema)
 draft/dcl/basic.namespace.general-1.accept.cpp preprocessing directives are not supported yet
-draft/dcl/dcl.align-1.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.align-4.reject.cpp errors elsewhere: 'alignas' not supported yet
 draft/dcl/dcl.ambig.res-1.accept.cpp 'struct' not supported yet
 draft/dcl/dcl.ambig.res-2.reject.cpp errors elsewhere: 'template' not supported yet
@@ -200,7 +197,6 @@ draft/expr/expr.reflect-1.reject.cpp errors elsewhere: preprocessing directives 
 draft/expr/expr.reflect-2.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/expr/expr.reflect-4.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/lex/lex.ext-2.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/lex/lex.ext-3.reject.cpp errors elsewhere: '' not supported yet
 draft/lex/lex.fcon-2.accept.cpp preprocessing directives are not supported yet
 draft/module/module.global.frag-1.accept.cpp 'template' is not supported yet
 draft/module/module.interface-3.accept.cpp preprocessing directives are not supported yet
