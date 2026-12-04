@@ -946,6 +946,7 @@ status = 'partial'
 note = 'Closures can be called in declaration-scope static_assert conditions, non-template namespace function defaults and non-template member defaults written inside ordinary classes (#2201, #2210, #2236). Constant evaluation supports explicit copy captures of supported trivial records and captureless reads of enclosing constants in non-odr-uses (#1694, #1447). Other default contexts remain partial (#338).'
 issues = [338]
 coverage_tests = [
+  'own/lambda/sort-comparator.run.cpp',
   'own/lambda/p2-capture-ref.run.cpp',
   'own/lambda/constexpr-record-copy-capture.accept.cpp',
   'own/lambda-declarations/static-assert.accept.cpp',

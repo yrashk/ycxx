@@ -1489,6 +1489,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     destroy until #1931 lands.
   - Learned on #2162.
 
+- **Distinguish a draft example's library prerequisite from the language it exercises.** The
+  sorting lambda in [expr.prim.lambda.general]/1 waits for `<cmath>` (#349). An arithmetic
+  magnitude comparator exercises the same lambda and `std::sort` call. Mixed-sign input whose
+  numeric and magnitude order differ checks that the algorithm uses the closure.
+  - Learned on #2391.
+
 - **A peer's optimizer can remove what an unwind test observes.** On #1932, the native
   `allocated` scenario passed with ycxx's object and with GCC's at `-O0`, and failed with GCC's at
   `-O1`: GCC removed the `new`/`delete` pair of an object that did not escape, so the counting

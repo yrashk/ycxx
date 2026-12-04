@@ -179,7 +179,7 @@ draft/expr/expr.prim.lambda.closure-3.reject.cpp errors elsewhere: 'auto' not su
 draft/expr/expr.prim.lambda.closure-6.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.closure-7.reject.cpp errors elsewhere: overloading 'g' not supported yet
 draft/expr/expr.prim.lambda.closure-9.reject.cpp errors elsewhere: 'auto' not supported yet
-draft/expr/expr.prim.lambda.general-1.accept.cpp preprocessing directives are not supported yet
+draft/expr/expr.prim.lambda.general-1.accept.cpp <cmath> needs additional math builtins and header parsing (#349)
 draft/expr/expr.prim.lambda.general-2.accept.cpp 'auto' not supported yet
 draft/expr/expr.prim.lambda.general-3.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.general-4.accept.cpp 'auto' not supported yet
