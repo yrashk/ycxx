@@ -739,6 +739,23 @@ static_assert(!__is_same(Identity<Original>, Identity<Owner::Member>));
 static_assert(!__is_same(Identity<Original>, Selected<Owner>));
 #endif
 ''')
+    (world.scope / 'throw-copies.cpp').write_text('''\
+struct Deleted { Deleted(int); Deleted(const Deleted&) = delete; };
+class Private { Private(const Private&); public: Private(int); };
+struct MoveOnly { MoveOnly(int); MoveOnly(MoveOnly&&); };
+struct Picky { Picky(int); Picky(const Picky&); Picky(Picky&) = delete; Picky(Picky&&); };
+#if defined(DELETED)
+void raise() { throw Deleted(1); }
+#elif defined(PRIVATE)
+void raise() { throw Private(1); }
+#elif defined(MOVED)
+void raise() { MoveOnly only(1); throw only; }
+#elif defined(PARENTHESIZED)
+void raise() { Picky picky(1); throw (picky); }
+#else
+void raise() { Picky picky(1); throw picky; }
+#endif
+''')
     (world.scope / 'memchr.cpp').write_text('static_assert(__builtin_memchr("abc", \'a\', 10) != nullptr);\n')
     (world.scope / 'memcmp.cpp').write_text('static_assert(__builtin_memcmp("abc", "bbc", 10) < 0);\n')
     memcmp_fixtures = Path(__file__).with_name('builtin_memcmp')
@@ -1458,6 +1475,12 @@ int use() { return transform(7); }
         if mode != 'gcc':
             invoke(*flags, '-fsyntax-only', 'dependent-template-qualifier.cpp', status=1)
         invoke(*flags, '-fsyntax-only', 'alias-identity.cpp')
+        # [except.throw]/5 and [expr.prim.id.unqual]/4 (docs/compatibility.toml, throw-copy-unrelated-context
+        # and throw-parenthesized-move).
+        invoke(*flags, '-fsyntax-only', 'throw-copies.cpp')
+        for case in ('DELETED', 'PRIVATE', 'MOVED'):
+            invoke(*flags, f'-D{case}', '-fsyntax-only', 'throw-copies.cpp', status=mode == 'spec')
+        invoke(*flags, '-DPARENTHESIZED', '-fsyntax-only', 'throw-copies.cpp', status=mode == 'gcc')
         invoke(*flags, '-fsyntax-only', 'memchr.cpp', status=mode == 'gcc')
         invoke(*flags, '-fsyntax-only', 'memcmp.cpp', status=mode != 'clang')
         for target in (LINUX, DARWIN):
@@ -3664,6 +3687,23 @@ int main() {{ return call(7) != 7; }}
                     subprocess.run([scope / 'concept-dependent-head'], cwd=scope, check=True, capture_output=True, timeout=20)
 
 
+def concept_dependent_subsumption(world):
+    fixture = Path(__file__).resolve().parents[1] / 'own/concepts/concept-dependent-subsumption.reject.cpp'
+    source = world.scope / fixture.name
+    shutil.copyfile(fixture, source)
+    for target in (LINUX, DARWIN):
+        for mode in MODES:
+            flags = [target, '-fcompat=' + mode, '-fsyntax-only']
+            if mode == 'clang':
+                flags.append('-DCLANG_COMPAT')
+            for extra in ([], ['-DADDRESS'], ['-DCONVERSION']):
+                args = [*flags, *extra, source.name]
+                cold, warm = (world.cxx(args, world.scope, env) for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == int(mode != 'clang'), (target, mode, extra, cold, warm)
+                if mode == 'spec':
+                    assert warm[2].count(b'error:') == 1 and b'ambiguous' in warm[2], warm[2]
+
+
 def constrained_lambda_members(world, gxx):
     scope = world.scope
     (scope / 'constrained-lambda.cpp').write_text('''\
@@ -5517,6 +5557,7 @@ def constraint_pack_tests(world, gxx):
     constrained_parameter_packs(world, gxx)
     concept_template_parameters(world)
     concept_dependent_template_heads(world)
+    concept_dependent_subsumption(world)
     constraint_expression_symbols(world, gxx)
     constrained_lambda_members(world, gxx)
     written_trait_constraint_symbols(world, gxx)
@@ -5543,6 +5584,7 @@ def constraint_mode_tests(world, gxx):
     constrained_parameter_packs(world, gxx)
     concept_template_parameters(world)
     concept_dependent_template_heads(world)
+    concept_dependent_subsumption(world)
     constraint_expression_symbols(world, gxx)
     constrained_lambda_members(world, gxx)
     written_trait_constraint_symbols(world, gxx)
