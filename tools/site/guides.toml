@@ -1,6 +1,6 @@
 # ycxx.org's guides (tools/site/build, #1989). Each [[guide]] is a user guide in docs/guide/
-# (DECISIONS §6.8), rendered as it is; its title is the file's "# " heading. A guide may instead
-# be made of README sections (readme_sections). `documents` links reference pages.
+# (DECISIONS §6.8), rendered as it is; its title is the file's "# " heading. `documents` links
+# reference pages.
 # Every docs/guide/*.md file must be listed here; the build fails on one that is not.
 
 [[guide]]
@@ -59,9 +59,8 @@ documents = ['docs/EMBEDDING.md']
 
 [[guide]]
 slug = 'roadmap'
-title = 'Not yet, and in progress'
+path = 'docs/guide/roadmap.md'
 summary = 'What ycxx does not do yet, and the slices being worked on.'
-readme_sections = ['Not yet', 'In progress']
 
 # Whole documents rendered as reference pages; a link to one of them points here.
 [[document]]

@@ -159,6 +159,8 @@ struct FunctionDef {
   // ([stmt.dcl]/3; irgen::FunctionInput).
   std::vector<irgen::FunctionInput::StaticGuard> guards{};
   EntityId guard_acquire = EntityId::none, guard_release = EntityId::none, atexit = EntityId::none, dso = EntityId::none;
+  EntityId guard_abort = EntityId::none;  // with `unwind_cleanups` (#1932)
+  bool unwind_throws = false;              // with `unwind_cleanups`: it has a throw-expression (#2162)
   // A definition with vague linkage (Itanium C++ ABI §5.2), which every unit using it may emit: a
   // weak definition, coalesced by the linker (ELF #422, Mach-O #124). `front`'s `vague_linkage`
   // decides it for the whole unit.
@@ -225,6 +227,7 @@ struct ClassShape {
   bool gcc_stack_calls = false;  // GCC's System V MEMORY class for an implicit deletion
   std::vector<std::uint8_t> bit_widths{};  // parallel to fields, empty for ordinary records
   std::vector<std::pair<std::uint8_t, std::uint8_t>> wide_bit_fields{};  // extent and alignment
+  std::vector<sema::UnnamedBitFieldRec> unnamed_bit_fields{};  // [class.bit]/2, layout only
   std::vector<std::uint32_t> overlapping_fields{};  // [[no_unique_address]] ([intro.object])
   bool layout_uncertain = false;  // source packing or alignment that native layout does not apply
   bool copy_abi_unknown = false;   // no ABI classification for this defaulted copy
@@ -244,6 +247,7 @@ struct ClassShape {
   bool plain_ownership_record = false;
   EntityId ownership_destructor = EntityId::none;
   EntityId nonthrowing_destructor = EntityId::none;
+  EntityId destructor = EntityId::none;  // none when trivial ([class.dtor]/8)
   std::vector<std::uint8_t> field_alignments{};  // parallel to fields when a member strengthens alignment
 };
 struct EnumShape {
@@ -299,7 +303,6 @@ struct TranslationUnit {
   // Its initialization functions ([basic.start.dynamic]), in order, each with the entity of its
   // startup array slot.
   std::vector<std::pair<EntityId, EntityId>> init_functions;
-  std::optional<ast::Loc> namespace_destruction;  // first variable whose destructor runs at exit
   std::optional<ast::Loc> duplicate_c_definition;  // GCC mode defers the error to native emission
   bool front_failed = false;           // the front end reported errors: nothing to compile
   bool virtual_emission_blocked = false;
@@ -718,7 +721,6 @@ struct FunctionSource {
   bool specialization = false;  // F is a function template specialization
   EntityId scope = EntityId::none;
   EntityId cleanup_resume = EntityId::none;  // the unit's, for a hosted or local cleanup only
-  bool structor = false;  // a constructor or destructor
 };
 struct FunctionSourceQ {
   using Key = FnKey;
@@ -746,6 +748,7 @@ struct FunctionIrValue {
   std::optional<BackError> error;
   bool unwinds = false;     // irgen::FunctionIr::unwinds
   bool terminates = false;  // irgen::FunctionIr::terminates
+  bool throws = false;      // irgen::FunctionIr::throws
 };
 struct FunctionIr {
   using Key = FnKey;
@@ -1169,7 +1172,8 @@ QueryLayout::SysvEightbytes QueryLayout::sysv_eightbytes(const ClassShape& shape
     return true;
   };
   auto record = [&](this auto&& record, const ClassShape& s, const ClassLayout& r, std::uint64_t at) -> bool {
-    if (!s.wide_bit_fields.empty() || s.layout_uncertain) return false;
+    // GCC classifies an unnamed bit-field's eightbyte INTEGER and Clang leaves it to the others.
+    if (!s.wide_bit_fields.empty() || !s.unnamed_bit_fields.empty() || s.layout_uncertain) return false;
     auto object = [&](this auto&& object, QualType t, std::uint64_t offset) -> bool {
       const QualType c = in.types.canon(t);
       if (in.types.is<ast::TArray>(c)) {
@@ -1279,7 +1283,14 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
     else
       bases.push_back(placed(in.intern_type(ast::TClass{b})));
   }
+  auto unnamed = it->unnamed_bit_fields.begin();
+  auto unnamed_before = [&](std::size_t before) {
+    for (; unnamed != it->unnamed_bit_fields.end() && unnamed->before == before; ++unnamed)
+      places.push_back(ast::unnamed_bit_field_placed(placed(in.canonical(unnamed->type)), *target_, compatibility_,
+                                                     unnamed->bit_width, unnamed->wide_bit_width));
+  };
   for (std::size_t i = 0; i < it->fields.size(); ++i) {
+    unnamed_before(i);
     ast::Placed f = placed(in.canonical(it->fields[i]));
     f.potentially_overlapping = std::ranges::binary_search(it->overlapping_fields, std::uint32_t(i));
     if (!it->bit_widths.empty()) f.bit_width = it->bit_widths[i];
@@ -1290,6 +1301,7 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
     if (!it->field_alignments.empty()) f.align = std::max(f.align, std::uint64_t(it->field_alignments[i]));
     places.push_back(std::move(f));
   }
+  unnamed_before(it->fields.size());
   const ast::Target* root = it->peer_virtual_layout == sema::PeerVirtualLayout::root || it->dynamic_root ? target_ : nullptr;
   ast::RecordLayout r;
   if (const auto& v = it->vbase_layout) {
@@ -1538,8 +1550,6 @@ engine::query_task<FunctionSource> FunctionSourceQ::run(engine::Ctx& cx, FnKey k
     out.declared = true;
     out.specialization = entity.template_type.has_value();
     out.scope = entity.scope;
-    out.structor = entity.special == Special::constructor || entity.special == Special::destructor ||
-                   entity.special == Special::deleting_destructor || entity.special == Special::base_object_destructor;
   }
   if (out.def.unwind == UnwindEligibility::hosted_cleanup || out.def.unwind_cleanups)
     out.cleanup_resume = tu.cleanup_resume;
@@ -1583,6 +1593,10 @@ class UnitFacts : public irgen::TypeFacts {
       const ClassShape* s = class_shape(shapes, index, c);
       return s && std::ranges::binary_search(s->overlapping_fields, field);
     };
+    destructor_of = [&shapes, &index](EntityId c) {
+      const ClassShape* s = class_shape(shapes, index, c);
+      return s ? s->destructor : EntityId::none;
+    };
   }
   ConstId string_address(ConstId c) { return universe().consts->address_of(c); }
   bool is_constexpr(EntityId e) { return std::ranges::binary_search(unit_->constexpr_functions, e); }
@@ -1623,12 +1637,16 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     needs_nonthrowing = facts.classify(type) == irgen::TypeClass::record;
   }
   input.unwind_cleanups = input.exceptions_enabled && d.unwind_cleanups && src.cleanup_resume != EntityId::none;
-  input.unwind_structor = src.structor;
-  if (needs_nonthrowing || input.unwind_cleanups)
+  // With exceptions, irgen also tells an x86-64 Linux frame whether its body may raise one
+  // (FunctionIr::throws, #1931).
+  const ast::Target& target = config ? *config->target : *universe().target;
+  if (needs_nonthrowing || input.unwind_cleanups ||
+      (input.exceptions_enabled && target.triple == ast::x86_64_linux.triple))
     input.nonthrowing_functions = co_await cx.fetch<UnitNonthrowingFunctions>(k.tu);
   input.guards = d.guards;
   input.guard_acquire = d.guard_acquire;
   input.guard_release = d.guard_release;
+  input.guard_abort = d.guard_abort;
   input.atexit = d.atexit;
   input.dso = d.dso;
   if (d.unwind == UnwindEligibility::hosted_catch) {
@@ -1736,7 +1754,7 @@ std::string Optimized::show(const Machine& m) {
 engine::query_task<FunctionIrValue> FunctionIr::run(engine::Ctx& cx, FnKey k) {
   const Generated& g = co_await cx.fetch<FunctionGen>(k);
   if (!g.ir) co_return FunctionIrValue{std::nullopt, g.error};
-  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates};
+  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates, g.ir->throws};
 }
 
 engine::query_task<ir::FunctionDebug> FunctionDebug::run(engine::Ctx& cx, FnKey k) {
@@ -1938,6 +1956,9 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
     }
+    // A throw needs the frame's unwind information, which x86-64 Linux writes as AArch64 Linux
+    // does (#1931): a throw with nothing to destroy unwinds through the frame as well (#2162).
+    if (def.unwind_throws && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
     // Extend outgoing narrow results for interoperability. Lowering truncates incoming results
     // to the declared width, as the System V AMD64 psABI §3.2.3 leaves excess bits unspecified.
     config.min_result_bits = 32;
@@ -1956,6 +1977,9 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
     }
+    // Every AArch64 Linux frame has its unwind information (aarch64::FrameUnwind), so a throw
+    // with nothing to destroy unwinds through it as well (#2162).
+    if (def.unwind_throws && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
   } else if (!config.unreachable_body && std::ranges::contains(f.body->nodes, ir::Op::invoke, &ir::Node::op)) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
@@ -2460,7 +2484,9 @@ struct LinuxFunction {
   EntityId entity;
   const x86_64::MachineCode* code;
   bool weak;
-  bool cleanup_free_unwind;
+  // How its frame meets an exception no landing pad takes, as on AArch64 Linux: `through` and
+  // `terminates` frames get an FDE, `terminates` with an LSDA without call sites (#1931).
+  aarch64::FrameUnwind unwind;
   std::string_view base_object_name;
   bool catch_int;
 };
@@ -2787,9 +2813,11 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
     const std::uint32_t text = o.add_section(obj::standard_section::text);
     std::optional<std::uint32_t> frames, exception_tables, personality_cell, int_type_cell;
     const bool has_handlers = std::ranges::any_of(functions, [](const LinuxFunction& f) {
-      return f.code->unwind_sites.has_value();
+      return f.code->unwind_sites.has_value() || f.unwind == aarch64::FrameUnwind::terminates;
     });
-    if (has_handlers || std::ranges::any_of(functions, &LinuxFunction::cleanup_free_unwind))
+    if (has_handlers || std::ranges::any_of(functions, [](const LinuxFunction& f) {
+          return f.unwind != aarch64::FrameUnwind::undescribed;
+        }))
       frames = o.add_section(obj::standard_section::eh_frame);
     if (has_handlers) {
       exception_tables = o.add_section(obj::standard_section::gcc_except_table);
@@ -2830,12 +2858,14 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
           return std::unexpected(aarch64::CodegenError{f.entity, "a text relocation exceeds the object offset limit"});
         sec.relocate(linux_relocation(r.kind), target->second, r.addend, static_cast<std::uint32_t>(base + r.offset));
       }
-      if (f.cleanup_free_unwind || f.code->unwind_sites) {
+      if (f.unwind != aarch64::FrameUnwind::undescribed || f.code->unwind_sites) {
         std::optional<std::uint32_t> lsda_anchor;
-        if (f.code->unwind_sites) {
+        const bool terminating = f.unwind == aarch64::FrameUnwind::terminates;
+        if (f.code->unwind_sites || terminating) {
           // A weak definition's copy keeps its own frame and table: both relocate against local
           // anchors in this object's single text section, whichever copy the linker binds.
-          auto lsda = x86_64::exception_lsda(*f.code, f.catch_int);
+          auto lsda = f.code->unwind_sites ? x86_64::exception_lsda(*f.code, f.catch_int)
+                                           : std::expected<std::vector<std::uint8_t>, std::string>(x86_64::terminating_lsda());
           if (!lsda) return std::unexpected(aarch64::CodegenError{f.entity, lsda.error()});
           auto& tables = o.sections[*exception_tables];
           if (lsda->size() + tables.size() > std::numeric_limits<std::uint32_t>::max())
@@ -2845,7 +2875,7 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
           if (f.catch_int) tables.relocate(obj::reloc_kind::x86_64_pc32, *int_type_cell);
         }
         obj::section& frame = o.sections[*frames];
-        auto fields = x86_64::append_eh_frame(frame.bytes, cies, *f.code);
+        auto fields = x86_64::append_eh_frame(frame.bytes, cies, *f.code, terminating);
         if (!fields) return std::unexpected(aarch64::CodegenError{f.entity, fields.error()});
         // The host linker may preempt the callable symbol, but this FDE describes these bytes.
         const auto anchor = o.define({}, obj::binding::local, text, base);
@@ -2973,11 +3003,6 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   if (tu.virtual_base_emission) {
     errors.push_back({tu.virtual_base_emission,
                       "native output for the constructors, destructors and virtual functions of a class with virtual bases is not supported yet"});
-    co_return co_await locate_errors(cx, id, std::move(out));
-  }
-  if (elf && tu.namespace_destruction) {
-    errors.push_back({tu.namespace_destruction, std::format("namespace-scope destruction is not supported on {}",
-                                                            target_is_linux ? "x86-64 Linux" : "AArch64 Linux")});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
   for (const FunctionDef& f : tu.functions)
@@ -3627,12 +3652,17 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     errors.push_back({ast::Loc{def.item, def.body_offset}, "codegen: " + ms[i].get().error});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
-  // How an AArch64 Linux frame meets an exception no landing pad takes (#1991,
-  // aarch64::FrameUnwind): it lets it through when the unit has no exceptions, the definition was
-  // certified, or irgen gave it pads for every pending object; a noexcept function terminates it
-  // ([except.spec]); any other frame is left undescribed, as x86-64 Linux leaves it.
+  // How a Linux frame meets an exception no landing pad takes (#1991, #1931,
+  // aarch64::FrameUnwind): it lets it through when the definition was certified or irgen gave it
+  // pads for every pending object; a noexcept function terminates it ([except.spec]); any other
+  // frame is left undescribed, so the exception terminates there too. Without exceptions, every
+  // AArch64 Linux frame lets it through, and an x86-64 Linux frame is described only if certified.
+  const bool exceptions = !config || config->exceptions_enabled;
   std::vector<aarch64::FrameUnwind> unwinds(fns.size(), aarch64::FrameUnwind::through);
-  if (arch == obj::target::aarch64_linux && (!config || config->exceptions_enabled)) {
+  if (arch == obj::target::x86_64_linux && !exceptions)
+    for (std::size_t i = 0; i < fns.size(); ++i)
+      if (definitions[i]->unwind == UnwindEligibility::none) unwinds[i] = aarch64::FrameUnwind::undescribed;
+  if ((arch == obj::target::aarch64_linux || arch == obj::target::x86_64_linux) && exceptions) {
     const auto irs = co_await cx.par_map<FunctionIr>(fns);
     for (std::size_t i = 0; i < fns.size(); ++i) {
       // The entity's record has a destructor's implicit exception specification too.
@@ -3641,6 +3671,11 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       unwinds[i] = definitions[i]->unwind != UnwindEligibility::none || irs[i].get().unwinds
                        ? aarch64::FrameUnwind::through
                        : nonthrowing ? aarch64::FrameUnwind::terminates : aarch64::FrameUnwind::undescribed;
+      // No exception arises in an x86-64 frame whose body neither calls a function that may throw
+      // nor throws, so it needs no terminating LSDA, nor the personality routine one names.
+      if (arch == obj::target::x86_64_linux && unwinds[i] == aarch64::FrameUnwind::terminates &&
+          !irs[i].get().throws)
+        unwinds[i] = aarch64::FrameUnwind::through;
     }
   }
   const auto weak_definition = [&](const FunctionDef& def) {
@@ -3662,8 +3697,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         const auto base_name = base_object_names.find(def.entity);
         const std::string_view name = base_name == base_object_names.end() ? std::string_view{} : base_name->second;
         const bool catch_int = def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value();
-        code.push_back({fns[i].fn, &*ms[i].get().linux_code, weak_definition(def),
-                        def.unwind != UnwindEligibility::none, name, catch_int});
+        code.push_back({fns[i].fn, &*ms[i].get().linux_code, weak_definition(def), unwinds[i], name, catch_int});
       }
       return assemble_linux(tu.name, code, data, symbols, virtual_table, keyless_type_info, asm_hidden, dynamic_tables,
                             template_parameter_objects);

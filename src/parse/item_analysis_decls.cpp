@@ -655,6 +655,7 @@ auto ItemAnalysis::declaration() -> void {
       const auto checks = ps_.deferred_argument_checks();
       const auto ranks = ps_.deferred_rank_checks();
       const auto type_arguments = ps_.deferred_alias_type_arguments();
+      const auto layouts = ps_.formed_layout_arguments();
       const std::size_t closures = s_.closures.size();
       const u32 closure_aliases = s_.closure_alias_uses;
       ps_.namespace_alias_type = true;
@@ -671,7 +672,7 @@ auto ItemAnalysis::declaration() -> void {
       if (ps_.deferred_immediate_calls() != calls) {
         pattern.kind = ps_.deferred_argument_checks() == checks ? Kind::retained : Kind::may_erase;
         pattern.class_result = ps_.deferred_class_immediate_calls() != class_calls;
-      } else if (!pattern.rank_checks && !s_.templates().structural_operand(*t)) {
+      } else if (!pattern.rank_checks && (!s_.templates().structural_operand(*t) || ps_.formed_layout_arguments() != layouts)) {
         pattern.kind = Kind::unrepresented;
       }
       // [temp.alias]/5: a lambda's closure type is each specialization's own, read again, also
@@ -1397,7 +1398,7 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
   q_.own_class_complete = true;
   if (ps_.at_end()) {
-    ps_.expect(Tk::semi);  // the `;` is missing ([class.pre]/1)
+    ps_.expect_class_semicolon();  // the `;` is missing ([class.pre]/1)
   } else if (!ps_.accept(Tk::semi)) {
     ps_.unsupported(ps_.pos());  // declarators after a partial specialization
     bad();
@@ -1559,7 +1560,7 @@ auto ItemAnalysis::member_requires_clause(const std::vector<parse::Param>& param
   s_.this_type = saved_this;
   if (substitute) {
     s_.template_args = bound;
-    const auto normal = s_.templates().substitute_constraint(trailing_requires_, bound);
+    const auto normal = s_.templates().substitute_member_constraint(trailing_requires_, bound);
     // An empty disjunction: never satisfied.
     trailing_requires_ = normal ? *normal
                                 : s_.ins().intern_value(ast::VConstraint{1, s_.ins().intern_seq(std::span<const ConstId>{})});
@@ -2155,7 +2156,7 @@ auto ItemAnalysis::class_definition() -> void {
     return;
   }
   if (ps_.at_end()) {  // the `;` is missing; the definition stands ([class.pre]/1)
-    ps_.expect(Tk::semi);
+    ps_.expect_class_semicolon();
     return;
   }
   // Namespace names introduced by members precede the declarators after the closing brace.
@@ -2270,7 +2271,7 @@ auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, Ent
     return;
   }
   if (ps_.at_end()) {  // the `;` is missing; the definition stands ([class.pre]/1)
-    ps_.expect(Tk::semi);
+    ps_.expect_class_semicolon();
     return;
   }
   DeclSpec spec;
@@ -3357,6 +3358,7 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
   if (alignment) p_->field_alignment_specifiers_.try_emplace(k_, alignment->specifiers);
   const bool shared_overlap = layout_attribute(p_->region(), it_->begin, ps_.index(),
                                                LayoutAttributes::leading_affecting_layout, applied, "no_unique_address");
+  if (!inst_) p_->unnamed_bit_fields_.erase(k_);
   do {
     const bool conversion = ps_.conversion_id_ahead();
     if (spec.explicit_at) {
@@ -3377,6 +3379,15 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       s_.diag(ps_.pos(), Diag::missing_type_specifier);
       return bad();
     }
+    // `T : width` declares an unnamed bit-field ([class.bit]/2), which is not a member.
+    if (!conversion && ps_.is(Tk::colon)) {
+      if (alignment) {
+        s_.diag(alignment->at, Diag::attributes_not_allowed);
+        return bad();
+      }
+      if (fields_only || !unnamed_bit_field(spec, c.entity)) return bad();
+      continue;
+    }
     using enum Parser::NamedExceptionSpec;
     auto exception = class_member;
     if (p_->defaulted_body(k_)) exception = defaulted_assignment;
@@ -3390,8 +3401,14 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
     const bool own_head = member_template_;
     const bool abbreviated = abbreviated_declarator(own_head, [&] {
       const Parser::GccSignatureScope spelling{ps_, member_template_};
-      return ps_.declarator(spec.type, /*abstract=*/false, /*typedef_=*/false, conversion, exception,
-                            /*defer_ref_check=*/true, /*reject_parameter_defaults=*/false, array_bounds);
+      const auto saved_object =
+          std::exchange(ps_.member_object_class, spec.is_static ? std::nullopt : std::optional(ast::without_cv(c.type)));
+      const bool saved_static = std::exchange(ps_.static_member_declarator, spec.is_static);
+      auto result = ps_.declarator(spec.type, /*abstract=*/false, /*typedef_=*/false, conversion, exception,
+                                   /*defer_ref_check=*/true, /*reject_parameter_defaults=*/false, array_bounds);
+      ps_.static_member_declarator = saved_static;
+      ps_.member_object_class = saved_object;
+      return result;
     }, d);
     // An abbreviated member function template ([dcl.fct]/22, [temp.mem]): one declarator, a
     // function's, neither virtual nor a conversion function.
@@ -3679,6 +3696,11 @@ auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, E
   };
   const auto type = s_.types().builtin_of(d.type);
   const auto size = type ? s_.world().target[*type].size : 0;
+  // An unnamed bit-field shall not be cv-qualified ([class.bit]/2, CWG2229).
+  if (!d.named && sema::Types::cv(s_.types().canonical(d.type)) != sema::Cv::none) {
+    s_.diag(ps_.pos(), Diag::unnamed_bit_field_cv);
+    return std::nullopt;
+  }
   if (d.name_at != d.begin || d.template_args || member_template_ || spec.is_static || !q_.defining_bases(owner).empty() ||
       p_->class_rec_is_union(it_->parent) || record.template_depth != 0 || record.specialization ||
       sema::Types::cv(s_.types().canonical(d.type)) != sema::Cv::none ||
@@ -3694,22 +3716,46 @@ auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, E
   std::optional<ConstId> v;
   if (s_.types().is_integral(e.type())) v = sema::Evaluator(s_, q_).evaluate(e).value;
   auto& values = s_.world().values;
-  u64 width = v && values.rec(*v).kind == sema::ValueKind::integer && !values.rec(*v).wide ? values.rec(*v).bits : 0;
-  if (width == 0 || width > 255) {
-    s_.diag(at, Diag::bit_field_width);
+  const bool known = v && values.rec(*v).kind == sema::ValueKind::integer && !values.rec(*v).wide;
+  const u64 width = known ? values.rec(*v).bits : 0;
+  // Only an unnamed bit-field can have width zero ([class.bit]/1).
+  if (!known || (width == 0 && d.named) || width > 255) {
+    s_.diag(at, d.named ? Diag::bit_field_width : Diag::unnamed_bit_field_width);
     return std::nullopt;
   }
   if (ps_.is(Tk::equal) || ps_.is(Tk::l_brace)) {
-    s_.diag(ps_.pos(), Diag::bit_field_initializer);
+    // [class.mem.general]/10: only a data member has a default member initializer.
+    s_.diag(ps_.pos(), d.named ? Diag::bit_field_initializer : Diag::unnamed_bit_field_initializer);
     return std::nullopt;
   }
   if (width > u64(size * 8)) {
+    // GCC names an unnamed one `<anonymous>`; Clang warns only for a named one.
     if (s_.compatibility() == ast::Compatibility::gcc)
-      s_.diag(d.name_at, Diag::bit_field_excess_width, s_.world().entities.rec(owner).name, d.name);
-    else if (s_.compatibility() == ast::Compatibility::clang)
+      s_.diag(d.name_at, Diag::bit_field_excess_width, s_.world().entities.rec(owner).name,
+              d.named ? d.name : s_.ins().names.intern("<anonymous>"));
+    else if (s_.compatibility() == ast::Compatibility::clang && d.named)
       s_.diag(d.name_at, Diag::bit_field_truncated_width, d.name, width, size * 8);
   }
   return u8(width);
+}
+
+// An unnamed bit-field ([class.bit]/2): its declared type and width, for the layout of the class.
+auto ItemAnalysis::unnamed_bit_field(const DeclSpec& spec, EntityId owner) -> bool {
+  parse::Declarator d;
+  d.type = spec.type;
+  d.begin = d.name_at = ps_.pos();
+  // GCC accepts a cv-qualified one, which CWG2229 makes ill-formed: in GCC mode the qualifiers go.
+  if (s_.compatibility() == ast::Compatibility::gcc) d.type = sema::Types::unqualified(s_.types().canonical(d.type));
+  if (spec.is_inline || spec.is_constexpr || spec.is_consteval || spec.virtual_at) {
+    s_.diag(spec.begin, Diag::bit_field_declaration);
+    return false;
+  }
+  const auto width = bit_field(spec, d, owner);
+  if (!width) return false;
+  const auto size = s_.world().target[*s_.types().builtin_of(d.type)].size;
+  const u8 bit_width = u8(std::min(int(*width), size * 8));
+  p_->unnamed_bit_fields_[k_].push_back({u32(decls_.size()), d.type, bit_width, *width != bit_width ? *width : u8(0)});
+  return true;
 }
 
 auto ItemAnalysis::friend_declaration() -> void {
@@ -3779,7 +3825,8 @@ auto ItemAnalysis::friend_declaration() -> void {
   if (ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less && !definition && !friend_at) return friend_class_template();
   // A class template's friend classes are analysed again in each specialization, with its
   // arguments; a friend function it declares without defining is not supported yet (#259).
-  if (ps_.is(Tk::kw_template) || (templated && definition && !p_->namespace_class_template_friend(k_))) {
+  if (ps_.is(Tk::kw_template) ||
+      (templated && definition && !p_->namespace_class_template_friend(k_) && !p_->member_class_template_friend(k_))) {
     s_.diag(friend_at.value_or(ps_.pos()), Diag::not_supported, Tk::kw_friend);  // in or of a template (#259)
     return bad();
   }

@@ -1,0 +1,154 @@
+# Test context for examples from the pinned draft's declarations chapter.
+
+["dcl.type.cv-1"]
+fingerprint = "d1fe1f7bcc59bf3a"
+reason = "Put the declarations and statements in a function scope."
+prepend = "void test() {"
+append = "}"
+errors = [3, 8, 29]
+
+["dcl.type.decltype-2"]
+fingerprint = "102654732640e5e8"
+reason = "The comment continuing the deleted-destructor error describes the same diagnostic."
+errors = [21]
+
+["dcl.type.auto.deduct-2"]
+fingerprint = "f9acbab759404def"
+reason = "Declare a concrete operand for the example's placeholder expression."
+prepend = "const int expr = 12;"
+
+["dcl.name-1"]
+fingerprint = "8e16f947741c19e4"
+reason = "Give the six standalone type-ids a valid context in alias declarations."
+replace = [
+    { from = "int                 //", to = "using T1 = int;                 //" },
+    { from = "int *               //", to = "using T2 = int *;               //" },
+    { from = "int *[3]            //", to = "using T3 = int *[3];            //" },
+    { from = "int (*)[3]          //", to = "using T4 = int (*)[3];          //" },
+    { from = "int *()             //", to = "using T5 = int *();             //" },
+    { from = "int (*)(double)     //", to = "using T6 = int (*)(double);     //" },
+]
+
+["dcl.ambig.res-3"]
+fingerprint = "eb5b20d9b6e6b30c"
+reason = "The draft introduces the second block as another example and repeats the class definition."
+parts = [{ blocks = [1], errors = [8] }, { blocks = [2] }]
+
+["dcl.ptr-1"]
+fingerprint = "97d2dccd421e0e15"
+reason = "Put the declarations and statements in a function scope."
+prepend = "void test() {"
+append = "}"
+errors = [12, 13, 14, 15, 16, 17, 18]
+
+["dcl.ref-2"]
+fingerprint = "4873b031a6fa7792"
+reason = "Give both statements that illustrate reference effects a function scope."
+replace = [
+    { from = "f(d);", to = "void test_f() { f(d); }" },
+    { from = "g(3) = 7;", to = "void test_g() { g(3) = 7; }" },
+]
+
+["dcl.fct-2"]
+fingerprint = "3c6add4c676c826f"
+reason = "Give the variadic calls function scope and supply their two integer arguments."
+replace = [
+    { from = 'printf("hello world");', to = "void test_printf(int a, int b) {\n  printf(\"hello world\");" },
+]
+append = "}"
+
+["dcl.fct-7"]
+fingerprint = "b10d60b064edff18"
+reason = "Include the declaration of FILE."
+prepend = "#include <stdio.h>"
+
+["dcl.fct-11"]
+fingerprint = "0f7ff1ab8ae1751e"
+reason = "Give the placeholder concept a valid constraint expression."
+replace = [{ from = "/* ... */", to = "true" }]
+
+["dcl.fct.default-1"]
+fingerprint = "a07d965f7784a1e0"
+reason = "Give the three calls that illustrate default arguments a function scope."
+replace = [
+    { from = "point(1,2);  point(1);  point();", to = "void test() { point(1,2);  point(1);  point(); }" },
+]
+
+["dcl.init.aggr-6"]
+fingerprint = "25273654da321c8f"
+reason = "Supply the declaration and unqualified name of std::string."
+prepend = """
+#include <string>
+using std::string;
+"""
+
+["dcl.init.aggr-15"]
+fingerprint = "14cade32cad776fc"
+reason = "Compile each equivalent initialization of y independently."
+parts = [{ blocks = [1] }, { blocks = [2] }]
+
+["dcl.init.list-7"]
+fingerprint = "90a651ba33411a07"
+reason = "Supply uint32_t and evaluate the call in a function scope."
+prepend = "#include <stdint.h>"
+replace = [{ from = "f({ 42 });", to = "void test() { f({ 42 }); }" }]
+errors = [4, 6, 9, 13]
+
+["dcl.init.list-13"]
+fingerprint = "03e28b73926fdf84"
+reason = "The second block illustrates an implementation and assumes a nonstandard initializer_list constructor."
+blocks = [1]
+
+["dcl.enum-3"]
+fingerprint = "7e113ce01af55a41"
+reason = "Give the two conditional statements function scope and supply the omitted first body."
+replace = [
+    { from = "if (*cp == blue)", to = "void test_blue() { if (*cp == blue) { } }" },
+    { from = "if (y) { }", to = "void test_condition() { if (y) { } }" },
+]
+errors = [6, 10, 12]
+
+["namespace.def.general-2"]
+fingerprint = "2a26e827a5bc8c08"
+reason = "Compile the two equivalent namespace definitions independently."
+parts = [{ blocks = [1] }, { blocks = [2] }]
+
+["dcl.link-1"]
+fingerprint = "63bb2ef37e214b87"
+reason = "Declare complex so the example can focus on language linkage."
+prepend = "struct complex;"
+
+["dcl.align-1"]
+fingerprint = "09f4e9c8c426af6c"
+reason = "Check the weak alignment at the class head where the offending specifier appears."
+errors = [3]
+prepend = '''
+// XFAIL: gcc GCC 16 accepts the weak class alignment #2229
+'''
+
+["dcl.align-3"]
+fingerprint = "42c05975664d1cd0"
+reason = "Use a data member to verify buffer size and placement with weaker and stronger alignment requests."
+prepend = '''
+using T = double;
+constexpr int N = 3;
+template<int A> struct Holder {
+  char before;
+'''
+append = '''
+};
+using Weak = Holder<alignof(short)>;
+using Strong = Holder<16>;
+static_assert(alignof(Weak) == alignof(T));
+static_assert(alignof(Strong) == 16);
+static_assert(__builtin_offsetof(Weak, buffer) % alignof(T) == 0);
+static_assert(__builtin_offsetof(Strong, buffer) % 16 == 0);
+static_assert(sizeof(Weak::buffer) == N * sizeof(T));
+static_assert(sizeof(Strong::buffer) == N * sizeof(T));
+'''
+replace = [{ from = 'alignas(T) alignas(A) T buffer[N];', to = '  alignas(T) alignas(A) T buffer[N];' }]
+
+["dcl.attr.nouniqueaddr-1"]
+fingerprint = "1164c8a10f4f96c6"
+reason = "Declare the omitted Bucket type used only through a pointer."
+prepend = "struct Bucket;"
