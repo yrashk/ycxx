@@ -637,6 +637,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: rerun Ninja in the same build directory after changing imports during a build.
   - Learned on #101.
 
+- **An edit saved while its file compiles leaves a stale object that Ninja calls current.** On
+  #1787 a second parser edit landed while `parser.cppm` was compiling. The object was newer than
+  the source, so the next build did no work, and probes kept failing on code that was already
+  fixed.
+  - Do: finish editing before you start a build. If you edited during one, `touch` the file and
+    build again. Before you debug a fix that "did nothing", check that the object is newer than
+    your last edit.
+
 - **Find where an incremental build's time goes with the trace's counts and a sampler's times.**
   On #938 the JSON trace of a 1 MB file had 280k events and doubled the build. Its per-kind self
   times blamed `FunctionSourceQ` for 2 s of CPU after its scan was already gone, because each

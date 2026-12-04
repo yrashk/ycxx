@@ -6104,8 +6104,11 @@ public:
           return {NodeId::none, e.begin, pos()};
         }
         std::optional<NameId> member_class;
-        // Recognize a direct invocation with one class qualifier ([expr.ref]).
-        if (qualifier == 2 && !keyword && kind(2) == Tk::identifier && kind(3) == Tk::l_paren) {
+        // Recognize a direct invocation with one class qualifier ([expr.ref]), of a member
+        // named by an identifier or an operator-function-id (`s.S::operator==(t)`).
+        if (qualifier == 2 && !keyword &&
+            ((kind(2) == Tk::identifier && kind(3) == Tk::l_paren) ||
+             (kind(2) == Tk::kw_operator && !punctuator_operator_suffix(3).empty()))) {
           member_class = name_of(tok());
           bump();
           bump();
@@ -6115,7 +6118,7 @@ public:
           const u32 name_at = pos();
           const auto n = expression_id(punctuator_operator_suffix(1));
           if (!n) return {NodeId::none, e.begin, pos()};
-          e = s_->member(e, arrow, *n, pos(), at, name_at);
+          e = s_->member(e, arrow, *n, pos(), at, name_at, member_class);
           break;
         }
         // `E.operator T`: a member named by a conversion-function-id ([class.conv.fct]).
@@ -6930,7 +6933,7 @@ public:
     bool keyword = s && kind(next) == Tk::kw_template && kind(next + 1) == Tk::identifier;
     if (keyword) ++next;
     std::string_view suffix;
-    if (s && s->ns && kind(next) == Tk::kw_operator) suffix = punctuator_operator_suffix(next + 1);
+    if (s && kind(next) == Tk::kw_operator) suffix = punctuator_operator_suffix(next + 1);
     if (!s || (suffix.empty() && !lookup_id_ahead(next))) {
       if (!decltype_qualifier_ahead()) {
         s_->diag(begin, Diag::not_a_namespace, is(Tk::identifier) ? name_of(tok()) : s_->no_name());
