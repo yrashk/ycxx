@@ -39,30 +39,24 @@ def summary(text, limit=220):
 
 
 def map_data(fm):
-    """The compact data the treemap draws and its tooltips show (inlined in the pages that show
-    it): id, name, status, size (the map's usage impact), rank, coverage (the map's: done 1,
-    missing 0, a partial row's pass ratio in [0.1, 0.9]), whether that coverage is measured, the
-    standard, uses and projects, draft examples, the conformance sample if used, chapter and note."""
+    """The tooltip data, keyed by the same feature IDs as the SVG links."""
     groups = {g['id']: g['name'] for g in fm['groups']}
-    return [{'id': f['id'], 'n': plain(f['name']), 's': f['status'], 'v': round(f['impact'], 4), 'r': f['rank'],
+    return {f['id']: {'n': plain(f['name']), 's': f['status'], 'r': f['rank'],
              'c': round(f['coverage'], 3), 'm': 1 if f['measured'] else 0, 'std': f['std'],
-             'u': -1 if f['uses'] is None else f['uses'], 'p': f['projects'] or 0, 'x': f['examples'],
-             'cases': [sum(t['expected'] == 'PASS' for t in f['coverage_tests']), len(f['coverage_tests'])]
-             if f['coverage_basis'] == 'conformance_cases' else None,
+             'u': f['uses'], 'core': f['core'], 'p': f['projects'], 'x': f['examples'],
+             'cases': [sum(t['expected'] == 'PASS' for t in f['coverage_tests']), len(f['coverage_tests'])],
              'g': groups[f['group']], 't': summary(f['note'])}
-            for f in fm['features']]
+            for f in fm['features']}
 
 
-def map_figure(fm, root, height, caption=True):
+def map_figure(fm):
     data = json.dumps(map_data(fm), separators=(',', ':')).replace('</', '<\\/')
-    counts = {s: sum(f['status'] == s for f in fm['features']) for s in STATUSES}
-    cap = (f'<div class="tm-cap"><span>C++26 feature map · {len(fm["features"])} features · area ∝ usage in real code · '
-           f'hover for a summary, click for the feature</span><span class="tm-key">missing {counts["missing"]} '
-           f'<i class="tm-ramp" aria-hidden="true"></i> done {counts["done"]} · {counts["partial"]} partial, by test pass rate '
-           f'<i class="tm-hatch" aria-hidden="true"></i> not measured</span></div>') if caption else ''
-    return (f'<figure class="tm-fig">{cap}<div class="tm" style="height:{height}px" data-root="{root}" '
-            f'role="img" aria-label="Treemap of the {len(fm["features"])} features, sized by usage and colored by status">'
-            f'<script type="application/json">{data}</script></div></figure>')
+    state = fm['inventory']['state']
+    return ('<figure class="tm-fig"><figcaption class="tm-cap">'
+            '<span>Hover or focus a tile for details. Select it to open the feature.</span>'
+            '<span class="tm-scroll">Scroll sideways to see the whole map.</span></figcaption>'
+            f'<div class="tm" tabindex="0" role="region" aria-label="Scrollable C++26 feature map" data-state="{state}">'
+            f'{fm["site_map"]}<script type="application/json">{data}</script></div></figure>')
 
 
 def rows(fm, groups, root):
@@ -110,7 +104,7 @@ The impact-weighted map score is {cov["weighted"]:.1%}, with a range of {cov["lo
 {cov["high"]:.1%} depending on the unmeasured partial features.</p>
 <p class="note">{data_state} for <code>{escape(fm["host"])}</code> at <code>{escape(inventory["commit"][:12])}</code> ·
 {inventory["distinct_tests"]} distinct tests · {inventory["draft_skipped"]} draft examples skipped in extraction.</p>
-{map_figure(fm, root, 300)}
+{map_figure(fm)}
 <div class="fb" id="fb">
   <aside class="fb-filters">
     <div><label for="fq" class="h">Search</label><input type="search" id="fq" placeholder="lambda, constexpr, [temp.deduct], #165"></div>
