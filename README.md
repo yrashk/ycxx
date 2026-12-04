@@ -35,7 +35,9 @@ library is still out of reach; the gaps are mapped in
 
 The [C++26 feature map](https://github.com/yrashk/ycxx/issues/282) lists every language feature
 with its status on `main`, ranked by how much real code uses it. Its map, below, sizes each
-feature by that use and colors it from missing (red) to done (blue); click it for the table.
+feature by that use and colors it from missing (red) to done (blue). Partial features use
+draft examples or selected conformance cases run by CI. The
+[interactive map](https://ycxx.org/features/) shows the cases behind each score.
 
 <p align="center">
 <a href="https://github.com/yrashk/ycxx/issues/282">
