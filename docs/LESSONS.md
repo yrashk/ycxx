@@ -56,6 +56,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   is bound where it is declared and used at each call that omits the argument. Give its closure
   internal linkage and let the existing item query supply the body. Learned on #2210.
 
+- **Keep closures from the complete-class pass with replayed declarations.** A member default
+  is parsed after the initial member item. Register its closure bodies for constant evaluation
+  and native emission when the deferred expression is bound. Learned on #2236.
+
 - **Exercise the default feature-map probe command before pushing.** The policy check and
   `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
   `--ycxx` to support toolchain discovery left the probe validating the optional argument before
@@ -908,8 +912,30 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     operations both back ends already lower; check the zero and overflow cases in each `select`
     arm.
   - Learned on #468.
+- **A form that a declaration rejects as unsupported can miscompile as a call argument.**
+  `const int& r = {};` reported "ValueInit as a prvalue where a glvalue is expected". The same
+  list as an argument for `f(const int&)` compiled and crashed when `f` read the reference. Both
+  go through `list_init`. Only the declaration's IR generation noticed the missing temporary.
+  Separately, the template half of #329 was first built on `main`, where `list_ics` could not rank
+  a list against `const int&` or `std::initializer_list<X>`. #2168 had reworked that function, and
+  the work had to move onto it.
+  - Do: when a list-initialization form reaches a parameter, run it with a body that reads the
+    parameter, not one that ignores it. Before fixing a call path, check which open PR changes
+    the functions it depends on (`gh pr list`, then its diff), and stack on that PR from the start.
+  - Learned on #329.
 
 ## Data the front end needs
+
+- **`instantiating()` is true inside a member template of a class specialization.** On #1893,
+  `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
+  an unsupported fundamental type": the parser kept the written `decltype` only when
+  `!s_->instantiating()`, so in the instantiated class the member template's own head, still
+  unbound, got the `dependent` builtin as its return type. Member templates of plain classes
+  worked, which hid it.
+  - Do: to ask "is this still a template definition?", use `Sema::in_template_definition()`
+    (some parameter in scope is unbound), not `!instantiating()` (no parameter is bound).
+  - Do: test a member template of a class template whenever a change touches member templates.
+  - Learned on #1893.
 
 - **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
   failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only

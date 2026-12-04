@@ -2964,6 +2964,13 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
   // A reference from one element ([dcl.init.list]/3.10).
   if (types().is_reference(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated)
     return list_element(t, b.clauses[0].expr);
+  // Otherwise the reference binds a temporary of its referenced type, list-initialized from the
+  // whole list, so `{}` value-initializes it ([dcl.init.list]/3.10).
+  if (types().is_reference(t)) {
+    const Ex temporary = list_init(Types::unqualified(types().referee(t)), b, Construction::copy_list);
+    if (!temporary.ok()) return fail;
+    return bind_reference(temporary, t, b.begin, extend_reference);
+  }
   if (is_aggregate(t)) {
     std::size_t next = 0;
     Ex r = aggregate(t, b, next, b.begin, b.end);
