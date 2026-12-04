@@ -624,7 +624,11 @@ clauses = ['class.copy.elision', 'dcl.init.general', 'stmt.return']
 std = 'C++17'
 ftm = '__cpp_guaranteed_copy_elision'
 status = 'done'
-note = 'Direct automatic class initialization from a nonthrowing conditional or comma expression uses the destination object and cleans up the selected temporaries in order (#740). Explicit class returns select a written move constructor from eligible named locals and parameters (#749).'
+note = 'Direct automatic class initialization from a nonthrowing conditional or comma expression uses the destination object and cleans up the selected temporaries in order (#740). Explicit and deduced class results returned by value select a written move constructor from eligible named locals and parameters (#749, #2359).'
+coverage_tests = [
+  'own/classes/implicit-move-return/deduced-class-result.run.cpp',
+  'own/classes/implicit-move-return/deduced-class-result.reject.cpp',
+]
 probe = '''
 struct N { int v; N(int x) : v(x) {} N(const N&) = delete; N(N&&) = delete; };
 N make() { return N(7); }

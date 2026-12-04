@@ -9816,7 +9816,7 @@ std::optional<Program::DefaultedThreeWay> Program::defaulted_three_way(sema::Sem
   // [class.spaceship]/3, [except.spec]: initializing the return value can throw. Resolve it
   // after forming the synthesized comparisons, which determine implicit deletion (/2.2).
   for (auto& part : r.subobjects) {
-    part.return_value = sm.init_explicit_return(sm.local_ref(part.local, 0, 0), r.result);
+    part.return_value = sm.init_return(sm.local_ref(part.local, 0, 0), r.result);
     if (!part.return_value.ok()) break;
   }
   return r;

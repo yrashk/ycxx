@@ -4306,9 +4306,9 @@ public:
            types().kind(declared_return_) == TypeKind::placeholder && no_return_deduction == 0;
   }
 
-  // [stmt.return], [expr.prim.id.unqual]: copy-initialize an explicit class result from an
+  // [stmt.return], [expr.prim.id.unqual]: copy-initialize a class result from an
   // eligible local name as an xvalue. Parentheses preserve the category of the named operand.
-  Ex init_explicit_return(Ex e, QualType type) {
+  Ex init_return(Ex e, QualType type) {
     if (e.ok() && types().is_class(type) && e.cat() == ValueCategory::lvalue && !dependent(e)) {
       Ex name = e;
       while (auto paren = as<ast::Paren>(name)) name.id = paren->operand.id;
@@ -4334,7 +4334,7 @@ public:
         return e;
       }
     }
-    return convert(e, type, e.begin);
+    return init_return(e, type);
   }
 
   // What `return e;` (`e` none for `return;` or the end of the body) deduces: the return type,
