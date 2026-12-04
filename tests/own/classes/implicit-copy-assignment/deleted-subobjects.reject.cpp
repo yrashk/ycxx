@@ -1,3 +1,4 @@
+// XFAIL: gcc GCC also reports the deletion chain at the class definitions.
 // An implicit copy or move assignment whose base or member assignment cannot be selected is
 // deleted ([class.copy.assign]/10, #360).
 struct User {
