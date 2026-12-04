@@ -3120,7 +3120,6 @@ auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at,
       return Ex{NodeId::none, begin, end};
     }
   }
-  const bool assertion = in_class_assertion();
   std::vector<ast::DeclSema> functions;
   if (auto m = q_->earlier_member(name, /*type_only=*/false, &functions)) {
     if (m->kind == ast::DeclKind::enumerator) return enumerator(m->entity, m->type, begin, end);
@@ -3139,7 +3138,11 @@ auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at,
         diag(begin, Diag::incomplete_type, types().class_type(current_class));
         return Ex{NodeId::none, begin, end};
       }
-      if (unevaluated && (nested_enum_members_begin || assertion))
+      // [expr.prim.id.general]/4: an unevaluated operand names a non-static data member without
+      // an object, as in a static data member's initializer or a member's leading `decltype`
+      // (#1299). Not in a static or explicit object member function's own declaration, where the
+      // implicit `(*this)` is ill-formed ([expr.prim.id.general]/2 note).
+      if (unevaluated && !implicit_object_forbidden)
         return unevaluated_data_member(m->entity, m->type, m->bit_width, begin, end);
     }
     if (m->kind != ast::DeclKind::variable) {
