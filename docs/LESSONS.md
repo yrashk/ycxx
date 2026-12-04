@@ -1105,6 +1105,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **An interactive terminal can deliver a frame in several reads.** In an ANSI diagnostic test,
+  read until all required rows have arrived. Keep a slave descriptor open while reading
+  short-lived commands because Darwin can discard buffered output at the final slave close.
+  Learned on #1857.
+
 - **A container of a new element type first needs `new` and `delete` of that type.** On #329,
   `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase
   worked. The error was `'new' is not supported yet` in `memory_base.hpp`'s `construct_at`
