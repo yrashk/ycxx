@@ -30,9 +30,26 @@ struct Counted {
   ~Counted() { note(40 + code); }
 };
 
+// Two nonpolymorphic bases, the second not at offset zero: a `__vmi_class_type_info` that every
+// unit that throws it defines, caught as its second base.
+struct Code { int code; };
+struct Text { int text; };
+struct Tagged : Code, Text {
+  explicit Tagged(int c) : Code{c}, Text{c + 1} {}
+};
+
+// A polymorphic class with its key function in the peer: ycxx's unit refers to its type_info.
+struct Remote {
+  int code;
+  explicit Remote(int c) : code(c) {}
+  virtual ~Remote();
+};
+
 extern "C" void throw_problem(int code);
 extern "C" void throw_overflow(int code);
 extern "C" void throw_counted(int code);
 extern "C" void throw_made(int code);         // from a call's class prvalue
 extern "C" void throw_raised(int code);       // through a template that calls a lambda, as libycxx's raise does
-extern "C" void throw_failing(int code);      // the constructor's argument throws an int first
+extern "C" void throw_failing(int code);
+extern "C" void throw_tagged(int code);
+extern "C" void throw_remote(int code);      // the constructor's argument throws an int first

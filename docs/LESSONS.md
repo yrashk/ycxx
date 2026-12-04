@@ -958,6 +958,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     parenthesized form separately: GCC 16 moves `return (x);` but not `throw (x);`.
   - Learned on #2050.
 
+- **Reduce the header's own path before naming the wall behind a refusal.** #2050 traced
+  libycxx's `error.hpp:89` failure ("the function type is unavailable") to the throw lowering, and
+  planned class exception objects to remove it. With them done, the same error remained: the
+  throw's operand calls a lambda that returns a polymorphic class, and closures with such a
+  result have no native code (#569's stand-in, now #2360).
+  - Do: reduce the failing header line to a few lines without the suspected feature (here, the
+    lambda call without `throw`) before planning, and check that the reduction fails for the
+    reason the plan removes.
+  - Do: `finish_unit` no longer has the class records. Note the class facts a later step needs
+    in `UnitPart` while `unit_of` has them, as `described_exception_classes` does.
+  - Learned on #2050.
+
 - **A quick special-member check that cannot decide must fall back to overload resolution.**
   `declare_copy_assignment` read each subobject's own record. A member whose class had an
   explicitly defaulted, or a second, `operator=` was "not sole", so the class got `memberwise` or

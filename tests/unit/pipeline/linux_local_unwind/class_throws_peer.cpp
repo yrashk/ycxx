@@ -32,6 +32,8 @@ extern "C" void may_throw(int at) {
   if (at == chosen) throw at;
 }
 
+Remote::~Remote() { note(50 + code); }
+
 int main() {
   // A polymorphic class with its key function in ycxx's unit, caught by reference: built once,
   // never copied, destroyed after the handler.
@@ -74,10 +76,10 @@ int main() {
   try {
     throw_raised(7);
     return 13;
-  } catch (const Problem& p) {
-    if (p.code != 7 || p.kind() != 1 || !logged({17})) return 14;
+  } catch (const Counted& c) {
+    if (c.code != 7 || !empty()) return 14;
   }
-  if (!logged({37})) return 15;
+  if (!logged({47})) return 15;
 
   // The constructor's argument throws first: no object is built or destroyed, and the int
   // arrives as thrown.
@@ -98,5 +100,22 @@ int main() {
     if (c.code != 9 || !empty()) return 20;
   }
   if (!logged({49})) return 21;
+
+  // A class with two bases, caught as the one not at offset zero.
+  try {
+    throw_tagged(10);
+    return 22;
+  } catch (const Text& t) {
+    if (t.text != 11) return 23;
+  }
+
+  // A polymorphic class whose type_info and destructor are this unit's.
+  try {
+    throw_remote(11);
+    return 24;
+  } catch (const Remote& r) {
+    if (r.code != 11 || !empty()) return 25;
+  }
+  if (!logged({61})) return 26;
   return 0;
 }

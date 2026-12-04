@@ -29,8 +29,14 @@ int checked(int code) {
 
 extern "C" void throw_made(int code) { throw make(code); }
 
+// libycxx's raise passes a lambda that returns a polymorphic class; a lambda's polymorphic result
+// has no native code yet (#2360).
 extern "C" void throw_raised(int code) {
-  raise_with([code] { return Problem(code); });
+  raise_with([code] { return Counted(code); });
 }
 
 extern "C" void throw_failing(int code) { throw Counted(checked(code)); }
+
+extern "C" void throw_tagged(int code) { throw Tagged(code); }
+
+extern "C" void throw_remote(int code) { throw Remote(code); }
