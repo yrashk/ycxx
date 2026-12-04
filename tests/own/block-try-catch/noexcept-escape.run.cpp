@@ -4,15 +4,19 @@
 // EXIT: 42
 // REQUIRES: linux
 // PARITY: #1930
-#include <csignal>
-#include <cstdlib>
+
+// The C library's, declared here so the test reaches no system header (SIGABRT is 6 on both
+// Linux targets).
+extern "C" void _Exit(int);
+extern "C" void (*signal(int, void (*)(int)))(int);
+constexpr int sigabrt = 6;
 
 struct Problem {
   int code;
 };
 void fail(int code) { throw Problem{code}; }
 
-extern "C" void aborted(int) { std::_Exit(42); }
+extern "C" void aborted(int) { _Exit(42); }
 
 int escape(int code) noexcept {
   int seen = 0;
@@ -26,7 +30,7 @@ int escape(int code) noexcept {
 }
 
 int main() {
-  std::signal(SIGABRT, aborted);
+  signal(sigabrt, aborted);
   try {
     return escape(1);
   } catch (...) {
