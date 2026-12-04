@@ -761,7 +761,10 @@ one result per draft example from the macOS shards for the per-example dashboard
     lines, argument counts, omitted variable arguments, `#`, `##` with placemarkers,
     `__VA_ARGS__`, `__VA_OPT__`, and the constraints on replacement lists. Arguments are
     replaced in a barrier context. Their tokens sit in expansions of kind argument, and pasted
-    tokens in kind paste, so `Region::site` leads to the invocation;
+    tokens in kind paste, so `Region::site` leads to the invocation. The GNU named variadic
+    parameter `rest...` (`MacroDef::va_name`) and the GNU comma elision `, ## __VA_ARGS__`
+    are accepted in every mode (docs/EXTENSIONS.md)
+    [#2390](https://github.com/yrashk/ycxx/issues/2390);
   - conditional inclusion (`#if`/`#ifdef`/`#ifndef`/`#elif`/`#elifdef`/`#elifndef`/`#else`/
     `#endif`). Lexer diagnostics on skipped lines are dropped. `#if` expressions are evaluated
     in `intmax_t`/`uintmax_t` (`:cond`), with `defined`, `__has_include`,
@@ -1332,7 +1335,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   for loads, stores, exchange, compare-exchange, additive and bitwise updates, and
   thread fences, on 1-, 2-, 4- and 8-byte objects on both targets. The x86-64 back end uses
   plain loads and stores, XCHG, LOCK XADD, and LOCK CMPXCHG (a retry loop for AND, OR and XOR);
-  the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order
+  the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order. A
+  compare-exchange failure order may be stronger than its success order: on AArch64 `CASA`
+  acquires for either (#1293, libycxx's mutex)
   (`tests/own/builtins/gnu-atomics-*.run.cpp`, run on Linux by `unit.linux_gnu_atomics`). Both targets define the six GNU order macros and
   `__GCC_ATOMIC_*_LOCK_FREE` (2 for every type, #2004), and support the null alignment lock-free
   query for size 3 and the native widths. aarch64-linux-gnu accepts the same, without code
@@ -1383,8 +1388,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   `unit.linux_x87` checks exact bits against GCC-compiled code in both call
   directions ([#645](https://github.com/yrashk/ycxx/issues/645),
   [#1908](https://github.com/yrashk/ycxx/issues/1908)). Not yet: `long double`
-  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
-  and classes holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)).
+  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)).
   `__builtin_bit_cast` converts a `long double` to and from a 16-byte class of unsigned members
   ([#1911](https://github.com/yrashk/ycxx/issues/1911)).
 - Fixed-prototype calls pass and return records trivial for calls by value under AMD64 psABI
@@ -1392,14 +1396,22 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   bases, member classes, arrays and union members: integral and enum values, pointers,
   references and pointers to members are INTEGER, `float` and `double` are SSE, INTEGER wins
   over SSE in a shared eightbyte, and padding leaves NO_CLASS ([#642](https://github.com/yrashk/ycxx/issues/642)).
+  An x87 `long double` is X87 then X87UP: a record of one alone (a member, a one-element array,
+  a base, a union member) passes in memory and returns in ST0, as GCC 16.2 and Clang 23.1 do. X87
+  or X87UP sharing an eightbyte with SSE makes the record MEMORY; INTEGER wins over X87 and X87UP,
+  and the record is MEMORY unless INTEGER covers both eightbytes (a union with `long long[2]`:
+  two GPRs). MEMORY records of 16 bytes pass on the stack and return through the hidden pointer
+  (psABI §3.2.3 merge and post-merger rules, [#1910](https://github.com/yrashk/ycxx/issues/1910)).
+  `unit.linux_x87` exchanges them with GCC-compiled code and `own/abi/long-double-records` with
+  Clang's, both ways.
   Enum fields use their known underlying integer layout ([dcl.enum]/8). Unapplied enum layout
   annotations prevent this classification ([#1682](https://github.com/yrashk/ycxx/issues/1682)).
   SSE eightbytes pass in XMM registers (a lone trailing `float` as 4 bytes, two floats as one
   double's bits) and INTEGER ones in GPRs. An argument goes whole to the stack if either class
   lacks registers, and later arguments can use the remaining registers. Results use RAX and RDX,
   XMM0 and XMM1, in eightbyte order. Bit-fields and alignment specifiers above eight
-  ([#1933](https://github.com/yrashk/ycxx/issues/1933)) and `long double` members
-  ([#1910](https://github.com/yrashk/ycxx/issues/1910)) leave a record of up to 16 bytes unsupported.
+  ([#1933](https://github.com/yrashk/ycxx/issues/1933)) leave a record of up to 16 bytes
+  unsupported.
   A class with class-type members, bases or arrays of classes that is not trivial for calls
   passes by address and returns through the hidden pointer once one of its destructor or copy or
   move constructors is proved nontrivial, or both constructors deleted, from its members' facts
@@ -3218,8 +3230,22 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   `{e}` as `e` binds (/9, /10). `std::max({...})` reaches the comparator gap of #1893.
 - Constructor templates of a class without a viable initializer-list constructor (`f({"a", "b"})`
   against `std::vector<int>`'s iterator pair), deducing an array bound and element from a list,
-  class-valued clauses, and array cases remain under #231. Braced arguments in member calls are
-  #1786.
+  class-valued clauses, and array cases remain under #231. So does `m.insert({4, Counted(40)})`
+  on a `std::map`, whose `pair` the list would initialize through constructor templates.
+- Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
+  `p->f({...})`, `b[{1, 2}]`, `b({1, 2})`, explicit object member functions, members of class
+  template specializations and member templates, and `std::vector<P>::push_back({1, 2.0})`
+  (#1786, from #2152).
+  - A reference parameter of class type binds the temporary the list initializes, so
+    `f(P&&)` is better than `f(const P&)` ([over.ics.list]/9, [over.ics.rank]/3.2.3).
+  - `{}` for a class with a single eligible default constructor is a user-defined conversion by
+    it, whatever constructor templates the class has ([over.ics.list]/7, from #2136).
+  - A call with a single non-template candidate selects it whatever its list ranks. Initializing
+    its parameter checks the list, so `a.add({.kind = 2})` with a designated list works
+    ([over.match.best], [dcl.init.list]).
+- `std::tuple` builds, copies, assigns, compares for equality and reads with `get<>`
+  (`tests/own/headers/tuple.run.cpp`, from #2136). Its relational comparison (#1882), `std::string`
+  elements (#1724) and constexpr tuples (#25) stay in `tests/own/headers/tuple-gaps.run.cpp`.
 - Tests: `tests/own/braced-overloads/`.
 
 ## `std::initializer_list` backing array (#329)
@@ -3429,7 +3455,7 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   member alias of a dependent base, and `x.S::operator()(i)` where `x.S::f(i)` is supported
   ([expr.prim.id.qual], #1787).
 - Not yet: built-in candidates for a class operand that converts to a pointer or an index that
-  converts to an integer (#219); braced arguments of member calls, `operator[]` included (#1786);
+  converts to an integer (#219);
   a class-qualified member access other than one that suppresses virtual dispatch, for operators
   as for other names (`s.S::operator==(t)`, #1136); pack expansions among the
   indices or arguments of a constraint's written call or subscript, which still use the vendor
@@ -4585,9 +4611,14 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   so where `ordinary_binary_choice` models the conversions; elsewhere the member is tried first
   (#219). A postfix friend can be declared, and called in function notation only (#219). Access
   and deletion are checked for the selected operator. Overloaded compound assignment is not yet
-  sequenced right to left (#1275). A friend function defined in a class nested in non-template classes binds in the innermost
-  enclosing namespace and is found by argument-dependent lookup (#1277); one in a nested class of
-  a class template waits on #1187.
+  sequenced right to left (#1275). A friend function defined in a class nested in non-template classes, or in an explicit
+  specialization, binds in the innermost enclosing namespace and is found by argument-dependent
+  lookup (#1277, #2109).
+  One defined in a named member class of a class template, at any depth, is a templated friend as
+  below: each specialization's member class declares its own (#2109). Tests:
+  `tests/own/argument-dependent-lookup/member-class-template-friend*`. A member class template's
+  friends wait on member class templates (#340). As for a class template's own friends, one that
+  two specializations define is not diagnosed as a redefinition (#1148).
 - **Friends in class templates** ([temp.friend], `templated_friend` in parse.cppm, #259): an
   unqualified friend function definition in a namespace-scope class template (or partial
   specialization) declares, for each specialization, an inline function of the namespace with
@@ -6356,7 +6387,9 @@ checked against Clang 23 and GCC 16 probes).
   keeps each `ClosureDef`.
 - **Calls:** a class object's `operator()` is found and called ([over.call.object]); a member
   function called on a prvalue object materializes it. A captureless closure converts to a
-  pointer to function through its static invoker (assignment, arguments, unary `+`).
+  pointer to function through its static invoker (assignment, arguments, unary `+`). In a
+  template's definition, a lambda whose result is still undeduced or whose signature is dependent
+  is type-dependent, so the conversion happens in each instantiation (#2383).
 - **Emission and ABI:** the front end emits each closure's `operator()` and invoker with the
   body that has it. Mangling: `<local-name>`s with `Ul <lambda-sig> E [n] _`, the invoker
   `8__invoke`, closure types as template arguments; a specialization for a TU-local closure is

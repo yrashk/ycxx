@@ -965,6 +965,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Measure a header matrix, not one program, once the program works.** By the time #776 was
+  re-measured, `<iostream>` hello had 0 errors on Linux. The useful measure was each standard
+  header alone: 45 of 115 still failed. Ranking their first errors showed a few roots blocking
+  several headers each, and #2109, a one-predicate gate, unblocked `<bitset>` and moved three
+  more headers past it. The gate was an allowlist written for the first case it met (#1277).
+  - Do: when a goal program passes, switch to the per-header matrix (#776's method) and rank roots
+    by the headers they block first.
+  - Learned on #2109.
+
 - **Check whether a form the type already holds just isn't recorded yet.** #1191 sat for a week
   after its member slice, described as needing "a `VDepOp`-style value in the type". Array types
   already held any `VDep*` bound, and template arguments already recorded operators and layout
@@ -995,6 +1004,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a check depends on an oracle's reading of "possibly parenthesized", probe the
     parenthesized form separately: GCC 16 moves `return (x);` but not `throw (x);`.
   - Learned on #2050.
+
+- **A lambda whose type the definition cannot finish is type-dependent.** In a function template,
+  `void (*f)(int) = [](int) {};` was rejected in the definition, not the instantiation. The
+  definition leaves an undeduced `void` result to its instantiations (`close_lambda` skips
+  deduction `in_pattern()`), so the pattern's closure has no invoker, yet the lambda-expression
+  was not marked dependent, and the conversion ran and failed there (#2383).
+  - Do: when a definition defers part of an entity's type to its instantiations, mark the
+    expressions of that type dependent, so the checks that need the type wait too.
+  - Do: probe a template-only failure with the template never instantiated. If it still fails,
+    the definition is checking something it should defer.
+  - Learned on #2383.
 
 - **A stand-in keyed on a broad property outlives its reason.** #569 kept every lambda that
   returns a polymorphic class out of native code, because such classes had no native layout then.
@@ -1372,6 +1392,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     again from it.
   - Learned on #2136.
 
+- **A stale PR's helper may already be done another way on `main`.** #2152 extended #2136's
+  `braced_lists_non_deduced` to member calls. Meanwhile #2177 had made `Templates::deduce_call`
+  treat a list as a non-deduced context, so the member-call port needed only the free-call path's
+  `deduces_array_from_list` check, hoisted into a member, and none of #2136's helper.
+  - Do: before you port a helper from a stale PR, read how `main` now handles the same case in
+    the neighbouring path, and follow that.
+  - Learned on #1786.
+
 ## Evidence and tests
 
 - **`tests/own` peers are compiled without exceptions.** The harness compiles a `PEER:` source
@@ -1380,6 +1408,36 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: test a class that ycxx throws and a peer catches in `tests/unit/pipeline/linux_local_unwind`
     (`class_throws*.cpp`). Its peer has exceptions, and the aarch64 Linux suite runs it too.
   - Learned on #1780.
+
+- **Probe a calling convention by declaring a stand-in, not by reading the compiler's output.**
+  For #1910 it was not obvious from the psABI alone whether a union of a `long double` and a
+  `long long[2]` passes in registers or in memory. Reading GCC's or Clang's emitted code to find
+  out is not allowed outside a performance diagnosis.
+  - Do: define `extern "C" R f(T)` in one object and declare it in another with a stand-in whose
+    class is known: `long double` (memory, ST0), `struct { long a, b; }` (two GPRs, RAX and RDX),
+    `struct { long a, b, c; }` (hidden pointer). The stand-in whose call returns the right bytes
+    names the class. Run one process per case, since a wrong guess can crash.
+  - Do: on AArch64 without a sysroot, link freestanding objects with `ld.lld -static -e _start` and
+    run them under `qemu-aarch64`. Move the records without arithmetic, so no soft-float library is
+    needed, and write `0.0L` rather than `0`, since ycxx converts an `int` at run time at `-O0`.
+  - Learned on #1910.
+
+- **A header test on one Linux target can reach different system headers on the other.** #2381
+  added `tests/own/headers/vector-at-exceptions.run.cpp`, gated on x86-64 Linux before merging.
+  On arm64 Linux, `<vector>` reached `<linux/stddef.h>`, whose `__struct_group(..., MEMBERS...)`
+  uses a GNU named variadic parameter that the preprocessor rejected, and `main` went red (#2390).
+  - Do: a local `tools/test --fast` covers only the host's headers. Before merging a new
+    `tests/own/headers` test that pulls in C library headers, wait for the PR's linux-arm64 CI
+    job too, or gate the test on the target it was checked on with a `PARITY:` issue.
+  - Learned on #2390.
+
+- **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
+  whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed
+  in C++17. libycxx's mutex uses that form, so four headers stopped on it (#1293).
+  - Do: when a check rejects library code that GCC and Clang both accept silently, read the
+    current wording of the clause before treating the library as wrong, and cite the clause in
+    the check's comment.
+  - Learned on #1293.
 
 - **A target's record layout needs no sysroot: read constants from Clang's assembly.** For #307,
   unnamed bit-fields lay out differently on aarch64-linux-gnu (their types align the record)
@@ -2149,3 +2207,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: compile the pinned example and a reduction from the normative rule separately. Record
     the example's expected failure and use the reduction to verify the compiler fix.
   - Learned on #2246 and #2247.
+
+- **Probe a standard-library program on a local merge of every queued PR it needs.** On #1786,
+  the branch was stacked on #2136, and `v.push_back({1, 2.0})` stopped in `<vector>` at errors
+  that #2123 had already fixed (`'~'`, `'default'`, `'friend'`). Those errors said nothing about
+  the member-call change. Merging #2123 into a throwaway local branch showed that the call worked.
+  - Do: test a library program on a throwaway local merge of the queued PRs it depends on, and
+    keep the PR's own tests to code that compiles on its base. Delete the throwaway branch
+    afterwards.
+  - Learned on #1786 (#2152).

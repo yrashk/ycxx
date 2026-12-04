@@ -108,6 +108,10 @@ evaluation with a `constexpr operator->`.
   type, so `const int& r = {}` reads 0.
 - A braced argument to a known function can initialize a class temporary for a reference
   parameter, including `const std::initializer_list<int>&` with libycxx.
+- Member function calls take braced arguments as free functions do: `b.f({1, 2})`,
+  `b[{1, 2}]`, `b({1, 2})` and `v.push_back({1, 2.0})`. A member with no overloads also takes a
+  designated list, as in `a.add({.kind = 2})`.
+  [#1786](https://github.com/yrashk/ycxx/issues/1786)
 - A braced list initializes a class through its initializer-list constructor first, so
   `std::vector<double> v{1.5, 2.5}` holds two elements, and `std::vector<int> v{3, 4}` holds
   3 and 4, not three 4s. A by-value `std::initializer_list<E>` of any element type takes a braced
@@ -700,6 +704,8 @@ ycxx implements all of translation phase 4:
 
 - includes;
 - object-like and function-like macros;
+- GNU named variadic parameters (`rest...`) and the `, ## __VA_ARGS__` comma elision, which
+  Linux headers use;
 - conditionals;
 - `_Pragma`;
 - the predefined macros.

@@ -587,6 +587,35 @@ probe = 'echo | g++ -std=c++26 -dM -E -x c++ - | grep _GNU_SOURCE'
 evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
 
 [[divergence]]
+id = "gnu-named-variadic-macro"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.replace.general]/12 and /14, [cpp.subst], docs/EXTENSIONS.md, #2390"
+prior = "Rejected `rest...` in a parameter list, so arm64 Linux's <linux/stddef.h> (`__struct_group`) did not preprocess."
+spec = "Accept `rest...` as the last parameter of a function-like macro. `rest` stands for the variable arguments where `__VA_ARGS__` would, and `__VA_ARGS__` in that macro is an error."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 13.3 accepts the form in every -std mode and warns only with -pedantic. `__VA_ARGS__` in such a macro is a warning and stays as written; `__VA_OPT__` is processed there, with a warning."
+clang_observed = "Clang 23.1.6 matches GCC: -pedantic warns about named variadic macros, `__VA_ARGS__` there is a -Wpedantic warning and stays as written, and `__VA_OPT__` is processed with a warning."
+probe = "printf '#define F(a, rest...) f(a, rest)\\nF(1, 2, 3) F(1)\\n' | clang++ -std=c++2c -E -P -x c++ -"
+evidence = ["tests/own/pp/variadic-gnu-named.pp.cpp", "tests/own/pp/variadic-gnu-named-bad.reject.cpp"]
+
+[[divergence]]
+id = "gnu-comma-elision"
+status = "shared"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "[cpp.concat]/2 and /3, [cpp.subst]/1, docs/EXTENSIONS.md, #2390"
+prior = "`, ## __VA_ARGS__` pasted the comma with a placemarker, so `V(1)` for `#define V(a, ...) v(a, ## __VA_ARGS__)` gave `v(1,)`."
+spec = "In `, ## __VA_ARGS__` (or `, ## rest`), the `##` pastes nothing. The comma is dropped when the variable arguments are omitted, or empty in a macro whose only parameter is variadic; otherwise it stays and the arguments follow unreplaced. The draft would keep the comma; the oracles drop it in every language mode and system headers rely on it."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 13.3 drops the comma when the variable arguments are omitted and keeps it when they are written empty, in every -std mode. For a macro whose only parameter is variadic, `H()` drops it in gnu++ modes and keeps it in ISO c++ modes; ycxx drops it in every mode."
+clang_observed = "Clang 23.1.6 drops the comma when the variable arguments are omitted, or empty in a macro with only a variadic parameter, and keeps it when they are written empty. The argument after `##` is not macro-replaced before substitution."
+probe = "printf '#define V(a, ...) v(a, ## __VA_ARGS__)\\nV(1) V(1,) V(1, 2)\\n' | clang++ -std=c++2c -E -P -x c++ -"
+limits = "GCC mode follows GCC's gnu++ modes. GCC's ISO modes keep the comma for `H()` with `#define H(rest...) h(0, ## rest)`; ycxx drops it. The -pedantic warnings are not given."
+evidence = ["tests/own/pp/variadic-gnu-comma.pp.cpp"]
+
+[[divergence]]
 id = "preprocessor-text-format"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -2629,7 +2658,7 @@ gcc = "Read the operands of a built-in subscript with a top-level comma as a com
 clang = "Same as spec."
 gcc_observed = "GCC 16.2.0 on arm64 Darwin accepts `int a[4]; int f() { return a[1, 2]; }` with `-Wcomma-subscript` (\"top-level comma expression in array subscript changed meaning in C++23\"), which `-pedantic-errors` makes an error. The same applies to an expanded pack `a[i...]` of two elements."
 clang_observed = "Upstream Clang 23.1.5 on arm64 Darwin: \"built-in subscript operator for type 'int[4]' expects exactly one argument\"."
-limits = "A class operand without `operator[]` that converts to a pointer has no built-in candidate yet (#219). Braced arguments of a class's `operator[]` are #1786."
+limits = "A class operand without `operator[]` that converts to a pointer has no built-in candidate yet (#219)."
 probe = 'int a[4]; int f() { return a[1, 2]; }'
 evidence = ["tests/daemon/compatibility.py", "tests/own/operators/subscript-builtin-arguments.reject.cpp", "tests/own/operators/subscript-expression-list.run.cpp"]
 
