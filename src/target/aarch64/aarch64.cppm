@@ -439,7 +439,9 @@ std::expected<std::vector<std::uint8_t>, std::string> elf_lsda(const CompiledFun
     sites.uleb(c.landing.value_or(0));
     sites.uleb(c.handler ? 1 : 0);
   }
-  if (handlers > 1) return std::unexpected("a hosted handler protects one call");
+  // A hosted int handler protects one call. The catch (...) clauses of try blocks (#2184) share
+  // the one action and its null type entry, from any number of calls.
+  if (f.catch_int && handlers > 1) return std::unexpected("a hosted handler protects one call");
   if (f.catch_int && handlers == 0) return std::unexpected("an int handler needs its protected call");
   obj::macho::byte_writer lsda;
   lsda.u8(0xff);  // LPStart omitted

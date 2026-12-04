@@ -84,14 +84,36 @@ def main():
             check_authored_frames(*read_unwind(output))
             run_hosted(output)
 
+        # Outside the hosted handler's shape, Linux lowers a try block with one catch (...) through
+        # landing pads (#2184), and refuses the other handlers (#89). arm64 Darwin retains them all
+        # (PARITY: #1930).
         scope = sorted((fixtures / 'scope').glob('*.cpp'))
-        for target, rejected in ((linux, scope), (darwin, scope + [source for _, source in authored])):
-            for source in rejected:
-                flags = (ycxx, 'cxx', target, '-std=c++26')
-                run(*flags, '-fsyntax-only', source)
-                blocked = run(*flags, '-c', source, '-o', 'retained.o', status=1)
-                assert 'with a retained try block' in blocked.stderr, (source, blocked.stderr)
-                assert not (work / 'retained.o').exists()
+        linux_scope = {
+            'call-in-handler': None,
+            'multiple-handlers': 'with more than one handler',
+            'short-handler': 'of a type other than catch (...)',
+            'static-inline-callee': None,
+        }
+        assert {source.stem for source in scope} == linux_scope.keys(), scope
+        for source in scope:
+            flags = (ycxx, 'cxx', linux, '-std=c++26')
+            run(*flags, '-fsyntax-only', source)
+            reason = linux_scope[source.stem]
+            if reason is None:
+                run(*flags, '-c', source, '-o', 'lowered.o')
+                metadata = run(readelf, '--wide', '--section-headers', '--relocs', 'lowered.o').stdout
+                for expected in ('.gcc_except_table', '__cxa_begin_catch', '__cxa_end_catch'):
+                    assert expected in metadata, (source, expected, metadata)
+                continue
+            blocked = run(*flags, '-c', source, '-o', 'retained.o', status=1)
+            assert reason in blocked.stderr, (source, blocked.stderr)
+            assert not (work / 'retained.o').exists()
+        for source in scope + [source for _, source in authored]:
+            flags = (ycxx, 'cxx', darwin, '-std=c++26')
+            run(*flags, '-fsyntax-only', source)
+            blocked = run(*flags, '-c', source, '-o', 'retained.o', status=1)
+            assert 'with a retained try block' in blocked.stderr, (source, blocked.stderr)
+            assert not (work / 'retained.o').exists()
 
 
 if __name__ == '__main__':
