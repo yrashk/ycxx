@@ -259,6 +259,92 @@ fingerprint = "6084c7c8e8c951b7"
 reason = "Supply the declarations that the example's deduction calls refer to."
 prepend = "template<class> struct Array;\nstruct dcomplex;\ntemplate<class T> void sort(Array<T>&);\ntemplate<class U, class V> U convert(V);\n"
 
+["temp.deduct.general-2"]
+fingerprint = "20bd37ef7f450999"
+reason = "Substitute the written function type, check its adjusted pointer type, and invoke the callback."
+source = '''
+#include <type_traits>
+
+template<class T>
+constexpr int invoke(T callback) {
+  static_assert(std::is_same_v<decltype(callback), void (*)(int, int*)>);
+  int value = 0;
+  callback(7, &value);
+  return value;
+}
+
+constexpr void write(const int value, int data[5]) {
+  data[0] = value;
+}
+
+using Adjusted = int (*)(void (*)(int, int*));
+static_assert(std::is_same_v<decltype(&invoke<void(const int, int[5])>), Adjusted>);
+static_assert(invoke<void(const int, int[5])>(write) == 7);
+'''
+
+["temp.deduct.type-2"]
+fingerprint = "ffa8bd9d293d04d1"
+reason = "Check the three prose patterns independently, including explicit controls and deduction from the separate A<T> parameter."
+xfail = "Member class template declarations are unsupported (#340)."
+
+[["temp.deduct.type-2".parts]]
+source = '''
+template<class T>
+struct A {
+  template<class U> struct B {};
+};
+
+template<class U, class T>
+void select(typename A<T>::template B<U>);
+
+template<class T = int, class U>
+void default_outer(typename A<T>::template B<U>);
+
+void check(A<int>::B<long> value) {
+  select<long, int>(value);
+  select<long>(value);  //! error
+  default_outer<int, long>(value);
+  default_outer(value);  //! error
+}
+'''
+
+[["temp.deduct.type-2".parts]]
+source = '''
+template<int N>
+struct A {
+  template<class T> struct X {};
+};
+
+template<class T, int I, int J>
+void select(typename A<I + J>::template X<T>);
+
+template<int I = 1, int J = 2, class T>
+void default_numbers(typename A<I + J>::template X<T>);
+
+void check(A<3>::X<int> value) {
+  select<int, 1, 2>(value);
+  select<int>(value);  //! error
+  default_numbers<1, 2, int>(value);
+  default_numbers(value);  //! error
+}
+'''
+
+[["temp.deduct.type-2".parts]]
+source = '''
+#include <type_traits>
+
+template<class T>
+struct A {
+  using B = T;
+};
+
+template<class T>
+T select(typename A<T>::B, A<T>);
+
+static_assert(std::is_same_v<decltype(select(4L, A<int>{})), int>);
+static_assert(std::is_same_v<decltype(select(4, A<long>{})), long>);
+'''
+
 ["temp.type-1"]
 fingerprint = "79151b69303c6fe7"
 reason = "Compile the three code blocks independently and assert their stated type identities."
