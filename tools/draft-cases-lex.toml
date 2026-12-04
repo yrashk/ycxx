@@ -1,0 +1,94 @@
+["lex.pptoken-2"]
+fingerprint = "f907787fc2178233"
+reason = "Prose-derived probe for the single preprocessing numbers 0xe+foo and 1E1, with macros and a spaced control."
+source = '''
+#define foo 1
+#define E 2
+static_assert(0xe + foo == 15);
+static_assert(1E1 == 10);
+int invalid = 0xe+foo;
+'''
+errors = [5]
+
+["lex.pptoken-3"]
+fingerprint = "da4432c736e4f7fc"
+reason = "Prose-derived probe for maximal munch of x+++++y and the valid alternate spacing."
+source = '''
+int spaced(int x, int y) {
+  return x++ + ++y;
+}
+int unspaced(int x, int y) {
+  return x+++++y;
+}
+'''
+errors = [5]
+
+["lex.icon-1"]
+fingerprint = "9d3d77a87c1d66d4"
+reason = "Prose-derived assertions for the equal values of literals in different bases and with digit separators."
+source = '''
+static_assert(12 == 014 && 12 == 0XC && 12 == 0b1100);
+static_assert(1048576 == 1'048'576 && 1048576 == 0X100000 &&
+              1048576 == 0x10'0000 && 1048576 == 0'004'000'000);
+'''
+
+["lex.fcon-1"]
+fingerprint = "ac02ed02aba8b4f5"
+reason = "Prose-derived assertions for equivalent decimal, hexadecimal, and digit-separated floating-point spellings."
+source = '''
+static_assert(49.625 == 0xC.68p+2);
+static_assert(1.602'176'565e-19 == 1.602176565e-19);
+'''
+
+["lex.ext-3"]
+fingerprint = "7e8497f10593c31a"
+reason = "Declare the suffixes assumed by the example and verify the wide-string control's code units."
+prepend = '''
+constexpr bool operator""_x(const wchar_t* text, decltype(sizeof 0) size) {
+  return size == 3 && text[0] == L'A' && text[1] == L'B' && text[2] == L'C' && text[3] == 0;
+}
+void operator""_x(const char*, decltype(sizeof 0));
+void operator""_y(const char*, decltype(sizeof 0));
+static_assert(L"A" "B" "C"_x);
+'''
+
+["lex.string-1"]
+fingerprint = "74ac65a995dcbe14"
+reason = "Bind each raw literal to an object and compare its bytes with the equivalent ordinary literal in the draft."
+kind = 'run'
+replace = [
+  {from='R"a(', to='const char* raw_with_newlines = R"a('},
+  {from=')a"', to=')a";'},
+  {from='R"(x = "\"y\"")"', to='const char* raw_with_quotes = R"(x = "\"y\"")";'},
+]
+append = '''
+bool equal_bytes(const char* a, const char* b) {
+  while (*a == *b && *a != '\0') { ++a; ++b; }
+  return *a == *b;
+}
+
+int main() {
+  return !equal_bytes(raw_with_newlines, "\n)\\\na\"\n")
+      || !equal_bytes(raw_with_quotes, "x = \"\\\"y\\\"\"");
+}
+'''
+
+["lex.string-2"]
+fingerprint = "baacb749008944c6"
+reason = "Compare the concatenated bytes to check that escape sequences retain their original token boundaries."
+kind = 'run'
+replace = [
+  {from='"\xA" "B"', to='const char* adjacent_hex_escape = "\xA" "B";'},
+  {from='R"(\u00)" "41"', to='const char* adjacent_raw_escape = R"(\u00)" "41";'},
+]
+append = '''
+bool equal_bytes(const char* a, const char* b) {
+  while (*a == *b && *a != '\0') { ++a; ++b; }
+  return *a == *b;
+}
+
+int main() {
+  return !equal_bytes(adjacent_hex_escape, "\nB")
+      || !equal_bytes(adjacent_raw_escape, "\\u0041");
+}
+'''
