@@ -2280,3 +2280,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     keep the PR's own tests to code that compiles on its base. Delete the throwaway branch
     afterwards.
   - Learned on #1786 (#2152).
+
+- **A recorder that runs after the call it describes can read moved-from arguments.** #2392
+  recorded `T(args…)` as a dependent value after `functional_cast(t, std::move(args), …)`, so the
+  value held no arguments. `ic<T(4) + 1>` built and ran, and substitution formed `int()`, giving 1
+  instead of 5. Only the symbol comparison against GCC and Clang (`cvT__E` against `cvT_Li4E`)
+  showed it.
+  - Do: record a dependent form before the call that consumes its operands, or copy them first.
+    Check a new `VDepOp` with a value assertion that a dropped operand would change, and with the
+    oracles' symbols.
+  - Learned on #2392.

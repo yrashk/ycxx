@@ -3945,6 +3945,19 @@ public:
     dependent_values_.insert_or_assign(
         result.id, s_->ins().intern_value(ast::VDepOp{ast::DepOp::op_call, s_->ins().intern_seq(std::span<const ast::TemplateArg>(operands))}));
   }
+  // An explicit type conversion `T(args…)`, `T{args…}` ([expr.type.conv], #2392) or
+  // `static_cast<T>(e)`, as an operator `VDepOp` whose first operand is the type.
+  void record_dependent_construction(Ex result, QualType t, std::span<const Ex> args, ast::DepOp op) {
+    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result)) return;
+    std::vector<ast::TemplateArg> operands{ast::TemplateArg{ast::TemplateArgKind::type, s_->types().canonical(t), ConstId::none}};
+    for (Ex arg : args) {
+      auto a = dependent_operand(arg);
+      if (!a) return;
+      operands.push_back(*a);
+    }
+    dependent_values_.insert_or_assign(
+        result.id, s_->ins().intern_value(ast::VDepOp{op, s_->ins().intern_seq(std::span<const ast::TemplateArg>(operands))}));
+  }
   static ast::DepOp dependent_operator(ast::UnaryOp op) {
     using enum ast::UnaryOp;
     switch (op) {
@@ -6665,6 +6678,7 @@ public:
       else r = s_->static_cast_to(e, *t, begin, /*named_static_cast=*/true);
       if (writing_constraint_atom_ || (writing_pack_index_ && cast == Tk::kw_static_cast))
         record_written_operator(r, cast, {written_type(*t), written_atom(e)});
+      if (cast == Tk::kw_static_cast) record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_static_cast);
       return {r.id, begin, pos(), r.info};
     }
     case Tk::float_lit: {
@@ -6854,6 +6868,11 @@ public:
           operands.push_back(clause.designated || clause.list ? ConstId::none : written_atom(clause.expr));
         record_written_operator(r, Tk::l_brace, operands);
       }
+      if (!written_expansion && std::ranges::none_of(b->clauses, [](const auto& c) { return c.designated || c.list; })) {
+        std::vector<Ex> args;
+        for (const auto& clause : b->clauses) args.push_back(clause.expr);
+        record_dependent_construction(r, t, args, ast::DepOp::op_construct_list);
+      }
       return {r.id, begin, pos(), r.info};
     }
     if (!expect(Tk::l_paren)) return {NodeId::none, begin, pos()};
@@ -6871,9 +6890,11 @@ public:
       operands.push_back(written_type(t));
       for (Ex arg : args) operands.push_back(written_atom(arg));
     }
+    const std::vector<Ex> written = recording_dependent_value() ? args : std::vector<Ex>{};
     Ex r = lambda_result ? s_->lambda_result_cast(t, std::move(args), begin, pos())
                         : s_->functional_cast(t, std::move(args), begin, pos());
     if (writing_constraint_atom_) record_written_operator(r, Tk::l_paren, operands);
+    record_dependent_construction(r, t, written, ast::DepOp::op_construct);
     return {r.id, begin, pos(), r.info};
   }
 
