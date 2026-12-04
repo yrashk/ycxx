@@ -6185,8 +6185,11 @@ or a class template), or a variable template, and in a constraint-expression. Th
 - Tests: `tests/own/lambda-declarations/` (Clang 23 and GCC 16 agree; one ABI test against Clang
   objects), `unit.darwin_lambda_declarations`, `unit.linux_lambda_declarations`, and
   `unit.linux_namespace_lambda` (daemon edits with a cold comparison).
-- Not yet ([#338](https://github.com/yrashk/ycxx/issues/338)): default member initializers, default
-  arguments and `static_assert`. Unevaluated operands are the next section (#1549). Captures by reference in constant evaluation
+- Non-template namespace-scope functions can use lambdas in default arguments (#2210). They
+  use declaration-scope lookup, have TU-local linkage, and evaluate only when called without
+  that argument. Declaration-scope `static_assert` is supported by #2201.
+- Default member initializers, member and template function default arguments remain under
+  [#338](https://github.com/yrashk/ycxx/issues/338). Unevaluated operands are the next section (#1549). Captures by reference in constant evaluation
   (#262), and weak definitions of variable
   template specializations, closure objects that are class templates' members and static locals
   of closures (#124) wait on their issues.
