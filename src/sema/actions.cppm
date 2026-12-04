@@ -3408,7 +3408,8 @@ public:
   // The packs the operand being read names, for the expansion that may follow it: one list for
   // each operand being read, innermost last.
   void begin_pattern() { pattern_packs_.emplace_back(); }
-  bool pattern_names_pack() const { return !pattern_packs_.back().empty(); }
+  // Outside any operand being read (an array bound in an alias's type-id), none (#1191).
+  bool pattern_names_pack() const { return !pattern_packs_.empty() && !pattern_packs_.back().empty(); }
   const std::vector<PackRef>& pattern_packs() const { return pattern_packs_.back(); }
   // A lambda's own template parameter packs are expanded within it ([temp.variadic]/5): none is
   // a pack of the operand the lambda-expression is part of (#1856).
@@ -7924,7 +7925,13 @@ public:
       all.reserve(1 + args.size());
       all.push_back(callee);
       all.append_range(args);
-      return dependent_node(all, begin, end);
+      // With a type-dependent argument or callee the call is type-dependent ([temp.dep.expr]/3):
+      // an operator applied to it adds argument-dependent lookup at instantiation
+      // ([temp.dep.candidate]), as `get<I>(t) == get<I>(u)` in std::tuple's `==`.
+      const bool type_dependent =
+          std::ranges::any_of(all, [&](const Ex& a) { return has_proven_dependent_type(a) || types().is_dependent(a.type()); });
+      return dependent_node(all, begin, end, std::nullopt, ValueCategory::prvalue,
+                            type_dependent ? expr_flag::type_dependent : u8{0});
     }
     // Keep the direct initialization path for a sole known function
     // ([dcl.init.list]/1).

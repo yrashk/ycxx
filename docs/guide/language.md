@@ -700,6 +700,8 @@ ycxx implements all of translation phase 4:
 
 - includes;
 - object-like and function-like macros;
+- GNU named variadic parameters (`rest...`) and the `, ## __VA_ARGS__` comma elision, which
+  Linux headers use;
 - conditionals;
 - `_Pragma`;
 - the predefined macros.

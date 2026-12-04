@@ -299,6 +299,11 @@ class Mangler {
                    in_.values.get<ast::VDepParam>(a.bound).depth == 0) {
           auto i = in_.values.get<ast::VDepParam>(a.bound).index;
           dim = i == 0 ? "T_" : std::format("T{}_", i - 1);
+        } else if (a.bound != ast::ConstId::none && in_.values.is_dependent(a.bound)) {
+          // Any other value-dependent bound is its <expression> (§5.1.5.6, #1191).
+          auto x = expression(a.bound);
+          if (!x) return x;
+          dim = *x;
         } else if (a.bound != ast::ConstId::none) {
           return std::unexpected("an array of unknown or dependent bound");
         }
