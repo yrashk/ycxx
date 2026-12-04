@@ -1,0 +1,312 @@
+['conv.lval-2']
+fingerprint = "3d2b2a9a0c60d587"
+reason = 'Include the declaration of memcpy. Check syntax only because the draft illustrates undefined behavior.'
+prepend = "#include <string.h>\n"
+
+['expr.prim.lambda.closure-1']
+fingerprint = "0184370066491455"
+reason = 'Run the two standalone calls in main and check both printer calls and the recursive factorial result.'
+kind = 'run'
+files = { 'expr.prim.lambda.closure-1.run.cpp.stdout' = '1a3.141a3.14120' }
+replace = [
+    { from = 'q();', to = 'void run_q() { q(); }' },
+    { from = 'std::cout << fact(5);', to = 'int main() { run_q(); std::cout << fact(5); }' },
+]
+xfail = "'this' is not supported yet"
+
+['expr.prim.lambda.closure-4']
+fingerprint = "955779ed39ec06fa"
+reason = 'Place the runtime assertion in a function and preserve the constant-expression rejection. GCC also diagnoses the lvalue read in the lambda body.'
+prepend = "#include <cassert>\n"
+replace = [
+    { from = 'assert(two() == 2);', to = 'void check_two() { assert(two() == 2); }' },
+    { from = 'auto monoid = [](auto v) { return [=] { return v; }; };', to = 'auto monoid = [](auto v) { return [=] { return v; }; }; //! error[gcc]' },
+]
+xfail = "use of undeclared identifier '__builtin_FILE'"
+
+['expr.prim.lambda.closure-5']
+fingerprint = "2dcdc8591497ca98"
+reason = 'Define the three illustrative concepts and exercise combinations of accepted and constrained arguments.'
+replace = [
+    { from = 'concept C1 = /* ... */;', to = 'concept C1 = sizeof(T) == sizeof(int);' },
+    { from = 'concept C2 = /* ... */;', to = 'concept C2 = N == 2 * sizeof(int);' },
+    { from = 'concept C3 = /* ... */;', to = 'concept C3 = sizeof(A) == sizeof(B);' },
+]
+append = '''
+template<class A, class B, class C>
+concept CanCall = requires(A a, B b, C c) { f(a, a, b, 0, c); };
+static_assert(CanCall<int, int, int>);
+static_assert(!CanCall<int, char, char>);
+static_assert(!CanCall<char, int, int>);
+static_assert(!CanCall<int, int, char>);
+'''
+
+['expr.prim.lambda.closure-8']
+fingerprint = "1618bc6b938a3d8c"
+reason = 'Call the converted function pointer in main and check its output and return value.'
+kind = 'run'
+files = { 'expr.prim.lambda.closure-8.run.cpp.stdout' = '3' }
+replace = [{ from = 'GL_int(3);', to = 'int main() { return GL_int(3) != 3; }' }]
+
+['expr.prim.lambda.capture-11']
+fingerprint = "882136e7b99d7df4"
+reason = 'Place the captures and their variables in block scope and check the draft’s output.'
+kind = 'run'
+files = { 'expr.prim.lambda.capture-11.run.cpp.stdout' = '123234' }
+replace = [{ from = 'int a = 1, b = 1, c = 1;', to = "int main() {\nint a = 1, b = 1, c = 1;" }]
+append = '}'
+
+['expr.prim.req.compound-1']
+fingerprint = "03e1725285de9a0d"
+reason = 'Instantiate the types and expressions in the two equivalent requires-expressions and exercise positive and negative inputs.'
+prepend = '''
+template<class T> concept C = sizeof(T) == sizeof(int);
+template<class T, class A, class B> concept D = sizeof(T) == sizeof(A) && sizeof(B) <= sizeof(A);
+using A1 = int;
+using An = char;
+template<class T> concept Direct =
+'''
+replace = [
+    { from = "requires {\n  { E1 } -> C;\n  { E2 } -> D<A1, ..., An>;", to = "requires(T t) {\n  { t.first() } -> C;\n  { t.second() } -> D<A1, An>;" },
+    { from = "requires {\n  E1; requires C<decltype((E1))>;\n  E2; requires D<decltype((E2)), A1, ..., An>;", to = "template<class T> concept Expanded = requires(T t) {\n  t.first(); requires C<decltype((t.first()))>;\n  t.second(); requires D<decltype((t.second())), A1, An>;" },
+]
+append = '''
+struct Good { int first(); int second(); };
+struct BadResult { int first(); char second(); };
+struct MissingMember { int first(); };
+static_assert(Direct<Good> && Expanded<Good>);
+static_assert(!Direct<BadResult> && !Expanded<BadResult>);
+static_assert(!Direct<MissingMember> && !Expanded<MissingMember>);
+'''
+
+['expr.call-1']
+fingerprint = "bce123ea03fdf261"
+skip = 'Requires contracts on virtual functions and a reflection splice. GCC rejects virtual contracts and Clang lacks the syntax used by the example.'
+
+['expr.typeid-1']
+fingerprint = "a3cbe702a6a4e49c"
+reason = 'Evaluate all four equality checks in main and initialize the empty const object without changing its type.'
+kind = 'run'
+replace = [
+    { from = 'const D d2;', to = 'const D d2{};' },
+    { from = 'typeid(d1) == typeid(d2);', to = "int main() {\n  if (!(typeid(d1) == typeid(d2))) return 1;" },
+    { from = 'typeid(D)  == typeid(const D);', to = 'if (!(typeid(D) == typeid(const D))) return 1;' },
+    { from = 'typeid(D)  == typeid(d2);', to = 'if (!(typeid(D) == typeid(d2))) return 1;' },
+    { from = 'typeid(D)  == typeid(const D&);', to = 'if (!(typeid(D) == typeid(const D&))) return 1;' },
+]
+append = "  return 0;\n}"
+xfail = "'typeid' is not supported yet"
+
+['expr.static.cast-1']
+fingerprint = "f074061f30a92c0d"
+reason = 'Place the object, base reference and downcast in a function, then check the identity of the referred object.'
+kind = 'run'
+replace = [
+    { from = 'D d;', to = "int main() {\nD d;" },
+    { from = 'static_cast<D&>(br);', to = 'return &static_cast<D&>(br) != &d;' },
+]
+append = '}'
+
+['expr.static.cast-2']
+fingerprint = "2bb9e5ecc5c31d85"
+reason = 'Supply a concrete object type, check that the pointer round trip preserves the address, and release the allocation.'
+kind = 'run'
+prepend = "struct T {};\nint main() {\n"
+append = "delete p1;\nreturn !b;\n}"
+
+['expr.unary.op-1']
+fingerprint = "f39fcb2a8176c481"
+reason = 'Express the type claim as a static assertion and check the one-past pointer comparison.'
+kind = 'run'
+prepend = "#include <type_traits>\n"
+replace = [{ from = '... &B::i ...', to = 'static_assert(std::is_same_v<decltype(&B::i), int A::*>);' },
+           { from = 'int a;', to = "int main() {\nint a;" }]
+append = "return !b;\n}"
+xfail = 'this use of a pointer-to-member value is not supported yet'
+
+['expr.new-1']
+fingerprint = "be696884de85654d"
+reason = 'Put the first allocation in a function and verify the three deduced types.'
+prepend = "#include <type_traits>\n"
+replace = [{ from = 'new auto(1);', to = 'void allocate() { static_assert(std::is_same_v<decltype(new auto(1)), int*>); new auto(1); }' }]
+append = '''
+static_assert(std::is_same_v<decltype(x), char*>);
+static_assert(std::is_same_v<decltype(y), A<int>*>);
+'''
+xfail = "'new' is not supported yet"
+
+['expr.new-3']
+fingerprint = "e18e9bf53937ddcf"
+reason = 'Put all three expressions in a function and preserve both annotated errors and the valid parenthesized allocation.'
+replace = [{ from = 'new int(*[10])();', to = "void example() {\nnew int(*[10])();" }]
+append = '}'
+xfail = "The valid parenthesized allocation reports 'new' is not supported yet."
+
+['expr.new-5']
+fingerprint = "246f4d1d428ad5a2"
+reason = 'Declare the callee that consumes the allocated buffers. Both allocation examples can then be syntax-checked.'
+prepend = "void g(char*, char*, char*);\n"
+xfail = "'new' is not supported yet"
+
+['expr.yield-1']
+fingerprint = "42ad4f7ca0c6ecd6"
+reason = 'Declare the omitted promise and iterator operations and supply the library names used by the example. Preserve both invalid yield expressions.'
+prepend = "#include <cassert>\n#include <iterator>\nusing std::pair;\nusing std::make_pair;\n"
+replace = [
+    { from = '    /* ... */', to = "    my_generator get_return_object();\n    std::suspend_always initial_suspend();\n    std::suspend_always final_suspend() noexcept;\n    void unhandled_exception();\n    void return_void();" },
+    { from = 'struct iterator { /* ... */ };', to = "struct iterator {\n    using value_type = T;\n    using difference_type = std::ptrdiff_t;\n    using pointer = const T*;\n    using reference = const T&;\n    using iterator_category = std::input_iterator_tag;\n    bool operator==(const iterator&) const;\n    reference operator*() const;\n    iterator& operator++();\n  };" },
+]
+xfail = "use of undeclared identifier '__builtin_FILE'"
+
+['expr.throw-1']
+fingerprint = "e9933a3c9b76fa1e"
+reason = 'Throw a value in the illustrated try block and verify that the outer handler receives it after rethrow.'
+kind = 'run'
+prepend = "int main() {\n  try {\n"
+replace = [{ from = '  // ...', to = '  throw 3;' }]
+append = '''
+  } catch (int x) {
+    return x != 3;
+  }
+  return 1;
+}
+'''
+xfail = 'function_ir: TryBlock with a retained try block is not supported yet'
+
+['expr.assign-1']
+fingerprint = "e78e0ddc5badb923"
+reason = 'Supply a class with the indicated assignment operators, put the assignments in a function, and preserve the final syntax error.'
+prepend = '''
+template<class T> struct complex {
+  T real, imag;
+  complex& operator+=(complex);
+};
+void example() {
+'''
+append = '}'
+xfail = "'{' is not supported yet"
+
+['expr.comma-1']
+fingerprint = "ce6f7abc8f1e03dd"
+reason = 'Supply the called function and variables and verify the comma expression supplies the value 5 after assigning 3.'
+kind = 'run'
+prepend = '''
+int value;
+void f(int, int mid, int) { value = mid; }
+int main() {
+  int a = 1, c = 2, t;
+'''
+append = "  return !(t == 3 && value == 5);\n}"
+
+['expr.const.core-7']
+fingerprint = "83e9400802cad95b"
+reason = 'Bring the size_t name into scope and preserve the accepted and rejected constant expressions.'
+prepend = "#include <cstddef>\nusing std::size_t;\n"
+xfail = 'not a constant expression: the expression cannot be evaluated yet'
+
+['expr.const.reflect-1']
+fingerprint = "3749a6acc0bf866b"
+skip = 'The rejection depends on consteval block reflection. Clang lacks the feature and GCC diagnoses multiple errors at the definition being instantiated.'
+
+['conv.qual-1']
+fingerprint = "235eeae7e3e0b5d2"
+reason = 'Express the three qualification decompositions described in the prose as equivalent types.'
+source = '''
+#include <type_traits>
+using U0 = const int**;
+using U1 = const int*;
+using U2 = int;
+static_assert(std::is_same_v<const int**, U0>);
+static_assert(std::is_same_v<const int**, U1*>);
+static_assert(std::is_same_v<const int**, const U2**>);
+'''
+
+['expr.prim.id.general-2']
+fingerprint = "c86e41a117eada47"
+reason = 'Instantiate the object member access described in the prose with an anonymous union member.'
+kind = 'run'
+source = '''
+struct Owner { union { int x; }; };
+int main() {
+  Owner o{};
+  int* member = &o.x;
+  *member = 7;
+  return o.x != 7;
+}
+'''
+
+['expr.prim.id.general-3']
+fingerprint = "9f8cbfdab1eaca98"
+reason = 'Instantiate the namespace-qualified access from the prose with a static anonymous union variable.'
+kind = 'run'
+xfail = "'static' is not supported yet on a namespace-scope anonymous union"
+source = '''
+namespace N { static union { int x; }; }
+int main() {
+  int* member = &N::x;
+  *member = 7;
+  return N::x != 7;
+}
+'''
+
+['expr.call-3']
+fingerprint = "3e6eac161d7342e0"
+reason = 'Exercise the prose’s access checks at the call site and verify that the callee’s function-try-block handles neither parameter construction nor destruction.'
+kind = 'run'
+xfail = "'try' is not supported yet on the function definition"
+source = '''
+class PrivateCopy {
+  PrivateCopy(const PrivateCopy&);
+};
+class PrivateConversion { operator int() const; };
+struct PrivateDestruction { private: ~PrivateDestruction(); };
+void take_copy(PrivateCopy);
+void take_int(int);
+void take_destruction(PrivateDestruction);
+template<class T> concept CopyArgument = requires(T& v) { take_copy(v); };
+template<class T> concept ConvertArgument = requires(T& v) { take_int(v); };
+template<class T> concept DestroyArgument = requires(T& v) { take_destruction(v); };
+static_assert(!CopyArgument<PrivateCopy>);
+static_assert(!ConvertArgument<PrivateConversion>);
+static_assert(!DestroyArgument<PrivateDestruction>);
+
+struct Parameter {
+  int value;
+  Parameter(int n) : value(n) { if (n == 1) throw 1; }
+  ~Parameter() noexcept(false) { if (value == 2) throw 2; }
+};
+void take_parameter(Parameter) try {} catch (...) { throw 3; }
+int call(int n) {
+  try { take_parameter(n); }
+  catch (int value) { return value; }
+  return 0;
+}
+int main() { return !(call(1) == 1 && call(2) == 2); }
+'''
+
+['expr.new-4']
+fingerprint = "aade127410ea6f90"
+reason = 'Compile the four array allocations listed in the prose with the stated nonconstant bound.'
+xfail = "The valid allocation with a runtime first bound reports 'new' is not supported yet."
+source = '''
+void example() {
+  int n = 42;
+  delete[] new float[n][5];
+  new float[5][n]; //! error
+  delete[] new float[0];
+  new float[n][0]; //! error
+}
+'''
+
+['expr.rel-1']
+fingerprint = "be2730493822584c"
+reason = 'Instantiate the prose’s chained comparison with values that distinguish left association from conjunction. Suppress the warning about the intentional chaining.'
+source = '''
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wparentheses"
+#endif
+constexpr int a = 2, b = 1, c = 2;
+static_assert(a < b < c);
+static_assert((a < b) < c);
+static_assert(!(a < b && b < c));
+'''

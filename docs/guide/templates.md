@@ -21,6 +21,10 @@ On macOS, programs can use:
 - template template parameters
 - concepts and requires-expressions (see [Concepts and constraints](#concepts-and-constraints))
 
+When an ordinary call instantiates a function-template body that fails, the diagnostic points to
+the failing expression and shows the calls that required the specialization. Long chains keep the
+outermost call visible. [#2197](https://github.com/yrashk/ycxx/issues/2197)
+
 ### Lookup, `if constexpr` and native calls
 
 On macOS, templates support `if constexpr`, deferred template static assertion failures, and
@@ -31,6 +35,8 @@ two-phase lookup, with Itanium names identical to Clang's. Also on macOS:
 - The compiler supports Clang's `__make_integer_seq`.
 - Template type arguments can use terminal namespace-qualified alias specializations that expand
   to dependent member types.
+- Inside a class template `N::X<T>`, `X*` uses the injected class name. A namespace-qualified
+  pointer declaration uses the template arguments, as in `N::X<T>*`.
 
 [#406](https://github.com/yrashk/ycxx/issues/406) · [#630](https://github.com/yrashk/ycxx/issues/630)
 
@@ -161,6 +167,14 @@ On macOS, programs can use these dependent forms in template arguments:
 - Dependent `alignof(type-id)` and `sizeof(type-id)` arguments to namespace variable templates
   replay when an initializer or a nested record's direct field array bound needs them. This
   includes pack expansions. [#1371](https://github.com/yrashk/ycxx/issues/1371)
+- Dependent `alignof(type-id)` and `sizeof(type-id)`, alone or as an operator's operand, as
+  arguments of a concept-id in a concept's definition, as a non-type parameter's default, and
+  in a function template's signature: `Aligned<T, alignof(T)>`, `size_t N = sizeof(T)`.
+  [#2156](https://github.com/yrashk/ycxx/issues/2156)
+- An alias template whose argument is a dependent `sizeof` or `alignof`,
+  `template <class V> using Rep = typename R<sizeof(V)>::type;`, in a function template's
+  signature, with the Itanium mangling GCC and Clang use.
+  [#2163](https://github.com/yrashk/ycxx/issues/2163)
 
 ## Specialization
 
@@ -393,6 +407,9 @@ constructors, prospective destructors and defaulted or deleted special members:
 - A member is a candidate only while satisfied.
 - The more constrained one wins.
 - An ineligible special member does not count for the class's triviality.
+- The clause can name a static data member of the class, as in
+  `Tuple& operator=(const Tuple&) requires trivial = default;`.
+  [#2156](https://github.com/yrashk/ycxx/issues/2156)
 
 [#1417](https://github.com/yrashk/ycxx/issues/1417)
 
@@ -402,6 +419,12 @@ On macOS:
 
 - A failed dependent type requirement can end substitution before later requirements instantiate
   their types. [#1283](https://github.com/yrashk/ycxx/issues/1283)
+- When a function template's constraints are checked, an unsatisfied operand of `&&` (a satisfied
+  one of `||`) ends the check before the later operands' arguments are instantiated, as in
+  `TupleLike<T> && Fits<Seq<tuple_size_v<T>>>`. [#2156](https://github.com/yrashk/ycxx/issues/2156)
+- A class template's non-template member with such a requires-clause, `int f() requires
+  FromPair<U>`, no longer instantiates the later operands' arguments when its class is
+  instantiated and an earlier `&&` operand is not satisfied. [#2170](https://github.com/yrashk/ycxx/issues/2170)
 - Non-template code outside requires-expression bodies also checks constraints on directly named
   primary namespace variable templates with explicit non-dependent type arguments.
 - Directly written namespace alias-template IDs check constraints before expansion in

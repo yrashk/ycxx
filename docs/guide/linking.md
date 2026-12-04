@@ -367,11 +367,21 @@ exits from an external `void()` call and let the original exception reach a peer
 On x86-64 and AArch64 Linux, a function's locals and temporaries with destructors are destroyed
 when a call in their scope throws, and the exception continues out of the function.
 
-Constructors, partly built aggregates and some other constructs still give their functions no unwind information, and neither do most functions with nothing to destroy, so an
-exception through them terminates. On AArch64 Linux, only those functions lack it. When ycxx still refuses such a call, the error points at that
-call.
+The same holds for objects under construction or destruction: a constructor's completed bases and
+members, an aggregate's or a lambda's completed elements, the members a destructor has not reached,
+a `new`-expression's storage when the constructor throws, and a guarded static whose initializer
+throws, which can be initialized again.
+[#1932](https://github.com/yrashk/ycxx/issues/1932)
+
+An array of a class is destroyed element by element, the last first, when the constructor of a
+later element throws. A `throw` of an `int`, or of a class on x86-64 Linux, destroys the objects
+pending in its function as a throwing call does.
+
+On x86-64 Linux, most functions with nothing to destroy still have no unwind information, so an
+exception through them terminates. A destructor that may throw while other objects end is
+refused, and the error points at that call.
 [#1929](https://github.com/yrashk/ycxx/issues/1929) · [#1931](https://github.com/yrashk/ycxx/issues/1931) ·
-[#1932](https://github.com/yrashk/ycxx/issues/1932) · [#1938](https://github.com/yrashk/ycxx/issues/1938)
+[#2162](https://github.com/yrashk/ycxx/issues/2162) · [#1938](https://github.com/yrashk/ycxx/issues/1938)
 
 ## Runtime casts with borrowed objects on Linux
 

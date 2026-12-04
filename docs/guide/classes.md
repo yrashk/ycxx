@@ -224,6 +224,9 @@ Lookup and checking of default member initializers:
 - YCXX checks the non-dependent parts of a written default member initializer once the class is
   complete, even if no initialization selects that default.
   [#732](https://github.com/yrashk/ycxx/issues/732)
+- Spec and Clang modes diagnose a reference member bound to a temporary by a constructor.
+  A default member initializer is checked for this binding when the constructor uses it.
+  GCC mode follows GCC's acceptance of the same bindings. [#2215](https://github.com/yrashk/ycxx/issues/2215)
 
 In non-template code, ordinary scalar aggregates evaluate written defaults in:
 

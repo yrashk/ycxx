@@ -204,10 +204,38 @@ DiagArg diag_arg(const A& a) {
   else return {static_cast<std::uint64_t>(a), fingerprint(a)};
 }
 
+// The inclusive first and last tokens of a source range. Both belong to the same item.
+struct DiagnosticRange {
+  Loc first;
+  std::uint32_t tokens = 1;
+  bool operator==(const DiagnosticRange&) const = default;
+};
+
+struct DiagnosticNote {
+  std::optional<DiagnosticRange> range;
+  DiagId id{};
+  std::vector<DiagArg> args;
+  bool help = false;
+  bool operator==(const DiagnosticNote&) const = default;
+};
+
+// An insertion immediately after a written token.
+struct DiagnosticInsertion {
+  Loc after;
+  std::string text;
+  bool operator==(const DiagnosticInsertion&) const = default;
+};
+
 struct Diagnostic {
   Loc at;
   DiagId id{};
   std::vector<DiagArg> args;
+  std::optional<DiagnosticRange> range = std::nullopt;
+  std::vector<DiagnosticNote> notes{};
+  std::optional<DiagnosticInsertion> insertion = std::nullopt;
+  // Attached when collecting a failed template body, outside its cached diagnostics.
+  std::optional<Fp128> specialization = std::nullopt;
+  std::vector<DiagnosticNote> demand_sites{};
   bool operator==(const Diagnostic&) const = default;
 };
 void serialize_into(Sink& out, const DiagArg& a) {
@@ -398,6 +426,9 @@ public:
   // Whether a frame's start is reported too (#939): a live view's, which shows cells while they
   // run. Asked once per frame, and only of a request that is traced.
   virtual bool starts() const noexcept { return false; }
+  // A request's trace may display a warning as an error. Its category comes from the
+  // diagnostic producer and does not affect the cached value.
+  virtual bool promotes_warning(std::uint32_t) const noexcept { return false; }
   // A frame began its run (#939): the event `event` will report when it ends, with its id, parent,
   // kind, key, cell and start, and the worker it started on; `end` is `start`, and the rest is
   // left out. Called on the frame's worker, before the frame does any work.
@@ -420,9 +451,14 @@ concept ShownValue = requires(const typename Q::Value& v) {
 };
 // A kind whose values can hold errors (a compile error is a value, not a failed execution) says
 // which, `static std::string errors(const Value&)`, empty for none: traces mark the cell.
+// An overload with the request's tracer can also report promoted warnings.
 template <class Q>
 concept ErrorsInValue = requires(const typename Q::Value& v) {
   { Q::errors(v) } -> std::convertible_to<std::string>;
+};
+template <class Q>
+concept PolicyErrorsInValue = requires(const typename Q::Value& v, const Tracer& tracer) {
+  { Q::errors(v, tracer) } -> std::convertible_to<std::string>;
 };
 // A kind whose cells correspond to source says where (#638): `static SourceSpan trace_span(const
 // Db&, const Key&)`. It runs only for a tracer, and reads other cells' values with `Db::peek`,
@@ -831,7 +867,7 @@ struct KindTableBase {
   virtual std::string describe(std::uint32_t slot) = 0;
   virtual std::string show(std::uint32_t slot) = 0;
   virtual SourceSpan span(const Db& db, std::uint32_t slot) = 0;
-  virtual std::string errors(std::uint32_t slot, std::span<const Diagnostic> diags) = 0;
+  virtual std::string errors(std::uint32_t slot, std::span<const Diagnostic> diags, const Tracer& tracer) = 0;
   std::string_view name;
   Fp128 seed;
   Counters counters;
@@ -891,9 +927,11 @@ struct KindTable final : KindTableBase {
     }
     return {};
   }
-  std::string errors(std::uint32_t slot, std::span<const Diagnostic> diags) override {
+  std::string errors(std::uint32_t slot, std::span<const Diagnostic> diags, const Tracer& tracer) override {
     std::string out;
-    if constexpr (ErrorsInValue<Q>) {
+    if constexpr (PolicyErrorsInValue<Q>) {
+      if (const auto& v = slots[slot].value) out = Q::errors(*v, tracer);
+    } else if constexpr (ErrorsInValue<Q>) {
       if (const auto& v = slots[slot].value) out = Q::errors(*v);
     }
     if constexpr (ErrorsInDiagnostics<Q>) out += Q::diagnostic_errors(diags);
@@ -2764,7 +2802,7 @@ void Db::trace(Tracer* t, const Frame* by, CellId c, Outcome o, const Span* span
     ev.span = table.span(*this, e.slot);
     if (settled) {
       if (t->values()) ev.value = table.show(e.slot);
-      ev.errors = table.errors(e.slot, e.diags);  // the kind's say: its diagnostics may be warnings
+      ev.errors = table.errors(e.slot, e.diags, *t);
     }
   } catch (...) {
     ev.key = "?";  // a describer that throws loses its text, never the event

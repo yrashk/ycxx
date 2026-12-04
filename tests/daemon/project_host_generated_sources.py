@@ -181,8 +181,9 @@ def check_mixed(ycxx, scope, env, host, other):
         installed = published(scope, other)
         replace_source(scope, TEMPLATE, '#error rejected generated scanner\n')
         summary, events, _ = watch.build('diagnose the generated source and preserve the last foreign app', succeeds=False)
-        diagnostic = f'{VIRTUAL}/{MAIN}:2:2: rejected generated scanner'
-        assert any(diagnostic in message for message in summary['diagnostics']), summary
+        diagnostic = f'{VIRTUAL}/{MAIN}:2:2: error: rejected generated scanner'
+        assert any(diagnostic in message and '| #error rejected generated scanner' in message
+                   for message in summary['diagnostics']), summary
         check_external_actions(events, 'scanner_source')
         assert published(scope, other) == installed
         replace_source(scope, TEMPLATE, guard + SOURCE_TEMPLATE)

@@ -198,14 +198,19 @@ def main():
         compile('-c', scalar_aggregate_fixtures / 'unsupported_result_cleanup.cpp', '-o', 'result_cleanup.o')
         metadata = run(readelf, '--wide', '--sections', '--relocs', 'result_cleanup.o')
         assert '.gcc_except_table' in metadata and '_Unwind_Resume' in metadata, metadata
-        # A default member initializer can throw after the aggregate's earlier members are built,
-        # which the landing pads do not model yet.
-        compile('-c', scalar_aggregate_fixtures / 'unsupported_cleanup.cpp', '-o', 'unsupported_cleanup.o',
-                status=1, error='unsupported local unwind cleanup')
-        assert not (scope / 'unsupported_cleanup.o').exists()
+        # A default member initializer can throw after the aggregate's earlier members are built.
+        # They need no cleanup, and the landing pad destroys the guard (#1932).
+        compile('-c', scalar_aggregate_fixtures / 'unsupported_cleanup.cpp', '-o', 'aggregate_cleanup.o')
+        metadata = run(readelf, '--wide', '--sections', '--relocs', 'aggregate_cleanup.o')
+        assert '.gcc_except_table' in metadata and '_Unwind_Resume' in metadata, metadata
+
+        # A guarded static's initializer that throws aborts the guard in a landing pad (#1932),
+        # so its function's frame is not cleanup-free.
+        compile('-c', fixtures / 'omission' / 'guard.cpp', '-o', 'guard.o')
+        metadata = run(readelf, '--wide', '--sections', '--relocs', 'guard.o')
+        assert '.gcc_except_table' in metadata and '__cxa_guard_abort' in metadata, metadata
 
         omissions = {
-            'guard': ('guarded_path',),
             'inline': ('inline_path',),
             'local-cleanup': ('cleanup_path',),
             'noexcept': ('terminating_path',),
