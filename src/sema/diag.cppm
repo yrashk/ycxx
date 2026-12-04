@@ -575,6 +575,7 @@ enum class Diag : std::uint32_t {
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
   switch (d) {
+    case Diag::undeclared: return {"sema.undeclared", {}};
     case Diag::no_viable_function:
     case Diag::no_viable_constructor: return {"overload.no_viable", "over.match.viable"};
     case Diag::ambiguous_call:
