@@ -1238,11 +1238,16 @@ auto Sema::array_binding(QualType declared, Ex source, u64 names, u32 at_) -> st
   return std::pair{type, convert_node(source, ast::ConversionKind::array_copy, type)};
 }
 
-auto Sema::check_binding_lifetime(Ex e, bool unsupported_path) -> bool {
+auto Sema::check_binding_lifetime(Ex e, bool unsupported_path, std::optional<u32> reference_member_at) -> bool {
   auto check = [&](Child child, bool unsupported = false) {
-    return check_binding_lifetime({child.id, e.begin + child.at, e.end, {}}, unsupported_path || unsupported);
+    return check_binding_lifetime({child.id, e.begin + child.at, e.end, {}}, unsupported_path || unsupported,
+                                  reference_member_at);
   };
   if (auto m = as<ast::Materialize>(e)) {
+    if (reference_member_at) {
+      diag(*reference_member_at, Diag::reference_member_temporary);
+      return false;
+    }
     if (unsupported_path) {
       diag(e.begin, Diag::binding_temporary_lifetime);
       return false;
@@ -1264,7 +1269,7 @@ auto Sema::check_binding_lifetime(Ex e, bool unsupported_path) -> bool {
   if (auto s = as<ast::Subscript>(e)) {
     Ex base{s->base.id, e.begin + s->base.at, e.end, {}};
     if (auto c = as<ast::ImplicitConversion>(base); c && c->conversion == ast::ConversionKind::array_to_pointer)
-      return check_binding_lifetime({c->operand.id, base.begin + c->operand.at, e.end, {}}, true);
+      return check_binding_lifetime({c->operand.id, base.begin + c->operand.at, e.end, {}}, true, reference_member_at);
   }
   return true;
 }
