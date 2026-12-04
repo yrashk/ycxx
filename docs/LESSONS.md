@@ -425,6 +425,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **`gdb` on the `Dev` build finds which entity a check reads.** On #2156, a constrained
+  special member's `requires fast` failed with "not usable in constant expressions" while
+  `static_assert(fast)` in the same class passed. Reading code did not show why. `gdb` showed
+  it in minutes: the `Dev` build (`-O1 -g1`) has line tables but no locals, and its module
+  functions are named `Program@ycxx.parse::…`, so `break Program::member_value` fails.
+  - Do: run `YCXX_NO_DAEMON=1 gdb -batch -x cmds --args build/bin/ycxx cxx t.cpp -o t`, break by
+    `file.cppm:line` or by the address `break` prints, and use `commands … printf "%u\n", $rsi`
+    on the entry address to print the first `EntityId` argument. Comparing the ids that
+    `lazy_member` registered with those `member_value` read showed that the atom found the
+    template's member (9), not the specialization's (15).
+  - Learned on #2156.
+
 - **A GCC or Clang object for a freestanding ycxx link needs its flags chosen.** On #400, linking
   GCC's and Clang's objects with `ycxx -nostdlib` took five rounds, each ending on a different input
   ycxx's static linker refuses:
@@ -875,6 +887,29 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a check depends on an oracle's reading of "possibly parenthesized", probe the
     parenthesized form separately: GCC 16 moves `return (x);` but not `throw (x);`.
   - Learned on #2050.
+
+- **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
+  libycxx's `Aligned<T, alignof(T)>` (`core/ptrtag.hpp`) failed with "'template' is not supported
+  yet", and once the parser kept its `VDepOp`, the concept was silently false: substitution
+  returned no value for a concrete operand, because only token replay (aliases, class bases,
+  variable templates) evaluated layout queries. Recorded `VDep*` forms also carry the `dependent`
+  builtin type, so `alignof(T) + 1` failed again as an operator's operand.
+  - Do: when a `VDep*` form reaches a new context, check both directions: the parser records it
+    (`dependent_values_`), and `Templates::substitute_value` evaluates it for concrete arguments
+    with the right type. A wrong value there says nothing; only a test with both outcomes
+    (`static_assert(P<int>)` and `static_assert(!P<char>)`) shows it.
+  - Learned on #2156.
+
+- **Two `Templates` objects, two sets of hooks.** On #2163, once the alias mangled, the body of
+  `template <class V> V from(Rep<V> r) { return r; }` failed in irgen with "Dependent". The
+  call's deduction used `Sema::templates()`, which evaluates static members, operators and
+  layout queries; `Program::instance` built the specialization's parameters with
+  `Program::templates()`, which had none of those hooks, and `substitute(...).value_or(p.type)`
+  kept the template's dependent type without a word. `R<V::n>*` failed the same way.
+  - Do: when a substitution result falls back to its input, check which hooks the `Templates`
+    has. A breakpoint on `Sema::dependent_node` in `gdb` showed the dependent operand in the
+    instantiated body.
+  - Learned on #2163.
 
 - **A union's special members are decided in three places that must agree.** On #2146, lifting
   the variant-member gate let `special_members` (`src/parse/parse.cppm`) synthesize a memberwise

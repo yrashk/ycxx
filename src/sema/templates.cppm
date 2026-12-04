@@ -847,7 +847,10 @@ public:
       case ast::DepOp::alignof_type:
       case ast::DepOp::sizeof_type: {
         auto operand = substitute_arg(ins().seqs.at(op.operands, 0), b);
-        if (!operand || !types().is_dependent(operand->type)) return std::nullopt;
+        if (!operand) return std::nullopt;
+        // A concept-id's argument or a default argument has no tokens to replay (#2156).
+        if (!types().is_dependent(operand->type))
+          return layout_constant ? layout_constant(operand->type, op.op == ast::DepOp::alignof_type) : std::nullopt;
         const std::array operands{*operand};
         return ins().intern_value(ast::VDepOp{op.op, ins().intern_seq(std::span<const TemplateArg>(operands))});
       }
@@ -3050,6 +3053,9 @@ public:
   // with `args` (`Questions::replay_trailing_return`); none on a substitution failure.
   std::function<std::optional<QualType>(const ast::DeclSema&, std::span<const TemplateArg>, QualType)> trailing_return;
   std::function<void(EntityId, QualType)> demand_variable;
+  // `alignof(T)` or `sizeof(T)` of a concrete type substituted for a dependent one: its `size_t`
+  // value, none where the query is invalid ([expr.sizeof]/1, [expr.alignof]/1).
+  std::function<std::optional<ConstId>(QualType, bool align)> layout_constant;
   std::function<bool(QualType, u64)> array_extent_fits;
 
 private:

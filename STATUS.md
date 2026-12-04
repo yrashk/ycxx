@@ -3893,6 +3893,19 @@ session's.*
   argument. The result uses the target size type. An array of unknown bound is supported when
   its element type is complete. Pointer-only uses of the specialization leave evaluation deferred
   ([expr.alignof], [temp.inst], #1067).
+- A dependent `alignof(type-id)` or `sizeof(type-id)` in a declaration's template argument,
+  alone or as an operator's operand, keeps its `VDepOp` form: a concept-id in a concept's
+  definition (libycxx's `core/ptrtag.hpp`), a non-type parameter's default and a function
+  template's signature. Substituting a concrete type evaluates the query with the target
+  `size_t` type, and an invalid query (an incomplete or function type) is a substitution failure
+  ([temp.dep.constexpr]/3, [expr.sizeof], [expr.alignof], #2156).
+- A namespace alias template whose argument is a dependent `sizeof(type-id)` or
+  `alignof(type-id)` keeps the query's form, so a function template whose signature names the
+  alias mangles it as `st`/`at` with the type (libycxx's `__atomic_rep<_Vp>`). Concrete
+  arguments still replay the alias, so an invalid query is diagnosed where it is written. A function
+  template specialization's parameter types evaluate value-dependent arguments (static members,
+  layout queries, operators, concept-ids) as the call's deduction does, so its body sees the
+  substituted types ([temp.alias]/2, [temp.over.link]/5, [temp.inst], #2163).
 - `__array_rank(T)` returns the number of array dimensions as the target size type. Unknown bounds
   count, incomplete element types need no layout, and nonarrays have rank zero. Dependent type
   operands resolve through template argument substitution and variable-template initializer replay.
@@ -4322,7 +4335,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   that are not eligible: unsatisfied, or outranked by a more constrained satisfied one of their kind
   and parameters ([special]/6). They stay user-declared and suppress implicit declarations, but are
   no candidates, are never defined and do not count for the class's triviality or POD layout. Of the
-  prospective destructors one is selected ([class.dtor]/4); none or several is an error.
+  prospective destructors one is selected ([class.dtor]/4); none or several is an error. The
+  clause can name a static data member of the specialization, as `std::tuple`'s
+  `requires __trivial_copy_assign` does: the specialization is not published yet, so the atom
+  looks up its members declared so far (`AtItem::instantiating`, #2156).
 - A friend function a class template defines may have a trailing requires-clause
   ([temp.friend]/9): a non-template friend's is read as a member's is and has each
   specialization's arguments substituted, a friend function template's is part of its associated
