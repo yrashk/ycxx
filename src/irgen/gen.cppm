@@ -404,6 +404,7 @@ class Gen {
     ast::EntityId release = ast::EntityId::none;
     std::array<ValueId, 2> release_args{};
     std::uint8_t release_arity = 0;
+    bool free_exception = false;  // or else `exc.free` of the exception object storage at `place`
   };
   void begin_lifetime(const Place& p, ir::Flags flags = 0) {
     ValueId ops[] = {p.ptr};
@@ -2186,14 +2187,17 @@ class Gen {
           begin_lifetime(payload);
           value = payload.ptr;
         } else {
-          // [except.throw]/3: build the object in the runtime's storage. Lowering refuses
-          // exc.alloc where a run-time path reaches it, so an `if consteval` arm that alone throws
-          // it compiles; releasing the storage when the initializer throws comes with its
-          // lowering (#2050).
+          // [except.throw]/3: the object is built in the runtime's storage. Until it is complete,
+          // an exception from its initialization releases the storage (Itanium C++ ABI §2.4.2);
+          // from then on the runtime owns it, so the throw's own pad leaves it alone.
           const ir::Ty storage[] = {vty(facts_.pointer_to(exception_type))};
           const std::uint64_t type[] = {word(in_.canonical(exception_type))};
           const Place payload{b_.result(stateful(ir::Op::exc__alloc, storage, {}, type), 1), exception_type};
-          initialize(payload, operand, false);
+          {
+            Obligation allocated(*this);
+            allocated.free_exception(payload.ptr);
+            initialize(payload, operand, false);
+          }
           begin_lifetime(payload);
           value = payload.ptr;
           flags = ir::bit(ir::Flag::in_place);
@@ -3266,6 +3270,15 @@ class Gen {
       std::ranges::copy(args, e.release_args.begin());
       record(std::move(e));
     }
+    // The storage `exc.alloc` gave an exception object, while the object is initialized
+    // (`__cxa_free_exception`, Itanium C++ ABI §2.4.2).
+    void free_exception(ValueId storage) {
+      if (!gen.unwinding_) return;
+      Ending e{};
+      e.place.ptr = storage;
+      e.free_exception = true;
+      record(std::move(e));
+    }
     // Keeps the obligations after this object is gone: they last as long as their scope.
     void keep() { ids.clear(); }
 
@@ -3286,7 +3299,8 @@ class Gen {
     for (const auto* stack : {&scopes_, &temps_})
       for (const auto& level : *stack)
         for (const Ending& e : level)
-          if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none) out.push_back(e);
+          if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none || e.free_exception)
+            out.push_back(e);
     return out;
   }
 
@@ -3325,7 +3339,10 @@ class Gen {
     enter(pad);
     const ValueId exception = b_.param(pad, 1);
     const Ending& newest = pending.back();
-    if (newest.release != ast::EntityId::none) release(newest);
+    if (newest.free_exception) {
+      const ValueId storage[] = {newest.place.ptr};
+      stateful(ir::Op::exc__free, {}, storage);
+    } else if (newest.release != ast::EntityId::none) release(newest);
     else if (newest.obligation) {
       Cleaning cleaning(*this);
       destroy(newest.place, newest.destructor);
