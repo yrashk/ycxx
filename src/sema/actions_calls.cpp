@@ -2807,6 +2807,29 @@ auto Sema::integer_user_literal(NameId name, const lex::Literal& lit, u32 begin,
   return call(callee, {integer_literal(arg, begin, end)}, end, begin);
 }
 
+auto Sema::string_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end) -> Ex {
+  Ex callee = name_expr(name, begin, end, true);
+  if (!callee.ok()) return callee;
+  if (as<ast::DepName>(callee)) {
+    undeclared(begin, name);
+    return {NodeId::none, begin, end};
+  }
+  // [lex.ext]: a viable string literal operator template takes precedence over the cooked call.
+  // Its argument cannot be matched yet (#289). Numeric literal templates cannot take this string.
+  if (auto it = overloads_.find(std::to_underlying(callee.id)); it != overloads_.end()) {
+    for (const ast::DeclSema& d : it->second) {
+      if ((d.flags & decl_flag::template_) && !numeric_literal_template(ins().seqs.elements(d.template_params))) {
+        diag(begin, Diag::string_literal_operator_template_unsupported);
+        return {NodeId::none, begin, end};
+      }
+    }
+  }
+  // The decoded, concatenated spelling counts code units. The array adds a terminator after them.
+  const QualType size_type = builtin(w_->target.size_type);
+  Ex length = literal(size_type, w_->values.integer(size_type, lit.units.size()), ValueCategory::prvalue, begin, end);
+  return call(callee, {string_literal(lit, begin, end), length}, end, begin);
+}
+
 auto Sema::pretty_function(u32 begin, u32 end) -> Ex {
   if (!in_function_body || !lambdas_.empty() || current_function == EntityId::none || !namespace_scoped(current_function)) {
     diag(begin, Diag::pretty_function_context);

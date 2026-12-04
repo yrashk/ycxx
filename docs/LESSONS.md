@@ -43,12 +43,21 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
+- **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
+  still used a copy into a closure member. The general subobject copy implementation in #2033
+  already handled that address, so #1694 needed a regression test and a map update.
+
 - **Exercise the default feature-map probe command before pushing.** The policy check and
   `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
   `--ycxx` to support toolchain discovery left the probe validating the optional argument before
   it resolved its default path. Run the same `probe`, `measure`, `render` and `check --probes`
   sequence CI uses.
   - Learned on #2193.
+
+- **Use the merged string token for cooked literal calls.** Phase 5 already joins the
+  encodings, code units and suffix of adjacent string tokens. Pass the array with its added
+  terminator and take the length from the decoded units before that terminator is appended
+  ([lex.ext], #2202).
 
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
