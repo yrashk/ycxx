@@ -180,8 +180,9 @@ def check_watch(ycxx, scope, env, host, other, journals):
 
         replace_source(scope, 'first.in', '\n#error rejected generated library main\n')
         summary, events, _ = watch.build('report the virtual generated main location', succeeds=False)
-        diagnostic = f'{HOST_VIRTUAL}/first_code/first.cc:2:2: rejected generated library main'
-        assert any(diagnostic in item for item in summary['diagnostics']), summary
+        diagnostic = f'{HOST_VIRTUAL}/first_code/first.cc:2:2: error: rejected generated library main'
+        assert any(diagnostic in item and '| #error rejected generated library main' in item
+                   for item in summary['diagnostics']), summary
         check_external_actions(events, 'first_code')
         assert published(scope, other) == installed and journal_contents(journal) == '17\n23\n'
 

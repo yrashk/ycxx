@@ -21,7 +21,20 @@ import :policy_registry;
 
 export namespace ycxx::pipeline {
 
-// A diagnostic with its raw byte offset and rendered position, when located in source.
+struct DiagnosticNote {
+  std::string text;
+  std::optional<DiagnosticSource> source = std::nullopt;
+  bool operator==(const DiagnosticNote&) const = default;
+};
+
+struct DiagnosticInsertion {
+  std::string file;
+  LineColumn at;
+  std::string text;
+  bool operator==(const DiagnosticInsertion&) const = default;
+};
+
+// A placed diagnostic. The legacy position remains the first-line anchor.
 struct Message {
   std::optional<std::uint32_t> offset;
   bool error = true;
@@ -30,17 +43,20 @@ struct Message {
   // The region token it is at or before: messages are in this order, across files.
   std::uint32_t token = 0;
   lex::Warning warning = lex::Warning::uncontrolled;
+  std::optional<DiagnosticSource> source = std::nullopt;
+  std::vector<DiagnosticNote> notes{};
+  std::optional<DiagnosticInsertion> insertion = std::nullopt;
+  std::string code{};
+  std::string clause{};
+  std::string help{};
 
-  void append_trace_error(std::string& out) const {
-    if (!error) return;
-    if (!where.empty()) {
-      out += where;
-      out += ": ";
-    }
-    out += text;
-    out += '\n';
-  }
+  void append_trace_error(std::string& out) const;
 };
+
+// Both the command line and the engine trace use this text layout. The trace stores plain text
+// so that streamed JSON and the interactive view can choose their own presentation.
+void render_diagnostic(std::string& out, const Message& m, std::string_view fallback,
+                       bool error, bool plain, bool colors);
 
 // A function body of the unit, for an editor's position requests (#170): its item, the
 // declaration part's length (the body tree's item-relative offset) and its tree.
@@ -69,13 +85,30 @@ struct LexErrors {
   static engine::SourceSpan trace_span(const engine::Db& db, Key file) { return pp::file_span(db, file); }
 };
 
-// A sema diagnostic before it is placed: its region token, which `TuFront` turns into a file
-// position.
+// Spelled while the Program's interners are available. Item-relative ranges stay reusable.
+struct UnplacedNote {
+  std::string text;
+  std::optional<engine::DiagnosticRange> range;
+  bool operator==(const UnplacedNote&) const = default;
+};
+
+struct SemaDiagnosticDetails {
+  std::optional<engine::DiagnosticRange> range;
+  std::vector<UnplacedNote> notes;
+  std::optional<engine::DiagnosticInsertion> insertion;
+  std::string code;
+  std::string clause;
+  std::string help{};
+  bool operator==(const SemaDiagnosticDetails&) const = default;
+};
+
+// A sema diagnostic before `TuFront` places it in the source snapshot.
 struct SemaMessage {
   bool error = true;
   std::string text;
   std::uint32_t token = 0;
   lex::Warning warning = lex::Warning::uncontrolled;
+  SemaDiagnosticDetails details{};
 };
 
 // The analysis of a unit (#947, slice 0): what `TuFront` was, less placing messages in files.
@@ -131,7 +164,7 @@ struct TuFront {
   using Value = FrontResult;
   static engine::query_task<Value> run(engine::Ctx& cx, TuId tu);
   static engine::SourceSpan trace_span(const engine::Db& db, TuId tu) { return tu_span(db, tu); }
-  // For traces (#245): its error messages, one a line.
+  // For traces (#245): its errors, with the same source excerpts as the compiler.
   static std::string errors(const Value& v) {
     std::string out;
     for (const Message& m : v.messages) m.append_trace_error(out);
@@ -2957,8 +2990,15 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     for (const engine::DiagArg& a : d.args) args.push_back(a.raw);
     const auto f = static_cast<std::uint16_t>(lex::file_level - d.at.item);
     const auto spec = lex::message_of(*kind);
+    const pp::TokLoc at{f, 0, d.at.offset};
     Message m{d.at.offset, spec.severity == lex::Severity::error, pp::render_diagnostic(region, *kind, args),
-              locations.at({f, 0, d.at.offset}), 0, spec.warning};
+              locations.at(at), 0, spec.warning};
+    m.source = locations.range(at, at, false);
+    if (*kind == lex::LexDiag::multichar) {
+      m.code = "lex.multichar";
+      m.clause = "lex.ccon";
+      m.help = "use a string literal for text, or spell out the integer value if that is what you intend";
+    }
     // The first token at or after the position in its file, else (a header of only directives)
     // the first token of a file included after it (files are numbered as they are first met).
     m.token = static_cast<std::uint32_t>(region.locs.size() - 1);
@@ -2977,8 +3017,22 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   // Sema's messages, placed: a macro's token is where it was expanded (ast.md §8.3).
   const SemaResult& sema = co_await cx.fetch<TuSema>(tu);
   for (const SemaMessage& m : sema.messages) {
-    const pp::TokLoc at = region.site(std::min<std::size_t>(m.token, region.locs.size() - 1));
-    out.messages.push_back({at.offset, m.error, m.text, locations.at(at), m.token, m.warning});
+    const auto token = std::min<std::size_t>(m.token, region.locs.size() - 1);
+    const pp::TokLoc at = region.site(token);
+    Message placed{at.offset, m.error, m.text, locations.at(at), m.token, m.warning};
+    auto& in = *universe().in;
+    placed.source = m.details.range ? locations.tokens(in, *m.details.range) : locations.tokens(token, token);
+    placed.code = m.details.code;
+    placed.clause = m.details.clause;
+    placed.help = m.details.help;
+    for (const UnplacedNote& note : m.details.notes)
+      placed.notes.push_back({note.text, note.range ? locations.tokens(in, *note.range) : std::nullopt});
+    if (const auto& insert = m.details.insertion) {
+      const auto source = locations.tokens(in, {insert->after, 1});
+      if (source && source->editable)
+        placed.insertion = DiagnosticInsertion{source->file, source->end, insert->text};
+    }
+    out.messages.push_back(std::move(placed));
   }
   std::ranges::stable_sort(out.messages, {}, &Message::token);
   out.shapes = sema.shapes;

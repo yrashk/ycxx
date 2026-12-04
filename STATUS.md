@@ -4704,6 +4704,19 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   (was 1). `<cmath>` and `<cstdlib>` gain errors in the SDK's `__GNUC__` inline functions (local
   unions, floating-point operations, `__builtin_fabs*`), which already had thousands.
 
+## Rich compiler diagnostics (#1857)
+
+- The compiler places diagnostic spans and related notes against the actual source snapshot.
+  The CLI displays source excerpts with ANSI highlights on a terminal. Captured logs use
+  plain text with excerpts, and `-fdiagnostics-plain-output` chooses single-line output.
+- The editor uses the same diagnostic ranges and related notes. The engine trace uses the
+  shared terminal layout and highlights error, note, and help lines in its interactive pane.
+- Ordinary overload calls list a bounded set of candidates and why they failed. A failed
+  simple concept requirement can point into the concept definition. Class declarations
+  missing their semicolon have an insertion hint at a written closing brace.
+- `daemon.diagnostics` checks text, warning controls, terminal color, editor ranges and
+  cold/resident agreement.
+
 ## Warning controls for freestanding builds
 
 - The driver and editor checks accept `-Wall`, `-Wextra` and their negative forms. The

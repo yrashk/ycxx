@@ -133,7 +133,7 @@ def main(ycxx):
                   f'the compiler reports {expected}')
             for kind in kinds:
                 details = [o['errors'] for o in records if o.get('kind') == kind and 'errors' in o]
-                check(bool(details) and all(f'{where}: {message}' in text for text in details),
+                check(bool(details) and all(expected in text or f'{where}: {message}' in text for text in details),
                       f'{kind} details report {where}: {message}; got {details}')
 
         diagnostic = scope / 'diagnostic.cpp'
