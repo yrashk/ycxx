@@ -327,9 +327,11 @@ system_leaf:
         # SSE and mixed INTEGER/SSE eightbytes, merged unions (#642) and MEMORY arguments (#641).
         integer_aggregate_calls(compile, target, source_dir / 'linux_sse_aggregates', scope, cold, cc,
                                 'provider', 'client')
-        # Bit-fields and alignment specifiers in records of up to two eightbytes (#1933).
+        # Bit-fields and alignment specifiers in records of up to two eightbytes (#1933). The
+        # provider's noexcept functions call `put`, which may throw (#2148), so ycxx's objects
+        # reference the C++ personality routine for the terminate path ([except.spec]/5).
         integer_aggregate_calls(compile, target, source_dir / 'linux_sysv_bit_fields', scope, cold, cc,
-                                'provider', 'client')
+                                'provider', 'client', host_libraries=('-lstdc++',))
         # Classes with class-type subobjects, trivial for calls or not, from their facts (#1934).
         member_calls = source_dir / 'linux_class_member_calls'
         integer_aggregate_calls(compile, target, member_calls, scope, cold, cc, 'provider', 'client', without_unwind)
