@@ -1305,6 +1305,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     or an array element), and run the oracles before writing the ycxx side.
   - Learned on #765.
 
+- **Measure inherited construction through both subobjects.** Check that the call argument
+  is evaluated before base construction and that the derived member is initialized afterward.
+  A public constructor using-declaration does not grant access to a protected base constructor.
+  - Learned on #2292.
+
 - **A run test checks only the order the draft guarantees.** #368's
   `own/dynamic-init/inline-variables.run.cpp` expected inline variables to initialize in declaration
   order with the unit's other variables. GCC and ycxx do that, so the test passed locally. CI's

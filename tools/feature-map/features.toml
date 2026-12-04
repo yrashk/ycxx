@@ -1876,6 +1876,12 @@ std = 'C++11'
 ftm = '__cpp_inheriting_constructors'
 detect = '''\busing\s+(?:typename\s+)?(?:[\w:]+::)?(\w+)(?:<[^;]*>)?::\1\s*;'''
 status = 'missing'
+coverage_tests = [
+  'own/inherited-constructors/initialization-order.run.cpp',
+  'own/inherited-constructors/hiding.run.cpp',
+  'own/inherited-constructors/access.reject.cpp',
+]
+note = 'The compiler rejects constructor using-declarations before selecting a base constructor or initializing the derived object.'
 probe = '''
 struct B { int v; B(int x) : v(x) {} }; struct D : B { using B::B; };
 int main() { D d(3); return d.v - 3; }
