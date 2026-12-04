@@ -43,12 +43,21 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
+- **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
+  still used a copy into a closure member. The general subobject copy implementation in #2033
+  already handled that address, so #1694 needed a regression test and a map update.
+
 - **Exercise the default feature-map probe command before pushing.** The policy check and
   `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
   `--ycxx` to support toolchain discovery left the probe validating the optional argument before
   it resolved its default path. Run the same `probe`, `measure`, `render` and `check --probes`
   sequence CI uses.
   - Learned on #2193.
+
+- **Use the merged string token for cooked literal calls.** Phase 5 already joins the
+  encodings, code units and suffix of adjacent string tokens. Pass the array with its added
+  terminator and take the length from the decoded units before that terminator is appended
+  ([lex.ext], #2202).
 
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
@@ -888,6 +897,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #468.
 
 ## Data the front end needs
+
+- **Substituting a normal form is not checking it.** On #2156, `std::pair`'s constructor
+  overloads failed with "'tuple_size' is an incomplete type" at `tuple_like.hpp:36`.
+  `Templates::substitute_constraint` substituted every atom's mapping before satisfaction was
+  checked. For `__tuple_like<_Src> && … && __elems_constructible<_TT, __get_types_t<_Src>>` it
+  instantiated `tuple_size_v<_Src>` for a `_Src` that the first operand had already ruled out.
+  A backtrace from the `incomplete_type` diagnostic (`gdb`, see Toolchain) showed
+  `construct` → `substitute_constraint` → `substitute_variable_value`.
+  - Do: where a substituted normal form is only checked for satisfaction, use
+    `substitute_for_satisfaction`, which stops at the operand that decides
+    ([temp.constr.op]/2,3). Keep `substitute_constraint` where the form is compared
+    (subsumption, redeclarations). Class template members still substitute eagerly (#2170).
+  - Learned on #2156.
+
 
 - **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
   libycxx's `Aligned<T, alignof(T)>` (`core/ptrtag.hpp`) failed with "'template' is not supported
