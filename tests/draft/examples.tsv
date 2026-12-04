@@ -799,7 +799,7 @@ temp.arg.explicit-2	temp.arg.explicit	4	source/templates.tex:7815	reject
 temp.arg.explicit-3	temp.arg.explicit	6	source/templates.tex:7855	reject	
 temp.arg.explicit-4	temp.arg.explicit	9	source/templates.tex:7905	accept	
 temp.deduct.general-1	temp.deduct.general	1	source/templates.tex:7928	accept	Supply the declarations that the example's deduction calls refer to.
-temp.deduct.general-2	temp.deduct.general	3	source/templates.tex:7955	skip	no code: the example is prose
+temp.deduct.general-2	temp.deduct.general	3	source/templates.tex:7955	accept	Substitute the written function type, check its adjusted pointer type, and invoke the callback.
 temp.deduct.general-3	temp.deduct.general	3	source/templates.tex:7964	accept	
 temp.deduct.general-4	temp.deduct.general	5	source/templates.tex:8004	reject	
 temp.deduct.general-5	temp.deduct.general	5	source/templates.tex:8047	accept	
@@ -827,7 +827,7 @@ temp.deduct.partial-1	temp.deduct.partial	8	source/templates.tex:8902	accept	Put
 temp.deduct.partial-2	temp.deduct.partial	12	source/templates.tex:8968	accept	
 temp.deduct.partial-3	temp.deduct.partial	13	source/templates.tex:8984	accept	Put the four Tuple overload calls in a function.
 temp.deduct.type-1	temp.deduct.type	5	source/templates.tex:9132	reject	
-temp.deduct.type-2	temp.deduct.type	6	source/templates.tex:9147	skip	no code: the example is prose
+temp.deduct.type-2	temp.deduct.type	6	source/templates.tex:9147	reject	Check the three prose patterns independently, including explicit controls and deduction from the separate A<T> parameter.
 temp.deduct.type-3	temp.deduct.type	7	source/templates.tex:9180	skip	fragment: both oracles report errors an incomplete example produces (line 44: unknown template name 'B')
 temp.deduct.type-4	temp.deduct.type	9	source/templates.tex:9351	accept	
 temp.deduct.type-5	temp.deduct.type	10	source/templates.tex:9386	accept	
