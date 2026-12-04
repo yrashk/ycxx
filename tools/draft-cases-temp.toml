@@ -47,6 +47,23 @@ reason = "Put the three pack-deduction calls in a function."
 replace = [{from = "\nf();", to = "\nvoid verify() {\nf();"}]
 append = "}\n"
 
+["temp.variadic-3"]
+fingerprint = "986e6977beb39b55"
+reason = "Provide bar, invoke the closure, and check zero and one captured arguments separately."
+kind = "run"
+prepend = '''
+int observed = -1;
+void bar() { observed = 0; }
+void bar(int value) { observed = value; }
+
+'''
+replace = [
+  {from = "\n    };", to = "\n    }();"},
+  {from = "\nfoo();", to = "\nint main() {\n    foo();"},
+  {from = "\nfoo(1);", to = "\n    if (observed != 0) return 1;\n    foo(1);"},
+]
+append = "    return observed != 1;\n}\n"
+
 ["temp.deduct.partial-1"]
 fingerprint = "e002cf0580d19a74"
 reason = "Put the three function-template calls in a function."

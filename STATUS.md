@@ -6399,8 +6399,11 @@ values, end to end; results match Clang's bit for bit.
   body's expansions are those its definition recorded (`GenericClosure::expansions`, kept in the
   enclosing body's `BodySema`). `[xs...]` and `[&xs...]` capture each element of an
   instantiation's function parameter pack, as a capture-default does for the elements used.
-- Not yet: init-capture packs `[...ys = xs]`, requires-clauses, static and consteval lambdas
-  (#350).
+  Init-capture packs `[...ys = xs]` and `[&...ys = xs]` replay the initializer for each
+  element, deduce each field's type, and bind the introduced pack to those fields. An empty
+  expansion still binds a pack of length zero. See `temp.variadic-3`,
+  `expr.prim.lambda.capture-13`, and the init-capture pack feature-map test.
+- Not yet: requires-clauses, static and consteval lambdas (#350).
 
 ## Throw expressions (#551)
 

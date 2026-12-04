@@ -3921,10 +3921,11 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
         auto t = init_capture_type(c, init);
         if (!t) return false;
         const u32 field = u32(f.fields.size());
+        // Elements of the same type still have distinct member identities.
+        const NameId entity_name = c.pack ? ins().names.intern(".capture." + std::to_string(field)) : c.name;
         const NameId field_name = c.pack ? no_name() : c.name;
-        EntityRec member{EntityKind::data_member, field_name, *t, LangLinkage::cxx, ast::Linkage::none, {}, f.closure};
-        if (c.pack) member.ordinal = field;
-        const EntityId e = w_->entities.entity(std::move(member));
+        const EntityId e = w_->entities.entity({EntityKind::data_member, entity_name, *t, LangLinkage::cxx,
+                                                ast::Linkage::none, {}, f.closure});
         f.fields.push_back({field_name, *t, e, ConstId::none, false});
         f.inits.push_back(types().is_reference(*t) ? bind_reference(init, *t, init.begin) : convert(init, *t, init.begin));
         if (c.pack) keys.push_back(capture_bit | field);

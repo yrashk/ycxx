@@ -773,8 +773,6 @@ expr.prim.lambda.capture-10	310de76bb0b6cc2c	clang	0
 expr.prim.lambda.capture-10	310de76bb0b6cc2c	gcc	0	
 expr.prim.lambda.capture-12	afe54100d770e69b	clang	0	
 expr.prim.lambda.capture-12	afe54100d770e69b	gcc	0	
-expr.prim.lambda.capture-13	42b4cce75ab3ec14	clang	0	
-expr.prim.lambda.capture-13	42b4cce75ab3ec14	gcc	0	
 expr.prim.lambda.capture-2	a2e9a5547e16d834	clang	1	3: a lambda parameter cannot shadow an explicitly captured entity ;; 4: declaration of 'y' shadows template parameter
 expr.prim.lambda.capture-2	a2e9a5547e16d834	gcc	1	3: lambda parameter 'x' previously declared as a capture ;; 4: declaration of 'const int y' shadows template parameter [-Wtemplate-body]
 expr.prim.lambda.capture-3	d95b9a68daf3e555	clang	1	7: a lambda parameter cannot shadow an explicitly captured entity
@@ -1389,8 +1387,6 @@ temp.static-2	86ac669bf7c84280	clang	0
 temp.static-2	86ac669bf7c84280	gcc	0	
 temp.variadic-1	c516c040243b39ae	clang	1	6: template argument for template type parameter must be a type
 temp.variadic-1	c516c040243b39ae	gcc	1	6: type/value mismatch at argument 1 in template parameter list for 'template<class ... Types> struct Tuple'
-temp.variadic-3	9996dd77a1227d5e	clang	1	8: a type specifier is required for all declarations ;; 9: a type specifier is required for all declarations
-temp.variadic-3	9996dd77a1227d5e	gcc	1	8: expected constructor, destructor, or type conversion before ';' token ;; 9: expected constructor, destructor, or type conversion before '(' token
 temp.variadic-4	97ff6e245f975fe8	clang	0	
 temp.variadic-4	97ff6e245f975fe8	gcc	0	
 temp.variadic-5	e0b4c812adf999a9	clang	0	
