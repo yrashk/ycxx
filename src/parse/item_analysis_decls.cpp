@@ -3391,8 +3391,14 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
     const bool own_head = member_template_;
     const bool abbreviated = abbreviated_declarator(own_head, [&] {
       const Parser::GccSignatureScope spelling{ps_, member_template_};
-      return ps_.declarator(spec.type, /*abstract=*/false, /*typedef_=*/false, conversion, exception,
-                            /*defer_ref_check=*/true, /*reject_parameter_defaults=*/false, array_bounds);
+      const auto saved_object =
+          std::exchange(ps_.member_object_class, spec.is_static ? std::nullopt : std::optional(ast::without_cv(c.type)));
+      const bool saved_static = std::exchange(ps_.static_member_declarator, spec.is_static);
+      auto result = ps_.declarator(spec.type, /*abstract=*/false, /*typedef_=*/false, conversion, exception,
+                                   /*defer_ref_check=*/true, /*reject_parameter_defaults=*/false, array_bounds);
+      ps_.static_member_declarator = saved_static;
+      ps_.member_object_class = saved_object;
+      return result;
     }, d);
     // An abbreviated member function template ([dcl.fct]/22, [temp.mem]): one declarator, a
     // function's, neither virtual nor a conversion function.

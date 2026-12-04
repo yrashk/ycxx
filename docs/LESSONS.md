@@ -43,6 +43,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
+- **Call the closure when checking a draft example of pack capture.** A function template that
+  only defines a closure does not exercise initializer replay or the expanded call arguments.
+  Use the empty and nonempty specializations. For a move init-capture, make the move constructor
+  observable so a simple copy capture fails the same test. Learned on #350.
+
 - **Render the website treemap from the same layout as the README.** A second layout flattened
   the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's
   feature data and let the browser add tooltips and filter dimming. This keeps links and labels
@@ -508,6 +513,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     undescribed frames without an FDE, as x86-64 Linux does. A test that only throws does not catch
     this, so test `pthread_exit` through any frame kind you change.
 
+- **A terminating LSDA names the C++ personality, which a C link does not have.** On #1931,
+  describing x86-64 Linux frames gave every noexcept function an LSDA. A `gcc` link of a ycxx
+  object without the C++ runtime then failed on an undefined `__gxx_personality_v0`
+  (`unit.linux_compile`), for functions that only call noexcept functions. GCC and Clang give such
+  a frame no LSDA. The first fix still failed: irgen got the unit's nonthrowing functions only for
+  functions with landing pads, so every other call looked as if it might throw.
+  - Do: give a noexcept frame a terminating LSDA only when its body may raise an exception
+    (`irgen::FunctionIr::throws`), and give irgen the nonthrowing functions for every frame that
+    flag decides. After changing which frames are described, link a ycxx object with the C driver.
+  - Learned on #1931.
+
 - **GNU ld reads `.rela.eh_frame` in offset order.** On #1991, GCC's link of ycxx's AArch64
   objects printed `error in frames.o(.eh_frame); no .eh_frame_hdr table will be created` for the
   objects with a `zPLR` CIE, and still linked and ran. The CIE's personality relocation had been
@@ -620,6 +636,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   imports before an edit and GCC compiled it afterward, so its module mapper lacked the new import.
   - Do: rerun Ninja in the same build directory after changing imports during a build.
   - Learned on #101.
+
+- **An edit saved while its file compiles leaves a stale object that Ninja calls current.** On
+  #1787 a second parser edit landed while `parser.cppm` was compiling. The object was newer than
+  the source, so the next build did no work, and probes kept failing on code that was already
+  fixed.
+  - Do: finish editing before you start a build. If you edited during one, `touch` the file and
+    build again. Before you debug a fix that "did nothing", check that the object is newer than
+    your last edit.
 
 - **Find where an incremental build's time goes with the trace's counts and a sampler's times.**
   On #938 the JSON trace of a 1 MB file had 280k events and doubled the build. Its per-kind self
@@ -905,6 +929,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     directly, and record-warm traces with unkernel's tools outside it.
   - Learned on #1990.
 
+- **A pinned URL can disappear while its bytes still exist.** From 2026-12-04 the playground
+  image failed on every push to `main` with a bare `curl: (22) … 404`. unkernel's Debian build
+  fetches xwayland-satellite's signed RPM from Fedora's Koji, which had dropped its signed copies
+  of the build. The updates mirror still served the same file, byte for byte. The job runs on
+  `main` only, so no PR showed the failure.
+  - Do: to find the URL behind a bare 404, test the pinned URLs from the build's pins file
+    directly. For a file pinned by hash, look for the same bytes elsewhere. `build-image` now puts
+    the RPM where unkernel's fetch looks first, from the pinned URL or a Fedora mirror, checked
+    against the pinned SHA-256.
+  - Learned on #1990.
+
 - **A new builtin rarely needs a new IR operation.** The type-generic bit builtins
   (`__builtin_ctzg` and five more, #468) looked like they needed new `ctz`/`clz`/`popcount`
   widths in both back ends, and the AArch64 back end was held by another session. Built in irgen
@@ -930,6 +965,63 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **An allowlist of contexts for a general rule leaves the rest broken.** `incomplete_class_member`
+  let an unevaluated operand name a data member without an object only in a nested enumeration
+  or a class assertion, the two contexts its first issues needed. `sizeof(v)` in a static data
+  member's initializer, a member's leading `decltype(a)` and an array bound kept failing with
+  "needs an object" for months (#1299, #1191).
+  - Do: when a rule is general ([expr.prim.id.general]/4: any unevaluated operand), state its
+    condition as the rule does, and carve out only the exceptions the draft names.
+  - Learned on #1299.
+
+- **irgen emits both arms of `if consteval`, so a run-time-only refusal belongs in lowering.**
+  The design check for #2050 put the refusal of a class exception object built in place in irgen.
+  irgen emits the constant-evaluation arm too (`consteval_br`), and only lowering drops it. An
+  irgen refusal would have failed every run-time function whose `if consteval` arm throws, as
+  libycxx's `__raise_std` does.
+  - Do: refuse a construct that only run-time code cannot handle where lowering meets it on a
+    reachable edge, and test it with a run test that has it only in an `if consteval` arm
+    (`tests/own/throw-expression/consteval-arm-class.run.cpp`).
+  - Do: when a check depends on an oracle's reading of "possibly parenthesized", probe the
+    parenthesized form separately: GCC 16 moves `return (x);` but not `throw (x);`.
+  - Learned on #2050.
+
+- **Reduce the header's own path before naming the wall behind a refusal.** #2050 traced
+  libycxx's `error.hpp:89` failure ("the function type is unavailable") to the throw lowering, and
+  planned class exception objects to remove it. With them done, the same error remained: the
+  throw's operand calls a lambda that returns a polymorphic class, and closures with such a
+  result have no native code (#569's stand-in, now #2360).
+  - Do: reduce the failing header line to a few lines without the suspected feature (here, the
+    lambda call without `throw`) before planning, and check that the reduction fails for the
+    reason the plan removes.
+  - Do: `finish_unit` no longer has the class records. Note the class facts a later step needs
+    in `UnitPart` while `unit_of` has them, as `described_exception_classes` does.
+  - Learned on #2050.
+
+- **A member's declarator is read while its class is incomplete.** On #2181, giving a member
+  function's trailing return type `this` was not enough: `this->base` failed with "'B' is an
+  incomplete type" and `base` with "needs an object". Class member access needs a complete class,
+  and an unqualified member name goes through `Sema::incomplete_class_member`, which finds only
+  the members declared so far (`earlier_member`) and had no object to name them through.
+  - Do: for anything in a member declaration that refers to the class's members (trailing return
+    types, default arguments, noexcept-specifiers, requires-clauses), test it in the class's own
+    member-specification, not only in an out-of-class definition, where the class is complete.
+  - Do: when a symbol fails with "a type the front end left dependent", find which operand of the
+    written `decltype` has no written form (`Parser::written_atom`).
+  - Learned on #2181.
+
+- **A quick special-member check that cannot decide must fall back to overload resolution.**
+  `declare_copy_assignment` read each subobject's own record. A member whose class had an
+  explicitly defaulted, or a second, `operator=` was "not sole", so the class got `memberwise` or
+  `unsupported` without asking which operator is selected. `HoldsDefaulted { Defaulted d; }` was
+  then not trivially assignable, and a requires-expression read "unsupported" as "not satisfied"
+  (#360, #1303).
+  - Do: let the quick checks decide only what they can prove (trivial, a const or reference
+    member), and classify the rest with `classify_special_member`, as defaulted operators are.
+  - Do: before you add a second implicit member (such as the implicit move), grep for
+    `implicit_copy_assignment()` and `count(…, "operator=")` callers that assume one operator.
+  - Learned on #360.
+
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
   `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
   an unsupported fundamental type": the parser kept the written `decltype` only when
@@ -941,6 +1033,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: test a member template of a class template whenever a change touches member templates.
   - Learned on #1893.
 
+- **A constant-evaluation reason can lose the location that explains it.** The interpreter
+  reports the innermost failing function and IR node. Use that callee's debug table while
+  constructing the related note. Item ID zero can name the first written declaration, so
+  test a failing callee in the first item. The expression that required evaluation remains
+  the primary location. Learned on #2204.
+
 - **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
   failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
   comparison is a hidden friend. `Sema::overloaded` added the instantiation's ADL candidates for
@@ -951,6 +1049,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a reduction passes in one shape and fails in a near one, vary one axis at a time
     (template or not, operator or call, namespace or not) before reading code.
   - Learned on #2186.
+
+- **A cached macro error still needs the current definition's position.** When a phase-4
+  diagnostic points to a macro definition, record its normal region binding and resolve that
+  binding while flattening. Test a call in one header with the definition in another, then move
+  the definition without changing its expansion. Learned on #2207.
 
 - **Substituting a normal form is not checking it.** On #2156, `std::pair`'s constructor
   overloads failed with "'tuple_size' is an incomplete type" at `tuple_like.hpp:36`.
@@ -1558,6 +1661,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run checks about what work did (sums, allocations, executions) on a build that re-runs
     something, and assert the total is non-zero.
   - Learned on #274.
+- **Editor aliases can have different unsaved contents.** Before offering an edit, compare the
+  target buffer with the source snapshot that supplied the range. Attach the edit to that
+  document's version. Test divergent open aliases and confirm that matching buffers receive
+  the action again. Learned on #2221.
+
 - **Fuzz incremental == cold on every derived output, diagnostics included.** The engine's
   values, dependency lists and executions matched cold runs from the start, but `diags_of` was
   wrong in 119 of 300 edits: pruning by `has_diags` missed a backdated cell whose subgraph gained
@@ -1822,6 +1930,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   source range explicitly on written calls. Attach the caller path when collecting diagnostics
   from the worklist so a reused specialization can report the first caller of the current build.
 
+- **A cached warning can be an error for one request.** Apply the command's warning options
+  when rendering trace details. Test promotion, ordinary reporting and suppression against
+  the same reused build. Learned on #2227.
+
 - **A tentative parse decides on syntax diagnostics, not on errors or on where it stopped.** The
   first #1190 version took a template argument as a type-id only if its parse gave no error. That
   accepted the ill-formed type-id `IC<P(P(p))[1]>` as an expression and hid type errors behind
@@ -1946,3 +2058,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     returns draft nodes to a caller, hand over every per-frame table those nodes are read through.
     Make a reader refuse, not default, when that table is missing.
   - Learned on #118.
+
+- **An example comment can disagree with the adopted wording.** The concept-template ordering
+  example names a winner even though its two constraints have no shared atom. The rule in the
+  draft and the design discussion in P2841R7 point to ambiguity. A second example from the paper
+  exposed a real ordering bug in the same code.
+  - Do: compile the pinned example and a reduction from the normative rule separately. Record
+    the example's expected failure and use the reduction to verify the compiler fix.
+  - Learned on #2246 and #2247.

@@ -188,6 +188,90 @@ def editor_snapshot(env):
     assert editor.finish() == 0
 
 
+def editor_quick_fix(env):
+    scope = env.scope.resolve()
+    editor = Editor(env, scope, capabilities={
+        'workspace': {'workspaceEdit': {'documentChanges': True}},
+        'textDocument': {'codeAction': {'codeActionLiteralSupport': {'codeActionKind': {'valueSet': ['quickfix']}}}},
+    })
+    assert editor.capabilities.get('codeActionProvider'), editor.capabilities
+    unit = scope / 'repair.cpp'
+
+    def diagnostics(version):
+        message = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                              m['params']['uri'] == unit.as_uri() and m['params']['version'] == version,
+                              'diagnostics for the current edit')
+        return message['params']['diagnostics']
+
+    def actions(diagnostic, kind='quickfix'):
+        request = editor.request('textDocument/codeAction', {
+            'textDocument': {'uri': unit.as_uri()}, 'range': diagnostic['range'],
+            'context': {'diagnostics': [diagnostic], 'only': [kind]},
+        })
+        reply = editor.wait(lambda m: m.get('id') == request, 'quick fixes for the selected diagnostic')
+        return reply['result']
+
+    line = 'struct Record { /* 🌱 */ int value; }'
+    editor.open(unit, line + '\r\n')
+    [original] = diagnostics(1)
+    assert actions(original, kind='source.fixAll') == []
+
+    changed = '\r\n' + line + '\r\n'
+    editor.change(unit, changed, 2)
+    [moved] = diagnostics(2)
+    assert actions(original) == []
+    [action] = actions(moved)
+    assert action['kind'] == 'quickfix' and action['diagnostics'] == [moved], action
+    [document] = action['edit']['documentChanges']
+    assert document['textDocument'] == {'uri': unit.as_uri(), 'version': 2}, document
+    [edit] = document['edits']
+    at = {'line': 1, 'character': len(line.encode('utf-16-le')) // 2}
+    assert edit == {'range': {'start': at, 'end': at}, 'newText': ';'}, edit
+    source = changed.splitlines(keepends=True)
+    position = edit['range']['start']
+    row = position['line']
+    offset = position['character'] * 2
+    encoded = source[row].encode('utf-16-le')
+    source[row] = (encoded[:offset] + edit['newText'].encode('utf-16-le') + encoded[offset:]).decode('utf-16-le')
+    editor.change(unit, ''.join(source), 3)
+    assert diagnostics(3) == []
+    assert actions(moved) == []
+
+    editor.change(unit, '#define RECORD struct Record { int value; }\nRECORD\n', 4)
+    [macro] = diagnostics(4)
+    assert actions(macro) == []
+
+    # The real path's unsaved text wins in the shared overlay. Its edit cannot target the
+    # alias's differently edited buffer, even though both have the same document version.
+    real = scope / 'z-source.cpp'
+    real.write_text('int saved;\n')
+    unit = scope / 'a-alias.cpp'
+    unit.symlink_to(real.name)
+    editor.open(real, line + '\n')
+    editor.open(unit, 'int unrelated_identifier = 3;\n')
+    [conflicting] = diagnostics(1)
+    assert actions(conflicting) == []
+
+    editor.change(unit, line + '\n', 2)
+    [reconciled] = diagnostics(2)
+    [action] = actions(reconciled)
+    [document] = action['edit']['documentChanges']
+    assert document['textDocument'] == {'uri': unit.as_uri(), 'version': 2}, document
+
+    # A remembered command can compile another spelling of a file for which only the real path
+    # is open. The source of that diagnostic is the saved file, though its URI is the buffer's.
+    unit = scope / 'remembered.cpp'
+    unit.write_text('struct Saved {}\n')
+    alias = scope / 'build-name.cpp'
+    alias.symlink_to(unit.name)
+    status, _, error = env.cxx(['-ffreestanding', '-fsyntax-only', alias.name], scope, env.daemon)
+    assert status == 1 and b"expected ';'" in error, error
+    editor.open(unit, 'int unrelated_identifier = 3;\n')
+    [saved] = diagnostics(1)
+    assert actions(saved) == []
+    assert editor.finish() == 0
+
+
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
@@ -200,6 +284,7 @@ def main():
             command_line(env)
             editor_snapshot(env)
             instantiation_paths(env)
+            editor_quick_fix(env)
     finally:
         env.close()
 

@@ -134,6 +134,8 @@ struct FunctionIr {
   // The function is noexcept, its destructor's implicit specification included, and the unit has
   // exceptions: an exception reaching its frame calls std::terminate ([except.spec]/5).
   bool terminates = false;
+  // A call or throw-expression in the body may raise an exception in its frame (#1931).
+  bool throws = false;
 };
 
 // A constant-evaluation thunk binds one receiver while computing the byte range.
@@ -242,6 +244,7 @@ class Gen {
     out.body.result_param = result_param_;
     out.unwinds = unwinding_;
     out.terminates = fn_.exceptions_enabled && noexcept_function();
+    out.throws = throws_;
     return out;
   }
 
@@ -401,6 +404,7 @@ class Gen {
     ast::EntityId release = ast::EntityId::none;
     std::array<ValueId, 2> release_args{};
     std::uint8_t release_arity = 0;
+    bool free_exception = false;  // or else `exc.free` of the exception object storage at `place`
   };
   void begin_lifetime(const Place& p, ir::Flags flags = 0) {
     ValueId ops[] = {p.ptr};
@@ -2161,6 +2165,7 @@ class Gen {
     if (is<ast::AtomicCall>(a)) return atomic_builtin(a);
     if (is<ast::Throw>(a)) {
       if (selecting_initializer_) unsupported(a, "inside a class initializer selection");
+      throws_ = true;
       auto expr = get<ast::Throw>(a);
       if (expr.operand.id == NodeId::none) {
         // A rethrow has no unwind edge to the landing pads yet (#2162).
@@ -2171,15 +2176,31 @@ class Gen {
         At operand = child(a, expr.operand);
         const auto exception_type = ast::without_cv(ty(info(operand).type));
         ValueId value;
+        ir::Flags flags = 0;
         if (expr.exception_class == ast::EntityId::none) {
           value = rvalue(operand);
-        } else {
+        } else if (expr.staged) {
           // Stage the trivial representation before entering the runtime. If the initializer
           // throws, there is no allocated exception object to release.
           const Place payload = begin_object(exception_type, ir::Init::indeterminate, ir::Storage::temporary);
           initialize(payload, operand, false);
           begin_lifetime(payload);
           value = payload.ptr;
+        } else {
+          // [except.throw]/3: the object is built in the runtime's storage. Until it is complete,
+          // an exception from its initialization releases the storage (Itanium C++ ABI §2.4.2);
+          // from then on the runtime owns it, so the throw's own pad leaves it alone.
+          const ir::Ty storage[] = {vty(facts_.pointer_to(exception_type))};
+          const std::uint64_t type[] = {word(in_.canonical(exception_type))};
+          const Place payload{b_.result(stateful(ir::Op::exc__alloc, storage, {}, type), 1), exception_type};
+          {
+            Obligation allocated(*this);
+            allocated.free_exception(payload.ptr);
+            initialize(payload, operand, false);
+          }
+          begin_lifetime(payload);
+          value = payload.ptr;
+          flags = ir::bit(ir::Flag::in_place);
         }
         // The exception unwinds this frame to the pad of the objects still pending, after the
         // operand's evaluation and the copy into the exception object ([except.throw]/3,
@@ -2188,9 +2209,9 @@ class Gen {
         std::uint64_t type[] = {word(exception_type)};
         if (const auto pad = unwind_destination(true)) {
           const ir::SuccRef successors[] = {{*pad, {}}};
-          emit(ir::Op::throw_, {}, ops, type, 0, successors);
+          emit(ir::Op::throw_, {}, ops, type, flags, successors);
         } else {
-          emit(ir::Op::throw_, {}, ops, type);
+          emit(ir::Op::throw_, {}, ops, type, flags);
         }
       }
       live_ = false;
@@ -3249,6 +3270,15 @@ class Gen {
       std::ranges::copy(args, e.release_args.begin());
       record(std::move(e));
     }
+    // The storage `exc.alloc` gave an exception object, while the object is initialized
+    // (`__cxa_free_exception`, Itanium C++ ABI §2.4.2).
+    void free_exception(ValueId storage) {
+      if (!gen.unwinding_) return;
+      Ending e{};
+      e.place.ptr = storage;
+      e.free_exception = true;
+      record(std::move(e));
+    }
     // Keeps the obligations after this object is gone: they last as long as their scope.
     void keep() { ids.clear(); }
 
@@ -3269,13 +3299,15 @@ class Gen {
     for (const auto* stack : {&scopes_, &temps_})
       for (const auto& level : *stack)
         for (const Ending& e : level)
-          if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none) out.push_back(e);
+          if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none || e.free_exception)
+            out.push_back(e);
     return out;
   }
 
   // Where an exception from a call that may throw goes: a landing pad that destroys the pending
   // objects, or nowhere when none is pending and the exception leaves the function.
   std::optional<ir::BlockId> unwind_destination(bool may_throw) {
+    throws_ = throws_ || may_throw;
     if (!unwinding_ || !may_throw) return std::nullopt;
     if (cleaning_ || unmodeled_) {
       unwind_incomplete_ = true;
@@ -3307,7 +3339,10 @@ class Gen {
     enter(pad);
     const ValueId exception = b_.param(pad, 1);
     const Ending& newest = pending.back();
-    if (newest.release != ast::EntityId::none) release(newest);
+    if (newest.free_exception) {
+      const ValueId storage[] = {newest.place.ptr};
+      stateful(ir::Op::exc__free, {}, storage);
+    } else if (newest.release != ast::EntityId::none) release(newest);
     else if (newest.obligation) {
       Cleaning cleaning(*this);
       destroy(newest.place, newest.destructor);
@@ -3965,6 +4000,7 @@ class Gen {
   bool selecting_return_ = false;           // a return selection requires checked class copies
   bool in_aggregate_default_ = false;        // evaluating a selected default member initializer
   bool unwinding_ = false;                   // calls may unwind to landing pads (FunctionInput)
+  bool throws_ = false;                      // FunctionIr::throws
   bool unwind_incomplete_ = false;           // and something the pads cannot express may throw
   int cleaning_ = 0;                         // ending objects' lifetimes (`Cleaning`)
   int unmodeled_ = 0;                        // building objects the stacks do not record (`Unmodeled`)

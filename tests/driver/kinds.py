@@ -180,14 +180,19 @@ def lower_proposals(test, ctx, tr, flags, timeout, work):
     return out, [*extra, *rest], (r if r.status != 0 else None)
 
 
+def draft_companion(test, name, directive):
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+\.cpp', name):
+        raise Unresolved(f'{directive} must name a sibling .cpp basename: {name!r}')
+    path = test.path.with_name(name)
+    if kind_of(path) or not path.is_file() or path.resolve().parent != test.path.parent.resolve():
+        raise Unresolved(f'{directive} must name an existing companion source: {name!r}')
+    return path
+
+
 def draft_parts(test):
     parts = []
     for name in test.directives['DRAFT-PART']:
-        if not re.fullmatch(r'[A-Za-z0-9_.-]+\.cpp', name):
-            raise Unresolved(f'DRAFT-PART must be a sibling .cpp basename: {name!r}')
-        path = test.path.with_name(name)
-        if kind_of(path) or not path.is_file() or path.resolve().parent != test.path.parent.resolve():
-            raise Unresolved(f'DRAFT-PART must be an existing companion source: {name!r}')
+        path = draft_companion(test, name, 'DRAFT-PART')
         if path in parts:
             raise Unresolved(f'duplicate DRAFT-PART: {name!r}')
         parts.append(path)
@@ -231,6 +236,86 @@ def run_verify(test, ctx, tr, flags, timeout, work=None):
         any_crash |= crashed(r.status)
     if problems:
         raise (Crashed if any_crash else Failed)('; '.join(problems))
+
+
+# --- ordered draft translation units --------------------------------------------------------
+
+MODULE_COMPONENTS = r'[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*'
+MODULE_NAME = re.compile(rf'{MODULE_COMPONENTS}(?::{MODULE_COMPONENTS})?')
+
+
+def draft_units(test):
+    units, paths, modules = [], set(), set()
+    for spec in test.directives['DRAFT-UNIT']:
+        fields = spec.split()
+        if not 1 <= len(fields) <= 2:
+            raise Unresolved(f'DRAFT-UNIT expects a source and an optional module name: {spec!r}')
+        path = draft_companion(test, fields[0], 'DRAFT-UNIT').resolve()
+        module = fields[1] if len(fields) == 2 else None
+        if path in paths:
+            raise Unresolved(f'duplicate DRAFT-UNIT source: {fields[0]!r}')
+        if module and (not MODULE_NAME.fullmatch(module) or module in modules):
+            raise Unresolved(f'invalid or duplicate DRAFT-UNIT module name: {module!r}')
+        paths.add(path)
+        if module:
+            modules.add(module)
+        units.append((path, module))
+    return units
+
+
+def run_draft_units(test, ctx, tr, flags, timeout, work):
+    need(ctx.cut, KIND_FEATURE[test.kind])
+    work = work.resolve()
+    units = []
+    for path, module in draft_units(test):
+        files = with_headers(path, flags)
+        units.append((path, module, expected_errors(files, compiler=ctx.cut.name),
+                      expected_errors(files, 'warning')))
+    if any(errors for _, _, errors, _ in units) != (test.kind == 'reject'):
+        raise Unresolved('DRAFT-UNIT error markers must agree with the test kind')
+
+    cut = ctx.cut
+    compile_flags = flags
+    if any(module for _, module, _, _ in units):
+        if cut.name == 'clang':
+            compile_flags = [*flags, f'-fprebuilt-module-path={work}']
+        elif cut.name == 'gcc':
+            compile_flags = [*flags, '-fmodules']
+    objects = []
+    for path, module, expected, warnings in units:
+        obj = work / (path.stem + '.o')
+        pcm = work / (module.replace(':', '-') + '.pcm') if module and cut.name == 'clang' else None
+        options = ['-x', 'c++-module', '--precompile'] if pcm else ['-c']
+        step = f'compile {path.name}'
+        r = run(tr, step, cut.build(path, pcm or obj, [*compile_flags, *options]), timeout, cwd=work)
+        problems = verify_diagnostics(ctx, tr, expected, warnings, r, work)
+        if problems:
+            raise (Crashed if crashed(r.status) else Failed)(f'{path.name}: ' + '; '.join(problems))
+        if expected:
+            continue
+        if pcm:
+            if not pcm.is_file():
+                raise Unresolved(f'{step} did not produce its module interface')
+            if test.kind != 'run':
+                continue
+            r = run(tr, f'assemble {path.name}', cut.build(pcm, obj, [*compile_flags, '-c']), timeout, cwd=work)
+            if r.status != 0:
+                raise (Crashed if crashed(r.status) else Failed)(f'{path.name}: object compilation failed (exit {r.status})')
+        if not obj.is_file():
+            raise Unresolved(f'{step} did not produce an object')
+        if module and cut.name == 'gcc' and not (work / 'gcm.cache' / (module.replace(':', '-') + '.gcm')).is_file():
+            raise Unresolved(f'{step} did not produce the declared module {module}')
+        objects.append(obj)
+
+    if test.kind == 'run':
+        exe = work / f'{cut.name}.out'
+        r = run(tr, 'link', cut.build(objects[0], exe, [*flags, *objects[1:]]), timeout, cwd=work)
+        if r.status != 0:
+            raise (Crashed if crashed(r.status) else Failed)(f'link failed (exit {r.status})')
+        r = run(tr, 'run', [*ctx.emulator, exe], timeout, cwd=work)
+        if r.status < 0:
+            raise Crashed(f'program terminated by signal {-r.status}')
+        verify_run(test, tr, r.status, r.stdout)
 
 
 # --- preprocess -------------------------------------------------------------------------------
@@ -370,6 +455,10 @@ def run_run(test, ctx, tr, flags, timeout, work):
     ok, st, out = build_and_run(ctx.cut, src, ctx, tr, flags, timeout, work)
     if not ok:
         raise Failed(f'did not compile (exit {st})')
+    verify_run(test, tr, st, out)
+
+
+def verify_run(test, tr, st, out):
     want = int(test.one('EXIT', '0'))
     stdout = expected_stdout(test)
     tr.check(f'exit status {st}, expected {want}' + ('' if stdout is None else '; stdout compared'))
@@ -470,7 +559,12 @@ def execute(test, ctx):
         if 'PP-EXPECT' in test.directives and test.kind != 'preprocess':
             raise Unresolved('PP-EXPECT needs a .pp.cpp test')
         check_requirements(test, ctx.host, ctx.cut.lacks)
-        if test.kind in ('accept', 'reject'):
+        if 'DRAFT-UNIT' in test.directives:
+            if test.kind not in ('accept', 'reject', 'run') or any(
+                    key in test.directives for key in ('DRAFT-PART', 'PEER', 'PEER-WITH')):
+                raise Unresolved('DRAFT-UNIT needs an accept, reject or run test without DRAFT-PART or PEER')
+            run_draft_units(test, ctx, tr, flags, timeout, work)
+        elif test.kind in ('accept', 'reject'):
             run_verify(test, ctx, tr, flags, timeout, work)
         elif test.kind == 'preprocess':
             run_preprocess(test, ctx, tr, flags, timeout, work)
