@@ -113,6 +113,13 @@ def main():
             for name, reason in rejected.items():
                 source = fixtures / 'scope' / f'{name}.cpp'
                 compile('-fsyntax-only', source, target=target)
+                if name == 'active-cleanup' and target == LINUX:
+                    # Linux landing pads destroy the pending object and resume (#2162);
+                    # unit.linux_local_unwind runs such throws. PARITY: #1930 for arm64 Darwin.
+                    compile_object(source, 'scope.o', target=target)
+                    metadata = run(readelf, '--wide', '--sections', '--relocs', scope / 'scope.o').stdout
+                    assert '.gcc_except_table' in metadata and '__cxa_throw' in metadata, metadata
+                    continue
                 compile_object(source, 'scope.o', target=target, rejection=reason)
             compile_object(fixtures / 'scope/normal-only.cpp', 'normal.o', target=target)
         compile('-fsyntax-only', fixtures / 'native/authored.cpp', target=DARWIN)

@@ -100,6 +100,12 @@ evaluation with a `constexpr operator->`.
   `f({1, 2, 3})` picks `f(std::vector<int>)` over `f(Two)` when `Two` takes two `int`s. With two
   elements, both are viable and the call is ambiguous, as in GCC and Clang.
   [#231](https://github.com/yrashk/ycxx/issues/231)
+- A function template takes a braced argument too. `count({1, 2, 3})` deduces `T` for
+  `count(std::initializer_list<T>)` from the elements, and `take<int>({})` passes `{}` to a
+  `const T&`. Other parameters do not deduce from a list, as in GCC and Clang.
+  [#231](https://github.com/yrashk/ycxx/issues/231)
+- A reference initialized from `{}` or from several elements binds a temporary of its referenced
+  type, so `const int& r = {}` reads 0.
 - A braced argument to a known function can initialize a class temporary for a reference
   parameter, including `const std::initializer_list<int>&` with libycxx.
 - A braced list initializes a class through its initializer-list constructor first, so
@@ -350,7 +356,12 @@ On macOS, programs can use placeholder types:
 
 On macOS, a function template's trailing `decltype` can name a dependent call, member call or
 operator. It is found by argument-dependent lookup where it is instantiated, with Clang's and
-GCC's names. [#1884](https://github.com/yrashk/ycxx/issues/1884)
+GCC's names. Member function templates, also of class templates, can too, so the algorithms
+that compare through `std::less<>`, such as `std::max` and `std::max_element`, work. A
+`static_cast<T&&>` operand still gets GCC's name in every mode, and `this` cannot appear in a
+member's trailing return type yet.
+[#1884](https://github.com/yrashk/ycxx/issues/1884), [#1893](https://github.com/yrashk/ycxx/issues/1893),
+[#2181](https://github.com/yrashk/ycxx/issues/2181), [#2182](https://github.com/yrashk/ycxx/issues/2182)
 
 ### auto(x) and auto{x}
 
@@ -407,6 +418,8 @@ Programs can use:
   ([#2201](https://github.com/yrashk/ycxx/issues/2201));
 - lambdas in default arguments of non-template namespace-scope functions
   ([#2210](https://github.com/yrashk/ycxx/issues/2210));
+- lambdas in defaults written on non-template member functions inside ordinary class definitions
+  ([#2236](https://github.com/yrashk/ycxx/issues/2236));
 - constexpr lambdas, except captures by reference
   ([#338](https://github.com/yrashk/ycxx/issues/338));
 - captureless lambdas that read enclosing scalar constants and scalar members of supported record

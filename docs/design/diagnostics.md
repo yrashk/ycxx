@@ -6,6 +6,9 @@ The first line remains the driver contract in DECISIONS §4.7. Excerpts and note
 follow it, including in captured logs. The invoking client requests ANSI color when its stderr is
 a terminal. The daemon's stderr and the compilation cache play no part in that choice. The trace keeps the
 shared text layout in its events and adds its own terminal colors.
+Trace error origins include compiler errors and warnings that the current invocation emits as
+errors. Both use the source range recorded by the compiler. Each request applies its own
+warning options to the cached diagnostics.
 
 A producer records the cause where it is known. Parse and sema keep item-relative token ranges,
 typed diagnostic arguments, and any related notes or edits on the existing diagnostic value.
@@ -30,6 +33,14 @@ Use stable diagnostic codes for tooling and stable working-draft clause names fo
 Use a fix-it for a source edit that the compiler can justify. Advice for a decision that depends
 on the programmer's intent is help text.
 
-Trace error origins include compiler errors and warnings that the current invocation emits as
-errors. Both use the source range recorded by the compiler. Each request applies its own
-warning options to the cached diagnostics.
+## Function template demand sites
+
+[#2197](https://github.com/yrashk/ycxx/issues/2197) records source-backed function call ranges
+on the existing END demands. An explicitly recorded child demand knows which worklist entry
+required it. Synthetic references can still demand an instance and do not invent a call site.
+
+When collecting diagnostics for a body, use a representative source-backed path through the
+worklist. Keep the first four sites nearest the error and the outermost written call if more
+sites exist. This context belongs to the requesting group, even when it reused the body. Group
+diagnostic merging keys a report by the base diagnostic and specialization identity. If only one
+group found a path, keep it. If several did, use the first source-ordered path.

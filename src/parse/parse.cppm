@@ -1331,23 +1331,23 @@ public:
       for (EntityId f : {c.call, c.invoker, c.conversion})
         if (f != EntityId::none) declaration_closures_.insert_or_assign(std::to_underlying(f), DeclarationClosure{c, item, begin});
   }
-  // The closures of alias template specializations, read again in a type-id of `item` (#1549):
+  // Closures of alias template specializations and deferred member defaults (#1549, #2236):
   // each once, for constant evaluation and emission where something refers to them.
-  struct AliasClosures {
+  struct ReplayedClosures {
     u32 item;
     ast::SeqId<ast::ClosureDef> closures;
   };
-  std::deque<AliasClosures> alias_closures_;
-  std::set<EntityId> alias_closure_types_;
-  const std::deque<AliasClosures>& alias_closures() const { return alias_closures_; }
-  void alias_closures(ast::SeqId<ast::ClosureDef> closures, u32 item) {
+  std::deque<ReplayedClosures> replayed_closures_;
+  std::set<EntityId> replayed_closure_types_;
+  const std::deque<ReplayedClosures>& replayed_closures() const { return replayed_closures_; }
+  void replayed_closures(ast::SeqId<ast::ClosureDef> closures, u32 item) {
     std::vector<ast::ClosureDef> fresh;
     for (const ast::ClosureDef& c : w_->ins.seqs.elements(closures))
-      if (alias_closure_types_.insert(c.closure).second) fresh.push_back(c);
+      if (replayed_closure_types_.insert(c.closure).second) fresh.push_back(c);
     if (fresh.empty()) return;
     const auto seq = w_->ins.intern_seq(std::span<const ast::ClosureDef>(fresh));
     declaration_closures(seq, item, 0);
-    alias_closures_.push_back({item, seq});
+    replayed_closures_.push_back({item, seq});
   }
   void generated_closure_members(ast::SeqId<ast::ClosureDef> closures, u32 item, u32 begin) {
     for (const auto& c : w_->ins.seqs.elements(closures)) {
@@ -2016,7 +2016,16 @@ public:
       const auto& cell = class_member_cells_.at(key);
       r.insert(r.end(), cell.diags.begin(), cell.diags.end());
     }
-    for (const Instance* in : instance_order_) r.insert(r.end(), in->body.diags.begin(), in->body.diags.end());
+    for (const Instance* in : instance_order_) {
+      const auto sites = instantiation_sites_.find(in->spec);
+      for (auto diagnostic : in->body.diags) {
+        if (w_->entities.rec(in->spec).templ != EntityId::none) {
+          diagnostic.specialization = w_->ins.entities.fp(in->spec);
+          if (sites != instantiation_sites_.end()) diagnostic.demand_sites = sites->second;
+        }
+        r.push_back(std::move(diagnostic));
+      }
+    }
     for (const VarInstance& v : var_instances_) r.insert(r.end(), v.cell.diags.begin(), v.cell.diags.end());
     r.insert(r.end(), end_diags_.begin(), end_diags_.end());
     std::ranges::stable_sort(r, {}, [&](const engine::Diagnostic& d) {
@@ -2299,6 +2308,7 @@ private:
   std::map<EntityId, PendingMoveConstructor> move_constructors_;
   std::deque<Instance> instances_;               // a deque: instances are referred to as they are added
   std::vector<const Instance*> instance_order_;  // the completed ones, in order of instantiation
+  std::map<EntityId, std::vector<engine::DiagnosticNote>> instantiation_sites_;
   std::set<EntityId> type_only_instances_;  // specializations instantiated for type checking
   std::set<EntityId> pattern_probe_instances_;  // checked for immediate status in an uninstantiated body
   std::map<u32, std::size_t> instance_index_;    // by specialization: its slot in `instances_`
@@ -3497,7 +3507,7 @@ std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast
     if (type && ps.at_end() && !s.has_error_since(before)) {
       if (!dependent_args && !s.closures.empty()) {
         auto& b = caller.builder();
-        p_->alias_closures(b.commit(b.seq(std::span<const ast::ClosureDef>(s.closures))), pattern.item);
+        p_->replayed_closures(b.commit(b.seq(std::span<const ast::ClosureDef>(s.closures))), pattern.item);
       }
       return type;
     }
@@ -3700,10 +3710,32 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
   }
   const u32 item = slot->second.item;
   const auto tokens = *slot->second.condition_tokens;
-  // The declaration in the item that wrote the tokens, for its parameters' names.
+  // The declaration that wrote the tokens, for its parameters' names: a member template's in its
+  // class (#1893), a namespace-scope function template's in its item.
+  const bool member_of_class = (tmpl.flags & sema::decl_flag::member) != 0;
+  const EntityId cls = member_of_class ? p_->world().entities.rec(tmpl.entity).scope : EntityId::none;
   ast::DeclSema written = tmpl;
-  for (const ast::DeclSema& d : ins.seqs.elements(p_->item_sema(item).value.decls))
-    if (d.entity == tmpl.entity) written = d;
+  if (member_of_class) {
+    const auto member = p_->member_decl(tmpl.entity);
+    if (!member) return type;
+    const auto& cell = p_->member_patterns_.contains(std::to_underlying(tmpl.entity))
+        ? p_->class_member_sema(item, cls)
+        : p_->item_sema(item).value;
+    written = ins.seqs.at(cell.decls, ast::number_of(member->ord));
+  } else {
+    for (const ast::DeclSema& d : ins.seqs.elements(p_->item_sema(item).value.decls))
+      if (d.entity == tmpl.entity) written = d;
+  }
+  // A member's tokens are read in its class, with `this` ([expr.prim.this]/3) and the class
+  // specialization's arguments, as its exception specification is (`replay_member_exception`).
+  const auto enter_class = [&](sema::Sema& s) {
+    if (!member_of_class) return;
+    s.current_class = cls;
+    if (p_->this_type(written)) {
+      auto& types = p_->world().types;
+      s.this_type = types.pointer(types.add_cv(types.class_type(cls), types.rec(written.type).fn_cv));
+    }
+  };
   auto head = ins.seqs.elements(written.template_params);
   if (head.empty()) return type;
   const u32 item_begin = p_->items().items[item].begin;
@@ -3715,6 +3747,11 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
     AtItem pattern_source(*p_, item, false);
     std::vector<engine::Diagnostic> pattern_diagnostics;
     sema::Sema pattern(p_->world(), caller.builder(), pattern_source, pattern_diagnostics, p_->id(item), 0);
+    enter_class(pattern);
+    if (member_of_class) {
+      if (auto outer = p_->class_args_.find(std::to_underlying(cls)); outer != p_->class_args_.end())
+        pattern.template_args = outer->second;
+    }
     pattern.template_scopes = p_->enclosing_heads(item);
     pattern.template_scopes.push_back(std::vector<ast::TemplateParamSema>(head.begin(), head.end()));
     pattern.push_scope();
@@ -3736,8 +3773,10 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
   AtItem source(*p_, item, false);
   source.at_point = default_instantiation_point.value_or(point());
   source.instantiation_calls = calls->second;
+  if (cls != EntityId::none) source.completing_class = cls;
   std::vector<engine::Diagnostic> diagnostics;
   sema::Sema replay(p_->world(), caller.builder(), source, diagnostics, p_->id(item), 0);
+  enter_class(replay);
   const auto before = replay.diag_count();
   auto& active = p_->replaying_trailing_returns_;
   if (p_->too_deep(active.size(), item, tokens.first - item_begin)) return std::nullopt;
@@ -3749,6 +3788,10 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
   } end_replay{active, key};
   replay.template_scopes = p_->enclosing_heads(item);
   replay.template_scopes.push_back(std::vector<ast::TemplateParamSema>(head.begin(), head.end()));
+  if (member_of_class) {
+    if (auto outer = p_->class_args_.find(std::to_underlying(cls)); outer != p_->class_args_.end())
+      replay.template_args = outer->second;
+  }
   auto bound = sema::Bindings::of(depth, args);
   replay.template_args.levels.resize(depth + 1);
   replay.template_args.levels[depth] = std::move(bound.levels[depth]);
@@ -8066,6 +8109,13 @@ NodeId Program::bind_member_default(EntityId cls, EntityId function, std::size_t
   // its parameters waits for the call that uses it.
   s.template_scopes = enclosing_heads(item);
   if (const auto head = w_->ins.seqs.elements(declaration.template_params); !head.empty()) s.template_scopes.push_back(head);
+  if (s.template_scopes.empty()) {
+    // [dcl.fct.default]: lookup uses the complete class and each default owns TU-local closures.
+    const auto discriminator = ast::mix(ast::mix(ast::seed("ycxx.parse.member-default-closure"), w_->ins.items.fp(decl.item)),
+                                        u64(begin - it.begin));
+    s.closure_owner = sema::Sema::ClosureOwner{cls, ast::Linkage::internal, discriminator};
+    s.declaration_part = true;
+  }
   s.push_scope();
   for (const auto& param : std::span(params).first(parameter + 1))
     s.declare_local(param.name, param.type, sema::local_flag::parameter | sema::local_flag::default_argument_parameter, 0, false);
@@ -8087,6 +8137,8 @@ NodeId Program::bind_member_default(EntityId cls, EntityId function, std::size_t
     return NodeId::none;
   }
   out.demands.insert(out.demands.end(), s.demands.begin(), s.demands.end());
+  if (!s.closures.empty() && !s.has_error_since(before))
+    replayed_closures(b.commit(b.seq(std::span<const ast::ClosureDef>(s.closures))), item);
   return b.commit(ast::Child{arg, 0}).id;
 }
 
@@ -10950,6 +11002,44 @@ void Program::instantiate_all(u32 first) {
   };
   walk_synthesized();
   std::vector<u32> depth(work.size(), 1);
+  // Only explicit demands inherit a parent. AST and synthesized references appended by
+  // required_part, walk_synthesized, and promotions may have no written call.
+  std::vector<std::optional<std::size_t>> parent;
+  auto record_instantiation = [&](std::size_t i, const Instance& instance) {
+    if (instance.body.diags.empty() || !work[i].call || instantiation_sites_.contains(instance.spec)) return;
+    std::vector<engine::DiagnosticNote>& notes = instantiation_sites_[instance.spec];
+    constexpr std::size_t inner_limit = 4;
+    std::size_t count = 0;
+    std::size_t last = i;
+    auto note = [&](std::size_t site) {
+      const auto& demand = work[site];
+      const auto& entity = w_->entities.rec(demand.spec);
+      ast::Builder builder(w_->ins, &arena_);
+      AtItem questions(*this, index(demand.at.item), false);
+      std::vector<engine::Diagnostic> unused;
+      sema::Sema spelling(*w_, builder, questions, unused, demand.at.item, 0);
+      std::string pretty;
+      if (spelling.append_pretty_name(pretty, demand.spec, true)) {
+        if (pretty.starts_with("::")) pretty.erase(0, 2);
+      } else {
+        pretty = w_->ins.names.spelling(entity.name);
+      }
+      const auto name = w_->ins.names.intern(pretty);
+      return engine::DiagnosticNote{demand.call, sema::diag_id(Diag::instantiated_here),
+                                    {{std::to_underlying(name), w_->ins.names.fp(name)}}};
+    };
+    for (std::optional<std::size_t> at = i; at; at = parent[*at]) {
+      if (!work[*at].call) continue;
+      if (++count <= inner_limit) notes.push_back(note(*at));
+      last = *at;
+    }
+    if (count > inner_limit) {
+      if (count > inner_limit + 1)
+        notes.push_back({{}, sema::diag_id(Diag::instantiation_sites_omitted),
+                         {engine::diag_arg(count - inner_limit - 1)}});
+      notes.push_back(note(last));
+    }
+  };
   const u32 limit = instantiation_limit;
   std::set<u32> seen;
   std::size_t walked_members = 0;
@@ -10958,7 +11048,7 @@ void Program::instantiate_all(u32 first) {
   std::size_t walked_member_values = 0;
   std::size_t walked_instances = 0;
   std::size_t walked_variable_values = 0;
-  std::size_t walked_alias_closures = 0;
+  std::size_t walked_replayed_closures = 0;
   std::set<EntityId> included_initializers;
   auto require_initializer = [&](const MemberInitializer& initializer) {
     if (!included_initializers.insert(initializer.member).second) return;
@@ -10974,8 +11064,8 @@ void Program::instantiate_all(u32 first) {
         if (initializer.emits_closures() && w_->ins.seqs.size(initializer.closures) != 0)
           require_initializer(initializer);
       }
-      for (; walked_alias_closures < alias_closures_.size(); ++walked_alias_closures)
-        required_part(NodeId::none, alias_closures_[walked_alias_closures].closures, id(alias_closures_[walked_alias_closures].item));
+      for (; walked_replayed_closures < replayed_closures_.size(); ++walked_replayed_closures)
+        required_part(NodeId::none, replayed_closures_[walked_replayed_closures].closures, id(replayed_closures_[walked_replayed_closures].item));
       depth.resize(work.size(), 1);
       // Class-specialization replay can add member cells while processing this worklist.
       for (; walked_members < class_member_order_.size(); ++walked_members) {
@@ -11030,7 +11120,12 @@ void Program::instantiate_all(u32 first) {
     } while (walked_initializers < member_initializers_.size() || walked_members < class_member_order_.size() ||
              walked_member_values < used_members_.size() || walked_promotions < promoted_initializers.size());
     if (i == work.size()) break;
-    if (!seen.insert(std::to_underlying(work[i].spec)).second) continue;
+    parent.resize(work.size());
+    if (!seen.insert(std::to_underlying(work[i].spec)).second) {
+      if (const auto prior = instance_index_.find(std::to_underlying(work[i].spec)); prior != instance_index_.end())
+        record_instantiation(i, instances_[prior->second]);
+      continue;
+    }
     type_only_instances_.erase(work[i].spec);
     pattern_probe_instances_.erase(work[i].spec);
     required_.push_back(work[i].spec);
@@ -11046,6 +11141,7 @@ void Program::instantiate_all(u32 first) {
     if (const VarInstance* v = variable_instance(work[i].spec, end())) {
       if (v->cell.diags.empty()) {
         work.append_range(v->cell.demands);
+        parent.resize(work.size(), i);
         required_part(NodeId::none, v->cell.value.closures, id(v->item));
         require_static_values(v->cell.value, id(v->item));
         walk_synthesized();
@@ -11054,9 +11150,12 @@ void Program::instantiate_all(u32 first) {
       continue;
     }
     const Instance* in = instance(work[i].spec, end());
-    if (!in || in->failed || !in->body.diags.empty()) continue;  // what an erroneous instance demands is not code
+    if (!in) continue;
+    record_instantiation(i, *in);
+    if (in->failed || !in->body.diags.empty()) continue;  // what an erroneous instance demands is not code
     for (const sema::Demand& d : in->body.demands) {
       work.push_back(d);
+      parent.push_back(i);
       depth.push_back(depth[i] + 1);
     }
     required_part(in->body.value.tree, in->body.value.closures, id(in->item));

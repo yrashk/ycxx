@@ -117,8 +117,7 @@ ycxx built on arm64 Linux uses it by default
 - Not yet: `try`/`catch` beyond that subset (as on x86-64 Linux,
   [#89](https://github.com/yrashk/ycxx/issues/89)), and explicitly aligned classes passed by
   value.
-- ycxx's own test suite runs for this target, and fails only where x86-64 Linux does (some
-  cleanups around throwing calls, [#1932](https://github.com/yrashk/ycxx/issues/1932)), except
+- ycxx's own test suite runs for this target, and fails only where x86-64 Linux does, except
   that `dynamic_cast` to `void*` is x86-64 Linux's only so far.
 - The GNU `__atomic_*` built-ins and their macros are accepted as on the other targets
   ([#2004](https://github.com/yrashk/ycxx/issues/2004)). The C++ standard library's headers that
@@ -176,6 +175,9 @@ Errors and warnings start with `file:line:col`. Source excerpts, related notes a
 follow when the compiler has that information. Terminal output highlights the severity and source
 underlines in color. Use `-fno-color-diagnostics` or set `NO_COLOR` to turn off color, and use
 `-fdiagnostics-plain-output` for one line per diagnostic.
+
+When a primary source file can't be read, the compiler and the engine's build trace both show
+the input path as it was passed on the command line. [#2220](https://github.com/yrashk/ycxx/issues/2220)
 
 Errors during replay of a written default member initializer point to the initializer. [#806](https://github.com/yrashk/ycxx/issues/806)
 

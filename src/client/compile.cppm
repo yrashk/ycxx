@@ -987,7 +987,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     for (const std::string& s : opts->sources) {
       auto text = host.read(absolute_in(r, s));  // never through a host's working directory: requests run at once
       if (!text) {
-        std::format_to(std::back_inserter(d.err), "ycxx: error: cannot read '{}'\n", s);
+        Renderer(d.err, s, *opts, r.color_diagnostics, diagnostics)
+            .diagnostic(pipeline::unreadable_source_diagnostic(s));
         failed = true;
         continue;
       }
@@ -1191,15 +1192,10 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   for (std::size_t i = 0; i < opts->sources.size(); ++i) {
     const pipeline::UnitBuilt& u = built->units[i];
     const std::string& path = opts->sources[i];
-    if (!u.readable) {
-      std::format_to(std::back_inserter(d.err), "ycxx: error: cannot read '{}'\n", path);
-      failed = true;
-      continue;
-    }
     Renderer render(d.err, path, *opts, r.color_diagnostics, diagnostics);
     bool has_errors = u.front_failed;
     for (const pipeline::Message& m : u.messages) has_errors |= render.diagnostic(m);
-    if (has_errors) {
+    if (!u.readable || has_errors) {
       failed = true;
       continue;
     }
