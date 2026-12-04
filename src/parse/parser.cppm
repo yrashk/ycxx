@@ -3793,16 +3793,20 @@ public:
       }
       return lit->value;
     }
-    // Value-dependent: in a body its value is known when the body is instantiated; in a declaration
-    // it is part of the template's signature, which needs the expression's `VDep*` form (#88).
+    // A declaration needs the dependent expression's `VDep*` form (#88). An expression in a body
+    // can usually wait for the body to be instantiated.
     if (s_->dependent(e)) {
       if (class_conversion) {
         s_->diag(e.begin, Diag::not_supported, Tk::kw_template);
         return std::nullopt;
       }
       constexpr u8 unavailable = sema::expr_flag::unrepresented_value | sema::expr_flag::deferred_decay_copy;
-      if (body && !(e.info.flags & unavailable))
+      if (body && !(e.info.flags & unavailable)) {
+        // A local lambda's template default is needed for deduction before its call operator
+        // is instantiated.
+        if (const auto formed = recorded_dependent_value(e)) return formed->value;
         return s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
+      }
       // Class bases, type requirements, namespace alias templates and the ordinary member
       // aliases of a class template replay with their arguments bound ([temp.alias]/2). A
       // dependent value whose expression has no representation can wait until replay,
@@ -3869,10 +3873,11 @@ public:
   }
 
   // A declaration's value-dependent template argument keeps its operators and dependent
-  // qualified names as `VDep*` values ([temp.dep.constexpr], [temp.over.link]/5, #1748): the
-  // argument as written, at the unevaluated depth where it begins. A body is reparsed instead.
+  // qualified names as `VDep*` values ([temp.dep.constexpr], [temp.over.link]/5, #1748).
+  // Keep a template parameter's default in a body too. Other body arguments are reparsed.
   bool recording_dependent_value() const {
-    return !body && in_template_value_argument_ && *in_template_value_argument_ == s_->unevaluated;
+    return (!body || in_value_template_default_) && in_template_value_argument_ &&
+           *in_template_value_argument_ == s_->unevaluated;
   }
   // The `VDep*` form recorded for `e` or, for a literal, its own value, with `e`'s type.
   std::optional<ast::TemplateArg> recorded_dependent_value(Ex e) {
