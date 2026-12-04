@@ -3257,9 +3257,17 @@ template's tokens again with the arguments bound.
   bound and checks the ordinary layout and bound there. Merely naming a pointer to the
   specialization leaves the bound unchecked until a completion demand ([dcl.array],
   [expr.sizeof], [temp.dep.constexpr], [temp.inst], [#1191](https://github.com/yrashk/ycxx/issues/1191)).
-  Tests: `tests/own/templates/dependent-member-array-bound*`. Not yet: an operator bound in a
-  function signature (`int (&)[M + 1]`), which needs the bound's `VDep*` form (#1748). A class
-  template's static array member with a braced initializer is in the #1783 section below.
+  Tests: `tests/own/templates/dependent-member-array-bound*`. A class template's static array
+  member with a braced initializer is in the #1783 section below.
+- Any value-dependent bound in another declaration keeps its `VDep*` form in the array type, as a
+  template argument does: an alias template's (`char[sizeof(A)]`, `T[sizeof(T) + 1]`, a member
+  alias template's `U[sizeof(A)]`) and a function template parameter's (`int (&)[M + 1]`,
+  `T (&)[sizeof(T)]`). Substitution evaluates the bound and checks it is positive; in a function
+  signature the bound is a non-deduced context ([temp.deduct.type]/5), and it mangles as its
+  `<expression>` (`A pl T_ Li1E _`), matching GCC and Clang. An alias with concrete arguments
+  still replays its type-id, which diagnoses a zero or negative bound where it is written
+  ([dcl.array]/1, [temp.dep.constexpr], [temp.alias]/2, #1191). These alias forms used to crash
+  the parser. Tests: `tests/own/templates/dependent-array-bound-*`.
 - Tests: `tests/own/templates/f1-*` (spec-only, plus ten from the review): 47 of 48 pass; the
   other calls through a function pointer (#24). 9 more draft examples pass ([temp.over], [temp.deduct.general],
   [temp.deduct.partial], [temp.arg.general], [temp.deduct.type]).
@@ -4718,8 +4726,7 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - Tests: `tests/own/templates/s7-*` (11, agreeing with Clang and GCC),
   `tests/incremental/templates/static-members.incr`; 1 more draft example passes.
   `<cstdio>`: 18 → 16 errors.
-- Not yet: an array bound outside a non-static member, or a template argument, that is a
-  dependent expression other than a parameter (`F<N - 1>`, #209); dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
+- Not yet: dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
 
 ## `__GNUC__` and system-header warnings (#229, 2026-11-19)
 
