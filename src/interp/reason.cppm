@@ -76,6 +76,9 @@ enum class Reason : std::uint8_t {
   virtual_dispatch_phase [[=says{"a virtual call during construction or destruction is not supported yet"}]],
   float_overflow [[=says{"floating-point arithmetic overflows"}]],
   nansl_unsupported [[=says{"evaluating __builtin_nansl is not supported yet"}]],
+  // Transient allocation ([expr.const.core]).
+  invalid_deallocation [[=says{"a delete-expression does not designate storage allocated within this constant evaluation"}]],
+  unreleased_allocation [[=says{"allocated storage was not deallocated within the constant evaluation"}]],
 };
 
 consteval auto reason_enumerators() { return std::define_static_array(std::meta::enumerators_of(^^Reason)); }
