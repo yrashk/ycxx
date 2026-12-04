@@ -10,7 +10,6 @@ draft/basic/basic.def.odr-3.reject.cpp errors elsewhere: '[' not supported yet
 draft/basic/basic.def.odr-4.reject.cpp errors elsewhere: 'auto' is not supported yet
 draft/basic/basic.fundamental-2.accept.cpp preprocessing directives are not supported yet
 draft/basic/basic.life-2.accept.cpp preprocessing directives are not supported yet
-draft/basic/basic.link-1.accept.cpp 'extern' not supported yet
 draft/basic/basic.lookup.argdep-3.accept.cpp 'namespace' not supported yet
 draft/basic/basic.lookup.qual.general-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/basic/basic.lookup.qual.general-4.accept.cpp 'struct' not supported yet
@@ -51,11 +50,11 @@ draft/class/class.free-4.accept.cpp preprocessing directives are not supported y
 draft/class/class.friend-2.accept.cpp 'class' not supported yet
 draft/class/class.friend-4.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.friend-8.reject.cpp errors elsewhere: 'template' not supported yet
-draft/class/class.friend-9.reject.cpp errors elsewhere: 'class' not supported yet
+draft/class/class.friend-9.reject.cpp block-scope extern function declarations and local friend lookup (#2376)
 draft/class/class.inhctor.init-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/class/class.inhctor.init-2.accept.cpp 'struct' not supported yet
 draft/class/class.inhctor.init-3.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/class/class.local-1.reject.cpp errors elsewhere: 'static' not supported yet
+draft/class/class.local-1.reject.cpp lookup of a block-scope extern function from a local class (#2376)
 draft/class/class.mem.general-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.mem.general-4.accept.cpp 'struct' not supported yet
 draft/class/class.mfct-2.accept.cpp 'typedef' not supported yet
@@ -98,7 +97,7 @@ draft/dcl/dcl.fct.def.delete-2.reject.cpp errors elsewhere: preprocessing direct
 draft/dcl/dcl.fct.def.general-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.fct.default-2.reject.cpp errors elsewhere: '=' not supported yet
 draft/dcl/dcl.fct.default-4.reject.cpp errors elsewhere: 'class' not supported yet
-draft/dcl/dcl.fct.default-5.reject.cpp errors elsewhere: 'extern' not supported yet
+draft/dcl/dcl.fct.default-5.reject.cpp default arguments on block-scope extern function declarations (#2376)
 draft/dcl/dcl.fct.default-8.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.init.aggr-10.accept.cpp 'struct' not supported yet
 draft/dcl/dcl.init.aggr-11.reject.cpp reference-member initializer recursion is tracked in #118

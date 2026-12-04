@@ -57,7 +57,7 @@ namespace.qual-3	namespace.qual	3	source/basic.tex:2724	accept
 namespace.qual-4	namespace.qual	4	source/basic.tex:2756	reject	
 basic.lookup.elab-1	basic.lookup.elab	3	source/basic.tex:2804	reject	
 basic.splice-1	basic.splice	3	source/basic.tex:2888	reject	
-basic.link-1	basic.link	6	source/basic.tex:3044	accept	
+basic.link-1	basic.link	6	source/basic.tex:3044	run	Call the functions and read the nested extern variable to verify which declarations refer to the same entity.
 basic.link-2	basic.link	10	source/basic.tex:3106	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
 basic.link-3	basic.link	11	source/basic.tex:3173	reject	
 basic.link-4	basic.link	19	source/basic.tex:3330	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test

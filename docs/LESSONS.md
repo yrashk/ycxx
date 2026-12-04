@@ -1349,6 +1349,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the automatic fragments and leaves reviewed cases to the driver. #2218 caught old rows that
   ordinary regeneration had left behind. Both modes now keep the same set of eligible examples.
 
+- **Linkage examples need observable references to the declared entities.** In [basic.link],
+  syntax alone cannot show whether the block-scope `extern` names select the internal-linkage
+  function and object or the function declared with C language linkage.
+  - Do: call the functions and give the shadowing variables different values. Removing the
+    nested `extern` declaration must make the linked test fail.
+  - Learned on #2376.
+
 - **Compile the phase the example actually describes.** The draft's macro-concatenation example
   gives both an input and its expansion. Joining them into one syntax test redefined an array.
   Check the expansion as preprocessing tokens, compile independent alternative code blocks
