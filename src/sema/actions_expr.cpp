@@ -2587,6 +2587,42 @@ auto Sema::supports_class_throw(EntityId cls, Ex value) -> bool {
   });
 }
 
+auto Sema::class_exception_object(Ex value) -> Ex {
+  const u32 at_ = value.begin;
+  const Ex fail{NodeId::none, value.begin, value.end};
+  const QualType object = Types::unqualified(types().canonical(value.type()));
+  if (!require_concrete_object(object, at_)) return fail;
+  // [expr.prim.id.unqual]/4: a local is moved unless the block scope of a try-block in the same
+  // body intervenes between its declaration and the throw. GCC does not move a parenthesized name
+  // (docs/compatibility.toml, throw-parenthesized-move).
+  const bool parenthesized = as<ast::Paren>(value).has_value();
+  if (const auto local = implicitly_movable_local(value);
+      local && !(parenthesized && compatibility() == ast::Compatibility::gcc)) {
+    const auto inner = std::ranges::find_if(try_bodies_ | std::views::reverse, [&](const TryBody& t) {
+      return t.function == current_function && t.lambda_depth == lambdas_.size();
+    });
+    if (inner == try_bodies_.rend() || *local >= inner->first_local) value = implicitly_moved(value);
+  }
+  Ex init = convert(value, object, at_);
+  if (!init.ok() || !check_destructor_access(object, at_)) return fail;
+  if (compatibility() != ast::Compatibility::spec) return init;
+  // [except.throw]/5: copy-initialization from a `const T` lvalue, in a context unrelated to T, is
+  // well-formed, and the constructor it selects is odr-used even when the copy is elided.
+  const Ex source = opaque_operand(types().add_cv(object, Cv::const_), ValueCategory::lvalue, at_);
+  const Ex copy = convert(source, object, at_);
+  if (!copy.ok()) return fail;
+  if (const auto call = as<ast::CtorCall>(copy)) {
+    const EntityId cls = types().class_of(object);
+    const ast::Access access = class_rec(cls)->access_of(call->ctor);
+    if (access != ast::Access::public_) {
+      diag(at_, access == ast::Access::protected_ ? Diag::protected_member : Diag::private_member,
+           w_->entities.rec(call->ctor).name, types().class_type(cls));
+      return fail;
+    }
+  }
+  return init;
+}
+
 auto Sema::throw_expression(std::optional<Ex> operand, u32 begin, u32 end) -> Ex {
   Ex fail{NodeId::none, begin, end};
   if (!check_exception_construct(begin, lex::Tk::kw_throw)) return fail;
@@ -2594,15 +2630,18 @@ auto Sema::throw_expression(std::optional<Ex> operand, u32 begin, u32 end) -> Ex
   if (!operand) return node(ast::Throw{info, {}}, begin, end, info);
   Ex value = *operand;
   if (!value.ok()) return fail;
-  EntityId exception_class = EntityId::none;
+  EntityId exception_class = EntityId::none, destructor = EntityId::none;
+  bool staged = false;
   if (dependent(value)) {
     info.flags |= expr_flag::dependent;
   } else if (types().is_class(value.type())) {
     if (!require_complete(value.type(), value.begin)) return fail;
     exception_class = types().class_of(value.type());
-    if (!supports_class_throw(exception_class, value)) {
-      diag(value.begin, Diag::throw_class_unsupported, value.type());
-      return fail;
+    staged = supports_class_throw(exception_class, value);
+    if (!staged) {
+      value = class_exception_object(value);
+      if (!value.ok()) return fail;
+      destructor = destructor_of(value.type());
     }
   } else {
     if (compatibility() == ast::Compatibility::gcc && types().is_array(value.type()) &&
@@ -2615,7 +2654,7 @@ auto Sema::throw_expression(std::optional<Ex> operand, u32 begin, u32 end) -> Ex
       if (!types().is_void(pointee) && !require_complete(pointee, value.begin)) return fail;
     }
   }
-  return node(ast::Throw{info, at(value, begin), exception_class}, begin, end, info);
+  return node(ast::Throw{info, at(value, begin), exception_class, destructor, staged ? 1u : 0u}, begin, end, info);
 }
 
 auto Sema::structural_conditional(Ex cond, Ex t, Ex f, u32 q_at) -> Ex {
@@ -3081,7 +3120,6 @@ auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at,
       return Ex{NodeId::none, begin, end};
     }
   }
-  const bool assertion = in_class_assertion();
   std::vector<ast::DeclSema> functions;
   if (auto m = q_->earlier_member(name, /*type_only=*/false, &functions)) {
     if (m->kind == ast::DeclKind::enumerator) return enumerator(m->entity, m->type, begin, end);
@@ -3100,7 +3138,11 @@ auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at,
         diag(begin, Diag::incomplete_type, types().class_type(current_class));
         return Ex{NodeId::none, begin, end};
       }
-      if (unevaluated && (nested_enum_members_begin || assertion))
+      // [expr.prim.id.general]/4: an unevaluated operand names a non-static data member without
+      // an object, as in a static data member's initializer or a member's leading `decltype`
+      // (#1299). Not in a static or explicit object member function's own declaration, where the
+      // implicit `(*this)` is ill-formed ([expr.prim.id.general]/2 note).
+      if (unevaluated && !implicit_object_forbidden)
         return unevaluated_data_member(m->entity, m->type, m->bit_width, begin, end);
     }
     if (m->kind != ast::DeclKind::variable) {

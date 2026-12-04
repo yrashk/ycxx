@@ -2042,7 +2042,10 @@ public:
             const bool saved_writing = std::exchange(writing_trailing_return_, written);
             const auto object = l.named && in_params_ == 0 ? declarator_object(l, suffix) : std::nullopt;
             const auto saved_this = object ? std::exchange(s_->this_type, object) : s_->this_type;
+            const bool no_object = l.named && in_params_ == 0 && (static_member_declarator || suffix.explicit_object_at);
+            const bool saved_forbidden = std::exchange(s_->implicit_object_forbidden, s_->implicit_object_forbidden || no_object);
             suffix.trailing = type_id(/*placeholder_ok=*/true);
+            s_->implicit_object_forbidden = saved_forbidden;
             s_->this_type = saved_this;
             writing_trailing_return_ = saved_writing;
             written_function_parameters_ = std::move(saved_parameters);
@@ -2472,6 +2475,8 @@ public:
   // The class of a non-static member's declarator in its class's member-specification: `this`
   // names its object in the declarator's trailing return type ([expr.prim.this]/3).
   std::optional<QualType> member_object_class;
+  // A static member's declarator in its class's member-specification.
+  bool static_member_declarator = false;
 
   // Whether the `(` here begins a parameter-declaration-clause rather than an initializer
   // ([dcl.ambig.res]: what can be a declaration is one).
@@ -3460,8 +3465,11 @@ public:
     }
     // A replay can bind the concept before reading this head. Its written clause still names
     // the concept parameter even when the normalized constraint already names its argument.
-    const bool dependent = concept_dependent_constraint(p.type_constraint) ||
-                           std::ranges::any_of(constraints, [&](ConstId value) { return concept_dependent_constraint(value); });
+    auto templates = s_->templates();
+    const bool dependent = templates.concept_dependent_constraint(p.type_constraint) ||
+                           std::ranges::any_of(constraints, [&](ConstId value) {
+                             return templates.concept_dependent_constraint(value);
+                           });
     if ((clause || !constraints.empty()) && (!dependent || s_->compatibility() != ast::Compatibility::clang)) {
       if (dependent) s_->diag(clause_at, Diag::concept_dependent_template_head);
       else s_->diag(clause_at, Diag::not_supported, Tk::kw_requires);  // [temp.arg.template]/3 (#271)
@@ -3496,16 +3504,6 @@ public:
     return p;
   }
 
-  bool concept_dependent_constraint(ConstId value) {
-    const auto& values = s_->ins().values;
-    if (values.is<ast::VConceptParameter>(value)) return true;
-    if (values.is<ast::VFoldConstraint>(value))
-      return concept_dependent_constraint(values.get<ast::VFoldConstraint>(value).operand);
-    if (values.is<ast::VConstraint>(value))
-      return std::ranges::any_of(s_->ins().seqs.elements(values.get<ast::VConstraint>(value).operands),
-                                 [&](ConstId operand) { return concept_dependent_constraint(operand); });
-    return false;
-  }
   // The last token of a template-name alone ([temp.arg.template]/1): a class or alias template
   // or a template template parameter, followed by the argument's end.
   std::optional<u32> template_name_end_ahead() {
@@ -6111,8 +6109,11 @@ public:
           return {NodeId::none, e.begin, pos()};
         }
         std::optional<NameId> member_class;
-        // Recognize a direct invocation with one class qualifier ([expr.ref]).
-        if (qualifier == 2 && !keyword && kind(2) == Tk::identifier && kind(3) == Tk::l_paren) {
+        // Recognize a direct invocation with one class qualifier ([expr.ref]), of a member
+        // named by an identifier or an operator-function-id (`s.S::operator==(t)`).
+        if (qualifier == 2 && !keyword &&
+            ((kind(2) == Tk::identifier && kind(3) == Tk::l_paren) ||
+             (kind(2) == Tk::kw_operator && !punctuator_operator_suffix(3).empty()))) {
           member_class = name_of(tok());
           bump();
           bump();
@@ -6122,7 +6123,7 @@ public:
           const u32 name_at = pos();
           const auto n = expression_id(punctuator_operator_suffix(1));
           if (!n) return {NodeId::none, e.begin, pos()};
-          e = s_->member(e, arrow, *n, pos(), at, name_at);
+          e = s_->member(e, arrow, *n, pos(), at, name_at, member_class);
           break;
         }
         // `E.operator T`: a member named by a conversion-function-id ([class.conv.fct]).
@@ -6937,7 +6938,7 @@ public:
     bool keyword = s && kind(next) == Tk::kw_template && kind(next + 1) == Tk::identifier;
     if (keyword) ++next;
     std::string_view suffix;
-    if (s && s->ns && kind(next) == Tk::kw_operator) suffix = punctuator_operator_suffix(next + 1);
+    if (s && kind(next) == Tk::kw_operator) suffix = punctuator_operator_suffix(next + 1);
     if (!s || (suffix.empty() && !lookup_id_ahead(next))) {
       if (!decltype_qualifier_ahead()) {
         s_->diag(begin, Diag::not_a_namespace, is(Tk::identifier) ? name_of(tok()) : s_->no_name());
@@ -7181,7 +7182,9 @@ public:
       return {NodeId::none, begin, pos()};
     }
     bump();
+    s_->enter_try_body();
     Ex body = compound_statement(/*barrier=*/true);
+    s_->leave_try_body();
     if (!expect(Tk::kw_catch)) return {NodeId::none, begin, pos()};
     std::vector<ast::Child> handlers;
     std::optional<u32> catch_all_at;

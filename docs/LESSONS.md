@@ -637,6 +637,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: rerun Ninja in the same build directory after changing imports during a build.
   - Learned on #101.
 
+- **An edit saved while its file compiles leaves a stale object that Ninja calls current.** On
+  #1787 a second parser edit landed while `parser.cppm` was compiling. The object was newer than
+  the source, so the next build did no work, and probes kept failing on code that was already
+  fixed.
+  - Do: finish editing before you start a build. If you edited during one, `touch` the file and
+    build again. Before you debug a fix that "did nothing", check that the object is newer than
+    your last edit.
+
 - **Find where an incremental build's time goes with the trace's counts and a sampler's times.**
   On #938 the JSON trace of a 1 MB file had 280k events and doubled the build. Its per-kind self
   times blamed `FunctionSourceQ` for 2 s of CPU after its scan was already gone, because each
@@ -963,6 +971,39 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #329.
 
 ## Data the front end needs
+
+- **An allowlist of contexts for a general rule leaves the rest broken.** `incomplete_class_member`
+  let an unevaluated operand name a data member without an object only in a nested enumeration
+  or a class assertion, the two contexts its first issues needed. `sizeof(v)` in a static data
+  member's initializer, a member's leading `decltype(a)` and an array bound kept failing with
+  "needs an object" for months (#1299, #1191).
+  - Do: when a rule is general ([expr.prim.id.general]/4: any unevaluated operand), state its
+    condition as the rule does, and carve out only the exceptions the draft names.
+  - Learned on #1299.
+
+- **irgen emits both arms of `if consteval`, so a run-time-only refusal belongs in lowering.**
+  The design check for #2050 put the refusal of a class exception object built in place in irgen.
+  irgen emits the constant-evaluation arm too (`consteval_br`), and only lowering drops it. An
+  irgen refusal would have failed every run-time function whose `if consteval` arm throws, as
+  libycxx's `__raise_std` does.
+  - Do: refuse a construct that only run-time code cannot handle where lowering meets it on a
+    reachable edge, and test it with a run test that has it only in an `if consteval` arm
+    (`tests/own/throw-expression/consteval-arm-class.run.cpp`).
+  - Do: when a check depends on an oracle's reading of "possibly parenthesized", probe the
+    parenthesized form separately: GCC 16 moves `return (x);` but not `throw (x);`.
+  - Learned on #2050.
+
+- **Reduce the header's own path before naming the wall behind a refusal.** #2050 traced
+  libycxx's `error.hpp:89` failure ("the function type is unavailable") to the throw lowering, and
+  planned class exception objects to remove it. With them done, the same error remained: the
+  throw's operand calls a lambda that returns a polymorphic class, and closures with such a
+  result have no native code (#569's stand-in, now #2360).
+  - Do: reduce the failing header line to a few lines without the suspected feature (here, the
+    lambda call without `throw`) before planning, and check that the reduction fails for the
+    reason the plan removes.
+  - Do: `finish_unit` no longer has the class records. Note the class facts a later step needs
+    in `UnitPart` while `unit_of` has them, as `described_exception_classes` does.
+  - Learned on #2050.
 
 - **A member's declarator is read while its class is incomplete.** On #2181, giving a member
   function's trailing return type `this` was not enough: `this->base` failed with "'B' is an
@@ -2024,3 +2065,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     returns draft nodes to a caller, hand over every per-frame table those nodes are read through.
     Make a reader refuse, not default, when that table is missing.
   - Learned on #118.
+
+- **An example comment can disagree with the adopted wording.** The concept-template ordering
+  example names a winner even though its two constraints have no shared atom. The rule in the
+  draft and the design discussion in P2841R7 point to ambiguity. A second example from the paper
+  exposed a real ordering bug in the same code.
+  - Do: compile the pinned example and a reduction from the normative rule separately. Record
+    the example's expected failure and use the reduction to verify the compiler fix.
+  - Learned on #2246 and #2247.

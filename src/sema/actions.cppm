@@ -1233,6 +1233,14 @@ public:
     return true;
   }
 
+  // [temp.constr.order]/3-4: a concept-dependent constraint is ineligible for subsumption.
+  // An unconstrained template is still at most as constrained as any other template.
+  bool template_at_least_as_constrained(Templates& t, ConstId p, ConstId q) {
+    if (q != ConstId::none && compatibility() == ast::Compatibility::spec && t.concept_dependent_constraint(p))
+      return false;
+    return t.subsumes(p, q);
+  }
+
   Questions& questions() { return *q_; }
   u32 loc_base() const { return loc_base_; }
   struct DefaultSourceObservations {
@@ -2543,7 +2551,9 @@ public:
       }
       const EntityId cls = types().class_of(*s.type);
       if (!is_complete(*s.type)) {
-        if (cls == current_class && in_class_assertion()) {
+        // The class being defined: its earlier members, also `sizeof(A::v)` in an unevaluated
+        // operand of a member declaration ([expr.prim.id.general]/4, #1299).
+        if (cls == current_class && (in_class_assertion() || (unevaluated && q_->earlier_member(n)))) {
           if (auto r = incomplete_class_member(n, begin, end, name_at, /*unqualified=*/false, immediate_call, address_at))
             return *r;
           diag(name_at, Diag::no_member, n, *s.type);
@@ -4306,22 +4316,33 @@ public:
            types().kind(declared_return_) == TypeKind::placeholder && no_return_deduction == 0;
   }
 
-  // [stmt.return], [expr.prim.id.unqual]: copy-initialize a class result from an
-  // eligible local name as an xvalue. Parentheses preserve the category of the named operand.
+  // [expr.prim.id.unqual]/4: the local that `e`, a possibly parenthesized name, names when it is
+  // implicitly movable: an automatic non-volatile object or rvalue reference to one.
+  std::optional<u32> implicitly_movable_local(Ex e) {
+    if (!e.ok() || e.cat() != ValueCategory::lvalue || dependent(e)) return std::nullopt;
+    Ex name = e;
+    while (auto paren = as<ast::Paren>(name)) name.id = paren->operand.id;
+    const auto ref = as<ast::LocalRef>(name);
+    if (!ref) return std::nullopt;
+    const auto& local = locals_[ref->local];
+    const bool eligible_type = types().is_reference(local.type)
+                                   ? types().rec(local.type).rvalue_ref && types().is_object(e.type())
+                                   : types().is_object(local.type);
+    if (local.entity != EntityId::none || (local.flags & ast::local_flag::structured_binding) || !eligible_type ||
+        !cv_within(object_cv(e.type()), Cv::const_))
+      return std::nullopt;
+    return ref->local;
+  }
+  // The implicitly movable name `e` as an xvalue. Parentheses preserve the category of the named
+  // operand.
+  Ex implicitly_moved(Ex e) {
+    return convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
+  }
+
+  // [stmt.return], [expr.prim.id.unqual]: copy-initialize a class result from an eligible local
+  // name as an xvalue.
   Ex init_return(Ex e, QualType type) {
-    if (e.ok() && types().is_class(type) && e.cat() == ValueCategory::lvalue && !dependent(e)) {
-      Ex name = e;
-      while (auto paren = as<ast::Paren>(name)) name.id = paren->operand.id;
-      if (auto ref = as<ast::LocalRef>(name)) {
-        const auto& local = locals_[ref->local];
-        const bool eligible_type = types().is_reference(local.type)
-                                       ? types().rec(local.type).rvalue_ref && types().is_object(e.type())
-                                       : types().is_object(local.type);
-        if (local.entity == EntityId::none && !(local.flags & ast::local_flag::structured_binding) &&
-            eligible_type && cv_within(object_cv(e.type()), Cv::const_))
-          e = convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
-      }
-    }
+    if (types().is_class(type) && implicitly_movable_local(e)) e = implicitly_moved(e);
     return convert(e, type, e.begin);
   }
 
@@ -4599,6 +4620,9 @@ public:
   std::optional<MemberIntroduction> member_introduction;
   std::optional<EntityId> defining_unnamed_enum_scope;
   std::optional<std::size_t> nested_enum_members_begin;
+  // In a static or explicit object member function's declarator, which has no `this`: a member
+  // named without an object there is ill-formed ([expr.prim.this]/3, [expr.prim.id.general]/2).
+  bool implicit_object_forbidden = false;
 
   // [basic.scope.enum]: earlier enumerators hide names in the enclosing class.
   const OwnDecl* earlier_nested_enumerator(NameId name) const {
@@ -5701,8 +5725,9 @@ public:
         // the more constrained ([temp.constr.order]).
         if (a12 && equivalent_for_constraints(*f1.pattern, *f2.pattern)) {
           ConstId c1 = f1.pattern->constraints, c2 = f2.pattern->constraints;
-          const bool more = t.subsumes(c1, c2) && !t.subsumes(c2, c1);
-          if (more || f1.guide == GuideKind::none || (t.subsumes(c2, c1) && !t.subsumes(c1, c2))) return more;
+          const bool forward = template_at_least_as_constrained(t, c1, c2);
+          const bool backward = template_at_least_as_constrained(t, c2, c1);
+          if (forward != backward || f1.guide == GuideKind::none) return forward && !backward;
         }
         if (f1.guide == GuideKind::none) return false;
       } else if (f1.pattern || f1.guide == GuideKind::none) {
@@ -7771,10 +7796,24 @@ public:
   // [expr.assign]/9: `x = {…}` assigns `T{…}`, list-initialized, to an object of type T.
   Ex assign_list(Ex l, const Braced& b, u32 op_at);
 
+  // Whether `value` throws a trivial one-field class staged in a temporary and copied into the
+  // runtime's storage, the native form x86-64 Linux has had before class objects built in place.
   bool supports_class_throw(EntityId cls, Ex value);
+  // [except.throw]/3–5, [expr.throw]: the copy-initialization of a class exception object, of the
+  // operand's type without top-level cv, from `value`, implicitly moved ([expr.prim.id.unqual]/4).
+  // The class is concrete and its destructor potentially invoked. In spec mode, its
+  // copy-initialization from a `const T` lvalue in an unrelated context is well-formed too, even
+  // when elided; GCC and Clang do not check that (docs/compatibility.toml).
+  Ex class_exception_object(Ex value);
 
   // [expr.throw], [except.throw]: retain the operand, with array and function decay.
   Ex throw_expression(std::optional<Ex> operand, u32 begin, u32 end);
+
+  // [expr.prim.id.unqual]/4: the compound-statement of each try-block around this point, in the
+  // function or lambda body that has it, with the number of locals declared before it. `throw`
+  // moves a local only if it is declared inside the innermost one's block scope, or there is none.
+  void enter_try_body() { try_bodies_.push_back({current_function, lambdas_.size(), u32(locals_.size())}); }
+  void leave_try_body() { try_bodies_.pop_back(); }
 
   // Retain a typed integral operand without reading a named object. The conditional's
   // substitution and the concrete evaluator each read only the chosen alternative.
@@ -8428,6 +8467,12 @@ private:
   EntityId class_prefix_owner_ = EntityId::none;
   std::optional<NameId> static_initializer_name_;
   std::vector<ast::LocalRec> locals_;
+  struct TryBody {
+    EntityId function;
+    std::size_t lambda_depth;
+    u32 first_local;
+  };
+  std::vector<TryBody> try_bodies_;
   std::vector<std::pair<EntityId, NameId>> statics_;  // the static locals so far: (function, name)
   // Packs ([temp.variadic]): the expansions being instantiated, innermost last, each with the
   // element its pattern is read for; the packs each operand being read names; and the function
