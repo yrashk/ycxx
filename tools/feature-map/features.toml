@@ -2867,6 +2867,13 @@ probe = '''
 int main() { int s = 0; template for (auto x : {1, 2, 3}) s += x; return s - 6; }
 '''
 issues = [325, 80]
+coverage_tests = [
+  'own/expansion-statements/enumerating.run.cpp',
+  'own/expansion-statements/iterating.run.cpp',
+  'own/expansion-statements/destructuring.run.cpp',
+  'own/expansion-statements/isolated-bodies.run.cpp',
+]
+note = 'Separate cases exercise enumerating, iterating and destructuring expansion statements, plus distinct static locals in the expanded bodies.'
 
 # --- Contracts -------------------------------------------------------------------------------------------------
 
