@@ -77,3 +77,23 @@ xfail = "redefinition of 'a' in the expression-statement"
 ["stmt.ambig-3"]
 fingerprint = "a108212eb40505f2"
 skip = 'ill-formed, no diagnostic required: a lookup in a template argument binds to part of the declaration being parsed'
+['stmt.ambig-2']
+fingerprint = '926a9790732fd93d'
+reason = 'Put the statements in a block, keep h visible, and verify each declaration by its type.'
+replace = [
+    { from = 'T(a);', to = "extern int h;\nvoid test() {\n  T(a);" },
+    { from = 'T(*b)();', to = '  T(*b)();' },
+    { from = 'T(c)=7;', to = '  T(c)=7;' },
+    { from = 'T(d),e,f=3;', to = '  T(d),e,f=3;' },
+    { from = "extern int h;\nT(g)(h,2);", to = '  T(g)(h,2);' },
+]
+append = '''
+  static_assert(__is_same(decltype(a), T));
+  static_assert(__is_same(decltype(b), T(*)()));
+  static_assert(__is_same(decltype(c), T));
+  static_assert(__is_same(decltype(d), T));
+  static_assert(__is_same(decltype(e), T));
+  static_assert(__is_same(decltype(f), T));
+  static_assert(__is_same(decltype(g), T));
+}
+'''

@@ -231,7 +231,7 @@ stmt.contract.assert-1	stmt.contract.assert	3	source/statements.tex:1268	accept
 stmt.dcl-1	stmt.dcl	2	source/statements.tex:1327	reject	Declare the example's non-trivial class. GCC diagnoses the destination label of the same invalid jump.
 stmt.dcl-2	stmt.dcl	3	source/statements.tex:1369	accept	
 stmt.ambig-1	stmt.ambig	2	source/statements.tex:1408	reject	Supply the type and operators, and mark the pointer initialization that the draft prose says is ill-formed.
-stmt.ambig-2	stmt.ambig	2	source/statements.tex:1429	accept	
+stmt.ambig-2	stmt.ambig	2	source/statements.tex:1429	accept	Put the statements in a block, keep h visible, and verify each declaration by its type.
 stmt.ambig-3	stmt.ambig	3	source/statements.tex:1461	skip	ill-formed, no diagnostic required: a lookup in a template argument binds to part of the declaration being parsed
 stmt.ambig-4	stmt.ambig	4	source/statements.tex:1486	accept	
 dcl.pre-1	dcl.pre	4	source/declarations.tex:169	accept	
