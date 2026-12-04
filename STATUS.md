@@ -4626,6 +4626,8 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   missing their semicolon have an insertion hint at a written closing brace.
 - `daemon.diagnostics` checks text, warning controls, terminal color, editor ranges and
   cold/resident agreement.
+- Macro argument-count diagnostics name the macro, give both counts, and point to its
+  definition through the shared CLI, editor, and trace path. (#2207)
 
 ## Warning controls for freestanding builds
 

@@ -2971,6 +2971,16 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
       m.code = "lex.multichar";
       m.clause = "lex.ccon";
       m.help = "use a string literal for text, or spell out the integer value if that is what you intend";
+    } else if (*kind == lex::LexDiag::too_few_arguments || *kind == lex::LexDiag::too_many_arguments) {
+      m.code = "pp.macro_arity";
+      m.clause = "cpp.replace.general";
+    }
+    for (const auto& note : d.notes) {
+      const auto note_kind = lex::lex_diag_of(note.id);
+      if (!note_kind || !note.range) continue;
+      const auto definition = note.range->first;
+      const pp::TokLoc token{static_cast<std::uint16_t>(lex::file_level - definition.item), 0, definition.offset};
+      m.notes.push_back({lex::render(*note_kind, {}), locations.range(token, token, false)});
     }
     // The first token at or after the position in its file, else (a header of only directives)
     // the first token of a file included after it (files are numbered as they are first met).

@@ -165,6 +165,7 @@ public:
         } else {
           Diag d = r.diags[diag];
           d.file = files(d.file);
+          if (d.macro_arity) d.macro_arity->definition = map(d.macro_arity->definition);
           out_->diags.emplace_back(static_cast<u32>(out_->tokens.size()), d);
           ++diag;
         }

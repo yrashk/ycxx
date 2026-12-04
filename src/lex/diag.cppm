@@ -130,6 +130,7 @@ enum class LexDiag : u32 {
   embed_parameter_macro [[=message{Severity::error, "standard embed parameter name used as a macro in an embed operand"}]],
   embed_in_arguments [[=message{Severity::error, "#embed within macro arguments is not supported"}]],
   embed_not_found [[=message{Severity::error, "embed resource not found"}]],
+  macro_defined_here [[=message{Severity::error, "macro defined here"}]],
 };
 
 // A diagnostic as the lexer produces it, before it reaches a query's context.

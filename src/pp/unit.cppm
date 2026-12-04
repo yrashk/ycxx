@@ -705,14 +705,22 @@ private:
     if (named == 0 && !def.variadic && k == 1 && args[0].raw.empty()) args.clear();
     // Ill-formed or not, the invocation ends at its `)`.
     f.out.continuations.push_back({static_cast<u32>(f.out.tokens.size()), site(f, name), site(f, close)});
+    auto report_arity = [&](const PTok& at, lex::LexDiag kind) {
+      const Bound binding = bound_for(frames_.size() - 1, def.name, def);
+      // A reused region names the entry-state definition through a binding.
+      const TokLoc definition{binding.outer ? u16(bound_file | binding.binding) : binding.file, 0,
+                              binding.outer ? 0 : binding.offset};
+      report(f, at, kind, named, args.size());
+      f.out.diags.back().macro_arity = Diag::MacroArity{def.name, definition, def.variadic};
+    };
     if (k < named) {
-      report(f, close, lex::LexDiag::too_few_arguments);
+      report_arity(name, lex::LexDiag::too_few_arguments);
       return std::nullopt;
     }
     if (def.variadic && k == named) args.emplace_back();  // the variable arguments omitted
     if (args.size() > named + (def.variadic ? 1 : 0)) {
       const std::vector<PTok>& first = args[std::min(named, args.size() - 1)].raw;
-      report(f, first.empty() ? close : first.front(), lex::LexDiag::too_many_arguments);
+      report_arity(first.empty() ? close : first.front(), lex::LexDiag::too_many_arguments);
       return std::nullopt;
     }
     return args;

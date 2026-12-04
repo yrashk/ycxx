@@ -889,6 +889,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A cached macro error still needs the current definition's position.** When a phase-4
+  diagnostic points to a macro definition, record its normal region binding and resolve that
+  binding while flattening. Test a call in one header with the definition in another, then move
+  the definition without changing its expansion. Learned on #2207.
+
 - **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
   libycxx's `Aligned<T, alignof(T)>` (`core/ptrtag.hpp`) failed with "'template' is not supported
   yet", and once the parser kept its `VDepOp`, the concept was silently false: substitution

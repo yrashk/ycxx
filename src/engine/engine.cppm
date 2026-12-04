@@ -1272,9 +1272,13 @@ public:
   }
 
   // Reports a diagnostic that holds in every context that can reach this cell (§A1.7).
+  void diag(Diagnostic diagnostic) {
+    frame_->diags.push_back(std::move(diagnostic));
+  }
+
   template <class... A>
   void diag(Loc at, DiagId id, const A&... args) {
-    frame_->diags.push_back({at, id, {diag_arg(args)...}});
+    diag(Diagnostic{at, id, {diag_arg(args)...}});
   }
 
   CellId self() const noexcept { return frame_->cell; }

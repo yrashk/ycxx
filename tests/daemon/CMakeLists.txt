@@ -35,6 +35,8 @@ add_test(NAME daemon.lsp COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/lsp.py $<TA
 add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.trace COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/trace.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.trace_tui COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/trace_tui.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.macro_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/macro_diagnostics.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.optimization COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/optimization.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.system_includes
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/system_includes.py $<TARGET_FILE:ycxxc>)
