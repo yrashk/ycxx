@@ -223,8 +223,9 @@ export enum class Op : std::uint16_t {
   // continues at the first successor as `br` takes it, and an exception from that call enters
   // the second, a landing pad with the implicit parameters (state, unwind header ptr, i64
   // selector) and no other predecessor. Nodes after the call in the block cannot throw, and an
-  // exceptional path never sees their values.
-  unwind_br [[=control({}, 2)]],
+  // exceptional path never sees their values. `caught`: the pad leads to a catch (...) handler,
+  // so the call site's action is that catch clause rather than a cleanup.
+  unwind_br [[=control({}, 2).accepts({caught})]],
 
   // x86 INT3 can resume at the following instruction.
   int3 [[=state({S}, {S})]],

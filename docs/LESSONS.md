@@ -965,6 +965,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A declaration that shares its template's name must stay out of name lookup.** On #1594 the
+  first in-class partial specialization of a member variable template worked. The second was
+  registered under the first, because "the earlier member named `v`" was that partial
+  specialization and not the primary template. In the same way, `key<A, B>` reported arguments
+  that did not match `key`.
+  - Do: when a new declaration kind reuses a name (partial or explicit specializations,
+    deduction guides), skip it in `members_before` and in the class's member records. Test with
+    two or more such declarations, not one.
+  - Do: rerun the header sweep on current `main` before starting from a reported first error. The
+    brief for `<unordered_map>` named `hash_table.hpp:557`, but the first error on `main` was at
+    line 596.
+  - Learned on #1594.
+
 - **A declaration's identity is only complete after `associated_constraints()`.** Its
   `constraints_fp_` holds the requires-clauses' tokens from the start, but the head's and the
   invented parameters' type-constraints are mixed in only by `associated_constraints()`. The
@@ -1448,6 +1461,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `tests/own/headers` test that pulls in C library headers, wait for the PR's linux-arm64 CI
     job too, or gate the test on the target it was checked on with a `PARITY:` issue.
   - Learned on #2390.
+
+- **Relink an aborting exception test with the peer driver before debugging the code.** In
+  #2184, `pthread_exit` through a new `catch (...)` aborted in the unwinder, and the frame's LSDA
+  looked right. Linking the same ycxx object with GCC's driver against the same libycxx gave
+  GCC's answer. A plain cleanup with no `try` aborted the same way in ycxx's link, which is the
+  known forced-unwind gap (yrashk/libycxx#174), not the new code.
+  - Do: when an exception test aborts, link the ycxx object with `gcc -no-pie obj.o
+    -Wl,--start-group build/deps/libycxx/libycxx.a build/deps/libycxx/libycxx-abi.a
+    -Wl,--end-group -lgcc_s -lm`. That link keeps symbols for `gdb`. If it passes, the code
+    generation is fine and the problem is in ycxx's link or its runtime. Also reduce the test to
+    the same shape without the new feature.
+  - Learned on #2184.
 
 - **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
   whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed
