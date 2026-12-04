@@ -405,6 +405,8 @@ Programs can use:
   templates too) and variable templates;
 - lambdas in constraints and declaration-scope `static_assert` conditions
   ([#2201](https://github.com/yrashk/ycxx/issues/2201));
+- lambdas in default arguments of non-template namespace-scope functions
+  ([#2210](https://github.com/yrashk/ycxx/issues/2210));
 - constexpr lambdas, except captures by reference
   ([#338](https://github.com/yrashk/ycxx/issues/338));
 - captureless lambdas that read enclosing scalar constants and scalar members of supported record

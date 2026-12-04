@@ -877,8 +877,6 @@ intro.object-4	faad55045df24d97	clang	0
 intro.object-4	faad55045df24d97	gcc	0	
 lex.ext-2	04c0dd4c60f83123	clang	1	10: no matching literal operator for call to 'operator""_w' with arguments of types 'const char *' and '__size_t' (aka 'unsigned long'), and no matching literal operator template
 lex.ext-2	04c0dd4c60f83123	gcc	1	10: unable to find string literal operator 'operator""_w' with 'const char [4]', 'long unsigned int' arguments
-lex.ext-3	9641107d120e23b8	clang	1	2: no matching literal operator for call to 'operator""_x' with arguments of types 'const wchar_t *' and '__size_t' (aka 'unsigned long'), and no matching literal operator template ;; 3: differing user-defined suffixes ('_x' and '_y') in string literal concatenation
-lex.ext-3	9641107d120e23b8	gcc	1	2: unable to find string literal operator 'operator""_x' with 'const wchar_t [4]', 'long unsigned int' arguments ;; 3: inconsistent user-defined literal suffixes '_x' and '_y' in string literal ;; 3: unable to find string literal operator 'operator""_x' with 'const char [4]', 'long unsigned int' arguments
 lex.fcon-2	ff0dcc928e63888a	clang	1	1: 'stdfloat' file not found
 lex.fcon-2	ff0dcc928e63888a	gcc	0	
 lex.pptoken-1	a8c099d3e3f666e9	clang	1	2: invalid character ' ' in raw string delimiter; use PREFIX( )PREFIX to delimit raw string ;; 2: expected expression

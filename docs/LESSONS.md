@@ -52,6 +52,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
 
+- **Keep a namespace-scope default argument's closure with its declaration item.** The default
+  is bound where it is declared and used at each call that omits the argument. Give its closure
+  internal linkage and let the existing item query supply the body. Learned on #2210.
+
 - **Exercise the default feature-map probe command before pushing.** The policy check and
   `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
   `--ycxx` to support toolchain discovery left the probe validating the optional argument before
@@ -63,6 +67,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   encodings, code units and suffix of adjacent string tokens. Pass the array with its added
   terminator and take the length from the decoded units before that terminator is appended
   ([lex.ext], #2202).
+
+- **Supply the declarations a draft example assumes.** The literal concatenation example
+  omitted its suffix operators, so both oracles diagnosed the valid control too. A fingerprinted
+  harness can provide the missing declarations and preserve the intended rejection. Learned on #2212.
 
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
