@@ -203,11 +203,11 @@ def main():
         shared = Path(__file__).resolve().parent / 'linux_exit_runtime'
         for program, name in SHARED.items():
             (scope / f'{program}.cpp').write_bytes((shared / name).read_bytes())
-        # unit.linux_local_unwind's exceptional obligations (#1932) and throws (#2162), run here
-        # with GCC's peer.
+        # unit.linux_local_unwind's exceptional obligations (#1932), throws (#2162) and class
+        # exception objects (#2050), run here with GCC's peer.
         local_unwind = Path(__file__).resolve().parent / 'linux_local_unwind'
         for name in ('obligations.cpp', 'obligations_peer.cpp', 'throws.cpp', 'throws_peer.cpp', 'arrays.cpp',
-                     'arrays_peer.cpp'):
+                     'arrays_peer.cpp', 'class_throws.hpp', 'class_throws.cpp', 'class_throws_peer.cpp'):
             (scope / name).write_bytes((local_unwind / name).read_bytes())
         ycxx = [options.ycxx, 'cxx', TARGET, '-std=c++26']
 
@@ -385,7 +385,7 @@ def main():
             # to the other's handlers, linked by ycxx and, with GCC's own runtime, by GCC, whose
             # linker reads ycxx's frames for its .eh_frame_hdr.
             for name in ('unwind_over_peer', 'unwind_main', 'unwind_guarded', 'unwind_std', 'unwind_union',
-                         'unwind_thread', 'obligations', 'throws', 'arrays'):
+                         'unwind_thread', 'obligations', 'throws', 'arrays', 'class_throws'):
                 run([*ycxx, *sysroot, '-c', f'{name}.cpp', '-o', f'{name}.o'], scope, env)
                 check_frames(scope / f'{name}.o')
             frames = ['unwind_thrower.o', 'unwind_frames.o', 'unwind_over_peer.o', 'unwind_peer.o']
@@ -429,9 +429,10 @@ def main():
                 for which, destroyed in (('ctor', 0), ('aggregate', 1), ('cleanup', 3)):
                     execute('unwind-thread-gcc', 0, f'{which} 1 {destroyed}\n'.encode(), hosted_emulator, [which])
                 # The exceptional obligations of objects under construction or destruction (#1932),
-                # throw-expressions with objects to destroy, and partly built class arrays (#2162):
-                # ycxx's build of the scenarios and GCC's own, with GCC's thrower and catcher.
-                for part in ('obligations', 'throws', 'arrays'):
+                # throw-expressions with objects to destroy, partly built class arrays (#2162) and
+                # class exception objects (#2050): ycxx's build of the scenarios and GCC's own, with
+                # GCC's thrower and catcher.
+                for part in ('obligations', 'throws', 'arrays', 'class_throws'):
                     run([options.peer, '-std=c++26', level, '-c', f'{part}_peer.cpp', '-o', f'{part}_peer.o'],
                         scope, env)
                     run([options.peer, '-std=c++26', level, '-c', f'{part}.cpp', '-o', f'{part}-gcc.o'], scope, env)
