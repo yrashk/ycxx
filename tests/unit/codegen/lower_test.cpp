@@ -366,6 +366,11 @@ void test_errors() {
         "not a scalar type");
   fails("switch", "func @1 {\n^0(%s: !state, %v: T1):\n  switch %v [(#1)] ^1, ^1\n^1:\n  ret %s\n}",
         "`switch` is not in the α subset");
+  // #2050: an exception object built in place has no lowering yet.
+  fails("exception storage", "func @1 {\n^0(%s: !state):\n  %s1: !state, %p: T7 = exc.alloc %s [T1]\n"
+        "  %s2: !state = exc.free %s1, %p\n  ret %s2\n}", "built in place is not supported yet");
+  fails("in-place throw", "func @1 {\n^0(%s: !state, %p: T7):\n  throw in_place %s, %p [T1]\n}",
+        "built in place is not supported yet");
 }
 
 // #1172: `lower` writes `i128` for every target, and `legalize` expands what the target lacks.

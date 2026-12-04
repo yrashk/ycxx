@@ -864,6 +864,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **irgen emits both arms of `if consteval`, so a run-time-only refusal belongs in lowering.**
+  The design check for #2050 put the refusal of a class exception object built in place in irgen.
+  irgen emits the constant-evaluation arm too (`consteval_br`), and only lowering drops it. An
+  irgen refusal would have failed every run-time function whose `if consteval` arm throws, as
+  libycxx's `__raise_std` does.
+  - Do: refuse a construct that only run-time code cannot handle where lowering meets it on a
+    reachable edge, and test it with a run test that has it only in an `if consteval` arm
+    (`tests/own/throw-expression/consteval-arm-class.run.cpp`).
+  - Do: when a check depends on an oracle's reading of "possibly parenthesized", probe the
+    parenthesized form separately: GCC 16 moves `return (x);` but not `throw (x);`.
+  - Learned on #2050.
+
 - **A union's special members are decided in three places that must agree.** On #2146, lifting
   the variant-member gate let `special_members` (`src/parse/parse.cppm`) synthesize a memberwise
   copy constructor for a union. `class_trivial_copyability` (`src/parse/special_member_facts.cpp`)

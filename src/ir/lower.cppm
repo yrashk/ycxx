@@ -1493,7 +1493,11 @@ class Lowering {
         b_.emit(Op2::ret, {}, ops, {}, 0, {}, o);
         return {};
       }
+      case Op::exc__alloc:
+      case Op::exc__free:
       case Op::throw_: {
+        if (nd.op != Op::throw_ || (nd.flags & bit(Flag::in_place)))
+          return fail("`throw` of a class exception object built in place is not supported yet");
         if (!config_.throw_runtime || nd.nsucc != 0)
           return fail("`throw` is not in the α subset");
         const auto& abi = *config_.throw_runtime;
@@ -1506,8 +1510,9 @@ class Lowering {
         EntityId rtti = abi.int_type_info;
         TypeLayout record;
         if (!scalar) {
+          // Only a staged trivial class has its `type_info` registered; one built in place is #2050.
           const auto found = abi.class_type_info.find(type);
-          if (found == abi.class_type_info.end()) return fail("`throw` is not in the α subset");
+          if (found == abi.class_type_info.end()) return fail("`throw` of this class exception object is not supported yet");
           record = layout(type);
           if (record.kind != TypeKind::record || record.size == 0 || record.layout_uncertain ||
               record.contains_explicit_alignment)

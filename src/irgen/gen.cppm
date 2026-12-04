@@ -2113,19 +2113,32 @@ class Gen {
         At operand = child(a, expr.operand);
         const auto exception_type = ast::without_cv(ty(info(operand).type));
         ValueId value;
+        ir::Flags flags = 0;
         if (expr.exception_class == ast::EntityId::none) {
           value = rvalue(operand);
-        } else {
+        } else if (expr.staged) {
           // Stage the trivial representation before entering the runtime. If the initializer
           // throws, there is no allocated exception object to release.
           const Place payload = begin_object(exception_type, ir::Init::indeterminate, ir::Storage::temporary);
           initialize(payload, operand, false);
           begin_lifetime(payload);
           value = payload.ptr;
+        } else {
+          // [except.throw]/3: build the object in the runtime's storage. Lowering refuses
+          // exc.alloc where a run-time path reaches it, so an `if consteval` arm that alone throws
+          // it compiles; releasing the storage when the initializer throws comes with its
+          // lowering (#2050).
+          const ir::Ty storage[] = {vty(facts_.pointer_to(exception_type))};
+          const std::uint64_t type[] = {word(in_.canonical(exception_type))};
+          const Place payload{b_.result(stateful(ir::Op::exc__alloc, storage, {}, type), 1), exception_type};
+          initialize(payload, operand, false);
+          begin_lifetime(payload);
+          value = payload.ptr;
+          flags = ir::bit(ir::Flag::in_place);
         }
         ValueId ops[] = {state_, value};
         std::uint64_t type[] = {word(exception_type)};
-        emit(ir::Op::throw_, {}, ops, type);
+        emit(ir::Op::throw_, {}, ops, type, flags);
       }
       live_ = false;
       ensure_live();

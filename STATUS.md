@@ -6869,6 +6869,17 @@ the exception object and copies the target-layout bytes. The ELF object emits th
 root-class type identity with both `-frtti` and `-fno-rtti`. Mixed GCC and Clang
 links catch the record by const reference and observe the signed payload.
 
+Semantic analysis accepts a `throw` of any complete, non-abstract class (#2050). It
+copy-initializes the exception object from the operand, moving an implicitly movable local
+unless a try-block's block scope intervenes ([expr.prim.id.unqual]/4), and requires a usable
+destructor. Spec mode also requires a public copy from a `const T` lvalue even when the copy is
+elided ([except.throw]/5); `-fcompat=gcc|clang` do not, and `-fcompat=gcc` copies a
+parenthesized name (docs/compatibility.toml). irgen builds such an object in the runtime's
+storage (`exc.alloc`) and throws it with the `in_place` form of `throw_`. The interpreter
+refuses both, and lowering refuses them on a reachable path, so an `if consteval` arm that alone
+throws one compiles. Releasing the storage (`exc.free`) when the initializer throws, the
+lowering, and the `type_info` and destructor emission are still to come.
+
 More general exception-object construction, native class handlers and exceptional
 cleanup remain under [#89](https://github.com/yrashk/ycxx/issues/89) and
 [#135](https://github.com/yrashk/ycxx/issues/135). Darwin parity is
