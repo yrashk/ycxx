@@ -29,6 +29,8 @@ struct GroupMessage {
   bool depth_limit = false;  // [temp.inst]/16's limit, which a unit reports once
   lex::Warning warning = lex::Warning::uncontrolled;
   SemaDiagnosticDetails details{};
+  Fp128 identity{};
+  bool has_demand_sites = false;
 };
 struct DynamicLayout {
   EntityId primary_base = EntityId::none;
@@ -367,8 +369,14 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         if (note.help) details.help = spell(*id, note.args);
         else details.notes.push_back({spell(*id, note.args), note.range});
       }
+      const auto identity = fingerprint(std::pair{d.specialization, fingerprint(details)});
+      if (!d.demand_sites.empty() && details.clause.empty()) details.clause = "temp.inst";
+      for (const auto& site : d.demand_sites)
+        if (auto id = sema::sema_diag_of(site.id))
+          details.notes.push_back({spell(*id, site.args), site.range});
       r.messages.push_back({spec.severity == lex::Severity::error, spell(*kind, d.args),
-                            d.at, *kind == sema::Diag::instantiation_depth, spec.warning, std::move(details)});
+                            d.at, *kind == sema::Diag::instantiation_depth, spec.warning, std::move(details),
+                            identity, !d.demand_sites.empty()});
     }
     // The unit's own records of its classes and enumerations (#115).
     const sema::Classes& classes = program.classes();
@@ -510,14 +518,22 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   // messages stay, as the whole unit's Program says them. The instantiation-depth limit is said
   // only by the group `keep_depth` names (#993).
   using MessageKey = std::tuple<std::uint32_t, std::uint32_t, bool, std::string, Fp128>;
-  std::set<MessageKey> said;
+  using PriorMessage = std::pair<std::size_t, bool>;  // result index, whether it has a written demand path
+  std::map<MessageKey, PriorMessage> said;
   auto merge = [&](const GroupResult& r, bool keep_depth = true) {
-    std::set<MessageKey> here;
+    std::map<MessageKey, PriorMessage> here;
     for (const GroupMessage& m : r.messages) {
       if (m.depth_limit && !keep_depth) continue;
-      MessageKey key{m.at.item, m.at.offset, m.error, m.text, fingerprint(m.details)};
-      if (said.contains(key)) continue;
-      here.insert(std::move(key));
+      MessageKey key{m.at.item, m.at.offset, m.error, m.text, m.identity};
+      if (const auto earlier = said.find(key); earlier != said.end()) {
+        auto& [index, has_demand_sites] = earlier->second;
+        if (!has_demand_sites && m.has_demand_sites) {
+          out.messages[index].details = m.details;
+          has_demand_sites = true;
+        }
+        continue;
+      }
+      here.try_emplace(std::move(key), out.messages.size(), m.has_demand_sites);
       const items::Item& it = items.items[index->index.at(m.at.item)];
       const auto token = std::min<std::size_t>(it.begin + m.at.offset, region.tokens.size() - 1);
       out.messages.push_back({m.error, m.text, static_cast<std::uint32_t>(token), m.warning, m.details});

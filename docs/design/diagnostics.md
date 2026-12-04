@@ -29,3 +29,15 @@ its instantiation chain from demand sites, as described in the query-engine desi
 Use stable diagnostic codes for tooling and stable working-draft clause names for references.
 Use a fix-it for a source edit that the compiler can justify. Advice for a decision that depends
 on the programmer's intent is help text.
+
+## Function template demand sites
+
+[#2197](https://github.com/yrashk/ycxx/issues/2197) records source-backed function call ranges
+on the existing END demands. An explicitly recorded child demand knows which worklist entry
+required it. Synthetic references can still demand an instance and do not invent a call site.
+
+When collecting diagnostics for a body, use a representative source-backed path through the
+worklist. Keep the first four sites nearest the error and the outermost written call if more
+sites exist. This context belongs to the requesting group, even when it reused the body. Group
+diagnostic merging keys a report by the base diagnostic and specialization identity. If only one
+group found a path, keep it. If several did, use the first source-ordered path.

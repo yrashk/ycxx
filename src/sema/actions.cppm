@@ -632,6 +632,8 @@ struct Demand {
   EntityId spec;
   ast::Loc at;
   std::optional<QualType> variable_type = std::nullopt;
+  // A diagnostic span for a written call that required this definition.
+  std::optional<engine::DiagnosticRange> call = std::nullopt;
 };
 
 class Sema {
@@ -7985,7 +7987,8 @@ public:
       if (k.pattern && !unbound &&
           (!unevaluated || (d.flags & (decl_flag::member | decl_flag::constexpr_ | decl_flag::consteval_)) ||
            types().has_placeholder(types().rec(selected_type).inner)))
-        demands.push_back({selected, ast::Loc{item_, loc_base_ + callee.begin}});
+        demands.push_back({selected, ast::Loc{item_, loc_base_ + callee.begin}, std::nullopt,
+                           engine::DiagnosticRange{diagnostic_location(callee.begin), end - callee.begin}});
       auto kt = deduced_function(selected, selected_type, callee.begin);
       if (!kt) return {NodeId::none, begin, end};
       ExprInfo ci{*kt, ValueCategory::lvalue, 0};

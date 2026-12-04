@@ -567,6 +567,8 @@ enum class Diag : std::uint32_t {
   requirement_help [[=message{Severity::error, "pass a type that satisfies the constraint, or provide the required operation if it makes sense for this type"}]],
   requirement_failed [[=message{Severity::error, "this requirement could not be satisfied with the deduced template arguments"}]],
   constraint_false [[=message{Severity::error, "this constraint evaluated to false"}]],
+  instantiated_here [[=message{Severity::error, "instantiation of '{0:n}' required here"}]],
+  instantiation_sites_omitted [[=message{Severity::error, "{0} intermediate instantiation sites omitted"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
