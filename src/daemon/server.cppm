@@ -921,8 +921,9 @@ class Server {
       overlay_.cwd = c.request.cwd;
       bool stopped = false;
       auto traced = trace_for(-1, compile::Trace::off, "lsp " + *c.path);
-      const compile::Done d =
-          compile::run(c.request, overlay_, session(), {}, stopped, {pp::View::editor}, traced ? traced->tracer() : nullptr);
+      std::vector<pipeline::Message> diagnostics;
+      const compile::Done d = compile::run(c.request, overlay_, session(), {}, stopped, {pp::View::editor},
+                                           traced ? traced->tracer() : nullptr, &diagnostics);
       if (traced) traced->finish();
       {
         std::lock_guard g(stats_mu_);
@@ -931,11 +932,55 @@ class Server {
         stats_.validated += d.report.validated;
         stats_.last_executed = d.report.executed;
       }
-      for (lsp::Diagnostic& x : lsp::parse_messages(d.err, c.request.cwd)) {
-        // About the unit as a whole, or in it: under the editor's name for it.
-        if (x.path.empty() || x.path == c.real || canonical(x.path) == c.real) x.path = *c.path;
+      const auto absolute_path = [&](const std::string& name) {
+        auto path = std::filesystem::path(name);
+        if (path.is_relative()) path = std::filesystem::path(c.request.cwd) / path;
+        return path.lexically_normal().generic_string<char>();
+      };
+      const auto editor_path = [&](const std::string& name) {
+        const auto absolute = absolute_path(name);
+        if (absolute == c.real || canonical(absolute) == c.real) return *c.path;
+        return absolute;
+      };
+      const auto span = [&](const pipeline::DiagnosticSource& source) -> lsp::DiagnosticSpan {
+        return {editor_path(source.file), source.first.line, source.first_utf16, source.end.line, source.end_utf16};
+      };
+      auto publish = [&](lsp::Diagnostic x) {
+        x.path = x.path.empty() ? *c.path : editor_path(x.path);
         found.push_back(std::move(x));
+      };
+      for (const auto& m : diagnostics) {
+        lsp::Diagnostic x;
+        if (m.source) {
+          x.span = span(*m.source);
+          x.path = x.span->path;
+        } else if (auto legacy = lsp::parse_messages(m.where + ": error: " + m.text, c.request.cwd); !legacy.empty()) {
+          x = std::move(legacy.front());
+        }
+        x.severity = m.error ? 1 : 2;
+        x.message = m.text;
+        x.code = m.code;
+        x.clause = m.clause;
+        for (const auto& note : m.notes) {
+          if (note.source) x.related.push_back({span(*note.source), note.text});
+          else x.message += "\nnote: " + note.text;
+        }
+        if (!m.help.empty()) x.message += "\nhelp: " + m.help;
+        if (const auto& edit = m.insertion) {
+          x.message += "\nhelp: insert '" + edit->text + "'";
+          const auto compiled = spelled.find(absolute_path(edit->file));
+          auto target = editor_path(edit->file);
+          const auto editor_buffer = open.find(target);
+          // The diagnosed spelling selects the buffer read by the engine. A remembered build
+          // command can select an unopened alias and read disk instead. The versioned edit is
+          // valid only if this compiler buffer and the proposed editor target have equal text.
+          if (compiled != spelled.end() && editor_buffer != open.end() && compiled->second == editor_buffer->second)
+            x.insertion = lsp::DiagnosticInsertion{std::move(target), edit->at.line, edit->utf16_column, edit->text};
+        }
+        publish(std::move(x));
       }
+      // Request-level failures that have no compiler diagnostic value.
+      for (auto& x : lsp::parse_messages(d.err, c.request.cwd)) publish(std::move(x));
     }
     return found;
   }

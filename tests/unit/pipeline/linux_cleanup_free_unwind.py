@@ -91,6 +91,26 @@ def object_frames(path):
     return code, functions, covered, section_offset + frame_index * section_size
 
 
+def frame_kinds(symbols, frames):
+    """Map each function of a one-section object to its frame's CIE augmentation, or None."""
+    at = {}
+    for line in symbols.splitlines():
+        fields = line.split()
+        if len(fields) == 8 and fields[3] == 'FUNC':
+            at[int(fields[1], 16)] = fields[7]
+    kinds = dict.fromkeys(at.values())
+    augmentations = {}
+    cie = None
+    for line in frames.splitlines():
+        if match := re.match(r'([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ CIE', line):
+            cie = int(match[1], 16)
+        elif match := re.search(r'Augmentation:\s+"(\w*)"', line):
+            augmentations[cie] = match[1]
+        elif match := re.search(r'FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.', line):
+            kinds[at[int(match[2], 16)]] = augmentations[int(match[1], 16)]
+    return kinds
+
+
 def check_physical_rows(frames, instructions, functions):
     assert 'CIE "zR" cf=1 df=-8 ra=16' in frames
     reported = {}
@@ -182,8 +202,9 @@ def main():
         compile('-c', indirect / 'frames.cpp', '-o', 'indirect.o')
         _, functions, covered, _ = object_frames(scope / 'indirect.o')
         assert {'reference_callback', 'variadic_callback', 'guarded_callback'} <= functions.keys()
-        eligible = {'pointer_variable', 'typed_callback', 'pointer_default'}
-        assert set(covered) == {functions[name][1:] for name in eligible}
+        # Each of these frames either holds no object an exception would have to end or has a pad
+        # for it, so each is described (#1931).
+        assert set(covered) == {symbol[1:] for symbol in functions.values()}, (functions, covered)
         run(peer, '-std=c++20', '-pedantic-errors', '-O0', '-fexceptions', '-fno-lto',
             indirect / 'peer.cpp', 'indirect.o', '-o', 'indirect')
         run('./indirect')
@@ -191,41 +212,48 @@ def main():
         def check_scalar_aggregate(obj, expected, omitted):
             _, functions, covered, _ = object_frames(scope / obj)
             assert functions.keys() == set(expected) | set(omitted)
-            assert set(covered) == {functions[name][1:] for name in expected}
+            # A Linux frame whose body raises no exception it would have to clean up after is
+            # described as well (#1931); Darwin omits the others.
+            assert set(covered) == {symbol[1:] for symbol in functions.values()}, (functions, covered)
 
         check_scalar_aggregate_unwind(compile, run, check_scalar_aggregate, peer)
         # A landing pad destroys the guard when the result's initializer throws (#1929).
         compile('-c', scalar_aggregate_fixtures / 'unsupported_result_cleanup.cpp', '-o', 'result_cleanup.o')
         metadata = run(readelf, '--wide', '--sections', '--relocs', 'result_cleanup.o')
         assert '.gcc_except_table' in metadata and '_Unwind_Resume' in metadata, metadata
-        # A default member initializer can throw after the aggregate's earlier members are built,
-        # which the landing pads do not model yet.
-        compile('-c', scalar_aggregate_fixtures / 'unsupported_cleanup.cpp', '-o', 'unsupported_cleanup.o',
-                status=1, error='unsupported local unwind cleanup')
-        assert not (scope / 'unsupported_cleanup.o').exists()
+        # A default member initializer can throw after the aggregate's earlier members are built.
+        # They need no cleanup, and the landing pad destroys the guard (#1932).
+        compile('-c', scalar_aggregate_fixtures / 'unsupported_cleanup.cpp', '-o', 'aggregate_cleanup.o')
+        metadata = run(readelf, '--wide', '--sections', '--relocs', 'aggregate_cleanup.o')
+        assert '.gcc_except_table' in metadata and '_Unwind_Resume' in metadata, metadata
 
-        omissions = {
-            'guard': ('guarded_path',),
-            'inline': ('inline_path',),
-            'local-cleanup': ('cleanup_path',),
-            'noexcept': ('terminating_path',),
-            'synthetic-lambda': ('__invoke', '_clEi', 'request_lambda_path'),
-            'template': ('generated_pathI', 'request_generated_path'),
-            'written-redeclarations': ('prior', 'later', 'explicitly_nonthrowing'),
+        # A guarded static's initializer that throws aborts the guard in a landing pad (#1932),
+        # so its function's frame is not cleanup-free.
+        compile('-c', fixtures / 'omission' / 'guard.cpp', '-o', 'guard.o')
+        metadata = run(readelf, '--wide', '--sections', '--relocs', 'guard.o')
+        assert '.gcc_except_table' in metadata and '__cxa_guard_abort' in metadata, metadata
+
+        # Which frames are described, and how (#1931): a frame lets an exception through ("zR")
+        # unless it is noexcept, whose LSDA has no call sites, so the exception terminates there
+        # ("zPLR", [except.spec]). A `noexcept(false)` redeclaration, before or after the
+        # definition, leaves the frame potentially throwing.
+        frames = {
+            'inline': {'inline_path': 'zR'},
+            'local-cleanup': {'cleanup_path': 'zR'},
+            'noexcept': {'terminating_path': 'zPLR'},
+            'synthetic-lambda': {'__invoke': 'zR', '_clEi': 'zR', 'request_lambda_path': 'zR'},
+            'template': {'generated_pathI': 'zR', 'request_generated_path': 'zR'},
+            'written-redeclarations': {'prior': 'zR', 'later': 'zR', 'explicitly_nonthrowing': 'zPLR'},
         }
-        for fixture, markers in omissions.items():
+        for fixture, expected in frames.items():
             compile('-c', fixtures / 'omission' / f'{fixture}.cpp', '-o', 'omission.o')
-            _, functions, covered, _ = object_frames(scope / 'omission.o')
+            kinds = frame_kinds(run(readelf, '-sW', 'omission.o'), run(readelf, '-wf', 'omission.o'))
             companion = 'eligible' if fixture == 'written-redeclarations' else 'ordinary_path'
-            assert functions[companion][1:] in covered
-            for marker in markers:
-                excluded = [functions[marker]] if marker in functions else [
-                    symbol for name, symbol in functions.items() if name.startswith('_Z') and marker in name]
-                assert len(excluded) == 1 and excluded[0][1:] not in covered, (fixture, marker, functions, covered)
-                if fixture == 'inline':
-                    assert excluded[0][0] == 2
-                if fixture == 'synthetic-lambda' and marker != 'request_lambda_path':
-                    assert excluded[0][0] == 0
+            assert kinds[companion] == 'zR', (fixture, kinds)
+            for marker, kind in expected.items():
+                found = [kinds[marker]] if marker in kinds else [
+                    found for name, found in kinds.items() if name.startswith('_Z') and marker in name]
+                assert found == [kind], (fixture, marker, kinds)
 
         one_shot = fixtures / 'freestanding/one-shot.cpp'
         compile('-c', one_shot, '-o', 'single.o')

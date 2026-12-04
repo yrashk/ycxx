@@ -47,6 +47,10 @@ struct ArgShape {
   bool lvalue = false;
   bool deducible = true;  // false for an argument that does not supply one type
   std::vector<QualType> overloads{};  // non-template overloads for trial deduction
+  // A braced-init-list argument: its elements, each deducing a std::initializer_list<P'>
+  // parameter's P' ([temp.deduct.call]/1).
+  bool list = false;
+  std::vector<ArgShape> elements{};
 };
 
 // How far a deduced A may differ from A at the top of a P/A pair ([temp.deduct.call]/4): with
@@ -65,6 +69,10 @@ class Templates {
   // `substitute_constraint`'s results for the bindings it is substituting now.
   const Bindings* constraint_bindings_ = nullptr;
   std::map<u32, std::optional<ConstId>> constraint_memo_;
+  // `substitute_for_satisfaction` is running: an operand that decides its conjunction or
+  // disjunction ends it. `substitute_member_constraint`: only an unsatisfied conjunct does.
+  enum class SatisfactionOrder : u8 { none, conjunctions, both };
+  SatisfactionOrder satisfaction_order_ = SatisfactionOrder::none;
 
 public:
   // `classes` is the unit's class records (#115), which a dependent name's lookup reads.
@@ -224,25 +232,32 @@ public:
         return std::nullopt;
       if (r.bound_value == ConstId::none) return types().array_unknown(*e);
       if (ins().values.is_dependent(r.bound_value)) {
-        // A bound that is a non-type parameter; one that is any other dependent expression is
-        // known only to an instantiation of the body (#88).
-        if (!ins().values.is<ast::VDepParam>(r.bound_value)) return std::nullopt;
-        auto p = ins().values.get<ast::VDepParam>(r.bound_value);
-        auto a = b.at(p.depth, p.index);
-        if (!a) return p.depth == dependent_depth ? std::nullopt : std::optional(types().array_dependent(*e, r.bound_value));
-        if (a->kind != TemplateArgKind::value) return std::nullopt;
-        if (ins().values.is<ast::VDepParam>(a->value)) return types().array_dependent(*e, a->value);  // a unique value
-        if (!ins().values.is<ast::VInt>(a->value)) return std::nullopt;
+        ConstId value = r.bound_value;
+        if (ins().values.is<ast::VDepParam>(r.bound_value)) {
+          // A bound that is a non-type parameter.
+          auto p = ins().values.get<ast::VDepParam>(r.bound_value);
+          auto a = b.at(p.depth, p.index);
+          if (!a) return p.depth == dependent_depth ? std::nullopt : std::optional(types().array_dependent(*e, r.bound_value));
+          if (a->kind != TemplateArgKind::value) return std::nullopt;
+          value = a->value;
+        } else {
+          // Any other value-dependent bound in a declaration: an operator, `sizeof(T)`, a member
+          // constant ([temp.dep.constexpr], #1191), the value of its expression formed again.
+          auto a = substitute_arg(value_arg(types().builtin(Builtin::dependent), r.bound_value), b);
+          if (!a || a->kind != TemplateArgKind::value) return std::nullopt;
+          value = a->value;
+        }
+        if (ins().values.is_dependent(value)) return types().array_dependent(*e, value);  // still dependent, or a unique value
+        if (!ins().values.is<ast::VInt>(value)) return std::nullopt;
         // [dcl.array]/1: a positive converted constant expression of type std::size_t.
-        const auto bits = ast::int_bits(ins(), a->value);
-          const auto value_type = ins().values.get<ast::VInt>(a->value).type;
-          const auto builtin = types().builtin_of(value_type);
-          if (!builtin || (ast::is_signed(w_->target, *builtin) && ast::is_negative(bits)))
-          return std::nullopt;
+        const auto bits = ast::int_bits(ins(), value);
+        const auto value_type = ins().values.get<ast::VInt>(value).type;
+        const auto builtin = types().builtin_of(value_type);
+        if (!builtin || (ast::is_signed(w_->target, *builtin) && ast::is_negative(bits))) return std::nullopt;
         const auto width = ast::width_of(w_->target, w_->target.size_type);
         if (ast::wide::is_zero(bits) || ast::wrap(bits, width, false) != bits) return std::nullopt;
         if (!check_array_fits(*e, bits.lo)) return std::nullopt;
-        return types().array_dependent(*e, a->value);
+        return types().array_dependent(*e, value);
       }
       if (!check_array_fits(*e, r.bound)) return std::nullopt;
       return types().array(*e, r.bound);
@@ -847,7 +862,10 @@ public:
       case ast::DepOp::alignof_type:
       case ast::DepOp::sizeof_type: {
         auto operand = substitute_arg(ins().seqs.at(op.operands, 0), b);
-        if (!operand || !types().is_dependent(operand->type)) return std::nullopt;
+        if (!operand) return std::nullopt;
+        // A concept-id's argument or a default argument has no tokens to replay (#2156).
+        if (!types().is_dependent(operand->type))
+          return layout_constant ? layout_constant(operand->type, op.op == ast::DepOp::alignof_type) : std::nullopt;
         const std::array operands{*operand};
         return ins().intern_value(ast::VDepOp{op.op, ins().intern_seq(std::span<const TemplateArg>(operands))});
       }
@@ -1033,6 +1051,30 @@ public:
     constraint_memo_.emplace(std::to_underlying(c), r);
     return r;
   }
+  // The same, for checking whether the result is satisfied, and only for that: as
+  // [temp.constr.op] checks the operands in order, an operand that decides a conjunction or a
+  // disjunction stands for it.
+  std::optional<ConstId> substitute_for_satisfaction(ConstId c, const Bindings& b) {
+    return substitute_in_order(c, b, SatisfactionOrder::both);
+  }
+  // A non-template member's requires-clause when its class template is instantiated: substituted
+  // whole, except after a conjunct that is not satisfied, which then stands for its conjunction
+  // (#2170). The member is not viable, so nothing compares that form, and a later conjunct's
+  // mapping is not instantiated with the class ([temp.inst]/17, [temp.constr.op]/2). A form that
+  // can still be satisfied is the whole one, which subsumption compares ([temp.constr.order]).
+  std::optional<ConstId> substitute_member_constraint(ConstId c, const Bindings& b) {
+    return substitute_in_order(c, b, SatisfactionOrder::conjunctions);
+  }
+  std::optional<ConstId> substitute_in_order(ConstId c, const Bindings& b, SatisfactionOrder order) {
+    auto saved_memo = std::exchange(constraint_memo_, {});
+    const Bindings* outer = std::exchange(constraint_bindings_, &b);
+    const auto saved_order = std::exchange(satisfaction_order_, order);
+    auto r = substitute_constraint(c, b);
+    satisfaction_order_ = saved_order;
+    constraint_bindings_ = outer;
+    constraint_memo_ = std::move(saved_memo);
+    return r;
+  }
   // The substitution itself, of one subformula.
   std::optional<ConstId> substitute_constraint_once(ConstId c, const Bindings& b) {
     if (ins().values.is<ast::VConceptParameter>(c)) {
@@ -1117,6 +1159,13 @@ public:
         auto s = substitute_constraint(o, b);
         if (!s) return std::nullopt;
         ops.push_back(*s);
+        // [temp.constr.op]/2,3: an unsatisfied operand of a conjunction (a satisfied one of a
+        // disjunction) decides it, and the later operands' mappings are not substituted, where
+        // an instantiation could be ill-formed (#2156).
+        const bool decides = satisfaction_order_ == SatisfactionOrder::both ||
+                             (satisfaction_order_ == SatisfactionOrder::conjunctions && v.op == 0);
+        if (decides && satisfied_constraint && !constraint_dependent(*s))
+          if (const auto decided = satisfied_constraint(*s); decided && *decided == (v.op == 1)) return *s;
       }
       return ins().intern_value(ast::VConstraint{v.op, ins().intern_seq(std::span<const ConstId>(ops))});
     }
@@ -1169,6 +1218,17 @@ public:
     const bool fits = explicit_into(parameters, written, mapped);
     explicit_packs_ = std::move(saved);
     return fits ? complete(decl, parameters, std::move(mapped)) : std::nullopt;
+  }
+
+  // A normalized constraint contains a concept-dependent constraint ([temp.constr.concept]).
+  bool concept_dependent_constraint(ConstId c) {
+    if (ins().values.is<ast::VConceptParameter>(c)) return true;
+    if (ins().values.is<ast::VFoldConstraint>(c))
+      return concept_dependent_constraint(ins().values.get<ast::VFoldConstraint>(c).operand);
+    if (ins().values.is<ast::VConstraint>(c))
+      return std::ranges::any_of(ins().seqs.elements(ins().values.get<ast::VConstraint>(c).operands),
+                                 [&](ConstId operand) { return concept_dependent_constraint(operand); });
+    return false;
   }
 
   // Whether an atom's mapping still names a template parameter: its satisfaction waits for them.
@@ -1615,6 +1675,16 @@ public:
           return deduce(pr.inner, ar.inner, depth, out, {.more_cv = allow.more_cv});
         }
       }
+      // [temp.deduct.type]/5.3: a bound that is any other expression naming a parameter being
+      // deduced is a non-deduced context; substitution checks it against the argument (#1191).
+      if (pr.bound_value != ConstId::none && ins().values.is_dependent(pr.bound_value) &&
+          !ins().values.is<ast::VDepParam>(pr.bound_value) && pr.bound_value != ar.bound_value &&
+          ar.bound_value != ConstId::none && [&] {
+            std::vector<std::pair<u16, u16>> refs;
+            params_in(pr.bound_value, refs);
+            return std::ranges::any_of(refs, [&](auto ref) { return ref.first == depth; });
+          }())
+        return deduce(pr.inner, ar.inner, depth, out, {.more_cv = allow.more_cv});
       // An array's cv-qualifiers are its elements' ([basic.type.qualifier]/3).
       return pr.bound == ar.bound && pr.bound_value == ar.bound_value &&
              deduce(pr.inner, ar.inner, depth, out, {.more_cv = allow.more_cv});
@@ -1855,11 +1925,20 @@ public:
       if (tmpl.has_trailing_return && !valid_return()) return std::nullopt;
     }
     for (std::size_t i = 0; i < fixed && i < args.size(); ++i) {
-      if (!args[i].deducible && args[i].overloads.empty()) continue;
+      if (!args[i].deducible && args[i].overloads.empty() && args[i].elements.empty()) continue;
       auto p0 = explicit_args.empty() ? substitute(f.params[i], given)
                                       : std::optional{explicit_parameters[i]};
       if (!p0) return std::nullopt;
       if (!mentions(*p0, depth)) continue;  // checked by overload resolution as a conversion
+      if (args[i].list) {
+        // [temp.deduct.call]/1: a braced list deduces P' of std::initializer_list<P'> from each
+        // element; for any other P it is a non-deduced context.
+        const auto element = initializer_list_pattern(*p0);
+        if (!element || !mentions(*element, depth)) continue;
+        for (const ArgShape& e : args[i].elements)
+          if (e.deducible && !deduce_fixed_call_argument(*element, e, depth, out)) return std::nullopt;
+        continue;
+      }
       if (!args[i].overloads.empty()) {
         if (!deduce_overload_argument(*p0, args[i], depth, out)) return std::nullopt;
         continue;
@@ -1971,6 +2050,24 @@ public:
       allow.function_conversion = types().is_pointer(p) && types().is_function(types().pointee(p));
     }
     return {p, a, allow};
+  }
+  // P' when `p`, without its reference and cv-qualifiers, is std::initializer_list<P'>
+  // ([temp.deduct.call]/1).
+  std::optional<QualType> initializer_list_pattern(QualType p) {
+    if (types().is_reference(p)) p = types().rec(p).inner;
+    p = types().canonical(p);
+    if (!types().is_class(p)) return std::nullopt;
+    const EntityRec& specialization = w_->entities.rec(types().class_of(p));
+    if (specialization.templ == EntityId::none || specialization.args.size() != 1 ||
+        specialization.args[0].kind != TemplateArgKind::type)
+      return std::nullopt;
+    const EntityRec& primary = w_->entities.rec(specialization.templ);
+    if (primary.name != ins().names.intern("initializer_list") || primary.scope == EntityId::none)
+      return std::nullopt;
+    const EntityRec& ns = w_->entities.rec(primary.scope);
+    if (ns.kind != EntityKind::namespace_ || ns.scope != EntityId::none || ns.name != ins().names.intern("std"))
+      return std::nullopt;
+    return specialization.args[0].type;
   }
   // [temp.deduct.call]/4.3, /5: a fixed class reference or pointer parameter can deduce
   // from a base when its adjusted argument type does not match directly.
@@ -3050,6 +3147,12 @@ public:
   // with `args` (`Questions::replay_trailing_return`); none on a substitution failure.
   std::function<std::optional<QualType>(const ast::DeclSema&, std::span<const TemplateArg>, QualType)> trailing_return;
   std::function<void(EntityId, QualType)> demand_variable;
+  // Whether a substituted normal form is satisfied (`Questions::satisfied`), for
+  // `substitute_for_satisfaction`.
+  std::function<std::optional<bool>(ConstId)> satisfied_constraint;
+  // `alignof(T)` or `sizeof(T)` of a concrete type substituted for a dependent one: its `size_t`
+  // value, none where the query is invalid ([expr.sizeof]/1, [expr.alignof]/1).
+  std::function<std::optional<ConstId>(QualType, bool align)> layout_constant;
   std::function<bool(QualType, u64)> array_extent_fits;
 
 private:
