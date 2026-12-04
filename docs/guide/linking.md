@@ -211,7 +211,9 @@ the stack and return through memory.
   with Clang. GCC passes it in registers, and so does `-fcompat=gcc`: build objects that
   exchange such classes with GCC in that mode.
   [#2079](https://github.com/yrashk/ycxx/issues/2079)
-- Records holding `long double` or bit-fields are not supported yet.
+- Records with named bit-fields or alignment specifiers up to 16 pass as GCC's and Clang's do:
+  a bit-field counts as an integer over the bytes it occupies.
+  [#1933](https://github.com/yrashk/ycxx/issues/1933)
 
 [Linux integer aggregate ABI](../design/linux-integer-aggregates.md)
 
