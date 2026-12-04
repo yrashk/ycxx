@@ -162,6 +162,27 @@ endif()
         self.assertIsNone(fragment(placeholder + 'int main(\n',
                                    (clang, (1, [*gcc[1], (4, "expected ')' at end of input")]))))
 
+    def test_draft_error_at_numbered_line(self):
+        extractor = runpy.run_path(str(REPO / 'tools' / 'draft-examples'))
+
+        def example_with(*blocks):
+            example = extractor['Example']('basic.scope.class', 'basic', 1, 1, 'fixture.tex', 1)
+            example.blocks.extend(('codeblock', '', block.splitlines()) for block in blocks)
+            example.build()
+            return example
+
+        example = example_with('std::size_t n; // #1\nint a; // error at #1',
+                               '// error at #2a\nint b; // #2a\nint c; // error')
+        self.assertEqual(example.skip, '')
+        self.assertEqual(example.kind, 'reject')
+        self.assertEqual(example.marked('error'), {2, 6, 7})
+        self.assertEqual(discover.markers_in('// generated header\n' + example.body()),
+                         [(3, None), (7, None), (8, None)])
+        self.assertEqual(extractor['verdict'](example, 1, [(2, ''), (6, ''), (7, '')]), 'agree')
+
+        self.assertIn('#1', example_with('int a; // error at #1').skip)
+        self.assertIn('#1', example_with('int a; // #1\nint b; // #1\nint c; // error at #1').skip)
+
     def test_markers(self):
         text = 'a //! error\n//! error@+1:5\nb\nc //! error@1 //! error@-1:2\n'
         self.assertEqual(discover.markers_in(text), [(1, None), (3, 5), (1, None), (3, 2)])

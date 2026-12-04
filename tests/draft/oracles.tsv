@@ -67,8 +67,8 @@ basic.scope.block-1	2ecb9ab3cdae496d	clang	1	4: expected unqualified-id
 basic.scope.block-1	2ecb9ab3cdae496d	gcc	1	4: expected unqualified-id before 'for' ;; 4: 'i' does not name a type ;; 4: 'i' does not name a type
 basic.scope.block-2	317140f87d2035c0	clang	1	1: expected unqualified-id ;; 4: expected unqualified-id
 basic.scope.block-2	317140f87d2035c0	gcc	1	1: expected unqualified-id before 'if' ;; 4: expected unqualified-id before 'else'
-basic.scope.class-1	79a9c91f0c4ed57d	clang	1	3: no type named 'type' in 'C'
-basic.scope.class-1	79a9c91f0c4ed57d	gcc	1	3: invalid use of incomplete type 'struct C'
+basic.scope.class-1	6318d2d5ee5b2960	clang	1	3: no type named 'type' in 'C'
+basic.scope.class-1	6318d2d5ee5b2960	gcc	1	3: invalid use of incomplete type 'struct C'
 basic.scope.namespace-1	305d0a9decb527bf	clang	0	
 basic.scope.namespace-1	305d0a9decb527bf	gcc	0	
 basic.scope.pdecl-1	26169b27ea5c0b6d	clang	1	2: expected unqualified-id
@@ -1473,8 +1473,8 @@ temp.inst-2	ada00aeeb0802274	clang	1	2: implicit instantiation of undefined temp
 temp.inst-2	ada00aeeb0802274	gcc	1	2: aggregate 'X<char> ch' has incomplete type and cannot be defined
 temp.inst-3	6d8a410ad06ed88c	clang	0	
 temp.inst-3	6d8a410ad06ed88c	gcc	0	
-temp.inst-4	f2ccd59d35288b9d	clang	1	6: class template partial specialization 'Inner<int, Y>' cannot be redeclared ;; 12: redefinition of 'f'
-temp.inst-4	f2ccd59d35288b9d	gcc	1	12: redefinition of 'template<class U> int f(U)'
+temp.inst-4	94a93dcbed9dff58	clang	1	6: class template partial specialization 'Inner<int, Y>' cannot be redeclared ;; 12: redefinition of 'f'
+temp.inst-4	94a93dcbed9dff58	gcc	1	12: redefinition of 'template<class U> int f(U)'
 temp.inst-5	47e3e8c6e0095eab	clang	0	
 temp.inst-5	47e3e8c6e0095eab	gcc	0	
 temp.inst-6	1fbe47d382fc629a	clang	1	1: type 'int' cannot be used prior to '::' because it has no members

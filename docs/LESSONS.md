@@ -1094,6 +1094,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **An example can name the diagnostic line in another comment.** In [basic.scope.class]/1,
+  `error at #1` appears on the line that instantiates a template, and `#1` labels the declaration
+  that must be diagnosed. All three compilers reported the declaration line, while the generated
+  test expected the instantiation line.
+  - Do: resolve the numbered target before comparing oracle locations, and emit a relative
+    marker so added headers and test metadata do not move the expectation.
+  - Learned on #1804.
+
 - **A container of a new element type first needs `new` and `delete` of that type.** On #329,
   `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase
   worked. The error was `'new' is not supported yet` in `memory_base.hpp`'s `construct_at`

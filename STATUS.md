@@ -421,9 +421,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   - 894 examples in [lex]–[except], [cpp] and [temp]: 371 accept tests, 323 reject tests and
     200 skips with recorded reasons (122 fragments, 29 prose-only, 23 multi-unit, 11 ill-formed
     NDR, 15 other).
-  - Clang 23 and GCC 16 disagree with the draft on 204 tests, both on 104. The tests carry an
+  - Clang 23 and GCC 16 disagree with the draft on 203 tests, both on 103. The tests carry an
     `XFAIL` per oracle, and `tests/draft/DISAGREEMENTS.md` lists them with the CWG issues on each
-    subclause.
+    subclause. The extractor resolves `error at #N` against the example's code lines, so the
+    [basic.scope.class] rejection passes with ycxx, Clang and GCC (#1804).
   - The CWG issues list is imported as `tests/draft/cwg-issues.tsv`: 3,240 issues with subclause,
     status and resolution.
 - Compiler compatibility modes select behaviors from the pinned draft and ABI (default), GCC

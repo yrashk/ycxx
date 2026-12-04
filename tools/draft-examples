@@ -227,6 +227,7 @@ class Example:
         self.src, self.line = src, line
         self.blocks = []   # (kind, title, [raw lines])
         self.lines = []    # [(code text, comment text or None, annotation)]
+        self.error_lines = {}  # annotation line -> diagnostic line, before the prelude
         self.skip = ''
         self.meta = set()
 
@@ -237,6 +238,8 @@ class Example:
     def marked(self, ann):
         """The body's line numbers annotated `ann`."""
         k = len(self.prelude())
+        if ann == 'error':
+            return {k + n for n in self.error_lines.values()}
         return {k + n for n, (_, _, a) in enumerate(self.lines, 1) if a == ann}
 
     @property
@@ -267,15 +270,45 @@ class Example:
     def body(self):
         """The test's source, one line per code-block line, with `//!` error markers."""
         out = self.prelude()
-        for code, comment, ann in self.lines:
+        for n, (code, comment, _) in enumerate(self.lines, 1):
             if comment is None:
                 out.append(code.rstrip())
             else:
                 text = ' '.join(delatex(comment).split())
-                if ann == 'error':  # the driver's marker is `//! error` (docs/TESTING.md)
-                    text = '! ' + (text if text.startswith('error') else 'error: ' + text)
-                out.append(f'{code}//{"" if ann == "error" else " "}{text}'.rstrip())
+                target = self.error_lines.get(n)
+                if target is None:
+                    out.append(f'{code}// {text}'.rstrip())
+                elif target == n:
+                    text = text if text.startswith('error') else 'error: ' + text
+                    out.append(f'{code}//! {text}'.rstrip())
+                else:
+                    # Relative markers survive the prelude and generated header (docs/TESTING.md).
+                    out.append(f'{code}//! error@{target - n:+d} {text.split(" ", 1)[1]}')
         return '\n'.join(out) + '\n'
+
+    def mark_errors(self):
+        """Resolve `error at #N` against the example's numbered code lines."""
+        labels = {}
+        for n, (code, comment, _) in enumerate(self.lines, 1):
+            if code.strip() and comment is not None:
+                label = re.match(r'\s*#(\d+[a-z]?)\b', delatex(comment), re.I)
+                if label:
+                    labels.setdefault(label[1].lower(), []).append(n)
+        for n, (code, comment, ann) in enumerate(self.lines, 1):
+            if ann != 'error':
+                continue
+            ref = re.match(r'\s*error\s+at\s+#(\d+[a-z]?)\b', delatex(comment), re.I)
+            if ref:
+                targets = labels.get(ref[1].lower(), [])
+                if len(targets) != 1:
+                    self.skip = f'error annotation needs one code line labelled #{ref[1]}'
+                    return
+                self.error_lines[n] = targets[0]
+            elif code.strip():
+                self.error_lines[n] = n
+            else:
+                self.skip = 'an error annotation on a line without code'
+                return
 
     def build(self):
         tus = [b for b in self.blocks if b[0] == 'codeblocktu']
@@ -296,10 +329,12 @@ class Example:
             self.skip = 'not C++: uses draft notation (' + ', '.join(sorted(self.meta)) + ')'
         elif any(a == 'ndr' for _, _, a in self.lines):
             self.skip = 'ill-formed, no diagnostic required: no verdict to test'
-        elif any(a == 'error' and not code.strip() for code, _, a in self.lines):
-            self.skip = 'an error annotation on a line without code'
-        elif any(c is not None and re.match(r'\s*(translation unit|tu)\s*#?\d', delatex(c), re.I)
-                 for _, c, _ in self.lines):
+        else:
+            self.mark_errors()
+        if self.skip:
+            return
+        if any(c is not None and re.match(r'\s*(translation unit|tu)\s*#?\d', delatex(c), re.I)
+               for _, c, _ in self.lines):
             self.skip = 'several translation units in one code block: needs a multi-unit test'
         elif re.search(r'#\s*include\s*"', self.body()):
             self.skip = 'includes a file the example does not provide'
