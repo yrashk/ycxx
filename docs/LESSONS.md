@@ -56,6 +56,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   is bound where it is declared and used at each call that omits the argument. Give its closure
   internal linkage and let the existing item query supply the body. Learned on #2210.
 
+- **Keep closures from the complete-class pass with replayed declarations.** A member default
+  is parsed after the initial member item. Register its closure bodies for constant evaluation
+  and native emission when the deferred expression is bound. Learned on #2236.
+
 - **Exercise the default feature-map probe command before pushing.** The policy check and
   `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
   `--ycxx` to support toolchain discovery left the probe validating the optional argument before

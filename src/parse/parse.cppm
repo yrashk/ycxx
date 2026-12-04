@@ -1328,23 +1328,23 @@ public:
       for (EntityId f : {c.call, c.invoker, c.conversion})
         if (f != EntityId::none) declaration_closures_.insert_or_assign(std::to_underlying(f), DeclarationClosure{c, item, begin});
   }
-  // The closures of alias template specializations, read again in a type-id of `item` (#1549):
+  // Closures of alias template specializations and deferred member defaults (#1549, #2236):
   // each once, for constant evaluation and emission where something refers to them.
-  struct AliasClosures {
+  struct ReplayedClosures {
     u32 item;
     ast::SeqId<ast::ClosureDef> closures;
   };
-  std::deque<AliasClosures> alias_closures_;
-  std::set<EntityId> alias_closure_types_;
-  const std::deque<AliasClosures>& alias_closures() const { return alias_closures_; }
-  void alias_closures(ast::SeqId<ast::ClosureDef> closures, u32 item) {
+  std::deque<ReplayedClosures> replayed_closures_;
+  std::set<EntityId> replayed_closure_types_;
+  const std::deque<ReplayedClosures>& replayed_closures() const { return replayed_closures_; }
+  void replayed_closures(ast::SeqId<ast::ClosureDef> closures, u32 item) {
     std::vector<ast::ClosureDef> fresh;
     for (const ast::ClosureDef& c : w_->ins.seqs.elements(closures))
-      if (alias_closure_types_.insert(c.closure).second) fresh.push_back(c);
+      if (replayed_closure_types_.insert(c.closure).second) fresh.push_back(c);
     if (fresh.empty()) return;
     const auto seq = w_->ins.intern_seq(std::span<const ast::ClosureDef>(fresh));
     declaration_closures(seq, item, 0);
-    alias_closures_.push_back({item, seq});
+    replayed_closures_.push_back({item, seq});
   }
   void generated_closure_members(ast::SeqId<ast::ClosureDef> closures, u32 item, u32 begin) {
     for (const auto& c : w_->ins.seqs.elements(closures)) {
@@ -3492,7 +3492,7 @@ std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast
     if (type && ps.at_end() && !s.has_error_since(before)) {
       if (!dependent_args && !s.closures.empty()) {
         auto& b = caller.builder();
-        p_->alias_closures(b.commit(b.seq(std::span<const ast::ClosureDef>(s.closures))), pattern.item);
+        p_->replayed_closures(b.commit(b.seq(std::span<const ast::ClosureDef>(s.closures))), pattern.item);
       }
       return type;
     }
@@ -8092,6 +8092,13 @@ NodeId Program::bind_member_default(EntityId cls, EntityId function, std::size_t
   // its parameters waits for the call that uses it.
   s.template_scopes = enclosing_heads(item);
   if (const auto head = w_->ins.seqs.elements(declaration.template_params); !head.empty()) s.template_scopes.push_back(head);
+  if (s.template_scopes.empty()) {
+    // [dcl.fct.default]: lookup uses the complete class and each default owns TU-local closures.
+    const auto discriminator = ast::mix(ast::mix(ast::seed("ycxx.parse.member-default-closure"), w_->ins.items.fp(decl.item)),
+                                        u64(begin - it.begin));
+    s.closure_owner = sema::Sema::ClosureOwner{cls, ast::Linkage::internal, discriminator};
+    s.declaration_part = true;
+  }
   s.push_scope();
   for (const auto& param : std::span(params).first(parameter + 1))
     s.declare_local(param.name, param.type, sema::local_flag::parameter | sema::local_flag::default_argument_parameter, 0, false);
@@ -8113,6 +8120,8 @@ NodeId Program::bind_member_default(EntityId cls, EntityId function, std::size_t
     return NodeId::none;
   }
   out.demands.insert(out.demands.end(), s.demands.begin(), s.demands.end());
+  if (!s.closures.empty() && !s.has_error_since(before))
+    replayed_closures(b.commit(b.seq(std::span<const ast::ClosureDef>(s.closures))), item);
   return b.commit(ast::Child{arg, 0}).id;
 }
 
@@ -10918,7 +10927,7 @@ void Program::instantiate_all(u32 first) {
   std::size_t walked_member_values = 0;
   std::size_t walked_instances = 0;
   std::size_t walked_variable_values = 0;
-  std::size_t walked_alias_closures = 0;
+  std::size_t walked_replayed_closures = 0;
   std::set<EntityId> included_initializers;
   auto require_initializer = [&](const MemberInitializer& initializer) {
     if (!included_initializers.insert(initializer.member).second) return;
@@ -10934,8 +10943,8 @@ void Program::instantiate_all(u32 first) {
         if (initializer.emits_closures() && w_->ins.seqs.size(initializer.closures) != 0)
           require_initializer(initializer);
       }
-      for (; walked_alias_closures < alias_closures_.size(); ++walked_alias_closures)
-        required_part(NodeId::none, alias_closures_[walked_alias_closures].closures, id(alias_closures_[walked_alias_closures].item));
+      for (; walked_replayed_closures < replayed_closures_.size(); ++walked_replayed_closures)
+        required_part(NodeId::none, replayed_closures_[walked_replayed_closures].closures, id(replayed_closures_[walked_replayed_closures].item));
       depth.resize(work.size(), 1);
       // Class-specialization replay can add member cells while processing this worklist.
       for (; walked_members < class_member_order_.size(); ++walked_members) {
