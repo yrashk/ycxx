@@ -3,6 +3,25 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Unnamed bit-fields (#307, 2026-12-03)
+
+- Classes that can have bit-fields can declare unnamed ones, `T : width` and `T : 0`, alone or
+  among other declarators ([class.bit]/2), as glibc's `<bits/timex.h>` does (`int :32;`). They
+  are not members (`ClassRec::unnamed_bit_fields`, not `fields`): aggregate initialization,
+  designated initializers and defaulted comparison skip them. They count for layout
+  compatibility, as GCC and Clang have it, and a nonzero one makes a class nonempty.
+- `ast::record_layout` places them with the named ones and gives them no offset. `T : 0` moves
+  the next field to `T`'s next allocation unit. Only a field wider than its type raises the
+  record's alignment on x86-64 Linux and arm64 Darwin; on aarch64-linux-gnu every one does
+  (`Target::unnamed_bit_field_alignment`), and so on arm64 Darwin under `-fcompat=gcc`, as
+  Homebrew GCC 16.2 lays it out. Sizes, alignments and offsets match GCC 16.2 and Clang 23 on the
+  three targets, with and without tail-padding reuse by a derived class.
+- A record with one has no native System V classification, like one with a named bit-field
+  (#1910): GCC and Clang classify its eightbytes differently (`docs/compatibility.toml`).
+- A cv-qualified one is rejected (CWG2229) except in `-fcompat=gcc`, which accepts it as GCC does.
+  GCC mode also gives GCC's excess-width warning for one.
+- Tests: `tests/own/classes/unnamed-bit-fields`, `unit.ast_types` and `tests/daemon/compatibility.py`.
+
 ## The trust boundary (#2011, 2026-12-02)
 
 - The accounts in `.github/trusted-principals` (today `yrashk`) speak for the project. An issue,
@@ -6673,7 +6692,7 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   sign-extend signed values and stores mask only the field's occupied bytes. Static aggregate
   initialization uses the same layout. Width-aware integer promotions apply in built-in
   arithmetic, shifts, and the other promotion contexts ([conv.prom]).
-- Remaining scope in #307 includes other declared types, unnamed fields, union variants,
+- Remaining scope in #307 includes other declared types, union variants,
   templates, packed layout, default member initializers, reference binding, volatile access,
   bit-field conditional glvalues, and constant evaluation of bit-field access. The preprocessor
   still passes `#pragma pack` through for `-E`.

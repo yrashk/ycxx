@@ -1461,6 +1461,9 @@ auto Sema::class_is_empty(EntityId cls) -> std::optional<bool> {
       continue;
     }
     if (record->polymorphic) return false;
+    // Itanium §1.1: an unnamed bit-field of nonzero width makes a class nonempty.
+    if (std::ranges::any_of(record->unnamed_bit_fields, [](const UnnamedBitFieldRec& f) { return f.bit_width != 0; }))
+      return false;
     for (const FieldRec& field : record->fields) {
       if (!field.no_unique_address || !types().is_class(field.type)) return false;
       // [intro.object]: a nonzero subobject proves this overlapping member has
@@ -2180,6 +2183,20 @@ auto Sema::layout_compatible(QualType first, QualType second) -> std::optional<b
   // Copies: deciding a member's type can read other class records.
   const std::vector<FieldRec> fx = *mx, fy = *my;
   if (fx.size() != fy.size()) return false;
+  // GCC and Clang also pair unnamed bit-fields ([class.bit]): the same places, types and widths.
+  const auto unnamed = [&](this auto&& self, EntityId c, std::vector<UnnamedBitFieldRec>& out) -> void {
+    const ClassRec* r = classes().find(c);
+    if (!r) return;
+    for (const BaseRec& b : r->bases) self(b.cls, out);
+    for (UnnamedBitFieldRec f : r->unnamed_bit_fields) {
+      f.type = Types::unqualified(ts.canonical(f.type));
+      out.push_back(f);
+    }
+  };
+  std::vector<UnnamedBitFieldRec> ux, uy;
+  unnamed(x, ux);
+  unnamed(y, uy);
+  if (ux != uy) return false;
   if (rx->unapplied_layout || ry->unapplied_layout || q_->class_layout_uncertain(x) || q_->class_layout_uncertain(y))
     return std::nullopt;
   if (rx->union_) {
