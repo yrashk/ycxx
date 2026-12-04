@@ -129,8 +129,11 @@ def main():
         previous_pid, previous_requests = None, 0
         initial_object = None
         try:
-            for name, rejection in (('ordinary', None), ('compatible-late', LOWER_THROW),
-                                    ('nonthrowing', LOWER_THROW), ('ordinary', None)):
+            # A throw needs no landing pad in its frame (#1931, #2162): with a later
+            # `noexcept(false)` redeclaration it leaves the frame, and in a noexcept function the
+            # frame's LSDA terminates it ([except.spec]).
+            for name, rejection in (('ordinary', None), ('compatible-late', None),
+                                    ('nonthrowing', None), ('ordinary', None)):
                 shutil.copyfile(fixtures / 'warm' / f'{name}.cpp', scope / 'edit.cpp')
                 compile('-fsyntax-only', 'edit.cpp')
                 cold_error = compile_object('edit.cpp', 'edit.o', rejection=rejection)
