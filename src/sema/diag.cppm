@@ -570,6 +570,7 @@ enum class Diag : std::uint32_t {
   constraint_false [[=message{Severity::error, "this constraint evaluated to false"}]],
   instantiated_here [[=message{Severity::error, "instantiation of '{0:n}' required here"}]],
   instantiation_sites_omitted [[=message{Severity::error, "{0} intermediate instantiation sites omitted"}]],
+  constant_failure_location [[=message{Severity::error, "constant evaluation failed here"}]],
 
   // [dcl.attr.unused]
   unused_label [[=message{Severity::warning, "unused label '{0:n}'", lex::Warning::unused_label}]],
@@ -582,6 +583,7 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::no_viable_constructor: return {"overload.no_viable", "over.match.viable"};
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
+    case Diag::not_constant: return {"constant.not_constant", "expr.const"};
     case Diag::expected_token:
       if (insertion) return {"syntax.missing_class_semicolon", "dcl.pre"};
       break;

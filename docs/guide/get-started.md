@@ -180,6 +180,13 @@ When a primary source file can't be read, the compiler and the engine's build tr
 the input path as it was passed on the command line. [#2220](https://github.com/yrashk/ycxx/issues/2220)
 
 Errors during replay of a written default member initializer point to the initializer. [#806](https://github.com/yrashk/ycxx/issues/806)
+A failed immediate invocation underlines the call and gives the constant-evaluation cause.
+When the interpreter has the operation's location, a note points to it in the function body.
+[#2204](https://github.com/yrashk/ycxx/issues/2204)
+
+When overload resolution fails at an ordinary call, member call, or overloaded call operator,
+candidate notes can show the declarations and why deduction, constraints, or conversions failed.
+[#2200](https://github.com/yrashk/ycxx/issues/2200)
 
 `ycxx cxx` reports the text of `#error` and `#warning` directives in source files and included
 headers. [#172](https://github.com/yrashk/ycxx/issues/172)

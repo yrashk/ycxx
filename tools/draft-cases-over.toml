@@ -1,5 +1,35 @@
 # Function context for standalone calls in the draft's overloading examples.
 
+['over.oper.general-1']
+fingerprint = '454d3e2bafa4b109'
+kind = 'run'
+reason = 'Supply the operands and run the explicit member and allocation calls. Compare the sum with infix notation and release the allocation.'
+prepend = '''
+struct complex {
+  int real;
+  int imaginary;
+
+  complex operator+(complex other) const {
+    return {real + other.real, imaginary + other.imaginary};
+  }
+};
+'''
+replace = [
+    { from = 'complex z = a.operator+(b);', to = '''int main() {
+  const complex a{2, 3};
+  const complex b{5, -1};
+  const int n = 2;
+  complex z = a.operator+(b);''' },
+    { from = 'void* p = operator new(sizeof(int)*n);', to = '  void* p = operator new(sizeof(int)*n);' },
+]
+append = '''
+  operator delete(p);
+  const complex infix = a+b;
+  return z.real == 7 && z.imaginary == 2 &&
+         z.real == infix.real && z.imaginary == infix.imaginary ? 0 : 1;
+}
+'''
+
 ['over.pre-1']
 fingerprint = "c762ee922b55be93"
 reason = 'Put the calls in a function and check which overload each selects.'
