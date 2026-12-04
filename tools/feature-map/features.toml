@@ -243,10 +243,17 @@ detect = '''\boperator\s*""\s*\w+|""_\w+|\b\d[\w']*_\w+\b|\b\d+(?:ms|us|ns|min|h
 status = 'partial'
 probe = '''
 constexpr unsigned long long operator""_k(unsigned long long v) { return v * 1000; }
-int main() { return 2_k == 2000 ? 0 : 1; }
+constexpr auto operator""_length(const char*, decltype(sizeof 0) n) { return n; }
+static_assert("c++"_length == 3);
+int main() { return 2_k == 2000 && "native"_length == 6 ? 0 : 1; }
 '''
 issues = [289]
-note = 'Cooked integer calls through namespace literal operators. Raw, floating-point, character, string and template calls remain.'
+note = 'Cooked integer and string calls through namespace literal operators, including string concatenation and constant evaluation (#2202). Raw, floating-point, character and template calls remain (#289).'
+coverage_tests = [
+  'own/cooked-literals/forms.run.cpp',
+  'own/cooked-literals/string.run.cpp',
+  'own/cooked-literals/string-encoding.reject.cpp',
+]
 
 [[feature]]
 id = 'lex-size-t-suffix'
@@ -936,8 +943,14 @@ std = 'C++11'
 ftm = '__cpp_lambdas'
 detect = '(?:^|[=(,{;:?!]|\breturn)\s*\[[^\[\]]*\]\s*(?:\(|\{|<|mutable\b|->|constexpr\b|noexcept\b)'
 status = 'partial'
-note = 'Captureless lambdas can read enclosing scalar constants and scalar members of supported record constants in non-odr-uses, including dependent forms (#1447). Default member initializers, default arguments and static_assert contexts remain partial (#338). Explicit record copy captures in constant evaluation remain open (#1694).'
-issues = [338, 1694]
+note = 'Declaration-scope static_assert conditions can call local closures (#2201). Constant evaluation supports explicit copy captures of supported trivial records and captureless reads of enclosing constants in non-odr-uses (#1694, #1447). Default member initializers and default arguments remain partial (#338).'
+issues = [338]
+coverage_tests = [
+  'own/lambda/p2-capture-ref.run.cpp',
+  'own/lambda/constexpr-record-copy-capture.accept.cpp',
+  'own/lambda-declarations/static-assert.accept.cpp',
+  'own/lambda-declarations/static-assert.reject.cpp',
+]
 probe = '''
 int main() { int k = 2; int s = 0; [&] { ++s; }(); return ([k](int x) { return x + k; }(1) == 3 && s == 1) ? 0 : 1; }
 '''
