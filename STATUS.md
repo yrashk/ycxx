@@ -4712,6 +4712,8 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 
 ## Rich compiler diagnostics (#1857)
 
+- Member calls and overloaded call operators underline the full call and list the rejected
+  declarations and their reasons. `daemon.member_diagnostics` checks CLI and editor output. (#2200)
 - The compiler places diagnostic spans and related notes against the actual source snapshot.
   The CLI displays source excerpts with ANSI highlights on a terminal. Captured logs use
   plain text with excerpts, and `-fdiagnostics-plain-output` chooses single-line output.

@@ -560,6 +560,18 @@ auto Sema::qualified_class_prefix_value(EntityId cls, NameId name, u32 begin, u3
   return std::nullopt;
 }
 
+bool Sema::overload_constraints_satisfied(Templates& t, const ast::DeclSema& pattern,
+                                          std::span<const TemplateArg> args, CandidateRejections& evidence) {
+  if (pattern.constraints == ConstId::none) return true;
+  const auto parameters = ins().seqs.elements(pattern.template_params);
+  const auto constraint =
+      t.substitute_for_satisfaction(pattern.constraints, Bindings::of(parameters.empty() ? 0 : parameters[0].depth, args));
+  if (constraint && q_->satisfied(*constraint).value_or(true)) return true;
+  rejected(&evidence, pattern.entity, Diag::candidate_constraints, constraint.value_or(ConstId::none),
+           w_->entities.rec(pattern.entity).name);
+  return false;
+}
+
 auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at) -> Ex {
   const u32 begin = callee.begin;
   Ex fail{NodeId::none, begin, end};
@@ -598,9 +610,15 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
   std::vector<Candidate> cands;
   std::vector<const MemberDeclRec*> recs;
   std::deque<ast::DeclSema> patterns;
+  CandidateRejections evidence;
+  evidence.explicit_object = true;
   for (const MemberDeclRec* c : bound.cands) {
     if (!c->is_template) {
-      if (ex != explicit_args_.end() || c->ineligible || !trailing_constraints_satisfied(c->constraints)) continue;
+      if (ex != explicit_args_.end() || c->ineligible) continue;
+      if (!trailing_constraints_satisfied(c->constraints)) {
+        rejected(&evidence, c->entity, Diag::candidate_constraints, c->constraints, c->name);
+        continue;
+      }
       cands.push_back({c->entity, c->type, true, c->is_deleted, nullptr, c->defaults});
       cands.back().constraints = c->constraints;
       recs.push_back(c);
@@ -613,17 +631,22 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
     const ast::DeclSema& td = patterns.emplace_back(*tmpl);
     Templates t = templates_for_use(callee.begin);
     auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults);
-    if (!targs || !constraints_satisfied(td, *targs)) continue;
+    if (!targs) {
+      rejected(&evidence, c->entity, Diag::candidate_deduction, ConstId::none, c->name);
+      continue;
+    }
+    auto constraints = templates();
+    if (!overload_constraints_satisfied(constraints, td, *targs, evidence)) continue;
     auto st = t.specialization_type(td, *targs);
-    if (!st) continue;
+    if (!st) {
+      rejected(&evidence, c->entity, Diag::candidate_substitution, ConstId::none, c->name);
+      continue;
+    }
     cands.push_back({specialization(td, *targs, *st), *st, true, c->is_deleted, &td, c->defaults});
     recs.push_back(c);
   }
-  if (cands.empty()) {
-    diag(begin, Diag::no_viable_function, name);
-    return fail;
-  }
-  auto chosen = resolve(cands, all, begin, name, std::nullopt);
+  auto chosen = resolve(cands, all, begin, name, std::nullopt, std::nullopt, {}, false, false,
+                        std::nullopt, &evidence, end);
   if (!chosen) return fail;
   const MemberDeclRec* d = recs[*chosen];
   const Candidate& k = cands[*chosen];
@@ -686,6 +709,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   std::vector<Candidate> cands;
   std::vector<const MemberDeclRec*> recs;
   std::deque<ast::DeclSema> patterns;
+  CandidateRejections evidence;
   std::vector<std::vector<TemplateArg>> deduced;  // a generic lambda operator's arguments, by candidate
   const bool lvalue_assignment = object && (m.arrow || object->cat() == ValueCategory::lvalue) &&
                                  ins().names.spelling(bound.cands.front()->name) == "operator=";
@@ -702,16 +726,27 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       td.template_params = ins().intern_seq(std::span<const ast::TemplateParamSema>(c->head));
       Templates t = templates();
       auto targs = t.deduce_call(td, shapes, explicit_args);
-      if (!targs || !constraints_satisfied(td, *targs)) continue;
+      if (!targs) {
+        rejected(&evidence, c->entity, Diag::candidate_deduction, ConstId::none, c->name);
+        continue;
+      }
+      if (!overload_constraints_satisfied(t, td, *targs, evidence)) continue;
       auto st = t.specialization_type(td, *targs);
-      if (!st) continue;
+      if (!st) {
+        rejected(&evidence, c->entity, Diag::candidate_substitution, ConstId::none, c->name);
+        continue;
+      }
       cands.push_back({c->entity, *st, c->is_static, c->is_deleted});
       recs.push_back(c);
       deduced.push_back(std::move(*targs));
       continue;
     }
     if (!c->is_template) {
-      if (ex != explicit_args_.end() || c->ineligible || !trailing_constraints_satisfied(c->constraints)) continue;
+      if (ex != explicit_args_.end() || c->ineligible) continue;
+      if (!trailing_constraints_satisfied(c->constraints)) {
+        rejected(&evidence, c->entity, Diag::candidate_constraints, c->constraints, c->name);
+        continue;
+      }
       // [over.match.funcs.general]/8: a defaulted move assignment operator defined as deleted is
       // no candidate.
       if (c->explicit_defaulted_assignment && types().rec(types().rec(c->type).params.front()).rvalue_ref &&
@@ -734,26 +769,23 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     }
     Templates t = templates_for_use(callee.begin);
     auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults);
-    if (!targs) continue;
-    if (td.constraints != ConstId::none) {
-      std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
-      auto nf = t.substitute_for_satisfaction(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
-      auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
-      if (sat && !*sat) continue;
+    if (!targs) {
+      rejected(&evidence, c->entity, Diag::candidate_deduction, ConstId::none, c->name);
+      continue;
     }
+    if (!overload_constraints_satisfied(t, td, *targs, evidence)) continue;
     auto st = t.specialization_type(td, *targs);
-    if (!st) continue;
+    if (!st) {
+      rejected(&evidence, c->entity, Diag::candidate_substitution, ConstId::none, c->name);
+      continue;
+    }
     cands.push_back({specialization(td, *targs, *st), *st, c->is_static, c->is_deleted, &td, c->defaults});
     recs.push_back(c);
     deduced.emplace_back();
   }
   NameId name = bound.cands.front()->name;
-  if (cands.empty()) {
-    diag(begin, Diag::no_viable_function, name);
-    return fail;
-  }
   // [class.this]: a non-static member function needs the object's cv-qualifiers.
-  if (object_cv && std::ranges::none_of(cands, [&](const Candidate& c) {
+  if (object_cv && !cands.empty() && std::ranges::none_of(cands, [&](const Candidate& c) {
         return c.no_object || cv_within(*object_cv, types().rec(c.type).fn_cv);
       })) {
     diag(begin, Diag::const_member_call, name);
@@ -776,7 +808,8 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     }
   }
   const bool object_rvalue = object && !m.arrow && object->cat() != ValueCategory::lvalue;
-  auto chosen = resolve(cands, args, begin, name, object_cv, std::nullopt, lists, object_rvalue);
+  auto chosen = resolve(cands, args, begin, name, object_cv, std::nullopt, lists, object_rvalue,
+                        false, std::nullopt, &evidence, end);
   if (!chosen) return fail;
   const MemberDeclRec* d = recs[*chosen];
   // A base member a using-declaration introduced: overload resolution took the implicit object
