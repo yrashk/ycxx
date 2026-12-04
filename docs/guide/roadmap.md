@@ -56,8 +56,9 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 - ι: statements and declarations, the C++98/11 core: default arguments, block-scope statics,
   casts and arrays ([#337](https://github.com/yrashk/ycxx/issues/337)).
 - `auto` and lambdas ([#278](https://github.com/yrashk/ycxx/issues/278)): placeholder types,
-  lambdas, generic lambdas and constexpr lambdas are done; captures by reference in constant
-  evaluation wait on the interpreter ([#262](https://github.com/yrashk/ycxx/issues/262)).
+  generic and constexpr lambdas, and declaration-scope assertions with lambdas are available.
+  Captures by reference in constant evaluation wait on the interpreter
+  ([#262](https://github.com/yrashk/ycxx/issues/262)).
 
 - x86-64 ↔ AArch64 back-end parity ([#639](https://github.com/yrashk/ycxx/issues/639)), one
   gap per PR in priority order.

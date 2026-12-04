@@ -5059,6 +5059,12 @@ private:
   void enum_declarators(EntityId cls, QualType t, u32 at, bool td);
 
   void static_assert_declaration() {
+    // [expr.prim.lambda.closure]: the surrounding class or namespace owns the assertion's
+    // closures for lookup. The assertion has no name that can give them linkage.
+    const EntityId around = s_.current_class != EntityId::none ? s_.current_class : ns_entity();
+    const Fp128 discriminator =
+        ast::mix(ast::seed("ycxx.parse.static-assert-closure"), s_.world().ins.items.fp(p_->id(k_)));
+    const sema::Sema::ClosureOwnerScope owner(s_, sema::Sema::ClosureOwner{around, ast::Linkage::internal, discriminator});
     tree_ = ps_.static_assert_declaration().id;
     if (!ps_.at_end()) s_.diag(ps_.pos(), Diag::unexpected_token, ps_.kind());
   }
