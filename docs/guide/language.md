@@ -187,8 +187,8 @@ are not done.
 
 ### Implicit copy assignment
 
-On macOS, programs can use implicit lvalue copy assignment for ordinary classes without bases,
-including class members with their own assignment operators.
+On macOS, programs can use implicit copy and move assignment, which assign each base and member
+with its own operator, an array element by element, also in class templates and local classes.
 [#360](https://github.com/yrashk/ycxx/issues/360)
 
 ## new and delete

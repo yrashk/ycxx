@@ -3825,9 +3825,8 @@ session's.*
   `__is_trivially_assignable` with a class destination reads the selected operator's
   classification: a representation copy, or a defaulted operator proved trivial, is trivial, and
   a user-provided or memberwise operator, or a call or user-defined conversion forming the
-  source, is not ([class.copy.assign]/9, #2169). Where the assignment itself is unsupported
-  (implicit assignment with nontrivial bases or in a class-template specialization, #360), so is
-  the trait. `__has_builtin` answers 0 for the three predicates while support is partial
+  source, is not ([class.copy.assign]/9, #2169). The implicit copy and move assignment of a class
+  with nontrivial bases, arrays or a class-template specialization is classified too (#360). `__has_builtin` answers 0 for the three predicates while support is partial
   ([meta.unary.prop], [expr.assign], #218).
 - `__is_convertible(From, To)` and `__is_nothrow_convertible(From, To)` share a Boolean result
   for arithmetic values, references to arithmetic types and cv `void`. Two cv `void` operands
@@ -5491,7 +5490,6 @@ What the process allocates, attributed to the engine's cells, in the trace and t
     declarations check access to the named declaration. Equal designated types merge and an
     accessible base path suffices. Competing types are ambiguous. Static initializer access errors
     name the alias and its declaring class. [#1001](https://github.com/yrashk/ycxx/issues/1001)
-  - Nontrivial copy assignment of base subobjects remains tracked in #360.
 
 ## Implicit copy assignment of class members (#360, 2026-11-20)
 
@@ -5500,9 +5498,23 @@ What the process allocates, attributed to the engine's cells, in the trace and t
   Its synthesized body assigns scalar and class members in declaration order and returns
   `*this`. Unusable subobject assignments are diagnosed on use. Operator notation sequences
   the right operand first, including when it calls an explicit overload.
-- Proven trivial operations still use the existing representation copy. The remaining special
-  member, implicit move, and nontrivial base, array and union cases stay in #244 and #360.
+- Proven trivial operations still use the existing representation copy.
   [Design](docs/design/implicit-copy-assignment.md)
+- Bases, arrays, unions, local classes and class-template specializations (#360, 2026-12-04):
+  `Program::declare_copy_assignment` classifies an implicit copy assignment the fast checks do
+  not decide with `classify_special_member`: overload resolution selects each base's and
+  member's operator ([class.copy.assign]/10, /12). It is trivial, memberwise or deleted, also
+  for a member whose operator is defaulted. A requires-expression and the assignability traits
+  see the result.
+- The implicit move assignment ([class.copy.assign]/4) is declared as a second implicit
+  `operator=(C&&)` where it can differ from the copy: a base or member with its own move, or a
+  move-only one. Defined as deleted, it is not declared ([over.match.funcs.general]/8). An
+  rvalue of a class without one selects the copy.
+- `x = {…}` for a class whose only assignment operators are implicit assigns a temporary
+  copy-list-initialized from the list ([expr.assign]/9).
+- What is still unsupported is a limit: "the implicit assignment of 'C' is not supported yet",
+  an error also in a requires-expression (`sema::is_limit`). A class whose layout needs virtual
+  base support keeps it.
 - A user-declared copy or move assignment suppresses the implicit move constructor. A move
   assignment also deletes an otherwise implicit copy constructor. The resulting constructor
   availability determines call triviality. [#244](https://github.com/yrashk/ycxx/issues/244)
