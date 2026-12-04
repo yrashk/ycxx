@@ -179,6 +179,10 @@ underlines in color. Use `-fno-color-diagnostics` or set `NO_COLOR` to turn off 
 
 Errors during replay of a written default member initializer point to the initializer. [#806](https://github.com/yrashk/ycxx/issues/806)
 
+A failed immediate invocation underlines the call and gives the constant-evaluation cause.
+When the interpreter has the operation's location, a note points to it in the function body.
+[#2204](https://github.com/yrashk/ycxx/issues/2204)
+
 `ycxx cxx` reports the text of `#error` and `#warning` directives in source files and included
 headers. [#172](https://github.com/yrashk/ycxx/issues/172)
 

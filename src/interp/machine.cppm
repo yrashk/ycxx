@@ -140,6 +140,7 @@ struct Callee {
   bool unsupported = false;            // defined, but its body has no L1 yet
   EntityId default_constructs = EntityId::none;  // owner of a supported implicit default constructor
   EntityId lifetime_class = EntityId::none;      // owner of a constructor or destructor
+  std::span<const ast::Loc> locations{};  // optional debug side table for the evaluation's caller
 };
 
 // Where an evaluation was: the function and the node, innermost first. The caller maps each to a

@@ -743,6 +743,7 @@ public:
     u64 reason = reason_unsupported;
     bool constant = false;
     bool function_instantiation_failure = false;
+    std::optional<engine::Loc> failure_location = std::nullopt;
   };
   std::function<Evaluation(Ex)> evaluate_immediate;
 

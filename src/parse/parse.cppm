@@ -2065,6 +2065,7 @@ public:
   }
 
 private:
+  static void attach_constant_body(interp::Callee& callee, const irgen::FunctionIr& ir);
   struct ClassAlignment {
     u8 value = 0;  // the selected written alignment, zero for a zero-only sequence
     u32 at = 0;    // in the item, for diagnostics
@@ -11110,6 +11111,11 @@ void Program::check_type_only_instances(const std::set<u32>& native) {
   }
 }
 
+void Program::attach_constant_body(interp::Callee& callee, const irgen::FunctionIr& ir) {
+  callee.body = &ir.body;
+  callee.locations = ir.debug.loc;
+}
+
 interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failure) {
   if (sema::Sema::closure_member(*w_, f)) return closure_ir(f, item);
   interp::Callee c;
@@ -11141,7 +11147,7 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
     const auto& ir = instance_irs_.at(key);
     if (!ir) c.unsupported = true;
     else {
-      c.body = &ir->body;
+      attach_constant_body(c, *ir);
       c.default_constructs = w_->entities.rec(f).scope;
     }
     return c;
@@ -11167,7 +11173,7 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
     }
     const auto& ir = instance_irs_.at(key);
     if (!ir) c.unsupported = true;
-    else c.body = &ir->body;
+    else attach_constant_body(c, *ir);
     return c;
   }
   // A specialization needed for constant evaluation uses the same instantiated body as
@@ -11206,7 +11212,7 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
     }
     const auto& ir = instance_irs_.at(key);
     if (!ir) c.unsupported = true;
-    else c.body = &ir->body;
+    else attach_constant_body(c, *ir);
     return c;
   }
   ensure_declared(f, item);
@@ -11236,7 +11242,7 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
   if (!ir) {
     c.unsupported = true;
     if (diagnosed_failure && body_cells_[k]) *diagnosed_failure = !valid_member_declarations(body_cells_[k]->diags);
-  } else c.body = &ir->body;
+  } else attach_constant_body(c, *ir);
   return c;
 }
 
@@ -11248,7 +11254,7 @@ interp::Callee Program::closure_ir(EntityId f, u32 item) {
   const u32 key = std::to_underlying(f);
   if (auto it = closure_irs_.find(key); it != closure_irs_.end()) {
     if (!it->second) r.unsupported = true;
-    else r.body = &it->second->body;
+    else attach_constant_body(r, *it->second);
     return r;
   }
   // A generic lambda's operator specialized: its instance's body.
@@ -11267,7 +11273,7 @@ interp::Callee Program::closure_ir(EntityId f, u32 item) {
     if (auto x = irgen::function_ir(w_->ins, input, facts)) ir = std::move(*x);
     auto& slot = closure_irs_[key] = std::move(ir);
     if (!slot) r.unsupported = true;
-    else r.body = &slot->body;
+    else attach_constant_body(r, *slot);
     return r;
   }
   const auto define = [&](const ast::ClosureDef& c, u32 k, u32 begin, bool in_body) {
@@ -11287,7 +11293,7 @@ interp::Callee Program::closure_ir(EntityId f, u32 item) {
     if (auto x = irgen::function_ir(w_->ins, input, facts)) ir = std::move(*x);
     auto& slot = closure_irs_[key] = std::move(ir);
     if (!slot) r.unsupported = true;
-    else r.body = &slot->body;
+    else attach_constant_body(r, *slot);
     return r;
   };
   // A lambda of a declaration part: the part's analysis kept it.
