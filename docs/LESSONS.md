@@ -912,6 +912,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     operations both back ends already lower; check the zero and overflow cases in each `select`
     arm.
   - Learned on #468.
+- **A form that a declaration rejects as unsupported can miscompile as a call argument.**
+  `const int& r = {};` reported "ValueInit as a prvalue where a glvalue is expected". The same
+  list as an argument for `f(const int&)` compiled and crashed when `f` read the reference. Both
+  go through `list_init`. Only the declaration's IR generation noticed the missing temporary.
+  Separately, the template half of #329 was first built on `main`, where `list_ics` could not rank
+  a list against `const int&` or `std::initializer_list<X>`. #2168 had reworked that function, and
+  the work had to move onto it.
+  - Do: when a list-initialization form reaches a parameter, run it with a body that reads the
+    parameter, not one that ignores it. Before fixing a call path, check which open PR changes
+    the functions it depends on (`gh pr list`, then its diff), and stack on that PR from the start.
+  - Learned on #329.
 
 ## Data the front end needs
 
