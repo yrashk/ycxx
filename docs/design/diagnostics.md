@@ -38,6 +38,11 @@ notes.
 A token range can fall back to a point when its spelling cannot be mapped to the input. An edit
 requires a verified spelling in a physical file.
 
+Macro arity diagnostics use the preprocessor's written invocation or extra argument. The
+definition note uses the same bindings as a successful macro expansion, so cached regions
+resolve it against the current source snapshot. For a failed written invocation, the front end
+keeps the arity error and suppresses the redundant undeclared-name report at the macro name.
+
 Overload candidates carry evidence from checks that already ran. A failed constraint reports the
 first invalid requirement or false atomic expression the compiler evaluated. A dependent or
 indeterminate result must keep its existing meaning. Emit candidate notes only on a committed
@@ -47,6 +52,10 @@ warning policy, and error counts still see one diagnostic.
 Order diagnostics by the existing primary location in the translation unit. Bound candidate
 lists and show the number omitted. The requesting translation unit is responsible for adding
 its instantiation chain from demand sites, as described in the query-engine design.
+
+For an immediate invocation, the evaluator can place a note at the interpreter's innermost
+failure site using the debug table for the actual callee it evaluated. The note uses a written
+location when the table has one. IR bodies and interpreter queries keep their existing identities.
 
 Use stable diagnostic codes for tooling and stable working-draft clause names for references.
 Use a fix-it for a source edit that the compiler can justify. Advice for a decision that depends

@@ -251,8 +251,17 @@ auto Sema::immediate_invocation(Ex call) -> Ex {
   const Evaluation v = evaluate_immediate(call);
   if (!v.constant) {
     if (!v.function_instantiation_failure && escalate_immediate()) return call;
-    if (v.function_instantiation_failure) ++diagnosed_constant_calls;
-    else diag(call.begin, Diag::not_constant, v.reason);
+    if (v.function_instantiation_failure) {
+      ++diagnosed_constant_calls;
+    } else {
+      const auto location = diagnostic_location(call.begin);
+      engine::Diagnostic diagnostic{location, diag_id(Diag::not_constant), {arg(v.reason)}};
+      if (call.end > call.begin) diagnostic.range = engine::DiagnosticRange{location, call.end - call.begin};
+      if (v.failure_location && *v.failure_location != location)
+        diagnostic.notes.push_back({engine::DiagnosticRange{*v.failure_location, 1},
+                                    diag_id(Diag::constant_failure_location), {}});
+      emit_diagnostic(std::move(diagnostic));
+    }
     return {NodeId::none, call.begin, call.end};
   }
   if (!v.value) {

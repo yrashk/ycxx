@@ -958,6 +958,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: test a member template of a class template whenever a change touches member templates.
   - Learned on #1893.
 
+- **A constant-evaluation reason can lose the location that explains it.** The interpreter
+  reports the innermost failing function and IR node. Use that callee's debug table while
+  constructing the related note. Item ID zero can name the first written declaration, so
+  test a failing callee in the first item. The expression that required evaluation remains
+  the primary location. Learned on #2204.
+
 - **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
   failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
   comparison is a hidden friend. `Sema::overloaded` added the instantiation's ADL candidates for
@@ -968,6 +974,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a reduction passes in one shape and fails in a near one, vary one axis at a time
     (template or not, operator or call, namespace or not) before reading code.
   - Learned on #2186.
+
+- **A cached macro error still needs the current definition's position.** When a phase-4
+  diagnostic points to a macro definition, record its normal region binding and resolve that
+  binding while flattening. Test a call in one header with the definition in another, then move
+  the definition without changing its expansion. Learned on #2207.
 
 - **Substituting a normal form is not checking it.** On #2156, `std::pair`'s constructor
   overloads failed with "'tuple_size' is an incomplete type" at `tuple_like.hpp:36`.

@@ -180,6 +180,9 @@ When a primary source file can't be read, the compiler and the engine's build tr
 the input path as it was passed on the command line. [#2220](https://github.com/yrashk/ycxx/issues/2220)
 
 Errors during replay of a written default member initializer point to the initializer. [#806](https://github.com/yrashk/ycxx/issues/806)
+A failed immediate invocation underlines the call and gives the constant-evaluation cause.
+When the interpreter has the operation's location, a note points to it in the function body.
+[#2204](https://github.com/yrashk/ycxx/issues/2204)
 
 When overload resolution fails at an ordinary call, member call, or overloaded call operator,
 candidate notes can show the declarations and why deduction, constraints, or conversions failed.
@@ -187,6 +190,9 @@ candidate notes can show the declarations and why deduction, constraints, or con
 
 `ycxx cxx` reports the text of `#error` and `#warning` directives in source files and included
 headers. [#172](https://github.com/yrashk/ycxx/issues/172)
+
+A macro argument-count error names the macro and gives the expected and supplied counts.
+The compiler can also point to the macro's written definition. [#2207](https://github.com/yrashk/ycxx/issues/2207)
 
 ### Target queries
 
