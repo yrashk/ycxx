@@ -2841,6 +2841,11 @@ clauses = ['meta.reflection.define.aggregate']
 std = 'C++26'
 detect = '\bdefine_aggregate\b'
 status = 'missing'
+note = 'selected cases cover ordered public members, alignment and bit-fields, and rejection of complete targets and duplicate names'
+coverage_tests = ['own/define-aggregate/named-members.run.cpp',
+                  'own/define-aggregate/member-options.run.cpp',
+                  'own/define-aggregate/complete-class.reject.cpp',
+                  'own/define-aggregate/duplicate-names.reject.cpp']
 issues = [324, 80]
 
 [[feature]]
