@@ -5862,9 +5862,12 @@ public:
   }
 
   // The parser proved that this functional cast is the whole operand of a deducing lambda return.
+  // A polymorphic class whose layout the native ABI supports is an ordinary result (#2360); only
+  // one without such a layout is checked without code (#569).
   Ex lambda_result_cast(QualType t, std::vector<Ex> args, u32 begin, u32 end) {
     const ClassRec* c = types().is_class(t) ? class_rec(types().class_of(t)) : nullptr;
-    if (!c || !c->polymorphic) return functional_cast(t, std::move(args), begin, end);
+    if (!c || !c->polymorphic || !q_->may_have_virtual_layouts() || !c->virtual_layout_unsupported)
+      return functional_cast(t, std::move(args), begin, end);
     Ex result = construct(t, std::move(args), begin, end, Construction::direct, ConstructorDestination::lambda_result);
     if (result.ok() && !dependent(result)) lambdas_.back().pending_result = result.id;
     return result;

@@ -1,4 +1,4 @@
-// XFAIL: ycxx #309 requires native polymorphic object construction and lifetime support
+// #2360: a lambda whose result is a polymorphic class has native code.
 // [stmt.return], [class.cdtor]: ordinary invocation creates and destroys the result object.
 int releases = 0;
 
