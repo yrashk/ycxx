@@ -2499,7 +2499,13 @@ name = 'Fold-expanded constraints'
 group = 'concepts'
 clauses = ['temp.constr.fold']
 std = 'C++26'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/concepts/fold-constraint-satisfaction.run.cpp',
+  'own/concepts/fold-constraint-subsumption.run.cpp',
+  'own/concepts/fold-constraint-different-operators.reject.cpp',
+]
+note = 'The selected cases cover boolean pack satisfaction and ordinary concept-fold subsumption. GCC compatibility differences are recorded in the compatibility ledger.'
 issues = [234]
 
 # --- Exceptions ---------------------------------------------------------------------------------------------
