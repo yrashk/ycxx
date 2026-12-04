@@ -1188,6 +1188,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   splitter cannot tell `<` from less-than either.
   - Do: record the extent in the pattern's analysis (`Program::set_static_initializer`) and
     `seek` to it in the replay, as lazy static members do.
+- **A parser mode that every template-id resets cannot describe what encloses the argument.**
+  On #2133, `template_argument_list` resets `template_argument_replay_` to `none`, so a template
+  argument could not tell that it sat in an initializer each specialization reads again, and a
+  member call such as `bc<!value<T>.f()>` was refused in a variable template's initializer.
+  - Do: keep a fact about the enclosing context, such as `replayed_initializer_`, in its own flag
+    that nested template-ids and type-ids keep. Check where each existing mode is reset before
+    reusing it for a new question.
 - **Small semantic groups can repeat large headers.** On #978, the seven main-file groups of one
   standard-library fixture each analysed thousands of the same header items. The largest
   costs were in semantic analysis and the END worklist, and collecting the dependency trace
@@ -1306,6 +1313,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     rule in the front end should have completed it, and test the incomplete non-template form
     against GCC and Clang too.
   - Learned on #2165.
+
+- **A stale PR can hide a small fix that other work needs.** On #2156, `<map>` stopped at
+  `pair.hpp:224`: the mangler took a member template's own value parameters to be at depth 0.
+  The 3-line fix had sat for a day in #2136, a large PR that conflicted with `main`, while other
+  PRs re-fixed its overlapping parts.
+  - Do: before you reduce a blocker, grep the open PRs' diffs for the message's code path. When a
+    large PR goes stale, land its independent pieces on their own, one PR each.
+  - Learned on #2136.
 
 ## Evidence and tests
 
