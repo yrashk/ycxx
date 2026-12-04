@@ -65,6 +65,10 @@ class Templates {
   // `substitute_constraint`'s results for the bindings it is substituting now.
   const Bindings* constraint_bindings_ = nullptr;
   std::map<u32, std::optional<ConstId>> constraint_memo_;
+  // `substitute_for_satisfaction` is running: an operand that decides its conjunction or
+  // disjunction ends it. `substitute_member_constraint`: only an unsatisfied conjunct does.
+  enum class SatisfactionOrder : u8 { none, conjunctions, both };
+  SatisfactionOrder satisfaction_order_ = SatisfactionOrder::none;
 
 public:
   // `classes` is the unit's class records (#115), which a dependent name's lookup reads.
@@ -847,7 +851,10 @@ public:
       case ast::DepOp::alignof_type:
       case ast::DepOp::sizeof_type: {
         auto operand = substitute_arg(ins().seqs.at(op.operands, 0), b);
-        if (!operand || !types().is_dependent(operand->type)) return std::nullopt;
+        if (!operand) return std::nullopt;
+        // A concept-id's argument or a default argument has no tokens to replay (#2156).
+        if (!types().is_dependent(operand->type))
+          return layout_constant ? layout_constant(operand->type, op.op == ast::DepOp::alignof_type) : std::nullopt;
         const std::array operands{*operand};
         return ins().intern_value(ast::VDepOp{op.op, ins().intern_seq(std::span<const TemplateArg>(operands))});
       }
@@ -1033,6 +1040,30 @@ public:
     constraint_memo_.emplace(std::to_underlying(c), r);
     return r;
   }
+  // The same, for checking whether the result is satisfied, and only for that: as
+  // [temp.constr.op] checks the operands in order, an operand that decides a conjunction or a
+  // disjunction stands for it.
+  std::optional<ConstId> substitute_for_satisfaction(ConstId c, const Bindings& b) {
+    return substitute_in_order(c, b, SatisfactionOrder::both);
+  }
+  // A non-template member's requires-clause when its class template is instantiated: substituted
+  // whole, except after a conjunct that is not satisfied, which then stands for its conjunction
+  // (#2170). The member is not viable, so nothing compares that form, and a later conjunct's
+  // mapping is not instantiated with the class ([temp.inst]/17, [temp.constr.op]/2). A form that
+  // can still be satisfied is the whole one, which subsumption compares ([temp.constr.order]).
+  std::optional<ConstId> substitute_member_constraint(ConstId c, const Bindings& b) {
+    return substitute_in_order(c, b, SatisfactionOrder::conjunctions);
+  }
+  std::optional<ConstId> substitute_in_order(ConstId c, const Bindings& b, SatisfactionOrder order) {
+    auto saved_memo = std::exchange(constraint_memo_, {});
+    const Bindings* outer = std::exchange(constraint_bindings_, &b);
+    const auto saved_order = std::exchange(satisfaction_order_, order);
+    auto r = substitute_constraint(c, b);
+    satisfaction_order_ = saved_order;
+    constraint_bindings_ = outer;
+    constraint_memo_ = std::move(saved_memo);
+    return r;
+  }
   // The substitution itself, of one subformula.
   std::optional<ConstId> substitute_constraint_once(ConstId c, const Bindings& b) {
     if (ins().values.is<ast::VConceptParameter>(c)) {
@@ -1117,6 +1148,13 @@ public:
         auto s = substitute_constraint(o, b);
         if (!s) return std::nullopt;
         ops.push_back(*s);
+        // [temp.constr.op]/2,3: an unsatisfied operand of a conjunction (a satisfied one of a
+        // disjunction) decides it, and the later operands' mappings are not substituted, where
+        // an instantiation could be ill-formed (#2156).
+        const bool decides = satisfaction_order_ == SatisfactionOrder::both ||
+                             (satisfaction_order_ == SatisfactionOrder::conjunctions && v.op == 0);
+        if (decides && satisfied_constraint && !constraint_dependent(*s))
+          if (const auto decided = satisfied_constraint(*s); decided && *decided == (v.op == 1)) return *s;
       }
       return ins().intern_value(ast::VConstraint{v.op, ins().intern_seq(std::span<const ConstId>(ops))});
     }
@@ -3050,6 +3088,12 @@ public:
   // with `args` (`Questions::replay_trailing_return`); none on a substitution failure.
   std::function<std::optional<QualType>(const ast::DeclSema&, std::span<const TemplateArg>, QualType)> trailing_return;
   std::function<void(EntityId, QualType)> demand_variable;
+  // Whether a substituted normal form is satisfied (`Questions::satisfied`), for
+  // `substitute_for_satisfaction`.
+  std::function<std::optional<bool>(ConstId)> satisfied_constraint;
+  // `alignof(T)` or `sizeof(T)` of a concrete type substituted for a dependent one: its `size_t`
+  // value, none where the query is invalid ([expr.sizeof]/1, [expr.alignof]/1).
+  std::function<std::optional<ConstId>(QualType, bool align)> layout_constant;
   std::function<bool(QualType, u64)> array_extent_fits;
 
 private:

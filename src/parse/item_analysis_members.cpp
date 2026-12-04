@@ -2873,6 +2873,12 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
 auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution_failed) -> std::optional<bool> {
   auto& ins = p_->world().ins;
   s_.current_class = atom_.lookup_class;
+  // Whether a constrained special member is eligible is decided before its class specialization
+  // is published ([special]/6): a name in the atom is that specialization's member declared so
+  // far, not its template's (#2156).
+  if (atom_.lookup_class != EntityId::none && !p_->classes_.find(atom_.lookup_class) &&
+      p_->class_patterns_.contains(std::to_underlying(atom_.lookup_class)))
+    q_.instantiating = atom_.lookup_class;
   // A lambda in it belongs to no declaration: its closure type is this satisfaction's own.
   s_.satisfying_atom = true;
   s_.declaration_part = true;
