@@ -1,7 +1,6 @@
 // #2079, #244: the implicit move constructor of W moves its member with the member's constructor
 // template, which beats the copy constructor for an xvalue ([class.copy.ctor]/14,
 // [over.match.best]). Copies from lvalues select the defaulted copy constructor.
-// XFAIL: ycxx the implicit move constructor that calls a member's constructor template is not defined yet; moving W is diagnosed (#244)
 // EXIT: 0
 int calls;
 struct C { int v; C(int x) : v(x) {} C(const C&) = default; template <class T> C(T&& o) : v(o.v + 100) { ++calls; } };

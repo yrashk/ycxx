@@ -88,8 +88,17 @@ export struct EhFrameFields {
 };
 
 // Append one FDE and its CIE if absent. Offsets identify signed PC-relative relocation fields.
+// A frame with call sites (`code.unwind_sites`), or one an exception must not leave
+// (`terminating`), takes the personality and an LSDA.
 export std::expected<EhFrameFields, std::string> append_eh_frame(std::vector<std::uint8_t>& section,
-                                                                EhFrameCies& cies, const MachineCode& code);
+                                                                EhFrameCies& cies, const MachineCode& code,
+                                                                bool terminating = false);
+
+// The LSDA of a frame an exception must not leave: no call sites, so the personality calls
+// std::terminate for every call ([except.spec]/5, Itanium C++ ABI §8.3).
+export std::vector<std::uint8_t> terminating_lsda() {
+  return {0xff, 0xff, 0x01, 0x00};  // omit LPStart and types, ULEB128 sites, none
+}
 
 // Encode one hosted handler or cleanup LSDA from the final instruction and landing-pad offsets.
 // For an int handler the last four bytes are the relocation field for its type entry.
@@ -1317,7 +1326,7 @@ std::expected<MachineCode, std::string> compile_function(const l2::Function& bod
 }
 
 std::expected<EhFrameFields, std::string> append_eh_frame(std::vector<std::uint8_t>& section,
-                                                         EhFrameCies& cies, const MachineCode& code) {
+                                                         EhFrameCies& cies, const MachineCode& code, bool terminating) {
   // AMD64 psABI §§3.6.2, 4.2.4 and DWARF §6.4. The return address is at CFA-8.
   // RBP initially has the caller's value.
   constexpr std::uint8_t dwarf_rbp = 6, dwarf_rsp = 7, dwarf_ra = 16;
@@ -1357,7 +1366,7 @@ std::expected<EhFrameFields, std::string> append_eh_frame(std::vector<std::uint8
     previous = row.offset;
   }
 
-  const bool handler = code.unwind_sites.has_value();
+  const bool handler = code.unwind_sites.has_value() || terminating;
   auto& cie = handler ? cies.handler : cies.ordinary;
   constexpr std::size_t word = sizeof(std::uint32_t);
   const std::size_t cie_size = handler ? 32 : 24;  // length field included
