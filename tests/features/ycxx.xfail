@@ -5,9 +5,9 @@
 draft/basic/basic.contract.eval-1.accept.cpp 'struct' not supported yet
 draft/basic/basic.contract.eval-2.accept.cpp 'contract_assert' is not supported yet
 draft/basic/basic.contract.eval-3.accept.cpp 'contract_assert' not supported yet
-draft/basic/basic.def.odr-2.reject.cpp errors elsewhere: '&' not supported yet
-draft/basic/basic.def.odr-3.reject.cpp errors elsewhere: '[' not supported yet
-draft/basic/basic.def.odr-4.reject.cpp errors elsewhere: 'auto' is not supported yet
+draft/basic/basic.def.odr-2.reject.cpp Initialization of constexpr b1 and b2 rejects references to automatic storage. The repeated underscore declarations also fail (#2290, #2420).
+draft/basic/basic.def.odr-3.reject.cpp The block function declaration fails before lookup, and the lambda parameter default produces no diagnostic for n (#2376, #300).
+draft/basic/basic.def.odr-4.reject.cpp Explicit generic-lambda operator() template arguments fail at the call before dependent odr-use is checked (#347, #2420).
 draft/basic/basic.fundamental-2.accept.cpp preprocessing directives are not supported yet
 draft/basic/basic.life-2.accept.cpp preprocessing directives are not supported yet
 draft/basic/basic.link-1.accept.cpp 'extern' not supported yet
