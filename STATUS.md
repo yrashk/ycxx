@@ -6200,7 +6200,10 @@ or a class template), or a variable template, and in a constraint-expression. Th
 - Non-template namespace-scope functions can use lambdas in default arguments (#2210). They
   use declaration-scope lookup, have TU-local linkage, and evaluate only when called without
   that argument. Declaration-scope `static_assert` is supported by #2201.
-- Default member initializers, member and template function default arguments remain under
+- Non-template member functions can also use lambdas in defaults written in their ordinary
+  class definition (#2236).
+  The complete-class pass retains the closure definitions for constant evaluation and emission.
+- Default member initializers and defaults involving class or function templates remain under
   [#338](https://github.com/yrashk/ycxx/issues/338). Unevaluated operands are the next section (#1549). Captures by reference in constant evaluation
   (#262), and weak definitions of variable
   template specializations, closure objects that are class templates' members and static locals
