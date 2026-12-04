@@ -6225,6 +6225,7 @@ public:
 
   // [lex.ext]: ordinary lookup selects the integer call form before the value is checked as nULL.
   Ex integer_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end);
+  Ex string_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end);
 
   // [lex.fcon]: choose the target's representation of `double`, `float` or `long double`.
   // The extended types' suffixes (`f16`, `bf16`, …) have no values yet (#336).
@@ -6628,7 +6629,7 @@ public:
       return trailing_constraints_satisfied(trailing_constraints(d));
     if (d.constraints == ConstId::none) return true;
     std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(d.template_params);
-    auto nf = templates().substitute_constraint(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, args));
+    auto nf = templates().substitute_for_satisfaction(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, args));
     return nf && q_->satisfied(*nf).value_or(true);
   }
 
