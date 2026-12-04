@@ -963,7 +963,10 @@ class Server {
           else x.message += "\nnote: " + note.text;
         }
         if (!m.help.empty()) x.message += "\nhelp: " + m.help;
-        if (m.insertion) x.message += "\nhelp: insert '" + m.insertion->text + "'";
+        if (const auto& edit = m.insertion) {
+          x.message += "\nhelp: insert '" + edit->text + "'";
+          x.insertion = lsp::DiagnosticInsertion{editor_path(edit->file), edit->at.line, edit->utf16_column, edit->text};
+        }
         publish(std::move(x));
       }
       // Request-level failures that have no compiler diagnostic value.
