@@ -1423,6 +1423,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Clang and GCC disagreed on the mangling there (#777), which made it a decision, not a fix.
   - Learned on #776.
 
+- **A measured feature map already records the applicable draft cases.** On #2330 the
+  site could show a measured inventory while the draft page waited for its own archive.
+  - Do: reuse the validated same-revision cases for draft outcomes and report generated
+    tests outside their measured plan. Use the complete archive when its revision matches.
+  - Learned on #2330.
+
 - **Build your own baseline: another worktree's `build/bin/ycxx` may predate its checkout.**
   #1721 took the `<iostream>` baseline from a sibling worktree whose HEAD was the same `main`
   commit, but whose binary was built 12 hours earlier, before several merges. Its 251 errors were
