@@ -7,6 +7,7 @@ struct Defaults {
   static constexpr int other(int n = [] { return value * 2; }()) { return n; }
   static constexpr int composed(int n = [] { return other(); }()) { return n; }
   static constexpr int generic(int n = [](auto a) { return a + 3; }(value)) { return n; }
+  int through_pointer(int (*f)() = [] { return 19; }) const { return f(); }
   int next(int n = [] { return ++calls; }()) const { return n; }
 
   static constexpr int value = 8;
@@ -22,5 +23,5 @@ int main() {
   Defaults d;
   if (d.next(17) != 17 || Defaults::calls != 0) return 1;
   if (d.next() != 1 || d.next() != 2) return 2;
-  return Defaults::generic() != 11;
+  return Defaults::generic() != 11 || d.through_pointer() != 19;
 }
