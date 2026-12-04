@@ -519,6 +519,11 @@ specified by the accepted [optimization design](docs/design/optimization.md) (#3
       `ycxx build --watch` uses the daemon's watch loop and reobserves the project plan.
       `ycxx show` resolves the plan and its provenance without executing build actions.
 
+12. **Rich compiler diagnostics.** The [diagnostics design](docs/design/diagnostics.md) (#1857)
+    keeps source ranges and explanatory evidence with the diagnostic value. The translation unit
+    places them against its current source snapshot. The CLI, editor, and trace consume the same
+    placed diagnostics. Terminal presentation and warning selection belong to the request.
+
 ## 5. Development process
 
 libycxx's process (`deps/libycxx/DECISIONS.md` §6) applies, adapted:
