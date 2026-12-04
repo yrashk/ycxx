@@ -3437,6 +3437,12 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   implicit access as `dt de fpT <name>`. GCC's resolved callee for a non-overloaded implicit
   member call, Clang's object-less overloaded one, and the oracles' acceptance in static and
   explicit object members are pending (#2190).
+- Without `this`, an unevaluated operand in the class's member-specification names an earlier
+  non-static data member without an object ([expr.prim.id.general]/4; #1299): a static data
+  member's initializer (`sizeof(v)`, `sizeof(A::v)`), a member's leading `decltype(a)`, an alias,
+  an array bound, a static member function's default argument. A static or explicit object member
+  function's own declarator still rejects it (`Sema::implicit_object_forbidden`), as Clang and the
+  draft's note do (#2190). Tests: `tests/own/objectless-members/`.
 - Not yet: a pack expansion in the operand (`decltype(h(a...))`, #1115), whose symbol has no
   written form yet.
 
@@ -4483,13 +4489,12 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
 - Not yet: type-trait built-ins on class template
   specializations are [#218](https://github.com/yrashk/ycxx/issues/218); a qualified call of an
   overloaded static member also instantiates the overloads it did not select
-  ([#1461](https://github.com/yrashk/ycxx/issues/1461)); a non-static member in `sizeof` in a clause
-  ([#1299](https://github.com/yrashk/ycxx/issues/1299)); the injected-class-name naming a dependent
+  ([#1461](https://github.com/yrashk/ycxx/issues/1461)); the injected-class-name naming a dependent
   base's member in a clause ([#1524](https://github.com/yrashk/ycxx/issues/1524)); out-of-class
   constructors of a class template with a requires-clause in its head are never emitted
   ([#1530](https://github.com/yrashk/ycxx/issues/1530)).
 - Tests: `tests/own/member-requires/` (52: a spec-only author's, the review's and regressions;
-  XFAILs cite #218, #157, #1150, #1299, #1461, #1524 and #1530).
+  XFAILs cite #218, #157, #1150, #1461, #1524 and #1530).
 
 ## Access control and friends (#119, 2026-11-18)
 
