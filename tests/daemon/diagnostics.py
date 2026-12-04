@@ -184,6 +184,35 @@ def editor_quick_fix(env):
     editor.change(unit, '#define RECORD struct Record { int value; }\nRECORD\n', 4)
     [macro] = diagnostics(4)
     assert actions(macro) == []
+
+    # The real path's unsaved text wins in the shared overlay. Its edit cannot target the
+    # alias's differently edited buffer, even though both have the same document version.
+    real = scope / 'z-source.cpp'
+    real.write_text('int saved;\n')
+    unit = scope / 'a-alias.cpp'
+    unit.symlink_to(real.name)
+    editor.open(real, line + '\n')
+    editor.open(unit, 'int unrelated_identifier = 3;\n')
+    [conflicting] = diagnostics(1)
+    assert actions(conflicting) == []
+
+    editor.change(unit, line + '\n', 2)
+    [reconciled] = diagnostics(2)
+    [action] = actions(reconciled)
+    [document] = action['edit']['documentChanges']
+    assert document['textDocument'] == {'uri': unit.as_uri(), 'version': 2}, document
+
+    # A remembered command can compile another spelling of a file for which only the real path
+    # is open. The source of that diagnostic is the saved file, though its URI is the buffer's.
+    unit = scope / 'remembered.cpp'
+    unit.write_text('struct Saved {}\n')
+    alias = scope / 'build-name.cpp'
+    alias.symlink_to(unit.name)
+    status, _, error = env.cxx(['-ffreestanding', '-fsyntax-only', alias.name], scope, env.daemon)
+    assert status == 1 and b"expected ';'" in error, error
+    editor.open(unit, 'int unrelated_identifier = 3;\n')
+    [saved] = diagnostics(1)
+    assert actions(saved) == []
     assert editor.finish() == 0
 
 
