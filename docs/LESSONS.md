@@ -1330,6 +1330,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     field of that type, not only with uses after the closing brace.
   - Learned on #306.
 
+- **A constant-evaluation thunk must preserve the identity of a block-scope static.** Name it
+  through its static entity, as the function body does. Check `constinit` initialization
+  from its address, a `constexpr` read through that address, and rejection of the address
+  of an automatic object.
+  - Learned on #374.
 - **A query that every lookup asks must not start analyses.** On #1150 a `Questions` hook that
   unqualified name lookup calls (`dependent_member_using`) ran `item_sema` on the class's using items
   to be sure they were recorded. On `<iostream>` it re-entered an item whose analysis was running

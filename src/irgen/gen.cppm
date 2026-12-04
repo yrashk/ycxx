@@ -541,7 +541,8 @@ class Gen {
     for (uint32_t i = 0; fn_.thunk && i < slots_.size(); ++i) {
       if (slots_[i]) continue;
       const ast::LocalRec rec = in_.seqs.at(fn_.body.locals, i);
-      if (rec.flags & ast::local_flag::requires_parameter) continue;
+      // A block-scope static keeps its identity when the thunk evaluates an initializer.
+      if (rec.entity != ast::EntityId::none || (rec.flags & ast::local_flag::requires_parameter)) continue;
       ast::QualType t = rec.type;
       if (std::ranges::binary_search(fn_.opaque_record_locals, i)) {
         const bool reference = facts_.is_reference(t);
@@ -572,7 +573,7 @@ class Gen {
         continue;
       // An enclosing automatic nullptr_t can be converted without reading its object (CWG 2907).
       // Give that synthetic object ordinary automatic storage's initial fill ([basic.indet]).
-      bool automatic_nullptr = rec.entity == ast::EntityId::none && is_nullptr(t);
+      bool automatic_nullptr = is_nullptr(t);
       Place p = begin_object(t, automatic_nullptr ? ir::Init::erroneous : ir::Init::indeterminate);
       if (i < fn_.local_values.size() && fn_.local_values[i]) {
         store(initializing_place(p), constant(t, *fn_.local_values[i]));
@@ -3773,7 +3774,7 @@ class Gen {
       if (i >= slots_.size()) unsupported(a, "naming a local that is not declared yet");
       if (!slots_[i]) {
         const ast::LocalRec rec = in_.seqs.at(fn_.body.locals, i);
-        if (!fn_.thunk && rec.entity != ast::EntityId::none && !facts_.is_reference(rec.type))
+        if (rec.entity != ast::EntityId::none && !facts_.is_reference(rec.type))
           return static_place(rec);
         unsupported(a, "naming a local that is not declared yet");
       }
