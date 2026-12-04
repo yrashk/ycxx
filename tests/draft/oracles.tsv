@@ -1189,8 +1189,6 @@ temp.dep.type-3	04ad465b7e3e2390	clang	0
 temp.dep.type-3	04ad465b7e3e2390	gcc	0	
 temp.dep.type-4	268ba5c423a2cace	clang	1	8: missing 'typename' prior to dependent type name 'decltype(t.A::f())::B'
 temp.dep.type-4	268ba5c423a2cace	gcc	1	8: need 'typename' before 'decltype (t.A::f())::B' because 'decltype (t.A::f())' is a dependent scope [-Wtemplate-body]
-temp.dep.type-5	194d6208a6dfbbf8	clang	1	11: member 'm' found in multiple base classes of different types
-temp.dep.type-5	194d6208a6dfbbf8	gcc	1	11: request for member 'm' is ambiguous
 temp.dep.type-6	893f9ead91bdfce3	clang	0	
 temp.dep.type-6	893f9ead91bdfce3	gcc	0	
 temp.expl.spec-1	3c1b0ee1b57bbc81	clang	0	

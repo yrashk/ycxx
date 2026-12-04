@@ -12,7 +12,7 @@ filed against the subclause (`cwg-issues.tsv`): an open one is often the cause, 
 can mean the example or the compiler predates the resolution. Triage notes go in the issue
 that fixes the test or the compiler, not here.
 
-185 tests; both oracles disagree on 85.
+184 tests; both oracles disagree on 84.
 
 | test | draft | Clang 23 | GCC 16 | CWG issues on the subclause |
 |---|---|---|---|---|
@@ -173,7 +173,6 @@ that fixes the test or the compiler, not here.
 | [temp.local-5](temp/temp.local-5.reject.cpp) | reject | no error at line 4 — 2: declaration of 'T' shadows template parameter; 9: declaration of 'X' shadows template parameter | agrees | open: [186](https://wg21.link/cwg186), [316](https://wg21.link/cwg316), [459](https://wg21.link/cwg459); 7 resolved |
 | [temp.local-6](temp/temp.local-6.accept.cpp) | accept | agrees | rejects: error at unannotated line 15 — 15: no declaration matches 'void N::A&lt;T&gt;::g()' [-Wtemplate-body] | open: [186](https://wg21.link/cwg186), [316](https://wg21.link/cwg316), [459](https://wg21.link/cwg459); 7 resolved |
 | [temp.dep.general-1](temp/temp.dep.general-1.accept.cpp) | accept | rejects: error at unannotated line 1, 3, 4 — 1: no template named 'B'; 3: no template named 'B' | rejects: error at unannotated line 1 — 1: expected template-name before '&lt;' token [-Wtemplate-body]; 1: expected '{' before '&lt;' token |  |
-| [temp.dep.type-5](temp/temp.dep.type-5.reject.cpp) | reject | no error at line 15; error at unannotated line 11 — 11: member 'm' found in multiple base classes of different types | no error at line 15; error at unannotated line 11 — 11: request for member 'm' is ambiguous | open: [1289](https://wg21.link/cwg1289), [1390](https://wg21.link/cwg1390), [1524](https://wg21.link/cwg1524), [1619](https://wg21.link/cwg1619), [1905](https://wg21.link/cwg1905), [2074](https://wg21.link/cwg2074) (+1); 19 resolved |
 | [temp.dep.splice-1](temp/temp.dep.splice-1.accept.cpp) | accept | rejects: error at unannotated line 3, 4, 12 — 3: expected a type; 3: expected expression | agrees |  |
 | [temp.dep.splice-2](temp/temp.dep.splice-2.reject.cpp) | reject | no error at line 9; error at unannotated line 3 — 3: expected expression; 3: expected member name or ';' after declaration specifiers | no error at line 9; error at unannotated line 3 — 3: wrong number of template arguments (2, should be 1) |  |
 | [temp.dep.namespace-1](temp/temp.dep.namespace-1.accept.cpp) | accept | rejects: error at unannotated line 1 — 1: 'meta' file not found | rejects with no located error |  |

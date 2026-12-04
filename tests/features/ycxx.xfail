@@ -269,7 +269,6 @@ draft/temp/temp.dep.splice-1.accept.cpp 'template' not supported yet
 draft/temp/temp.dep.splice-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.dep.type-2.accept.cpp 'template' not supported yet
 draft/temp/temp.dep.type-4.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/temp/temp.dep.type-5.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/temp/temp.dep.type-6.accept.cpp 'template' not supported yet
 draft/temp/temp.expl.spec-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.expl.spec-4.reject.cpp errors elsewhere: 'class' not supported yet

@@ -756,7 +756,7 @@ temp.dep.type-1	temp.dep.type	2	source/templates.tex:5551	accept
 temp.dep.type-2	temp.dep.type	3	source/templates.tex:5595	accept	
 temp.dep.type-3	temp.dep.type	4	source/templates.tex:5624	accept	
 temp.dep.type-4	temp.dep.type	5	source/templates.tex:5669	reject	
-temp.dep.type-5	temp.dep.type	6	source/templates.tex:5691	reject	
+temp.dep.type-5	temp.dep.type	6	source/templates.tex:5691	reject	Instantiate both member functions with calls, check the unambiguous base in a constant expression, and mark the error at the ambiguous access.
 temp.dep.type-6	temp.dep.type	9	source/templates.tex:5737	accept	
 temp.dep.expr-1	temp.dep.expr	3	source/templates.tex:5842	accept	
 temp.dep.splice-1	temp.dep.splice	2	source/templates.tex:6136	accept	
