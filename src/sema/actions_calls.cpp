@@ -689,7 +689,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   auto m = *as<ast::Member>(callee);
   const Bound& bound = bound_.at(std::to_underlying(callee.id));
   // An enum-prefix binding has no receiver. Only its selected static candidate can be called.
-  const bool objectless_prefix = !bound.prefix_candidates.empty();
+  const bool objectless_prefix = !bound.prefix_candidates.empty() && !bound.object;
   std::vector<const Braced*> lists;
   if (auto b = std::ranges::find_if(args, [&](const Ex& a) { return is_braced(a); }); b != args.end()) {
     if (!objectless_prefix) {

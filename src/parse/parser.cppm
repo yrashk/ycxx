@@ -1333,6 +1333,28 @@ public:
   };
 
   enum class NamedExceptionSpec { ordinary, class_member, deferred_class_member, defaulted_assignment, member_template };
+
+  // The type of `this` in a member function declarator's trailing return type, after its
+  // cv-qualifier-seq ([expr.prim.this]/3, [class.mfct.non.static]/2): a non-static member's in its
+  // class (`member_object_class`), or a qualified declarator's that names a non-static member
+  // function of a complete class. None for an explicit object member function.
+  std::optional<QualType> declarator_object(const Level& l, const Suffix& suffix) {
+    if (suffix.explicit_object_at) return std::nullopt;
+    auto& types = s_->types();
+    std::optional<QualType> cls = member_object_class;
+    if (l.qualified) {
+      cls = std::nullopt;
+      if (!l.scope.type || !types.is_class(*l.scope.type)) return std::nullopt;
+      const sema::ClassRec* cr = s_->class_rec(types.class_of(*l.scope.type));
+      if (!cr || !std::ranges::any_of(cr->members, [&](const sema::MemberDeclRec& m) {
+            return m.name == l.name && m.is_function && !m.is_static;
+          }))
+        return std::nullopt;
+      cls = ast::without_cv(*l.scope.type);
+    }
+    if (!cls) return std::nullopt;
+    return types.pointer(types.add_cv(*cls, suffix.cv));
+  }
   enum class MemberArrayBounds { none, sizeof_type, nested_layout };
 
   // declarator, or abstract-declarator when `abstract` ([dcl.decl.general], [dcl.name]).
@@ -2018,7 +2040,10 @@ public:
             auto saved_parameters = std::exchange(written_function_parameters_,
                                                   written ? std::move(written_parameters) : std::map<u32, ast::VDepFnParam>{});
             const bool saved_writing = std::exchange(writing_trailing_return_, written);
+            const auto object = l.named && in_params_ == 0 ? declarator_object(l, suffix) : std::nullopt;
+            const auto saved_this = object ? std::exchange(s_->this_type, object) : s_->this_type;
             suffix.trailing = type_id(/*placeholder_ok=*/true);
+            s_->this_type = saved_this;
             writing_trailing_return_ = saved_writing;
             written_function_parameters_ = std::move(saved_parameters);
             suffix.trailing_tokens = std::pair(trailing_begin, index());
@@ -2444,6 +2469,9 @@ public:
   bool packs_in_declarators_ = false;
   // An ordinary default of a consteval function is evaluated with that function's call.
   bool consteval_parameter_defaults = false;
+  // The class of a non-static member's declarator in its class's member-specification: `this`
+  // names its object in the declarator's trailing return type ([expr.prim.this]/3).
+  std::optional<QualType> member_object_class;
 
   // Whether the `(` here begins a parameter-declaration-clause rather than an initializer
   // ([dcl.ambig.res]: what can be a declaration is one).
@@ -4531,6 +4559,20 @@ public:
         ast::VWrittenTrait{name, s_->ins().intern_seq(types), primary_gcc}));
   }
 
+  // A member named without an object in a member function's trailing return type is written as
+  // `(*this).name`, `dt de fpT <name>` ([expr.prim.id.general]/2, Itanium C++ ABI §5.1.6; #2181).
+  bool record_implicit_member(Ex result, NameId name) {
+    if (!writing_constraint_atom_ || !result.ok() || !s_->this_type) return false;
+    bool implicit = s_->as<ast::Member>(result).has_value();
+    if (const auto ref = s_->as<ast::DeclRef>(result))
+      implicit = s_->world().entities.rec(ref->entity).kind == sema::EntityKind::data_member;
+    if (!implicit) return false;
+    const std::array self{s_->ins().intern_value(ast::VWrittenThis{})};
+    const auto object = s_->ins().intern_value(ast::VWrittenOperator{u8(Tk::star), s_->ins().intern_seq(std::span<const ConstId>(self))});
+    written_operators_.insert_or_assign(result.id, s_->ins().intern_value(ast::VWrittenMember{
+        object, name, s_->ins().intern_seq(std::span<const ast::TemplateArg>{}), false, false}));
+    return true;
+  }
   void record_written_operator(Ex result, Tk token, std::span<const ConstId> operands) {
     if (!result.ok() || std::ranges::contains(operands, ConstId::none)) return;
     written_operators_.insert_or_assign(result.id, s_->ins().intern_value(
@@ -6511,6 +6553,7 @@ public:
       const bool callee = is(Tk::l_paren);
       const bool immediate_default_call = callee && in_integral_template_default_ && !s_->unevaluated;
       Ex result = s_->name_expr(n, begin, pos(), callee, immediate_default_call);
+      if (record_implicit_member(result, n)) return result;
       if (callee) record_written_callee(result, n, begin, /*template_id=*/false);
       else record_current_instantiation_member(result, n);
       return result;
