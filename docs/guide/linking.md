@@ -43,6 +43,13 @@ unresolved weak symbol contains zero. [#979](https://github.com/yrashk/ycxx/issu
   [#484](https://github.com/yrashk/ycxx/issues/484)
 - For mixed Linux objects, the pinned libycxx `<cstddef>` byte operator uses the same Itanium
   linkage name in ycxx, GCC and Clang. [#64](https://github.com/yrashk/ycxx/issues/64)
+- Namespace-scope objects with destructors, and block-scope statics, work in freestanding
+  (`-nostdlib`) x86-64 and AArch64 Linux executables. The startup supplies `__cxa_atexit`, a
+  hidden `__dso_handle` and single-threaded `__cxa_guard_*` functions when the objects reference
+  them and do not define them, GCC's and Clang's objects included. It runs the destructors, the
+  last registered first, after main returns. Past 32768 registrations, `__cxa_atexit` returns -1.
+  Hosted links take these from glibc and libycxx.
+  [#400](https://github.com/yrashk/ycxx/issues/400), [#655](https://github.com/yrashk/ycxx/issues/655)
 
 ### Package Linux objects into a static library
 
@@ -232,7 +239,11 @@ instantiations, closures of inline functions and the static locals of inline fun
 together on all three targets, for example two sources that both include `<string>`. Each such
 entity has one address and, for a static local, one initialization in the program, with ycxx's
 linker or the system's, also beside GCC's and Clang's objects. ELF data goes in COMDAT groups as
-GCC and Clang emit it. An inline variable initialized by code is not supported yet
+GCC and Clang emit it. An inline variable, or a template's static data member, that is
+initialized by code is initialized once, by the first unit that runs its initializer, under a
+guard variable shared with GCC's and Clang's objects. On Linux its type cannot have a destructor
+yet ([#400](https://github.com/yrashk/ycxx/issues/400)), and an in-class `static inline` member
+of a class template still needs a constant initializer
 ([#368](https://github.com/yrashk/ycxx/issues/368)).
 [#1928](https://github.com/yrashk/ycxx/issues/1928) · [#2051](https://github.com/yrashk/ycxx/issues/2051)
 
@@ -327,8 +338,10 @@ code. This includes:
 [#849](https://github.com/yrashk/ycxx/issues/849) · [#851](https://github.com/yrashk/ycxx/issues/851) ·
 [#853](https://github.com/yrashk/ycxx/issues/853)
 
-On AArch64 Linux, ycxx's functions have unwind information, so an exception passes through any
-ycxx frame that has nothing to destroy. [#1991](https://github.com/yrashk/ycxx/issues/1991)
+On x86-64 and AArch64 Linux, ycxx's functions have unwind information, so an exception passes
+through any ycxx frame that has nothing to destroy, including inline functions, template
+instantiations and lambdas. A `noexcept` function stops it and calls `std::terminate`.
+[#1991](https://github.com/yrashk/ycxx/issues/1991) · [#1931](https://github.com/yrashk/ycxx/issues/1931)
 
 ### Throwing and catching
 
@@ -356,11 +369,29 @@ exits from an external `void()` call and let the original exception reach a peer
 On x86-64 and AArch64 Linux, a function's locals and temporaries with destructors are destroyed
 when a call in their scope throws, and the exception continues out of the function.
 
-Constructors, partly built aggregates and some other constructs still give their functions no unwind information, and neither do most functions with nothing to destroy, so an
-exception through them terminates. On AArch64 Linux, only those functions lack it. When ycxx still refuses such a call, the error points at that
-call.
+The same holds for objects under construction or destruction: a constructor's completed bases and
+members, an aggregate's or a lambda's completed elements, the members a destructor has not reached,
+a `new`-expression's storage when the constructor throws, and a guarded static whose initializer
+throws, which can be initialized again.
+[#1932](https://github.com/yrashk/ycxx/issues/1932)
+
+An array of a class is destroyed element by element, the last first, when the constructor of a
+later element throws. A `throw` of an `int`, or of a class on x86-64 Linux, destroys the objects
+pending in its function as a throwing call does.
+
+On both Linux targets, a `throw` of a class with a constructor or destructor, or with bases,
+builds the object in the runtime's exception memory and frees that memory if the constructor
+throws. A peer's handler catches it by the class or a public base, and the runtime calls its
+destructor after the handler. Classes with a virtual base and classes aligned above 16 bytes are
+refused at the `throw`. ycxx's own handlers do not catch class objects yet
+([#2184](https://github.com/yrashk/ycxx/issues/2184)).
+[#2050](https://github.com/yrashk/ycxx/issues/2050)
+
+A function with nothing to destroy lets an exception through, and a `noexcept` function
+terminates it ([except.spec]). A destructor that may throw while other objects end is refused,
+and the error points at that call.
 [#1929](https://github.com/yrashk/ycxx/issues/1929) · [#1931](https://github.com/yrashk/ycxx/issues/1931) ·
-[#1932](https://github.com/yrashk/ycxx/issues/1932) · [#1938](https://github.com/yrashk/ycxx/issues/1938)
+[#2162](https://github.com/yrashk/ycxx/issues/2162) · [#1938](https://github.com/yrashk/ycxx/issues/1938)
 
 ## Runtime casts with borrowed objects on Linux
 

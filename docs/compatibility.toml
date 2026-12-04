@@ -994,6 +994,18 @@ probe = 'template<template<class> concept C, template<C> class TT> struct Box;'
 evidence = ["tests/draft/temp/temp.param-11.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 syntax, template argument matching and ELF and Mach-O primary symbols", "Cold and resident ycxx object and diagnostic comparisons on both targets and a native Linux Clang caller"]
 
 [[divergence]]
+id = "concept-dependent-function-template-subsumption"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.constr.order]/3-5, [temp.func.order], P2841R7"
+prior = "Order two constrained function templates whose normal forms share a concept-dependent constraint."
+spec = "Exclude concept-dependent constraints from subsumption against another constrained function template. A viable constrained candidate can still outrank an unconstrained template."
+gcc = "GCC 16.2 rejects concept template parameters before overload ordering."
+clang = "Clang 23.1.6 selects the refined constraint in the tested overload set that shares a concept-dependent constraint."
+probe = "In the P2841R7 example, choose between a constraint A<X> and a refinement B<X> that normalizes to true and A<X>."
+evidence = ["tests/own/concepts/concept-dependent-subsumption.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 strict C++26 syntax probes"]
+
+[[divergence]]
 id = "constrained-builtin-predicate-symbol"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -1506,17 +1518,33 @@ limits = "Nested union variants that fail earlier member declaration checks and 
 evidence = ["tests/daemon/compatibility.py", "tests/daemon/empty_union/union-written-holder-dtor-member-defaulted.accept.cpp", "tests/daemon/empty_union/union-written-holder-dtor-base-defaulted.accept.cpp"]
 
 [[divergence]]
+id = "trivial-union-special-members"
+status = "partial"
+mode_status = { spec = "pending", gcc = "supported", clang = "supported" }
+reference = "[class.default.ctor]/2–3, [class.dtor]/7–8, [class.union.anon], P3074, #203, #2135"
+prior = "Reject an anonymous union whose variant member has a nontrivial constructor or destructor."
+spec = "Same as gcc. The pinned draft's trivial union default constructor and destructor (P3074) are #203."
+gcc = "A variant member with a nontrivial, deleted or missing default constructor deletes the implicit default constructor of its union when no variant member has a default member initializer, and that of a class with a member of that union type. A nontrivial variant destructor deletes an anonymous union's destructor, and with it the destructor of an enclosing class that does not write one. A written constructor or destructor of the enclosing class leaves the anonymous union member alone."
+clang = "Same as gcc."
+spec_observed = "The pinned draft gives such a union a trivial default constructor and a trivial destructor, so default-initializing and destroying the union or its enclosing class is valid and does nothing to the variant member."
+gcc_observed = "GCC 16.2 reports the deleted default constructor and destructor and names the variant member with the nontrivial operation."
+clang_observed = "Clang 23 reports the implicitly deleted default constructor or destructor."
+probe = 'struct T { T() {} ~T() {} }; struct S { union { T t; }; }; void f() { S s; }'
+limits = "A default member initializer on a nontrivial variant member of an anonymous union is #203."
+evidence = ["tests/own/unions/anonymous-nontrivial-deleted.reject.cpp", "tests/own/unions/nontrivial-default-deleted.reject.cpp", "tests/own/unions/anonymous-nontrivial.run.cpp"]
+
+[[divergence]]
 id = "class-head-alignment"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "[dcl.align]/4–6, #303, Itanium C++ ABI §2.2"
+reference = "[dcl.align]/4–6, [temp.variadic]/5, #303, Itanium C++ ABI §2.2"
 prior = "Check the strictest of repeated class-head alignments and require consistent defining and nondefining declarations."
-spec = "Use the strictest nonzero alignment, diagnose weaker-than-natural alignment, and require equivalence with the definition. Distinct opaque declarations may both precede a definition. A class template's or partial specialization's definition applies the same rules to each specialization, with dependent operands evaluated when it is instantiated."
-gcc = "Use the last nonzero class-head alignment and respect natural alignment as a minimum. An omitted or zero definition alignment inherits the latest nonzero forward alignment. A later aligned declaration leaves a complete class's layout unchanged. A class template's specializations follow the same rules."
+spec = "Use the strictest nonzero alignment, diagnose weaker-than-natural alignment, and require equivalence with the definition. Distinct opaque declarations may both precede a definition. A class template's or partial specialization's definition, and a member class or local class in a templated entity, applies the same rules to each specialization, with dependent operands evaluated when it is instantiated. A pack expansion is one specifier per element."
+gcc = "Use the last nonzero class-head alignment and respect natural alignment as a minimum. An omitted or zero definition alignment inherits the latest nonzero forward alignment. A later aligned declaration leaves a complete class's layout unchanged. A class template's specializations, member classes, local classes and the elements of a pack expansion follow the same rules. A non-static data member's alignment-specifiers take the strictest, as in spec."
 clang = "Use the strictest nonzero alignment. Diagnose different alignments even on two opaque declarations. Check a zero-only redeclaration according to whether it appears before, on, or after the definition."
 clang_observed = "On x86-64 Linux and AArch64 Darwin, accepts a leading alignas(0) on a forward declaration followed by a definition with a different request. A zero-only definition mismatches a preceding request greater than one. A zero-only redeclaration after an aligned definition is accepted. A zero and a nonzero request on successive opaque declarations cause a compiler failure. ycxx diagnoses the mismatch."
 probe = "struct alignas(16) alignas(8) alignas(0) X { char value; }; static_assert(alignof(X) == 8);"
-evidence = ["tests/own/layout/class-head-alignas/class-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-missing-definition-alignment.reject.cpp", "tests/own/layout/class-head-alignas/class-opaque-alignments.accept.cpp", "tests/own/layout/class-head-alignas/class-template-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-template-too-weak.reject.cpp", "tests/daemon/compatibility.py"]
+evidence = ["tests/own/layout/class-head-alignas/class-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-missing-definition-alignment.reject.cpp", "tests/own/layout/class-head-alignas/class-opaque-alignments.accept.cpp", "tests/own/layout/class-head-alignas/class-template-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-template-too-weak.reject.cpp", "tests/own/layout/alignas/member-too-weak.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "class-head-zero-forward-weaken"
@@ -1666,6 +1694,20 @@ static_assert(!__is_trivially_copyable(W));  // spec, clang; true under -fcompat
 int take(W w);                               // W by address; in registers under -fcompat=gcc
 '''
 evidence = ["tests/own/builtins/trivially-copyable-member-template-selected.accept.cpp", "tests/own/abi/template-move.run.cpp", "tests/own/classes/implicit-move-member-template.run.cpp", "tests/daemon/compatibility.py", "tests/unit/pipeline/linux_compile.py"]
+
+[[divergence]]
+id = "destructibility-trait-access-context"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[meta.unary.prop] (is_destructible, is_nothrow_destructible), [class.access], #218"
+prior = "The destructibility traits did not answer for class operands."
+spec = "A destructor that is private or protected makes the class not destructible, also when the trait is asked inside a friend or member of the class: access is checked from a context unrelated to the class, as for the other traits."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 checks the access from the context of the trait: a friend of the class gets true."
+clang_observed = "Same as spec (Clang 23.1.5)."
+probe = 'class B { friend struct F; ~B() {} }; struct F { static_assert(!__is_destructible(B)); };'
+evidence = ["tests/own/builtins/is_destructible_friend_context.accept.cpp"]
 
 [[divergence]]
 id = "member-declarator-requires-clause"
@@ -2498,6 +2540,48 @@ int use() { return plus(C{}).value + linear<5>().value; }
 evidence = ["tests/daemon/compatibility.py", "tests/own/abi/dependent-operator-args.run.cpp", "tests/own/dependent-operators/signature-arguments.run.cpp"]
 
 [[divergence]]
+id = "written-trailing-decltype-clang-forms"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[dcl.type.decltype], [temp.over.link]/5, Itanium C++ ABI §5.1.5.8 and §5.1.6, #1884, #1893, #2182"
+spec = "A function template's trailing `decltype` of a dependent expression is written `DT <expression> E` in its specializations' symbols. A `static_cast<T&&>` operand is `sc OT_ <expression>`. A call stays an unresolved name when the member template's class arguments make its arguments non-type-dependent."
+gcc = "Same as spec."
+clang = "Same as spec. Matching Clang's forms below remains pending (#2182)."
+gcc_observed = "GCC 16.2 on Linux x86-64: `free_less<int&, int>` with `-> decltype(static_cast<T&&>(t) < static_cast<U&&>(u))` is `_Z9free_lessIRiiEDTltscOT_fp_scOT0_fp0_ES2_S4_`. `Box<int>::g<int>` with `-> decltype(h(K(a)))` is `_ZN3BoxIiE1gIiEEDTcl1hcvifp_EET_`."
+clang_observed = "Clang 23.1.6 on Linux x86-64: `_Z9free_lessIRiiEDTltscT_fp_scT0_fp0_EOS1_OS2_`, with the cast's target written without its `O`, and `_ZN3BoxIiE1gIiEEDTclL_Z1hiEcvifp_EET_`, with the callee resolved to `h(int)`."
+limits = "Other written forms, such as calls, member access and operators on unconverted parameters, have the same symbol in both oracles and are checked against a Clang-compiled peer."
+probe = '''
+template <class T, class U>
+auto free_less(T&& t, U&& u) -> decltype(static_cast<T&&>(t) < static_cast<U&&>(u)) { return t < u; }
+int h(int i) { return i + 1; }
+template <class K> struct Box { K k; template <class A> auto g(A a) -> decltype(h(K(a))) { return h(a) + k; } };
+int use(int x) { Box<int> b{5}; return free_less(x, 2) + b.g(1); }
+'''
+evidence = ["tests/own/trailing-return-decltype/symbols.run.cpp", "tests/own/trailing-return-decltype/member-symbols.run.cpp"]
+
+[[divergence]]
+id = "trailing-return-this-oracle-forms"
+status = "partial"
+mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
+reference = "[expr.prim.this]/3, [expr.prim.id.general]/2, Itanium C++ ABI §5.1.6, #2181, #2190"
+spec = "In a member function's trailing return type, a member named without an object is `(*this).name`. A member template's symbol writes it as `dt de fpT <name>`, and a call of it as `cl dt de fpT 1m <args> E`. `this` is rejected in the declaration of a static or explicit object member function, as is a non-static data member named there without an object."
+gcc = "Same as spec. GCC's forms below are pending (#2190)."
+clang = "Same as spec. Clang's forms below are pending (#2190)."
+gcc_observed = "GCC 16.2 on Linux x86-64: for `template <class A> auto c(A a) -> decltype(m(a))` in `struct B`, it writes a non-overloaded `m` resolved: `_ZN1B1cIiEEDTcldtdefpTL_ZNS_1mEiEfp_EET_`. An overloaded `m` is `cldtdefpT1mfp_E`. It also resolves a non-overloaded `this->m(a)`: `clptfpTL_ZNS_1mEiEfp_E`. It accepts `static auto s() -> decltype(base)`, and `this` or `base` in an explicit object member function's trailing return type."
+clang_observed = "Clang 23.1.6 on Linux x86-64: a non-overloaded `m` is `cldtdefpT1mfp_E`, and an overloaded one drops the object: `_ZN1B1cIiEEDTcl1mfp_EET_`. It rejects `static auto s() -> decltype(base)` and accepts `this` or `base` in an explicit object member function's trailing return type."
+limits = "Data members (`dtdefpT4base`) and `this->base` (`ptfpT4base`) have the same symbol in both oracles and are checked against a Clang-compiled peer. `this->m(a)` with an overloaded `m` is `clptfpT1mfp_E` in both."
+probe = '''
+struct B {
+  int base = 1;
+  int m(int i) { return i * 2; }
+  template <class A> auto c(A a) -> decltype(m(a)) { return m(a); }
+  template <class A> auto g(A a) -> decltype(base + a) { return base + a; }
+};
+int use() { B b; return b.c(1) + b.g(1); }
+'''
+evidence = ["tests/own/trailing-return-decltype/this-members.run.cpp", "tests/own/trailing-return-decltype/this-members.reject.cpp", "tests/own/trailing-return-decltype/this-symbols.run.cpp"]
+
+[[divergence]]
 id = "subscript-expression-list"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -2689,3 +2773,80 @@ spec = "Without -fproposal=p2688r6, `match` stays an identifier. With it, match 
 gcc = "Same as spec. GCC 16.2 has no P2688 option; it builds the output of `ycxx rewrite -fproposal=p2688r6`."
 clang = "Same as spec. Upstream Clang 23.1 has no P2688 option; it builds the output of `ycxx rewrite`, except the parts that need reflection."
 evidence = ["tests/own/p2688", "tests/unit/proposals"]
+
+[[divergence]]
+id = "value-init-class-default-constant"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[dcl.init.general]/9, [class.default.ctor]/4, [expr.const], #118"
+prior = "A default member initializer of class type was not supported (#118)."
+spec = "`constexpr P p = P();` for an aggregate with an `int` member without a default and a class-type default (`KV slot{1, 2};`) is a constant: value-initialization zero-initializes the object before its non-trivial implicit default constructor runs, so the `int` is 0."
+gcc = "Same as spec: ycxx has no gcc-mode rule for this case. Matching GCC would reject the initializer as not a constant expression."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 rejects `constexpr P p = P();` with \"'P()' is not a constant expression because it refers to an incompletely initialized variable\". It accepts `constexpr P q{};`, where aggregate initialization value-initializes the `int`."
+example = '''
+struct KV { int key; int value; };
+struct P { int a; KV slot{1, 2}; };
+constexpr P p = P();
+static_assert(p.a == 0 && p.slot.value == 2);
+'''
+evidence = ["tests/own/classes/class-default-member-init/constexpr-value-init.accept.cpp"]
+
+[[divergence]]
+id = "throw-copy-unrelated-context"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[except.throw]/5, #2050"
+prior = "A class exception object other than a trivial one-field class was not supported."
+spec = "Copy-initializing the class from a `const T` lvalue must be well-formed and select a public constructor, even when the throw elides or moves the copy. A deleted, non-public or non-const copy constructor makes the throw ill-formed."
+gcc = "Only the initialization the throw performs is checked: a prvalue operand is elided and an implicitly movable local is moved."
+clang = "Same as gcc."
+gcc_observed = "GCC 16.2 accepts `throw T(1);` for a T whose copy constructor is deleted, private or takes `T&`, and `throw t;` for a move-only local t."
+clang_observed = "Clang 23.1.6 accepts the same throws."
+example = '''
+struct MoveOnly { MoveOnly(int); MoveOnly(MoveOnly&&); };
+void raise() { throw MoveOnly(1); }  // error in spec mode; accepted under -fcompat=gcc|clang
+'''
+evidence = ["tests/own/throw-expression/copy-elided.reject.cpp", "tests/own/throw-expression/copy-required.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "throw-parenthesized-move"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.prim.id.unqual]/4, #2050"
+prior = "A class exception object other than a trivial one-field class was not supported."
+spec = "A possibly parenthesized name of an implicitly movable local is moved by `throw`, as by `return`."
+gcc = "A parenthesized name is copied by `throw`; `return` still moves it."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 rejects `throw (p);` and `throw ((p));` for a local or parameter p whose class deletes `T(T&)` and has a move constructor, and accepts `return (p);`."
+clang_observed = "Clang 23.1.6 accepts all of them."
+example = '''
+struct Picky { Picky(int); Picky(const Picky&); Picky(Picky&) = delete; Picky(Picky&&); };
+void raise() { Picky p(1); throw (p); }  // moved; an error under -fcompat=gcc
+'''
+evidence = ["tests/own/throw-expression/implicit-move-parenthesized.accept.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "indirect-delegating-constructor-cycles"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.base.init]/6, #1751"
+prior = "Diagnose direct self-delegation and accept the tested indirect cycles."
+spec = "Diagnose indirect delegation cycles even though [class.base.init]/6 leaves the diagnostic optional."
+gcc = "Accept the tested indirect cycles as GCC 16.2 does. Diagnose direct self-delegation."
+clang = "Diagnose the tested indirect cycles, as in spec mode."
+probe = "struct C { C(int) : C('a') {} C(char) : C(1) {} };"
+evidence = ["tests/draft/class/class.base.init-3.reject.cpp", "tests/daemon/compatibility.py", "tests/incremental/constructor-delegation-cycle.incr", "GCC 16.2 and upstream Clang 23.1.6 delegation cycle probes"]
+
+[[divergence]]
+id = "constructor-reference-member-temporary"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.base.init]/8 and /13, CWG1696, #2215"
+prior = "Accept both bindings."
+spec = "Diagnose when a constructor's mem-initializer or selected default member initializer binds a reference member to a temporary."
+gcc = "Accept both bindings."
+clang = "Diagnose both bindings."
+gcc_observed = "GCC 16.2 accepts both pinned examples."
+clang_observed = "Clang 23 rejects both. Its defaulted-constructor diagnostic points to the initializer's declaration."
+evidence = ["tests/draft/class/class.base.init-5.reject.cpp", "tests/draft/class/class.base.init-8.reject.cpp", "tests/daemon/compatibility.py"]

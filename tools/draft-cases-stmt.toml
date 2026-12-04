@@ -1,0 +1,79 @@
+["stmt.if-1"]
+fingerprint = "a496f4088c0ca2e2"
+reason = "Put the constexpr if in a function so the array size can be tested as a condition."
+prepend = "void check_condition() {\n"
+append = '}'
+
+["stmt.iter.general-1"]
+fingerprint = "182d1fefcadeef90"
+reason = "Supply the loop counter and check both forms leave it at the same value without leaking the local declaration."
+kind = 'run'
+prepend = '''
+int main() {
+  int x = 3;
+'''
+replace = [{from="\n\nwhile", to="\nint i = x;\nx = 3;\nwhile"}]
+append = '''
+  return i == -1 && x == -1 ? 0 : 1;
+}
+'''
+
+["stmt.while-1"]
+fingerprint = "0f185f46a4649f6a"
+reason = "Put the loop in a function and count construction and destruction on both condition evaluations."
+kind = 'run'
+prepend = "int constructions = 0, destructions = 0;\n"
+replace = [
+  {from='A(int i) : val(i) { }', to='A(int i) : val(i) { ++constructions; }'},
+  {from='~A() { }', to='~A() { ++destructions; }'},
+  {from='int i = 1;', to="int main() {\n  int i = 1;"},
+]
+append = '''
+  return constructions == 2 && destructions == 2 ? 0 : 1;
+}
+'''
+
+["stmt.ranged-1"]
+fingerprint = "1f832d85caafc7cf"
+reason = "Put the range-based for in a function and check that the reference updates each array element."
+kind = 'run'
+prepend = "int main() {\n"
+append = '''
+  for (int i = 0; i != 5; ++i)
+    if (array[i] != 2 * (i + 1))
+      return 1;
+  return 0;
+}
+'''
+
+["stmt.dcl-1"]
+fingerprint = "a35205568277c0ef"
+reason = "Declare the example's non-trivial class. GCC diagnoses the destination label of the same invalid jump."
+prepend = "struct X { X(int); ~X(); };\n"
+replace = [
+  {from='//! error: jump into scope of a', to='//! error[ycxx] //! error[clang]: jump into scope of a'},
+  {from="\nlx:\n", to="\nlx: //! error[gcc]: jump into scope of a\n"},
+]
+
+["stmt.ambig-1"]
+fingerprint = "ab5c16fe34b7956b"
+reason = "Supply the type and operators, and mark the pointer initialization that the draft prose says is ill-formed."
+prepend = '''
+struct T {
+  T();
+  T(int);
+  T(int, int);
+  struct M { int m; };
+  M* operator->();
+  T operator++(int);
+  T operator<<(int);
+};
+void probe(int a, int c) {
+'''
+replace = [{from='T(*g)(double(3));   // declaration', to='T(*g)(double(3));   //! error: pointer initialized by double'}]
+append = '}'
+xfail = "redefinition of 'a' in the expression-statement"
+
+["stmt.ambig-3"]
+fingerprint = "a108212eb40505f2"
+skip = 'ill-formed, no diagnostic required: a lookup in a template argument binds to part of the declaration being parsed'

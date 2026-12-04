@@ -25,14 +25,10 @@ basic.def.odr-8	8720edea32685901	clang	0
 basic.def.odr-8	8720edea32685901	gcc	0	
 basic.fundamental-2	9541700704cca43b	clang	1	1: 'meta' file not found
 basic.fundamental-2	9541700704cca43b	gcc	0	
-basic.indet-1	dccd636630a07172	clang	1	13: use of undeclared identifier 'assert' ;; 25: use of undeclared identifier 'assert' ;; 26: use of undeclared identifier 'assert' ;; 27: use of undeclared identifier 'assert' ;; 30: use of undeclared identifier 'assert' ;; 31: use of undeclared identifier 'assert'
-basic.indet-1	dccd636630a07172	gcc	1	13: 'assert' was not declared in this scope ;; 25: 'assert' was not declared in this scope
 basic.life-1	9281a464131ebf2a	clang	0	
 basic.life-1	9281a464131ebf2a	gcc	0	
 basic.life-2	9a79d4c1ae0b7914	clang	1	16: expected expression
 basic.life-2	9a79d4c1ae0b7914	gcc	1	16: expected primary-expression before '...' token
-basic.life-3	30373dc5c7a41d2a	clang	1	19: a type specifier is required for all declarations ;; 20: unknown type name 'c1' ;; 20: cannot use dot operator on a type
-basic.life-3	30373dc5c7a41d2a	gcc	1	19: 'c1' does not name a type ;; 20: 'c1' does not name a type
 basic.life-4	a5f802d56e07e8ab	clang	0	
 basic.life-4	a5f802d56e07e8ab	gcc	0	
 basic.life-5	006cf4aa516c7b26	clang	0	
@@ -49,8 +45,6 @@ basic.lookup.elab-1	4bb7aae8010f001f	clang	1	8: no struct named 'Glob' in the gl
 basic.lookup.elab-1	4bb7aae8010f001f	gcc	1	8: 'Glob' in namespace '::' does not name a type ;; 8: friend declaration does not name a class or function ;; 25: 'Datum' in 'struct Base' does not name a type
 basic.lookup.qual.general-1	c7566006e22f6d15	clang	1	8: must use 'class' tag to refer to type 'A' in this scope ;; 14: qualified name refers into a specialization of function template 'B'
 basic.lookup.qual.general-1	c7566006e22f6d15	gcc	1	8: expected ';' before 'b' ;; 14: function template-id 'B<0>' in nested-name-specifier
-basic.lookup.qual.general-2	bae86988d70a97f5	clang	1	1: use of undeclared identifier 'N' ;; 1: cannot use dot operator on a type
-basic.lookup.qual.general-2	bae86988d70a97f5	gcc	1	1: 'N' does not name a type
 basic.lookup.qual.general-3	b9042d829940c88f	clang	1	20: 'T' (aka 'void') is not a class, namespace, or enumeration
 basic.lookup.qual.general-3	b9042d829940c88f	gcc	1	16: no class template named 'X' in 'struct A' ;; 18: no class template named 'C' in 'struct A' ;; 19: 'A::D<0>' {aka 'void'} is not a class or namespace
 basic.lookup.qual.general-4	69a228675ed33595	clang	0	
@@ -63,20 +57,10 @@ basic.lval-1	86b9eabaf5089780	clang	0
 basic.lval-1	86b9eabaf5089780	gcc	0	
 basic.namespace.general-1	23f22c8afe15fa93	clang	0	
 basic.namespace.general-1	23f22c8afe15fa93	gcc	1	1: 'module' does not name a type
-basic.scope.block-1	2ecb9ab3cdae496d	clang	1	4: expected unqualified-id
-basic.scope.block-1	2ecb9ab3cdae496d	gcc	1	4: expected unqualified-id before 'for' ;; 4: 'i' does not name a type ;; 4: 'i' does not name a type
-basic.scope.block-2	317140f87d2035c0	clang	1	1: expected unqualified-id ;; 4: expected unqualified-id
-basic.scope.block-2	317140f87d2035c0	gcc	1	1: expected unqualified-id before 'if' ;; 4: expected unqualified-id before 'else'
-basic.scope.class-1	79a9c91f0c4ed57d	clang	1	3: no type named 'type' in 'C'
-basic.scope.class-1	79a9c91f0c4ed57d	gcc	1	3: invalid use of incomplete type 'struct C'
+basic.scope.class-1	6318d2d5ee5b2960	clang	1	3: no type named 'type' in 'C'
+basic.scope.class-1	6318d2d5ee5b2960	gcc	1	3: invalid use of incomplete type 'struct C'
 basic.scope.namespace-1	305d0a9decb527bf	clang	0	
 basic.scope.namespace-1	305d0a9decb527bf	gcc	0	
-basic.scope.pdecl-1	26169b27ea5c0b6d	clang	1	2: expected unqualified-id
-basic.scope.pdecl-1	26169b27ea5c0b6d	gcc	1	2: expected unqualified-id before '{' token
-basic.scope.pdecl-2	4daf16b3e4d857c0	clang	1	2: expected unqualified-id
-basic.scope.pdecl-2	4daf16b3e4d857c0	gcc	1	2: expected unqualified-id before '{' token
-basic.scope.pdecl-3	a76841bef7cfff94	clang	1	2: expected unqualified-id
-basic.scope.pdecl-3	a76841bef7cfff94	gcc	1	2: expected unqualified-id before '{' token
 basic.scope.pdecl-4	7c6c5e4f9324992f	clang	0	
 basic.scope.pdecl-4	7c6c5e4f9324992f	gcc	0	
 basic.scope.pdecl-5	94f361175874bb49	clang	0	
@@ -97,10 +81,6 @@ basic.type.qualifier-1	3bbec6f970cbcad4	clang	0
 basic.type.qualifier-1	3bbec6f970cbcad4	gcc	0	
 basic.types.general-1	d6b2ef52a07b8196	clang	1	9: arithmetic on a pointer to an incomplete type 'X' ;; 10: arithmetic on a pointer to an incomplete type 'UNKA' (aka 'int[]') ;; 22: arithmetic on a pointer to an incomplete type 'UNKA' (aka 'int[]')
 basic.types.general-1	d6b2ef52a07b8196	gcc	1	9: cannot increment a pointer to incomplete type 'X' ;; 10: cannot increment a pointer to incomplete type 'UNKA' {aka 'int []'} ;; 22: cannot increment a pointer to incomplete type 'UNKA' {aka 'int []'}
-basic.types.trivial-1	b8e42668329f134f	clang	1	3: use of undeclared identifier 'T' ;; 4: variable length arrays in C++ are a Clang extension [-Werror,-Wvla-cxx-extension] ;; 4: variable length array declaration not allowed at file scope ;; 5: unknown type name 'T' ;; 6: a type specifier is required for all declarations ;; 7: a type specifier is required for all declarations
-basic.types.trivial-1	b8e42668329f134f	gcc	1	3: 'T' was not declared in this scope ;; 4: size of array 'buf' is not an integral constant-expression ;; 5: 'T' does not name a type ;; 6: expected constructor, destructor, or type conversion before '(' token ;; 7: expected constructor, destructor, or type conversion before '(' token
-basic.types.trivial-2	98cb6c4ccc256da4	clang	1	2: unknown type name 'T' ;; 3: unknown type name 'T' ;; 5: a type specifier is required for all declarations ;; 5: use of undeclared identifier 'T'
-basic.types.trivial-2	98cb6c4ccc256da4	gcc	1	2: 'T' does not name a type ;; 3: 'T' does not name a type ;; 5: expected constructor, destructor, or type conversion before '(' token
 class.abstract-1	355dd62e947403ee	clang	0	
 class.abstract-1	355dd62e947403ee	gcc	0	
 class.abstract-2	66b3c4c337765865	clang	1	2: initializer on function does not look like a pure-specifier ;; 2: expected ';' at end of declaration list
@@ -147,26 +127,16 @@ class.base.init-12	8a414c7b09820bd9	clang	0
 class.base.init-12	8a414c7b09820bd9	gcc	0	
 class.base.init-2	7700414b6390e1a8	clang	1	4: base class initializer 'A' names both a direct base class and an inherited virtual base class
 class.base.init-2	7700414b6390e1a8	gcc	1	4: 'struct A' is both a direct base and an indirect virtual base
-class.base.init-3	17ebb1e3850f47e9	clang	1	5: constructor for 'C' creates a delegation cycle [-Wdelegating-ctor-cycles]
-class.base.init-3	17ebb1e3850f47e9	gcc	0	
 class.base.init-4	d4d6d00d3542f98a	clang	0	
 class.base.init-4	d4d6d00d3542f98a	gcc	0	
 class.base.init-5	a58e15372f3ad17a	clang	1	2: reference member 'v' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object
 class.base.init-5	a58e15372f3ad17a	gcc	0	
-class.base.init-6	a816259d4185e415	clang	1	10: constructor for 'C' must explicitly initialize the member 'b' which does not have a default constructor
-class.base.init-6	a816259d4185e415	gcc	1	10: no matching function for call to 'B::B()'
-class.base.init-7	71710bfbc96637ea	clang	1	2: expected expression
-class.base.init-7	71710bfbc96637ea	gcc	1	2: expected primary-expression at end of input
 class.base.init-8	567f7c33279b2d21	clang	1	2: reference member 'v' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object
 class.base.init-8	567f7c33279b2d21	gcc	0	
 class.base.init-9	b3e5f14556faef93	clang	0	
 class.base.init-9	b3e5f14556faef93	gcc	0	
 class.bit-1	cf5bd10cd1c9b377	clang	0	
 class.bit-1	cf5bd10cd1c9b377	gcc	0	
-class.cdtor-1	7d41d8cf5b31b78d	clang	1	19: redefinition of 'X' ;; 20: redefinition of 'Y'
-class.cdtor-1	7d41d8cf5b31b78d	gcc	1	19: redefinition of 'struct X' ;; 20: redefinition of 'struct Y'
-class.cdtor-2	6993697dea5d836b	clang	1	14: use of undeclared identifier 'cout'
-class.cdtor-2	6993697dea5d836b	gcc	1	14: 'cout' was not declared in this scope
 class.cdtor-3	eb2c502e9eafae5a	clang	0	
 class.cdtor-3	eb2c502e9eafae5a	gcc	0	
 class.cdtor-4	20d42efd1dabe39f	clang	0	
@@ -185,8 +155,6 @@ class.conv.ctor-2	fe69cd25d933b614	clang	1	9: chosen constructor is explicit in 
 class.conv.ctor-2	fe69cd25d933b614	gcc	1	9: converting to 'Z' from initializer list would use explicit constructor 'Z::Z()' ;; 10: conversion from 'int' to non-scalar type 'Z' requested ;; 16: converting to 'Z' from initializer list would use explicit constructor 'Z::Z(int, int)'
 class.conv.fct-1	ec137608a0d8762c	clang	1	3: cannot specify any part of a return type in the declaration of a conversion function; put the complete type after 'operator'
 class.conv.fct-1	ec137608a0d8762c	gcc	1	3: invalid use of 'auto' in conversion operator [-Wpedantic] ;; 3: a conversion function cannot have a trailing return type
-class.conv.fct-2	aee316db4e019ad4	clang	1	8: no viable conversion from 'Z' to 'Y' ;; 12: unknown type name 'X' ;; 12: unknown type name 'X'
-class.conv.fct-2	aee316db4e019ad4	gcc	1	8: conversion from 'Z' to non-scalar type 'Y' requested ;; 12: variable or field 'g' declared void ;; 12: 'X' was not declared in this scope ;; 12: 'X' was not declared in this scope
 class.conv.fct-3	f8adfa3dc1671cdb	clang	1	1: a type specifier is required for all declarations ;; 1: declaration of reference variable 'ac' requires an initializer ;; 1: expected ';' after top level declarator
 class.conv.fct-3	f8adfa3dc1671cdb	gcc	1	1: expected constructor, destructor, or type conversion before '.' token
 class.conv.fct-4	5a52aec33a79e88c	clang	1	1: 'noreturn' attribute cannot be applied to types ;; 1: conversion function must be a non-static member function
@@ -199,8 +167,6 @@ class.conv.general-1	77eba53515d16a49	clang	1	10: no viable conversion from 'Y' 
 class.conv.general-1	77eba53515d16a49	gcc	1	10: cannot convert 'Y' to 'int' in initialization
 class.copy.assign-1	db87784a472ef007	clang	1	8: no viable overloaded '='
 class.copy.assign-1	db87784a472ef007	gcc	1	8: binding reference of type 'X&' to 'const X' discards qualifiers
-class.copy.assign-2	b8976c95fde2bc61	clang	1	6: redefinition of 'S'
-class.copy.assign-2	b8976c95fde2bc61	gcc	1	6: redefinition of 'struct S'
 class.copy.assign-3	d86fbb94f19a174b	clang	0	
 class.copy.assign-3	d86fbb94f19a174b	gcc	0	
 class.copy.ctor-1	c5e6d976d5a5fba7	clang	0	
@@ -217,12 +183,8 @@ class.copy.elision-1	1da61eef575701fe	clang	1	26: constexpr variable 'b' must be
 class.copy.elision-1	1da61eef575701fe	gcc	1	26: 'A{((void*)(& loc))}' is not a constant expression
 class.copy.elision-2	2e967e9ae7a7db11	clang	1	30: no matching constructor for initialization of 'Weird' ;; 38: non-const lvalue reference to type 'int' cannot bind to a temporary of type 'int'
 class.copy.elision-2	2e967e9ae7a7db11	gcc	1	30: cannot bind non-const lvalue reference of type 'Weird&' to an rvalue of type 'Weird' ;; 38: cannot bind non-const lvalue reference of type 'int&' to an rvalue of type 'int'
-class.copy.elision-3	97f8caeced81d649	clang	1	9: expected expression ;; 16: use of undeclared identifier 'y'
-class.copy.elision-3	97f8caeced81d649	gcc	1	9: expected primary-expression before ')' token [-Wtemplate-body] ;; 16: 'y' was not declared in this scope [-Wtemplate-body]
 class.ctor.general-1	5a1dd94be78998a3	clang	0	
 class.ctor.general-1	5a1dd94be78998a3	gcc	0	
-class.ctor.general-2	882f596866f1c20a	clang	1	1: unknown type name 'complex'; did you mean '_Complex'? ;; 1: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 1: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror] ;; 1: use of undeclared identifier 'complex' ;; 2: a type specifier is required for all declarations ;; 2: use of undeclared identifier 'complex'
-class.ctor.general-2	882f596866f1c20a	gcc	1	1: 'complex' does not name a type ;; 2: expected constructor, destructor, or type conversion before '(' token
 class.derived.general-1	c58f38a02ac288f0	clang	0	
 class.derived.general-1	c58f38a02ac288f0	gcc	0	
 class.dtor-1	f66d065114d0962f	clang	0	
@@ -233,8 +195,6 @@ class.eq-1	0590fac37bc5aa14	clang	0
 class.eq-1	0590fac37bc5aa14	gcc	0	
 class.expl.init-1	62c4d406f5a95cc1	clang	0	
 class.expl.init-1	62c4d406f5a95cc1	gcc	0	
-class.expl.init-2	ba677d8a341362e1	clang	1	1: unknown type name 'complex'; did you mean '_Complex'? ;; 1: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 1: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror] ;; 1: use of undeclared identifier 'complex' ;; 1: use of undeclared identifier 'complex' ;; 6: unknown type name 'complex'; did you mean '_Complex'? ;; 6: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 6: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror]
-class.expl.init-2	ba677d8a341362e1	gcc	1	1: 'complex' does not name a type ;; 6: 'complex' does not name a type ;; 7: too many initializers for 'X'
 class.free-1	3469b15bd1648086	clang	1	14: no matching function for call to 'operator new'
 class.free-1	3469b15bd1648086	gcc	1	14: no matching function for call to 'D1::operator new(sizetype)'
 class.free-2	7d80b215281c211d	clang	0	
@@ -251,8 +211,6 @@ class.friend-3	cd0f9b2e4815ed07	clang	1	11: 'a' is a private member of 'X'
 class.friend-3	cd0f9b2e4815ed07	gcc	1	11: 'X::<unnamed enum> X::a' is private within this context
 class.friend-4	538ae6365b489686	clang	1	11: a type specifier is required for all declarations ;; 11: friends can only be classes or functions
 class.friend-4	538ae6365b489686	gcc	1	11: 'D' does not name a type
-class.friend-5	f678838906643076	clang	1	2: use of undeclared identifier 'X' ;; 3: use of undeclared identifier 'X' ;; 4: use of undeclared identifier 'X'
-class.friend-5	f678838906643076	gcc	1	2: 'X' has not been declared ;; 3: 'X' does not name a type ;; 4: 'X' does not name a type
 class.friend-6	0d4ba0b2135fae00	clang	0	
 class.friend-6	0d4ba0b2135fae00	gcc	0	
 class.friend-7	6f7ba2eefd454ba7	clang	1	12: 'a' is a private member of 'A' ;; 18: 'a' is a private member of 'A'
@@ -327,14 +285,10 @@ class.protected-1	01abec30964b87a2	clang	1	16: 'i' is a protected member of 'B' 
 class.protected-1	01abec30964b87a2	gcc	1	16: 'int B::i' is protected within this context ;; 17: 'int B::i' is protected within this context ;; 20: 'int B::i' is protected within this context ;; 20: 'int B::i' is protected within this context ;; 27: 'int B::i' is protected within this context ;; 28: 'int B::i' is protected within this context ;; 31: 'int B::i' is protected within this context ;; 38: 'int B::i' is protected within this context ;; 39: 'int B::i' is protected within this context ;; 40: 'int B::i' is protected within this context
 class.qual-1	69c1875344e0c420	clang	1	8: qualified reference to 'A' is a constructor name rather than a type in this context
 class.qual-1	69c1875344e0c420	gcc	1	8: 'A::A' names the constructor, not the type
-class.static.data-1	883061b3aa59f5ef	clang	1	6: use of undeclared identifier 'get_main'
-class.static.data-1	883061b3aa59f5ef	gcc	1	6: 'get_main' was not declared in this scope
 class.static.general-1	405c6dfe9821a982	clang	0	
 class.static.general-1	405c6dfe9821a982	gcc	0	
 class.temporary-1	db345faaefb4b167	clang	0	
 class.temporary-1	db345faaefb4b167	gcc	0	
-class.temporary-2	62f8bb481af4e554	clang	1	6: use of undeclared identifier 'cond'
-class.temporary-2	62f8bb481af4e554	gcc	1	6: 'cond' was not declared in this scope
 class.temporary-3	559d4912191df2fe	clang	0	
 class.temporary-3	559d4912191df2fe	gcc	0	
 class.temporary-4	dc3f91312d95f40f	clang	0	
@@ -353,8 +307,6 @@ class.union.general-1	3d453d205df809b2	clang	0
 class.union.general-1	3d453d205df809b2	gcc	0	
 class.union.general-2	73e6e273ba61c828	clang	0	
 class.union.general-2	73e6e273ba61c828	gcc	0	
-class.union.general-3	abf21d900d545ed8	clang	1	2: unknown type name 'u' ;; 2: cannot use dot operator on a type ;; 3: expected unqualified-id
-class.union.general-3	abf21d900d545ed8	gcc	1	2: 'u' does not name a type ;; 3: expected unqualified-id before 'new'
 class.virtual-1	dc1669c8ee7934b8	clang	0	
 class.virtual-1	dc1669c8ee7934b8	gcc	0	
 class.virtual-10	581bf9bcfac9026b	clang	0	
@@ -379,40 +331,14 @@ conv.fctptr-1	88ac6ab58c3e1865	clang	1	2: cannot initialize a variable of type '
 conv.fctptr-1	88ac6ab58c3e1865	gcc	1	2: invalid conversion from 'void (**)()' to 'void (**)() noexcept' [-fpermissive] ;; 5: invalid user-defined conversion from 'S' to 'void (*)() noexcept' [-fpermissive]
 conv.lval-1	aa1fa481d333a936	clang	0	
 conv.lval-1	aa1fa481d333a936	gcc	0	
-conv.lval-2	8f7130e4fd8d36ac	clang	1	4: use of undeclared identifier 'memcpy'
-conv.lval-2	8f7130e4fd8d36ac	gcc	1	4: 'memcpy' was not declared in this scope
 conv.rval-1	c3144cfb47276472	clang	0	
 conv.rval-1	c3144cfb47276472	gcc	0	
-cpp.concat-2	d3f631c1f6401a44	clang	1	7: expected unqualified-id
-cpp.concat-2	d3f631c1f6401a44	gcc	1	7: expected unqualified-id before string constant
-cpp.concat-3	493fc70148039e96	clang	1	5: redefinition of 'j'
-cpp.concat-3	493fc70148039e96	gcc	1	5: redefinition of 'int j []'
 cpp.cond-1	1af707b0e89e9a18	clang	0	
 cpp.cond-1	1af707b0e89e9a18	gcc	0	
 cpp.cond-2	66c48ff3237e8a50	clang	0	
 cpp.cond-2	66c48ff3237e8a50	gcc	0	
 cpp.embed.gen-2	eb888d9e1737d5a1	clang	1	11: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 11: 'data.dat' file not found
 cpp.embed.gen-2	eb888d9e1737d5a1	gcc	1	11: no include path in which to search for data.dat ;; 14: no include path in which to search for data.dat ;; 10: zero-size array 'd' ;; 21: ISO C++ forbids zero-size array 'runtime_d' [-Wpedantic]
-cpp.embed.gen-3	648b96e2fc55d4bd	clang	1	2: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 2: 'i.dat' file not found
-cpp.embed.gen-3	648b96e2fc55d4bd	gcc	1	2: i.dat: No such file or directory
-cpp.embed.gen-4	711fdfc80afde01f	clang	1	5: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 5: 'myfile.rsc' file not found
-cpp.embed.gen-4	711fdfc80afde01f	gcc	1	5: no include path in which to search for myfile.rsc ;; 6: no include path in which to search for myfile.rsc ;; 8: no include path in which to search for myfile.rsc ;; 9: no include path in which to search for myfile.rsc
-cpp.embed.param.if.empty-1	35604a727624e410	clang	1	1: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 1: '/owo/uwurandom' file not found
-cpp.embed.param.if.empty-1	35604a727624e410	gcc	1	1: /owo/uwurandom: No such file or directory
-cpp.embed.param.if.empty-2	cbfaf61db323ec1e	clang	1	7: "The resource does not exist"
-cpp.embed.param.if.empty-2	cbfaf61db323ec1e	gcc	1	7: #error "The resource does not exist"
-cpp.embed.param.if.empty-3	db098b7814db0532	clang	1	1: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 1: unknown embed preprocessor parameter 'offset' ;; 3: expected unqualified-id
-cpp.embed.param.if.empty-3	db098b7814db0532	gcc	1	1: unknown embed parameter 'offset' ;; 3: expected unqualified-id before numeric constant
-cpp.embed.param.limit-1	07daf3e27ac3543d	clang	0	
-cpp.embed.param.limit-1	07daf3e27ac3543d	gcc	0	
-cpp.embed.param.limit-3	a19f29758f480257	clang	1	3: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 3: 'sdk/jump.wav' file not found
-cpp.embed.param.limit-3	a19f29758f480257	gcc	1	3: no include path in which to search for sdk/jump.wav ;; 1: zero-size array 'sound_signature' ;; 6: static assertion failed
-cpp.embed.param.offset-1	77ba46e5dd4a4cd1	clang	1	3: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 3: 'sdk/jump.wav' file not found
-cpp.embed.param.offset-1	77ba46e5dd4a4cd1	gcc	1	3: no include path in which to search for sdk/jump.wav ;; 8: unknown embed parameter 'offset' ;; 13: unknown embed parameter 'offset' ;; 1: zero-size array 'arr' ;; 6: zero-size array 'offset_arr' ;; 11: zero-size array 'offset_limit_arr' ;; 16: non-constant condition for static assertion ;; 16: array subscript value '2' is outside the bounds of array 'arr' of type 'const unsigned char [0]' ;; 17: non-constant condition for static assertion ;; 17: array subscript value '3' is outside the bounds of array 'arr' of type 'const unsigned char [0]' ;; 18: non-constant condition for static assertion ;; 18: array subscript value '1' is outside the bounds of array 'arr' of type 'const unsigned char [0]'
-cpp.embed.param.suffix-1	ac06008621b4deec	clang	1	2: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 2: 'ches.glsl' file not found
-cpp.embed.param.suffix-1	ac06008621b4deec	gcc	1	2: ches.glsl: No such file or directory
-cpp.include-1	72f979cdcfba16b2	clang	1	8: 'versN.h' file not found
-cpp.include-1	72f979cdcfba16b2	gcc	1	6: versN.h: No such file or directory
 cpp.module-2	bc6edd904b2de158	clang	1	2: unexpected preprocessing token '.' after module name, only ';' and '[' (start of attribute specifier sequence) are allowed
 cpp.module-2	bc6edd904b2de158	gcc	1	1: 'module' does not name a type
 cpp.module-3	378365ae760a65ff	clang	0	
@@ -427,34 +353,18 @@ cpp.pre-1	09537c55af1d7958	clang	1	4: header file <string> (aka '~/.local/share/
 cpp.pre-1	09537c55af1d7958	gcc	1	2: 'module' does not name a type ;; 3: 'module' does not name a type ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'import' does not name a type ;; 5: 'import' does not name a type ;; 6: 'import' does not name a type ;; 7: found ':' in nested-name-specifier, expected '::' ;; 7: 'import' does not name a type ;; 9: 'module' does not name a type ;; 13: 'import' does not name a type ;; 17: 'import' does not name a type ;; 19: 'import' does not name a type
 cpp.pre-2	5129173b3114c1b6	clang	1	2: module declaration must occur at the start of the translation unit ;; 2: module 'i' not found
 cpp.pre-2	5129173b3114c1b6	gcc	0	
-cpp.pre-3	f99e2ca194841404	clang	1	2: expected unqualified-id
-cpp.pre-3	f99e2ca194841404	gcc	1	2: stray '#' in program ;; 2: 'file' was not declared in this scope ;; 2: 'file' was not declared in this scope ;; 2: 'file' was not declared in this scope ;; 2: 'file' was not declared in this scope ;; 2: 'file' was not declared in this scope ;; 2: 'file' was not declared in this scope ;; 2: 'file' was not declared in this scope ;; 2: 'file' was not declared in this scope ;; 2: 'include' does not name a type
-cpp.replace.general-1	32bd9296413005b3	clang	1	8: 'OBJ_LIKE' macro redefined [-Werror,-Wmacro-redefined] ;; 9: 'OBJ_LIKE' macro redefined [-Werror,-Wmacro-redefined] ;; 10: 'FUNC_LIKE' macro redefined [-Werror,-Wmacro-redefined] ;; 11: 'FUNC_LIKE' macro redefined [-Werror,-Wmacro-redefined]
-cpp.replace.general-1	32bd9296413005b3	gcc	1	8: 'OBJ_LIKE' redefined ;; 9: 'OBJ_LIKE' redefined ;; 10: 'FUNC_LIKE' redefined ;; 11: 'FUNC_LIKE' redefined
 cpp.replace.general-2	520dab745f5a7f87	clang	0	
 cpp.replace.general-2	520dab745f5a7f87	gcc	0	
 cpp.replace.general-3	299d0032b12c13f5	clang	0	
 cpp.replace.general-3	299d0032b12c13f5	gcc	0	
-cpp.rescan-1	a6c079223e34e9f2	clang	1	16: a type specifier is required for all declarations ;; 16: use of undeclared identifier 'y' ;; 16: expected ';' after top level declarator ;; 17: a type specifier is required for all declarations ;; 17: expected ';' after top level declarator ;; 22: a type specifier is required for all declarations ;; 22: use of undeclared identifier 'y' ;; 22: expected ';' after top level declarator ;; 23: a type specifier is required for all declarations ;; 23: expected ';' after top level declarator ;; 23: too many arguments provided to function-like macro invocation ;; 24: redefinition of 'i' ;; 25: redefinition of 'c'
-cpp.rescan-1	a6c079223e34e9f2	gcc	1	23: macro 'm' passed 2 arguments, but takes just 1 ;; 2: expected constructor, destructor, or type conversion before '(' token ;; 2: expected constructor, destructor, or type conversion before '(' token ;; 2: expected constructor, destructor, or type conversion before '(' token ;; 2: expected constructor, destructor, or type conversion before '(' token ;; 24: redefinition of 'int i []' ;; 25: redefinition of 'char c [2][6]'
 cpp.subst-1	5d18b505bbc8bec0	clang	0	
 cpp.subst-1	5d18b505bbc8bec0	gcc	0	
-cpp.subst-2	52042210dd97e264	clang	1	4: a type specifier is required for all declarations ;; 4: use of undeclared identifier 'stderr' ;; 5: a type specifier is required for all declarations ;; 5: use of undeclared identifier 'stderr' ;; 5: use of undeclared identifier 'x' ;; 6: a type specifier is required for all declarations ;; 7: expected ')' ;; 7: expected ')' ;; 7: a type specifier is required for all declarations ;; 9: a type specifier is required for all declarations ;; 9: use of undeclared identifier 'stderr' ;; 10: a type specifier is required for all declarations ;; 10: use of undeclared identifier 'stderr' ;; 11: a type specifier is required for all declarations ;; 12: expected ')' ;; 12: expected ')' ;; 12: a type specifier is required for all declarations
-cpp.subst-2	52042210dd97e264	gcc	1	1: expected constructor, destructor, or type conversion before '(' token ;; 1: expected constructor, destructor, or type conversion before '(' token ;; 2: expected constructor, destructor, or type conversion before '(' token ;; 7: expected ')' before '>' token ;; 7: expected ')' before '>' token ;; 9: expected constructor, destructor, or type conversion before '(' token ;; 10: expected constructor, destructor, or type conversion before '(' token ;; 11: expected constructor, destructor, or type conversion before '(' token ;; 12: expected ')' before '>' token ;; 12: expected ')' before '>' token
-cpp.subst-3	8f2e2574623bb9fc	clang	1	6: a type specifier is required for all declarations ;; 6: use of undeclared identifier 'a' ;; 6: use of undeclared identifier 'b' ;; 6: use of undeclared identifier 'c' ;; 6: expected ';' after top level declarator ;; 15: unknown type name 'S' ;; 17: '##' cannot appear at start of __VA_OPT__ argument ;; 17: __VA_ARGS__ can only appear in the expansion of a C99 variadic macro [-Werror,-Wpedantic] ;; 21: a type specifier is required for all declarations ;; 21: expected ';' after top level declarator
-cpp.subst-3	8f2e2574623bb9fc	gcc	1	17: '##' cannot appear at either end of __VA_OPT__ ;; 17: '__VA_ARGS__' can only appear in the expansion of a C++11 variadic macro ;; 1: expected constructor, destructor, or type conversion before '(' token ;; 3: 'S' does not name a type ;; 21: 'ab' does not name a type
-dcl.align-1	dd3b2167ed82beb1	clang	1	2: requested alignment is less than minimum alignment of 8 for type 'U'
-dcl.align-1	dd3b2167ed82beb1	gcc	0	
-dcl.align-3	944e63de0f738e05	clang	1	1: use of undeclared identifier 'T' ;; 1: use of undeclared identifier 'A' ;; 1: unknown type name 'T' ;; 1: use of undeclared identifier 'N'
-dcl.align-3	944e63de0f738e05	gcc	1	1: 'T' was not declared in this scope ;; 1: declaration does not declare anything [-fpermissive]
 dcl.align-4	c42a1c91d21e48d3	clang	1	1: 'alignas' attribute only applies to variables, data members and tag types ;; 4: redeclaration has different alignment requirement (4 vs 8)
 dcl.align-4	c42a1c91d21e48d3	gcc	1	1: 'alignas' on function declaration [-Wattributes]
 dcl.ambig.res-1	b99c9927bc5eaec4	clang	1	12: redefinition of 'a' with a different type: 'S' vs 'double'
 dcl.ambig.res-1	b99c9927bc5eaec4	gcc	1	12: 'parameter' function with trailing return type not declared with 'auto' type specifier ;; 12: declaration of 'S a(...)' shadows a parameter [-Wpedantic]
 dcl.ambig.res-2	653e7313a3f829f5	clang	1	4: template argument for template type parameter must be a type ;; 5: template argument for non-type template parameter is treated as function type 'int ()' ;; 9: invalid application of 'sizeof' to a function type ;; 11: invalid application of 'sizeof' to a function type ;; 12: C-style cast from 'int' to 'int ()' is not allowed ;; 14: C-style cast from 'int' to 'int (unsigned int)' is not allowed ;; 20: function cannot return array type 'C[1]' (aka 'struct BB[1]')
 dcl.ambig.res-2	653e7313a3f829f5	gcc	1	4: type/value mismatch at argument 1 in template parameter list for 'template<class T> struct X' ;; 5: type/value mismatch at argument 1 in template parameter list for 'template<int N> struct Y' ;; 9: invalid application of 'sizeof' to a function type [-Wpointer-arith] ;; 11: invalid application of 'sizeof' to a function type [-Wpointer-arith] ;; 12: invalid cast to function type 'int()' ;; 14: invalid cast to function type 'int(unsigned int)' ;; 19: 'type name' function with trailing return type not declared with 'auto' type specifier ;; 20: 'type name' declared as function returning an array
-dcl.ambig.res-3	2f3fa8a59091bffb	clang	1	8: no matching function for call to 'f' ;; 12: redefinition of 'C'
-dcl.ambig.res-3	2f3fa8a59091bffb	gcc	1	8: invalid conversion from 'int' to 'int (*)(C)' [-fpermissive] ;; 12: redefinition of 'class C'
 dcl.array-1	92f33ba294962d63	clang	0	
 dcl.array-1	92f33ba294962d63	gcc	0	
 dcl.array-2	a5f2bbc9ea78a3a6	clang	0	
@@ -485,8 +395,6 @@ dcl.attr.nodiscard-1	0a0cd8399756f90f	clang	0
 dcl.attr.nodiscard-1	0a0cd8399756f90f	gcc	0	
 dcl.attr.noreturn-1	1aa357bf7e351ec8	clang	0	
 dcl.attr.noreturn-1	1aa357bf7e351ec8	gcc	0	
-dcl.attr.nouniqueaddr-1	d68134fc790977d9	clang	1	7: unknown type name 'Bucket'
-dcl.attr.nouniqueaddr-1	d68134fc790977d9	gcc	1	7: 'Bucket' does not name a type [-Wtemplate-body]
 dcl.attr.unused-1	eb4c256988e7f1b6	clang	1	4: use of undeclared identifier 'assert'
 dcl.attr.unused-1	eb4c256988e7f1b6	gcc	1	4: 'assert' was not declared in this scope
 dcl.constexpr-1	90dca42f87de966f	clang	1	3: struct cannot be marked constexpr ;; 11: constexpr variable 'small' must be initialized by a constant expression ;; 18: function parameter cannot be constexpr ;; 21: constexpr variable declaration must be a definition
@@ -515,20 +423,14 @@ dcl.enum-1	79009b1c026869e6	clang	1	3: redefinition of 'E'
 dcl.enum-1	79009b1c026869e6	gcc	1	3: multiple definition of 'enum S::E'
 dcl.enum-2	1bcddd380b02bda8	clang	0	
 dcl.enum-2	1bcddd380b02bda8	gcc	0	
-dcl.enum-3	f96f619fa222b8fc	clang	1	4: expected unqualified-id ;; 10: cannot initialize a variable of type 'int' with an rvalue of type 'Col' ;; 12: expected unqualified-id
-dcl.enum-3	f96f619fa222b8fc	gcc	1	4: expected unqualified-id before 'if' ;; 10: cannot convert 'Col' to 'int' in initialization ;; 12: expected unqualified-id before 'if'
 dcl.enum-4	0b5b7f401b4f5660	clang	1	13: use of undeclared identifier 'high'
 dcl.enum-4	0b5b7f401b4f5660	gcc	1	13: 'high' was not declared in this scope; did you mean 'altitude::high'?
 dcl.fct-1	e345378560eee0e3	clang	0	
 dcl.fct-1	e345378560eee0e3	gcc	0	
 dcl.fct-10	492c7b1b22840491	clang	1	1: expected expression ;; 2: expected expression ;; 3: expected expression
 dcl.fct-10	492c7b1b22840491	gcc	1	1: expected primary-expression before ';' token ;; 2: expected primary-expression before ';' token ;; 3: expected primary-expression before ';' token ;; 15: template-id 'g1<int>' for 'void g1(const int*, const double&)' does not match any template declaration
-dcl.fct-11	85a68f566458d906	clang	1	1: expected expression
-dcl.fct-11	85a68f566458d906	gcc	1	1: expected primary-expression before ';' token
 dcl.fct-12	616a71ffde7ca9be	clang	0	
 dcl.fct-12	616a71ffde7ca9be	gcc	0	
-dcl.fct-2	001b4d44616dee57	clang	1	3: a type specifier is required for all declarations ;; 4: a type specifier is required for all declarations ;; 4: use of undeclared identifier 'a' ;; 4: use of undeclared identifier 'b'
-dcl.fct-2	001b4d44616dee57	gcc	1	3: expected constructor, destructor, or type conversion before '(' token ;; 4: expected constructor, destructor, or type conversion before '(' token
 dcl.fct-3	606f7e8c0acaea07	clang	1	4: redefinition of 'f'
 dcl.fct-3	606f7e8c0acaea07	gcc	1	4: redefinition of 'void f(char*)'
 dcl.fct-4	be0490aa0062e46b	clang	1	6: explicit object member function cannot have 'const' qualifier
@@ -537,8 +439,6 @@ dcl.fct-5	c221d869a2466501	clang	1	1: 'meta' file not found
 dcl.fct-5	c221d869a2466501	gcc	1	3: non-member function 'int f(int)' cannot have cv-qualifier
 dcl.fct-6	8b7b9d9e54b472d8	clang	0	
 dcl.fct-6	8b7b9d9e54b472d8	gcc	0	
-dcl.fct-7	6dbd46eaffd7ff52	clang	1	1: unknown type name 'FILE'
-dcl.fct-7	6dbd46eaffd7ff52	gcc	1	1: 'FILE' was not declared in this scope ;; 1: expected primary-expression before ',' token ;; 1: expected primary-expression before 'long' ;; 1: expected primary-expression before 'int' ;; 1: expression list treated as compound expression in initializer [-fpermissive]
 dcl.fct-8	364c63ddac2d8ddc	clang	1	3: illegal initializer (only variables can be initialized) ;; 3: expected ';' after top level declarator
 dcl.fct-8	364c63ddac2d8ddc	gcc	1	3: function 'void fv()' is initialized like a variable ;; 4: expected ',' or ';' before 'void'
 dcl.fct-9	67e72b585a7d1899	clang	0	
@@ -563,8 +463,6 @@ dcl.fct.def.general-1	f28939b6439b3820	clang	0
 dcl.fct.def.general-1	f28939b6439b3820	gcc	0	
 dcl.fct.def.general-2	f5a696d430be3d88	clang	0	
 dcl.fct.def.general-2	f5a696d430be3d88	gcc	1	5: '__func__' is not defined outside of function scope
-dcl.fct.default-1	72f9d3e59bea9f46	clang	1	3: a type specifier is required for all declarations ;; 3: a type specifier is required for all declarations ;; 3: a type specifier is required for all declarations
-dcl.fct.default-1	72f9d3e59bea9f46	gcc	1	3: expected constructor, destructor, or type conversion before '(' token ;; 3: expected constructor, destructor, or type conversion before '(' token ;; 3: expected constructor, destructor, or type conversion before ';' token
 dcl.fct.default-10	3a97e6ab14fc7004	clang	1	11: too few arguments to function call, expected 1, have 0; did you mean 'A::f'?
 dcl.fct.default-10	3a97e6ab14fc7004	gcc	1	11: no matching function for call to 'B::f()'
 dcl.fct.default-2	6f44926911eac9a3	clang	1	7: missing default argument on parameter ;; 11: too few arguments to function call, expected 2, have 1; did you mean '::f'? ;; 14: redefinition of default argument
@@ -597,8 +495,6 @@ dcl.init.aggr-13	d5d35a38769f905f	clang	0
 dcl.init.aggr-13	d5d35a38769f905f	gcc	0	
 dcl.init.aggr-14	5a0fe3b097f11b29	clang	1	1: excess elements in array initializer
 dcl.init.aggr-14	5a0fe3b097f11b29	gcc	1	1: too many initializers for 'char [4]'
-dcl.init.aggr-15	7abd69e8bb4f0867	clang	1	7: redefinition of 'y'
-dcl.init.aggr-15	7abd69e8bb4f0867	gcc	1	7: redefinition of 'float y [4][3]'
 dcl.init.aggr-16	3245c34357dcbc0b	clang	0	
 dcl.init.aggr-16	3245c34357dcbc0b	gcc	0	
 dcl.init.aggr-17	4d3bcb79d4d805e3	clang	0	
@@ -613,8 +509,6 @@ dcl.init.aggr-4	5e72846f9db5d0b3	clang	1	6: field designator 'a' does not refer 
 dcl.init.aggr-4	5e72846f9db5d0b3	gcc	1	6: 'B' has no non-static data member named 'a' ;; 10: 'C' has no non-static data member named 'a'
 dcl.init.aggr-5	e87ef0375c08fa2b	clang	0	
 dcl.init.aggr-5	e87ef0375c08fa2b	gcc	0	
-dcl.init.aggr-6	eb236d5af2a46a64	clang	1	5: unknown type name 'string'
-dcl.init.aggr-6	eb236d5af2a46a64	gcc	1	5: 'string' does not name a type
 dcl.init.aggr-7	1a80daf2d8e04f20	clang	0	
 dcl.init.aggr-7	1a80daf2d8e04f20	gcc	0	
 dcl.init.aggr-8	eb60b2bac4d60f1b	clang	0	
@@ -633,8 +527,6 @@ dcl.init.list-11	7a97eb3ba29790ee	clang	1	4: type 'double' cannot be narrowed to
 dcl.init.list-11	7a97eb3ba29790ee	gcc	1	4: narrowing conversion of '1.2e+0' from 'double' to 'int' [-Wnarrowing] ;; 9: narrowing conversion of '2.0e+0' from 'double' to 'int' [-Wnarrowing] ;; 14: narrowing conversion of '1.1000000000000001e+0' from 'double' to 'int' [-Wnarrowing]
 dcl.init.list-12	b77c72881a5f3415	clang	0	
 dcl.init.list-12	b77c72881a5f3415	gcc	0	
-dcl.init.list-13	8a0efb971c4d50a1	clang	1	18: redefinition of 'g' ;; 20: no matching constructor for initialization of 'std::initializer_list<double>' ;; 22: redefinition of 'h' ;; 24: no matching constructor for initialization of 'std::initializer_list<double>' ;; 26: redefinition of 'r' ;; 28: no matching constructor for initialization of 'std::initializer_list<A>'
-dcl.init.list-13	8a0efb971c4d50a1	gcc	1	18: redefinition of 'void g(float)' ;; 20: invalid conversion from 'const double*' to 'std::initializer_list<double>::size_type' {aka 'long unsigned int'} [-fpermissive] ;; 20: 'constexpr std::initializer_list<_E>::initializer_list(const_iterator, size_type) [with _E = double; const_iterator = const double*; size_type = long unsigned int]' is private within this context ;; 22: redefinition of 'void h()' ;; 24: invalid conversion from 'const double*' to 'std::initializer_list<double>::size_type' {aka 'long unsigned int'} [-fpermissive] ;; 24: 'constexpr std::initializer_list<_E>::initializer_list(const_iterator, size_type) [with _E = double; const_iterator = const double*; size_type = long unsigned int]' is private within this context ;; 26: redefinition of 'void r()' ;; 28: invalid conversion from 'const A*' to 'std::initializer_list<A>::size_type' {aka 'long unsigned int'} [-fpermissive] ;; 28: 'constexpr std::initializer_list<_E>::initializer_list(const_iterator, size_type) [with _E = A; const_iterator = const A*; size_type = long unsigned int]' is private within this context
 dcl.init.list-14	91b06f6f4bb701e3	clang	1	14: backing array for 'std::initializer_list' member 'i4' is a temporary object whose lifetime would be shorter than the lifetime of the constructed object
 dcl.init.list-14	91b06f6f4bb701e3	gcc	0	
 dcl.init.list-15	b92e4698180e1b7d	clang	1	5: non-constant-expression cannot be narrowed from type 'int' to 'char' in initializer list [-Wc++11-narrowing] ;; 6: constant expression evaluates to 999 which cannot be narrowed to type 'char' [-Wc++11-narrowing] ;; 9: constant expression evaluates to -1 which cannot be narrowed to type 'unsigned char' [-Wc++11-narrowing] ;; 10: constant expression evaluates to -1 which cannot be narrowed to type 'unsigned int' [-Wc++11-narrowing] ;; 12: constant expression evaluates to 4294967295 which cannot be narrowed to type 'int' [-Wc++11-narrowing] ;; 13: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing] ;; 14: non-constant-expression cannot be narrowed from type 'int' to 'float' in initializer list [-Wc++11-narrowing] ;; 16: type 'const char[5]' cannot be narrowed to 'bool' in initializer list [-Wc++11-narrowing]
@@ -649,8 +541,6 @@ dcl.init.list-5	449aba572fa480ed	clang	0
 dcl.init.list-5	449aba572fa480ed	gcc	0	
 dcl.init.list-6	587874136d75841c	clang	1	8: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing]
 dcl.init.list-6	587874136d75841c	gcc	1	8: narrowing conversion of '1.0e+0' from 'double' to 'int' [-Wnarrowing]
-dcl.init.list-7	1e54357d0a3577f4	clang	1	3: cannot initialize a variable of type 'byte' with an rvalue of type 'int' ;; 5: constant expression evaluates to -1 which cannot be narrowed to type 'byte' [-Wc++11-narrowing] ;; 8: cannot initialize a member subobject of type 'byte' with an rvalue of type 'int' ;; 12: a type specifier is required for all declarations ;; 14: unknown type name 'uint32_t'
-dcl.init.list-7	1e54357d0a3577f4	gcc	1	3: invalid conversion from 'int' to 'byte' [-fpermissive] ;; 5: narrowing conversion of '-1' from 'int' to 'unsigned char' [-Wnarrowing] ;; 8: invalid conversion from 'int' to 'byte' [-fpermissive] ;; 12: expected constructor, destructor, or type conversion before '(' token ;; 12: expected unqualified-id before ')' token ;; 14: elaborated-type-specifier for a scoped enum must not use the 'class' keyword ;; 14: found ':' in nested-name-specifier, expected '::' ;; 14: 'Handle' has not been declared ;; 14: expected unqualified-id before '{' token ;; 15: 'Handle' does not name a type
 dcl.init.list-8	99aaf162d1d91d54	clang	1	2: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing]
 dcl.init.list-8	99aaf162d1d91d54	gcc	1	2: narrowing conversion of '2.0e+0' from 'double' to 'int' [-Wnarrowing]
 dcl.init.list-9	c4a3242db7546e1e	clang	1	10: non-const lvalue reference to type 'S' cannot bind to an initializer list temporary ;; 12: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing]
@@ -671,8 +561,6 @@ dcl.init.string-1	42e896f30bd84410	clang	0
 dcl.init.string-1	42e896f30bd84410	gcc	0	
 dcl.init.string-2	36228a8ead7ea27f	clang	1	1: initializer-string for char array is too long, array size is 4 but initializer has size 5 (including the null terminating character)
 dcl.init.string-2	36228a8ead7ea27f	gcc	1	1: initializer-string for 'char [4]' is too long [-fpermissive]
-dcl.link-1	43350c2a17ff0810	clang	1	1: unknown type name 'complex'; did you mean '_Complex'? ;; 1: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 1: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror] ;; 1: use of undeclared identifier 'complex'; did you mean '_Complex'? ;; 1: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 1: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror]
-dcl.link-1	43350c2a17ff0810	gcc	1	1: 'complex' does not name a type
 dcl.link-2	401fe724b56af55b	clang	0	
 dcl.link-2	401fe724b56af55b	gcc	0	
 dcl.link-3	9c3b61e447f7a525	clang	0	
@@ -691,8 +579,6 @@ dcl.meaning.general-4	ccf67c0e22e8cc3a	clang	0
 dcl.meaning.general-4	ccf67c0e22e8cc3a	gcc	0	
 dcl.mptr-1	dfc0614e8ce67417	clang	1	14: unknown type name 'obj' ;; 14: expected unqualified-id ;; 15: expected ')' ;; 15: a type specifier is required for all declarations
 dcl.mptr-1	dfc0614e8ce67417	gcc	1	14: 'obj' does not name a type ;; 15: expected ')' before '.*' token
-dcl.name-1	d37733d3e071cc8d	clang	1	2: cannot combine with previous 'int' declaration specifier ;; 3: expected unqualified-id
-dcl.name-1	d37733d3e071cc8d	gcc	1	3: expected unqualified-id before 'int'
 dcl.pre-1	3a3f5ab120084bb4	clang	0	
 dcl.pre-1	3a3f5ab120084bb4	gcc	0	
 dcl.pre-2	5edc37dca07f8a7a	clang	1	1: declaration does not declare anything [-Werror,-Wmissing-declarations] ;; 2: typedef requires a name [-Werror,-Wmissing-declarations]
@@ -705,12 +591,8 @@ dcl.pre-5	bb070cb3b4e9d536	clang	1	1: static assertion failed due to requirement
 dcl.pre-5	bb070cb3b4e9d536	gcc	1	1: static assertion failed: wrong pointer size ;; 7: 'use' was not declared in this scope ;; 9: static assertion failed: must be int-sized
 dcl.pre-6	87917443119fe8ff	clang	1	1: 'meta' file not found
 dcl.pre-6	87917443119fe8ff	gcc	1	6: a template declaration cannot appear at block scope ;; 9: a template declaration cannot appear at block scope
-dcl.ptr-1	fdab9e1709c97293	clang	1	4: a type specifier is required for all declarations ;; 5: a type specifier is required for all declarations ;; 6: unknown type name 'pc' ;; 6: expected unqualified-id ;; 7: a type specifier is required for all declarations ;; 8: a type specifier is required for all declarations ;; 9: a type specifier is required for all declarations ;; 11: a type specifier is required for all declarations ;; 12: unknown type name 'ci' ;; 12: expected unqualified-id ;; 13: a type specifier is required for all declarations ;; 14: a type specifier is required for all declarations ;; 15: unknown type name 'cpc' ;; 15: expected unqualified-id ;; 16: a type specifier is required for all declarations ;; 17: a type specifier is required for all declarations ;; 19: a type specifier is required for all declarations ;; 20: a type specifier is required for all declarations
-dcl.ptr-1	fdab9e1709c97293	gcc	1	4: 'i' does not name a type ;; 5: expected constructor, destructor, or type conversion before '=' token ;; 6: 'pc' does not name a type ;; 7: 'pc' does not name a type ;; 8: 'pc' does not name a type ;; 9: 'ppc' does not name a type ;; 11: 'ci' does not name a type ;; 12: 'ci' does not name a type ;; 13: expected constructor, destructor, or type conversion before '=' token ;; 14: 'cp' does not name a type ;; 15: 'cpc' does not name a type ;; 16: 'p' does not name a type ;; 17: 'ppc' does not name a type ;; 19: expected constructor, destructor, or type conversion before '=' token ;; 20: expected constructor, destructor, or type conversion before '=' token
 dcl.ref-1	60adecf8b0220939	clang	1	2: non-const lvalue reference to type 'int' cannot bind to a temporary of type 'int'
 dcl.ref-1	60adecf8b0220939	gcc	1	2: cannot bind non-const lvalue reference of type 'A' {aka 'int&'} to an rvalue of type 'int'
-dcl.ref-2	232896d564fe8656	clang	1	4: unknown type name 'f' ;; 10: a type specifier is required for all declarations ;; 10: expected ';' after top level declarator
-dcl.ref-2	232896d564fe8656	gcc	1	4: expected constructor, destructor, or type conversion before '(' token ;; 10: expected constructor, destructor, or type conversion before '(' token
 dcl.ref-3	110355a1897fdc79	clang	0	
 dcl.ref-3	110355a1897fdc79	gcc	0	
 dcl.ref-4	f11cb5c336c70ce9	clang	0	
@@ -749,16 +631,12 @@ dcl.struct.bind-3	02504f2b249fd3ee	clang	0
 dcl.struct.bind-3	02504f2b249fd3ee	gcc	0	
 dcl.type.auto.deduct-1	9018285d0e7b8c5c	clang	1	3: deduced conflicting types ('int' vs 'double') for initializer list element type ;; 4: initializer for variable 'x3' with type 'auto' contains multiple expressions
 dcl.type.auto.deduct-1	9018285d0e7b8c5c	gcc	1	3: unable to deduce 'std::initializer_list<auto>' from '{1, 2.0e+0}' ;; 4: direct-list-initialization of 'auto' requires exactly one element [-fpermissive]
-dcl.type.auto.deduct-2	993253be27fb1618	clang	1	1: use of undeclared identifier 'expr'
-dcl.type.auto.deduct-2	993253be27fb1618	gcc	1	1: 'expr' was not declared in this scope
 dcl.type.auto.deduct-3	a292291a2a2f187d	clang	1	13: cannot deduce 'decltype(auto)' from initializer list ;; 15: cannot form pointer to 'decltype(auto)' ;; 16: non-const lvalue reference to type 'int' cannot bind to a temporary of type 'int'
 dcl.type.auto.deduct-3	a292291a2a2f187d	gcc	1	13: could not convert '{1, 2}' from '<brace-enclosed initializer list>' to 'std::initializer_list<<brace-enclosed initializer list> >' ;; 15: 'decltype(auto)*' as type rather than plain 'decltype(auto)' ;; 16: cannot bind non-const lvalue reference of type 'int&' to an rvalue of type 'int'
 dcl.type.class.deduct-1	1ff927f13f470cec	clang	1	4: cannot form array of deduced class template specialization type ;; 5: cannot form reference to deduced class template specialization type
 dcl.type.class.deduct-1	1ff927f13f470cec	gcc	1	4: missing template argument list after 'A'; for deduction, template placeholder must be followed by a simple declarator-id ;; 5: missing template argument list after 'A'; for deduction, template placeholder must be followed by a simple declarator-id
 dcl.type.class.deduct-2	7d9e91209a65ba53	clang	1	13: no viable constructor or deduction guide for deduction of template arguments of 'container'
 dcl.type.class.deduct-2	7d9e91209a65ba53	gcc	1	13: class template argument deduction failed: ;; 13: no matching function for call to 'container(int, int)' ;; 8: no type named 'value_type' in 'struct std::iterator_traits<int>'
-dcl.type.cv-1	aa291fa0f72f78b6	clang	1	2: a type specifier is required for all declarations ;; 6: a type specifier is required for all declarations ;; 7: a type specifier is required for all declarations ;; 10: a type specifier is required for all declarations ;; 11: a type specifier is required for all declarations ;; 15: a type specifier is required for all declarations ;; 27: unknown type name 'y' ;; 27: cannot use dot operator on a type ;; 28: unknown type name 'y' ;; 28: cannot use dot operator on a type ;; 30: unknown type name 'p' ;; 30: cannot use arrow operator on a type ;; 31: unknown type name 'p' ;; 31: cannot use arrow operator on a type
-dcl.type.cv-1	aa291fa0f72f78b6	gcc	1	2: 'ci' does not name a type ;; 6: 'cip' does not name a type ;; 7: expected constructor, destructor, or type conversion before '=' token ;; 10: 'ip' does not name a type ;; 11: expected constructor, destructor, or type conversion before '=' token ;; 15: expected constructor, destructor, or type conversion before '=' token ;; 27: 'y' does not name a type ;; 28: 'y' does not name a type ;; 30: 'p' does not name a type ;; 31: 'p' does not name a type
 dcl.type.decltype-1	a2559ea00f40df2d	clang	1	9: expected variable name or 'this' in lambda capture list ;; 10: expected variable name or 'this' in lambda capture list ;; 15: declaration of reference variable 'x8' requires an initializer
 dcl.type.decltype-1	a2559ea00f40df2d	gcc	1	15: 'x8' declared as reference but not initialized
 dcl.type.elab-1	fd567beb99168705	clang	0	
@@ -783,8 +661,6 @@ enum.udecl-3	570fefb5dd75982c	clang	1	5: target of using declaration conflicts w
 enum.udecl-3	570fefb5dd75982c	gcc	1	5: 'color color::orange' conflicts with a previous declaration
 except.ctor-1	d61eaa0fce91cbf1	clang	0	
 except.ctor-1	d61eaa0fce91cbf1	gcc	0	
-except.handle-1	5252405d345b0832	clang	1	8: use of undeclared identifier 'g'
-except.handle-1	5252405d345b0832	gcc	1	8: 'g' was not declared in this scope
 except.handle-2	799e88a49bd5ac89	clang	0	
 except.handle-2	799e88a49bd5ac89	gcc	0	
 except.pre-1	f59b33a3aa72d801	clang	1	10: cannot jump from this goto statement to its label ;; 6: cannot jump from this goto statement to its label ;; 3: cannot jump from this goto statement to its label ;; 2: cannot jump from this goto statement to its label
@@ -797,18 +673,12 @@ except.spec-2	fb8d3eed4596dc8c	clang	1	8: exception specification of overriding 
 except.spec-2	fb8d3eed4596dc8c	gcc	1	8: looser exception specification on overriding virtual function 'virtual void D::f()'
 except.spec-3	462d55f5d7ce7602	clang	0	
 except.spec-3	462d55f5d7ce7602	gcc	0	
-except.throw-1	8053646d4aeb13ea	clang	1	1: expected unqualified-id ;; 3: expected unqualified-id ;; 5: expected unqualified-id ;; 18: expected unqualified-id ;; 20: expected unqualified-id
-except.throw-1	8053646d4aeb13ea	gcc	1	1: expected unqualified-id before 'throw' ;; 3: expected unqualified-id before 'try' ;; 5: expected unqualified-id before 'catch' ;; 18: expected unqualified-id before 'try' ;; 20: expected unqualified-id before 'catch'
 except.throw-2	bec79c26660c65d0	clang	0	
 except.throw-2	bec79c26660c65d0	gcc	0	
 expr.add-1	000df9a0ed2d95ec	clang	0	
 expr.add-1	000df9a0ed2d95ec	gcc	0	
-expr.assign-1	1f8ce66db9811dfb	clang	1	1: no template named 'complex' ;; 2: a type specifier is required for all declarations ;; 3: unknown type name 'z' ;; 3: expected unqualified-id ;; 5: a type specifier is required for all declarations ;; 6: a type specifier is required for all declarations ;; 6: expected ';' after top level declarator
-expr.assign-1	1f8ce66db9811dfb	gcc	1	1: 'complex' does not name a type ;; 2: 'z' does not name a type ;; 3: 'z' does not name a type ;; 5: 'a' does not name a type ;; 6: 'a' does not name a type ;; 6: expected unqualified-id before '=' token
 expr.await-1	2e5f933bdd06af08	clang	1	29: this function cannot be a coroutine: 'std::coroutine_traits<my_future<void>>' has no member named 'promise_type' ;; 29: this function cannot be a coroutine: 'std::coroutine_traits<my_future<void>>' has no member named 'promise_type' ;; 36: 'co_await' cannot be used outside a function ;; 37: 'co_await' cannot be used outside a function
 expr.await-1	2e5f933bdd06af08	gcc	1	31: unable to find the promise type for this coroutine ;; 36: 'co_await' cannot be used in default arguments ;; 37: 'co_await' cannot be used outside a function
-expr.call-1	d020e351d07c7897	clang	1	1: expected ';' at end of declaration list ;; 2: expected ';' at end of declaration list ;; 3: expected ';' at end of declaration list ;; 4: expected ';' at end of declaration list ;; 16: expected unqualified-id ;; 16: expected expression
-expr.call-1	d020e351d07c7897	gcc	1	1: contracts cannot be added to virtual functions ;; 1: 'a' was not declared in this scope ;; 1: 'b' was not declared in this scope ;; 2: contracts cannot be added to virtual functions ;; 2: 'c' was not declared in this scope ;; 2: 'd' was not declared in this scope ;; 3: contracts cannot be added to virtual functions ;; 3: 'e' was not declared in this scope ;; 3: cannot convert 'Y::f' from type 'void (Y::)()' to type 'bool' ;; 4: contracts cannot be added to virtual functions ;; 4: 'g' was not declared in this scope ;; 4: 'h' was not declared in this scope
 expr.call-2	3a3d4674d93aa97d	clang	1	2: no matching function for call to 'f'
 expr.call-2	3a3d4674d93aa97d	gcc	1	2: too few arguments to function 'int f(int, T ...) [with T = {int}]'
 expr.call-4	36dabf04e05801ef	clang	1	5: use of undeclared identifier 'assert'
@@ -817,8 +687,6 @@ expr.call-5	8d466fb3d7d46799	clang	0
 expr.call-5	8d466fb3d7d46799	gcc	0	
 expr.cast-1	e1775e6dfe63e6a8	clang	1	6: ambiguous conversion from derived class 'D' to base class 'A': ;; 16: cannot cast from type 'S' to pointer type 'int *'
 expr.cast-1	e1775e6dfe63e6a8	gcc	1	6: 'A' is an ambiguous base of 'D' ;; 16: invalid cast from type 'S' to type 'int*'
-expr.comma-1	c92b6c558d4a4e92	clang	1	1: a type specifier is required for all declarations ;; 1: use of undeclared identifier 'a' ;; 1: use of undeclared identifier 't' ;; 1: use of undeclared identifier 't' ;; 1: use of undeclared identifier 'c'
-expr.comma-1	c92b6c558d4a4e92	gcc	1	1: expected constructor, destructor, or type conversion before '(' token
 expr.const.cast-1	69433e1c55cb8e47	clang	1	4: const_cast from rvalue to reference type 'A &&' (aka 'int *(&&)[3]')
 expr.const.cast-1	69433e1c55cb8e47	gcc	0	
 expr.const.const-1	6092c910c090c399	clang	1	4: cannot take address of consteval function 'plus1' outside of an immediate invocation ;; 5: constexpr variable 'b' must be initialized by a constant expression ;; 5: cannot take address of consteval function 'plus1' outside of an immediate invocation ;; 6: non-type template argument is not a constant expression ;; 8: type name requires a specifier or qualifier ;; 8: block pointer to non-function type is invalid ;; 8: expected expression ;; 9: type name requires a specifier or qualifier ;; 9: block pointer to non-function type is invalid ;; 9: expected expression
@@ -839,8 +707,6 @@ expr.const.core-5	651de80870e5ace5	clang	1	8: constexpr variable 'w' must be ini
 expr.const.core-5	651de80870e5ace5	gcc	1	3: the value of 'x' is not usable in a constant expression ;; 11: 'k' is not a constant expression ;; 22: 'k' is not a constant expression
 expr.const.core-6	b59bcc0c0654d444	clang	1	9: static assertion expression is not an integral constant expression ;; 11: static assertion expression is not an integral constant expression
 expr.const.core-6	b59bcc0c0654d444	gcc	1	9: non-constant condition for static assertion ;; 9: '* & r' is not a constant expression ;; 11: non-constant condition for static assertion ;; 11: mutable 'S::m' is not usable in a constant expression
-expr.const.core-7	6fccf343a11bd7dc	clang	1	2: unknown type name 'size_t'; did you mean 'std::size_t'? ;; 3: unknown type name 'size_t'; did you mean 'std::size_t'? ;; 33: static assertion expression is not an integral constant expression ;; 39: static assertion expression is not an integral constant expression ;; 42: static assertion expression is not an integral constant expression ;; 50: constexpr variable 'gallagher' must be initialized by a constant expression
-expr.const.core-7	6fccf343a11bd7dc	gcc	1	2: 'size_t' has not been declared ;; 3: 'size_t' does not name a type ;; 8: 'array_size' was not declared in this scope ;; 33: non-constant condition for static assertion ;; 33: the value of 'pswam' is not usable in a constant expression ;; 39: non-constant condition for static assertion ;; 39: '* & swam' is not a constant expression ;; 42: non-constant condition for static assertion ;; 42: 'swam' is not a constant expression ;; 50: 'trident' is not a constant expression
 expr.const.defns-1	e49676349aca961e	clang	1	6: variable length arrays in C++ are a Clang extension [-Werror,-Wvla-cxx-extension] ;; 6: variable length array folded to constant array as an extension [-Werror,-Wgnu-folding-constant]
 expr.const.defns-1	e49676349aca961e	gcc	1	6: size of array 'z' is not an integral constant-expression
 expr.const.general-1	a013587edef8e920	clang	0	
@@ -869,16 +735,10 @@ expr.eq-2	b6a84abc640741d8	clang	0
 expr.eq-2	b6a84abc640741d8	gcc	0	
 expr.mptr.oper-1	127ae63a3b21ae93	clang	1	1: expected ')' ;; 1: a type specifier is required for all declarations
 expr.mptr.oper-1	127ae63a3b21ae93	gcc	1	1: expected ')' before '->*' token
-expr.new-1	5bf3a1b6ef48cf7b	clang	1	1: expected unqualified-id
-expr.new-1	5bf3a1b6ef48cf7b	gcc	1	1: expected unqualified-id before 'new'
 expr.new-10	d8fcaa6cf9725e5e	clang	0	
 expr.new-10	d8fcaa6cf9725e5e	gcc	0	
 expr.new-2	de8ff8935a7b96c7	clang	1	1: expected unqualified-id
 expr.new-2	de8ff8935a7b96c7	gcc	1	1: expected unqualified-id before 'new'
-expr.new-3	32bfb4a8b1ac238c	clang	1	2: expected unqualified-id ;; 4: expected unqualified-id ;; 4: expected ')' ;; 6: expected unqualified-id
-expr.new-3	32bfb4a8b1ac238c	gcc	1	2: expected unqualified-id before 'new' ;; 4: expected unqualified-id before 'new' ;; 4: expected ')' before 'new' ;; 6: expected unqualified-id before 'new'
-expr.new-5	b40714af68237446	clang	1	10: use of undeclared identifier 'g'
-expr.new-5	b40714af68237446	gcc	1	10: 'g' was not declared in this scope
 expr.new-6	1819c2f15a82da12	clang	1	2: expected parameter declarator ;; 2: expected ')' ;; 3: expected function body after function declarator
 expr.new-6	1819c2f15a82da12	gcc	1	2: expected constructor, destructor, or type conversion before '(' token
 expr.new-7	07b04190054593b3	clang	1	11: 'new' expression with placement arguments refers to non-placement 'operator delete'
@@ -909,12 +769,8 @@ expr.prim.lambda.capture-1	69421b222b9acf0f	clang	1	5: '&' cannot precede a capt
 expr.prim.lambda.capture-1	69421b222b9acf0f	gcc	1	5: explicit by-reference capture of 'i' redundant with by-reference capture default ;; 8: already captured 'i' in lambda expression ;; 9: already captured 'this' in lambda expression
 expr.prim.lambda.capture-10	310de76bb0b6cc2c	clang	0	
 expr.prim.lambda.capture-10	310de76bb0b6cc2c	gcc	0	
-expr.prim.lambda.capture-11	8f666563511312bc	clang	1	3: 'a' cannot be captured because it does not have automatic storage duration ;; 3: 'b' cannot be captured because it does not have automatic storage duration ;; 3: 'c' cannot be captured because it does not have automatic storage duration ;; 4: 'a' cannot be captured because it does not have automatic storage duration ;; 4: 'b' cannot be captured because it does not have automatic storage duration ;; 4: 'c' cannot be captured because it does not have automatic storage duration ;; 11: a type specifier is required for all declarations ;; 11: a type specifier is required for all declarations ;; 11: a type specifier is required for all declarations ;; 12: a type specifier is required for all declarations ;; 13: no type named 'cout' in namespace 'std' ;; 13: expected unqualified-id
-expr.prim.lambda.capture-11	8f666563511312bc	gcc	1	3: capture of variable 'a' with non-automatic storage duration ;; 3: capture of variable 'b' with non-automatic storage duration ;; 3: capture of variable 'c' with non-automatic storage duration ;; 4: capture of variable 'a' with non-automatic storage duration ;; 4: capture of variable 'b' with non-automatic storage duration ;; 4: capture of variable 'c' with non-automatic storage duration ;; 11: 'a' does not name a type ;; 11: 'b' does not name a type ;; 11: 'c' does not name a type ;; 12: expected constructor, destructor, or type conversion before ';' token ;; 13: 'cout' in namespace 'std' does not name a type
 expr.prim.lambda.capture-12	afe54100d770e69b	clang	0	
 expr.prim.lambda.capture-12	afe54100d770e69b	gcc	0	
-expr.prim.lambda.capture-13	42b4cce75ab3ec14	clang	0	
-expr.prim.lambda.capture-13	42b4cce75ab3ec14	gcc	0	
 expr.prim.lambda.capture-2	a2e9a5547e16d834	clang	1	3: a lambda parameter cannot shadow an explicitly captured entity ;; 4: declaration of 'y' shadows template parameter
 expr.prim.lambda.capture-2	a2e9a5547e16d834	gcc	1	3: lambda parameter 'x' previously declared as a capture ;; 4: declaration of 'const int y' shadows template parameter [-Wtemplate-body]
 expr.prim.lambda.capture-3	d95b9a68daf3e555	clang	1	7: a lambda parameter cannot shadow an explicitly captured entity
@@ -931,24 +787,16 @@ expr.prim.lambda.capture-8	e88e4f60fc8adf14	clang	0
 expr.prim.lambda.capture-8	e88e4f60fc8adf14	gcc	0	
 expr.prim.lambda.capture-9	acac44a5bb011fc2	clang	0	
 expr.prim.lambda.capture-9	acac44a5bb011fc2	gcc	0	
-expr.prim.lambda.closure-1	51cd4baf912215bc	clang	1	18: a type specifier is required for all declarations ;; 23: no type named 'cout' in namespace 'std' ;; 23: expected unqualified-id
-expr.prim.lambda.closure-1	51cd4baf912215bc	gcc	1	18: expected constructor, destructor, or type conversion before ';' token ;; 23: 'cout' in namespace 'std' does not name a type
 expr.prim.lambda.closure-10	bae8a0c84a590572	clang	0	
 expr.prim.lambda.closure-10	bae8a0c84a590572	gcc	0	
 expr.prim.lambda.closure-2	f950a0e752a44966	clang	1	8: invalid explicit object parameter type 'C' in lambda with capture; the type must be the same as, or derived from, the lambda
 expr.prim.lambda.closure-2	f950a0e752a44966	gcc	1	8: a lambda with captures may not have an explicit object parameter of an unrelated type ;; 8: 'int func(int)::<lambda(this C)>::<i capture>' is inaccessible within this context ;; 8: invalid use of non-static data member 'func(int)::<lambda(this C)>::<i capture>' ;; 3: 'C::C(T) [with T = func(int)::<lambda(this C)>]', declared using local type 'func(int)::<lambda(this C)>', is used but never defined [-fpermissive] ;; 3: 'C::C(T) [with T = func(int)::<lambda(this C)>]', declared using local type 'func(int)::<lambda(this C)>', is used but never defined [-fpermissive]
 expr.prim.lambda.closure-3	30c3cda53d77ebda	clang	1	8: static assertion expression is not an integral constant expression
 expr.prim.lambda.closure-3	30c3cda53d77ebda	gcc	1	8: non-constant condition for static assertion ;; 8: temporary of non-literal type 'NonLiteral' in a constant expression
-expr.prim.lambda.closure-4	b054ced453e65a4d	clang	1	20: a type specifier is required for all declarations ;; 21: static assertion expression is not an integral constant expression
-expr.prim.lambda.closure-4	b054ced453e65a4d	gcc	1	20: expected constructor, destructor, or type conversion before '(' token ;; 21: non-constant condition for static assertion ;; 1: the value of 'two' is not usable in a constant expression
-expr.prim.lambda.closure-5	a0453cd546a8fbe0	clang	1	2: expected expression ;; 3: expected expression ;; 4: expected expression
-expr.prim.lambda.closure-5	a0453cd546a8fbe0	gcc	1	2: expected primary-expression before ';' token ;; 3: expected primary-expression before ';' token ;; 4: expected primary-expression before ';' token
 expr.prim.lambda.closure-6	4533959825a7648b	clang	1	4: expected body of lambda expression ;; 7: expected body of lambda expression ;; 8: expected body of lambda expression ;; 11: use of undeclared identifier 'contract_assert' ;; 15: use of undeclared identifier 'contract_assert' ;; 19: expected body of lambda expression ;; 26: expected body of lambda expression
 expr.prim.lambda.closure-6	4533959825a7648b	gcc	1	7: 'i' is not implicitly captured by a contract assertion ;; 11: 'i' is not implicitly captured by a contract assertion ;; 26: expected '{' before ';' token
 expr.prim.lambda.closure-7	43debb9298c453bb	clang	1	11: unknown type name 'f1' ;; 12: unknown type name 'f2' ;; 13: unknown type name 'g' ;; 14: unknown type name 'h'
 expr.prim.lambda.closure-7	43debb9298c453bb	gcc	1	11: expected constructor, destructor, or type conversion before '(' token ;; 12: expected constructor, destructor, or type conversion before '(' token ;; 13: expected constructor, destructor, or type conversion before '(' token ;; 14: expected constructor, destructor, or type conversion before '(' token
-expr.prim.lambda.closure-8	f2b94a051259bdc2	clang	1	4: a type specifier is required for all declarations
-expr.prim.lambda.closure-8	f2b94a051259bdc2	gcc	1	4: expected constructor, destructor, or type conversion before '(' token
 expr.prim.lambda.closure-9	43cd678563d50221	clang	1	8: static assertion expression is not an integral constant expression
 expr.prim.lambda.closure-9	43cd678563d50221	gcc	1	8: non-constant condition for static assertion ;; 7: '<lambda(auto:3)> [with auto:3 = int]' called in a constant expression ;; 7: 's' defined 'static' in 'constexpr' context
 expr.prim.lambda.general-1	9e8e1048b01edbc9	clang	0	
@@ -991,22 +839,10 @@ expr.reflect-4	8ce6ecc2f282dcdf	clang	1	1: 'meta' file not found
 expr.reflect-4	8ce6ecc2f282dcdf	gcc	1	8: insufficient contextual information to determine type
 expr.sizeof-1	e8a213aac7971e56	clang	0	
 expr.sizeof-1	e8a213aac7971e56	gcc	0	
-expr.static.cast-1	5b7eb59741fbd9e5	clang	1	6: expected unqualified-id
-expr.static.cast-1	5b7eb59741fbd9e5	gcc	1	6: expected unqualified-id before 'static_cast'
-expr.static.cast-2	ca898374cfcda147	clang	1	1: unknown type name 'T' ;; 1: unknown type name 'T' ;; 2: unknown type name 'T' ;; 2: unknown type name 'T'
-expr.static.cast-2	ca898374cfcda147	gcc	1	1: 'T' does not name a type ;; 2: 'T' does not name a type ;; 3: 'p1' was not declared in this scope ;; 3: 'p2' was not declared in this scope
-expr.throw-1	1efc04947c902061	clang	1	1: expected unqualified-id ;; 3: expected unqualified-id
-expr.throw-1	1efc04947c902061	gcc	1	1: expected unqualified-id before 'try' ;; 3: expected unqualified-id before 'catch'
 expr.type-1	2502dd3cf1ee618b	clang	0	
 expr.type-1	2502dd3cf1ee618b	gcc	0	
 expr.type.conv-1	6c883afae1a0942a	clang	0	
 expr.type.conv-1	6c883afae1a0942a	gcc	0	
-expr.typeid-1	b587565172fd1abe	clang	1	6: expected unqualified-id ;; 7: expected unqualified-id ;; 8: expected unqualified-id ;; 9: expected unqualified-id
-expr.typeid-1	b587565172fd1abe	gcc	1	6: expected unqualified-id before 'typeid' ;; 7: expected unqualified-id before 'typeid' ;; 8: expected unqualified-id before 'typeid' ;; 9: expected unqualified-id before 'typeid'
-expr.unary.op-1	01b4d2f3d5c411f5	clang	1	3: '...' must immediately precede declared identifier ;; 3: a type specifier is required for all declarations ;; 3: only function and template parameters can be parameter packs ;; 3: no member named 'i' in 'B' ;; 3: declaration of reference variable 'i' requires an initializer ;; 3: expected ';' after top level declarator ;; 5: use of undeclared identifier 'a'
-expr.unary.op-1	01b4d2f3d5c411f5	gcc	1	3: expected unqualified-id before '...' token ;; 5: 'a' was not declared in this scope
-expr.yield-1	a52998828c3e6bb6	clang	1	19: use of undeclared identifier 'pair'; did you mean 'std::pair'? ;; 19: this function cannot be a coroutine: 'std::coroutine_traits<int>' has no member named 'promise_type' ;; 22: use of undeclared identifier 'pair'; did you mean 'std::pair'? ;; 23: use of undeclared identifier 'make_pair'; did you mean 'std::make_pair'? ;; 22: this function cannot be a coroutine: 'std::coroutine_traits<int>' has no member named 'promise_type' ;; 26: 'co_yield' cannot be used outside a function ;; 27: 'co_yield' cannot be used outside a function
-expr.yield-1	a52998828c3e6bb6	gcc	1	19: 'pair' was not declared in this scope; did you mean 'std::pair'? ;; 19: template argument 1 is invalid ;; 20: unable to find the promise type for this coroutine ;; 22: 'pair' was not declared in this scope; did you mean 'std::pair'? ;; 22: template argument 1 is invalid ;; 23: 'make_pair' was not declared in this scope; did you mean 'std::make_pair'? ;; 26: 'co_yield' cannot be used in default arguments ;; 27: 'co_yield' cannot be used outside a function ;; 32: request for member 'begin' in 'r1', which is of non-class type 'int' ;; 32: request for member 'end' in 'r1', which is of non-class type 'int' ;; 32: request for member 'begin' in 'r2', which is of non-class type 'int' ;; 32: request for member 'end' in 'r2', which is of non-class type 'int' ;; 32: 'assert' was not declared in this scope
 intro.execution-1	b193e44ff5e53dc0	clang	0	
 intro.execution-1	b193e44ff5e53dc0	gcc	0	
 intro.execution-2	f6041167c40f5bfd	clang	0	
@@ -1015,8 +851,6 @@ intro.execution-3	0e372da3a0417e65	clang	0
 intro.execution-3	0e372da3a0417e65	gcc	0	
 intro.memory-1	bd332041fe33d901	clang	1	1: anonymous structs are a GNU extension [-Werror,-Wgnu-anonymous-struct] ;; 7: anonymous types declared in an anonymous struct are an extension [-Werror,-Wnested-anon-types] ;; 1: anonymous structs and classes must be class members
 intro.memory-1	bd332041fe33d901	gcc	1	1: ISO C++ prohibits anonymous structs [-Wpedantic] ;; 8: abstract declarator '<unnamed struct>' used as declaration
-intro.object-1	93f3ffa12f2cb089	clang	1	6: use of undeclared identifier 'max'
-intro.object-1	93f3ffa12f2cb089	gcc	1	6: 'max' was not declared in this scope ;; 10: 'struct AlignedUnion<int, char>' has no member named 'data' ;; 11: 'struct AlignedUnion<int, char>' has no member named 'data' ;; 12: 'struct AlignedUnion<int, char>' has no member named 'data'
 intro.object-2	89991141b6f56489	clang	0	
 intro.object-2	89991141b6f56489	gcc	0	
 intro.object-3	2b1e74888dfd1033	clang	1	21: default initialization of an object of const type 'const A' without a user-provided default constructor ;; 25: no member named 'start_lifetime' in namespace 'std' ;; 23: constexpr variable 'v3' must be initialized by a constant expression ;; 30: constexpr variable 'v4' must be initialized by a constant expression
@@ -1025,16 +859,10 @@ intro.object-4	faad55045df24d97	clang	0
 intro.object-4	faad55045df24d97	gcc	0	
 lex.ext-2	04c0dd4c60f83123	clang	1	10: no matching literal operator for call to 'operator""_w' with arguments of types 'const char *' and '__size_t' (aka 'unsigned long'), and no matching literal operator template
 lex.ext-2	04c0dd4c60f83123	gcc	1	10: unable to find string literal operator 'operator""_w' with 'const char [4]', 'long unsigned int' arguments
-lex.ext-3	9641107d120e23b8	clang	1	2: no matching literal operator for call to 'operator""_x' with arguments of types 'const wchar_t *' and '__size_t' (aka 'unsigned long'), and no matching literal operator template ;; 3: differing user-defined suffixes ('_x' and '_y') in string literal concatenation
-lex.ext-3	9641107d120e23b8	gcc	1	2: unable to find string literal operator 'operator""_x' with 'const wchar_t [4]', 'long unsigned int' arguments ;; 3: inconsistent user-defined literal suffixes '_x' and '_y' in string literal ;; 3: unable to find string literal operator 'operator""_x' with 'const char [4]', 'long unsigned int' arguments
 lex.fcon-2	ff0dcc928e63888a	clang	1	1: 'stdfloat' file not found
 lex.fcon-2	ff0dcc928e63888a	gcc	0	
 lex.pptoken-1	a8c099d3e3f666e9	clang	1	2: invalid character ' ' in raw string delimiter; use PREFIX( )PREFIX to delimit raw string ;; 2: expected expression
 lex.pptoken-1	a8c099d3e3f666e9	gcc	1	2: invalid character ' ' in raw string delimiter ;; 2: stray 'R' in program ;; 2: missing terminating " character ;; 2: missing terminating " character ;; 2: 'x' was not declared in this scope
-lex.string-1	bf6b4fde4bd4e453	clang	1	1: expected unqualified-id
-lex.string-1	bf6b4fde4bd4e453	gcc	1	1: expected unqualified-id before string constant
-lex.string-2	d5f68b29c4531607	clang	1	1: expected unqualified-id
-lex.string-2	d5f68b29c4531607	gcc	1	1: expected unqualified-id before string constant
 module.global.frag-1	bf6d0927fbe5aca7	clang	0	
 module.global.frag-1	bf6d0927fbe5aca7	gcc	0	
 module.import-2	759466885a91c1a0	clang	1	1: module 'M' not found
@@ -1051,8 +879,6 @@ module.reach-1	d26d6cc2d863bbea	clang	1	1: 'meta' file not found
 module.reach-1	d26d6cc2d863bbea	gcc	1	10: aggregate 'Incomplete y' has incomplete type and cannot be defined
 namespace.def.general-1	07715f555328ee31	clang	0	
 namespace.def.general-1	07715f555328ee31	gcc	0	
-namespace.def.general-2	e5e86bb4d685cde7	clang	1	8: redefinition of 'i'
-namespace.def.general-2	e5e86bb4d685cde7	gcc	1	8: redefinition of 'int A::B::C::i'
 namespace.qual-2	a208bcb8993df1e6	clang	0	
 namespace.qual-2	a208bcb8993df1e6	gcc	0	
 namespace.qual-3	28a2718836d57427	clang	0	
@@ -1093,34 +919,16 @@ over.assign-1	4a2d5cacf16003e6	clang	0
 over.assign-1	4a2d5cacf16003e6	gcc	0	
 over.best.ics.general-1	bdf84ea3aaa7b35a	clang	1	3: no viable conversion from 'A' to 'Y' ;; 8: no matching constructor for initialization of 'X'
 over.best.ics.general-1	bdf84ea3aaa7b35a	gcc	1	3: conversion from 'A' to non-scalar type 'Y' requested ;; 8: no matching function for call to 'X::X(<brace-enclosed initializer list>)'
-over.best.ics.general-3	b5523b6758744a29	clang	1	8: unknown type name 'f' ;; 11: unknown type name 'f'
-over.best.ics.general-3	b5523b6758744a29	gcc	1	8: expected constructor, destructor, or type conversion before '(' token ;; 11: expected constructor, destructor, or type conversion before '(' token
 over.call.func-1	8054cfd18ff375ad	clang	1	40: expected ';' at end of declaration list ;; 44: expected ';' at end of declaration list ;; 12: call to member function 'c' is ambiguous ;; 13: call to member function 'c' is ambiguous ;; 14: cannot create a non-constant pointer to member function ;; 16: call to non-static member function without an object argument ;; 23: too many non-object arguments to function call, expected 0, have 1 ;; 28: call to non-static member function without an object argument ;; 30: call to non-static member function without an object argument
 over.call.func-1	8054cfd18ff375ad	gcc	1	41: 'bool C::a()' 'this' required when accessing a member within a constructor precondition or destructor postcondition contract check ;; 42: passing 'const C' as 'this' argument discards qualifiers [-fpermissive] ;; 43: passing 'const C' as 'this' argument discards qualifiers [-fpermissive] ;; 45: passing 'const C' as 'this' argument discards qualifiers [-fpermissive] ;; 46: 'bool C::a()' 'this' required when accessing a member within a constructor precondition or destructor postcondition contract check ;; 47: passing 'const C' as 'this' argument discards qualifiers [-fpermissive] ;; 12: call of overloaded 'c()' is ambiguous ;; 13: call of overloaded 'c()' is ambiguous ;; 14: address of overloaded function with no contextual type information ;; 15: address of overloaded function with no contextual type information ;; 16: address of overloaded function with no contextual type information ;; 17: address of overloaded function with no contextual type information ;; 23: no matching function for call to 'C::f(const C&) const' ;; 28: cannot call member function 'void C::f(this const C&)' without object ;; 30: no matching function for call to 'C::f(C)'
 over.call.object-1	52803389d04b5722	clang	0	
 over.call.object-1	52803389d04b5722	gcc	0	
 over.ics.list-1	45c1525d5b0008e4	clang	1	9: ISO C++ requires field designators to be specified in declaration order; field 'y' will be initialized after field 'x' [-Werror,-Wreorder-init-list] ;; 11: call to 'g' is ambiguous
 over.ics.list-1	45c1525d5b0008e4	gcc	1	9: designator order for field 'A::x' does not match declaration order in 'A' ;; 11: call of overloaded 'g(<brace-enclosed initializer list>)' is ambiguous
-over.ics.list-2	8d1d4077282183b2	clang	1	5: a type specifier is required for all declarations ;; 6: a type specifier is required for all declarations ;; 7: a type specifier is required for all declarations ;; 8: a type specifier is required for all declarations ;; 18: a type specifier is required for all declarations ;; 22: a type specifier is required for all declarations
-over.ics.list-2	8d1d4077282183b2	gcc	1	5: expected constructor, destructor, or type conversion before '(' token ;; 5: expected unqualified-id before ')' token ;; 6: expected constructor, destructor, or type conversion before '(' token ;; 6: expected unqualified-id before ')' token ;; 7: expected constructor, destructor, or type conversion before '(' token ;; 7: expected unqualified-id before ')' token ;; 8: expected constructor, destructor, or type conversion before '(' token ;; 8: expected unqualified-id before ')' token ;; 18: expected constructor, destructor, or type conversion before '(' token ;; 18: expected unqualified-id before ')' token ;; 22: expected constructor, destructor, or type conversion before '(' token ;; 22: expected unqualified-id before ')' token
-over.ics.list-3	0a85bc358218c571	clang	1	7: a type specifier is required for all declarations ;; 13: a type specifier is required for all declarations ;; 14: a type specifier is required for all declarations ;; 17: a type specifier is required for all declarations ;; 23: a type specifier is required for all declarations ;; 29: a type specifier is required for all declarations
-over.ics.list-3	0a85bc358218c571	gcc	1	7: expected constructor, destructor, or type conversion before '(' token ;; 7: expected unqualified-id before ')' token ;; 13: expected constructor, destructor, or type conversion before '(' token ;; 13: expected unqualified-id before ')' token ;; 14: expected constructor, destructor, or type conversion before '(' token ;; 14: expected unqualified-id before ')' token ;; 17: expected constructor, destructor, or type conversion before '(' token ;; 17: expected unqualified-id before ')' token ;; 23: expected constructor, destructor, or type conversion before '(' token ;; 23: expected unqualified-id before ')' token ;; 29: expected constructor, destructor, or type conversion before '(' token ;; 29: expected unqualified-id before ')' token
-over.ics.list-4	001d04e088a19b7b	clang	1	7: a type specifier is required for all declarations ;; 8: a type specifier is required for all declarations
-over.ics.list-4	001d04e088a19b7b	gcc	1	7: expected constructor, destructor, or type conversion before '(' token ;; 7: expected unqualified-id before ')' token ;; 8: expected constructor, destructor, or type conversion before '(' token ;; 8: expected unqualified-id before ')' token
-over.ics.list-5	526f09280959b13d	clang	1	7: a type specifier is required for all declarations ;; 8: a type specifier is required for all declarations ;; 11: a type specifier is required for all declarations
-over.ics.list-5	526f09280959b13d	gcc	1	7: expected constructor, destructor, or type conversion before '(' token ;; 7: expected unqualified-id before ')' token ;; 8: expected constructor, destructor, or type conversion before '(' token ;; 8: expected unqualified-id before ')' token ;; 11: expected constructor, destructor, or type conversion before '(' token ;; 11: expected unqualified-id before ')' token
-over.ics.list-6	6401268ecee21b77	clang	1	2: a type specifier is required for all declarations ;; 3: a type specifier is required for all declarations
-over.ics.list-6	6401268ecee21b77	gcc	1	2: expected constructor, destructor, or type conversion before '(' token ;; 2: expected unqualified-id before ')' token ;; 3: expected constructor, destructor, or type conversion before '(' token ;; 3: expected unqualified-id before ')' token
-over.ics.list-7	e9a68af317e20d55	clang	1	2: a type specifier is required for all declarations
-over.ics.list-7	e9a68af317e20d55	gcc	1	2: expected constructor, destructor, or type conversion before '(' token ;; 2: expected unqualified-id before ')' token
 over.ics.rank-1	32a975b31d53a4bd	clang	0	
 over.ics.rank-1	32a975b31d53a4bd	gcc	0	
 over.ics.rank-10	d819c47dcbfd392e	clang	0	
 over.ics.rank-10	d819c47dcbfd392e	gcc	0	
-over.ics.rank-2	6b9f7e1b21979427	clang	1	5: a type specifier is required for all declarations ;; 6: a type specifier is required for all declarations ;; 7: a type specifier is required for all declarations ;; 8: a type specifier is required for all declarations
-over.ics.rank-2	6b9f7e1b21979427	gcc	1	5: expected constructor, destructor, or type conversion before '(' token ;; 5: expected unqualified-id before ')' token ;; 6: expected constructor, destructor, or type conversion before '(' token ;; 6: expected unqualified-id before ')' token ;; 7: expected constructor, destructor, or type conversion before '(' token ;; 7: expected unqualified-id before ')' token ;; 8: expected constructor, destructor, or type conversion before '(' token ;; 8: expected unqualified-id before ')' token
-over.ics.rank-3	023c8bcda271feb2	clang	1	16: expected unqualified-id ;; 17: expected unqualified-id ;; 19: unknown type name 'a' ;; 19: expected unqualified-id ;; 20: unknown type name 'a' ;; 20: expected unqualified-id ;; 21: expected unqualified-id ;; 22: unknown type name 'a' ;; 22: cannot use dot operator on a type
-over.ics.rank-3	023c8bcda271feb2	gcc	1	16: expected constructor, destructor, or type conversion before '<<' token ;; 17: expected constructor, destructor, or type conversion before '<<' token ;; 19: 'a' does not name a type ;; 20: 'a' does not name a type ;; 21: expected constructor, destructor, or type conversion before '.' token ;; 22: 'a' does not name a type
 over.ics.rank-4	e623d3c99cb4dbdb	clang	0	
 over.ics.rank-4	e623d3c99cb4dbdb	gcc	0	
 over.ics.rank-5	877968696039a4ae	clang	1	8: call to 'g' is ambiguous
@@ -1179,32 +987,22 @@ over.match.oper-4	64a4e0234448aac3	clang	1	9: invalid operands to binary express
 over.match.oper-4	64a4e0234448aac3	gcc	1	9: no match for 'operator+' in 'Y() + 1.0e+2' (operand types are 'Y' and 'double') ;; 10: no match for 'operator+' in 'Y() + X()' (operand types are 'Y' and 'X')
 over.match.viable-1	f469415d69aeac95	clang	1	1: 'meta' file not found
 over.match.viable-1	f469415d69aeac95	gcc	1	18: default argument mismatch in overload resolution [-fpermissive] ;; 23: cannot take the reflection of a block-scope extern 'g' ;; 31: cannot take the reflection of a block-scope extern 'h' ;; 40: too few arguments to function 'int k(int, Ts ...) [with Ts = {int}]'
-over.oper.general-1	c29c1cf108bdb142	clang	1	2: unknown type name 'complex'; did you mean '_Complex'? ;; 2: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 2: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror] ;; 2: use of undeclared identifier 'a' ;; 2: use of undeclared identifier 'b' ;; 3: use of undeclared identifier 'n'
-over.oper.general-1	c29c1cf108bdb142	gcc	1	2: 'complex' does not name a type ;; 3: 'n' was not declared in this scope
 over.over-1	9442ea2dfee18b0f	clang	1	5: address of overloaded function 'f' does not match required type 'int (...)'
 over.over-1	9442ea2dfee18b0f	gcc	1	5: no matches converting function 'f' to type 'int (*)(...)'
 over.over-2	ff93a4d89baf401a	clang	1	7: address of overloaded function 'f' does not match required type 'int (int)' ;; 9: address of overloaded function 'f' does not match required type 'int (long)' ;; 10: cannot form member pointer of type 'int (X::*)(int)' without '&' and class name
 over.over-2	ff93a4d89baf401a	gcc	1	7: no matches converting function 'f' to type 'int (*)(int)' ;; 9: no matches converting function 'f' to type 'int (struct X::*)(long int)' ;; 10: assuming pointer to member 'int X::f(int)' [-fpermissive]
 over.over-3	61f305ec4b82ac94	clang	1	12: reference to overloaded function could not be resolved; did you mean to call it? ;; 13: reference to overloaded function could not be resolved; did you mean to call it?
 over.over-3	61f305ec4b82ac94	gcc	1	12: statement cannot resolve address of overloaded function ;; 13: statement cannot resolve address of overloaded function
-over.pre-1	8ac4c4c191b810df	clang	1	4: a type specifier is required for all declarations ;; 5: a type specifier is required for all declarations
-over.pre-1	8ac4c4c191b810df	gcc	1	4: expected constructor, destructor, or type conversion before '(' token ;; 5: expected constructor, destructor, or type conversion before '(' token
 over.sub-1	fcfe5f84a04960bf	clang	1	3: unknown type name 'Z' ;; 4: unknown type name 'Z' ;; 7: expected expression ;; 7: a type specifier is required for all declarations ;; 8: expected ']' ;; 8: a type specifier is required for all declarations ;; 10: expected expression ;; 10: a type specifier is required for all declarations ;; 11: expected ']' ;; 11: a type specifier is required for all declarations
 over.sub-1	fcfe5f84a04960bf	gcc	1	3: 'Z' does not name a type ;; 4: 'Z' does not name a type ;; 7: 'x' does not name a type ;; 7: expected unqualified-id before ']' token ;; 8: 'x' does not name a type ;; 10: 'a' does not name a type ;; 10: expected unqualified-id before ']' token ;; 11: 'a' does not name a type
 special-1	2dc74480377b411c	clang	0	
 special-1	2dc74480377b411c	gcc	0	
-stmt.ambig-1	5bcd62f7c31b2b08	clang	1	1: unknown type name 'T' ;; 1: expected ';' after top level declarator ;; 2: unknown type name 'T' ;; 2: expected ';' after top level declarator ;; 3: a type specifier is required for all declarations ;; 3: expected ';' after top level declarator ;; 5: unknown type name 'T' ;; 6: unknown type name 'T' ;; 7: unknown type name 'T' ;; 8: unknown type name 'T'
-stmt.ambig-1	5bcd62f7c31b2b08	gcc	1	1: expected constructor, destructor, or type conversion before '(' token ;; 2: expected constructor, destructor, or type conversion before '(' token ;; 3: expected constructor, destructor, or type conversion before '(' token ;; 5: expected constructor, destructor, or type conversion before '(' token ;; 6: expected constructor, destructor, or type conversion before '(' token ;; 7: expected constructor, destructor, or type conversion before '(' token ;; 8: expected constructor, destructor, or type conversion before '(' token
 stmt.ambig-2	c0c6a25a3805bcf9	clang	0	
 stmt.ambig-2	c0c6a25a3805bcf9	gcc	0	
-stmt.ambig-3	10a3314e39fb2bd4	clang	1	13: must use 'struct' tag to refer to type 'T2' in this scope
-stmt.ambig-3	10a3314e39fb2bd4	gcc	1	13: expected ')' before '(' token
 stmt.ambig-4	22edfe4181f3d29b	clang	0	
 stmt.ambig-4	22edfe4181f3d29b	gcc	1	19: 's' function with trailing return type not declared with 'auto' type specifier
 stmt.contract.assert-1	607b657f65018c55	clang	1	3: use of undeclared identifier 'contract_assert' ;; 4: use of undeclared identifier 'contract_assert'
 stmt.contract.assert-1	607b657f65018c55	gcc	0	
-stmt.dcl-1	6edb85f995b1e51c	clang	1	6: unknown type name 'X'
-stmt.dcl-1	6edb85f995b1e51c	gcc	1	6: 'X' was not declared in this scope
 stmt.dcl-2	4ac61134556dd1c2	clang	0	
 stmt.dcl-2	4ac61134556dd1c2	gcc	0	
 stmt.expand-1	767c611a916726f0	clang	0	
@@ -1213,34 +1011,22 @@ stmt.expand-2	7e5ce252c28c2f9b	clang	1	5: constexpr variable '__range1' must be 
 stmt.expand-2	7e5ce252c28c2f9b	gcc	1	5: 'arr' is not a constant expression ;; 10: non-constant condition for static assertion ;; 10: 'consteval int f()' called in a constant expression
 stmt.expand-3	c791105583f2f98d	clang	0	
 stmt.expand-3	c791105583f2f98d	gcc	0	
-stmt.if-1	12df7357a1ad7a35	clang	1	1: expected unqualified-id
-stmt.if-1	12df7357a1ad7a35	gcc	1	1: expected unqualified-id before 'if'
 stmt.if-2	713c0747b0e1a2d6	clang	0	
 stmt.if-2	713c0747b0e1a2d6	gcc	0	
 stmt.if-3	44c4e598e1a25945	clang	1	4: expected { after else
 stmt.if-3	44c4e598e1a25945	gcc	1	4: 'if consteval' requires compound statement
-stmt.iter.general-1	00fe722a425e6bf1	clang	1	1: while loop outside of a function ;; 4: while loop outside of a function
-stmt.iter.general-1	00fe722a425e6bf1	gcc	1	1: expected unqualified-id before 'while' ;; 4: expected unqualified-id before 'while'
-stmt.ranged-1	e0335c85563b6698	clang	1	2: expected unqualified-id
-stmt.ranged-1	e0335c85563b6698	gcc	1	2: expected unqualified-id before 'for'
 stmt.ranged-2	e06e0aa632d67606	clang	0	
 stmt.ranged-2	e06e0aa632d67606	gcc	0	
 stmt.return-1	ca7cb0795a70c3b5	clang	1	4: temporary of type 'A' has private destructor
 stmt.return-1	ca7cb0795a70c3b5	gcc	1	4: 'A::~A()' is private within this context
 stmt.return-2	de01c6207217c7b2	clang	1	2: returning reference to local temporary object ;; 6: returning reference to local temporary object
 stmt.return-2	de01c6207217c7b2	gcc	1	2: returning reference to temporary [-Wreturn-local-addr] ;; 6: returning reference to temporary [-Wreturn-local-addr]
-stmt.while-1	f3598de304fa20a2	clang	1	8: while loop outside of a function
-stmt.while-1	f3598de304fa20a2	gcc	1	8: expected unqualified-id before 'while'
-temp.alias-1	10b96fd260bbb437	clang	1	2: no template named 'vector' ;; 3: no template named 'Vec' ;; 6: no template named 'Vec' ;; 10: no template named 'vector' ;; 16: unknown type name 'f' ;; 20: unknown type name 'g'
-temp.alias-1	10b96fd260bbb437	gcc	1	2: 'vector' does not name a type ;; 3: 'Vec' does not name a type ;; 6: variable or field 'process' declared void ;; 6: 'Vec' was not declared in this scope ;; 6: expected primary-expression before '>' token ;; 6: 'v' was not declared in this scope ;; 10: variable or field 'process' declared void ;; 10: 'vector' was not declared in this scope ;; 10: expected primary-expression before ',' token ;; 10: expected primary-expression before '>' token ;; 10: 'w' was not declared in this scope ;; 16: expected constructor, destructor, or type conversion before '(' token ;; 20: expected constructor, destructor, or type conversion before '(' token
 temp.alias-2	4fa38b2ed5ca73de	clang	1	3: a type specifier is required for all declarations ;; 3: template specialization requires 'template<>'
 temp.alias-2	4fa38b2ed5ca73de	gcc	1	3: specializing member '::f<int>' requires 'template<>' syntax
 temp.alias-3	fb5cbf42ff40111f	clang	1	2: no type named 'U' in 'A<T>'
 temp.alias-3	fb5cbf42ff40111f	gcc	1	2: invalid use of incomplete type 'struct A<short int>'
 temp.alias-4	79578fde9f4a9501	clang	0	
 temp.alias-4	79578fde9f4a9501	gcc	0	
-temp.arg.explicit-1	596cef4d6361981f	clang	1	1: no template named 'Array' ;; 2: use of undeclared identifier 'dcomplex'; did you mean '_Complex'? ;; 2: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 2: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror] ;; 2: no template named 'Array' ;; 2: no template named 'Array' ;; 3: use of undeclared identifier 'dcomplex'; did you mean '_Complex'? ;; 3: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 3: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror]
-temp.arg.explicit-1	596cef4d6361981f	gcc	1	1: variable or field 'sort' declared void ;; 1: 'Array' was not declared in this scope ;; 1: expected primary-expression before '>' token ;; 1: 'v' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: variable or field 'f' declared void ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'Array' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'cv' was not declared in this scope ;; 2: 'Array' was not declared in this scope ;; 2: expected primary-expression before 'int'
 temp.arg.explicit-2	79c097c547e62f7b	clang	1	5: no matching function for call to 'f' ;; 7: no matching function for call to 'f'
 temp.arg.explicit-2	79c097c547e62f7b	gcc	1	5: no matching function for call to 'f(double)' ;; 7: no matching function for call to 'f<void>(<unresolved overloaded function type>)'
 temp.arg.explicit-3	57eb080343210330	clang	1	7: no matching function for call to 'f'
@@ -1253,8 +1039,6 @@ temp.arg.general-2	502afe4b16ed5f87	clang	0
 temp.arg.general-2	502afe4b16ed5f87	gcc	0	
 temp.arg.general-3	b4e9c10fdea4a126	clang	1	13: 'S' is a private member of 'Y'
 temp.arg.general-3	b4e9c10fdea4a126	gcc	1	13: 'struct Y::S' is private within this context
-temp.arg.general-4	9de4cfdf8f821a88	clang	1	2: 'S' is a private member of 'B<int>'
-temp.arg.general-4	9de4cfdf8f821a88	gcc	1	2: 'struct B<int>::S' is private within this context
 temp.arg.general-5	d102d7a8fc651b4d	clang	1	3: cannot form pointer to deduced class template specialization type ;; 6: cannot form pointer to deduced class template specialization type
 temp.arg.general-5	d102d7a8fc651b4d	gcc	1	3: missing template argument list after 'String'; for deduction, template placeholder must be followed by a simple declarator-id ;; 6: missing template argument list after 'Tuple'; for deduction, template placeholder must be followed by a simple declarator-id
 temp.arg.general-6	202a0a51552825ae	clang	1	5: ISO C++ requires the name after '::~' to be found in the same scope as the name before '::~' [-Werror,-Wdtor-name]
@@ -1301,14 +1085,8 @@ temp.constr.normal-4	32ee769e78c80cf2	clang	1	18: call to 'f' is ambiguous
 temp.constr.normal-4	32ee769e78c80cf2	gcc	1	10: expected 'class' or 'typename' before 'concept' ;; 10: expected identifier before 'concept' ;; 10: expected '>' before 'concept' ;; 11: 'CTs' was not declared in this scope ;; 11: expected primary-expression before '>' token ;; 11: expected identifier before '...' token ;; 11: taking the address of a label is non-standard [-Wpedantic] ;; 11: expected ')' before '...' token ;; 13: expected 'auto' or 'decltype(auto)' after 'A' ;; 13: expected 'auto' or 'decltype(auto)' after 'C' ;; 13: wrong number of template arguments (3, should be 2) ;; 15: expected 'auto' or 'decltype(auto)' after 'B' ;; 15: expected 'auto' or 'decltype(auto)' after 'D' ;; 15: wrong number of template arguments (3, should be 2) ;; 16: redefinition of 'template<class T>  requires  <erroneous-expression> constexpr int f(T)' ;; 18: no matching function for call to 'f(int)'
 temp.constr.normal-5	613795117a0e2565	clang	0	
 temp.constr.normal-5	613795117a0e2565	gcc	1	1: expected 'class' or 'typename' before 'concept' ;; 1: expected identifier before 'concept' ;; 1: expected '>' before 'concept' ;; 4: expected 'class' or 'typename' before 'concept' ;; 4: expected identifier before 'concept' ;; 4: expected '>' before 'concept' ;; 5: 'CTs' was not declared in this scope ;; 5: template argument 2 is invalid ;; 5: 'CTs' was not declared in this scope ;; 5: expected primary-expression before '>' token ;; 5: expected identifier before '...' token ;; 5: taking the address of a label is non-standard [-Wpedantic] ;; 5: expected ')' before '...' token
-temp.constr.op-1	f04257ffbb038d53	clang	1	10: a type specifier is required for all declarations
-temp.constr.op-1	f04257ffbb038d53	gcc	1	10: expected constructor, destructor, or type conversion before '(' token
 temp.constr.op-2	6d438e23f8c531a7	clang	1	5: call to 'f1' is ambiguous ;; 14: no matching function for call to 'f3'
 temp.constr.op-2	6d438e23f8c531a7	gcc	1	5: call of overloaded 'f1(int)' is ambiguous ;; 14: no matching function for call to 'f3(int)' ;; 13: 'int' is not a class, struct, or union type
-temp.constr.order-2	f586f8b1f925851a	clang	1	9: a type specifier is required for all declarations ;; 10: a type specifier is required for all declarations ;; 11: a type specifier is required for all declarations ;; 12: a type specifier is required for all declarations
-temp.constr.order-2	f586f8b1f925851a	gcc	1	9: expected constructor, destructor, or type conversion before '(' token ;; 10: expected constructor, destructor, or type conversion before '(' token ;; 11: expected constructor, destructor, or type conversion before '(' token ;; 12: expected constructor, destructor, or type conversion before '(' token
-temp.constr.order-3	9e07cf8cd2c6aa0a	clang	1	11: a type specifier is required for all declarations
-temp.constr.order-3	9e07cf8cd2c6aa0a	gcc	1	1: expected 'class' or 'typename' before 'concept' ;; 1: expected identifier before 'concept' ;; 1: expected '>' before 'concept' ;; 6: expected 'class' or 'typename' before 'concept' ;; 6: expected identifier before 'concept' ;; 6: expected '>' before 'concept' ;; 7: 'X' was not declared in this scope ;; 7: 'T' was not declared in this scope ;; 7: wrong number of template arguments (2, should be 1) ;; 7: 'T' was not declared in this scope ;; 7: template argument 1 is invalid ;; 8: expected 'class' or 'typename' before 'concept' ;; 8: expected identifier before 'concept' ;; 8: expected '>' before 'concept' ;; 9: 'X' was not declared in this scope ;; 9: 'T' was not declared in this scope ;; 9: wrong number of template arguments (2, should be 1) ;; 9: 'T' was not declared in this scope ;; 9: 'T' was not declared in this scope ;; 9: 'T' was not declared in this scope ;; 9: 'T' was not declared in this scope ;; 9: 'T' was not declared in this scope ;; 9: 'T' was not declared in this scope ;; 9: 'T' was not declared in this scope ;; 9: 'X' was not declared in this scope ;; 9: 'T' was not declared in this scope ;; 9: expression must be enclosed in parentheses ;; 9: expected initializer before 'X' ;; 11: expected 'auto' or 'decltype(auto)' after 'A'
 temp.deduct.call-1	813f07145f215c1b	clang	1	3: a type specifier is required for all declarations ;; 4: a type specifier is required for all declarations ;; 7: a type specifier is required for all declarations ;; 10: a type specifier is required for all declarations ;; 13: a type specifier is required for all declarations ;; 17: a type specifier is required for all declarations ;; 18: a type specifier is required for all declarations ;; 21: a type specifier is required for all declarations ;; 24: a type specifier is required for all declarations ;; 30: a type specifier is required for all declarations ;; 32: a type specifier is required for all declarations
 temp.deduct.call-1	813f07145f215c1b	gcc	1	3: expected constructor, destructor, or type conversion before '(' token ;; 3: expected unqualified-id before ')' token ;; 4: expected constructor, destructor, or type conversion before '(' token ;; 4: expected unqualified-id before ')' token ;; 7: expected constructor, destructor, or type conversion before '(' token ;; 7: expected unqualified-id before ')' token ;; 10: expected constructor, destructor, or type conversion before '(' token ;; 10: expected unqualified-id before ')' token ;; 13: expected constructor, destructor, or type conversion before '(' token ;; 13: expected unqualified-id before ')' token ;; 17: expected constructor, destructor, or type conversion before '(' token ;; 17: expected unqualified-id before ')' token ;; 18: expected constructor, destructor, or type conversion before '(' token ;; 18: expected unqualified-id before ')' token ;; 21: expected constructor, destructor, or type conversion before '(' token ;; 21: expected unqualified-id before ')' token ;; 24: expected constructor, destructor, or type conversion before '(' token ;; 24: expected unqualified-id before ',' token ;; 24: expected constructor, destructor, or type conversion before ')' token ;; 30: expected constructor, destructor, or type conversion before '(' token ;; 30: expected unqualified-id before ')' token ;; 32: expected constructor, destructor, or type conversion before '(' token ;; 32: expected unqualified-id before ')' token
 temp.deduct.call-2	26dc4d46e6f4457c	clang	1	9: no matching function for call to 'g1'
@@ -1325,8 +1103,6 @@ temp.deduct.call-8	6de6c3493fa4deda	clang	0
 temp.deduct.call-8	6de6c3493fa4deda	gcc	0	
 temp.deduct.call-9	e4574765b99f2134	clang	0	
 temp.deduct.call-9	e4574765b99f2134	gcc	0	
-temp.deduct.general-1	39d4c2950828431a	clang	1	1: use of undeclared identifier 'dcomplex'; did you mean '_Complex'? ;; 1: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 1: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror] ;; 1: no template named 'Array' ;; 1: no template named 'Array' ;; 7: use of undeclared identifier 'convert' ;; 8: use of undeclared identifier 'convert'
-temp.deduct.general-1	39d4c2950828431a	gcc	1	1: 'dcomplex' was not declared in this scope ;; 1: 'dcomplex' was not declared in this scope ;; 1: 'dcomplex' was not declared in this scope ;; 1: 'dcomplex' was not declared in this scope ;; 1: variable or field 'f' declared void ;; 1: 'dcomplex' was not declared in this scope ;; 1: 'dcomplex' was not declared in this scope ;; 1: 'dcomplex' was not declared in this scope ;; 1: 'dcomplex' was not declared in this scope ;; 1: 'dcomplex' was not declared in this scope ;; 1: 'Array' was not declared in this scope ;; 1: 'dcomplex' was not declared in this scope ;; 1: 'cv' was not declared in this scope ;; 1: 'Array' was not declared in this scope ;; 1: expected primary-expression before 'int' ;; 7: 'convert' was not declared in this scope; did you mean 'const'? ;; 8: expected primary-expression before 'char'
 temp.deduct.general-10	74421983a1184cac	clang	1	3: no matching function for call to 'f'
 temp.deduct.general-10	74421983a1184cac	gcc	0	
 temp.deduct.general-11	0ac5c04ed45a3509	clang	1	2: no matching function for call to 'f'
@@ -1355,12 +1131,8 @@ temp.deduct.general-9	05c1d21be3f8a4f5	clang	0
 temp.deduct.general-9	05c1d21be3f8a4f5	gcc	0	
 temp.deduct.guide-1	0e60dacc1565b159	clang	0	
 temp.deduct.guide-1	0e60dacc1565b159	gcc	0	
-temp.deduct.partial-1	7b4f1fecb16de8e0	clang	1	5: a type specifier is required for all declarations ;; 6: a type specifier is required for all declarations ;; 7: a type specifier is required for all declarations
-temp.deduct.partial-1	7b4f1fecb16de8e0	gcc	1	5: expected constructor, destructor, or type conversion before ';' token ;; 6: expected constructor, destructor, or type conversion before '(' token ;; 7: expected constructor, destructor, or type conversion before '(' token
 temp.deduct.partial-2	9c00da6c13b2d917	clang	0	
 temp.deduct.partial-2	9c00da6c13b2d917	gcc	0	
-temp.deduct.partial-3	de86d8173b114f46	clang	1	6: a type specifier is required for all declarations ;; 7: a type specifier is required for all declarations ;; 8: a type specifier is required for all declarations ;; 9: a type specifier is required for all declarations
-temp.deduct.partial-3	de86d8173b114f46	gcc	1	6: expected constructor, destructor, or type conversion before ';' token ;; 7: expected constructor, destructor, or type conversion before ';' token ;; 8: expected constructor, destructor, or type conversion before ';' token ;; 9: expected constructor, destructor, or type conversion before ';' token
 temp.deduct.type-1	fb1610b0c2c53600	clang	1	2: a type specifier is required for all declarations
 temp.deduct.type-1	fb1610b0c2c53600	gcc	1	2: expected constructor, destructor, or type conversion before '(' token ;; 2: expected unqualified-id before ')' token
 temp.deduct.type-10	1812fcbdcdfacc70	clang	0	
@@ -1375,8 +1147,6 @@ temp.deduct.type-14	6f8ab9d813b8204d	clang	1	9: no matching function for call to
 temp.deduct.type-14	6f8ab9d813b8204d	gcc	1	9: no matching function for call to 'f(<unresolved overloaded function type>)' ;; 11: no matching function for call to 'f(<unresolved overloaded function type>)'
 temp.deduct.type-15	be957db4ef5bae3b	clang	1	4: no matching function for call to 'f'
 temp.deduct.type-15	be957db4ef5bae3b	gcc	1	4: no matching function for call to 'f()'
-temp.deduct.type-16	e81b30af3291e945	clang	1	5: unknown type name 'f'
-temp.deduct.type-16	e81b30af3291e945	gcc	1	5: expected constructor, destructor, or type conversion before '(' token
 temp.deduct.type-17	b8070a164e74d006	clang	0	
 temp.deduct.type-17	b8070a164e74d006	gcc	0	
 temp.deduct.type-3	9721f44f364c92a7	clang	1	5: no matching function for call to 'f' ;; 6: no matching function for call to 'f' ;; 19: no matching function for call to 'f' ;; 20: no matching function for call to 'f' ;; 24: redefinition of 'A' as different kind of symbol ;; 25: expected ')' ;; 29: expected ')' ;; 43: redefinition of 'B' as different kind of symbol ;; 44: unknown template name 'B' ;; 45: unknown template name 'B' ;; 46: expected ')' ;; 50: no matching function for call to 'f' ;; 51: no matching function for call to 'f'
@@ -1473,8 +1243,8 @@ temp.inst-2	ada00aeeb0802274	clang	1	2: implicit instantiation of undefined temp
 temp.inst-2	ada00aeeb0802274	gcc	1	2: aggregate 'X<char> ch' has incomplete type and cannot be defined
 temp.inst-3	6d8a410ad06ed88c	clang	0	
 temp.inst-3	6d8a410ad06ed88c	gcc	0	
-temp.inst-4	f2ccd59d35288b9d	clang	1	6: class template partial specialization 'Inner<int, Y>' cannot be redeclared ;; 12: redefinition of 'f'
-temp.inst-4	f2ccd59d35288b9d	gcc	1	12: redefinition of 'template<class U> int f(U)'
+temp.inst-4	94a93dcbed9dff58	clang	1	6: class template partial specialization 'Inner<int, Y>' cannot be redeclared ;; 12: redefinition of 'f'
+temp.inst-4	94a93dcbed9dff58	gcc	1	12: redefinition of 'template<class U> int f(U)'
 temp.inst-5	47e3e8c6e0095eab	clang	0	
 temp.inst-5	47e3e8c6e0095eab	gcc	0	
 temp.inst-6	1fbe47d382fc629a	clang	1	1: type 'int' cannot be used prior to '::' because it has no members
@@ -1511,10 +1281,6 @@ temp.mem-6	f18caf047cb185e4	clang	0
 temp.mem-6	f18caf047cb185e4	gcc	0	
 temp.mem.enum-1	023b8b8357b7572a	clang	0	
 temp.mem.enum-1	023b8b8357b7572a	gcc	1	4: 'enum A<T>::E' is an enumeration template [-Wpedantic]
-temp.mem.func-1	437683698d8e8788	clang	1	11: use of undeclared identifier 'error' ;; 27: out-of-line definition of 'g' does not match any declaration in 'S<T>'
-temp.mem.func-1	437683698d8e8788	gcc	1	11: there are no arguments to 'error' that depend on a template parameter, so a declaration of 'error' must be available [-Wtemplate-body] ;; 27: no declaration matches 'void S<T>::g()' [-Wtemplate-body]
-temp.mem.func-2	872b0f1f87c28338	clang	1	1: no template named 'Array' ;; 2: use of undeclared identifier 'dcomplex'; did you mean '_Complex'? ;; 2: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 2: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror] ;; 2: no template named 'Array' ;; 4: a type specifier is required for all declarations ;; 5: a type specifier is required for all declarations ;; 5: use of undeclared identifier 'dcomplex'
-temp.mem.func-2	872b0f1f87c28338	gcc	1	1: 'Array' does not name a type ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'Array' does not name a type ;; 4: 'v1' does not name a type ;; 5: 'v2' does not name a type
 temp.names-1	e12a9c39bc371e81	clang	1	2: 'meta' file not found
 temp.names-1	e12a9c39bc371e81	gcc	1	8: expected primary-expression before ')' token [-Wtemplate-body] ;; 10: expected primary-expression before ')' token [-Wtemplate-body] ;; 14: expected primary-expression before ')' token [-Wtemplate-body]
 temp.names-2	b93b8f36c2259ee9	clang	1	3: expected unqualified-id ;; 8: expected unqualified-id
@@ -1561,8 +1327,6 @@ temp.param-8	0e133a60982c1195	clang	1	1: template parameter missing a default ar
 temp.param-8	0e133a60982c1195	gcc	1	1: no default argument for 'T2'
 temp.param-9	97c69768f6a02e54	clang	1	1: expected unqualified-id
 temp.param-9	97c69768f6a02e54	gcc	1	1: expected unqualified-id before numeric constant
-temp.pre-1	de89b2fe526845b5	clang	1	9: no template named 'hermitian_matrix' ;; 11: no template named 'pauli' ;; 13: no template named 'pauli' ;; 13: imaginary constants are a GNU extension [-Werror,-Wgnu-imaginary-constant] ;; 13: imaginary constants are a GNU extension [-Werror,-Wgnu-imaginary-constant] ;; 15: no template named 'pauli'
-temp.pre-1	de89b2fe526845b5	gcc	1	9: 'hermitian_matrix' does not name a type ;; 11: 'pauli' does not name a type ;; 13: 'pauli' does not name a type ;; 15: 'pauli' does not name a type
 temp.pre-2	303ec4e1d9e0ac54	clang	1	9: friend declaration expands pack 'Ts' that is declared it its own template parameter list
 temp.pre-2	303ec4e1d9e0ac54	gcc	1	9: expected unqualified-id before '...' token [-Wtemplate-body]
 temp.pre-3	4970e35ddebf2def	clang	1	8: redefinition of 'f'
@@ -1571,12 +1335,8 @@ temp.pre-4	1153b4525b970dc1	clang	1	1: parentheses are required around this expr
 temp.pre-4	1153b4525b970dc1	gcc	1	1: expression must be enclosed in parentheses ;; 2: expected constructor, destructor, or type conversion before ';' token
 temp.res.general-1	fd695ea4e7546beb	clang	0	
 temp.res.general-1	fd695ea4e7546beb	gcc	1	4: there are no arguments to 'operator T' that depend on a template parameter, so a declaration of 'operator T' must be available [-Wtemplate-body]
-temp.res.general-2	549cdeb2b8aa1f22	clang	1	7: use of undeclared identifier 'dd'
-temp.res.general-2	549cdeb2b8aa1f22	gcc	1	7: 'dd' was not declared in this scope [-Wtemplate-body]
 temp.res.general-3	e7187d369d9b71bf	clang	0	
 temp.res.general-3	e7187d369d9b71bf	gcc	0	
-temp.res.general-4	d304d56f2a8b8a8a	clang	1	9: typename specifier refers to non-type member 'X' in 'A'
-temp.res.general-4	d304d56f2a8b8a8a	gcc	1	9: 'typename A::X' names 'int A::X', which is not a type
 temp.res.general-6	02dba3c61eb020a0	clang	1	2: missing 'typename' prior to dependent type name 'Foo::x' (aka 'int')
 temp.res.general-6	02dba3c61eb020a0	gcc	1	2: dependent-name 'T::x' is parsed as a non-type, but instantiation yields a type
 temp.res.general-7	7fd3d5eda3c8f082	clang	1	5: incompatible integer to pointer conversion assigning to 'char *' from 'int' ;; 6: incompatible integer to pointer conversion assigning to 'char *' from 'int' ;; 8: no member named 'h' in 'X<T>' ;; 11: expected expression ;; 16: overloaded 'operator++' must be a unary or binary operator (has 3 parameters) ;; 18: template type parameter pack conflicts with previous template type parameter ;; 19: redefinition of 'A'
@@ -1585,8 +1345,6 @@ temp.spec.general-1	f0651f5d522444cc	clang	0
 temp.spec.general-1	f0651f5d522444cc	gcc	0	
 temp.spec.general-2	33cc107edaf7890e	clang	0	
 temp.spec.general-2	33cc107edaf7890e	gcc	0	
-temp.spec.general-3	6275439ccc7d40c7	clang	1	2: static data member instantiated with function type 'int ()'
-temp.spec.general-3	6275439ccc7d40c7	gcc	1	2: variable 't' has function type
 temp.spec.partial.general-1	7a83944433bfc18a	clang	0	
 temp.spec.partial.general-1	7a83944433bfc18a	gcc	0	
 temp.spec.partial.general-2	81724fba88608a26	clang	0	
@@ -1615,14 +1373,8 @@ temp.static-1	23974201cce393e0	clang	0
 temp.static-1	23974201cce393e0	gcc	0	
 temp.static-2	86ac669bf7c84280	clang	0	
 temp.static-2	86ac669bf7c84280	gcc	0	
-temp.type-1	8eb0c2514f76c00e	clang	1	6: use of undeclared identifier 'error_handler1' ;; 7: use of undeclared identifier 'error_handler2' ;; 8: use of undeclared identifier 'error_handler2' ;; 9: use of undeclared identifier 'error_handler2' ;; 14: redefinition of 'y' with a different type: 'X<Y<int>>' vs 'buffer<char, 1024>'
-temp.type-1	8eb0c2514f76c00e	gcc	1	6: 'error_handler1' was not declared in this scope ;; 6: template argument 2 is invalid ;; 7: 'error_handler2' was not declared in this scope ;; 7: template argument 2 is invalid ;; 8: 'error_handler2' was not declared in this scope ;; 8: template argument 2 is invalid ;; 9: 'error_handler2' was not declared in this scope ;; 9: template argument 2 is invalid ;; 14: conflicting declaration 'X<Y<int> > y'
 temp.variadic-1	c516c040243b39ae	clang	1	6: template argument for template type parameter must be a type
 temp.variadic-1	c516c040243b39ae	gcc	1	6: type/value mismatch at argument 1 in template parameter list for 'template<class ... Types> struct Tuple'
-temp.variadic-2	3134c70f71c18da7	clang	1	3: a type specifier is required for all declarations ;; 4: a type specifier is required for all declarations ;; 5: a type specifier is required for all declarations
-temp.variadic-2	3134c70f71c18da7	gcc	1	3: expected constructor, destructor, or type conversion before ';' token ;; 4: expected constructor, destructor, or type conversion before '(' token ;; 5: expected constructor, destructor, or type conversion before '(' token
-temp.variadic-3	9996dd77a1227d5e	clang	1	8: a type specifier is required for all declarations ;; 9: a type specifier is required for all declarations
-temp.variadic-3	9996dd77a1227d5e	gcc	1	8: expected constructor, destructor, or type conversion before ';' token ;; 9: expected constructor, destructor, or type conversion before '(' token
 temp.variadic-4	97ff6e245f975fe8	clang	0	
 temp.variadic-4	97ff6e245f975fe8	gcc	0	
 temp.variadic-5	e0b4c812adf999a9	clang	0	
