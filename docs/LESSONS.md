@@ -1206,6 +1206,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Keep the first TLS probes independent of the thread library.** The compiler can link
+  some foreign ELF TLS objects while still rejecting C++ `thread_local` declarations.
+  A test that includes `<thread>` or `<pthread.h>` can fail on unrelated header syntax
+  before it reaches a TLS declaration. Start with separate namespace, block, static-member,
+  and extern cases. Check a thread-creation control before adding a per-thread runtime probe.
+  Learned on #2299.
+
 - **A native unwind scenario's caller needs unwind information too.** On #2162, a constructor's
   landing pads were right, yet its scenario terminated: the `extern "C"` function that called the
   constructor had nothing to destroy, so it had no landing pad, and x86-64 Linux writes no FDE

@@ -690,6 +690,13 @@ thread_local int t = 3;
 int main() { return t == 3 ? 0 : 1; }
 '''
 issues = [292, 73]
+coverage_tests = [
+  'own/thread-local/namespace-initialization.run.cpp',
+  'own/thread-local/block-initialization.run.cpp',
+  'own/thread-local/static-member.run.cpp',
+  'own/thread-local/extern-redeclaration.run.cpp',
+]
+note = 'Source declarations are rejected before thread storage is lowered. Cases cover namespace and block initialization, static data members, and extern redeclarations.'
 
 [[feature]]
 id = 'basic-new-delete'
