@@ -655,6 +655,7 @@ auto ItemAnalysis::declaration() -> void {
       const auto checks = ps_.deferred_argument_checks();
       const auto ranks = ps_.deferred_rank_checks();
       const auto type_arguments = ps_.deferred_alias_type_arguments();
+      const auto layouts = ps_.formed_layout_arguments();
       const std::size_t closures = s_.closures.size();
       const u32 closure_aliases = s_.closure_alias_uses;
       ps_.namespace_alias_type = true;
@@ -671,7 +672,7 @@ auto ItemAnalysis::declaration() -> void {
       if (ps_.deferred_immediate_calls() != calls) {
         pattern.kind = ps_.deferred_argument_checks() == checks ? Kind::retained : Kind::may_erase;
         pattern.class_result = ps_.deferred_class_immediate_calls() != class_calls;
-      } else if (!pattern.rank_checks && !s_.templates().structural_operand(*t)) {
+      } else if (!pattern.rank_checks && (!s_.templates().structural_operand(*t) || ps_.formed_layout_arguments() != layouts)) {
         pattern.kind = Kind::unrepresented;
       }
       // [temp.alias]/5: a lambda's closure type is each specialization's own, read again, also
@@ -1397,7 +1398,7 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
   q_.own_class_complete = true;
   if (ps_.at_end()) {
-    ps_.expect(Tk::semi);  // the `;` is missing ([class.pre]/1)
+    ps_.expect_class_semicolon();  // the `;` is missing ([class.pre]/1)
   } else if (!ps_.accept(Tk::semi)) {
     ps_.unsupported(ps_.pos());  // declarators after a partial specialization
     bad();
@@ -1559,7 +1560,7 @@ auto ItemAnalysis::member_requires_clause(const std::vector<parse::Param>& param
   s_.this_type = saved_this;
   if (substitute) {
     s_.template_args = bound;
-    const auto normal = s_.templates().substitute_constraint(trailing_requires_, bound);
+    const auto normal = s_.templates().substitute_member_constraint(trailing_requires_, bound);
     // An empty disjunction: never satisfied.
     trailing_requires_ = normal ? *normal
                                 : s_.ins().intern_value(ast::VConstraint{1, s_.ins().intern_seq(std::span<const ConstId>{})});
@@ -2155,7 +2156,7 @@ auto ItemAnalysis::class_definition() -> void {
     return;
   }
   if (ps_.at_end()) {  // the `;` is missing; the definition stands ([class.pre]/1)
-    ps_.expect(Tk::semi);
+    ps_.expect_class_semicolon();
     return;
   }
   // Namespace names introduced by members precede the declarators after the closing brace.
@@ -2270,7 +2271,7 @@ auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, Ent
     return;
   }
   if (ps_.at_end()) {  // the `;` is missing; the definition stands ([class.pre]/1)
-    ps_.expect(Tk::semi);
+    ps_.expect_class_semicolon();
     return;
   }
   DeclSpec spec;

@@ -833,7 +833,7 @@ void copying() {
   a = act(10, 11, M::release);
   check(a.copy == "* Codegen(main) executed 350µs w0 alloc 500B, 1.2KiB in all, retains 100B (error below: a.cpp:2:5: error: no instruction for this)\n"
                   "*   Optimized({1, aarch64_macos, 0}) executed 240µs w3 alloc 700B, retains 64B ← error here\n"
-                  "      error: a.cpp:2:5: error: no instruction for this\n",
+                  "      a.cpp:2:5: error: no instruction for this\n",
         std::format("errors copy as the stream shows them: {:?}", a.copy.value_or("(nothing)")));
 
   // The pane: a drag over the value's text copies those columns. Its lines start at screen line 4;

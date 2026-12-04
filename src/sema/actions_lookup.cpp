@@ -2969,6 +2969,13 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
   // A reference from one element ([dcl.init.list]/3.10).
   if (types().is_reference(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated)
     return list_element(t, b.clauses[0].expr);
+  // Otherwise the reference binds a temporary of its referenced type, list-initialized from the
+  // whole list, so `{}` value-initializes it ([dcl.init.list]/3.10).
+  if (types().is_reference(t)) {
+    const Ex temporary = list_init(Types::unqualified(types().referee(t)), b, Construction::copy_list);
+    if (!temporary.ok()) return fail;
+    return bind_reference(temporary, t, b.begin, extend_reference);
+  }
   if (is_aggregate(t)) {
     std::size_t next = 0;
     Ex r = aggregate(t, b, next, b.begin, b.end);
@@ -3335,6 +3342,18 @@ auto Sema::templates() -> Templates {
   };
   t.variable_global = [this](EntityId spec) { return q_->global(spec); };
   t.variable_specialization_type = [this](EntityId spec) { return q_->specialization_type(spec); };
+  t.satisfied_constraint = [this](ConstId c) { return q_->satisfied(c); };
+  t.layout_constant = [this](QualType type, bool align) -> std::optional<ConstId> {
+    const std::size_t before = diag_count();
+    const Ex r = size_of(type, align, 0, 0);
+    const auto value = r.ok() ? as<ast::Literal>(r) : std::nullopt;
+    // An invalid query is a substitution failure: the caller says what it substitutes into.
+    if (!value) {
+      drop_failures(before);
+      return std::nullopt;
+    }
+    return value->value;
+  };
   t.trailing_return = [this](const ast::DeclSema& tmpl, std::span<const TemplateArg> args, QualType type) {
     return q_->replay_trailing_return(*this, tmpl, args, type);
   };

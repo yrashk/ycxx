@@ -1,0 +1,156 @@
+# Function context for standalone calls in the draft's overloading examples.
+
+['over.oper.general-1']
+fingerprint = '454d3e2bafa4b109'
+kind = 'run'
+reason = 'Supply the operands and run the explicit member and allocation calls. Compare the sum with infix notation and release the allocation.'
+prepend = '''
+struct complex {
+  int real;
+  int imaginary;
+
+  complex operator+(complex other) const {
+    return {real + other.real, imaginary + other.imaginary};
+  }
+};
+'''
+replace = [
+    { from = 'complex z = a.operator+(b);', to = '''int main() {
+  const complex a{2, 3};
+  const complex b{5, -1};
+  const int n = 2;
+  complex z = a.operator+(b);''' },
+    { from = 'void* p = operator new(sizeof(int)*n);', to = '  void* p = operator new(sizeof(int)*n);' },
+]
+append = '''
+  operator delete(p);
+  const complex infix = a+b;
+  return z.real == 7 && z.imaginary == 2 &&
+         z.real == infix.real && z.imaginary == infix.imaginary ? 0 : 1;
+}
+'''
+
+['over.pre-1']
+fingerprint = "c762ee922b55be93"
+reason = 'Put the calls in a function and check which overload each selects.'
+prepend = "#include <type_traits>\n"
+replace = [
+    { from = 'abs(1);', to = "void test() {\n  abs(1);" },
+    { from = 'abs(1.0);', to = '  abs(1.0);' },
+]
+append = '''
+}
+static_assert(std::is_same_v<decltype(abs(1)), int>);
+static_assert(std::is_same_v<decltype(abs(1.0)), double>);
+'''
+
+['over.best.ics.general-3']
+fingerprint = "1079ed40a8305c0f"
+reason = 'Check each call in its own function so it sees the overload set shown at that point in the example.'
+replace = [
+    { from = 'f(b);               //! error', to = 'void ambiguous() { f(b); } //! error' },
+    { from = 'f(b);               // OK', to = 'void unambiguous() { f(b); } // OK' },
+]
+
+['over.ics.list-2']
+fingerprint = "3a179e38e5f83d21"
+reason = 'Put the calls in functions and preserve the narrowing diagnostic. A deleted competing constructor checks the choice for the numeric list.'
+xfail = 'The pinned <complex> needs missing math built-ins (#1625); copy-list-initializing the array reference also fails (#231).'
+replace = [
+    { from = 'f( {} );', to = 'void empty() { f( {} ); }' },
+    { from = 'f( {1,2,3} );', to = 'void ints() { f( {1,2,3} ); }' },
+    { from = "f( {'a','b'} );", to = "void promoted() { f( {'a','b'} ); }" },
+    { from = 'f( {1.0} );', to = 'void narrowing() { f( {1.0} ); }' },
+    { from = 'A(std::initializer_list<std::complex<double>>);', to = 'A(std::initializer_list<std::complex<double>>) = delete;' },
+    { from = 'g({ "foo", "bar" });', to = 'void strings() { g({ "foo", "bar" }); }' },
+    { from = 'h({ 1, 2, 3 });', to = 'void array() { h({ 1, 2, 3 }); }' },
+]
+
+['over.ics.list-3']
+fingerprint = "887d683648ba3098"
+reason = 'Check each call where its overloads are visible and preserve the narrowing and ambiguity diagnostics.'
+xfail = 'Braced arguments requiring nested class and string construction are unsupported (#231).'
+replace = [
+    { from = "f( {'a', 'b'} );        // OK", to = "void list() { f( {'a', 'b'} ); }        // OK" },
+    { from = "g( {'a', 'b'} );", to = "void promoted() { g( {'a', 'b'} ); }" },
+    { from = 'g( {1.0, 1.0} );', to = 'void narrowing() { g( {1.0, 1.0} ); }' },
+    { from = "f( {'a', 'b'} );        //! error", to = "void ambiguous() { f( {'a', 'b'} ); }        //! error" },
+    { from = 'h({"foo"});', to = 'void str() { h({"foo"}); }' },
+    { from = 'i({ {1,2}, {"bar"} });', to = 'void nested() { i({ {1,2}, {"bar"} }); }' },
+]
+
+['over.ics.list-4']
+fingerprint = "00af7409a7d82715"
+reason = 'Put the braced-argument calls in function scope.'
+replace = [
+    { from = "f( {'a', 'b'} );", to = "void valid() { f( {'a', 'b'} ); }" },
+    { from = 'f( {1.0} );', to = 'void narrowing() { f( {1.0} ); }' },
+]
+
+['over.ics.list-5']
+fingerprint = "4cebdf7c1827ace7"
+reason = 'Put the braced-argument calls in function scope.'
+replace = [
+    { from = "f( {'a', 'b'} );", to = "void valid() { f( {'a', 'b'} ); }" },
+    { from = 'f( {1.0} );', to = 'void narrowing() { f( {1.0} ); }' },
+    { from = 'g({1});', to = 'void to_double() { g({1}); }' },
+]
+
+['over.ics.list-6']
+fingerprint = "c88f255e879f8b73"
+reason = 'Put the braced-argument calls in function scope.'
+replace = [
+    { from = "f( {'a'} );", to = "void valid() { f( {'a'} ); }" },
+    { from = 'f( {1.0} );', to = 'void narrowing() { f( {1.0} ); }' },
+]
+
+['over.ics.list-7']
+fingerprint = "1929cb419d209458"
+reason = 'Put the empty-braced-list call in function scope.'
+replace = [{ from = 'f( { } );', to = 'void test() { f( { } ); }' }]
+
+['over.ics.rank-2']
+fingerprint = "b4bc55f934071cbe"
+reason = 'Give the three array-reference overloads distinct return types to check each annotated choice.'
+xfail = 'Ranking braced arguments for array-reference overloads is unsupported (#231).'
+prepend = '''
+struct UnknownInts {};
+struct UnknownDoubles {};
+struct TwoInts {};
+'''
+replace = [
+    { from = 'void f(int    (&&)[] );', to = 'UnknownInts f(int    (&&)[] );' },
+    { from = 'void f(double (&&)[] );', to = 'UnknownDoubles f(double (&&)[] );' },
+    { from = 'void f(int    (&&)[2]);', to = 'TwoInts f(int    (&&)[2]);' },
+    { from = 'f( {1} );', to = 'static_assert(__is_same(decltype(f({1})), UnknownInts));' },
+    { from = 'f( {1.0} );', to = 'static_assert(__is_same(decltype(f({1.0})), UnknownDoubles));' },
+    { from = 'f( {1.0, 2.0} );', to = 'static_assert(__is_same(decltype(f({1.0, 2.0})), UnknownDoubles));' },
+    { from = 'f( {1, 2} );', to = 'static_assert(__is_same(decltype(f({1, 2})), TwoInts));' },
+]
+
+['over.ics.rank-3']
+fingerprint = "802a920dc2be5a8f"
+reason = 'Distinguish reference-category and member versus nonmember overloads by their return types.'
+prepend = '''
+struct Lvalue {};
+struct Rvalue {};
+struct Member {};
+struct Nonmember {};
+'''
+replace = [
+    { from = 'int g(const int&);', to = 'Lvalue g(const int&);' },
+    { from = 'int g(const int&&);', to = 'Rvalue g(const int&&);' },
+    { from = 'int j = g(i);', to = 'static_assert(__is_same(decltype(g(i)), Lvalue));' },
+    { from = 'int k = g(f1());', to = 'static_assert(__is_same(decltype(g(f1())), Rvalue));' },
+    { from = 'int l = g(f2());', to = 'static_assert(__is_same(decltype(g(f2())), Rvalue));' },
+    { from = 'A& operator<<(int);', to = 'Member operator<<(int);' },
+    { from = 'A& operator<<(A&&, char);', to = 'Nonmember operator<<(A&&, char);' },
+    { from = 'void p() &;', to = 'Lvalue p() &;' },
+    { from = 'void p() &&;', to = 'Rvalue p() &&;' },
+    { from = 'A() << 1;', to = 'static_assert(__is_same(decltype(A() << 1), Member));' },
+    { from = "A() << 'c';", to = "static_assert(__is_same(decltype(A() << 'c'), Nonmember));" },
+    { from = 'a << 1;', to = 'static_assert(__is_same(decltype(a << 1), Member));' },
+    { from = "a << 'c';", to = "static_assert(__is_same(decltype(a << 'c'), Member));" },
+    { from = 'A().p();', to = 'static_assert(__is_same(decltype(A().p()), Rvalue));' },
+    { from = 'a.p();', to = 'static_assert(__is_same(decltype(a.p()), Lvalue));' },
+]

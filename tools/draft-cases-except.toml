@@ -1,0 +1,117 @@
+["except.pre-2"]
+fingerprint = "c085816b39277986"
+reason = "Check destruction order when the jump leaves the try blocks and which handler runs if either destructor throws."
+kind = 'run'
+prepend = '''
+int trace;
+struct T1 {
+  int throwing;
+  ~T1() noexcept(false) {
+    trace = 10 * trace + 1;
+    if (throwing == 1) throw 1;
+  }
+};
+struct T2 {
+  int throwing;
+  ~T2() noexcept(false) {
+    trace = 10 * trace + 2;
+    if (throwing == 2) throw 2;
+  }
+};
+
+int check(int throwing) {
+  trace = 0;
+'''
+replace = [
+  {from='T1 t1;', to='T1 t1{throwing};'},
+  {from='T2 t2;', to='T2 t2{throwing};'},
+  {from='if (condition)', to='if (trace == 0)'},
+  {from='/* handler 2 */', to='trace = 10 * trace + 4;'},
+  {from='/* handler 1 */', to='trace = 10 * trace + 3;'},
+]
+append = '''
+  return trace;
+}
+
+int main() {
+  if (check(0) != 2121) return 1;
+  if (check(1) != 213) return 2;
+  if (check(2) != 241) return 3;
+  return 0;
+}
+'''
+xfail = 'lower: `throw` is not in the α subset'
+
+["except.throw-1"]
+fingerprint = "90100b4c1ec3ac99"
+reason = "Connect each throw to its illustrated handler in a function and check that both handlers run."
+kind = 'run'
+prepend = "int catch_string() {\n"
+replace = [
+  {from="throw \"Help!\";\n\ntry {\n    // ...", to="  try {\n    throw \"Help!\";"},
+  {from='''} catch(const char* p) {
+    // handle character string exceptions here
+}''', to='''  } catch (const char* p) {
+    return p[0] == 'H' && p[4] == '!' ? 0 : 1;
+  }
+  return 2;
+}'''},
+  {from='''try {
+    f(1.2);
+} catch(Overflow& oo) {
+    // handle exceptions of type Overflow here
+}''', to='''Overflow::Overflow(char, double, double) {}
+
+int catch_class() {
+  try {
+    f(1.2);
+  } catch (Overflow& oo) {
+    return 0;
+  }'''},
+]
+append = '''
+  return 1;
+}
+
+int main() {
+  return catch_string() == 0 && catch_class() == 0 ? 0 : 1;
+}
+'''
+xfail = "constructing a class exception object of type 'Overflow' is not supported yet"
+
+["except.handle-1"]
+fingerprint = "c831939134a5089b"
+reason = "Define the example's throwing function and check handler selection for each of the four exception types."
+kind = 'run'
+prepend = '''
+int thrown;
+int caught;
+void g();
+'''
+replace = [
+  {from="    // ...\n  } catch (Matherr mm)", to="    caught = 1;\n  } catch (Matherr mm)"},
+  {from="    // ...\n  }\n}", to="    caught = 2;\n  }\n}"},
+]
+append = '''
+
+void Matherr::vf() {}
+
+void g() {
+  switch (thrown) {
+    case 0: throw Overflow{};
+    case 1: throw Matherr{};
+    case 2: throw Underflow{};
+    case 3: throw Zerodivide{};
+  }
+}
+
+int main() {
+  for (thrown = 0; thrown != 4; ++thrown) {
+    caught = 0;
+    f();
+    if (caught != (thrown == 0 ? 1 : 2)) return thrown + 1;
+  }
+  return 0;
+}
+'''
+xfail = "'catch' is not supported yet"

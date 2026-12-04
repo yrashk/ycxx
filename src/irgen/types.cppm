@@ -50,6 +50,9 @@ class TypeFacts {
       [](ast::EntityId, std::uint32_t) { return std::nullopt; };
   std::function<bool(ast::EntityId, std::uint32_t)> potentially_overlapping_field =
       [](ast::EntityId, std::uint32_t) { return false; };
+  // A class's destructor, none when it is trivial ([class.dtor]/8): what an exception destroys of
+  // a completed subobject or element (#1932). The constant evaluator has no exceptions to unwind.
+  std::function<ast::EntityId(ast::EntityId)> destructor_of = [](ast::EntityId) { return ast::EntityId::none; };
 
   TypeClass classify(ast::QualType q) const {
     if (is_reference(q)) return TypeClass::pointer;
