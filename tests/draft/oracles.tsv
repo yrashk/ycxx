@@ -959,8 +959,6 @@ over.match.best.general-5	fe82e77813e46512	clang	1	2: cannot default 'operator<=
 over.match.best.general-5	fe82e77813e46512	gcc	0	
 over.match.best.general-6	587d48481e7af1c0	clang	0	
 over.match.best.general-6	587d48481e7af1c0	gcc	0	
-over.match.best.general-7	b341caeb28e01a80	clang	0	
-over.match.best.general-7	b341caeb28e01a80	gcc	0	
 over.match.best.general-8	05ceab6322f4b8d8	clang	1	8: call to 'Fcn' is ambiguous
 over.match.best.general-8	05ceab6322f4b8d8	gcc	1	8: call of overloaded 'Fcn(int*, short int&)' is ambiguous
 over.match.class.deduct-1	1fa5d55a048be40b	clang	1	10: no viable constructor or deduction guide for deduction of template arguments of 'C' ;; 11: no viable constructor or deduction guide for deduction of template arguments of 'D' ;; 13: no viable constructor or deduction guide for deduction of template arguments of 'C' ;; 19: no viable constructor or deduction guide for deduction of template arguments of 'E' ;; 26: expected ';' after struct ;; 28: no viable constructor or deduction guide for deduction of template arguments of 'G' ;; 45: no viable constructor or deduction guide for deduction of template arguments of 'J'

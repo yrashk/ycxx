@@ -594,7 +594,7 @@ over.match.best.general-3	over.match.best.general	2	source/overloading.tex:1947	
 over.match.best.general-4	over.match.best.general	2	source/overloading.tex:1968	accept	
 over.match.best.general-5	over.match.best.general	2	source/overloading.tex:1989	accept	
 over.match.best.general-6	over.match.best.general	2	source/overloading.tex:2005	accept	
-over.match.best.general-7	over.match.best.general	2	source/overloading.tex:2040	accept	
+over.match.best.general-7	over.match.best.general	2	source/overloading.tex:2040	run	Check the deduced types and run the selected constructors with distinct observable results.
 over.match.best.general-8	over.match.best.general	3	source/overloading.tex:2108	reject	
 over.best.ics.general-1	over.best.ics.general	4	source/overloading.tex:2203	reject	
 over.best.ics.general-2	over.best.ics.general	7	source/overloading.tex:2247	reject	Make the by-value overload win on its second argument. The call must then fail to copy the const object.

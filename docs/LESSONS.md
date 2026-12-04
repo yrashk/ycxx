@@ -1227,6 +1227,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     stopped at its unit stage, and CI found both refusals on #2089.
   - Learned on #1928 and #2051.
 
+- **Check the deduced class type and the constructor separately.** In the draft's overload
+  example, the nested deduction guide selects `A<A<int>>`, and the selected constructor then
+  accepts an `A<int>`. Assert the type and give each constructor a distinct runtime result so
+  the test checks both choices.
+  - Learned on #2385.
+
 - **An error in a header that nothing instantiates comes from the pattern's own analysis.**
   `<vector>` alone failed at `if constexpr (__y_bitwise())` with "the called function's body
   cannot be evaluated yet". The `consteval` and `if !consteval` on that line were not the cause:
