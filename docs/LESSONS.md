@@ -921,6 +921,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     directly, and record-warm traces with unkernel's tools outside it.
   - Learned on #1990.
 
+- **A pinned URL can disappear while its bytes still exist.** From 2026-12-04 the playground
+  image failed on every push to `main` with a bare `curl: (22) … 404`. unkernel's Debian build
+  fetches xwayland-satellite's signed RPM from Fedora's Koji, which had dropped its signed copies
+  of the build. The updates mirror still served the same file, byte for byte. The job runs on
+  `main` only, so no PR showed the failure.
+  - Do: to find the URL behind a bare 404, test the pinned URLs from the build's pins file
+    directly. For a file pinned by hash, look for the same bytes elsewhere. `build-image` now puts
+    the RPM where unkernel's fetch looks first, from the pinned URL or a Fedora mirror, checked
+    against the pinned SHA-256.
+  - Learned on #1990.
+
 - **A new builtin rarely needs a new IR operation.** The type-generic bit builtins
   (`__builtin_ctzg` and five more, #468) looked like they needed new `ctz`/`clz`/`popcount`
   widths in both back ends, and the AArch64 back end was held by another session. Built in irgen
