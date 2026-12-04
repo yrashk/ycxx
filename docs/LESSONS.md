@@ -965,6 +965,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Measure a header matrix, not one program, once the program works.** By the time #776 was
+  re-measured, `<iostream>` hello had 0 errors on Linux. The useful measure was each standard
+  header alone: 45 of 115 still failed. Ranking their first errors showed a few roots blocking
+  several headers each, and #2109, a one-predicate gate, unblocked `<bitset>` and moved three
+  more headers past it. The gate was an allowlist written for the first case it met (#1277).
+  - Do: when a goal program passes, switch to the per-header matrix (#776's method) and rank roots
+    by the headers they block first.
+  - Learned on #2109.
+
 - **Check whether a form the type already holds just isn't recorded yet.** #1191 sat for a week
   after its member slice, described as needing "a `VDepOp`-style value in the type". Array types
   already held any `VDep*` bound, and template arguments already recorded operators and layout

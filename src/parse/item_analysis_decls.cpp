@@ -3786,7 +3786,8 @@ auto ItemAnalysis::friend_declaration() -> void {
   if (ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less && !definition && !friend_at) return friend_class_template();
   // A class template's friend classes are analysed again in each specialization, with its
   // arguments; a friend function it declares without defining is not supported yet (#259).
-  if (ps_.is(Tk::kw_template) || (templated && definition && !p_->namespace_class_template_friend(k_))) {
+  if (ps_.is(Tk::kw_template) ||
+      (templated && definition && !p_->namespace_class_template_friend(k_) && !p_->member_class_template_friend(k_))) {
     s_.diag(friend_at.value_or(ps_.pos()), Diag::not_supported, Tk::kw_friend);  // in or of a template (#259)
     return bad();
   }
