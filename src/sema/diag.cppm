@@ -330,6 +330,7 @@ enum class Diag : std::uint32_t {
   no_viable_constructor [[=message{Severity::error, "no matching constructor for '{0:t}'"}]],
   delegating_initializer_not_alone [[=message{Severity::error, "a delegating constructor must have a sole initializer"}]],
   delegating_constructor_cycle [[=message{Severity::error, "a constructor cannot delegate to itself"}]],
+  indirect_delegating_constructor_cycle [[=message{Severity::error, "constructor delegation forms a cycle"}]],
   delegating_copy_unsupported [[=message{Severity::error, "delegation to an implicit or defaulted copy constructor is not supported yet"}]],
   ambiguous_constructor [[=message{Severity::error, "constructing '{0:t}' is ambiguous"}]],
   deleted_constructor [[=message{Severity::error, "constructing '{0:t}' calls a deleted constructor"}]],
@@ -549,7 +550,41 @@ enum class Diag : std::uint32_t {
   trivial_or_pod_incomplete [[=message{Severity::error, "incomplete type '{0:t}' cannot be queried by '{1:n}'"}]],
   trivial_or_pod_unsupported [[=message{Severity::error, "'{1:n}' for '{0:t}' is not supported yet"}]],
   builtin_nansl_string [[=message{Severity::error, "the supported form of '__builtin_nansl' requires an empty ordinary string literal"}]],
+
+  // Attached notes, never emitted as standalone errors.
+  candidate_viable [[=message{Severity::error, "viable candidate: '{0:n}' has type '{1:t}'"}]],
+  candidate_deduction [[=message{Severity::error, "candidate '{0:n}': template argument deduction failed"}]],
+  candidate_substitution [[=message{Severity::error, "candidate '{0:n}': substituting the template arguments produced an invalid signature"}]],
+  candidate_constraints [[=message{Severity::error, "candidate '{0:n}' has unsatisfied constraints"}]],
+  candidate_too_few [[=message{Severity::error, "candidate '{0:n}' requires at least {1} arguments, but the call supplies {2}"}]],
+  candidate_too_many [[=message{Severity::error, "candidate '{0:n}' accepts at most {1} arguments, but the call supplies {2}"}]],
+  candidate_object [[=message{Severity::error, "candidate '{0:n}' cannot be called on this object"}]],
+  candidate_conversion [[=message{Severity::error, "candidate '{0:n}': argument {1} of type '{2:t}' cannot convert to '{3:t}'"}]],
+  candidate_list_conversion [[=message{Severity::error, "candidate '{0:n}': initializer list for argument {1} cannot initialize '{2:t}'"}]],
+  candidate_ambiguity [[=message{Severity::error, "no viable candidate is better than every other candidate"}]],
+  candidate_omitted [[=message{Severity::error, "{0} more candidates omitted"}]],
+  concept_failed [[=message{Severity::error, "constraint '{1:n}<{0:t}>' is not satisfied"}]],
+  requirement_operator [[=message{Severity::error, "operator '{0:k}' cannot be used with '{1:t}' and '{2:t}'"}]],
+  requirement_help [[=message{Severity::error, "pass a type that satisfies the constraint, or provide the required operation if it makes sense for this type"}]],
+  requirement_failed [[=message{Severity::error, "this requirement could not be satisfied with the deduced template arguments"}]],
+  constraint_false [[=message{Severity::error, "this constraint evaluated to false"}]],
+  instantiated_here [[=message{Severity::error, "instantiation of '{0:n}' required here"}]],
+  instantiation_sites_omitted [[=message{Severity::error, "{0} intermediate instantiation sites omitted"}]],
 };
+
+constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
+  switch (d) {
+    case Diag::no_viable_function:
+    case Diag::no_viable_constructor: return {"overload.no_viable", "over.match.viable"};
+    case Diag::ambiguous_call:
+    case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
+    case Diag::expected_token:
+      if (insertion) return {"syntax.missing_class_semicolon", "dcl.pre"};
+      break;
+    default: break;
+  }
+  return {};
+}
 
 // A `{N:r}` argument: why an evaluation was not constant. 0 is an expression the front end
 // cannot turn into L1 yet; otherwise the interpreter's reason plus one, and its argument above.

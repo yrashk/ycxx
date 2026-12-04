@@ -28,6 +28,9 @@ struct GroupMessage {
   engine::Loc at;
   bool depth_limit = false;  // [temp.inst]/16's limit, which a unit reports once
   lex::Warning warning = lex::Warning::uncontrolled;
+  SemaDiagnosticDetails details{};
+  Fp128 identity{};
+  bool has_demand_sites = false;
 };
 struct DynamicLayout {
   EntityId primary_base = EntityId::none;
@@ -352,12 +355,28 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
     for (const engine::Diagnostic& d : program.diagnostics(first, end)) {
       auto kind = sema::sema_diag_of(d.id);
       if (!kind) continue;
-      std::vector<std::uint64_t> args;
-      for (const engine::DiagArg& a : d.args) args.push_back(a.raw);
+      const auto spell = [&](sema::Diag id, std::span<const engine::DiagArg> arguments) {
+        std::vector<std::uint64_t> args;
+        for (const engine::DiagArg& a : arguments) args.push_back(a.raw);
+        return sema::render(id, args, [&](char how, std::uint64_t raw) { return program.spell(how, raw); });
+      };
       const auto spec = sema::message_of(*kind);
-      r.messages.push_back({spec.severity == lex::Severity::error,
-                            sema::render(*kind, args, [&](char how, std::uint64_t raw) { return program.spell(how, raw); }),
-                            d.at, *kind == sema::Diag::instantiation_depth, spec.warning});
+      const auto [code, clause] = sema::diagnostic_reference(*kind, d.insertion.has_value());
+      SemaDiagnosticDetails details{d.range, {}, d.insertion, std::string(code), std::string(clause)};
+      for (const auto& note : d.notes) {
+        const auto id = sema::sema_diag_of(note.id);
+        if (!id) continue;
+        if (note.help) details.help = spell(*id, note.args);
+        else details.notes.push_back({spell(*id, note.args), note.range});
+      }
+      const auto identity = fingerprint(std::pair{d.specialization, fingerprint(details)});
+      if (!d.demand_sites.empty() && details.clause.empty()) details.clause = "temp.inst";
+      for (const auto& site : d.demand_sites)
+        if (auto id = sema::sema_diag_of(site.id))
+          details.notes.push_back({spell(*id, site.args), site.range});
+      r.messages.push_back({spec.severity == lex::Severity::error, spell(*kind, d.args),
+                            d.at, *kind == sema::Diag::instantiation_depth, spec.warning, std::move(details),
+                            identity, !d.demand_sites.empty()});
     }
     // The unit's own records of its classes and enumerations (#115).
     const sema::Classes& classes = program.classes();
@@ -413,6 +432,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
           std::ranges::none_of(fields, &sema::FieldRec::no_unique_address);
       if (shape.plain_ownership_record) shape.ownership_destructor = record.destructor;
       if (record.destructor_noexcept.value_or(false)) shape.nonthrowing_destructor = record.destructor;
+      shape.destructor = record.destructor;
       shape.pod = record.pod;
       shape.explicit_alignment = record.explicit_alignment;
       shape.clang_weak_alignment = record.clang_weak_alignment;
@@ -497,17 +517,26 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   // message an earlier group did not say (an instance two groups made); a group's own repeated
   // messages stay, as the whole unit's Program says them. The instantiation-depth limit is said
   // only by the group `keep_depth` names (#993).
-  std::set<std::tuple<std::uint32_t, std::uint32_t, bool, std::string>> said;
+  using MessageKey = std::tuple<std::uint32_t, std::uint32_t, bool, std::string, Fp128>;
+  using PriorMessage = std::pair<std::size_t, bool>;  // result index, whether it has a written demand path
+  std::map<MessageKey, PriorMessage> said;
   auto merge = [&](const GroupResult& r, bool keep_depth = true) {
-    std::set<std::tuple<std::uint32_t, std::uint32_t, bool, std::string>> here;
+    std::map<MessageKey, PriorMessage> here;
     for (const GroupMessage& m : r.messages) {
       if (m.depth_limit && !keep_depth) continue;
-      std::tuple key{m.at.item, m.at.offset, m.error, m.text};
-      if (said.contains(key)) continue;
-      here.insert(std::move(key));
+      MessageKey key{m.at.item, m.at.offset, m.error, m.text, m.identity};
+      if (const auto earlier = said.find(key); earlier != said.end()) {
+        auto& [index, has_demand_sites] = earlier->second;
+        if (!has_demand_sites && m.has_demand_sites) {
+          out.messages[index].details = m.details;
+          has_demand_sites = true;
+        }
+        continue;
+      }
+      here.try_emplace(std::move(key), out.messages.size(), m.has_demand_sites);
       const items::Item& it = items.items[index->index.at(m.at.item)];
       const auto token = std::min<std::size_t>(it.begin + m.at.offset, region.tokens.size() - 1);
-      out.messages.push_back({m.error, m.text, static_cast<std::uint32_t>(token), m.warning});
+      out.messages.push_back({m.error, m.text, static_cast<std::uint32_t>(token), m.warning, m.details});
     }
     said.merge(here);
     for (const auto& [e, at] : r.declared)

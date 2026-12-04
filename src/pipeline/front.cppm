@@ -21,26 +21,43 @@ import :policy_registry;
 
 export namespace ycxx::pipeline {
 
-// A diagnostic with its raw byte offset and rendered position, when located in source.
+struct DiagnosticNote {
+  std::string text;
+  std::optional<DiagnosticSource> source = std::nullopt;
+  bool operator==(const DiagnosticNote&) const = default;
+};
+
+struct DiagnosticInsertion {
+  std::string file;
+  LineColumn at;
+  std::string text;
+  bool operator==(const DiagnosticInsertion&) const = default;
+};
+
+// A placed diagnostic. The legacy position remains the first-line anchor.
 struct Message {
   std::optional<std::uint32_t> offset;
   bool error = true;
   std::string text;
-  std::string where;  // file:line:column
+  std::string where;  // file:line:column, or the tool name for file-level errors
   // The region token it is at or before: messages are in this order, across files.
   std::uint32_t token = 0;
   lex::Warning warning = lex::Warning::uncontrolled;
+  std::optional<DiagnosticSource> source = std::nullopt;
+  std::vector<DiagnosticNote> notes{};
+  std::optional<DiagnosticInsertion> insertion = std::nullopt;
+  std::string code{};
+  std::string clause{};
+  std::string help{};
 
-  void append_trace_error(std::string& out) const {
-    if (!error) return;
-    if (!where.empty()) {
-      out += where;
-      out += ": ";
-    }
-    out += text;
-    out += '\n';
-  }
+  void append_trace_error(std::string& out) const;
 };
+
+// Both the command line and the engine trace use this text layout. The trace stores plain text
+// so that streamed JSON and the interactive view can choose their own presentation.
+void render_diagnostic(std::string& out, const Message& m, std::string_view fallback,
+                       bool error, bool plain, bool colors);
+Message unreadable_source_diagnostic(std::string_view path);
 
 // A function body of the unit, for an editor's position requests (#170): its item, the
 // declaration part's length (the body tree's item-relative offset) and its tree.
@@ -69,13 +86,30 @@ struct LexErrors {
   static engine::SourceSpan trace_span(const engine::Db& db, Key file) { return pp::file_span(db, file); }
 };
 
-// A sema diagnostic before it is placed: its region token, which `TuFront` turns into a file
-// position.
+// Spelled while the Program's interners are available. Item-relative ranges stay reusable.
+struct UnplacedNote {
+  std::string text;
+  std::optional<engine::DiagnosticRange> range;
+  bool operator==(const UnplacedNote&) const = default;
+};
+
+struct SemaDiagnosticDetails {
+  std::optional<engine::DiagnosticRange> range;
+  std::vector<UnplacedNote> notes;
+  std::optional<engine::DiagnosticInsertion> insertion;
+  std::string code;
+  std::string clause;
+  std::string help{};
+  bool operator==(const SemaDiagnosticDetails&) const = default;
+};
+
+// A sema diagnostic before `TuFront` places it in the source snapshot.
 struct SemaMessage {
   bool error = true;
   std::string text;
   std::uint32_t token = 0;
   lex::Warning warning = lex::Warning::uncontrolled;
+  SemaDiagnosticDetails details{};
 };
 
 // The analysis of a unit (#947, slice 0): what `TuFront` was, less placing messages in files.
@@ -131,7 +165,7 @@ struct TuFront {
   using Value = FrontResult;
   static engine::query_task<Value> run(engine::Ctx& cx, TuId tu);
   static engine::SourceSpan trace_span(const engine::Db& db, TuId tu) { return tu_span(db, tu); }
-  // For traces (#245): its error messages, one a line.
+  // For traces (#245): its errors, with the same source excerpts as the compiler.
   static std::string errors(const Value& v) {
     std::string out;
     for (const Message& m : v.messages) m.append_trace_error(out);
@@ -352,7 +386,8 @@ template <class Declare>
 struct Runtime {
   sema::World& world;
   Declare& declare;
-  EntityId atexit_ = EntityId::none, dso_ = EntityId::none, acquire_ = EntityId::none, release_ = EntityId::none;
+  EntityId atexit_ = EntityId::none, dso_ = EntityId::none, acquire_ = EntityId::none, release_ = EntityId::none,
+           abort_ = EntityId::none;
   EntityId declared(std::string_view n, QualType t, bool fn) {
     EntityId e = world.entities.entity({fn ? sema::EntityKind::function : sema::EntityKind::variable, world.ins.names.intern(n), t,
                                         ast::LangLinkage::c, ast::Linkage::external, {}, EntityId::none});
@@ -393,6 +428,16 @@ struct Runtime {
                           world.types.function(world.types.builtin(sema::Builtin::void_), std::span(&g, 1), false, ast::LangLinkage::c), true);
     }
     return release_;
+  }
+  // `void __cxa_guard_abort(int64_t*)`: an initializer that throws leaves the guard unset
+  // (Itanium C++ ABI §3.3.3).
+  EntityId abort() {
+    if (abort_ == EntityId::none) {
+      QualType g = world.types.pointer(world.types.builtin(sema::Builtin::long_long));
+      abort_ = declared("__cxa_guard_abort",
+                        world.types.function(world.types.builtin(sema::Builtin::void_), std::span(&g, 1), false, ast::LangLinkage::c), true);
+    }
+    return abort_;
   }
   ir::ThrowRuntime throw_runtime() {
     // Itanium EH ABI §2.4. The type information object is opaque to this pipeline.
@@ -1297,6 +1342,27 @@ std::optional<ast::Loc> merge_peer_virtual_classes(TranslationUnit& tu, sema::Wo
   return table_location;
 }
 
+// The runtime a definition's throw-expressions call, and the type information of each class
+// they throw that the unit can describe (Itanium EH ABI §2.4). False when it throws nothing.
+template <class R>
+bool certify_throws(ast::Interners& ins, TranslationUnit& tu, const FunctionDef& f, R& runtime,
+                    const std::set<EntityId>& uncertain_layouts,
+                    const std::set<EntityId>& classes_with_unapplied_rtti_abi) {
+  bool throws = false;
+  auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
+    if (node.is<ast::Throw>() && node.get<ast::Throw>().operand.id != ast::NodeId::none) {
+      if (!tu.throw_runtime) tu.throw_runtime = runtime.throw_runtime();
+      throws = true;
+      const EntityId cls = node.get<ast::Throw>().exception_class;
+      if (cls != EntityId::none && !uncertain_layouts.contains(cls) && !classes_with_unapplied_rtti_abi.contains(cls))
+        runtime.class_throw(tu, cls, ast::Loc{f.item, node.offset()});
+    }
+    node.for_each_child(visit);
+  };
+  collect(ast::Red(ins.ast, f.body.tree, f.body_offset));
+  return throws;
+}
+
 // The definitions and declarations of the global namespace, in item order.
 // What a definition's unwind eligibility keeps once the whole unit is known: its declarations'
 // noexcept, inline and asm labels, and the external providers it relies on.
@@ -1308,16 +1374,7 @@ void validate_unwind(ast::Interners& ins, TranslationUnit& tu, FunctionDef& f, R
   if (!unwind_definition(f)) {
     f.unwind = UnwindEligibility::none;
   } else if (f.unwind == UnwindEligibility::cleanup_free_with_throw) {
-    if (!tu.throw_runtime) tu.throw_runtime = runtime.throw_runtime();
-    auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
-      if (node.is<ast::Throw>()) {
-        const EntityId cls = node.get<ast::Throw>().exception_class;
-        if (cls != EntityId::none && !uncertain_layouts.contains(cls) && !classes_with_unapplied_rtti_abi.contains(cls))
-          runtime.class_throw(tu, cls, ast::Loc{f.item, node.offset()});
-      }
-      node.for_each_child(visit);
-    };
-    collect(ast::Red(ins.ast, f.body.tree, f.body_offset));
+    certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi);
   } else if (f.unwind == UnwindEligibility::hosted_catch) {
     // An external provider supplies its own unwind coverage. A definition in this unit can
     // introduce intervening frames without it. The ordinary function type erases written noexcept.
@@ -2864,16 +2921,21 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     validate_unwind(ins, tu, f, runtime, unwind_provider, unwind_definition, uncertain_layouts,
                     classes_with_unapplied_rtti_abi);
   unwind_through_constructors(tu, unwind_definition);
-  // Other potentially throwing Linux definitions destroy their pending locals and temporaries
-  // when a call unwinds (#1929). irgen decides whether a function needs landing pads, and whether
-  // its unwind information can cover every obligation; a noexcept function's exception
-  // terminates in its frame instead ([except.spec]).
+  // Other Linux definitions destroy their pending locals and temporaries, and discharge their
+  // exceptional obligations, when a call unwinds (#1929, #1932). irgen decides whether a function
+  // needs landing pads, and whether its unwind information can cover every obligation; a
+  // noexcept function's exception terminates in its frame instead ([except.spec]), while one
+  // written `noexcept(false)` unwinds as any other.
   if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple)
     for (FunctionDef& f : tu.functions) {
       f.unwind_cleanups = f.unwind == UnwindEligibility::none && f.constructor_cleanup == EntityId::none &&
                           f.cleanup_call == ast::NodeId::none && !f.hosted_catch &&
-                          f.unwind_through_constructor == EntityId::none && !noexcept_declarations.contains(f.entity);
+                          f.unwind_through_constructor == EntityId::none;
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
+      if (f.unwind_cleanups && !f.guards.empty()) f.guard_abort = runtime.abort();
+      // Its throw-expressions unwind to its landing pads (#2162).
+      if (f.unwind_cleanups)
+        f.unwind_throws = certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi);
     }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
                           world.target.object_format == ast::ObjectFormat::elf);
@@ -2929,8 +2991,15 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     for (const engine::DiagArg& a : d.args) args.push_back(a.raw);
     const auto f = static_cast<std::uint16_t>(lex::file_level - d.at.item);
     const auto spec = lex::message_of(*kind);
+    const pp::TokLoc at{f, 0, d.at.offset};
     Message m{d.at.offset, spec.severity == lex::Severity::error, pp::render_diagnostic(region, *kind, args),
-              locations.at({f, 0, d.at.offset}), 0, spec.warning};
+              locations.at(at), 0, spec.warning};
+    m.source = locations.range(at, at, false);
+    if (*kind == lex::LexDiag::multichar) {
+      m.code = "lex.multichar";
+      m.clause = "lex.ccon";
+      m.help = "use a string literal for text, or spell out the integer value if that is what you intend";
+    }
     // The first token at or after the position in its file, else (a header of only directives)
     // the first token of a file included after it (files are numbered as they are first met).
     m.token = static_cast<std::uint32_t>(region.locs.size() - 1);
@@ -2949,8 +3018,22 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   // Sema's messages, placed: a macro's token is where it was expanded (ast.md §8.3).
   const SemaResult& sema = co_await cx.fetch<TuSema>(tu);
   for (const SemaMessage& m : sema.messages) {
-    const pp::TokLoc at = region.site(std::min<std::size_t>(m.token, region.locs.size() - 1));
-    out.messages.push_back({at.offset, m.error, m.text, locations.at(at), m.token, m.warning});
+    const auto token = std::min<std::size_t>(m.token, region.locs.size() - 1);
+    const pp::TokLoc at = region.site(token);
+    Message placed{at.offset, m.error, m.text, locations.at(at), m.token, m.warning};
+    auto& in = *universe().in;
+    placed.source = m.details.range ? locations.tokens(in, *m.details.range) : locations.tokens(token, token);
+    placed.code = m.details.code;
+    placed.clause = m.details.clause;
+    placed.help = m.details.help;
+    for (const UnplacedNote& note : m.details.notes)
+      placed.notes.push_back({note.text, note.range ? locations.tokens(in, *note.range) : std::nullopt});
+    if (const auto& insert = m.details.insertion) {
+      const auto source = locations.tokens(in, {insert->after, 1});
+      if (source && source->editable)
+        placed.insertion = DiagnosticInsertion{source->file, source->end, insert->text};
+    }
+    out.messages.push_back(std::move(placed));
   }
   std::ranges::stable_sort(out.messages, {}, &Message::token);
   out.shapes = sema.shapes;

@@ -59,6 +59,12 @@ struct complex {
 };
 '''
 
+["class.base.init-3"]
+fingerprint = "96e693610477dafa"
+reason = "Check the cycle diagnostic at the final delegating initializer."
+errors = [6]
+prepend = "// XFAIL: gcc GCC 16 accepts indirect delegation cycles #1751"
+
 ["class.base.init-6"]
 fingerprint = "cb0c97e39edfd30f"
 reason = "Expect the missing default constructor diagnostic at the constructor that initializes the member."
