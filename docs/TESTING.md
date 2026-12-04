@@ -116,7 +116,7 @@ across all stages, deterministic. All shards must start from the same state; aft
 `tools/test --merge-state DIR...` merges what each shard learned (its `last-run.json`) into one.
 
 **Affected tests** (`state.affected()`, `state.affected_ctest_labels()`): a changed test file
-or a changed unit listed in its `DRAFT-UNIT` directives selects that test. A change to the
+or a changed companion listed in its `DRAFT-PART` or `DRAFT-UNIT` directives selects that test. A change to the
 driver or the features file selects everything. Documentation
 selects nothing; changes under `src/<area>/` map via coarse area tables (`AREA_TESTS`,
 `AREA_CTEST_LABELS`) to the directly relevant `tests/own/` suites and CTest `area:<dir>` labels.
@@ -216,8 +216,9 @@ or reject test with any warning marker must get warnings exactly at its warning 
   `gcc@darwin-arm64` (or `*@linux-x86_64`) limits the expectation to a host (`darwin-arm64`,
   `linux-x86_64`), for an oracle whose answer differs between them.
 - `FLAGS: -O2`, `TIMEOUT: 120` (seconds per command), `TIER: nightly`.
-- `DRAFT-PART: name.part-1.cpp` (repeatable) compiles each sibling independently with its own
-  diagnostic markers and reports one result for the primary syntax test.
+- `DRAFT-PART: name.part-1.cpp` (repeatable) checks each sibling independently and reports one
+  result for the primary syntax or preprocessing test. Each part carries its own diagnostic
+  markers. Preprocessing parts also carry their own `PP-EXPECT` token spellings.
 - `DRAFT-UNIT: name.unit-1.cpp M:Part` (repeatable) compiles the sibling units in order for an
   accept, reject, or run test. Give a module name after a file that provides a module interface
   or partition. The driver keeps compiled module files in the test's private working directory,
@@ -235,6 +236,8 @@ or reject test with any warning marker must get warnings exactly at its warning 
   (default: line markers and blank lines dropped, whitespace runs collapsed).
   Repeated `PP-EXPECT: text` lines specify the expected preprocessing tokens directly.
   The driver also checks any `//! error` markers in the source at preprocessing time.
+  `PP-MODULES:` enables GCC module preprocessing and compares Clang's processed directive
+  keywords using their standard spellings in token expectations.
 - Diff tests: `DIFF: run` (default: verdict, exit status and stdout), `verdict` or `preprocess`.
 - Incremental tests: `ACTION: syntax|preprocess|run`, `MAIN: main.cpp`.
 
