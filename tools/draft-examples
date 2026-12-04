@@ -818,6 +818,7 @@ def main():
 
     exs = examples(draft)
     cases = draft_cases(exs)
+    automatic = [ex for ex in exs if not ex.skip and ex.id not in cases]
     issues = cwg_issues(cwg)
     write_cwg(issues, draft_labels(draft))
     rec = read_oracles()
@@ -833,7 +834,6 @@ def main():
             if not comps[name].available:
                 sys.exit(f'tools/draft-examples: {name} not found ({comps[name].why_missing})')
             versions[name] = comps[name].version
-        todo = [ex for ex in exs if not ex.skip and ex.id not in cases]
         new = {}
 
         def one(job):
@@ -842,7 +842,7 @@ def main():
             status, here, _ = run_oracle(comps[name], text, ex.flags())
             return (ex.id, name), (body_hash(text), str(status), here)
 
-        jobs = [(ex, n) for ex in todo for n in ('clang', 'gcc')]
+        jobs = [(ex, n) for ex in automatic for n in ('clang', 'gcc')]
         with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
             for k, (key, val) in enumerate(pool.map(one, jobs), 1):
                 new[key] = val
@@ -850,6 +850,14 @@ def main():
                     print(f'oracles: {k}/{len(jobs)}', file=sys.stderr)
         rec = new
         write_oracles(rec, versions)
+    else:
+        # Reviewed harnesses are verified by the driver. Drop obsolete raw-fragment verdicts
+        # so both regeneration modes record the same inventory.
+        ids = {ex.id for ex in automatic}
+        retained = {key: value for key, value in rec.items() if key[0] in ids}
+        if len(retained) != len(rec):
+            rec = retained
+            write_oracles(rec, versions)
     counts = generate(exs, rec, pins, issues, versions, cases)
     print(f'{len(exs)} examples: ' + ', '.join(f'{v} {k}' for k, v in sorted(counts.items())))
 

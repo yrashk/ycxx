@@ -31,6 +31,7 @@ the example, or compile independent blocks as separate parts of one test. Concre
 examples can supply a small program that checks the described behavior. Each case records a
 fingerprint of its pinned LaTeX example so a source change requires reviewing the harness.
 Clang and GCC verify these tests through the same driver.
+Regeneration removes the cached verdicts for the raw fragments once a reviewed case replaces them.
 
 An example is skipped, with its reason in `examples.tsv`, when it
 

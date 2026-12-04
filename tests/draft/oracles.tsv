@@ -341,16 +341,6 @@ cpp.cond-2	66c48ff3237e8a50	clang	0
 cpp.cond-2	66c48ff3237e8a50	gcc	0	
 cpp.embed.gen-2	eb888d9e1737d5a1	clang	1	11: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 11: 'data.dat' file not found
 cpp.embed.gen-2	eb888d9e1737d5a1	gcc	1	11: no include path in which to search for data.dat ;; 14: no include path in which to search for data.dat ;; 10: zero-size array 'd' ;; 21: ISO C++ forbids zero-size array 'runtime_d' [-Wpedantic]
-cpp.embed.gen-4	711fdfc80afde01f	clang	1	5: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 5: 'myfile.rsc' file not found
-cpp.embed.gen-4	711fdfc80afde01f	gcc	1	5: no include path in which to search for myfile.rsc ;; 6: no include path in which to search for myfile.rsc ;; 8: no include path in which to search for myfile.rsc ;; 9: no include path in which to search for myfile.rsc
-cpp.embed.param.if.empty-3	db098b7814db0532	clang	1	1: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 1: unknown embed preprocessor parameter 'offset' ;; 3: expected unqualified-id
-cpp.embed.param.if.empty-3	db098b7814db0532	gcc	1	1: unknown embed parameter 'offset' ;; 3: expected unqualified-id before numeric constant
-cpp.embed.param.limit-1	07daf3e27ac3543d	clang	0	
-cpp.embed.param.limit-1	07daf3e27ac3543d	gcc	0	
-cpp.embed.param.offset-1	77ba46e5dd4a4cd1	clang	1	3: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 3: 'sdk/jump.wav' file not found
-cpp.embed.param.offset-1	77ba46e5dd4a4cd1	gcc	1	3: no include path in which to search for sdk/jump.wav ;; 8: unknown embed parameter 'offset' ;; 13: unknown embed parameter 'offset' ;; 1: zero-size array 'arr' ;; 6: zero-size array 'offset_arr' ;; 11: zero-size array 'offset_limit_arr' ;; 16: non-constant condition for static assertion ;; 16: array subscript value '2' is outside the bounds of array 'arr' of type 'const unsigned char [0]' ;; 17: non-constant condition for static assertion ;; 17: array subscript value '3' is outside the bounds of array 'arr' of type 'const unsigned char [0]' ;; 18: non-constant condition for static assertion ;; 18: array subscript value '1' is outside the bounds of array 'arr' of type 'const unsigned char [0]'
-cpp.embed.param.suffix-1	ac06008621b4deec	clang	1	2: #embed is a Clang extension [-Werror,-Wc23-extensions] ;; 2: 'ches.glsl' file not found
-cpp.embed.param.suffix-1	ac06008621b4deec	gcc	1	2: ches.glsl: No such file or directory
 cpp.module-2	bc6edd904b2de158	clang	1	2: unexpected preprocessing token '.' after module name, only ';' and '[' (start of attribute specifier sequence) are allowed
 cpp.module-2	bc6edd904b2de158	gcc	1	1: 'module' does not name a type
 cpp.module-3	378365ae760a65ff	clang	0	
