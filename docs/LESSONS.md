@@ -37,6 +37,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     cannot regenerate data that needs a build, and `merge=ours` keeps it silently stale.
   - Rule: DECISIONS §6.9. Learned on #366.
 
+- **A shared draft clause gives weak evidence for individual features.** The feature map cannot
+  assign examples from a clause cited by several rows. Pick conformance cases that exercise the
+  specific feature and include its known gaps where possible. Run `feature-map measure` to check
+  the cases and their host-specific expectations before using their pass rate on the map.
+  - Learned on #2192.
+
+- **Exercise the default feature-map probe command before pushing.** The policy check and
+  `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
+  `--ycxx` to support toolchain discovery left the probe validating the optional argument before
+  it resolved its default path. Run the same `probe`, `measure`, `render` and `check --probes`
+  sequence CI uses.
+  - Learned on #2193.
+
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
     runs `tools/build`, which started a second build in the session's `build/` and broke the
@@ -1104,6 +1117,29 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #2165.
 
 ## Evidence and tests
+
+- **An interactive terminal can deliver a frame in several reads.** In an ANSI diagnostic test,
+  read until all required rows have arrived. Keep a slave descriptor open while reading
+  short-lived commands because Darwin can discard buffered output at the final slave close.
+  Learned on #1857.
+
+- **Compile the phase the example actually describes.** The draft's macro-concatenation example
+  gives both an input and its expansion. Joining them into one syntax test redefined an array.
+  Check the expansion as preprocessing tokens, compile independent alternative code blocks
+  separately, and keep one result for the whole draft example.
+
+- **Draft expectations can drift from the compiler's coverage.** An expected-failure row can
+  hide a newly passing case from the dashboard, and an unexpected failure can leave the published
+  pass count unchanged. Join every draft test to a result from the same CI revision and target,
+  and count `PASS` and `XPASS` from the report. Display the measured revision beside the score.
+
+- **An example can name the diagnostic line in another comment.** In [basic.scope.class]/1,
+  `error at #1` appears on the line that instantiates a template, and `#1` labels the declaration
+  that must be diagnosed. All three compilers reported the declaration line, while the generated
+  test expected the instantiation line.
+  - Do: resolve the numbered target before comparing oracle locations, and emit a relative
+    marker so added headers and test metadata do not move the expectation.
+  - Learned on #1804.
 
 - **A container of a new element type first needs `new` and `delete` of that type.** On #329,
   `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase

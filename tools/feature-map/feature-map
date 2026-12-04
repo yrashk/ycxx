@@ -7,6 +7,9 @@ how often real code uses it, with its status on main.
     tools/feature-map/feature-map probe     compile and run each feature's probe with ycxx (and
                                             check the probe itself with GCC or Clang)
                                             -> build/feature-map/probes.tsv
+    tools/feature-map/feature-map measure   run the targeted conformance cases behind the map
+                                            and all generated draft tests -> measurements.json
+    tools/feature-map/feature-map audit     count the inventory and list the coverage gaps
     tools/feature-map/feature-map render    features.toml + counts.tsv
                                             -> build/feature-map/feature-map.md (the default)
     tools/feature-map/feature-map svg       the coverage map, a treemap of every feature
@@ -51,15 +54,18 @@ corpus's highest usage.
 
 The map (map_rows(), #1920) sizes each feature by its usage above (log scale, so `nullptr`'s 12k
 uses do not swallow the rest; core rows at the top, unmeasured rows at the median and outlined
-dashed) and colors it by its coverage: missing 0, done 1, and a partial row its draft-example
-pass ratio, kept inside [0.1, 0.9] so that it never reads as done or missing. A partial row with
-fewer than two draft examples has no measured coverage: it is hatched, and counted at 1/2 in
+dashed) and colors it by its coverage: missing 0, done 1, and a partial row its test pass ratio,
+kept inside [0.1, 0.9] so that it never reads as done or missing. For a feature with fewer than
+two attributable draft examples, the map uses explicitly selected conformance cases. CI runs
+those cases and checks their expectations. A partial row without two applicable cases from
+either source is hatched and counted at 1/2 in
     impact-weighted coverage = sum(usage * coverage) / sum(usage)
 with the range its unmeasured rows span (all 0 to all 1) beside it. CI's macOS job renders the
 map, a main-only job commits it to the `feature-map-assets` branch (never to main), and the
 tracking issue embeds it by that commit; the README embeds the branch's latest.
 """
-import argparse, concurrent.futures, io, math, os, re, subprocess, sys, tarfile, tempfile
+import argparse, concurrent.futures, hashlib, io, json, math, os, re, subprocess, sys, tarfile, tempfile
+from collections import Counter
 import urllib.request
 
 if sys.version_info < (3, 11):
@@ -67,9 +73,12 @@ if sys.version_info < (3, 11):
 import tomllib
 from pathlib import Path
 
+import draft_results
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO))
+from tests.driver import discover, kinds, toolchain
 from tests.driver.toolchain import HOST, ycxx_xfails
 
 FEATURES = HERE / 'features.toml'
@@ -366,19 +375,162 @@ def owners(feats, parents):
 
 # --- draft examples -----------------------------------------------------------------------------
 
-def draft_examples(host=HOST):
+def draft_cases():
+    """Generated tests, keyed by their manifest ID. Every inventory row is testable or skipped."""
+    _, examples, _ = draft_results.inventory(REPO)
+    return {e['id']: case_from_path(path, discover.kind_of(path))
+            for e in examples if e['test'] for path in (REPO / 'tests' / e['test'],)}
+
+
+def case_from_path(path, kind):
+    test_id = path.relative_to(REPO / 'tests').as_posix()
+    return discover.Test(test_id, path, test_id.split('/')[0], kind,
+                         discover.directives_of(path.read_text(encoding='utf-8')))
+
+
+def draft_examples(host=HOST, results=None):
     """{clause: (passing, total)} from ycxx.xfail's expectations on host (the rendering host's
     unless --host names another, as CI's Linux job names darwin-arm64)."""
     xfail = ycxx_xfails(REPO, host)
+    capabilities = toolchain.ycxx_features(REPO, host)
     out = {}
-    for t in sorted((REPO / 'tests' / 'draft').rglob('*.cpp')):
-        m = re.match(r'(.+)-\d+\.(?:accept|reject)\.cpp$', t.name)
-        if not m:
+    for key, test in draft_cases().items():
+        if not case_applies(test, host, capabilities):
             continue
-        rel = 'draft/' + t.relative_to(REPO / 'tests' / 'draft').as_posix()
-        ok, total = out.get(m.group(1), (0, 0))
-        out[m.group(1)] = (ok + (rel not in xfail), total + 1)
+        clause = key.rsplit('-', 1)[0]
+        ok, total = out.get(clause, (0, 0))
+        verdict = results[test.id] if results is not None else expected_case(test, host, xfail)
+        out[clause] = (ok + (verdict == 'PASS'), total + 1)
     return out
+
+
+def expected_case(test, host, xfails):
+    return 'XFAIL' if kinds.xfail_reason(test, 'ycxx', host) or test.id in xfails else 'PASS'
+
+
+def case_applies(test, host, capabilities):
+    if test.one('TIER') == 'nightly' or kinds.KIND_FEATURE[test.kind] not in capabilities:
+        return False
+    try:
+        kinds.check_requirements(test, host, lambda req: '' if req in capabilities else f'requires {req}')
+    except kinds.Unsupported:
+        return False
+    return True
+
+
+def coverage_tests(feats, host, results=None):
+    """Applicable conformance cases, with the same host gates and XFAILs as tools/test."""
+    test_root = REPO / 'tests'
+    xfails = ycxx_xfails(REPO, host)
+    capabilities = toolchain.ycxx_features(REPO, host)
+    out = {}
+    for f in feats:
+        ids = f.get('coverage_tests', [])
+        if not isinstance(ids, list) or any(not isinstance(t, str) for t in ids):
+            raise ValueError(f'{f["id"]}: coverage_tests must be a list of test paths')
+        if len(set(ids)) != len(ids):
+            raise ValueError(f'{f["id"]}: duplicate coverage test')
+        cases = []
+        for test_id in ids:
+            path = test_root / test_id
+            kind = discover.kind_of(path)
+            if (not test_id.startswith(('own/', 'draft/')) or '..' in Path(test_id).parts
+                    or Path(test_id).as_posix() != test_id
+                    or kind not in ('accept', 'reject', 'run') or not path.is_file()):
+                raise ValueError(f'{f["id"]}: unknown conformance case {test_id}')
+            test = case_from_path(path, kind)
+            if test.one('TIER') == 'nightly':
+                raise ValueError(f'{f["id"]}: coverage test is nightly-only: {test_id}')
+            if not case_applies(test, host, capabilities):
+                continue
+            verdict = results[test_id] if results is not None else expected_case(test, host, xfails)
+            cases.append((test, verdict))
+        out[f['id']] = cases
+    return out
+
+
+def measurement_plan(feats, host):
+    xfails = ycxx_xfails(REPO, host)
+    capabilities = toolchain.ycxx_features(REPO, host)
+    cases = {t.id: (t, expected_case(t, host, xfails)) for t in draft_cases().values()
+             if case_applies(t, host, capabilities)}
+    for tests in coverage_tests(feats, host).values():
+        cases.update({t.id: (t, verdict) for t, verdict in tests})
+    return cases
+
+
+def plan_digest(plan):
+    checksum = hashlib.sha256()
+    _, _, draft_fingerprint = draft_results.inventory(REPO)
+    checksum.update(draft_fingerprint.encode())
+    for path in (FEATURES, CLAUSES, PINS, REPO / 'tests/draft/examples.tsv',
+                 REPO / 'tests/features/ycxx.txt', REPO / 'tests/features/ycxx.xfail'):
+        checksum.update(hashlib.sha256(path.read_bytes()).digest())
+    for test_id, (test, expected) in sorted(plan.items()):
+        checksum.update(f'{test_id}\t{expected}\n'.encode())
+        checksum.update(hashlib.sha256(test.path.read_bytes()).digest())
+    return checksum.hexdigest()
+
+
+def read_measurements(path, feats, host):
+    if not path:
+        return None
+    report = json.loads(Path(path).read_text())
+    plan = measurement_plan(feats, host)
+    if (not isinstance(report, dict) or report.get('host') != host or report.get('commit') != git_head(REPO)
+            or report.get('plan') != plan_digest(plan)):
+        raise ValueError(f'{path}: measurements do not match this checkout and host')
+    if report.get('cases') != {test_id: expected for test_id, (_, expected) in plan.items()}:
+        raise ValueError(f'{path}: measurements are incomplete or contain unexpected results')
+    return report['cases']
+
+
+def cmd_measure(args):
+    """Run the current draft and conformance inventory with the normal test driver."""
+    if args.host != HOST:
+        sys.exit(f'measure: use the native host ({HOST}) to run the conformance cases')
+    _, feats = load_features()
+    by_feature = coverage_tests(feats, HOST)
+    cases = measurement_plan(feats, HOST)
+    if not cases:
+        sys.exit('measure: no applicable conformance cases')
+    commit, digest = git_head(REPO), plan_digest(cases)
+    if args.ycxx is not None:
+        os.environ['YCXX'] = str(Path(args.ycxx).resolve())
+    compilers = toolchain.discover(REPO)
+    cut = compilers['ycxx']
+    if not cut.available or not os.access(cut.exe, os.X_OK):
+        sys.exit(f'measure: build ycxx or supply --ycxx ({cut.why_missing or cut.exe})')
+    outcomes = {}
+    unexpected = 0
+    with tempfile.TemporaryDirectory(prefix='ycxx-feature-map-') as tmp:
+        ctx = kinds.Ctx(REPO, cut, compilers, 'clang', Path(tmp), timeout=60)
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            for (test, expected), (actual, transcript, _) in zip(
+                    cases.values(), pool.map(lambda t: kinds.execute(t[0], ctx), cases.values())):
+                outcomes[test.id] = actual
+                if actual != expected:
+                    unexpected += 1
+                    print(f'{test.id}: {actual}, expected {expected}\n{transcript}', file=sys.stderr)
+    for fid, tests in by_feature.items():
+        if tests:
+            passed = sum(outcomes[test.id] == 'PASS' for test, _ in tests)
+            print(f'{fid}: {passed}/{len(tests)} conformance cases passed')
+    print(f'{len(cases)} distinct cases on {HOST}: '
+          + ', '.join(f'{n} {result}' for result, n in sorted(Counter(outcomes.values()).items())))
+    if commit != git_head(REPO) or digest != plan_digest(cases):
+        sys.exit('measure: the checkout or case inventory changed during the run')
+    report = {'commit': commit, 'host': HOST, 'compiler': cut.version, 'plan': digest, 'cases': outcomes}
+    destination = Path(args.measurements) if args.measurements else OUT / 'measurements.json'
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # Readers can consume a whole run even when another invocation is refreshing the report.
+    with tempfile.NamedTemporaryFile(mode='w', dir=destination.parent, delete=False) as stream:
+        json.dump(report, stream, indent=2)
+        stream.write('\n')
+    os.replace(stream.name, destination)
+    print(f'{destination}: {unexpected} unexpected results')
+    if unexpected:
+        sys.exit(1)
 
 
 # --- probes -------------------------------------------------------------------------------------
@@ -425,10 +577,9 @@ def probe_one(f, tools, ycxx):
 
 
 def cmd_probe(args):
-    if not os.access(args.ycxx, os.X_OK):
-        sys.exit(f'{args.ycxx} is not executable: build it (tools/build) or pass --ycxx')
-    sys.path.insert(0, str(REPO))
-    from tests.driver import toolchain
+    ycxx = str(Path(args.ycxx).resolve()) if args.ycxx else str(REPO / 'build' / 'bin' / 'ycxx')
+    if not os.access(ycxx, os.X_OK):
+        sys.exit(f'{ycxx} is not executable: build it (tools/build) or pass --ycxx')
     found = toolchain.discover(REPO)
     tools = [(n, found[n].exe, fl) for n, fl in (('gcc', ['-freflection', '-fcontracts', '-fmodules']), ('clang', []))
              if found[n].available]
@@ -437,7 +588,7 @@ def cmd_probe(args):
     old = {r['feature']: r for r in read_tsv(PROBES)}
     todo = [f for f in feats if f.get('probe') and (only is None or f['id'] in only)]
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        for f, (oracle, verdict, why) in zip(todo, pool.map(lambda f: probe_one(f, tools, args.ycxx), todo)):
+        for f, (oracle, verdict, why) in zip(todo, pool.map(lambda f: probe_one(f, tools, ycxx), todo)):
             old[f['id']] = {'feature': f['id'], 'oracle': oracle, 'ycxx': verdict, 'first_error': why.replace('\t', ' ')}
             print(f'{f["id"]}: oracle {oracle}, ycxx {verdict} {why}', file=sys.stderr)
     rows = [old[f['id']] for f in feats if f['id'] in old and f.get('probe')]
@@ -511,20 +662,22 @@ def draft_cell(f, owned, examples):
     return f'{ok}/{total}' if total else ''
 
 
-def tables(groups, feats, ranks, owned, examples, link, clause_limit):
+def tables(groups, feats, ranks, owned, examples, cases, link, clause_limit):
     out = []
     for gid, g in groups.items():
         rows = sorted((f for f in feats if f['group'] == gid), key=lambda f: ranks[f['id']]['rank'])
         if not rows:
             continue
         out += [f'### {g["name"]}', '',
-                '| # | Feature | Clauses | Std | Uses (projects) | Draft examples | Status | Issues |',
-                '|--:|---|---|---|--:|--:|---|---|']
+                '| # | Feature | Clauses | Std | Uses (projects) | Draft examples | Conformance cases | Status | Issues |',
+                '|--:|---|---|---|--:|--:|--:|---|---|']
         for f in rows:
             r = ranks[f['id']] | {'core': f.get('core')}
             status = STATUS_MARK[f['status']] + (f' — {f["note"]}' if f.get('note') else '')
+            selected = cases[f['id']]
+            sample = f'{sum(verdict == "PASS" for _, verdict in selected)}/{len(selected)}' if selected else ''
             out.append(f'| {r["rank"]} | {f["name"]} | {fmt_clauses(f["clauses"], clause_limit)} | {f["std"][3:]} '
-                       f'| {fmt_uses(r)} | {draft_cell(f, owned, examples)} | {status} | {fmt_issues(f, link)} |')
+                       f'| {fmt_uses(r)} | {draft_cell(f, owned, examples)} | {sample} | {status} | {fmt_issues(f, link)} |')
         out.append('')
     return out
 
@@ -543,14 +696,62 @@ def summary(feats):
     return f'{len(feats)} features: {by["done"]} done, {by["partial"]} partial, {by["missing"]} missing.'
 
 
-def build(link, clause_limit, host=HOST):
+def build(host=HOST, measurements=None):
     groups, feats = load_features()
     ranks, corpus = rank(feats)
     owned = owners(feats, clause_tree())
-    examples = draft_examples(host)
+    results = read_measurements(measurements, feats, host)
+    examples = draft_examples(host, results)
+    cases = coverage_tests(feats, host, results)
     lines = sum(int(r['lines']) for r in corpus)
     corpus_line = ', '.join(f'{r["project"]} `{r["commit"][:10]}`' for r in corpus)
-    return groups, feats, ranks, owned, examples, lines, corpus_line
+    return groups, feats, ranks, owned, examples, cases, lines, corpus_line
+
+
+def coverage_inventory(owned, examples, cases, measurements):
+    draft = read_tsv(REPO / 'tests/draft/examples.tsv')
+    skipped = [r for r in draft if r['result'] == 'skip']
+    generated = len(draft) - len(skipped)
+    applicable = sum(total for _, total in examples.values())
+    attributed = sum(total for clause, (_, total) in examples.items() if clause in owned)
+    targeted = {t.id: (t.suite, result) for selected in cases.values() for t, result in selected}
+    own_cases = [result for suite, result in targeted.values() if suite != 'draft']
+    draft_passed = sum(passed for passed, _ in examples.values())
+    distinct = applicable + len(own_cases)
+    passed = draft_passed + own_cases.count('PASS')
+    return {'state': 'measured' if measurements else 'expected',
+            'draft': draft_pin(), 'commit': git_head(REPO),
+            'draft_examples': len(draft), 'draft_tests': generated,
+            'draft_passed': draft_passed,
+            'draft_attributed': attributed, 'draft_unattributed': applicable - attributed,
+            'draft_not_applicable': generated - applicable,
+            'draft_skipped': len(skipped),
+            'skip_reasons': dict(Counter(r['reason'].partition(':')[0] for r in skipped)),
+            'targeted_tests': len(targeted),
+            'targeted_passed': sum(result == 'PASS' for _, result in targeted.values()),
+            'distinct_tests': distinct, 'distinct_passed': passed, 'distinct_failing': distinct - passed}
+
+
+def cmd_audit(args):
+    _, feats, ranks, owned, examples, cases, _, _ = build(args.host, args.measurements)
+    inventory = coverage_inventory(owned, examples, cases, args.measurements)
+    print(f'{args.host} · {inventory["commit"][:12]} · {inventory["state"]} results')
+    print(f'{inventory["draft_examples"]} draft examples · {inventory["draft_tests"]} generated tests '
+          f'({inventory["draft_passed"]} pass, {inventory["draft_not_applicable"]} not applicable) '
+          f'· {inventory["draft_skipped"]} skipped in extraction')
+    print(f'{inventory["draft_unattributed"]} generated tests have no exclusive feature owner')
+    print(f'{inventory["targeted_tests"]} selected conformance cases ({inventory["targeted_passed"]} pass) · '
+          f'{inventory["distinct_tests"]} distinct tests across both sources '
+          f'({inventory["distinct_passed"]} pass, {inventory["distinct_failing"]} fail)')
+    for row in map_rows(feats, ranks, owned, examples, cases):
+        if row['status'] != 'partial':
+            continue
+        basis = row['basis']
+        passed, total = row['conformance'] if basis == 'conformance_cases' else row['examples']
+        if not row['measured']:
+            print(f'#{row["rank"]} {row["id"]}: add cases ({total} draft, {row["conformance"][1]} conformance)')
+        elif passed < total:
+            print(f'#{row["rank"]} {row["id"]}: {total - passed}/{total} failing ({basis.replace("_", " ")})')
 
 
 HOW = """\
@@ -567,6 +768,9 @@ HOW = """\
 - **Draft examples:** of the draft's examples (tests/draft) in clauses only this feature cites,
   how many ycxx passes on the host rendering the table. An example often needs other features
   too, so a done feature can have failing examples.
+- **Conformance cases:** explicitly selected tests for features with too few attributable draft
+  examples. The map uses their pass rate on the rendering host when at least two apply.
+  CI verifies the expected results with `feature-map measure`.
 - **Status:** on `main`, judged from a probe program (`feature-map probe`), tests/own, the draft
   examples, STATUS.md and the open issues. *partial* means the common case works.
 - **#:** the priority rank: older and more used first (`score = usage + age`, see
@@ -575,7 +779,7 @@ HOW = """\
 
 
 def cmd_render(args):
-    groups, feats, ranks, owned, examples, lines, corpus_line = build(link=True, clause_limit=None, host=args.host)
+    groups, feats, ranks, owned, examples, cases, lines, corpus_line = build(args.host, args.measurements)
     out = ['# The C++26 feature map', '',
            'Every language feature ycxx must support, ranked by age and by how often real code uses it,',
            'with its status on `main` and its issue. Generated by '
@@ -588,7 +792,7 @@ def cmd_render(args):
            '## Work list', '', 'Every feature not done, most important first.', '',
            *work_list(feats, ranks, link=True), '',
            '## By group', '',
-           *tables(groups, feats, ranks, owned, examples, link=True, clause_limit=None)]
+           *tables(groups, feats, ranks, owned, examples, cases, link=True, clause_limit=None)]
     DOC.parent.mkdir(parents=True, exist_ok=True)
     DOC.write_text('\n'.join(out).rstrip() + '\n')
     print(f'wrote {DOC.relative_to(REPO)}: {summary(feats)}', file=sys.stderr)
@@ -596,12 +800,12 @@ def cmd_render(args):
 
 # --- the map ------------------------------------------------------------------------------------
 
-MIN_EXAMPLES = 2          # fewer draft examples than this is not a measurement of a partial row
+MIN_CASES = 2             # minimum sample size for a partial row
 PARTIAL_RANGE = (0.1, 0.9)
 MIN_IMPACT = 0.25         # so that an unused feature still gets a cell to carry its number
 
 
-def map_rows(feats, ranks, owned, examples):
+def map_rows(feats, ranks, owned, examples, cases):
     """[{...}] per feature in rank order: impact, coverage, and whether each was measured."""
     out = []
     for f in feats:
@@ -611,18 +815,25 @@ def map_rows(feats, ranks, owned, examples):
             if f['id'] in ids and c in examples:
                 ok += examples[c][0]
                 total += examples[c][1]
-        measured = True
+        selected = cases[f['id']]
+        passed = sum(verdict == 'PASS' for _, verdict in selected)
+        basis = 'status'
         if f['status'] == 'done':
             cov = 1.0
         elif f['status'] == 'missing':
             cov = 0.0
-        elif total >= MIN_EXAMPLES:
+        elif total >= MIN_CASES:
             cov = min(PARTIAL_RANGE[1], max(PARTIAL_RANGE[0], ok / total))
+            basis = 'draft_examples'
+        elif len(selected) >= MIN_CASES:
+            cov = min(PARTIAL_RANGE[1], max(PARTIAL_RANGE[0], passed / len(selected)))
+            basis = 'conformance_cases'
         else:
-            cov, measured = 0.5, False
+            cov, basis = 0.5, None
         out.append({'id': f['id'], 'name': f['name'], 'group': f['group'], 'rank': r['rank'],
                     'status': f['status'], 'impact': max(MIN_IMPACT, r['usage']), 'core': bool(f.get('core')),
-                    'use_measured': r['uses'] is not None, 'cov': cov, 'measured': measured, 'examples': (ok, total)})
+                    'use_measured': r['uses'] is not None, 'cov': cov, 'measured': basis is not None,
+                    'examples': (ok, total), 'basis': basis, 'conformance': (passed, len(selected))})
     return sorted(out, key=lambda x: x['rank'])
 
 
@@ -636,7 +847,7 @@ def weighted_coverage(rows):
 
 def fmt_coverage(rows):
     cov, lo, hi = weighted_coverage(rows)
-    return f'{cov:.0%} (unmeasured partial rows at ½; {lo:.0%} to {hi:.0%} if they were all 0 or all 1)'
+    return f'{cov:.1%} (unmeasured partial rows at ½; {lo:.1%} to {hi:.1%} if they were all 0 or all 1)'
 
 
 # Colors: missing red, a neutral gray at 1/2, done blue, interpolated in OKLab. Red against blue
@@ -756,8 +967,10 @@ def _cell(x, cx, cy, cw, ch, th):
     ok, total = x['examples']
     cov = f'coverage {x["cov"]:.0%}' if x['measured'] else 'coverage not measured'
     use = 'core' if x['core'] else ('usage not measured' if not x['use_measured'] else f'usage {x["impact"]:.2f}')
-    tip = (f'#{x["rank"]} {x["name"]}: {x["status"]}, {cov}'
-           + (f' (draft examples {ok}/{total})' if total else '') + f', {use}')
+    passed, cases = x['conformance']
+    evidence = f' (conformance cases {passed}/{cases})' if x['basis'] == 'conformance_cases' else (
+        f' (draft examples {ok}/{total})' if total else '')
+    tip = f'#{x["rank"]} {x["name"]}: {x["status"]}, {cov}{evidence}, {use}'
     stroke = f' stroke="{th["ink"]}" stroke-width="1" stroke-dasharray="3 2"' if not x['use_measured'] and not x['core'] else ''
     out = [f'<g><title>{_esc(tip)}</title>',
            f'<rect x="{cx:.1f}" y="{cy:.1f}" width="{max(0, cw):.1f}" height="{max(0, ch):.1f}" rx="2" fill="{fill}"{stroke}/>']
@@ -801,7 +1014,7 @@ def map_svg(groups, rows, theme):
            f'<rect width="{W}" height="{H}" rx="8" fill="{th["bg"]}"/>',
            f'<text x="16" y="30" font-size="20" font-weight="600" fill="{th["ink"]}">Impact-weighted coverage: {cov:.0%}</text>',
            f'<text x="16" y="50" font-size="12" fill="{th["muted"]}">{len(rows)} features: {done} done, {partial} partial, '
-           f'{len(rows) - done - partial} missing · unmeasured partial rows (hatched) count as ½: {lo:.0%} to {hi:.0%} '
+           f'{len(rows) - done - partial} missing · unmeasured partial rows (hatched) count as ½: {lo:.1%} to {hi:.1%} '
            f'if all 0 or all 1 · numbers are the table\'s #</text>']
     lx, ly = W - 450, 20
     for i in range(40):
@@ -828,21 +1041,21 @@ def map_svg(groups, rows, theme):
         for x, cx, cy, cw, ch in squarify([(x['impact'], x) for x in cells], gx, gy + 16, gw, gh - 16):
             out += _cell(x, cx + 1, cy + 1, cw - 2, ch - 2, th)
     out.append(f'<text x="16" y="{H - 16}" font-size="11" fill="{th["muted"]}">Area: usage over the corpus, log scale '
-               f'(core rows at the top). Color: coverage, missing 0 to done 1; a partial row by its draft-example pass '
-               f'ratio, within 10% to 90%. Chapter percentages are weighted the same way. tools/feature-map/feature-map svg</text>')
+               f'(core rows at the top). Color: coverage, missing 0 to done 1; partial rows by draft examples or '
+               f'conformance cases passed, within 10% to 90%. Chapter percentages are weighted the same way.</text>')
     out.append('</svg>')
     return '\n'.join(out) + '\n'
 
 
-def map_files(host=HOST):
+def map_files(host=HOST, measurements=None):
     """{theme: svg text} for the current data."""
-    groups, feats, ranks, owned, examples, _, _ = build(link=False, clause_limit=None, host=host)
-    rows = map_rows(feats, ranks, owned, examples)
+    groups, feats, ranks, owned, examples, cases, _, _ = build(host, measurements)
+    rows = map_rows(feats, ranks, owned, examples, cases)
     return {t: map_svg(groups, rows, t) for t in THEMES}, rows
 
 
 def cmd_svg(args):
-    svgs, rows = map_files(args.host)
+    svgs, rows = map_files(args.host, args.measurements)
     OUT.mkdir(parents=True, exist_ok=True)
     for theme, text in svgs.items():
         (OUT / f'feature-map-{theme}.svg').write_text(text)
@@ -885,8 +1098,9 @@ def map_picture(base, rows):
 
 
 def cmd_issue(args):
-    groups, feats, ranks, owned, examples, lines, corpus_line = build(link=False, clause_limit=3, host=args.host)
-    rows = map_rows(feats, ranks, owned, examples)
+    groups, feats, ranks, owned, examples, cases, lines, corpus_line = build(args.host, args.measurements)
+    rows = map_rows(feats, ranks, owned, examples, cases)
+    inventory = coverage_inventory(owned, examples, cases, args.measurements)
     out = [*(map_picture(args.map_base.rstrip('/'), rows) if args.map_base else []), 'The path to full C++26: every language feature ycxx must support, ranked (older and more used',
            'first), with its status on `main` and its issue. **CI rewrites this body on every push to `main`**',
            '(`tools/feature-map/feature-map issue`, from `tools/feature-map/features.toml`); do not edit it by hand.',
@@ -896,20 +1110,32 @@ def cmd_issue(args):
            'fails when a status contradicts its probe (DECISIONS §6.9).**', '',
            summary(feats) + f' Usage over {lines:,} lines of {len(read_tsv(CORPUS_TSV))} projects. '
            f'Impact-weighted coverage: {fmt_coverage(rows)}; the map\'s method is in tools/feature-map/feature-map.', '',
-           *tables(groups, feats, ranks, owned, examples, link=False, clause_limit=3)]
+           f'Case inventory ({inventory["state"]}, {args.host}): {inventory["distinct_tests"]} distinct tests, '
+           f'{inventory["draft_skipped"]} draft examples skipped during extraction. '
+           f'Revision `{inventory["commit"][:12]}`.', '',
+           *tables(groups, feats, ranks, owned, examples, cases, link=False, clause_limit=3)]
     print('\n'.join(out).rstrip())
 
 
 def cmd_json(args):
     """The map's data for tools that show it (ycxx.org, #1989): what render and svg compute."""
-    import json
-    groups, feats, ranks, owned, examples, lines, corpus_line = build(link=False, clause_limit=None, host=args.host)
-    rows = {x['id']: x for x in map_rows(feats, ranks, owned, examples)}
+    groups, feats, ranks, owned, examples, cases, lines, corpus_line = build(args.host, args.measurements)
+    rows = {x['id']: x for x in map_rows(feats, ranks, owned, examples, cases)}
     cov, lo, hi = weighted_coverage(list(rows.values()))
     corpus = read_tsv(CORPUS_TSV)
+    if args.draft_results:
+        draft_counts, draft_measurement = draft_results.load(REPO, args.draft_results, args.host)
+    else:
+        draft_counts, draft_measurement = draft_results.unmeasured(REPO)
+    skipped = Counter(e['clause'] for e in draft_measurement['example_results'] if e['kind'] == 'skip')
+    clauses = read_tsv(CLAUSES)
+    if unknown := (draft_counts.keys() | skipped.keys()) - {r['clause'] for r in clauses}:
+        raise ValueError('draft coverage: unknown clauses ' + ', '.join(sorted(unknown)))
     out = {
         'host': args.host,
-        'draft': (REPO / 'tests' / 'draft' / 'PINS').read_text().split('draft = ', 1)[-1].split()[0],
+        'draft': draft_pin(),
+        'draft_measurement': draft_measurement,
+        'inventory': coverage_inventory(owned, examples, cases, args.measurements),
         'corpus': [{'project': r['project'], 'commit': r['commit'], 'lines': int(r['lines'])} for r in corpus],
         'corpus_lines': lines,
         'coverage': {'weighted': cov, 'low': lo, 'high': hi},
@@ -917,8 +1143,8 @@ def cmd_json(args):
         'features': [],
         'clauses': [{'clause': r['clause'], 'level': int(r['level']), 'parent': r['parent'],
                      'chapter': r['chapter'], 'title': r['title'],
-                     'examples': list(examples.get(r['clause'], (0, 0))),
-                     'features': owned.get(r['clause'], [])} for r in read_tsv(CLAUSES)],
+                     'examples': list(draft_counts.get(r['clause'], (0, 0))), 'skipped': skipped[r['clause']],
+                     'features': owned.get(r['clause'], [])} for r in clauses],
     }
     for f in sorted(feats, key=lambda f: ranks[f['id']]['rank']):
         r, m = ranks[f['id']], rows[f['id']]
@@ -928,7 +1154,8 @@ def cmd_json(args):
             'issues': f.get('issues', []), 'note': f.get('note', ''), 'probe': f.get('probe', ''),
             'rank': r['rank'], 'uses': r['uses'], 'projects': r['projects'], 'usage': r['usage'],
             'impact': m['impact'], 'coverage': m['cov'], 'measured': m['measured'],
-            'examples': list(m['examples'])})
+            'examples': list(m['examples']), 'coverage_basis': m['basis'],
+            'coverage_tests': [{'id': t.id, 'expected': verdict} for t, verdict in cases[f['id']]]})
     json.dump(out, sys.stdout, indent=None, separators=(',', ':'))
     print()
 
@@ -989,16 +1216,21 @@ def cmd_check(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('command', nargs='?', default='render',
-                    choices=['fetch', 'count', 'probe', 'render', 'svg', 'issue', 'json', 'check'])
+                    choices=['fetch', 'count', 'probe', 'measure', 'audit', 'render', 'svg', 'issue', 'json', 'check'])
     ap.add_argument('--corpus', default=str(DEFAULT_CORPUS), help='where the corpus is downloaded')
-    ap.add_argument('--ycxx', default=str(REPO / 'build' / 'bin' / 'ycxx'), help='the ycxx to probe')
+    ap.add_argument('--ycxx', help='the ycxx executable for probe or measure')
     ap.add_argument('--only', help='probe only these feature ids (comma-separated)')
     ap.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 4, help='probes run at once')
     ap.add_argument('--probes', action='store_true', help='check: also check statuses against probes.tsv')
     ap.add_argument('--host', default=HOST, help='whose ycxx.xfail expectations count the draft examples')
     ap.add_argument('--map-base', help='issue: embed the map from this URL (a directory holding feature-map-*.svg)')
+    ap.add_argument('--measurements', help='measurement JSON to write with measure or read when rendering or auditing')
+    ap.add_argument('--draft-results', type=Path, help='complete CI draft results for the per-example JSON report')
     args = ap.parse_args()
-    globals()['cmd_' + args.command](args)
+    try:
+        globals()['cmd_' + args.command](args)
+    except (kinds.Unresolved, OSError, ValueError) as e:
+        sys.exit(f'feature-map: {e}')
 
 
 if __name__ == '__main__':

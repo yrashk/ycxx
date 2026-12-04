@@ -1,10 +1,11 @@
 """Exercise rich diagnostic output through cold, resident, terminal and editor entry points."""
-import errno
 import json
 import os
 import pty
+import select
 import subprocess
 import sys
+import time
 
 from lsp import Editor
 from process import Env
@@ -30,24 +31,21 @@ def terminal(env, args, **variables):
         settings = dict(env.daemon, TERM='xterm-256color', NO_COLOR='')
         settings.update(variables)
         with subprocess.Popen([env.ycxx, 'cxx', *args], cwd=env.scope, env=settings, stderr=slave) as child:
-            os.close(slave)
-            slave = -1
-            child.wait(timeout=30)
+            # Darwin can drop queued output when the last slave descriptor closes. Keep this
+            # descriptor open and drain the master while the child runs.
             chunks = []
-            while True:
-                try:
-                    chunk = os.read(master, 4096)
-                except OSError as exc:
-                    if exc.errno != errno.EIO:  # Linux PTY reports EIO at EOF.
-                        raise
-                    break
-                if not chunk:
-                    break
-                chunks.append(chunk)
+            deadline = time.monotonic() + 30
+            while child.poll() is None:
+                if time.monotonic() >= deadline:
+                    child.kill()
+                    raise subprocess.TimeoutExpired(child.args, 30)
+                if select.select([master], [], [], 0.1)[0]:
+                    chunks.append(os.read(master, 4096))
+            while select.select([master], [], [], 0)[0]:
+                chunks.append(os.read(master, 4096))
             return child.returncode, b''.join(chunks).replace(b'\r\n', b'\n')
     finally:
-        if slave != -1:
-            os.close(slave)
+        os.close(slave)
         os.close(master)
 
 
