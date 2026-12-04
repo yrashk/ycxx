@@ -1461,6 +1461,9 @@ auto Sema::class_is_empty(EntityId cls) -> std::optional<bool> {
       continue;
     }
     if (record->polymorphic) return false;
+    // Itanium §1.1: an unnamed bit-field of nonzero width makes a class nonempty.
+    if (std::ranges::any_of(record->unnamed_bit_fields, [](const UnnamedBitFieldRec& f) { return f.bit_width != 0; }))
+      return false;
     for (const FieldRec& field : record->fields) {
       if (!field.no_unique_address || !types().is_class(field.type)) return false;
       // [intro.object]: a nonzero subobject proves this overlapping member has
@@ -2180,6 +2183,20 @@ auto Sema::layout_compatible(QualType first, QualType second) -> std::optional<b
   // Copies: deciding a member's type can read other class records.
   const std::vector<FieldRec> fx = *mx, fy = *my;
   if (fx.size() != fy.size()) return false;
+  // GCC and Clang also pair unnamed bit-fields ([class.bit]): the same places, types and widths.
+  const auto unnamed = [&](this auto&& self, EntityId c, std::vector<UnnamedBitFieldRec>& out) -> void {
+    const ClassRec* r = classes().find(c);
+    if (!r) return;
+    for (const BaseRec& b : r->bases) self(b.cls, out);
+    for (UnnamedBitFieldRec f : r->unnamed_bit_fields) {
+      f.type = Types::unqualified(ts.canonical(f.type));
+      out.push_back(f);
+    }
+  };
+  std::vector<UnnamedBitFieldRec> ux, uy;
+  unnamed(x, ux);
+  unnamed(y, uy);
+  if (ux != uy) return false;
   if (rx->unapplied_layout || ry->unapplied_layout || q_->class_layout_uncertain(x) || q_->class_layout_uncertain(y))
     return std::nullopt;
   if (rx->union_) {
@@ -2665,9 +2682,13 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
     class_parameter = parameter || (decl && w_->entities.rec(decl->entity).kind == EntityKind::template_parameter_object);
   }
   // A member of the current instantiation or of an unknown specialization is looked up when the
-  // template is instantiated ([temp.dep.expr]/5).
+  // template is instantiated ([temp.dep.expr]/5). It is type-dependent when the object's type is,
+  // so that an operator applied to it adds argument-dependent lookup at instantiation
+  // ([temp.dep.candidate]): `t.value == u.value`.
   if (dependent(object) && !parameter)
-    return dependent_node({object}, begin, end, std::nullopt, ValueCategory::lvalue);
+    return dependent_node({object}, begin, end, std::nullopt, ValueCategory::lvalue,
+                          has_proven_dependent_type(object) || types().is_dependent(object.type()) ? expr_flag::type_dependent
+                                                                                                   : u8{0});
   if (arrow) {
     object = rvalue(object);
     if (!types().is_pointer(object.type()) || !types().is_class(types().pointee(object.type()))) {

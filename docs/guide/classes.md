@@ -107,6 +107,10 @@ a class in the same way, so a class that needs copies writes them and copies the
 On macOS, programs can use named `int` and `unsigned int` bit-fields of width 1 through 32 in
 ordinary unpacked, non-template classes without bases.
 
+- The same classes can declare unnamed bit-fields, `int : 3;` and `int : 0;`, laid out as GCC
+  and Clang lay them out on each target. They are not members: aggregate initialization and
+  defaulted comparison skip them.
+
 Class-head `alignas` requests up to 16 bytes are supported on:
 
 - ordinary named namespace-scope classes and structs;

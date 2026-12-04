@@ -7,7 +7,8 @@ initialized by code ([basic.start.dynamic]). Each is weak in a COMDAT group of i
 and initializer, mix with them too. The program checks five initializations in all, in declaration
 order among the inline variables, and one object each: linked by ycxx (also freestanding) and by
 the host linker in both object orders, in every compatibility mode, and with GCC's and Clang's
-objects for either unit.
+objects for either unit. Two units defining `inline std::string text = make();` initialize it
+once and destroy it once.
 
     linux_inline_dynamic_init.py YCXX HOST_CXX READELF
 """
@@ -77,6 +78,16 @@ def main():
             mode = 'clang' if 'clang' in Path(compiler).name else 'gcc'
             for objects in ((f'main-{mode}.o', f'peer-native{n}.o'), (f'main-native{n}.o', f'peer-{mode}.o')):
                 link_and_run(*objects)
+
+        # Two units defining `inline std::string text = make();` (libycxx's string): one object,
+        # initialized once and destroyed once at exit (#400), in either object order.
+        for mode in ('spec', 'gcc', 'clang'):
+            for unit in ('string-a', 'string-b'):
+                run(ycxx, 'cxx', f'-fcompat={mode}', '-std=c++26', '-c', fixture / f'{unit}.cpp', '-o',
+                    f'{unit}-{mode}.o')
+            for order in ((f'string-a-{mode}.o', f'string-b-{mode}.o'), (f'string-b-{mode}.o', f'string-a-{mode}.o')):
+                run(ycxx, 'cxx', *order, '-o', 'string-program')
+                run('./string-program')
 
 
 if __name__ == '__main__':

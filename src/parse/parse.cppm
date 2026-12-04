@@ -1754,6 +1754,7 @@ public:
   struct ClassContent {
     std::vector<ast::MemberRec> members;
     std::vector<sema::FieldRec> fields;
+    std::vector<sema::UnnamedBitFieldRec> unnamed_bit_fields;
     std::vector<sema::MemberDeclRec> statics;
     std::vector<sema::NestedType> nested;
     std::vector<sema::NestedType> alias_templates;
@@ -2095,6 +2096,9 @@ private:
   std::optional<u8> instantiate_class_alignment(EntityId spec, u32 item, u32 point, sema::ClassRec& record,
                                                 std::span<const ast::TemplateParamSema> params, const sema::Bindings& args);
   std::map<u32, std::vector<std::pair<u32, u32>>> field_alignment_specifiers_;
+  // A member-declaration item's unnamed bit-fields ([class.bit]/2), which declare nothing: each
+  // with `before` the ordinal of the declaration after it in the item's `decls`.
+  std::map<u32, std::vector<sema::UnnamedBitFieldRec>> unnamed_bit_fields_;
   void validate_class_alignment(u32 item, EntityId cls, sema::ClassRec& record, std::vector<engine::Diagnostic>& diags);
   bool has_unapplied_class_layout(u32 item, const ClassContent& content) const;
   bool in_attributed_namespace(u32 item) const;
@@ -2594,6 +2598,7 @@ private:
   friend class AtItem;
   friend class AtomAnalysis;
   friend class BodyAnalysis;
+  friend class AtInstantiation;
 };
 
 std::set<EntityId> Program::uncertain_object_layouts(bool include_lifecycle_signatures) const {
@@ -4189,7 +4194,12 @@ public:
     return at_instantiation ? p_->adl_functions(ns, name, p_->end(), false) : at_.adl_functions(ns, name, false);
   }
   const sema::ClassRec* adl_class(EntityId c, bool at_instantiation) override {
-    if (!at_instantiation) return at_.adl_class(c, false);
+    // A specialization that only the instantiation's arguments name, `box<D>` for `get<0>(t)`, is
+    // instantiated at the point of instantiation ([temp.point]), not where the template defines
+    // the call, before its arguments may be complete.
+    const bool new_specialization = p_->world().entities.rec(c).templ != EntityId::none &&
+                                    !p_->classes_instantiated_.contains(std::to_underlying(c));
+    if (!at_instantiation && !new_specialization) return at_.adl_class(c, false);
     return is_complete(c) ? p_->classes().find(c) : nullptr;
   }
   ast::DeclSema decl_sema(DeclId d) override { return at_.decl_sema(d); }
@@ -5125,6 +5135,7 @@ private:
                           const std::optional<Program::ClassAlignment>& alignment = std::nullopt);
 
   std::optional<u8> bit_field(const DeclSpec& spec, const parse::Declarator& d, EntityId owner);
+  bool unnamed_bit_field(const DeclSpec& spec, EntityId owner);
 
   EntityId introduce_namespace_class(NameId name) {
     EntityId entity = class_entity(name);
@@ -5981,7 +5992,17 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
         auto dr = w_->ins.ast.get<ast::Declarator>(c.id);
         inits[dr.decl] = dr.value;
       }
+    const auto unnamed = unnamed_bit_fields_.find(m);
+    auto unnamed_before = [&](u32 ordinal) {
+      if (unnamed == unnamed_bit_fields_.end()) return;
+      for (sema::UnnamedBitFieldRec field : unnamed->second)
+        if (field.before == ordinal) {
+          field.before = u32(fields.size());
+          out.unnamed_bit_fields.push_back(field);
+        }
+    };
     for (u32 i = 0; i < w_->ins.seqs.size(ms.decls); ++i) {
+      unnamed_before(i);
       const auto& names = items_->items[m].names;
       if (i < names.size() && names[i].member_elaborated_candidate) continue;
       ast::DeclSema d = w_->ins.seqs.at(ms.decls, i);
@@ -6041,6 +6062,7 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
         }
       }
     }
+    unnamed_before(w_->ins.seqs.size(ms.decls));
   }
   return out;
 }
@@ -7553,6 +7575,7 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
     rec.union_ = class_rec_is_union(item);
     rec.unapplied_layout = has_unapplied_class_layout(item, c);
     rec.fields = std::move(fields);
+    rec.unnamed_bit_fields = std::move(c.unnamed_bit_fields);
     rec.members = std::move(statics);
     rec.types = std::move(nested);
     rec.alias_templates = std::move(c.alias_templates);

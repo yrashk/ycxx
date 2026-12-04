@@ -965,6 +965,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Check whether a form the type already holds just isn't recorded yet.** #1191 sat for a week
+  after its member slice, described as needing "a `VDepOp`-style value in the type". Array types
+  already held any `VDep*` bound, and template arguments already recorded operators and layout
+  queries in that form. Turning the recording on for a declarator's bound took a few lines, plus
+  substitution, deduction and mangling for the general case. The alias forms had also become a
+  parser crash (`pattern_packs_.back()` on an empty stack) that nobody had re-measured.
+  - Do: re-run an open issue's repro on current main before planning. Then look for an existing
+    representation the new context can feed before designing a new one.
+  - Learned on #1191.
+
 - **An allowlist of contexts for a general rule leaves the rest broken.** `incomplete_class_member`
   let an unevaluated operand name a data member without an object only in a nested enumeration
   or a class assertion, the two contexts its first issues needed. `sizeof(v)` in a static data
@@ -1346,7 +1356,26 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     large PR goes stale, land its independent pieces on their own, one PR each.
   - Learned on #2136.
 
+- **Check a fix against the program that failed, not only its reduction.** #2186 reduced
+  `std::map`'s `rbegin() != rend()` to `x != y` on a hidden friend and fixed that. The header
+  compares `__x.base() != y.base()`: a member call, which was not marked type-dependent, so it
+  still got no ADL at instantiation. The fix for that had been in #2136 for a day.
+  - Do: before you close a reduced bug, rerun the original program. When it still fails, reduce
+    again from it.
+  - Learned on #2136.
+
 ## Evidence and tests
+
+- **A target's record layout needs no sysroot: read constants from Clang's assembly.** For #307,
+  unnamed bit-fields lay out differently on aarch64-linux-gnu (their types align the record)
+  than on x86-64 Linux and arm64 Darwin, and no GCC cross compiler was at hand.
+  - Do: write `extern const int s = sizeof(T), a = alignof(T), o = __builtin_offsetof(T, m);`
+    without headers and run `clang++ --target=<triple> -S -o -` for each triple; the `.word` or
+    `.long` after each label is the answer. Do the same with GCC for the host.
+  - Do: probe a by-value parameter of the record in the same file. GCC and Clang classified
+    `struct { float f; int : 32; }` differently on x86-64 (INTEGER and SSE), which a layout
+    probe alone would not have shown.
+  - Learned on #307.
 
 - **A native unwind scenario's caller needs unwind information too.** On #2162, a constructor's
   landing pads were right, yet its scenario terminated: the `extern "C"` function that called the

@@ -3,6 +3,25 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Unnamed bit-fields (#307, 2026-12-03)
+
+- Classes that can have bit-fields can declare unnamed ones, `T : width` and `T : 0`, alone or
+  among other declarators ([class.bit]/2), as glibc's `<bits/timex.h>` does (`int :32;`). They
+  are not members (`ClassRec::unnamed_bit_fields`, not `fields`): aggregate initialization,
+  designated initializers and defaulted comparison skip them. They count for layout
+  compatibility, as GCC and Clang have it, and a nonzero one makes a class nonempty.
+- `ast::record_layout` places them with the named ones and gives them no offset. `T : 0` moves
+  the next field to `T`'s next allocation unit. Only a field wider than its type raises the
+  record's alignment on x86-64 Linux and arm64 Darwin; on aarch64-linux-gnu every one does
+  (`Target::unnamed_bit_field_alignment`), and so on arm64 Darwin under `-fcompat=gcc`, as
+  Homebrew GCC 16.2 lays it out. Sizes, alignments and offsets match GCC 16.2 and Clang 23 on the
+  three targets, with and without tail-padding reuse by a derived class.
+- A record with one has no native System V classification, like one with a named bit-field
+  (#1910): GCC and Clang classify its eightbytes differently (`docs/compatibility.toml`).
+- A cv-qualified one is rejected (CWG2229) except in `-fcompat=gcc`, which accepts it as GCC does.
+  GCC mode also gives GCC's excess-width warning for one.
+- Tests: `tests/own/classes/unnamed-bit-fields`, `unit.ast_types` and `tests/daemon/compatibility.py`.
+
 ## The trust boundary (#2011, 2026-12-02)
 
 - The accounts in `.github/trusted-principals` (today `yrashk`) speak for the project. An issue,
@@ -3274,9 +3293,17 @@ template's tokens again with the arguments bound.
   bound and checks the ordinary layout and bound there. Merely naming a pointer to the
   specialization leaves the bound unchecked until a completion demand ([dcl.array],
   [expr.sizeof], [temp.dep.constexpr], [temp.inst], [#1191](https://github.com/yrashk/ycxx/issues/1191)).
-  Tests: `tests/own/templates/dependent-member-array-bound*`. Not yet: an operator bound in a
-  function signature (`int (&)[M + 1]`), which needs the bound's `VDep*` form (#1748). A class
-  template's static array member with a braced initializer is in the #1783 section below.
+  Tests: `tests/own/templates/dependent-member-array-bound*`. A class template's static array
+  member with a braced initializer is in the #1783 section below.
+- Any value-dependent bound in another declaration keeps its `VDep*` form in the array type, as a
+  template argument does: an alias template's (`char[sizeof(A)]`, `T[sizeof(T) + 1]`, a member
+  alias template's `U[sizeof(A)]`) and a function template parameter's (`int (&)[M + 1]`,
+  `T (&)[sizeof(T)]`). Substitution evaluates the bound and checks it is positive; in a function
+  signature the bound is a non-deduced context ([temp.deduct.type]/5), and it mangles as its
+  `<expression>` (`A pl T_ Li1E _`), matching GCC and Clang. An alias with concrete arguments
+  still replays its type-id, which diagnoses a zero or negative bound where it is written
+  ([dcl.array]/1, [temp.dep.constexpr], [temp.alias]/2, #1191). These alias forms used to crash
+  the parser. Tests: `tests/own/templates/dependent-array-bound-*`.
 - Tests: `tests/own/templates/f1-*` (spec-only, plus ten from the review): 47 of 48 pass; the
   other calls through a function pointer (#24). 9 more draft examples pass ([temp.over], [temp.deduct.general],
   [temp.deduct.partial], [temp.arg.general], [temp.deduct.type]).
@@ -4538,6 +4565,17 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   binary operator adds the associated candidates at the point of instantiation for class
   template specializations as for other classes, so a specialization's hidden friend
   `operator==` serves `x != y` in a requires-expression ([temp.dep.candidate], #2186).
+- A member access or call whose object, callee or argument has a dependent type is
+  type-dependent ([temp.dep.expr]/3, /5), so an operator on it, as `t.value == u.value` or
+  `__x.base() != y.base()` in `std::reverse_iterator`, adds ADL at the point of instantiation.
+  ADL there instantiates a class template specialization that only the instantiation's arguments
+  name, where its arguments are complete ([temp.point]). A generic lambda's fold over its own
+  pack, read in its enclosing function's instantiation, captures what it names. `std::pair`
+  compares and `std::map` iterates in reverse. Tests:
+  `tests/own/dependent-operators/member-operand-adl.run.cpp`,
+  `tests/own/templates/adl-specialization-point.run.cpp`,
+  `tests/own/lambda/generic-fold-capture.run.cpp`, `tests/own/headers/{map,pair}.run.cpp`
+  (from #2136).
 - The unary operators `+ - ! ~ * &`, prefix `++` and `--`, and the compound assignments find
   hidden friends by ADL, on class and enumeration operands and, for a dependent operand, at the
   point of instantiation (#1178). With no class operand only a candidate with an enumeration
@@ -4735,8 +4773,7 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - Tests: `tests/own/templates/s7-*` (11, agreeing with Clang and GCC),
   `tests/incremental/templates/static-members.incr`; 1 more draft example passes.
   `<cstdio>`: 18 → 16 errors.
-- Not yet: an array bound outside a non-static member, or a template argument, that is a
-  dependent expression other than a parameter (`F<N - 1>`, #209); dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
+- Not yet: dynamic initialization of an inline static member. Found on the way: #262, #263, #264.
 
 ## `__GNUC__` and system-header warnings (#229, 2026-11-19)
 
@@ -6638,9 +6675,8 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   the guard's first byte is zero, which it then sets. The variable is weak too. Startup needs no
   `__cxa_guard_acquire`, so freestanding links work. `unit.linux_inline_dynamic_init` links two
   units in both orders, in every compatibility mode, with ycxx's and the host linker and with GCC
-  16 and Clang 23 objects for either unit; `unit.darwin_inline_dynamic_init` is the Mach-O side,
-  with an `inline std::string`. Linux refuses such a variable with a destructor until #400. Not
-  yet: an in-class `static inline` member of a class template initialized by code (#368).
+  16 and Clang 23 objects for either unit, and an `inline std::string`, destroyed once at exit
+  (#400); `unit.darwin_inline_dynamic_init` is the Mach-O side. Not yet: an in-class `static inline` member of a class template initialized by code (#368).
 - Not yet:  remaining nonconstant default member initializer forms (#118); array construction as a loop (#370).
 - Tests: `tests/own/dynamic-init/` (spec-only), including a Clang peer with its own initializers
   in `peer.run.cpp`. The Linux executable test runs the scalar reference fixtures with internal
@@ -6684,7 +6720,7 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   sign-extend signed values and stores mask only the field's occupied bytes. Static aggregate
   initialization uses the same layout. Width-aware integer promotions apply in built-in
   arithmetic, shifts, and the other promotion contexts ([conv.prom]).
-- Remaining scope in #307 includes other declared types, unnamed fields, union variants,
+- Remaining scope in #307 includes other declared types, union variants,
   templates, packed layout, default member initializers, reference binding, volatile access,
   bit-field conditional glvalues, and constant evaluation of bit-field access. The preprocessor
   still passes `#pragma pack` through for `-E`.
