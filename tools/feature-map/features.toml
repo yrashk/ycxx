@@ -948,6 +948,8 @@ issues = [338]
 coverage_tests = [
   'own/lambda/p2-capture-ref.run.cpp',
   'own/lambda/constexpr-record-copy-capture.accept.cpp',
+                  'own/lambda-capture-consteval/returned-closure.run.cpp',
+                  'draft/expr/expr.prim.lambda.closure-4.reject.cpp',
   'own/lambda-declarations/static-assert.accept.cpp',
   'own/lambda-declarations/static-assert.reject.cpp',
   'own/default-args/namespace-lambda.run.cpp',

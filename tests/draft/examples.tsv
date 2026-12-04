@@ -124,7 +124,7 @@ expr.prim.lambda.general-4	expr.prim.lambda.general	6	source/expressions.tex:225
 expr.prim.lambda.closure-1	expr.prim.lambda.closure	5	source/expressions.tex:2329	run	Run the two standalone calls in main and check both printer calls and the recursive factorial result.
 expr.prim.lambda.closure-2	expr.prim.lambda.closure	6	source/expressions.tex:2369	reject	
 expr.prim.lambda.closure-3	expr.prim.lambda.closure	7	source/expressions.tex:2415	reject	
-expr.prim.lambda.closure-4	expr.prim.lambda.closure	8	source/expressions.tex:2429	reject	Place the runtime assertion in a function and preserve the constant-expression rejection. GCC also diagnoses the lvalue read in the lambda body.
+expr.prim.lambda.closure-4	expr.prim.lambda.closure	8	source/expressions.tex:2429	reject	Make the stateless providers constexpr, check the runtime condition without a header, and keep the non-constexpr captured value. GCC diagnoses the invalid read in the lambda body as well.
 expr.prim.lambda.closure-5	expr.prim.lambda.closure	9	source/expressions.tex:2462	accept	Define the three illustrative concepts and exercise combinations of accepted and constrained arguments.
 expr.prim.lambda.closure-6	expr.prim.lambda.closure	10	source/expressions.tex:2490	reject	
 expr.prim.lambda.closure-7	expr.prim.lambda.closure	13	source/expressions.tex:2589	reject	
