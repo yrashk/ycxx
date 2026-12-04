@@ -99,6 +99,61 @@ append = '''
 }
 '''
 
+['basic.compound-1']
+fingerprint = "3c428120827eecc9"
+reason = 'Check the pointer-to-int and pointer-to-X types and use each pointer to modify its object.'
+kind = 'run'
+source = '''
+#include <type_traits>
+
+struct X {
+  int value;
+};
+
+int main() {
+  int number = 17;
+  X object{23};
+  int* to_int = &number;
+  X* to_class = &object;
+  static_assert(std::is_same_v<decltype(&number), int*>);
+  static_assert(std::is_same_v<decltype(&object), X*>);
+
+  *to_int += 2;
+  to_class->value += *to_int;
+  return number == 19 && object.value == 42 ? 0 : 1;
+}
+'''
+
+['basic.start.main-1']
+fingerprint = "306a6b3195862fe4"
+reason = 'Use main as a class name, enumeration name, member function name, and namespace function name in a runnable program.'
+kind = 'run'
+source = '''
+struct main {
+  int value;
+};
+
+struct Member {
+  int main() const { return 2; }
+};
+
+namespace Enumeration {
+  enum class main { value = 4 };
+}
+
+namespace Function {
+  int main() { return 8; }
+}
+
+int main() {
+  struct main object{1};
+  const Member member{};
+  return object.value == 1 && member.main() == 2 &&
+         static_cast<int>(Enumeration::main::value) == 4 &&
+         Function::main() == 8 ? 0 : 1;
+}
+'''
+
 ['basic.indet-1']
 fingerprint = "d77ca6f85932ac06"
 reason = 'Supply the declaration of assert and check syntax without executing the examples of erroneous behavior.'

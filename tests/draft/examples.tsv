@@ -84,7 +84,7 @@ basic.types.trivial-1	basic.types.trivial	3	source/basic.tex:5401	run	Choose int
 basic.types.trivial-2	basic.types.trivial	4	source/basic.tex:5421	run	Choose int as the trivially copyable type and initialize the pointers to distinct objects.
 basic.fundamental-1	basic.fundamental	3	source/basic.tex:5499	run	Compare the object representations using the corresponding narrow character types, which have no padding bits.
 basic.fundamental-2	basic.fundamental	17	source/basic.tex:5774	accept	
-basic.compound-1	basic.compound	3	source/basic.tex:5999	skip	no code: the example is prose
+basic.compound-1	basic.compound	3	source/basic.tex:5999	run	Check the pointer-to-int and pointer-to-X types and use each pointer to modify its object.
 basic.type.qualifier-1	basic.type.qualifier	3	source/basic.tex:6230	accept	
 basic.type.qualifier-2	basic.type.qualifier	6	source/basic.tex:6273	accept	Check the top-level qualifiers of the three exact type-ids and verify that their nested qualifiers are preserved.
 intro.execution-1	intro.execution	2	source/basic.tex:6427	accept	
@@ -92,7 +92,7 @@ intro.execution-2	intro.execution	5	source/basic.tex:6509	accept
 intro.execution-3	intro.execution	10	source/basic.tex:6652	accept	
 intro.execution-4	intro.execution	13	source/basic.tex:6705	skip	no code: the example is prose
 intro.progress-1	intro.progress	4	source/basic.tex:7169	skip	no code: the example is prose
-basic.start.main-1	basic.start.main	3	source/basic.tex:7383	skip	no code: the example is prose
+basic.start.main-1	basic.start.main	3	source/basic.tex:7383	run	Use main as a class name, enumeration name, member function name, and namespace function name in a runnable program.
 basic.start.dynamic-1	basic.start.dynamic	5	source/basic.tex:7580	skip	includes a file the example does not provide
 basic.start.term-1	basic.start.term	4	source/basic.tex:7706	accept	
 basic.contract.eval-1	basic.contract.eval	5	source/basic.tex:7888	accept	
