@@ -971,6 +971,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (template or not, operator or call, namespace or not) before reading code.
   - Learned on #2186.
 
+- **A cached macro error still needs the current definition's position.** When a phase-4
+  diagnostic points to a macro definition, record its normal region binding and resolve that
+  binding while flattening. Test a call in one header with the definition in another, then move
+  the definition without changing its expansion. Learned on #2207.
+
 - **Substituting a normal form is not checking it.** On #2156, `std::pair`'s constructor
   overloads failed with "'tuple_size' is an incomplete type" at `tuple_like.hpp:36`.
   `Templates::substitute_constraint` substituted every atom's mapping before satisfaction was
