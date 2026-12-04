@@ -1,6 +1,5 @@
 // [alg.min.max]: std::max and std::min take a std::initializer_list<T> by value, deducing T
 // from the braced list ([temp.deduct.call]/1, #231).
-// XFAIL: ycxx the comparator std::less<void> has a trailing decltype that stays Dependent (#1893)
 #include <algorithm>
 
 int main() {
