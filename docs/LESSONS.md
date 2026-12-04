@@ -1196,6 +1196,28 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A peer's optimizer can remove what an unwind test observes.** On #1932, the native
+  `allocated` scenario passed with ycxx's object and with GCC's at `-O0`, and failed with GCC's at
+  `-O1`: GCC removed the `new`/`delete` pair of an object that did not escape, so the counting
+  sized `operator delete` never ran ([expr.new]/14 allows that).
+  - Do: in a native scenario that counts allocation or deallocation calls, pass the pointer to an
+    external function (`keep(p)`) so it escapes, and run the peer's own build at `-O0` and `-O2`.
+  - Learned on #1932.
+
+- **`has_written_noexcept` is true for `noexcept(false)`.** On #1932, a class whose destructor was
+  written `noexcept(false)` had its functions refused, because `pipeline::front` left out every
+  function with a written exception specification from the landing-pad set. Only a non-throwing
+  one ([except.spec]) needs no pads, and irgen already asks `noexcept_function()` for that.
+  - Do: decide on the evaluated exception specification, not on whether one was written.
+  - Learned on #1932.
+
+- **New landing pads reach freestanding tests.** When #1932 gave a guarded static's initializer
+  a pad, the freestanding static links of `unit.linux_exit_runtime` and `unit.aarch64_linux`
+  failed on an undefined `_Unwind_Resume`: no unwinder is linked there.
+  - Do: build freestanding fixtures with `-fno-exceptions`, as GCC's freestanding code does, and
+    keep the hosted build of the same source with exceptions.
+  - Learned on #1932.
+
 - **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
   offset check. Test a request above and below the element type’s natural alignment, and
   check the buffer’s size and offset as well as the enclosing type’s alignment. Verify that

@@ -326,14 +326,8 @@ own/local-classes/virtual-functions.run.cpp 'virtual' is not supported yet: loca
 own/templates/c2-distinct-types.reject.cpp a namespace-scope reference bound to a variable is not a constant initializer yet, for any class (#367)
 # AArch64 Linux (linux-arm64: natively, or `tools/test --target aarch64-unknown-linux-gnu`, #1991).
 # x86-64 Linux fails most of these as well (its rows follow).
-own/classes/dynamic-bases/interop.run.cpp@linux-arm64 a potentially throwing call with an unsupported local unwind cleanup (#1932)
-own/inherit/construction.run.cpp@linux-arm64 a potentially throwing call with an unsupported local unwind cleanup (#1932)
-own/inherit/review-fixes.run.cpp@linux-arm64 a potentially throwing call with an unsupported local unwind cleanup (#1932)
 own/runtime/ios-base-init.run.cpp@linux-arm64 its asm labels spell Mach-O names (`__ZNSt...`), and ELF's have no leading underscore (#2072, #1991)
 # x86-64 Linux's run suite (#646).
-own/classes/dynamic-bases/interop.run.cpp@linux-x86_64 a potentially throwing call with an unsupported local unwind cleanup (#1932)
-own/inherit/construction.run.cpp@linux-x86_64 a potentially throwing call with an unsupported local unwind cleanup (#1932)
-own/inherit/review-fixes.run.cpp@linux-x86_64 a potentially throwing call with an unsupported local unwind cleanup (#1932)
 own/runtime/ios-base-init.run.cpp@linux-x86_64 its asm labels spell Mach-O names (`__ZNSt...`), and ELF's have no leading underscore (#2072)
 own/dependent-operators/signature-arguments.run.cpp@linux-x86_64 x86-64 System V ABI: an empty class by value (an empty base, empty members) (#641)
 own/lambda/p3-generic-curry.run.cpp@linux-x86_64 x86-64 System V ABI: an empty class by value (an empty base, empty members) (#641)

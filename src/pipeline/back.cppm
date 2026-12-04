@@ -159,6 +159,7 @@ struct FunctionDef {
   // ([stmt.dcl]/3; irgen::FunctionInput).
   std::vector<irgen::FunctionInput::StaticGuard> guards{};
   EntityId guard_acquire = EntityId::none, guard_release = EntityId::none, atexit = EntityId::none, dso = EntityId::none;
+  EntityId guard_abort = EntityId::none;  // with `unwind_cleanups` (#1932)
   // A definition with vague linkage (Itanium C++ ABI §5.2), which every unit using it may emit: a
   // weak definition, coalesced by the linker (ELF #422, Mach-O #124). `front`'s `vague_linkage`
   // decides it for the whole unit.
@@ -244,6 +245,7 @@ struct ClassShape {
   bool plain_ownership_record = false;
   EntityId ownership_destructor = EntityId::none;
   EntityId nonthrowing_destructor = EntityId::none;
+  EntityId destructor = EntityId::none;  // none when trivial ([class.dtor]/8)
   std::vector<std::uint8_t> field_alignments{};  // parallel to fields when a member strengthens alignment
 };
 struct EnumShape {
@@ -716,7 +718,6 @@ struct FunctionSource {
   bool specialization = false;  // F is a function template specialization
   EntityId scope = EntityId::none;
   EntityId cleanup_resume = EntityId::none;  // the unit's, for a hosted or local cleanup only
-  bool structor = false;  // a constructor or destructor
 };
 struct FunctionSourceQ {
   using Key = FnKey;
@@ -1500,8 +1501,6 @@ engine::query_task<FunctionSource> FunctionSourceQ::run(engine::Ctx& cx, FnKey k
     out.declared = true;
     out.specialization = entity.template_type.has_value();
     out.scope = entity.scope;
-    out.structor = entity.special == Special::constructor || entity.special == Special::destructor ||
-                   entity.special == Special::deleting_destructor || entity.special == Special::base_object_destructor;
   }
   if (out.def.unwind == UnwindEligibility::hosted_cleanup || out.def.unwind_cleanups)
     out.cleanup_resume = tu.cleanup_resume;
@@ -1545,6 +1544,10 @@ class UnitFacts : public irgen::TypeFacts {
       const ClassShape* s = class_shape(shapes, index, c);
       return s && std::ranges::binary_search(s->overlapping_fields, field);
     };
+    destructor_of = [&shapes, &index](EntityId c) {
+      const ClassShape* s = class_shape(shapes, index, c);
+      return s ? s->destructor : EntityId::none;
+    };
   }
   ConstId string_address(ConstId c) { return universe().consts->address_of(c); }
   bool is_constexpr(EntityId e) { return std::ranges::binary_search(unit_->constexpr_functions, e); }
@@ -1585,12 +1588,12 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     needs_nonthrowing = facts.classify(type) == irgen::TypeClass::record;
   }
   input.unwind_cleanups = input.exceptions_enabled && d.unwind_cleanups && src.cleanup_resume != EntityId::none;
-  input.unwind_structor = src.structor;
   if (needs_nonthrowing || input.unwind_cleanups)
     input.nonthrowing_functions = co_await cx.fetch<UnitNonthrowingFunctions>(k.tu);
   input.guards = d.guards;
   input.guard_acquire = d.guard_acquire;
   input.guard_release = d.guard_release;
+  input.guard_abort = d.guard_abort;
   input.atexit = d.atexit;
   input.dso = d.dso;
   if (d.unwind == UnwindEligibility::hosted_catch) {
