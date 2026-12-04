@@ -33,7 +33,7 @@ templates retain their existing declaration handling. Runtime support for
 function references, namespace-scope lifetime extension and guarded static
 references remain under #367. A binding involving
 a materialized temporary requires lifetime support at object emission.
-Inline and templated dynamic initialization remains under #368,
+Inline and templated dynamic initialization runs under a guard (#368),
 destruction on Linux under #400, and references requiring external ELF code
 addresses under #414.
 

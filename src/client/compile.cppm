@@ -40,6 +40,7 @@ struct Request {
   std::vector<std::pair<std::string, std::string>> env;  // the set variables of `environment`
   std::int64_t build_time = 0;                           // the client's clock, seconds since the epoch
   Trace trace = Trace::off;
+  bool color_diagnostics = false;  // the invoking client's stderr
 };
 
 struct DependencyFile {
@@ -85,6 +86,7 @@ using Stop = std::function<bool()>;
 
 // The variables of `environment` this process has.
 std::vector<std::pair<std::string, std::string>> environment_now();
+bool diagnostic_terminal();
 
 // The worker pool a session runs on (daemon design §8.2), the same in-process and in the daemon:
 // `YCXX_THREADS` workers (default: the hardware's concurrency) and the chaos seed
@@ -106,7 +108,7 @@ struct Units {
 // Runs a request in `session` (#63), reading files through `host` (which reads the view `units`
 // names). `stopped` is set when `stop` stopped it. `tracer` gets the events of its engine requests.
 Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Stop& stop, bool& stopped,
-         Units units = {}, engine::Tracer* tracer = nullptr);
+         Units units = {}, engine::Tracer* tracer = nullptr, std::vector<pipeline::Message>* diagnostics = nullptr);
 
 // The path a request's scope is found from (§2): its first source file, else its first input,
 // else nothing (the working directory). Relative to the request's `cwd`.
@@ -242,12 +244,32 @@ class WarningOptions {
   bool pedantic_errors_ = false;
 };
 
+class WarningTracer final : public engine::Tracer {
+ public:
+  WarningTracer(engine::Tracer& next, const WarningOptions& warnings) : next_(next), warnings_(warnings) {}
+
+  void event(engine::TraceEvent e) noexcept override { next_.event(std::move(e)); }
+  bool values() const noexcept override { return next_.values(); }
+  bool starts() const noexcept override { return next_.starts(); }
+  void started(engine::TraceEvent e) noexcept override { next_.started(std::move(e)); }
+  bool promotes_warning(std::uint32_t category) const noexcept override {
+    const auto warning = static_cast<lex::Warning>(category);
+    return warnings_.emits(false, warning) && warnings_.is_error(false, warning);
+  }
+
+ private:
+  engine::Tracer& next_;
+  const WarningOptions& warnings_;
+};
+
 // What the c++-compatible command line asks for.
 struct Options {
   enum class Stop { link, object, syntax, preprocess } stop = Stop::link;
   enum class Query { none, include, machine } query = Query::none;
   pp::Config pp;  // include paths, macros and target
   WarningOptions warnings;
+  bool plain_diagnostics = false;
+  std::optional<bool> color_diagnostics;
   bool nostdlib = false;
   bool nostdlibxx = false;  // `-nostdlib++`: no libycxx runtime in a Darwin or hosted Linux link
   bool hosted_linux = false;  // a Linux executable with the target C runtime (#390, #1991)
@@ -376,14 +398,15 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
       // The language is the C++26 working draft (DECISIONS §1.1).
       if (a != "-std=c++26" && a != "-std=c++2c") return std::unexpected(std::format("unsupported language standard '{}'; ycxx compiles C++26", a.substr(5)));
     }
-    // Reflection and contracts are part of C++26, and ycxx's diagnostics are always plain:
-    // what other compilers need these flags for is always on here.
+    // Reflection and contracts are part of C++26.
     else if (a == "-pedantic-errors") o.warnings.pedantic_errors();
     else if (a == "-w") o.warnings.suppress_warnings();
     else if (a == "-Werror" || a == "-Wno-error") o.warnings.warnings_as_errors(a == "-Werror");
-    else if (a == "-freflection" || a == "-fcontracts" || a == "-fdiagnostics-plain-output" ||
-             a == "-fno-color-diagnostics")
-      continue;
+    else if (a == "-freflection" || a == "-fcontracts") continue;
+    else if (a == "-fdiagnostics-plain-output") o.plain_diagnostics = true;
+    else if (a == "-fcolor-diagnostics" || a == "-fdiagnostics-color=always") o.color_diagnostics = true;
+    else if (a == "-fno-color-diagnostics" || a == "-fdiagnostics-color=never") o.color_diagnostics = false;
+    else if (a == "-fdiagnostics-color=auto") o.color_diagnostics.reset();
     else if (auto warning = warning_option(a)) {
       if (warning->flag == WarningFlag::bit_field_width && (warning->as_error || warning->enabled)) clang_bit_field_warning = a;
       o.warnings.select(*warning);
@@ -539,25 +562,37 @@ std::optional<obj::archive::input> read_archive(const std::string& name, const s
   return obj::archive::input(name, std::move(bytes));
 }
 
-// Renders diagnostics as `path:line:col: error: message` (DECISIONS §4.7; the form tools/test
-// reads).
+// Warning policy applies once to the whole diagnostic. Editor clients receive that same
+// selected record, including its sources and notes, before the terminal presentation step.
 class Renderer {
  public:
-  Renderer(std::string& err, std::string_view path, const WarningOptions& warnings)
-      : err_(&err), path_(path), warnings_(warnings) {}
+  Renderer(std::string& err, std::string_view path, const Options& options, bool terminal,
+           std::vector<pipeline::Message>* diagnostics = nullptr)
+      : err_(err), path_(path), options_(options), diagnostics_(diagnostics),
+        colors_(!options.plain_diagnostics && options.color_diagnostics.value_or(terminal)) {}
+
   bool diagnostic(const pipeline::Message& m) {
-    if (!warnings_.emits(m.error, m.warning)) return false;
-    const bool error = warnings_.is_error(m.error, m.warning);
-    std::format_to(std::back_inserter(*err_), "{}: {}: {}\n", m.where.empty() ? path_ : std::string_view(m.where),
-                   error ? "error" : "warning", m.text);
+    if (!options_.warnings.emits(m.error, m.warning)) return false;
+    const bool error = options_.warnings.is_error(m.error, m.warning);
+    if (diagnostics_) {
+      auto& out = diagnostics_->emplace_back(m);
+      out.error = error;
+      if (out.where.empty()) out.where = path_;
+      return error;
+    }
+
+    pipeline::render_diagnostic(err_, m, path_, error, options_.plain_diagnostics, colors_);
     return error;
   }
-  void file_level(std::string_view message) { std::format_to(std::back_inserter(*err_), "{}: error: {}\n", path_, message); }
+
+  void file_level(std::string_view message) { diagnostic({std::nullopt, true, std::string(message), {}}); }
 
  private:
-  std::string* err_;
+  std::string& err_;
   std::string_view path_;
-  const WarningOptions& warnings_;
+  const Options& options_;
+  std::vector<pipeline::Message>* diagnostics_;
+  bool colors_;
 };
 
 // The object a `-c` without `-o` writes: the source's file name with `.o`.
@@ -566,7 +601,7 @@ std::filesystem::path object_name(const std::string& source) {
 }
 
 // Preprocesses one source to `d.out` (`-E`), with no engine work; false after reporting errors.
-bool preprocess_unit(Done& d, const pp::Config& config, const WarningOptions& warnings, const std::string& path,
+bool preprocess_unit(Done& d, const pp::Config& config, const Options& options, bool terminal, const std::string& path,
                      const std::string& text) {
   pp::Session& ps = pp::session_for(config);
   std::unique_lock lock(ps.mutex);
@@ -574,13 +609,9 @@ bool preprocess_unit(Done& d, const pp::Config& config, const WarningOptions& wa
   lock.unlock();
   d.out += out;
   bool errors = false;
-  for (const pp::Message& m : messages) {
-    if (!warnings.emits(m.error, m.warning)) continue;
-    const bool error = warnings.is_error(m.error, m.warning);
-    std::format_to(std::back_inserter(d.err), "{}:{}:{}: {}: {}\n", m.file, m.line, m.column, error ? "error" : "warning",
-                   m.text);
-    errors = errors || error;
-  }
+  Renderer render(d.err, path, options, terminal);
+  for (const pp::Message& m : messages)
+    errors |= render.diagnostic({std::nullopt, m.error, m.text, std::format("{}:{}:{}", m.file, m.line, m.column), 0, m.warning});
   return !errors;
 }
 
@@ -624,6 +655,12 @@ std::vector<std::pair<std::string, std::string>> environment_now() {
   for (std::string_view name : environment)
     if (const char* v = std::getenv(std::string(name).c_str())) env.emplace_back(name, v);
   return env;
+}
+
+bool diagnostic_terminal() {
+  const char* term = std::getenv("TERM");
+  const char* no_color = std::getenv("NO_COLOR");
+  return ::isatty(STDERR_FILENO) && (!term || std::string_view(term) != "dumb") && (!no_color || !*no_color);
 }
 
 Threads threads() {
@@ -923,7 +960,7 @@ std::optional<Request> check_one(const Request& r, std::string_view source) {
 // The c++-compatible front: `[-c|-fsyntax-only|-E] [-o out] [-std=c++26] a.cpp...`. Exits 0 on
 // success and 1 on any error in the input or the command line.
 Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Stop& stop, bool& stopped,
-         Units units, engine::Tracer* tracer) {
+         Units units, engine::Tracer* tracer, std::vector<pipeline::Message>* diagnostics) {
   Done d;
   stopped = false;
   auto opts = parse_options(views(r.argv));
@@ -950,11 +987,12 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     for (const std::string& s : opts->sources) {
       auto text = host.read(absolute_in(r, s));  // never through a host's working directory: requests run at once
       if (!text) {
-        std::format_to(std::back_inserter(d.err), "ycxx: error: cannot read '{}'\n", s);
+        Renderer(d.err, s, *opts, r.color_diagnostics, diagnostics)
+            .diagnostic(pipeline::unreadable_source_diagnostic(s));
         failed = true;
         continue;
       }
-      failed = !preprocess_unit(d, config, opts->warnings, s, *text) || failed;
+      failed = !preprocess_unit(d, config, *opts, r.color_diagnostics, s, *text) || failed;
     }
     count_regions();
     if (failed) d.exit_status = 1;
@@ -1138,7 +1176,10 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   }
   const pipeline::Until until = bad_input ? pipeline::Until::link : key.until;
   pipeline::RunStats rs;
-  std::optional<pipeline::Built> built = session.run<pipeline::Build>(session.request(std::move(key)), stop, &rs, tracer);
+  std::optional<WarningTracer> warning_tracer;
+  if (tracer) warning_tracer.emplace(*tracer, opts->warnings);
+  std::optional<pipeline::Built> built = session.run<pipeline::Build>(
+      session.request(std::move(key)), stop, &rs, warning_tracer ? &*warning_tracer : nullptr);
   if (!built) {
     stopped = true;
     return d;
@@ -1151,15 +1192,10 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   for (std::size_t i = 0; i < opts->sources.size(); ++i) {
     const pipeline::UnitBuilt& u = built->units[i];
     const std::string& path = opts->sources[i];
-    if (!u.readable) {
-      std::format_to(std::back_inserter(d.err), "ycxx: error: cannot read '{}'\n", path);
-      failed = true;
-      continue;
-    }
-    Renderer render(d.err, path, opts->warnings);
+    Renderer render(d.err, path, *opts, r.color_diagnostics, diagnostics);
     bool has_errors = u.front_failed;
     for (const pipeline::Message& m : u.messages) has_errors |= render.diagnostic(m);
-    if (has_errors) {
+    if (!u.readable || has_errors) {
       failed = true;
       continue;
     }

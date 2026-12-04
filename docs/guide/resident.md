@@ -53,7 +53,8 @@ through as a colored tree on stderr. It shows:
 It sums these per subtree, per query kind and per build. A second build shows everything reused.
 
 A compile error is marked red at the cell where it starts, and its message is shown up to the
-root. Diagnostic details include the file, line and column where available.
+root. Diagnostic details include source excerpts, candidate notes, and fixes when the compiler has
+them. The interactive pane highlights errors, notes and help in different colors.
 
 ### The interactive browser
 
