@@ -24,11 +24,9 @@ PROGRAMS = {'exit42': 42, 'calls': 0, 'data': 0, 'arguments': 0, 'variadic': 0, 
 # `__cxa_atexit` and guard functions: exit_order's last destructor traps (BRK) once all ran in order.
 SHARED = {'exit_order': 'order.cpp', 'exit_guard': 'guard.cpp'}
 # A static link without the C++ runtime has no unwinder for landing pads to resume, so a program
-# whose code has them builds without exceptions, as freestanding code does with GCC.
-WITHOUT_EXCEPTIONS = {'destructors', 'exit_order'}
-# The functions of a program whose frames hold objects the landing pads do not model, and that make
-# calls: as on x86-64 Linux, they have no frame description (aarch64::FrameUnwind::undescribed).
-UNDESCRIBED = {'initializers': ('_ZN7CounterC1Ev',), 'exit_guard': ('_Z8rememberi',)}
+# whose code has them builds without exceptions, as freestanding code does with GCC: a guarded
+# static's initializer that may throw has one, which calls `__cxa_guard_abort` (#1932).
+WITHOUT_EXCEPTIONS = {'destructors', 'exit_order', 'exit_guard'}
 
 
 def run(args, cwd, env, status=0, error=None):
@@ -205,6 +203,12 @@ def main():
         shared = Path(__file__).resolve().parent / 'linux_exit_runtime'
         for program, name in SHARED.items():
             (scope / f'{program}.cpp').write_bytes((shared / name).read_bytes())
+        # unit.linux_local_unwind's exceptional obligations (#1932) and throws (#2162), run here
+        # with GCC's peer.
+        local_unwind = Path(__file__).resolve().parent / 'linux_local_unwind'
+        for name in ('obligations.cpp', 'obligations_peer.cpp', 'throws.cpp', 'throws_peer.cpp', 'arrays.cpp',
+                     'arrays_peer.cpp'):
+            (scope / name).write_bytes((local_unwind / name).read_bytes())
         ycxx = [options.ycxx, 'cxx', TARGET, '-std=c++26']
 
         def execute(program, status, stdout=None, through=emulator, arguments=(), stderr=None):
@@ -284,7 +288,7 @@ def main():
             execute(program, status)
             # Through a relocatable ELF object, which the linker reads back.
             run([*ycxx, *flags, '-c', f'{program}.cpp', '-o', f'{program}.o'], scope, env)
-            check_frames(scope / f'{program}.o', UNDESCRIBED.get(program, ()))
+            check_frames(scope / f'{program}.o')
             run([*ycxx, '-nostdlib', f'{program}.o', '-o', f'{program}-from-object'], scope, env)
             execute(f'{program}-from-object', status)
         # With exceptions, its landing pads need `_Unwind_Resume`, which such a link does not have.
@@ -314,12 +318,14 @@ def main():
         run([*ycxx, '-nostdlib', '-fcheck-policies', 'checked.o', '-o', 'checked-from-object'], scope, env)
         execute('checked-from-object', 42)
 
+        # A constructor's landing pads destroy its local and its initialized member (#1932).
+        run([*ycxx, '-c', 'unwind_constructor.cpp', '-o', 'unwind_constructor.o'], scope, env)
+        check_frames(scope / 'unwind_constructor.o')
         # What this slice does not do is refused, not miscompiled. Shared objects are
         # unit.aarch64_linux_shared's. A call whose exception would need a cleanup no landing pad
         # expresses (#1991, as on x86-64):
-        for name in ('unwind_refused', 'unwind_refused_destructor'):
-            run([*ycxx, '-c', f'{name}.cpp', '-o', f'{name}.o'], scope, env, status=1,
-                error='a potentially throwing call with an unsupported local unwind cleanup')
+        run([*ycxx, '-c', 'unwind_refused_destructor.cpp', '-o', 'unwind_refused_destructor.o'], scope, env, status=1,
+            error='a potentially throwing call with an unsupported local unwind cleanup')
 
         if not options.peer:
             print('No GCC for aarch64-linux-gnu: the mixed-object checks are skipped', flush=True)
@@ -378,13 +384,10 @@ def main():
             # Exceptions between ycxx's and GCC's code (#1991): each throws through the other's frames
             # to the other's handlers, linked by ycxx and, with GCC's own runtime, by GCC, whose
             # linker reads ycxx's frames for its .eh_frame_hdr.
-            for name, undescribed in (('unwind_over_peer', ()), ('unwind_main', ()), ('unwind_guarded', ()),
-                                      # libycxx's exception constructors, which call its runtime
-                                      ('unwind_std', lambda name: 'C1E' in name or 'C2E' in name),
-                                      ('unwind_union', ()),
-                                      ('unwind_thread', ('_ZN1CC1Ei', '_Z13via_aggregatei'))):
+            for name in ('unwind_over_peer', 'unwind_main', 'unwind_guarded', 'unwind_std', 'unwind_union',
+                         'unwind_thread', 'obligations', 'throws', 'arrays'):
                 run([*ycxx, *sysroot, '-c', f'{name}.cpp', '-o', f'{name}.o'], scope, env)
-                check_frames(scope / f'{name}.o', undescribed)
+                check_frames(scope / f'{name}.o')
             frames = ['unwind_thrower.o', 'unwind_frames.o', 'unwind_over_peer.o', 'unwind_peer.o']
             for level in ('-O0', '-O2'):
                 print(f'Checking exceptions with {options.peer} {level}', flush=True)
@@ -414,17 +417,27 @@ def main():
                 execute('unwind-union', 0, b'', hosted_emulator)
                 run([options.peer, 'unwind_union.o', 'unwind_union_peer.o', '-o', 'unwind-union-gcc'], scope, env)
                 execute('unwind-union-gcc', 0, b'', hosted_emulator)
-                # pthread_exit's forced unwind ends the thread through a constructor's and a partly
-                # built aggregate's frames, linked by ycxx and by GCC, and runs a landing pad in GCC's
-                # link (libycxx's personality does not take a forced unwind through a cleanup yet).
+                # pthread_exit's forced unwind ends the thread through a constructor's frame, linked
+                # by ycxx and by GCC, and runs the landing pads of a partly built aggregate's and a
+                # local's frames in GCC's link (libycxx's personality does not take a forced unwind
+                # through a cleanup yet: yrashk/libycxx#174).
                 run([options.peer, '-std=c++20', level, '-c', 'unwind_thread_peer.cpp', '-o', 'unwind_thread_peer.o'],
                     scope, env)
                 run([*ycxx, *sysroot, 'unwind_thread.o', 'unwind_thread_peer.o', '-o', 'unwind-thread'], scope, env)
                 run([options.peer, 'unwind_thread.o', 'unwind_thread_peer.o', '-o', 'unwind-thread-gcc'], scope, env)
-                for which in ('ctor', 'aggregate'):
-                    execute('unwind-thread', 0, f'{which} 1 0\n'.encode(), hosted_emulator, [which])
-                    execute('unwind-thread-gcc', 0, f'{which} 1 0\n'.encode(), hosted_emulator, [which])
-                execute('unwind-thread-gcc', 0, b'cleanup 1 3\n', hosted_emulator, ['cleanup'])
+                execute('unwind-thread', 0, b'ctor 1 0\n', hosted_emulator, ['ctor'])
+                for which, destroyed in (('ctor', 0), ('aggregate', 1), ('cleanup', 3)):
+                    execute('unwind-thread-gcc', 0, f'{which} 1 {destroyed}\n'.encode(), hosted_emulator, [which])
+                # The exceptional obligations of objects under construction or destruction (#1932),
+                # throw-expressions with objects to destroy, and partly built class arrays (#2162):
+                # ycxx's build of the scenarios and GCC's own, with GCC's thrower and catcher.
+                for part in ('obligations', 'throws', 'arrays'):
+                    run([options.peer, '-std=c++26', level, '-c', f'{part}_peer.cpp', '-o', f'{part}_peer.o'],
+                        scope, env)
+                    run([options.peer, '-std=c++26', level, '-c', f'{part}.cpp', '-o', f'{part}-gcc.o'], scope, env)
+                    for build in (f'{part}.o', f'{part}-gcc.o'):
+                        run([options.peer, build, f'{part}_peer.o', '-o', part], scope, env)
+                        execute(part, 0, b'', hosted_emulator)
         # GCC's linker applies the relocations of ycxx's objects too.
         for program, status in PROGRAMS.items():
             run([options.peer, '-static', f'{program}.o', '-o', f'{program}-gcc'], scope, env)

@@ -628,7 +628,7 @@ over.inc.general-1	over.inc.general	1	source/overloading.tex:3785	accept
 over.inc.default-1	over.inc.default	1	source/overloading.tex:3844	reject	
 over.inc.default-2	over.inc.default	4	source/overloading.tex:3893	reject	
 over.literal-1	over.literal	8	source/overloading.tex:4346	skip	ill-formed, no diagnostic required: no verdict to test
-temp.pre-1	temp.pre	3	source/templates.tex:87	skip	fragment: both oracles report errors an incomplete example produces (line 9: no template named 'hermitian_matrix')
+temp.pre-1	temp.pre	3	source/templates.tex:87	run	Define the matrix and imaginary literal and check all three static member templates.
 temp.pre-2	temp.pre	5	source/templates.tex:136	reject	
 temp.pre-3	temp.pre	7	source/templates.tex:172	reject	
 temp.pre-4	temp.pre	9	source/templates.tex:234	reject	
@@ -686,7 +686,7 @@ temp.type-1	temp.type	3	source/templates.tex:2635	accept	Compile the three code 
 temp.class.general-1	temp.class.general	2	source/templates.tex:2781	accept	
 temp.class.general-2	temp.class.general	3	source/templates.tex:2822	skip	ill-formed, no diagnostic required: no verdict to test
 temp.mem.func-1	temp.mem.func	1	source/templates.tex:2881	reject	Declare the ordinary error-reporting function used by the example.
-temp.mem.func-2	temp.mem.func	2	source/templates.tex:2927	skip	fragment: both oracles report errors an incomplete example produces (line 1: no template named 'Array')
+temp.mem.func-2	temp.mem.func	2	source/templates.tex:2927	run	Define the omitted types and check both selected subscript operators at runtime.
 temp.deduct.guide-1	temp.deduct.guide	2	source/templates.tex:2963	accept	
 temp.static-1	temp.static	1	source/templates.tex:3029	accept	
 temp.static-2	temp.static	2	source/templates.tex:3049	accept	
@@ -733,7 +733,7 @@ temp.func.order-3	temp.func.order	7	source/templates.tex:4604	accept
 temp.func.order-4	temp.func.order	7	source/templates.tex:4620	reject	
 temp.func.order-5	temp.func.order	7	source/templates.tex:4636	accept	
 temp.func.order-6	temp.func.order	8	source/templates.tex:4706	accept	
-temp.alias-1	temp.alias	2	source/templates.tex:4760	skip	fragment: both oracles report errors an incomplete example produces (line 2: no template named 'vector')
+temp.alias-1	temp.alias	2	source/templates.tex:4760	reject	Supply the primary template and check alias identity, redefinition, and deduction.
 temp.alias-2	temp.alias	3	source/templates.tex:4789	reject	
 temp.alias-3	temp.alias	4	source/templates.tex:4801	reject	
 temp.alias-4	temp.alias	5	source/templates.tex:4817	accept	
