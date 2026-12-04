@@ -3,6 +3,8 @@ add_test(NAME daemon.runtime_dir
   COMMAND python3 -B -X utf8 ${CMAKE_CURRENT_SOURCE_DIR}/runtime_dir_test.py)
 add_test(NAME daemon.auto_var_init
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/auto_var_init.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.constant_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/constant_diagnostics.py $<TARGET_FILE:ycxxc>)
 foreach(_compat_group IN ITEMS
   general_core general_lambdas general_templates general_syntax
   abi_calls abi_layout
@@ -73,6 +75,8 @@ endif()
 
 add_test(NAME daemon.warning_options
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/warning_options.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.member_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/member_diagnostics.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.engine_snapshot
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/engine_snapshot.py

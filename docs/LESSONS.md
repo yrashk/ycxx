@@ -43,10 +43,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
-- **A missing feature can still have a measured runtime baseline.** Select positive, runnable
-  cases on the map and record their expected failures. For coroutines, check completion and
-  suspension with observable state. A header or syntax failure alone cannot verify frame behavior.
-  - Learned on #2278.
+- **Call the closure when checking a draft example of pack capture.** A function template that
+  only defines a closure does not exercise initializer replay or the expanded call arguments.
+  Use the empty and nonempty specializations. For a move init-capture, make the move constructor
+  observable so a simple copy capture fails the same test. Learned on #350.
 
 - **Render the website treemap from the same layout as the README.** A second layout flattened
   the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's
@@ -686,6 +686,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: put per-resumption work where the suspension ends (the task that resumes the frame), not
     in the awaitable's `await_resume`.
   - Learned on #274.
+- **A missing feature can still have a measured runtime baseline.** Select positive, runnable
+  cases on the map and record their expected failures. For coroutines, check completion and
+  suspension with observable state. A header or syntax failure alone cannot verify frame behavior.
+  - Learned on #2278.
 - **macOS's `poll` does not support devices.** It flags `/dev/tty` `POLLNVAL` at once, so a TUI
   that polled the terminal and a socket fell into a blocking read and saw the socket only after
   a key.
@@ -946,6 +950,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: test a member template of a class template whenever a change touches member templates.
   - Learned on #1893.
 
+- **A constant-evaluation reason can lose the location that explains it.** The interpreter
+  reports the innermost failing function and IR node. Use that callee's debug table while
+  constructing the related note. Item ID zero can name the first written declaration, so
+  test a failing callee in the first item. The expression that required evaluation remains
+  the primary location. Learned on #2204.
+
 - **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
   failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
   comparison is a hidden friend. `Sema::overloaded` added the instantiation's ADL candidates for
@@ -987,6 +997,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     with the right type. A wrong value there says nothing; only a test with both outcomes
     (`static_assert(P<int>)` and `static_assert(!P<char>)`) shows it.
   - Learned on #2156.
+
+- **A rejected member candidate can have a declaration outside the ordinary declaration index.**
+  Use `Program::member_decl` when placing its note, and verify the written declaration in a
+  separate header through the editor path. Explicit-object member candidates include the
+  receiver when ranked, so their argument numbers in the report must count only the written
+  arguments. Learned on #2200.
 
 - **Two `Templates` objects, two sets of hooks.** On #2163, once the alias mangled, the body of
   `template <class V> V from(Rep<V> r) { return r; }` failed in irgen with "Dependent". The
@@ -1557,6 +1573,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run checks about what work did (sums, allocations, executions) on a build that re-runs
     something, and assert the total is non-zero.
   - Learned on #274.
+- **Editor aliases can have different unsaved contents.** Before offering an edit, compare the
+  target buffer with the source snapshot that supplied the range. Attach the edit to that
+  document's version. Test divergent open aliases and confirm that matching buffers receive
+  the action again. Learned on #2221.
+
 - **Fuzz incremental == cold on every derived output, diagnostics included.** The engine's
   values, dependency lists and executions matched cold runs from the start, but `diags_of` was
   wrong in 119 of 300 edits: pruning by `has_diags` missed a backdated cell whose subgraph gained
@@ -1820,6 +1841,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **A written template call and a synthetic demand can share one worklist (#2197).** Keep the
   source range explicitly on written calls. Attach the caller path when collecting diagnostics
   from the worklist so a reused specialization can report the first caller of the current build.
+
+- **A cached warning can be an error for one request.** Apply the command's warning options
+  when rendering trace details. Test promotion, ordinary reporting and suppression against
+  the same reused build. Learned on #2227.
 
 - **A tentative parse decides on syntax diagnostics, not on errors or on where it stopped.** The
   first #1190 version took a template argument as a type-id only if its parse gave no error. That

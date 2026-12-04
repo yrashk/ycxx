@@ -244,6 +244,24 @@ class WarningOptions {
   bool pedantic_errors_ = false;
 };
 
+class WarningTracer final : public engine::Tracer {
+ public:
+  WarningTracer(engine::Tracer& next, const WarningOptions& warnings) : next_(next), warnings_(warnings) {}
+
+  void event(engine::TraceEvent e) noexcept override { next_.event(std::move(e)); }
+  bool values() const noexcept override { return next_.values(); }
+  bool starts() const noexcept override { return next_.starts(); }
+  void started(engine::TraceEvent e) noexcept override { next_.started(std::move(e)); }
+  bool promotes_warning(std::uint32_t category) const noexcept override {
+    const auto warning = static_cast<lex::Warning>(category);
+    return warnings_.emits(false, warning) && warnings_.is_error(false, warning);
+  }
+
+ private:
+  engine::Tracer& next_;
+  const WarningOptions& warnings_;
+};
+
 // What the c++-compatible command line asks for.
 struct Options {
   enum class Stop { link, object, syntax, preprocess } stop = Stop::link;
@@ -1158,7 +1176,10 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   }
   const pipeline::Until until = bad_input ? pipeline::Until::link : key.until;
   pipeline::RunStats rs;
-  std::optional<pipeline::Built> built = session.run<pipeline::Build>(session.request(std::move(key)), stop, &rs, tracer);
+  std::optional<WarningTracer> warning_tracer;
+  if (tracer) warning_tracer.emplace(*tracer, opts->warnings);
+  std::optional<pipeline::Built> built = session.run<pipeline::Build>(
+      session.request(std::move(key)), stop, &rs, warning_tracer ? &*warning_tracer : nullptr);
   if (!built) {
     stopped = true;
     return d;
