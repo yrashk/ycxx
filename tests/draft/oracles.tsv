@@ -777,8 +777,6 @@ expr.prim.lambda.capture-3	d95b9a68daf3e555	clang	1	7: a lambda parameter cannot
 expr.prim.lambda.capture-3	d95b9a68daf3e555	gcc	1	7: lambda parameter 'a' previously declared as a capture
 expr.prim.lambda.capture-4	6c422b0cfd46af9a	clang	0	
 expr.prim.lambda.capture-4	6c422b0cfd46af9a	gcc	0	
-expr.prim.lambda.capture-5	8b0f5a91921ef86a	clang	0	
-expr.prim.lambda.capture-5	8b0f5a91921ef86a	gcc	0	
 expr.prim.lambda.capture-6	fa80d4baa62ee630	clang	1	16: variable 'j' cannot be implicitly captured in a lambda with no capture-default specified ;; 17: variable 'n' cannot be implicitly captured in a lambda with no capture-default specified ;; 19: variable 'i' cannot be implicitly captured in a lambda with no capture-default specified ;; 39: 'this' cannot be implicitly captured in this context
 expr.prim.lambda.capture-6	fa80d4baa62ee630	gcc	1	16: 'j' is not captured ;; 17: 'n' is not captured ;; 19: 'i' is not captured ;; 39: 'this' was not captured for this lambda function
 expr.prim.lambda.capture-7	078e72aaa533ba9e	clang	1	3: lambda expression in default argument cannot capture any entity ;; 4: lambda expression in default argument cannot capture any entity ;; 5: lambda expression in default argument cannot capture any entity ;; 9: default argument references local variable 'i' of enclosing function

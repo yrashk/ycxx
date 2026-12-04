@@ -952,6 +952,7 @@ coverage_tests = [
   'own/lambda-declarations/static-assert.reject.cpp',
   'own/default-args/namespace-lambda.run.cpp',
   'own/default-args/namespace-lambda-capture.reject.cpp',
+  'draft/expr/expr.prim.lambda.capture-5.run.cpp',
   'own/default-args/member-lambda.run.cpp',
   'own/default-args/member-lambda-capture.reject.cpp',
 ]

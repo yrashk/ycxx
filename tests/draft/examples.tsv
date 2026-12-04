@@ -135,7 +135,7 @@ expr.prim.lambda.capture-1	expr.prim.lambda.capture	2	source/expressions.tex:276
 expr.prim.lambda.capture-2	expr.prim.lambda.capture	5	source/expressions.tex:2815	reject	
 expr.prim.lambda.capture-3	expr.prim.lambda.capture	6	source/expressions.tex:2846	reject	
 expr.prim.lambda.capture-4	expr.prim.lambda.capture	7	source/expressions.tex:2896	accept	
-expr.prim.lambda.capture-5	expr.prim.lambda.capture	7	source/expressions.tex:2928	accept	
+expr.prim.lambda.capture-5	expr.prim.lambda.capture	7	source/expressions.tex:2928	run	Instantiate both boolean specializations and observe the captured value for the entered branch and the fallback for both discarded branches.
 expr.prim.lambda.capture-6	expr.prim.lambda.capture	8	source/expressions.tex:2951	reject	
 expr.prim.lambda.capture-7	expr.prim.lambda.capture	9	source/expressions.tex:3011	reject	
 expr.prim.lambda.capture-8	expr.prim.lambda.capture	11	source/expressions.tex:3060	accept	
