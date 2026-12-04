@@ -56,6 +56,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   is bound where it is declared and used at each call that omits the argument. Give its closure
   internal linkage and let the existing item query supply the body. Learned on #2210.
 
+- **Keep closures from the complete-class pass with replayed declarations.** A member default
+  is parsed after the initial member item. Register its closure bodies for constant evaluation
+  and native emission when the deferred expression is bound. Learned on #2236.
+
 - **Exercise the default feature-map probe command before pushing.** The policy check and
   `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
   `--ycxx` to support toolchain discovery left the probe validating the optional argument before
@@ -908,8 +912,30 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     operations both back ends already lower; check the zero and overflow cases in each `select`
     arm.
   - Learned on #468.
+- **A form that a declaration rejects as unsupported can miscompile as a call argument.**
+  `const int& r = {};` reported "ValueInit as a prvalue where a glvalue is expected". The same
+  list as an argument for `f(const int&)` compiled and crashed when `f` read the reference. Both
+  go through `list_init`. Only the declaration's IR generation noticed the missing temporary.
+  Separately, the template half of #329 was first built on `main`, where `list_ics` could not rank
+  a list against `const int&` or `std::initializer_list<X>`. #2168 had reworked that function, and
+  the work had to move onto it.
+  - Do: when a list-initialization form reaches a parameter, run it with a body that reads the
+    parameter, not one that ignores it. Before fixing a call path, check which open PR changes
+    the functions it depends on (`gh pr list`, then its diff), and stack on that PR from the start.
+  - Learned on #329.
 
 ## Data the front end needs
+
+- **`instantiating()` is true inside a member template of a class specialization.** On #1893,
+  `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
+  an unsupported fundamental type": the parser kept the written `decltype` only when
+  `!s_->instantiating()`, so in the instantiated class the member template's own head, still
+  unbound, got the `dependent` builtin as its return type. Member templates of plain classes
+  worked, which hid it.
+  - Do: to ask "is this still a template definition?", use `Sema::in_template_definition()`
+    (some parameter in scope is unbound), not `!instantiating()` (no parameter is bound).
+  - Do: test a member template of a class template whenever a change touches member templates.
+  - Learned on #1893.
 
 - **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
   failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
@@ -1169,6 +1195,37 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #2165.
 
 ## Evidence and tests
+
+- **A native unwind scenario's caller needs unwind information too.** On #2162, a constructor's
+  landing pads were right, yet its scenario terminated: the `extern "C"` function that called the
+  constructor had nothing to destroy, so it had no landing pad, and x86-64 Linux writes no FDE
+  for such a frame (#1931). The unwinder stopped there.
+  - Do: when a native scenario terminates, list the FDEs (`readelf --debug-dump=frames`) of every
+    ycxx frame between the thrower and the catcher. Give each scenario function an object to
+    destroy until #1931 lands.
+  - Learned on #2162.
+
+- **A peer's optimizer can remove what an unwind test observes.** On #1932, the native
+  `allocated` scenario passed with ycxx's object and with GCC's at `-O0`, and failed with GCC's at
+  `-O1`: GCC removed the `new`/`delete` pair of an object that did not escape, so the counting
+  sized `operator delete` never ran ([expr.new]/14 allows that).
+  - Do: in a native scenario that counts allocation or deallocation calls, pass the pointer to an
+    external function (`keep(p)`) so it escapes, and run the peer's own build at `-O0` and `-O2`.
+  - Learned on #1932.
+
+- **`has_written_noexcept` is true for `noexcept(false)`.** On #1932, a class whose destructor was
+  written `noexcept(false)` had its functions refused, because `pipeline::front` left out every
+  function with a written exception specification from the landing-pad set. Only a non-throwing
+  one ([except.spec]) needs no pads, and irgen already asks `noexcept_function()` for that.
+  - Do: decide on the evaluated exception specification, not on whether one was written.
+  - Learned on #1932.
+
+- **New landing pads reach freestanding tests.** When #1932 gave a guarded static's initializer
+  a pad, the freestanding static links of `unit.linux_exit_runtime` and `unit.aarch64_linux`
+  failed on an undefined `_Unwind_Resume`: no unwinder is linked there.
+  - Do: build freestanding fixtures with `-fno-exceptions`, as GCC's freestanding code does, and
+    keep the hosted build of the same source with exceptions.
+  - Learned on #1932.
 
 - **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
   offset check. Test a request above and below the element type’s natural alignment, and
@@ -1747,6 +1804,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   from stderr loses secondary locations and editor ranges.
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
+
+- **A written template call and a synthetic demand can share one worklist (#2197).** Keep the
+  source range explicitly on written calls. Attach the caller path when collecting diagnostics
+  from the worklist so a reused specialization can report the first caller of the current build.
 
 - **A tentative parse decides on syntax diagnostics, not on errors or on where it stopped.** The
   first #1190 version took a template argument as a type-id only if its parse gave no error. That

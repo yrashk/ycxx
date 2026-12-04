@@ -7,6 +7,9 @@ and Clang do. A hosted link takes them from glibc and its own `__dso_handle`. A 
 functions and runs the registrations, the last first, once main returns. The startup defines
 only the names the objects reference and do not define themselves. GCC's and Clang's objects link
 freestanding the same way. The AArch64 startup runs the same program in unit.aarch64_linux.
+A freestanding link has no unwinder, so its code builds without exceptions, as GCC's and Clang's
+does: with them, a static's initializer that may throw has a landing pad, which calls
+`__cxa_guard_abort` and resumes with `_Unwind_Resume` (#1932).
 
     linux_exit_runtime.py YCXX HOST_CXX
 """
@@ -42,11 +45,12 @@ def main():
 
         for program, status in PROGRAMS.items():
             source = fixture / f'{program}.cpp'
-            run(ycxx, 'cxx', TARGET, '-nostdlib', source, '-o', f'{program}-free')
+            run(ycxx, 'cxx', TARGET, '-fno-exceptions', '-nostdlib', source, '-o', f'{program}-free')
             run(f'./{program}-free', status=status)
-            run(ycxx, 'cxx', TARGET, '-c', source, '-o', f'{program}.o')
-            run(ycxx, 'cxx', TARGET, '-nostdlib', f'{program}.o', '-o', f'{program}-free-object')
+            run(ycxx, 'cxx', TARGET, '-fno-exceptions', '-c', source, '-o', f'{program}-free.o')
+            run(ycxx, 'cxx', TARGET, '-nostdlib', f'{program}-free.o', '-o', f'{program}-free-object')
             run(f'./{program}-free-object', status=status)
+            run(ycxx, 'cxx', TARGET, '-c', source, '-o', f'{program}.o')
             # Hosted: glibc registers and runs the destructors, libycxx guards.
             run(ycxx, 'cxx', TARGET, source, '-o', f'{program}-hosted')
             run(f'./{program}-hosted', status=status)

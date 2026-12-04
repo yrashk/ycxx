@@ -632,6 +632,8 @@ struct Demand {
   EntityId spec;
   ast::Loc at;
   std::optional<QualType> variable_type = std::nullopt;
+  // A diagnostic span for a written call that required this definition.
+  std::optional<engine::DiagnosticRange> call = std::nullopt;
 };
 
 class Sema {
@@ -5543,7 +5545,8 @@ public:
     for (std::size_t i = 0; i < cands.size(); ++i) {
       const std::span<const Ex> args = arguments_of(i);
       TypeRec fr = types().rec(cands[i].type);
-      const bool template_list = first_list && cands[i].pattern;
+      // A function template whose specialization deduction could not form for a list argument.
+      const bool template_list = first_list && cands[i].pattern && types().is_dependent(cands[i].type);
       const bool pack = template_list && !fr.params.empty() && types().kind(fr.params.back()) == TypeKind::pack_expansion;
       const std::size_t fixed = fr.params.size() - (pack ? 1 : 0);
       const EntityId declared = cands[i].pattern ? cands[i].pattern->entity : cands[i].entity;
@@ -6562,6 +6565,16 @@ public:
   }
 
   ArgShape argument_shape(const Ex& a) {
+    if (const Braced* list = braced_list(a)) {
+      // Its elements deduce a std::initializer_list<P'> parameter ([temp.deduct.call]/1).
+      ArgShape shape{a.type(), false, false};
+      shape.list = true;
+      for (const Braced::Clause& c : list->clauses) {
+        if (c.list || c.designated || !c.expr.ok()) shape.elements.push_back({QualType{}, false, false});
+        else shape.elements.push_back(argument_shape(c.expr));
+      }
+      return shape;
+    }
     auto set = address_set(a);
     if (!set) return {a.type(), a.cat() == ValueCategory::lvalue, !is_bound_member(a) && !is_braced(a)};
     ArgShape shape{a.type(), !set->address, false};
@@ -7867,8 +7880,17 @@ public:
       if (braced != args.end())
         for (const Ex& a : args) lists.push_back(braced_list(a));
       std::vector<ArgShape> shapes;
-      if (lists.empty())
-        for (const Ex& a : args) shapes.push_back(argument_shape(a));
+      for (const Ex& a : args) shapes.push_back(argument_shape(a));
+      // [temp.deduct.call]/1: a braced list deducing an array parameter's bound and element is
+      // not supported yet.
+      auto deduces_array_from_list = [&](const ast::DeclSema& d) {
+        const TypeRec f = types().rec(d.type);
+        for (std::size_t k = 0; k < lists.size() && k < f.params.size(); ++k) {
+          const QualType p = types().canonical(types().referee(f.params[k]));
+          if (lists[k] && types().is_array(p) && types().is_dependent(p)) return true;
+        }
+        return false;
+      };
       // [over.match.oper]: for a binary operator with no class operand, a nonmember
       // candidate needs an enum or enum-reference parameter matching its operand.
       auto eligible_operator_type = [&](QualType type) {
@@ -7902,9 +7924,8 @@ public:
           decls.push_back(&d);
           continue;
         }
-        if (!lists.empty()) {
-          // General deduction from a braced list is deferred (#231). Keep a possible
-          // candidate so it cannot disappear before viability is checked.
+        if (!lists.empty() && deduces_array_from_list(d)) {
+          // Keep a possible candidate so it cannot disappear before viability is checked (#231).
           cands.push_back({d.entity, d.type, true, deleted, &d, found_defaults(d)});
           decls.push_back(&d);
           continue;
@@ -7966,7 +7987,8 @@ public:
       if (k.pattern && !unbound &&
           (!unevaluated || (d.flags & (decl_flag::member | decl_flag::constexpr_ | decl_flag::consteval_)) ||
            types().has_placeholder(types().rec(selected_type).inner)))
-        demands.push_back({selected, ast::Loc{item_, loc_base_ + callee.begin}});
+        demands.push_back({selected, ast::Loc{item_, loc_base_ + callee.begin}, std::nullopt,
+                           engine::DiagnosticRange{diagnostic_location(callee.begin), end - callee.begin}});
       auto kt = deduced_function(selected, selected_type, callee.begin);
       if (!kt) return {NodeId::none, begin, end};
       ExprInfo ci{*kt, ValueCategory::lvalue, 0};

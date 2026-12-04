@@ -386,7 +386,8 @@ template <class Declare>
 struct Runtime {
   sema::World& world;
   Declare& declare;
-  EntityId atexit_ = EntityId::none, dso_ = EntityId::none, acquire_ = EntityId::none, release_ = EntityId::none;
+  EntityId atexit_ = EntityId::none, dso_ = EntityId::none, acquire_ = EntityId::none, release_ = EntityId::none,
+           abort_ = EntityId::none;
   EntityId declared(std::string_view n, QualType t, bool fn) {
     EntityId e = world.entities.entity({fn ? sema::EntityKind::function : sema::EntityKind::variable, world.ins.names.intern(n), t,
                                         ast::LangLinkage::c, ast::Linkage::external, {}, EntityId::none});
@@ -427,6 +428,16 @@ struct Runtime {
                           world.types.function(world.types.builtin(sema::Builtin::void_), std::span(&g, 1), false, ast::LangLinkage::c), true);
     }
     return release_;
+  }
+  // `void __cxa_guard_abort(int64_t*)`: an initializer that throws leaves the guard unset
+  // (Itanium C++ ABI §3.3.3).
+  EntityId abort() {
+    if (abort_ == EntityId::none) {
+      QualType g = world.types.pointer(world.types.builtin(sema::Builtin::long_long));
+      abort_ = declared("__cxa_guard_abort",
+                        world.types.function(world.types.builtin(sema::Builtin::void_), std::span(&g, 1), false, ast::LangLinkage::c), true);
+    }
+    return abort_;
   }
   ir::ThrowRuntime throw_runtime() {
     // Itanium EH ABI §2.4. The type information object is opaque to this pipeline.
@@ -1331,6 +1342,27 @@ std::optional<ast::Loc> merge_peer_virtual_classes(TranslationUnit& tu, sema::Wo
   return table_location;
 }
 
+// The runtime a definition's throw-expressions call, and the type information of each class
+// they throw that the unit can describe (Itanium EH ABI §2.4). False when it throws nothing.
+template <class R>
+bool certify_throws(ast::Interners& ins, TranslationUnit& tu, const FunctionDef& f, R& runtime,
+                    const std::set<EntityId>& uncertain_layouts,
+                    const std::set<EntityId>& classes_with_unapplied_rtti_abi) {
+  bool throws = false;
+  auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
+    if (node.is<ast::Throw>() && node.get<ast::Throw>().operand.id != ast::NodeId::none) {
+      if (!tu.throw_runtime) tu.throw_runtime = runtime.throw_runtime();
+      throws = true;
+      const EntityId cls = node.get<ast::Throw>().exception_class;
+      if (cls != EntityId::none && !uncertain_layouts.contains(cls) && !classes_with_unapplied_rtti_abi.contains(cls))
+        runtime.class_throw(tu, cls, ast::Loc{f.item, node.offset()});
+    }
+    node.for_each_child(visit);
+  };
+  collect(ast::Red(ins.ast, f.body.tree, f.body_offset));
+  return throws;
+}
+
 // The definitions and declarations of the global namespace, in item order.
 // What a definition's unwind eligibility keeps once the whole unit is known: its declarations'
 // noexcept, inline and asm labels, and the external providers it relies on.
@@ -1342,16 +1374,7 @@ void validate_unwind(ast::Interners& ins, TranslationUnit& tu, FunctionDef& f, R
   if (!unwind_definition(f)) {
     f.unwind = UnwindEligibility::none;
   } else if (f.unwind == UnwindEligibility::cleanup_free_with_throw) {
-    if (!tu.throw_runtime) tu.throw_runtime = runtime.throw_runtime();
-    auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
-      if (node.is<ast::Throw>()) {
-        const EntityId cls = node.get<ast::Throw>().exception_class;
-        if (cls != EntityId::none && !uncertain_layouts.contains(cls) && !classes_with_unapplied_rtti_abi.contains(cls))
-          runtime.class_throw(tu, cls, ast::Loc{f.item, node.offset()});
-      }
-      node.for_each_child(visit);
-    };
-    collect(ast::Red(ins.ast, f.body.tree, f.body_offset));
+    certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi);
   } else if (f.unwind == UnwindEligibility::hosted_catch) {
     // An external provider supplies its own unwind coverage. A definition in this unit can
     // introduce intervening frames without it. The ordinary function type erases written noexcept.
@@ -2376,8 +2399,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   for (const auto& initializer : program.member_initializers())
     if (initializer.emits_closures())
       closures_of(initializer.closures, program.id(initializer.item), 0, true);
-  // Alias template specializations' closures (#1549), emitted where referred to.
-  for (const auto& alias : program.alias_closures()) closures_of(alias.closures, program.id(alias.item), 0, true);
+  for (const auto& part : program.replayed_closures()) closures_of(part.closures, program.id(part.item), 0, true);
   for (const parse::Program::MemberInstance& m : program.member_instances()) {
     if (!m.cell->diags.empty() || world.types.is_dependent(world.types.class_type(m.spec))) continue;
     const ast::ItemSema& is = m.cell->value;
@@ -2899,16 +2921,21 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     validate_unwind(ins, tu, f, runtime, unwind_provider, unwind_definition, uncertain_layouts,
                     classes_with_unapplied_rtti_abi);
   unwind_through_constructors(tu, unwind_definition);
-  // Other potentially throwing Linux definitions destroy their pending locals and temporaries
-  // when a call unwinds (#1929). irgen decides whether a function needs landing pads, and whether
-  // its unwind information can cover every obligation; a noexcept function's exception
-  // terminates in its frame instead ([except.spec]).
+  // Other Linux definitions destroy their pending locals and temporaries, and discharge their
+  // exceptional obligations, when a call unwinds (#1929, #1932). irgen decides whether a function
+  // needs landing pads, and whether its unwind information can cover every obligation; a
+  // noexcept function's exception terminates in its frame instead ([except.spec]), while one
+  // written `noexcept(false)` unwinds as any other.
   if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple)
     for (FunctionDef& f : tu.functions) {
       f.unwind_cleanups = f.unwind == UnwindEligibility::none && f.constructor_cleanup == EntityId::none &&
                           f.cleanup_call == ast::NodeId::none && !f.hosted_catch &&
-                          f.unwind_through_constructor == EntityId::none && !noexcept_declarations.contains(f.entity);
+                          f.unwind_through_constructor == EntityId::none;
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
+      if (f.unwind_cleanups && !f.guards.empty()) f.guard_abort = runtime.abort();
+      // Its throw-expressions unwind to its landing pads (#2162).
+      if (f.unwind_cleanups)
+        f.unwind_throws = certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi);
     }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
                           world.target.object_format == ast::ObjectFormat::elf);

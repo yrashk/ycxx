@@ -613,8 +613,16 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
   } else {
     allocation = usual_allocation_call(size, begin);
   }
+  // [expr.new]/28: the usual deallocation function matching the global allocation, which takes
+  // the size as the delete-expression's does ([basic.stc.dynamic.deallocation]).
+  EntityId deallocation = EntityId::none;
+  if (!placement) {
+    deallocation = w_->allocation_function(AllocationFunction::deallocate_sized).entity;
+    q_->use_allocation_function(deallocation);
+  }
   ExprInfo info{pointer, ValueCategory::prvalue, 0};
-  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placement.has_value()}, begin, end, info);
+  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placement.has_value(), deallocation}, begin,
+              end, info);
 }
 
 auto Sema::delete_object(Ex e, u32 begin, u32 end) -> Ex {
