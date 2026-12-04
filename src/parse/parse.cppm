@@ -2173,6 +2173,8 @@ private:
   struct Classified {
     sema::CopyState state;
     bool calls = false;  // a trivial subobject operation is a call (`MemberDeclRec::trivial_call`)
+    // For a move constructor: no subobject's construction is potentially-throwing ([except.spec]/8).
+    bool nonthrowing = true;
   };
   Classified classify_special_member(u32 item, EntityId cls, const sema::ClassRec& rec, EntityId function,
                                      SpecialMember kind, bool const_source, std::optional<u32> point);
@@ -8639,6 +8641,7 @@ Program::Classified Program::classify_special_member(u32 item, EntityId cls, con
   if (point) q.at_point = *point;
   else q.own_class_complete = true;  // its nested classes are, whatever the order of its members
   bool calls = false;
+  bool nonthrowing = true;
   sema::Sema sm(*w_, b, q, diags, id(item), 0);
   sm.current_class = cls;
   sm.current_function = function;
@@ -8708,6 +8711,10 @@ Program::Classified Program::classify_special_member(u32 item, EntityId cls, con
     }
     sm.pop_scope();
     if (!result.ok() || sm.has_error_since(before)) return failure(before);
+    if (kind == move_constructor && nonthrowing) {
+      const auto literal = sm.as<ast::Literal>(sm.unary_noexcept(result, 0, 0, /*result_destroyed=*/false));
+      nonthrowing = literal && w_->values.rec(literal->value).bits;
+    }
     // The constructor potentially invokes the subobject's destructor ([class.base.init]).
     if (!assignment && !sm.check_destructor_access(t, 0, Diag::object_unusable_destructor, base)) return deleted;
     if (assignment) {
@@ -8748,7 +8755,7 @@ Program::Classified Program::classify_special_member(u32 item, EntityId cls, con
     if (types.is_class(types.innermost_array_element(f.type)) &&
         !sm.check_destructor_access(f.type, 0, Diag::object_unusable_destructor)) state = deleted;
   }
-  return {state, calls};
+  return {state, calls, nonthrowing};
 }
 
 // Whether a trivial defaulted member of `rec` declared as `decl` is called for its exception
@@ -9347,8 +9354,9 @@ void Program::declare_move_constructor(u32 item, EntityId cls, sema::ClassRec& r
   ast::Builder b(w_->ins, &arena_);
   ast::DeclSema decl{};
   decl.kind = ast::DeclKind::function;
+  // Its implicit exception specification is part of its type ([except.spec]/8).
   decl.type = types.function(types.builtin(sema::Builtin::void_), std::span(&parameter, 1), false, LangLinkage::cxx,
-                             sema::Cv::none, ast::RefQual::none, false);
+                             sema::Cv::none, ast::RefQual::none, found.nonthrowing);
   decl.linkage = ast::Linkage::external;
   decl.storage = ast::Storage::none;
   decl.access = ast::Access::public_;
