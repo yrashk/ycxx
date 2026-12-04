@@ -37,6 +37,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     cannot regenerate data that needs a build, and `merge=ours` keeps it silently stale.
   - Rule: DECISIONS §6.9. Learned on #366.
 
+- **A shared draft clause gives weak evidence for individual features.** The feature map cannot
+  assign examples from a clause cited by several rows. Pick conformance cases that exercise the
+  specific feature and include its known gaps where possible. Run `feature-map measure` to check
+  the cases and their host-specific expectations before using their pass rate on the map.
+  - Learned on #2192.
+
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
     runs `tools/build`, which started a second build in the session's `build/` and broke the
