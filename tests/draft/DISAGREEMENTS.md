@@ -12,7 +12,7 @@ filed against the subclause (`cwg-issues.tsv`): an open one is often the cause, 
 can mean the example or the compiler predates the resolution. Triage notes go in the issue
 that fixes the test or the compiler, not here.
 
-184 tests; both oracles disagree on 84.
+180 tests; both oracles disagree on 84.
 
 | test | draft | Clang 23 | GCC 16 | CWG issues on the subclause |
 |---|---|---|---|---|
@@ -196,7 +196,3 @@ that fixes the test or the compiler, not here.
 | [except.pre-1](except/except.pre-1.reject.cpp) | reject | agrees | no error at line 2, 3, 6, 10; error at unannotated line 7, 9 — 7: jump to label 'l1'; 9: jump to label 'l2' |  |
 | [except.spec-2](except/except.spec-2.reject.cpp) | reject | error at unannotated line 10 — 8: exception specification of overriding function is more lax than base version; 10: exception specification of overriding function is more lax than base version | agrees | open: [1934](https://wg21.link/cwg1934), [2183](https://wg21.link/cwg2183), [2216](https://wg21.link/cwg2216), [2417](https://wg21.link/cwg2417), [2420](https://wg21.link/cwg2420), [3181](https://wg21.link/cwg3181) (+6); 26 resolved |
 | [cpp.pre-2](cpp/cpp.pre-2.accept.cpp) | accept | rejects: error at unannotated line 2 — 2: module declaration must occur at the start of the translation unit; 2: module 'i' not found | agrees | open: [2002](https://wg21.link/cwg2002); 4 resolved |
-| [cpp.module-2](cpp/cpp.module-2.reject.cpp) | reject | agrees | no error at line 2; error at unannotated line 1 — 1: 'module' does not name a type | open: [3222](https://wg21.link/cwg3222); 2 resolved |
-| [cpp.module-3](cpp/cpp.module-3.accept.cpp) | accept | agrees | rejects: error at unannotated line 1 — 1: 'module' does not name a type | open: [3222](https://wg21.link/cwg3222); 2 resolved |
-| [cpp.module-4](cpp/cpp.module-4.accept.cpp) | accept | agrees | rejects: error at unannotated line 1 — 1: 'module' does not name a type | open: [3222](https://wg21.link/cwg3222); 2 resolved |
-| [cpp.module-5](cpp/cpp.module-5.accept.cpp) | accept | agrees | rejects: error at unannotated line 1 — 1: 'module' does not name a type | open: [3222](https://wg21.link/cwg3222); 2 resolved |

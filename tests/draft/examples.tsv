@@ -877,10 +877,10 @@ cpp.embed.param.if.empty-1	cpp.embed.param.if.empty	2	source/preprocessor.tex:12
 cpp.embed.param.if.empty-2	cpp.embed.param.if.empty	2	source/preprocessor.tex:1246	accept	reviewed draft example harness
 cpp.embed.param.if.empty-3	cpp.embed.param.if.empty	2	source/preprocessor.tex:1263	pp	Supply the one-byte resource and check the replacement printed by the example.
 cpp.module-1	cpp.module	3	source/preprocessor.tex:1332	pp	Check the rejected name extension and accepted module attribute in separate preprocessing runs.
-cpp.module-2	cpp.module	3	source/preprocessor.tex:1353	reject	
-cpp.module-3	cpp.module	3	source/preprocessor.tex:1360	accept	
-cpp.module-4	cpp.module	3	source/preprocessor.tex:1368	accept	
-cpp.module-5	cpp.module	3	source/preprocessor.tex:1376	accept	
+cpp.module-2	cpp.module	3	source/preprocessor.tex:1353	pp	Check the required preprocessing diagnostic for a module-name dot on the next line.
+cpp.module-3	cpp.module	3	source/preprocessor.tex:1360	pp	Check a module directive whose attribute list starts on its first line and continues on the next.
+cpp.module-4	cpp.module	3	source/preprocessor.tex:1368	pp	Check a module directive whose attribute list starts on the line after the module name.
+cpp.module-5	cpp.module	3	source/preprocessor.tex:1376	pp	Check that preprocessing preserves a declaration split across lines after the module semicolon.
 cpp.import-1	cpp.import	7	source/preprocessor.tex:1504	skip	Needs ordered builds of the header units and named module f. GCC diagnoses the conflicting imported definitions of Z in e.h, while Clang accepts the transitive import and expands Z to a (#320, #78).
 cpp.replace.general-1	cpp.replace.general	3	source/preprocessor.tex:1581	reject	reviewed draft example harness
 cpp.replace.general-2	cpp.replace.general	12	source/preprocessor.tex:1687	accept	
