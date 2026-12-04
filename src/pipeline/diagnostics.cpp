@@ -69,6 +69,11 @@ void excerpt(std::string& out, const pipeline::DiagnosticSource& source, std::st
 
 }  // namespace
 
+Message unreadable_source_diagnostic(std::string_view path) {
+  return {.offset = std::nullopt, .text = std::format("cannot read '{}'", path),
+          .where = "ycxx", .code = "driver.unreadable_source"};
+}
+
 void render_diagnostic(std::string& out, const Message& m, std::string_view fallback,
                        bool error, bool plain, bool colors) {
   const auto color = [&](std::string_view style) { return colors ? style : std::string_view{}; };

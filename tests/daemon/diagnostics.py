@@ -85,6 +85,10 @@ def command_line(env):
     status, text = terminal(env, flags, NO_COLOR='1')
     assert status == 1 and text == syntax, text
 
+    flags = ('-ffreestanding', '-fsyntax-only', 'absent.cpp')
+    status, colored = terminal(env, flags)
+    assert status == 1 and colored == b"ycxx: \x1b[1;31merror\x1b[0m: cannot read 'absent.cpp'\n", colored
+
     (env.scope / 'number.hpp').write_text('\n' + HEADER)
     moved = compile_file('call.cpp')
     assert b'number.hpp:2:' in moved and moved != report, moved

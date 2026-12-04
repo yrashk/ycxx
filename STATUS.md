@@ -4640,6 +4640,8 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   missing their semicolon have an insertion hint at a written closing brace.
 - `daemon.diagnostics` checks text, warning controls, terminal color, editor ranges and
   cold/resident agreement.
+- Unreadable primary inputs share a file-level diagnostic across compilation and the build trace.
+  `daemon.trace` checks multiple failed paths alongside an error in a readable input. (#2220)
 
 ## Warning controls for freestanding builds
 
