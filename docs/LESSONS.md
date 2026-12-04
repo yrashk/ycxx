@@ -43,6 +43,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
+- **Call the closure when checking a draft example of pack capture.** A function template that
+  only defines a closure does not exercise initializer replay or the expanded call arguments.
+  Use the empty and nonempty specializations. For a move init-capture, make the move constructor
+  observable so a simple copy capture fails the same test. Learned on #350.
+
 - **Render the website treemap from the same layout as the README.** A second layout flattened
   the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's
   feature data and let the browser add tooltips and filter dimming. This keeps links and labels
@@ -938,6 +943,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     large PR goes stale, land its independent pieces on their own, one PR each.
   - Learned on #2136.
 
+- **A quick special-member check that cannot decide must fall back to overload resolution.**
+  `declare_copy_assignment` read each subobject's own record. A member whose class had an
+  explicitly defaulted, or a second, `operator=` was "not sole", so the class got `memberwise` or
+  `unsupported` without asking which operator is selected. `HoldsDefaulted { Defaulted d; }` was
+  then not trivially assignable, and a requires-expression read "unsupported" as "not satisfied"
+  (#360, #1303).
+  - Do: let the quick checks decide only what they can prove (trivial, a const or reference
+    member), and classify the rest with `classify_special_member`, as defaulted operators are.
+  - Do: before you add a second implicit member (such as the implicit move), grep for
+    `implicit_copy_assignment()` and `count(…, "operator=")` callers that assume one operator.
+  - Learned on #360.
+
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
   `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
   an unsupported fundamental type": the parser kept the written `decltype` only when
@@ -949,6 +966,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: test a member template of a class template whenever a change touches member templates.
   - Learned on #1893.
 
+- **A constant-evaluation reason can lose the location that explains it.** The interpreter
+  reports the innermost failing function and IR node. Use that callee's debug table while
+  constructing the related note. Item ID zero can name the first written declaration, so
+  test a failing callee in the first item. The expression that required evaluation remains
+  the primary location. Learned on #2204.
+
 - **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
   failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
   comparison is a hidden friend. `Sema::overloaded` added the instantiation's ADL candidates for
@@ -959,6 +982,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a reduction passes in one shape and fails in a near one, vary one axis at a time
     (template or not, operator or call, namespace or not) before reading code.
   - Learned on #2186.
+
+- **A cached macro error still needs the current definition's position.** When a phase-4
+  diagnostic points to a macro definition, record its normal region binding and resolve that
+  binding while flattening. Test a call in one header with the definition in another, then move
+  the definition without changing its expansion. Learned on #2207.
 
 - **Substituting a normal form is not checking it.** On #2156, `std::pair`'s constructor
   overloads failed with "'tuple_size' is an incomplete type" at `tuple_like.hpp:36`.
@@ -1566,6 +1594,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run checks about what work did (sums, allocations, executions) on a build that re-runs
     something, and assert the total is non-zero.
   - Learned on #274.
+- **Editor aliases can have different unsaved contents.** Before offering an edit, compare the
+  target buffer with the source snapshot that supplied the range. Attach the edit to that
+  document's version. Test divergent open aliases and confirm that matching buffers receive
+  the action again. Learned on #2221.
+
 - **Fuzz incremental == cold on every derived output, diagnostics included.** The engine's
   values, dependency lists and executions matched cold runs from the start, but `diags_of` was
   wrong in 119 of 300 edits: pruning by `has_diags` missed a backdated cell whose subgraph gained

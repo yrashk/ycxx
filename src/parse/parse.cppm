@@ -1567,7 +1567,8 @@ public:
   // requires-clauses make ineligible ([special]/6), and reports a destructor that cannot be
   // selected ([class.dtor]/4).
   void eligible_special_members(u32 item, EntityId cls, sema::ClassRec& rec, u32 point);
-  void declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& rec, bool user_move, std::optional<u32> point);
+  void declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& rec, bool user_move, bool implicit_move,
+                               std::optional<u32> point);
   void defaulted_assignments(u32 item, EntityId cls, sema::ClassRec& rec, std::optional<u32> point);
   sema::CopyAssignment require_copy_assignment(EntityId f);
   Ex copy_assignment_body(sema::Sema& sm, EntityId cls, Ex source, bool representation_copy, bool move = false);
@@ -2076,6 +2077,7 @@ public:
   }
 
 private:
+  static void attach_constant_body(interp::Callee& callee, const irgen::FunctionIr& ir);
   struct ClassAlignment {
     u8 value = 0;  // the selected written alignment, zero for a zero-only sequence
     u32 at = 0;    // in the item, for diagnostics
@@ -9315,7 +9317,7 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     });
   }
   defaulted_assignments(item, cls, rec, point);
-  if (!user_copy_assignment) declare_copy_assignment(item, cls, rec, deletes_implicit_copy, point);
+  if (!user_copy_assignment) declare_copy_assignment(item, cls, rec, deletes_implicit_copy, implicit_move, point);
   return implicit_move;
 }
 
@@ -9442,7 +9444,8 @@ void Program::defaulted_assignments(u32 item, EntityId cls, sema::ClassRec& rec,
   }
 }
 
-void Program::declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& rec, bool user_move, std::optional<u32> point) {
+void Program::declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& rec, bool user_move, bool implicit_move,
+                                      std::optional<u32> point) {
   using sema::CopyAssignment;
   auto& types = w_->types;
   const QualType ct = types.class_type(cls);
@@ -9455,6 +9458,7 @@ void Program::declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& re
                     w_->entities.rec(cls).templ == EntityId::none && items_->items[item].template_depth == 0;
   bool deleted = rec.closure && rec.default_deleted;
   bool const_member = false;
+  bool move_differs = false;  // a subobject's move assignment may not be its trivial copy
   const auto inspect = [&](QualType t, bool base) {
     if (types.is_reference(t)) {
       deleted = true;
@@ -9484,6 +9488,7 @@ void Program::declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& re
     const auto* copy = sub->implicit_copy_assignment();
     const bool sole = copy && std::ranges::count(sub->members, name, &sema::MemberDeclRec::name) == 1;
     trivial &= sole && copy->copy_assignment == CopyAssignment::trivial && !sema::Types::is_const(t);
+    move_differs |= !(sole && copy->copy_assignment == CopyAssignment::trivial);
     // [class.copy.assign]/7: a variant member's nontrivial assignment deletes the union's (#2146).
     if (rec.union_ && !base && !(sole && copy->copy_assignment == CopyAssignment::trivial)) deleted = true;
     // Preserve a proved deleted base copy. Other nontrivial base operations are deferred.
@@ -9495,12 +9500,15 @@ void Program::declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& re
   for (const auto& b : rec.bases) inspect(types.class_type(b.cls), true);
   for (const auto& f : rec.fields) inspect(f.type, false);
 
-  const auto record_body = [&](u32 definition_item, ast::DeclSema d, QualType source, CopyAssignment state) {
+  bool calls = false;  // a trivial operator calls a trivial member of a subobject's class
+  const auto record_body = [&](u32 definition_item, ast::DeclSema d, QualType source, CopyAssignment state,
+                                SpecialMember kind, bool calls_member) {
     if (state != CopyAssignment::trivial && state != CopyAssignment::memberwise) return;
     ast::ParamSema param{EntityId::none, source, w_->ins.names.intern("other"), NodeId::none, 0};
     d.params = w_->ins.intern_seq(std::span<const ast::ParamSema>(&param, 1));
-    copy_assignments_.try_emplace(d.entity,
-        PendingCopyAssignment{{definition_item, d, SpecialMember::copy_assignment}, state});
+    PendingCopyAssignment pending{{definition_item, d, kind}, state};
+    pending.calls = calls_member;
+    copy_assignments_.try_emplace(d.entity, std::move(pending));
   };
   // [class.copy.assign]/7: an operator of a volatile class member is selected like any other.
   if (!rec.closure && std::ranges::any_of(rec.fields, [&](const sema::FieldRec& f) { return volatile_class(f.type); })) {
@@ -9510,36 +9518,76 @@ void Program::declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& re
     trivial &= found == sema::CopyState::trivial;
     memberwise &= found == sema::CopyState::trivial || found == sema::CopyState::nontrivial;
   }
-  const CopyAssignment state = const_member ? CopyAssignment::const_member
-                               : deleted || user_move ? CopyAssignment::deleted
-                               : trivial ? CopyAssignment::trivial
-                               : memberwise ? CopyAssignment::memberwise : CopyAssignment::unsupported;
-  const QualType source = types.lvalue_ref(const_parameter ? types.add_cv(ct, sema::Cv::const_) : ct);
-  const QualType result = types.lvalue_ref(ct);
-  const QualType type = types.function(result, std::span<const QualType>(&source, 1), false, LangLinkage::cxx);
-  const EntityId entity = w_->entities.entity({sema::EntityKind::function, name, type, LangLinkage::cxx,
-                                                ast::Linkage::external, {}, cls});
-  sema::MemberDeclRec candidate{};
-  candidate.name = name;
-  candidate.entity = entity;
-  candidate.type = type;
-  candidate.is_function = true;
-  candidate.copy_assignment = state;
-  rec.members.push_back(std::move(candidate));
-  if (state != CopyAssignment::trivial && state != CopyAssignment::memberwise) return;
+  CopyAssignment state = const_member ? CopyAssignment::const_member
+                         : deleted || user_move ? CopyAssignment::deleted
+                         : trivial ? CopyAssignment::trivial
+                         : memberwise ? CopyAssignment::memberwise : CopyAssignment::unsupported;
+  // [class.copy.assign]/9, /10, /12: otherwise overload resolution selects each base's and
+  // member's assignment, an array's element by element; a failed one deletes the operator, and
+  // it is trivial when each selected one is (a member's defaulted operator among them).
+  if ((state == CopyAssignment::unsupported || state == CopyAssignment::memberwise) && !rec.closure &&
+      !rec.layout_requires_virtual_support) {
+    const auto found = classify_special_member(item, cls, rec, EntityId::none, SpecialMember::copy_assignment,
+                                               const_parameter, point);
+    calls = found.calls && !rec.union_;
+    switch (found.state) {
+    case sema::CopyState::trivial: state = CopyAssignment::trivial; break;
+    case sema::CopyState::nontrivial: state = CopyAssignment::memberwise; break;
+    case sema::CopyState::deleted: state = CopyAssignment::deleted; break;
+    case sema::CopyState::ordinary:
+    case sema::CopyState::unsupported: break;
+    }
+  }
+  // The implicit operator `C& operator=(source)`, of `state`, defined on first use when it can be.
+  const auto declare = [&](QualType source, CopyAssignment state, SpecialMember kind, bool calls_member) {
+    const QualType result = types.lvalue_ref(ct);
+    const QualType type = types.function(result, std::span<const QualType>(&source, 1), false, LangLinkage::cxx);
+    const EntityId entity = w_->entities.entity({sema::EntityKind::function, name, type, LangLinkage::cxx,
+                                                  ast::Linkage::external, {}, cls});
+    sema::MemberDeclRec candidate{};
+    candidate.name = name;
+    candidate.entity = entity;
+    candidate.type = type;
+    candidate.is_function = true;
+    candidate.copy_assignment = state;
+    candidate.trivial_call = state == CopyAssignment::trivial && calls_member;
+    rec.members.push_back(std::move(candidate));
+    if (state != CopyAssignment::trivial && state != CopyAssignment::memberwise) return;
 
-  ast::DeclSema d = invalid_decl();
-  d.kind = ast::DeclKind::function;
-  d.entity = entity;
-  d.type = type;
-  d.linkage = ast::Linkage::external;
-  d.storage = ast::Storage::none;
-  d.access = ast::Access::public_;
-  d.flags = sema::decl_flag::member | sema::decl_flag::implicit | sema::decl_flag::definition |
-            sema::decl_flag::inline_ | sema::decl_flag::constexpr_;
-  d.attributes = w_->ins.intern_seq(std::span<const NodeId>{});
-  d.template_params = w_->ins.intern_seq(std::span<const ast::TemplateParamSema>{});
-  record_body(item, d, source, state);
+    ast::DeclSema d = invalid_decl();
+    d.kind = ast::DeclKind::function;
+    d.entity = entity;
+    d.type = type;
+    d.linkage = ast::Linkage::external;
+    d.storage = ast::Storage::none;
+    d.access = ast::Access::public_;
+    d.flags = sema::decl_flag::member | sema::decl_flag::implicit | sema::decl_flag::definition |
+              sema::decl_flag::inline_ | sema::decl_flag::constexpr_;
+    d.attributes = w_->ins.intern_seq(std::span<const NodeId>{});
+    d.template_params = w_->ins.intern_seq(std::span<const ast::TemplateParamSema>{});
+    record_body(item, d, source, state, kind, calls_member);
+  };
+  declare(types.lvalue_ref(const_parameter ? types.add_cv(ct, sema::Cv::const_) : ct), state,
+          SpecialMember::copy_assignment, calls);
+
+  // [class.copy.assign]/4: the implicit move assignment `C& operator=(C&&)`. It is declared here
+  // only where it can differ from the copy, which an rvalue otherwise selects to the same effect.
+  // Defined as deleted, it is no candidate ([over.match.funcs.general]/8).
+  if (!implicit_move || rec.closure || rec.layout_requires_virtual_support || state == CopyAssignment::const_member ||
+      (state == CopyAssignment::trivial && !move_differs))
+    return;
+  const auto moved = classify_special_member(item, cls, rec, EntityId::none, SpecialMember::move_assignment, false, point);
+  CopyAssignment move = CopyAssignment::unsupported;
+  switch (moved.state) {
+  case sema::CopyState::trivial: move = CopyAssignment::trivial; break;
+  case sema::CopyState::nontrivial: move = CopyAssignment::memberwise; break;
+  case sema::CopyState::deleted: return;
+  case sema::CopyState::ordinary:
+  case sema::CopyState::unsupported: break;
+  }
+  // Both a representation copy: the copy serves.
+  if (move == CopyAssignment::trivial && state == CopyAssignment::trivial && !moved.calls && !calls) return;
+  declare(types.rvalue_ref(ct), move, SpecialMember::move_assignment, moved.calls && !rec.union_);
 }
 
 sema::CopyAssignment Program::require_copy_assignment(EntityId f) {
@@ -11235,6 +11283,11 @@ void Program::check_type_only_instances(const std::set<u32>& native) {
   }
 }
 
+void Program::attach_constant_body(interp::Callee& callee, const irgen::FunctionIr& ir) {
+  callee.body = &ir.body;
+  callee.locations = ir.debug.loc;
+}
+
 interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failure) {
   if (sema::Sema::closure_member(*w_, f)) return closure_ir(f, item);
   interp::Callee c;
@@ -11266,7 +11319,7 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
     const auto& ir = instance_irs_.at(key);
     if (!ir) c.unsupported = true;
     else {
-      c.body = &ir->body;
+      attach_constant_body(c, *ir);
       c.default_constructs = w_->entities.rec(f).scope;
     }
     return c;
@@ -11292,7 +11345,7 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
     }
     const auto& ir = instance_irs_.at(key);
     if (!ir) c.unsupported = true;
-    else c.body = &ir->body;
+    else attach_constant_body(c, *ir);
     return c;
   }
   // A specialization needed for constant evaluation uses the same instantiated body as
@@ -11331,7 +11384,7 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
     }
     const auto& ir = instance_irs_.at(key);
     if (!ir) c.unsupported = true;
-    else c.body = &ir->body;
+    else attach_constant_body(c, *ir);
     return c;
   }
   ensure_declared(f, item);
@@ -11361,7 +11414,7 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
   if (!ir) {
     c.unsupported = true;
     if (diagnosed_failure && body_cells_[k]) *diagnosed_failure = !valid_member_declarations(body_cells_[k]->diags);
-  } else c.body = &ir->body;
+  } else attach_constant_body(c, *ir);
   return c;
 }
 
@@ -11373,7 +11426,7 @@ interp::Callee Program::closure_ir(EntityId f, u32 item) {
   const u32 key = std::to_underlying(f);
   if (auto it = closure_irs_.find(key); it != closure_irs_.end()) {
     if (!it->second) r.unsupported = true;
-    else r.body = &it->second->body;
+    else attach_constant_body(r, *it->second);
     return r;
   }
   // A generic lambda's operator specialized: its instance's body.
@@ -11392,7 +11445,7 @@ interp::Callee Program::closure_ir(EntityId f, u32 item) {
     if (auto x = irgen::function_ir(w_->ins, input, facts)) ir = std::move(*x);
     auto& slot = closure_irs_[key] = std::move(ir);
     if (!slot) r.unsupported = true;
-    else r.body = &slot->body;
+    else attach_constant_body(r, *slot);
     return r;
   }
   const auto define = [&](const ast::ClosureDef& c, u32 k, u32 begin, bool in_body) {
@@ -11412,7 +11465,7 @@ interp::Callee Program::closure_ir(EntityId f, u32 item) {
     if (auto x = irgen::function_ir(w_->ins, input, facts)) ir = std::move(*x);
     auto& slot = closure_irs_[key] = std::move(ir);
     if (!slot) r.unsupported = true;
-    else r.body = &slot->body;
+    else attach_constant_body(r, *slot);
     return r;
   };
   // A lambda of a declaration part: the part's analysis kept it.

@@ -1809,6 +1809,9 @@ in `lsp` frames (`LspOut`), the last of which carries LSP's exit status (1 after
   document after each batch of changes (what arrived together is diagnosed once, in one call),
   to the URI the editor opened, with UTF-16 columns. Requests before `initialize` get -32002,
   after `shutdown` -32600. `lsp::parse_messages` reads the compiler's `path:line:col: error:` lines.
+- `textDocument/codeAction` offers verified insertions as quick fixes to editors that support
+  code action literals and versioned document edits. `daemon.diagnostics` checks the version,
+  UTF-16 position, and result of applying the edit after moving a diagnostic. (#2221)
 - The daemon: a document is checked with the last served `compile` request that compiled it,
   found by real path (else alone in its directory), in the editor view, under the engine lock.
   One freshness batch and one setting of the buffers serve a batch of documents; each buffer is
@@ -3916,9 +3919,8 @@ session's.*
   `__is_trivially_assignable` with a class destination reads the selected operator's
   classification: a representation copy, or a defaulted operator proved trivial, is trivial, and
   a user-provided or memberwise operator, or a call or user-defined conversion forming the
-  source, is not ([class.copy.assign]/9, #2169). Where the assignment itself is unsupported
-  (implicit assignment with nontrivial bases or in a class-template specialization, #360), so is
-  the trait. `__has_builtin` answers 0 for the three predicates while support is partial
+  source, is not ([class.copy.assign]/9, #2169). The implicit copy and move assignment of a class
+  with nontrivial bases, arrays or a class-template specialization is classified too (#360). `__has_builtin` answers 0 for the three predicates while support is partial
   ([meta.unary.prop], [expr.assign], #218).
 - `__is_convertible(From, To)` and `__is_nothrow_convertible(From, To)` share a Boolean result
   for arithmetic values, references to arithmetic types and cv `void`. Two cv `void` operands
@@ -4720,8 +4722,12 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - The compiler places diagnostic spans and related notes against the actual source snapshot.
   The CLI displays source excerpts with ANSI highlights on a terminal. Captured logs use
   plain text with excerpts, and `-fdiagnostics-plain-output` chooses single-line output.
+- An immediate invocation that cannot be evaluated underlines the call and reports the failure
+  cause. A related note can point to the executed operation in the callee. (#2204)
 - The editor uses the same diagnostic ranges and related notes. The engine trace uses the
   shared terminal layout and highlights error, note, and help lines in its interactive pane.
+- Macro argument-count diagnostics name the macro, give both counts, and point to its
+  definition through the shared CLI, editor, and trace path. (#2207)
 - Ordinary overload calls list a bounded set of candidates and why they failed. A failed
   simple concept requirement can point into the concept definition. Class declarations
   missing their semicolon have an insertion hint at a written closing brace.
@@ -5633,7 +5639,6 @@ What the process allocates, attributed to the engine's cells, in the trace and t
     declarations check access to the named declaration. Equal designated types merge and an
     accessible base path suffices. Competing types are ambiguous. Static initializer access errors
     name the alias and its declaring class. [#1001](https://github.com/yrashk/ycxx/issues/1001)
-  - Nontrivial copy assignment of base subobjects remains tracked in #360.
 
 ## Implicit copy assignment of class members (#360, 2026-11-20)
 
@@ -5642,9 +5647,23 @@ What the process allocates, attributed to the engine's cells, in the trace and t
   Its synthesized body assigns scalar and class members in declaration order and returns
   `*this`. Unusable subobject assignments are diagnosed on use. Operator notation sequences
   the right operand first, including when it calls an explicit overload.
-- Proven trivial operations still use the existing representation copy. The remaining special
-  member, implicit move, and nontrivial base, array and union cases stay in #244 and #360.
+- Proven trivial operations still use the existing representation copy.
   [Design](docs/design/implicit-copy-assignment.md)
+- Bases, arrays, unions, local classes and class-template specializations (#360, 2026-12-04):
+  `Program::declare_copy_assignment` classifies an implicit copy assignment the fast checks do
+  not decide with `classify_special_member`: overload resolution selects each base's and
+  member's operator ([class.copy.assign]/10, /12). It is trivial, memberwise or deleted, also
+  for a member whose operator is defaulted. A requires-expression and the assignability traits
+  see the result.
+- The implicit move assignment ([class.copy.assign]/4) is declared as a second implicit
+  `operator=(C&&)` where it can differ from the copy: a base or member with its own move, or a
+  move-only one. Defined as deleted, it is not declared ([over.match.funcs.general]/8). An
+  rvalue of a class without one selects the copy.
+- `x = {…}` for a class whose only assignment operators are implicit assigns a temporary
+  copy-list-initialized from the list ([expr.assign]/9).
+- What is still unsupported is a limit: "the implicit assignment of 'C' is not supported yet",
+  an error also in a requires-expression (`sema::is_limit`). A class whose layout needs virtual
+  base support keeps it.
 - A user-declared copy or move assignment suppresses the implicit move constructor. A move
   assignment also deletes an otherwise implicit copy constructor. The resulting constructor
   availability determines call triviality. [#244](https://github.com/yrashk/ycxx/issues/244)
@@ -6428,8 +6447,11 @@ values, end to end; results match Clang's bit for bit.
   body's expansions are those its definition recorded (`GenericClosure::expansions`, kept in the
   enclosing body's `BodySema`). `[xs...]` and `[&xs...]` capture each element of an
   instantiation's function parameter pack, as a capture-default does for the elements used.
-- Not yet: init-capture packs `[...ys = xs]`, requires-clauses, static and consteval lambdas
-  (#350).
+  Init-capture packs `[...ys = xs]` and `[&...ys = xs]` replay the initializer for each
+  element, deduce each field's type, and bind the introduced pack to those fields. An empty
+  expansion still binds a pack of length zero. See `temp.variadic-3`,
+  `expr.prim.lambda.capture-13`, and the init-capture pack feature-map test.
+- Not yet: requires-clauses, static and consteval lambdas (#350).
 
 ## Throw expressions (#551)
 
