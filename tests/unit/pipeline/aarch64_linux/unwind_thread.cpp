@@ -1,6 +1,6 @@
-// Forced unwinding (pthread_exit) through ycxx frames whose objects the landing pads do not model:
-// a constructor's, and a partly built aggregate's. They have no frame description, as on x86-64
-// Linux, so the unwind ends there and the thread exits; an exception there would terminate.
+// Forced unwinding (pthread_exit) through ycxx frames: a constructor's, which has nothing to
+// destroy and lets it through, and a partly built aggregate's, whose landing pad destroys the
+// completed element (#1932).
 void quit(int);
 int destroyed;
 struct D {

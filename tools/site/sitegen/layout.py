@@ -133,6 +133,7 @@ def render(page, build, root=None):
 <div class="mobile-bar">
   <a class="brand" href="{root}">{LOGO}ycxx</a>
   {THEME_PICK}
+  <a class="gh-icon" href="{REPO_URL}" aria-label="ycxx on GitHub" title="ycxx on GitHub">{GITHUB_ICON}</a>
   <details><summary>Contents</summary>{nav}</details>
 </div>
 <div class="layout">
