@@ -244,7 +244,15 @@ class Mangler {
     std::string inner;
     if (auto b = ast::builtin_of(in_, bare)) {
       auto code = builtin_code(*b);
-      if (!code) return std::unexpected("a parameter of an unsupported fundamental type");
+      if (!code) {
+        // The front end's placeholder for a type it left dependent, an overload set or a bound
+        // member function: a front-end gap that reaches the mangler, not a fundamental type
+        // without a code (#1893). Callers append "is not supported yet".
+        if (*b == ast::Builtin::dependent) return std::unexpected("a type the front end left dependent");
+        if (*b == ast::Builtin::overload_set || *b == ast::Builtin::bound_member)
+          return std::unexpected("the type of an unresolved overload set or bound member function");
+        return std::unexpected("a parameter of an unsupported fundamental type");
+      }
       inner = *code;
       if (cv == ast::Cv::none) return inner;  // builtin types are never substitution candidates
     }
