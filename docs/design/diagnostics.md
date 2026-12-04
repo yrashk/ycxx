@@ -6,6 +6,9 @@ The first line remains the driver contract in DECISIONS §4.7. Excerpts and note
 follow it, including in captured logs. The invoking client requests ANSI color when its stderr is
 a terminal. The daemon's stderr and the compilation cache play no part in that choice. The trace keeps the
 shared text layout in its events and adds its own terminal colors.
+Trace error origins include compiler errors and warnings that the current invocation emits as
+errors. Both use the source range recorded by the compiler. Each request applies its own
+warning options to the cached diagnostics.
 
 ## Coverage
 
