@@ -2410,6 +2410,23 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   xvalue. The class retains aggregate initialization, and the inline move definition is emitted
   only on use.
   [Design](docs/design/implicit-move-constructors.md) · [#747](https://github.com/yrashk/ycxx/issues/747)
+- Any other class with an implicit move constructor ([class.copy.ctor]/8) gets it as a member
+  of its own wherever it would differ from the copy: a base or member, or an array of them, has
+  its own move constructor or one selected from a constructor template.
+  - The cases include bases, class template specializations and local classes.
+  - `Program::declare_move_constructor` classifies it with `classify_special_member`. One
+    defined as deleted is not declared, so an rvalue selects the copy.
+  - It is defined as a constructor defaulted on its first declaration is
+    (`defaulted_constructors_`), so its exception specification comes from the moves it calls.
+  - Its ABI matches Clang and GCC. Before, an rvalue of such a class silently ran the copy.
+  - Classes whose layout needs virtual support, unions and closures keep the older paths.
+  [#244](https://github.com/yrashk/ycxx/issues/244)
+- The implicit copy constructor takes `C&` when a subobject's copy takes a non-const reference
+  ([class.copy.ctor]/7), so copying a const `C` is an overload-resolution error.
+  - The exception specification of an implicit copy is still potentially-throwing
+    ([#2078](https://github.com/yrashk/ycxx/issues/2078)).
+  - Copying a `volatile` class object through an implicit copy is
+    [#2364](https://github.com/yrashk/ycxx/issues/2364).
 - **Cleanups** (ast.md §3.7.3 as revised by #135): `LocalVar::destructor`; `function_ir` runs
   destructors on every scope exit from its own scope stack (block end, `return`, `break`,
   `continue`) and ends a full-expression's temporaries at its end. Statements carry no cleanup
@@ -3924,8 +3941,8 @@ session's.*
   specialization makes the operation nontrivial ([over.match.best], #2079). Under
   `-fcompat=gcc`, the trait and the call ABI read GCC's facts, which select no template
   (`ClassRec::gcc_copyability`; docs/compatibility.toml, `trivially-copyable-template-selection`).
-  Moving such a class is diagnosed as unsupported until its implicit move constructor is defined
-  (#244). A selection the facts do not settle stays unknown: a copy taking a non-const
+  Moving such a class calls the template from the class's implicit move constructor (#244).
+  A selection the facts do not settle stays unknown: a copy taking a non-const
   reference, a volatile member, constrained or overloaded special members of one kind, a union
   variant member whose operations are not all trivial (#203), and unions needing
   default-constructor selection ([class.prop], [special], #218, #2077).

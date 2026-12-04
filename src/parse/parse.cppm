@@ -2177,6 +2177,8 @@ private:
   struct Classified {
     sema::CopyState state;
     bool calls = false;  // a trivial subobject operation is a call (`MemberDeclRec::trivial_call`)
+    // For a move constructor: no subobject's construction is potentially-throwing ([except.spec]/8).
+    bool nonthrowing = true;
   };
   Classified classify_special_member(u32 item, EntityId cls, const sema::ClassRec& rec, EntityId function,
                                      SpecialMember kind, bool const_source, std::optional<u32> point);
@@ -2574,6 +2576,7 @@ private:
                                         std::span<const ast::ParamSema> params, u32 item, sema::Sema& caller);
   void check_default_member_initializers(const sema::ClassRec& rec, Result<ast::ClassDef>& out);
   void prepare_move_constructor(u32 item, EntityId cls, sema::ClassRec& rec);
+  void declare_move_constructor(u32 item, EntityId cls, sema::ClassRec& rec, std::optional<u32> point);
   std::map<u32, std::vector<std::vector<ast::TemplateParamSema>>> outer_heads_;  // by item
   // By the item of `template<…> class O<…>::I { … }`: its template-head, whose scope its members
   // are in ([temp.mem.class]).
@@ -8661,6 +8664,7 @@ Program::Classified Program::classify_special_member(u32 item, EntityId cls, con
   if (point) q.at_point = *point;
   else q.own_class_complete = true;  // its nested classes are, whatever the order of its members
   bool calls = false;
+  bool nonthrowing = true;
   sema::Sema sm(*w_, b, q, diags, id(item), 0);
   sm.current_class = cls;
   sm.current_function = function;
@@ -8730,6 +8734,10 @@ Program::Classified Program::classify_special_member(u32 item, EntityId cls, con
     }
     sm.pop_scope();
     if (!result.ok() || sm.has_error_since(before)) return failure(before);
+    if (kind == move_constructor && nonthrowing) {
+      const auto literal = sm.as<ast::Literal>(sm.unary_noexcept(result, 0, 0, /*result_destroyed=*/false));
+      nonthrowing = literal && w_->values.rec(literal->value).bits;
+    }
     // The constructor potentially invokes the subobject's destructor ([class.base.init]).
     if (!assignment && !sm.check_destructor_access(t, 0, Diag::object_unusable_destructor, base)) return deleted;
     if (assignment) {
@@ -8770,7 +8778,7 @@ Program::Classified Program::classify_special_member(u32 item, EntityId cls, con
     if (types.is_class(types.innermost_array_element(f.type)) &&
         !sm.check_destructor_access(f.type, 0, Diag::object_unusable_destructor)) state = deleted;
   }
-  return {state, calls};
+  return {state, calls, nonthrowing};
 }
 
 // Whether a trivial defaulted member of `rec` declared as `decl` is called for its exception
@@ -8826,6 +8834,8 @@ void Program::defaulted_constructors(u32 item, EntityId cls, sema::ClassRec& rec
     defaulted_constructors_.insert_or_assign(m.entity, DefaultedConstructor{{member_item, *decl, kind}});
   }
   if (!implicit_copy || dependent) return;
+  // [class.copy.ctor]/7: `C(C&)` when a subobject's copy takes a non-const reference.
+  if (!rec.closure) rec.defaulted_copy_const = copy_takes_const(rec, false);
   const auto depends_on_defaulting = [&](QualType t) {
     return classes_.defaulted_copy_of(t) != ordinary || volatile_class(t);
   };
@@ -8839,7 +8849,6 @@ void Program::defaulted_constructors(u32 item, EntityId cls, sema::ClassRec& rec
       rec.defaulted_copy = std::max(rec.defaulted_copy, captured_deleted ? deleted : captured_nontrivial ? nontrivial : trivial);
     }
   } else {
-    rec.defaulted_copy_const = copy_takes_const(rec, false);
     rec.defaulted_copy =
         classify_special_member(item, cls, rec, EntityId::none, copy_constructor, rec.defaulted_copy_const, point).state;
   }
@@ -9295,6 +9304,11 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
   // A subobject's constructor template selected for the move makes it usable and nontrivial
   // (`class_trivial_copyability`); ycxx does not define it yet (#244, #2079).
   if (implicit_move && rec.move_template_nontrivial) rec.move_usable = rec.move_nontrivial = true;
+  // [class.copy.ctor]/8, /14: where it would not do what the copy does, the implicit move constructor
+  // is a member of its own, defined as a defaulted one is (#244).
+  if (implicit_move && rec.move_usable && !rec.union_ && !rec.closure && !types.is_dependent(ct) &&
+      !rec.layout_requires_virtual_support && classes_.moves_subobject(rec))
+    declare_move_constructor(item, cls, rec, point);
   // Itanium C++ ABI §1.1, §2.4: these properties decide whether a derived class can reuse padding.
   auto pod_type = [&](QualType t) {
     while (types.is_array(t)) t = types.rec(t).inner;
@@ -9344,8 +9358,64 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
   return implicit_move;
 }
 
+// The implicit move constructor of `cls`, `C(C&&)`, when it moves a subobject differently from
+// the copy ([class.copy.ctor]/8, /10, /14). Overload resolution selects each subobject's
+// constructor. One defined as deleted is not declared ([over.match.funcs.general]/8), so an
+// rvalue selects the copy.
+void Program::declare_move_constructor(u32 item, EntityId cls, sema::ClassRec& rec, std::optional<u32> point) {
+  using enum sema::CopyState;
+  const auto found = classify_special_member(item, cls, rec, EntityId::none, SpecialMember::move_constructor, false, point);
+  if (found.state == deleted) {
+    rec.move_usable = rec.move_nontrivial = false;
+    return;
+  }
+  // `unsupported`: the copy still stands in, and `Sema::construct` reports what it cannot move.
+  if (found.state != nontrivial && found.state != trivial) return;
+  auto& types = w_->types;
+  const QualType parameter = types.rvalue_ref(types.class_type(cls));
+  const auto& owner = w_->entities.rec(cls);
+  ast::Builder b(w_->ins, &arena_);
+  ast::DeclSema decl{};
+  decl.kind = ast::DeclKind::function;
+  // Its implicit exception specification is part of its type ([except.spec]/8).
+  decl.type = types.function(types.builtin(sema::Builtin::void_), std::span(&parameter, 1), false, LangLinkage::cxx,
+                             sema::Cv::none, ast::RefQual::none, found.nonthrowing);
+  decl.linkage = ast::Linkage::external;
+  decl.storage = ast::Storage::none;
+  decl.access = ast::Access::public_;
+  decl.flags = sema::decl_flag::member | sema::decl_flag::implicit | sema::decl_flag::definition |
+               sema::decl_flag::inline_ | sema::decl_flag::constructor;
+  decl.attributes = b.seq(std::span<const NodeId>{});
+  decl.annotations = b.seq(std::span<const ast::AnnotationSema>{});
+  decl.constraint = NodeId::none;
+  decl.constraints = ast::ConstId::none;
+  decl.contracts = NodeId::none;
+  const ast::ParamSema param{EntityId::none, parameter, w_->ins.names.intern("other"), NodeId::none, 0};
+  decl.params = b.seq(std::span(&param, 1));
+  decl.template_params = b.seq(std::span<const ast::TemplateParamSema>{});
+  decl.entity = w_->entities.entity({sema::EntityKind::constructor, owner.name, decl.type, LangLinkage::cxx,
+                                     ast::Linkage::external, {}, cls});
+  sema::MemberDeclRec member{};
+  member.name = owner.name;
+  member.type = decl.type;
+  member.entity = decl.entity;
+  member.is_function = true;
+  member.is_ctor = true;
+  // A trivial one transfers the representation, as one defaulted on its first declaration does
+  // (`defaulted_constructors`); it is called only for its exception specification.
+  member.defaulted = found.state;
+  member.trivial_call = found.state == trivial && calls_trivial_member(rec, decl, found.calls);
+  rec.move_usable = true;
+  rec.move_nontrivial |= found.state == nontrivial;
+  if (found.state == nontrivial || member.trivial_call)
+    defaulted_constructors_.insert_or_assign(decl.entity,
+                                             DefaultedConstructor{{item, b.commit(decl), SpecialMember::move_constructor}});
+  rec.members.push_back(std::move(member));
+}
+
 void Program::prepare_move_constructor(u32 item, EntityId cls, sema::ClassRec& rec) {
   const auto& owner = w_->entities.rec(cls);
+  if (classes_.declared_move(cls, rec)) return;  // `declare_move_constructor`
   if (!rec.copy_deleted || !rec.move_usable || !rec.move_nontrivial || rec.union_ ||
       rec.layout_requires_virtual_support || rec.unapplied_layout || !rec.bases.empty() ||
       owner.templ != EntityId::none || !is_namespace(outermost_class_scope(cls)) || items_->items[item].template_depth)
