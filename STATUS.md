@@ -761,7 +761,10 @@ one result per draft example from the macOS shards for the per-example dashboard
     lines, argument counts, omitted variable arguments, `#`, `##` with placemarkers,
     `__VA_ARGS__`, `__VA_OPT__`, and the constraints on replacement lists. Arguments are
     replaced in a barrier context. Their tokens sit in expansions of kind argument, and pasted
-    tokens in kind paste, so `Region::site` leads to the invocation;
+    tokens in kind paste, so `Region::site` leads to the invocation. The GNU named variadic
+    parameter `rest...` (`MacroDef::va_name`) and the GNU comma elision `, ## __VA_ARGS__`
+    are accepted in every mode (docs/EXTENSIONS.md)
+    [#2390](https://github.com/yrashk/ycxx/issues/2390);
   - conditional inclusion (`#if`/`#ifdef`/`#ifndef`/`#elif`/`#elifdef`/`#elifndef`/`#else`/
     `#endif`). Lexer diagnostics on skipped lines are dropped. `#if` expressions are evaluated
     in `intmax_t`/`uintmax_t` (`:cond`), with `defined`, `__has_include`,
@@ -1332,7 +1335,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   for loads, stores, exchange, compare-exchange, additive and bitwise updates, and
   thread fences, on 1-, 2-, 4- and 8-byte objects on both targets. The x86-64 back end uses
   plain loads and stores, XCHG, LOCK XADD, and LOCK CMPXCHG (a retry loop for AND, OR and XOR);
-  the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order
+  the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order. A
+  compare-exchange failure order may be stronger than its success order: on AArch64 `CASA`
+  acquires for either (#1293, libycxx's mutex)
   (`tests/own/builtins/gnu-atomics-*.run.cpp`, run on Linux by `unit.linux_gnu_atomics`). Both targets define the six GNU order macros and
   `__GCC_ATOMIC_*_LOCK_FREE` (2 for every type, #2004), and support the null alignment lock-free
   query for size 3 and the native widths. aarch64-linux-gnu accepts the same, without code
@@ -1383,8 +1388,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   `unit.linux_x87` checks exact bits against GCC-compiled code in both call
   directions ([#645](https://github.com/yrashk/ycxx/issues/645),
   [#1908](https://github.com/yrashk/ycxx/issues/1908)). Not yet: `long double`
-  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
-  and classes holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)).
+  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)).
   `__builtin_bit_cast` converts a `long double` to and from a 16-byte class of unsigned members
   ([#1911](https://github.com/yrashk/ycxx/issues/1911)).
 - Fixed-prototype calls pass and return records trivial for calls by value under AMD64 psABI
@@ -1392,14 +1396,22 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   bases, member classes, arrays and union members: integral and enum values, pointers,
   references and pointers to members are INTEGER, `float` and `double` are SSE, INTEGER wins
   over SSE in a shared eightbyte, and padding leaves NO_CLASS ([#642](https://github.com/yrashk/ycxx/issues/642)).
+  An x87 `long double` is X87 then X87UP: a record of one alone (a member, a one-element array,
+  a base, a union member) passes in memory and returns in ST0, as GCC 16.2 and Clang 23.1 do. X87
+  or X87UP sharing an eightbyte with SSE makes the record MEMORY; INTEGER wins over X87 and X87UP,
+  and the record is MEMORY unless INTEGER covers both eightbytes (a union with `long long[2]`:
+  two GPRs). MEMORY records of 16 bytes pass on the stack and return through the hidden pointer
+  (psABI §3.2.3 merge and post-merger rules, [#1910](https://github.com/yrashk/ycxx/issues/1910)).
+  `unit.linux_x87` exchanges them with GCC-compiled code and `own/abi/long-double-records` with
+  Clang's, both ways.
   Enum fields use their known underlying integer layout ([dcl.enum]/8). Unapplied enum layout
   annotations prevent this classification ([#1682](https://github.com/yrashk/ycxx/issues/1682)).
   SSE eightbytes pass in XMM registers (a lone trailing `float` as 4 bytes, two floats as one
   double's bits) and INTEGER ones in GPRs. An argument goes whole to the stack if either class
   lacks registers, and later arguments can use the remaining registers. Results use RAX and RDX,
   XMM0 and XMM1, in eightbyte order. Bit-fields and alignment specifiers above eight
-  ([#1933](https://github.com/yrashk/ycxx/issues/1933)) and `long double` members
-  ([#1910](https://github.com/yrashk/ycxx/issues/1910)) leave a record of up to 16 bytes unsupported.
+  ([#1933](https://github.com/yrashk/ycxx/issues/1933)) leave a record of up to 16 bytes
+  unsupported.
   A class with class-type members, bases or arrays of classes that is not trivial for calls
   passes by address and returns through the hidden pointer once one of its destructor or copy or
   move constructors is proved nontrivial, or both constructors deleted, from its members' facts
@@ -2410,6 +2422,23 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   xvalue. The class retains aggregate initialization, and the inline move definition is emitted
   only on use.
   [Design](docs/design/implicit-move-constructors.md) · [#747](https://github.com/yrashk/ycxx/issues/747)
+- Any other class with an implicit move constructor ([class.copy.ctor]/8) gets it as a member
+  of its own wherever it would differ from the copy: a base or member, or an array of them, has
+  its own move constructor or one selected from a constructor template.
+  - The cases include bases, class template specializations and local classes.
+  - `Program::declare_move_constructor` classifies it with `classify_special_member`. One
+    defined as deleted is not declared, so an rvalue selects the copy.
+  - It is defined as a constructor defaulted on its first declaration is
+    (`defaulted_constructors_`), so its exception specification comes from the moves it calls.
+  - Its ABI matches Clang and GCC. Before, an rvalue of such a class silently ran the copy.
+  - Classes whose layout needs virtual support, unions and closures keep the older paths.
+  [#244](https://github.com/yrashk/ycxx/issues/244)
+- The implicit copy constructor takes `C&` when a subobject's copy takes a non-const reference
+  ([class.copy.ctor]/7), so copying a const `C` is an overload-resolution error.
+  - The exception specification of an implicit copy is still potentially-throwing
+    ([#2078](https://github.com/yrashk/ycxx/issues/2078)).
+  - Copying a `volatile` class object through an implicit copy is
+    [#2364](https://github.com/yrashk/ycxx/issues/2364).
 - **Cleanups** (ast.md §3.7.3 as revised by #135): `LocalVar::destructor`; `function_ir` runs
   destructors on every scope exit from its own scope stack (block end, `return`, `break`,
   `continue`) and ends a full-expression's temporaries at its end. Statements carry no cleanup
@@ -3938,8 +3967,8 @@ session's.*
   specialization makes the operation nontrivial ([over.match.best], #2079). Under
   `-fcompat=gcc`, the trait and the call ABI read GCC's facts, which select no template
   (`ClassRec::gcc_copyability`; docs/compatibility.toml, `trivially-copyable-template-selection`).
-  Moving such a class is diagnosed as unsupported until its implicit move constructor is defined
-  (#244). A selection the facts do not settle stays unknown: a copy taking a non-const
+  Moving such a class calls the template from the class's implicit move constructor (#244).
+  A selection the facts do not settle stays unknown: a copy taking a non-const
   reference, a volatile member, constrained or overloaded special members of one kind, a union
   variant member whose operations are not all trivial (#203), and unions needing
   default-constructor selection ([class.prop], [special], #218, #2077).
@@ -4582,9 +4611,14 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   so where `ordinary_binary_choice` models the conversions; elsewhere the member is tried first
   (#219). A postfix friend can be declared, and called in function notation only (#219). Access
   and deletion are checked for the selected operator. Overloaded compound assignment is not yet
-  sequenced right to left (#1275). A friend function defined in a class nested in non-template classes binds in the innermost
-  enclosing namespace and is found by argument-dependent lookup (#1277); one in a nested class of
-  a class template waits on #1187.
+  sequenced right to left (#1275). A friend function defined in a class nested in non-template classes, or in an explicit
+  specialization, binds in the innermost enclosing namespace and is found by argument-dependent
+  lookup (#1277, #2109).
+  One defined in a named member class of a class template, at any depth, is a templated friend as
+  below: each specialization's member class declares its own (#2109). Tests:
+  `tests/own/argument-dependent-lookup/member-class-template-friend*`. A member class template's
+  friends wait on member class templates (#340). As for a class template's own friends, one that
+  two specializations define is not diagnosed as a redefinition (#1148).
 - **Friends in class templates** ([temp.friend], `templated_friend` in parse.cppm, #259): an
   unqualified friend function definition in a namespace-scope class template (or partial
   specialization) declares, for each specialization, an inline function of the namespace with

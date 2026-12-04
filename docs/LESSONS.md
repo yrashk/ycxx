@@ -965,6 +965,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Measure a header matrix, not one program, once the program works.** By the time #776 was
+  re-measured, `<iostream>` hello had 0 errors on Linux. The useful measure was each standard
+  header alone: 45 of 115 still failed. Ranking their first errors showed a few roots blocking
+  several headers each, and #2109, a one-predicate gate, unblocked `<bitset>` and moved three
+  more headers past it. The gate was an allowlist written for the first case it met (#1277).
+  - Do: when a goal program passes, switch to the per-header matrix (#776's method) and rank roots
+    by the headers they block first.
+  - Learned on #2109.
+
 - **Check whether a form the type already holds just isn't recorded yet.** #1191 sat for a week
   after its member slice, described as needing "a `VDepOp`-style value in the type". Array types
   already held any `VDep*` bound, and template arguments already recorded operators and layout
@@ -1039,6 +1048,22 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: before you add a second implicit member (such as the implicit move), grep for
     `implicit_copy_assignment()` and `count(…, "operator=")` callers that assume one operator.
   - Learned on #360.
+
+- **A stand-in that runs a different operation is a miscompile, not a limit.** Until #244, ycxx
+  had no implicit move constructor for most classes, and the implicit copy stood in for it.
+  A guard (`stands_for_move`) refused only when a defaulted operation was involved. With
+  user-provided moves, `struct L : D {}` silently copied its `D`. Six probes (member, base,
+  array, class template, nested and local class) ran the copy constructor. The defaulted path
+  already defined such a move (`copy_constructor_root` with `move`), so the fix was declaring
+  the member.
+  - Do: when an operation is approximated by another, probe the cases the guard does not
+    cover with GCC and Clang as oracles before relying on it. Prefer refusing everything the
+    stand-in cannot prove equivalent.
+  - Do: give an implicitly declared function its exception specification in its type
+    ([except.spec]/8). `Program::defaulted_nonthrowing` answers `noexcept(…)`, but the ownership
+    policy checker and other pipeline code read `fn_noexcept` from the type. The first #2368 head
+    failed `unit.policies_contracts` because of it.
+  - Learned on #244.
 
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
   `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
@@ -1357,6 +1382,36 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #1786.
 
 ## Evidence and tests
+
+- **Probe a calling convention by declaring a stand-in, not by reading the compiler's output.**
+  For #1910 it was not obvious from the psABI alone whether a union of a `long double` and a
+  `long long[2]` passes in registers or in memory. Reading GCC's or Clang's emitted code to find
+  out is not allowed outside a performance diagnosis.
+  - Do: define `extern "C" R f(T)` in one object and declare it in another with a stand-in whose
+    class is known: `long double` (memory, ST0), `struct { long a, b; }` (two GPRs, RAX and RDX),
+    `struct { long a, b, c; }` (hidden pointer). The stand-in whose call returns the right bytes
+    names the class. Run one process per case, since a wrong guess can crash.
+  - Do: on AArch64 without a sysroot, link freestanding objects with `ld.lld -static -e _start` and
+    run them under `qemu-aarch64`. Move the records without arithmetic, so no soft-float library is
+    needed, and write `0.0L` rather than `0`, since ycxx converts an `int` at run time at `-O0`.
+  - Learned on #1910.
+
+- **A header test on one Linux target can reach different system headers on the other.** #2381
+  added `tests/own/headers/vector-at-exceptions.run.cpp`, gated on x86-64 Linux before merging.
+  On arm64 Linux, `<vector>` reached `<linux/stddef.h>`, whose `__struct_group(..., MEMBERS...)`
+  uses a GNU named variadic parameter that the preprocessor rejected, and `main` went red (#2390).
+  - Do: a local `tools/test --fast` covers only the host's headers. Before merging a new
+    `tests/own/headers` test that pulls in C library headers, wait for the PR's linux-arm64 CI
+    job too, or gate the test on the target it was checked on with a `PARITY:` issue.
+  - Learned on #2390.
+
+- **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
+  whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed
+  in C++17. libycxx's mutex uses that form, so four headers stopped on it (#1293).
+  - Do: when a check rejects library code that GCC and Clang both accept silently, read the
+    current wording of the clause before treating the library as wrong, and cite the clause in
+    the check's comment.
+  - Learned on #1293.
 
 - **A target's record layout needs no sysroot: read constants from Clang's assembly.** For #307,
   unnamed bit-fields lay out differently on aarch64-linux-gnu (their types align the record)
