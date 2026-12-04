@@ -5974,9 +5974,12 @@ parity are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
   arguments and potentially invoked destructor. The same-class prvalue initializes the
   result directly. An unevaluated call exposes the deduced result type.
 - Ordinary `if consteval` checks both arms. A discarded `if constexpr` arm follows the
-  existing instantiation rules. Invoking the lambda or converting it to a callable function
-  pointer still requires native object lifetime and ABI support.
-  [[stmt.return]](https://eel.is/c++draft/stmt.return) · [#569](https://github.com/yrashk/ycxx/issues/569) · [#309](https://github.com/yrashk/ycxx/issues/309)
+  existing instantiation rules.
+- When the class's layout is one the native ABI supports, the lambda's result is an ordinary
+  class result: it has native code and can be invoked (#2360). Only a class without such a
+  layout keeps the semantic-only check, and invoking that lambda or converting it to a function
+  pointer is refused.
+  [[stmt.return]](https://eel.is/c++draft/stmt.return) · [#569](https://github.com/yrashk/ycxx/issues/569) · [#309](https://github.com/yrashk/ycxx/issues/309) · [#2360](https://github.com/yrashk/ycxx/issues/2360)
 - An immediate-status probe in an uninstantiated function template body can check a specialization
   without adding a native emission root. A later native demand reuses that specialization. So a
   closure from a function template's body passed to a constexpr function template, in `if
@@ -7083,10 +7086,11 @@ class (a reference when its key function is elsewhere). For a nonpolymorphic cla
 COMDAT `__class_type_info`, `__si_class_type_info` or `__vmi_class_type_info`, emitted with its
 bases' (tests/unit/pipeline/linux_local_unwind/class_throws.cpp). A class with a virtual base,
 a polymorphic class outside the supported dynamic profiles, and an alignment above 16 bytes
-([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A lambda that
-returns a polymorphic class has no native code yet, which stops libycxx's `raise` with
-`__cpp_exceptions` defined ([#2360](https://github.com/yrashk/ycxx/issues/2360)); the macro
-stays undefined ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
+([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A class in a
+namespace with a visibility attribute, as libycxx's are, gets its descriptor under its table's
+rules. With `-D__cpp_exceptions=199711L`, `std::vector::at` throws `std::out_of_range` from
+libycxx's runtime (tests/own/headers/vector-at-exceptions.run.cpp). The macro stays undefined
+until the header matrix is measured with it ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
 
 More general exception-object construction, native class handlers and exceptional
 cleanup remain under [#89](https://github.com/yrashk/ycxx/issues/89) and

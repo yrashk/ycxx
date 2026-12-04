@@ -1367,9 +1367,12 @@ bool certify_throws(ast::Interners& ins, TranslationUnit& tu, const FunctionDef&
       throws = true;
       const auto thrown = node.get<ast::Throw>();
       const EntityId cls = thrown.exception_class;
+      // A described class's descriptor is the one its table names, emitted or referred to under
+      // the table's rules, so the RTTI attributes that keep a staged class's own root descriptor
+      // out do not apply to it (#2050).
       const bool described = described_exception_classes.contains(cls);
-      if (cls != EntityId::none && !uncertain_layouts.contains(cls) && !classes_with_unapplied_rtti_abi.contains(cls) &&
-          (thrown.staged || described))
+      if (cls != EntityId::none && !uncertain_layouts.contains(cls) &&
+          (described || (thrown.staged && !classes_with_unapplied_rtti_abi.contains(cls))))
         runtime.class_throw(tu, cls, thrown.destructor, !described, ast::Loc{f.item, node.offset()});
     }
     node.for_each_child(visit);
