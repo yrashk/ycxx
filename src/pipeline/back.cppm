@@ -1142,16 +1142,16 @@ bool QueryLayout::contains_mutable_field(QualType type) const {
 // System V AMD64 psABI §3.2.3, for a record of at most two eightbytes. Each scalar it holds,
 // through bases, member classes, arrays and union members, merges its class into the eightbytes
 // its bytes occupy: INTEGER for an integral or enum value, any pointer, reference or pointer to
-// member; SSE for a float or double; X87 for an x87 long double's significand and X87UP for its
-// sign and exponent eightbyte. Padding leaves NO_CLASS. Two classes merge as the psABI's rule
+// member, and any bit-field, over the bytes its bits occupy; SSE for a float or double; X87 for an
+// x87 long double's significand and X87UP for its sign and exponent eightbyte. Padding leaves
+// NO_CLASS, and so does an alignment specifier's padding (#1933). Two classes merge as the psABI's rule
 // (c)-(f) has it: MEMORY wins, then INTEGER, X87 or X87UP with any other class is MEMORY, and two
 // SSE stay SSE. Enums use their known underlying integer type ([dcl.enum]/8). After the merge, an
 // X87UP not preceded by X87 makes the record MEMORY, and X87 then X87UP is a long double's own
-// pair (#1910). Bit-fields and other floating types leave the record unclassified.
+// pair (#1910). Bit-fields wider than their type and other floating types leave the record
+// unclassified.
 QueryLayout::SysvEightbytes QueryLayout::sysv_eightbytes(const ClassShape& shape, const ClassLayout& l) const {
-  // Only a 128-bit integer member raises the alignment above 8: an alignment-specifier is refused.
-  if (!shape.trivial_calls || shape.layout_uncertain || l.size == 0 || l.size > 16 ||
-      (l.align > 8 && (shape.explicit_alignment || !shape.field_alignments.empty()))) return {};
+  if (!shape.trivial_calls || shape.layout_uncertain || l.size == 0 || l.size > 16) return {};
   const ast::Interners& in = *universe().in;
   enum class Class : std::uint8_t { none, integer, sse, x87, x87up, memory };
   Class classes[2] = {Class::none, Class::none};
@@ -1173,8 +1173,7 @@ QueryLayout::SysvEightbytes QueryLayout::sysv_eightbytes(const ClassShape& shape
   };
   auto record = [&](this auto&& record, const ClassShape& s, const ClassLayout& r, std::uint64_t at) -> bool {
     // GCC classifies an unnamed bit-field's eightbyte INTEGER and Clang leaves it to the others.
-    if (!s.bit_widths.empty() || !s.wide_bit_fields.empty() || !s.unnamed_bit_fields.empty() || s.layout_uncertain)
-      return false;
+    if (!s.wide_bit_fields.empty() || !s.unnamed_bit_fields.empty() || s.layout_uncertain) return false;
     auto object = [&](this auto&& object, QualType t, std::uint64_t offset) -> bool {
       const QualType c = in.types.canon(t);
       if (in.types.is<ast::TArray>(c)) {
@@ -1191,7 +1190,7 @@ QueryLayout::SysvEightbytes QueryLayout::sysv_eightbytes(const ClassShape& shape
         const ClassShape* nested = shape_of(in.types.get<ast::TClass>(c).entity);
         const auto nested_layout = class_layout(c);
         if (!nested || !nested_layout || m.layout_uncertain || m.unusable_class_alignment || m.copy_abi_unknown ||
-            (m.align > 8 && m.contains_explicit_alignment) || offset % m.align || offset + m.size > l.size)
+            offset % m.align || offset + m.size > l.size)
           return false;
         return record(*nested, *nested_layout, offset);
       }
@@ -1225,8 +1224,15 @@ QueryLayout::SysvEightbytes QueryLayout::sysv_eightbytes(const ClassShape& shape
     };
     for (const ir::SubObject& b : r.bases)
       if (!object(b.type, at + b.offset)) return false;
-    for (const ir::SubObject& f : r.fields)
-      if (!object(f.type, at + f.offset)) return false;
+    for (const ir::SubObject& f : r.fields) {
+      if (f.bit_field) {  // INTEGER, whatever its declared type (psABI §3.2.3 classifies fields)
+        const std::uint64_t first = at + f.offset, last = first + f.bit_field.bytes() - 1;
+        if (last >= l.size) return false;
+        for (std::uint64_t e = first / 8; e <= last / 8; ++e) merge(e, Class::integer);
+      } else if (!object(f.type, at + f.offset)) {
+        return false;
+      }
+    }
     return true;
   };
   if (!record(shape, l, 0)) return {};
