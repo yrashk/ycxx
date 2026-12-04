@@ -149,11 +149,14 @@ struct Call {
 };
 
 // A single-object new-expression ([expr.new]): allocation is sequenced before initialization.
+// If the initialization throws, the usual sized `deallocation` function releases the storage
+// ([expr.new]/28); none for a placement new so far (#1135).
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
   bool placement = false;
+  EntityId deallocation = EntityId::none;
 };
 
 // Single-object delete of a complete scalar or class object ([expr.delete]): the operand is

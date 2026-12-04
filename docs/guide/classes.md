@@ -131,8 +131,9 @@ writes it, raises the class's alignment to N and never lowers it.
 
 On macOS, programs can use:
 
-- implicit lvalue copy assignment for ordinary classes without bases, including class members
-  with their own assignment operators. [#360](https://github.com/yrashk/ycxx/issues/360)
+- implicit copy and move assignment, which assign each base and member with its own operator,
+  an array element by element, also in class templates and local classes. A class whose base or
+  member cannot be assigned gets a deleted operator. [#360](https://github.com/yrashk/ycxx/issues/360)
 - copy and move assignment defaulted in the class, for ordinary classes and class templates.
   The written operator keeps its access and assigns supported members in declaration order.
   [#244](https://github.com/yrashk/ycxx/issues/244)
@@ -223,6 +224,9 @@ Lookup and checking of default member initializers:
 - YCXX checks the non-dependent parts of a written default member initializer once the class is
   complete, even if no initialization selects that default.
   [#732](https://github.com/yrashk/ycxx/issues/732)
+- Spec and Clang modes diagnose a reference member bound to a temporary by a constructor.
+  A default member initializer is checked for this binding when the constructor uses it.
+  GCC mode follows GCC's acceptance of the same bindings. [#2215](https://github.com/yrashk/ycxx/issues/2215)
 
 In non-template code, ordinary scalar aggregates evaluate written defaults in:
 

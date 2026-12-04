@@ -1398,7 +1398,7 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
   q_.own_class_complete = true;
   if (ps_.at_end()) {
-    ps_.expect(Tk::semi);  // the `;` is missing ([class.pre]/1)
+    ps_.expect_class_semicolon();  // the `;` is missing ([class.pre]/1)
   } else if (!ps_.accept(Tk::semi)) {
     ps_.unsupported(ps_.pos());  // declarators after a partial specialization
     bad();
@@ -1560,7 +1560,7 @@ auto ItemAnalysis::member_requires_clause(const std::vector<parse::Param>& param
   s_.this_type = saved_this;
   if (substitute) {
     s_.template_args = bound;
-    const auto normal = s_.templates().substitute_constraint(trailing_requires_, bound);
+    const auto normal = s_.templates().substitute_member_constraint(trailing_requires_, bound);
     // An empty disjunction: never satisfied.
     trailing_requires_ = normal ? *normal
                                 : s_.ins().intern_value(ast::VConstraint{1, s_.ins().intern_seq(std::span<const ConstId>{})});
@@ -2156,7 +2156,7 @@ auto ItemAnalysis::class_definition() -> void {
     return;
   }
   if (ps_.at_end()) {  // the `;` is missing; the definition stands ([class.pre]/1)
-    ps_.expect(Tk::semi);
+    ps_.expect_class_semicolon();
     return;
   }
   // Namespace names introduced by members precede the declarators after the closing brace.
@@ -2271,7 +2271,7 @@ auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, Ent
     return;
   }
   if (ps_.at_end()) {  // the `;` is missing; the definition stands ([class.pre]/1)
-    ps_.expect(Tk::semi);
+    ps_.expect_class_semicolon();
     return;
   }
   DeclSpec spec;

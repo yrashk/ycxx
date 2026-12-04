@@ -332,15 +332,18 @@ class Lowering {
     bool cleanup = false;
   };
   std::optional<CatchEdges> catch_edges_;
-  // `unwind_cleanups`: each invoke's landing pad, an L2 block after those of L1's blocks.
+  // `unwind_cleanups`: each invoke's or throw's landing pad, an L2 block after those of L1's
+  // blocks. A throw's call does not return, so its `unwind_br` continues at an L2 block of its own
+  // that is unreachable, the next one.
   struct Landing {
     BlockId block;   // L2
     BlockId target;  // the L1 unwind destination
     NodeId invoke;
-    BlockId normal;  // the L1 normal destination
+    BlockId normal;  // the L1 normal destination; none for a throw
   };
   std::vector<Landing> landings_;
   std::uint32_t landing_base_ = 0;
+  std::uint32_t landing_blocks_ = 0;  // the L2 blocks `landings_` takes
   std::optional<std::vector<T>> results_;
   NodeId at_{};                   // the L1 node being lowered
   // The class result: returned in registers from this frame object, or passed indirectly.
@@ -888,12 +891,22 @@ class Lowering {
     const auto edges = f_.succs_of(n);
     if (edges.size() != 2 || edges[0].nargs || edges[1].nargs) return fail("unsupported invoke successor");
     if (auto lowered = call(n); !lowered) return lowered;
-    const BlockId landing{landing_base_ + std::uint32_t(landings_.size())};
+    const BlockId landing{landing_base_ + landing_blocks_++};
     landings_.push_back({landing, edges[1].target, n, edges[0].target});
     const l2::Builder::SuccArgs paths[] = {{BlockId(block_map_[raw(edges[0].target)]), {map_[raw(l1_result(n))]}},
                                            {landing, {}}};
     b_.emit(Op2::unwind_br, {}, {}, {}, 0, paths, origin());
     return {};
+  }
+
+  // A throw's `__cxa_throw` call unwinds to its landing pad like an invoke's call, when the
+  // L1 throw has an unwind successor ([except.ctor]/2).
+  void unwind_throw(NodeId n, ValueId state) {
+    const BlockId landing{landing_base_ + landing_blocks_};
+    landing_blocks_ += 2;
+    landings_.push_back({landing, f_.succs_of(n)[0].target, n, BlockId(none)});
+    const l2::Builder::SuccArgs paths[] = {{BlockId(raw(landing) + 1), {state}}, {landing, {}}};
+    b_.emit(Op2::unwind_br, {}, {}, {}, 0, paths, origin());
   }
 
   void emit_landing_pads() {
@@ -904,6 +917,12 @@ class Lowering {
       contract_assert(block == landing);
       const l2::Builder::SuccArgs to[] = {{BlockId(block_map_[raw(target)]), {b_.param(block, 0), b_.param(block, 1)}}};
       b_.emit(Op2::br, {}, {}, {}, 0, to, origin());
+      if (normal == BlockId(none)) {
+        const T state[] = {T::state};
+        const auto thrown = b_.begin_block(state);
+        contract_assert(raw(thrown) == raw(landing) + 1);
+        emit_unreachable();
+      }
     }
   }
 
@@ -1498,8 +1517,9 @@ class Lowering {
       case Op::throw_: {
         if (nd.op != Op::throw_ || (nd.flags & bit(Flag::in_place)))
           return fail("`throw` of a class exception object built in place is not supported yet");
-        if (!config_.throw_runtime || nd.nsucc != 0)
+        if (!config_.throw_runtime || nd.nsucc > (config_.unwind_cleanups ? 1u : 0u))
           return fail("`throw` is not in the α subset");
+        if (nd.nsucc && f_.succs_of(n)[0].nargs) return fail("unsupported throw successor");
         const auto& abi = *config_.throw_runtime;
         const auto type = QualType(std::uint32_t(imms[0]));
         const bool scalar = type == abi.int_type;
@@ -1540,8 +1560,9 @@ class Lowering {
         const ValueId type_info = emit1(Op2::symbol, T::ptr, {}, {raw(rtti)});
         const ValueId throw_args[] = {state, payload, type_info, constant(T::ptr, 0)};
         const std::uint64_t throw_call[] = {raw(abi.throw_), 0, 0, 0};
-        b_.emit(Op2::call, state_result, throw_args, throw_call, 0, {}, o);
-        b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
+        const NodeId thrown = b_.emit(Op2::call, state_result, throw_args, throw_call, 0, {}, o);
+        if (nd.nsucc) unwind_throw(n, b_.peek().result(thrown));
+        else b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
         return {};
       }
       case Op::compiler_memory_barrier:

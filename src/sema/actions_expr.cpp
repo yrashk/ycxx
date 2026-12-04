@@ -613,8 +613,16 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
   } else {
     allocation = usual_allocation_call(size, begin);
   }
+  // [expr.new]/28: the usual deallocation function matching the global allocation, which takes
+  // the size as the delete-expression's does ([basic.stc.dynamic.deallocation]).
+  EntityId deallocation = EntityId::none;
+  if (!placement) {
+    deallocation = w_->allocation_function(AllocationFunction::deallocate_sized).entity;
+    q_->use_allocation_function(deallocation);
+  }
   ExprInfo info{pointer, ValueCategory::prvalue, 0};
-  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placement.has_value()}, begin, end, info);
+  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placement.has_value(), deallocation}, begin,
+              end, info);
 }
 
 auto Sema::delete_object(Ex e, u32 begin, u32 end) -> Ex {
@@ -1230,11 +1238,16 @@ auto Sema::array_binding(QualType declared, Ex source, u64 names, u32 at_) -> st
   return std::pair{type, convert_node(source, ast::ConversionKind::array_copy, type)};
 }
 
-auto Sema::check_binding_lifetime(Ex e, bool unsupported_path) -> bool {
+auto Sema::check_binding_lifetime(Ex e, bool unsupported_path, std::optional<u32> reference_member_at) -> bool {
   auto check = [&](Child child, bool unsupported = false) {
-    return check_binding_lifetime({child.id, e.begin + child.at, e.end, {}}, unsupported_path || unsupported);
+    return check_binding_lifetime({child.id, e.begin + child.at, e.end, {}}, unsupported_path || unsupported,
+                                  reference_member_at);
   };
   if (auto m = as<ast::Materialize>(e)) {
+    if (reference_member_at) {
+      diag(*reference_member_at, Diag::reference_member_temporary);
+      return false;
+    }
     if (unsupported_path) {
       diag(e.begin, Diag::binding_temporary_lifetime);
       return false;
@@ -1256,7 +1269,7 @@ auto Sema::check_binding_lifetime(Ex e, bool unsupported_path) -> bool {
   if (auto s = as<ast::Subscript>(e)) {
     Ex base{s->base.id, e.begin + s->base.at, e.end, {}};
     if (auto c = as<ast::ImplicitConversion>(base); c && c->conversion == ast::ConversionKind::array_to_pointer)
-      return check_binding_lifetime({c->operand.id, base.begin + c->operand.at, e.end, {}}, true);
+      return check_binding_lifetime({c->operand.id, base.begin + c->operand.at, e.end, {}}, true, reference_member_at);
   }
   return true;
 }
@@ -1425,7 +1438,7 @@ auto Sema::joint_operator_choice(NameId name, std::span<const Ex> operands, std:
     if (!targs) return std::nullopt;
     if (td.constraints != ConstId::none) {
       std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
-      auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
+      auto nf = t.substitute_for_satisfaction(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
       auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
       if (sat && !*sat) return std::nullopt;
     }
@@ -1505,11 +1518,11 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
   auto set = ordinary_operator_nonmembers(name);
   if (binary) {
     add_operator_adl(set, name, operands, /*at_instantiation=*/false);
+    // A class template specialization's hidden friends count too: `__rb_iter`'s `operator==`
+    // for `reverse_iterator`'s `__x != y` (#2186).
     const bool ordinary_classes = !enum_only && std::ranges::all_of(operands, [&](const Ex& operand) {
       const QualType type = types().referee(operand.type());
-      if (!types().is_class(type)) return true;
-      const auto& entity = w_->entities.rec(types().class_of(type));
-      return entity.kind == EntityKind::class_ && entity.templ == EntityId::none;
+      return !types().is_class(type) || w_->entities.rec(types().class_of(type)).kind == EntityKind::class_;
     });
     if (ordinary_classes && q_->dependent_call(op_at))
       add_operator_adl(set, name, operands, /*at_instantiation=*/true);
@@ -1587,8 +1600,8 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
       if (!args) return std::nullopt;
       if (pattern.constraints != ConstId::none) {
         auto params = ins().seqs.elements(pattern.template_params);
-        auto constraint = t.substitute_constraint(pattern.constraints,
-                                                   Bindings::of(params.empty() ? 0 : params[0].depth, *args));
+        auto constraint = t.substitute_for_satisfaction(pattern.constraints,
+                                                         Bindings::of(params.empty() ? 0 : params[0].depth, *args));
         auto satisfied = constraint ? q_->satisfied(*constraint) : std::optional<bool>(false);
         if (satisfied && !*satisfied) return std::nullopt;
       }
@@ -2507,6 +2520,18 @@ auto Sema::assign_list(Ex l, const Braced& b, u32 op_at) -> Ex {
       return {NodeId::none, begin, end};
     const auto* cls = class_rec(types().class_of(l.type()));
     const auto* copy = cls ? cls->implicit_copy_assignment() : nullptr;
+    // Only the implicit copy and move: each is initialized from the list, so `x = {…}` assigns a
+    // temporary initialized from it, as `x = T{…}` with copy-list-initialization does.
+    const NameId assignment = ins().names.intern("operator=");
+    if (copy && (copy->copy_assignment == CopyAssignment::memberwise ||
+                 std::ranges::count(cls->members, assignment, &MemberDeclRec::name) > 1) &&
+        std::ranges::all_of(cls->members, [&](const MemberDeclRec& m) {
+          return m.name != assignment || (m.copy_assignment != CopyAssignment::none && !m.explicit_defaulted_assignment);
+        })) {
+      Ex temporary = list_init(Types::unqualified(l.type()), b, Construction::copy_list);
+      if (!temporary.ok()) return {NodeId::none, begin, end};
+      return assign(AsgOp::assign, l, temporary, op_at);
+    }
     CopyAssignment state = CopyAssignment::unsupported;
     if (copy && std::ranges::count(cls->members, copy->name, &MemberDeclRec::name) == 1)
       state = copy->copy_assignment == CopyAssignment::memberwise ? CopyAssignment::unsupported

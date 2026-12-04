@@ -142,6 +142,7 @@ public:
 
   sema::Sema& sema() { return *s_; }
   bool at_end() const { return i_ >= end_; }
+  std::optional<engine::DiagnosticNote> failed_requirement;
 
   // ------------------------------------------------------------ tokens
 
@@ -174,6 +175,15 @@ public:
     if (accept(k)) return true;
     bool new_line = i_ >= end_ || r_->tokens[i_].has(lex::tok_flag::line_start);
     s_->diag(new_line && i_ > begin_ ? pos() - 1 : pos(), Diag::expected_token, k);
+    return false;
+  }
+
+  bool expect_class_semicolon() {
+    if (accept(Tk::semi)) return true;
+    if (i_ == begin_ || r_->tokens[i_ - 1].kind != Tk::r_brace || !at_end()) return expect(Tk::semi);
+    const auto brace = s_->diagnostic_location(pos() - 1);
+    s_->emit_diagnostic({brace, sema::diag_id(Diag::expected_token), {s_->arg(Tk::semi)},
+                         std::nullopt, {}, engine::DiagnosticInsertion{brace, ";"}});
     return false;
   }
   NameId name_of(const Tok& t) { return s_->ins().names.intern(r_->name(t)); }
@@ -2002,7 +2012,9 @@ public:
           if (has_trailing) {
             TypeAliasCheckScope aliases{*this, l.named && s_->templated(), /*type_default=*/false};
             const u32 trailing_begin = index();
-            const bool written = l.named && s_->templated() && !s_->instantiating();
+            // A member template of a class specialization is still a template definition: its
+            // own head is unbound (#1893).
+            const bool written = l.named && s_->templated() && (!s_->instantiating() || s_->in_template_definition());
             auto saved_parameters = std::exchange(written_function_parameters_,
                                                   written ? std::move(written_parameters) : std::map<u32, ast::VDepFnParam>{});
             const bool saved_writing = std::exchange(writing_trailing_return_, written);
@@ -2401,11 +2413,15 @@ public:
     auto injected = s_->qualified_injected_type(*s, name, at, false);
     if (injected.found)
       return injected.type ? std::optional{std::pair{*injected.type, next + 1 - start}} : std::nullopt;
-    // `N::C` for a class template C of a namespace: a placeholder for a deduced class type, where
-    // the caller allows one ([dcl.type.class.deduct]).
-    if (qualified_deduced_ok_ && s->ns && !conversion && kind(next + 1) != Tk::less)
-      if (auto c = s_->namespace_class_template(*s->ns, name))
-        return std::pair{s_->types().deduced_class(c->entity), next + 1 - start};
+    // A namespace-qualified class template name does not name its injected class ([temp.local]/5).
+    // It can serve as a deduced class type where the caller allows one ([dcl.type.class.deduct]).
+    if (s->ns && !conversion && kind(next + 1) != Tk::less) {
+      if (auto c = s_->namespace_class_template(*s->ns, name)) {
+        if (qualified_deduced_ok_) return std::pair{s_->types().deduced_class(c->entity), next + 1 - start};
+        if (at) s_->diag(*at, Diag::class_deduction_context, name);
+        return std::nullopt;
+      }
+    }
     auto t = conversion && s->ns && at ? s_->namespace_conversion_type(*s, name, *at)
                                  : s_->scope_type(*s, name);
     if (!t) return std::nullopt;
@@ -3051,6 +3067,14 @@ public:
       if (param.name != s_->no_name())
         s_->declare_local(param.name, param.type,
                           sema::local_flag::parameter | sema::local_flag::default_argument_parameter, param.at, false);
+    if (in_params_ == 1 && s_->declaration_part && s_->current_class == EntityId::none && s_->template_scopes.empty()) {
+      // [dcl.fct.default]: a namespace declaration supplies lookup for this TU-local closure.
+      const auto item = s_->ins().items.fp(s_->item());
+      const auto discriminator = ast::mix(ast::mix(ast::seed("ycxx.parse.parameter-default-closure"), item), u64(pos()));
+      const sema::Sema::ClosureOwnerScope owner(
+          *s_, sema::Sema::ClosureOwner{questions().enclosing_namespace(), ast::Linkage::internal, discriminator});
+      return default_argument(type);
+    }
     return default_argument(type);
   }
 
@@ -4304,9 +4328,11 @@ public:
   // `read` reads one. In a definition the expansion is recorded and is one dependent operand; in
   // an instantiation its pattern is read once for each element, with the packs it names bound
   // to that element (ast.md §6.4). `*unexpanded` is set when the expansion stays one dependent
-  // operand, so the number of operands is not known yet.
+  // operand, so the number of operands is not known yet. Init-capture packs put their
+  // ellipsis before the pattern instead of after it ([temp.variadic]/5).
   template <class F>
-  std::vector<Ex> expandable(F read, bool* written_expansion = nullptr, bool* unexpanded = nullptr) {
+  std::vector<Ex> expandable(F read, bool* written_expansion = nullptr, bool* unexpanded = nullptr,
+                             std::optional<u32> prefix_ellipsis = std::nullopt) {
     u32 begin = pos();
     if (const sema::Expansion* x = s_->expansion_at(begin)) {
       if (written_expansion) *written_expansion = true;
@@ -4316,7 +4342,7 @@ public:
       std::vector<Ex> out;
       if (!n && s_->diag_count() != before) {  // packs of different lengths, diagnosed: no operand
         i_ = begin_ + e.end;
-        expect(Tk::ellipsis);
+        if (!prefix_ellipsis) expect(Tk::ellipsis);
         out.push_back({NodeId::none, begin, pos()});
         return out;
       }
@@ -4326,7 +4352,7 @@ public:
         s_->begin_pattern();
         Ex p = read();
         s_->end_pattern(true, begin, e.end);
-        accept(Tk::ellipsis);
+        if (!prefix_ellipsis) accept(Tk::ellipsis);
         out.push_back(s_->dependent_node({p}, begin, pos()));
         return out;
       }
@@ -4339,17 +4365,18 @@ public:
         s_->end_element(e.packs);
       }
       i_ = begin_ + e.end;
-      expect(Tk::ellipsis);
+      if (!prefix_ellipsis) expect(Tk::ellipsis);
       return out;
     }
     s_->begin_pattern();
     Ex p = read();
-    if (is(Tk::ellipsis)) {
+    if (prefix_ellipsis || is(Tk::ellipsis)) {
       if (written_expansion) *written_expansion = true;
       if (unexpanded) *unexpanded = true;
       u32 end = pos();
-      bump();
-      if (s_->end_pattern(true, begin, end).empty()) s_->diag(end, Diag::expansion_without_pack);
+      if (!prefix_ellipsis) bump();
+      if (s_->end_pattern(true, begin, end).empty())
+        s_->diag(prefix_ellipsis.value_or(end), Diag::expansion_without_pack);
       return {s_->dependent_node({p}, begin, pos())};
     }
     s_->end_pattern(false, begin, 0);
@@ -5040,6 +5067,27 @@ public:
       }
       if (s_->diag_count() > n || failed) {
         const bool stop = substitution_failed();
+        if (stop && s_->satisfying_atom && !failed_requirement) {
+          const u32 count = i_ - before;
+          const auto at = s_->diagnostic_location(before - begin_);
+          failed_requirement = engine::DiagnosticNote{engine::DiagnosticRange{at, std::max(1u, count)},
+                                                       sema::diag_id(Diag::requirement_failed), {}};
+          const auto diagnoses = std::span(s_->diagnostics()).subspan(n);
+          const auto cause = std::ranges::find_if(diagnoses, [](const engine::Diagnostic& d) {
+            const auto id = sema::sema_diag_of(d.id);
+            return id && sema::message_of(*id).severity == lex::Severity::error;
+          });
+          if (cause != diagnoses.end()) {
+            failed_requirement->id = cause->id;
+            failed_requirement->args = cause->args;
+            if (cause->id == sema::diag_id(Diag::invalid_operands) && cause->at.item == at.item &&
+                cause->at.offset >= at.offset && cause->at.offset - at.offset < count) {
+              failed_requirement->id = sema::diag_id(Diag::requirement_operator);
+              failed_requirement->args.insert(failed_requirement->args.begin(),
+                                             s_->arg(r_->tokens[before + cause->at.offset - at.offset].kind));
+            }
+          }
+        }
         satisfied = false;
         if (templated) s_->drop_failures(n);
         // The template definition parses every requirement. On replay, a failed requirement
@@ -6237,8 +6285,8 @@ public:
       while (is(Tk::string_lit) && tok().has(lex::tok_flag::continued)) bump();  // phase 5 joined them
       if (l.bad) return {NodeId::none, begin, pos()};
       if (l.ud_suffix != lex::no_name) {
-        s_->diag(begin, Diag::not_supported, Tk::string_lit);
-        return {NodeId::none, begin, pos()};
+        auto name = s_->ins().names.intern(lex::literal_operator_name(r_->names[l.ud_suffix]));
+        return immediate(s_->string_user_literal(name, l, begin, pos()));
       }
       return s_->string_literal(l, begin, pos());
     }
@@ -7195,14 +7243,16 @@ public:
         bump();
       } else {
         bool ref = accept(Tk::amp);
+        const u32 ellipsis_at = pos();
+        const bool init_pack = accept(Tk::ellipsis);
         if (!is(Tk::identifier)) {
-          s_->diag(pos(), is(Tk::ellipsis) ? Diag::not_supported : Diag::expected_unqualified_id, kind());
+          s_->diag(pos(), Diag::expected_unqualified_id, kind());
           return fail();
         }
         c.at = pos();
         c.name = name_of(tok());
         bump();
-        if (is(Tk::ellipsis) && (kind(1) == Tk::comma || kind(1) == Tk::r_square)) {
+        if (!init_pack && is(Tk::ellipsis) && (kind(1) == Tk::comma || kind(1) == Tk::r_square)) {
           // A pack capture `xs...` ([expr.prim.lambda.capture]/17): each element of the pack.
           bump();
           c.kind = ref ? K::ref : K::copy;
@@ -7211,20 +7261,26 @@ public:
           if (!accept(Tk::comma)) break;
           continue;
         }
-        if (is(Tk::ellipsis)) {  // an init-capture pack `...xs = e` (#350)
-          s_->diag(pos(), Diag::not_supported, Tk::ellipsis);
-          return fail();
-        }
         if (is(Tk::equal) || is(Tk::l_brace) || is(Tk::l_paren)) {
           // An init-capture: `x = e`, `x{e}`, `x(e)` ([expr.prim.lambda.capture]/6).
           c.kind = ref ? K::init_ref : K::init_copy;
-          if (accept(Tk::equal)) {
-            c.init = assignment_expression();
+          auto read = [&] { return accept(Tk::equal) ? assignment_expression() : single_auto_initializer(); };
+          if (init_pack) {
+            const auto before = s_->diag_count();
+            bool unexpanded = false;
+            auto elements = expandable(read, nullptr, &unexpanded, ellipsis_at);
+            if (s_->has_error_since(before)) return fail();
+            c.pack = true;
+            if (!unexpanded) c.init_elements = std::move(elements);
           } else {
-            c.init = single_auto_initializer();
+            c.init = read();
             if (!c.init.ok()) return fail();
           }
         } else {
+          if (init_pack) {
+            s_->diag(pos(), Diag::expected_token, Tk::equal);
+            return fail();
+          }
           c.kind = ref ? K::ref : K::copy;
           // [expr.prim.lambda.capture]/2: with `&` a simple capture is not by reference, with `=`
           // not by copy.
@@ -7329,12 +7385,16 @@ public:
       }
       // The rest of the lambda-declarator is in the scope of the init-captures ([basic.scope.lambda])
       // and of the parameters ([basic.scope.param]).
+      const auto first_pack = s_->param_pack_count();
       auto declarator_scope = [&] {
         s_->push_scope();
-        for (const sema::Sema::CaptureSpec& c : spec.captures)
-          if (auto t = s_->init_capture_type(c)) s_->declare_local(c.name, *t, sema::local_flag::parameter, c.at, false);
+        for (const sema::Sema::CaptureSpec& c : spec.captures) s_->declare_init_capture_in_declarator(c);
         for (const sema::Sema::LambdaParam& p : spec.params)
           if (p.name != s_->no_name()) s_->declare_local(p.name, p.type, sema::local_flag::parameter, p.at, false);
+      };
+      auto end_declarator_scope = [&] {
+        s_->pop_scope();
+        s_->discard_param_packs(first_pack);
       };
       // The noexcept-specifier applies to the function call operator ([expr.prim.lambda.closure]/4).
       if (accept(Tk::kw_noexcept)) {
@@ -7345,7 +7405,7 @@ public:
           Ex e = constant_expression();
           angle_ = saved;
           if (!e.ok() || !expect(Tk::r_paren)) {
-            s_->pop_scope();
+            end_declarator_scope();
             return fail();
           }
           condition = e;
@@ -7362,14 +7422,14 @@ public:
         bool ok = true, dependent = false;
         spec.nonthrowing = noexcept_value(condition, ok, enclosing_pattern ? &dependent : nullptr);
         spec.noexcept_dependent = dependent;
-        if (condition) s_->pop_scope();
+        if (condition) end_declarator_scope();
         if (!ok) return fail();
       }
       skip_attributes();
       if (accept(Tk::arrow)) {
         declarator_scope();
         auto t = type_id(true);  // `-> auto&`: a placeholder the body deduces ([dcl.spec.auto.general]/3)
-        s_->pop_scope();
+        end_declarator_scope();
         if (!t) return fail();
         spec.trailing = *t;
       }
@@ -9267,8 +9327,8 @@ public:
     q_ = &q;
     s_->constant_of = [this](Ex e) { return sema::Evaluator(*s_, questions()).evaluate(e).value; };
     s_->evaluate_immediate = [this](Ex e) {
-      const sema::Evaluated v = sema::Evaluator(*s_, questions()).evaluate(e);
-      return sema::Sema::Evaluation{v.value, v.reason, v.constant, v.function_instantiation_failure};
+      const auto v = sema::Evaluator(*s_, questions()).evaluate_immediate(e);
+      return sema::Sema::Evaluation{v.value, v.reason, v.constant, v.function_instantiation_failure, v.failure_location};
     };
   }
   sema::Questions& questions() { return *q_; }

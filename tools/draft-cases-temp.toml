@@ -1,0 +1,202 @@
+["temp.deduct.call-7"]
+fingerprint = "e66a76bd6d116c05"
+reason = "The opening comment explains the non-deduced context."
+errors = []
+
+["temp.res.general-2"]
+fingerprint = "c43a2634fd6ce372"
+reason = "The diagnostic on dd++ follows the dependency explanation in the comment."
+errors = [7]
+
+["temp.arg.general-4"]
+fingerprint = "e947df6381ad582a"
+reason = "The access error occurs where the specialization's private member is named."
+errors = [2]
+
+["temp.res.general-4"]
+fingerprint = "b75fac2079cd44f6"
+reason = "The hiding member causes a type error in the instantiated declaration."
+errors = [9]
+
+["temp.spec.general-3"]
+fingerprint = "3d997c4f27d4475c"
+reason = "Instantiation makes the static data member's declaration ill-formed."
+errors = [2]
+
+["temp.mem.func-1"]
+fingerprint = "3a567cb7d564c168"
+reason = "Declare the ordinary error-reporting function used by the example."
+prepend = "void error(const char*);\n"
+errors = [28]
+
+["temp.mem.func-2"]
+fingerprint = "0c7daaa0e27bb602"
+reason = "Define the omitted types and check both selected subscript operators at runtime."
+kind = "run"
+exit = 0
+prepend = '''
+struct dcomplex {
+  int real, imag;
+  constexpr dcomplex(int r = 0, int i = 0) : real(r), imag(i) {}
+};
+template<class T> struct Array {
+  T elements[30]{};
+  explicit Array(int) {}
+  T& operator[](int index);
+};
+template<class T> T& Array<T>::operator[](int index) { return elements[index]; }
+
+int main() {
+'''
+replace = [
+  {from = "\nArray<int> v1", to = "\n  Array<int> v1"},
+  {from = "\nArray<dcomplex> v2", to = "\n  Array<dcomplex> v2"},
+  {from = "\nv1[3] =", to = "\n  v1[3] ="},
+  {from = "\nv2[3] =", to = "\n  v2[3] ="},
+]
+append = '''
+  return v1.elements[3] == 7 && v2.elements[3].real == 7 && v2.elements[3].imag == 8 ? 0 : 1;
+}
+'''
+
+["temp.alias-1"]
+fingerprint = "92c67d765afc1bb8"
+reason = "Supply the primary template and check alias identity, redefinition, and deduction."
+prepend = "template<class T, class Allocator = void> struct vector {};"
+replace = [
+  {from = "\nf(v);", to = "\nvoid reject_alias_deduction() { f(v); }"},
+  {from = "\ng(v);", to = "\nvoid deduce_primary_template() { g(v); }"},
+]
+append = '''
+
+static_assert(__is_same(Vec<int>, vector<int, Alloc<int>>));
+void use_explicit_alias() { f<Vec>(v); }
+'''
+errors = [11, 17]
+
+["temp.pre-1"]
+fingerprint = "09b9bdcfd08764b6"
+reason = "Define the matrix and imaginary literal and check all three static member templates."
+kind = "run"
+exit = 0
+prepend = '''
+struct complex_value {
+  int re, im;
+  constexpr complex_value(int r = 0, int i = 0) : re(r), im(i) {}
+};
+constexpr complex_value operator""_i(unsigned long long i) { return {0, int(i)}; }
+constexpr complex_value operator-(complex_value c) { return {-c.re, -c.im}; }
+template<class T, int N> using hermitian_matrix = T[N][N];
+
+'''
+replace = [
+  {from = "{ 0, -1i }", to = "{ 0, -1_i }"},
+  {from = "{ 1i, 0 }", to = "{ 1_i, 0 }"},
+]
+append = '''
+
+int main() {
+  const double area = circular_area(2.0);
+  return (area > 12.56 && area < 12.57 &&
+          matrix_constants::sigma1<complex_value>[0][1].re == 1 &&
+          matrix_constants::sigma1<complex_value>[1][0].re == 1 &&
+          matrix_constants::sigma2<complex_value>[0][1].im == -1 &&
+          matrix_constants::sigma2<complex_value>[1][0].im == 1 &&
+          matrix_constants::sigma3<complex_value>[0][0].re == 1 &&
+          matrix_constants::sigma3<complex_value>[1][1].re == -1) ? 0 : 1;
+}
+'''
+
+["temp.constr.op-1"]
+fingerprint = "df47309b7d5ae799"
+reason = "Put the illustrative overload call in a function."
+replace = [{from = "\nf('a');", to = "\nvoid verify() {\nf('a');"}]
+append = "}\n"
+
+["temp.constr.order-2"]
+fingerprint = "2da39d6686d0735e"
+reason = "Put the illustrative calls in a function."
+replace = [{from = "\nf(0);", to = "\nvoid verify() {\nf(0);"}]
+append = "}\n"
+
+["temp.variadic-2"]
+fingerprint = "7602604bd3402707"
+reason = "Put the three pack-deduction calls in a function."
+replace = [{from = "\nf();", to = "\nvoid verify() {\nf();"}]
+append = "}\n"
+
+["temp.variadic-3"]
+fingerprint = "986e6977beb39b55"
+reason = "Provide bar, invoke the closure, and check zero and one captured arguments separately."
+kind = "run"
+prepend = '''
+int observed = -1;
+void bar() { observed = 0; }
+void bar(int value) { observed = value; }
+
+'''
+replace = [
+  {from = "\n    };", to = "\n    }();"},
+  {from = "\nfoo();", to = "\nint main() {\n    foo();"},
+  {from = "\nfoo(1);", to = "\n    if (observed != 0) return 1;\n    foo(1);"},
+]
+append = "    return observed != 1;\n}\n"
+
+["temp.deduct.partial-1"]
+fingerprint = "e002cf0580d19a74"
+reason = "Put the three function-template calls in a function."
+replace = [{from = "\nf();", to = "\nvoid verify() {\nf();"}]
+append = "}\n"
+
+["temp.deduct.partial-3"]
+fingerprint = "d91bca975d61a3b1"
+reason = "Put the four Tuple overload calls in a function."
+replace = [{from = "\ng(Tuple<>());", to = "\nvoid verify() {\ng(Tuple<>());"}]
+append = "}\n"
+
+["temp.deduct.type-16"]
+fingerprint = "2e61ac5831d3ec07"
+reason = "Put the template-template parameter deduction call in a function."
+replace = [{from = "\nf(ab);", to = "\nvoid verify() {\nf(ab);"}]
+append = "}\n"
+
+["temp.arg.explicit-1"]
+fingerprint = "b3997cbcdcae8e5d"
+reason = "Forward-declare the array template and complex type used by references."
+prepend = "template<class> struct Array;\nstruct dcomplex;\n"
+
+["temp.deduct.general-1"]
+fingerprint = "6084c7c8e8c951b7"
+reason = "Supply the declarations that the example's deduction calls refer to."
+prepend = "template<class> struct Array;\nstruct dcomplex;\ntemplate<class T> void sort(Array<T>&);\ntemplate<class U, class V> U convert(V);\n"
+
+["temp.type-1"]
+fingerprint = "79151b69303c6fe7"
+reason = "Compile the three code blocks independently and assert their stated type identities."
+parts = [
+  {blocks = [1], prepend = "#include <type_traits>\n", append = "\nstatic_assert(std::is_same_v<decltype(x), decltype(y)>);\n"},
+  {blocks = [2], prepend = "#include <type_traits>\nvoid error_handler1();\nvoid error_handler2();\n", append = "\nstatic_assert(std::is_same_v<decltype(x2), decltype(x3)>);\nstatic_assert(!std::is_same_v<decltype(x1), decltype(x2)>);\nstatic_assert(!std::is_same_v<decltype(x2), decltype(x4)>);\n"},
+  {blocks = [3], prepend = "#include <type_traits>\n", append = "\nstatic_assert(std::is_same_v<decltype(y), decltype(z)>);\n"},
+]
+
+["temp.over.link-1"]
+fingerprint = "86b5d6c3ffcd6604"
+reason = "Link the two translation units and check that each calls its own specialization."
+kind = "run"
+blocks = [1]
+append = '''
+int first = 0;
+int second = 0;
+template<class T> void f(T*) { ++first; }
+void h(int*);
+
+int main() {
+  int value = 0;
+  g(&value);
+  h(&value);
+  return first != 1 || second != 1;
+}
+'''
+units = [
+  {blocks = [2], append = "extern int second;\ntemplate<class T> void f(T) { ++second; }\n"},
+]

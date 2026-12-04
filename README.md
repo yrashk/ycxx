@@ -21,21 +21,9 @@ executable passes its self-check.
 
 ## Status
 
-**Pre-0.1** (as of 2026-12-02). ycxx compiles a substantial subset of C++ (C-like code, classes,
-templates and constant evaluation) on macOS arm64, from source to a signed, running executable,
-with no external compiler, assembler or linker. It also builds static executables from a
-freestanding C++ subset for x86-64 Linux. On macOS arm64 and x86-64 Linux, `<iostream>` hello
-(`std::cout << "hello " << 42 << '\n'`) compiles, links with libycxx and runs, an output stream
-tests as bool (`if (std::cout << x)`), and `std::cin >> x` reads an `int`. Most of the standard
-library is still out of reach; the gaps are mapped in
-[#776](https://github.com/yrashk/ycxx/issues/776). The plan is in
-[DECISIONS.md](DECISIONS.md), the details of the code in [STATUS.md](STATUS.md), and the work in
-[GitHub issues](https://github.com/yrashk/ycxx/issues) and the
-[roadmap](https://github.com/yrashk/ycxx/issues/12).
-
-The [C++26 feature map](https://github.com/yrashk/ycxx/issues/282) lists every language feature
-with its status on `main`, ranked by how much real code uses it. Its map, below, sizes each
-feature by that use and colors it from missing (red) to done (blue); click it for the table.
+**Pre-0.1.** What works today: [STATUS.md](STATUS.md). The
+[C++26 feature map](https://github.com/yrashk/ycxx/issues/282), regenerated on every push; the
+[interactive map](https://ycxx.org/features/) shows the cases behind each score:
 
 <p align="center">
 <a href="https://github.com/yrashk/ycxx/issues/282">
@@ -45,100 +33,6 @@ feature by that use and colors it from missing (red) to done (blue); click it fo
 </picture>
 </a>
 </p>
-
-### What you can do today
-
-Each area's detail is in its user guide in [`docs/guide/`](docs/guide/), also published at
-[ycxx.org/guides](https://ycxx.org/guides/). A change to what ycxx can do updates its guide
-(DECISIONS §6.8).
-
-- **Compile and run programs.** `ycxx cxx a.cpp -o a` builds an executable with ycxx's own front
-  end, IR, code generator and linker: Mach-O on arm64 macOS, ELF on x86-64 Linux, freestanding
-  with `-nostdlib` or hosted against glibc, on x86-64 and AArch64 Linux.
-  [Get started](docs/guide/get-started.md)
-- **The language.** C-like code, classes with inheritance and virtual functions, templates with
-  deduction, constant evaluation on ycxx's own interpreter, and all of preprocessing. The
-  [feature map](https://ycxx.org/features/) says feature by feature what is done.
-  [Types, declarations, expressions](docs/guide/language.md) ·
-  [Classes](docs/guide/classes.md) · [Templates](docs/guide/templates.md)
-- **Build projects.** `ycxx build app` builds the targets a `build.ycxx` workspace declares,
-  with generators and host tools, and `ycxx show` explains the plan.
-  [Build projects](docs/guide/projects.md)
-- **Link and mix objects.** Static and dynamic links, `ycxx archive`, leaf shared libraries, and
-  objects that call, unwind and dispatch together with GCC- and Clang-built code.
-  [Objects, linking and the ABI](docs/guide/linking.md)
-- **Stay resident.** A per-project daemon keeps the analysis between builds and re-runs only what
-  an edit affects; `--watch` rebuilds on change and `--trace-engine` shows every query.
-  [Resident and incremental](docs/guide/resident.md)
-- **Choose a dialect.** `-fcompat=spec|gcc|clang` selects the draft's, GCC's or Clang's behavior
-  where they differ, and `-fproposal=p2688r6` turns on C++29 pattern matching.
-  [Compatibility modes and proposals](docs/guide/modes.md)
-- **Editors and policies.** `ycxx lsp` reports errors as you type and goes to definitions;
-  `-fcheck-policies` checks YCXX Policies.
-  [Editors and policies](docs/guide/editors.md)
-- **Embed it.** The query engine and the compiler build as static or shared libraries.
-  [Embedding](docs/guide/embedding.md)
-
-### Not yet
-
-- The standard library and its headers. On macOS, C headers such as `<stdio.h>` compile without
-  warnings and `printf` runs. libycxx's `<cstdio>` is still tracked under [#133](https://github.com/yrashk/ycxx/issues/133).
-  `<cmath>` (which `<math.h>` includes) does not compile yet. [#349](https://github.com/yrashk/ycxx/issues/349)
-- Native code generation for member-pointer values and general member-pointer expressions.
-  [#411](https://github.com/yrashk/ycxx/issues/411)
-- 128-bit integers through an ellipsis ([#1247](https://github.com/yrashk/ycxx/issues/1247)),
-  and enumerations with a 128-bit underlying type or initializer ([#1176](https://github.com/yrashk/ycxx/issues/1176)).
-- Lambdas in default member initializers and default arguments
-  ([#338](https://github.com/yrashk/ycxx/issues/338)),
-  tuple-like structured bindings, structured bindings to bit-fields or inherited members,
-  and inheriting constructors.
-- Broader native construction, virtual dispatch and table emission, constructing classes with
-  virtual bases ([#1780](https://github.com/yrashk/ycxx/issues/1780)),
-  `typeid`, other `dynamic_cast` forms, and virtual destruction for other class shapes.
-  [#309](https://github.com/yrashk/ycxx/issues/309) · [#310](https://github.com/yrashk/ycxx/issues/310) ·
-  [#294](https://github.com/yrashk/ycxx/issues/294) · [#136](https://github.com/yrashk/ycxx/issues/136)
-- Member class templates, and constraints on class
-  templates outside the directly named primary case and constraints on members.
-- Native throwing beyond the Linux `int` slice, typed and multiple handlers, cleanup during
-  source-level unwinding, and unwind discovery in ycxx-linked programs.
-  [#89](https://github.com/yrashk/ycxx/issues/89) · [#558](https://github.com/yrashk/ycxx/issues/558)
-- Optimization (`-O`) and the extended floating-point types (`std::float16_t`, …).
-- Automatic Linux CRT and library selection and general-purpose ELF object interoperability.
-  [#390](https://github.com/yrashk/ycxx/issues/390)
-- Parity between the two native back ends. x86-64 Linux does not yet pass classes with
-  floating members by value, trivially copyable classes over 16 bytes as arguments, or x87
-  `long double` through an ellipsis. AArch64 macOS does not yet have native `int` throws, unwinding through ycxx
-  frames or native array `new`, which x86-64 has. The
-  full table is [#639](https://github.com/yrashk/ycxx/issues/639).
-
-### In progress
-
-- Optimizer groundwork includes the bounded linear constraint model, FlatZinc export, and
-  reproducible solver builds. The [optimizer experiments](docs/BUILDING.md#optimizer-experiments)
-  cover a solver round trip, extraction comparisons, and export timing. Other C++26 projects
-  can install or vendor the [YCXX Bench package](packages/ycxx-bench/README.md).
-- On x86-64 Linux, `-fycxx-optimize=heuristic` enables unsigned power-of-two division
-  rewrites. `-fycxx-optimize=solver` also enables quotient/remainder fusion.
-  [Model, validation and tracing](docs/design/optimization.md#93-unsigned-division-on-x86-64).
-- Standard headers, starting with `<cstdio>` ([#133](https://github.com/yrashk/ycxx/issues/133)).
-  The pinned library work includes scalar type traits in class-template bases and variable
-  templates, including triviality and POD queries for non-record types, narrow-character object
-  representations, and supported reference-temporary queries
-  ([#218](https://github.com/yrashk/ycxx/issues/218), [#1318](https://github.com/yrashk/ycxx/issues/1318)).
-- ι: statements and declarations, the C++98/11 core: default arguments, block-scope statics,
-  casts and arrays ([#337](https://github.com/yrashk/ycxx/issues/337)).
-- `auto` and lambdas ([#278](https://github.com/yrashk/ycxx/issues/278)): placeholder types,
-  lambdas, generic lambdas and constexpr lambdas are done; captures by reference in constant
-  evaluation wait on the interpreter ([#262](https://github.com/yrashk/ycxx/issues/262)).
-
-- x86-64 ↔ AArch64 back-end parity ([#639](https://github.com/yrashk/ycxx/issues/639)), one
-  gap per PR in priority order.
-- AArch64 Linux, for the [ycxx.org](https://ycxx.org) playground
-  ([#1991](https://github.com/yrashk/ycxx/issues/1991)): ycxx builds on arm64 Linux and links
-  hosted and freestanding executables for `aarch64-unknown-linux-gnu`, and its own test suite
-  runs there.
-
-Next come exceptions ([#89](https://github.com/yrashk/ycxx/issues/89)).
 
 ## Goals
 
