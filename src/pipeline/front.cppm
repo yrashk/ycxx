@@ -30,6 +30,7 @@ struct DiagnosticNote {
 struct DiagnosticInsertion {
   std::string file;
   LineColumn at;
+  std::uint32_t utf16_column;
   std::string text;
   bool operator==(const DiagnosticInsertion&) const = default;
 };
@@ -3032,7 +3033,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     if (const auto& insert = m.details.insertion) {
       const auto source = locations.tokens(in, {insert->after, 1});
       if (source && source->editable)
-        placed.insertion = DiagnosticInsertion{source->file, source->end, insert->text};
+        placed.insertion = DiagnosticInsertion{source->file, source->end, source->end_utf16, insert->text};
     }
     out.messages.push_back(std::move(placed));
   }

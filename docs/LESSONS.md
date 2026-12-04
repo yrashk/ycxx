@@ -1558,6 +1558,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run checks about what work did (sums, allocations, executions) on a build that re-runs
     something, and assert the total is non-zero.
   - Learned on #274.
+- **Editor aliases can have different unsaved contents.** Before offering an edit, compare the
+  target buffer with the source snapshot that supplied the range. Attach the edit to that
+  document's version. Test divergent open aliases and confirm that matching buffers receive
+  the action again. Learned on #2221.
+
 - **Fuzz incremental == cold on every derived output, diagnostics included.** The engine's
   values, dependency lists and executions matched cold runs from the start, but `diags_of` was
   wrong in 119 of 300 edits: pruning by `has_diags` missed a backdated cell whose subgraph gained

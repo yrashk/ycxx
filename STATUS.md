@@ -1809,6 +1809,9 @@ in `lsp` frames (`LspOut`), the last of which carries LSP's exit status (1 after
   document after each batch of changes (what arrived together is diagnosed once, in one call),
   to the URI the editor opened, with UTF-16 columns. Requests before `initialize` get -32002,
   after `shutdown` -32600. `lsp::parse_messages` reads the compiler's `path:line:col: error:` lines.
+- `textDocument/codeAction` offers verified insertions as quick fixes to editors that support
+  code action literals and versioned document edits. `daemon.diagnostics` checks the version,
+  UTF-16 position, and result of applying the edit after moving a diagnostic. (#2221)
 - The daemon: a document is checked with the last served `compile` request that compiled it,
   found by real path (else alone in its directory), in the editor view, under the engine lock.
   One freshness batch and one setting of the buffers serve a batch of documents; each buffer is
