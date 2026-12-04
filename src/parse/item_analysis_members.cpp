@@ -1280,9 +1280,23 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   const bool no_object = spec.is_static || explicit_object;
   if (fn && !member_operator_ok(d, spec.is_static, explicit_object)) return false;
   if (!defaults_allowed(d.params, fn, d.name)) return false;
-  if (!fn && member_template_ && (d.template_args || ps_.is(Tk::less))) {
-    s_.diag(d.name_at, Diag::not_supported, Tk::less);  // a partial specialization (#1594)
-    return false;
+  // `template<…> static T v<args> = …;`: a partial specialization of a static data member
+  // template ([temp.spec.partial.general]/1, [temp.mem]). Its instantiation (`var_`) is analysed
+  // as the specialization it is the pattern of.
+  std::optional<EntityId> partial;
+  if (!fn && member_template_ && !var_ && (d.template_args || ps_.is(Tk::less))) {
+    const auto tmpl = d.template_args ? s_.member_variable_template(c.entity, d.name) : std::nullopt;
+    // One of a base's member template is not declared in the template's scope ([temp.spec.partial.general]).
+    if (!tmpl || s_.world().entities.rec(tmpl->entity).scope != c.entity) {
+      s_.diag(d.name_at, Diag::not_a_template, d.name);
+      return false;
+    }
+    const auto full = partial_arguments(*tmpl, *d.template_args, d.template_args_at);
+    if (!full) return false;
+    partial = s_.variable_specialization(tmpl->entity, *full,
+                                         partial_constraints_ == ConstId::none ? sema::Fp128{} : partial_constraints_fp_);
+    if (d.replay_template_args_at)
+      p_->partial_replays_.emplace(k_, Program::PartialReplay{*d.replay_template_args_at, *tmpl, s_.dependent_calls});
   }
   if (fn) {
     const auto cv = types.rec(d.type).fn_cv;
@@ -1366,7 +1380,9 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   if (spec.is_consteval) flags |= sema::decl_flag::consteval_;
   if (deleted) flags |= sema::decl_flag::deleted;
   if (spec.is_inline || spec.is_constexpr || spec.is_consteval || is_def) flags |= sema::decl_flag::inline_;
-  if (member_declared(d.name, fn ? std::optional(d.type) : std::nullopt, assignment || sem.is_virtual, no_object)) {
+  // A partial specialization, or its instantiation, redeclares no member.
+  if (!partial && !(var_ && d.template_args) &&
+      member_declared(d.name, fn ? std::optional(d.type) : std::nullopt, assignment || sem.is_virtual, no_object)) {
     if (fn && s_.ins().names.spelling(d.name) == lex::conversion_function_name)
       s_.diag(d.name_at, Diag::conversion_redeclared, types.rec(d.type).inner);
     else
@@ -1435,7 +1451,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     if (overridden) p_->overridden_virtuals_.emplace(sem.entity, overridden->entity);
     remember_member_defaults(sem.entity, d.params);
   } else if (member_template_ && !var_) {
-    return static_member_template(spec, d, c, sem, flags);
+    return static_member_template(spec, d, c, sem, flags, partial);
   } else {
     // A static data member: a declaration, unless inline or constexpr ([class.static.data]).
     // One that is const integral or constexpr may give its value in the class, and is then
@@ -1700,7 +1716,8 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   return true;
 }
 
-auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags) -> bool {
+auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags,
+                                          std::optional<EntityId> partial) -> bool {
   sema::Types& types = s_.types();
   if (spec.is_constexpr) d.type = types.add_cv(d.type, sema::Cv::const_);  // [dcl.constexpr]
   const bool has_init = ps_.is(Tk::equal) || ps_.is(Tk::l_brace);
@@ -1737,14 +1754,17 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
   flags |= sema::decl_flag::template_;
   // An initializer in the class is what each specialization is instantiated from.
   if (has_init) flags |= sema::decl_flag::definition;
+  // A partial specialization is a pattern of the template's specializations (`choose_partial`),
+  // and declares no name: the template's name still names the template.
+  if (partial) flags |= sema::decl_flag::partial;
   sem.flags = flags;
   sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
-  sem.constraints = associated_constraints();
+  sem.constraints = partial ? partial_constraints_ : associated_constraints();
   sem.head_constraint = head_constraint_;
   e.type = d.type;
   e.constraints = constraints_fp_;
-  sem.entity = s_.world().entities.entity(e);
-  s_.own.push_back({d.name, sem});
+  sem.entity = partial ? *partial : s_.world().entities.entity(e);
+  if (!partial) s_.own.push_back({d.name, sem});
   p_->declared(sem, k_);
   Ex init;
   const u32 ordinal = u32(decls_.size());

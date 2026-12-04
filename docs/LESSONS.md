@@ -1381,6 +1381,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the neighbouring path, and follow that.
   - Learned on #1786.
 
+- **Look for an open PR on the issue a new one was split from.** #2395 was filed from the header
+  matrix as a new issue. #1594, which it narrows, already had an open, unmerged PR (#2128) that did
+  the same work. The fix was re-derived, down to the same bug: the second in-class partial
+  specialization was registered under the first, because member lookup found the earlier partial
+  and not the primary template.
+  - Do: before you reduce an issue, search the issues and open PRs that touch the same construct
+    (`gh api -X GET search/issues -f q='repo:yrashk/ycxx is:pr is:open <construct>'`).
+  - Do: when a declaration reuses its template's name (a partial or explicit specialization), skip
+    it in `members_before` and in the class's member records. Test with two or more such
+    declarations, not one.
+  - Learned on #2395.
+
 ## Evidence and tests
 
 - **Probe a calling convention by declaring a stand-in, not by reading the compiler's output.**

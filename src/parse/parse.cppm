@@ -5639,7 +5639,8 @@ private:
   // [class.static.data]), a variable template of class `c` ([temp.pre]/2). Its initializer is a
   // pattern ([temp.res]); each specialization's is instantiated from it when used
   // (`Program::variable_instance`, [temp.inst]/7).
-  bool static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags);
+  bool static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags,
+                              std::optional<EntityId> partial = std::nullopt);
 
   // Whether the class already has a member named `n`: in this item, or an earlier member item
   // ([class.mem.general]: a member is declared once).
@@ -6020,6 +6021,8 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
       if (i < names.size() && names[i].member_elaborated_candidate) continue;
       ast::DeclSema d = w_->ins.seqs.at(ms.decls, i);
       if (d.entity == EntityId::none || scoped_enumerator(d)) continue;
+      // A partial specialization of a member template is no member of its own ([temp.spec.partial]).
+      if (d.flags & sema::decl_flag::partial) continue;
       // A friend declaration names a function or class that is not a member ([class.friend]/1).
       if (d.flags & sema::decl_flag::friend_) {
         if (std::ranges::find(out.friends, d.entity) == out.friends.end()) out.friends.push_back(d.entity);
@@ -10673,7 +10676,7 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
   // arguments bind the enclosing levels, and its member item is analysed as the class's.
   const EntityId owner = w_->entities.rec(rec.templ).scope;
   std::optional<ClassInstantiation> of_class;
-  if (auto outer = class_args_.find(std::to_underlying(owner)); outer != class_args_.end() && !partial) {
+  if (auto outer = class_args_.find(std::to_underlying(owner)); outer != class_args_.end()) {
     sema::Bindings all = outer->second;
     all.levels.resize(depth + 1);
     all.levels[depth] = args.levels[depth];

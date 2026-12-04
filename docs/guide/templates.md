@@ -207,7 +207,8 @@ They can also declare static data member templates
 - as `C::v<args>`
 - as `object.v<args>`
 
-They cannot be partially or explicitly specialized yet.
+They can be partially specialized in the class (`template<class T> static constexpr int v<T*> = 2;`),
+also in a class template. They cannot be explicitly specialized yet.
 [#340](https://github.com/yrashk/ycxx/issues/340) [#1594](https://github.com/yrashk/ycxx/issues/1594)
 
 ### Static data members defined outside the class
