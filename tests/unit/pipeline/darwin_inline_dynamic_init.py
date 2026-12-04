@@ -4,7 +4,7 @@ The Darwin counterpart of linux_inline_dynamic_init.py, over the same fixture: e
 its `_ZGV` guard is a weak definition in both units, and the program checks one initialization and
 one object for each, linked by ycxx's linker and the system linker in either object order, also
 with the host compiler's objects for either unit. Two units defining `inline std::string text =
-make();` initialize it once; Linux waits on #400 to destroy it.
+make();` initialize it once, as on Linux.
 
     darwin_inline_dynamic_init.py YCXX HOST_CXX NM
 """

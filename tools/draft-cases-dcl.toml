@@ -163,3 +163,23 @@ replace = [{ from = 'alignas(T) alignas(A) T buffer[N];', to = '  alignas(T) ali
 fingerprint = "1164c8a10f4f96c6"
 reason = "Declare the omitted Bucket type used only through a pointer."
 prepend = "struct Bucket;"
+
+["dcl.init.general-2"]
+fingerprint = "7ab401cc0e59771e"
+reason = "Preserve the nested prvalues and observe one value-initialization of an immovable object."
+kind = 'run'
+source = '''
+int constructions = 0;
+
+struct T {
+  int value;
+  T() : value(++constructions) {}
+  T(const T&) = delete;
+  T(T&&) = delete;
+};
+
+int main() {
+  T x = T(T(T()));
+  return constructions == 1 && x.value == 1 ? 0 : 1;
+}
+'''

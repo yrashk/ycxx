@@ -327,6 +327,11 @@ system_leaf:
         # SSE and mixed INTEGER/SSE eightbytes, merged unions (#642) and MEMORY arguments (#641).
         integer_aggregate_calls(compile, target, source_dir / 'linux_sse_aggregates', scope, cold, cc,
                                 'provider', 'client')
+        # Bit-fields and alignment specifiers in records of up to two eightbytes (#1933). The
+        # provider's noexcept functions call `put`, which may throw (#2148), so ycxx's objects
+        # reference the C++ personality routine for the terminate path ([except.spec]/5).
+        integer_aggregate_calls(compile, target, source_dir / 'linux_sysv_bit_fields', scope, cold, cc,
+                                'provider', 'client', host_libraries=('-lstdc++',))
         # Classes with class-type subobjects, trivial for calls or not, from their facts (#1934).
         member_calls = source_dir / 'linux_class_member_calls'
         integer_aggregate_calls(compile, target, member_calls, scope, cold, cc, 'provider', 'client', without_unwind)
@@ -366,14 +371,8 @@ system_leaf:
         aggregate_parameter = 'unsupported aggregate parameter layout'
         aggregate_result = 'unsupported aggregate result layout'
         cases = (
-            ('struct X { long double x; }; auto f() { return X{1.0}; }', aggregate_result),  # X87 (#1910)
-            ('struct X { long double x; }; int f(X) { return 1; }', aggregate_parameter),
             ('struct X {}; int f(int (*g)(X)) { return g(X{}); }', f'call: {aggregate_parameter}'),
             ('struct X {}; int f(X (*g)()) { X x = g(); return sizeof(x); }', f'call: {aggregate_result}'),
-            ('struct X { int a : 3; }; int f(X x) { return x.a; }', aggregate_parameter),  # #1933
-            ('struct M { int a : 3; }; struct X { M m; double d; }; int f(X x) { return x.m.a; }',
-             aggregate_parameter),
-            ('struct alignas(16) X { long a; }; int f(X x) { return 1; }', aggregate_parameter),  # #1933
             ('struct __attribute__((packed)) X { char a; int b; }; int f(X x) { return x.b; }',
              aggregate_parameter),
             ('struct X [[gnu::packed]];\nstruct X { char a; int b; }; int f(X x) { return x.b; }',
@@ -402,8 +401,6 @@ system_leaf:
             ('template<class T> struct X { char a; T b; };\n'
              'template<class T> struct __attribute__((packed)) X<T*> { char a; int b; };\n'
              'int f(X<int*> x) { return x.b; }', aggregate_parameter),
-            ('struct X { long double a; }; int g(X); int f() { return g(X{1.0}); }',
-             f'call: {aggregate_parameter}'),
             ('struct __attribute__((packed)) X { char tag; long a, b; }; long f(X x) { return x.a; }',
              aggregate_parameter),
             # Source packing that native layout does not apply stays out of memory passing (#641).
