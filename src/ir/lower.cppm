@@ -59,6 +59,7 @@ export struct TypeLayout {
   std::uint8_t sysv_eightbytes = 0;
   std::uint8_t sysv_sse_eightbytes = 0;
   bool sysv_stack_record = false;  // by-value MEMORY argument and hidden-pointer result
+  bool sysv_x87_record = false;    // X87 then X87UP: by-value MEMORY argument and a result in ST0
   bool sysv_empty_record = false;  // a call-trivial empty record classified as NO_CLASS
   bool copy_abi_unknown = false;  // records whose defaulted copy has unresolved triviality
   bool calls_abi_uncertain = false;  // records whose non-triviality for calls is not established
@@ -1710,11 +1711,13 @@ class Lowering {
     if (l.kind != TypeKind::record || !l.trivial_calls) return {};
     auto words = std::uint32_t((l.size + 7) / 8);
     if (config_.sysv_amd64) {
-      if (l.sysv_stack_record) {
+      if (l.sysv_stack_record || (l.sysv_x87_record && args)) {
         if (!args) return {};
         args->add(first, T::i64, 0, words, l.align > 8 ? 2 : 1);
         return {words, T::i64, l.size};
       }
+      // A record of one x87 long double returns it in ST0 (psABI §3.2.3, X87 and X87UP).
+      if (l.sysv_x87_record) return {1, T::f80, l.size};
       const std::uint8_t chunks = l.sysv_eightbytes, sse = l.sysv_sse_eightbytes;
       if (!chunks) return {};
       auto registers = std::uint32_t(std::popcount(chunks));

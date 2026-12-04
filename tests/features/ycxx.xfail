@@ -246,10 +246,6 @@ draft/temp/temp.deduct.call-2.reject.cpp errors elsewhere: 'template' not suppor
 draft/temp/temp.deduct.call-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.deduct.call-5.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.general-10.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.deduct.general-11.accept.cpp 'template' not supported yet
-draft/temp/temp.deduct.general-12.accept.cpp 'template' not supported yet
-draft/temp/temp.deduct.general-13.accept.cpp 'template' not supported yet
-draft/temp/temp.deduct.general-14.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-10.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-11.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-13.reject.cpp errors elsewhere: 'template' not supported yet
@@ -286,7 +282,6 @@ draft/temp/temp.inst-7.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.local-2.accept.cpp 'template' not supported yet
 draft/temp/temp.local-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.local-5.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.mem-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.mem-3.accept.cpp 'template' not supported yet
 draft/temp/temp.mem-6.accept.cpp 'struct' not supported yet
 draft/temp/temp.mem.enum-1.accept.cpp 'template' not supported yet

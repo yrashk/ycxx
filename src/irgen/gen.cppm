@@ -107,6 +107,14 @@ struct FunctionInput {
     std::uint64_t address_point = 0;
   };
   std::span<const SecondaryVptr> secondary_vptrs{};
+  // The primary table's address point: the bytes before it in `constructor_table` or
+  // `destructor_table`, its vbase offsets, offset-to-top and RTTI; zero for the last two alone.
+  std::uint64_t address_point = 0;
+  // The base-object constructor or destructor (C2, D2) of a class with virtual bases (Itanium C++
+  // ABI §2.6.1, #1780): a VTT address follows `this`, the primary vptr is the VTT's first entry,
+  // and the virtual bases it lists are neither constructed nor destroyed ([class.base.init]/7).
+  bool vtt_parameter = false;
+  std::span<const ast::EntityId> skipped_bases{};
   // A this-adjusting entry of a secondary table (Itanium C++ ABI §2.5.2 "thunk", #1154): its body
   // calls `adjusted_target` with the same arguments, `this` moved by `this_adjustment` bytes.
   ast::EntityId adjusted_target = ast::EntityId::none;
@@ -494,6 +502,10 @@ class Gen {
     // address of its object, which the caller initializes ([expr.call]/7).
     std::vector<ir::Ty> entry{ir::Ty::state()};
     if (fn_.this_type) entry.push_back(vty(*fn_.this_type));
+    if (fn_.vtt_parameter) {
+      if (!fn_.this_type) throw Unsupported{"a VTT parameter without an object parameter"};
+      entry.push_back(vty(vtt_type()));
+    }
     ast::QualType rt = facts_.return_type(fty);
     if (cls(rt) == TypeClass::record) {
       entry.push_back(vty(facts_.pointer_to(rt)));
@@ -509,8 +521,10 @@ class Gen {
     }
     if (entry.size() > 33) throw Unsupported{"more than 32 parameters"};
     enter(b_.add_block(entry));
-    uint32_t first = (fn_.this_type ? 2 : 1) + (result_param_ ? 1 : 0);  // the first declared parameter's block parameter
+    // the first declared parameter's block parameter
+    uint32_t first = (fn_.this_type ? 2 : 1) + (fn_.vtt_parameter ? 1 : 0) + (result_param_ ? 1 : 0);
     if (fn_.this_type) this_ = b_.param(block_, 1);
+    if (fn_.vtt_parameter) vtt_ = b_.param(block_, 2);
     if (result_param_) result_ = Place{b_.param(block_, result_param_), rt};
     loc_ = fn_.body_offset;
     if (fn_.adjusted_target != ast::EntityId::none) return adjusting_entry(first);
@@ -623,6 +637,12 @@ class Gen {
   }
 
   ir::NodeId last_node() const { return ir::NodeId(uint32_t(debug_.loc.size() - 1)); }
+
+  // Whether a base-object variant leaves the base subobject of `type` (field `~0u`) to the most
+  // derived class: a virtual base ([class.base.init]/7, [class.dtor]/13).
+  bool skipped_base(std::uint32_t field, ast::QualType type) {
+    return field == ~0u && !fn_.skipped_bases.empty() && std::ranges::contains(fn_.skipped_bases, facts_.class_entity(type));
+  }
 
   // The subobject a destructor's `DestroyMember` destroys: a member, or a base (field `~0u`).
   Place destroyed_member(At m) {
@@ -778,16 +798,28 @@ class Gen {
     return pure(ir::Op::ptr_cast, to, {moved}, {word(ty(to))});
   }
 
+  // A VTT: the address of an array of vptr values (Itanium C++ ABI §2.6).
+  ast::QualType vtt_type() {
+    const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    return facts_.pointer_to(facts_.pointer_to(byte));
+  }
+
   // Itanium ABI §2.5.2: offset-to-top and RTTI precede the table's address point, which the
-  // vptr at offset zero of `*this` holds.
+  // vptr at offset zero of `*this` holds. A base-object variant's VTT holds it instead (§2.6.1).
   void install_vptr(ast::EntityId table_entity) {
     const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
     const auto table_type = facts_.pointer_to(byte);
     const auto vptr_type = facts_.pointer_to(table_type);
-    const auto table = pure(ir::Op::global, table_type, {}, {word(table_entity)});
-    const auto header_size = int_constant(facts_.ptrdiff_type(), 2 * ast::x86_64_linux.pointer_size);
-    const auto address_point = pure(ir::Op::ptr_add, table_type, {table, header_size}, {word(ty(byte))});
     const auto vptr = pure(ir::Op::ptr_cast, vptr_type, {*this_}, {word(ty(vptr_type))});
+    if (vtt_) {
+      if (!fn_.secondary_vptrs.empty()) throw Unsupported{"secondary vptrs from a VTT"};
+      store({vptr, table_type}, load({*vtt_, table_type}));
+      return;
+    }
+    const auto table = pure(ir::Op::global, table_type, {}, {word(table_entity)});
+    const std::uint64_t point = fn_.address_point ? fn_.address_point : 2 * ast::x86_64_linux.pointer_size;
+    const auto header_size = int_constant(facts_.ptrdiff_type(), std::int64_t(point));
+    const auto address_point = pure(ir::Op::ptr_add, table_type, {table, header_size}, {word(ty(byte))});
     store({vptr, table_type}, address_point);
     const auto bytes_type = facts_.pointer_to(byte);
     const auto bytes = pure(ir::Op::ptr_cast, bytes_type, {*this_}, {word(ty(bytes_type))});
@@ -849,6 +881,7 @@ class Gen {
       // [class.base.init]: the member subobject of `*this`.
       auto m = get<ast::MemberInit>(a);
       if (!this_) unsupported(a, "outside a constructor");
+      if (skipped_base(m.field, m.type)) return;  // the most derived class constructs it ([class.base.init]/7)
       // A field of `~0u` is the base class subobject of type `type`.
       Place self{*this_, facts_.pointee(*fn_.this_type)};
       Place p = m.field == ~0u ? subobject(self, ir::Step::base, std::to_underlying(facts_.class_entity(m.type)), m.type)
@@ -886,7 +919,10 @@ class Gen {
       auto d = get<ast::Destructor>(a);
       // [class.cdtor]: virtual calls during destruction use the destructor's class.
       if (fn_.destructor_table != ast::EntityId::none) install_vptr(fn_.destructor_table);
-      for (ast::Child c : ast_.children(d.members)) epilogue_.push_back(child(a, c));
+      for (ast::Child c : ast_.children(d.members)) {
+        const auto destroy = get<ast::DestroyMember>(child(a, c));
+        if (!skipped_base(destroy.field, destroy.type)) epilogue_.push_back(child(a, c));
+      }
       // An exception from the body destroys them too, the first destroyed last pending
       // ([class.dtor]/13, [except.ctor]/3).
       Obligation members(*this);
@@ -3982,6 +4018,7 @@ class Gen {
   std::set<uint32_t> bypassed_locals_;       // discovered from scope transitions during first emission
   std::map<uint32_t, Place> jump_bindings_;  // local index to the address of its current instance
   std::optional<ValueId> this_;              // a non-static member function's `this`
+  std::optional<ValueId> vtt_;               // a base-object variant's VTT (`FunctionInput::vtt_parameter`)
   ast::EntityId pending_constructor_table_ = ast::EntityId::none;  // installed before the first member
   std::optional<Place> result_;              // the object a class result initializes
   uint32_t byval_params_ = 0, result_param_ = 0;  // as ir::Function's

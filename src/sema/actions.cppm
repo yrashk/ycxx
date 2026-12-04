@@ -5472,6 +5472,7 @@ public:
   // [over.ics.list]: rank a braced argument before initializing the selected parameter.
   // A disengaged result is a list conversion this slice does not classify.
   std::optional<Ics> list_ics(const Braced& list, QualType parameter);
+  std::optional<Ics> empty_list_ics(QualType object);
 
   static Ics implicit_object_rank(const TypeRec& function, Cv object_cv, bool object_rvalue) {
     if (!cv_within(object_cv, function.fn_cv)) return {};
@@ -5663,7 +5664,9 @@ public:
         }
       }
       if (!ok) continue;
-      if (unknown) {
+      // A sole non-template candidate is selected however its list conversions rank
+      // ([over.match.best]); initializing its parameters checks them ([dcl.init.list]).
+      if (unknown && !(cands.size() == 1 && !template_list)) {
         if (!unsupported || unknown->begin < unsupported->begin) unsupported = unknown;
       } else {
         viable.push_back({i, std::move(seq)});
@@ -7967,16 +7970,6 @@ public:
         for (const Ex& a : args) lists.push_back(braced_list(a));
       std::vector<ArgShape> shapes;
       for (const Ex& a : args) shapes.push_back(argument_shape(a));
-      // [temp.deduct.call]/1: a braced list deducing an array parameter's bound and element is
-      // not supported yet.
-      auto deduces_array_from_list = [&](const ast::DeclSema& d) {
-        const TypeRec f = types().rec(d.type);
-        for (std::size_t k = 0; k < lists.size() && k < f.params.size(); ++k) {
-          const QualType p = types().canonical(types().referee(f.params[k]));
-          if (lists[k] && types().is_array(p) && types().is_dependent(p)) return true;
-        }
-        return false;
-      };
       // [over.match.oper]: for a binary operator with no class operand, a nonmember
       // candidate needs an enum or enum-reference parameter matching its operand.
       auto eligible_operator_type = [&](QualType type) {
@@ -8010,7 +8003,7 @@ public:
           decls.push_back(&d);
           continue;
         }
-        if (!lists.empty() && deduces_array_from_list(d)) {
+        if (!lists.empty() && deduces_array_from_list(d, lists)) {
           // Keep a possible candidate so it cannot disappear before viability is checked (#231).
           cands.push_back({d.entity, d.type, true, deleted, &d, found_defaults(d)});
           decls.push_back(&d);
@@ -8295,6 +8288,16 @@ public:
     return it == braced_args_.end() ? nullptr : it->second.get();
   }
   bool is_braced(const Ex& e) const { return braced_list(e) != nullptr; }
+  // [temp.deduct.call]/1: whether a braced list argument of a call of function template `d`
+  // deduces an array parameter's bound and element, which is not supported yet (#231).
+  bool deduces_array_from_list(const ast::DeclSema& d, std::span<const Braced* const> lists) {
+    const TypeRec f = types().rec(d.type);
+    for (std::size_t k = 0; k < lists.size() && k < f.params.size(); ++k) {
+      const QualType p = types().canonical(types().referee(f.params[k]));
+      if (lists[k] && types().is_array(p) && types().is_dependent(p)) return true;
+    }
+    return false;
+  }
 
   std::optional<QualType> initializer_list_element(QualType t) {
     if (!types().is_class(t)) return std::nullopt;

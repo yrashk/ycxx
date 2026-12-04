@@ -1823,7 +1823,10 @@ auto Sema::trivially_assigns(Ex e) -> std::optional<bool> {
     const ClassRec* owner = classes().find(w_->entities.rec(function).scope);
     if (!owner) return std::nullopt;
     const auto member = std::ranges::find(owner->members, function, &MemberDeclRec::entity);
-    if (member == owner->members.end()) return std::nullopt;
+    // A specialization of a member template, as `const T& operator=(const auto&) const` selects
+    // for a const object, is user-provided and so never trivial ([class.copy.assign]/9).
+    if (member == owner->members.end())
+      return w_->entities.rec(function).templ != EntityId::none ? std::optional(false) : std::nullopt;
     switch (member->copy_assignment) {
       case CopyAssignment::trivial: trivial = true; break;
       case CopyAssignment::none:
@@ -4188,6 +4191,11 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
     inits.push_back(at(mi, fr.begin));
   }
   ExprInfo info{types().class_type(fr.closure), ValueCategory::prvalue, 0};
+  // A template's definition leaves an operator's undeduced or dependent signature to its
+  // instantiations, and with it the conversion to a pointer to function: the lambda is
+  // type-dependent there, so a conversion of it waits for the instantiation (#2383).
+  if (!generic && in_pattern() && types().is_dependent(call_type))
+    info.flags |= expr_flag::dependent | expr_flag::type_dependent;
   return node(ast::Lambda{info, fr.closure, b_->list(inits)}, fr.begin, end, info);
 }
 

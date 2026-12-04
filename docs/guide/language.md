@@ -112,6 +112,10 @@ evaluation with a `constexpr operator->`.
   type, so `const int& r = {}` reads 0.
 - A braced argument to a known function can initialize a class temporary for a reference
   parameter, including `const std::initializer_list<int>&` with libycxx.
+- Member function calls take braced arguments as free functions do: `b.f({1, 2})`,
+  `b[{1, 2}]`, `b({1, 2})` and `v.push_back({1, 2.0})`. A member with no overloads also takes a
+  designated list, as in `a.add({.kind = 2})`.
+  [#1786](https://github.com/yrashk/ycxx/issues/1786)
 - A braced list initializes a class through its initializer-list constructor first, so
   `std::vector<double> v{1.5, 2.5}` holds two elements, and `std::vector<int> v{3, 4}` holds
   3 and 4, not three 4s. A by-value `std::initializer_list<E>` of any element type takes a braced
@@ -356,8 +360,9 @@ On macOS, programs can use placeholder types:
 - deduced and trailing return types, in templates too;
 - `Concept auto` in ordinary block variables with an `= expression` initializer, with a prior
   unqualified type concept;
-- abbreviated function templates (`int f(auto x)`, `Concept auto`, `auto... xs`) at namespace
-  scope and as member functions, also of class templates, with Clang's and GCC's names.
+- abbreviated function templates (`int f(auto x)`, `Concept auto`, `Concept<int> auto`,
+  `auto... xs`) at namespace scope, as member functions and as constructors, also of class
+  templates and defined outside the class, with Clang's and GCC's names.
 
 [#286](https://github.com/yrashk/ycxx/issues/286)
 

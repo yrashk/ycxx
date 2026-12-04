@@ -332,6 +332,9 @@ struct DynamicClassEmission {
   std::vector<sema::VirtualSlot> slots;
   std::vector<SecondaryEmission> secondaries{};
   RttiShape rtti{};
+  // A class with virtual bases (#1780): its primary table's vbase offsets, entry i being i + 3
+  // words before the address point (Itanium C++ ABI §2.5.2).
+  std::vector<std::int64_t> vbase_offsets{};
 };
 
 struct PeerVirtualClass {
@@ -1427,6 +1430,7 @@ Special symbol_special(sema::EntityKind kind) {
     case sema::EntityKind::destructor: return Special::destructor;
     case sema::EntityKind::deleting_destructor: return Special::deleting_destructor;
     case sema::EntityKind::base_object_destructor: return Special::base_object_destructor;
+    case sema::EntityKind::base_object_constructor: return Special::base_object_constructor;
     case sema::EntityKind::this_adjusting_entry: return Special::this_adjusting_entry;
     default: return Special::none;
   }
@@ -1590,6 +1594,7 @@ void emit_dynamic_tables(TranslationUnit& tu, sema::World& world, const std::vec
     DynamicTable table{entity, record.cls, {}, EntityId::none, !table_here || owned->second, !table_here};
     describe(table, record.rtti);
     if (table_here) {
+      table.vbase_offsets = record.vbase_offsets;
       for (const sema::VirtualSlot& slot : record.slots) table.slots.push_back(slot_entry(slot, 0));
       for (const SecondaryEmission& secondary : record.secondaries) {
         for (std::size_t k = 0; k < secondary.slots.size(); ++k)
@@ -2539,6 +2544,21 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   // its base's; a keyless base whose table is not used here gets its descriptor alone.
   std::vector<DynamicClassEmission> dynamic_classes;
   std::set<EntityId> peer_primary_bases;
+  // The classes with virtual bases whose tables, constructors and destructors this unit emits
+  // (#1780): nothing in them is polymorphic, and their virtual bases are direct ones without
+  // virtual bases of their own. Others are refused below.
+  std::set<EntityId> virtual_base_classes;
+  const auto virtual_base_tables = [&](EntityId c) {
+    const auto& record = classes.rec(c);
+    if (!record.vbase_layout || record.polymorphic || record.dynamic || record.virtual_layout_unsupported ||
+        record.unapplied_layout || record.has_explicit_alignment() || uncertain_layouts.contains(c) ||
+        internal_class(c) || names_tu_local(program, c, /*include_value_types=*/true))
+      return false;
+    return std::ranges::all_of(record.bases, [&](const sema::BaseRec& base) {
+      const auto* b = classes.find(base.cls);
+      return b && b->defined && !b->layout_requires_virtual_support && !b->vbase_layout && !uncertain_layouts.contains(base.cls);
+    });
+  };
   // Itanium §2.9.5: a class's descriptor shape, from its direct bases and where they are.
   auto rtti_shape = [&](EntityId c) -> std::optional<RttiShape> {
     const auto& record = classes.rec(c);
@@ -2558,20 +2578,32 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       return out;
     }
     out.vmi = true;
-    // `__non_diamond_repeat_mask`: a class is a base more than once.
-    std::map<EntityId, std::uint32_t> count;
+    // `__non_diamond_repeat_mask`: a class is a base subobject more than once;
+    // `__diamond_shaped_mask`: a virtual base is reached along more than one path.
+    std::map<EntityId, std::uint32_t> count, reached;
     const auto walk = [&](this auto&& self, EntityId cls) -> void {
       for (const sema::BaseRec& base : classes.rec(cls).bases) {
+        if (base.virtual_ && reached[base.cls]++ != 0) continue;
         ++count[base.cls];
         self(base.cls);
       }
     };
     walk(c);
     if (std::ranges::any_of(count, [](const auto& entry) { return entry.second > 1; })) out.vmi_flags |= 1;
+    if (std::ranges::any_of(reached, [](const auto& entry) { return entry.second > 1; })) out.vmi_flags |= 2;
     for (std::size_t i = 0; i < record.bases.size(); ++i) {
       const sema::BaseRec& base = record.bases[i];
-      if (base.virtual_) return std::nullopt;  // the virtual base offset's entry (#1780)
-      out.vmi_bases.emplace_back(base.cls, std::int64_t((*offsets)[i] << 8) | (base.access == ast::Access::public_ ? 2 : 0));
+      const std::int64_t access = base.access == ast::Access::public_ ? 2 : 0;
+      if (!base.virtual_) {
+        out.vmi_bases.emplace_back(base.cls, std::int64_t((*offsets)[i] << 8) | access);
+        continue;
+      }
+      // A virtual base's offset is where its vbase offset entry is, before the address point,
+      // with `__virtual_mask`.
+      const auto index = virtual_base_tables(c) ? record.vbase_layout->vbase_index(base.cls) : std::nullopt;
+      if (!index) return std::nullopt;  // #1780
+      const std::int64_t entry = -std::int64_t(3 + *index) * std::int64_t(world.target.pointer_size);
+      out.vmi_bases.emplace_back(base.cls, entry * 256 | access | 1);
     }
     return out;
   };
@@ -2591,20 +2623,37 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     }
     return true;
   };
+  // The tables and type information name the class and its bases.
+  const auto hidden_value = [&](this auto&& self, EntityId cls) -> bool {
+    return names_hidden_class_value(cls, nullptr) ||
+           std::ranges::any_of(classes.rec(cls).bases, [&](const sema::BaseRec& base) { return self(base.cls); });
+  };
   for (EntityId c : std::vector<EntityId>(classes.classes().begin(), classes.classes().end())) {
     const auto& record = classes.rec(c);
     if (record.peer_automatic_primary_base != EntityId::none)
       peer_primary_bases.insert(record.peer_automatic_primary_base);
-    if (!record.dynamic) continue;
+    if (!record.dynamic) {
+      // A table with vbase offsets alone, weak where a constructor or destructor installs it.
+      // Without one, its constructors and destructors are refused below.
+      if (!virtual_base_tables(c)) continue;
+      auto rtti = rtti_shape(c);
+      const auto offsets = program.virtual_base_offsets(c);
+      const auto& layout = *record.vbase_layout;
+      if (!rtti || !offsets || offsets->size() != layout.virtual_bases.size() || !plain_bases(*rtti) || hidden_value(c))
+        continue;
+      DynamicClassEmission emission{c, EntityId::none, EntityId::none, record.defined, false, std::nullopt, {}, {},
+                                    std::move(*rtti)};
+      for (EntityId base : layout.vbase_offsets)
+        emission.vbase_offsets.push_back(std::int64_t((*offsets)[std::size_t(
+            std::ranges::find(layout.virtual_bases, base) - layout.virtual_bases.begin())]));
+      dynamic_classes.push_back(std::move(emission));
+      virtual_base_classes.insert(c);
+      continue;
+    }
     const auto& dynamic = *record.dynamic;
     const auto key = program.member_decl(dynamic.key_function);
     const auto& group = dynamic.secondaries.empty() ? std::optional<GroupLayout>(GroupLayout{}) : group_layout(c);
     auto rtti = rtti_shape(c);
-    // The tables and type information name the class and its bases.
-    const auto hidden_value = [&](this auto&& self, EntityId cls) -> bool {
-      return names_hidden_class_value(cls, nullptr) ||
-             std::ranges::any_of(classes.rec(cls).bases, [&](const sema::BaseRec& base) { return self(base.cls); });
-    };
     if (!group || !rtti || !plain_bases(*rtti) || hidden_value(c)) {
       block_virtual_emission(tu, program, record);
       return tu;
@@ -2629,9 +2678,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
           const EntityId cls = thrown.exception_class;
           if (cls != EntityId::none && !thrown.staged && !part.described_exception_classes.contains(cls)) {
             const auto& record = classes.rec(cls);
-            if (record.dynamic) {
+            if (record.dynamic || virtual_base_classes.contains(cls)) {
               part.described_exception_classes.insert(cls);
-            } else if (!record.polymorphic) {
+            } else if (!record.polymorphic && !record.vbase_layout) {
               if (auto shape = rtti_shape(cls); shape && plain_bases(*shape)) {
                 if (plain_seen.insert(cls).second) plain_rtti.push_back(std::move(*shape));
                 part.described_exception_classes.insert(cls);
@@ -2742,14 +2791,48 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     tu.entities.back().unsupported_class_parameter_signature = names_hidden_class_value(e, nullptr);
     tu.variables.push_back({.entity = e, .type = object.type, .init = object.args.front().value, .at = {}, .coalesced = true});
   }
-  // A class with virtual bases has its layout (#310); its constructors and destructors need the
-  // VTT and construction tables, and its virtual functions its tables, which are not emitted yet
-  // (#1780). An inline one is left to the units that can emit it: a use refers to their
-  // definition. Another definition here is refused.
+  // A class with virtual bases whose table this unit emits (`virtual_base_classes`): each
+  // constructor and destructor installs it, and has a base-object variant (C2, D2) that takes a
+  // VTT, installs the vptr from it and leaves the virtual bases to the most derived class
+  // (Itanium C++ ABI §2.6.1, §5.1.4.3; [class.base.init]/7, [class.dtor]/13).
+  std::set<EntityId> virtual_base_variants;
+  for (std::size_t i = 0, n = tu.functions.size(); i < n; ++i) {
+    const auto& entity = world.entities.rec(tu.functions[i].entity);
+    const bool constructor = entity.kind == sema::EntityKind::constructor;
+    if ((!constructor && entity.kind != sema::EntityKind::destructor) || tu.functions[i].body.tree == ast::NodeId::none ||
+        !virtual_base_classes.contains(entity.scope))
+      continue;
+    // A static local is named after the complete-object entry; the variants would each define it.
+    if (std::ranges::any_of(ins.seqs.elements(tu.functions[i].body.locals), [&](const ast::LocalRec& local) {
+          return local.decl != ast::NodeId::none && ins.ast.is<ast::StaticVar>(local.decl);
+        }))
+      continue;
+    const auto& layout = *classes.rec(entity.scope).vbase_layout;
+    const EntityId table = sema::virtual_table_entity(world, entity.scope);
+    const ast::Loc location{tu.functions[i].item, tu.functions[i].body_offset};
+    FunctionDef& complete = tu.functions[i];
+    (constructor ? complete.constructor_table : complete.destructor_table) = table;
+    complete.address_point = (2 + layout.vbase_offsets.size()) * world.target.pointer_size;
+    declare_virtual_table(table, location);
+    FunctionDef base = complete;
+    base.entity = base.decl.entity = destructor_variant(
+        world, complete.entity, constructor ? sema::EntityKind::base_object_constructor : sema::EntityKind::base_object_destructor);
+    base.vtt_parameter = true;
+    base.skipped_bases = layout.virtual_bases;
+    virtual_base_variants.insert(complete.entity);
+    virtual_base_variants.insert(base.entity);
+    declare(base.decl, location);
+    tu.functions.push_back(std::move(base));
+  }
+  // Other classes with virtual bases have their layout (#310); their constructors and destructors
+  // need the VTT and construction tables, and their virtual functions their tables, which are not
+  // emitted yet (#1780). An inline one is left to the units that can emit it: a use refers to
+  // their definition. Another definition here is refused.
   std::erase_if(tu.functions, [&](const FunctionDef& f) {
     const auto& entity = world.entities.rec(f.entity);
     const auto* owner = entity.scope == EntityId::none ? nullptr : classes.find(entity.scope);
-    if (!owner || !owner->vbase_layout || f.body.tree == ast::NodeId::none) return false;
+    if (!owner || !owner->vbase_layout || f.body.tree == ast::NodeId::none || virtual_base_variants.contains(f.entity))
+      return false;
     if (entity.kind != sema::EntityKind::constructor && entity.kind != sema::EntityKind::destructor && !f.decl.is_virtual)
       return false;
     // Inline, implicit, or of a class template specialization: every unit that uses it may emit it.

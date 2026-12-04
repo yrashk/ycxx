@@ -174,10 +174,12 @@ be deduced from `auto` or `decltype(auto)`.
 [#643](https://github.com/yrashk/ycxx/issues/643)
 
 x87 `long double` does the same with x87 instructions, and its fixed-prototype arguments and
-results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet:
+results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). So do classes
+holding one by value, such as `std::chrono::duration<long double>`
+([#1910](https://github.com/yrashk/ycxx/issues/1910)). Not yet:
 
-- a `long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
-- a class holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910))
+- a `long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)),
+  or a class through an ellipsis ([#196](https://github.com/yrashk/ycxx/issues/196))
 
 See also:
 
@@ -209,7 +211,9 @@ the stack and return through memory.
   with Clang. GCC passes it in registers, and so does `-fcompat=gcc`: build objects that
   exchange such classes with GCC in that mode.
   [#2079](https://github.com/yrashk/ycxx/issues/2079)
-- Records holding `long double` or bit-fields are not supported yet.
+- Records with named bit-fields or alignment specifiers up to 16 pass as GCC's and Clang's do:
+  a bit-field counts as an integer over the bytes it occupies.
+  [#1933](https://github.com/yrashk/ycxx/issues/1933)
 
 [Linux integer aggregate ABI](../design/linux-integer-aggregates.md)
 
@@ -382,8 +386,9 @@ pending in its function as a throwing call does.
 On both Linux targets, a `throw` of a class with a constructor or destructor, or with bases,
 builds the object in the runtime's exception memory and frees that memory if the constructor
 throws. A peer's handler catches it by the class or a public base, and the runtime calls its
-destructor after the handler. Classes with a virtual base and classes aligned above 16 bytes are
-refused at the `throw`. ycxx's own handlers do not catch class objects yet
+destructor after the handler, by a virtual base too when ycxx constructs the class (see
+[Virtual base classes](classes.md#virtual-base-classes)). Other classes with a virtual base, and
+classes aligned above 16 bytes, are refused at the `throw`. ycxx's own handlers do not catch class objects yet
 ([#2184](https://github.com/yrashk/ycxx/issues/2184)).
 [#2050](https://github.com/yrashk/ycxx/issues/2050)
 

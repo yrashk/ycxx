@@ -1388,8 +1388,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   `unit.linux_x87` checks exact bits against GCC-compiled code in both call
   directions ([#645](https://github.com/yrashk/ycxx/issues/645),
   [#1908](https://github.com/yrashk/ycxx/issues/1908)). Not yet: `long double`
-  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
-  and classes holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)).
+  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)).
   `__builtin_bit_cast` converts a `long double` to and from a 16-byte class of unsigned members
   ([#1911](https://github.com/yrashk/ycxx/issues/1911)).
 - Fixed-prototype calls pass and return records trivial for calls by value under AMD64 psABI
@@ -1397,14 +1396,26 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   bases, member classes, arrays and union members: integral and enum values, pointers,
   references and pointers to members are INTEGER, `float` and `double` are SSE, INTEGER wins
   over SSE in a shared eightbyte, and padding leaves NO_CLASS ([#642](https://github.com/yrashk/ycxx/issues/642)).
+  An x87 `long double` is X87 then X87UP: a record of one alone (a member, a one-element array,
+  a base, a union member) passes in memory and returns in ST0, as GCC 16.2 and Clang 23.1 do. X87
+  or X87UP sharing an eightbyte with SSE makes the record MEMORY; INTEGER wins over X87 and X87UP,
+  and the record is MEMORY unless INTEGER covers both eightbytes (a union with `long long[2]`:
+  two GPRs). MEMORY records of 16 bytes pass on the stack and return through the hidden pointer
+  (psABI §3.2.3 merge and post-merger rules, [#1910](https://github.com/yrashk/ycxx/issues/1910)).
+  `unit.linux_x87` exchanges them with GCC-compiled code and `own/abi/long-double-records` with
+  Clang's, both ways.
   Enum fields use their known underlying integer layout ([dcl.enum]/8). Unapplied enum layout
   annotations prevent this classification ([#1682](https://github.com/yrashk/ycxx/issues/1682)).
   SSE eightbytes pass in XMM registers (a lone trailing `float` as 4 bytes, two floats as one
   double's bits) and INTEGER ones in GPRs. An argument goes whole to the stack if either class
   lacks registers, and later arguments can use the remaining registers. Results use RAX and RDX,
-  XMM0 and XMM1, in eightbyte order. Bit-fields and alignment specifiers above eight
-  ([#1933](https://github.com/yrashk/ycxx/issues/1933)) and `long double` members
-  ([#1910](https://github.com/yrashk/ycxx/issues/1910)) leave a record of up to 16 bytes unsupported.
+  XMM0 and XMM1, in eightbyte order. A bit-field is INTEGER over the bytes its bits occupy,
+  whatever the declared type, so it turns a `float`'s eightbyte INTEGER; padding from an
+  alignment specifier up to 16 is NO_CLASS, and a 16-byte aligned record on the stack takes a
+  16-byte aligned slot, as GCC 16.2 and Clang 23.1 do ([#1933](https://github.com/yrashk/ycxx/issues/1933)).
+  `unit.linux_compile` exchanges them with GCC-compiled code (`linux_sysv_bit_fields`) and
+  `own/abi/bit-field-records` with Clang's, both ways. Unnamed bit-fields (#307) and class
+  alignment above 16 are not classified.
   A class with class-type members, bases or arrays of classes that is not trivial for calls
   passes by address and returns through the hidden pointer once one of its destructor or copy or
   move constructors is proved nontrivial, or both constructors deleted, from its members' facts
@@ -3231,8 +3242,22 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   `{e}` as `e` binds (/9, /10). `std::max({...})` reaches the comparator gap of #1893.
 - Constructor templates of a class without a viable initializer-list constructor (`f({"a", "b"})`
   against `std::vector<int>`'s iterator pair), deducing an array bound and element from a list,
-  class-valued clauses, and array cases remain under #231. Braced arguments in member calls are
-  #1786.
+  class-valued clauses, and array cases remain under #231. So does `m.insert({4, Counted(40)})`
+  on a `std::map`, whose `pair` the list would initialize through constructor templates.
+- Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
+  `p->f({...})`, `b[{1, 2}]`, `b({1, 2})`, explicit object member functions, members of class
+  template specializations and member templates, and `std::vector<P>::push_back({1, 2.0})`
+  (#1786, from #2152).
+  - A reference parameter of class type binds the temporary the list initializes, so
+    `f(P&&)` is better than `f(const P&)` ([over.ics.list]/9, [over.ics.rank]/3.2.3).
+  - `{}` for a class with a single eligible default constructor is a user-defined conversion by
+    it, whatever constructor templates the class has ([over.ics.list]/7, from #2136).
+  - A call with a single non-template candidate selects it whatever its list ranks. Initializing
+    its parameter checks the list, so `a.add({.kind = 2})` with a designated list works
+    ([over.match.best], [dcl.init.list]).
+- `std::tuple` builds, copies, assigns, compares for equality and reads with `get<>`
+  (`tests/own/headers/tuple.run.cpp`, from #2136). Its relational comparison (#1882), `std::string`
+  elements (#1724) and constexpr tuples (#25) stay in `tests/own/headers/tuple-gaps.run.cpp`.
 - Tests: `tests/own/braced-overloads/`.
 
 ## `std::initializer_list` backing array (#329)
@@ -3442,7 +3467,7 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   member alias of a dependent base, and `x.S::operator()(i)` where `x.S::f(i)` is supported
   ([expr.prim.id.qual], #1787).
 - Not yet: built-in candidates for a class operand that converts to a pointer or an index that
-  converts to an integer (#2415); braced arguments of member calls, `operator[]` included (#1786);
+  converts to an integer (#2415);
   a class-qualified member access other than one that suppresses virtual dispatch, for operators
   as for other names (`s.S::operator==(t)`, #1136); pack expansions among the
   indices or arguments of a constraint's written call or subscript, which still use the vendor
@@ -4696,19 +4721,27 @@ generic lambdas. `ItemAnalysis::abbreviated_declarator` then makes the declarati
 template or a member function template. The invented parameters' constraints are associated
 constraints after the head's requires-clause ([temp.constr.decl]/3.3).
 - Covered: namespace-scope functions; member functions of classes and class templates, defined
-  in the class or, for an ordinary class, outside it; `std::ignore`'s
+  in the class or outside it, where a class template's member gets a second head
+  (`template <class C> int W<C>::f(auto)`, found by `qualified_hook`); constructors, in the
+  class or outside it (`ItemAnalysis::special_member`, `out_of_class_special`, with
+  `abbreviated_parameters`); type-constraints with arguments (`Same<int> auto`,
+  `Parser::constrained_auto_with_arguments_ahead`); `std::ignore`'s
   `constexpr const T& operator=(const auto&) const noexcept`; partial ordering against a
   constrained overload; explicit template arguments for invented parameters; redeclaration
   as the equivalent template (`template <class T> int f(T);` then `int f(auto x) {}`, a GCC
   divergence in `docs/compatibility.toml`). Names match Clang and GCC, also `Tk` for a
   constrained one.
 - Tests: `tests/own/abbreviated-function-templates/` (`basic.run.cpp`, `mangle.run.cpp` with a
-  Clang peer, `template-redeclaration.run.cpp`, `rejected.reject.cpp`).
+  Clang peer, `template-redeclaration.run.cpp`, `rejected.reject.cpp`, `constructors.run.cpp`,
+  `constructors.reject.cpp`, `class-template-members.run.cpp`, `constraint-arguments.run.cpp`,
+  `member-constraints.reject.cpp`).
+- A member template's identity includes its head's and its invented parameters'
+  type-constraints (`associated_constraints_fp`), so `template <Small T> int f(T)` overloads
+  `template <class T> int f(T)` in a class, and its definition outside the class keeps them.
 - Not yet (#286): a placeholder parameter with other declarators in the same declaration
-  (`void f(auto), g(int);`), the definition of a class template's abbreviated member outside the
-  class (`template <class C> void W<C>::f(auto) {}`), friend declarations, and concept names with
-  arguments (`Same<int> auto`, as for variables). An explicit object parameter of placeholder
-  type waits for #1791.
+  (`void f(auto), g(int);`), friend declarations, and a namespace-scope variable of constrained
+  placeholder type (`Small auto v = 1;` at namespace scope). An explicit object parameter of
+  placeholder type waits for #1791.
 
 ## Dependent type friends in class templates (#689)
 
@@ -5608,6 +5641,43 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - Not yet: drift of retained bytes over a long daemon session, a peak per request, and small
   inexactness (#284).
 
+## Virtual base classes, step 2: constructors, destructors and tables (#1780, 2026-12-04)
+
+- **Which classes.** A class whose virtual bases are all direct. Neither the class nor any of its
+  bases is polymorphic, and no base has virtual bases of its own. This is
+  `virtual_base_tables` in `unit_of` (`src/pipeline/front.cppm`). The class must have
+  external linkage and a layout the unit is sure of. Constructors and destructors of other
+  classes with virtual bases are still refused as in step 1.
+- **Order** ([class.base.init]/13, [class.dtor]/13).
+  - Construction: the virtual bases first, in inheritance graph order, then the nonvirtual bases
+    in declaration order. A mem-initializer can name a direct virtual base.
+  - Destruction: the nonvirtual bases, then the virtual bases in the reverse order.
+  - Before, sema built direct virtual bases in declaration order with the others; nothing emitted
+    those bodies until now.
+- **Entries** (Itanium C++ ABI §5.1.4.3). Each constructor and destructor is emitted twice.
+  - The complete-object entry (C1, D1) constructs and destroys the virtual bases at their offsets
+    in the complete object.
+  - The base-object entry (C2, D2) is a `FunctionDef` with `vtt_parameter` and `skipped_bases`.
+    Its entity has kind `base_object_constructor` or `base_object_destructor`. It takes the VTT
+    after `this`, installs the vptr from the VTT's first entry, and leaves the virtual bases
+    alone (§2.6.1, [class.base.init]/7).
+  - A constructor with a static local is still refused: both entries would define the local.
+- **Table** (§2.5.2). The class's table holds its vbase offsets, then offset-to-top and RTTI, with
+  no function entries (`DynamicTable::vbase_offsets`). It is weak, wherever a constructor or
+  destructor installs it, as Clang emits it. The vptr's address point skips the vbase offsets
+  (`FunctionInput::address_point`). No `_ZTT` VTT is emitted: none of these classes uses one.
+- **RTTI** (§2.9.5). The `__vmi_class_type_info` base entry of a virtual base carries
+  `__virtual_mask`. Its offset is the position of the base's vbase offset entry before the
+  address point. `__diamond_shaped_mask` is set for a virtual base reached along several paths.
+  A thrown object of such a class is caught by its virtual base.
+- **Tests:**
+  - `tests/own/virtual-bases/construction-order.run.cpp` and
+    `base-object-variants.run.cpp`, in which a Clang class derives from one and calls its C2
+    and D2 with its VTT;
+  - `tests/unit/pipeline/linux_local_unwind/class_throws*.cpp`.
+- **Next:** diamonds and deeper hierarchies (the full VTT, construction tables), then
+  polymorphic virtual bases (#1780).
+
 ## Virtual base classes, step 1: layout, lookup and conversions (#310, 2026-11-29)
 
 - **Base-specifiers** take `virtual` before or after the access-specifier, in classes and class
@@ -5631,9 +5701,9 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - **Code**: a derived-to-virtual-base conversion reads the vbase offset from the table the object's
   vptr points to, after a null test for pointers (`virtual_base_address` in irgen). Code compiled by
   ycxx reads and writes objects that GCC or Clang constructed (`tests/own/virtual-bases`).
-- **Not yet** (#1780): native constructors and destructors (VTT parameters, construction tables),
-  virtual tables, thunks and `__vmi_class_type_info` for these classes, and virtual calls through
-  them. Inline ones are left to the units that emit them; another definition is refused with
+- **Not yet** (#1780): beyond step 2's classes, native constructors and destructors (VTT
+  parameters, construction tables), virtual tables, thunks and `__vmi_class_type_info` for these
+  classes, and virtual calls through them. Inline ones are left to the units that emit them; another definition is refused with
   "native output for the constructors, destructors and virtual functions of a class with virtual
   bases is not supported yet". Constructing such a class therefore needs an object from another
   compiler.
@@ -6345,7 +6415,9 @@ checked against Clang 23 and GCC 16 probes).
   keeps each `ClosureDef`.
 - **Calls:** a class object's `operator()` is found and called ([over.call.object]); a member
   function called on a prvalue object materializes it. A captureless closure converts to a
-  pointer to function through its static invoker (assignment, arguments, unary `+`).
+  pointer to function through its static invoker (assignment, arguments, unary `+`). In a
+  template's definition, a lambda whose result is still undeduced or whose signature is dependent
+  is type-dependent, so the conversion happens in each instantiation (#2383).
 - **Emission and ABI:** the front end emits each closure's `operator()` and invoker with the
   body that has it. Mangling: `<local-name>`s with `Ul <lambda-sig> E [n] _`, the invoker
   `8__invoke`, closure types as template arguments; a specialization for a TU-local closure is

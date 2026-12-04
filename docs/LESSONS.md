@@ -965,6 +965,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A declaration's identity is only complete after `associated_constraints()`.** Its
+  `constraints_fp_` holds the requires-clauses' tokens from the start, but the head's and the
+  invented parameters' type-constraints are mixed in only by `associated_constraints()`. The
+  in-class redeclaration check and the out-of-class definition's match ran before it, so
+  `template <class T> int f(T);` and `template <Small T> int f(T);` were "redeclarations", and a
+  class template's `int f(Small auto)` defined outside it matched no member (#286).
+  - Do: compare a member template's identity with `associated_constraints_fp()`, which gives the
+    final fingerprint whether or not `associated_constraints()` has run.
+  - Learned on #286.
+
 - **Measure a header matrix, not one program, once the program works.** By the time #776 was
   re-measured, `<iostream>` hello had 0 errors on Linux. The useful measure was each standard
   header alone: 45 of 115 still failed. Ranking their first errors showed a few roots blocking
@@ -1004,6 +1014,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a check depends on an oracle's reading of "possibly parenthesized", probe the
     parenthesized form separately: GCC 16 moves `return (x);` but not `throw (x);`.
   - Learned on #2050.
+
+- **A lambda whose type the definition cannot finish is type-dependent.** In a function template,
+  `void (*f)(int) = [](int) {};` was rejected in the definition, not the instantiation. The
+  definition leaves an undeduced `void` result to its instantiations (`close_lambda` skips
+  deduction `in_pattern()`), so the pattern's closure has no invoker, yet the lambda-expression
+  was not marked dependent, and the conversion ran and failed there (#2383).
+  - Do: when a definition defers part of an entity's type to its instantiations, mark the
+    expressions of that type dependent, so the checks that need the type wait too.
+  - Do: probe a template-only failure with the template never instantiated. If it still fails,
+    the definition is checking something it should defer.
+  - Learned on #2383.
 
 - **A stand-in keyed on a broad property outlives its reason.** #569 kept every lambda that
   returns a polymorphic class out of native code, because such classes had no native layout then.
@@ -1064,6 +1085,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     policy checker and other pipeline code read `fn_noexcept` from the type. The first #2368 head
     failed `unit.policies_contracts` because of it.
   - Learned on #244.
+
+- **Code behind a refusal is untested, however old.** Sema had built the constructor bodies of
+  classes with virtual bases since #1796, but the back end refused to emit them. When #1780
+  lifted the refusal, `struct B : X, virtual A` constructed `X` before `A` and destroyed `A`
+  before `X`; [class.base.init]/13 and [class.dtor]/13 want the virtual bases first and last.
+  - Do: when you lift a refusal, read the code it kept unreachable as new code. Run probes that
+    log construction and destruction order against GCC and Clang before you trust it.
+  - Learned on #1780.
 
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
   `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
@@ -1373,7 +1402,43 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     again from it.
   - Learned on #2136.
 
+- **A stale PR's helper may already be done another way on `main`.** #2152 extended #2136's
+  `braced_lists_non_deduced` to member calls. Meanwhile #2177 had made `Templates::deduce_call`
+  treat a list as a non-deduced context, so the member-call port needed only the free-call path's
+  `deduces_array_from_list` check, hoisted into a member, and none of #2136's helper.
+  - Do: before you port a helper from a stale PR, read how `main` now handles the same case in
+    the neighbouring path, and follow that.
+  - Learned on #1786.
+
 ## Evidence and tests
+
+- **`tests/own` peers are compiled without exceptions.** The harness compiles a `PEER:` source
+  with `-fno-exceptions`, so a peer cannot `try` or `catch`. On #1780, a peer that caught a
+  thrown class by its virtual base came back UNRESOLVED.
+  - Do: test a class that ycxx throws and a peer catches in `tests/unit/pipeline/linux_local_unwind`
+    (`class_throws*.cpp`). Its peer has exceptions, and the aarch64 Linux suite runs it too.
+  - Learned on #1780.
+
+- **Probe a calling convention by declaring a stand-in, not by reading the compiler's output.**
+  For #1910 it was not obvious from the psABI alone whether a union of a `long double` and a
+  `long long[2]` passes in registers or in memory. Reading GCC's or Clang's emitted code to find
+  out is not allowed outside a performance diagnosis.
+  - Do: define `extern "C" R f(T)` in one object and declare it in another with a stand-in whose
+    class is known: `long double` (memory, ST0), `struct { long a, b; }` (two GPRs, RAX and RDX),
+    `struct { long a, b, c; }` (hidden pointer). The stand-in whose call returns the right bytes
+    names the class. Run one process per case, since a wrong guess can crash.
+  - Do: on AArch64 without a sysroot, link freestanding objects with `ld.lld -static -e _start` and
+    run them under `qemu-aarch64`. Move the records without arithmetic, so no soft-float library is
+    needed, and write `0.0L` rather than `0`, since ycxx converts an `int` at run time at `-O0`.
+  - Learned on #1910.
+
+- **Before relaxing an ABI fence, grep the open branches for what else it refuses.** #1933 let
+  bit-fields through the System V classifier while the unmerged #2125 added unnamed bit-fields
+  to the same refusal. Had the two edits landed on different lines, the merge would have been
+  clean and records with unnamed bit-fields would have taken Clang's class in every mode.
+  - Do: `git grep -n <field> origin/<branch> -- src` for the fields a fence tests, on every open
+    branch of the same area, and name in the PR how the merge must resolve.
+  - Learned on #1933.
 
 - **A header test on one Linux target can reach different system headers on the other.** #2381
   added `tests/own/headers/vector-at-exceptions.run.cpp`, gated on x86-64 Linux before merging.
@@ -2160,6 +2225,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: compile the pinned example and a reduction from the normative rule separately. Record
     the example's expected failure and use the reduction to verify the compiler fix.
   - Learned on #2246 and #2247.
+
+- **Probe a standard-library program on a local merge of every queued PR it needs.** On #1786,
+  the branch was stacked on #2136, and `v.push_back({1, 2.0})` stopped in `<vector>` at errors
+  that #2123 had already fixed (`'~'`, `'default'`, `'friend'`). Those errors said nothing about
+  the member-call change. Merging #2123 into a throwaway local branch showed that the call worked.
+  - Do: test a library program on a throwaway local merge of the queued PRs it depends on, and
+    keep the PR's own tests to code that compiles on its base. Delete the throwaway branch
+    afterwards.
+  - Learned on #1786 (#2152).
 
 - **A recorder that runs after the call it describes can read moved-from arguments.** #2392
   recorded `T(args…)` as a dependent value after `functional_cast(t, std::move(args), …)`, so the
