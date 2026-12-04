@@ -1560,7 +1560,7 @@ auto ItemAnalysis::member_requires_clause(const std::vector<parse::Param>& param
   s_.this_type = saved_this;
   if (substitute) {
     s_.template_args = bound;
-    const auto normal = s_.templates().substitute_constraint(trailing_requires_, bound);
+    const auto normal = s_.templates().substitute_member_constraint(trailing_requires_, bound);
     // An empty disjunction: never satisfied.
     trailing_requires_ = normal ? *normal
                                 : s_.ins().intern_value(ast::VConstraint{1, s_.ins().intern_seq(std::span<const ConstId>{})});

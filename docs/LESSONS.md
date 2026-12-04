@@ -910,6 +910,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     ([temp.constr.op]/2,3). Keep `substitute_constraint` where the form is compared
     (subsumption, redeclarations). Class template members still substitute eagerly (#2170).
   - Learned on #2156.
+  - Do: when a stored normal form must stay comparable, shorten it only where nothing compares
+    it. On #2170 a member's clause stops at an unsatisfied conjunct (the member is not viable),
+    but not at a satisfied disjunct, whose whole form subsumption still reads. Checking the
+    clause only when the member is used is #2178.
+  - Learned on #2170.
 
 
 - **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
