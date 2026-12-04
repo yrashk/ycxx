@@ -360,6 +360,21 @@ probe = 'inline int (*provider())(int) { return [](auto n) requires Integral<dec
 evidence = ["GCC 16.2 primary symbols and upstream Clang 23.1.6 ELF and Mach-O symbols for explicit, invented and trailing lambda constraints"]
 
 [[divergence]]
+id = "lambda-front-attribute-after-conversion-constraint"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[expr.prim.lambda.general]/3, #2248, #350"
+prior = "A dependent conversion-function-id was rejected at its qualifier."
+spec = "Parse trailing attributes as the lambda's front attributes when they can also end its template-head requires-clause."
+gcc = "Same as spec for the scalar conversion target in the probe."
+clang = "Same as spec in ycxx."
+gcc_observed = "Accepts the probe. With an int* conversion target, GCC warns that nodiscard applies only to functions, classes or enumerations."
+clang_observed = "Rejects the probe and the int* variant because nodiscard cannot apply to a type. Both oracles accept the draft's unknown attribute."
+limits = "This tracks attribute placement in the declarator. Attribute effects and the Clang rejection are outside this syntax slice."
+probe = 'auto f = []<class T> requires T::operator int [[nodiscard]] (T) {};'
+evidence = ["tests/draft/expr/expr.prim.lambda.general-2.accept.cpp", "tests/own/lambda/front-attributes.accept.cpp"]
+
+[[divergence]]
 id = "constexpr-memory-builtin-range"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

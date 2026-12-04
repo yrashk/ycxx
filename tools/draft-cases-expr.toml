@@ -56,6 +56,11 @@ files = { 'expr.prim.lambda.capture-11.run.cpp.stdout' = '123234' }
 replace = [{ from = 'int a = 1, b = 1, c = 1;', to = "int main() {\nint a = 1, b = 1, c = 1;" }]
 append = '}'
 
+['expr.prim.lambda.general-2']
+fingerprint = "ef821c6ff6067909"
+reason = 'Terminate the declaration so the syntax test reaches the lambda front-attribute disambiguation.'
+append = ';'
+
 ['expr.prim.req.compound-1']
 fingerprint = "03e1725285de9a0d"
 reason = 'Instantiate the types and expressions in the two equivalent requires-expressions and exercise positive and negative inputs.'
