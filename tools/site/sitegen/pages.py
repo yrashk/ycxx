@@ -602,7 +602,7 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
 {contribute_callout(graph)}
 <section id="map">
 <div class="sec-head"><span class="no">01</span><h2>Where it stands</h2><a class="more" href="features/">All features →</a></div>
-{map_figure(fm, "", 240)}
+{map_figure(fm)}
 </section>
 <section id="goals">
 <div class="sec-head"><span class="no">02</span><h2>What it is for</h2></div>

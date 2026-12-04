@@ -62,8 +62,9 @@ members declared later in the class.
   class template type arguments in ordinary calls.
 - Ordinary free binary operators use argument-dependent lookup, including associated base
   namespaces.
-- Supported dependent binary operators on ordinary non-template classes also find associated
-  nonmember candidates at instantiation.
+- Dependent binary operators on classes, class template specializations included, also find
+  associated nonmember candidates and hidden friends at instantiation
+  ([#2186](https://github.com/yrashk/ycxx/issues/2186)).
 - Unary operators, prefix increment and compound assignments can find hidden friends by
   argument-dependent lookup.
 - Nonmember operators can be called explicitly by name, including with namespace qualification.
@@ -404,6 +405,8 @@ Programs can use:
   templates too) and variable templates;
 - lambdas in constraints and declaration-scope `static_assert` conditions
   ([#2201](https://github.com/yrashk/ycxx/issues/2201));
+- lambdas in default arguments of non-template namespace-scope functions
+  ([#2210](https://github.com/yrashk/ycxx/issues/2210));
 - constexpr lambdas, except captures by reference
   ([#338](https://github.com/yrashk/ycxx/issues/338));
 - captureless lambdas that read enclosing scalar constants and scalar members of supported record
