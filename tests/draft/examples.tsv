@@ -805,7 +805,7 @@ temp.deduct.general-4	temp.deduct.general	5	source/templates.tex:8004	reject
 temp.deduct.general-5	temp.deduct.general	5	source/templates.tex:8047	accept	
 temp.deduct.general-6	temp.deduct.general	7	source/templates.tex:8108	skip	ill-formed, no diagnostic required: no verdict to test
 temp.deduct.general-7	temp.deduct.general	8	source/templates.tex:8140	accept	
-temp.deduct.general-8	temp.deduct.general	9	source/templates.tex:8171	skip	fragment: both oracles report errors an incomplete example produces (line 15: a type specifier is required for all declarations)
+temp.deduct.general-8	temp.deduct.general	9	source/templates.tex:8171	reject	Put the hard-error calls in functions and observe each substitution failure selecting the fallback.
 temp.deduct.general-9	temp.deduct.general	10	source/templates.tex:8202	accept	
 temp.deduct.general-10	temp.deduct.general	11	source/templates.tex:8226	reject	
 temp.deduct.general-11	temp.deduct.general	11	source/templates.tex:8235	accept	
@@ -814,7 +814,7 @@ temp.deduct.general-13	temp.deduct.general	11	source/templates.tex:8286	accept
 temp.deduct.general-14	temp.deduct.general	11	source/templates.tex:8294	accept	
 temp.deduct.general-15	temp.deduct.general	11	source/templates.tex:8309	reject	
 temp.deduct.general-16	temp.deduct.general	12	source/templates.tex:8331	reject	
-temp.deduct.call-1	temp.deduct.call	1	source/templates.tex:8372	skip	fragment: both oracles report errors an incomplete example produces (line 3: a type specifier is required for all declarations)
+temp.deduct.call-1	temp.deduct.call	1	source/templates.tex:8372	reject	Make the deduction calls valid statements and check the deduced types and array extents.
 temp.deduct.call-2	temp.deduct.call	1	source/templates.tex:8418	reject	
 temp.deduct.call-3	temp.deduct.call	3	source/templates.tex:8478	accept	
 temp.deduct.call-4	temp.deduct.call	3	source/templates.tex:8495	reject	
@@ -828,7 +828,7 @@ temp.deduct.partial-2	temp.deduct.partial	12	source/templates.tex:8968	accept
 temp.deduct.partial-3	temp.deduct.partial	13	source/templates.tex:8984	accept	Put the four Tuple overload calls in a function.
 temp.deduct.type-1	temp.deduct.type	5	source/templates.tex:9132	reject	
 temp.deduct.type-2	temp.deduct.type	6	source/templates.tex:9147	skip	no code: the example is prose
-temp.deduct.type-3	temp.deduct.type	7	source/templates.tex:9180	skip	fragment: both oracles report errors an incomplete example produces (line 44: unknown template name 'B')
+temp.deduct.type-3	temp.deduct.type	7	source/templates.tex:9180	reject	Compile each of the five distinct deduction scenarios in its own translation unit.
 temp.deduct.type-4	temp.deduct.type	9	source/templates.tex:9351	accept	
 temp.deduct.type-5	temp.deduct.type	10	source/templates.tex:9386	accept	
 temp.deduct.type-6	temp.deduct.type	10	source/templates.tex:9414	accept	
