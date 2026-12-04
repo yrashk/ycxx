@@ -753,6 +753,10 @@ std = 'C++20'
 ftm = '__cpp_impl_destroying_delete'
 detect = '\bdestroying_delete\b'
 status = 'missing'
+note = 'cases exercise class destroying delete selection, destructor ordering, sized deallocation, and explicitly global delete'
+coverage_tests = ['own/destroying-delete/selection.run.cpp',
+                  'own/destroying-delete/sized.run.cpp',
+                  'own/destroying-delete/qualified-global.run.cpp']
 issues = [293]
 
 # --- Expressions -----------------------------------------------------------------------------------
