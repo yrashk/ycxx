@@ -2587,6 +2587,42 @@ auto Sema::supports_class_throw(EntityId cls, Ex value) -> bool {
   });
 }
 
+auto Sema::class_exception_object(Ex value) -> Ex {
+  const u32 at_ = value.begin;
+  const Ex fail{NodeId::none, value.begin, value.end};
+  const QualType object = Types::unqualified(types().canonical(value.type()));
+  if (!require_concrete_object(object, at_)) return fail;
+  // [expr.prim.id.unqual]/4: a local is moved unless the block scope of a try-block in the same
+  // body intervenes between its declaration and the throw. GCC does not move a parenthesized name
+  // (docs/compatibility.toml, throw-parenthesized-move).
+  const bool parenthesized = as<ast::Paren>(value).has_value();
+  if (const auto local = implicitly_movable_local(value);
+      local && !(parenthesized && compatibility() == ast::Compatibility::gcc)) {
+    const auto inner = std::ranges::find_if(try_bodies_ | std::views::reverse, [&](const TryBody& t) {
+      return t.function == current_function && t.lambda_depth == lambdas_.size();
+    });
+    if (inner == try_bodies_.rend() || *local >= inner->first_local) value = implicitly_moved(value);
+  }
+  Ex init = convert(value, object, at_);
+  if (!init.ok() || !check_destructor_access(object, at_)) return fail;
+  if (compatibility() != ast::Compatibility::spec) return init;
+  // [except.throw]/5: copy-initialization from a `const T` lvalue, in a context unrelated to T, is
+  // well-formed, and the constructor it selects is odr-used even when the copy is elided.
+  const Ex source = opaque_operand(types().add_cv(object, Cv::const_), ValueCategory::lvalue, at_);
+  const Ex copy = convert(source, object, at_);
+  if (!copy.ok()) return fail;
+  if (const auto call = as<ast::CtorCall>(copy)) {
+    const EntityId cls = types().class_of(object);
+    const ast::Access access = class_rec(cls)->access_of(call->ctor);
+    if (access != ast::Access::public_) {
+      diag(at_, access == ast::Access::protected_ ? Diag::protected_member : Diag::private_member,
+           w_->entities.rec(call->ctor).name, types().class_type(cls));
+      return fail;
+    }
+  }
+  return init;
+}
+
 auto Sema::throw_expression(std::optional<Ex> operand, u32 begin, u32 end) -> Ex {
   Ex fail{NodeId::none, begin, end};
   if (!check_exception_construct(begin, lex::Tk::kw_throw)) return fail;
@@ -2594,15 +2630,18 @@ auto Sema::throw_expression(std::optional<Ex> operand, u32 begin, u32 end) -> Ex
   if (!operand) return node(ast::Throw{info, {}}, begin, end, info);
   Ex value = *operand;
   if (!value.ok()) return fail;
-  EntityId exception_class = EntityId::none;
+  EntityId exception_class = EntityId::none, destructor = EntityId::none;
+  bool staged = false;
   if (dependent(value)) {
     info.flags |= expr_flag::dependent;
   } else if (types().is_class(value.type())) {
     if (!require_complete(value.type(), value.begin)) return fail;
     exception_class = types().class_of(value.type());
-    if (!supports_class_throw(exception_class, value)) {
-      diag(value.begin, Diag::throw_class_unsupported, value.type());
-      return fail;
+    staged = supports_class_throw(exception_class, value);
+    if (!staged) {
+      value = class_exception_object(value);
+      if (!value.ok()) return fail;
+      destructor = destructor_of(value.type());
     }
   } else {
     if (compatibility() == ast::Compatibility::gcc && types().is_array(value.type()) &&
@@ -2615,7 +2654,7 @@ auto Sema::throw_expression(std::optional<Ex> operand, u32 begin, u32 end) -> Ex
       if (!types().is_void(pointee) && !require_complete(pointee, value.begin)) return fail;
     }
   }
-  return node(ast::Throw{info, at(value, begin), exception_class}, begin, end, info);
+  return node(ast::Throw{info, at(value, begin), exception_class, destructor, staged ? 1u : 0u}, begin, end, info);
 }
 
 auto Sema::structural_conditional(Ex cond, Ex t, Ex f, u32 q_at) -> Ex {
@@ -3040,7 +3079,37 @@ auto Sema::initializer_list_construction(QualType t, const Braced& list, Constru
   return construct(t, {*argument}, list.begin, list.end, form);
 }
 
+auto Sema::earlier_member_access(Ex object, bool arrow, NameId name, u32 begin, u32 end) -> std::optional<Ex> {
+  std::vector<ast::DeclSema> functions;
+  const auto m = q_->earlier_member(name, /*type_only=*/false, &functions);
+  if (!m || !object.ok()) return std::nullopt;
+  if (m->kind == ast::DeclKind::enumerator) return enumerator(m->entity, m->type, begin, end);
+  if (m->kind == ast::DeclKind::variable) return static_member(current_class, m->entity, m->type, begin, end);
+  if (m->kind == ast::DeclKind::function) {
+    if (functions.empty()) functions.push_back(*m);
+    return bind_prefix_member_functions(current_class, name, functions, begin, end, object, arrow);
+  }
+  if (m->kind != ast::DeclKind::data_member) return std::nullopt;
+  // [expr.ref]/7.2: the member's type with the object's cv-qualifiers, but a mutable member's
+  // without const, an lvalue through a pointer or of an lvalue. `decltype` of the unparenthesized
+  // access is the member's declared type ([dcl.type.decltype]/1.3).
+  const QualType receiver = arrow ? types().pointee(object.type()) : object.type();
+  Cv cv = Types::cv(receiver);
+  if (m->is_mutable) cv = Types::is_volatile(receiver) ? Cv::volatile_ : Cv::none;
+  const bool reference = types().is_reference(m->type);
+  const QualType t = reference ? types().referee(m->type) : types().add_cv(m->type, cv);
+  const auto cat = reference || arrow || object.cat() == ValueCategory::lvalue ? ValueCategory::lvalue : ValueCategory::xvalue;
+  ExprInfo info{t, cat, 0, m->bit_width};
+  Ex e = node(ast::DeclRef{info, m->entity}, begin, end, info);
+  declared_types_[std::to_underlying(e.id)] = m->type;
+  return e;
+}
+
 auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at, bool unqualified, bool callee, std::optional<u32> address_at) -> std::optional<Ex> {
+  // A member function declarator's trailing return type: an earlier member is named through
+  // `(*this)` ([expr.prim.id.general]/2, [expr.prim.this]/3).
+  if (this_type && unevaluated && !address_at && q_->earlier_member(name))
+    if (auto r = earlier_member_access(this_expr(begin, begin), /*arrow=*/true, name, begin, end)) return r;
   const auto bases = class_prefix_bases(current_class);
   if (unqualified && !bases.empty()) {
     // This declaration's earlier declarators, and the current one once typed, precede bases.

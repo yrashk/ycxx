@@ -689,7 +689,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   auto m = *as<ast::Member>(callee);
   const Bound& bound = bound_.at(std::to_underlying(callee.id));
   // An enum-prefix binding has no receiver. Only its selected static candidate can be called.
-  const bool objectless_prefix = !bound.prefix_candidates.empty();
+  const bool objectless_prefix = !bound.prefix_candidates.empty() && !bound.object;
   std::vector<const Braced*> lists;
   if (auto b = std::ranges::find_if(args, [&](const Ex& a) { return is_braced(a); }); b != args.end()) {
     if (!objectless_prefix) {
@@ -3065,6 +3065,8 @@ auto Sema::address_matches(const AddressSet& set, std::optional<QualType> fn, bo
       auto [ab, ba] = t.address_ordering(*a.decl, *b.decl);
       if (ab != ba) return ab;
       if (!ab || !equivalent_for_constraints(*a.decl, *b.decl)) return false;
+      return template_at_least_as_constrained(t, a.decl->constraints, b.decl->constraints) &&
+             !template_at_least_as_constrained(t, b.decl->constraints, a.decl->constraints);
     }
     return t.subsumes(a.decl->constraints, b.decl->constraints) && !t.subsumes(b.decl->constraints, a.decl->constraints);
   };
@@ -3595,7 +3597,7 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
         types().canonical(types().rec(a.pattern->type).inner) != types().canonical(types().rec(b.pattern->type).inner))
       return false;
     const ConstId ca = a.pattern->constraints, cb = b.pattern->constraints;
-    return t.subsumes(ca, cb) && !t.subsumes(cb, ca);
+    return template_at_least_as_constrained(t, ca, cb) && !template_at_least_as_constrained(t, cb, ca);
   };
   std::optional<std::size_t> best;
   for (std::size_t i = 0; i < viable.size(); ++i) {

@@ -427,6 +427,9 @@ On macOS:
 - When a function template's constraints are checked, an unsatisfied operand of `&&` (a satisfied
   one of `||`) ends the check before the later operands' arguments are instantiated, as in
   `TupleLike<T> && Fits<Seq<tuple_size_v<T>>>`. [#2156](https://github.com/yrashk/ycxx/issues/2156)
+- In spec mode, a constraint that calls a concept template parameter cannot make its overload
+  more constrained than another constrained function template. Viable constrained overloads can
+  still outrank an unconstrained fallback. [#2247](https://github.com/yrashk/ycxx/issues/2247)
 - A class template's non-template member with such a requires-clause, `int f() requires
   FromPair<U>`, no longer instantiates the later operands' arguments when its class is
   instantiated and an earlier `&&` operand is not satisfied. [#2170](https://github.com/yrashk/ycxx/issues/2170)
