@@ -1211,6 +1211,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     probe a named union and a class holding one: on #2135 both were accepted.
   - Learned on #2135.
 
+- **Check a class-template name against its own parameters.** The forward declaration and
+  definition take class-specific paths past the function and variable template checks.
+  Use the declaration-scope lookup from [temp.local]/6 on the class-head before registering
+  the entity, so type, value and template template parameters get the same diagnostic.
+  - Learned on #2397.
+
 - **What an atomic constraint needs from the template arguments can wait.** On #2106, a
   one-element `std::tuple` lost a member because its requires-clause's `_Types...[1]` was
   diagnosed when the class was instantiated. The parser reads every atomic constraint under

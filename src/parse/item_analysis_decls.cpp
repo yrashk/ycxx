@@ -635,6 +635,10 @@ auto ItemAnalysis::declaration() -> void {
     if (Parser::is_class_key(key) && ps_.kind(1) == Tk::identifier && ps_.kind(2) == Tk::semi) {
       NameId name = ps_.name_of(ps_.tok(1));
       u32 name_at = ps_.pos() + 1;
+      if (s_.declared_template_param(name)) {
+        s_.diag(name_at, Diag::redeclared_local, name);
+        return bad();
+      }
       ps_.bump();
       ps_.bump();
       ps_.bump();
@@ -2035,6 +2039,11 @@ auto ItemAnalysis::class_definition() -> void {
     s_.current_class = qualified_owner;  // names after the class-head-name ([basic.lookup.unqual])
   }
   const bool member_class = nested || qualified_owner != EntityId::none;
+  // [temp.local]/6 prohibits declaring the template under one of its parameter names.
+  if (template_ && !member_class && s_.declared_template_param(name)) {
+    s_.diag(name_at, Diag::redeclared_local, name);
+    return bad();
+  }
   // The trailing alignment applies where a head `alignas` does.
   if (trailing && (key == Tk::kw_union || local || member_class || explicit_ || template_ || alignment)) {
     s_.diag(it_->brace_end - it_->begin, Diag::post_definition_layout_attribute);

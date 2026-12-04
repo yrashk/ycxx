@@ -2288,7 +2288,10 @@ std = 'C++98'
 core = true
 status = 'partial'
 issues = [263, 241, 209]
-coverage_tests = ['own/temp-local/namespace-qualified-template-name.reject.cpp']
+coverage_tests = [
+  'own/temp-local/namespace-qualified-template-name.reject.cpp',
+  'own/temp-local/class-template-parameter-name.reject.cpp',
+]
 probe = '''
 template<class T> struct H { using type = int; };
 template<class T> typename H<T>::type g(T) { return 0; }
