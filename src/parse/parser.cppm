@@ -2413,11 +2413,15 @@ public:
     auto injected = s_->qualified_injected_type(*s, name, at, false);
     if (injected.found)
       return injected.type ? std::optional{std::pair{*injected.type, next + 1 - start}} : std::nullopt;
-    // `N::C` for a class template C of a namespace: a placeholder for a deduced class type, where
-    // the caller allows one ([dcl.type.class.deduct]).
-    if (qualified_deduced_ok_ && s->ns && !conversion && kind(next + 1) != Tk::less)
-      if (auto c = s_->namespace_class_template(*s->ns, name))
-        return std::pair{s_->types().deduced_class(c->entity), next + 1 - start};
+    // A namespace-qualified class template name does not name its injected class ([temp.local]/5).
+    // It can serve as a deduced class type where the caller allows one ([dcl.type.class.deduct]).
+    if (s->ns && !conversion && kind(next + 1) != Tk::less) {
+      if (auto c = s_->namespace_class_template(*s->ns, name)) {
+        if (qualified_deduced_ok_) return std::pair{s_->types().deduced_class(c->entity), next + 1 - start};
+        if (at) s_->diag(*at, Diag::class_deduction_context, name);
+        return std::nullopt;
+      }
+    }
     auto t = conversion && s->ns && at ? s_->namespace_conversion_type(*s, name, *at)
                                  : s_->scope_type(*s, name);
     if (!t) return std::nullopt;
