@@ -1373,6 +1373,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     again from it.
   - Learned on #2136.
 
+- **A stale PR's helper may already be done another way on `main`.** #2152 extended #2136's
+  `braced_lists_non_deduced` to member calls. Meanwhile #2177 had made `Templates::deduce_call`
+  treat a list as a non-deduced context, so the member-call port needed only the free-call path's
+  `deduces_array_from_list` check, hoisted into a member, and none of #2136's helper.
+  - Do: before you port a helper from a stale PR, read how `main` now handles the same case in
+    the neighbouring path, and follow that.
+  - Learned on #1786.
+
 ## Evidence and tests
 
 - **Probe a calling convention by declaring a stand-in, not by reading the compiler's output.**
@@ -2173,3 +2181,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: compile the pinned example and a reduction from the normative rule separately. Record
     the example's expected failure and use the reduction to verify the compiler fix.
   - Learned on #2246 and #2247.
+
+- **Probe a standard-library program on a local merge of every queued PR it needs.** On #1786,
+  the branch was stacked on #2136, and `v.push_back({1, 2.0})` stopped in `<vector>` at errors
+  that #2123 had already fixed (`'~'`, `'default'`, `'friend'`). Those errors said nothing about
+  the member-call change. Merging #2123 into a throwaway local branch showed that the call worked.
+  - Do: test a library program on a throwaway local merge of the queued PRs it depends on, and
+    keep the PR's own tests to code that compiles on its base. Delete the throwaway branch
+    afterwards.
+  - Learned on #1786 (#2152).
