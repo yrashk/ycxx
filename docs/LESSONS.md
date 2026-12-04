@@ -946,6 +946,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: test a member template of a class template whenever a change touches member templates.
   - Learned on #1893.
 
+- **A constant-evaluation reason can lose the location that explains it.** The interpreter
+  reports the innermost failing function and IR node. Use that callee's debug table while
+  constructing the related note. Item ID zero can name the first written declaration, so
+  test a failing callee in the first item. The expression that required evaluation remains
+  the primary location. Learned on #2204.
+
 - **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
   failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
   comparison is a hidden friend. `Sema::overloaded` added the instantiation's ADL candidates for

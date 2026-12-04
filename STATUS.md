@@ -4720,6 +4720,8 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - The compiler places diagnostic spans and related notes against the actual source snapshot.
   The CLI displays source excerpts with ANSI highlights on a terminal. Captured logs use
   plain text with excerpts, and `-fdiagnostics-plain-output` chooses single-line output.
+- An immediate invocation that cannot be evaluated underlines the call and reports the failure
+  cause. A related note can point to the executed operation in the callee. (#2204)
 - The editor uses the same diagnostic ranges and related notes. The engine trace uses the
   shared terminal layout and highlights error, note, and help lines in its interactive pane.
 - Ordinary overload calls list a bounded set of candidates and why they failed. A failed
