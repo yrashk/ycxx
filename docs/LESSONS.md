@@ -1737,6 +1737,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   from stderr loses secondary locations and editor ranges.
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
+- **An unreadable input still has an origin.** Keep the operand as written in the per-input build
+  result so the compiler and the build trace can identify the same failed input. Test several
+  missing operands alongside a readable file with its own diagnostic. Learned on #2220.
 
 - **A tentative parse decides on syntax diagnostics, not on errors or on where it stopped.** The
   first #1190 version took a template argument as a type-id only if its parse gave no error. That
