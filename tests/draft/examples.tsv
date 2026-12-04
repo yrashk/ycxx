@@ -762,9 +762,9 @@ temp.dep.expr-1	temp.dep.expr	3	source/templates.tex:5842	accept
 temp.dep.splice-1	temp.dep.splice	2	source/templates.tex:6136	accept	
 temp.dep.splice-2	temp.dep.splice	3	source/templates.tex:6155	reject	
 temp.dep.namespace-1	temp.dep.namespace	2	source/templates.tex:6182	accept	
-temp.dep.candidate-1	temp.dep.candidate	2	source/templates.tex:6348	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
+temp.dep.candidate-1	temp.dep.candidate	2	source/templates.tex:6348	accept	Build both module interfaces with the draft headers and check lookup in the definition context.
 temp.dep.candidate-2	temp.dep.candidate	3	source/templates.tex:6384	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
-temp.dep.candidate-3	temp.dep.candidate	4	source/templates.tex:6409	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+temp.dep.candidate-3	temp.dep.candidate	4	source/templates.tex:6409	accept	Build F before its importer, which includes the operator declaration used during instantiation.
 temp.dep.candidate-4	temp.dep.candidate	5	source/templates.tex:6436	skip	8 translation unit(s) (codeblocktu): needs a multi-unit test
 temp.spec.general-1	temp.spec.general	3	source/templates.tex:6548	accept	
 temp.spec.general-2	temp.spec.general	7	source/templates.tex:6610	accept	

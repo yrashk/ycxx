@@ -658,10 +658,18 @@ def case_artifacts(ex, case):
         if not selected or sorted(selected) != list(range(1, len(ex.blocks) + 1)):
             raise ValueError(f'{ex.id}: an ordered translation-unit test must cover each block exactly once')
         for n, unit in enumerate(translation_units, 1):
-            name = f'{ex.id}.unit-{n}.cpp'
-            files[name] = case_source(ex, unit, translation_unit=True)
+            header = unit.get('header')
             module = unit.get('module')
-            directives.append(f'// DRAFT-UNIT: {name}' + (f' {module}' if module else ''))
+            if header is not None and (not isinstance(header, str) or module is not None):
+                raise ValueError(f'{ex.id}: a header needs a filename and cannot name a module')
+            name = f'{ex.id}.unit-{n}.cpp' if header is None else header
+            if name in files:
+                raise ValueError(f'{ex.id}: duplicate file {name}')
+            files[name] = case_source(ex, unit, translation_unit=True)
+            if header is None:
+                directives.append(f'// DRAFT-UNIT: {name}' + (f' {module}' if module else ''))
+        if not directives:
+            raise ValueError(f'{ex.id}: an ordered test needs a translation unit to compile')
         source = ''
     elif parts:
         if kind != 'syntax':

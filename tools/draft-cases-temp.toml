@@ -74,6 +74,34 @@ void use_explicit_alias() { f<Vec>(v); }
 '''
 errors = [11, 17]
 
+["temp.dep.candidate-1"]
+fingerprint = "7727b10bf20dca90"
+reason = 'Build both module interfaces with the draft headers and check lookup in the definition context.'
+translation_units = [
+  { blocks = [1], header = 'temp.dep.candidate-1.X.h' },
+  { blocks = [2], header = 'temp.dep.candidate-1.G.h' },
+  { blocks = [3], module = 'M1', replace = [
+    { from = '#include "X.h"', to = '#include "temp.dep.candidate-1.X.h"' },
+    { from = '#include "G.h"', to = '#include "temp.dep.candidate-1.G.h"' },
+  ] },
+  { blocks = [4], module = 'M2', replace = [
+    { from = '#include "X.h"', to = '#include "temp.dep.candidate-1.X.h"' },
+  ] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+["temp.dep.candidate-3"]
+fingerprint = "e043567e3e152f5a"
+reason = 'Build F before its importer, which includes the operator declaration used during instantiation.'
+translation_units = [
+  { blocks = [1], header = 'temp.dep.candidate-3.X.h' },
+  { blocks = [2], module = 'F' },
+  { blocks = [3], module = 'M', replace = [
+    { from = '#include "X.h"', to = '#include "temp.dep.candidate-3.X.h"' },
+  ] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
 ["temp.pre-1"]
 fingerprint = "09b9bdcfd08764b6"
 reason = "Define the matrix and imaginary literal and check all three static member templates."
