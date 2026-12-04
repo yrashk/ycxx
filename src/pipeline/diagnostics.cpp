@@ -5,6 +5,7 @@ module;
 module ycxx.pipeline;
 
 import std;
+import ycxx.engine;
 import ycxx.lex;
 
 namespace ycxx::pipeline {
@@ -111,8 +112,9 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
     std::format_to(std::back_inserter(out), "see: C++ working draft [{}] (https://eel.is/c++draft/{})\n", m.clause, m.clause);
 }
 
-void Message::append_trace_error(std::string& out) const {
-  if (error) render_diagnostic(out, *this, "ycxx", true, false, false);
+void Message::append_trace_error(std::string& out, const engine::Tracer* tracer) const {
+  if (error || (tracer && tracer->promotes_warning(std::to_underlying(warning))))
+    render_diagnostic(out, *this, "ycxx", true, false, false);
 }
 
 }  // namespace ycxx::pipeline
