@@ -617,8 +617,8 @@ def case_source(ex, part, *, translation_unit=False):
         variant = Example(ex.clause, ex.chapter, ex.index, ex.pnum, ex.src, ex.line)
         variant.blocks = [ex.blocks[i - 1] for i in block_ids]
         if translation_unit:
-            if len(variant.blocks) != 1 or variant.blocks[0][0] != 'codeblocktu':
-                raise ValueError(f'{ex.id}: each translation unit must select one codeblocktu')
+            if len(variant.blocks) != 1 or variant.blocks[0][0] not in ('codeblock', 'codeblocktu'):
+                raise ValueError(f'{ex.id}: each translation unit must select one C++ code block')
             _, title, raw = variant.blocks[0]
             variant.blocks = [('codeblock', title, raw)]
         variant.build()
@@ -657,9 +657,22 @@ def case_artifacts(ex, case):
         selected = [i for unit in translation_units for i in unit.get('blocks', [])]
         if not selected or sorted(selected) != list(range(1, len(ex.blocks) + 1)):
             raise ValueError(f'{ex.id}: an ordered translation-unit test must cover each block exactly once')
+        ordered_fixtures = set()
         for n, unit in enumerate(translation_units, 1):
-            name = f'{ex.id}.unit-{n}.cpp'
-            files[name] = case_source(ex, unit, translation_unit=True)
+            if 'fixture' in unit:
+                name = unit['fixture']
+                if (set(unit) - {'fixture', 'module'} or not isinstance(name, str)
+                        or name not in case.get('files', {}) or not name.endswith('.cpp')
+                        or name in ordered_fixtures):
+                    raise ValueError(f'{ex.id}: invalid or duplicate ordered C++ fixture {name!r}')
+                ordered_fixtures.add(name)
+            else:
+                if 'blocks' not in unit:
+                    raise ValueError(f'{ex.id}: an ordered translation unit needs a draft block or a fixture')
+                name = f'{ex.id}.unit-{n}.cpp'
+                if name in files:
+                    raise ValueError(f'{ex.id}: conflicting helper {name}')
+                files[name] = case_source(ex, unit, translation_unit=True)
             module = unit.get('module')
             directives.append(f'// DRAFT-UNIT: {name}' + (f' {module}' if module else ''))
         source = ''
