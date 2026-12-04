@@ -806,7 +806,8 @@ public:
   }
   // A friend in a non-template class of a namespace, or in a named class nested in such classes
   // ([class.friend]/6-7): its target scope is the innermost enclosing namespace. An unnamed
-  // nested class is analysed as part of its enclosing member declaration, so it is not one.
+  // nested class is analysed as part of its enclosing member declaration, so it is not one. An
+  // explicit specialization of a class template is such a class, also as an enclosing one (#2109).
   bool namespace_class_friend(u32 item) const {
     u32 parent = items_->items[item].parent;
     if (parent == items::none || items_->items[parent].kind != ItemKind::class_def) return false;
@@ -815,8 +816,7 @@ public:
       if (in_global_scope(p)) return true;
       if (!named_nested_class(p)) return false;
       const u32 outer = items_->items[p].parent;
-      if (outer == items::none || items_->items[outer].kind != ItemKind::class_def || items_->items[outer].specialization)
-        return false;
+      if (outer == items::none || items_->items[outer].kind != ItemKind::class_def) return false;
     }
   }
   // A friend in a class template, or a partial specialization, of a namespace ([temp.friend]).
@@ -824,6 +824,19 @@ public:
     u32 parent = items_->items[item].parent;
     return parent != items::none && items_->items[parent].kind == ItemKind::class_def &&
            in_global_scope(parent) && items_->items[parent].template_depth == 1;
+  }
+  // A friend in a named member class, at any depth, of such a class template: each
+  // specialization's member class declares its own ([class.friend]/6-7, [temp.inst]/3, #2109).
+  // Not in a member class template, nor in an explicit specialization of a member class.
+  bool member_class_template_friend(u32 item) const {
+    u32 p = items_->items[item].parent;
+    if (p == items::none || items_->items[p].kind != ItemKind::class_def) return false;
+    for (;; p = items_->items[p].parent) {
+      if (!named_nested_class(p) || items_->items[p].template_depth != 0 || items_->items[p].specialization) return false;
+      const u32 outer = items_->items[p].parent;
+      if (outer == items::none || items_->items[outer].kind != ItemKind::class_def) return false;
+      if (in_global_scope(outer)) return items_->items[outer].template_depth == 1;
+    }
   }
   // The declarations of `name` that are members of namespace `path` ([namespace.memdef]) before
   // the point: of its own definitions, and, unless `inhabit`, of its inline and unnamed members.
