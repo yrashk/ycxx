@@ -658,10 +658,23 @@ def case_artifacts(ex, case):
         if not selected or sorted(selected) != list(range(1, len(ex.blocks) + 1)):
             raise ValueError(f'{ex.id}: an ordered translation-unit test must cover each block exactly once')
         for n, unit in enumerate(translation_units, 1):
-            name = f'{ex.id}.unit-{n}.cpp'
+            role = unit.get('module')
+            header_roles = [key for key in ('header', 'header_unit') if key in unit]
+            if header_roles:
+                if len(header_roles) != 1 or role:
+                    raise ValueError(f'{ex.id}: a block can provide only one kind of module input')
+                key = header_roles[0]
+                header = unit[key]
+                if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*\.h', header):
+                    raise ValueError(f'{ex.id}: invalid draft header name {header!r}')
+                name = f'{ex.id}.{header}'
+                role = '@header' if key == 'header_unit' else '@include'
+            else:
+                name = f'{ex.id}.unit-{n}.cpp'
+            if name in files:
+                raise ValueError(f'{ex.id}: conflicting helper {name}')
             files[name] = case_source(ex, unit, translation_unit=True)
-            module = unit.get('module')
-            directives.append(f'// DRAFT-UNIT: {name}' + (f' {module}' if module else ''))
+            directives.append(f'// DRAFT-UNIT: {name}' + (f' {role}' if role else ''))
         source = ''
     elif parts:
         if kind != 'syntax':

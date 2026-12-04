@@ -17,3 +17,32 @@ translation_units = [
     { blocks = [2] },
 ]
 xfail = 'Named module compilation is unsupported (#319).'
+
+['module.interface-1']
+fingerprint = "61b3a7c9ecb3052e"
+reason = 'Check the export in the textual header and all three invalid exports within the interface unit.'
+translation_units = [
+    { blocks = [1], header = 'a.h', errors = [1] },
+    { blocks = [2], module = 'M', replace = [
+        { from = '#include "a.h"', to = '#include "module.interface-1.a.h"' },
+    ], errors = [5, 7, 9] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+['module.interface-2']
+fingerprint = "fa590d9669d66e99"
+reason = 'Build the header unit and X before checking which imported declarations can be re-exported from M.'
+translation_units = [
+    { blocks = [1], header = 'b.h' },
+    { blocks = [2], header_unit = 'c.h' },
+    { blocks = [3], module = 'X' },
+    { blocks = [4], module = 'M', replace = [
+        { from = '#include "b.h"', to = '#include "module.interface-2.b.h"' },
+        { from = 'import "c.h";', to = 'import "module.interface-2.c.h";' },
+    ] },
+]
+xfail = 'Named module and header-unit compilation are unsupported (#319).'
+
+['module.interface-5']
+fingerprint = "d4ac06a850903e38"
+skip = "The comment beside export void f(S) says OK. [basic.link] forbids exposing the unnamed-namespace type S. GCC rejects M at that declaration. Clang accepts M and reaches the intended incomplete-type diagnostic in the importer (#78)."
