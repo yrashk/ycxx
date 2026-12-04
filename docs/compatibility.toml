@@ -2555,9 +2555,9 @@ reference = "[expr.prim.this]/3, [expr.prim.id.general]/2, Itanium C++ ABI §5.1
 spec = "In a member function's trailing return type, a member named without an object is `(*this).name`. A member template's symbol writes it as `dt de fpT <name>`, and a call of it as `cl dt de fpT 1m <args> E`. `this` is rejected in the declaration of a static or explicit object member function, as is a non-static data member named there without an object."
 gcc = "Same as spec. GCC's forms below are pending (#2190)."
 clang = "Same as spec. Clang's forms below are pending (#2190)."
-gcc_observed = "GCC 16.2 on Linux x86-64: for `template <class A> auto c(A a) -> decltype(m(a))` in `struct B`, it writes a non-overloaded `m` resolved: `_ZN1B1cIiEEDTcldtdefpTL_ZNS_1mEiEfp_EET_`. An overloaded `m` is `cldtdefpT1mfp_E`. It accepts `static auto s() -> decltype(base)`, and `this` or `base` in an explicit object member function's trailing return type."
+gcc_observed = "GCC 16.2 on Linux x86-64: for `template <class A> auto c(A a) -> decltype(m(a))` in `struct B`, it writes a non-overloaded `m` resolved: `_ZN1B1cIiEEDTcldtdefpTL_ZNS_1mEiEfp_EET_`. An overloaded `m` is `cldtdefpT1mfp_E`. It also resolves a non-overloaded `this->m(a)`: `clptfpTL_ZNS_1mEiEfp_E`. It accepts `static auto s() -> decltype(base)`, and `this` or `base` in an explicit object member function's trailing return type."
 clang_observed = "Clang 23.1.6 on Linux x86-64: a non-overloaded `m` is `cldtdefpT1mfp_E`, and an overloaded one drops the object: `_ZN1B1cIiEEDTcl1mfp_EET_`. It rejects `static auto s() -> decltype(base)` and accepts `this` or `base` in an explicit object member function's trailing return type."
-limits = "Data members (`dtdefpT4base`), `this->base` (`ptfpT4base`) and `this->m(a)` (`clptfpT1mfp_E`) have the same symbol in both oracles and are checked against a Clang-compiled peer."
+limits = "Data members (`dtdefpT4base`) and `this->base` (`ptfpT4base`) have the same symbol in both oracles and are checked against a Clang-compiled peer. `this->m(a)` with an overloaded `m` is `clptfpT1mfp_E` in both."
 probe = '''
 struct B {
   int base = 1;
