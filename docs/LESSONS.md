@@ -43,6 +43,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
+- **Render the website treemap from the same layout as the README.** A second layout flattened
+  the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's
+  feature data and let the browser add tooltips and filter dimming. This keeps links and labels
+  available before the script runs. Learned on #2209.
+
 - **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
