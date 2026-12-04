@@ -432,6 +432,12 @@ public:
     }
     if (starts_decl_specifier(kind()) && !decltype_qualifier_ahead()) return true;
     if (qualified_type_ahead()) {
+      // Substitution cannot turn a dependent expression into a declaration. A direct
+      // type parameter qualifier still needs `typename` in this statement context.
+      if (statement && s_->instantiating() && is(Tk::identifier) && kind(1) == Tk::coloncolon) {
+        const auto* parameter = s_->template_param(name_of(tok()));
+        if (parameter && parameter->kind == ast::TemplateArgKind::type) return false;
+      }
       bool failed_qualifier = false;
       bool dependent_member = false;
       const bool saved_deduced = std::exchange(qualified_deduced_ok_, true);
