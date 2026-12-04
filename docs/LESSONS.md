@@ -1141,6 +1141,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Editor aliases can have different unsaved contents.** Before offering an edit, compare the
+  target buffer with the source snapshot that supplied the range. Attach the edit to that
+  document's version. Test divergent open aliases and confirm that matching buffers receive
+  the action again. Learned on #2221.
+
 - **An interactive terminal can deliver a frame in several reads.** In an ANSI diagnostic test,
   read until all required rows have arrived. Keep a slave descriptor open while reading
   short-lived commands because Darwin can discard buffered output at the final slave close.
