@@ -453,6 +453,8 @@ namespace local_flag {
 inline constexpr u16 parameter = 1;
 inline constexpr u16 default_argument_parameter = 8;
 inline constexpr u16 value_dependent = 16;
+inline constexpr u16 name_independent = 64;
+inline constexpr u16 ambiguous_binding = 128;
 }
 namespace param_flag {
 inline constexpr u16 pack_element = 1;  // an element of a function parameter pack ([temp.variadic]/8)
@@ -3139,18 +3141,21 @@ public:
   std::size_t scope_depth() const { return scopes_.size(); }
 
   // Declares a block-scope variable or a parameter in the innermost scope ([basic.scope.block]).
-  // A name may not be redeclared in its scope, nor in the outermost block of a function body
-  // when it names a parameter ([basic.scope.param]).
   // A name may not be redeclared in its scope, nor in the outermost block of a substatement whose
   // enclosing scope is guarded: a function's parameters, a for-init-statement's or a condition's
-  // declarations ([basic.scope.block]/2). Parameters are checked by the parser (`check` false).
+  // declarations ([basic.scope.block]/2). A name-independent declaration may coexist with a
+  // local binding, which makes lookup in that scope ambiguous ([basic.scope.scope]).
+  // Parameters are checked by the parser (`check` false).
   u32 declare_local(NameId name, QualType type, u16 flags, u32 at, bool check = true) {
     // [temp.local]/6: a template parameter's name is not redeclared in its scope.
     // (Parameters are checked where the declarator is.)
     if (!(flags & local_flag::parameter) && name != no_name() && declared_template_param(name)) diag(at, Diag::redeclared_local, name);
     if (name != no_name() && check) {
       const std::size_t depth = scopes_.size() - 1;
-      bool clash = std::ranges::any_of(scopes_.back(), [&](auto& p) { return p.first == name; }) ||
+      const bool independent = (flags & local_flag::name_independent) != 0;
+      const bool same_scope = std::ranges::contains(scopes_.back(), name, [](const auto& p) { return p.first; });
+      if (independent && same_scope) flags |= local_flag::ambiguous_binding;
+      bool clash = (!independent && same_scope) ||
                    std::ranges::any_of(block_types_, [&](auto& t) { return t.depth == depth && t.name == name; }) ||
                    std::ranges::any_of(block_usings_, [&](const BlockUsing& used) {
                      return used.depth == depth && used.name == name &&

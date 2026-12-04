@@ -60,6 +60,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   is parsed after the initial member item. Register its closure bodies for constant evaluation
   and native emission when the deferred expression is bound. Learned on #2236.
 
+- **Name independence does not discard a local variable.** Keep a distinct local slot for
+  each automatic `_` so every initializer runs. Record lookup ambiguity with the binding,
+  since replay of an enclosing block can preserve only the innermost declaration of a name.
+  - Learned on #2290.
+
 - **Exercise the default feature-map probe command before pushing.** The policy check and
   `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
   `--ycxx` to support toolchain discovery left the probe validating the optional argument before

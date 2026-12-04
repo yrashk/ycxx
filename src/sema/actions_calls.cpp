@@ -412,6 +412,10 @@ auto Sema::outer_block_expr(const OuterBlock& b, NameId name, u32 begin, u32 end
     case OuterBlock::Name::Kind::local: break;
     }
     const ast::LocalRec& l = n.local;
+    if (l.flags & local_flag::ambiguous_binding) {
+      diag(begin, Diag::ambiguous_name, name);
+      return Ex{NodeId::none, begin, end};
+    }
     if (l.entity != EntityId::none) {  // a static or thread_local local ([basic.stc])
       ExprInfo info{types().referee(l.type), ValueCategory::lvalue, 0};
       return node(ast::DeclRef{info, l.entity}, begin, end, info);
@@ -1987,6 +1991,10 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
         u32 ctx = context_of(d);
         if (!(p->second & capture_bit)) {
           const ast::LocalRec& local = ctx == lambdas_.size() ? locals_[p->second] : lambdas_[ctx].outer_locals[p->second];
+          if (local.flags & local_flag::ambiguous_binding) {
+            diag(begin, Diag::ambiguous_name, name);
+            return {NodeId::none, begin, end};
+          }
           if (!unevaluated && (local.flags & local_flag::default_argument_parameter)) {
             diag(begin, Diag::parameter_in_default_argument, name);
             return {NodeId::none, begin, end};
