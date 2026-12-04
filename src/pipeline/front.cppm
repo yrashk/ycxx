@@ -770,7 +770,7 @@ bool unwind_aggregate_result(parse::Program& program, QualType type) {
   if (!unwind_scalar_aggregate(program, type)) return false;
   const auto cls = program.world().types.class_of(type);
   const auto& record = program.classes().rec(cls);
-  return !record.fields.empty() && !record.unapplied_layout &&
+  return !record.fields.empty() && !record.unapplied_layout && record.unnamed_bit_fields.empty() &&
          program.classes().trivial_for_calls(cls, ast::CallTriviality::itanium) &&
          std::ranges::none_of(record.fields, [](const sema::FieldRec& field) {
            return field.bit_width || field.no_unique_address;
@@ -1367,9 +1367,12 @@ bool certify_throws(ast::Interners& ins, TranslationUnit& tu, const FunctionDef&
       throws = true;
       const auto thrown = node.get<ast::Throw>();
       const EntityId cls = thrown.exception_class;
+      // A described class's descriptor is the one its table names, emitted or referred to under
+      // the table's rules, so the RTTI attributes that keep a staged class's own root descriptor
+      // out do not apply to it (#2050).
       const bool described = described_exception_classes.contains(cls);
-      if (cls != EntityId::none && !uncertain_layouts.contains(cls) && !classes_with_unapplied_rtti_abi.contains(cls) &&
-          (thrown.staged || described))
+      if (cls != EntityId::none && !uncertain_layouts.contains(cls) &&
+          (described || (thrown.staged && !classes_with_unapplied_rtti_abi.contains(cls))))
         runtime.class_throw(tu, cls, thrown.destructor, !described, ast::Loc{f.item, node.offset()});
     }
     node.for_each_child(visit);
@@ -1957,8 +1960,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   auto dynamic_variable = [&](const ast::DeclSema& d, ast::ConstId value, ast::Child init, ast::Loc at) {
     if (value != ast::ConstId::none) init = {};
     if (init.id != ast::NodeId::none) init.at += at.offset;
-    EntityId dtor = world.types.is_reference(d.type) ? EntityId::none : program.classes().destructor_of(d.type);
-    if (dtor != EntityId::none && !tu.namespace_destruction) tu.namespace_destruction = at;
+    const EntityId dtor = world.types.is_reference(d.type) ? EntityId::none : program.classes().destructor_of(d.type);
     if (init.id == ast::NodeId::none && dtor == EntityId::none) return false;
     dynamic.push_back({d.entity, d.type, init, dtor, at.item});
     tu.variables.back().dynamic = true;  // written at run time: by its initialization or its destructor
@@ -2824,7 +2826,6 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     for (Variable& v : p.tu.variables)
       if (variables.insert(v.entity).second) tu.variables.push_back(std::move(v));
     if (tu.main == EntityId::none) tu.main = p.tu.main;
-    if (!tu.namespace_destruction) tu.namespace_destruction = p.tu.namespace_destruction;
     if (!tu.duplicate_c_definition) tu.duplicate_c_definition = p.tu.duplicate_c_definition;
     if (!tu.virtual_emission_blocked && p.tu.virtual_emission_blocked) {
       tu.virtual_emission_blocked = true;

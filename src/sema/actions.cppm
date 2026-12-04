@@ -2551,7 +2551,9 @@ public:
       }
       const EntityId cls = types().class_of(*s.type);
       if (!is_complete(*s.type)) {
-        if (cls == current_class && in_class_assertion()) {
+        // The class being defined: its earlier members, also `sizeof(A::v)` in an unevaluated
+        // operand of a member declaration ([expr.prim.id.general]/4, #1299).
+        if (cls == current_class && (in_class_assertion() || (unevaluated && q_->earlier_member(n)))) {
           if (auto r = incomplete_class_member(n, begin, end, name_at, /*unqualified=*/false, immediate_call, address_at))
             return *r;
           diag(name_at, Diag::no_member, n, *s.type);
@@ -3406,7 +3408,8 @@ public:
   // The packs the operand being read names, for the expansion that may follow it: one list for
   // each operand being read, innermost last.
   void begin_pattern() { pattern_packs_.emplace_back(); }
-  bool pattern_names_pack() const { return !pattern_packs_.back().empty(); }
+  // Outside any operand being read (an array bound in an alias's type-id), none (#1191).
+  bool pattern_names_pack() const { return !pattern_packs_.empty() && !pattern_packs_.back().empty(); }
   const std::vector<PackRef>& pattern_packs() const { return pattern_packs_.back(); }
   // A lambda's own template parameter packs are expanded within it ([temp.variadic]/5): none is
   // a pack of the operand the lambda-expression is part of (#1856).
@@ -4618,6 +4621,9 @@ public:
   std::optional<MemberIntroduction> member_introduction;
   std::optional<EntityId> defining_unnamed_enum_scope;
   std::optional<std::size_t> nested_enum_members_begin;
+  // In a static or explicit object member function's declarator, which has no `this`: a member
+  // named without an object there is ill-formed ([expr.prim.this]/3, [expr.prim.id.general]/2).
+  bool implicit_object_forbidden = false;
 
   // [basic.scope.enum]: earlier enumerators hide names in the enclosing class.
   const OwnDecl* earlier_nested_enumerator(NameId name) const {
@@ -5466,6 +5472,7 @@ public:
   // [over.ics.list]: rank a braced argument before initializing the selected parameter.
   // A disengaged result is a list conversion this slice does not classify.
   std::optional<Ics> list_ics(const Braced& list, QualType parameter);
+  std::optional<Ics> empty_list_ics(QualType object);
 
   static Ics implicit_object_rank(const TypeRec& function, Cv object_cv, bool object_rvalue) {
     if (!cv_within(object_cv, function.fn_cv)) return {};
@@ -5657,7 +5664,9 @@ public:
         }
       }
       if (!ok) continue;
-      if (unknown) {
+      // A sole non-template candidate is selected however its list conversions rank
+      // ([over.match.best]); initializing its parameters checks them ([dcl.init.list]).
+      if (unknown && !(cands.size() == 1 && !template_list)) {
         if (!unsupported || unknown->begin < unsupported->begin) unsupported = unknown;
       } else {
         viable.push_back({i, std::move(seq)});
@@ -5862,9 +5871,12 @@ public:
   }
 
   // The parser proved that this functional cast is the whole operand of a deducing lambda return.
+  // A polymorphic class whose layout the native ABI supports is an ordinary result (#2360); only
+  // one without such a layout is checked without code (#569).
   Ex lambda_result_cast(QualType t, std::vector<Ex> args, u32 begin, u32 end) {
     const ClassRec* c = types().is_class(t) ? class_rec(types().class_of(t)) : nullptr;
-    if (!c || !c->polymorphic) return functional_cast(t, std::move(args), begin, end);
+    if (!c || !c->polymorphic || !q_->may_have_virtual_layouts() || !c->virtual_layout_unsupported)
+      return functional_cast(t, std::move(args), begin, end);
     Ex result = construct(t, std::move(args), begin, end, Construction::direct, ConstructorDestination::lambda_result);
     if (result.ok() && !dependent(result)) lambdas_.back().pending_result = result.id;
     return result;
@@ -7916,7 +7928,13 @@ public:
       all.reserve(1 + args.size());
       all.push_back(callee);
       all.append_range(args);
-      return dependent_node(all, begin, end);
+      // With a type-dependent argument or callee the call is type-dependent ([temp.dep.expr]/3):
+      // an operator applied to it adds argument-dependent lookup at instantiation
+      // ([temp.dep.candidate]), as `get<I>(t) == get<I>(u)` in std::tuple's `==`.
+      const bool type_dependent =
+          std::ranges::any_of(all, [&](const Ex& a) { return has_proven_dependent_type(a) || types().is_dependent(a.type()); });
+      return dependent_node(all, begin, end, std::nullopt, ValueCategory::prvalue,
+                            type_dependent ? expr_flag::type_dependent : u8{0});
     }
     // Keep the direct initialization path for a sole known function
     // ([dcl.init.list]/1).
@@ -7945,16 +7963,6 @@ public:
         for (const Ex& a : args) lists.push_back(braced_list(a));
       std::vector<ArgShape> shapes;
       for (const Ex& a : args) shapes.push_back(argument_shape(a));
-      // [temp.deduct.call]/1: a braced list deducing an array parameter's bound and element is
-      // not supported yet.
-      auto deduces_array_from_list = [&](const ast::DeclSema& d) {
-        const TypeRec f = types().rec(d.type);
-        for (std::size_t k = 0; k < lists.size() && k < f.params.size(); ++k) {
-          const QualType p = types().canonical(types().referee(f.params[k]));
-          if (lists[k] && types().is_array(p) && types().is_dependent(p)) return true;
-        }
-        return false;
-      };
       // [over.match.oper]: for a binary operator with no class operand, a nonmember
       // candidate needs an enum or enum-reference parameter matching its operand.
       auto eligible_operator_type = [&](QualType type) {
@@ -7988,7 +7996,7 @@ public:
           decls.push_back(&d);
           continue;
         }
-        if (!lists.empty() && deduces_array_from_list(d)) {
+        if (!lists.empty() && deduces_array_from_list(d, lists)) {
           // Keep a possible candidate so it cannot disappear before viability is checked (#231).
           cands.push_back({d.entity, d.type, true, deleted, &d, found_defaults(d)});
           decls.push_back(&d);
@@ -8273,6 +8281,16 @@ public:
     return it == braced_args_.end() ? nullptr : it->second.get();
   }
   bool is_braced(const Ex& e) const { return braced_list(e) != nullptr; }
+  // [temp.deduct.call]/1: whether a braced list argument of a call of function template `d`
+  // deduces an array parameter's bound and element, which is not supported yet (#231).
+  bool deduces_array_from_list(const ast::DeclSema& d, std::span<const Braced* const> lists) {
+    const TypeRec f = types().rec(d.type);
+    for (std::size_t k = 0; k < lists.size() && k < f.params.size(); ++k) {
+      const QualType p = types().canonical(types().referee(f.params[k]));
+      if (lists[k] && types().is_array(p) && types().is_dependent(p)) return true;
+    }
+    return false;
+  }
 
   std::optional<QualType> initializer_list_element(QualType t) {
     if (!types().is_class(t)) return std::nullopt;

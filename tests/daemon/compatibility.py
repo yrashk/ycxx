@@ -4098,6 +4098,40 @@ def over_width_bit_field_diagnostics(world):
                     assert resident[2] == b'', (mode, target, args, resident)
 
 
+def unnamed_bit_fields(world):
+    # #307: an unnamed bit-field's layout on each target and mode, CWG2229's cv rule, which GCC does not
+    # apply, and GCC's excess-width warning, which Clang gives only for a named bit-field.
+    scope = world.scope
+    (scope / 'unnamed-bit-field-layout.cpp').write_text('''\
+#if defined(__aarch64__) && (defined(__linux__) || defined(GCC_DARWIN))
+#define ALIGNMENT 4
+#else
+#define ALIGNMENT 1
+#endif
+struct Record { char a; int : 3; char b; int : 0; char c; };
+static_assert(sizeof(Record) == (ALIGNMENT == 4 ? 8 : 5) && alignof(Record) == ALIGNMENT);
+static_assert(__builtin_offsetof(Record, b) == 2 && __builtin_offsetof(Record, c) == 4);
+''')
+    (scope / 'unnamed-bit-field-cv.cpp').write_text('struct Record { const int : 3; unsigned : 40; };\n')
+    for target in (LINUX, DARWIN, '--target=aarch64-unknown-linux-gnu'):
+        for mode in MODES:
+            for unit in ('unnamed-bit-field-layout.cpp', 'unnamed-bit-field-cv.cpp'):
+                # GCC 16 lays out arm64 Darwin as aarch64-linux-gnu; Clang does not.
+                macros = ['-DGCC_DARWIN'] if mode == 'gcc' and target == DARWIN else []
+                command = [target, '-fcompat=' + mode, *macros, '-fsyntax-only', unit]
+                cold = world.cxx(command, scope, world.cold, timeout=40)
+                resident = world.cxx(command, scope, world.daemon, timeout=40)
+                assert cold == resident, (mode, target, unit, cold, resident)
+                if unit == 'unnamed-bit-field-layout.cpp':
+                    assert resident[0] == 0 and resident[2] == b'', (mode, target, unit, resident)
+                elif mode == 'gcc':
+                    assert resident[0] == 0 and b"'Record::<anonymous>' exceeds its type" in resident[2], (
+                        mode, target, unit, resident)
+                else:
+                    assert resident[0] == 1 and b'cannot be cv-qualified' in resident[2], (mode, target, unit, resident)
+                    assert b'warning' not in resident[2], (mode, target, unit, resident)
+
+
 def immediate_template_escalation(world):
     scope = world.scope
     (scope / 'immediate-template.cpp').write_text('''\
@@ -5258,6 +5292,7 @@ def general_core_tests(world, _gxx):
     mangling(world)
     floating_underflow_warnings(world)
     over_width_bit_field_diagnostics(world)
+    unnamed_bit_fields(world)
     compile_database(world)
     world.same_daemon('compatibility general core modes', pid)
 
@@ -5310,6 +5345,7 @@ def general_mode_tests(world, gxx):
     lambda_conversion_symbols(world, gxx)
     floating_underflow_warnings(world)
     over_width_bit_field_diagnostics(world)
+    unnamed_bit_fields(world)
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)

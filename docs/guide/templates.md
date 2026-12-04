@@ -59,6 +59,10 @@ On macOS:
   as `extent<T, I - 1>`. [#1091](https://github.com/yrashk/ycxx/issues/1091)
 - Fixed braced initializer lists can use this replay while inferring a scalar array's bound.
   [#1168](https://github.com/yrashk/ycxx/issues/1168)
+- Initializers of variable templates, static member templates and class templates' static data
+  members can pass any value-dependent expression as a template argument, such as the member
+  call in `bc<!value<T>.stop_possible()>::value`.
+  [#2133](https://github.com/yrashk/ycxx/issues/2133)
 
 ## Deduction
 
@@ -243,6 +247,11 @@ Examples are `C buf[len]` and `int a[sizeof...(A) == 0 ? 1 : sizeof...(A)]`. Eac
 evaluates and checks the bound when it is completed.
 [#1191](https://github.com/yrashk/ycxx/issues/1191)
 
+Alias templates and function template parameters can use such bounds too:
+`template <class A> using bytes = char[sizeof(A)];` and
+`template <int M> int f(int (&a)[M + 1]);`. A function parameter's bound is not deduced, so `M`
+comes from an explicit argument or another parameter.
+
 ### Ref-qualifiers and deleted assignment
 
 Member functions and member templates of class templates can carry `&` and `&&` ref-qualifiers,
@@ -304,6 +313,11 @@ namespace-scope alias templates. [#1243](https://github.com/yrashk/ycxx/issues/1
 A binary operator chooses among the left operand's member operators and the non-member ones
 together, so a better non-member wins over a viable member, as in `std::cout << "hello "`.
 [#1851](https://github.com/yrashk/ycxx/issues/1851)
+
+In a template, an operator on a member access or a call whose operand types are dependent, such as
+`a.value == b.value` or `x.base() != y.base()`, also finds operators declared after the template,
+including hidden friends, by argument-dependent lookup when it is instantiated. `std::pair`
+comparisons and reverse iteration over a `std::map` rely on this.
 
 ## Type-trait built-ins
 

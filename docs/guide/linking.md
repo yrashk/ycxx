@@ -174,10 +174,12 @@ be deduced from `auto` or `decltype(auto)`.
 [#643](https://github.com/yrashk/ycxx/issues/643)
 
 x87 `long double` does the same with x87 instructions, and its fixed-prototype arguments and
-results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet:
+results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). So do classes
+holding one by value, such as `std::chrono::duration<long double>`
+([#1910](https://github.com/yrashk/ycxx/issues/1910)). Not yet:
 
-- a `long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
-- a class holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910))
+- a `long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)),
+  or a class through an ellipsis ([#196](https://github.com/yrashk/ycxx/issues/196))
 
 See also:
 
@@ -241,9 +243,9 @@ entity has one address and, for a static local, one initialization in the progra
 linker or the system's, also beside GCC's and Clang's objects. ELF data goes in COMDAT groups as
 GCC and Clang emit it. An inline variable, or a template's static data member, that is
 initialized by code is initialized once, by the first unit that runs its initializer, under a
-guard variable shared with GCC's and Clang's objects. On Linux its type cannot have a destructor
-yet ([#400](https://github.com/yrashk/ycxx/issues/400)), and an in-class `static inline` member
-of a class template still needs a constant initializer
+guard variable shared with GCC's and Clang's objects, and destroyed once at exit
+([#400](https://github.com/yrashk/ycxx/issues/400)). An in-class `static inline` member of a
+class template still needs a constant initializer
 ([#368](https://github.com/yrashk/ycxx/issues/368)).
 [#1928](https://github.com/yrashk/ycxx/issues/1928) · [#2051](https://github.com/yrashk/ycxx/issues/2051)
 
