@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="860" viewBox="0 0 1280 860" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
-<title id="t">C++26 feature map: impact-weighted coverage 75%</title>
+<title id="t">C++26 feature map: impact-weighted coverage 76%</title>
 <desc id="d">181 features: 70 done, 85 partial, 26 missing. Each cell is a feature, numbered as in the table below; its area is how much real code uses it and its color how complete it is, from red (missing) through gray to blue (done).</desc>
 <defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#e1e0d9"/><line x1="0" y1="0" x2="0" y2="6" stroke="#8c8a83" stroke-width="2"/></pattern></defs>
 <rect width="1280" height="860" rx="8" fill="#ffffff"/>
-<text x="16" y="30" font-size="20" font-weight="600" fill="#1f2328">Impact-weighted coverage: 75%</text>
-<text x="16" y="50" font-size="12" fill="#59636e">181 features: 70 done, 85 partial, 26 missing · unmeasured partial rows (hatched) count as ½: 75.1% to 75.3% if all 0 or all 1 · numbers are the table's #</text>
+<text x="16" y="30" font-size="20" font-weight="600" fill="#1f2328">Impact-weighted coverage: 76%</text>
+<text x="16" y="50" font-size="12" fill="#59636e">181 features: 70 done, 85 partial, 26 missing · unmeasured partial rows (hatched) count as ½: 75.4% to 75.6% if all 0 or all 1 · numbers are the table's #</text>
 <rect x="830" y="20" width="4.5" height="10" fill="#c4352f"/>
 <rect x="834" y="20" width="4.5" height="10" fill="#c74138"/>
 <rect x="838" y="20" width="4.5" height="10" fill="#ca4b41"/>
@@ -640,7 +640,7 @@
 <text x="607.7" y="796.4" font-size="10" fill="#ffffff">instan…</text>
 <text x="607.7" y="807.4" font-size="10" fill="#ffffff">and …</text>
 </g>
-<text x="656.9" y="86.0" font-size="11" font-weight="600" fill="#1f2328">Lexical conventions and literals<tspan dx="5" font-weight="400" fill="#59636e">90%</tspan></text>
+<text x="656.9" y="86.0" font-size="11" font-weight="600" fill="#1f2328">Lexical conventions and literals<tspan dx="5" font-weight="400" fill="#59636e">94%</tspan></text>
 <g><title>#11 Tokens, identifiers, keywords, integer, character and string literals: done, coverage 100% (draft examples 3/3), core</title>
 <rect x="656.9" y="91.0" width="76.5" height="101.0" rx="2" fill="#1c5cab"/>
 <text x="659.9" y="106.0" font-size="13.0" font-weight="600" fill="#ffffff">11</text>
@@ -665,11 +665,11 @@
 <text x="738.4" y="129.0" font-size="10" fill="#ffffff">string</text>
 <text x="738.4" y="140.0" font-size="10" fill="#ffffff">literals</text>
 </g>
-<g><title>#57 User-defined literals: partial, coverage 10% (draft examples 0/2), usage 4.20</title>
-<rect x="735.4" y="187.2" width="61.8" height="92.9" rx="2" fill="#cf5e52"/>
-<text x="738.4" y="202.2" font-size="13.0" font-weight="600" fill="#ffffff">57</text>
-<text x="738.4" y="214.2" font-size="10" fill="#ffffff">User-def…</text>
-<text x="738.4" y="225.2" font-size="10" fill="#ffffff">literals</text>
+<g><title>#57 User-defined literals: partial, coverage 50% (draft examples 1/2), usage 4.20</title>
+<rect x="735.4" y="187.2" width="61.8" height="92.9" rx="2" fill="#e1e0d9"/>
+<text x="738.4" y="202.2" font-size="13.0" font-weight="600" fill="#0b0b0b">57</text>
+<text x="738.4" y="214.2" font-size="10" fill="#0b0b0b">User-def…</text>
+<text x="738.4" y="225.2" font-size="10" fill="#0b0b0b">literals</text>
 </g>
 <g><title>#61 `long long`: done, coverage 100%, usage 4.02</title>
 <rect x="799.2" y="91.0" width="91.3" height="60.1" rx="2" fill="#1c5cab"/>
