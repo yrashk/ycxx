@@ -1086,6 +1086,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     failed `unit.policies_contracts` because of it.
   - Learned on #244.
 
+- **Code behind a refusal is untested, however old.** Sema had built the constructor bodies of
+  classes with virtual bases since #1796, but the back end refused to emit them. When #1780
+  lifted the refusal, `struct B : X, virtual A` constructed `X` before `A` and destroyed `A`
+  before `X`; [class.base.init]/13 and [class.dtor]/13 want the virtual bases first and last.
+  - Do: when you lift a refusal, read the code it kept unreachable as new code. Run probes that
+    log construction and destruction order against GCC and Clang before you trust it.
+  - Learned on #1780.
+
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
   `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
   an unsupported fundamental type": the parser kept the written `decltype` only when
@@ -1403,6 +1411,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #1786.
 
 ## Evidence and tests
+
+- **`tests/own` peers are compiled without exceptions.** The harness compiles a `PEER:` source
+  with `-fno-exceptions`, so a peer cannot `try` or `catch`. On #1780, a peer that caught a
+  thrown class by its virtual base came back UNRESOLVED.
+  - Do: test a class that ycxx throws and a peer catches in `tests/unit/pipeline/linux_local_unwind`
+    (`class_throws*.cpp`). Its peer has exceptions, and the aarch64 Linux suite runs it too.
+  - Learned on #1780.
 
 - **Probe a calling convention by declaring a stand-in, not by reading the compiler's output.**
   For #1910 it was not obvious from the psABI alone whether a union of a `long double` and a

@@ -5625,6 +5625,43 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - Not yet: drift of retained bytes over a long daemon session, a peak per request, and small
   inexactness (#284).
 
+## Virtual base classes, step 2: constructors, destructors and tables (#1780, 2026-12-04)
+
+- **Which classes.** A class whose virtual bases are all direct. Neither the class nor any of its
+  bases is polymorphic, and no base has virtual bases of its own. This is
+  `virtual_base_tables` in `unit_of` (`src/pipeline/front.cppm`). The class must have
+  external linkage and a layout the unit is sure of. Constructors and destructors of other
+  classes with virtual bases are still refused as in step 1.
+- **Order** ([class.base.init]/13, [class.dtor]/13).
+  - Construction: the virtual bases first, in inheritance graph order, then the nonvirtual bases
+    in declaration order. A mem-initializer can name a direct virtual base.
+  - Destruction: the nonvirtual bases, then the virtual bases in the reverse order.
+  - Before, sema built direct virtual bases in declaration order with the others; nothing emitted
+    those bodies until now.
+- **Entries** (Itanium C++ ABI §5.1.4.3). Each constructor and destructor is emitted twice.
+  - The complete-object entry (C1, D1) constructs and destroys the virtual bases at their offsets
+    in the complete object.
+  - The base-object entry (C2, D2) is a `FunctionDef` with `vtt_parameter` and `skipped_bases`.
+    Its entity has kind `base_object_constructor` or `base_object_destructor`. It takes the VTT
+    after `this`, installs the vptr from the VTT's first entry, and leaves the virtual bases
+    alone (§2.6.1, [class.base.init]/7).
+  - A constructor with a static local is still refused: both entries would define the local.
+- **Table** (§2.5.2). The class's table holds its vbase offsets, then offset-to-top and RTTI, with
+  no function entries (`DynamicTable::vbase_offsets`). It is weak, wherever a constructor or
+  destructor installs it, as Clang emits it. The vptr's address point skips the vbase offsets
+  (`FunctionInput::address_point`). No `_ZTT` VTT is emitted: none of these classes uses one.
+- **RTTI** (§2.9.5). The `__vmi_class_type_info` base entry of a virtual base carries
+  `__virtual_mask`. Its offset is the position of the base's vbase offset entry before the
+  address point. `__diamond_shaped_mask` is set for a virtual base reached along several paths.
+  A thrown object of such a class is caught by its virtual base.
+- **Tests:**
+  - `tests/own/virtual-bases/construction-order.run.cpp` and
+    `base-object-variants.run.cpp`, in which a Clang class derives from one and calls its C2
+    and D2 with its VTT;
+  - `tests/unit/pipeline/linux_local_unwind/class_throws*.cpp`.
+- **Next:** diamonds and deeper hierarchies (the full VTT, construction tables), then
+  polymorphic virtual bases (#1780).
+
 ## Virtual base classes, step 1: layout, lookup and conversions (#310, 2026-11-29)
 
 - **Base-specifiers** take `virtual` before or after the access-specifier, in classes and class
@@ -5648,9 +5685,9 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - **Code**: a derived-to-virtual-base conversion reads the vbase offset from the table the object's
   vptr points to, after a null test for pointers (`virtual_base_address` in irgen). Code compiled by
   ycxx reads and writes objects that GCC or Clang constructed (`tests/own/virtual-bases`).
-- **Not yet** (#1780): native constructors and destructors (VTT parameters, construction tables),
-  virtual tables, thunks and `__vmi_class_type_info` for these classes, and virtual calls through
-  them. Inline ones are left to the units that emit them; another definition is refused with
+- **Not yet** (#1780): beyond step 2's classes, native constructors and destructors (VTT
+  parameters, construction tables), virtual tables, thunks and `__vmi_class_type_info` for these
+  classes, and virtual calls through them. Inline ones are left to the units that emit them; another definition is refused with
   "native output for the constructors, destructors and virtual functions of a class with virtual
   bases is not supported yet". Constructing such a class therefore needs an object from another
   compiler.
