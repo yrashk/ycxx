@@ -959,18 +959,18 @@ class Mangler {
       // A non-type pack expansion: `sp` and its pattern, an <expression> (§5.1.6).
       if (in_.values.is<ast::VDepExpansion>(a.value)) {
         ast::ConstId pat = in_.values.get<ast::VDepExpansion>(a.value).pattern;
-        if (!in_.values.is<ast::VDepParam>(pat) || in_.values.get<ast::VDepParam>(pat).depth != 0)
+        if (!in_.values.is<ast::VDepParam>(pat) || in_.values.get<ast::VDepParam>(pat).depth != own_depth)
           return std::unexpected("a pack expansion that is not of a template parameter");
         auto i = in_.values.get<ast::VDepParam>(pat).index;
         return i == 0 ? std::string("XspT_E") : std::format("XspT{}_E", i - 1);
       }
       // `sizeof...(P)` of a template parameter pack: `sZ <template-param>` (§5.1.6).
-      if (in_.values.is<ast::VDepSizeofPack>(a.value) && in_.values.get<ast::VDepSizeofPack>(a.value).depth == 0) {
+      if (in_.values.is<ast::VDepSizeofPack>(a.value) && in_.values.get<ast::VDepSizeofPack>(a.value).depth == own_depth) {
         auto i = in_.values.get<ast::VDepSizeofPack>(a.value).index;
         return i == 0 ? std::string("XsZT_E") : std::format("XsZT{}_E", i - 1);
       }
       // A template parameter as an argument: an <expression>, `X T_ E` (§5.1.5.7, §5.1.6).
-      if (in_.values.is<ast::VDepParam>(a.value) && in_.values.get<ast::VDepParam>(a.value).depth == 0) {
+      if (in_.values.is<ast::VDepParam>(a.value) && in_.values.get<ast::VDepParam>(a.value).depth == own_depth) {
         auto i = in_.values.get<ast::VDepParam>(a.value).index;
         return i == 0 ? std::string("XT_E") : std::format("XT{}_E", i - 1);
       }

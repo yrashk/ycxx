@@ -54,6 +54,10 @@ On macOS:
   as `extent<T, I - 1>`. [#1091](https://github.com/yrashk/ycxx/issues/1091)
 - Fixed braced initializer lists can use this replay while inferring a scalar array's bound.
   [#1168](https://github.com/yrashk/ycxx/issues/1168)
+- Initializers of variable templates, static member templates and class templates' static data
+  members can pass any value-dependent expression as a template argument, such as the member
+  call in `bc<!value<T>.stop_possible()>::value`.
+  [#2133](https://github.com/yrashk/ycxx/issues/2133)
 
 ## Deduction
 

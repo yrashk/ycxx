@@ -302,7 +302,6 @@ struct TranslationUnit {
   // Its initialization functions ([basic.start.dynamic]), in order, each with the entity of its
   // startup array slot.
   std::vector<std::pair<EntityId, EntityId>> init_functions;
-  std::optional<ast::Loc> namespace_destruction;  // first variable whose destructor runs at exit
   std::optional<ast::Loc> duplicate_c_definition;  // GCC mode defers the error to native emission
   bool front_failed = false;           // the front end reported errors: nothing to compile
   bool virtual_emission_blocked = false;

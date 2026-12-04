@@ -3810,7 +3810,10 @@ session's.*
 - A lambda's own template parameter packs are expanded within it, so a lambda with
   `[]<class... U>(U... xs)` can be a call's argument (`Sema::forget_packs`, #1856). Test:
   `tests/own/lambda/template-pack-argument.run.cpp`.
-- **Mangling:** `J…E`, `Dp`, `XspT_E`; checked against Clang's symbols.
+- **Mangling:** `J…E`, `Dp`, `XspT_E`; checked against Clang's symbols. A member template of a
+  class template mangles its own value parameters, packs and `sizeof...` relative to its own
+  level (`XT_E`, `XspT_E`, `XsZT_E`), as `pair`'s `index_sequence<_I1...>` constructor needs
+  (`tests/own/abi/member-template-value-params.run.cpp`, from #2136).
 - Tests: `tests/own/templates/p4-*`; 7 more draft examples pass. `<cstdio>`: 161 → 78 errors.
 - Not yet: template template parameters (#208); value-dependent expressions as template
   arguments, which `__int_pack_double` needs (#209); an expansion for non-pack parameters and
@@ -5991,9 +5994,12 @@ parity are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
   arguments and potentially invoked destructor. The same-class prvalue initializes the
   result directly. An unevaluated call exposes the deduced result type.
 - Ordinary `if consteval` checks both arms. A discarded `if constexpr` arm follows the
-  existing instantiation rules. Invoking the lambda or converting it to a callable function
-  pointer still requires native object lifetime and ABI support.
-  [[stmt.return]](https://eel.is/c++draft/stmt.return) · [#569](https://github.com/yrashk/ycxx/issues/569) · [#309](https://github.com/yrashk/ycxx/issues/309)
+  existing instantiation rules.
+- When the class's layout is one the native ABI supports, the lambda's result is an ordinary
+  class result: it has native code and can be invoked (#2360). Only a class without such a
+  layout keeps the semantic-only check, and invoking that lambda or converting it to a function
+  pointer is refused.
+  [[stmt.return]](https://eel.is/c++draft/stmt.return) · [#569](https://github.com/yrashk/ycxx/issues/569) · [#309](https://github.com/yrashk/ycxx/issues/309) · [#2360](https://github.com/yrashk/ycxx/issues/2360)
 - An immediate-status probe in an uninstantiated function template body can check a specialization
   without adding a native emission root. A later native demand reuses that specialization. So a
   closure from a function template's body passed to a constexpr function template, in `if
@@ -6622,9 +6628,8 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   the guard's first byte is zero, which it then sets. The variable is weak too. Startup needs no
   `__cxa_guard_acquire`, so freestanding links work. `unit.linux_inline_dynamic_init` links two
   units in both orders, in every compatibility mode, with ycxx's and the host linker and with GCC
-  16 and Clang 23 objects for either unit; `unit.darwin_inline_dynamic_init` is the Mach-O side,
-  with an `inline std::string`. Linux refuses such a variable with a destructor until #400. Not
-  yet: an in-class `static inline` member of a class template initialized by code (#368).
+  16 and Clang 23 objects for either unit, and an `inline std::string`, destroyed once at exit
+  (#400); `unit.darwin_inline_dynamic_init` is the Mach-O side. Not yet: an in-class `static inline` member of a class template initialized by code (#368).
 - Not yet:  remaining nonconstant default member initializer forms (#118); array construction as a loop (#370).
 - Tests: `tests/own/dynamic-init/` (spec-only), including a Clang peer with its own initializers
   in `peer.run.cpp`. The Linux executable test runs the scalar reference fixtures with internal
@@ -7100,10 +7105,11 @@ class (a reference when its key function is elsewhere). For a nonpolymorphic cla
 COMDAT `__class_type_info`, `__si_class_type_info` or `__vmi_class_type_info`, emitted with its
 bases' (tests/unit/pipeline/linux_local_unwind/class_throws.cpp). A class with a virtual base,
 a polymorphic class outside the supported dynamic profiles, and an alignment above 16 bytes
-([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A lambda that
-returns a polymorphic class has no native code yet, which stops libycxx's `raise` with
-`__cpp_exceptions` defined ([#2360](https://github.com/yrashk/ycxx/issues/2360)); the macro
-stays undefined ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
+([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A class in a
+namespace with a visibility attribute, as libycxx's are, gets its descriptor under its table's
+rules. With `-D__cpp_exceptions=199711L`, `std::vector::at` throws `std::out_of_range` from
+libycxx's runtime (tests/own/headers/vector-at-exceptions.run.cpp). The macro stays undefined
+until the header matrix is measured with it ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
 
 More general exception-object construction, native class handlers and exceptional
 cleanup remain under [#89](https://github.com/yrashk/ycxx/issues/89) and
@@ -7570,3 +7576,17 @@ the body. A non-generic lambda body uses its own evaluation context.
   - ycxx emits every inline definition, whether or not it is used (#124).
   - Input streams: #1892. Streams test as bool through the conversion function inherited from
     `basic_ios` (#1891, `tests/own/headers/iostream-stream-test.run.cpp`).
+
+## Member calls in replayed initializers' template arguments (#2133, 2026-12-03)
+
+- A value-dependent template argument with no dependent form of its own, such as the member call
+  in `bc<!value<T>.stop_possible()>::value`, is accepted in an initializer each specialization
+  reads again: a variable template's, a static member template's, and a class template's static
+  data member's, lambdas and pack expansions in them included. The definition keeps a placeholder
+  argument and each specialization evaluates the argument as written
+  (`tests/own/templates/initializer-member-call-argument.run.cpp`).
+- Not yet:
+  - The same arguments in a function template's signature, which needs the member call's
+    dependent form (#209).
+  - The concept atom `requires bc<(!value<T>.stop_possible())>::value` waits for PR #2111.
+  - libycxx's `unstoppable_token` also calls a member on an object of unknown value (P2280, #2140).

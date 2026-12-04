@@ -3668,7 +3668,7 @@ public:
   // A placeholder is allowed only where `placeholder_ok` says (a trailing return type,
   // [dcl.spec.auto.general]/3): not in a template argument, a cast or an alias ([dcl.spec.auto.general]/6).
   std::optional<QualType> type_id(bool placeholder_ok = false, bool retain_alias_checks = false) {
-    const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none);
+    const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     TypeAliasCheckScope aliases{*this, retain_alias_checks, !type_alias_checks_ || type_alias_checks_->type_default};
     DeclSpec spec = decl_specifiers(/*in_type_id=*/true);
     if (!spec.ok) return std::nullopt;
@@ -3788,6 +3788,12 @@ public:
       }
       // An operator expression or a dependent qualified name keeps its `VDep*` form (#1748).
       if (auto formed = recorded_dependent_value(e)) return formed->value;
+      // Any other form, such as a member call `value<T>.f()`, in an initializer that each
+      // specialization reads again, has its value there (#2133).
+      if (replayed_initializer_ && !s_->pattern_names_pack() && !is(Tk::ellipsis)) {
+        ++deferred_argument_checks_;
+        return s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
+      }
       s_->diag(e.begin, Diag::not_supported, Tk::kw_template);
       return std::nullopt;
     }
@@ -4002,7 +4008,7 @@ public:
                                                                      VariableArgumentReplay* replay = nullptr,
                                                                      bool retain_decltype = false) {
     // Any nested template-id must supply canonical arguments to its enclosing argument.
-    const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none);
+    const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     if (took_closer) *took_closer = false;
     u32 begin = pos();
     u32 deferred = deferred_argument_checks_;
@@ -7248,7 +7254,8 @@ public:
   // lambda-expression ([expr.prim.lambda]): its introducer and declarator, read in the enclosing
   // context, then its compound-statement as the body of the closure's function call operator.
   Ex lambda_expression() {
-    const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none);
+    // A lambda in a replayed initializer is read again with it.
+    const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     DisableDependentDecayCopy disable{dependent_decay_copy_body};
     using K = sema::Sema::CaptureSpec::Kind;
     sema::Sema::LambdaSpec spec;
@@ -9404,6 +9411,9 @@ private:
   u32 formed_layout_arguments_ = 0;  // replayed layout queries and bounds kept as their `VDepOp` form
   bool reading_array_bound_ = false;  // a declarator's array bound, other than a member's
   TemplateArgumentReplay template_argument_replay_ = TemplateArgumentReplay::none;
+  // In a variable template's, static member template's or class template's static member's
+  // initializer, which each specialization reads again with its arguments bound.
+  bool replayed_initializer_ = false;
   bool in_template_id_lookahead_ = false;
   bool alias_constraints_enabled_ = true;
   bool record_nested_constraint_groups_ = false;
@@ -9419,12 +9429,31 @@ private:
   TypeAliasCheckScope* type_alias_checks_ = nullptr;
   bool half_ = false;           // the current `>>` has had its first `>` taken by a template-id
 public:
+  // An initializer that each specialization reads again, apart from the replay of its variable
+  // template-ids' arguments that `TemplateArgumentReplayScope` chooses.
+  struct ReplayedInitializerScope {
+    Parser& parser;
+    bool saved;
+    ReplayedInitializerScope(Parser& parser, bool replayed)
+        : parser(parser), saved(std::exchange(parser.replayed_initializer_, replayed)) {}
+    ~ReplayedInitializerScope() { parser.replayed_initializer_ = saved; }
+  };
+  // `nested` keeps whether the enclosing initializer is replayed: a template-id or type-id
+  // within it is read again with that initializer.
   struct TemplateArgumentReplayScope {
     Parser& parser;
     TemplateArgumentReplay saved;
-    TemplateArgumentReplayScope(Parser& parser, TemplateArgumentReplay mode)
-        : parser(parser), saved(std::exchange(parser.template_argument_replay_, mode)) {}
-    ~TemplateArgumentReplayScope() { parser.template_argument_replay_ = saved; }
+    bool saved_initializer;
+    TemplateArgumentReplayScope(Parser& parser, TemplateArgumentReplay mode, bool nested = false)
+        : parser(parser), saved(std::exchange(parser.template_argument_replay_, mode)),
+          saved_initializer(std::exchange(parser.replayed_initializer_,
+                                          nested ? parser.replayed_initializer_
+                                                 : mode == TemplateArgumentReplay::variable_initializer ||
+                                                       mode == TemplateArgumentReplay::static_initializer)) {}
+    ~TemplateArgumentReplayScope() {
+      parser.template_argument_replay_ = saved;
+      parser.replayed_initializer_ = saved_initializer;
+    }
   };
   bool body = false;  // the part is a function body, not a declaration part
   bool dependent_decay_copy_body = false;  // a function template's compound statement, before replay
