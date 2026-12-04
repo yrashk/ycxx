@@ -911,11 +911,6 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
-- **A rejected member candidate can have a declaration outside the ordinary declaration index.**
-  Use `Program::member_decl` when placing its note, and verify the written declaration in a
-  separate header through the editor path. Explicit-object member candidates include the
-  receiver when ranked, so their argument numbers in the report must count only the written
-  arguments. Learned on #2200.
 - **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
   failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
   comparison is a hidden friend. `Sema::overloaded` added the instantiation's ADL candidates for
@@ -945,6 +940,7 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     clause only when the member is used is #2178.
   - Learned on #2170.
 
+
 - **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
   libycxx's `Aligned<T, alignof(T)>` (`core/ptrtag.hpp`) failed with "'template' is not supported
   yet", and once the parser kept its `VDepOp`, the concept was silently false: substitution
@@ -956,6 +952,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     with the right type. A wrong value there says nothing; only a test with both outcomes
     (`static_assert(P<int>)` and `static_assert(!P<char>)`) shows it.
   - Learned on #2156.
+
+- **A rejected member candidate can have a declaration outside the ordinary declaration index.**
+  Use `Program::member_decl` when placing its note, and verify the written declaration in a
+  separate header through the editor path. Explicit-object member candidates include the
+  receiver when ranked, so their argument numbers in the report must count only the written
+  arguments. Learned on #2200.
 
 - **Two `Templates` objects, two sets of hooks.** On #2163, once the alias mangled, the body of
   `template <class V> V from(Rep<V> r) { return r; }` failed in irgen with "Dependent". The
