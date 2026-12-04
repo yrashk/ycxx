@@ -12,7 +12,7 @@ filed against the subclause (`cwg-issues.tsv`): an open one is often the cause, 
 can mean the example or the compiler predates the resolution. Triage notes go in the issue
 that fixes the test or the compiler, not here.
 
-185 tests; both oracles disagree on 85.
+184 tests; both oracles disagree on 84.
 
 | test | draft | Clang 23 | GCC 16 | CWG issues on the subclause |
 |---|---|---|---|---|
@@ -74,7 +74,6 @@ that fixes the test or the compiler, not here.
 | [dcl.stc-2](dcl/dcl.stc-2.reject.cpp) | reject | agrees | no error at line 7; error at unannotated line 2 — 2: 'a' has incomplete type; 8: invalid use of incomplete type 'struct S' | open: [154](https://wg21.link/cwg154), [498](https://wg21.link/cwg498), [2050](https://wg21.link/cwg2050), [2232](https://wg21.link/cwg2232); 10 resolved |
 | [dcl.typedef-5](dcl/dcl.typedef-5.reject.cpp) | reject | no error at line 3; error at unannotated line 1 — 1: anonymous non-C-compatible type given name for linkage purposes by typedef declaration; add a tag name here [-Werror,-Wnon-c-typedef-for-linkage] | no error at line 3; error at unannotated line 1 — 1: anonymous non-C-compatible type given name for linkage purposes by 'typedef' declaration [-Wnon-c-typedef-for-linkage] | open: [422](https://wg21.link/cwg422), [1964](https://wg21.link/cwg1964), [2973](https://wg21.link/cwg2973); 11 resolved |
 | [dcl.constexpr-1](dcl/dcl.constexpr-1.reject.cpp) | reject | agrees | no error at line 11; error at unannotated line 10 — 3: 'constexpr' cannot be used for type declarations; 10: 'constexpr void square(int&amp;)' used before its definition | open: [1637](https://wg21.link/cwg1637), [1688](https://wg21.link/cwg1688), [1745](https://wg21.link/cwg1745), [2117](https://wg21.link/cwg2117), [2217](https://wg21.link/cwg2217), [3012](https://wg21.link/cwg3012) (+1); 34 resolved |
-| [dcl.constexpr-2](dcl/dcl.constexpr-2.reject.cpp) | reject | accepts | accepts | open: [1637](https://wg21.link/cwg1637), [1688](https://wg21.link/cwg1688), [1745](https://wg21.link/cwg1745), [2117](https://wg21.link/cwg2117), [2217](https://wg21.link/cwg2217), [3012](https://wg21.link/cwg3012) (+1); 34 resolved |
 | [dcl.constexpr-4](dcl/dcl.constexpr-4.reject.cpp) | reject | error at unannotated line 10 — 5: default initialization of an object of const type 'const pixel' without a user-provided default constructor; 10: constexpr variable 'ar' must be initialized by a constant expression | error at unannotated line 10 — 5: uninitialized 'const origin' [-fpermissive]; 10: 'x' is not a constant expression | open: [1637](https://wg21.link/cwg1637), [1688](https://wg21.link/cwg1688), [1745](https://wg21.link/cwg1745), [2117](https://wg21.link/cwg2117), [2217](https://wg21.link/cwg2217), [3012](https://wg21.link/cwg3012) (+1); 34 resolved |
 | [dcl.constinit-1](dcl/dcl.constinit-1.reject.cpp) | reject | agrees | error at unannotated line 2 — 4: 'constinit' variable 'd' does not have a constant initializer; 2: call to non-'constexpr' function 'const char* g()' | 1 resolved |
 | [dcl.type.decltype-1](dcl/dcl.type.decltype-1.accept.cpp) | accept | rejects: error at unannotated line 9, 10, 15 — 9: expected variable name or 'this' in lambda capture list; 10: expected variable name or 'this' in lambda capture list | rejects: error at unannotated line 15 — 15: 'x8' declared as reference but not initialized |  |

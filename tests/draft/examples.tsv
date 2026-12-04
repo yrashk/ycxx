@@ -252,7 +252,7 @@ dcl.typedef-3	dcl.typedef	3	source/declarations.tex:825	reject
 dcl.typedef-4	dcl.typedef	4	source/declarations.tex:852	accept	
 dcl.typedef-5	dcl.typedef	5	source/declarations.tex:871	reject	
 dcl.constexpr-1	dcl.constexpr	1	source/declarations.tex:911	reject	
-dcl.constexpr-2	dcl.constexpr	3	source/declarations.tex:958	reject	
+dcl.constexpr-2	dcl.constexpr	3	source/declarations.tex:958	reject	Force the uninitialized read in constant evaluation and check the valid constexpr calls. GCC diagnoses the read and ycxx and Clang diagnose the required initializer.
 dcl.constexpr-3	dcl.constexpr	5	source/declarations.tex:1016	reject	
 dcl.constexpr-4	dcl.constexpr	6	source/declarations.tex:1036	reject	
 dcl.constinit-1	dcl.constinit	3	source/declarations.tex:1083	reject	
