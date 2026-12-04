@@ -513,6 +513,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     undescribed frames without an FDE, as x86-64 Linux does. A test that only throws does not catch
     this, so test `pthread_exit` through any frame kind you change.
 
+- **A terminating LSDA names the C++ personality, which a C link does not have.** On #1931,
+  describing x86-64 Linux frames gave every noexcept function an LSDA. A `gcc` link of a ycxx
+  object without the C++ runtime then failed on an undefined `__gxx_personality_v0`
+  (`unit.linux_compile`), for functions that only call noexcept functions. GCC and Clang give such
+  a frame no LSDA. The first fix still failed: irgen got the unit's nonthrowing functions only for
+  functions with landing pads, so every other call looked as if it might throw.
+  - Do: give a noexcept frame a terminating LSDA only when its body may raise an exception
+    (`irgen::FunctionIr::throws`), and give irgen the nonthrowing functions for every frame that
+    flag decides. After changing which frames are described, link a ycxx object with the C driver.
+  - Learned on #1931.
+
 - **GNU ld reads `.rela.eh_frame` in offset order.** On #1991, GCC's link of ycxx's AArch64
   objects printed `error in frames.o(.eh_frame); no .eh_frame_hdr table will be created` for the
   objects with a `zPLR` CIE, and still linked and ran. The CIE's personality relocation had been

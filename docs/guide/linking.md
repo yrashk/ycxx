@@ -338,8 +338,10 @@ code. This includes:
 [#849](https://github.com/yrashk/ycxx/issues/849) · [#851](https://github.com/yrashk/ycxx/issues/851) ·
 [#853](https://github.com/yrashk/ycxx/issues/853)
 
-On AArch64 Linux, ycxx's functions have unwind information, so an exception passes through any
-ycxx frame that has nothing to destroy. [#1991](https://github.com/yrashk/ycxx/issues/1991)
+On x86-64 and AArch64 Linux, ycxx's functions have unwind information, so an exception passes
+through any ycxx frame that has nothing to destroy, including inline functions, template
+instantiations and lambdas. A `noexcept` function stops it and calls `std::terminate`.
+[#1991](https://github.com/yrashk/ycxx/issues/1991) · [#1931](https://github.com/yrashk/ycxx/issues/1931)
 
 ### Throwing and catching
 
@@ -377,9 +379,9 @@ An array of a class is destroyed element by element, the last first, when the co
 later element throws. A `throw` of an `int`, or of a class on x86-64 Linux, destroys the objects
 pending in its function as a throwing call does.
 
-On x86-64 Linux, most functions with nothing to destroy still have no unwind information, so an
-exception through them terminates. A destructor that may throw while other objects end is
-refused, and the error points at that call.
+A function with nothing to destroy lets an exception through, and a `noexcept` function
+terminates it ([except.spec]). A destructor that may throw while other objects end is refused,
+and the error points at that call.
 [#1929](https://github.com/yrashk/ycxx/issues/1929) · [#1931](https://github.com/yrashk/ycxx/issues/1931) ·
 [#2162](https://github.com/yrashk/ycxx/issues/2162) · [#1938](https://github.com/yrashk/ycxx/issues/1938)
 

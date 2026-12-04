@@ -134,6 +134,8 @@ struct FunctionIr {
   // The function is noexcept, its destructor's implicit specification included, and the unit has
   // exceptions: an exception reaching its frame calls std::terminate ([except.spec]/5).
   bool terminates = false;
+  // A call or throw-expression in the body may raise an exception in its frame (#1931).
+  bool throws = false;
 };
 
 // A constant-evaluation thunk binds one receiver while computing the byte range.
@@ -242,6 +244,7 @@ class Gen {
     out.body.result_param = result_param_;
     out.unwinds = unwinding_;
     out.terminates = fn_.exceptions_enabled && noexcept_function();
+    out.throws = throws_;
     return out;
   }
 
@@ -2161,6 +2164,7 @@ class Gen {
     if (is<ast::AtomicCall>(a)) return atomic_builtin(a);
     if (is<ast::Throw>(a)) {
       if (selecting_initializer_) unsupported(a, "inside a class initializer selection");
+      throws_ = true;
       auto expr = get<ast::Throw>(a);
       if (expr.operand.id == NodeId::none) {
         // A rethrow has no unwind edge to the landing pads yet (#2162).
@@ -3276,6 +3280,7 @@ class Gen {
   // Where an exception from a call that may throw goes: a landing pad that destroys the pending
   // objects, or nowhere when none is pending and the exception leaves the function.
   std::optional<ir::BlockId> unwind_destination(bool may_throw) {
+    throws_ = throws_ || may_throw;
     if (!unwinding_ || !may_throw) return std::nullopt;
     if (cleaning_ || unmodeled_) {
       unwind_incomplete_ = true;
@@ -3965,6 +3970,7 @@ class Gen {
   bool selecting_return_ = false;           // a return selection requires checked class copies
   bool in_aggregate_default_ = false;        // evaluating a selected default member initializer
   bool unwinding_ = false;                   // calls may unwind to landing pads (FunctionInput)
+  bool throws_ = false;                      // FunctionIr::throws
   bool unwind_incomplete_ = false;           // and something the pads cannot express may throw
   int cleaning_ = 0;                         // ending objects' lifetimes (`Cleaning`)
   int unmodeled_ = 0;                        // building objects the stacks do not record (`Unmodeled`)
