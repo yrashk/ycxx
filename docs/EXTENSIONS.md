@@ -127,7 +127,9 @@ type's size, which it is for all of them on the three targets. `__GCC_HAVE_SYNC_
 and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` are not defined, since ycxx has no `__sync_*` built-ins and
 no `__atomic_test_and_set` (docs/compatibility.toml). Consume has acquire ordering. The
 compiler diagnoses illegal order combinations it can prove from fixed
-values. Otherwise it evaluates the order and uses sequentially consistent
+values: a load or a compare-exchange failure ordered release or acq_rel, a store ordered
+acquire, consume or acq_rel. A failure order stronger than the success order is allowed, as
+in C++17 and GCC and Clang (#1293); the operation then has both orders' acquire. Otherwise it evaluates the order and uses sequentially consistent
 ordering. On arm64 the operations use the FEAT_LSE instructions every arm64 Darwin processor
 has (`LDADD`, `LDCLR`, `LDSET`, `LDEOR`, `SWP`, `CAS`), with acquire and release forms by order,
 `LDAR` and `STLR` for ordered loads and stores, and `DMB` for fences. On x86-64 they use

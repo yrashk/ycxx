@@ -316,7 +316,10 @@ void unsupported_bit_fields() {
            "struct F { unsigned a : -1; };",
            "struct F { unsigned a : 3.0; };",
            "int n; struct F { unsigned a : n; };",
-           "struct F { unsigned : 1; };",
+           "struct F { unsigned : -1; };",
+           "struct F { const unsigned : 1; };",
+           "struct F { unsigned : 1 = 0; };",
+           "union F { unsigned : 1; };",
            "struct F { unsigned (a) : 1; };",
            "struct F { volatile int a : 1; };",
            "using I = const int; struct F { I a : 1; };",
@@ -331,6 +334,7 @@ void unsupported_bit_fields() {
   }
   check(Analysed("struct F { unsigned a : 33; };").diags().empty(), "an over-width unsigned bit-field");
   check(Analysed("struct F { long a : 1; };").diags().empty(), "a long bit-field");
+  check(Analysed("struct F { unsigned : 1, : 0; char c; };").diags().empty(), "unnamed bit-fields (#307)");
   for (std::string_view source : {
            "unsigned* test(F& f) { return &(f.a); }",
            "unsigned* test(F& f) { return &(f.a = 1); }",
