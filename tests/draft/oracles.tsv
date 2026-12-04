@@ -361,10 +361,6 @@ cpp.replace.general-3	299d0032b12c13f5	clang	0
 cpp.replace.general-3	299d0032b12c13f5	gcc	0	
 cpp.subst-1	5d18b505bbc8bec0	clang	0	
 cpp.subst-1	5d18b505bbc8bec0	gcc	0	
-dcl.align-1	dd3b2167ed82beb1	clang	1	2: requested alignment is less than minimum alignment of 8 for type 'U'
-dcl.align-1	dd3b2167ed82beb1	gcc	0	
-dcl.align-3	944e63de0f738e05	clang	1	1: use of undeclared identifier 'T' ;; 1: use of undeclared identifier 'A' ;; 1: unknown type name 'T' ;; 1: use of undeclared identifier 'N'
-dcl.align-3	944e63de0f738e05	gcc	1	1: 'T' was not declared in this scope ;; 1: declaration does not declare anything [-fpermissive]
 dcl.align-4	c42a1c91d21e48d3	clang	1	1: 'alignas' attribute only applies to variables, data members and tag types ;; 4: redeclaration has different alignment requirement (4 vs 8)
 dcl.align-4	c42a1c91d21e48d3	gcc	1	1: 'alignas' on function declaration [-Wattributes]
 dcl.ambig.res-1	b99c9927bc5eaec4	clang	1	12: redefinition of 'a' with a different type: 'S' vs 'double'
