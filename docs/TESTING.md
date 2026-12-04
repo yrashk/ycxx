@@ -116,7 +116,8 @@ across all stages, deterministic. All shards must start from the same state; aft
 `tools/test --merge-state DIR...` merges what each shard learned (its `last-run.json`) into one.
 
 **Affected tests** (`state.affected()`, `state.affected_ctest_labels()`): a changed test file
-selects itself; a change to the driver or the features file selects everything; documentation
+or a changed unit listed in its `DRAFT-UNIT` directives selects that test. A change to the
+driver or the features file selects everything. Documentation
 selects nothing; changes under `src/<area>/` map via coarse area tables (`AREA_TESTS`,
 `AREA_CTEST_LABELS`) to the directly relevant `tests/own/` suites and CTest `area:<dir>` labels.
 Later: ycxx's own query engine (§9.2.3).
@@ -217,6 +218,11 @@ or reject test with any warning marker must get warnings exactly at its warning 
 - `FLAGS: -O2`, `TIMEOUT: 120` (seconds per command), `TIER: nightly`.
 - `DRAFT-PART: name.part-1.cpp` (repeatable) compiles each sibling independently with its own
   diagnostic markers and reports one result for the primary syntax test.
+- `DRAFT-UNIT: name.unit-1.cpp M:Part` (repeatable) compiles the sibling units in order for an
+  accept, reject, or run test. Give a module name after a file that provides a module interface
+  or partition. The driver keeps compiled module files in the test's private working directory,
+  checks each unit's diagnostic markers, and links the objects for a run test. The primary
+  file lists the units and reports their one shared result.
 - Proposal tests: with `FLAGS: -fproposal=<list>`, an oracle compiles the output of
   `ycxx rewrite --keep-lines` (which keeps lines and names the test in `#line` directives) with
   `-I` the support headers, and GCC also gets `-freflection` (docs/design/p2688-match.md).
