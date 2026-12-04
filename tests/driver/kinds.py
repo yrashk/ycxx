@@ -441,6 +441,21 @@ def xfail_reason(test, cut, host=None):
     return None
 
 
+def check_requirements(test, host, lacks):
+    for req in ' '.join(test.directives.get('REQUIRES', [])).replace(',', ' ').split():
+        if req in toolchain.FEATURES:
+            if why := lacks(req):
+                raise Unsupported(why)
+        elif req in ('darwin', 'linux'):
+            if req != host.split('-', 1)[0]:
+                raise Unsupported(f'requires {req}')
+        elif req in toolchain.TARGETS.values():
+            if req != host:
+                raise Unsupported(f'requires {req}')
+        else:
+            raise Unresolved(f'unknown REQUIRES "{req}"')
+
+
 def execute(test, ctx):
     tr = Transcript()
     work = ctx.work / test.id
@@ -454,17 +469,7 @@ def execute(test, ctx):
             raise Unresolved('DRAFT-PART needs an accept or reject test')
         if 'PP-EXPECT' in test.directives and test.kind != 'preprocess':
             raise Unresolved('PP-EXPECT needs a .pp.cpp test')
-        for req in ' '.join(test.directives.get('REQUIRES', [])).replace(',', ' ').split():
-            if req in toolchain.FEATURES:
-                need(ctx.cut, req)
-            elif req in ('darwin', 'linux'):
-                if req != ctx.platform:
-                    raise Unsupported(f'requires {req}')
-            elif req in toolchain.TARGETS.values():  # a machine too: `linux-x86_64`
-                if req != ctx.host:
-                    raise Unsupported(f'requires {req}')
-            else:
-                raise Unresolved(f'unknown REQUIRES "{req}"')
+        check_requirements(test, ctx.host, ctx.cut.lacks)
         if test.kind in ('accept', 'reject'):
             run_verify(test, ctx, tr, flags, timeout, work)
         elif test.kind == 'preprocess':

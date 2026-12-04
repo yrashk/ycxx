@@ -454,12 +454,13 @@ What is true of the code today. Work in progress and its owners are tracked in
   projects at their pinned commits, libycxx and ycxx), a probe program run with ycxx and checked
   with GCC or Clang, its status and its issue. `feature-map check` (in `tools/check-policy`)
   fails on an uncited clause or a non-done row without an issue, or when the map does not render.
-  CI's macOS job runs the probes and `check --probes`. On `main`, the map job verifies that the
-  macOS shards reported every generated draft test once at the same revision, then publishes the
-  results and rendered table in the `draft-results` artifact. The dashboard uses the same report
-  and shows the measured revision. `feature-map svg` draws the map (#1920), a treemap of every feature by
-  chapter, area by its use, color by its coverage (partial rows by their draft-example pass
-  ratio, hatched where unmeasured), headed by impact-weighted coverage. On `main`, a Linux job
+  CI's macOS job runs the probes and `check --probes` and uploads the rendered table as the
+  `feature-map` artifact. `feature-map svg` draws the map (#1920): a treemap of every feature by
+  chapter, area by its use, color by its coverage, headed by impact-weighted coverage. Partial
+  rows use the pass rate of draft examples or selected conformance cases when few draft
+  examples apply. CI's Linux x86-64 and macOS jobs run `feature-map measure` to check case
+  expectations for each host. A partial row with insufficient evidence is hatched. A separate CI job verifies and publishes
+one result per draft example from the macOS shards for the per-example dashboard. On `main`, a Linux job
   (tools/ci/feature-map-publish) appends the light and dark maps to the `feature-map-assets`
   branch and rewrites #282's body with the map embedded by that commit; the README embeds the
   branch's latest. Nothing generated is committed to `main` (#366).

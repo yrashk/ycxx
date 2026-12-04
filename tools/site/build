@@ -42,7 +42,7 @@ from sitegen.md import Linker, Renderer  # noqa: E402
 HOST = 'darwin-arm64'   # the target measured by main CI's feature-map job
 
 
-def fetch_artifacts(repo, out, names, preferred_commit=None):
+def fetch_artifacts(repo, out, names, preferred_commit=None, require_commit=False):
     """CI's newest artifacts from main of these names, extracted into `out`."""
     out.mkdir(parents=True, exist_ok=True)
     got = []
@@ -53,7 +53,8 @@ def fetch_artifacts(repo, out, names, preferred_commit=None):
             print(f'site: cannot list {name}: {e.stderr.strip()}', file=sys.stderr)
             continue
         candidates = [a for a in listing.get('artifacts', []) if not a['expired']
-                      and (a.get('workflow_run') or {}).get('head_branch') == 'main']
+                      and (a.get('workflow_run') or {}).get('head_branch') == 'main'
+                      and (not require_commit or a['workflow_run'].get('head_sha') == preferred_commit)]
         art = next((a for a in candidates if preferred_commit and a['workflow_run'].get('head_sha') == preferred_commit),
                    candidates[0] if candidates else None)
         if not art:
@@ -145,6 +146,7 @@ def main():
     ap.add_argument('--draft-host', default=HOST, choices=(HOST, 'linux-x86_64', 'linux-arm64'),
                     help='target of a local draft measurement')
     ap.add_argument('--demo', help='the home page\'s recorded demo (tools/site/demo-record), an asciicast')
+    ap.add_argument('--feature-measurements', help='feature map results for this checkout')
     ap.add_argument('--playground-image', help='the playground image CI built (a directory with ycxx.erofs and image.json); '
                     'without it, /try/ boots unkernel\'s Alpine as a preview')
     ap.add_argument('--repo', default='yrashk/ycxx')
@@ -155,6 +157,21 @@ def main():
 
     # Inputs
     commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True, text=True).stdout.strip() or 'unknown'
+    measurements = args.feature_measurements
+    host = args.draft_host
+    if measurements:
+        feature_host = json.loads(Path(measurements).read_text())['host']
+        if args.draft_results and feature_host != host:
+            sys.exit('feature measurements and draft results must use the same host')
+        host = feature_host
+    if args.fetch and not measurements:
+        dest = cache / 'feature-coverage'
+        try:
+            if fetch_artifacts(args.repo, dest, [f'feature-coverage-{host}'],
+                               preferred_commit=commit, require_commit=True):
+                measurements = dest / 'measurements.json'
+        except (OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
+            print(f'site: cannot fetch feature measurements: {e}', file=sys.stderr)
     results = args.draft_results
     if args.fetch and not results:
         dest = cache / 'draft'
@@ -165,7 +182,9 @@ def main():
                 results = snapshot
         except (OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
             print(f'site: cannot fetch draft measurements: {e}', file=sys.stderr)
-    fm_cmd = [sys.executable, str(REPO / 'tools/feature-map/feature-map'), 'json', '--host', args.draft_host]
+    fm_cmd = [sys.executable, str(REPO / 'tools/feature-map/feature-map'), 'json', '--host', host]
+    if measurements:
+        fm_cmd += ['--measurements', str(measurements)]
     command = fm_cmd + (['--draft-results', str(results)] if results else [])
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode and results and not args.draft_results:
