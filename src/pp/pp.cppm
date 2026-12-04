@@ -366,6 +366,14 @@ bool has_directive_text(lex::LexDiag kind) {
   return kind == lex::LexDiag::error_directive || kind == lex::LexDiag::warning_directive;
 }
 
+std::string spell_diagnostic(const Spellings& spellings, const Diag& d) {
+  if (has_directive_text(d.kind)) return std::string(spellings.name(static_cast<u32>(d.args[0])));
+  if (const auto& macro = d.macro_arity)
+    return std::format("macro '{}' expects {}{} argument{}, but received {}", spellings.name(macro->name),
+                       macro->variadic ? "at least " : "", d.args[0], d.args[0] == 1 ? "" : "s", d.args[1]);
+  return lex::render(d.kind, d.args);
+}
+
 }  // namespace ycxx::pp
 
 export namespace ycxx::pp {
@@ -524,10 +532,11 @@ Preprocessed preprocess(std::string_view text, std::string_view path) {
 }
 
 std::string render_diagnostic(const Region& region, lex::LexDiag kind, std::span<const u64> args) {
-  if (has_directive_text(kind)) {
-    const auto it = std::ranges::find(region.directive_messages, Fp128{args[0], args[1]},
-                                      &std::pair<Fp128, std::string>::first);
-    if (it != region.directive_messages.end()) return it->second;
+  if (args.size() >= 2 && (has_directive_text(kind) || kind == lex::LexDiag::too_few_arguments ||
+                            kind == lex::LexDiag::too_many_arguments)) {
+    const auto it = std::ranges::find(region.diagnostic_texts, Fp128{args[0], args[1]},
+                                     &std::pair<Fp128, std::string>::first);
+    if (it != region.diagnostic_texts.end()) return it->second;
   }
   return lex::render(kind, args);
 }
@@ -540,10 +549,7 @@ Message message(Session& s, FileId file, std::string_view presumed, const Diag& 
 Message message(const Spellings& s, std::string_view file_text, std::string_view presumed, const Diag& d) {
   std::vector<u32> starts = line_starts(file_text);
   auto at = std::ranges::upper_bound(starts, d.offset);
-  std::string text = lex::render(d.kind, d.args);
-  // #error and #warning say their line's text, a spelling of the session.
-  if (has_directive_text(d.kind))
-    text = s.name(static_cast<u32>(d.args[0]));
+  std::string text = spell_diagnostic(s, d);
   u32 line = static_cast<u32>(at - starts.begin());
   std::string name(presumed);
   // [cpp.line]: the presumed line and name its region resolved.
@@ -701,12 +707,14 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
     std::map<u16, FileLines> files;
     for (Diag& d : result.diags) {
       const lex::message info = lex::message_of(d.kind);
-      if (has_directive_text(d.kind)) {
-        const std::string_view text = s.spellings.name(static_cast<u32>(d.args[0]));
+      if (d.macro_arity && d.macro_arity->written_call)
+        result.region.unexpanded_macro_calls.push_back(*d.macro_arity->written_call);
+      if (has_directive_text(d.kind) || d.macro_arity) {
+        std::string text = spell_diagnostic(s.spellings, d);
         const Fp128 key = fingerprint128(text);
-        auto& messages = result.region.directive_messages;
+        auto& messages = result.region.diagnostic_texts;
         if (std::ranges::find(messages, key, &std::pair<Fp128, std::string>::first) == messages.end())
-          messages.emplace_back(key, text);
+          messages.emplace_back(key, std::move(text));
         d.args = {key.lo, key.hi};
       }
       if (info.severity != lex::Severity::error || info.text[0] == 0) continue;
@@ -728,7 +736,16 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
     }
     return result;
   }();
-  for (const Diag& d : p.diags) cx.diag(engine::Loc{file_loc(d.file), d.offset}, lex::diag_id(d.kind), d.args[0], d.args[1]);
+  for (const Diag& d : p.diags) {
+    engine::Diagnostic diagnostic{{file_loc(d.file), d.offset}, lex::diag_id(d.kind),
+                                  {engine::diag_arg(d.args[0]), engine::diag_arg(d.args[1])}};
+    if (const auto& macro = d.macro_arity) {
+      const TokLoc at = macro->definition;
+      diagnostic.notes.push_back({engine::DiagnosticRange{{file_loc(at.file), at.offset}, 1},
+                                  lex::diag_id(lex::LexDiag::macro_defined_here), {}});
+    }
+    cx.diag(std::move(diagnostic));
+  }
   co_return std::move(p.region);
 }
 

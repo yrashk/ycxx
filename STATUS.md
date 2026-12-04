@@ -55,8 +55,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   pad as its unwind successor; lowering ends `__cxa_throw`'s block with `unwind_br`, whose normal
   successor is an unreachable block of its own.
 - `pipeline::front` certifies the throws of every landing-pad frame (`certify_throws`). A throw
-  with nothing to destroy lowers in any AArch64 Linux frame, and on x86-64 Linux in a frame with
-  landing pads, since x86-64 Linux describes no other frame yet (#1931).
+  with nothing to destroy lowers in any AArch64 or x86-64 Linux frame, since both describe every
+  frame that lets an exception through (#1931).
 - `unit.linux_local_unwind` and `unit.aarch64_linux`'s peer runs check nested scopes, a class
   exception object, an operand that throws first, a throw with nothing left to destroy, and a
   constructor's throw against GCC 16 and Clang 23. AArch64 Linux throws no class object yet
@@ -273,8 +273,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   Mach-O objects refuse any landing pad but the single cleanup's (#1930).
 - The ELF writer and reader check the handler profile for AArch64 as for x86-64 (return-address
   column and PREL32 aside). The hosted linker already merged `.eh_frame` and wrote `.eh_frame_hdr`
-  and `PT_GNU_EH_FRAME` for AArch64. The static (`-nostdlib`) linker keeps AArch64 LSDAs as
-  read-only data beside `.eh_frame`, and an undefined `__gxx_personality_v0` leaves the
+  and `PT_GNU_EH_FRAME` for AArch64. The static (`-nostdlib`) linker keeps Linux LSDAs (x86-64's
+  too since #1931) as read-only data beside `.eh_frame`, and an undefined `__gxx_personality_v0` leaves the
   personality cell zero, since no unwinder is linked; landing pads still need `_Unwind_Resume`, so
   code with them builds with `-fno-exceptions` there, and the error says so. No `.eh_frame_hdr`
   in static links, as on x86-64.
@@ -1447,13 +1447,27 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   could throw is generated without pads. A throwing destructor while other objects end, and a
   rethrow with pending objects, are refused (#2162). #1932 gave pads to constructor and destructor
   bodies, partly built aggregates and class arrays, a class `new` and a guarded static's
-  initializer, and #2162 to throw-expressions. Frames without pads get unwind
-  information only through the certificate above (#1931), and arm64 Darwin adopts the IR in
+  initializer, and #2162 to throw-expressions. How frames without pads are
+  described is below (#1931); arm64 Darwin adopts the IR in
   #1930. `unit.linux_local_unwind` checks nested scopes, temporaries, indirect and member calls,
   inline functions, loops, range-for, structured bindings and class initializer selections
   (`T x = c ? f() : g();`) against the peer compiler's own build. A call still refused is
   diagnosed at the call, not at the function. [#1929](https://github.com/yrashk/ycxx/issues/1929) ·
   [#1938](https://github.com/yrashk/ycxx/issues/1938)
+- x86-64 Linux frames meet an exception that no landing pad takes as AArch64 Linux frames do
+  (`aarch64::FrameUnwind`, #1931). With exceptions, a frame irgen gave pads for every pending
+  object, or one with nothing pending, gets a `zR` FDE without an LSDA and lets the exception
+  through: inline functions and members, template instantiations and closures included. A noexcept
+  frame whose body calls a function that may throw, or throws, gets a `zPLR` FDE and an LSDA with
+  no call sites (`x86_64::terminating_lsda`), so the personality calls std::terminate
+  ([except.spec]). A noexcept frame that cannot raise one keeps a plain FDE, so C links need no
+  `__gxx_personality_v0` (`irgen::FunctionIr::throws`). Without exceptions, only certified frames
+  are described, as before. The static linker keeps x86-64 LSDAs as it keeps AArch64's and
+  refuses an object with a handler
+  (`__cxa_begin_catch`). `unit.linux_local_unwind` throws through such frames (`frames.cpp`) and
+  into a noexcept frame (`terminating.cpp`), against GCC's and Clang's own builds, and
+  `unit.linux_cleanup_free_unwind` checks which frames are described and how.
+  [#1931](https://github.com/yrashk/ycxx/issues/1931)
 - A host-linked ordinary void function can destroy one initialized aggregate local with a
   nonthrowing destructor when its subsequent direct external `void()` call throws. The normal
   continuation destroys it once as well. The cleanup-only landing pad resumes the original
@@ -1809,6 +1823,9 @@ in `lsp` frames (`LspOut`), the last of which carries LSP's exit status (1 after
   document after each batch of changes (what arrived together is diagnosed once, in one call),
   to the URI the editor opened, with UTF-16 columns. Requests before `initialize` get -32002,
   after `shutdown` -32600. `lsp::parse_messages` reads the compiler's `path:line:col: error:` lines.
+- `textDocument/codeAction` offers verified insertions as quick fixes to editors that support
+  code action literals and versioned document edits. `daemon.diagnostics` checks the version,
+  UTF-16 position, and result of applying the edit after moving a diagnostic. (#2221)
 - The daemon: a document is checked with the last served `compile` request that compiled it,
   found by real path (else alone in its directory), in the editor view, under the engine lock.
   One freshness batch and one setting of the buffers serve a batch of documents; each buffer is
@@ -3401,9 +3418,17 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   of [temp.deduct.general]/10.
 - Tests: `tests/own/trailing-return-decltype/` (the symbols linked with a Clang peer),
   `tests/own/headers/algorithm-less.run.cpp`.
+- A member function's trailing return type has `this`, with the declarator's cv-qualifiers, and
+  names the class's earlier members through `(*this)` though the class is not complete
+  ([expr.prim.this]/3, [expr.prim.id.general]/2; #2181). The parser gives the declarator `this`
+  (`Parser::declarator_object`: a non-static member in its class, or a qualified declarator naming
+  a non-static member function), and Sema forms `object.name` for an earlier member in an
+  unevaluated operand (`Sema::earlier_member_access`). A member template's symbol writes the
+  implicit access as `dt de fpT <name>`. GCC's resolved callee for a non-overloaded implicit
+  member call, Clang's object-less overloaded one, and the oracles' acceptance in static and
+  explicit object members are pending (#2190).
 - Not yet: a pack expansion in the operand (`decltype(h(a...))`, #1115), whose symbol has no
-  written form yet; `this` or an implicit member access in a member function's trailing return
-  type (#2181).
+  written form yet.
 
 ## Operators on value-dependent operands in signatures (#1748)
 
@@ -3913,9 +3938,8 @@ session's.*
   `__is_trivially_assignable` with a class destination reads the selected operator's
   classification: a representation copy, or a defaulted operator proved trivial, is trivial, and
   a user-provided or memberwise operator, or a call or user-defined conversion forming the
-  source, is not ([class.copy.assign]/9, #2169). Where the assignment itself is unsupported
-  (implicit assignment with nontrivial bases or in a class-template specialization, #360), so is
-  the trait. `__has_builtin` answers 0 for the three predicates while support is partial
+  source, is not ([class.copy.assign]/9, #2169). The implicit copy and move assignment of a class
+  with nontrivial bases, arrays or a class-template specialization is classified too (#360). `__has_builtin` answers 0 for the three predicates while support is partial
   ([meta.unary.prop], [expr.assign], #218).
 - `__is_convertible(From, To)` and `__is_nothrow_convertible(From, To)` share a Boolean result
   for arithmetic values, references to arithmetic types and cv `void`. Two cv `void` operands
@@ -4712,11 +4736,17 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 
 ## Rich compiler diagnostics (#1857)
 
+- Member calls and overloaded call operators underline the full call and list the rejected
+  declarations and their reasons. `daemon.member_diagnostics` checks CLI and editor output. (#2200)
 - The compiler places diagnostic spans and related notes against the actual source snapshot.
   The CLI displays source excerpts with ANSI highlights on a terminal. Captured logs use
   plain text with excerpts, and `-fdiagnostics-plain-output` chooses single-line output.
+- An immediate invocation that cannot be evaluated underlines the call and reports the failure
+  cause. A related note can point to the executed operation in the callee. (#2204)
 - The editor uses the same diagnostic ranges and related notes. The engine trace uses the
   shared terminal layout and highlights error, note, and help lines in its interactive pane.
+- Macro argument-count diagnostics name the macro, give both counts, and point to its
+  definition through the shared CLI, editor, and trace path. (#2207)
 - Ordinary overload calls list a bounded set of candidates and why they failed. A failed
   simple concept requirement can point into the concept definition. Class declarations
   missing their semicolon have an insertion hint at a written closing brace.
@@ -5628,7 +5658,6 @@ What the process allocates, attributed to the engine's cells, in the trace and t
     declarations check access to the named declaration. Equal designated types merge and an
     accessible base path suffices. Competing types are ambiguous. Static initializer access errors
     name the alias and its declaring class. [#1001](https://github.com/yrashk/ycxx/issues/1001)
-  - Nontrivial copy assignment of base subobjects remains tracked in #360.
 
 ## Implicit copy assignment of class members (#360, 2026-11-20)
 
@@ -5637,9 +5666,23 @@ What the process allocates, attributed to the engine's cells, in the trace and t
   Its synthesized body assigns scalar and class members in declaration order and returns
   `*this`. Unusable subobject assignments are diagnosed on use. Operator notation sequences
   the right operand first, including when it calls an explicit overload.
-- Proven trivial operations still use the existing representation copy. The remaining special
-  member, implicit move, and nontrivial base, array and union cases stay in #244 and #360.
+- Proven trivial operations still use the existing representation copy.
   [Design](docs/design/implicit-copy-assignment.md)
+- Bases, arrays, unions, local classes and class-template specializations (#360, 2026-12-04):
+  `Program::declare_copy_assignment` classifies an implicit copy assignment the fast checks do
+  not decide with `classify_special_member`: overload resolution selects each base's and
+  member's operator ([class.copy.assign]/10, /12). It is trivial, memberwise or deleted, also
+  for a member whose operator is defaulted. A requires-expression and the assignability traits
+  see the result.
+- The implicit move assignment ([class.copy.assign]/4) is declared as a second implicit
+  `operator=(C&&)` where it can differ from the copy: a base or member with its own move, or a
+  move-only one. Defined as deleted, it is not declared ([over.match.funcs.general]/8). An
+  rvalue of a class without one selects the copy.
+- `x = {…}` for a class whose only assignment operators are implicit assigns a temporary
+  copy-list-initialized from the list ([expr.assign]/9).
+- What is still unsupported is a limit: "the implicit assignment of 'C' is not supported yet",
+  an error also in a requires-expression (`sema::is_limit`). A class whose layout needs virtual
+  base support keeps it.
 - A user-declared copy or move assignment suppresses the implicit move constructor. A move
   assignment also deletes an otherwise implicit copy constructor. The resulting constructor
   availability determines call triviality. [#244](https://github.com/yrashk/ycxx/issues/244)
@@ -6427,8 +6470,11 @@ values, end to end; results match Clang's bit for bit.
   body's expansions are those its definition recorded (`GenericClosure::expansions`, kept in the
   enclosing body's `BodySema`). `[xs...]` and `[&xs...]` capture each element of an
   instantiation's function parameter pack, as a capture-default does for the elements used.
-- Not yet: init-capture packs `[...ys = xs]`, requires-clauses, static and consteval lambdas
-  (#350).
+  Init-capture packs `[...ys = xs]` and `[&...ys = xs]` replay the initializer for each
+  element, deduce each field's type, and bind the introduced pack to those fields. An empty
+  expansion still binds a pack of length zero. See `temp.variadic-3`,
+  `expr.prim.lambda.capture-13`, and the init-capture pack feature-map test.
+- Not yet: requires-clauses, static and consteval lambdas (#350).
 
 ## Throw expressions (#551)
 

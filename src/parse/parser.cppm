@@ -1333,6 +1333,28 @@ public:
   };
 
   enum class NamedExceptionSpec { ordinary, class_member, deferred_class_member, defaulted_assignment, member_template };
+
+  // The type of `this` in a member function declarator's trailing return type, after its
+  // cv-qualifier-seq ([expr.prim.this]/3, [class.mfct.non.static]/2): a non-static member's in its
+  // class (`member_object_class`), or a qualified declarator's that names a non-static member
+  // function of a complete class. None for an explicit object member function.
+  std::optional<QualType> declarator_object(const Level& l, const Suffix& suffix) {
+    if (suffix.explicit_object_at) return std::nullopt;
+    auto& types = s_->types();
+    std::optional<QualType> cls = member_object_class;
+    if (l.qualified) {
+      cls = std::nullopt;
+      if (!l.scope.type || !types.is_class(*l.scope.type)) return std::nullopt;
+      const sema::ClassRec* cr = s_->class_rec(types.class_of(*l.scope.type));
+      if (!cr || !std::ranges::any_of(cr->members, [&](const sema::MemberDeclRec& m) {
+            return m.name == l.name && m.is_function && !m.is_static;
+          }))
+        return std::nullopt;
+      cls = ast::without_cv(*l.scope.type);
+    }
+    if (!cls) return std::nullopt;
+    return types.pointer(types.add_cv(*cls, suffix.cv));
+  }
   enum class MemberArrayBounds { none, sizeof_type, nested_layout };
 
   // declarator, or abstract-declarator when `abstract` ([dcl.decl.general], [dcl.name]).
@@ -2018,7 +2040,10 @@ public:
             auto saved_parameters = std::exchange(written_function_parameters_,
                                                   written ? std::move(written_parameters) : std::map<u32, ast::VDepFnParam>{});
             const bool saved_writing = std::exchange(writing_trailing_return_, written);
+            const auto object = l.named && in_params_ == 0 ? declarator_object(l, suffix) : std::nullopt;
+            const auto saved_this = object ? std::exchange(s_->this_type, object) : s_->this_type;
             suffix.trailing = type_id(/*placeholder_ok=*/true);
+            s_->this_type = saved_this;
             writing_trailing_return_ = saved_writing;
             written_function_parameters_ = std::move(saved_parameters);
             suffix.trailing_tokens = std::pair(trailing_begin, index());
@@ -2444,6 +2469,9 @@ public:
   bool packs_in_declarators_ = false;
   // An ordinary default of a consteval function is evaluated with that function's call.
   bool consteval_parameter_defaults = false;
+  // The class of a non-static member's declarator in its class's member-specification: `this`
+  // names its object in the declarator's trailing return type ([expr.prim.this]/3).
+  std::optional<QualType> member_object_class;
 
   // Whether the `(` here begins a parameter-declaration-clause rather than an initializer
   // ([dcl.ambig.res]: what can be a declaration is one).
@@ -4328,9 +4356,11 @@ public:
   // `read` reads one. In a definition the expansion is recorded and is one dependent operand; in
   // an instantiation its pattern is read once for each element, with the packs it names bound
   // to that element (ast.md §6.4). `*unexpanded` is set when the expansion stays one dependent
-  // operand, so the number of operands is not known yet.
+  // operand, so the number of operands is not known yet. Init-capture packs put their
+  // ellipsis before the pattern instead of after it ([temp.variadic]/5).
   template <class F>
-  std::vector<Ex> expandable(F read, bool* written_expansion = nullptr, bool* unexpanded = nullptr) {
+  std::vector<Ex> expandable(F read, bool* written_expansion = nullptr, bool* unexpanded = nullptr,
+                             std::optional<u32> prefix_ellipsis = std::nullopt) {
     u32 begin = pos();
     if (const sema::Expansion* x = s_->expansion_at(begin)) {
       if (written_expansion) *written_expansion = true;
@@ -4340,7 +4370,7 @@ public:
       std::vector<Ex> out;
       if (!n && s_->diag_count() != before) {  // packs of different lengths, diagnosed: no operand
         i_ = begin_ + e.end;
-        expect(Tk::ellipsis);
+        if (!prefix_ellipsis) expect(Tk::ellipsis);
         out.push_back({NodeId::none, begin, pos()});
         return out;
       }
@@ -4350,7 +4380,7 @@ public:
         s_->begin_pattern();
         Ex p = read();
         s_->end_pattern(true, begin, e.end);
-        accept(Tk::ellipsis);
+        if (!prefix_ellipsis) accept(Tk::ellipsis);
         out.push_back(s_->dependent_node({p}, begin, pos()));
         return out;
       }
@@ -4363,17 +4393,18 @@ public:
         s_->end_element(e.packs);
       }
       i_ = begin_ + e.end;
-      expect(Tk::ellipsis);
+      if (!prefix_ellipsis) expect(Tk::ellipsis);
       return out;
     }
     s_->begin_pattern();
     Ex p = read();
-    if (is(Tk::ellipsis)) {
+    if (prefix_ellipsis || is(Tk::ellipsis)) {
       if (written_expansion) *written_expansion = true;
       if (unexpanded) *unexpanded = true;
       u32 end = pos();
-      bump();
-      if (s_->end_pattern(true, begin, end).empty()) s_->diag(end, Diag::expansion_without_pack);
+      if (!prefix_ellipsis) bump();
+      if (s_->end_pattern(true, begin, end).empty())
+        s_->diag(prefix_ellipsis.value_or(end), Diag::expansion_without_pack);
       return {s_->dependent_node({p}, begin, pos())};
     }
     s_->end_pattern(false, begin, 0);
@@ -4528,6 +4559,20 @@ public:
         ast::VWrittenTrait{name, s_->ins().intern_seq(types), primary_gcc}));
   }
 
+  // A member named without an object in a member function's trailing return type is written as
+  // `(*this).name`, `dt de fpT <name>` ([expr.prim.id.general]/2, Itanium C++ ABI §5.1.6; #2181).
+  bool record_implicit_member(Ex result, NameId name) {
+    if (!writing_constraint_atom_ || !result.ok() || !s_->this_type) return false;
+    bool implicit = s_->as<ast::Member>(result).has_value();
+    if (const auto ref = s_->as<ast::DeclRef>(result))
+      implicit = s_->world().entities.rec(ref->entity).kind == sema::EntityKind::data_member;
+    if (!implicit) return false;
+    const std::array self{s_->ins().intern_value(ast::VWrittenThis{})};
+    const auto object = s_->ins().intern_value(ast::VWrittenOperator{u8(Tk::star), s_->ins().intern_seq(std::span<const ConstId>(self))});
+    written_operators_.insert_or_assign(result.id, s_->ins().intern_value(ast::VWrittenMember{
+        object, name, s_->ins().intern_seq(std::span<const ast::TemplateArg>{}), false, false}));
+    return true;
+  }
   void record_written_operator(Ex result, Tk token, std::span<const ConstId> operands) {
     if (!result.ok() || std::ranges::contains(operands, ConstId::none)) return;
     written_operators_.insert_or_assign(result.id, s_->ins().intern_value(
@@ -6508,6 +6553,7 @@ public:
       const bool callee = is(Tk::l_paren);
       const bool immediate_default_call = callee && in_integral_template_default_ && !s_->unevaluated;
       Ex result = s_->name_expr(n, begin, pos(), callee, immediate_default_call);
+      if (record_implicit_member(result, n)) return result;
       if (callee) record_written_callee(result, n, begin, /*template_id=*/false);
       else record_current_instantiation_member(result, n);
       return result;
@@ -7238,14 +7284,16 @@ public:
         bump();
       } else {
         bool ref = accept(Tk::amp);
+        const u32 ellipsis_at = pos();
+        const bool init_pack = accept(Tk::ellipsis);
         if (!is(Tk::identifier)) {
-          s_->diag(pos(), is(Tk::ellipsis) ? Diag::not_supported : Diag::expected_unqualified_id, kind());
+          s_->diag(pos(), Diag::expected_unqualified_id, kind());
           return fail();
         }
         c.at = pos();
         c.name = name_of(tok());
         bump();
-        if (is(Tk::ellipsis) && (kind(1) == Tk::comma || kind(1) == Tk::r_square)) {
+        if (!init_pack && is(Tk::ellipsis) && (kind(1) == Tk::comma || kind(1) == Tk::r_square)) {
           // A pack capture `xs...` ([expr.prim.lambda.capture]/17): each element of the pack.
           bump();
           c.kind = ref ? K::ref : K::copy;
@@ -7254,20 +7302,26 @@ public:
           if (!accept(Tk::comma)) break;
           continue;
         }
-        if (is(Tk::ellipsis)) {  // an init-capture pack `...xs = e` (#350)
-          s_->diag(pos(), Diag::not_supported, Tk::ellipsis);
-          return fail();
-        }
         if (is(Tk::equal) || is(Tk::l_brace) || is(Tk::l_paren)) {
           // An init-capture: `x = e`, `x{e}`, `x(e)` ([expr.prim.lambda.capture]/6).
           c.kind = ref ? K::init_ref : K::init_copy;
-          if (accept(Tk::equal)) {
-            c.init = assignment_expression();
+          auto read = [&] { return accept(Tk::equal) ? assignment_expression() : single_auto_initializer(); };
+          if (init_pack) {
+            const auto before = s_->diag_count();
+            bool unexpanded = false;
+            auto elements = expandable(read, nullptr, &unexpanded, ellipsis_at);
+            if (s_->has_error_since(before)) return fail();
+            c.pack = true;
+            if (!unexpanded) c.init_elements = std::move(elements);
           } else {
-            c.init = single_auto_initializer();
+            c.init = read();
             if (!c.init.ok()) return fail();
           }
         } else {
+          if (init_pack) {
+            s_->diag(pos(), Diag::expected_token, Tk::equal);
+            return fail();
+          }
           c.kind = ref ? K::ref : K::copy;
           // [expr.prim.lambda.capture]/2: with `&` a simple capture is not by reference, with `=`
           // not by copy.
@@ -7372,12 +7426,16 @@ public:
       }
       // The rest of the lambda-declarator is in the scope of the init-captures ([basic.scope.lambda])
       // and of the parameters ([basic.scope.param]).
+      const auto first_pack = s_->param_pack_count();
       auto declarator_scope = [&] {
         s_->push_scope();
-        for (const sema::Sema::CaptureSpec& c : spec.captures)
-          if (auto t = s_->init_capture_type(c)) s_->declare_local(c.name, *t, sema::local_flag::parameter, c.at, false);
+        for (const sema::Sema::CaptureSpec& c : spec.captures) s_->declare_init_capture_in_declarator(c);
         for (const sema::Sema::LambdaParam& p : spec.params)
           if (p.name != s_->no_name()) s_->declare_local(p.name, p.type, sema::local_flag::parameter, p.at, false);
+      };
+      auto end_declarator_scope = [&] {
+        s_->pop_scope();
+        s_->discard_param_packs(first_pack);
       };
       // The noexcept-specifier applies to the function call operator ([expr.prim.lambda.closure]/4).
       if (accept(Tk::kw_noexcept)) {
@@ -7388,7 +7446,7 @@ public:
           Ex e = constant_expression();
           angle_ = saved;
           if (!e.ok() || !expect(Tk::r_paren)) {
-            s_->pop_scope();
+            end_declarator_scope();
             return fail();
           }
           condition = e;
@@ -7405,14 +7463,14 @@ public:
         bool ok = true, dependent = false;
         spec.nonthrowing = noexcept_value(condition, ok, enclosing_pattern ? &dependent : nullptr);
         spec.noexcept_dependent = dependent;
-        if (condition) s_->pop_scope();
+        if (condition) end_declarator_scope();
         if (!ok) return fail();
       }
       skip_attributes();
       if (accept(Tk::arrow)) {
         declarator_scope();
         auto t = type_id(true);  // `-> auto&`: a placeholder the body deduces ([dcl.spec.auto.general]/3)
-        s_->pop_scope();
+        end_declarator_scope();
         if (!t) return fail();
         spec.trailing = *t;
       }
@@ -9312,8 +9370,8 @@ public:
     q_ = &q;
     s_->constant_of = [this](Ex e) { return sema::Evaluator(*s_, questions()).evaluate(e).value; };
     s_->evaluate_immediate = [this](Ex e) {
-      const sema::Evaluated v = sema::Evaluator(*s_, questions()).evaluate(e);
-      return sema::Sema::Evaluation{v.value, v.reason, v.constant, v.function_instantiation_failure};
+      const auto v = sema::Evaluator(*s_, questions()).evaluate_immediate(e);
+      return sema::Sema::Evaluation{v.value, v.reason, v.constant, v.function_instantiation_failure, v.failure_location};
     };
   }
   sema::Questions& questions() { return *q_; }

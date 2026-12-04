@@ -605,7 +605,7 @@ def draft_cases(exs):
     return cases
 
 
-def case_source(ex, part):
+def case_source(ex, part, *, translation_unit=False):
     if 'source' in part:
         if ex.blocks or not part['source'].strip():
             raise ValueError(f'{ex.id}: source is only for a testable prose example')
@@ -616,6 +616,11 @@ def case_source(ex, part):
             raise ValueError(f'{ex.id}: invalid code block selection {block_ids}')
         variant = Example(ex.clause, ex.chapter, ex.index, ex.pnum, ex.src, ex.line)
         variant.blocks = [ex.blocks[i - 1] for i in block_ids]
+        if translation_unit:
+            if len(variant.blocks) != 1 or variant.blocks[0][0] != 'codeblocktu':
+                raise ValueError(f'{ex.id}: each translation unit must select one codeblocktu')
+            _, title, raw = variant.blocks[0]
+            variant.blocks = [('codeblock', title, raw)]
         variant.build()
         if not variant.lines:
             raise ValueError(f'{ex.id}: code blocks need a translation-unit harness')
@@ -645,7 +650,20 @@ def case_artifacts(ex, case):
     directives = []
     files = case.get('files', {}).copy()
     flags = list(case.get('flags', []))
-    if parts:
+    translation_units = case.get('translation_units')
+    if translation_units is not None:
+        if parts or 'units' in case or kind not in ('syntax', 'run'):
+            raise ValueError(f'{ex.id}: translation units need a syntax or run test without parts or units')
+        selected = [i for unit in translation_units for i in unit.get('blocks', [])]
+        if not selected or sorted(selected) != list(range(1, len(ex.blocks) + 1)):
+            raise ValueError(f'{ex.id}: an ordered translation-unit test must cover each block exactly once')
+        for n, unit in enumerate(translation_units, 1):
+            name = f'{ex.id}.unit-{n}.cpp'
+            files[name] = case_source(ex, unit, translation_unit=True)
+            module = unit.get('module')
+            directives.append(f'// DRAFT-UNIT: {name}' + (f' {module}' if module else ''))
+        source = ''
+    elif parts:
         if kind != 'syntax':
             raise ValueError(f'{ex.id}: independent parts require syntax checks')
         for n, part in enumerate(parts, 1):

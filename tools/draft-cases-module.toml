@@ -1,0 +1,19 @@
+['module.unit-1']
+fingerprint = "cbff71efde5b341b"
+reason = 'Compile both partitions before the primary interface and its implementation unit.'
+translation_units = [
+    { blocks = [3], module = 'A:Internals' },
+    { blocks = [2], module = 'A:Foo' },
+    { blocks = [1], module = 'A' },
+    { blocks = [4] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+['module.reach-3']
+fingerprint = "168e959968a9caec"
+reason = 'Compile A before checking the importer. The exported alias works and its underlying name is hidden.'
+translation_units = [
+    { blocks = [1], module = 'A' },
+    { blocks = [2] },
+]
+xfail = 'Named module compilation is unsupported (#319).'

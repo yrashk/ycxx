@@ -29,7 +29,7 @@ using ast::NodeId;
 using ast::ValueCategory;
 
 // A pack a pattern names ([temp.variadic]): a template parameter pack by depth and index, or a
-// function parameter pack by name (`fn`).
+// function parameter pack or init-capture pack by name (`fn`).
 struct PackRef {
   u16 depth = 0;
   u16 index = 0;
@@ -85,6 +85,7 @@ struct GenericClosure {
     EntityId lookup_class = EntityId::none;
   };
   std::optional<Part> part{};
+  std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs{};  // field keys, by pack name
 };
 
 // The enclosing function's template arguments and entity where a generic lambda is defined, for
@@ -747,6 +748,7 @@ public:
     u64 reason = reason_unsupported;
     bool constant = false;
     bool function_instantiation_failure = false;
+    std::optional<engine::Loc> failure_location = std::nullopt;
   };
   std::function<Evaluation(Ex)> evaluate_immediate;
 
@@ -3509,12 +3511,18 @@ public:
     it->locals.push_back(l);
     return l;
   }
-  // The function parameter packs declared so far; those after `n` leave with their scope (a
-  // requires-expression's parameters, [expr.prim.req.general]).
+  void declare_init_capture_pack(NameId name, std::vector<u32> elements) {
+    param_packs_.push_back({name, std::move(elements), u32(lambdas_.size()), scopes_.size() - 1});
+  }
+  std::optional<std::size_t> init_capture_pack_scope(NameId name) {
+    const auto pack = find_param_pack(name);
+    return pack == param_packs_.end() ? std::nullopt : pack->init_capture_scope;
+  }
+  // The packs declared so far; those after `n` leave with their requires-expression or lambda.
   std::size_t param_pack_count() const { return param_packs_.size(); }
   void discard_param_packs(std::size_t n) { param_packs_.resize(n); }
-  // The local a function parameter pack's name stands for here: its element of the innermost
-  // expansion naming it; none outside every expansion.
+  // The local or capture field a pack's name stands for in the innermost expansion naming it;
+  // none outside every expansion.
   std::optional<u32> pack_element(NameId name, bool& is_pack, u32* ctx = nullptr) {
     auto it = find_param_pack(name);
     is_pack = it != param_packs_.end();
@@ -3769,7 +3777,9 @@ public:
     u32 at = 0;
     Ex init;
     std::optional<std::pair<u32, u32>> source;  // (context, key) of a simple capture's entity
-    bool pack = false;  // `xs...`: each element of a function parameter pack ([expr.prim.lambda.capture]/17)
+    bool pack = false;  // `xs...` or `...xs = e` ([expr.prim.lambda.capture]/17)
+    std::optional<std::vector<Ex>> init_elements;  // empty pack distinguished from a dependent one
+    bool is_init() const { return kind == Kind::init_copy || kind == Kind::init_ref; }
   };
   struct LambdaParam {
     NameId name{};
@@ -3814,6 +3824,7 @@ public:
     u32 ordinal = 0;
     u32 begin = 0;
     std::size_t scope_base = 0;  // the scopes from this depth on are the lambda's
+    std::size_t pack_base = 0;
     u8 default_capture = 0;
     bool has_capture = false;
     bool mutable_ = false;
@@ -3822,6 +3833,7 @@ public:
     std::vector<Ex> inits;  // by field, in the enclosing context
     std::vector<Capture> captures;
     std::vector<std::pair<NameId, u32>> init_captures;  // their names and fields
+    std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs;  // their names and field keys
     std::map<u32, ConstId> const_fields;  // the fields of captured constants, with their values
     std::optional<u32> this_field;
     bool star_this = false;
@@ -3856,9 +3868,12 @@ public:
   // A simple capture's entity, named in the current context ([expr.prim.lambda.capture]/2): the
   // context and key its name resolves to, none if it is not a local or an init-capture.
   std::optional<std::pair<u32, u32>> capture_source(NameId name) {
-    for (std::size_t d = scopes_.size(); d-- > 0;)
+    const auto pack_scope = init_capture_pack_scope(name);
+    for (std::size_t d = scopes_.size(); d-- > 0;) {
+      if (pack_scope == d) return std::nullopt;  // the pack has no single capture source
       for (auto p = scopes_[d].rbegin(); p != scopes_[d].rend(); ++p)
         if (p->first == name) return std::pair(context_of(d), p->second);
+    }
     return std::nullopt;
   }
 
@@ -3981,16 +3996,16 @@ public:
   // ([expr.prim.lambda.capture]/6), for the lambda-declarator, which is in its scope
   // ([basic.scope.lambda]); none for any other capture, or where the deduction fails (the
   // lambda's own analysis says why).
-  std::optional<QualType> init_capture_type(const CaptureSpec& c) {
-    using K = CaptureSpec::Kind;
-    if ((c.kind != K::init_copy && c.kind != K::init_ref) || !c.init.ok()) return std::nullopt;
+  std::optional<QualType> init_capture_type(const CaptureSpec& c, Ex init) {
+    if (!init.ok()) return std::nullopt;
     QualType p = types().placeholder(false);
-    if (c.kind == K::init_ref) p = types().lvalue_ref(p);
-    const auto before = diag_count();
-    auto t = deduce_placeholder(p, c.init, c.init.begin);
-    truncate_diags(before);
-    return t;
+    if (c.kind == CaptureSpec::Kind::init_ref) p = types().lvalue_ref(p);
+    return deduce_placeholder(p, init, init.begin);
   }
+  void declare_init_capture_pattern(const CaptureSpec& c) {
+    declare_local(c.name, types().pack_expansion(builtin(Builtin::dependent)), 0, c.at, false);
+  }
+  void declare_init_capture_in_declarator(const CaptureSpec& c);
   bool open_lambda(LambdaSpec spec);
   // What owns the closure types of the lambdas in a declaration part, outside every function body
   // (docs/design/closures.md, decision 3): the variable whose initializer is analysed; or, for a
@@ -4110,6 +4125,7 @@ public:
     if (body.ok() && check_enclosing_locals(body) && (return_deduced_ || !deduces_return()))
       r = GenericBody{deduces_return() ? with_return(f.call_type, return_type_) : f.call_type, locals_};
     pop_scope();
+    discard_param_packs(f.pack_base);
     LambdaFrame fr = std::move(lambdas_.back());
     lambdas_.pop_back();
     locals_ = std::move(fr.outer_locals);
@@ -4975,8 +4991,9 @@ public:
     return r;
   }
 
+  // `object`: the receiver, when the functions are named through one (`earlier_member_access`).
   Ex bind_prefix_member_functions(EntityId owner, NameId name, const std::vector<ast::DeclSema>& declarations,
-                                  u32 begin, u32 end) {
+                                  u32 begin, u32 end, std::optional<Ex> object = std::nullopt, bool arrow = false) {
     std::vector<MemberDeclRec> records;
     std::vector<ast::DeclSema> statics;
     for (const auto& d : declarations | std::views::reverse) {
@@ -4992,7 +5009,7 @@ public:
     std::vector<const MemberDeclRec*> candidates;
     candidates.reserve(records.size());
     for (const MemberDeclRec& record : records) candidates.push_back(&record);
-    Ex set = bind_members(owner, std::move(candidates), std::nullopt, false, begin, end, begin);
+    Ex set = bind_members(owner, std::move(candidates), object, arrow, begin, end, begin);
     const u32 key = std::to_underlying(set.id);
     // The map's binding owns these records at a stable address. Swapping preserves the candidate pointers.
     bound_.at(key).prefix_candidates.swap(records);
@@ -5493,6 +5510,7 @@ public:
     };
     std::vector<Entry> entries;
     u32 omitted = 0;
+    bool explicit_object = false;
     static constexpr std::size_t limit = 6;
   };
 
@@ -5525,6 +5543,9 @@ public:
       diagnostic.notes.push_back({{}, diag_id(Diag::candidate_omitted), {arg(u64(report.omitted))}});
   }
 
+  bool overload_constraints_satisfied(Templates& t, const ast::DeclSema& pattern,
+                                      std::span<const TemplateArg> args, CandidateRejections& evidence);
+
   // The best viable candidate for `args` ([over.match.best]). Only the absence of a viable
   // candidate can be deferred to another initialization rule. `object_cv` is the implicit
   // object's, for non-static member functions.
@@ -5556,13 +5577,17 @@ public:
       const std::size_t fixed = fr.params.size() - (pack ? 1 : 0);
       const EntityId declared = cands[i].pattern ? cands[i].pattern->entity : cands[i].entity;
       const NameId candidate = rejections && declared != EntityId::none ? w_->entities.rec(declared).name : NameId{};
+      // The explicit object parameter participates in ranking before the written arguments.
+      const std::size_t object_parameters = rejections && rejections->explicit_object ? 1 : 0;
       const std::size_t required = cands[i].required(fixed);
       if (args.size() < required) {
-        rejected(rejections, declared, Diag::candidate_too_few, ConstId::none, candidate, u64(required), u64(args.size()));
+        rejected(rejections, declared, Diag::candidate_too_few, ConstId::none, candidate,
+                 u64(required - object_parameters), u64(args.size() - object_parameters));
         continue;
       }
       if (args.size() > fixed && !fr.variadic && !pack) {
-        rejected(rejections, declared, Diag::candidate_too_many, ConstId::none, candidate, u64(fixed), u64(args.size()));
+        rejected(rejections, declared, Diag::candidate_too_many, ConstId::none, candidate,
+                 u64(fixed - object_parameters), u64(args.size() - object_parameters));
         continue;
       }
       std::vector<Ics> seq;
@@ -5590,8 +5615,13 @@ public:
           c = ics(args[k], fr.params[k], argument_conversions);
         }
         ok = c.viable;
-        if (!ok) rejected(rejections, declared, Diag::candidate_conversion, ConstId::none, candidate, u64(k + 1),
-                          args[k].type(), fr.params[k]);
+        if (!ok) {
+          if (k < object_parameters)
+            rejected(rejections, declared, Diag::candidate_object, ConstId::none, candidate);
+          else
+            rejected(rejections, declared, Diag::candidate_conversion, ConstId::none, candidate,
+                     u64(k + 1 - object_parameters), args[k].type(), fr.params[k]);
+        }
         seq.push_back(c);
       }
       if (!ok) continue;
@@ -7945,15 +7975,7 @@ public:
         }
         // Its associated constraints are satisfied, or it is not viable ([temp.deduct.general]/5,
         // [over.match.viable]/3).
-        if (d.constraints != ConstId::none) {
-          std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(d.template_params);
-          auto nf = t.substitute_for_satisfaction(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
-          auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
-          if (sat && !*sat) {
-            rejected(&evidence, d.entity, Diag::candidate_constraints, nf.value_or(ConstId::none), candidate);
-            continue;
-          }
-        }
+        if (!overload_constraints_satisfied(t, d, *targs, evidence)) continue;
         auto st = t.specialization_type(d, *targs);
         if (!st) {
           rejected(&evidence, d.entity, Diag::candidate_substitution, ConstId::none, candidate);
@@ -8394,6 +8416,10 @@ private:
   // Search an incomplete class's earlier members, then its defining bases ([class.member.lookup]).
   std::optional<Ex> incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at, bool unqualified,
                                              bool callee, std::optional<u32> address_at = {});
+  // In an unevaluated operand of a member function declarator's trailing return type, `object.name`
+  // (`object->name` with `arrow`) for an earlier member of the current class, which is not complete
+  // yet ([expr.prim.this]/3, [expr.ref]): none if the class declares no such member before it.
+  std::optional<Ex> earlier_member_access(Ex object, bool arrow, NameId name, u32 begin, u32 end);
 
   World* w_;
   ast::Builder* b_;
@@ -8421,13 +8447,19 @@ private:
     NameId name;
     std::vector<u32> locals;
     u32 ctx = 0;  // the context whose locals they are: the function's, or a lambda's
+    std::optional<std::size_t> init_capture_scope{};  // installed at the lambda's capture scope
   };
   std::vector<ParamPack> param_packs_;
   // The innermost function parameter pack named `name`: a requires-expression's can hide the
   // function's ([basic.scope.block]).
   std::vector<ParamPack>::iterator find_param_pack(NameId name) {
-    for (auto it = param_packs_.end(); it != param_packs_.begin();)
-      if ((--it)->name == name) return it;
+    for (auto it = param_packs_.end(); it != param_packs_.begin();) {
+      if ((--it)->name != name) continue;
+      if (it->init_capture_scope)
+        for (std::size_t d = scopes_.size(); d-- > *it->init_capture_scope;)
+          if (std::ranges::contains(scopes_[d], name, &std::pair<NameId, u32>::first)) return param_packs_.end();
+      return it;
+    }
     return param_packs_.end();
   }
   std::vector<std::optional<ConstId>> local_values_;  // by local
