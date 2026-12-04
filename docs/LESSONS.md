@@ -1122,6 +1122,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     stopped at its unit stage, and CI found both refusals on #2089.
   - Learned on #1928 and #2051.
 
+- **A constructor needs a valid class to test a constant expression.** A rejected specifier
+  on the class can erase the type and leave lookup errors at its constructor and initializer.
+  Use a valid class for the constructor checks and a standalone declaration for the specifier.
+  Verify the initialized members in a translation unit that compiles successfully.
+  - Learned on #2341.
+
 - **An error in a header that nothing instantiates comes from the pattern's own analysis.**
   `<vector>` alone failed at `if constexpr (__y_bitwise())` with "the called function's body
   cannot be evaluated yet". The `consteval` and `if !consteval` on that line were not the cause:

@@ -397,8 +397,6 @@ dcl.attr.noreturn-1	1aa357bf7e351ec8	clang	0
 dcl.attr.noreturn-1	1aa357bf7e351ec8	gcc	0	
 dcl.attr.unused-1	eb4c256988e7f1b6	clang	1	4: use of undeclared identifier 'assert'
 dcl.attr.unused-1	eb4c256988e7f1b6	gcc	1	4: 'assert' was not declared in this scope
-dcl.constexpr-1	90dca42f87de966f	clang	1	3: struct cannot be marked constexpr ;; 11: constexpr variable 'small' must be initialized by a constant expression ;; 18: function parameter cannot be constexpr ;; 21: constexpr variable declaration must be a definition
-dcl.constexpr-1	90dca42f87de966f	gcc	1	3: 'constexpr' cannot be used for type declarations ;; 10: 'constexpr void square(int&)' used before its definition ;; 18: a parameter cannot be declared 'constexpr' ;; 21: declaration of 'constexpr' variable 'memsz' is not a definition
 dcl.constexpr-2	a10efbe3f7b8e539	clang	0	
 dcl.constexpr-2	a10efbe3f7b8e539	gcc	0	
 dcl.constexpr-3	c50531ff7c5c6ac5	clang	1	4: non-constexpr declaration of 'bar' follows constexpr declaration

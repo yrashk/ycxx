@@ -251,7 +251,7 @@ dcl.typedef-2	dcl.typedef	2	source/declarations.tex:797	reject
 dcl.typedef-3	dcl.typedef	3	source/declarations.tex:825	reject	
 dcl.typedef-4	dcl.typedef	4	source/declarations.tex:852	accept	
 dcl.typedef-5	dcl.typedef	5	source/declarations.tex:871	reject	
-dcl.constexpr-1	dcl.constexpr	1	source/declarations.tex:911	reject	
+dcl.constexpr-1	dcl.constexpr	1	source/declarations.tex:911	reject	Give constructor checks a valid class and test the invalid class specifier on its own declaration.
 dcl.constexpr-2	dcl.constexpr	3	source/declarations.tex:958	reject	
 dcl.constexpr-3	dcl.constexpr	5	source/declarations.tex:1016	reject	
 dcl.constexpr-4	dcl.constexpr	6	source/declarations.tex:1036	reject	
