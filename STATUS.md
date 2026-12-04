@@ -3380,9 +3380,14 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   and clang modes (`ix` then each operand) and as GCC does in gcc mode (`ix <object> clonix
   <indices> E`) (`subscript-index-list-symbol`).
 - `__cpp_multidimensional_subscript` is 202211L.
+- A class-qualified operator-function-id names the class's member operator in an expression:
+  `S::operator[](i)`, `Base::operator=(r)` from a derived class, `base::operator()(x)` through a
+  member alias of a dependent base, and `x.S::operator()(i)` where `x.S::f(i)` is supported
+  ([expr.prim.id.qual], #1787).
 - Not yet: built-in candidates for a class operand that converts to a pointer or an index that
-  converts to an integer (#219); braced arguments of member calls, `operator[]` included (#1786); `S::operator[](i)` in an expression (#1787);
-  pack expansions among the
+  converts to an integer (#219); braced arguments of member calls, `operator[]` included (#1786);
+  a class-qualified member access other than one that suppresses virtual dispatch, for operators
+  as for other names (`s.S::operator==(t)`, #1136); pack expansions among the
   indices or arguments of a constraint's written call or subscript, which still use the vendor
   fingerprint (#1789); a subscript in a trailing `decltype` (#209).
 
@@ -3432,6 +3437,12 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   implicit access as `dt de fpT <name>`. GCC's resolved callee for a non-overloaded implicit
   member call, Clang's object-less overloaded one, and the oracles' acceptance in static and
   explicit object members are pending (#2190).
+- Without `this`, an unevaluated operand in the class's member-specification names an earlier
+  non-static data member without an object ([expr.prim.id.general]/4; #1299): a static data
+  member's initializer (`sizeof(v)`, `sizeof(A::v)`), a member's leading `decltype(a)`, an alias,
+  an array bound, a static member function's default argument. A static or explicit object member
+  function's own declarator still rejects it (`Sema::implicit_object_forbidden`), as Clang and the
+  draft's note do (#2190). Tests: `tests/own/objectless-members/`.
 - Not yet: a pack expansion in the operand (`decltype(h(a...))`, #1115), whose symbol has no
   written form yet.
 
@@ -3791,7 +3802,10 @@ session's.*
 - A lambda's own template parameter packs are expanded within it, so a lambda with
   `[]<class... U>(U... xs)` can be a call's argument (`Sema::forget_packs`, #1856). Test:
   `tests/own/lambda/template-pack-argument.run.cpp`.
-- **Mangling:** `J…E`, `Dp`, `XspT_E`; checked against Clang's symbols.
+- **Mangling:** `J…E`, `Dp`, `XspT_E`; checked against Clang's symbols. A member template of a
+  class template mangles its own value parameters, packs and `sizeof...` relative to its own
+  level (`XT_E`, `XspT_E`, `XsZT_E`), as `pair`'s `index_sequence<_I1...>` constructor needs
+  (`tests/own/abi/member-template-value-params.run.cpp`, from #2136).
 - Tests: `tests/own/templates/p4-*`; 7 more draft examples pass. `<cstdio>`: 161 → 78 errors.
 - Not yet: template template parameters (#208); value-dependent expressions as template
   arguments, which `__int_pack_double` needs (#209); an expansion for non-pack parameters and
@@ -4475,13 +4489,12 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
 - Not yet: type-trait built-ins on class template
   specializations are [#218](https://github.com/yrashk/ycxx/issues/218); a qualified call of an
   overloaded static member also instantiates the overloads it did not select
-  ([#1461](https://github.com/yrashk/ycxx/issues/1461)); a non-static member in `sizeof` in a clause
-  ([#1299](https://github.com/yrashk/ycxx/issues/1299)); the injected-class-name naming a dependent
+  ([#1461](https://github.com/yrashk/ycxx/issues/1461)); the injected-class-name naming a dependent
   base's member in a clause ([#1524](https://github.com/yrashk/ycxx/issues/1524)); out-of-class
   constructors of a class template with a requires-clause in its head are never emitted
   ([#1530](https://github.com/yrashk/ycxx/issues/1530)).
 - Tests: `tests/own/member-requires/` (52: a spec-only author's, the review's and regressions;
-  XFAILs cite #218, #157, #1150, #1299, #1461, #1524 and #1530).
+  XFAILs cite #218, #157, #1150, #1461, #1524 and #1530).
 
 ## Access control and friends (#119, 2026-11-18)
 
@@ -7557,3 +7570,17 @@ the body. A non-generic lambda body uses its own evaluation context.
   - ycxx emits every inline definition, whether or not it is used (#124).
   - Input streams: #1892. Streams test as bool through the conversion function inherited from
     `basic_ios` (#1891, `tests/own/headers/iostream-stream-test.run.cpp`).
+
+## Member calls in replayed initializers' template arguments (#2133, 2026-12-03)
+
+- A value-dependent template argument with no dependent form of its own, such as the member call
+  in `bc<!value<T>.stop_possible()>::value`, is accepted in an initializer each specialization
+  reads again: a variable template's, a static member template's, and a class template's static
+  data member's, lambdas and pack expansions in them included. The definition keeps a placeholder
+  argument and each specialization evaluates the argument as written
+  (`tests/own/templates/initializer-member-call-argument.run.cpp`).
+- Not yet:
+  - The same arguments in a function template's signature, which needs the member call's
+    dependent form (#209).
+  - The concept atom `requires bc<(!value<T>.stop_possible())>::value` waits for PR #2111.
+  - libycxx's `unstoppable_token` also calls a member on an object of unknown value (P2280, #2140).
