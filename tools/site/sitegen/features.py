@@ -41,12 +41,14 @@ def summary(text, limit=220):
 def map_data(fm):
     """The compact data the treemap draws and its tooltips show (inlined in the pages that show
     it): id, name, status, size (the map's usage impact), rank, coverage (the map's: done 1,
-    missing 0, a partial row its draft-example pass ratio in [0.1, 0.9]), whether that coverage
-    is measured, the standard, uses and projects, draft examples, chapter and the note."""
+    missing 0, a partial row's pass ratio in [0.1, 0.9]), whether that coverage is measured, the
+    standard, uses and projects, draft examples, the conformance sample if used, chapter and note."""
     groups = {g['id']: g['name'] for g in fm['groups']}
     return [{'id': f['id'], 'n': plain(f['name']), 's': f['status'], 'v': round(f['impact'], 4), 'r': f['rank'],
              'c': round(f['coverage'], 3), 'm': 1 if f['measured'] else 0, 'std': f['std'],
              'u': -1 if f['uses'] is None else f['uses'], 'p': f['projects'] or 0, 'x': f['examples'],
+             'cases': [sum(t['expected'] == 'PASS' for t in f['coverage_tests']), len(f['coverage_tests'])]
+             if f['coverage_basis'] == 'conformance_cases' else None,
              'g': groups[f['group']], 't': summary(f['note'])}
             for f in fm['features']]
 
@@ -56,7 +58,7 @@ def map_figure(fm, root, height, caption=True):
     counts = {s: sum(f['status'] == s for f in fm['features']) for s in STATUSES}
     cap = (f'<div class="tm-cap"><span>C++26 feature map · {len(fm["features"])} features · area ∝ usage in real code · '
            f'hover for a summary, click for the feature</span><span class="tm-key">missing {counts["missing"]} '
-           f'<i class="tm-ramp" aria-hidden="true"></i> done {counts["done"]} · {counts["partial"]} partial, by draft examples passed '
+           f'<i class="tm-ramp" aria-hidden="true"></i> done {counts["done"]} · {counts["partial"]} partial, by test pass rate '
            f'<i class="tm-hatch" aria-hidden="true"></i> not measured</span></div>') if caption else ''
     return (f'<figure class="tm-fig">{cap}<div class="tm" style="height:{height}px" data-root="{root}" '
             f'role="img" aria-label="Treemap of the {len(fm["features"])} features, sized by usage and colored by status">'
@@ -92,6 +94,8 @@ def index(fm, root):
     for f in fm['features']:
         gcount[f['group']] = gcount.get(f['group'], 0) + 1
     cov = fm['coverage']
+    inventory = fm['inventory']
+    data_state = 'Verified test results' if inventory['state'] == 'measured' else 'Checked-in test expectations'
     status_chips = ''.join(
         f'<button type="button" class="chip" data-f="status" data-v="{s}" aria-pressed="false"><i class="k-{s}"></i>{s}<em>{counts[s]}</em></button>'
         for s in STATUSES)
@@ -102,8 +106,10 @@ def index(fm, root):
 <h1>Every C++ language feature, and how far ycxx has come</h1>
 <p class="lede">{n} features of the pinned C++26 draft at the grain a user names them, ranked older and more used
 first, with their status on <code>main</code>: {counts["done"]} done, {counts["partial"]} partial, {counts["missing"]} missing.
-Weighted by how much real code uses each feature, ycxx covers {cov["weighted"]:.0%} (between {cov["low"]:.0%} and
-{cov["high"]:.0%}, depending on the partial rows the draft examples cannot measure).</p>
+The impact-weighted map score is {cov["weighted"]:.1%}, with a range of {cov["low"]:.1%} to
+{cov["high"]:.1%} depending on the unmeasured partial features.</p>
+<p class="note">{data_state} for <code>{escape(fm["host"])}</code> at <code>{escape(inventory["commit"][:12])}</code> ·
+{inventory["distinct_tests"]} distinct tests · {inventory["draft_skipped"]} draft examples skipped in extraction.</p>
 {map_figure(fm, root, 300)}
 <div class="fb" id="fb">
   <aside class="fb-filters">
@@ -127,6 +133,7 @@ Weighted by how much real code uses each feature, ycxx covers {cov["weighted"]:.
 <li><b>Rank</b>: older and more used first, <code>score = usage + age</code>; the work list follows it (DECISIONS §6.9).</li>
 <li><b>Uses</b>: matches of the feature's detector over {fm["corpus_lines"]:,} lines of {len(fm["corpus"])} projects (libycxx, ycxx and the real-world projects libycxx tests against). <i>core</i>: every program uses it.</li>
 <li><b>Status</b>: judged from a probe program CI compiles and runs, the own tests, the draft examples and the open issues. <i>partial</i> means the common case works.</li>
+<li><b>Coverage</b> for a partial feature uses the pass rate of its draft examples, or selected conformance cases when too few draft examples apply. The map limits partial colors to 10–90%. CI checks the case results.</li>
 <li>The data is <a href="{REPO_URL}/blob/main/tools/feature-map/features.toml"><code>tools/feature-map/features.toml</code></a>; a PR that advances a feature changes its row. Raw: <a href="{root}data/features.json">data/features.json</a>.</li>
 </ul>
 </section>'''
@@ -153,6 +160,14 @@ def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
     iss = ''.join(f'<li>{issue_link(n, issues)}</li>' for n in f['issues']) or '<li class="muted">none</li>'
     ok, total = f['examples']
     ex = f'{ok} of {total} pass' if total else 'none in the clauses only this feature cites'
+    cases = f['coverage_tests']
+    case_summary = f'{sum(t["expected"] == "PASS" for t in cases)} of {len(cases)} pass'
+    case_links = [(f'{REPO_URL}/blob/main/tests/{t["id"]}', t['id'].rsplit('/', 1)[-1],
+                   'pass' if t['expected'] == 'PASS' else 'expected failure') for t in cases]
+    case_items = ''.join(f'<li><a href="{escape(url)}">{escape(name)}</a> · {result}</li>'
+                         for url, name, result in case_links)
+    case_facts = (f'<div><dt>Conformance cases</dt><dd><details><summary>{case_summary}</summary>'
+                  f'<ul class="plain">{case_items}</ul></details></dd></div>') if cases else ''
     uses = (f'{f["uses"]:,} matches in {f["projects"]} of {len(fm["corpus"])} projects' if f['uses'] is not None
             else ('every program uses it' if f['core'] else 'not measured (no reliable detector)'))
     line = toml_lines.get(f['id'])
@@ -171,6 +186,7 @@ def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
   <div><dt>Status on main</dt><dd><span class="pill {f["status"]}">{f["status"]}</span></dd></div>
   <div><dt>Clauses</dt><dd><ul class="plain">{cl}</ul></dd></div>
   <div><dt>Draft examples</dt><dd>{ex}</dd></div>
+  {case_facts}
   <div><dt>Used</dt><dd>{uses}</dd></div>
   <div><dt>Feature-test macro</dt><dd>{f'<code>{escape(f["ftm"])}</code>' if f['ftm'] else '<span class="muted">none</span>'}</dd></div>
   <div><dt>Issues</dt><dd><ul class="plain">{iss}</ul></dd></div>
@@ -187,6 +203,8 @@ def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
         f'- Feature-test macro: {f["ftm"] or "none"}',
         f'- Issues: {", ".join(f"[#{n}]({REPO_URL}/issues/{n})" + (" " + issues[n]["title"] + " (" + issues[n]["status"] + ")" if issues and n in issues else "") for n in f["issues"]) or "none"}',
         *(['', f'Note: {f["note"]}'] if f['note'] else []),
+        *(['', '## Conformance cases', '', case_summary, '',
+           *(f'- {result} [{name}]({url})' for url, name, result in case_links)] if cases else []),
         *(['', '## Probe', '', '```cpp', f['probe'].strip(), '```'] if f['probe'] else []), ''])
     return Page(path=f'features/{f["id"]}/', title=plain(f['name']), description=f'{plain(f["name"])}: {f["status"]} in ycxx on main.',
                 nav='features', body=body, markdown=md, llms_section='Features', optional=True)

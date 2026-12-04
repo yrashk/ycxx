@@ -637,6 +637,11 @@ project must survive any session ending.
      macOS, after the build, `feature-map probe` and `check --probes` fail the run when a probe
      passes for a row marked missing or fails for one marked done. Moving the draft pin adds
      rows for new clauses; a recount (`feature-map fetch`, `count`) commits `counts.tsv`.
+   - **Coverage uses verified test results.** Linux x86-64 and macOS arm64 run
+     `feature-map measure` against the pinned draft tests and selected conformance cases.
+     Partial rows with too few attributable draft examples use the selected cases.
+     The published map uses the macOS report for the matching revision and case inventory.
+     `feature-map audit` tracks skipped examples and features with insufficient evidence.
    - *Reason:* issues used to come only out of slices, so features no slice touched had none:
      `auto` and lambdas until θ, and default arguments, nested classes, inheritance and virtual
      functions, `new`, range-based `for` and block-scope statics until the map. Generated files

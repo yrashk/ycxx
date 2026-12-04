@@ -452,8 +452,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   fails on an uncited clause or a non-done row without an issue, or when the map does not render.
   CI's macOS job runs the probes and `check --probes` and uploads the rendered table as the
   `feature-map` artifact. `feature-map svg` draws the map (#1920): a treemap of every feature by
-  chapter, area by its use, color by its coverage (partial rows by their draft-example pass
-  ratio, hatched where unmeasured), headed by impact-weighted coverage. On `main`, a Linux job
+  chapter, area by its use, color by its coverage, headed by impact-weighted coverage. Partial
+  rows use the pass rate of draft examples or selected conformance cases when few draft
+  examples apply. CI's Linux x86-64 and macOS jobs run `feature-map measure` to check case
+  expectations for each host. A partial row with insufficient evidence is hatched. On `main`, a Linux job
   (tools/ci/feature-map-publish) appends the light and dark maps to the `feature-map-assets`
   branch and rewrites #282's body with the map embedded by that commit; the README embeds the
   branch's latest. Nothing generated is committed to `main` (#366).

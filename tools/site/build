@@ -38,11 +38,11 @@ sys.path.insert(0, str(HERE))
 from sitegen import features, issues, layout, pages, playground, proposals  # noqa: E402
 from sitegen.md import Linker, Renderer  # noqa: E402
 
-HOST = 'darwin-arm64'   # whose ycxx.xfail expectations count the draft examples, as CI's feature map
+HOST = 'darwin-arm64'   # the measurement host used by the published feature map
 
 
-def fetch_artifacts(repo, out, names):
-    """CI's newest artifacts from main of these names, extracted into `out`."""
+def fetch_artifacts(repo, out, names, commit=None):
+    """CI's newest artifacts from main for these names and optional revision, extracted into out."""
     out.mkdir(parents=True, exist_ok=True)
     got = []
     for name in names:
@@ -52,7 +52,8 @@ def fetch_artifacts(repo, out, names):
             print(f'site: cannot list {name}: {e.stderr.strip()}', file=sys.stderr)
             continue
         art = next((a for a in listing.get('artifacts', []) if not a['expired']
-                    and (a.get('workflow_run') or {}).get('head_branch') == 'main'), None)
+                    and (a.get('workflow_run') or {}).get('head_branch') == 'main'
+                    and (commit is None or (a.get('workflow_run') or {}).get('head_sha') == commit)), None)
         if not art:
             print(f'site: no {name} artifact from main', file=sys.stderr)
             continue
@@ -139,6 +140,7 @@ def main():
     ap.add_argument('--issues', help='raw issue data cached by an earlier --fetch')
     ap.add_argument('--pipeline', help='a directory of pipeline-*.json')
     ap.add_argument('--demo', help='the home page\'s recorded demo (tools/site/demo-record), an asciicast')
+    ap.add_argument('--feature-measurements', help='feature map results for this checkout')
     ap.add_argument('--playground-image', help='the playground image CI built (a directory with ycxx.erofs and image.json); '
                     'without it, /try/ boots unkernel\'s Alpine as a preview')
     ap.add_argument('--repo', default='yrashk/ycxx')
@@ -148,8 +150,19 @@ def main():
     cache.mkdir(parents=True, exist_ok=True)
 
     # Inputs
-    fm = json.loads(subprocess.run([sys.executable, str(REPO / 'tools/feature-map/feature-map'), 'json', '--host', HOST],
-                                   check=True, capture_output=True, text=True).stdout)
+    commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True, text=True).stdout.strip() or 'unknown'
+    measurements = args.feature_measurements
+    feature_host = HOST
+    if measurements:
+        feature_host = json.loads(Path(measurements).read_text())['host']
+    if args.fetch and not measurements:
+        coverage_dir = cache / 'feature-coverage'
+        if fetch_artifacts(args.repo, coverage_dir, [f'feature-coverage-{HOST}'], commit=commit):
+            measurements = coverage_dir / 'measurements.json'
+    feature_cmd = [sys.executable, str(REPO / 'tools/feature-map/feature-map'), 'json', '--host', feature_host]
+    if measurements:
+        feature_cmd += ['--measurements', measurements]
+    fm = json.loads(subprocess.run(feature_cmd, check=True, text=True, stdout=subprocess.PIPE).stdout)
     raw = None
     if args.fetch:
         # PR sizes persist between builds (pages.yml caches build/site-data/pr-sizes.json).
@@ -182,7 +195,6 @@ def main():
             image = cache / 'playground-image'
     if image and not (image / 'ycxx.erofs').is_file():
         image = None
-    commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True, text=True).stdout.strip() or 'unknown'
     build = {'commit': commit, 'date': datetime.now(timezone.utc).strftime('%Y-%m-%d')}
 
     # Output: site/ as it is, without the page sources
