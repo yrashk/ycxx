@@ -912,6 +912,8 @@ struct Ops {
   static Flow invoke(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow invoke_ind(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow throw_(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow exc__alloc(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow exc__free(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow rethrow(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow resume(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow coro__suspend(M& m, Frame&, N n) { return m.unsupported(n); }

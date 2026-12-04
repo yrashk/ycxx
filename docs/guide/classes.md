@@ -38,6 +38,8 @@ matching namespace declaration. This covers friend definitions in:
 
 - namespace-scope classes and class templates;
 - classes nested in non-template classes;
+- member classes of class templates, of their partial specializations and explicit specializations,
+  at any depth, such as an iterator's `operator==` ([#2109](https://github.com/yrashk/ycxx/issues/2109));
 - friend function templates defined there.
 
 Those a class template defines can have a trailing requires-clause, which overload resolution
@@ -107,6 +109,10 @@ a class in the same way, so a class that needs copies writes them and copies the
 On macOS, programs can use named `int` and `unsigned int` bit-fields of width 1 through 32 in
 ordinary unpacked, non-template classes without bases.
 
+- The same classes can declare unnamed bit-fields, `int : 3;` and `int : 0;`, laid out as GCC
+  and Clang lay them out on each target. They are not members: aggregate initialization and
+  defaulted comparison skip them.
+
 Class-head `alignas` requests up to 16 bytes are supported on:
 
 - ordinary named namespace-scope classes and structs;
@@ -131,8 +137,9 @@ writes it, raises the class's alignment to N and never lowers it.
 
 On macOS, programs can use:
 
-- implicit lvalue copy assignment for ordinary classes without bases, including class members
-  with their own assignment operators. [#360](https://github.com/yrashk/ycxx/issues/360)
+- implicit copy and move assignment, which assign each base and member with its own operator,
+  an array element by element, also in class templates and local classes. A class whose base or
+  member cannot be assigned gets a deleted operator. [#360](https://github.com/yrashk/ycxx/issues/360)
 - copy and move assignment defaulted in the class, for ordinary classes and class templates.
   The written operator keeps its access and assigns supported members in declaration order.
   [#244](https://github.com/yrashk/ycxx/issues/244)
@@ -141,6 +148,12 @@ On macOS, programs can use:
 - implicit move from an rvalue for ordinary namespace-scope classes without bases when their
   implicit copy is deleted. This covers scalar fields and class fields with proven nonthrowing
   initialization and destruction. [#747](https://github.com/yrashk/ycxx/issues/747)
+- implicit move constructors that move each base and member with its own move constructor,
+  or with a selected constructor template, for classes with bases, arrays, class templates and
+  local classes. An lvalue still copies. [#244](https://github.com/yrashk/ycxx/issues/244)
+- implicit copy constructors that take `C&` when a member's copy constructor takes a
+  non-const reference, so a const `C` cannot be copied.
+  [#244](https://github.com/yrashk/ycxx/issues/244)
 
 An explicit class return can select a written move constructor for an eligible named local or
 parameter. [#749](https://github.com/yrashk/ycxx/issues/749)
@@ -360,6 +373,10 @@ Unevaluated operands can name a preceding non-static data member without an obje
 `sizeof(member)` in an initializer and `decltype(member)` as an underlying type. A call in an
 unevaluated operand can select a preceding static member from an overload set.
 [#760](https://github.com/yrashk/ycxx/issues/760)
+
+The same holds anywhere in the member-specification: `static constexpr int n = sizeof(v);`,
+`sizeof(A::v)`, a member function's leading `decltype(a)&`, an alias or an array bound, also in
+class templates. [#1299](https://github.com/yrashk/ycxx/issues/1299)
 
 ## Lookup in classes
 

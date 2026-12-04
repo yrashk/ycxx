@@ -372,6 +372,34 @@ func @1 {
   check(!machine.contains(".word"), "every narrow atomic instruction disassembles:\n" + machine);
 }
 
+// #1293: a compare-exchange whose failure order is stronger than its success order (P0418R2), as
+// libycxx's mutex takes a contended lock: it acquires on failure too, and releases only for success.
+void test_stronger_failure_order() {
+  auto fs = ir::parse(R"(
+func @1 {
+^0(%s0: !state, %p: T7, %q: T17, %v: T1, %w: T3):
+  %s1: !state, %a: T1, %b: T2 = atomic.cmpxchg %s0, %p, %v, %v [T1, relaxed, acquire]
+  %s2: !state, %c: T3, %d: T2 = atomic.cmpxchg %s1, %q, %w, %w [T3, release, seq_cst]
+  %s3: !state, %e: T1, %f: T2 = atomic.cmpxchg %s2, %p, %v, %v [T1, relaxed, seq_cst]
+  ret %s3, %f
+}
+)");
+  check(fs.has_value(), "the failure-order function parses: " + (fs ? std::string() : fs.error().message));
+  if (!fs) return;
+  ir::LowerConfig config;
+  config.atomic32 = config.atomic64 = true;
+  auto l = ir::lower((*fs)[0].body, (*fs)[0].name, ycxx::unit::TestLayout{}, config);
+  check(l.has_value(), "the failure-order function lowers: " + (l ? std::string() : l.error().message));
+  if (!l) return;
+  auto code = a64::compile_function(*l, {});
+  check(code.has_value(), "the failure-order function encodes: " + (code ? std::string() : code.error()));
+  if (!code) return;
+  const std::string machine = a64::disassemble(*code, [](ir::EntityId) { return std::string(); });
+  for (std::string_view want : {"casa w", "casal x"})
+    check(machine.contains(want), std::format("failure-order code has `{}`:\n{}", want, machine));
+  check(!machine.contains("cas w") && !machine.contains("casl x"), "no compare-exchange drops the failure order:\n" + machine);
+}
+
 // --- Determinism -------------------------------------------------------------------------------
 
 Program hello() {
@@ -965,6 +993,7 @@ int main(int argc, char** argv) {
   test_selection();
   test_atomics();
   test_narrow_atomics();
+  test_stronger_failure_order();
   test_determinism();
   test_definitions();
   test_landing_pads();

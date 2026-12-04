@@ -1,5 +1,5 @@
 // An inline variable with a destructor, initialized by code in both units: once, and destroyed
-// once ([basic.start.dynamic], [basic.start.term]). Linux waits on #400 for the destruction.
+// once ([basic.start.dynamic], [basic.start.term]).
 #include <string>
 
 int made();
