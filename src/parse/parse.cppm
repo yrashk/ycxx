@@ -1791,7 +1791,11 @@ public:
   void diagnose_abstract_static_self_members(const sema::ClassRec& rec, EntityId cls,
                                              std::vector<engine::Diagnostic>& diags);
   std::optional<ast::DeclSema> member_declaration(EntityId member);
+  ast::DeclSema implicit_constructor_declaration(EntityId cls, bool copy, bool nonthrowing, bool const_source);
   EntityId synthesize_constructor(u32 item, EntityId cls, bool copy, bool nonthrowing, bool const_source);
+  // The implicit default constructor of a class with a default member initializer of class type,
+  // defined as a defaulted one is, on first use (#118).
+  void default_member_constructor(u32 item, EntityId cls, sema::ClassRec& rec);
   void validate_dynamic_constructors(sema::ClassRec& rec);
   bool default_initializes(const Synthesized& s, u32 point);
   ast::BodySema synthesize_body(const Synthesized& s, std::optional<u32> point);
@@ -3432,6 +3436,7 @@ std::optional<NodeId> AtItem::replay_default_member(sema::Sema& caller, EntityId
   if (!checking_default_member) check(ast::Red(replay.ins().ast, root, init.begin));
   if (replay.has_error_since(diag_begin)) return NodeId::none;
   caller.demands.insert(caller.demands.end(), replay.demands.begin(), replay.demands.end());
+  caller.adopt_list_elements(replay);
   return init.id;
 }
 
@@ -6759,7 +6764,7 @@ std::optional<std::vector<u64>> Program::base_offsets(EntityId cls) {
   return layout->base_offsets;
 }
 
-EntityId Program::synthesize_constructor(u32 item, EntityId cls, bool copy, bool nonthrowing, bool const_source) {
+ast::DeclSema Program::implicit_constructor_declaration(EntityId cls, bool copy, bool nonthrowing, bool const_source) {
   sema::Types& types = w_->types;
   const QualType ct = types.class_type(cls);
   ast::Builder b(w_->ins, &arena_);
@@ -6788,8 +6793,34 @@ EntityId Program::synthesize_constructor(u32 item, EntityId cls, bool copy, bool
   d.template_params = b.seq(std::span<const ast::TemplateParamSema>{});
   d.entity = w_->entities.entity({sema::EntityKind::constructor, w_->ins.names.intern(cname), type, LangLinkage::cxx,
                                   ast::Linkage::external, {}, cls});
-  synth_.push_back({item, b.commit(d), copy ? SpecialMember::copy_constructor : SpecialMember::default_constructor});
+  return b.commit(d);
+}
+
+EntityId Program::synthesize_constructor(u32 item, EntityId cls, bool copy, bool nonthrowing, bool const_source) {
+  synth_.push_back({item, implicit_constructor_declaration(cls, copy, nonthrowing, const_source),
+                    copy ? SpecialMember::copy_constructor : SpecialMember::default_constructor});
   return synth_.back().decl.entity;
+}
+
+// [class.default.ctor]/4, [class.base.init]/9: the implicit default constructor runs each default
+// member initializer. A member of class type is initialized as the written initializer says
+// ([dcl.init.list], [over.match.list]), which the expansion of a default-initialized aggregate does
+// not model (`Sema::can_replay_default_members`): the constructor is a function, defined where it
+// is used as a defaulted one is ([dcl.fct.def.default]/5). It is constexpr if its definition can
+// be constant-evaluated, and potentially throwing if one of its initializers is ([except.spec]/8).
+void Program::default_member_constructor(u32 item, EntityId cls, sema::ClassRec& rec) {
+  auto& types = w_->types;
+  if (rec.union_ || rec.closure || rec.polymorphic || rec.vbase_layout || rec.user_ctors || rec.default_deleted ||
+      rec.defaulted_default_ctor != EntityId::none || rec.implicit_default_ctor != EntityId::none ||
+      types.is_dependent(types.class_type(cls)))
+    return;
+  if (std::ranges::none_of(rec.fields, [&](const sema::FieldRec& f) {
+        return f.dmi && types.is_class(types.innermost_array_element(f.type));
+      }))
+    return;
+  const ast::DeclSema decl = implicit_constructor_declaration(cls, false, false, true);
+  rec.implicit_default_ctor = decl.entity;
+  defaulted_constructors_.insert_or_assign(decl.entity, DefaultedConstructor{{item, decl, SpecialMember::default_constructor}});
 }
 
 // A dynamic class's implicit constructors install its vptr, so they are functions of their own;
@@ -6930,6 +6961,8 @@ void Program::complete_virtual_members(u32 item, EntityId cls, sema::ClassRec& r
       });
   if (member_declarations_valid && rec.layout_requires_virtual_support && !rec.virtual_layout_unsupported)
     dynamic_special_members(item, cls, rec);
+  else if (member_declarations_valid && !rec.layout_requires_virtual_support)
+    default_member_constructor(item, cls, rec);
 }
 
 // [class.abstract]: the pure virtual functions that are final overriders, from its base's and its
@@ -10482,9 +10515,16 @@ const Program::Instance* Program::instance(EntityId spec, u32 point) {
   ast::Builder parameter_builder(w_->ins, &arena_);
   sema::Sema parameter_sema(*w_, parameter_builder, parameter_questions, parameter_diagnostics, id(k), 0);
   sema::Templates t = templates();
-  t.call_constant = [&parameter_sema](EntityId templ, std::span<const ast::TemplateArg> args) {
-    return parameter_sema.evaluate_dependent_call(templ, args, 0);
-  };
+  // A value-dependent argument in a parameter's type is evaluated as the call's deduction did
+  // (#2163): otherwise the parameter kept the template's dependent type, and the body with it.
+  {
+    const sema::Templates values = parameter_sema.templates();
+    t.call_constant = values.call_constant;
+    t.member_constant = values.member_constant;
+    t.concept_constant = values.concept_constant;
+    t.operator_constant = values.operator_constant;
+    t.layout_constant = values.layout_constant;
+  }
   // A deferred alias in a parameter's type is read again with the bound arguments ([temp.alias]/2).
   t.alias_type = [&parameter_sema](const ast::DeclSema& alias, std::span<const ast::TemplateArg> args,
                                    const sema::Bindings& b, sema::AliasSubstitution use) {

@@ -776,8 +776,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     }
   }
   const bool object_rvalue = object && !m.arrow && object->cat() != ValueCategory::lvalue;
-  auto chosen = resolve(cands, args, begin, name, object_cv, std::nullopt, lists, object_rvalue,
-                        /*defer_no_viable=*/false, /*scalar_list_arguments=*/objectless_prefix);
+  auto chosen = resolve(cands, args, begin, name, object_cv, std::nullopt, lists, object_rvalue);
   if (!chosen) return fail;
   const MemberDeclRec* d = recs[*chosen];
   // A base member a using-declaration introduced: overload resolution took the implicit object
@@ -1110,9 +1109,18 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
   return {};
 }
 
-auto Sema::list_ics(const Braced& list, QualType parameter, bool scalar_list_arguments) -> std::optional<Ics> {
+auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics> {
   const bool flat = std::ranges::none_of(list.clauses, [](const Braced::Clause& c) { return c.list || c.designated; });
   const QualType object = types().referee(parameter);
+  // A prvalue initialized from the list cannot bind a non-const lvalue reference ([dcl.init.ref]/5).
+  const bool binds = !types().is_reference(parameter) || types().rec(parameter).rvalue_ref ||
+                     object_cv(object) == Cv::const_;
+  // [over.ics.list]/7: a class whose list-initialization selects an initializer-list constructor
+  // ([over.match.list]/1.1) converts by a user-defined conversion sequence with an identity second
+  // conversion, whatever its other constructors are. Two such constructors of the class leave the
+  // ambiguous conversion sequence, which ranks as a user-defined one ([over.best.ics]/10).
+  if (types().is_class(object) && has_user_ctors(object) && !initializer_list_candidates(object, list).empty())
+    return binds ? Ics{true, Ics::user_defined} : Ics{};
   if (flat && types().is_class(object) && has_user_ctors(object) &&
       std::ranges::all_of(list.clauses, [&](const Braced::Clause& c) { return c.expr.ok() && !types().is_class(c.expr.type()); })) {
     if (types().is_reference(parameter) && !types().rec(parameter).rvalue_ref && object_cv(object) != Cv::const_)
@@ -1121,35 +1129,59 @@ auto Sema::list_ics(const Braced& list, QualType parameter, bool scalar_list_arg
     for (const Braced::Clause& c : list.clauses) args.push_back(c.expr);
     return constructor_ics(args, object, Construction::copy_list);
   }
+  // [over.ics.list]/10: a scalar from `{}` is the identity conversion, from `{e}` e's conversion.
+  // Narrowing does not affect the sequence; it makes the selected initialization ill-formed.
   if (types().is_scalar(parameter)) {
     if (!flat || list.clauses.size() > 1) return Ics{};
-    if (!types().is_arithmetic(parameter) && !(scalar_list_arguments && types().is_pointer(parameter)))
-      return std::nullopt;
+    if (types().is_member_pointer(parameter)) return std::nullopt;
     if (list.clauses.empty()) return Ics{true};
     const Ex& expr = list.clauses.front().expr;
     if (expr.ok() && types().is_class(expr.type())) return std::nullopt;
     return ics(expr, parameter);
   }
-  if (!flat || !types().is_class(parameter)) return std::nullopt;
-  EntityId entity = types().class_of(parameter);
+  if (std::ranges::any_of(list.clauses, &Braced::Clause::designated) || !types().is_class(object))
+    return std::nullopt;
+  // [over.ics.list]/8: an aggregate that the list can initialize ([dcl.init.aggr]) converts by a
+  // user-defined conversion sequence with an identity second conversion. Each clause initializes
+  // its field, a nested list by its own list-initialization; the field conversions establish
+  // viability, and neither their ranks nor narrowing rank the list.
+  const EntityId entity = types().class_of(object);
   if (w_->entities.rec(entity).templ != EntityId::none) return std::nullopt;
   const ClassRec* record = class_rec(entity);
   if (!record || record->union_ || record->closure || record->user_ctors || !record->bases.empty() ||
       !std::ranges::all_of(record->fields, [&](const FieldRec& f) {
-        return types().is_arithmetic(f.type) && record->access_of(f.entity) == ast::Access::public_;
+        return record->access_of(f.entity) == ast::Access::public_ && !types().is_reference(f.type) &&
+               !types().is_member_pointer(f.type) && !types().is_array(f.type) &&
+               (types().is_scalar(f.type) || types().is_class(f.type));
       }))
     return std::nullopt;
-  // A single class-valued clause can instead use the same-class or base conversion.
-  for (const Braced::Clause& c : list.clauses) {
-    if (!c.expr.ok()) return Ics{};
-    if (!types().is_arithmetic(c.expr.type()) && !(scalar_list_arguments && types().is_scalar(c.expr.type())))
-      return std::nullopt;
-  }
+  // A single clause of the class or a derived class is the copy, [over.ics.list]/3.
+  if (list.clauses.size() == 1 && !list.clauses.front().list && list.clauses.front().expr.ok() &&
+      types().is_class(list.clauses.front().expr.type()))
+    return std::nullopt;
   if (list.clauses.size() > record->fields.size()) return Ics{};
-  for (std::size_t i = 0; i < list.clauses.size(); ++i)
-    if (!ics(list.clauses[i].expr, record->fields[i].type).viable) return Ics{};
-  // The field conversions establish viability. Their ranks and narrowing do not rank the list.
-  return Ics{true, Ics::user_defined};
+  for (std::size_t i = 0; i < list.clauses.size(); ++i) {
+    const Braced::Clause& c = list.clauses[i];
+    const QualType field = record->fields[i].type;
+    if (c.list) {
+      const auto nested = list_ics(*c.list, field);
+      if (!nested) return std::nullopt;
+      if (!nested->viable) return Ics{};
+      continue;
+    }
+    if (!c.expr.ok()) return Ics{};
+    // A non-class clause of an aggregate field can initialize its first member by brace elision
+    // ([dcl.init.aggr]/16), and a class-valued clause of a scalar field needs a conversion
+    // function: both are outside this slice.
+    if (types().is_class(field) ? !types().is_class(c.expr.type()) && is_aggregate(field)
+                                : types().is_class(c.expr.type()))
+      return std::nullopt;
+    if (!ics(c.expr, field, /*constructor_conversion=*/true).viable) return Ics{};
+  }
+  // [dcl.init.aggr]/5: an omitted class field is copy-initialized from `{}`.
+  for (std::size_t i = list.clauses.size(); i < record->fields.size(); ++i)
+    if (types().is_class(record->fields[i].type) && !record->fields[i].dmi) return std::nullopt;
+  return binds ? Ics{true, Ics::user_defined} : Ics{};
 }
 
 auto Sema::constructor_template_guide(const ast::DeclSema& ctor, std::span<const ast::TemplateParamSema> outer, QualType self) -> std::optional<ast::DeclSema> {

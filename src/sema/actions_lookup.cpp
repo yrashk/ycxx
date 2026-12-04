@@ -1799,6 +1799,50 @@ auto Sema::user_convertibility(QualType from, QualType to, engine::Loc loc, u32 
   return unmodelled;
 }
 
+// [meta.unary.prop], [class.copy.assign]/9: whether a class assignment `e` calls only trivial
+// operations. A representation copy is a trivial assignment operator. A called operator is
+// trivial when the class classified it so; a user-provided one, a template among them, and an
+// implicit memberwise one are not. A call or a user-defined conversion that forms the right
+// operand is not trivial either.
+auto Sema::trivially_assigns(Ex e) -> std::optional<bool> {
+  const auto root = b_->commit(ast::Child{e.id, 0});
+  const ast::Red top(ins().ast, root.id, e.begin);
+  std::optional<bool> trivial;
+  ast::NodeId operand = ast::NodeId::none;
+  if (top.is<ast::Assign>() && top.get<ast::Assign>().op == ast::AssignOp::trivial_class_copy) {
+    trivial = true;
+    operand = top.get<ast::Assign>().rhs.id;
+  } else if (top.is<ast::AssignmentCall>()) {
+    const EntityId function = top.get<ast::AssignmentCall>().function;
+    const ClassRec* owner = classes().find(w_->entities.rec(function).scope);
+    if (!owner) return std::nullopt;
+    const auto member = std::ranges::find(owner->members, function, &MemberDeclRec::entity);
+    if (member == owner->members.end()) return std::nullopt;
+    switch (member->copy_assignment) {
+      case CopyAssignment::trivial: trivial = true; break;
+      case CopyAssignment::none:
+      case CopyAssignment::memberwise: trivial = false; break;
+      case CopyAssignment::deleted:
+      case CopyAssignment::const_member:
+      case CopyAssignment::unsupported: return std::nullopt;
+    }
+    operand = top.get<ast::AssignmentCall>().rhs.id;
+  } else {
+    return std::nullopt;
+  }
+  if (trivial == false || operand == ast::NodeId::none) return trivial;
+  auto visit = [&](this const auto& self, const ast::Red& node) -> void {
+    if (node.is<ast::Call>() || node.is<ast::MemberCall>() || node.is<ast::ImmediateVirtualCall>() ||
+        node.is<ast::AssignmentCall>() || node.is<ast::CtorCall>() ||
+        (node.is<ast::ImplicitConversion>() &&
+         node.get<ast::ImplicitConversion>().conversion == ast::ConversionKind::user_defined))
+      trivial = false;
+    node.for_each_child(self);
+  };
+  visit(ast::Red(ins().ast, operand, e.begin));
+  return trivial;
+}
+
 auto Sema::trivially_initializes(Ex e, QualType target) -> std::optional<bool> {
   using enum CopyOperation;
   const Types& ts = types();
@@ -1940,9 +1984,8 @@ auto Sema::trait_operation(TraitOperation kind, std::span<const QualType> operan
         case Throwing::failed: return fail;
       }
     } else if (requirement == TraitRequirement::trivial) {
-      // Which assignment operators are trivial is not classified here ([class.copy.assign]/9).
-      if (kind == TraitOperation::assign && ts.is_class(ts.referee(target))) return fail;
-      const auto trivial = trivially_initializes(e, target);
+      const auto trivial = kind == TraitOperation::assign && ts.is_class(ts.referee(target))
+                               ? trivially_assigns(e) : trivially_initializes(e, target);
       fails = trivial ? std::optional(!*trivial) : std::nullopt;
     }
     return e;
@@ -2564,6 +2607,43 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
   return node(ast::ExplicitDestroy{info, record->destructor, at(object, begin)}, begin, end, info);
 }
 
+// [over.ref]: `x->m` for an object `x` of class type is `(x.operator->())->m`. The call repeats
+// while it yields a class object, so the built-in `->` gets a pointer ([expr.ref]/2). A class
+// without `operator->` is left to that operator's diagnostic.
+auto Sema::arrow_object(Ex object, u32 op_at) -> Ex {
+  const u32 begin = object.begin;
+  const NameId op = ins().names.intern("operator->");
+  // The object types the chain called `operator->` on: meeting one again would repeat forever.
+  std::vector<std::pair<QualType, ValueCategory>> seen;
+  while (object.ok() && !dependent(object) && types().is_class(object.type())) {
+    const Ex fail{NodeId::none, begin, object.end};
+    const EntityId c = types().class_of(object.type());
+    if (!require_complete(object.type(), op_at)) return fail;
+    const auto found = find_member(c, op);
+    if (!found || !found->member || !found->member->is_function) return object;
+    if (found->ambiguous) {
+      diag(op_at, Diag::ambiguous_member, op, Types::unqualified(object.type()));
+      return fail;
+    }
+    const std::pair key{types().canonical(object.type()), object.cat()};
+    if (std::ranges::contains(seen, key)) {
+      diag(op_at, Diag::arrow_never_pointer, seen.front().first, object.type());
+      return fail;
+    }
+    seen.push_back(key);
+    Ex self = object;
+    // As for `operator[]`: a base's operator is called on that base subobject.
+    if (found->owner != c) {
+      if (!self.glvalue()) self = materialize(self, self.type(), false);
+      self = to_base(self, found->owner, op_at);
+      if (!self.ok()) return fail;
+    }
+    const Ex bound = bound_member(found->owner, op, self, false, begin, object.end, op_at, c);
+    object = member_call(bound, {}, object.end, op_at);
+  }
+  return object;
+}
+
 auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at, std::optional<NameId> qualifier, bool retain_class_parameter) -> Ex {
   u32 begin = object.begin;
   Ex fail{NodeId::none, begin, end};
@@ -2802,7 +2882,11 @@ auto Sema::can_parenthesize_aggregate(QualType t, std::span<const Ex> args, bool
 }
 
 auto Sema::element_default(const Element& e, bool value, bool replay, u32 begin, u32 end, EntityId required_base) -> Ex {
-  const bool fallback = !replay && required_base == EntityId::none;
+  // [dcl.init.aggr]/5.1: an omitted member of class type is initialized as its default says in
+  // any aggregate, whatever its class's other members are (#118).
+  const bool class_member = e.default_member != EntityId::none && required_base == EntityId::none &&
+                            types().is_class(types().innermost_array_element(e.type));
+  const bool fallback = !replay && required_base == EntityId::none && !class_member;
   if (e.default_member != EntityId::none && (!fallback || e.init == ConstId::none)) {
     if (auto init = q_->replay_default_member(*this, e.default_member, required_base, fallback)) {
       if (*init == NodeId::none) return {NodeId::none, begin, end};
@@ -2812,7 +2896,11 @@ auto Sema::element_default(const Element& e, bool value, bool replay, u32 begin,
       if ((!replay_default_members_ || templated()) && required_base == EntityId::none &&
           !unevaluated && !constant_reference_context) {
         const Ex operand{*init, begin, end, info};
-        const Ex proof = runtime_default_supported(operand);
+        // An aggregate's elements have no cleanup if a later one throws: the replayed default of
+        // a class member has to be nonthrowing too ([except.ctor]/3).
+        const Ex proof = !class_member            ? runtime_default_supported(operand)
+                         : q_->exceptions_enabled() ? unary_noexcept(operand, begin, end, /*result_destroyed=*/false)
+                                                    : bool_literal(true, begin, end);
         if (!proof.ok()) return {NodeId::none, begin, end};
         const auto result = as<ast::Literal>(proof);
         if (!result || !w_->values.rec(result->value).bits) {
@@ -3243,6 +3331,17 @@ auto Sema::templates() -> Templates {
   t.variable_global = [this](EntityId spec) { return q_->global(spec); };
   t.variable_specialization_type = [this](EntityId spec) { return q_->specialization_type(spec); };
   t.satisfied_constraint = [this](ConstId c) { return q_->satisfied(c); };
+  t.layout_constant = [this](QualType type, bool align) -> std::optional<ConstId> {
+    const std::size_t before = diag_count();
+    const Ex r = size_of(type, align, 0, 0);
+    const auto value = r.ok() ? as<ast::Literal>(r) : std::nullopt;
+    // An invalid query is a substitution failure: the caller says what it substitutes into.
+    if (!value) {
+      drop_failures(before);
+      return std::nullopt;
+    }
+    return value->value;
+  };
   t.trailing_return = [this](const ast::DeclSema& tmpl, std::span<const TemplateArg> args, QualType type) {
     return q_->replay_trailing_return(*this, tmpl, args, type);
   };
