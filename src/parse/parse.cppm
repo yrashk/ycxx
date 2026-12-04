@@ -2776,6 +2776,7 @@ public:
       return p_->decl_sema(found->second.decl);
     return std::nullopt;
   }
+  std::optional<ast::DeclSema> visible_member_definition(EntityId f) override;
   std::optional<ast::DeclSema> class_friend(EntityId f) override { return p_->class_friend(f); }
   void use_allocation_function(EntityId f, bool aligned) override {
     auto& functions = p_->implicit_allocation_functions_;
@@ -4140,6 +4141,7 @@ public:
   ast::DeclSema decl_sema(DeclId d) override { return at_.decl_sema(d); }
   ast::DeclSema friend_decl(const ast::MemberRec& f) override { return at_.friend_decl(f); }
   std::optional<ast::DeclSema> written_member(EntityId f) override { return at_.written_member(f); }
+  std::optional<ast::DeclSema> visible_member_definition(EntityId f) override { return at_.visible_member_definition(f); }
   std::optional<ast::DeclSema> class_friend(EntityId f) override { return at_.class_friend(f); }
   void use_allocation_function(EntityId f, bool aligned) override { at_.use_allocation_function(f, aligned); }
   void use_library_function(EntityId f) override { at_.use_library_function(f); }

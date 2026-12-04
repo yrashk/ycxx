@@ -1953,6 +1953,18 @@ clang = "Accept the tested default on a named or abstract function pointer in an
 evidence = ["tests/own/block-try-catch/named-function-pointer-default.reject.cpp", "tests/own/block-try-catch/abstract-function-pointer-default.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 exception-declaration probes"]
 
 [[divergence]]
+id = "explicit-class-specialization-member-default"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.fct.default]/6, [temp.expl.spec], #354"
+prior = "Accept a written default on the definition without supplying it to later calls."
+spec = "Allow an out-of-class definition to add a default to a member of an explicitly specialized class. Make it visible to later calls."
+gcc = "Reject the added default on the definition as GCC 16.2 does."
+clang = "Same as spec."
+probe = 'template<class T> struct Scale; template<> struct Scale<int> { static constexpr int value(int); }; constexpr int Scale<int>::value(int n = 4) { return n * 2; } static_assert(Scale<int>::value() == 8);'
+evidence = ["tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 explicit class specialization probes"]
+
+[[divergence]]
 id = "class-template-default-uses-later-default"
 status = "recorded"
 mode_status = { spec = "unverified", gcc = "pending", clang = "supported" }

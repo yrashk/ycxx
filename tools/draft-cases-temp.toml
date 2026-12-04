@@ -105,3 +105,8 @@ int main() {
 units = [
   {blocks = [2], append = "extern int second;\ntemplate<class T> void f(T) { ++second; }\n"},
 ]
+
+["temp.inst-9"]
+fingerprint = "4fd59f07cfa13dd7"
+reason = "Check the diagnostic in the default argument that the final call instantiates."
+errors = [1]

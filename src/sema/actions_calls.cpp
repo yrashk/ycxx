@@ -560,6 +560,15 @@ auto Sema::qualified_class_prefix_value(EntityId cls, NameId name, u32 begin, u3
   return std::nullopt;
 }
 
+auto Sema::member_call_defaults(const MemberDeclRec& member, std::size_t supplied) -> std::vector<NodeId> {
+  const auto& parameters = types().rec(member.type).params;
+  if (!member.is_template && !member.is_ctor && supplied < parameters.size() &&
+      (supplied >= member.defaults.size() || member.defaults[supplied] == NodeId::none)) {
+    if (const auto definition = q_->visible_member_definition(member.entity)) return defaults_of(*definition);
+  }
+  return member.defaults;
+}
+
 auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at) -> Ex {
   const u32 begin = callee.begin;
   Ex fail{NodeId::none, begin, end};
@@ -601,7 +610,7 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
   for (const MemberDeclRec* c : bound.cands) {
     if (!c->is_template) {
       if (ex != explicit_args_.end() || c->ineligible || !trailing_constraints_satisfied(c->constraints)) continue;
-      cands.push_back({c->entity, c->type, true, c->is_deleted, nullptr, c->defaults});
+      cands.push_back({c->entity, c->type, true, c->is_deleted, nullptr, member_call_defaults(*c, all.size())});
       cands.back().constraints = c->constraints;
       recs.push_back(c);
       continue;
@@ -716,7 +725,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       // no candidate.
       if (c->explicit_defaulted_assignment && types().rec(types().rec(c->type).params.front()).rvalue_ref &&
           (c->copy_assignment == CopyAssignment::deleted || c->copy_assignment == CopyAssignment::const_member)) continue;
-      cands.push_back({c->entity, c->type, c->is_static, c->is_deleted, nullptr, c->defaults});
+      cands.push_back({c->entity, c->type, c->is_static, c->is_deleted, nullptr, member_call_defaults(*c, args.size())});
       cands.back().constraints = c->constraints;
       recs.push_back(c);
       deduced.emplace_back();
