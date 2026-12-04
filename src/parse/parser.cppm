@@ -153,6 +153,7 @@ public:
   bool is(Tk k) const { return kind() == k; }
   u32 pos() const { return i_ - begin_; }  // the current token's offset in the part
   u32 dependent_layout_arguments() const { return dependent_layout_arguments_; }
+  u32 formed_layout_arguments() const { return formed_layout_arguments_; }
   u32 deferred_argument_checks() const { return deferred_argument_checks_; }
   u32 deferred_immediate_calls() const { return deferred_immediate_calls_; }
   u32 deferred_class_immediate_calls() const { return deferred_class_immediate_calls_; }
@@ -3716,6 +3717,16 @@ public:
                             replayed_member_alias_type || replayed_member_array_bound_;
       // A member array's bound is read outside any template argument's pattern.
       if (replayed && (replayed_member_array_bound_ || (!s_->pattern_names_pack() && !is(Tk::ellipsis)))) {
+        // A layout query is represented, and a signature that names the alias mangles it with
+        // its expression ([temp.alias]/2, [temp.over.link]/5, #2163). Concrete arguments still
+        // replay it, which diagnoses an invalid query where it is written.
+        if (!replayed_member_array_bound_)
+          if (auto formed = recorded_dependent_value(e); formed && s_->ins().values.is<ast::VDepOp>(formed->value))
+            if (const auto op = s_->ins().values.get<ast::VDepOp>(formed->value).op;
+                op == ast::DepOp::sizeof_type || op == ast::DepOp::alignof_type) {
+              ++formed_layout_arguments_;
+              return formed->value;
+            }
         ++deferred_argument_checks_;
         return s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
       }
@@ -4256,7 +4267,8 @@ public:
     const bool saved_half = half_, saved_qualified_half = qualified_half_;
     const std::array counters{&deferred_argument_checks_, &deferred_immediate_calls_, &deferred_class_immediate_calls_,
                               &deferred_rank_checks_, &deferred_qualified_type_arguments_,
-                              &deferred_alias_type_arguments_, &alias_constraint_failures_, &dependent_layout_arguments_};
+                              &deferred_alias_type_arguments_, &alias_constraint_failures_, &dependent_layout_arguments_,
+                              &formed_layout_arguments_};
     std::array<u32, counters.size()> counts;
     std::ranges::transform(counters, counts.begin(), [](const u32* c) { return *c; });
     const std::size_t alias_checks = type_alias_checks_ ? type_alias_checks_->checks.size() : 0;
@@ -9277,6 +9289,7 @@ private:
   bool in_type_requirement_ = false;
   std::optional<u32> layout_argument_at_;  // written operator at the start of a replayable argument
   u32 dependent_layout_arguments_ = 0;
+  u32 formed_layout_arguments_ = 0;  // replayed layout queries kept as their `VDepOp` form
   TemplateArgumentReplay template_argument_replay_ = TemplateArgumentReplay::none;
   bool in_template_id_lookahead_ = false;
   bool alias_constraints_enabled_ = true;

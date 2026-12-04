@@ -10515,9 +10515,16 @@ const Program::Instance* Program::instance(EntityId spec, u32 point) {
   ast::Builder parameter_builder(w_->ins, &arena_);
   sema::Sema parameter_sema(*w_, parameter_builder, parameter_questions, parameter_diagnostics, id(k), 0);
   sema::Templates t = templates();
-  t.call_constant = [&parameter_sema](EntityId templ, std::span<const ast::TemplateArg> args) {
-    return parameter_sema.evaluate_dependent_call(templ, args, 0);
-  };
+  // A value-dependent argument in a parameter's type is evaluated as the call's deduction did
+  // (#2163): otherwise the parameter kept the template's dependent type, and the body with it.
+  {
+    const sema::Templates values = parameter_sema.templates();
+    t.call_constant = values.call_constant;
+    t.member_constant = values.member_constant;
+    t.concept_constant = values.concept_constant;
+    t.operator_constant = values.operator_constant;
+    t.layout_constant = values.layout_constant;
+  }
   // A deferred alias in a parameter's type is read again with the bound arguments ([temp.alias]/2).
   t.alias_type = [&parameter_sema](const ast::DeclSema& alias, std::span<const ast::TemplateArg> args,
                                    const sema::Bindings& b, sema::AliasSubstitution use) {

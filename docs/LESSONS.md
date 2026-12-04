@@ -888,6 +888,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`static_assert(P<int>)` and `static_assert(!P<char>)`) shows it.
   - Learned on #2156.
 
+- **Two `Templates` objects, two sets of hooks.** On #2163, once the alias mangled, the body of
+  `template <class V> V from(Rep<V> r) { return r; }` failed in irgen with "Dependent". The
+  call's deduction used `Sema::templates()`, which evaluates static members, operators and
+  layout queries; `Program::instance` built the specialization's parameters with
+  `Program::templates()`, which had none of those hooks, and `substitute(...).value_or(p.type)`
+  kept the template's dependent type without a word. `R<V::n>*` failed the same way.
+  - Do: when a substitution result falls back to its input, check which hooks the `Templates`
+    has. A breakpoint on `Sema::dependent_node` in `gdb` showed the dependent operand in the
+    instantiated body.
+  - Learned on #2163.
+
 - **A union's special members are decided in three places that must agree.** On #2146, lifting
   the variant-member gate let `special_members` (`src/parse/parse.cppm`) synthesize a memberwise
   copy constructor for a union. `class_trivial_copyability` (`src/parse/special_member_facts.cpp`)
