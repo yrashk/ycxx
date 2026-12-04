@@ -40,6 +40,18 @@ static_assert(49.625 == 0xC.68p+2);
 static_assert(1.602'176'565e-19 == 1.602176565e-19);
 '''
 
+["lex.ext-3"]
+fingerprint = "7e8497f10593c31a"
+reason = "Declare the suffixes assumed by the example and verify the wide-string control's code units."
+prepend = '''
+constexpr bool operator""_x(const wchar_t* text, decltype(sizeof 0) size) {
+  return size == 3 && text[0] == L'A' && text[1] == L'B' && text[2] == L'C' && text[3] == 0;
+}
+void operator""_x(const char*, decltype(sizeof 0));
+void operator""_y(const char*, decltype(sizeof 0));
+static_assert(L"A" "B" "C"_x);
+'''
+
 ["lex.string-1"]
 fingerprint = "74ac65a995dcbe14"
 reason = "Bind each raw literal to an object and compare its bytes with the equivalent ordinary literal in the draft."

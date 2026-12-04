@@ -7293,7 +7293,7 @@ public:
 
   // Follow the glvalue designator through the operations in [class.temporary]. A temporary
   // reached through a conditional branch or array subscript needs additional lowering (#157).
-  bool check_binding_lifetime(Ex e, bool unsupported_path = false);
+  bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> reference_member_at = {});
 
   // [dcl.struct.bind]/1, /8: initialize one hidden object or reference and project its data
   // members in declaration order. This slice uses only addressable public fields of a root class.

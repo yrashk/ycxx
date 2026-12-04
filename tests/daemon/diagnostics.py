@@ -68,6 +68,17 @@ def command_line(env):
     ambiguous = compile_file('ambiguous.cpp')
     assert ambiguous.count(b'note: viable candidate') == 2 and b'better than every other' in ambiguous, ambiguous
 
+    declaration = 'void grouped(int), grouped(int*);'
+    (env.scope / 'grouped.cpp').write_text('#include "grouped.hpp"\nstruct Arg {};\nvoid f() { grouped(Arg{}); }\n')
+    for line in (1, 3):
+        (env.scope / 'grouped.hpp').write_text('\n' * (line - 1) + declaration + '\n')
+        grouped = compile_file('grouped.cpp')
+        for position, target in ((declaration.index('grouped'), 'int'), (declaration.rindex('grouped'), 'int *')):
+            note = (f"grouped.hpp:{line}:{position + 1}: note: candidate 'grouped': "
+                    f"argument 1 of type 'Arg' cannot convert to '{target}'")
+            assert note.encode() in grouped, grouped
+            assert b'    | ' + b' ' * position + b'^~~~~~~' in grouped, grouped
+
     syntax = compile_file('syntax.cpp')
     assert b"insert ';' at syntax.cpp:2:29" in syntax and b"[dcl.pre]" in syntax, syntax
     assert b"'az'" in syntax and b'[lex.ccon]' in syntax, syntax

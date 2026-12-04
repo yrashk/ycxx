@@ -182,7 +182,7 @@ def main():
                 results = snapshot
         except (OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
             print(f'site: cannot fetch draft measurements: {e}', file=sys.stderr)
-    fm_cmd = [sys.executable, str(REPO / 'tools/feature-map/feature-map'), 'json', '--host', host]
+    fm_cmd = [sys.executable, str(REPO / 'tools/feature-map/feature-map'), 'json', '--host', host, '--site-map']
     if measurements:
         fm_cmd += ['--measurements', str(measurements)]
     command = fm_cmd + (['--draft-results', str(results)] if results else [])
@@ -260,6 +260,7 @@ def main():
     (out / '404.html').write_text(layout.render(nf, build, root='/'))
 
     # Raw data for agents and the pages' scripts
+    fm.pop('site_map')
     data = out / 'data'
     data.mkdir(exist_ok=True)
     data_files = [('features.json', 'the feature map: every feature with rank, status, usage, coverage, clauses, issues and probe program, '
