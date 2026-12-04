@@ -1550,7 +1550,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
         p_->is_namespace(p_->outermost_class_scope(c.entity)) && q_.defining_base_records(c.entity).empty()) {
       const QualType element = types.is_array(d.type) ? types.rec(d.type).inner : d.type;
       const bool scalar = types.is_integral(element) || types.is_pointer(element) ||
-                          (types.is_standard_floating(element) &&
+                          (types.is_value_floating(element) &&
                            ast::computes(ast::float_format(s_.ins(), s_.world().target, element)));
       list_initialization = scalar ||
                             (spec.is_constexpr && ps_.is(Tk::l_brace) && supports_static_constexpr_aggregate(d.type));

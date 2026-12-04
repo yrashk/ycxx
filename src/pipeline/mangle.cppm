@@ -204,6 +204,8 @@ std::optional<std::string_view> builtin_code(ast::Builtin b) {
     case float_: return "f";
     case double_: return "d";
     case long_double: return "e";
+    case float32: return "DF32_";
+    case float64: return "DF64_";
     default: return std::nullopt;
   }
 }

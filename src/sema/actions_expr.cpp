@@ -44,11 +44,22 @@ bool Sema::narrows_floating(const Ex& from, Builtin a, Builtin b) {
 auto Sema::float_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
   using enum lex::FloatSuffix;
   const lex::FloatSuffix suffix = lit.float_suffix;
-  const Builtin k = suffix == f ? Builtin::float_ : suffix == l ? Builtin::long_double : Builtin::double_;
-  const ast::FloatFormat want = suffix == f ? ast::FloatFormat::binary32 : ast::FloatFormat::binary64;
+  Builtin k;
+  switch (suffix) {
+    case none: k = Builtin::double_; break;
+    case f: k = Builtin::float_; break;
+    case l: k = Builtin::long_double; break;
+    case f16: k = Builtin::float16; break;
+    case f32: k = Builtin::float32; break;
+    case f64: k = Builtin::float64; break;
+    case f128: k = Builtin::float128; break;
+    case bf16: k = Builtin::bfloat16; break;
+  }
+  const ast::FloatFormat want = suffix == f || suffix == f32 ? ast::FloatFormat::binary32 : ast::FloatFormat::binary64;
   const ast::FloatFormat format = w_->target[k].format;
   const bool extended = suffix == l && (format == ast::FloatFormat::x87_extended || format == ast::FloatFormat::binary128);
-  if ((suffix != none && suffix != f && suffix != l) || (!extended && format != want)) {
+  if ((!ast::is_standard_floating(k) && !ast::supports_extended_float(k, compatibility())) ||
+      (!extended && format != want)) {
     diag(begin, Diag::extended_float_not_supported);
     return {NodeId::none, begin, end};
   }
@@ -195,6 +206,10 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
   if (types().is_pointer(from) && types().is_pointer(target) && types().is_void(types().pointee(from)) &&
       types().is_object(types().pointee(target)) && cv_within(object_cv(types().pointee(from)), object_cv(types().pointee(target))))
     return convert_node(v, ast::ConversionKind::pointer, target);
+  // [expr.static.cast]: explicitly converting between floating types may lower the rank.
+  if (types().is_value_floating(from) && types().is_value_floating(target) &&
+      !ast::implicit_float_conversion(w_->target, *types().builtin_of(from), *types().builtin_of(target)))
+    return arithmetic_conversion(v, target);
   Ex converted = convert(v, to, at_);
   // An explicit cast to the field's declared type produces a new prvalue without its width.
   if (converted.ok() && converted.info.bit_width)

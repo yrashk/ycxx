@@ -244,6 +244,7 @@ public:
     case Tk::kw_signed: case Tk::kw_unsigned: case Tk::kw_const: case Tk::kw_volatile: case Tk::kw_static:
     case Tk::kw_extern: case Tk::kw_inline: case Tk::kw_constexpr: case Tk::kw_char8_t: case Tk::kw_char16_t:
     case Tk::kw_char32_t: case Tk::kw_wchar_t: case Tk::kw_float: case Tk::kw_double: case Tk::kw_auto:
+    case Tk::kw__Float32: case Tk::kw__Float64:
     case Tk::kw___int128: case Tk::kw_typedef: case Tk::kw_struct: case Tk::kw_class: case Tk::kw_union: case Tk::kw_enum:
     case Tk::kw_thread_local: case Tk::kw_constinit: case Tk::kw_consteval: case Tk::kw_register:
     case Tk::kw_mutable: case Tk::kw_typename: case Tk::kw_decltype: case Tk::kw_virtual:
@@ -835,6 +836,18 @@ public:
       case Tk::kw_wchar_t: ++n_wchar; break;
       case Tk::kw_float: ++n_float; break;  // types only: their values are #201
       case Tk::kw_double: ++n_double; break;
+      case Tk::kw__Float32: case Tk::kw__Float64: {
+        const Builtin b = k == Tk::kw__Float32 ? Builtin::float32 : Builtin::float64;
+        if (!ast::supports_extended_float(b, s_->compatibility()) || !s_->world().target.has(b)) {
+          s_->diag(pos(), Diag::extended_float_not_supported);
+          d.ok = false;
+        } else if (any_type()) {
+          s_->diag(pos(), Diag::conflicting_specifiers, k);
+          d.ok = false;
+        }
+        cls = s_->builtin(b);
+        break;
+      }
       case Tk::kw___int128: ++n_int128; break;  // docs/EXTENSIONS.md
       case Tk::kw_short: ++n_short; break;
       case Tk::kw_int: ++n_int; break;
@@ -6614,6 +6627,7 @@ public:
     case Tk::kw_void: case Tk::kw_bool: case Tk::kw_char: case Tk::kw_char8_t: case Tk::kw_char16_t:
     case Tk::kw_char32_t: case Tk::kw_wchar_t: case Tk::kw_short: case Tk::kw_int: case Tk::kw_long:
     case Tk::kw_signed: case Tk::kw_unsigned: case Tk::kw_float: case Tk::kw_double: case Tk::kw___int128:
+    case Tk::kw__Float32: case Tk::kw__Float64:
       return true;
     default: return false;
     }

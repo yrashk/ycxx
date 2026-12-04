@@ -930,6 +930,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Check type identity and transport separately for extended floating types.** Binary32 and
+  binary64 use the same numeric formats as `float` and `double`. A test of only the result value
+  can miss a type aliasing error that changes overloads and symbols. Check type identity and
+  arithmetic rank in a constant expression. Check native rounding with a runtime operand near
+  the loss-of-precision boundary, passed through an ordinary function. GCC can keep extra
+  precision in a binary16 literal comparison, so assign it to the named type first. Exercise a
+  libc include before `<stdfloat>` to cover glibc's fallback typedefs for the GNU compatibility
+  version. Learned on #2302.
+
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
   `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
   an unsupported fundamental type": the parser kept the written `decltype` only when

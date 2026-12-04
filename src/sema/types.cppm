@@ -43,11 +43,12 @@ inline Builtin promoted(const ast::Target& target, Builtin b, u8 bit_width = 0) 
 inline Builtin common_integer(const ast::Target& target, Builtin a, Builtin b) { return *ast::usual_arithmetic(target, a, b); }
 
 constexpr std::string_view spelling(Builtin b) {
-  constexpr std::array<std::string_view, 23> names{
+  constexpr std::array<std::string_view, 28> names{
       "void", "std::nullptr_t", "bool", "char", "signed char", "unsigned char", "wchar_t", "char8_t", "char16_t",
       "char32_t", "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long",
-      "unsigned long long", "__int128", "unsigned __int128", "float", "double", "long double"};
-  static_assert(names.size() == std::to_underlying(Builtin::long_double) + 1);
+      "unsigned long long", "__int128", "unsigned __int128", "float", "double", "long double",
+      "_Float16", "_Float32", "_Float64", "_Float128", "__bf16"};
+  static_assert(names.size() == std::to_underlying(Builtin::bfloat16) + 1);
   auto i = std::to_underlying(b);
   return i < names.size() ? names[i] : "<builtin>";
 }
@@ -204,14 +205,14 @@ public:
   QualType deferred_alias(EntityId alias, std::span<const ast::TemplateArg> args, QualType result, bool type_default) {
     return ins_->intern_type(ast::TDeferredAlias{alias, ins_->intern_seq(args), canonical(result), type_default});
   }
-  // A floating-point type ([basic.fundamental]); `float`, `double` and `long double` have values.
+  // Any floating-point type in the target type model ([basic.fundamental]).
   bool is_floating(QualType q) const {
     auto b = builtin_of(q);
     return b && ast::is_floating(*b);
   }
-  bool is_standard_floating(QualType q) const {
+  bool is_value_floating(QualType q) const {
     auto b = builtin_of(q);
-    return b && ast::is_standard_floating(*b);
+    return b && ast::is_value_floating(*b);
   }
 
   TypeRec rec(QualType q) const {
@@ -366,12 +367,10 @@ public:
   std::optional<Builtin> builtin_of(QualType q) const { return ast::builtin_of(*ins_, q); }
   bool is_void(QualType q) const { return ast::is_void(*ins_, q); }
   bool is_integral(QualType q) const { return builtin_of(q) && ast::is_integral(*builtin_of(q)); }
-  // [basic.fundamental]: the integral and floating-point types. An extended floating-point type
-  // ([basic.extended.fp]) has no values yet (#336), so it is not arithmetic here and its uses are
-  // diagnosed.
+  // [basic.fundamental]: integral types and the floating-point types with language-level values.
   bool is_arithmetic(QualType q) const {
     auto b = builtin_of(q);
-    return b && (ast::is_integral(*b) || ast::is_standard_floating(*b));
+    return b && (ast::is_integral(*b) || ast::is_value_floating(*b));
   }
   bool is_pointer(QualType q) const { return ast::is_pointer(*ins_, q); }
   bool is_member_pointer(QualType q) const { return ins_->types.is<ast::TMemberPtr>(ins_->types.canon(q)); }

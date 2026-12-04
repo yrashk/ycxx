@@ -179,6 +179,9 @@ enum class Tk : u8 {
   kw___restrict__,
   // The GNU 128-bit integer type specifier (docs/EXTENSIONS.md, #1172).
   kw___int128,
+  // The GNU spellings of the extended binary32 and binary64 types (docs/EXTENSIONS.md).
+  kw__Float32,
+  kw__Float64,
   // GNU declaration marker (docs/EXTENSIONS.md, #791). Keep it the last keyword.
   kw___extension__,
   embed,  // a phase-4 resource, unpacked when materializing parser tokens

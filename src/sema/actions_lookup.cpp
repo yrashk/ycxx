@@ -1300,7 +1300,7 @@ auto Sema::unique_object_representations_expr(QualType operand, u32 begin, u32 e
     // Each bit pattern of a narrow character type represents a distinct value ([basic.fundamental]).
     if (*b == char_ || *b == signed_char || *b == unsigned_char || *b == char8_t_)
       return bool_literal(true, begin, end);
-    if (ast::is_standard_floating(*b)) {
+    if (ast::is_value_floating(*b)) {
       const ast::FloatFormat format = w_->target[*b].format;
       // Each format ycxx holds values of encodes positive and negative zero differently.
       if (ast::native_values(format)) return bool_literal(false, begin, end);
