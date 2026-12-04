@@ -68,6 +68,10 @@ members declared later in the class.
 - Unary operators, prefix increment and compound assignments can find hidden friends by
   argument-dependent lookup.
 - Nonmember operators can be called explicitly by name, including with namespace qualification.
+- A class object with a conversion function to an arithmetic type works with the built-in
+  arithmetic, comparison, bitwise and shift operators, as in `w == 0` or `c + 1`
+  ([#2392](https://github.com/yrashk/ycxx/issues/2392)). Unary, pointer and enumeration forms
+  are [#2415](https://github.com/yrashk/ycxx/issues/2415).
 
 [#219](https://github.com/yrashk/ycxx/issues/219)
 

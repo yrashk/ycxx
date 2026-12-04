@@ -156,6 +156,8 @@ On macOS, programs can use these dependent forms in template arguments:
   [#1748](https://github.com/yrashk/ycxx/issues/1748)
 - Calls through a dependent qualified name, as in `bool_constant<(G::min() < G::max())>`.
   [#1855](https://github.com/yrashk/ycxx/issues/1855)
+- Explicit type conversions to a dependent type, as in `bool_constant<T() == T::value>`,
+  `ic<T{1, 2} + 0>` and `ic<static_cast<int>(T())>`. [#2392](https://github.com/yrashk/ycxx/issues/2392)
 - Unqualified static members of the current instantiation, as in
   `constant_wrapper<(value = R::value)>` and a data member of type
   `__subrange_size<size_type, _StoreSize>`. [#1775](https://github.com/yrashk/ycxx/issues/1775)

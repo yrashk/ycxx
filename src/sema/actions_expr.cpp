@@ -1815,6 +1815,95 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
   return Ex{r.id, begin, end, r.info};
 }
 
+auto Sema::builtin_class_operands(BinOp op, Ex l, Ex r, u32 op_at) -> std::optional<std::pair<Ex, Ex>> {
+  using enum BinOp;
+  bool integral_only = false;
+  switch (op) {
+  case mul: case div: case add: case sub: case lt: case gt: case le: case ge: case eq: case ne: break;
+  case rem: case bit_and: case bit_xor: case bit_or: case shl: case shr: integral_only = true; break;
+  default: return std::nullopt;
+  }
+  const std::array<Ex, 2> operands{l, r};
+  const auto class_operand = [&](const Ex& e) { return types().is_class(types().referee(e.type())); };
+  if (std::ranges::none_of(operands, class_operand) || any_dependent(operands)) return std::nullopt;
+  // [over.built]/13: every pair of promoted arithmetic types; /17: of promoted integral types.
+  std::vector<QualType> promoted;
+  for (Builtin b : {Builtin::int_, Builtin::unsigned_int, Builtin::long_, Builtin::unsigned_long, Builtin::long_long,
+                    Builtin::unsigned_long_long})
+    promoted.push_back(builtin(b));
+  if (!integral_only)
+    for (Builtin b : {Builtin::float_, Builtin::double_, Builtin::long_double}) promoted.push_back(builtin(b));
+  // An argument's conversion: a standard one, or a user-defined one through a conversion
+  // function, then the standard conversion of its result to the parameter ([over.best.ics]).
+  struct Arg {
+    Ics ics;
+    std::optional<ConversionChoice> through;
+    QualType result;  // the conversion function's result, which [over.match.oper]/11 keeps
+  };
+  const auto argument = [&](const Ex& e, QualType p) -> std::optional<Arg> {
+    if (!class_operand(e)) {
+      Ics v = ics(e, p);
+      if (!v.viable) return std::nullopt;
+      return Arg{v, std::nullopt, p};
+    }
+    auto choice = select_conversion(e, p, op_at);
+    if (!choice || choice->ambiguous) return std::nullopt;
+    // A conversion function template's specialization converts to the type it was deduced for.
+    const QualType returned = choice->member->is_template ? p : types().rec(choice->member->type).inner;
+    const QualType value = types().referee(returned);
+    const ValueCategory cat = !types().is_reference(returned)     ? ValueCategory::prvalue
+                              : types().rec(returned).rvalue_ref ? ValueCategory::xvalue
+                                                                 : ValueCategory::lvalue;
+    Ics second = ics(Ex{e.id, e.begin, e.end, ExprInfo{value, cat, 0}}, p);
+    if (!second.viable) return std::nullopt;
+    return Arg{second, std::move(choice), Types::unqualified(value)};
+  };
+  // [over.ics.rank]/2, /3.3: a standard conversion sequence before a user-defined one; two
+  // user-defined ones by their second standard conversion when they use the same function.
+  const auto compare = [](const Arg& a, const Arg& b) {
+    if (a.through.has_value() != b.through.has_value()) return a.through ? 1 : -1;
+    if (a.through && a.through->member != b.through->member) return 0;
+    return a.ics < b.ics ? -1 : b.ics < a.ics ? 1 : 0;
+  };
+  struct Candidate {
+    std::array<Arg, 2> args;
+  };
+  std::vector<std::optional<Arg>> lefts, rights;
+  for (QualType p : promoted) {
+    lefts.push_back(argument(l, p));
+    rights.push_back(argument(r, p));
+  }
+  std::vector<Candidate> viable;
+  for (const auto& a : lefts)
+    for (const auto& c : rights)
+      if (a && c) viable.push_back({{*a, *c}});
+  if (viable.empty()) return std::nullopt;
+  // [over.match.best.general]/2.1: no argument worse and some argument better.
+  const auto better = [&](const Candidate& x, const Candidate& y) {
+    bool some = false;
+    for (std::size_t i = 0; i < 2; ++i) {
+      const int c = compare(x.args[i], y.args[i]);
+      if (c > 0) return false;
+      some = some || c < 0;
+    }
+    return some;
+  };
+  auto winner = viable.begin();
+  for (auto c = std::next(winner); c != viable.end(); ++c)
+    if (better(*c, *winner)) winner = c;
+  for (auto c = viable.begin(); c != viable.end(); ++c)
+    if (c != winner && !better(*winner, *c)) {
+      diag(op_at, Diag::ambiguous_call, ins().names.intern(std::string("operator") + std::string(binary_spellings[std::to_underlying(op)])));
+      return std::pair{Ex{NodeId::none, l.begin, l.end}, r};
+    }
+  // [over.match.oper]/11: a class operand is converted by its conversion function alone; the
+  // second standard conversion is not applied, and the operator is the built-in one.
+  std::array<Ex, 2> result = operands;
+  for (std::size_t i = 0; i < 2; ++i)
+    if (const Arg& a = winner->args[i]; a.through) result[i] = call_conversion(operands[i], *a.through, a.result, op_at);
+  return std::pair{result[0], result[1]};
+}
+
 auto Sema::rewritten_equality(bool not_equal, Ex l, Ex r, u32 begin, u32 end, u32 op_at) -> std::optional<Ex> {
   if (!types().is_class(types().referee(l.type())) && !types().is_class(types().referee(r.type()))) return std::nullopt;
   auto selected = [&](const Ex& e) {
@@ -2037,6 +2126,11 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
   if (three_way_rewrite)
     if (auto o = rewritten_three_way(op, l, r, begin, end, op_at)) return *o;
   if (op == spaceship) return builtin_three_way(l, r, begin, end, op_at);
+  if (auto converted = builtin_class_operands(op, l, r, op_at)) {
+    if (!converted->first.ok() || !converted->second.ok()) return {NodeId::none, begin, end};
+    l = converted->first;
+    r = converted->second;
+  }
   auto bin = [&](ast::BinaryOp k, Ex a, Ex c, QualType t) {
     ExprInfo info{t, ValueCategory::prvalue, 0};
     return node(ast::Binary{info, k, at(a, begin), at(c, begin)}, begin, end, info);
