@@ -122,6 +122,9 @@ struct Entity {
   EntityId local_function = EntityId::none;
   std::uint32_t discriminator = 0;
   bool guard = false;
+  // The guard variable of a variable with vague linkage that is initialized or destroyed by code
+  // ([basic.start.dynamic]): `_ZGV` and the variable's <encoding> (Itanium C++ ABI §2.8, §5.1.4.6).
+  EntityId guarded_variable = EntityId::none;
   // The mangled parameter types tie this ordinary C++ function to the unit (#582).
   bool local_parameter_binding = false;
   bool hidden = false;  // GNU hidden visibility: ELF STV_HIDDEN, Mach-O private extern (#602, #124)
@@ -156,6 +159,8 @@ struct FunctionDef {
   // ([stmt.dcl]/3; irgen::FunctionInput).
   std::vector<irgen::FunctionInput::StaticGuard> guards{};
   EntityId guard_acquire = EntityId::none, guard_release = EntityId::none, atexit = EntityId::none, dso = EntityId::none;
+  EntityId guard_abort = EntityId::none;  // with `unwind_cleanups` (#1932)
+  bool unwind_throws = false;              // with `unwind_cleanups`: it has a throw-expression (#2162)
   // A definition with vague linkage (Itanium C++ ABI §5.2), which every unit using it may emit: a
   // weak definition, coalesced by the linker (ELF #422, Mach-O #124). `front`'s `vague_linkage`
   // decides it for the whole unit.
@@ -199,9 +204,10 @@ struct Variable {
   bool dynamic = false;  // also initialized by code ([basic.start.dynamic]): writable, if const
   bool coalesced = false;  // an external definition with vague linkage, weak (#432, #903, #1928)
   bool inline_definition = false;
-  // A static local or its guard variable ([stmt.dcl]/3): initialized under the guard, so each
-  // unit's definition of an inline function's may be weak although written at run time.
-  bool local_static = false;
+  // Initialized under a guard variable, or one: a static local ([stmt.dcl]/3), or a variable with
+  // vague linkage initialized or destroyed by code ([basic.start.dynamic]). Each unit's definition
+  // may then be weak although written at run time, since only the first initialization runs.
+  bool guarded = false;
 };
 
 // The classes and enumerations a unit defines, as `layout` reads them: a class's non-static data
@@ -240,6 +246,7 @@ struct ClassShape {
   bool plain_ownership_record = false;
   EntityId ownership_destructor = EntityId::none;
   EntityId nonthrowing_destructor = EntityId::none;
+  EntityId destructor = EntityId::none;  // none when trivial ([class.dtor]/8)
   std::vector<std::uint8_t> field_alignments{};  // parallel to fields when a member strengthens alignment
 };
 struct EnumShape {
@@ -712,7 +719,6 @@ struct FunctionSource {
   bool specialization = false;  // F is a function template specialization
   EntityId scope = EntityId::none;
   EntityId cleanup_resume = EntityId::none;  // the unit's, for a hosted or local cleanup only
-  bool structor = false;  // a constructor or destructor
 };
 struct FunctionSourceQ {
   using Key = FnKey;
@@ -1496,8 +1502,6 @@ engine::query_task<FunctionSource> FunctionSourceQ::run(engine::Ctx& cx, FnKey k
     out.declared = true;
     out.specialization = entity.template_type.has_value();
     out.scope = entity.scope;
-    out.structor = entity.special == Special::constructor || entity.special == Special::destructor ||
-                   entity.special == Special::deleting_destructor || entity.special == Special::base_object_destructor;
   }
   if (out.def.unwind == UnwindEligibility::hosted_cleanup || out.def.unwind_cleanups)
     out.cleanup_resume = tu.cleanup_resume;
@@ -1541,6 +1545,10 @@ class UnitFacts : public irgen::TypeFacts {
       const ClassShape* s = class_shape(shapes, index, c);
       return s && std::ranges::binary_search(s->overlapping_fields, field);
     };
+    destructor_of = [&shapes, &index](EntityId c) {
+      const ClassShape* s = class_shape(shapes, index, c);
+      return s ? s->destructor : EntityId::none;
+    };
   }
   ConstId string_address(ConstId c) { return universe().consts->address_of(c); }
   bool is_constexpr(EntityId e) { return std::ranges::binary_search(unit_->constexpr_functions, e); }
@@ -1581,12 +1589,12 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     needs_nonthrowing = facts.classify(type) == irgen::TypeClass::record;
   }
   input.unwind_cleanups = input.exceptions_enabled && d.unwind_cleanups && src.cleanup_resume != EntityId::none;
-  input.unwind_structor = src.structor;
   if (needs_nonthrowing || input.unwind_cleanups)
     input.nonthrowing_functions = co_await cx.fetch<UnitNonthrowingFunctions>(k.tu);
   input.guards = d.guards;
   input.guard_acquire = d.guard_acquire;
   input.guard_release = d.guard_release;
+  input.guard_abort = d.guard_abort;
   input.atexit = d.atexit;
   input.dso = d.dso;
   if (d.unwind == UnwindEligibility::hosted_catch) {
@@ -1896,6 +1904,9 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
     }
+    // A throw needs the frame's unwind information, which x86-64 Linux writes only for a frame
+    // with landing pads (#1931): elsewhere it is still refused (#2162).
+    if (def.unwind_throws && config.unwind_cleanups && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
     // Extend outgoing narrow results for interoperability. Lowering truncates incoming results
     // to the declared width, as the System V AMD64 psABI §3.2.3 leaves excess bits unspecified.
     config.min_result_bits = 32;
@@ -1914,6 +1925,9 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
     }
+    // Every AArch64 Linux frame has its unwind information (aarch64::FrameUnwind), so a throw
+    // with nothing to destroy unwinds through it as well (#2162).
+    if (def.unwind_throws && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
   } else if (!config.unreachable_body && std::ranges::contains(f.body->nodes, ir::Op::invoke, &ir::Node::op)) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
@@ -2933,11 +2947,6 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
                       "native output for the constructors, destructors and virtual functions of a class with virtual bases is not supported yet"});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
-  if (elf && tu.namespace_destruction) {
-    errors.push_back({tu.namespace_destruction, std::format("namespace-scope destruction is not supported on {}",
-                                                            target_is_linux ? "x86-64 Linux" : "AArch64 Linux")});
-    co_return co_await locate_errors(cx, id, std::move(out));
-  }
   for (const FunctionDef& f : tu.functions)
     if (f.unsupported_class_parameter_abi)
       errors.push_back({ast::Loc{f.item, f.body_offset},
@@ -3257,7 +3266,16 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   auto [shapes, shape_index] = co_await cx.par_fetch(engine::q<UnitShapes>{id}, engine::q<UnitShapeIndex>{id});
   // One layout for every variable, which keeps its class layouts between them (#938).
   QueryLayout layout(cx, shapes, shape_index, target, compatibility);
+  // A coalesced variable whose name holds a class value that would make it hidden (a parameter
+  // object, or a specialization's static member) is left out. Every unit that refers to it
+  // emits it, so only a reference from this unit is refused, after the walk below.
+  std::set<std::uint32_t> withheld;
   for (const Variable& v : tu.variables) {
+    if (const auto found = by_id.find(ir::raw(v.entity));
+        v.coalesced && found != by_id.end() && found->second->unsupported_class_parameter_signature) {
+      withheld.insert(ir::raw(v.entity));
+      continue;
+    }
     auto b = initial_bytes(in, layout, v.type, v.init);
     if (!b) {
       errors.push_back({v.at, std::format("{} is not supported yet", b.error())});
@@ -3281,9 +3299,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     bool is_const = (std::to_underlying(ast::cv_of(in.canonical(v.type))) & 1) != 0;
     bool zero = b->relocs.empty() && std::ranges::all_of(b->bytes, [](std::uint8_t x) { return x == 0; });
     aarch64::DataDef d{v.entity, aarch64::DataKind::data, std::move(b->bytes), 0, layout.type(v.type).align, std::move(b->relocs)};
-    // A namespace-scope variable initialized or destroyed by code is not guarded yet (#368): each
-    // unit would run its initialization.
-    d.weak = v.coalesced && (!v.dynamic || v.local_static);
+    // One initialized or destroyed by code is weak only under a guard, which runs that code once.
+    d.weak = v.coalesced && (!v.dynamic || v.guarded);
     if (is_const && !v.dynamic && !layout.contains_mutable_field(v.type))
       d.kind = d.relocs.empty() ? aarch64::DataKind::rodata : aarch64::DataKind::data_const;
     // A weak Mach-O definition stays out of zero-fill: Apple's linkers coalesce weak definitions
@@ -3409,10 +3426,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       continue;
     }
     if (e.unsupported_class_parameter_signature) {
-      errors.push_back({e.at, "native functions with class-valued template arguments require default-visible signature and argument types"});
+      errors.push_back({e.at, "native symbols with class-valued template arguments require default-visible signature and argument types"});
       continue;
     }
-    if (e.local_function != EntityId::none) {
+    if (e.local_function != EntityId::none || e.guarded_variable != EntityId::none) {
       locals.push_back(&e);
       continue;
     }
@@ -3532,16 +3549,29 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   // A static local and its guard: `_ZZ <encoding> E <name> [_<n>]` and `_ZGV` before it, the
   // function's own <encoding> taken from its symbol (Itanium C++ ABI §5.1.6, §5.1.4.6).
   const std::string_view object_prefix = elf ? "" : "_";
+  const auto encoding_of = [&](std::string_view symbol) {
+    symbol.remove_prefix(object_prefix.size());
+    return symbol.starts_with("_Z") ? std::string(symbol.substr(2)) : std::format("{}{}", symbol.size(), symbol);
+  };
   for (const Entity* e : locals) {
+    // A variable's guard: `_ZGV <encoding>`, with the variable's binding (Itanium C++ ABI §5.1.4.6).
+    if (e->guarded_variable != EntityId::none) {
+      const auto v = mangled.find(ir::raw(e->guarded_variable));
+      const auto variable = std::ranges::find(tu.entities, e->guarded_variable, &Entity::id);
+      if (v == mangled.end() || variable == tu.entities.end()) {
+        errors.push_back({e->at, std::format("the guard of '{}': the variable has no symbol", e->name)});
+        continue;
+      }
+      symbols.push_back({e->id, std::format("{}_ZGV{}", object_prefix, encoding_of(v->second)),
+                         variable->hidden ? obj::binding::hidden : obj::binding::global});
+      continue;
+    }
     auto f = mangled.find(ir::raw(e->local_function));
     if (f == mangled.end()) {
       errors.push_back({e->at, std::format("the name of the static local '{}': its function has no symbol", e->name)});
       continue;
     }
-    std::string_view function_symbol = f->second;
-    function_symbol.remove_prefix(object_prefix.size());
-    std::string encoding = function_symbol.starts_with("_Z") ? std::string(function_symbol.substr(2))
-                                                              : std::format("{}{}", function_symbol.size(), function_symbol);
+    const std::string encoding = encoding_of(f->second);
     std::uint32_t k = e->discriminator;
     std::string disc = k == 0 ? "" : k <= 10 ? std::format("_{}", k - 1) : std::format("__{}_", k - 1);
     // An inline function's are shared with every unit that defines it (`front`'s `vague_linkage`).

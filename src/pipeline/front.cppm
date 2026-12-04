@@ -21,26 +21,44 @@ import :policy_registry;
 
 export namespace ycxx::pipeline {
 
-// A diagnostic with its raw byte offset and rendered position, when located in source.
+struct DiagnosticNote {
+  std::string text;
+  std::optional<DiagnosticSource> source = std::nullopt;
+  bool operator==(const DiagnosticNote&) const = default;
+};
+
+struct DiagnosticInsertion {
+  std::string file;
+  LineColumn at;
+  std::uint32_t utf16_column;
+  std::string text;
+  bool operator==(const DiagnosticInsertion&) const = default;
+};
+
+// A placed diagnostic. The legacy position remains the first-line anchor.
 struct Message {
   std::optional<std::uint32_t> offset;
   bool error = true;
   std::string text;
-  std::string where;  // file:line:column
+  std::string where;  // file:line:column, or the tool name for file-level errors
   // The region token it is at or before: messages are in this order, across files.
   std::uint32_t token = 0;
   lex::Warning warning = lex::Warning::uncontrolled;
+  std::optional<DiagnosticSource> source = std::nullopt;
+  std::vector<DiagnosticNote> notes{};
+  std::optional<DiagnosticInsertion> insertion = std::nullopt;
+  std::string code{};
+  std::string clause{};
+  std::string help{};
 
-  void append_trace_error(std::string& out) const {
-    if (!error) return;
-    if (!where.empty()) {
-      out += where;
-      out += ": ";
-    }
-    out += text;
-    out += '\n';
-  }
+  void append_trace_error(std::string& out, const engine::Tracer* tracer) const;
 };
+
+// Both the command line and the engine trace use this text layout. The trace stores plain text
+// so that streamed JSON and the interactive view can choose their own presentation.
+void render_diagnostic(std::string& out, const Message& m, std::string_view fallback,
+                       bool error, bool plain, bool colors);
+Message unreadable_source_diagnostic(std::string_view path);
 
 // A function body of the unit, for an editor's position requests (#170): its item, the
 // declaration part's length (the body tree's item-relative offset) and its tree.
@@ -69,13 +87,30 @@ struct LexErrors {
   static engine::SourceSpan trace_span(const engine::Db& db, Key file) { return pp::file_span(db, file); }
 };
 
-// A sema diagnostic before it is placed: its region token, which `TuFront` turns into a file
-// position.
+// Spelled while the Program's interners are available. Item-relative ranges stay reusable.
+struct UnplacedNote {
+  std::string text;
+  std::optional<engine::DiagnosticRange> range;
+  bool operator==(const UnplacedNote&) const = default;
+};
+
+struct SemaDiagnosticDetails {
+  std::optional<engine::DiagnosticRange> range;
+  std::vector<UnplacedNote> notes;
+  std::optional<engine::DiagnosticInsertion> insertion;
+  std::string code;
+  std::string clause;
+  std::string help{};
+  bool operator==(const SemaDiagnosticDetails&) const = default;
+};
+
+// A sema diagnostic before `TuFront` places it in the source snapshot.
 struct SemaMessage {
   bool error = true;
   std::string text;
   std::uint32_t token = 0;
   lex::Warning warning = lex::Warning::uncontrolled;
+  SemaDiagnosticDetails details{};
 };
 
 // The analysis of a unit (#947, slice 0): what `TuFront` was, less placing messages in files.
@@ -131,10 +166,11 @@ struct TuFront {
   using Value = FrontResult;
   static engine::query_task<Value> run(engine::Ctx& cx, TuId tu);
   static engine::SourceSpan trace_span(const engine::Db& db, TuId tu) { return tu_span(db, tu); }
-  // For traces (#245): its error messages, one a line.
-  static std::string errors(const Value& v) {
+  // For traces (#245): its errors, with the same source excerpts as the compiler.
+  static std::string errors(const Value& v, const engine::Tracer& tracer) { return errors(v, &tracer); }
+  static std::string errors(const Value& v, const engine::Tracer* tracer = nullptr) {
     std::string out;
-    for (const Message& m : v.messages) m.append_trace_error(out);
+    for (const Message& m : v.messages) m.append_trace_error(out, tracer);
     return out;
   }
 };
@@ -352,7 +388,8 @@ template <class Declare>
 struct Runtime {
   sema::World& world;
   Declare& declare;
-  EntityId atexit_ = EntityId::none, dso_ = EntityId::none, acquire_ = EntityId::none, release_ = EntityId::none;
+  EntityId atexit_ = EntityId::none, dso_ = EntityId::none, acquire_ = EntityId::none, release_ = EntityId::none,
+           abort_ = EntityId::none;
   EntityId declared(std::string_view n, QualType t, bool fn) {
     EntityId e = world.entities.entity({fn ? sema::EntityKind::function : sema::EntityKind::variable, world.ins.names.intern(n), t,
                                         ast::LangLinkage::c, ast::Linkage::external, {}, EntityId::none});
@@ -393,6 +430,16 @@ struct Runtime {
                           world.types.function(world.types.builtin(sema::Builtin::void_), std::span(&g, 1), false, ast::LangLinkage::c), true);
     }
     return release_;
+  }
+  // `void __cxa_guard_abort(int64_t*)`: an initializer that throws leaves the guard unset
+  // (Itanium C++ ABI §3.3.3).
+  EntityId abort() {
+    if (abort_ == EntityId::none) {
+      QualType g = world.types.pointer(world.types.builtin(sema::Builtin::long_long));
+      abort_ = declared("__cxa_guard_abort",
+                        world.types.function(world.types.builtin(sema::Builtin::void_), std::span(&g, 1), false, ast::LangLinkage::c), true);
+    }
+    return abort_;
   }
   ir::ThrowRuntime throw_runtime() {
     // Itanium EH ABI §2.4. The type information object is opaque to this pipeline.
@@ -453,7 +500,7 @@ void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
     };
     local(l.entity, l.type, false);
     tu.variables.push_back({l.entity, l.type, s.value, std::nullopt, code});
-    tu.variables.back().local_static = true;
+    tu.variables.back().guarded = true;
     if (!code) continue;
     QualType gt = world.types.builtin(sema::Builtin::long_long);
     sema::EntityRec gr{sema::EntityKind::variable, r.name, gt, ast::LangLinkage::cxx, ast::Linkage::none, {}, l.entity};
@@ -461,7 +508,7 @@ void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
     EntityId g = world.entities.entity(std::move(gr));
     local(g, gt, true);
     tu.variables.push_back({g, gt, ast::ConstId::none, std::nullopt, true});
-    tu.variables.back().local_static = true;
+    tu.variables.back().guarded = true;
     f.guards.push_back({l.entity, g});
     f.guard_acquire = runtime.acquire();
     f.guard_release = runtime.release();
@@ -498,6 +545,28 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
   EntityId dso = runtime.dso();
   QualType fn_type = types.function(void_, {}, false, ast::LangLinkage::cxx);
   const std::string base = "__GLOBAL__sub_I_" + std::filesystem::path(source).filename().native();
+  // A variable with vague linkage is initialized by every unit that defines it, in its place
+  // among the unit's ([basic.start.dynamic]/1), but only once: under a guard variable shared by
+  // name with the other units, weak as the variable is (Itanium C++ ABI §2.8, §5.2).
+  std::set<EntityId> shared;
+  for (const Variable& v : tu.variables)
+    if (v.coalesced && v.dynamic) shared.insert(v.entity);
+  const QualType guard_type = types.builtin(sema::Builtin::long_long);
+  auto guard_of = [&](EntityId variable) {
+    if (!shared.contains(variable)) return EntityId::none;
+    const sema::EntityRec& r = world.entities.rec(variable);
+    sema::EntityRec gr{sema::EntityKind::variable, r.name, guard_type, ast::LangLinkage::cxx, ast::Linkage::external, {}, variable};
+    gr.head = ast::seed("ycxx.pipeline.variable-guard");
+    const EntityId g = world.entities.entity(std::move(gr));
+    tu.entities.push_back({g, std::string(ins.names.spelling(r.name)), guard_type, false, ast::LangLinkage::cxx,
+                           ast::Linkage::external, false, std::nullopt, EntityId::none, Special::none});
+    tu.entities.back().guarded_variable = variable;
+    tu.variables.push_back({g, guard_type, ast::ConstId::none, std::nullopt, true});
+    tu.variables.back().coalesced = true;
+    tu.variables.back().guarded = true;
+    std::ranges::find(tu.variables, variable, &Variable::entity)->guarded = true;
+    return g;
+  };
   // One function per declaration, so that what fails points at it; startup runs them in order.
   for (std::size_t first = 0, n = 0; first < dynamic.size(); ++n) {
     std::size_t last = first;
@@ -510,7 +579,7 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
     std::vector<ast::Child> stmts;
     for (const Dynamic& x : dynamic.subspan(first, last - first)) {
       ast::Child init{x.init.id == ast::NodeId::none ? ast::NodeId::none : b.adopt(x.init.id), 0};
-      stmts.push_back({b.add(ast::StaticInit{x.variable, x.type, init, x.destructor, atexit, dso}, 0), 0});
+      stmts.push_back({b.add(ast::StaticInit{x.variable, x.type, init, x.destructor, atexit, dso, guard_of(x.variable)}, 0), 0});
     }
     ast::Child root = b.commit(ast::Child{b.add(ast::Compound{b.list(stmts)}, 0), 0});
     init_function_def(world, tu, fn, fn_type, root.id, dynamic[first].item);
@@ -1277,6 +1346,27 @@ std::optional<ast::Loc> merge_peer_virtual_classes(TranslationUnit& tu, sema::Wo
   return table_location;
 }
 
+// The runtime a definition's throw-expressions call, and the type information of each class
+// they throw that the unit can describe (Itanium EH ABI §2.4). False when it throws nothing.
+template <class R>
+bool certify_throws(ast::Interners& ins, TranslationUnit& tu, const FunctionDef& f, R& runtime,
+                    const std::set<EntityId>& uncertain_layouts,
+                    const std::set<EntityId>& classes_with_unapplied_rtti_abi) {
+  bool throws = false;
+  auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
+    if (node.is<ast::Throw>() && node.get<ast::Throw>().operand.id != ast::NodeId::none) {
+      if (!tu.throw_runtime) tu.throw_runtime = runtime.throw_runtime();
+      throws = true;
+      const EntityId cls = node.get<ast::Throw>().exception_class;
+      if (cls != EntityId::none && !uncertain_layouts.contains(cls) && !classes_with_unapplied_rtti_abi.contains(cls))
+        runtime.class_throw(tu, cls, ast::Loc{f.item, node.offset()});
+    }
+    node.for_each_child(visit);
+  };
+  collect(ast::Red(ins.ast, f.body.tree, f.body_offset));
+  return throws;
+}
+
 // The definitions and declarations of the global namespace, in item order.
 // What a definition's unwind eligibility keeps once the whole unit is known: its declarations'
 // noexcept, inline and asm labels, and the external providers it relies on.
@@ -1288,16 +1378,7 @@ void validate_unwind(ast::Interners& ins, TranslationUnit& tu, FunctionDef& f, R
   if (!unwind_definition(f)) {
     f.unwind = UnwindEligibility::none;
   } else if (f.unwind == UnwindEligibility::cleanup_free_with_throw) {
-    if (!tu.throw_runtime) tu.throw_runtime = runtime.throw_runtime();
-    auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
-      if (node.is<ast::Throw>()) {
-        const EntityId cls = node.get<ast::Throw>().exception_class;
-        if (cls != EntityId::none && !uncertain_layouts.contains(cls) && !classes_with_unapplied_rtti_abi.contains(cls))
-          runtime.class_throw(tu, cls, ast::Loc{f.item, node.offset()});
-      }
-      node.for_each_child(visit);
-    };
-    collect(ast::Red(ins.ast, f.body.tree, f.body_offset));
+    certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi);
   } else if (f.unwind == UnwindEligibility::hosted_catch) {
     // An external provider supplies its own unwind coverage. A definition in this unit can
     // introduce intervening frames without it. The ordinary function type erases written noexcept.
@@ -1623,6 +1704,40 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     }
     return false;
   };
+  // Whether a symbol's name holds a class-valued template argument whose class is not
+  // default-visible: in the arguments of entity `e` or its enclosing classes and functions, or,
+  // with `e` none, in `*shape`. A namespace attribute makes such a symbol hidden in GCC and
+  // Clang, which native output does not model yet, so it is refused rather than exported.
+  const auto names_hidden_class_value = [&](this auto&& self, EntityId e, const QualType* shape) -> bool {
+    const auto in_type = [&](QualType q) { return self(EntityId::none, &q); };
+    const auto in_arg = [&](this auto&& arg, const ast::TemplateArg& a) -> bool {
+      switch (a.kind) {
+      using enum ast::TemplateArgKind;
+      case type: return in_type(a.type);
+      case value: return ins.values.is<ast::VAggregate>(a.value) && !default_visible_type(a.type);
+      case pack: return std::ranges::any_of(ins.seqs.elements(a.elems), arg);
+      case template_: return false;
+      }
+      return false;
+    };
+    if (!shape) {
+      for (; e != EntityId::none; e = world.entities.rec(e).scope) {
+        const auto& r = world.entities.rec(e);
+        if (r.kind == sema::EntityKind::namespace_) return false;
+        if (std::ranges::any_of(r.args, in_arg)) return true;
+      }
+      return false;
+    }
+    const auto t = world.types.rec(*shape);
+    using enum sema::TypeKind;
+    switch (t.kind) {
+    case class_: return self(t.entity, nullptr);
+    case pointer: case reference: case array: return in_type(t.inner);
+    case member_pointer: return in_type(t.member_owner) || in_type(t.inner);
+    case function: return in_type(t.inner) || std::ranges::any_of(t.params, in_type);
+    default: return false;
+    }
+  };
   // The linkage of the symbol of the entity `d` declares.
   auto symbol_linkage = [&](const ast::DeclSema& d) -> ast::Linkage {
     // A member of a class local to the unit is local too.
@@ -1703,6 +1818,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
             !std::ranges::all_of(r.args, default_visible_argument) ||
             (owner && !std::ranges::all_of(owner->args, default_visible_argument));
     }
+    if (linkage == ast::Linkage::external &&
+        (names_hidden_class_value(e, nullptr) || (fn && names_hidden_class_value(EntityId::none, &d.type))))
+      emitted.unsupported_class_parameter_signature = true;
     emitted.asm_label = program.asm_label(e);
     emitted.asm_label_at = program.asm_label_site(e);
     tu.has_raw_linkage_names |= !emitted.asm_label.empty();
@@ -1817,6 +1935,19 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   auto weak_inline_variable = [&](const ast::DeclSema& d) {
     if (weak_if_inline(d)) part.weak_if_inline.insert(d.entity);
     return inline_declarations.contains(d.entity) && weak_if_inline(d);
+  };
+  // The variable just added to the unit, if it is not constant-initialized, is initialized
+  // dynamically, in order ([basic.start.dynamic]), by `init` in the item at `at`; a destructor runs
+  // at exit ([basic.start.term]). Whether it is.
+  auto dynamic_variable = [&](const ast::DeclSema& d, ast::ConstId value, ast::Child init, ast::Loc at) {
+    if (value != ast::ConstId::none) init = {};
+    if (init.id != ast::NodeId::none) init.at += at.offset;
+    EntityId dtor = world.types.is_reference(d.type) ? EntityId::none : program.classes().destructor_of(d.type);
+    if (dtor != EntityId::none && !tu.namespace_destruction) tu.namespace_destruction = at;
+    if (init.id == ast::NodeId::none && dtor == EntityId::none) return false;
+    dynamic.push_back({d.entity, d.type, init, dtor, at.item});
+    tu.variables.back().dynamic = true;  // written at run time: by its initialization or its destructor
+    return true;
   };
   // Native statics and closure members are collected separately from the enclosing body.
   auto can_defer_body = [&](const ast::BodySema& body) {
@@ -2166,16 +2297,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       const ast::Declarator& declarator = *declarators[i];
       tu.variables.push_back({d.entity, d.type, declarator.value, at[i]});
       tu.variables.back().coalesced = weak_inline_variable(d);
-      // Not constant-initialized: initialized dynamically, in order ([basic.start.dynamic]); a
-      // destructor runs at exit ([basic.start.term]).
-      ast::Child init = declarator.value == ast::ConstId::none ? declarator.init : ast::Child{};
-      if (init.id != ast::NodeId::none) init.at += at[i]->offset;
-      EntityId dtor = world.types.is_reference(d.type) ? EntityId::none : program.classes().destructor_of(d.type);
-      if (dtor != EntityId::none && !tu.namespace_destruction) tu.namespace_destruction = at[i];
-      if (init.id != ast::NodeId::none || dtor != EntityId::none) {
-        dynamic.push_back({d.entity, d.type, init, dtor, program.id(k)});
-        tu.variables.back().dynamic = true;  // written at run time: by its initialization or its destructor
-      }
+      dynamic_variable(d, declarator.value, declarator.init, *at[i]);
     }
   }
 
@@ -2259,9 +2381,13 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       ast::Loc at{program.id(v.item), 0};
       declare(d, at);
       ast::ConstId value = ast::ConstId::none;
+      ast::Child init{};
       if (is.tree != ast::NodeId::none && ins.ast.is<ast::DeclGroup>(is.tree))
         for (ast::Child c : ins.ast.children(ins.ast.get<ast::DeclGroup>(is.tree).declarators))
-          if (auto dr = ins.ast.get<ast::Declarator>(c.id); dr.decl == i) value = dr.value;
+          if (auto dr = ins.ast.get<ast::Declarator>(c.id); dr.decl == i) {
+            value = dr.value;
+            init = dr.init;
+          }
       if (!(d.flags & sema::decl_flag::definition)) continue;
       tu.variables.push_back({d.entity, d.type, value, at});
       // A variable template's specialization, a class template specialization's static data
@@ -2269,6 +2395,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       // unit that uses it defines it, weak (Itanium C++ ABI §5.2.4, [temp.inst], [temp.static]).
       // An explicit specialization is inline only if declared so ([temp.expl.spec]).
       tu.variables.back().coalesced = (d.flags & sema::decl_flag::specialization) ? weak_inline_variable(d) : weak_if_inline(d);
+      dynamic_variable(d, value, init, at);
     }
   }
   // The static data members of class template specializations that are defined in the class
@@ -2276,8 +2403,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   for (const auto& initializer : program.member_initializers())
     if (initializer.emits_closures())
       closures_of(initializer.closures, program.id(initializer.item), 0, true);
-  // Alias template specializations' closures (#1549), emitted where referred to.
-  for (const auto& alias : program.alias_closures()) closures_of(alias.closures, program.id(alias.item), 0, true);
+  for (const auto& part : program.replayed_closures()) closures_of(part.closures, program.id(part.item), 0, true);
   for (const parse::Program::MemberInstance& m : program.member_instances()) {
     if (!m.cell->diags.empty() || world.types.is_dependent(world.types.class_type(m.spec))) continue;
     const ast::ItemSema& is = m.cell->value;
@@ -2299,6 +2425,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       const ast::ConstId value = lazy ? program.member_init(d.entity) : dr.value;
       tu.variables.push_back({d.entity, d.type, value, at});
       if (value != ast::ConstId::none) tu.variables.back().coalesced = weak_inline_variable(d);
+      else if (!lazy && dynamic_variable(d, value, dr.init, at)) tu.variables.back().coalesced = weak_if_inline(d);
     }
   }
   for (EntityId spec : program.required()) {
@@ -2456,7 +2583,12 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const auto key = program.member_decl(dynamic.key_function);
     const auto& group = dynamic.secondaries.empty() ? std::optional<GroupLayout>(GroupLayout{}) : group_layout(c);
     auto rtti = rtti_shape(c);
-    if (!group || !rtti || !plain_bases(*rtti)) {
+    // The tables and type information name the class and its bases.
+    const auto hidden_value = [&](this auto&& self, EntityId cls) -> bool {
+      return names_hidden_class_value(cls, nullptr) ||
+             std::ranges::any_of(classes.rec(cls).bases, [&](const sema::BaseRec& base) { return self(base.cls); });
+    };
+    if (!group || !rtti || !plain_bases(*rtti) || hidden_value(c)) {
       block_virtual_emission(tu, program, record);
       return tu;
     }
@@ -2563,6 +2695,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const auto& object = world.entities.rec(e);
     tu.entities.push_back({.id = e, .name = {}, .type = object.type, .at = {},
                            .special = Special::template_parameter_object, .template_args = object.args});
+    tu.entities.back().unsupported_class_parameter_signature = names_hidden_class_value(e, nullptr);
     tu.variables.push_back({.entity = e, .type = object.type, .init = object.args.front().value, .at = {}, .coalesced = true});
   }
   // A class with virtual bases has its layout (#310); its constructors and destructors need the
@@ -2609,6 +2742,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
   std::set<EntityId> classes_with_unapplied_rtti_abi;
   std::map<EntityId, FunctionVisibility> function_visibility;
   std::vector<Dynamic> dynamic;
+  std::set<EntityId> dynamic_variables;
   std::vector<DynamicClassEmission> dynamic_classes;
   std::map<EntityId, std::size_t> dynamic_class_index;
   std::vector<RttiShape> plain_rtti;
@@ -2683,7 +2817,9 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     tu.keyless_type_info.merge(p.tu.keyless_type_info);
     peer_primary_bases.merge(p.peer_primary_bases);
     implicit_dynamic_constructors.merge(p.implicit_dynamic_constructors);
-    dynamic.insert(dynamic.end(), p.dynamic.begin(), p.dynamic.end());
+    // A specialization that several groups instantiate is initialized once, where it was first.
+    for (const Dynamic& x : p.dynamic)
+      if (dynamic_variables.insert(x.variable).second) dynamic.push_back(x);
     for (auto [into, from] : {std::pair{&inline_declarations, &p.inline_declarations}, {&noexcept_declarations, &p.noexcept_declarations},
                              {&hidden_declarations, &p.hidden_declarations}, {&defined, &p.defined},
                              {&coalesce_if_inline, &p.coalesce_if_inline}, {&weak_if_inline, &p.weak_if_inline},
@@ -2789,16 +2925,21 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     validate_unwind(ins, tu, f, runtime, unwind_provider, unwind_definition, uncertain_layouts,
                     classes_with_unapplied_rtti_abi);
   unwind_through_constructors(tu, unwind_definition);
-  // Other potentially throwing Linux definitions destroy their pending locals and temporaries
-  // when a call unwinds (#1929). irgen decides whether a function needs landing pads, and whether
-  // its unwind information can cover every obligation; a noexcept function's exception
-  // terminates in its frame instead ([except.spec]).
+  // Other Linux definitions destroy their pending locals and temporaries, and discharge their
+  // exceptional obligations, when a call unwinds (#1929, #1932). irgen decides whether a function
+  // needs landing pads, and whether its unwind information can cover every obligation; a
+  // noexcept function's exception terminates in its frame instead ([except.spec]), while one
+  // written `noexcept(false)` unwinds as any other.
   if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple)
     for (FunctionDef& f : tu.functions) {
       f.unwind_cleanups = f.unwind == UnwindEligibility::none && f.constructor_cleanup == EntityId::none &&
                           f.cleanup_call == ast::NodeId::none && !f.hosted_catch &&
-                          f.unwind_through_constructor == EntityId::none && !noexcept_declarations.contains(f.entity);
+                          f.unwind_through_constructor == EntityId::none;
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
+      if (f.unwind_cleanups && !f.guards.empty()) f.guard_abort = runtime.abort();
+      // Its throw-expressions unwind to its landing pads (#2162).
+      if (f.unwind_cleanups)
+        f.unwind_throws = certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi);
     }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
                           world.target.object_format == ast::ObjectFormat::elf);
@@ -2854,8 +2995,25 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     for (const engine::DiagArg& a : d.args) args.push_back(a.raw);
     const auto f = static_cast<std::uint16_t>(lex::file_level - d.at.item);
     const auto spec = lex::message_of(*kind);
+    const pp::TokLoc at{f, 0, d.at.offset};
     Message m{d.at.offset, spec.severity == lex::Severity::error, pp::render_diagnostic(region, *kind, args),
-              locations.at({f, 0, d.at.offset}), 0, spec.warning};
+              locations.at(at), 0, spec.warning};
+    m.source = locations.range(at, at, false);
+    if (*kind == lex::LexDiag::multichar) {
+      m.code = "lex.multichar";
+      m.clause = "lex.ccon";
+      m.help = "use a string literal for text, or spell out the integer value if that is what you intend";
+    } else if (*kind == lex::LexDiag::too_few_arguments || *kind == lex::LexDiag::too_many_arguments) {
+      m.code = "pp.macro_arity";
+      m.clause = "cpp.replace.general";
+    }
+    for (const auto& note : d.notes) {
+      const auto note_kind = lex::lex_diag_of(note.id);
+      if (!note_kind || !note.range) continue;
+      const auto definition = note.range->first;
+      const pp::TokLoc token{static_cast<std::uint16_t>(lex::file_level - definition.item), 0, definition.offset};
+      m.notes.push_back({lex::render(*note_kind, {}), locations.range(token, token, false)});
+    }
     // The first token at or after the position in its file, else (a header of only directives)
     // the first token of a file included after it (files are numbered as they are first met).
     m.token = static_cast<std::uint32_t>(region.locs.size() - 1);
@@ -2874,8 +3032,26 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   // Sema's messages, placed: a macro's token is where it was expanded (ast.md §8.3).
   const SemaResult& sema = co_await cx.fetch<TuSema>(tu);
   for (const SemaMessage& m : sema.messages) {
-    const pp::TokLoc at = region.site(std::min<std::size_t>(m.token, region.locs.size() - 1));
-    out.messages.push_back({at.offset, m.error, m.text, locations.at(at), m.token, m.warning});
+    const auto token = std::min<std::size_t>(m.token, region.locs.size() - 1);
+    const pp::TokLoc at = region.site(token);
+    // A rejected macro invocation leaves its name behind for recovery. The arity error already
+    // explains that token. Keep undeclared names at every other written position.
+    if (m.details.code == "sema.undeclared" && region.locs[token].expansion == 0 &&
+        std::ranges::contains(region.unexpanded_macro_calls, at)) continue;
+    Message placed{at.offset, m.error, m.text, locations.at(at), m.token, m.warning};
+    auto& in = *universe().in;
+    placed.source = m.details.range ? locations.tokens(in, *m.details.range) : locations.tokens(token, token);
+    placed.code = m.details.code;
+    placed.clause = m.details.clause;
+    placed.help = m.details.help;
+    for (const UnplacedNote& note : m.details.notes)
+      placed.notes.push_back({note.text, note.range ? locations.tokens(in, *note.range) : std::nullopt});
+    if (const auto& insert = m.details.insertion) {
+      const auto source = locations.tokens(in, {insert->after, 1});
+      if (source && source->editable)
+        placed.insertion = DiagnosticInsertion{source->file, source->end, source->end_utf16, insert->text};
+    }
+    out.messages.push_back(std::move(placed));
   }
   std::ranges::stable_sort(out.messages, {}, &Message::token);
   out.shapes = sema.shapes;

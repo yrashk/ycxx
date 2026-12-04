@@ -150,14 +150,17 @@ struct Call {
 
 // A single-object new-expression ([expr.new]): allocation is sequenced before initialization.
 // `allocation` calls the selected allocation function with the size, then the new-placement's
-// arguments. A non-allocating form ([new.delete.placement]) reuses the storage it is given. Any
-// other allocation function with a non-throwing exception specification may return null, and the
-// object is then not initialized ([expr.new]/20). `deallocation` is the matching deallocation
-// function an exception from the initialization calls ([expr.new]/28), none when there is none.
+// arguments, if `placement`. A non-allocating form ([new.delete.placement]) reuses the storage it
+// is given. Any other allocation function with a non-throwing exception specification may return
+// null, and the object is then not initialized ([expr.new]/20). `deallocation` is the matching
+// deallocation function an exception from the initialization calls ([expr.new]/28), none when
+// there is none: the usual sized function without a new-placement; a placement form's is not
+// called yet (#1135).
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
+  bool placement = false;
   bool reuses_storage = false;
   EntityId deallocation = EntityId::none;
 };
@@ -650,7 +653,9 @@ struct DestroyMember {
 // (another item's tree, so its nodes take this node's position), initializes the object of
 // `variable`, of type `type`. Its `destructor`, if any, is then registered to run at exit
 // ([basic.start.term]) through `atexit` (`__cxa_atexit`) with `dso` (`__dso_handle`), the
-// image's handle (Itanium C++ ABI §3.3.5).
+// image's handle (Itanium C++ ABI §3.3.5). A variable with vague linkage, which other units may
+// initialize too, has a `guard` (`EntityId::none` otherwise): the statement does nothing once its
+// first byte is nonzero, and sets it after the initialization (Itanium C++ ABI §2.8).
 struct StaticInit {
   EntityId variable;
   QualType type;
@@ -658,6 +663,7 @@ struct StaticInit {
   EntityId destructor;
   EntityId atexit;
   EntityId dso;
+  EntityId guard = EntityId::none;
 };
 
 // A block-scope variable with static storage duration ([stmt.dcl]/3): `BodySema::locals[local]`

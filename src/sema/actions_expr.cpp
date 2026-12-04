@@ -127,8 +127,9 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
   if (types().is_void(target)) {
     if (!e.glvalue() && (!require_concrete_call_result(e.type(), e.begin) || !check_destructor_access(e.type(), e.begin)))
       return {NodeId::none, e.begin, e.end};
-    // A discarded tag prvalue still denotes a temporary object ([expr.context]/2).
-    if (is_defaulted_tag_initializer(e)) e = discarded(e);
+    // The operand is a discarded-value expression: a class prvalue denotes a temporary object,
+    // destroyed with the full-expression ([expr.static.cast]/6, [expr.context]/2).
+    if (!e.glvalue() && types().is_class(e.type())) e = discarded(e);
     return convert_node(discard_gcc_reinterpretation(e), ast::ConversionKind::to_void, target);  // /6
   }
   if (types().is_reference(to)) {
@@ -204,15 +205,21 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
 auto Sema::dynamic_cast_to(Ex e, QualType to, u32 begin, u32 end) -> Ex {
   const Ex fail{NodeId::none, begin, end};
   if (!e.ok()) return fail;
+  // [temp.dep.expr]/3, [temp.res.general]/6: with a dependent operand or target type, the cast is
+  // checked when the template is instantiated. Its type is the target's ([expr.dynamic.cast]/1).
+  if (dependent(e) || types().is_dependent(to)) {
+    const TypeRec written = types().rec(to);
+    const bool lvalue_reference = written.kind == TypeKind::reference && !written.rvalue_ref;
+    const ValueCategory category = written.kind != TypeKind::reference ? ValueCategory::prvalue :
+        lvalue_reference ? ValueCategory::lvalue : ValueCategory::xvalue;
+    const QualType type = written.kind == TypeKind::reference ? written.inner : Types::unqualified(types().canonical(to));
+    return dependent_node({e}, begin, end, types().is_dependent(to) ? std::nullopt : std::optional(type), category);
+  }
   const QualType target = Types::unqualified(types().canonical(to));
   if (types().is_pointer(target) && types().is_void(types().pointee(target)))
     return dynamic_cast_to_void(e, to, begin, end);
   const bool pointer = types().is_pointer(target);
   const bool reference = types().is_reference(target);
-  if (dependent(e) || types().is_dependent(to)) {
-    diag(begin, Diag::not_supported, lex::Tk::kw_dynamic_cast);
-    return fail;
-  }
   const QualType destination = pointer ? types().pointee(target) : types().referee(target);
   if ((!pointer && !reference) || !types().is_class(destination)) {
     diag(begin, Diag::dynamic_cast_target, to);
@@ -640,9 +647,14 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
     if (dependent(init)) return dependent_node({allocation, init}, begin, end, pointer);
   } else {
     allocation = usual_allocation_call(size, begin);
+    // [expr.new]/28: the usual deallocation function matching the global allocation, which takes
+    // the size as the delete-expression's does ([basic.stc.dynamic.deallocation]).
+    deallocation = w_->allocation_function(AllocationFunction::deallocate_sized).entity;
+    q_->use_allocation_function(deallocation);
   }
   ExprInfo info{pointer, ValueCategory::prvalue, 0};
-  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), reuses_storage, deallocation}, begin, end, info);
+  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placed, reuses_storage, deallocation}, begin,
+              end, info);
 }
 
 auto Sema::delete_object(Ex e, u32 begin, u32 end) -> Ex {
@@ -1002,7 +1014,8 @@ auto Sema::offset_of(QualType t, NameId name, u32 begin, u32 end, u32 name_at) -
     return fail;
   }
   auto member = direct_member(cls, *record, name);
-  if (!member || !member->field) {
+  // A base's member, as one named by a using-declaration, is not offset in `record` (#1425).
+  if (!member || !member->field || member->via != EntityId::none) {
     diag(name_at, Diag::offsetof_member, name, t);
     return fail;
   }
@@ -1276,11 +1289,16 @@ auto Sema::array_binding(QualType declared, Ex source, u64 names, u32 at_) -> st
   return std::pair{type, convert_node(source, ast::ConversionKind::array_copy, type)};
 }
 
-auto Sema::check_binding_lifetime(Ex e, bool unsupported_path) -> bool {
+auto Sema::check_binding_lifetime(Ex e, bool unsupported_path, std::optional<u32> reference_member_at) -> bool {
   auto check = [&](Child child, bool unsupported = false) {
-    return check_binding_lifetime({child.id, e.begin + child.at, e.end, {}}, unsupported_path || unsupported);
+    return check_binding_lifetime({child.id, e.begin + child.at, e.end, {}}, unsupported_path || unsupported,
+                                  reference_member_at);
   };
   if (auto m = as<ast::Materialize>(e)) {
+    if (reference_member_at) {
+      diag(*reference_member_at, Diag::reference_member_temporary);
+      return false;
+    }
     if (unsupported_path) {
       diag(e.begin, Diag::binding_temporary_lifetime);
       return false;
@@ -1302,7 +1320,7 @@ auto Sema::check_binding_lifetime(Ex e, bool unsupported_path) -> bool {
   if (auto s = as<ast::Subscript>(e)) {
     Ex base{s->base.id, e.begin + s->base.at, e.end, {}};
     if (auto c = as<ast::ImplicitConversion>(base); c && c->conversion == ast::ConversionKind::array_to_pointer)
-      return check_binding_lifetime({c->operand.id, base.begin + c->operand.at, e.end, {}}, true);
+      return check_binding_lifetime({c->operand.id, base.begin + c->operand.at, e.end, {}}, true, reference_member_at);
   }
   return true;
 }
@@ -1471,7 +1489,7 @@ auto Sema::joint_operator_choice(NameId name, std::span<const Ex> operands, std:
     if (!targs) return std::nullopt;
     if (td.constraints != ConstId::none) {
       std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
-      auto nf = t.substitute_constraint(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
+      auto nf = t.substitute_for_satisfaction(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
       auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
       if (sat && !*sat) return std::nullopt;
     }
@@ -1513,7 +1531,7 @@ auto Sema::joint_operator_choice(NameId name, std::span<const Ex> operands, std:
   }
   if (cands.empty()) return {Kind::no_viable};
   const auto chosen = resolve(cands, operands, op_at, name, object_cv(lt), std::nullopt, {},
-                              object.cat() != ValueCategory::lvalue, /*defer_no_viable=*/true, false,
+                              object.cat() != ValueCategory::lvalue, /*defer_no_viable=*/true,
                               base_depth(lt, types().class_type(found->owner)));
   if (!chosen) return {chosen.error() == OverloadFailure::no_viable ? Kind::no_viable : Kind::failed};
   if (!decls[*chosen]) return {Kind::member};
@@ -1551,11 +1569,11 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
   auto set = ordinary_operator_nonmembers(name);
   if (binary) {
     add_operator_adl(set, name, operands, /*at_instantiation=*/false);
+    // A class template specialization's hidden friends count too: `__rb_iter`'s `operator==`
+    // for `reverse_iterator`'s `__x != y` (#2186).
     const bool ordinary_classes = !enum_only && std::ranges::all_of(operands, [&](const Ex& operand) {
       const QualType type = types().referee(operand.type());
-      if (!types().is_class(type)) return true;
-      const auto& entity = w_->entities.rec(types().class_of(type));
-      return entity.kind == EntityKind::class_ && entity.templ == EntityId::none;
+      return !types().is_class(type) || w_->entities.rec(types().class_of(type)).kind == EntityKind::class_;
     });
     if (ordinary_classes && q_->dependent_call(op_at))
       add_operator_adl(set, name, operands, /*at_instantiation=*/true);
@@ -1633,8 +1651,8 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
       if (!args) return std::nullopt;
       if (pattern.constraints != ConstId::none) {
         auto params = ins().seqs.elements(pattern.template_params);
-        auto constraint = t.substitute_constraint(pattern.constraints,
-                                                   Bindings::of(params.empty() ? 0 : params[0].depth, *args));
+        auto constraint = t.substitute_for_satisfaction(pattern.constraints,
+                                                         Bindings::of(params.empty() ? 0 : params[0].depth, *args));
         auto satisfied = constraint ? q_->satisfied(*constraint) : std::optional<bool>(false);
         if (satisfied && !*satisfied) return std::nullopt;
       }
@@ -2959,7 +2977,9 @@ auto Sema::with_adl(Ex callee, NameId name, std::span<const Ex> args, bool depen
 
 auto Sema::initializer_list_argument(QualType t, const Braced& list) -> std::optional<Ex> {
   const auto element = initializer_list_element(t);
-  if (element != builtin(Builtin::int_)) return std::nullopt;
+  if (!element) return std::nullopt;
+  // An empty list has no backing array: the list's default constructor makes it empty.
+  if (list.clauses.empty()) return value_init(Types::unqualified(t), list.begin, list.end);
 
   const QualType const_element = types().add_cv(*element, Cv::const_);
   const QualType pointer = types().pointer(const_element);
@@ -2984,6 +3004,79 @@ auto Sema::initializer_list_argument(QualType t, const Braced& list) -> std::opt
     return node(ast::CtorCall{info, constructor, 0, b_->list(args)}, list.begin, list.end, info);
   }
   return std::nullopt;
+}
+
+auto Sema::initializer_list_candidates(QualType t, const Braced& list) -> std::vector<InitializerListCandidate> {
+  std::vector<InitializerListCandidate> viable;
+  if (std::ranges::any_of(list.clauses, &Braced::Clause::designated) || !types().is_class(t)) return viable;
+  const ClassRec* record = class_rec(types().class_of(t));
+  if (!record) return viable;
+  bool default_constructor = false;
+  for (const MemberDeclRec& member : record->members) {
+    if (!member.is_ctor) continue;
+    const TypeRec fn = types().rec(member.type);
+    const Candidate candidate{member.entity, member.type, true, member.is_deleted, nullptr, member.defaults};
+    const std::size_t required = candidate.required(fn.params.size());
+    if (required == 0) default_constructor = true;
+    // BOOTSTRAP: a constructor template whose first parameter deduces from the list's elements
+    // (`template <class U> X(std::initializer_list<U>)`) is not a candidate here yet (#329).
+    if (member.is_template || fn.params.empty() || required > 1) continue;
+    if (member.ineligible || !trailing_constraints_satisfied(member.constraints)) continue;
+    const QualType parameter = fn.params.front();
+    const QualType list_type = Types::unqualified(types().canonical(types().referee(parameter)));
+    const auto element = initializer_list_element(list_type);
+    if (!element) continue;
+    // The argument is a prvalue: a non-const lvalue reference cannot bind it ([dcl.init.ref]/5).
+    if (types().is_reference(parameter) && !types().rec(parameter).rvalue_ref &&
+        object_cv(types().referee(parameter)) != Cv::const_)
+      continue;
+    std::optional<Ics> worst = Ics{true};
+    for (const Braced::Clause& clause : list.clauses) {
+      Ics conversion;
+      if (clause.list) {
+        const auto ranked = list_ics(*clause.list, *element);
+        conversion = ranked ? *ranked
+                     : trial_initialization([&] { return list_init(*element, *clause.list, Construction::copy_list); }) ==
+                             PointerConversion::yes
+                         ? Ics{true, Ics::user_defined}
+                         : Ics{};
+      } else if (clause.expr.ok()) {
+        // [over.ics.list]/5: an element's conversion can be user-defined.
+        conversion = ics(clause.expr, *element, /*constructor_conversion=*/true);
+      }
+      if (!conversion.viable) {
+        worst.reset();
+        break;
+      }
+      if (*worst < conversion) worst = conversion;
+    }
+    if (worst && std::ranges::none_of(viable, [&](const InitializerListCandidate& v) { return v.list_type == list_type; }))
+      viable.push_back({list_type, *worst});
+  }
+  // [dcl.init.list]/3.5: `{}` value-initializes a class with a default constructor.
+  if (list.clauses.empty() && default_constructor) viable.clear();
+  return viable;
+}
+
+auto Sema::initializer_list_construction(QualType t, const Braced& list, Construction form) -> std::optional<Ex> {
+  const std::vector<InitializerListCandidate> viable = initializer_list_candidates(t, list);
+  if (viable.empty()) return std::nullopt;
+  // Constructors that take the same std::initializer_list<E> are ranked by `construct`; distinct
+  // lists by their elements' worst conversions.
+  const InitializerListCandidate* best = &viable.front();
+  for (const InitializerListCandidate& v : viable)
+    if (v.worst < best->worst) best = &v;
+  for (const InitializerListCandidate& v : viable)
+    if (&v != best && !(best->worst < v.worst)) {
+      diag(list.begin, Diag::ambiguous_constructor, Types::unqualified(t));
+      return Ex{NodeId::none, list.begin, list.end};
+    }
+  // [dcl.init.list]/5: a backing array of const E, copy-initialized from the elements, which
+  // checks narrowing ([dcl.init.list]/3.7): a narrowing element makes the program ill-formed.
+  auto argument = initializer_list_argument(best->list_type, list);
+  if (!argument) return std::nullopt;
+  if (!argument->ok()) return argument;
+  return construct(t, {*argument}, list.begin, list.end, form);
 }
 
 auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at, bool unqualified, bool callee, std::optional<u32> address_at) -> std::optional<Ex> {
