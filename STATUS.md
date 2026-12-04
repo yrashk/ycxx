@@ -1809,6 +1809,9 @@ in `lsp` frames (`LspOut`), the last of which carries LSP's exit status (1 after
   document after each batch of changes (what arrived together is diagnosed once, in one call),
   to the URI the editor opened, with UTF-16 columns. Requests before `initialize` get -32002,
   after `shutdown` -32600. `lsp::parse_messages` reads the compiler's `path:line:col: error:` lines.
+- `textDocument/codeAction` offers verified insertions as quick fixes to editors that support
+  code action literals and versioned document edits. `daemon.diagnostics` checks the version,
+  UTF-16 position, and result of applying the edit after moving a diagnostic. (#2221)
 - The daemon: a document is checked with the last served `compile` request that compiled it,
   found by real path (else alone in its directory), in the editor view, under the engine lock.
   One freshness batch and one setting of the buffers serve a batch of documents; each buffer is
@@ -4725,6 +4728,8 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - The compiler places diagnostic spans and related notes against the actual source snapshot.
   The CLI displays source excerpts with ANSI highlights on a terminal. Captured logs use
   plain text with excerpts, and `-fdiagnostics-plain-output` chooses single-line output.
+- An immediate invocation that cannot be evaluated underlines the call and reports the failure
+  cause. A related note can point to the executed operation in the callee. (#2204)
 - The editor uses the same diagnostic ranges and related notes. The engine trace uses the
   shared terminal layout and highlights error, note, and help lines in its interactive pane.
 - Ordinary overload calls list a bounded set of candidates and why they failed. A failed
@@ -6433,8 +6438,11 @@ values, end to end; results match Clang's bit for bit.
   body's expansions are those its definition recorded (`GenericClosure::expansions`, kept in the
   enclosing body's `BodySema`). `[xs...]` and `[&xs...]` capture each element of an
   instantiation's function parameter pack, as a capture-default does for the elements used.
-- Not yet: init-capture packs `[...ys = xs]`, requires-clauses, static and consteval lambdas
-  (#350).
+  Init-capture packs `[...ys = xs]` and `[&...ys = xs]` replay the initializer for each
+  element, deduce each field's type, and bind the introduced pack to those fields. An empty
+  expansion still binds a pack of length zero. See `temp.variadic-3`,
+  `expr.prim.lambda.capture-13`, and the init-capture pack feature-map test.
+- Not yet: requires-clauses, static and consteval lambdas (#350).
 
 ## Throw expressions (#551)
 

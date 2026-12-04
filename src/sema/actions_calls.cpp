@@ -101,6 +101,7 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
   f.loop_depth = std::exchange(loop_depth, 0);
   set_return_type(types().rec(spec_type).inner);
   f.scope_base = scopes_.size();
+  f.pack_base = param_pack_count();
   lambdas_.push_back(std::move(f));
   push_scope();
   guard_scope();
@@ -121,6 +122,7 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
   const LambdaFrame& fr = lambdas_.back();
   for (u32 i = 0; i < fr.fields.size(); ++i)
     if (fr.fields[i].name != no_name() && (!fr.this_field || *fr.this_field != i)) scopes_.back().push_back({fr.fields[i].name, capture_bit | i});
+  for (const auto& [name, keys] : g.init_capture_packs) declare_init_capture_pack(name, keys);
 }
 
 auto Sema::generic_invoker(QualType from, QualType to, u32 at_, bool demand_definition) -> std::optional<GenericInvoker> {
@@ -249,8 +251,17 @@ auto Sema::immediate_invocation(Ex call) -> Ex {
   const Evaluation v = evaluate_immediate(call);
   if (!v.constant) {
     if (!v.function_instantiation_failure && escalate_immediate()) return call;
-    if (v.function_instantiation_failure) ++diagnosed_constant_calls;
-    else diag(call.begin, Diag::not_constant, v.reason);
+    if (v.function_instantiation_failure) {
+      ++diagnosed_constant_calls;
+    } else {
+      const auto location = diagnostic_location(call.begin);
+      engine::Diagnostic diagnostic{location, diag_id(Diag::not_constant), {arg(v.reason)}};
+      if (call.end > call.begin) diagnostic.range = engine::DiagnosticRange{location, call.end - call.begin};
+      if (v.failure_location && *v.failure_location != location)
+        diagnostic.notes.push_back({engine::DiagnosticRange{*v.failure_location, 1},
+                                    diag_id(Diag::constant_failure_location), {}});
+      emit_diagnostic(std::move(diagnostic));
+    }
     return {NodeId::none, call.begin, call.end};
   }
   if (!v.value) {
@@ -2011,9 +2022,22 @@ auto Sema::extended(Ex e) -> Ex {
 auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediate_default_call) -> Ex {
   if (ins().names.spelling(name) == "__PRETTY_FUNCTION__" && in_function_or_lambda_body())
     return pretty_function(begin, end);
+  auto pack_expr = [&]() -> std::optional<Ex> {
+    bool is_pack = false;
+    u32 ctx = 0;
+    if (auto key = pack_element(name, is_pack, &ctx)) {
+      if (ctx != lambdas_.size() || (*key & capture_bit)) return captured(ctx, *key, name, begin, end);
+      ExprInfo info{types().referee(locals_[*key].type), ValueCategory::lvalue, 0};
+      return node(ast::LocalRef{info, *key}, begin, end, info);
+    }
+    if (!is_pack) return std::nullopt;
+    diag(begin, Diag::unexpanded_pack, name);
+    return Ex{NodeId::none, begin, end};
+  };
   // Block scopes, innermost first: a scope's locals and the names its using-declarations
   // brought in ([namespace.udecl]) hide those of enclosing scopes ([basic.scope.hiding]);
   // using-declarations of one scope make one set.
+  const auto pack_scope = init_capture_pack_scope(name);
   for (std::size_t d = scopes_.size(); d-- > 0;) {
     for (auto p = scopes_[d].rbegin(); p != scopes_[d].rend(); ++p)
       if (p->first == name) {
@@ -2044,6 +2068,7 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
         }
         return local_ref(p->second, begin, end);
       }
+    if (pack_scope == d) return *pack_expr();
     if (std::ranges::any_of(block_types_, [&](const BlockType& t) { return t.depth == d && t.name == name && !t.is_tag; })) {
       diag(begin, Diag::type_as_expression, name);  // [expr.prim.id]: a type is not an expression
       return {NodeId::none, begin, end};
@@ -2063,18 +2088,7 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
   }
   // A function parameter pack of an instantiation, unless a block declares the name: its element
   // ([temp.variadic]/8).
-  bool is_pack = false;
-  u32 pack_ctx = 0;
-  if (auto l = pack_element(name, is_pack, &pack_ctx)) {
-    // An element of an enclosing function's pack, in a lambda: captured as any local is.
-    if (pack_ctx != lambdas_.size()) return captured(pack_ctx, *l, name, begin, end);
-    ExprInfo info{types().referee(locals_[*l].type), ValueCategory::lvalue, 0};
-    return node(ast::LocalRef{info, *l}, begin, end, info);
-  }
-  if (is_pack) {
-    diag(begin, Diag::unexpanded_pack, name);
-    return {NodeId::none, begin, end};
-  }
+  if (auto pack = pack_expr()) return *pack;
   // A non-type template parameter is a prvalue whose value depends on the argument
   // ([temp.param]/8, [temp.dep.constexpr]). For a local class, its enclosing blocks sit inside the
   // template's scope and are checked before the template parameters.

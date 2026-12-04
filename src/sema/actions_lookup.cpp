@@ -1038,7 +1038,9 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
   bool definition_pack = false;
   bool found_local = false;
   std::optional<QualType> definition_type;
-  for (std::size_t d = scopes_.size(); d-- > 0 && !found_local;)
+  const auto capture_scope = init_capture_pack_scope(name);
+  for (std::size_t d = scopes_.size(); d-- > 0 && !found_local;) {
+    if (capture_scope == d) break;
     for (auto p = scopes_[d].rbegin(); p != scopes_[d].rend(); ++p)
       if (p->first == name) {
         found_local = true;
@@ -1050,6 +1052,7 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
         }
         break;
       }
+  }
   const auto instance_pack = find_param_pack(name);
   const ast::TemplateParamSema* p = found_local ? nullptr : template_param(name);
   const bool value_pack = p && p->kind == ast::TemplateArgKind::value && p->pack;
@@ -3741,6 +3744,25 @@ auto Sema::add_capture(LambdaFrame& f, u32 ctx, u32 key, NameId name, bool by_re
   return field;
 }
 
+void Sema::declare_init_capture_in_declarator(const CaptureSpec& c) {
+  if (!c.is_init()) return;
+  if (c.pack && !c.init_elements) {
+    declare_init_capture_pattern(c);
+    return;
+  }
+  const auto before = diag_count();
+  if (c.pack) {
+    std::vector<u32> locals;
+    for (Ex init : *c.init_elements)
+      if (auto type = init_capture_type(c, init))
+        locals.push_back(declare_local(no_name(), *type, local_flag::parameter, c.at, false));
+    declare_init_capture_pack(c.name, std::move(locals));
+  } else if (auto type = init_capture_type(c, c.init)) {
+    declare_local(c.name, *type, local_flag::parameter, c.at, false);
+  }
+  truncate_diags(before);  // open_lambda diagnoses invalid initializers
+}
+
 auto Sema::open_lambda(LambdaSpec spec) -> bool {
   // The enclosing entity: the function, the enclosing lambda's operator(), or what owns the
   // closures of the declaration being analysed (docs/design/closures.md, decision 3).
@@ -3848,9 +3870,14 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
       diag(p.at, Diag::redeclared_local, p.name);
       return false;
     }
-  for (CaptureSpec& c : spec.captures) {
+  std::set<NameId> captured_names;
+  for (const CaptureSpec& c : spec.captures) {
     using K = CaptureSpec::Kind;
-    if (c.pack) {
+    if (c.name != no_name() && !captured_names.insert(c.name).second) {
+      diag(c.at, Diag::capture_twice, c.name);
+      return false;
+    }
+    if (c.pack && !c.is_init()) {
       // A pack capture: each element of an instantiation's function parameter pack; in a
       // template's definition, nothing yet.
       auto it = find_param_pack(c.name);
@@ -3868,15 +3895,10 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
       }
       continue;
     }
-    if (!c.init.ok() && c.kind != K::this_ && c.kind != K::star_this) return false;
-    bool twice = std::ranges::any_of(f.fields, [&](const FieldRec& x) { return x.name == c.name && c.name != no_name(); });
-    if (twice || ((c.kind == K::this_ || c.kind == K::star_this) && f.this_field)) {
-      diag(c.at, Diag::capture_twice, c.name);
-      return false;
-    }
     switch (c.kind) {
     case K::copy:
     case K::ref:
+      if (!c.init.ok()) return false;
       // A variable with static storage duration is not captured ([expr.prim.lambda.capture]/5).
       if (!(c.source->second & capture_bit) &&
           (c.source->first == lambdas_.size() ? locals_[c.source->second] : lambdas_[c.source->first].outer_locals[c.source->second])
@@ -3896,15 +3918,25 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
     case K::init_copy:
     case K::init_ref: {
       // As `auto name = init;` or `auto& name = init;` ([expr.prim.lambda.capture]/6).
-      QualType p = types().placeholder(false);
-      if (c.kind == K::init_ref) p = types().lvalue_ref(p);
-      auto t = deduce_placeholder(p, c.init, c.init.begin);
-      if (!t) return false;
-      u32 field = u32(f.fields.size());
-      EntityId e = w_->entities.entity({EntityKind::data_member, c.name, *t, LangLinkage::cxx, ast::Linkage::none, {}, f.closure});
-      f.fields.push_back({c.name, *t, e, ConstId::none, false});
-      f.inits.push_back(types().is_reference(*t) ? bind_reference(c.init, *t, c.init.begin) : convert(c.init, *t, c.init.begin));
-      f.init_captures.push_back({c.name, field});
+      if (c.pack && !c.init_elements) break;
+      const std::span<const Ex> elements = c.pack ? std::span<const Ex>(*c.init_elements)
+                                                  : std::span<const Ex>(&c.init, 1);
+      std::vector<u32> keys;
+      for (Ex init : elements) {
+        auto t = init_capture_type(c, init);
+        if (!t) return false;
+        const u32 field = u32(f.fields.size());
+        // Elements of the same type still have distinct member identities.
+        const NameId entity_name = c.pack ? ins().names.intern(".capture." + std::to_string(field)) : c.name;
+        const NameId field_name = c.pack ? no_name() : c.name;
+        const EntityId e = w_->entities.entity({EntityKind::data_member, entity_name, *t, LangLinkage::cxx,
+                                                ast::Linkage::none, {}, f.closure});
+        f.fields.push_back({field_name, *t, e, ConstId::none, false});
+        f.inits.push_back(types().is_reference(*t) ? bind_reference(init, *t, init.begin) : convert(init, *t, init.begin));
+        if (c.pack) keys.push_back(capture_bit | field);
+        else f.init_captures.push_back({c.name, field});
+      }
+      if (c.pack) f.init_capture_packs.push_back({c.name, std::move(keys)});
       break;
     }
     }
@@ -3921,11 +3953,15 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
   f.loop_depth = std::exchange(loop_depth, 0);
   set_return_type(declared);
   f.scope_base = scopes_.size();
+  f.pack_base = param_pack_count();
   lambdas_.push_back(std::move(f));
   push_scope();
   guard_scope();
   for (const LambdaParam& p : spec.params) declare_local(p.name, p.type, local_flag::parameter, p.at, false);
   for (const auto& [n, field] : lambdas_.back().init_captures) scopes_.back().push_back({n, capture_bit | field});
+  for (const auto& [name, keys] : lambdas_.back().init_capture_packs) declare_init_capture_pack(name, keys);
+  for (const CaptureSpec& c : spec.captures)
+    if (c.is_init() && c.pack && !c.init_elements) declare_init_capture_pattern(c);
   return true;
 }
 
@@ -3949,6 +3985,7 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   std::vector<ast::LocalRec> locals = std::move(locals_);
   std::size_t nparams = types().rec(call_type).params.size();
   pop_scope();
+  discard_param_packs(f.pack_base);
   LambdaFrame fr = std::move(lambdas_.back());
   lambdas_.pop_back();
   locals_ = std::move(fr.outer_locals);
@@ -4090,6 +4127,7 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
     generic_closures_[std::to_underlying(fr.call)] = {fr.closure, fr.call, call_type, fr.head, names, captures, body_begin, flags, consts,
                                                        values, const_depths, exps, outer, template_args, aliases, alias_depths, alias_is_tag, usings,
                                                        diag_count() > fr.diags_at};
+    generic_closures_[std::to_underlying(fr.call)].init_capture_packs = std::move(fr.init_capture_packs);
     if (declaration_part)
       generic_closures_[std::to_underlying(fr.call)].part = GenericClosure::Part{item_, loc_base_, current_class};
     q_->generic_defined(generic_closures_[std::to_underlying(fr.call)]);
