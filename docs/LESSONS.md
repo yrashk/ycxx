@@ -911,11 +911,6 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
-- **Resolve added member defaults at the caller’s source point.** The class record serves every
-  call, including calls before an out-of-class definition. Read the definition’s merged
-  parameter list only where it is visible. Change and remove a default in a header to
-  check that resident callers match cold compilation. Learned on #354.
-
 - **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
   failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
   comparison is a hidden friend. `Sema::overloaded` added the instantiation's ADL candidates for
@@ -1174,6 +1169,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #2165.
 
 ## Evidence and tests
+
+- **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
+  offset check. Test a request above and below the element type’s natural alignment, and
+  check the buffer’s size and offset as well as the enclosing type’s alignment. Verify that
+  removing the stronger request fails the test. Learned on #2229.
+
+- **Resolve added member defaults at the caller’s source point.** The class record serves every
+  call, including calls before an out-of-class definition. Read the definition’s merged
+  parameter list only where it is visible. Change and remove a default in a header to
+  check that resident callers match cold compilation. Learned on #354.
 
 - **Remove cached oracle verdicts when adding a reviewed draft case.** macOS regeneration reruns
   the automatic fragments and leaves reviewed cases to the driver. #2218 caught old rows that

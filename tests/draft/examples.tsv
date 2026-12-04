@@ -410,9 +410,9 @@ dcl.link-4	dcl.link	7	source/declarations.tex:9514	reject
 dcl.link-5	dcl.link	8	source/declarations.tex:9543	reject	
 dcl.attr.grammar-1	dcl.attr.grammar	2	source/declarations.tex:9680	reject	
 dcl.attr.grammar-2	dcl.attr.grammar	9	source/declarations.tex:9786	reject	
-dcl.align-1	dcl.align	5	source/declarations.tex:9842	reject	
+dcl.align-1	dcl.align	5	source/declarations.tex:9842	reject	Check the weak alignment at the class head where the offending specifier appears.
 dcl.align-2	dcl.align	6	source/declarations.tex:9863	skip	ill-formed, no diagnostic required: no verdict to test
-dcl.align-3	dcl.align	7	source/declarations.tex:9875	skip	fragment: both oracles report errors an incomplete example produces (line 1: use of undeclared identifier 'T')
+dcl.align-3	dcl.align	7	source/declarations.tex:9875	accept	Use a data member to verify buffer size and placement with weaker and stronger alignment requests.
 dcl.align-4	dcl.align	8	source/declarations.tex:9888	reject	
 dcl.attr.assume-1	dcl.attr.assume	3	source/declarations.tex:9932	accept	
 dcl.attr.fallthrough-1	dcl.attr.fallthrough	3	source/declarations.tex:10039	reject	
