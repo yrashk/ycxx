@@ -803,7 +803,7 @@
 <rect x="1205.1" y="261.0" width="32.2" height="19.1" rx="2" fill="#1c5cab"/>
 <text x="1221.2" y="275.3" font-size="13.0" font-weight="600" text-anchor="middle" fill="#ffffff">171</text>
 </g>
-<g><title>#177 `#embed` and `__has_embed`: done, coverage 100% (draft examples 5/5), usage 0.50</title>
+<g><title>#177 `#embed` and `__has_embed`: done, coverage 100% (draft examples 10/10), usage 0.50</title>
 <rect x="1239.3" y="236.6" width="21.7" height="28.4" rx="2" fill="#1c5cab"/>
 <text x="1250.1" y="254.6" font-size="10.6" font-weight="600" text-anchor="middle" fill="#ffffff">177</text>
 </g>
