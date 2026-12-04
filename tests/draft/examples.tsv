@@ -864,8 +864,8 @@ cpp.pre-3	cpp.pre	8	source/preprocessor.tex:318	pp	reviewed draft example harnes
 cpp.cond-1	cpp.cond	14	source/preprocessor.tex:646	accept	
 cpp.cond-2	cpp.cond	15	source/preprocessor.tex:670	accept	
 cpp.include-1	cpp.include	12	source/preprocessor.tex:822	pp	reviewed draft example harness
-cpp.embed.gen-1	cpp.embed.gen	10	source/preprocessor.tex:941	skip	an error annotation on a line without code
-cpp.embed.gen-2	cpp.embed.gen	13	source/preprocessor.tex:971	skip	fragment: both oracles report errors an incomplete example produces (line 11: 'data.dat' file not found)
+cpp.embed.gen-1	cpp.embed.gen	10	source/preprocessor.tex:941	skip	The diagnostic requires a resource with a six-bit implementation-resource-width. The byte-backed resource loader cannot supply one.
+cpp.embed.gen-2	cpp.embed.gen	13	source/preprocessor.tex:971	skip	The pinned assert(!f_source.read(...)) aborts on a successful read before either byte comparison (#78).
 cpp.embed.gen-3	cpp.embed.gen	13	source/preprocessor.tex:1005	accept	reviewed draft example harness
 cpp.embed.gen-4	cpp.embed.gen	14	source/preprocessor.tex:1054	pp	Check the shown prefix expansion with a local resource and a macro-formed quoted name.
 cpp.embed.param.limit-1	cpp.embed.param.limit	2	source/preprocessor.tex:1091	accept	Check that both the undefined limit and the explicit zero see an existing resource as empty.
