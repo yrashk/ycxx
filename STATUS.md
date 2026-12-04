@@ -1388,8 +1388,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   `unit.linux_x87` checks exact bits against GCC-compiled code in both call
   directions ([#645](https://github.com/yrashk/ycxx/issues/645),
   [#1908](https://github.com/yrashk/ycxx/issues/1908)). Not yet: `long double`
-  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
-  and classes holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910)).
+  through an ellipsis and `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)).
   `__builtin_bit_cast` converts a `long double` to and from a 16-byte class of unsigned members
   ([#1911](https://github.com/yrashk/ycxx/issues/1911)).
 - Fixed-prototype calls pass and return records trivial for calls by value under AMD64 psABI
@@ -1397,14 +1396,22 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   bases, member classes, arrays and union members: integral and enum values, pointers,
   references and pointers to members are INTEGER, `float` and `double` are SSE, INTEGER wins
   over SSE in a shared eightbyte, and padding leaves NO_CLASS ([#642](https://github.com/yrashk/ycxx/issues/642)).
+  An x87 `long double` is X87 then X87UP: a record of one alone (a member, a one-element array,
+  a base, a union member) passes in memory and returns in ST0, as GCC 16.2 and Clang 23.1 do. X87
+  or X87UP sharing an eightbyte with SSE makes the record MEMORY; INTEGER wins over X87 and X87UP,
+  and the record is MEMORY unless INTEGER covers both eightbytes (a union with `long long[2]`:
+  two GPRs). MEMORY records of 16 bytes pass on the stack and return through the hidden pointer
+  (psABI §3.2.3 merge and post-merger rules, [#1910](https://github.com/yrashk/ycxx/issues/1910)).
+  `unit.linux_x87` exchanges them with GCC-compiled code and `own/abi/long-double-records` with
+  Clang's, both ways.
   Enum fields use their known underlying integer layout ([dcl.enum]/8). Unapplied enum layout
   annotations prevent this classification ([#1682](https://github.com/yrashk/ycxx/issues/1682)).
   SSE eightbytes pass in XMM registers (a lone trailing `float` as 4 bytes, two floats as one
   double's bits) and INTEGER ones in GPRs. An argument goes whole to the stack if either class
   lacks registers, and later arguments can use the remaining registers. Results use RAX and RDX,
   XMM0 and XMM1, in eightbyte order. Bit-fields and alignment specifiers above eight
-  ([#1933](https://github.com/yrashk/ycxx/issues/1933)) and `long double` members
-  ([#1910](https://github.com/yrashk/ycxx/issues/1910)) leave a record of up to 16 bytes unsupported.
+  ([#1933](https://github.com/yrashk/ycxx/issues/1933)) leave a record of up to 16 bytes
+  unsupported.
   A class with class-type members, bases or arrays of classes that is not trivial for calls
   passes by address and returns through the hidden pointer once one of its destructor or copy or
   move constructors is proved nontrivial, or both constructors deleted, from its members' facts

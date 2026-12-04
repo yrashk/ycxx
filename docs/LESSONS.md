@@ -1375,6 +1375,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Probe a calling convention by declaring a stand-in, not by reading the compiler's output.**
+  For #1910 it was not obvious from the psABI alone whether a union of a `long double` and a
+  `long long[2]` passes in registers or in memory. Reading GCC's or Clang's emitted code to find
+  out is not allowed outside a performance diagnosis.
+  - Do: define `extern "C" R f(T)` in one object and declare it in another with a stand-in whose
+    class is known: `long double` (memory, ST0), `struct { long a, b; }` (two GPRs, RAX and RDX),
+    `struct { long a, b, c; }` (hidden pointer). The stand-in whose call returns the right bytes
+    names the class. Run one process per case, since a wrong guess can crash.
+  - Do: on AArch64 without a sysroot, link freestanding objects with `ld.lld -static -e _start` and
+    run them under `qemu-aarch64`. Move the records without arithmetic, so no soft-float library is
+    needed, and write `0.0L` rather than `0`, since ycxx converts an `int` at run time at `-O0`.
+  - Learned on #1910.
+
 - **A header test on one Linux target can reach different system headers on the other.** #2381
   added `tests/own/headers/vector-at-exceptions.run.cpp`, gated on x86-64 Linux before merging.
   On arm64 Linux, `<vector>` reached `<linux/stddef.h>`, whose `__struct_group(..., MEMBERS...)`

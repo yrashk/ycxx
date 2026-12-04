@@ -366,8 +366,6 @@ system_leaf:
         aggregate_parameter = 'unsupported aggregate parameter layout'
         aggregate_result = 'unsupported aggregate result layout'
         cases = (
-            ('struct X { long double x; }; auto f() { return X{1.0}; }', aggregate_result),  # X87 (#1910)
-            ('struct X { long double x; }; int f(X) { return 1; }', aggregate_parameter),
             ('struct X {}; int f(int (*g)(X)) { return g(X{}); }', f'call: {aggregate_parameter}'),
             ('struct X {}; int f(X (*g)()) { X x = g(); return sizeof(x); }', f'call: {aggregate_result}'),
             ('struct X { int a : 3; }; int f(X x) { return x.a; }', aggregate_parameter),  # #1933
@@ -402,8 +400,6 @@ system_leaf:
             ('template<class T> struct X { char a; T b; };\n'
              'template<class T> struct __attribute__((packed)) X<T*> { char a; int b; };\n'
              'int f(X<int*> x) { return x.b; }', aggregate_parameter),
-            ('struct X { long double a; }; int g(X); int f() { return g(X{1.0}); }',
-             f'call: {aggregate_parameter}'),
             ('struct __attribute__((packed)) X { char tag; long a, b; }; long f(X x) { return x.a; }',
              aggregate_parameter),
             # Source packing that native layout does not apply stays out of memory passing (#641).
