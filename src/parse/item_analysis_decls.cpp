@@ -3358,6 +3358,7 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
   if (alignment) p_->field_alignment_specifiers_.try_emplace(k_, alignment->specifiers);
   const bool shared_overlap = layout_attribute(p_->region(), it_->begin, ps_.index(),
                                                LayoutAttributes::leading_affecting_layout, applied, "no_unique_address");
+  if (!inst_) p_->unnamed_bit_fields_.erase(k_);
   do {
     const bool conversion = ps_.conversion_id_ahead();
     if (spec.explicit_at) {
@@ -3377,6 +3378,15 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
     if (!conversion && !spec.has_type) {
       s_.diag(ps_.pos(), Diag::missing_type_specifier);
       return bad();
+    }
+    // `T : width` declares an unnamed bit-field ([class.bit]/2), which is not a member.
+    if (!conversion && ps_.is(Tk::colon)) {
+      if (alignment) {
+        s_.diag(alignment->at, Diag::attributes_not_allowed);
+        return bad();
+      }
+      if (fields_only || !unnamed_bit_field(spec, c.entity)) return bad();
+      continue;
     }
     using enum Parser::NamedExceptionSpec;
     auto exception = class_member;
@@ -3686,6 +3696,11 @@ auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, E
   };
   const auto type = s_.types().builtin_of(d.type);
   const auto size = type ? s_.world().target[*type].size : 0;
+  // An unnamed bit-field shall not be cv-qualified ([class.bit]/2, CWG2229).
+  if (!d.named && sema::Types::cv(s_.types().canonical(d.type)) != sema::Cv::none) {
+    s_.diag(ps_.pos(), Diag::unnamed_bit_field_cv);
+    return std::nullopt;
+  }
   if (d.name_at != d.begin || d.template_args || member_template_ || spec.is_static || !q_.defining_bases(owner).empty() ||
       p_->class_rec_is_union(it_->parent) || record.template_depth != 0 || record.specialization ||
       sema::Types::cv(s_.types().canonical(d.type)) != sema::Cv::none ||
@@ -3701,22 +3716,46 @@ auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, E
   std::optional<ConstId> v;
   if (s_.types().is_integral(e.type())) v = sema::Evaluator(s_, q_).evaluate(e).value;
   auto& values = s_.world().values;
-  u64 width = v && values.rec(*v).kind == sema::ValueKind::integer && !values.rec(*v).wide ? values.rec(*v).bits : 0;
-  if (width == 0 || width > 255) {
-    s_.diag(at, Diag::bit_field_width);
+  const bool known = v && values.rec(*v).kind == sema::ValueKind::integer && !values.rec(*v).wide;
+  const u64 width = known ? values.rec(*v).bits : 0;
+  // Only an unnamed bit-field can have width zero ([class.bit]/1).
+  if (!known || (width == 0 && d.named) || width > 255) {
+    s_.diag(at, d.named ? Diag::bit_field_width : Diag::unnamed_bit_field_width);
     return std::nullopt;
   }
   if (ps_.is(Tk::equal) || ps_.is(Tk::l_brace)) {
-    s_.diag(ps_.pos(), Diag::bit_field_initializer);
+    // [class.mem.general]/10: only a data member has a default member initializer.
+    s_.diag(ps_.pos(), d.named ? Diag::bit_field_initializer : Diag::unnamed_bit_field_initializer);
     return std::nullopt;
   }
   if (width > u64(size * 8)) {
+    // GCC names an unnamed one `<anonymous>`; Clang warns only for a named one.
     if (s_.compatibility() == ast::Compatibility::gcc)
-      s_.diag(d.name_at, Diag::bit_field_excess_width, s_.world().entities.rec(owner).name, d.name);
-    else if (s_.compatibility() == ast::Compatibility::clang)
+      s_.diag(d.name_at, Diag::bit_field_excess_width, s_.world().entities.rec(owner).name,
+              d.named ? d.name : s_.ins().names.intern("<anonymous>"));
+    else if (s_.compatibility() == ast::Compatibility::clang && d.named)
       s_.diag(d.name_at, Diag::bit_field_truncated_width, d.name, width, size * 8);
   }
   return u8(width);
+}
+
+// An unnamed bit-field ([class.bit]/2): its declared type and width, for the layout of the class.
+auto ItemAnalysis::unnamed_bit_field(const DeclSpec& spec, EntityId owner) -> bool {
+  parse::Declarator d;
+  d.type = spec.type;
+  d.begin = d.name_at = ps_.pos();
+  // GCC accepts a cv-qualified one, which CWG2229 makes ill-formed: in GCC mode the qualifiers go.
+  if (s_.compatibility() == ast::Compatibility::gcc) d.type = sema::Types::unqualified(s_.types().canonical(d.type));
+  if (spec.is_inline || spec.is_constexpr || spec.is_consteval || spec.virtual_at) {
+    s_.diag(spec.begin, Diag::bit_field_declaration);
+    return false;
+  }
+  const auto width = bit_field(spec, d, owner);
+  if (!width) return false;
+  const auto size = s_.world().target[*s_.types().builtin_of(d.type)].size;
+  const u8 bit_width = u8(std::min(int(*width), size * 8));
+  p_->unnamed_bit_fields_[k_].push_back({u32(decls_.size()), d.type, bit_width, *width != bit_width ? *width : u8(0)});
+  return true;
 }
 
 auto ItemAnalysis::friend_declaration() -> void {

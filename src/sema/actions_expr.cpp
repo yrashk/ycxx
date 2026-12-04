@@ -1057,7 +1057,20 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow, bool ig
       bases.push_back(*m);
     }
   }
-  for (const FieldRec& f : c.fields) {
+  // Unnamed bit-fields take their place in the layout, but get no offsets.
+  auto unnamed = c.unnamed_bit_fields.begin();
+  auto unnamed_before = [&](std::size_t before) {
+    for (; unnamed != c.unnamed_bit_fields.end() && unnamed->before == before; ++unnamed) {
+      auto m = place_of(unnamed->type, overflow, ignore_size_limit);
+      if (!m) return false;
+      places.push_back(ast::unnamed_bit_field_placed(*m, w_->target, compatibility(), unnamed->bit_width,
+                                                     unnamed->wide_bit_width));
+    }
+    return true;
+  };
+  for (std::size_t i = 0; i < c.fields.size(); ++i) {
+    const FieldRec& f = c.fields[i];
+    if (!unnamed_before(i)) return std::nullopt;
     auto m = place_of(f.type, overflow, ignore_size_limit);
     if (!m) return std::nullopt;
     m->bit_width = f.bit_width;
@@ -1068,6 +1081,7 @@ auto Sema::record_layout(const ClassRec& c, EntityId ce, bool* overflow, bool ig
     m->align = std::max(m->align, u64(f.explicit_alignment));
     places.push_back(*m);
   }
+  if (!unnamed_before(c.fields.size())) return std::nullopt;
   const bool dynamic_root = c.dynamic && !c.dynamic->primary_base;
   const ast::Target* root = c.peer_virtual_layout == PeerVirtualLayout::root || dynamic_root ? &w_->target : nullptr;
   const u64 limit = ignore_size_limit ? std::numeric_limits<u64>::max() : max_record_bytes();

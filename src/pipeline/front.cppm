@@ -770,7 +770,7 @@ bool unwind_aggregate_result(parse::Program& program, QualType type) {
   if (!unwind_scalar_aggregate(program, type)) return false;
   const auto cls = program.world().types.class_of(type);
   const auto& record = program.classes().rec(cls);
-  return !record.fields.empty() && !record.unapplied_layout &&
+  return !record.fields.empty() && !record.unapplied_layout && record.unnamed_bit_fields.empty() &&
          program.classes().trivial_for_calls(cls, ast::CallTriviality::itanium) &&
          std::ranges::none_of(record.fields, [](const sema::FieldRec& field) {
            return field.bit_width || field.no_unique_address;

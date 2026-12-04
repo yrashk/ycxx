@@ -1049,6 +1049,22 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `implicit_copy_assignment()` and `count(…, "operator=")` callers that assume one operator.
   - Learned on #360.
 
+- **A stand-in that runs a different operation is a miscompile, not a limit.** Until #244, ycxx
+  had no implicit move constructor for most classes, and the implicit copy stood in for it.
+  A guard (`stands_for_move`) refused only when a defaulted operation was involved. With
+  user-provided moves, `struct L : D {}` silently copied its `D`. Six probes (member, base,
+  array, class template, nested and local class) ran the copy constructor. The defaulted path
+  already defined such a move (`copy_constructor_root` with `move`), so the fix was declaring
+  the member.
+  - Do: when an operation is approximated by another, probe the cases the guard does not
+    cover with GCC and Clang as oracles before relying on it. Prefer refusing everything the
+    stand-in cannot prove equivalent.
+  - Do: give an implicitly declared function its exception specification in its type
+    ([except.spec]/8). `Program::defaulted_nonthrowing` answers `noexcept(…)`, but the ownership
+    policy checker and other pipeline code read `fn_noexcept` from the type. The first #2368 head
+    failed `unit.policies_contracts` because of it.
+  - Learned on #244.
+
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
   `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
   an unsupported fundamental type": the parser kept the written `decltype` only when
@@ -1349,7 +1365,43 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     large PR goes stale, land its independent pieces on their own, one PR each.
   - Learned on #2136.
 
+- **Check a fix against the program that failed, not only its reduction.** #2186 reduced
+  `std::map`'s `rbegin() != rend()` to `x != y` on a hidden friend and fixed that. The header
+  compares `__x.base() != y.base()`: a member call, which was not marked type-dependent, so it
+  still got no ADL at instantiation. The fix for that had been in #2136 for a day.
+  - Do: before you close a reduced bug, rerun the original program. When it still fails, reduce
+    again from it.
+  - Learned on #2136.
+
 ## Evidence and tests
+
+- **A header test on one Linux target can reach different system headers on the other.** #2381
+  added `tests/own/headers/vector-at-exceptions.run.cpp`, gated on x86-64 Linux before merging.
+  On arm64 Linux, `<vector>` reached `<linux/stddef.h>`, whose `__struct_group(..., MEMBERS...)`
+  uses a GNU named variadic parameter that the preprocessor rejected, and `main` went red (#2390).
+  - Do: a local `tools/test --fast` covers only the host's headers. Before merging a new
+    `tests/own/headers` test that pulls in C library headers, wait for the PR's linux-arm64 CI
+    job too, or gate the test on the target it was checked on with a `PARITY:` issue.
+  - Learned on #2390.
+
+- **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
+  whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed
+  in C++17. libycxx's mutex uses that form, so four headers stopped on it (#1293).
+  - Do: when a check rejects library code that GCC and Clang both accept silently, read the
+    current wording of the clause before treating the library as wrong, and cite the clause in
+    the check's comment.
+  - Learned on #1293.
+
+- **A target's record layout needs no sysroot: read constants from Clang's assembly.** For #307,
+  unnamed bit-fields lay out differently on aarch64-linux-gnu (their types align the record)
+  than on x86-64 Linux and arm64 Darwin, and no GCC cross compiler was at hand.
+  - Do: write `extern const int s = sizeof(T), a = alignof(T), o = __builtin_offsetof(T, m);`
+    without headers and run `clang++ --target=<triple> -S -o -` for each triple; the `.word` or
+    `.long` after each label is the answer. Do the same with GCC for the host.
+  - Do: probe a by-value parameter of the record in the same file. GCC and Clang classified
+    `struct { float f; int : 32; }` differently on x86-64 (INTEGER and SSE), which a layout
+    probe alone would not have shown.
+  - Learned on #307.
 
 - **A native unwind scenario's caller needs unwind information too.** On #2162, a constructor's
   landing pads were right, yet its scenario terminated: the `extern "C"` function that called the
