@@ -2629,7 +2629,7 @@ gcc = "Read the operands of a built-in subscript with a top-level comma as a com
 clang = "Same as spec."
 gcc_observed = "GCC 16.2.0 on arm64 Darwin accepts `int a[4]; int f() { return a[1, 2]; }` with `-Wcomma-subscript` (\"top-level comma expression in array subscript changed meaning in C++23\"), which `-pedantic-errors` makes an error. The same applies to an expanded pack `a[i...]` of two elements."
 clang_observed = "Upstream Clang 23.1.5 on arm64 Darwin: \"built-in subscript operator for type 'int[4]' expects exactly one argument\"."
-limits = "A class operand without `operator[]` that converts to a pointer has no built-in candidate yet (#219). Braced arguments of a class's `operator[]` are #1786."
+limits = "A class operand without `operator[]` that converts to a pointer has no built-in candidate yet (#219)."
 probe = 'int a[4]; int f() { return a[1, 2]; }'
 evidence = ["tests/daemon/compatibility.py", "tests/own/operators/subscript-builtin-arguments.reject.cpp", "tests/own/operators/subscript-expression-list.run.cpp"]
 

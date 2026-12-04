@@ -1823,7 +1823,10 @@ auto Sema::trivially_assigns(Ex e) -> std::optional<bool> {
     const ClassRec* owner = classes().find(w_->entities.rec(function).scope);
     if (!owner) return std::nullopt;
     const auto member = std::ranges::find(owner->members, function, &MemberDeclRec::entity);
-    if (member == owner->members.end()) return std::nullopt;
+    // A specialization of a member template, as `const T& operator=(const auto&) const` selects
+    // for a const object, is user-provided and so never trivial ([class.copy.assign]/9).
+    if (member == owner->members.end())
+      return w_->entities.rec(function).templ != EntityId::none ? std::optional(false) : std::nullopt;
     switch (member->copy_assignment) {
       case CopyAssignment::trivial: trivial = true; break;
       case CopyAssignment::none:
