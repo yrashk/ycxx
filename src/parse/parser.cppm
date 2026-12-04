@@ -3416,8 +3416,11 @@ public:
     }
     // A replay can bind the concept before reading this head. Its written clause still names
     // the concept parameter even when the normalized constraint already names its argument.
-    const bool dependent = concept_dependent_constraint(p.type_constraint) ||
-                           std::ranges::any_of(constraints, [&](ConstId value) { return concept_dependent_constraint(value); });
+    auto templates = s_->templates();
+    const bool dependent = templates.concept_dependent_constraint(p.type_constraint) ||
+                           std::ranges::any_of(constraints, [&](ConstId value) {
+                             return templates.concept_dependent_constraint(value);
+                           });
     if ((clause || !constraints.empty()) && (!dependent || s_->compatibility() != ast::Compatibility::clang)) {
       if (dependent) s_->diag(clause_at, Diag::concept_dependent_template_head);
       else s_->diag(clause_at, Diag::not_supported, Tk::kw_requires);  // [temp.arg.template]/3 (#271)
@@ -3452,16 +3455,6 @@ public:
     return p;
   }
 
-  bool concept_dependent_constraint(ConstId value) {
-    const auto& values = s_->ins().values;
-    if (values.is<ast::VConceptParameter>(value)) return true;
-    if (values.is<ast::VFoldConstraint>(value))
-      return concept_dependent_constraint(values.get<ast::VFoldConstraint>(value).operand);
-    if (values.is<ast::VConstraint>(value))
-      return std::ranges::any_of(s_->ins().seqs.elements(values.get<ast::VConstraint>(value).operands),
-                                 [&](ConstId operand) { return concept_dependent_constraint(operand); });
-    return false;
-  }
   // The last token of a template-name alone ([temp.arg.template]/1): a class or alias template
   // or a template template parameter, followed by the argument's end.
   std::optional<u32> template_name_end_ahead() {
