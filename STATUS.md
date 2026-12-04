@@ -761,7 +761,10 @@ one result per draft example from the macOS shards for the per-example dashboard
     lines, argument counts, omitted variable arguments, `#`, `##` with placemarkers,
     `__VA_ARGS__`, `__VA_OPT__`, and the constraints on replacement lists. Arguments are
     replaced in a barrier context. Their tokens sit in expansions of kind argument, and pasted
-    tokens in kind paste, so `Region::site` leads to the invocation;
+    tokens in kind paste, so `Region::site` leads to the invocation. The GNU named variadic
+    parameter `rest...` (`MacroDef::va_name`) and the GNU comma elision `, ## __VA_ARGS__`
+    are accepted in every mode (docs/EXTENSIONS.md)
+    [#2390](https://github.com/yrashk/ycxx/issues/2390);
   - conditional inclusion (`#if`/`#ifdef`/`#ifndef`/`#elif`/`#elifdef`/`#elifndef`/`#else`/
     `#endif`). Lexer diagnostics on skipped lines are dropped. `#if` expressions are evaluated
     in `intmax_t`/`uintmax_t` (`:cond`), with `defined`, `__has_include`,

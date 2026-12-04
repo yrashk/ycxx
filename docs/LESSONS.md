@@ -1366,6 +1366,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A header test on one Linux target can reach different system headers on the other.** #2381
+  added `tests/own/headers/vector-at-exceptions.run.cpp`, gated on x86-64 Linux before merging.
+  On arm64 Linux, `<vector>` reached `<linux/stddef.h>`, whose `__struct_group(..., MEMBERS...)`
+  uses a GNU named variadic parameter that the preprocessor rejected, and `main` went red (#2390).
+  - Do: a local `tools/test --fast` covers only the host's headers. Before merging a new
+    `tests/own/headers` test that pulls in C library headers, wait for the PR's linux-arm64 CI
+    job too, or gate the test on the target it was checked on with a `PARITY:` issue.
+  - Learned on #2390.
+
 - **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
   whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed
   in C++17. libycxx's mutex uses that form, so four headers stopped on it (#1293).
