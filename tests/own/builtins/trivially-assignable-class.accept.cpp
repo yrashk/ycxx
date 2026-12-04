@@ -34,5 +34,19 @@ static_assert(!__is_trivially_assignable(FromInt&, int));
 static_assert(!__is_trivially_assignable(Deleted&, const Deleted&));
 static_assert(!__is_trivially_assignable(Trivial&, const Converts&));
 static_assert(__is_trivially_assignable(Box<int>&, const Box<int>&));
+// The implicit operator of a class whose base or member assignment is user-provided (#360).
+struct DerivesUser : User {};
+static_assert(__is_assignable(DerivesUser&, const DerivesUser&));
+static_assert(!__is_trivially_assignable(DerivesUser&, const DerivesUser&));
+static_assert(__is_assignable(Box<User>&, const Box<User>&));
+static_assert(!__is_trivially_assignable(Box<User>&, const Box<User>&));
+// A member's defaulted operator is trivial; its user-provided move is selected by an rvalue
+// ([class.copy.assign]/4, /9).
+struct HoldsDefaulted { Defaulted d; };
+static_assert(__is_trivially_assignable(HoldsDefaulted&, const HoldsDefaulted&));
+static_assert(__is_trivially_assignable(HoldsDefaulted&, HoldsDefaulted&&));
+struct HoldsUserMove { UserMove m; };
+static_assert(__is_trivially_assignable(HoldsUserMove&, const HoldsUserMove&));
+static_assert(!__is_trivially_assignable(HoldsUserMove&, HoldsUserMove&&));
 
 int main() { return 0; }
