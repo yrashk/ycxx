@@ -6265,7 +6265,9 @@ checked against Clang 23 and GCC 16 probes).
   keeps each `ClosureDef`.
 - **Calls:** a class object's `operator()` is found and called ([over.call.object]); a member
   function called on a prvalue object materializes it. A captureless closure converts to a
-  pointer to function through its static invoker (assignment, arguments, unary `+`).
+  pointer to function through its static invoker (assignment, arguments, unary `+`). In a
+  template's definition, a lambda whose result is still undeduced or whose signature is dependent
+  is type-dependent, so the conversion happens in each instantiation (#2383).
 - **Emission and ABI:** the front end emits each closure's `operator()` and invoker with the
   body that has it. Mangling: `<local-name>`s with `Ul <lambda-sig> E [n] _`, the invoker
   `8__invoke`, closure types as template arguments; a specialization for a TU-local closure is

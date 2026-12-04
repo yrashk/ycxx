@@ -986,6 +986,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     parenthesized form separately: GCC 16 moves `return (x);` but not `throw (x);`.
   - Learned on #2050.
 
+- **A lambda whose type the definition cannot finish is type-dependent.** In a function template,
+  `void (*f)(int) = [](int) {};` was rejected in the definition, not the instantiation. The
+  definition leaves an undeduced `void` result to its instantiations (`close_lambda` skips
+  deduction `in_pattern()`), so the pattern's closure has no invoker, yet the lambda-expression
+  was not marked dependent, and the conversion ran and failed there (#2383).
+  - Do: when a definition defers part of an entity's type to its instantiations, mark the
+    expressions of that type dependent, so the checks that need the type wait too.
+  - Do: probe a template-only failure with the template never instantiated. If it still fails,
+    the definition is checking something it should defer.
+  - Learned on #2383.
+
 - **A stand-in keyed on a broad property outlives its reason.** #569 kept every lambda that
   returns a polymorphic class out of native code, because such classes had no native layout then.
   #309 later gave most of them one, but the flag still keyed on `polymorphic`, so libycxx's
