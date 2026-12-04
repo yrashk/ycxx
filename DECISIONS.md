@@ -604,20 +604,20 @@ project must survive any session ending.
    Either way the source then links to that issue. A follow-up that lives only in a comment is a
    defect. A handover, closing comment or PR description is incomplete until every follow-up in
    it carries its issue link, and the coordinator does not merge a PR until it does.
-8. **The README and the guides tell the truth about status.** The README's Status section is a
-   one-screen overview, not a log: what a user can do today, grouped by area, with a link to each
-   area's guide, what is not done yet, and which slices are in progress, with links to their
-   epics, under one "as of" date. The detail of what works lives in the user guides,
-   `docs/guide/<topic>.md`, which ycxx.org renders as they are: sections by topic, short
-   paragraphs, a bullet per supported form, and the examples listed at the end of their section.
-   Per-change history belongs in STATUS.md and the issues. A PR that changes what a user can do
-   updates the topic's guide in the same PR, in place rather than appended, and the README's
-   overview when the overview changes; a PR that completes, starts or drops a slice updates the
-   overview. The coordinator does not merge it otherwise. Neither ever describes a goal as if it
-   were already working.
+8. **The guides tell the truth about status; the README links to them.** The README's Status
+   section is a link to STATUS.md and the generated feature map, with no hand-written summary.
+   The detail of what works lives in the user guides, `docs/guide/<topic>.md`, which ycxx.org
+   renders as they are: sections by topic, short paragraphs, a bullet per supported form, and the
+   examples listed at the end of their section. What is not done yet and the slices in progress,
+   with links to their epics, are the guide `docs/guide/roadmap.md`. Per-change history belongs
+   in STATUS.md and the issues. A PR that changes what a user can do updates the topic's guide in
+   the same PR, in place rather than appended; a PR that completes, starts or drops a slice
+   updates the roadmap guide. The coordinator does not merge it otherwise. No guide ever
+   describes a goal as if it were already working.
    - *Reason:* the README's "What you can do today" had grown to about 1,300 lines in 117
      paragraphs, the longest 435 lines, each change appended to the nearest paragraph. It could
-     not be read on GitHub or on the website (#1989).
+     not be read on GitHub or on the website (#1989). The one-screen overview that replaced it
+     went stale between edits too, so the README now only links.
 
 9. **The feature map is the source of the roadmap** (#282). It lists every feature of the pinned
    draft at the grain a user names, ranked older and more used first, with its status on `main`
