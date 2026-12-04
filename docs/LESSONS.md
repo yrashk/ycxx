@@ -1146,6 +1146,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Remove cached oracle verdicts when adding a reviewed draft case.** macOS regeneration reruns
+  the automatic fragments and leaves reviewed cases to the driver. #2218 caught old rows that
+  ordinary regeneration had left behind. Both modes now keep the same set of eligible examples.
+
 - **Compile the phase the example actually describes.** The draft's macro-concatenation example
   gives both an input and its expansion. Joining them into one syntax test redefined an array.
   Check the expansion as preprocessing tokens, compile independent alternative code blocks
