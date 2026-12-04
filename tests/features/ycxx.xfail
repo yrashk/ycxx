@@ -321,6 +321,9 @@ own/local-classes/enclosing-types.run.cpp 'enum' is not supported yet: block-sco
 own/local-classes/implicit-copy.run.cpp defaulted copy assignment of 'Box' is unsupported for this operation (#360)
 own/local-classes/nested-class.run.cpp expected a type specifier: a member class defined in the block (#1443)
 own/local-classes/virtual-functions.run.cpp 'virtual' is not supported yet: local dynamic classes (#1155)
+own/reflection/define-static-array.run.cpp static array materialization is not supported (#324)
+own/reflection/define-static-string.run.cpp static string materialization is not supported (#324)
+own/reflection/member-queries.accept.cpp reflection values and member queries are not supported (#324)
 own/templates/c2-distinct-types.reject.cpp a namespace-scope reference bound to a variable is not a constant initializer yet, for any class (#367)
 # AArch64 Linux (linux-arm64: natively, or `tools/test --target aarch64-unknown-linux-gnu`, #1991).
 # x86-64 Linux fails most of these as well (its rows follow).
