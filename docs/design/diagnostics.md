@@ -48,6 +48,10 @@ Order diagnostics by the existing primary location in the translation unit. Boun
 lists and show the number omitted. The requesting translation unit is responsible for adding
 its instantiation chain from demand sites, as described in the query-engine design.
 
+For an immediate invocation, the evaluator can place a note at the interpreter's innermost
+failure site using the debug table for the actual callee it evaluated. The note uses a written
+location when the table has one. IR bodies and interpreter queries keep their existing identities.
+
 Use stable diagnostic codes for tooling and stable working-draft clause names for references.
 Use a fix-it for a source edit that the compiler can justify. Advice for a decision that depends
 on the programmer's intent is help text.
