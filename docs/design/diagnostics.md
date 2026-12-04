@@ -30,7 +30,6 @@ Use stable diagnostic codes for tooling and stable working-draft clause names fo
 Use a fix-it for a source edit that the compiler can justify. Advice for a decision that depends
 on the programmer's intent is help text.
 
-The trace uses the requesting compiler invocation's warning options to choose error origins.
-A warning that the invocation promotes appears as an error with its original range. An
-ordinary or suppressed warning does not mark a cell as an error origin. The cached
-diagnostic retains its original severity so subsequent requests can make their own decision.
+Trace error origins include compiler errors and warnings that the current invocation emits as
+errors. Both use the source range recorded by the compiler. Each request applies its own
+warning options to the cached diagnostics.
