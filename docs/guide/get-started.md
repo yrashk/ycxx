@@ -191,6 +191,9 @@ candidate notes can show the declarations and why deduction, constraints, or con
 `ycxx cxx` reports the text of `#error` and `#warning` directives in source files and included
 headers. [#172](https://github.com/yrashk/ycxx/issues/172)
 
+A macro argument-count error names the macro and gives the expected and supplied counts.
+The compiler can also point to the macro's written definition. [#2207](https://github.com/yrashk/ycxx/issues/2207)
+
 ### Target queries
 
 - `ycxx -dumpmachine` prints the selected target triple.
