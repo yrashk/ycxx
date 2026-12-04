@@ -473,6 +473,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **Match the release flags when a module consumer reports a warning.** GCC 16 diagnosed
+  an uninitialized result after inlining floating-literal type selection at `-O3`. The
+  Dev build suppresses this warning class and passed the runtime cases.
+  - Do: first compile the affected implementation unit with the failing release flags,
+    keeping its module inputs, then confirm that the fix removes the diagnostic there.
+  - Learned on #2302.
+
 - **`gdb` on the `Dev` build finds which entity a check reads.** On #2156, a constrained
   special member's `requires fast` failed with "not usable in constant expressions" while
   `static_assert(fast)` in the same class passed. Reading code did not show why. `gdb` showed
@@ -934,6 +941,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #329.
 
 ## Data the front end needs
+
+- **Check type identity and transport separately for extended floating types.** Binary32 and
+  binary64 use the same numeric formats as `float` and `double`. A test of only the result value
+  can miss a type aliasing error that changes overloads and symbols. Check type identity and
+  arithmetic rank in a constant expression. Check native rounding with a runtime operand near
+  the loss-of-precision boundary, passed through an ordinary function. GCC can keep extra
+  precision in a binary16 literal comparison, so assign it to the named type first. Exercise a
+  libc include before `<stdfloat>` to cover glibc's fallback typedefs for the GNU compatibility
+  version. Learned on #2302.
 
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
   `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of

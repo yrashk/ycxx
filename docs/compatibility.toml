@@ -2782,3 +2782,18 @@ clang = "Diagnose both bindings."
 gcc_observed = "GCC 16.2 accepts both pinned examples."
 clang_observed = "Clang 23 rejects both. Its defaulted-constructor diagnostic points to the initializer's declaration."
 evidence = ["tests/draft/class/class.base.init-5.reject.cpp", "tests/draft/class/class.base.init-8.reject.cpp", "tests/daemon/compatibility.py"]
+
+
+[[divergence]]
+id = "extended-binary32-binary64"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[basic.extended.fp], [lex.fcon], [conv.double], [conv.rank], [over.ics.rank], #351"
+prior = "Reject the suffixes and omit both optional types."
+spec = "Provide distinct binary32 and binary64 types, f32 and f64 literals, and the stdfloat aliases. Implicit conversions involving them follow floating conversion ranks."
+gcc = "Same as spec."
+clang = "Omit both optional types and their predefined availability macros."
+gcc_observed = "GCC 16.2 supplies both optional types and uses DF32_ and DF64_ in their function symbols."
+clang_observed = "Clang 23.1.6 rejects f32 and f64 suffixes and does not define the corresponding availability macros."
+probe = "using A = decltype(1.0f32); using B = decltype(1.0f64);"
+evidence = ["tests/own/extended-floating/literal-types.accept.cpp", "tests/own/extended-floating/native-arithmetic.run.cpp", "tests/own/extended-floating/stdfloat-aliases.accept.cpp", "tests/own/extended-floating/implicit-narrowing.reject.cpp"]
