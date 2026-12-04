@@ -322,7 +322,7 @@ dcl.contract.res-1	dcl.contract.res	1	source/declarations.tex:4920	accept
 dcl.contract.res-2	dcl.contract.res	1	source/declarations.tex:4931	accept	
 dcl.contract.res-3	dcl.contract.res	2	source/declarations.tex:4962	reject	
 dcl.init.general-1	dcl.init.general	2	source/declarations.tex:5063	accept	
-dcl.init.general-2	dcl.init.general	15	source/declarations.tex:5359	skip	no code: the example is prose
+dcl.init.general-2	dcl.init.general	15	source/declarations.tex:5359	run	Preserve the nested prvalues and observe one value-initialization of an immovable object.
 dcl.init.general-3	dcl.init.general	15	source/declarations.tex:5401	reject	
 dcl.init.aggr-1	dcl.init.aggr	3	source/declarations.tex:5598	accept	
 dcl.init.aggr-2	dcl.init.aggr	4	source/declarations.tex:5677	reject	
@@ -461,7 +461,7 @@ class.mem.general-5	class.mem.general	30	source/classes.tex:902	accept
 class.mfct-1	class.mfct	2	source/classes.tex:994	accept	
 class.mfct-2	class.mfct	4	source/classes.tex:1024	accept	
 special-1	special	2	source/classes.tex:1100	accept	
-special-2	special	4	source/classes.tex:1126	skip	no code: the example is prose
+special-2	special	4	source/classes.tex:1126	reject	Check that a friend and a derived constructor may use a protected constructor, and that an unrelated caller is rejected.
 class.ctor.general-1	class.ctor.general	1	source/classes.tex:1198	accept	
 class.ctor.general-2	class.ctor.general	2	source/classes.tex:1218	accept	Declare the example's complex type and print function, and put the statements in a function.
 class.copy.ctor-1	class.copy.ctor	1	source/classes.tex:1402	accept	
