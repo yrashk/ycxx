@@ -62,8 +62,9 @@ members declared later in the class.
   class template type arguments in ordinary calls.
 - Ordinary free binary operators use argument-dependent lookup, including associated base
   namespaces.
-- Supported dependent binary operators on ordinary non-template classes also find associated
-  nonmember candidates at instantiation.
+- Dependent binary operators on classes, class template specializations included, also find
+  associated nonmember candidates and hidden friends at instantiation
+  ([#2186](https://github.com/yrashk/ycxx/issues/2186)).
 - Unary operators, prefix increment and compound assignments can find hidden friends by
   argument-dependent lookup.
 - Nonmember operators can be called explicitly by name, including with namespace qualification.
@@ -84,10 +85,21 @@ A class's `operator[]` takes a C++23 subscript list (`m[i, j]`, `m[]`, `m[args..
 `operator[]` and `operator()` work, also on temporaries.
 [#296](https://github.com/yrashk/ycxx/issues/296)
 
+`x->m` on a class object calls its `operator->` until the result is a pointer: iterators,
+smart-pointer-like classes, and a chain of classes that each return the next. Data members,
+member function calls, `x->operator T()` and `x->~T()` all go through it, as does constant
+evaluation with a `constexpr operator->`.
+[#2150](https://github.com/yrashk/ycxx/issues/2150)
+
 ### Braced arguments and overload selection
 
-- Overloaded free functions can take braced arguments for arithmetic parameters and ordinary
-  aggregates with arithmetic fields.
+- Overloaded free functions can take braced arguments for scalar parameters and for aggregates
+  whose fields the list initializes, including pointers, enumerations, nested lists and classes
+  such as `std::string`.
+- A class with an initializer-list constructor competes for a braced argument, so
+  `f({1, 2, 3})` picks `f(std::vector<int>)` over `f(Two)` when `Two` takes two `int`s. With two
+  elements, both are viable and the call is ambiguous, as in GCC and Clang.
+  [#231](https://github.com/yrashk/ycxx/issues/231)
 - A braced argument to a known function can initialize a class temporary for a reference
   parameter, including `const std::initializer_list<int>&` with libycxx.
 - A braced list initializes a class through its initializer-list constructor first, so
@@ -95,6 +107,9 @@ A class's `operator[]` takes a C++23 subscript list (`m[i, j]`, `m[]`, `m[args..
   3 and 4, not three 4s. A by-value `std::initializer_list<E>` of any element type takes a braced
   list too. [#329](https://github.com/yrashk/ycxx/issues/329)
 - A pointer or reference target type can select a free or static member overload.
+- A function can take `std::initializer_list<E>` or another class template specialization by
+  value even when nothing else uses that specialization, including an uncalled member or
+  constructor. [#2165](https://github.com/yrashk/ycxx/issues/2165)
 
 ### Language linkage
 
@@ -307,7 +322,11 @@ Both targets support UTF-16, UTF-32 and wide string literals (`u`, `U` and `L`),
 
 Both targets support cooked integer user-defined literals through namespace-scope literal
 operators with an `unsigned long long` parameter, including constant evaluation.
-[#289](https://github.com/yrashk/ycxx/issues/289)
+Cooked string operators take a pointer to a const code unit of the matching encoding and a
+`size_t` length that excludes the terminating null. Raw strings and adjacent concatenation
+use the same call form. String literal operator template selection remains tracked in
+[#289](https://github.com/yrashk/ycxx/issues/289).
+[#2202](https://github.com/yrashk/ycxx/issues/2202)
 
 ### Binary resources with #embed
 
@@ -384,12 +403,15 @@ Programs can use:
 
 - lambdas in the initializers of namespace-scope variables, static data members (of class
   templates too) and variable templates;
-- lambdas in constraints;
+- lambdas in constraints and declaration-scope `static_assert` conditions
+  ([#2201](https://github.com/yrashk/ycxx/issues/2201));
+- lambdas in default arguments of non-template namespace-scope functions
+  ([#2210](https://github.com/yrashk/ycxx/issues/2210));
 - constexpr lambdas, except captures by reference
   ([#338](https://github.com/yrashk/ycxx/issues/338));
 - captureless lambdas that read enclosing scalar constants and scalar members of supported record
-  constants in non-odr-uses; constant evaluation of explicit record copy captures remains limited
-  ([#1447](https://github.com/yrashk/ycxx/issues/1447), [#1694](https://github.com/yrashk/ycxx/issues/1694));
+  constants in non-odr-uses, and constexpr lambdas that explicitly copy-capture supported trivial
+  records ([#1447](https://github.com/yrashk/ycxx/issues/1447), [#1694](https://github.com/yrashk/ycxx/issues/1694));
 - lambdas in `decltype` and other unevaluated operands of alias-declarations, alias templates,
   member aliases of class templates and function declarators, except a function template's
   ([#1269](https://github.com/yrashk/ycxx/issues/1269)).

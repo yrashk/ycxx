@@ -116,8 +116,13 @@ How decisions 3, 4, 6 and 11 apply to a declaration part, an item outside functi
    `Ul…E` names, as both compilers have it; it needs ordinals across the class's members
    ([basic.def.odr], #1593).
 
-Astra checked the application to internal namespace variables. Default member initializers,
-default arguments and `static_assert` remain under
+A declaration-scope `static_assert` condition gives its closures the surrounding class or
+namespace as their scope and an item discriminator with internal linkage (#2201).
+A non-template namespace-scope function default uses the same internal linkage, with a
+discriminator for the default's position in its declaration (#2210). The declaring item keeps
+the closure bodies for constant evaluation and emission at calls that use the default.
+Astra checked the application to internal namespace variables. Default member initializers
+and member and template function defaults remain under
 [#338](https://github.com/yrashk/ycxx/issues/338).
 
 ## Probes (Clang 23, GCC 16; 2026-11-19)

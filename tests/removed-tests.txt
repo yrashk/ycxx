@@ -2,6 +2,9 @@
 # (tools/trust/check-ratchet, DECISIONS §6.11). One `<path> #N <reason>` per line, the path as it
 # was, kept sorted so that parallel changes touch different lines. Never remove a line: this is
 # the record of every test that stopped guarding something.
+tests/draft/cpp/cpp.concat-3.accept.cpp #78 Replaced with a preprocessing token test of the original input and its specified expansion.
+tests/draft/cpp/cpp.replace.general-1.accept.cpp #78 The draft specifies four invalid redefinitions, now checked in a reject test.
+tests/draft/stmt/stmt.ambig-3.accept.cpp #6 The pinned draft says no diagnostic is required; the example stays in the inventory without an accept verdict.
 tests/own/builtins/trivially-copyable-complete-class-with-class-member.reject.cpp #1934 The reject encoded the missing facts for class-type members; the trait is now computed, so it became trivially-copyable-complete-class-with-class-member.accept.cpp.
 tests/own/builtins/trivially-copyable-replay-complete-unproved-member-base.reject.cpp #1934 The reject encoded the missing facts for a class-type base; the replayed trait is now computed, so it became trivially-copyable-replay-complete-member-base.accept.cpp.
 tests/own/builtins/trivially-copyable-replay-complete-unproved-member-variable.reject.cpp #1934 The reject encoded the missing facts for a class-type member; the replayed trait is now computed, so it became trivially-copyable-replay-complete-member-variable.accept.cpp.

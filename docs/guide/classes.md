@@ -78,7 +78,8 @@ are not done yet.
 ## Unions
 
 On macOS, ordinary named unions with a written destructor can hold nontrivially destructible
-members. The member's copy constructor can be trivial or deleted. An explicit union constructor
+members. A member with a nontrivial copy constructor or assignment deletes the union's own copy
+operations, as in GCC and Clang. An explicit union constructor
 initializes its selected member. A nonthrowing constructor works on both targets, and the hosted
 Linux subset can unwind the construction.
 [#203](https://github.com/yrashk/ycxx/issues/203) · [#738](https://github.com/yrashk/ycxx/issues/738)
@@ -96,8 +97,9 @@ On arm64 macOS and Linux x86-64, an anonymous union member of a class or class t
 a variant with a nontrivial constructor or destructor. The class's own constructor and
 destructor neither construct nor destroy it, so you manage it with a mem-initializer, placement
 new and an explicit destructor call. As in GCC and Clang, such a variant deletes the implicit
-default constructor or destructor of the union and of a class that does not write its own. The
-variant's copy constructor must still be trivial or deleted.
+default constructor or destructor of the union and of a class that does not write its own. A
+variant with a nontrivial copy constructor or assignment deletes those of the union and of such
+a class in the same way, so a class that needs copies writes them and copies the active member.
 [#2135](https://github.com/yrashk/ycxx/issues/2135) · [#2146](https://github.com/yrashk/ycxx/issues/2146)
 
 ## Bit-fields and alignment
@@ -196,6 +198,15 @@ initializer takes precedence.
 
 The same rules apply to ordinary non-inline namespace objects, whose dynamic initialization runs
 in definition order. [#118](https://github.com/yrashk/ycxx/issues/118)
+
+A member of class type can have any default member initializer: `KV slot{1, 2};`, `T slot{};`
+in a class template, `S s = {…};` or `S s = S(…);`, including one that calls a constructor or an
+initializer-list constructor. It applies wherever the object is default-initialized (automatic,
+static and `new` objects, arrays and enclosing classes), in constructors that do not
+mem-initialize the member, in value-initialization and in constant evaluation. Aggregate
+initialization that omits the member uses it too, unless the default may throw
+([#2160](https://github.com/yrashk/ycxx/issues/2160)).
+[#118](https://github.com/yrashk/ycxx/issues/118)
 
 An array member of scalars with a constant default member initializer, such as `T w[N] = {};` in
 a class template or an ordinary class, is initialized by `S s;`, `S{}`, `new S` and aggregate
