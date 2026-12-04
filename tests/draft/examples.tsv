@@ -1,5 +1,5 @@
 id	subclause	pnum	source	result	reason
-lex.phases-1	lex.phases	1	source/lex.tex:156	skip	no code: the example is prose
+lex.phases-1	lex.phases	1	source/lex.tex:156	pp	Compare a literal angle header name with a macro-generated header name and ordinary identifier expansion.
 lex.phases-2	lex.phases	1	source/lex.tex:258	skip	not C++: uses draft notation (math)
 lex.pptoken-1	lex.pptoken	6	source/lex.tex:672	reject	
 lex.pptoken-2	lex.pptoken	7	source/lex.tex:680	reject	Prose-derived probe for the single preprocessing numbers 0xe+foo and 1E1, with macros and a spaced control.
@@ -9,7 +9,7 @@ lex.fcon-1	lex.fcon	2	source/lex.tex:1794	accept	Prose-derived assertions for eq
 lex.fcon-2	lex.fcon	3	source/lex.tex:1810	accept	
 lex.string-1	lex.string	5	source/lex.tex:1969	run	Bind each raw literal to an object and compare its bytes with the equivalent ordinary literal in the draft.
 lex.string-2	lex.string	8	source/lex.tex:2006	run	Compare the concatenated bytes to check that escape sequences retain their original token boundaries.
-lex.ext-1	lex.ext	1	source/lex.tex:2235	skip	no code: the example is prose
+lex.ext-1	lex.ext	1	source/lex.tex:2235	accept	Observe a cooked integer literal operator call for 123_km and check the built-in type and value of 12LL.
 lex.ext-2	lex.ext	7	source/lex.tex:2336	reject	
 lex.ext-3	lex.ext	9	source/lex.tex:2361	reject	Declare the suffixes assumed by the example and verify the wide-string control's code units.
 basic.def-1	basic.def	2	source/basic.tex:299	accept	
@@ -322,7 +322,7 @@ dcl.contract.res-1	dcl.contract.res	1	source/declarations.tex:4920	accept
 dcl.contract.res-2	dcl.contract.res	1	source/declarations.tex:4931	accept	
 dcl.contract.res-3	dcl.contract.res	2	source/declarations.tex:4962	reject	
 dcl.init.general-1	dcl.init.general	2	source/declarations.tex:5063	accept	
-dcl.init.general-2	dcl.init.general	15	source/declarations.tex:5359	skip	no code: the example is prose
+dcl.init.general-2	dcl.init.general	15	source/declarations.tex:5359	run	Preserve the nested prvalues and observe one value-initialization of an immovable object.
 dcl.init.general-3	dcl.init.general	15	source/declarations.tex:5401	reject	
 dcl.init.aggr-1	dcl.init.aggr	3	source/declarations.tex:5598	accept	
 dcl.init.aggr-2	dcl.init.aggr	4	source/declarations.tex:5677	reject	
@@ -461,7 +461,7 @@ class.mem.general-5	class.mem.general	30	source/classes.tex:902	accept
 class.mfct-1	class.mfct	2	source/classes.tex:994	accept	
 class.mfct-2	class.mfct	4	source/classes.tex:1024	accept	
 special-1	special	2	source/classes.tex:1100	accept	
-special-2	special	4	source/classes.tex:1126	skip	no code: the example is prose
+special-2	special	4	source/classes.tex:1126	reject	Check that a friend and a derived constructor may use a protected constructor, and that an unrelated caller is rejected.
 class.ctor.general-1	class.ctor.general	1	source/classes.tex:1198	accept	
 class.ctor.general-2	class.ctor.general	2	source/classes.tex:1218	accept	Declare the example's complex type and print function, and put the statements in a function.
 class.copy.ctor-1	class.copy.ctor	1	source/classes.tex:1402	accept	
@@ -574,7 +574,7 @@ class.compare.default-2	class.compare.default	4	source/classes.tex:6604	accept
 class.eq-1	class.eq	4	source/classes.tex:6666	accept	
 class.compare.secondary-1	class.compare.secondary	3	source/classes.tex:6843	accept	
 over.pre-1	over.pre	2	source/overloading.tex:31	accept	Put the calls in a function and check which overload each selects.
-over.match.funcs.general-1	over.match.funcs.general	4	source/overloading.tex:197	skip	no code: the example is prose
+over.match.funcs.general-1	over.match.funcs.general	4	source/overloading.tex:197	run	Distinguish the const member overload on a const lvalue from the mutable overload on a mutable lvalue.
 over.match.funcs.general-2	over.match.funcs.general	6	source/overloading.tex:250	reject	
 over.match.funcs.general-3	over.match.funcs.general	9	source/overloading.tex:337	accept	
 over.call.func-1	over.call.func	3	source/overloading.tex:520	reject	
@@ -597,10 +597,10 @@ over.match.best.general-6	over.match.best.general	2	source/overloading.tex:2005	
 over.match.best.general-7	over.match.best.general	2	source/overloading.tex:2040	accept	
 over.match.best.general-8	over.match.best.general	3	source/overloading.tex:2108	reject	
 over.best.ics.general-1	over.best.ics.general	4	source/overloading.tex:2203	reject	
-over.best.ics.general-2	over.best.ics.general	7	source/overloading.tex:2247	skip	no code: the example is prose
+over.best.ics.general-2	over.best.ics.general	7	source/overloading.tex:2247	reject	Make the by-value overload win on its second argument. The call must then fail to copy the const object.
 over.best.ics.general-3	over.best.ics.general	12	source/overloading.tex:2292	reject	Check each call in its own function so it sees the overload set shown at that point in the example.
 over.ics.ref-1	over.ics.ref	1	source/overloading.tex:2461	accept	
-over.ics.ref-2	over.ics.ref	4	source/overloading.tex:2511	skip	no code: the example is prose
+over.ics.ref-2	over.ics.ref	4	source/overloading.tex:2511	reject	Select the exact int reference match before rejecting the binding. An ordinary int and a const bit-field verify both overloads are usable.
 over.ics.list-1	over.ics.list	2	source/overloading.tex:2551	reject	
 over.ics.list-2	over.ics.list	5	source/overloading.tex:2594	reject	Put the calls in functions and preserve the narrowing diagnostic. A deleted competing constructor checks the choice for the numeric list.
 over.ics.list-3	over.ics.list	7	source/overloading.tex:2650	reject	Check each call where its overloads are visible and preserve the narrowing and ambiguity diagnostics.
@@ -808,10 +808,10 @@ temp.deduct.general-7	temp.deduct.general	8	source/templates.tex:8140	accept
 temp.deduct.general-8	temp.deduct.general	9	source/templates.tex:8171	skip	fragment: both oracles report errors an incomplete example produces (line 15: a type specifier is required for all declarations)
 temp.deduct.general-9	temp.deduct.general	10	source/templates.tex:8202	accept	
 temp.deduct.general-10	temp.deduct.general	11	source/templates.tex:8226	reject	
-temp.deduct.general-11	temp.deduct.general	11	source/templates.tex:8235	accept	
-temp.deduct.general-12	temp.deduct.general	11	source/templates.tex:8254	accept	
-temp.deduct.general-13	temp.deduct.general	11	source/templates.tex:8286	accept	
-temp.deduct.general-14	temp.deduct.general	11	source/templates.tex:8294	accept	
+temp.deduct.general-11	temp.deduct.general	11	source/templates.tex:8235	accept	Use a distinguishable fallback to check that a nonclass qualifier discards the candidate, with a valid nested type as a control.
+temp.deduct.general-12	temp.deduct.general	11	source/templates.tex:8254	accept	Check that each invalid member substitution discards its candidate and keep the draft's bare dependent template name.
+temp.deduct.general-13	temp.deduct.general	11	source/templates.tex:8286	accept	Observe the fallback for a nonclass member-pointer owner and the original candidate for a class owner.
+temp.deduct.general-14	temp.deduct.general	11	source/templates.tex:8294	accept	Observe the fallback for the nonstructural class and the original candidate for a public aggregate and an integer.
 temp.deduct.general-15	temp.deduct.general	11	source/templates.tex:8309	reject	
 temp.deduct.general-16	temp.deduct.general	12	source/templates.tex:8331	reject	
 temp.deduct.call-1	temp.deduct.call	1	source/templates.tex:8372	skip	fragment: both oracles report errors an incomplete example produces (line 3: a type specifier is required for all declarations)
@@ -864,8 +864,8 @@ cpp.pre-3	cpp.pre	8	source/preprocessor.tex:318	pp	reviewed draft example harnes
 cpp.cond-1	cpp.cond	14	source/preprocessor.tex:646	accept	
 cpp.cond-2	cpp.cond	15	source/preprocessor.tex:670	accept	
 cpp.include-1	cpp.include	12	source/preprocessor.tex:822	pp	reviewed draft example harness
-cpp.embed.gen-1	cpp.embed.gen	10	source/preprocessor.tex:941	skip	an error annotation on a line without code
-cpp.embed.gen-2	cpp.embed.gen	13	source/preprocessor.tex:971	skip	fragment: both oracles report errors an incomplete example produces (line 11: 'data.dat' file not found)
+cpp.embed.gen-1	cpp.embed.gen	10	source/preprocessor.tex:941	skip	The diagnostic requires a resource with a six-bit implementation-resource-width. The byte-backed resource loader cannot supply one.
+cpp.embed.gen-2	cpp.embed.gen	13	source/preprocessor.tex:971	skip	The pinned assert(!f_source.read(...)) aborts on a successful read before either byte comparison (#78).
 cpp.embed.gen-3	cpp.embed.gen	13	source/preprocessor.tex:1005	accept	reviewed draft example harness
 cpp.embed.gen-4	cpp.embed.gen	14	source/preprocessor.tex:1054	pp	Check the shown prefix expansion with a local resource and a macro-formed quoted name.
 cpp.embed.param.limit-1	cpp.embed.param.limit	2	source/preprocessor.tex:1091	accept	Check that both the undefined limit and the explicit zero see an existing resource as empty.
