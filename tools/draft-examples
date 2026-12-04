@@ -23,7 +23,7 @@ gets an `XFAIL` because it disagrees with the draft. Each disagreement is a row 
 tests/draft/DISAGREEMENTS.md, next to the CWG issues filed against that subclause.
 """
 import argparse, concurrent.futures, hashlib, html, io, os, re, shutil, subprocess, sys
-import tarfile, tempfile, urllib.request
+import tarfile, tempfile, tomllib, urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -227,6 +227,7 @@ class Example:
         self.src, self.line = src, line
         self.blocks = []   # (kind, title, [raw lines])
         self.lines = []    # [(code text, comment text or None, annotation)]
+        self.error_lines = {}  # annotation line -> diagnostic line, before the prelude
         self.skip = ''
         self.meta = set()
 
@@ -237,6 +238,8 @@ class Example:
     def marked(self, ann):
         """The body's line numbers annotated `ann`."""
         k = len(self.prelude())
+        if ann == 'error':
+            return {k + n for n in self.error_lines.values()}
         return {k + n for n, (_, _, a) in enumerate(self.lines, 1) if a == ann}
 
     @property
@@ -267,15 +270,45 @@ class Example:
     def body(self):
         """The test's source, one line per code-block line, with `//!` error markers."""
         out = self.prelude()
-        for code, comment, ann in self.lines:
+        for n, (code, comment, _) in enumerate(self.lines, 1):
             if comment is None:
                 out.append(code.rstrip())
             else:
                 text = ' '.join(delatex(comment).split())
-                if ann == 'error':  # the driver's marker is `//! error` (docs/TESTING.md)
-                    text = '! ' + (text if text.startswith('error') else 'error: ' + text)
-                out.append(f'{code}//{"" if ann == "error" else " "}{text}'.rstrip())
+                target = self.error_lines.get(n)
+                if target is None:
+                    out.append(f'{code}// {text}'.rstrip())
+                elif target == n:
+                    text = text if text.startswith('error') else 'error: ' + text
+                    out.append(f'{code}//! {text}'.rstrip())
+                else:
+                    # Relative markers survive the prelude and generated header (docs/TESTING.md).
+                    out.append(f'{code}//! error@{target - n:+d} {text.split(" ", 1)[1]}')
         return '\n'.join(out) + '\n'
+
+    def mark_errors(self):
+        """Resolve `error at #N` against the example's numbered code lines."""
+        labels = {}
+        for n, (code, comment, _) in enumerate(self.lines, 1):
+            if code.strip() and comment is not None:
+                label = re.match(r'\s*#(\d+[a-z]?)\b', delatex(comment), re.I)
+                if label:
+                    labels.setdefault(label[1].lower(), []).append(n)
+        for n, (code, comment, ann) in enumerate(self.lines, 1):
+            if ann != 'error':
+                continue
+            ref = re.match(r'\s*error\s+at\s+#(\d+[a-z]?)\b', delatex(comment), re.I)
+            if ref:
+                targets = labels.get(ref[1].lower(), [])
+                if len(targets) != 1:
+                    self.skip = f'error annotation needs one code line labelled #{ref[1]}'
+                    return
+                self.error_lines[n] = targets[0]
+            elif code.strip():
+                self.error_lines[n] = n
+            else:
+                self.skip = 'an error annotation on a line without code'
+                return
 
     def build(self):
         tus = [b for b in self.blocks if b[0] == 'codeblocktu']
@@ -296,10 +329,12 @@ class Example:
             self.skip = 'not C++: uses draft notation (' + ', '.join(sorted(self.meta)) + ')'
         elif any(a == 'ndr' for _, _, a in self.lines):
             self.skip = 'ill-formed, no diagnostic required: no verdict to test'
-        elif any(a == 'error' and not code.strip() for code, _, a in self.lines):
-            self.skip = 'an error annotation on a line without code'
-        elif any(c is not None and re.match(r'\s*(translation unit|tu)\s*#?\d', delatex(c), re.I)
-                 for _, c, _ in self.lines):
+        else:
+            self.mark_errors()
+        if self.skip:
+            return
+        if any(c is not None and re.match(r'\s*(translation unit|tu)\s*#?\d', delatex(c), re.I)
+               for _, c, _ in self.lines):
             self.skip = 'several translation units in one code block: needs a multi-unit test'
         elif re.search(r'#\s*include\s*"', self.body()):
             self.skip = 'includes a file the example does not provide'
@@ -361,6 +396,7 @@ def examples(source):
             if re.search(r'\\end\{example\}', line):
                 depth -= 1
                 if depth == 0 and ex is not None:
+                    ex.fingerprint = body_hash(''.join(lines[ex.line - 1:n]))
                     ex.build()
                     out.append(ex)
                     ex = None
@@ -555,7 +591,97 @@ def md_escape(s):
     return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('|', '\\|').replace('\n', ' ')
 
 
-def generate(exs, rec, pins, issues, versions):
+def draft_cases(exs):
+    """Reviewed harnesses and verdicts that need context from the draft's prose."""
+    cases = {}
+    known = {ex.id: ex for ex in exs}
+    for path in sorted((REPO / 'tools').glob('draft-cases-*.toml')):
+        for ident, case in tomllib.loads(path.read_text()).items():
+            if ident not in known or ident in cases:
+                raise ValueError(f'{path}: unknown or duplicate example {ident}')
+            if case.get('fingerprint') != known[ident].fingerprint:
+                raise ValueError(f'{path}: review {ident} against draft fingerprint {known[ident].fingerprint}')
+            cases[ident] = case
+    return cases
+
+
+def case_source(ex, part):
+    if 'source' in part:
+        if ex.blocks or not part['source'].strip():
+            raise ValueError(f'{ex.id}: source is only for a testable prose example')
+        source = part['source']
+    else:
+        block_ids = part.get('blocks', list(range(1, len(ex.blocks) + 1)))
+        if not block_ids or len(set(block_ids)) != len(block_ids) or any(not 1 <= i <= len(ex.blocks) for i in block_ids):
+            raise ValueError(f'{ex.id}: invalid code block selection {block_ids}')
+        variant = Example(ex.clause, ex.chapter, ex.index, ex.pnum, ex.src, ex.line)
+        variant.blocks = [ex.blocks[i - 1] for i in block_ids]
+        variant.build()
+        if not variant.lines:
+            raise ValueError(f'{ex.id}: code blocks need a translation-unit harness')
+        source = variant.body()
+    prelude = part.get('prepend', '')
+    if prelude and not prelude.endswith('\n'):
+        prelude += '\n'
+    source = prelude + source + part.get('append', '')
+    for edit in part.get('replace', []):
+        old, new = edit['from'], edit['to']
+        if not old or source.count(old) != 1:
+            raise ValueError(f'{ex.id}: substitution must match once: {old!r}')
+        source = source.replace(old, new, 1)
+    if 'errors' in part:
+        lines = source.replace('//! error', '// error').splitlines()
+        for n in part['errors']:
+            if not 1 <= n <= len(lines) or not lines[n - 1].strip():
+                raise ValueError(f'{ex.id}: invalid diagnostic line {n}')
+            lines[n - 1] += ' //! error'
+        source = '\n'.join(lines)
+    return source.rstrip() + '\n'
+
+
+def case_artifacts(ex, case):
+    kind = case.get('kind', 'syntax')
+    parts = case.get('parts')
+    directives = []
+    files = case.get('files', {}).copy()
+    flags = list(case.get('flags', []))
+    if parts:
+        if kind != 'syntax':
+            raise ValueError(f'{ex.id}: independent parts require syntax checks')
+        for n, part in enumerate(parts, 1):
+            name = f'{ex.id}.part-{n}.cpp'
+            files[name] = case_source(ex, part)
+            directives.append(f'// DRAFT-PART: {name}')
+        source = ''
+    else:
+        source = case_source(ex, case)
+    if kind == 'syntax':
+        kind = 'reject' if any('//! error' in s for s in (source, *files.values())) else 'accept'
+    elif kind == 'pp':
+        directives.extend(f'// PP-EXPECT: {line}'.rstrip() for line in case['output'].splitlines() or [''])
+    elif kind == 'run':
+        if 'stdout' in case:
+            files[f'{ex.id}.run.cpp.stdout'] = case['stdout']
+        if 'exit' in case:
+            directives.append(f'// EXIT: {case["exit"]}')
+        for n, unit in enumerate(case.get('units', []), 2):
+            name = f'{ex.id}.unit-{n}.cpp'
+            files[name] = case_source(ex, unit)
+            flags.append(name)
+    else:
+        raise ValueError(f'{ex.id}: unknown case kind {kind}')
+    if flags:
+        directives.append('// FLAGS: ' + ' '.join(flags))
+    if case.get('xfail'):
+        directives.append('// XFAIL: ycxx ' + case['xfail'])
+    for name in files:
+        if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', name) or name.endswith(('.accept.cpp', '.reject.cpp', '.run.cpp', '.pp.cpp')):
+            raise ValueError(f'{ex.id}: invalid helper file {name!r}')
+    return kind, directives, source, files
+
+
+def generate(exs, rec, pins, issues, versions, cases=None):
+    cases = cases or {}
     for d in OUT.iterdir():
         if d.is_dir():
             shutil.rmtree(d)
@@ -566,7 +692,23 @@ def generate(exs, rec, pins, issues, versions):
     rows, counts = [], {}
     for ex in exs:
         result, reason, xfails = 'skip', ex.skip, []
-        if not ex.skip:
+        case = cases.get(ex.id)
+        if case and 'skip' in case:
+            reason = case['skip']
+        elif case:
+            result, directives, source, files = case_artifacts(ex, case)
+            path = OUT / ex.chapter / f'{ex.id}.{result}.cpp'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            reason = case.get('reason', 'reviewed draft example harness')
+            head = [f'// [{ex.clause}]/{ex.pnum}, example {ex.index}: draft {ex.src}:{ex.line} '
+                    f'at cplusplus/draft@{pins["draft"][:12]}.', GENERATED_BY, f'// Harness: {reason}']
+            path.write_text('\n'.join([*head, *directives]) + '\n' + source)
+            for name, text in files.items():
+                helper = path.with_name(name)
+                if helper.exists() and helper.read_text() != text:
+                    raise ValueError(f'{ex.id}: conflicting helper {name}')
+                helper.write_text(text)
+        elif not ex.skip:
             text = ex.body()
             h = body_hash(text)
             results = {}
@@ -675,6 +817,7 @@ def main():
     cwg = fetch('cplusplus/CWG', pins['cwg'], ['issues/cwg_toc.html'])
 
     exs = examples(draft)
+    cases = draft_cases(exs)
     issues = cwg_issues(cwg)
     write_cwg(issues, draft_labels(draft))
     rec = read_oracles()
@@ -690,7 +833,7 @@ def main():
             if not comps[name].available:
                 sys.exit(f'tools/draft-examples: {name} not found ({comps[name].why_missing})')
             versions[name] = comps[name].version
-        todo = [ex for ex in exs if not ex.skip]
+        todo = [ex for ex in exs if not ex.skip and ex.id not in cases]
         new = {}
 
         def one(job):
@@ -707,7 +850,7 @@ def main():
                     print(f'oracles: {k}/{len(jobs)}', file=sys.stderr)
         rec = new
         write_oracles(rec, versions)
-    counts = generate(exs, rec, pins, issues, versions)
+    counts = generate(exs, rec, pins, issues, versions, cases)
     print(f'{len(exs)} examples: ' + ', '.join(f'{v} {k}' for k, v in sorted(counts.items())))
 
 

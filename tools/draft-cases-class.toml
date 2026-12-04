@@ -1,0 +1,97 @@
+["class.ctor.general-2"]
+fingerprint = "c98300f037dfab09"
+reason = "Declare the example's complex type and print function, and put the statements in a function."
+prepend = '''
+struct complex {
+  complex(double, double);
+};
+void cprint(complex);
+void print_sample() {
+'''
+append = '}'
+
+["class.conv.fct-2"]
+fingerprint = "b8492ad56342f2e0"
+reason = "Restore the implicit conversion used by the second function from the preceding example."
+prepend = 'struct X { operator int(); };'
+xfail = "cannot convert 'Z' to 'Y' in direct-initialization"
+
+["class.static.data-1"]
+fingerprint = "b0df8cdfff42df64"
+reason = "Declare the initializer helper while preserving the unqualified static member lookup."
+prepend = '''
+class process;
+process* get_main();
+'''
+
+["class.union.general-3"]
+fingerprint = "c475067428d18f6e"
+reason = "Materialize the two non-trivial union members described in the prose and put the statements in a function."
+replace = [{from='u.m.~M();', to='''
+struct M { ~M(); };
+struct N { N(); };
+union U { M m; N n; };
+void activate(U& u) {
+  u.m.~M();
+'''}]
+append = '}'
+xfail = "'union' is not supported yet for this declaration"
+
+["class.friend-5"]
+fingerprint = "21ea052d8837934d"
+reason = "Supply the class and members named by the qualified friend declarations."
+prepend = 'struct X { char* foo(int); X(char); ~X(); };'
+xfail = 'a declaration needs a type specifier for the qualified friend constructor and destructor'
+
+["class.copy.assign-2"]
+fingerprint = "a815d392590f03b7"
+reason = "Compile the copy-only definition and the explicitly defaulted move-assignment alternative independently."
+parts = [{blocks=[1]}, {blocks=[2]}]
+
+["class.expl.init-2"]
+fingerprint = "05990c0e6cb6d58e"
+reason = "Use the class declaration from the preceding example that introduced the constructors."
+prepend = '''
+struct complex {
+  complex();
+  complex(double);
+  complex(double, double);
+};
+'''
+
+["class.base.init-6"]
+fingerprint = "cb0c97e39edfd30f"
+reason = "Expect the missing default constructor diagnostic at the constructor that initializes the member."
+errors = [10]
+
+["class.base.init-7"]
+fingerprint = "0966ea5299e8b231"
+reason = "Fill the default initializer placeholder with a counted side effect and check that the constructor skips it."
+kind = 'run'
+prepend = '''
+int calls;
+int side_effect() { ++calls; return 99; }
+'''
+replace = [{from='/* some integer expression with side effects */ ;', to='/* some integer expression with side effects */ side_effect();'}]
+append = '''
+int main() { A a(42); return a.i != 42 || calls != 0; }
+'''
+
+["class.cdtor-1"]
+fingerprint = "33c2776658cb7b2a"
+reason = "Compile the two independent code blocks in separate translation units so they can reuse X and Y."
+parts = [{blocks=[1]}, {blocks=[2]}]
+
+["class.cdtor-2"]
+fingerprint = "c6f829be375cb0da"
+reason = "Supply the standard stream that the example uses unqualified."
+prepend = '''
+#include <iostream>
+using std::cout;
+'''
+
+["class.copy.elision-3"]
+fingerprint = "ef79040f760a1f7b"
+reason = "Replace the condition placeholder with an ordinary bool expression while preserving the out-of-scope use of y."
+prepend = 'bool condition();'
+replace = [{from='(/*...*/)', to='(/*...*/ condition())'}]
