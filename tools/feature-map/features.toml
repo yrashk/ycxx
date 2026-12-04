@@ -243,10 +243,17 @@ detect = '''\boperator\s*""\s*\w+|""_\w+|\b\d[\w']*_\w+\b|\b\d+(?:ms|us|ns|min|h
 status = 'partial'
 probe = '''
 constexpr unsigned long long operator""_k(unsigned long long v) { return v * 1000; }
-int main() { return 2_k == 2000 ? 0 : 1; }
+constexpr auto operator""_length(const char*, decltype(sizeof 0) n) { return n; }
+static_assert("c++"_length == 3);
+int main() { return 2_k == 2000 && "native"_length == 6 ? 0 : 1; }
 '''
 issues = [289]
-note = 'Cooked integer calls through namespace literal operators. Raw, floating-point, character, string and template calls remain.'
+note = 'Cooked integer and string calls through namespace literal operators, including string concatenation and constant evaluation (#2202). Raw, floating-point, character and template calls remain (#289).'
+coverage_tests = [
+  'own/cooked-literals/forms.run.cpp',
+  'own/cooked-literals/string.run.cpp',
+  'own/cooked-literals/string-encoding.reject.cpp',
+]
 
 [[feature]]
 id = 'lex-size-t-suffix'
