@@ -2595,6 +2595,7 @@ private:
   friend class AtItem;
   friend class AtomAnalysis;
   friend class BodyAnalysis;
+  friend class AtInstantiation;
 };
 
 std::set<EntityId> Program::uncertain_object_layouts(bool include_lifecycle_signatures) const {
@@ -4190,7 +4191,12 @@ public:
     return at_instantiation ? p_->adl_functions(ns, name, p_->end(), false) : at_.adl_functions(ns, name, false);
   }
   const sema::ClassRec* adl_class(EntityId c, bool at_instantiation) override {
-    if (!at_instantiation) return at_.adl_class(c, false);
+    // A specialization that only the instantiation's arguments name, `box<D>` for `get<0>(t)`, is
+    // instantiated at the point of instantiation ([temp.point]), not where the template defines
+    // the call, before its arguments may be complete.
+    const bool new_specialization = p_->world().entities.rec(c).templ != EntityId::none &&
+                                    !p_->classes_instantiated_.contains(std::to_underlying(c));
+    if (!at_instantiation && !new_specialization) return at_.adl_class(c, false);
     return is_complete(c) ? p_->classes().find(c) : nullptr;
   }
   ast::DeclSema decl_sema(DeclId d) override { return at_.decl_sema(d); }

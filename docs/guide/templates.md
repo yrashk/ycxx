@@ -309,6 +309,11 @@ A binary operator chooses among the left operand's member operators and the non-
 together, so a better non-member wins over a viable member, as in `std::cout << "hello "`.
 [#1851](https://github.com/yrashk/ycxx/issues/1851)
 
+In a template, an operator on a member access or a call whose operand types are dependent, such as
+`a.value == b.value` or `x.base() != y.base()`, also finds operators declared after the template,
+including hidden friends, by argument-dependent lookup when it is instantiated. `std::pair`
+comparisons and reverse iteration over a `std::map` rely on this.
+
 ## Type-trait built-ins
 
 On macOS, programs can use the type-trait built-ins below. The

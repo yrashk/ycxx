@@ -1340,6 +1340,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     large PR goes stale, land its independent pieces on their own, one PR each.
   - Learned on #2136.
 
+- **Check a fix against the program that failed, not only its reduction.** #2186 reduced
+  `std::map`'s `rbegin() != rend()` to `x != y` on a hidden friend and fixed that. The header
+  compares `__x.base() != y.base()`: a member call, which was not marked type-dependent, so it
+  still got no ADL at instantiation. The fix for that had been in #2136 for a day.
+  - Do: before you close a reduced bug, rerun the original program. When it still fails, reduce
+    again from it.
+  - Learned on #2136.
+
 ## Evidence and tests
 
 - **A target's record layout needs no sysroot: read constants from Clang's assembly.** For #307,
