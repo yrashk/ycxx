@@ -49,6 +49,20 @@ replace = [
     { from = "g(3) = 7;", to = "void test_g() { g(3) = 7; }" },
 ]
 
+["dcl.mptr-1"]
+fingerprint = "325cef3fcbc86ceb"
+reason = "Keep the four member-pointer declarations and verify the member assignment and call."
+kind = 'run'
+xfail = 'forming and applying the member-function pointer is unsupported (#411)'
+replace = [
+  { from = "X obj;\n// ...\nobj.*pmi = 7;", to = "void X::f(int n) { a += n; }\n\nint main() {\n  X obj;\n  obj.a = 0;\n  obj.*pmi = 7;" },
+  { from = '(obj.*pmf)(7);', to = "  if (obj.a != 7) return 1;\n  (obj.*pmf)(7);" },
+]
+append = '''
+  return obj.a == 14 ? 0 : 2;
+}
+'''
+
 ["dcl.fct-2"]
 fingerprint = "3c6add4c676c826f"
 reason = "Give the variadic calls function scope and supply their two integer arguments."

@@ -12,7 +12,7 @@ filed against the subclause (`cwg-issues.tsv`): an open one is often the cause, 
 can mean the example or the compiler predates the resolution. Triage notes go in the issue
 that fixes the test or the compiler, not here.
 
-184 tests; both oracles disagree on 84.
+183 tests; both oracles disagree on 83.
 
 | test | draft | Clang 23 | GCC 16 | CWG issues on the subclause |
 |---|---|---|---|---|
@@ -58,7 +58,6 @@ that fixes the test or the compiler, not here.
 | [expr.reflect-1](expr/expr.reflect-1.reject.cpp) | reject | no error at line 7, 8, 10, 11; error at unannotated line 1 — 1: 'meta' file not found | error at unannotated line 13 — 7: expected ';' before 'true'; 8: expected ';' before 'true' | 3 resolved |
 | [expr.reflect-2](expr/expr.reflect-2.reject.cpp) | reject | no error at line 4; error at unannotated line 1 — 1: 'meta' file not found | agrees | 3 resolved |
 | [expr.reflect-4](expr/expr.reflect-4.reject.cpp) | reject | no error at line 8; error at unannotated line 1 — 1: 'meta' file not found | agrees | 3 resolved |
-| [expr.mptr.oper-1](expr/expr.mptr.oper-1.accept.cpp) | accept | rejects: error at unannotated line 1 — 1: expected ')'; 1: a type specifier is required for all declarations | rejects: error at unannotated line 1 — 1: expected ')' before '-&gt;*' token | open: [1124](https://wg21.link/cwg1124), [2593](https://wg21.link/cwg2593); 3 resolved |
 | [expr.const.core-2](expr/expr.const.core-2.reject.cpp) | reject | accepts | agrees | open: [3195](https://wg21.link/cwg3195), [3215](https://wg21.link/cwg3215) |
 | [expr.const.core-4](expr/expr.const.core-4.reject.cpp) | reject | no error at line 16 — 4: constexpr variable 'b1' must be initialized by a constant expression; 5: constexpr variable 'b2' must be initialized by a constant expression | no error at line 4, 5, 16 — 8: '(((const char*)(&amp;*(const char (*)[5])("xfoo"[1]))) == ((const char*)"foo\000y"))' is not a constant expression | open: [3195](https://wg21.link/cwg3195), [3215](https://wg21.link/cwg3215) |
 | [expr.const.core-5](expr/expr.const.core-5.reject.cpp) | reject | agrees | no error at line 8, 25; error at unannotated line 3, 22 — 3: the value of 'x' is not usable in a constant expression; 11: 'k' is not a constant expression | open: [3195](https://wg21.link/cwg3195), [3215](https://wg21.link/cwg3215) |
