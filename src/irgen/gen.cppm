@@ -95,6 +95,10 @@ struct FunctionInput {
   // rethrow with objects pending) is generated without this, so its frame gets no unwind
   // information and an exception terminates there.
   bool unwind_cleanups = false;
+  // The unit declares the handler runtime (`__cxa_begin_catch`, `__cxa_end_catch`,
+  // `__cxa_rethrow`), so a try block with a catch (...) handler is generated with landing pads
+  // that reach it ([except.handle], #2184), in a noexcept function too.
+  bool catches = false;
   bool exceptions_enabled = true;  // native lowering's language mode
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
   ast::EntityId destructor_table = ast::EntityId::none;
@@ -129,7 +133,8 @@ struct FunctionIr {
   ir::FunctionDebug debug;  // keyed by `body`'s node ids
   // The body has landing pads for every object a potentially throwing call would leave pending
   // (`FunctionInput::unwind_cleanups`, #1929): an exception may leave the frame where no pad
-  // takes it.
+  // takes it. A noexcept function with a try block has pads only for the calls in it; with
+  // `terminates`, an exception from any other call terminates in its frame.
   bool unwinds = false;
   // The function is noexcept, its destructor's implicit specification included, and the unit has
   // exceptions: an exception reaching its frame calls std::terminate ([except.spec]/5).
@@ -216,15 +221,20 @@ class Gen {
       : in_(in), ast_(in.ast), fn_(fn), facts_(facts), planned_bypasses_(planned_bypasses), capture_(capture) {}
 
   std::expected<FunctionIr, Refusal> run() {
-    unwinding_ = fn_.unwind_cleanups && !fn_.thunk && !fn_.hosted_catch &&
-                 fn_.cleanup_call == ast::NodeId::none && fn_.constructor_cleanup == ast::EntityId::none &&
-                 fn_.exceptions_enabled && !noexcept_function();
+    const bool unwind_capable = !fn_.thunk && !fn_.hosted_catch && fn_.cleanup_call == ast::NodeId::none &&
+                                fn_.constructor_cleanup == ast::EntityId::none && fn_.exceptions_enabled;
+    unwinding_ = fn_.unwind_cleanups && unwind_capable && !noexcept_function();
+    catching_ = fn_.catches && unwind_capable && (unwinding_ || noexcept_function());
     try {
       body();
     } catch (const Unsupported& u) {
       return std::unexpected(Refusal{std::format("function_ir: {} is not supported yet", u.what), u.at});
     }
     if (unwind_incomplete_) {
+      // A handler needs the frame's unwind information, which the function without pads lacks.
+      if (handled_)
+        return std::unexpected(Refusal{"function_ir: a try block in a function whose other cleanups landing pads "
+                                       "cannot express is not supported yet", fn_.body_offset});
       // An exception could need cleanup that landing pads do not express here: emit the
       // function without them, as frames with no unwind information.
       FunctionInput without = fn_;
@@ -242,7 +252,7 @@ class Gen {
     out.body = std::move(built->function);
     out.body.byval_params = byval_params_;
     out.body.result_param = result_param_;
-    out.unwinds = unwinding_;
+    out.unwinds = unwinding_ || handled_;
     out.terminates = fn_.exceptions_enabled && noexcept_function();
     out.throws = throws_;
     return out;
@@ -405,6 +415,9 @@ class Gen {
     std::array<ValueId, 2> release_args{};
     std::uint8_t release_arity = 0;
     bool free_exception = false;  // or else `exc.free` of the exception object storage at `place`
+    // A handler's exception (`place.ptr`, its `!exn`): every exit from the handler, normal or by
+    // an exception, ends the catch (`catch.end`, Itanium C++ ABI §2.5.4, [except.handle]/16).
+    bool end_catch = false;
   };
   void begin_lifetime(const Place& p, ir::Flags flags = 0) {
     ValueId ops[] = {p.ptr};
@@ -417,6 +430,11 @@ class Gen {
     scopes_.back().push_back({p, destructor, ir::Storage::automatic, vacuous_local});
   }
   void end_lifetime(const Ending& e) {
+    if (e.end_catch) {
+      const ValueId exception[] = {e.place.ptr};
+      stateful(ir::Op::catch__end, {}, exception);
+      return;
+    }
     Cleaning cleaning(*this);
     Place p = e.place;
     if (e.vacuous_local)
@@ -712,6 +730,43 @@ class Gen {
     pop_scope();
   }
 
+  // [except.pre], [except.handle]: an exception from the compound statement goes, through the
+  // pads of the objects created in it, to the handler's block (`Try`), which enters the handler
+  // (`catch.begin`) and ends the catch at each exit from it (`Ending::end_catch`). Only a single
+  // catch (...) is generated yet (#2184): it matches every exception, so the pads need not test
+  // the selector.
+  void try_block(At a) {
+    const auto block = get<ast::TryBlock>(a);
+    const auto handlers = ast_.children(block.handlers);
+    if (handlers.size() != 1) unsupported(a, "with more than one handler");
+    const At handler_at = child(a, handlers.front());
+    const auto handler = get<ast::Handler>(handler_at);
+    if (handler.kind != ast::HandlerKind::catch_all) unsupported(handler_at, "of a type other than catch (...)");
+    const ir::Ty caught_params[] = {ir::Ty::state(), ir::Ty::exn()};
+    const ir::BlockId dispatch = b_.add_block(caught_params);
+    const ir::BlockId after = new_block();
+    tries_.push_back({dispatch, scopes_.size(), temps_.size()});
+    stmt(child(a, block.body));
+    tries_.pop_back();
+    if (live_) br(after);
+
+    enter(dispatch);
+    const ValueId exception = b_.param(dispatch, 1);
+    const auto void_type = ast::builtin(facts_.interners(), ast::Builtin::void_);
+    const ir::Ty object[] = {vty(facts_.pointer_to(void_type))};
+    const ValueId operands[] = {exception};
+    stateful(ir::Op::catch__begin, object, operands);
+    push_scope();
+    Ending active{};
+    active.place.ptr = exception;
+    active.end_catch = true;
+    scopes_.back().push_back(active);
+    stmt(child(handler_at, handler.body));
+    pop_scope();
+    if (live_) br(after);
+    enter(after);
+  }
+
   void hosted_catch(At a) {
     const auto trial = get<ast::TryBlock>(a);
     const At protected_body = child(a, trial.body);
@@ -839,6 +894,7 @@ class Gen {
       pop_scope();
     } else if (is<ast::TryBlock>(a)) {
       if (fn_.hosted_catch) hosted_catch(a);
+      else if (catching_) try_block(a);
       else unsupported(a, "with a retained try block");
     } else if (is<ast::ExprStmt>(a)) {
       full_expression([&] {
@@ -2168,10 +2224,15 @@ class Gen {
       throws_ = true;
       auto expr = get<ast::Throw>(a);
       if (expr.operand.id == NodeId::none) {
-        // A rethrow has no unwind edge to the landing pads yet (#2162).
-        if (unwinding_ && (cleaning_ || unmodeled_ || !pending_cleanups().empty())) unwind_incomplete_ = true;
+        // [expr.throw]/4: the handled exception again, which unwinds this frame as a throw does:
+        // through the pads of the objects pending, the active handler's end included.
         ValueId ops[] = {state_};
-        emit(ir::Op::rethrow, {}, ops);
+        if (const auto pad = unwind_destination(true)) {
+          const ir::SuccRef successors[] = {{*pad, {}}};
+          emit(ir::Op::rethrow, {}, ops, {}, caught(pad), successors);
+        } else {
+          emit(ir::Op::rethrow, {}, ops);
+        }
       } else {
         At operand = child(a, expr.operand);
         const auto exception_type = ast::without_cv(ty(info(operand).type));
@@ -2209,7 +2270,7 @@ class Gen {
         std::uint64_t type[] = {word(exception_type)};
         if (const auto pad = unwind_destination(true)) {
           const ir::SuccRef successors[] = {{*pad, {}}};
-          emit(ir::Op::throw_, {}, ops, type, flags, successors);
+          emit(ir::Op::throw_, {}, ops, type, flags | caught(pad), successors);
         } else {
           emit(ir::Op::throw_, {}, ops, type, flags);
         }
@@ -3085,7 +3146,7 @@ class Gen {
     {
       Obligation allocated(*this);
       // The usual function takes the size; a placement form's takes the placement arguments (#1135).
-      if (!n.placement && n.deallocation != ast::EntityId::none && unwinding_) {
+      if (!n.placement && n.deallocation != ast::EntityId::none && recording()) {
         const At size = child(child(a, n.allocation), ast_.children(get<ast::Call>(child(a, n.allocation)).args).front());
         const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(child(a, n.allocation))))};
         allocated.release(n.deallocation, args);
@@ -3257,13 +3318,13 @@ class Gen {
     }
     // A subobject or element `place` whose destructor is `destructor` (none if trivial).
     void destroy(const Place& place, ast::EntityId destructor) {
-      if (!gen.unwinding_ || destructor == ast::EntityId::none) return;
+      if (!gen.recording() || destructor == ast::EntityId::none) return;
       Ending e{place, destructor};
       record(std::move(e));
     }
     // A call to `function`, which does not throw, with `args`.
     void release(ast::EntityId function, std::span<const ValueId> args) {
-      if (!gen.unwinding_ || function == ast::EntityId::none) return;
+      if (!gen.recording() || function == ast::EntityId::none) return;
       Ending e{};
       e.release = function;
       e.release_arity = std::uint8_t(args.size());
@@ -3273,7 +3334,7 @@ class Gen {
     // The storage `exc.alloc` gave an exception object, while the object is initialized
     // (`__cxa_free_exception`, Itanium C++ ABI §2.4.2).
     void free_exception(ValueId storage) {
-      if (!gen.unwinding_) return;
+      if (!gen.recording()) return;
       Ending e{};
       e.place.ptr = storage;
       e.free_exception = true;
@@ -3294,20 +3355,41 @@ class Gen {
   // temporaries, then the open full-expressions' temporaries, each with the obligations created
   // among them. Each object is recorded once its initialization has completed ([except.ctor]/2,
   // [class.temporary]).
-  std::vector<Ending> pending_cleanups() const {
+  // From a try block's: the levels opened inside it (`Try`).
+  std::vector<Ending> pending_cleanups(std::size_t scopes = 0, std::size_t temps = 0) const {
     std::vector<Ending> out;
-    for (const auto* stack : {&scopes_, &temps_})
-      for (const auto& level : *stack)
-        for (const Ending& e : level)
-          if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none || e.free_exception)
+    auto add = [&](const std::vector<std::vector<Ending>>& stack, std::size_t from) {
+      for (std::size_t i = from; i < stack.size(); ++i)
+        for (const Ending& e : stack[i])
+          if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none || e.free_exception || e.end_catch)
             out.push_back(e);
+    };
+    add(scopes_, scopes);
+    add(temps_, temps);
     return out;
+  }
+  // Whether exceptional obligations are recorded: the frame has landing pads, or a try block's
+  // calls have them.
+  bool recording() const { return unwinding_ || !tries_.empty(); }
+  // The flag of an invoke, throw or rethrow whose unwind edge is `pad`: inside a try block, the
+  // pad leads to its handler.
+  ir::Flags caught(const std::optional<ir::BlockId>& pad) const {
+    return pad && !tries_.empty() ? ir::bit(ir::Flag::caught) : 0;
   }
 
   // Where an exception from a call that may throw goes: a landing pad that destroys the pending
   // objects, or nowhere when none is pending and the exception leaves the function.
   std::optional<ir::BlockId> unwind_destination(bool may_throw) {
     throws_ = throws_ || may_throw;
+    if (may_throw && !tries_.empty()) {
+      // Inside a try block, the objects created in it are destroyed on the way to its handler
+      // ([except.ctor]/1); the ones outside wait for the handler's exit.
+      if (cleaning_ || unmodeled_)
+        throw Unsupported{"an exception a handler catches here would need cleanup that landing pads do not express"};
+      handled_ = true;
+      const Try& t = tries_.back();
+      return landing_pad(pending_cleanups(t.scopes, t.temps), t.dispatch);
+    }
     if (!unwinding_ || !may_throw) return std::nullopt;
     if (cleaning_ || unmodeled_) {
       unwind_incomplete_ = true;
@@ -3315,7 +3397,7 @@ class Gen {
     }
     const auto pending = pending_cleanups();
     if (pending.empty()) return std::nullopt;
-    return landing_pad(pending);
+    return landing_pad(pending, resume_pad());
   }
 
   // A landing pad ends the newest pending object, then goes on to the pad of the rest, the last
@@ -3326,11 +3408,13 @@ class Gen {
     return {ir::raw(e.place.ptr), std::to_underlying(e.destructor), std::to_underlying(e.storage), e.conditional,
             e.vacuous_local ? std::int64_t(*e.vacuous_local) : -1, e.obligation};
   }
-  ir::BlockId landing_pad(std::span<const Ending> pending) {
-    std::vector<PadKey> key;
+  // The last pad of the chain goes on to `last`: the resume pad, or a try block's handler.
+  ir::BlockId landing_pad(std::span<const Ending> pending, ir::BlockId last) {
+    if (pending.empty()) return last;
+    std::vector<PadKey> key{PadKey{ir::raw(last), ~0u, std::uint8_t(0xff), false, -2, 0}};
     for (const Ending& e : pending) key.push_back(pad_key(e));
     if (auto found = pads_.find(key); found != pads_.end()) return found->second;
-    const ir::BlockId rest = pending.size() > 1 ? landing_pad(pending.first(pending.size() - 1)) : resume_pad();
+    const ir::BlockId rest = landing_pad(pending.first(pending.size() - 1), last);
     const auto saved_block = block_;
     const auto saved_state = state_;
     const bool saved_live = live_;
@@ -3384,7 +3468,7 @@ class Gen {
     ops.insert(ops.end(), operands.begin(), operands.end());
     const auto normal = b_.add_block({});
     const ir::SuccRef successors[] = {{normal, {}}, {*pad, {}}};
-    const ir::NodeId n = emit(invoke, results, ops, imms, flags, successors);
+    const ir::NodeId n = emit(invoke, results, ops, imms, flags | caught(pad), successors);
     // The normal edge has no arguments and carries the invoke's own results.
     block_ = normal;
     state_ = b_.result(n, 0);
@@ -4000,6 +4084,14 @@ class Gen {
   bool selecting_return_ = false;           // a return selection requires checked class copies
   bool in_aggregate_default_ = false;        // evaluating a selected default member initializer
   bool unwinding_ = false;                   // calls may unwind to landing pads (FunctionInput)
+  bool catching_ = false;                    // try blocks get handlers (`FunctionInput::catches`)
+  bool handled_ = false;                     // and a call or throw unwinds to one
+  // An open try block: its handler's block, and the scope and temporary levels opened inside it.
+  struct Try {
+    ir::BlockId dispatch;
+    std::size_t scopes = 0, temps = 0;
+  };
+  std::vector<Try> tries_;
   bool throws_ = false;                      // FunctionIr::throws
   bool unwind_incomplete_ = false;           // and something the pads cannot express may throw
   int cleaning_ = 0;                         // ending objects' lifetimes (`Cleaning`)

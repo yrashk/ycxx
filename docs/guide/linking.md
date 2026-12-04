@@ -352,6 +352,13 @@ peer's handler. A hosted GCC or Clang handler can also catch by const reference 
 ycxx ELF object when the record is initialized explicitly and has one public `int` field. This
 works with either producer RTTI flag. [#1237](https://github.com/yrashk/ycxx/issues/1237)
 
+On x86-64 and AArch64 Linux, a `try` block whose only handler is `catch (...)` catches any
+exception its body throws, after destroying the objects created there. The handler can rethrow
+with `throw;`, return, break or continue, or throw an exception of its own. Try blocks can nest,
+including inside handlers, lambdas and `noexcept` functions. Typed handlers such as
+`catch (const std::exception&)` are not supported yet. [#2184](https://github.com/yrashk/ycxx/issues/2184) ·
+[#89](https://github.com/yrashk/ycxx/issues/89)
+
 A host-linked ycxx function can use one `catch (...)` to return an integer literal when a direct
 call on its parameter to an externally defined `int(int)` function throws. It can also use one
 `catch (int value)` to return the caught integer and let exceptions of other types reach the

@@ -473,6 +473,11 @@ struct Runtime {
     types.emplace(type, d.entity);
     if (keyless) tu.keyless_type_info.insert(d.entity);
   }
+  // `void __cxa_rethrow()` (Itanium C++ ABI §2.5.4).
+  EntityId rethrow() {
+    const QualType v = world.types.builtin(sema::Builtin::void_);
+    return declared("__cxa_rethrow", world.types.function(v, {}, false, ast::LangLinkage::c), true);
+  }
   ir::CatchAllRuntime catch_runtime() {
     // Itanium EH ABI §2.5. The unwind header crosses the runtime boundary as a pointer.
     const auto lang = ast::LangLinkage::c;
@@ -1379,6 +1384,21 @@ bool certify_throws(ast::Interners& ins, TranslationUnit& tu, const FunctionDef&
   };
   collect(ast::Red(ins.ast, f.body.tree, f.body_offset));
   return throws;
+}
+
+// Whether a body has a try block or a rethrow ([except.pre], [expr.throw]/4).
+bool handles_exceptions(const ast::Interners& ins, const FunctionDef& f) {
+  bool found = false;
+  auto visit = [&](this auto&& self, const ast::Red& node) -> void {
+    if (found) return;
+    if (node.is<ast::TryBlock>() || (node.is<ast::Throw>() && node.get<ast::Throw>().operand.id == ast::NodeId::none)) {
+      found = true;
+      return;
+    }
+    node.for_each_child(self);
+  };
+  visit(ast::Red(ins.ast, f.body.tree, f.body_offset));
+  return found;
 }
 
 // The definitions and declarations of the global namespace, in item order.
@@ -2986,6 +3006,12 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
       if (f.unwind_cleanups)
         f.unwind_throws = certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi,
                                          described_exception_classes);
+      // Its try blocks' handlers and its `throw;` use the handler runtime (#2184).
+      if (f.unwind_cleanups && handles_exceptions(ins, f)) {
+        f.catches = true;
+        if (!tu.catch_runtime) tu.catch_runtime = runtime.catch_runtime();
+        if (tu.catch_runtime->rethrow == EntityId::none) tu.catch_runtime->rethrow = runtime.rethrow();
+      }
     }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
                           world.target.object_format == ast::ObjectFormat::elf);

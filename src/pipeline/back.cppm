@@ -192,6 +192,9 @@ struct FunctionDef {
   // A potentially throwing x86-64 Linux definition outside the certified shapes above: its calls
   // can unwind to landing pads that destroy pending objects (irgen::FunctionInput, #1929).
   bool unwind_cleanups = false;
+  // With `unwind_cleanups`: its body has a try block or a `throw;`, and the unit declares the
+  // handler runtime for them (irgen::FunctionInput::catches, #2184).
+  bool catches = false;
 };
 
 // A variable definition at namespace scope with its constant initializer, or `ConstId::none` for
@@ -1631,6 +1634,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     needs_nonthrowing = facts.classify(type) == irgen::TypeClass::record;
   }
   input.unwind_cleanups = input.exceptions_enabled && d.unwind_cleanups && src.cleanup_resume != EntityId::none;
+  input.catches = input.unwind_cleanups && d.catches;
   // With exceptions, irgen also tells an x86-64 Linux frame whether its body may raise one
   // (FunctionIr::throws, #1931).
   const ast::Target& target = config ? *config->target : *universe().target;
@@ -1941,7 +1945,7 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     config.sysv_amd64 = true;
     if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
       config.throw_runtime = &*tu.throw_runtime;
-    if (def.unwind == UnwindEligibility::hosted_catch) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = tu.cleanup_resume;
     // irgen emits these only for local cleanups when the function's input allowed them.
     if (def.unwind_cleanups && std::ranges::any_of(body.nodes, [](const ir::Node& node) {
@@ -1963,7 +1967,7 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
     if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
       config.throw_runtime = &*tu.throw_runtime;
-    if (def.unwind == UnwindEligibility::hosted_catch) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
     if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, [](const ir::Node& node) {
           return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume;
@@ -2858,7 +2862,7 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
         if (f.code->unwind_sites || terminating) {
           // A weak definition's copy keeps its own frame and table: both relocate against local
           // anchors in this object's single text section, whichever copy the linker binds.
-          auto lsda = f.code->unwind_sites ? x86_64::exception_lsda(*f.code, f.catch_int)
+          auto lsda = f.code->unwind_sites ? x86_64::exception_lsda(*f.code, f.catch_int, terminating)
                                            : std::expected<std::vector<std::uint8_t>, std::string>(x86_64::terminating_lsda());
           if (!lsda) return std::unexpected(aarch64::CodegenError{f.entity, lsda.error()});
           auto& tables = o.sections[*exception_tables];
@@ -3665,6 +3669,9 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       unwinds[i] = definitions[i]->unwind != UnwindEligibility::none || irs[i].get().unwinds
                        ? aarch64::FrameUnwind::through
                        : nonthrowing ? aarch64::FrameUnwind::terminates : aarch64::FrameUnwind::undescribed;
+      // A noexcept function with try blocks has pads for their calls only; an exception from
+      // any other terminates (#2184).
+      if (irs[i].get().unwinds && irs[i].get().terminates) unwinds[i] = aarch64::FrameUnwind::terminates;
       // No exception arises in an x86-64 frame whose body neither calls a function that may throw
       // nor throws, so it needs no terminating LSDA, nor the personality routine one names.
       if (arch == obj::target::x86_64_linux && unwinds[i] == aarch64::FrameUnwind::terminates &&
