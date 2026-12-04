@@ -599,10 +599,6 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
     diag(paren_at, Diag::not_supported, lex::Tk::kw_this);
     return fail;
   }
-  if (std::ranges::any_of(args, [&](const Ex& a) { return is_braced(a); })) {
-    diag(paren_at, Diag::not_supported, lex::Tk::l_brace);  // a braced list for a member function's parameter
-    return fail;
-  }
   if (!bound.object) {  // [expr.prim.id.general]/4: `f()` names no object outside a member function
     diag(begin, Diag::member_without_object, name);
     return fail;
@@ -622,6 +618,11 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
   if (ex != explicit_args_.end()) explicit_args = ex->second;
   std::vector<ArgShape> shapes;
   for (const Ex& a : all) shapes.push_back(argument_shape(a));
+  // A braced-init-list argument copy-list-initializes its parameter ([expr.call]/7); the object
+  // argument is never one.
+  std::vector<const Braced*> lists;
+  if (std::ranges::any_of(args, [&](const Ex& a) { return is_braced(a); }))
+    for (const Ex& a : all) lists.push_back(braced_list(a));
   std::vector<Candidate> cands;
   std::vector<const MemberDeclRec*> recs;
   std::deque<ast::DeclSema> patterns;
@@ -644,6 +645,12 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
     auto tmpl = q_->template_decl(c->entity);
     if (!tmpl) continue;
     const ast::DeclSema& td = patterns.emplace_back(*tmpl);
+    if (!lists.empty() && deduces_array_from_list(td, lists)) {
+      // Keep a possible candidate so it cannot disappear before viability is checked (#231).
+      cands.push_back({c->entity, c->type, true, c->is_deleted, &td, c->defaults});
+      recs.push_back(c);
+      continue;
+    }
     Templates t = templates_for_use(callee.begin);
     auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults);
     if (!targs) {
@@ -660,7 +667,7 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
     cands.push_back({specialization(td, *targs, *st), *st, true, c->is_deleted, &td, c->defaults});
     recs.push_back(c);
   }
-  auto chosen = resolve(cands, all, begin, name, std::nullopt, std::nullopt, {}, false, false,
+  auto chosen = resolve(cands, all, begin, name, std::nullopt, std::nullopt, lists, false, false,
                         std::nullopt, &evidence, end);
   if (!chosen) return fail;
   const MemberDeclRec* d = recs[*chosen];
@@ -694,14 +701,11 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   const Bound& bound = bound_.at(std::to_underlying(callee.id));
   // An enum-prefix binding has no receiver. Only its selected static candidate can be called.
   const bool objectless_prefix = !bound.prefix_candidates.empty() && !bound.object;
+  // A braced-init-list argument copy-list-initializes its parameter ([expr.call]/7), ranked by
+  // [over.ics.list].
   std::vector<const Braced*> lists;
-  if (auto b = std::ranges::find_if(args, [&](const Ex& a) { return is_braced(a); }); b != args.end()) {
-    if (!objectless_prefix) {
-      diag(b->begin, Diag::not_supported, lex::Tk::l_brace);  // a braced list for a member function's parameter
-      return fail;
-    }
+  if (std::ranges::any_of(args, [&](const Ex& a) { return is_braced(a); }))
     for (const Ex& a : args) lists.push_back(braced_list(a));
-  }
   if (!objectless_prefix && std::ranges::any_of(bound.cands, [&](const MemberDeclRec* candidate) {
         return candidate->is_virtual && types().rec(candidate->type).fn_ref != ast::RefQual::none;
       })) {
@@ -719,8 +723,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   std::span<const TemplateArg> explicit_args;
   if (ex != explicit_args_.end()) explicit_args = ex->second;
   std::vector<ArgShape> shapes;
-  if (lists.empty())
-    for (const Ex& a : args) shapes.push_back(argument_shape(a));
+  for (const Ex& a : args) shapes.push_back(argument_shape(a));
   std::vector<Candidate> cands;
   std::vector<const MemberDeclRec*> recs;
   std::deque<ast::DeclSema> patterns;
@@ -775,7 +778,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     auto tmpl = q_->template_decl(c->entity);
     if (!tmpl) continue;
     const ast::DeclSema& td = patterns.emplace_back(*tmpl);
-    if (!lists.empty()) {
+    if (!lists.empty() && deduces_array_from_list(td, lists)) {
       // Keep the potential candidate until the other arguments are checked (#231).
       cands.push_back({c->entity, c->type, c->is_static, c->is_deleted, &td, c->defaults});
       recs.push_back(c);
@@ -1152,12 +1155,45 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
   return {};
 }
 
+// [over.ics.list]/7, [dcl.init.list]/3.5: `{}` for a class with a default constructor
+// value-initializes it, a user-defined conversion by that constructor; the others, templates
+// included, are not candidates. Whether it is explicit or deleted is checked when it initializes.
+// None if no single eligible default constructor is known.
+auto Sema::empty_list_ics(QualType object) -> std::optional<Ics> {
+  const ClassRec* record = class_rec(types().class_of(object));
+  if (!record) return std::nullopt;
+  int defaults = 0;
+  for (const MemberDeclRec& member : record->members) {
+    if (!member.is_ctor) continue;
+    const TypeRec fn = types().rec(member.type);
+    const Candidate c{member.entity, member.type, true, member.is_deleted, nullptr, member.defaults};
+    if (c.required(fn.params.size()) != 0) continue;
+    // A constructor template whose parameters all have defaults could be a default constructor.
+    if (member.is_template) return std::nullopt;
+    if (member.ineligible || !trailing_constraints_satisfied(member.constraints)) continue;
+    ++defaults;
+  }
+  if (defaults != 1) return std::nullopt;
+  return Ics{true, Ics::user_defined};
+}
+
 auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics> {
   const bool flat = std::ranges::none_of(list.clauses, [](const Braced::Clause& c) { return c.list || c.designated; });
   const QualType object = types().referee(parameter);
   // A prvalue initialized from the list cannot bind a non-const lvalue reference ([dcl.init.ref]/5).
   const bool binds = !types().is_reference(parameter) || types().rec(parameter).rvalue_ref ||
                      object_cv(object) == Cv::const_;
+  // [over.ics.list]/9, [over.ics.ref]: a reference to a class binds the temporary the list
+  // initializes, so `f(P&&)` ranks above `f(const P&)` ([over.ics.rank]/3.2.3). A single clause of
+  // the class or a derived class binds directly, as that clause's own conversion.
+  if (types().is_reference(parameter) && types().is_class(object) &&
+      !(list.clauses.size() == 1 && !list.clauses.front().list && !list.clauses.front().designated &&
+        list.clauses.front().expr.ok() && types().is_class(list.clauses.front().expr.type()))) {
+    if (!binds) return Ics{};
+    const auto temporary = list_ics(list, object_unqualified(object));
+    if (!temporary || !temporary->viable) return temporary;
+    return binding(*temporary, types().rec(parameter).rvalue_ref, true, cv_bits(object_cv(object)));
+  }
   // [over.ics.list]/5: std::initializer_list<X> takes the worst conversion of an element to X.
   if (const auto element = initializer_list_element(Types::unqualified(types().canonical(object)))) {
     Ics worst{true};
@@ -1182,6 +1218,8 @@ auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics
       std::ranges::all_of(list.clauses, [&](const Braced::Clause& c) { return c.expr.ok() && !types().is_class(c.expr.type()); })) {
     if (types().is_reference(parameter) && !types().rec(parameter).rvalue_ref && object_cv(object) != Cv::const_)
       return Ics{};
+    if (list.clauses.empty())
+      if (auto by_default = empty_list_ics(object)) return by_default;
     std::vector<Ex> args;
     for (const Braced::Clause& c : list.clauses) args.push_back(c.expr);
     return constructor_ics(args, object, Construction::copy_list);
@@ -3073,6 +3111,8 @@ auto Sema::address_matches(const AddressSet& set, std::optional<QualType> fn, bo
       auto [ab, ba] = t.address_ordering(*a.decl, *b.decl);
       if (ab != ba) return ab;
       if (!ab || !equivalent_for_constraints(*a.decl, *b.decl)) return false;
+      return template_at_least_as_constrained(t, a.decl->constraints, b.decl->constraints) &&
+             !template_at_least_as_constrained(t, b.decl->constraints, a.decl->constraints);
     }
     return t.subsumes(a.decl->constraints, b.decl->constraints) && !t.subsumes(b.decl->constraints, a.decl->constraints);
   };
@@ -3603,7 +3643,7 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
         types().canonical(types().rec(a.pattern->type).inner) != types().canonical(types().rec(b.pattern->type).inner))
       return false;
     const ConstId ca = a.pattern->constraints, cb = b.pattern->constraints;
-    return t.subsumes(ca, cb) && !t.subsumes(cb, ca);
+    return template_at_least_as_constrained(t, ca, cb) && !template_at_least_as_constrained(t, cb, ca);
   };
   std::optional<std::size_t> best;
   for (std::size_t i = 0; i < viable.size(); ++i) {

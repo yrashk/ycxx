@@ -13,6 +13,14 @@ output = '''
 int included_version = 100;
 '''
 
+["cpp.embed.gen-1"]
+fingerprint = "4eaae25285e8a33f"
+skip = "The diagnostic requires a resource with a six-bit implementation-resource-width. The byte-backed resource loader cannot supply one."
+
+["cpp.embed.gen-2"]
+fingerprint = "1547b20e8ea54092"
+skip = "The pinned assert(!f_source.read(...)) aborts on a successful read before either byte comparison (#78)."
+
 ["cpp.embed.gen-3"]
 fingerprint = "64ed62e4c35c796d"
 files = {"i.dat" = "1", "s.dat" = "123456789"}

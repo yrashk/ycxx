@@ -57,7 +57,6 @@ draft/class/class.inhctor.init-2.accept.cpp 'struct' not supported yet
 draft/class/class.inhctor.init-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.local-1.reject.cpp errors elsewhere: 'static' not supported yet
 draft/class/class.mem.general-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/class/class.mem.general-4.accept.cpp 'struct' not supported yet
 draft/class/class.mfct-2.accept.cpp 'typedef' not supported yet
 draft/class/class.prop-1.accept.cpp 'struct' not supported yet
 draft/class/class.protected-1.reject.cpp errors elsewhere: 'class' not supported yet
@@ -100,7 +99,6 @@ draft/dcl/dcl.fct.default-2.reject.cpp errors elsewhere: '=' not supported yet
 draft/dcl/dcl.fct.default-4.reject.cpp errors elsewhere: 'class' not supported yet
 draft/dcl/dcl.fct.default-5.reject.cpp errors elsewhere: 'extern' not supported yet
 draft/dcl/dcl.fct.default-8.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/dcl/dcl.init.aggr-10.accept.cpp 'struct' not supported yet
 draft/dcl/dcl.init.aggr-11.reject.cpp reference-member initializer recursion is tracked in #118
 draft/dcl/dcl.init.aggr-18.reject.cpp errors elsewhere: 'union' not supported yet
 draft/dcl/dcl.init.aggr-2.reject.cpp errors elsewhere: 'struct' not supported yet
@@ -248,10 +246,6 @@ draft/temp/temp.deduct.call-2.reject.cpp errors elsewhere: 'template' not suppor
 draft/temp/temp.deduct.call-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.deduct.call-5.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.general-10.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.deduct.general-11.accept.cpp 'template' not supported yet
-draft/temp/temp.deduct.general-12.accept.cpp 'template' not supported yet
-draft/temp/temp.deduct.general-13.accept.cpp 'template' not supported yet
-draft/temp/temp.deduct.general-14.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-10.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-11.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-13.reject.cpp errors elsewhere: 'template' not supported yet
@@ -288,7 +282,6 @@ draft/temp/temp.inst-7.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.local-2.accept.cpp 'template' not supported yet
 draft/temp/temp.local-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.local-5.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.mem-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.mem-3.accept.cpp 'template' not supported yet
 draft/temp/temp.mem-6.accept.cpp 'struct' not supported yet
 draft/temp/temp.mem.enum-1.accept.cpp 'template' not supported yet

@@ -59,6 +59,7 @@ export struct TypeLayout {
   std::uint8_t sysv_eightbytes = 0;
   std::uint8_t sysv_sse_eightbytes = 0;
   bool sysv_stack_record = false;  // by-value MEMORY argument and hidden-pointer result
+  bool sysv_x87_record = false;    // X87 then X87UP: by-value MEMORY argument and a result in ST0
   bool sysv_empty_record = false;  // a call-trivial empty record classified as NO_CLASS
   bool copy_abi_unknown = false;  // records whose defaulted copy has unresolved triviality
   bool calls_abi_uncertain = false;  // records whose non-triviality for calls is not established
@@ -100,13 +101,19 @@ export struct ThrowRuntime {
   EntityId allocate;
   EntityId throw_;
   EntityId int_type_info;
+  EntityId free = EntityId::none;  // `__cxa_free_exception`
   std::map<QualType, EntityId> class_type_info{};
+  // The complete-object destructor of each class built in place that has a nontrivial one.
+  std::map<QualType, EntityId> class_destructor{};
 };
 
 export struct CatchAllRuntime {
   EntityId begin;
   EntityId end;
   EntityId resume;
+  // `void __cxa_rethrow()` (Itanium C++ ABI §2.5.4), for `throw;` in a function with landing
+  // pads (`LowerConfig::unwind_cleanups`); none for a hosted handler.
+  EntityId rethrow = EntityId::none;
 };
 
 // Target and function facts `lower` reads.
@@ -895,18 +902,31 @@ class Lowering {
     landings_.push_back({landing, edges[1].target, n, edges[0].target});
     const l2::Builder::SuccArgs paths[] = {{BlockId(block_map_[raw(edges[0].target)]), {map_[raw(l1_result(n))]}},
                                            {landing, {}}};
-    b_.emit(Op2::unwind_br, {}, {}, {}, 0, paths, origin());
+    b_.emit(Op2::unwind_br, {}, {}, {}, caught(n), paths, origin());
     return {};
   }
+  // Whether an invoke's, throw's or rethrow's pad leads to a handler (`ir::Flag::caught`).
+  Flags caught(NodeId n) const { return f_.node(n).flags & bit(Flag::caught); }
 
   // A throw's `__cxa_throw` call unwinds to its landing pad like an invoke's call, when the
   // L1 throw has an unwind successor ([except.ctor]/2).
+  // The layout of a class exception object the runtime's storage can hold: a known, nonempty
+  // record aligned within the 16 bytes `__cxa_allocate_exception` gives (Itanium C++ ABI §2.4.2,
+  // #2185).
+  std::optional<TypeLayout> exception_layout(QualType type) {
+    const TypeLayout record = layout(type);
+    if (record.kind != TypeKind::record || record.size == 0 || record.layout_uncertain ||
+        record.contains_explicit_alignment || record.align > 16)
+      return std::nullopt;
+    return record;
+  }
+
   void unwind_throw(NodeId n, ValueId state) {
     const BlockId landing{landing_base_ + landing_blocks_};
     landing_blocks_ += 2;
     landings_.push_back({landing, f_.succs_of(n)[0].target, n, BlockId(none)});
     const l2::Builder::SuccArgs paths[] = {{BlockId(raw(landing) + 1), {state}}, {landing, {}}};
-    b_.emit(Op2::unwind_br, {}, {}, {}, 0, paths, origin());
+    b_.emit(Op2::unwind_br, {}, {}, {}, caught(n), paths, origin());
   }
 
   void emit_landing_pads() {
@@ -1471,7 +1491,10 @@ class Lowering {
       }
       case Op::catch__begin:
       case Op::catch__end: {
-        if (!catch_edges_ || nd.block != raw(catch_edges_->handler))
+        // A try block's handler in a function with landing pads (#2184) enters and ends its catch
+        // wherever irgen put them; a hosted handler only in its handler block.
+        const bool handler_ops = config_.unwind_cleanups && config_.catch_all && config_.catch_all->rethrow != EntityId::none;
+        if (!handler_ops && (!catch_edges_ || nd.block != raw(catch_edges_->handler)))
           return fail("unsupported hosted catch operation");
         const bool begin = nd.op == Op::catch__begin;
         const T results[] = {T::state, T::ptr};
@@ -1512,13 +1535,34 @@ class Lowering {
         b_.emit(Op2::ret, {}, ops, {}, 0, {}, o);
         return {};
       }
+      case Op::exc__alloc: {
+        // Itanium C++ ABI §2.4.2: `__cxa_allocate_exception` terminates rather than fail.
+        const auto record = exception_layout(QualType(std::uint32_t(imms[0])));
+        if (!config_.throw_runtime || !record) return fail("`throw` of this class exception object is not supported yet");
+        const T results[] = {T::state, T::ptr};
+        const ValueId args[] = {in(n, 0), constant(T::i64, record->size)};
+        const std::uint64_t call[] = {raw(config_.throw_runtime->allocate), 0, 0, 0};
+        const NodeId allocation = b_.emit(Op2::call, results, args, call, 0, {}, origin());
+        out(n, 0, b_.peek().result(allocation));
+        out(n, 1, b_.peek().result(allocation, 1));
+        return {};
+      }
+      case Op::exc__free: {
+        if (!config_.throw_runtime) return fail("`throw` of this class exception object is not supported yet");
+        const T results[] = {T::state};
+        const ValueId args[] = {in(n, 0), in(n, 1)};
+        const std::uint64_t call[] = {raw(config_.throw_runtime->free), 0, 0, 0};
+        out(n, 0, b_.peek().result(b_.emit(Op2::call, results, args, call, 0, {}, origin())));
+        return {};
+      }
       case Op::throw_: {
         if (!config_.throw_runtime || nd.nsucc > (config_.unwind_cleanups ? 1u : 0u))
           return fail("`throw` is not in the α subset");
         if (nd.nsucc && f_.succs_of(n)[0].nargs) return fail("unsupported throw successor");
         const auto& abi = *config_.throw_runtime;
         const auto type = QualType(std::uint32_t(imms[0]));
-        const bool scalar = type == abi.int_type;
+        const bool in_place = nd.flags & bit(Flag::in_place);
+        const bool scalar = !in_place && type == abi.int_type;
         const ValueId operand = in(n, 1);
         if (b_.peek().type(operand) != (scalar ? T::i32 : T::ptr))
           return fail("`throw` is not in the α subset");
@@ -1526,36 +1570,64 @@ class Lowering {
         EntityId rtti = abi.int_type_info;
         TypeLayout record;
         if (!scalar) {
+          // Other scalars, pointers included, have no type information here yet.
+          if (layout(type).kind != TypeKind::record) return fail("`throw` is not in the α subset");
           const auto found = abi.class_type_info.find(type);
-          if (found == abi.class_type_info.end()) return fail("`throw` is not in the α subset");
-          record = layout(type);
-          if (record.kind != TypeKind::record || record.size == 0 || record.layout_uncertain ||
-              record.contains_explicit_alignment)
-            return fail("`throw` is not in the α subset");
+          const auto layout_of = exception_layout(type);
+          if (found == abi.class_type_info.end() || !layout_of)
+            return fail("`throw` of this class exception object is not supported yet");
+          record = *layout_of;
           rtti = found->second;
         }
         const auto o = origin();
-        // The L1 operand has already been evaluated. Its call, if any, can unwind without
-        // leaving an allocated exception object behind (Itanium EH ABI §2.4).
-        const T allocation_results[] = {T::state, T::ptr};
-        const auto size = scalar ? l2::bytes(T::i32) : record.size;
-        const ValueId allocation_args[] = {in(n, 0), constant(T::i64, size)};
-        const std::uint64_t allocation_call[] = {raw(abi.allocate), 0, 0, 0};
-        const NodeId allocation = b_.emit(Op2::call, allocation_results, allocation_args, allocation_call, 0, {}, o);
-        const ValueId payload = b_.peek().result(allocation, 1);
         const T state_result[] = {T::state};
-        ValueId state = b_.peek().result(allocation);
-        if (scalar) {
-          const ValueId store_args[] = {state, payload, operand};
-          const std::uint64_t alias[] = {imms[0]};
-          state = b_.peek().result(b_.emit(Op2::store, state_result, store_args, alias, 0, {}, o));
+        ValueId state = in(n, 0);
+        ValueId payload = operand;
+        ValueId destroy = constant(T::ptr, 0);
+        if (in_place) {
+          // The object is complete in the storage exc.alloc gave it. The runtime destroys it with
+          // its complete-object destructor (D1), which takes the object's address and returns
+          // nothing, as `__cxa_throw`'s `void (*)(void*)` (Itanium C++ ABI §2.4.3).
+          if (const auto d = abi.class_destructor.find(type); d != abi.class_destructor.end())
+            destroy = emit1(Op2::symbol, T::ptr, {}, {raw(d->second)});
         } else {
-          state = copy_bytes(state, payload, operand, record, imms[0]);
+          // The L1 operand has already been evaluated. Its call, if any, can unwind without
+          // leaving an allocated exception object behind (Itanium EH ABI §2.4).
+          const T allocation_results[] = {T::state, T::ptr};
+          const auto size = scalar ? l2::bytes(T::i32) : record.size;
+          const ValueId allocation_args[] = {state, constant(T::i64, size)};
+          const std::uint64_t allocation_call[] = {raw(abi.allocate), 0, 0, 0};
+          const NodeId allocation = b_.emit(Op2::call, allocation_results, allocation_args, allocation_call, 0, {}, o);
+          payload = b_.peek().result(allocation, 1);
+          state = b_.peek().result(allocation);
+          if (scalar) {
+            const ValueId store_args[] = {state, payload, operand};
+            const std::uint64_t alias[] = {imms[0]};
+            state = b_.peek().result(b_.emit(Op2::store, state_result, store_args, alias, 0, {}, o));
+          } else {
+            state = copy_bytes(state, payload, operand, record, imms[0]);
+          }
         }
         const ValueId type_info = emit1(Op2::symbol, T::ptr, {}, {raw(rtti)});
-        const ValueId throw_args[] = {state, payload, type_info, constant(T::ptr, 0)};
+        const ValueId throw_args[] = {state, payload, type_info, destroy};
         const std::uint64_t throw_call[] = {raw(abi.throw_), 0, 0, 0};
         const NodeId thrown = b_.emit(Op2::call, state_result, throw_args, throw_call, 0, {}, o);
+        if (nd.nsucc) unwind_throw(n, b_.peek().result(thrown));
+        else b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
+        return {};
+      }
+      case Op::rethrow: {
+        // [expr.throw]/4: `__cxa_rethrow` (Itanium C++ ABI §2.5.4), unwinding to its pad as a
+        // throw's call does.
+        if (!config_.catch_all || config_.catch_all->rethrow == EntityId::none ||
+            nd.nsucc > (config_.unwind_cleanups ? 1u : 0u))
+          return fail("`throw;` is not supported yet");
+        if (nd.nsucc && f_.succs_of(n)[0].nargs) return fail("unsupported rethrow successor");
+        const T state_result[] = {T::state};
+        const ValueId args[] = {in(n, 0)};
+        const std::uint64_t call[] = {raw(config_.catch_all->rethrow), 0, 0, 0};
+        const auto o = origin();
+        const NodeId thrown = b_.emit(Op2::call, state_result, args, call, 0, {}, o);
         if (nd.nsucc) unwind_throw(n, b_.peek().result(thrown));
         else b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
         return {};
@@ -1663,11 +1735,13 @@ class Lowering {
     if (l.kind != TypeKind::record || !l.trivial_calls) return {};
     auto words = std::uint32_t((l.size + 7) / 8);
     if (config_.sysv_amd64) {
-      if (l.sysv_stack_record) {
+      if (l.sysv_stack_record || (l.sysv_x87_record && args)) {
         if (!args) return {};
         args->add(first, T::i64, 0, words, l.align > 8 ? 2 : 1);
         return {words, T::i64, l.size};
       }
+      // A record of one x87 long double returns it in ST0 (psABI §3.2.3, X87 and X87UP).
+      if (l.sysv_x87_record) return {1, T::f80, l.size};
       const std::uint8_t chunks = l.sysv_eightbytes, sse = l.sysv_sse_eightbytes;
       if (!chunks) return {};
       auto registers = std::uint32_t(std::popcount(chunks));

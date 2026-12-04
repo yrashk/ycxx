@@ -158,6 +158,10 @@ public:
   QualType placeholder(bool decltype_auto, EntityId concept_ = EntityId::none) {
     return ins_->intern_type(ast::TAuto{u8(decltype_auto), concept_});
   }
+  // `C<args> auto`: the type-constraint's arguments after the first ([dcl.spec.auto.general]/2).
+  QualType placeholder(bool decltype_auto, EntityId concept_, ast::SeqId<ast::TemplateArg> args) {
+    return ins_->intern_type(ast::TAuto{u8(decltype_auto), concept_, args});
+  }
   // The placeholder for a deduced class type that names class template `t` ([dcl.type.class.deduct]).
   QualType deduced_class(EntityId t) { return ins_->intern_type(ast::TAuto{0, EntityId::none, {}, t}); }
   // The class template of `q`'s placeholder for a deduced class type, cv-qualified or not; none
@@ -625,7 +629,8 @@ enum class EntityKind : u8 {
   template_parameter_object,  // a const object, identified by its one canonical value argument
   // A this-adjusting entry of a secondary virtual table (#1154): `scope` is the function it calls,
   // `ordinal` the bytes it subtracts from `this`.
-  this_adjusting_entry
+  this_adjusting_entry,
+  base_object_constructor  // an Itanium C2 entry of a class with virtual bases, with its class as `scope`
 };
 
 // The structure behind an entity id (§4.3): for a function `(scope, name, canonical type)`, with
@@ -709,9 +714,11 @@ public:
     // A variable's type is not part of its identity; a function's is ([basic.link]).
     // A data member is never redeclared with a different type in the same class, and two units or
     // revisions in a shared World may define distinct classes of the same name with different
-    // member types (#1730): include its canonical type so `rec(e).type` is never stale.
+    // member types (#1730): include its canonical type so `rec(e).type` is never stale. So does
+    // each constructor's base-object entry (#1780).
     if (r.kind == EntityKind::function || r.kind == EntityKind::constructor || r.kind == EntityKind::destructor ||
-        r.kind == EntityKind::function_template || r.kind == EntityKind::data_member)
+        r.kind == EntityKind::function_template || r.kind == EntityKind::data_member ||
+        r.kind == EntityKind::base_object_constructor)
       f = ast::mix(f, types_->fp(types_->canonical(r.type)));
     if (r.kind == EntityKind::variable) f = ast::mix(f, std::to_underlying(r.lang));
     // A static local's number among its function's statics of its name ([stmt.dcl]/3).
@@ -804,6 +811,17 @@ struct FieldRec {
   u8 explicit_alignment = 0;
   u8 written_alignment = 0;
   u8 wide_bit_width = 0;
+};
+
+// An unnamed bit-field ([class.bit]/2). It is not a member, so aggregate initialization, defaulted
+// comparison and copies pass it by ([dcl.init.aggr]/2, [class.compare.default]); only the layout
+// sees it, before the field `before` (`fields.size()` after the last).
+struct UnnamedBitFieldRec {
+  u32 before = 0;
+  QualType type{};
+  u8 bit_width = 0;  // zero for `T : 0`, which moves the next field to T's next allocation unit
+  u8 wide_bit_width = 0;
+  bool operator==(const UnnamedBitFieldRec&) const = default;
 };
 
 // What a complete class makes of a special member explicitly defaulted on its first declaration,
@@ -996,6 +1014,7 @@ struct ClassRec {
   // The implicitly defined default constructor of a dynamic class without user-declared ones.
   EntityId implicit_default_ctor = EntityId::none;
   std::vector<FieldRec> fields;        // in declaration order
+  std::vector<UnnamedBitFieldRec> unnamed_bit_fields;  // in declaration order
   std::vector<MemberDeclRec> members;  // member functions and static data members
   // The base member functions its using-declarations introduce ([namespace.udecl]/1), each as
   // its base declares it (`entity` is the base's), except those a member of its own with the
@@ -1041,7 +1060,7 @@ struct ClassRec {
   bool copy_deleted = false;
   bool copy_deleted_by_class_subobject = false;
   CopyState defaulted_copy = CopyState::ordinary;
-  bool defaulted_copy_const = true;  // the implicit parameter when it depends on a defaulted copy
+  bool defaulted_copy_const = true;  // whether the implicit copy constructor takes `const C&` ([class.copy.ctor]/7)
   // The move constructor ([class.copy.ctor]/8): whether one is declared and not deleted, and
   // whether it is then not trivial (user-provided, or implicit and a member's move is not).
   bool move_usable = false;
@@ -1393,8 +1412,12 @@ public:
   bool implicit_move_differs(EntityId c, bool defaulted = false) const {
     const ClassRec* r = find(c);
     if (!r || !r->move_usable || declared_move(c, *r)) return false;
-    // It moves a subobject with a constructor template (#2079).
-    if (r->move_template_nontrivial) return true;
+    return moves_subobject(*r, defaulted);
+  }
+  // Whether an implicit move constructor of `r` moves a subobject by a constructor of the
+  // subobject's own, or by a constructor template (#2079), rather than by its copy.
+  bool moves_subobject(const ClassRec& r, bool defaulted = false) const {
+    if (r.move_template_nontrivial) return true;
     const auto moved = [&](QualType t) {
       t = types_->canonical(t);
       while (types_->is_array(t)) t = types_->canonical(types_->add_cv(types_->rec(t).inner, Types::cv(t)));
@@ -1407,8 +1430,8 @@ public:
                !(defaulted && m->defaulted == CopyState::ordinary);
       return implicit_move_differs(type.entity, defaulted);
     };
-    return std::ranges::any_of(r->bases, [&](const BaseRec& b) { return moved(types_->class_type(b.cls)); }) ||
-           std::ranges::any_of(r->fields, [&](const FieldRec& f) { return moved(f.type); });
+    return std::ranges::any_of(r.bases, [&](const BaseRec& b) { return moved(types_->class_type(b.cls)); }) ||
+           std::ranges::any_of(r.fields, [&](const FieldRec& f) { return moved(f.type); });
   }
   // Whether a `t` can be neither copied nor moved: its copy constructor deleted and no move
   // constructor usable; for an array, its elements'.

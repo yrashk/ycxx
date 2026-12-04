@@ -48,5 +48,13 @@ static_assert(__is_trivially_assignable(HoldsDefaulted&, HoldsDefaulted&&));
 struct HoldsUserMove { UserMove m; };
 static_assert(__is_trivially_assignable(HoldsUserMove&, const HoldsUserMove&));
 static_assert(!__is_trivially_assignable(HoldsUserMove&, HoldsUserMove&&));
+// A member template's specialization is user-provided: a const object selects
+// `operator=(const auto&) const`, as std::ignore's type does; a non-const one still selects the
+// implicit copy assignment ([over.match.best], [class.copy.assign]/9).
+struct Ignore { constexpr const Ignore& operator=(const auto&) const noexcept { return *this; } };
+static_assert(__is_assignable(const Ignore&, const Ignore&));
+static_assert(!__is_trivially_assignable(const Ignore&, const Ignore&));
+static_assert(!__is_trivially_assignable(const Ignore&, int));
+static_assert(__is_trivially_assignable(Ignore&, const Ignore&));
 
 int main() { return 0; }
