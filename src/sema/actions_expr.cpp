@@ -44,9 +44,9 @@ bool Sema::narrows_floating(const Ex& from, Builtin a, Builtin b) {
 auto Sema::float_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
   using enum lex::FloatSuffix;
   const lex::FloatSuffix suffix = lit.float_suffix;
-  Builtin k;
+  Builtin k = Builtin::double_;
   switch (suffix) {
-    case none: k = Builtin::double_; break;
+    case none: break;
     case f: k = Builtin::float_; break;
     case l: k = Builtin::long_double; break;
     case f16: k = Builtin::float16; break;

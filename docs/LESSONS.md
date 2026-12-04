@@ -468,6 +468,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **Match the release flags when a module consumer reports a warning.** GCC 16 diagnosed
+  an uninitialized result after inlining floating-literal type selection at `-O3`. The
+  Dev build suppresses this warning class and passed the runtime cases.
+  - Do: first compile the affected implementation unit with the failing release flags,
+    keeping its module inputs, then confirm that the fix removes the diagnostic there.
+  - Learned on #2302.
+
 - **`gdb` on the `Dev` build finds which entity a check reads.** On #2156, a constrained
   special member's `requires fast` failed with "not usable in constant expressions" while
   `static_assert(fast)` in the same class passed. Reading code did not show why. `gdb` showed
