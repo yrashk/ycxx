@@ -127,8 +127,6 @@ class.base.init-12	8a414c7b09820bd9	clang	0
 class.base.init-12	8a414c7b09820bd9	gcc	0	
 class.base.init-2	7700414b6390e1a8	clang	1	4: base class initializer 'A' names both a direct base class and an inherited virtual base class
 class.base.init-2	7700414b6390e1a8	gcc	1	4: 'struct A' is both a direct base and an indirect virtual base
-class.base.init-3	17ebb1e3850f47e9	clang	1	5: constructor for 'C' creates a delegation cycle [-Wdelegating-ctor-cycles]
-class.base.init-3	17ebb1e3850f47e9	gcc	0	
 class.base.init-4	d4d6d00d3542f98a	clang	0	
 class.base.init-4	d4d6d00d3542f98a	gcc	0	
 class.base.init-5	a58e15372f3ad17a	clang	1	2: reference member 'v' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object

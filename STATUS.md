@@ -468,7 +468,7 @@ What is true of the code today. Work in progress and its owners are tracked in
     byte order and null termination for both empty and nonempty input, and when a nested
     `__has_include` is rejected (#2214). The reviewed cases record expected oracle differences
     for the standard `offset` spelling and the nested query.
-  - Clang 23 and GCC 16 disagree with the draft on 185 automatically extracted tests, both on 85.
+  - Clang 23 and GCC 16 disagree with the draft on 184 automatically extracted tests, both on 84.
     The tests carry an `XFAIL` per oracle, and `tests/draft/DISAGREEMENTS.md` lists them with the
     CWG issues on each subclause. The extractor resolves `error at #N` against the example's code lines, so the
     [basic.scope.class] rejection passes with ycxx, Clang and GCC (#1804).
@@ -2416,9 +2416,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   looked up as usual ([class.base.init]/2); while the class has a dependent base, a nondependent
   class name (`n::B<int>` for a base `n::B<T>`) is checked in each specialization (#1760). Tests:
   `tests/own/inherit/qualified-mem-initializer.{run,reject}.cpp`. Constant evaluation
-  of delegation is #1110; delegating to an explicitly defaulted default constructor and
-  diagnosing indirect cycles are #1750 and #1751.
+  of delegation is #1110. Delegating to an explicitly defaulted default constructor is #1750.
   Tests: `tests/own/delegating-constructors/template-*` (11: 10 pass, 1 XFAIL on #1110).
+- The END check follows selected delegation targets across ordinary definitions and instantiated
+  constructors. Spec and Clang modes diagnose each indirect cycle. GCC mode accepts those cycles.
+  The pinned [class.base.init]/6 test and resident edits cover the diagnostic (#1751).
 - Tests: `tests/own/classes/s3-*` (spec-only, plus two from the review): 16 of 16 pass. 10 more draft examples pass.
 - Not yet: temporaries with destructors created in a conditional operand, value-initializing a
   member subobject whose class has an implicit or defaulted nontrivial constructor, and other

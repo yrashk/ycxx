@@ -12,7 +12,7 @@ filed against the subclause (`cwg-issues.tsv`): an open one is often the cause, 
 can mean the example or the compiler predates the resolution. Triage notes go in the issue
 that fixes the test or the compiler, not here.
 
-185 tests; both oracles disagree on 85.
+184 tests; both oracles disagree on 84.
 
 | test | draft | Clang 23 | GCC 16 | CWG issues on the subclause |
 |---|---|---|---|---|
@@ -125,7 +125,6 @@ that fixes the test or the compiler, not here.
 | [class.access.general-4](class/class.access.general-4.accept.cpp) | accept | rejects: error at unannotated line 3, 4, 12, 19 — 3: expected ';' at end of declaration list; 4: expected ';' at end of declaration list | rejects: error at unannotated line 16, 17 — 16: 'typedef int A::I' is private within this context; 17: 'typedef int A::I' is private within this context | open: [3068](https://wg21.link/cwg3068); 1 resolved |
 | [class.access.general-5](class/class.access.general-5.reject.cpp) | reject | no error at line 10; error at unannotated line 7 — 7: 'TT' is a protected member of 'C&lt;B&gt;' | agrees | open: [3068](https://wg21.link/cwg3068); 1 resolved |
 | [class.protected-1](class/class.protected-1.reject.cpp) | reject | agrees | no error at line 22 — 16: 'int B::i' is protected within this context; 17: 'int B::i' is protected within this context | open: [19](https://wg21.link/cwg19), [472](https://wg21.link/cwg472), [1007](https://wg21.link/cwg1007), [1883](https://wg21.link/cwg1883), [2187](https://wg21.link/cwg2187), [2244](https://wg21.link/cwg2244); 3 resolved |
-| [class.base.init-3](class/class.base.init-3.reject.cpp) | reject | no error at line 4 — 5: constructor for 'C' creates a delegation cycle [-Wdelegating-ctor-cycles] | accepts | open: [2056](https://wg21.link/cwg2056), [2135](https://wg21.link/cwg2135), [2204](https://wg21.link/cwg2204), [2403](https://wg21.link/cwg2403), [2669](https://wg21.link/cwg2669), [3223](https://wg21.link/cwg3223) (+2); 14 resolved |
 | [class.base.init-5](class/class.base.init-5.reject.cpp) | reject | agrees | accepts | open: [2056](https://wg21.link/cwg2056), [2135](https://wg21.link/cwg2135), [2204](https://wg21.link/cwg2204), [2403](https://wg21.link/cwg2403), [2669](https://wg21.link/cwg2669), [3223](https://wg21.link/cwg3223) (+2); 14 resolved |
 | [class.base.init-8](class/class.base.init-8.reject.cpp) | reject | no error at line 6; error at unannotated line 2 — 2: reference member 'v' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object | accepts | open: [2056](https://wg21.link/cwg2056), [2135](https://wg21.link/cwg2135), [2204](https://wg21.link/cwg2204), [2403](https://wg21.link/cwg2403), [2669](https://wg21.link/cwg2669), [3223](https://wg21.link/cwg3223) (+2); 14 resolved |
 | [class.inhctor.init-1](class/class.inhctor.init-1.reject.cpp) | reject | agrees | error at unannotated line 12, 26 — 22: use of deleted function 'D1::D1()'; 12: no matching function for call to 'B1::B1()' | 1 resolved |
