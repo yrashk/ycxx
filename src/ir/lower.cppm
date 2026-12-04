@@ -1561,6 +1561,8 @@ class Lowering {
         EntityId rtti = abi.int_type_info;
         TypeLayout record;
         if (!scalar) {
+          // Other scalars, pointers included, have no type information here yet.
+          if (layout(type).kind != TypeKind::record) return fail("`throw` is not in the α subset");
           const auto found = abi.class_type_info.find(type);
           const auto layout_of = exception_layout(type);
           if (found == abi.class_type_info.end() || !layout_of)
