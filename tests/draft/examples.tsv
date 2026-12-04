@@ -808,10 +808,10 @@ temp.deduct.general-7	temp.deduct.general	8	source/templates.tex:8140	accept
 temp.deduct.general-8	temp.deduct.general	9	source/templates.tex:8171	skip	fragment: both oracles report errors an incomplete example produces (line 15: a type specifier is required for all declarations)
 temp.deduct.general-9	temp.deduct.general	10	source/templates.tex:8202	accept	
 temp.deduct.general-10	temp.deduct.general	11	source/templates.tex:8226	reject	
-temp.deduct.general-11	temp.deduct.general	11	source/templates.tex:8235	accept	
-temp.deduct.general-12	temp.deduct.general	11	source/templates.tex:8254	accept	
-temp.deduct.general-13	temp.deduct.general	11	source/templates.tex:8286	accept	
-temp.deduct.general-14	temp.deduct.general	11	source/templates.tex:8294	accept	
+temp.deduct.general-11	temp.deduct.general	11	source/templates.tex:8235	accept	Use a distinguishable fallback to check that a nonclass qualifier discards the candidate, with a valid nested type as a control.
+temp.deduct.general-12	temp.deduct.general	11	source/templates.tex:8254	accept	Check that each invalid member substitution discards its candidate and keep the draft's bare dependent template name.
+temp.deduct.general-13	temp.deduct.general	11	source/templates.tex:8286	accept	Observe the fallback for a nonclass member-pointer owner and the original candidate for a class owner.
+temp.deduct.general-14	temp.deduct.general	11	source/templates.tex:8294	accept	Observe the fallback for the nonstructural class and the original candidate for a public aggregate and an integer.
 temp.deduct.general-15	temp.deduct.general	11	source/templates.tex:8309	reject	
 temp.deduct.general-16	temp.deduct.general	12	source/templates.tex:8331	reject	
 temp.deduct.call-1	temp.deduct.call	1	source/templates.tex:8372	skip	fragment: both oracles report errors an incomplete example produces (line 3: a type specifier is required for all declarations)

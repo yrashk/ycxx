@@ -165,6 +165,69 @@ fingerprint = "b3997cbcdcae8e5d"
 reason = "Forward-declare the array template and complex type used by references."
 prepend = "template<class> struct Array;\nstruct dcomplex;\n"
 
+["temp.deduct.general-11"]
+fingerprint = "e40cbfa4c0379000"
+reason = "Use a distinguishable fallback to check that a nonclass qualifier discards the candidate, with a valid nested type as a control."
+prepend = '''
+template<class T> long f(...);
+struct HasB { using B = int; };
+'''
+replace = [{ from = 'int i = f<int>(0);', to = 'static_assert(__is_same(decltype(f<int>(0)), long));' }]
+append = 'static_assert(__is_same(decltype(f<HasB>(0)), int));'
+
+["temp.deduct.general-12"]
+fingerprint = "37c503d7ca290687"
+reason = "Check that each invalid member substitution discards its candidate and keep the draft's bare dependent template name."
+xfail = 'the bare dependent template argument name T::TT is rejected before substitution (#2337)'
+prepend = '''
+// XFAIL: gcc GCC 16 rejects the bare dependent template argument name T::TT at the declaration (#2337)
+// XFAIL: clang Clang 23 rejects the bare dependent template argument name T::TT at the declaration (#2337)
+template<class T> int f(...);
+template<class T> int g(...);
+template<class T> int h(...);
+
+struct HasMembers {
+  using Y = int;
+  static constexpr int N = 1;
+  template<class T> struct TT {};
+};
+'''
+replace = [
+  { from = 'f<A>(0);', to = 'static_assert(__is_same(decltype(f<A>(0)), int));' },
+  { from = 'f<B>(0);', to = 'static_assert(__is_same(decltype(f<B>(0)), int));' },
+  { from = 'g<C>(0);', to = 'static_assert(__is_same(decltype(g<C>(0)), int));' },
+  { from = 'h<D>(0);', to = 'static_assert(__is_same(decltype(h<D>(0)), int));' },
+]
+append = '''
+static_assert(__is_same(decltype(f<HasMembers>(0)), void));
+static_assert(__is_same(decltype(g<HasMembers>(0)), void));
+static_assert(__is_same(decltype(h<HasMembers>(0)), void));
+'''
+
+["temp.deduct.general-13"]
+fingerprint = "ff018303c6d4d772"
+reason = "Observe the fallback for a nonclass member-pointer owner and the original candidate for a class owner."
+prepend = '''
+template<class T> long f(...);
+struct Owner {};
+'''
+replace = [{ from = 'int i = f<int>(0);', to = 'static_assert(__is_same(decltype(f<int>(0)), long));' }]
+append = 'static_assert(__is_same(decltype(f<Owner>(0)), int));'
+
+["temp.deduct.general-14"]
+fingerprint = "ab73e820a6a7eda7"
+reason = "Observe the fallback for the nonstructural class and the original candidate for a public aggregate and an integer."
+xfail = 'dependent value-initialization in the template argument S<T, T{}> is unsupported (#209, #317)'
+prepend = '''
+template<class T> long f(...);
+struct Public { int m; };
+'''
+replace = [{ from = 'int i0 = f<X>(0);', to = 'static_assert(__is_same(decltype(f<X>(0)), long));' }]
+append = '''
+static_assert(__is_same(decltype(f<Public>(0)), int));
+static_assert(__is_same(decltype(f<int>(0)), int));
+'''
+
 ["temp.deduct.general-1"]
 fingerprint = "6084c7c8e8c951b7"
 reason = "Supply the declarations that the example's deduction calls refer to."
