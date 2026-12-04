@@ -85,12 +85,13 @@ struct Build {
   using Key = RequestId;
   using Value = Built;
   static engine::query_task<Value> run(engine::Ctx& cx, RequestId r);
-  static std::string errors(const Value& v) {  // for traces (#245)
+  static std::string errors(const Value& v, const engine::Tracer& tracer) { return errors(v, &tracer); }
+  static std::string errors(const Value& v, const engine::Tracer* tracer = nullptr) {
     std::string out;
     for (const UnitBuilt& u : v.units) {
       if (!u.readable) out += "cannot read a source file\n";
-      for (const Message& m : u.messages) m.append_trace_error(out);
-      for (const Message& m : u.errors) m.append_trace_error(out);
+      for (const Message& m : u.messages) m.append_trace_error(out, tracer);
+      for (const Message& m : u.errors) m.append_trace_error(out, tracer);
     }
     if (v.linked) {
       for (const std::string& e : v.linked->errors) out += e + "\n";

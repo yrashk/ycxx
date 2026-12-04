@@ -1737,6 +1737,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   from stderr loses secondary locations and editor ranges.
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
+- **A cached warning can be an error for one request.** Apply the command's warning options
+  when rendering trace details. Test promotion, ordinary reporting and suppression against
+  the same reused build. Learned on #2227.
 
 - **A tentative parse decides on syntax diagnostics, not on errors or on where it stopped.** The
   first #1190 version took a template argument as a type-id only if its parse gave no error. That

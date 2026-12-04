@@ -29,3 +29,8 @@ its instantiation chain from demand sites, as described in the query-engine desi
 Use stable diagnostic codes for tooling and stable working-draft clause names for references.
 Use a fix-it for a source edit that the compiler can justify. Advice for a decision that depends
 on the programmer's intent is help text.
+
+The trace uses the requesting compiler invocation's warning options to choose error origins.
+A warning that the invocation promotes appears as an error with its original range. An
+ordinary or suppressed warning does not mark a cell as an error origin. The cached
+diagnostic retains its original severity so subsequent requests can make their own decision.

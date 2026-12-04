@@ -50,7 +50,7 @@ struct Message {
   std::string clause{};
   std::string help{};
 
-  void append_trace_error(std::string& out) const;
+  void append_trace_error(std::string& out, const engine::Tracer* tracer) const;
 };
 
 // Both the command line and the engine trace use this text layout. The trace stores plain text
@@ -165,9 +165,10 @@ struct TuFront {
   static engine::query_task<Value> run(engine::Ctx& cx, TuId tu);
   static engine::SourceSpan trace_span(const engine::Db& db, TuId tu) { return tu_span(db, tu); }
   // For traces (#245): its errors, with the same source excerpts as the compiler.
-  static std::string errors(const Value& v) {
+  static std::string errors(const Value& v, const engine::Tracer& tracer) { return errors(v, &tracer); }
+  static std::string errors(const Value& v, const engine::Tracer* tracer = nullptr) {
     std::string out;
-    for (const Message& m : v.messages) m.append_trace_error(out);
+    for (const Message& m : v.messages) m.append_trace_error(out, tracer);
     return out;
   }
 };
