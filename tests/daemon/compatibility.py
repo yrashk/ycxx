@@ -5145,6 +5145,9 @@ struct R {
 };
 #ifdef USE_DEFAULT
 R selected;
+#elif defined(UNEVALUATED)
+using Result = decltype(R());
+static_assert(noexcept(R()));
 #else
 int main() { int value = 17; R selected(value); return selected.ref != value; }
 #endif
@@ -5159,6 +5162,7 @@ struct R { const int& ref; R() : ref(select(42)) {} };
             options = [target, '-fcompat=' + mode, '-fsyntax-only']
             cases = [('member.cpp', [], mode == 'gcc'),
                      ('selected.cpp', ['-DUSE_DEFAULT'], mode == 'gcc'),
+                     ('selected.cpp', ['-DUNEVALUATED'], True),
                      ('selected.cpp', [], True), ('unrelated.cpp', [], True)]
             for unit, flags, accepted in cases:
                 cold, warm = (world.cxx([*options, *flags, unit], scope, env, timeout=40)

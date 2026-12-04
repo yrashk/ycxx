@@ -3605,8 +3605,10 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     // The early scalar value may have been folded before all class members were visible.
     else if (auto d = p_->dmi(f.entity)) {
       init = member_initializer(f, *d);
-      // [class.base.init]/13: diagnose only when this constructor uses the default.
-      if (init.ok() && s_.types().is_reference(f.type) && s_.compatibility() != ast::Compatibility::gcc &&
+      // An explicitly defaulted constructor also uses this body for its exception specification.
+      // Sema::construct checks its binding when the definition is required ([class.base.init]/13).
+      if (s_.current_function != rec.defaulted_default_ctor && init.ok() && s_.types().is_reference(f.type) &&
+          s_.compatibility() != ast::Compatibility::gcc &&
           !s_.check_binding_lifetime(init, false, init.begin))
         init = {};
     } else if (f.init != ConstId::none) init = s_.literal(sema::Types::unqualified(f.type), f.init, ast::ValueCategory::prvalue, 0, 0);
