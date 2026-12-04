@@ -4642,13 +4642,13 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   plain text with excerpts, and `-fdiagnostics-plain-output` chooses single-line output.
 - The editor uses the same diagnostic ranges and related notes. The engine trace uses the
   shared terminal layout and highlights error, note, and help lines in its interactive pane.
+- Macro argument-count diagnostics name the macro, give both counts, and point to its
+  definition through the shared CLI, editor, and trace path. (#2207)
 - Ordinary overload calls list a bounded set of candidates and why they failed. A failed
   simple concept requirement can point into the concept definition. Class declarations
   missing their semicolon have an insertion hint at a written closing brace.
 - `daemon.diagnostics` checks text, warning controls, terminal color, editor ranges and
   cold/resident agreement.
-- Macro argument-count diagnostics name the macro, give both counts, and point to its
-  definition through the shared CLI, editor, and trace path. (#2207)
 
 ## Warning controls for freestanding builds
 
