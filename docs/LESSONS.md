@@ -1366,6 +1366,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
+  whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed
+  in C++17. libycxx's mutex uses that form, so four headers stopped on it (#1293).
+  - Do: when a check rejects library code that GCC and Clang both accept silently, read the
+    current wording of the clause before treating the library as wrong, and cite the clause in
+    the check's comment.
+  - Learned on #1293.
+
 - **A target's record layout needs no sysroot: read constants from Clang's assembly.** For #307,
   unnamed bit-fields lay out differently on aarch64-linux-gnu (their types align the record)
   than on x86-64 Linux and arm64 Darwin, and no GCC cross compiler was at hand.

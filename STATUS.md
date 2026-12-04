@@ -1332,7 +1332,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   for loads, stores, exchange, compare-exchange, additive and bitwise updates, and
   thread fences, on 1-, 2-, 4- and 8-byte objects on both targets. The x86-64 back end uses
   plain loads and stores, XCHG, LOCK XADD, and LOCK CMPXCHG (a retry loop for AND, OR and XOR);
-  the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order
+  the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order. A
+  compare-exchange failure order may be stronger than its success order: on AArch64 `CASA`
+  acquires for either (#1293, libycxx's mutex)
   (`tests/own/builtins/gnu-atomics-*.run.cpp`, run on Linux by `unit.linux_gnu_atomics`). Both targets define the six GNU order macros and
   `__GCC_ATOMIC_*_LOCK_FREE` (2 for every type, #2004), and support the null alignment lock-free
   query for size 3 and the native widths. aarch64-linux-gnu accepts the same, without code
