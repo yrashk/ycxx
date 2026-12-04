@@ -410,9 +410,9 @@ dcl.link-4	dcl.link	7	source/declarations.tex:9514	reject
 dcl.link-5	dcl.link	8	source/declarations.tex:9543	reject	
 dcl.attr.grammar-1	dcl.attr.grammar	2	source/declarations.tex:9680	reject	
 dcl.attr.grammar-2	dcl.attr.grammar	9	source/declarations.tex:9786	reject	
-dcl.align-1	dcl.align	5	source/declarations.tex:9842	reject	
+dcl.align-1	dcl.align	5	source/declarations.tex:9842	reject	Check the weak alignment at the class head where the offending specifier appears.
 dcl.align-2	dcl.align	6	source/declarations.tex:9863	skip	ill-formed, no diagnostic required: no verdict to test
-dcl.align-3	dcl.align	7	source/declarations.tex:9875	skip	fragment: both oracles report errors an incomplete example produces (line 1: use of undeclared identifier 'T')
+dcl.align-3	dcl.align	7	source/declarations.tex:9875	accept	Use a data member to verify buffer size and placement with weaker and stronger alignment requests.
 dcl.align-4	dcl.align	8	source/declarations.tex:9888	reject	
 dcl.attr.assume-1	dcl.attr.assume	3	source/declarations.tex:9932	accept	
 dcl.attr.fallthrough-1	dcl.attr.fallthrough	3	source/declarations.tex:10039	reject	
@@ -602,15 +602,15 @@ over.best.ics.general-3	over.best.ics.general	12	source/overloading.tex:2292	rej
 over.ics.ref-1	over.ics.ref	1	source/overloading.tex:2461	accept	
 over.ics.ref-2	over.ics.ref	4	source/overloading.tex:2511	skip	no code: the example is prose
 over.ics.list-1	over.ics.list	2	source/overloading.tex:2551	reject	
-over.ics.list-2	over.ics.list	5	source/overloading.tex:2594	skip	fragment: both oracles report errors an incomplete example produces (line 5: a type specifier is required for all declarations)
-over.ics.list-3	over.ics.list	7	source/overloading.tex:2650	skip	fragment: both oracles report errors an incomplete example produces (line 7: a type specifier is required for all declarations)
+over.ics.list-2	over.ics.list	5	source/overloading.tex:2594	reject	Put the calls in functions and preserve the narrowing diagnostic. A deleted competing constructor checks the choice for the numeric list.
+over.ics.list-3	over.ics.list	7	source/overloading.tex:2650	reject	Check each call where its overloads are visible and preserve the narrowing and ambiguity diagnostics.
 over.ics.list-4	over.ics.list	8	source/overloading.tex:2688	reject	Put the braced-argument calls in function scope.
 over.ics.list-5	over.ics.list	9	source/overloading.tex:2707	reject	Put the braced-argument calls in function scope.
 over.ics.list-6	over.ics.list	10	source/overloading.tex:2729	reject	Put the braced-argument calls in function scope.
 over.ics.list-7	over.ics.list	10	source/overloading.tex:2739	accept	Put the empty-braced-list call in function scope.
 over.ics.rank-1	over.ics.rank	3	source/overloading.tex:2804	accept	
-over.ics.rank-2	over.ics.rank	3	source/overloading.tex:2815	skip	fragment: both oracles report errors an incomplete example produces (line 5: a type specifier is required for all declarations)
-over.ics.rank-3	over.ics.rank	3	source/overloading.tex:2865	skip	fragment: both oracles report errors an incomplete example produces (line 16: expected unqualified-id)
+over.ics.rank-2	over.ics.rank	3	source/overloading.tex:2815	accept	Give the three array-reference overloads distinct return types to check each annotated choice.
+over.ics.rank-3	over.ics.rank	3	source/overloading.tex:2865	accept	Distinguish reference-category and member versus nonmember overloads by their return types.
 over.ics.rank-4	over.ics.rank	3	source/overloading.tex:2897	accept	
 over.ics.rank-5	over.ics.rank	3	source/overloading.tex:2915	accept	
 over.ics.rank-6	over.ics.rank	3	source/overloading.tex:2937	reject	

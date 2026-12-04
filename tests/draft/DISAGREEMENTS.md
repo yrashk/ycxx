@@ -12,7 +12,7 @@ filed against the subclause (`cwg-issues.tsv`): an open one is often the cause, 
 can mean the example or the compiler predates the resolution. Triage notes go in the issue
 that fixes the test or the compiler, not here.
 
-186 tests; both oracles disagree on 86.
+185 tests; both oracles disagree on 85.
 
 | test | draft | Clang 23 | GCC 16 | CWG issues on the subclause |
 |---|---|---|---|---|
@@ -106,7 +106,6 @@ that fixes the test or the compiler, not here.
 | [basic.namespace.general-1](dcl/basic.namespace.general-1.accept.cpp) | accept | agrees | rejects: error at unannotated line 1 — 1: 'module' does not name a type |  |
 | [namespace.udecl-5](dcl/namespace.udecl-5.reject.cpp) | reject | no error at line 11 — 10: redeclaration of using declaration | agrees | open: [109](https://wg21.link/cwg109), [169](https://wg21.link/cwg169), [813](https://wg21.link/cwg813), [1960](https://wg21.link/cwg1960), [3028](https://wg21.link/cwg3028), [3037](https://wg21.link/cwg3037); 15 resolved |
 | [dcl.link-4](dcl/dcl.link-4.reject.cpp) | reject | agrees | accepts | open: [168](https://wg21.link/cwg168), [358](https://wg21.link/cwg358), [1703](https://wg21.link/cwg1703), [1713](https://wg21.link/cwg1713), [1817](https://wg21.link/cwg1817), [1869](https://wg21.link/cwg1869) (+3); 10 resolved |
-| [dcl.align-1](dcl/dcl.align-1.reject.cpp) | reject | no error at line 4; error at unannotated line 2 — 2: requested alignment is less than minimum alignment of 8 for type 'U' | accepts | open: [1039](https://wg21.link/cwg1039), [1617](https://wg21.link/cwg1617), [1627](https://wg21.link/cwg1627), [2223](https://wg21.link/cwg2223), [3024](https://wg21.link/cwg3024); 5 resolved |
 | [dcl.align-4](dcl/dcl.align-4.reject.cpp) | reject | no error at line 5; error at unannotated line 4 — 1: 'alignas' attribute only applies to variables, data members and tag types; 4: redeclaration has different alignment requirement (4 vs 8) | no error at line 5 — 1: 'alignas' on function declaration [-Wattributes] | open: [1039](https://wg21.link/cwg1039), [1617](https://wg21.link/cwg1617), [1627](https://wg21.link/cwg1627), [2223](https://wg21.link/cwg2223), [3024](https://wg21.link/cwg3024); 5 resolved |
 | [dcl.attr.fallthrough-1](dcl/dcl.attr.fallthrough-1.reject.cpp) | reject | agrees | accepts | 1 resolved |
 | [dcl.attr.annotation-2](dcl/dcl.attr.annotation-2.accept.cpp) | accept | rejects: error at unannotated line 1, 2, 3 — 1: expected ']'; 1: expected unqualified-id | agrees | 3 resolved |

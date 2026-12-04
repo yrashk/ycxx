@@ -1181,6 +1181,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
+  offset check. Test a request above and below the element type’s natural alignment, and
+  check the buffer’s size and offset as well as the enclosing type’s alignment. Verify that
+  removing the stronger request fails the test. Learned on #2229.
+
 - **Remove cached oracle verdicts when adding a reviewed draft case.** macOS regeneration reruns
   the automatic fragments and leaves reviewed cases to the driver. #2218 caught old rows that
   ordinary regeneration had left behind. Both modes now keep the same set of eligible examples.
