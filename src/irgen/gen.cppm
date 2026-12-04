@@ -81,18 +81,20 @@ struct FunctionInput {
   };
   std::span<const StaticGuard> guards{};
   ast::EntityId guard_acquire = ast::EntityId::none, guard_release = ast::EntityId::none;
+  ast::EntityId guard_abort = ast::EntityId::none;  // for an initializer that throws, with `unwind_cleanups`
   ast::EntityId atexit = ast::EntityId::none, dso = ast::EntityId::none;
   bool hosted_catch = false;  // the native frontend has certified this occurrence
   std::optional<std::uint32_t> catch_int_binding{};  // local index after the handler's return has been checked
   ast::NodeId cleanup_call = ast::NodeId::none;  // the certified hosted cleanup call
   ast::EntityId constructor_cleanup = ast::EntityId::none;  // the selected union member's destructor
   UnwindCleanupChecks unwind_cleanup_checks = UnwindCleanupChecks::none;
-  // A potentially throwing call with pending local destructors becomes an `invoke` whose unwind
-  // edge destroys them and resumes (#1929; [except.ctor]/2). A function whose other exceptional
-  // obligations (subobjects, guards, partial aggregates) could also be pending is generated
-  // without this, so its frame gets no unwind information and an exception terminates there.
+  // A potentially throwing call with pending local destructors or exceptional obligations
+  // becomes an `invoke` whose unwind edge destroys them and resumes (#1929, #1932;
+  // [except.ctor]), and a throw-expression gets the same edge (#2162). A function where an
+  // exception could need what landing pads do not express (`Gen::Unmodeled`, `Gen::Cleaning`, a
+  // rethrow with objects pending) is generated without this, so its frame gets no unwind
+  // information and an exception terminates there.
   bool unwind_cleanups = false;
-  bool unwind_structor = false;  // a constructor or destructor: its subobjects are not modeled
   bool exceptions_enabled = true;  // native lowering's language mode
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
   ast::EntityId destructor_table = ast::EntityId::none;
@@ -214,7 +216,7 @@ class Gen {
       : in_(in), ast_(in.ast), fn_(fn), facts_(facts), planned_bypasses_(planned_bypasses), capture_(capture) {}
 
   std::expected<FunctionIr, Refusal> run() {
-    unwinding_ = fn_.unwind_cleanups && !fn_.thunk && !fn_.unwind_structor && !fn_.hosted_catch &&
+    unwinding_ = fn_.unwind_cleanups && !fn_.thunk && !fn_.hosted_catch &&
                  fn_.cleanup_call == ast::NodeId::none && fn_.constructor_cleanup == ast::EntityId::none &&
                  fn_.exceptions_enabled && !noexcept_function();
     try {
@@ -257,6 +259,12 @@ class Gen {
   bool scalar_array(ast::QualType q) {
     while (cls(q) == TypeClass::array) q = facts_.element(q);
     return cls(q) != TypeClass::record;
+  }
+  // The destructor of a class object, or of an array's elements, when it is not trivial.
+  ast::EntityId destructor_of(ast::QualType q) {
+    if (facts_.is_reference(q)) return ast::EntityId::none;
+    while (cls(q) == TypeClass::array) q = facts_.element(q);
+    return cls(q) == TypeClass::record ? facts_.destructor_of(facts_.class_entity(q)) : ast::EntityId::none;
   }
   bool same_type(ast::QualType a, ast::QualType b) { return facts_.canonical(a) == facts_.canonical(b); }
   bool is_signed(ast::QualType q) { return facts_.integer(q).is_signed; }
@@ -389,6 +397,13 @@ class Gen {
     ir::Storage storage = ir::Storage::automatic;
     std::optional<uint32_t> vacuous_local = {};  // a declaration a jump can bypass
     bool conditional = false;  // a null pointer denotes a temporary that was not created
+    // An exceptional obligation (`Obligation`, #1932): only a landing pad discharges it, by
+    // calling `destructor` on the subobject or element at `place`, or else `release` with
+    // `release_args` (a deallocation function, `__cxa_guard_abort`). Normal exits skip it.
+    std::uint32_t obligation = 0;
+    ast::EntityId release = ast::EntityId::none;
+    std::array<ValueId, 2> release_args{};
+    std::uint8_t release_arity = 0;
   };
   void begin_lifetime(const Place& p, ir::Flags flags = 0) {
     ValueId ops[] = {p.ptr};
@@ -435,7 +450,8 @@ class Gen {
   // Ends the objects of the scopes above `depth`, innermost first; the scopes stay open.
   void exit_scopes(std::size_t depth) {
     for (std::size_t i = scopes_.size(); i-- > depth;)
-      for (auto p = scopes_[i].rbegin(); p != scopes_[i].rend(); ++p) end_lifetime(*p);
+      for (auto p = scopes_[i].rbegin(); p != scopes_[i].rend(); ++p)
+        if (!p->obligation) end_lifetime(*p);
   }
 
   // Full-expressions ([intro.execution]): the temporaries one materializes are destroyed at its
@@ -447,6 +463,7 @@ class Gen {
     std::vector<Ending> ts = std::move(temps_.back());
     temps_.pop_back();
     for (auto t = ts.rbegin(); t != ts.rend(); ++t) {
+      if (t->obligation) continue;  // its `Obligation` has ended
       if (t->conditional) if_nonnull(t->place.ptr, [&] { end_lifetime(*t); });
       else end_lifetime(*t);
     }
@@ -606,16 +623,21 @@ class Gen {
 
   ir::NodeId last_node() const { return ir::NodeId(uint32_t(debug_.loc.size() - 1)); }
 
+  // The subobject a destructor's `DestroyMember` destroys: a member, or a base (field `~0u`).
+  Place destroyed_member(At m) {
+    auto d = get<ast::DestroyMember>(m);
+    Place self{*this_, facts_.pointee(*fn_.this_type)};
+    return d.field == ~0u ? subobject(self, ir::Step::base, std::to_underlying(facts_.class_entity(d.type)), d.type)
+                          : subobject(self, ir::Step::field, d.field, d.type);
+  }
+
   void ret_(std::optional<ValueId> v) {
     exit_scopes(0);
     // A destructor's members are destroyed after its body, on every way out ([class.dtor]/13).
-    for (At m : epilogue_) {
-      auto d = get<ast::DestroyMember>(m);
-      Place self{*this_, facts_.pointee(*fn_.this_type)};
-      destroy(d.field == ~0u ? subobject(self, ir::Step::base, std::to_underlying(facts_.class_entity(d.type)), d.type)
-                             : subobject(self, ir::Step::field, d.field, d.type),
-              d.destructor);
-    }
+    // A member's destructor that throws leaves the others to destroy in an order no landing pad
+    // here expresses (`Cleaning`).
+    Cleaning cleaning(*this);
+    for (At m : epilogue_) destroy(destroyed_member(m), get<ast::DestroyMember>(m).destructor);
     std::vector<ValueId> ops{state_};
     if (v) ops.push_back(*v);
     emit(ir::Op::ret, {}, ops);
@@ -838,6 +860,13 @@ class Gen {
         return 0;
       });
       if (fn_.constructor_cleanup != ast::EntityId::none) initialized_member_ = p;
+      // The initialized subobject is destroyed if a later one's initializer or the body throws
+      // ([except.ctor]/3); a variant member is not ([class.dtor]/13).
+      if (m.variant == ~0u) {
+        Obligation subobject(*this);
+        subobject.destroy(p, destructor_of(m.type));
+        subobject.keep();
+      }
     } else if (is<ast::DelegatingInit>(a)) {
       if (!this_) unsupported(a, "outside a constructor");
       auto d = get<ast::DelegatingInit>(a);
@@ -847,11 +876,21 @@ class Gen {
         call_constructor(*this_, child(a, d.call), false, ir::bit(ir::Flag::not_constexpr));
         return 0;
       });
+      // The object is complete: if the body throws, its destructor runs ([except.ctor]/4).
+      const ast::QualType self = facts_.pointee(*fn_.this_type);
+      Obligation object(*this);
+      object.destroy({*this_, self}, destructor_of(self));
+      object.keep();
     } else if (is<ast::Destructor>(a)) {
       auto d = get<ast::Destructor>(a);
       // [class.cdtor]: virtual calls during destruction use the destructor's class.
       if (fn_.destructor_table != ast::EntityId::none) install_vptr(fn_.destructor_table);
       for (ast::Child c : ast_.children(d.members)) epilogue_.push_back(child(a, c));
+      // An exception from the body destroys them too, the first destroyed last pending
+      // ([class.dtor]/13, [except.ctor]/3).
+      Obligation members(*this);
+      for (auto m = epilogue_.rbegin(); m != epilogue_.rend(); ++m) members.destroy(destroyed_member(*m), get<ast::DestroyMember>(*m).destructor);
+      members.keep();
       stmt(child(a, d.body));
     } else if (is<ast::DeclStmt>(a)) {
       for (ast::Child c : ast_.children(get<ast::DeclStmt>(a).decls)) {
@@ -1335,8 +1374,12 @@ class Gen {
   // value-initialized element is already zero.
   void initialize(const Place& p, At e, bool zeroed, bool select_class = false) {
     Position here(*this, e.offset);
-    // An array of class objects can be partly constructed ([except.ctor]/3).
-    Unmodeled elements(*this, cls(p.type) == TypeClass::array && !scalar_array(p.type));
+    // An array of class objects can be partly constructed ([except.ctor]/3). A list records its
+    // elements' obligations: sema gives every class array with a destructor one, defaults
+    // included (`unit.linux_local_unwind`'s arrays, #2162). Any other form would be a loop over
+    // the elements, which records none.
+    Unmodeled elements(*this, cls(p.type) == TypeClass::array && destructor_of(p.type) != ast::EntityId::none &&
+                                  !is<ast::InitList>(strip_parens(e)));
     if (is<ast::Paren>(e)) return initialize(p, child(e, get<ast::Paren>(e).operand), zeroed, select_class);
     if (is<ast::DefaultArg>(e))
       return pinned([&] { initialize(p, child(e, get<ast::DefaultArg>(e).arg), zeroed, select_class); });
@@ -1371,8 +1414,9 @@ class Gen {
       return;
     }
     if (is<ast::InitList>(e)) {
-      // A later element's initializer can throw after an earlier one is complete ([dcl.init.aggr]).
-      Unmodeled elements(*this, ast_.children(get<ast::InitList>(e).elems).size() > 1);
+      // A later element's initializer can throw after an earlier one is complete: the completed
+      // elements are destroyed ([dcl.init.aggr], [except.ctor]/3).
+      Obligation elements(*this);
       bool array = cls(p.type) == TypeClass::array;
       // A class's elements are its direct bases, then its members ([dcl.init.aggr]/2).
       ast::EntityId owner = array ? ast::EntityId::none : facts_.class_entity(p.type);
@@ -1381,7 +1425,9 @@ class Gen {
       for (ast::Child c : ast_.children(get<ast::InitList>(e).elems)) {
         At x = child(e, c);
         if (i < bases.size()) {
-          initialize(subobject(p, ir::Step::base, std::to_underlying(bases[i]), info(x).type), x, zeroed);
+          const Place base = subobject(p, ir::Step::base, std::to_underlying(bases[i]), info(x).type);
+          initialize(base, x, zeroed);
+          elements.destroy(base, destructor_of(base.type));
         } else {
           uint32_t index = i - uint32_t(bases.size());
           ast::QualType type = info(x).type;
@@ -1415,6 +1461,7 @@ class Gen {
           } else {
             initialize(destination, x, zeroed, select_element);
           }
+          elements.destroy(destination, destructor_of(type));
           // [basic.life], [dcl.init.aggr]: a later default can read an earlier initialized
           // scalar member before initialization of the complete aggregate finishes.
           if (!array && bases.empty() && !destination.bit_field && destination.subobject_init != SubobjectInit::scalar) {
@@ -1427,12 +1474,15 @@ class Gen {
       return;
     }
     if (is<ast::Lambda>(e)) {
-      Unmodeled captures(*this, ast_.children(get<ast::Lambda>(e).inits).size() > 1);
-      // A closure object: each capture's member initialized in order ([expr.prim.lambda.capture]/15).
+      // A closure object: each capture's member initialized in order ([expr.prim.lambda.capture]/15),
+      // the completed ones destroyed if a later one throws ([except.ctor]/3).
+      Obligation captures(*this);
       for (ast::Child c : ast_.children(get<ast::Lambda>(e).inits)) {
         At x = child(e, c);
         auto m = get<ast::MemberInit>(x);
-        initialize(subobject(p, ir::Step::field, m.field, m.type), child(x, m.init), zeroed);
+        const Place member = subobject(p, ir::Step::field, m.field, m.type);
+        initialize(member, child(x, m.init), zeroed);
+        captures.destroy(member, destructor_of(m.type));
       }
       return;
     }
@@ -1718,7 +1768,11 @@ class Gen {
     enter(init_b);
     const Place p = static_place(rec);
     if (s.init.id != NodeId::none && s.value == ast::ConstId::none) {
-      Unmodeled guarded(*this);  // an exception would need __cxa_guard_abort (Itanium C++ ABI §3.3.3)
+      // If the initializer throws, the variable is not initialized, and the next pass tries
+      // again ([stmt.dcl]/3): __cxa_guard_abort (Itanium C++ ABI §3.3.3).
+      Obligation guarded(*this);
+      guarded.release(fn_.guard_abort, guard);
+      Unmodeled unguarded(*this, fn_.guard_abort == ast::EntityId::none);
       full_expression([&] {
         initialize(p, child(a, s.init), false);
         return 0;
@@ -1860,12 +1914,15 @@ class Gen {
     if (b == cs.blocks.end()) unsupported(a, "not found in its switch");
     auto entered = std::span(scopes_).subspan(cs.depth);
     ir::BlockId target = b->second;
-    if (std::ranges::any_of(entered, [](const auto& scope) { return !scope.empty(); })) {
+    if (std::ranges::any_of(entered, [](const auto& scope) {
+          return std::ranges::any_of(scope, [](const Ending& e) { return !e.obligation; });
+        })) {
       target = new_block();
       if (live_) br(target);
       enter(b->second);
       for (const auto& scope : entered)
-        for (const Ending& e : scope) begin_bypassed(a, e, ir::bit(ir::Flag::switch_bypassed_lifetime));
+        for (const Ending& e : scope)
+          if (!e.obligation) begin_bypassed(a, e, ir::bit(ir::Flag::switch_bypassed_lifetime));
       br(target);
     } else if (live_) {
       br(target);
@@ -1900,10 +1957,11 @@ class Gen {
     std::size_t k = 0;
     while (k < path.size() && k < l.path.size() && path[k] == l.path[k]) ++k;
     for (std::size_t i = scopes.size(); i-- > 0;)
-      for (std::size_t j = scopes[i].size(); j-- > (i < k ? l.scopes[i].size() : 0);) end_lifetime(scopes[i][j]);
+      for (std::size_t j = scopes[i].size(); j-- > (i < k ? l.scopes[i].size() : 0);)
+        if (!scopes[i][j].obligation) end_lifetime(scopes[i][j]);
     for (std::size_t i = 0; i < l.scopes.size(); ++i)
       for (std::size_t j = i < k ? scopes[i].size() : 0; j < l.scopes[i].size(); ++j)
-        begin_bypassed(a, l.scopes[i][j]);
+        if (!l.scopes[i][j].obligation) begin_bypassed(a, l.scopes[i][j]);
   }
   void goto_(At a) {
     auto g = get<ast::Goto>(a);
@@ -2107,10 +2165,10 @@ class Gen {
     if (is<ast::Throw>(a)) {
       if (selecting_initializer_) unsupported(a, "inside a class initializer selection");
       throws_ = true;
-      // A throw expression has no unwind edge to the landing pads.
-      if (unwinding_ && (cleaning_ || unmodeled_ || !pending_cleanups().empty())) unwind_incomplete_ = true;
       auto expr = get<ast::Throw>(a);
       if (expr.operand.id == NodeId::none) {
+        // A rethrow has no unwind edge to the landing pads yet (#2162).
+        if (unwinding_ && (cleaning_ || unmodeled_ || !pending_cleanups().empty())) unwind_incomplete_ = true;
         ValueId ops[] = {state_};
         emit(ir::Op::rethrow, {}, ops);
       } else {
@@ -2127,9 +2185,17 @@ class Gen {
           begin_lifetime(payload);
           value = payload.ptr;
         }
+        // The exception unwinds this frame to the pad of the objects still pending, after the
+        // operand's evaluation and the copy into the exception object ([except.throw]/3,
+        // [except.ctor]/2).
         ValueId ops[] = {state_, value};
         std::uint64_t type[] = {word(exception_type)};
-        emit(ir::Op::throw_, {}, ops, type);
+        if (const auto pad = unwind_destination(true)) {
+          const ir::SuccRef successors[] = {{*pad, {}}};
+          emit(ir::Op::throw_, {}, ops, type, 0, successors);
+        } else {
+          emit(ir::Op::throw_, {}, ops, type);
+        }
       }
       live_ = false;
       ensure_live();
@@ -2976,11 +3042,11 @@ class Gen {
     auto n = get<ast::NewObject>(a);
     At init = child(a, n.init);
     ast::QualType p = n.info.type;
-    // A class's constructor may throw, and [expr.new]/28 then calls the deallocation function.
-    // That needs an exceptional edge no frame gets yet (#1135, #1932). The pipeline's unwind
-    // proof admits no NewObject, and local cleanups (`Unmodeled` below) give up their landing
-    // pads, so the frame has no unwind information and such an exception terminates the program
-    // there, before a caller could observe the unreleased storage.
+    // A class's constructor may throw, and [expr.new]/28 then calls the deallocation function:
+    // an `Obligation` while the object is initialized, in a frame with landing pads (#1932).
+    // Elsewhere the frame has no unwind information, so such an exception terminates the
+    // program there, before a caller could observe the unreleased storage (#1135). A scalar's
+    // initializer that may throw is refused.
     if (!fn_.thunk && cls(facts_.pointee(p)) != TypeClass::record && !nonthrowing_initializer(init))
       throw Unsupported{"cleanup for a potentially throwing new-initializer"};
     ValueId storage = rvalue(child(a, n.allocation));
@@ -3000,7 +3066,13 @@ class Gen {
     const bool zeroed = cls(t) == TypeClass::record && value_initializes(init);
     if (zeroed) zero_bytes(storage, allocated_size(child(a, n.allocation)));
     {
-      Unmodeled allocated(*this);  // [expr.new]/28 releases the storage if initialization throws
+      Obligation allocated(*this);
+      // The usual function takes the size; a placement form's takes the placement arguments (#1135).
+      if (!n.placement && n.deallocation != ast::EntityId::none && unwinding_) {
+        const At size = child(child(a, n.allocation), ast_.children(get<ast::Call>(child(a, n.allocation)).args).front());
+        const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(child(a, n.allocation))))};
+        allocated.release(n.deallocation, args);
+      }
       initialize({object, t}, init, zeroed);
     }
     ValueId objects[] = {object};
@@ -3088,15 +3160,17 @@ class Gen {
     ValueId object = rvalue(operand);
     if_nonnull(object, [&] {
       // [expr.delete]/6: the destructor ends the object, then its storage is released.
+      ast::QualType void_pointer = facts_.pointer_to(d.info.type);
+      ValueId address = pure(ir::Op::ptr_cast, void_pointer, {object}, {word(ty(void_pointer))});
+      ValueId args[] = {address, rvalue(child(a, d.size))};
       if (d.destructor != ast::EntityId::none) {
-        Unmodeled released(*this);  // the storage is released even if the destructor throws ([expr.delete])
+        // The storage is released even if the destructor throws ([expr.delete]/7).
+        Obligation released(*this);
+        released.release(d.function, args);
         ValueId self[] = {object};
         call_fn(d.destructor, facts_.int_type(), self, ImplicitObject::constructor_or_destructor, true);
       }
       stateful(ir::Op::obj__end, {}, std::span(&object, 1));
-      ast::QualType void_pointer = facts_.pointer_to(d.info.type);
-      ValueId address = pure(ir::Op::ptr_cast, void_pointer, {object}, {word(ty(void_pointer))});
-      ValueId args[] = {address, rvalue(child(a, d.size))};
       call_fn(d.function, d.info.type, args);
     });
   }
@@ -3131,9 +3205,9 @@ class Gen {
     explicit Cleaning(Gen& g) : gen(g) { ++gen.cleaning_; }
     ~Cleaning() { --gen.cleaning_; }
   };
-  // Code whose partially built objects an exception would also have to destroy or release
-  // ([except.ctor]/3, [expr.new]/28, [stmt.dcl]/3): an aggregate's earlier elements, a new
-  // expression's storage, a static's guard. The stacks do not record them.
+  // Code whose partially built objects an exception would also have to destroy or release, and
+  // that records no `Obligation` for them: a class array initialized element by element in a
+  // loop ([except.ctor]/3).
   struct Unmodeled {
     Gen& gen;
     bool on;
@@ -3141,15 +3215,65 @@ class Gen {
     ~Unmodeled() { gen.unmodeled_ -= on; }
   };
 
+  // The exceptional obligations of an object under construction or destruction (#1932): what an
+  // exception must still undo there, besides the complete objects the scopes record. They are
+  // entries on the same stacks, in the innermost open full-expression or else the innermost
+  // scope, so the landing pads discharge them in the reverse order of their creation:
+  //   - each completed element of an aggregate or closure ([dcl.init.aggr], [except.ctor]/3);
+  //   - a constructor's initialized bases and members, and a delegating constructor's object
+  //     ([except.ctor]/3–4); a destructor's members and bases during its body ([class.dtor]/13);
+  //   - a new-expression's storage while its object is initialized ([expr.new]/28), and a delete
+  //     expression's while the destructor runs ([expr.delete]/7);
+  //   - a static local's guard while its initializer runs (`__cxa_guard_abort`, [stmt.dcl]/3,
+  //     Itanium C++ ABI §3.3.3).
+  // Only a frame with landing pads records them. Destroying the obligation discharges it on the
+  // normal path, where the object it belonged to is complete or the storage is kept.
+  struct Obligation {
+    Gen& gen;
+    std::vector<std::uint32_t> ids;
+    explicit Obligation(Gen& g) : gen(g) {}
+    Obligation(const Obligation&) = delete;
+    ~Obligation() {
+      for (std::uint32_t id : ids)
+        for (auto* stack : {&gen.temps_, &gen.scopes_})
+          for (auto& level : *stack) std::erase_if(level, [&](const Ending& e) { return e.obligation == id; });
+    }
+    // A subobject or element `place` whose destructor is `destructor` (none if trivial).
+    void destroy(const Place& place, ast::EntityId destructor) {
+      if (!gen.unwinding_ || destructor == ast::EntityId::none) return;
+      Ending e{place, destructor};
+      record(std::move(e));
+    }
+    // A call to `function`, which does not throw, with `args`.
+    void release(ast::EntityId function, std::span<const ValueId> args) {
+      if (!gen.unwinding_ || function == ast::EntityId::none) return;
+      Ending e{};
+      e.release = function;
+      e.release_arity = std::uint8_t(args.size());
+      std::ranges::copy(args, e.release_args.begin());
+      record(std::move(e));
+    }
+    // Keeps the obligations after this object is gone: they last as long as their scope.
+    void keep() { ids.clear(); }
+
+   private:
+    void record(Ending e) {
+      e.obligation = ++gen.obligations_;
+      ids.push_back(e.obligation);
+      (gen.temps_.empty() ? gen.scopes_.back() : gen.temps_.back()).push_back(std::move(e));
+    }
+  };
+
   // The objects an exception here must destroy, the oldest first: block locals and extended
-  // temporaries, then the open full-expressions' temporaries. Each is recorded once its
-  // initialization has completed ([except.ctor]/2, [class.temporary]).
+  // temporaries, then the open full-expressions' temporaries, each with the obligations created
+  // among them. Each object is recorded once its initialization has completed ([except.ctor]/2,
+  // [class.temporary]).
   std::vector<Ending> pending_cleanups() const {
     std::vector<Ending> out;
     for (const auto* stack : {&scopes_, &temps_})
       for (const auto& level : *stack)
         for (const Ending& e : level)
-          if (e.destructor != ast::EntityId::none) out.push_back(e);
+          if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none) out.push_back(e);
     return out;
   }
 
@@ -3170,10 +3294,10 @@ class Gen {
   // A landing pad ends the newest pending object, then goes on to the pad of the rest, the last
   // of which resumes unwinding (Itanium C++ ABI §2.5.3). Calls with the same pending objects
   // share their pads, which take (!state, !exn).
-  using PadKey = std::tuple<std::uint32_t, std::uint32_t, std::uint8_t, bool, std::int64_t>;
+  using PadKey = std::tuple<std::uint32_t, std::uint32_t, std::uint8_t, bool, std::int64_t, std::uint32_t>;
   static PadKey pad_key(const Ending& e) {
     return {ir::raw(e.place.ptr), std::to_underlying(e.destructor), std::to_underlying(e.storage), e.conditional,
-            e.vacuous_local ? std::int64_t(*e.vacuous_local) : -1};
+            e.vacuous_local ? std::int64_t(*e.vacuous_local) : -1, e.obligation};
   }
   ir::BlockId landing_pad(std::span<const Ending> pending) {
     std::vector<PadKey> key;
@@ -3188,7 +3312,11 @@ class Gen {
     enter(pad);
     const ValueId exception = b_.param(pad, 1);
     const Ending& newest = pending.back();
-    if (newest.conditional) if_nonnull(newest.place.ptr, [&] { end_lifetime(newest); });
+    if (newest.release != ast::EntityId::none) release(newest);
+    else if (newest.obligation) {
+      Cleaning cleaning(*this);
+      destroy(newest.place, newest.destructor);
+    } else if (newest.conditional) if_nonnull(newest.place.ptr, [&] { end_lifetime(newest); });
     else end_lifetime(newest);
     br(rest, {exception});
     block_ = saved_block;
@@ -3196,6 +3324,12 @@ class Gen {
     live_ = saved_live;
     pads_.emplace(std::move(key), pad);
     return pad;
+  }
+  // Discharges a release obligation: a call that does not throw ([basic.stc.dynamic.deallocation],
+  // Itanium C++ ABI §3.3.3), so it leaves the landing pad as a plain call.
+  void release(const Ending& e) {
+    const std::uint64_t imms[] = {word(e.release), 0, 0, 0};
+    stateful(ir::Op::call, {}, std::span(e.release_args).first(e.release_arity), imms, ir::bit(ir::Flag::not_constexpr));
   }
   ir::BlockId resume_pad() {
     if (resume_pad_) return *resume_pad_;
@@ -3840,6 +3974,7 @@ class Gen {
   bool unwind_incomplete_ = false;           // and something the pads cannot express may throw
   int cleaning_ = 0;                         // ending objects' lifetimes (`Cleaning`)
   int unmodeled_ = 0;                        // building objects the stacks do not record (`Unmodeled`)
+  std::uint32_t obligations_ = 0;            // the last `Obligation` entry's id
   std::map<std::vector<PadKey>, ir::BlockId> pads_;
   std::optional<ir::BlockId> resume_pad_;
   int pinned_ = 0;                           // depth inside trees from other items (`Position`)

@@ -13,6 +13,10 @@ It works through the [daemon](./resident.md), without unsaved text ever reaching
 file is checked with the flags of its last build, or else with its line in the project's
 `compile_commands.json`.
 
+Compiler diagnostics include source ranges and related declarations or failed requirements when
+available. The language server takes those locations from the same source snapshot as the
+compiler, including unsaved buffers.
+
 ## Check YCXX Policies
 
 Opt in with `-fcheck-policies` in a syntax check or a build, for any target: arm64 macOS, x86-64

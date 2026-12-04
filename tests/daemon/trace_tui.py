@@ -47,9 +47,9 @@ class Tui:
     writes how it ended and the terminal's modes then (`DONE status=… icanon=… echo=…`): a slave
     read by anyone else after the leader exits is revoked on macOS."""
 
-    def __init__(self, ycxx, scope, env, source='a.cpp'):
+    def __init__(self, ycxx, scope, env, source='a.cpp', size=(30, 120), options=()):
         self.fd, slave = os.openpty()
-        set_size(self.fd, 30, 120)
+        set_size(self.fd, *size)
         r, w = os.pipe()
         leader = os.fork()
         if leader == 0:
@@ -62,7 +62,7 @@ class Tui:
             child = os.fork()
             if child == 0:
                 os.chdir(scope)
-                os.execve(ycxx, [ycxx, 'cxx', '--trace-engine=interactive', *COMPILE, source, '-o', 'a.o'], env)
+                os.execve(ycxx, [ycxx, 'cxx', '--trace-engine=interactive', *COMPILE, *options, source, '-o', 'a.o'], env)
             os.write(w, str(child).encode())
             os.close(w)
             _, status = os.waitpid(child, 0)
@@ -252,6 +252,48 @@ def main(ycxx):
     t.wait()
     time.sleep(6)
     check(not marker.exists(), 'the command was killed, with what it started')
+
+    (scope / 'bad.cpp').write_text(
+        'template<class T> concept Addable = requires(T a) { a + a; };\n'
+        'auto twice(Addable auto x) { return x + x; }\n'
+        'struct Point {};\n'
+        'int f() { return twice(Point{}); }\n')
+    t = Tui(ycxx, scope, env, 'bad.cpp', size=(45, 170))
+    check(t.read_until(lambda o: b'the build has ended' in o), 'the failing build has ended')
+    t.send(b'x')
+
+    def diagnostic_is_visible(out):
+        frame = Tui.frame_of(out)
+        lines = plain_lines(frame)
+        return (any('\x1b[1;36m' in line and 'Addable<Point>' in line for line in frame)
+                and any('a + a' in line for line in lines)
+                and any('^~~~' in line for line in lines))
+
+    # A PTY can deliver the frame in several reads. Wait for the detail rows after the headline.
+    check(t.read_until(diagnostic_is_visible, timeout=15),
+          f'the error detail pane shows the related constraint, source, and underline: {plain_lines(t.last_frame())}')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'leaving a failed trace gives back the terminal and the compile error')
+
+    (scope / 'promoted.cpp').write_text("int value = 'az';\n")
+    t = Tui(ycxx, scope, env, 'promoted.cpp', size=(40, 150), options=('-Werror',))
+    check(t.read_until(lambda o: b'the build has ended' in o), 'the promoted warning ends the build')
+    t.send(b'x')
+
+    def promotion_is_visible(out):
+        frame = Tui.frame_of(out)
+        return (any('\x1b[1;31m' in line and 'multicharacter literal' in line for line in frame)
+                and any("int value = 'az';" in line for line in frame)
+                and any('\x1b[1;31m' in line and '^~~~' in line for line in frame))
+
+    check(t.read_until(promotion_is_visible, timeout=15),
+          f'error-origin navigation shows the promoted warning in color: {plain_lines(t.last_frame())}')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the promoted warning returns the compile error and restores the terminal')
 
     for sig in (signal.SIGTERM, signal.SIGABRT):
         t = Tui(ycxx, scope, env)

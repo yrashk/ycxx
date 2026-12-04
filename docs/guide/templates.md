@@ -21,6 +21,10 @@ On macOS, programs can use:
 - template template parameters
 - concepts and requires-expressions (see [Concepts and constraints](#concepts-and-constraints))
 
+When an ordinary call instantiates a function-template body that fails, the diagnostic points to
+the failing expression and shows the calls that required the specialization. Long chains keep the
+outermost call visible. [#2197](https://github.com/yrashk/ycxx/issues/2197)
+
 ### Lookup, `if constexpr` and native calls
 
 On macOS, templates support `if constexpr`, deferred template static assertion failures, and
@@ -31,6 +35,8 @@ two-phase lookup, with Itanium names identical to Clang's. Also on macOS:
 - The compiler supports Clang's `__make_integer_seq`.
 - Template type arguments can use terminal namespace-qualified alias specializations that expand
   to dependent member types.
+- Inside a class template `N::X<T>`, `X*` uses the injected class name. A namespace-qualified
+  pointer declaration uses the template arguments, as in `N::X<T>*`.
 
 [#406](https://github.com/yrashk/ycxx/issues/406) · [#630](https://github.com/yrashk/ycxx/issues/630)
 

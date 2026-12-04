@@ -142,6 +142,7 @@ public:
 
   sema::Sema& sema() { return *s_; }
   bool at_end() const { return i_ >= end_; }
+  std::optional<engine::DiagnosticNote> failed_requirement;
 
   // ------------------------------------------------------------ tokens
 
@@ -174,6 +175,15 @@ public:
     if (accept(k)) return true;
     bool new_line = i_ >= end_ || r_->tokens[i_].has(lex::tok_flag::line_start);
     s_->diag(new_line && i_ > begin_ ? pos() - 1 : pos(), Diag::expected_token, k);
+    return false;
+  }
+
+  bool expect_class_semicolon() {
+    if (accept(Tk::semi)) return true;
+    if (i_ == begin_ || r_->tokens[i_ - 1].kind != Tk::r_brace || !at_end()) return expect(Tk::semi);
+    const auto brace = s_->diagnostic_location(pos() - 1);
+    s_->emit_diagnostic({brace, sema::diag_id(Diag::expected_token), {s_->arg(Tk::semi)},
+                         std::nullopt, {}, engine::DiagnosticInsertion{brace, ";"}});
     return false;
   }
   NameId name_of(const Tok& t) { return s_->ins().names.intern(r_->name(t)); }
@@ -2002,7 +2012,9 @@ public:
           if (has_trailing) {
             TypeAliasCheckScope aliases{*this, l.named && s_->templated(), /*type_default=*/false};
             const u32 trailing_begin = index();
-            const bool written = l.named && s_->templated() && !s_->instantiating();
+            // A member template of a class specialization is still a template definition: its
+            // own head is unbound (#1893).
+            const bool written = l.named && s_->templated() && (!s_->instantiating() || s_->in_template_definition());
             auto saved_parameters = std::exchange(written_function_parameters_,
                                                   written ? std::move(written_parameters) : std::map<u32, ast::VDepFnParam>{});
             const bool saved_writing = std::exchange(writing_trailing_return_, written);
@@ -2401,11 +2413,15 @@ public:
     auto injected = s_->qualified_injected_type(*s, name, at, false);
     if (injected.found)
       return injected.type ? std::optional{std::pair{*injected.type, next + 1 - start}} : std::nullopt;
-    // `N::C` for a class template C of a namespace: a placeholder for a deduced class type, where
-    // the caller allows one ([dcl.type.class.deduct]).
-    if (qualified_deduced_ok_ && s->ns && !conversion && kind(next + 1) != Tk::less)
-      if (auto c = s_->namespace_class_template(*s->ns, name))
-        return std::pair{s_->types().deduced_class(c->entity), next + 1 - start};
+    // A namespace-qualified class template name does not name its injected class ([temp.local]/5).
+    // It can serve as a deduced class type where the caller allows one ([dcl.type.class.deduct]).
+    if (s->ns && !conversion && kind(next + 1) != Tk::less) {
+      if (auto c = s_->namespace_class_template(*s->ns, name)) {
+        if (qualified_deduced_ok_) return std::pair{s_->types().deduced_class(c->entity), next + 1 - start};
+        if (at) s_->diag(*at, Diag::class_deduction_context, name);
+        return std::nullopt;
+      }
+    }
     auto t = conversion && s->ns && at ? s_->namespace_conversion_type(*s, name, *at)
                                  : s_->scope_type(*s, name);
     if (!t) return std::nullopt;
@@ -5048,6 +5064,27 @@ public:
       }
       if (s_->diag_count() > n || failed) {
         const bool stop = substitution_failed();
+        if (stop && s_->satisfying_atom && !failed_requirement) {
+          const u32 count = i_ - before;
+          const auto at = s_->diagnostic_location(before - begin_);
+          failed_requirement = engine::DiagnosticNote{engine::DiagnosticRange{at, std::max(1u, count)},
+                                                       sema::diag_id(Diag::requirement_failed), {}};
+          const auto diagnoses = std::span(s_->diagnostics()).subspan(n);
+          const auto cause = std::ranges::find_if(diagnoses, [](const engine::Diagnostic& d) {
+            const auto id = sema::sema_diag_of(d.id);
+            return id && sema::message_of(*id).severity == lex::Severity::error;
+          });
+          if (cause != diagnoses.end()) {
+            failed_requirement->id = cause->id;
+            failed_requirement->args = cause->args;
+            if (cause->id == sema::diag_id(Diag::invalid_operands) && cause->at.item == at.item &&
+                cause->at.offset >= at.offset && cause->at.offset - at.offset < count) {
+              failed_requirement->id = sema::diag_id(Diag::requirement_operator);
+              failed_requirement->args.insert(failed_requirement->args.begin(),
+                                             s_->arg(r_->tokens[before + cause->at.offset - at.offset].kind));
+            }
+          }
+        }
         satisfied = false;
         if (templated) s_->drop_failures(n);
         // The template definition parses every requirement. On replay, a failed requirement

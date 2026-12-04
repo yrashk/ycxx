@@ -127,8 +127,6 @@ class.base.init-12	8a414c7b09820bd9	clang	0
 class.base.init-12	8a414c7b09820bd9	gcc	0	
 class.base.init-2	7700414b6390e1a8	clang	1	4: base class initializer 'A' names both a direct base class and an inherited virtual base class
 class.base.init-2	7700414b6390e1a8	gcc	1	4: 'struct A' is both a direct base and an indirect virtual base
-class.base.init-3	17ebb1e3850f47e9	clang	1	5: constructor for 'C' creates a delegation cycle [-Wdelegating-ctor-cycles]
-class.base.init-3	17ebb1e3850f47e9	gcc	0	
 class.base.init-4	d4d6d00d3542f98a	clang	0	
 class.base.init-4	d4d6d00d3542f98a	gcc	0	
 class.base.init-5	a58e15372f3ad17a	clang	1	2: reference member 'v' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object
@@ -991,8 +989,6 @@ over.match.oper-4	64a4e0234448aac3	clang	1	9: invalid operands to binary express
 over.match.oper-4	64a4e0234448aac3	gcc	1	9: no match for 'operator+' in 'Y() + 1.0e+2' (operand types are 'Y' and 'double') ;; 10: no match for 'operator+' in 'Y() + X()' (operand types are 'Y' and 'X')
 over.match.viable-1	f469415d69aeac95	clang	1	1: 'meta' file not found
 over.match.viable-1	f469415d69aeac95	gcc	1	18: default argument mismatch in overload resolution [-fpermissive] ;; 23: cannot take the reflection of a block-scope extern 'g' ;; 31: cannot take the reflection of a block-scope extern 'h' ;; 40: too few arguments to function 'int k(int, Ts ...) [with Ts = {int}]'
-over.oper.general-1	c29c1cf108bdb142	clang	1	2: unknown type name 'complex'; did you mean '_Complex'? ;; 2: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 2: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror] ;; 2: use of undeclared identifier 'a' ;; 2: use of undeclared identifier 'b' ;; 3: use of undeclared identifier 'n'
-over.oper.general-1	c29c1cf108bdb142	gcc	1	2: 'complex' does not name a type ;; 3: 'n' was not declared in this scope
 over.over-1	9442ea2dfee18b0f	clang	1	5: address of overloaded function 'f' does not match required type 'int (...)'
 over.over-1	9442ea2dfee18b0f	gcc	1	5: no matches converting function 'f' to type 'int (*)(...)'
 over.over-2	ff93a4d89baf401a	clang	1	7: address of overloaded function 'f' does not match required type 'int (int)' ;; 9: address of overloaded function 'f' does not match required type 'int (long)' ;; 10: cannot form member pointer of type 'int (X::*)(int)' without '&' and class name
@@ -1027,8 +1023,6 @@ stmt.return-1	ca7cb0795a70c3b5	clang	1	4: temporary of type 'A' has private dest
 stmt.return-1	ca7cb0795a70c3b5	gcc	1	4: 'A::~A()' is private within this context
 stmt.return-2	de01c6207217c7b2	clang	1	2: returning reference to local temporary object ;; 6: returning reference to local temporary object
 stmt.return-2	de01c6207217c7b2	gcc	1	2: returning reference to temporary [-Wreturn-local-addr] ;; 6: returning reference to temporary [-Wreturn-local-addr]
-temp.alias-1	10b96fd260bbb437	clang	1	2: no template named 'vector' ;; 3: no template named 'Vec' ;; 6: no template named 'Vec' ;; 10: no template named 'vector' ;; 16: unknown type name 'f' ;; 20: unknown type name 'g'
-temp.alias-1	10b96fd260bbb437	gcc	1	2: 'vector' does not name a type ;; 3: 'Vec' does not name a type ;; 6: variable or field 'process' declared void ;; 6: 'Vec' was not declared in this scope ;; 6: expected primary-expression before '>' token ;; 6: 'v' was not declared in this scope ;; 10: variable or field 'process' declared void ;; 10: 'vector' was not declared in this scope ;; 10: expected primary-expression before ',' token ;; 10: expected primary-expression before '>' token ;; 10: 'w' was not declared in this scope ;; 16: expected constructor, destructor, or type conversion before '(' token ;; 20: expected constructor, destructor, or type conversion before '(' token
 temp.alias-2	4fa38b2ed5ca73de	clang	1	3: a type specifier is required for all declarations ;; 3: template specialization requires 'template<>'
 temp.alias-2	4fa38b2ed5ca73de	gcc	1	3: specializing member '::f<int>' requires 'template<>' syntax
 temp.alias-3	fb5cbf42ff40111f	clang	1	2: no type named 'U' in 'A<T>'
@@ -1291,8 +1285,6 @@ temp.mem-6	f18caf047cb185e4	clang	0
 temp.mem-6	f18caf047cb185e4	gcc	0	
 temp.mem.enum-1	023b8b8357b7572a	clang	0	
 temp.mem.enum-1	023b8b8357b7572a	gcc	1	4: 'enum A<T>::E' is an enumeration template [-Wpedantic]
-temp.mem.func-2	872b0f1f87c28338	clang	1	1: no template named 'Array' ;; 2: use of undeclared identifier 'dcomplex'; did you mean '_Complex'? ;; 2: '_Complex' is a C99 extension [-Werror,-Wc99-extensions] ;; 2: plain '_Complex' requires a type specifier; assuming '_Complex double' [-Werror] ;; 2: no template named 'Array' ;; 4: a type specifier is required for all declarations ;; 5: a type specifier is required for all declarations ;; 5: use of undeclared identifier 'dcomplex'
-temp.mem.func-2	872b0f1f87c28338	gcc	1	1: 'Array' does not name a type ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'dcomplex' was not declared in this scope ;; 2: 'Array' does not name a type ;; 4: 'v1' does not name a type ;; 5: 'v2' does not name a type
 temp.names-1	e12a9c39bc371e81	clang	1	2: 'meta' file not found
 temp.names-1	e12a9c39bc371e81	gcc	1	8: expected primary-expression before ')' token [-Wtemplate-body] ;; 10: expected primary-expression before ')' token [-Wtemplate-body] ;; 14: expected primary-expression before ')' token [-Wtemplate-body]
 temp.names-2	b93b8f36c2259ee9	clang	1	3: expected unqualified-id ;; 8: expected unqualified-id
@@ -1339,8 +1331,6 @@ temp.param-8	0e133a60982c1195	clang	1	1: template parameter missing a default ar
 temp.param-8	0e133a60982c1195	gcc	1	1: no default argument for 'T2'
 temp.param-9	97c69768f6a02e54	clang	1	1: expected unqualified-id
 temp.param-9	97c69768f6a02e54	gcc	1	1: expected unqualified-id before numeric constant
-temp.pre-1	de89b2fe526845b5	clang	1	9: no template named 'hermitian_matrix' ;; 11: no template named 'pauli' ;; 13: no template named 'pauli' ;; 13: imaginary constants are a GNU extension [-Werror,-Wgnu-imaginary-constant] ;; 13: imaginary constants are a GNU extension [-Werror,-Wgnu-imaginary-constant] ;; 15: no template named 'pauli'
-temp.pre-1	de89b2fe526845b5	gcc	1	9: 'hermitian_matrix' does not name a type ;; 11: 'pauli' does not name a type ;; 13: 'pauli' does not name a type ;; 15: 'pauli' does not name a type
 temp.pre-2	303ec4e1d9e0ac54	clang	1	9: friend declaration expands pack 'Ts' that is declared it its own template parameter list
 temp.pre-2	303ec4e1d9e0ac54	gcc	1	9: expected unqualified-id before '...' token [-Wtemplate-body]
 temp.pre-3	4970e35ddebf2def	clang	1	8: redefinition of 'f'
