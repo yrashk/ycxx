@@ -1,5 +1,5 @@
 id	subclause	pnum	source	result	reason
-lex.phases-1	lex.phases	1	source/lex.tex:156	skip	no code: the example is prose
+lex.phases-1	lex.phases	1	source/lex.tex:156	pp	Compare a literal angle header name with a macro-generated header name and ordinary identifier expansion.
 lex.phases-2	lex.phases	1	source/lex.tex:258	skip	not C++: uses draft notation (math)
 lex.pptoken-1	lex.pptoken	6	source/lex.tex:672	reject	
 lex.pptoken-2	lex.pptoken	7	source/lex.tex:680	reject	Prose-derived probe for the single preprocessing numbers 0xe+foo and 1E1, with macros and a spaced control.
@@ -9,7 +9,7 @@ lex.fcon-1	lex.fcon	2	source/lex.tex:1794	accept	Prose-derived assertions for eq
 lex.fcon-2	lex.fcon	3	source/lex.tex:1810	accept	
 lex.string-1	lex.string	5	source/lex.tex:1969	run	Bind each raw literal to an object and compare its bytes with the equivalent ordinary literal in the draft.
 lex.string-2	lex.string	8	source/lex.tex:2006	run	Compare the concatenated bytes to check that escape sequences retain their original token boundaries.
-lex.ext-1	lex.ext	1	source/lex.tex:2235	skip	no code: the example is prose
+lex.ext-1	lex.ext	1	source/lex.tex:2235	accept	Observe a cooked integer literal operator call for 123_km and check the built-in type and value of 12LL.
 lex.ext-2	lex.ext	7	source/lex.tex:2336	reject	
 lex.ext-3	lex.ext	9	source/lex.tex:2361	reject	Declare the suffixes assumed by the example and verify the wide-string control's code units.
 basic.def-1	basic.def	2	source/basic.tex:299	accept	
