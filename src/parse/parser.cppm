@@ -6181,16 +6181,10 @@ public:
           bump();
           bump();
         }
-        // `E.operator@`: a member named by an operator-function-id ([over.oper.general]).
-        if (is(Tk::kw_operator) && !keyword && !punctuator_operator_suffix(1).empty()) {
-          const u32 name_at = pos();
-          const auto n = expression_id(punctuator_operator_suffix(1));
-          if (!n) return {NodeId::none, e.begin, pos()};
-          e = s_->member(e, arrow, *n, pos(), at, name_at, member_class);
-          break;
-        }
+        // The identifier can also be an operator-function-id such as `operator()`.
+        const auto operator_suffix = is(Tk::kw_operator) ? punctuator_operator_suffix(1) : std::string_view{};
         // `E.operator T`: a member named by a conversion-function-id ([class.conv.fct]).
-        if (conversion_id_ahead() && !keyword && !member_class) {
+        if (operator_suffix.empty() && conversion_id_ahead() && !keyword && !member_class) {
           const u32 name_at = pos();
           bump();
           const auto target = conversion_type_id();
@@ -6198,7 +6192,7 @@ public:
           e = s_->conversion_member(e, arrow, *target, pos(), at, name_at);
           break;
         }
-        if (!is(Tk::identifier)) {
+        if (operator_suffix.empty() && !is(Tk::identifier)) {
           if (is(Tk::tilde) || is(Tk::coloncolon) || is(Tk::kw_operator))
             unsupported(pos());
           else
@@ -6206,13 +6200,14 @@ public:
           if (!at_end()) bump();
           return {NodeId::none, e.begin, pos()};
         }
-        u32 name_at = pos();
-        NameId n = name_of(tok());
-        bump();
+        const u32 name_at = pos();
+        const auto name = expression_id(operator_suffix);
+        if (!name) return {NodeId::none, e.begin, pos()};
+        const NameId n = *name;
         // A member template's explicit template arguments ([temp.arg.explicit]): after `template`,
         // or where the member found is a template ([temp.names]/3).
         std::optional<std::vector<ast::TemplateArg>> targs;
-        if (is(Tk::less) && (keyword || s_->names_member_template(e, arrow, n))) {
+        if (!member_class && is(Tk::less) && (keyword || s_->names_member_template(e, arrow, n))) {
           // `object.v<args>`: a static data member template's specialization ([expr.ref]).
           if (auto v = s_->object_variable_template(e, arrow, n)) {
             auto args = template_argument_list();
@@ -6222,6 +6217,14 @@ public:
           }
           targs = template_argument_list();
           if (!targs) return {NodeId::none, e.begin, pos()};
+        }
+        if (!operator_suffix.empty() && !targs) {
+          if (keyword) {
+            s_->diag(pos(), Diag::expected_token, Tk::less);
+            return {NodeId::none, e.begin, pos()};
+          }
+          e = s_->member(e, arrow, n, pos(), at, name_at, member_class);
+          break;
         }
         const Ex object = e;
         const auto written_object = writing_constraint_atom_ ? written_atom(object) : ConstId::none;
