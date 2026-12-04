@@ -1,0 +1,99 @@
+"""The draft metric requires actual results for the whole pinned inventory."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import draft_results
+
+
+class DraftResults(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        draft = self.repo / 'tests/draft'
+        (draft / 'basic').mkdir(parents=True)
+        (draft / 'PINS').write_text('draft = example\n')
+        kinds = ('accept', 'reject', 'pp', 'run', 'accept')
+        (draft / 'examples.tsv').write_text('id\tsubclause\tsource\tresult\treason\n' + ''.join(
+            f'basic-{n}\tbasic\tsource/basic.tex:{n}\t{kind}\t{"expected expansion" if kind == "pp" else ""}\n'
+            for n, kind in enumerate(kinds, 1))
+            + 'basic.sub-1\tbasic.sub\tsource/basic.tex:6\tskip\tprose only\n')
+        self.tests = [f'draft/basic/basic-{n}.{kind}.cpp' for n, kind in enumerate(kinds, 1)]
+        for test in self.tests:
+            (self.repo / 'tests' / test).write_text('int x;\n')
+        self.auxiliary = draft / 'basic/support/part.cpp'
+        self.auxiliary.parent.mkdir()
+        self.auxiliary.write_text('int auxiliary;\n')
+        self.host = 'darwin-arm64'
+        self.revision = '1' * 40
+
+    def report(self, name, outcomes, **overrides):
+        meta = {'compiler under test': 'ycxx', 'target host': self.host, 'revision': self.revision, 'dirty': False}
+        path = self.repo / name
+        path.write_text(json.dumps({'meta': meta | overrides, 'tests': [
+            {'name': test, 'code': code} for test, code in outcomes]}))
+        return path
+
+    def collect(self, *reports):
+        return draft_results.collect(self.repo, reports, self.host, self.revision)
+
+    def test_complete_shards_use_observed_verdicts(self):
+        codes = ('PASS', 'XPASS', 'FAIL', 'XFAIL', 'UNSUPPORTED')
+        a = self.report('a.json', zip(self.tests[:2], codes[:2]))
+        b = self.report('b.json', zip(self.tests[2:], codes[2:]))
+        path = self.repo / 'snapshot.json'
+        path.write_text(json.dumps(self.collect(a, b)))
+        counts, meta = draft_results.load(self.repo, path, self.host)
+        self.assertEqual(counts, {'basic': (2, 5)})
+        self.assertEqual(meta['revision'], self.revision)
+        self.assertEqual(meta['outcomes'], dict.fromkeys(codes, 1))
+        self.assertEqual(meta['pinned_examples'], 6)
+        self.assertEqual(meta['skipped'], 1)
+        self.assertEqual([e['outcome'] for e in meta['example_results']], [*codes, None])
+        self.assertEqual(meta['example_results'][2], {'id': 'basic-3', 'clause': 'basic', 'source': 'source/basic.tex:3',
+                         'kind': 'pp', 'test': self.tests[2], 'harness': 'expected expansion',
+                         'skip_reason': None, 'outcome': 'FAIL'})
+        self.assertEqual(meta['example_results'][5], {'id': 'basic.sub-1', 'clause': 'basic.sub', 'source': 'source/basic.tex:6',
+                         'kind': 'skip', 'test': None, 'harness': None, 'skip_reason': 'prose only', 'outcome': None})
+        self.auxiliary.write_text('int changed;\n')
+        with self.assertRaisesRegex(ValueError, 'suite differs'):
+            draft_results.load(self.repo, path, self.host)
+
+    def test_unmeasured_inventory_does_not_claim_results(self):
+        counts, meta = draft_results.unmeasured(self.repo)
+        self.assertEqual(counts, {'basic': (None, 5)})
+        self.assertIsNone(meta['revision'])
+        self.assertEqual(meta['outcomes'], {})
+        self.assertEqual(len(meta['example_results']), 6)
+        self.assertTrue(all(e['outcome'] is None for e in meta['example_results']))
+
+    def test_discoverable_test_requires_manifest_row(self):
+        self.auxiliary.rename(self.auxiliary.with_name('unlisted.run.cpp'))
+        with self.assertRaisesRegex(ValueError, 'generated draft tests do not match'):
+            draft_results.unmeasured(self.repo)
+
+    def test_reports_cannot_omit_or_duplicate_tests(self):
+        a = self.report('a.json', [(self.tests[0], 'PASS')])
+        with self.assertRaisesRegex(ValueError, '4 missing'):
+            self.collect(a)
+        with self.assertRaisesRegex(ValueError, 'duplicate outcome'):
+            self.collect(a, a)
+        outcomes = [*(zip(self.tests, ['PASS'] * 5)), ('draft/extra.accept.cpp', 'PASS')]
+        with self.assertRaisesRegex(ValueError, '1 unexpected'):
+            self.collect(self.report('extra.json', outcomes))
+
+    def test_reports_need_matching_provenance_and_a_verdict(self):
+        outcomes = list(zip(self.tests, ['PASS'] * 5))
+        for metadata in ({'target host': 'linux-x86_64'}, {'revision': '2' * 40},
+                         {'compiler under test': 'gcc'}, {'dirty': True}):
+            with self.subTest(metadata=metadata), self.assertRaisesRegex(ValueError, 'expected a clean ycxx run'):
+                self.collect(self.report('wrong.json', outcomes, **metadata))
+        for code in ('TIMEOUT', 'UNRESOLVED'):
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, 'no conformance verdict'):
+                self.collect(self.report('no-verdict.json', [*outcomes[:-1], (self.tests[-1], code)]))
+
+
+if __name__ == '__main__':
+    unittest.main()

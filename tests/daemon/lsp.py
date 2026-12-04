@@ -183,7 +183,8 @@ def editing(env):
     ed.notify('textDocument/didSave', {'textDocument': {'uri': unit.as_uri()}})
     expect(ed.diagnostics(unit, 5, 'save'), [(2, 9, 1, UNDECLARED)], 'the error after the save')
     code, _, err = env.cxx(['-Iinc', '-fsyntax-only', 'a.cpp'], d, env.daemon)
-    expect((code, err), (1, f'a.cpp:3:10: error: {UNDECLARED}\n'.encode()), 'the saved error in a build')
+    expect((code, err), (1, f'a.cpp:3:10: error: {UNDECLARED}\n  3 |   return gg();\n    |          ^~\n'.encode()),
+           'the saved error in a build')
     expect(ed.finish(), 0, '`ycxx lsp` after shutdown and exit')
 
 

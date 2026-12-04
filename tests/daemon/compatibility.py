@@ -160,6 +160,22 @@ static_assert(alignof(Payload) == 8 && sizeof(Payload) == 8);
 template <class T> struct alignas(T) Holder { long long value; };
 using Payload = Holder<char>;
 static_assert(alignof(Payload) == 8);
+#elif defined(MEMBER_REPEATED)
+template <class T> struct Outer { struct alignas(16) alignas(T) Payload { char value; }; };
+using Payload = Outer<short>::Payload;
+#ifdef GCC_MODE
+static_assert(alignof(Payload) == 2);
+#else
+static_assert(alignof(Payload) == 16);
+#endif
+#elif defined(PACK_REPEATED)
+template <class... T> struct alignas(T...) Holder { char value; };
+using Payload = Holder<int, short>;
+#ifdef GCC_MODE
+static_assert(alignof(Payload) == 2);
+#else
+static_assert(alignof(Payload) == 4);
+#endif
 #else
 struct alignas(16) alignas(8) alignas(0) Payload { char value; };
 #ifdef GCC_MODE
@@ -175,6 +191,7 @@ CLASS_HEAD_ALIGNMENT_CASES = {
     'FORWARD_CHAIN': ('gcc',), 'ZERO_FIRST': ('gcc', 'clang'),
     'ZERO_ON_DEFINITION': ('spec', 'gcc'), 'ZERO_LATER': ('gcc', 'clang'),
     'LATE_STRONGER': ('gcc',), 'TEMPLATE_DEPENDENT': ('spec', 'gcc', 'clang'), 'TEMPLATE_WEAK': ('gcc',),
+    'MEMBER_REPEATED': ('spec', 'gcc', 'clang'), 'PACK_REPEATED': ('spec', 'gcc', 'clang'),
 }
 FUNCTION_LANGUAGE_LINKAGE = '''\
 extern "C" typedef int CFunction(int);
@@ -5113,6 +5130,89 @@ static_assert(f<int>() == 5);
                 assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
 
 
+def indirect_delegating_constructor_cycles(world):
+    scope = world.scope / 'indirect-delegating-constructor-cycles'
+    scope.mkdir(exist_ok=True)
+    (scope / 'ordinary.cpp').write_text('''\
+struct C { C(int); C(char); C(double); };
+C::C(int) : C(1.0) {}
+#ifdef ACYCLIC
+C::C(char) {}
+#else
+C::C(char) : C(1) {}
+#endif
+C::C(double) : C('a') {}
+''')
+    (scope / 'specialized.cpp').write_text('''\
+template<class T> struct C {
+    C(int) : C(T()) {}
+    C(T) : C(0) {}
+};
+void use() { C<long> c(1); }
+''')
+    (scope / 'mixed.cpp').write_text('''\
+struct C {
+    C() : C(1) {}
+    template<class T> C(T) : C() {}
+};
+void use() { C c; }
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            cases = [('ordinary.cpp', []), ('ordinary.cpp', ['-DACYCLIC']),
+                     ('specialized.cpp', []), ('mixed.cpp', [])]
+            for unit, flags in cases:
+                cold, warm = (world.cxx([*options, *flags, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                rejected = mode != 'gcc' and not flags
+                assert cold == warm and warm[0] == int(rejected), (mode, target, unit, flags, cold, warm)
+                if rejected:
+                    assert warm[2].count(b'constructor delegation forms a cycle') == 1, (mode, target, unit, warm)
+
+
+def reference_member_temporaries(world):
+    scope = world.scope / 'reference-member-temporaries'
+    scope.mkdir(exist_ok=True)
+    (scope / 'member.cpp').write_text('''\
+struct Value { int n; };
+struct R { const int& ref; R() : ref((Value{42}).n) {} };
+''')
+    (scope / 'selected.cpp').write_text('''\
+struct R {
+    R() = default;
+    explicit R(const int& value) : ref(value) {}
+    const int& ref = 42;
+};
+#ifdef USE_DEFAULT
+R selected;
+#elif defined(UNEVALUATED)
+using Result = decltype(R());
+static_assert(noexcept(R()));
+#else
+int main() { int value = 17; R selected(value); return selected.ref != value; }
+#endif
+''')
+    (scope / 'unrelated.cpp').write_text('''\
+int value = 17;
+const int& select(const int&) { return value; }
+struct R { const int& ref; R() : ref(select(42)) {} };
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            cases = [('member.cpp', [], mode == 'gcc'),
+                     ('selected.cpp', ['-DUSE_DEFAULT'], mode == 'gcc'),
+                     ('selected.cpp', ['-DUNEVALUATED'], True),
+                     ('selected.cpp', [], True), ('unrelated.cpp', [], True)]
+            for unit, flags, accepted in cases:
+                cold, warm = (world.cxx([*options, *flags, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == (0 if accepted else 1), (mode, target, unit, flags, cold, warm)
+                if not accepted:
+                    assert b'a reference member cannot bind to a temporary' in warm[2], (mode, target, unit, warm)
+
+
 def general_core_tests(world, _gxx):
     pid = preprocess_and_syntax(world)
     mangling(world)
@@ -5152,9 +5252,11 @@ def general_syntax_tests(world, gxx):
     skipped_quote_diagnostics(world)
     has_builtin_expressions(world)
     using_enum_lookup(world)
+    indirect_delegating_constructor_cycles(world)
     subscript_expression_lists(world)
     anonymous_union_nested_types(world)
     parenthesized_scalar_multi_clause_pack(world)
+    reference_member_temporaries(world)
     world.same_daemon('compatibility general syntax modes', pid)
 
 
@@ -5181,7 +5283,9 @@ def general_mode_tests(world, gxx):
     skipped_quote_diagnostics(world)
     has_builtin_expressions(world)
     using_enum_lookup(world)
+    indirect_delegating_constructor_cycles(world)
     subscript_expression_lists(world)
+    reference_member_temporaries(world)
     compile_database(world)
     world.same_daemon('compatibility modes', pid)
 

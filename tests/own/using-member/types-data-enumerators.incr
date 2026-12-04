@@ -1,0 +1,89 @@
+// ACTION: syntax
+// Member using-declarations of a base's member type, static data member and enumerator, while
+// the classes around them change: an incremental run finds what a cold one does (#1425).
+--- main.cpp
+#include "classes.hpp"
+static_assert(D::k == 4 && D::e == 2 && sizeof(D::X) == sizeof(long));
+static_assert(C<B>::k == 4 && C<B>::e == 2 && sizeof(C<B>::X) == sizeof(long));
+--- classes.hpp
+struct B {
+protected:
+  using X = long;
+  static constexpr int k = 4;
+  enum { e = 2 };
+};
+struct D : B {
+  using B::X;
+  using B::k;
+  using B::e;
+};
+template <class T> struct C : T {
+  using typename T::X;
+  using T::k;
+  using T::e;
+};
+=== edit
+--- classes.hpp
+struct B {
+protected:
+  using X = long;
+  static constexpr int k = 4;
+  enum { e = 2 };
+};
+struct D : B {
+  using B::X;
+  using B::k;
+  using B::e;
+  int later = k + e;
+};
+template <class T> struct C : T {
+  using typename T::X;
+  using T::k;
+  using T::e;
+  X later = k;
+};
+=== edit
+--- classes.hpp
+struct B {
+protected:
+  using X = long;
+  static constexpr int k = 4;
+  enum { e = 2 };
+};
+struct D : B {
+  using B::X;
+  using B::k;
+private:
+  using B::e;
+};
+template <class T> struct C : T {
+  using typename T::X;
+  using T::k;
+  using T::e;
+};
+--- main.cpp
+#include "classes.hpp"
+static_assert(D::k == 4 && D::e == 2 && sizeof(D::X) == sizeof(long));  //! error
+static_assert(C<B>::k == 4 && C<B>::e == 2 && sizeof(C<B>::X) == sizeof(long));
+=== edit
+--- classes.hpp
+struct B {
+protected:
+  using X = long;
+  static constexpr int k = 4;
+  enum { e = 2 };
+};
+struct D : B {
+  using B::X;
+  using B::k;
+  using B::e;
+};
+template <class T> struct C : T {
+  using typename T::X;
+  using T::k;
+  using T::e;
+};
+--- main.cpp
+#include "classes.hpp"
+static_assert(D::k == 4 && D::e == 2 && sizeof(D::X) == sizeof(long));
+static_assert(C<B>::k == 4 && C<B>::e == 2 && sizeof(C<B>::X) == sizeof(long));

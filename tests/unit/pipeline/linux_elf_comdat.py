@@ -83,15 +83,23 @@ def main():
         run([sys.executable, fixtures / 'invalid-member-index.py', 'group-a.o', 'invalid-member.o'])
         reject('group-start.o', 'group-b.o', 'invalid-member.o', error='invalid ELF group member')
 
+        # Archive members keep their groups. The first group loaded with a signature wins, in
+        # load order, as for objects, and a reference that only a losing group made still
+        # loads a member, as in GNU ld and LLD.
+        run([cc, '-c', fixtures / 'ghost-definition.S', '-o', 'ghost-definition.o'])
         run([ar, 'rcs', 'grouped.a', 'group-a.o'])
+        run([ar, 'rcs', 'grouped-b.a', 'group-b.o'])
+        run([ar, 'rcs', 'ghost.a', 'ghost-definition.o'])
         run([ar, 'rcs', 'empty.a'])
         link('strong-a.o', 'grouped.a', result=0)
-        reject('group-start.o', 'grouped.a', error='grouped.a(group-a.o): ELF COMDAT groups are unsupported in archive links')
-        reject('group-a.o', 'empty.a', error='ELF COMDAT groups are unsupported in archive links')
-        archive = (scope / 'empty.a').read_bytes()
-        run([ycxx, 'archive', '-o', 'empty.a', 'group-a.o'], status=1,
-            error='ELF COMDAT groups are unsupported in native archive production')
-        assert (scope / 'empty.a').read_bytes() == archive
+        assert link('group-start.o', 'group-a.o', 'grouped-b.a', result=23) == first
+        link('group-start.o', 'group-b.o', 'grouped.a', result=58)
+        assert link('group-start.o', 'group-a.o', 'group-b.o', 'empty.a', result=23) == first
+        reject('group-start.o', 'group-a.o', 'group-b-ghost.o', 'ghost.a', error="duplicate symbol 'from_a'")
+        run([ycxx, 'archive', '-o', 'native-ab.a', 'group-a.o', 'group-b.o'])
+        run([ycxx, 'archive', '-o', 'native-ba.a', 'group-b.o', 'group-a.o'])
+        assert link('group-start.o', 'native-ab.a', result=23) == first
+        link('group-start.o', 'native-ba.a', result=58)
 
         run([cc, '-shared', '-nostdlib', '-Wl,-soname,libpeer.so', 'strong-b.o', '-o', 'libpeer.so'])
         reject('group-a.o', 'libpeer.so', '--dynamic-linker=/elf-comdat-test/loader',

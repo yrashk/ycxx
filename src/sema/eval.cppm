@@ -460,8 +460,10 @@ private:
     if (const auto literal = s_->as<ast::Literal>(e);
         literal && s_->types().is_array(e.type()) && s_->ins().values.is<ast::VAggregate>(literal->value))
       return {literal->value, 0, true};
-    if (s_->as<ast::InitList>(e)) {
+    if (const auto list = s_->as<ast::InitList>(e)) {
       const auto clauses = s_->list_elements(e);
+      // Elements another frame analysed and did not hand over cannot be read here (#118).
+      if (clauses.size() != list->elems.size) return {};
       EntityId owner = EntityId::none;
       if (std::ranges::any_of(clauses, [&](Ex clause) { return s_->as<ast::DefaultMemberInit>(clause).has_value(); }) &&
           constant_record_layout(s_->types().add_cv(e.type(), Cv::const_)))
@@ -635,11 +637,15 @@ private:
     // ([expr.prim.lambda.capture]/15), or a class a constructor initializes ([class.ctor]): its
     // fields are its value whatever their access.
     const bool aggregate = s_->is_aggregate(type);
+    // An unnamed union with a nontrivially destructible variant has a deleted destructor: only an
+    // enclosing class, which manages the variant's lifetime itself, holds one (#2135).
+    const bool unnamed_union = record && record->union_ && s_->ins().names.spelling(s_->world().entities.rec(entity).name).empty();
     if (!record || (!aggregate && !record->closure && (!record->user_ctors || record->polymorphic)) ||
         (record->union_ && !aggregate) || record->dynamic || record->vbase_layout ||
         std::ranges::any_of(record->bases, &BaseRec::virtual_) || record->unapplied_layout ||
         q_->class_layout_uncertain(entity) ||
-        !record->destructor_usable || (record->destructor != EntityId::none && !q_->is_constexpr(record->destructor)))
+        (!record->destructor_usable && !unnamed_union) ||
+        (record->destructor != EntityId::none && !q_->is_constexpr(record->destructor)))
       return std::nullopt;
     const auto layout = s_->class_layout(entity);
     if (!layout) return std::nullopt;
@@ -726,7 +732,8 @@ private:
     const auto* declaration = s_->member_decl(selected);
     const auto* type = s_->class_rec(dynamic);
     const auto& entities = s_->world().entities;
-    if (!declaration || !declaration->is_virtual || declaration->is_consteval != immediate ||
+    // An explicit virtual destructor call is evaluated only at run time (#765).
+    if (!declaration || !declaration->is_virtual || declaration->is_dtor || declaration->is_consteval != immediate ||
         entities.rec(selected).scope != receiver || !type)
       return std::nullopt;
     if (!immediate) {
