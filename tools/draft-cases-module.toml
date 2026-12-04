@@ -9,6 +9,24 @@ translation_units = [
 ]
 xfail = 'Named module compilation is unsupported (#319).'
 
+['module.import-1']
+fingerprint = '18e6fe39596a0ddd'
+skip = 'Pinned Clang rejects re-export of the compiled implementation partition at export import :Part. Pinned GCC accepts it. Both accept the interface-partition control.'
+
+['module.import-2']
+fingerprint = '580cd95c7570da12'
+reason = 'Compile a primary interface for M before checking the explicit self-import in its implementation unit.'
+files = { 'module.import-2.interface.cpp' = "export module M;\n" }
+translation_units = [
+    { fixture = 'module.import-2.interface.cpp', module = 'M' },
+    { blocks = [1] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+['module.import-3']
+fingerprint = 'ab1c185c53d5a8fa'
+skip = 'Pinned dependency scans show M1 imports M2, M2 imports M3, and M3 imports M1. Testing the required cycle diagnostic needs a module dependency graph. An ordered compile stops at a missing provider (#319).'
+
 ['module.reach-3']
 fingerprint = "168e959968a9caec"
 reason = 'Compile A before checking the importer. The exported alias works and its underlying name is hidden.'

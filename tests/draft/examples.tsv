@@ -82,17 +82,17 @@ class.temporary-6	class.temporary	12	source/basic.tex:5079	accept
 basic.types.general-1	basic.types.general	4	source/basic.tex:5242	reject	
 basic.types.trivial-1	basic.types.trivial	3	source/basic.tex:5401	run	Choose int as the trivially copyable type and demonstrate restoring its value after a modification.
 basic.types.trivial-2	basic.types.trivial	4	source/basic.tex:5421	run	Choose int as the trivially copyable type and initialize the pointers to distinct objects.
-basic.fundamental-1	basic.fundamental	3	source/basic.tex:5499	skip	no code: the example is prose
+basic.fundamental-1	basic.fundamental	3	source/basic.tex:5499	run	Compare the object representations using the corresponding narrow character types, which have no padding bits.
 basic.fundamental-2	basic.fundamental	17	source/basic.tex:5774	accept	
-basic.compound-1	basic.compound	3	source/basic.tex:5999	skip	no code: the example is prose
+basic.compound-1	basic.compound	3	source/basic.tex:5999	run	Check the pointer-to-int and pointer-to-X types and use each pointer to modify its object.
 basic.type.qualifier-1	basic.type.qualifier	3	source/basic.tex:6230	accept	
-basic.type.qualifier-2	basic.type.qualifier	6	source/basic.tex:6273	skip	no code: the example is prose
+basic.type.qualifier-2	basic.type.qualifier	6	source/basic.tex:6273	accept	Check the top-level qualifiers of the three exact type-ids and verify that their nested qualifiers are preserved.
 intro.execution-1	intro.execution	2	source/basic.tex:6427	accept	
 intro.execution-2	intro.execution	5	source/basic.tex:6509	accept	
 intro.execution-3	intro.execution	10	source/basic.tex:6652	accept	
 intro.execution-4	intro.execution	13	source/basic.tex:6705	skip	no code: the example is prose
 intro.progress-1	intro.progress	4	source/basic.tex:7169	skip	no code: the example is prose
-basic.start.main-1	basic.start.main	3	source/basic.tex:7383	skip	no code: the example is prose
+basic.start.main-1	basic.start.main	3	source/basic.tex:7383	run	Use main as a class name, enumeration name, member function name, and namespace function name in a runnable program.
 basic.start.dynamic-1	basic.start.dynamic	5	source/basic.tex:7580	skip	includes a file the example does not provide
 basic.start.term-1	basic.start.term	4	source/basic.tex:7706	accept	
 basic.contract.eval-1	basic.contract.eval	5	source/basic.tex:7888	accept	
@@ -433,9 +433,9 @@ module.interface-3	module.interface	5	source/modules.tex:305	accept
 module.interface-4	module.interface	6	source/modules.tex:320	reject	
 module.interface-5	module.interface	7	source/modules.tex:346	skip	The comment beside export void f(S) says OK. [basic.link] forbids exposing the unnamed-namespace type S. GCC rejects M at that declaration. Clang accepts M and reaches the intended incomplete-type diagnostic in the importer (#78).
 module.interface-6	module.interface	8	source/modules.tex:393	reject	
-module.import-1	module.import	8	source/modules.tex:539	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
-module.import-2	module.import	9	source/modules.tex:555	skip	fragment: both oracles report errors an incomplete example produces (line 1: module 'M' not found)
-module.import-3	module.import	10	source/modules.tex:568	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+module.import-1	module.import	8	source/modules.tex:539	skip	Pinned Clang rejects re-export of the compiled implementation partition at export import :Part. Pinned GCC accepts it. Both accept the interface-partition control.
+module.import-2	module.import	9	source/modules.tex:555	reject	Compile a primary interface for M before checking the explicit self-import in its implementation unit.
+module.import-3	module.import	10	source/modules.tex:568	skip	Pinned dependency scans show M1 imports M2, M2 imports M3, and M3 imports M1. Testing the required cycle diagnostic needs a module dependency graph. An ordered compile stops at a missing provider (#319).
 module.global.frag-1	module.global.frag	4	source/modules.tex:733	accept	
 module.global.frag-2	module.global.frag	5	source/modules.tex:753	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
 module.private.frag-1	module.private.frag	3	source/modules.tex:853	reject	
@@ -474,7 +474,7 @@ class.copy.assign-2	class.copy.assign	4	source/classes.tex:1829	accept	Compile t
 class.copy.assign-3	class.copy.assign	12	source/classes.tex:1975	accept	
 class.dtor-1	class.dtor	16	source/classes.tex:2276	accept	
 class.dtor-2	class.dtor	17	source/classes.tex:2317	accept	
-class.dtor-3	class.dtor	18	source/classes.tex:2340	skip	no code: the example is prose
+class.dtor-3	class.dtor	18	source/classes.tex:2340	skip	Leaving the block after explicitly destroying the automatic object invokes its destructor again, with undefined behavior and no required diagnostic or runtime result.
 class.conv.general-1	class.conv.general	4	source/classes.tex:2396	reject	
 class.conv.ctor-1	class.conv.ctor	1	source/classes.tex:2420	accept	
 class.conv.ctor-2	class.conv.ctor	2	source/classes.tex:2448	reject	
@@ -486,13 +486,13 @@ class.conv.fct-5	class.conv.fct	6	source/classes.tex:2618	reject
 class.conv.fct-6	class.conv.fct	8	source/classes.tex:2644	reject	
 class.static.general-1	class.static.general	1	source/classes.tex:2665	accept	
 class.static.data-1	class.static.data	3	source/classes.tex:2735	accept	Declare the initializer helper while preserving the unqualified static member lookup.
-class.static.data-2	class.static.data	3	source/classes.tex:2758	skip	no code: the example is prose
+class.static.data-2	class.static.data	3	source/classes.tex:2758	run	Observe both distinct static members and their initialization without constructing a process object.
 class.bit-1	class.bit	4	source/classes.tex:2874	accept	
 class.free-1	class.free	2	source/classes.tex:2901	reject	
 class.free-2	class.free	3	source/classes.tex:2926	accept	
 class.free-3	class.free	4	source/classes.tex:2952	accept	
 class.free-4	class.free	4	source/classes.tex:2997	accept	
-class.free-5	class.free	5	source/classes.tex:3021	skip	no code: the example is prose
+class.free-5	class.free	5	source/classes.tex:3021	reject	Check access to the base deallocator through the pointer's static type. Deletion through the derived pointer is valid.
 class.nest-1	class.nest	1	source/classes.tex:3045	reject	
 class.nest-2	class.nest	2	source/classes.tex:3078	accept	
 class.union.general-1	class.union.general	4	source/classes.tex:3166	accept	
