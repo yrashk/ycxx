@@ -468,6 +468,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **Check the violation before the runtime terminates.** With enforce contracts, a replacement
+  handler can check the assertion kind and source location and exit with a test result. This
+  distinguishes a call to the handler from an early trap. GCC diagnoses a manifestly
+  constant-evaluated violation at the predicate, so give its diagnostic a separate line
+  expectation from a diagnostic at the constant initializer. Learned on #2308.
+
 - **`gdb` on the `Dev` build finds which entity a check reads.** On #2156, a constrained
   special member's `requires fast` failed with "not usable in constant expressions" while
   `static_assert(fast)` in the same class passed. Reading code did not show why. `gdb` showed
