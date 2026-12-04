@@ -64,7 +64,7 @@ prepend = "#include <stdio.h>"
 
 ["dcl.pre-5"]
 fingerprint = "521cc9a9b0e77042"
-reason = "Check both static assertion locations and instantiate the discarded branch separately with int."
+reason = "Check both static assertion locations and verify that the int instantiation discards the failing branch."
 parts = [
   {blocks = [1], prepend = "void use(int);\n", errors = [2, 10]},
   {blocks = [1], prepend = "void use(int);\n", errors = [], replace = [
