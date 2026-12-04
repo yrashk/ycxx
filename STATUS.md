@@ -3761,7 +3761,10 @@ session's.*
 - A lambda's own template parameter packs are expanded within it, so a lambda with
   `[]<class... U>(U... xs)` can be a call's argument (`Sema::forget_packs`, #1856). Test:
   `tests/own/lambda/template-pack-argument.run.cpp`.
-- **Mangling:** `J…E`, `Dp`, `XspT_E`; checked against Clang's symbols.
+- **Mangling:** `J…E`, `Dp`, `XspT_E`; checked against Clang's symbols. A member template of a
+  class template mangles its own value parameters, packs and `sizeof...` relative to its own
+  level (`XT_E`, `XspT_E`, `XsZT_E`), as `pair`'s `index_sequence<_I1...>` constructor needs
+  (`tests/own/abi/member-template-value-params.run.cpp`, from #2136).
 - Tests: `tests/own/templates/p4-*`; 7 more draft examples pass. `<cstdio>`: 161 → 78 errors.
 - Not yet: template template parameters (#208); value-dependent expressions as template
   arguments, which `__int_pack_double` needs (#209); an expansion for non-pack parameters and

@@ -930,6 +930,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A stale PR can hide a small fix that other work needs.** On #2156, `<map>` stopped at
+  `pair.hpp:224`: the mangler took a member template's own value parameters to be at depth 0.
+  The 3-line fix had sat for a day in #2136, a large PR that conflicted with `main`, while other
+  PRs re-fixed its overlapping parts.
+  - Do: before you reduce a blocker, grep the open PRs' diffs for the message's code path. When a
+    large PR goes stale, land its independent pieces on their own, one PR each.
+  - Learned on #2136.
+
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
   `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
   an unsupported fundamental type": the parser kept the written `decltype` only when
