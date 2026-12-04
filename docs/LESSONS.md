@@ -957,6 +957,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when an operation is approximated by another, probe the cases the guard does not
     cover with GCC and Clang as oracles before relying on it. Prefer refusing everything the
     stand-in cannot prove equivalent.
+  - Do: give an implicitly declared function its exception specification in its type
+    ([except.spec]/8). `Program::defaulted_nonthrowing` answers `noexcept(…)`, but the ownership
+    policy checker and other pipeline code read `fn_noexcept` from the type. The first #2368 head
+    failed `unit.policies_contracts` because of it.
   - Learned on #244.
 
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
