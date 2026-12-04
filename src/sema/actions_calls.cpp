@@ -889,11 +889,6 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   if (copy_assignment != CopyAssignment::none) {
     QualType ct = types().class_type(object_cls);
     if (!usable_copy_assignment(copy_assignment, ct, paren_at)) return fail;
-    if (copy_assignment == CopyAssignment::memberwise && !d->explicit_defaulted_assignment &&
-        (!lvalue_assignment || args[0].cat() != ValueCategory::lvalue || !same_unqualified(args[0].type(), ct))) {
-      diag(paren_at, Diag::unsupported_copy_assignment, ct);
-      return fail;
-    }
     if ((!representation_copy || !assignment_notation) &&
         !usable_copy_assignment(q_->require_copy_assignment(d->entity), ct, paren_at)) return fail;
   }

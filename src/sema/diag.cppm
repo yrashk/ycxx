@@ -309,7 +309,7 @@ enum class Diag : std::uint32_t {
   not_a_type [[=message{Severity::error, "'{0:n}' does not name a class"}]],
   using_enum_dependent [[=message{Severity::error, "a using-enum-declarator cannot name dependent type '{0:t}'"}]],
   const_member_assign [[=message{Severity::error, "'{0:t}' has a const member, so its copy assignment is deleted"}]],
-  unsupported_copy_assignment [[=message{Severity::error, "defaulted copy assignment of '{0:t}' is unsupported for this operation"}]],
+  unsupported_copy_assignment [[=message{Severity::error, "the implicit assignment of '{0:t}' is not supported yet for this operation"}]],
   defaulted_copy_assignment_declaration [[=message{Severity::error, "a defaulted assignment operator of this class takes a reference to it and returns an lvalue reference to it"}]],
   defaulted_comparison_declaration [[=message{Severity::error, "a defaulted comparison of '{0:t}' takes two parameters of type 'const {0:t}&' or two of type '{0:t}'"}]],
   defaulted_equality_return [[=message{Severity::error, "a defaulted 'operator==' returns 'bool'"}]],
