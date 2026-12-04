@@ -548,7 +548,7 @@ class.expl.init-1	class.expl.init	1	source/classes.tex:5319	accept
 class.expl.init-2	class.expl.init	2	source/classes.tex:5350	accept	Use the class declaration from the preceding example that introduced the constructors.
 class.base.init-1	class.base.init	3	source/classes.tex:5475	accept	
 class.base.init-2	class.base.init	4	source/classes.tex:5492	reject	
-class.base.init-3	class.base.init	6	source/classes.tex:5527	reject	
+class.base.init-3	class.base.init	6	source/classes.tex:5527	reject	Check the cycle diagnostic at the final delegating initializer.
 class.base.init-4	class.base.init	7	source/classes.tex:5549	accept	
 class.base.init-5	class.base.init	8	source/classes.tex:5579	reject	
 class.base.init-6	class.base.init	9	source/classes.tex:5637	reject	Expect the missing default constructor diagnostic at the constructor that initializes the member.

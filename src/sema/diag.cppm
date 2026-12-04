@@ -330,6 +330,7 @@ enum class Diag : std::uint32_t {
   no_viable_constructor [[=message{Severity::error, "no matching constructor for '{0:t}'"}]],
   delegating_initializer_not_alone [[=message{Severity::error, "a delegating constructor must have a sole initializer"}]],
   delegating_constructor_cycle [[=message{Severity::error, "a constructor cannot delegate to itself"}]],
+  indirect_delegating_constructor_cycle [[=message{Severity::error, "constructor delegation forms a cycle"}]],
   delegating_copy_unsupported [[=message{Severity::error, "delegation to an implicit or defaulted copy constructor is not supported yet"}]],
   ambiguous_constructor [[=message{Severity::error, "constructing '{0:t}' is ambiguous"}]],
   deleted_constructor [[=message{Severity::error, "constructing '{0:t}' calls a deleted constructor"}]],

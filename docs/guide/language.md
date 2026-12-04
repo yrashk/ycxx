@@ -144,6 +144,9 @@ parameters, is part of its call operator's type. [#807](https://github.com/yrash
 
 ## Constructors and special members
 
+Spec and Clang modes diagnose indirect cycles between delegating constructors. GCC mode
+diagnoses direct self-delegation and accepts indirect cycles. [#1751](https://github.com/yrashk/ycxx/issues/1751)
+
 ### explicit and constraints
 
 Constructors and constructor templates, in classes and class templates, can be `explicit` or

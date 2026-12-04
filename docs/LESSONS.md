@@ -1197,6 +1197,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     marker so added headers and test metadata do not move the expectation.
   - Learned on #1804.
 
+- **Track earlier constructor bodies read by a delegation-cycle check.** An out-of-class
+  definition can close a cycle that crosses incremental groups. Follow the resolved constructor
+  identities and read the earlier bodies through the program's existing queries. Edit an earlier
+  delegation edge to check that the later diagnostic is updated. Learned on #1751.
+
 - **A container of a new element type first needs `new` and `delete` of that type.** On #329,
   `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase
   worked. The error was `'new' is not supported yet` in `memory_base.hpp`'s `construct_at`
