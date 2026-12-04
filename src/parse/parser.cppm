@@ -2615,6 +2615,7 @@ public:
         // [basic.stc.dynamic.deallocation]: a deallocation function without an explicit
         // exception specification is non-throwing.
         bool nonthrowing = sema::is_deallocation_name(name) && !s->has_noexcept;
+        sema::ConstId noexcept_parameter = sema::ConstId::none;
         const bool keep_named_exception = named_exception == NamedExceptionSpec::defaulted_assignment && name == "operator=";
         // Bare `noexcept` does not need substitution when a class template's member is used.
         const bool bare_member_exception = (named_exception == NamedExceptionSpec::class_member ||
@@ -2633,9 +2634,20 @@ public:
           bool dependent = false;
           const bool value = noexcept_value(s->noexcept_condition, d.ok, &dependent);
           if (!dependent) nonthrowing = value;
+          if (dependent && in_params_ && l.inner && s->noexcept_condition) {
+            // [temp.deduct.type]: a boolean parameter in a function pointer's exception
+            // specification can be deduced from the argument's function type.
+            Ex operand = *s->noexcept_condition;
+            while (auto paren = s_->as<ast::Paren>(operand)) operand.id = paren->operand.id;
+            if (auto literal = s_->as<ast::Literal>(operand);
+                literal && s_->types().is(literal->info.type, Builtin::bool_) &&
+                s_->ins().values.is<ast::VDepParam>(literal->value) &&
+                s_->ins().values.get<ast::VDepParam>(literal->value).depth != sema::dependent_depth)
+              noexcept_parameter = literal->value;
+          }
         }
         const auto type_linkage = sema::function_type_linkage(linkage_, s_->compatibility());
-        t = s_->types().function(t, ps, s->variadic, type_linkage, s->cv, s->ref, nonthrowing);
+        t = s_->types().function(t, ps, s->variadic, type_linkage, s->cv, s->ref, nonthrowing, noexcept_parameter);
         fn = &*s;
       } else if (!s->unknown_bound && !s->dependent_bound && s->bound == 0) {
         d.ok = false;  // the bound was diagnosed when parsed
