@@ -876,6 +876,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A gate without a reason outlives its purpose.** On #2186, `std::map`'s `rbegin() != rend()`
+  failed: `reverse_iterator`'s `operator!=` requires `__x != y` of `__rb_iter`, whose only
+  comparison is a hidden friend. `Sema::overloaded` added the instantiation's ADL candidates for
+  a binary operator only on non-template classes (`ordinary_classes`), a restriction from the
+  first version of that lookup (793572937) with no comment or test. Removing it broke nothing.
+  The reduction took longest: the failure needed a class template, an operator rather than a
+  call, and no other use of the operator.
+  - Do: when a reduction passes in one shape and fails in a near one, vary one axis at a time
+    (template or not, operator or call, namespace or not) before reading code.
+  - Learned on #2186.
+
 - **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
   libycxx's `Aligned<T, alignof(T)>` (`core/ptrtag.hpp`) failed with "'template' is not supported
   yet", and once the parser kept its `VDepOp`, the concept was silently false: substitution
