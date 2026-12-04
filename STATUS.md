@@ -4705,19 +4705,27 @@ generic lambdas. `ItemAnalysis::abbreviated_declarator` then makes the declarati
 template or a member function template. The invented parameters' constraints are associated
 constraints after the head's requires-clause ([temp.constr.decl]/3.3).
 - Covered: namespace-scope functions; member functions of classes and class templates, defined
-  in the class or, for an ordinary class, outside it; `std::ignore`'s
+  in the class or outside it, where a class template's member gets a second head
+  (`template <class C> int W<C>::f(auto)`, found by `qualified_hook`); constructors, in the
+  class or outside it (`ItemAnalysis::special_member`, `out_of_class_special`, with
+  `abbreviated_parameters`); type-constraints with arguments (`Same<int> auto`,
+  `Parser::constrained_auto_with_arguments_ahead`); `std::ignore`'s
   `constexpr const T& operator=(const auto&) const noexcept`; partial ordering against a
   constrained overload; explicit template arguments for invented parameters; redeclaration
   as the equivalent template (`template <class T> int f(T);` then `int f(auto x) {}`, a GCC
   divergence in `docs/compatibility.toml`). Names match Clang and GCC, also `Tk` for a
   constrained one.
 - Tests: `tests/own/abbreviated-function-templates/` (`basic.run.cpp`, `mangle.run.cpp` with a
-  Clang peer, `template-redeclaration.run.cpp`, `rejected.reject.cpp`).
+  Clang peer, `template-redeclaration.run.cpp`, `rejected.reject.cpp`, `constructors.run.cpp`,
+  `constructors.reject.cpp`, `class-template-members.run.cpp`, `constraint-arguments.run.cpp`,
+  `member-constraints.reject.cpp`).
+- A member template's identity includes its head's and its invented parameters'
+  type-constraints (`associated_constraints_fp`), so `template <Small T> int f(T)` overloads
+  `template <class T> int f(T)` in a class, and its definition outside the class keeps them.
 - Not yet (#286): a placeholder parameter with other declarators in the same declaration
-  (`void f(auto), g(int);`), the definition of a class template's abbreviated member outside the
-  class (`template <class C> void W<C>::f(auto) {}`), friend declarations, and concept names with
-  arguments (`Same<int> auto`, as for variables). An explicit object parameter of placeholder
-  type waits for #1791.
+  (`void f(auto), g(int);`), friend declarations, and a namespace-scope variable of constrained
+  placeholder type (`Small auto v = 1;` at namespace scope). An explicit object parameter of
+  placeholder type waits for #1791.
 
 ## Dependent type friends in class templates (#689)
 
