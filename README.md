@@ -22,7 +22,8 @@ executable passes its self-check.
 ## Status
 
 **Pre-0.1.** What works today: [STATUS.md](STATUS.md). The
-[C++26 feature map](https://github.com/yrashk/ycxx/issues/282), regenerated on every push:
+[C++26 feature map](https://github.com/yrashk/ycxx/issues/282), regenerated on every push; the
+[interactive map](https://ycxx.org/features/) shows the cases behind each score:
 
 <p align="center">
 <a href="https://github.com/yrashk/ycxx/issues/282">

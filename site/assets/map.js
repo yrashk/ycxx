@@ -2,7 +2,7 @@
 // element carries its data as an inline <script type="application/json">, one object per
 // feature (sitegen/features.py map_data). A tile's area is the feature's usage impact and its
 // color its coverage, as on the README's map: missing red, a neutral gray at one half, done
-// blue, mixed in OKLab; a partial feature whose draft examples cannot measure it is hatched.
+// blue, mixed in OKLab; a partial feature with too few applicable test cases is hatched.
 // Hovering a tile shows what the feature is; a click opens its page. ycxxMap.dim(set) fades
 // the tiles whose id is not in the set.
 (() => {
@@ -46,8 +46,9 @@
   document.body.appendChild(tip);
   function showTip(d, x, y) {
     const uses = d.u < 0 ? 'every program uses it' : `${d.u.toLocaleString()} uses in ${d.p} projects`;
-    const ex = d.x[1] ? `${d.x[0]} of ${d.x[1]} draft examples pass` : 'no draft examples of its own';
-    const cov = d.s === 'partial' ? (d.m ? ` · ${Math.round(d.c * 100)}% by its examples` : ' · coverage not measured') : '';
+    const ex = d.cases ? `${d.cases[0]} of ${d.cases[1]} conformance cases pass`
+      : d.x[1] ? `${d.x[0]} of ${d.x[1]} draft examples pass` : 'no draft examples of its own';
+    const cov = d.s === 'partial' ? (d.m ? ` · ${Math.round(d.c * 100)}% map score` : ' · coverage not measured') : '';
     tip.innerHTML = `<div class="tt-h"><b>${esc(d.n)}</b><span class="pill ${d.s}">${d.s}</span></div>` +
       `<div class="tt-m">#${d.r} · ${esc(d.g)} · since ${esc(d.std)}${cov}</div>` +
       (d.t ? `<p>${esc(d.t)}</p>` : '') + `<div class="tt-m">${uses} · ${ex}</div>`;
