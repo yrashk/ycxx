@@ -805,8 +805,6 @@ expr.prim.lambda.general-2	97e2a37d24b50fa1	clang	1	1: expected ';' after top le
 expr.prim.lambda.general-2	97e2a37d24b50fa1	gcc	1	1: expected ',' or ';' at end of input
 expr.prim.lambda.general-3	7b6f78e97490cff9	clang	1	2: cannot deduce lambda return type from initializer list ;; 4: non-local lambda expression cannot have a capture-default
 expr.prim.lambda.general-3	7b6f78e97490cff9	gcc	1	2: returning initializer list ;; 4: non-local lambda expression cannot have a capture-default
-expr.prim.lambda.general-4	5bfa10db6f3cd6b5	clang	0	
-expr.prim.lambda.general-4	5bfa10db6f3cd6b5	gcc	0	
 expr.prim.req.compound-2	26202cac84f9a81e	clang	0	
 expr.prim.req.compound-2	26202cac84f9a81e	gcc	0	
 expr.prim.req.general-1	9e151e783c8c6141	clang	0	

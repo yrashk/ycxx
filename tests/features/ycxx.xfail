@@ -184,7 +184,7 @@ draft/expr/expr.prim.lambda.closure-9.reject.cpp errors elsewhere: 'auto' not su
 draft/expr/expr.prim.lambda.general-1.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.prim.lambda.general-2.accept.cpp 'auto' not supported yet
 draft/expr/expr.prim.lambda.general-3.reject.cpp errors elsewhere: 'auto' not supported yet
-draft/expr/expr.prim.lambda.general-4.accept.cpp 'auto' not supported yet
+draft/expr/expr.prim.lambda.general-4.accept.cpp explicit object parameters on lambdas are not supported yet (#1791)
 draft/expr/expr.prim.req.general-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/expr/expr.prim.req.type-1.accept.cpp 'template' not supported yet
 draft/expr/expr.prim.splice-1.reject.cpp errors elsewhere: 'struct' not supported yet

@@ -343,3 +343,9 @@ static_assert(a < b < c);
 static_assert((a < b) < c);
 static_assert(!(a < b && b < c));
 '''
+
+['expr.prim.lambda.general-4']
+fingerprint = "2bc59ceb2efffcd5"
+reason = 'Place the three original declarations in block scope to check how the lambdas become generic.'
+prepend = 'void example() {'
+append = '}'
