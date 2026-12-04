@@ -15,6 +15,7 @@ python3 "$root/tools/trust/gh-thread" --selftest
 python3 "$root/tools/trust/intake" --selftest
 python3 "$root/tools/trust/sweep" --selftest
 python3 "$root/tools/site/test_issues.py"
+python3 "$root/tools/feature-map/test_draft_results.py"
 python3 "$root/tools/trust/check-ratchet" --selftest
 python3 "$root/tools/trust/check-ratchet" --root "$root"
 python3 "$root/tools/trust/check-hostile" --selftest

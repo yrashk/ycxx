@@ -37,6 +37,28 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     cannot regenerate data that needs a build, and `merge=ours` keeps it silently stale.
   - Rule: DECISIONS §6.9. Learned on #366.
 
+- **A shared draft clause gives weak evidence for individual features.** The feature map cannot
+  assign examples from a clause cited by several rows. Pick conformance cases that exercise the
+  specific feature and include its known gaps where possible. Run `feature-map measure` to check
+  the cases and their host-specific expectations before using their pass rate on the map.
+  - Learned on #2192.
+
+- **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
+  still used a copy into a closure member. The general subobject copy implementation in #2033
+  already handled that address, so #1694 needed a regression test and a map update.
+
+- **Exercise the default feature-map probe command before pushing.** The policy check and
+  `measure` both passed while CI's `probe -j 4` crashed before running a probe. Changing
+  `--ycxx` to support toolchain discovery left the probe validating the optional argument before
+  it resolved its default path. Run the same `probe`, `measure`, `render` and `check --probes`
+  sequence CI uses.
+  - Learned on #2193.
+
+- **Use the merged string token for cooked literal calls.** Phase 5 already joins the
+  encodings, code units and suffix of adjacent string tokens. Pass the array with its added
+  terminator and take the length from the decoded units before that terminator is appended
+  ([lex.ext], #2202).
+
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
     runs `tools/build`, which started a second build in the session's `build/` and broke the
@@ -887,6 +909,25 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (template or not, operator or call, namespace or not) before reading code.
   - Learned on #2186.
 
+- **Substituting a normal form is not checking it.** On #2156, `std::pair`'s constructor
+  overloads failed with "'tuple_size' is an incomplete type" at `tuple_like.hpp:36`.
+  `Templates::substitute_constraint` substituted every atom's mapping before satisfaction was
+  checked. For `__tuple_like<_Src> && … && __elems_constructible<_TT, __get_types_t<_Src>>` it
+  instantiated `tuple_size_v<_Src>` for a `_Src` that the first operand had already ruled out.
+  A backtrace from the `incomplete_type` diagnostic (`gdb`, see Toolchain) showed
+  `construct` → `substitute_constraint` → `substitute_variable_value`.
+  - Do: where a substituted normal form is only checked for satisfaction, use
+    `substitute_for_satisfaction`, which stops at the operand that decides
+    ([temp.constr.op]/2,3). Keep `substitute_constraint` where the form is compared
+    (subsumption, redeclarations). Class template members still substitute eagerly (#2170).
+  - Learned on #2156.
+  - Do: when a stored normal form must stay comparable, shorten it only where nothing compares
+    it. On #2170 a member's clause stops at an unsatisfied conjunct (the member is not viable),
+    but not at a satisfied disjunct, whose whole form subsumption still reads. Checking the
+    clause only when the member is used is #2178.
+  - Learned on #2170.
+
+
 - **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
   libycxx's `Aligned<T, alignof(T)>` (`core/ptrtag.hpp`) failed with "'template' is not supported
   yet", and once the parser kept its `VDepOp`, the concept was silently false: substitution
@@ -898,6 +939,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     with the right type. A wrong value there says nothing; only a test with both outcomes
     (`static_assert(P<int>)` and `static_assert(!P<char>)`) shows it.
   - Learned on #2156.
+
+- **Two `Templates` objects, two sets of hooks.** On #2163, once the alias mangled, the body of
+  `template <class V> V from(Rep<V> r) { return r; }` failed in irgen with "Dependent". The
+  call's deduction used `Sema::templates()`, which evaluates static members, operators and
+  layout queries; `Program::instance` built the specialization's parameters with
+  `Program::templates()`, which had none of those hooks, and `substitute(...).value_or(p.type)`
+  kept the template's dependent type without a word. `R<V::n>*` failed the same way.
+  - Do: when a substitution result falls back to its input, check which hooks the `Templates`
+    has. A breakpoint on `Sema::dependent_node` in `gdb` showed the dependent operand in the
+    instantiated body.
+  - Learned on #2163.
 
 - **A union's special members are decided in three places that must agree.** On #2146, lifting
   the variant-member gate let `special_members` (`src/parse/parse.cppm`) synthesize a memberwise
@@ -1104,6 +1156,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #2165.
 
 ## Evidence and tests
+
+- **Compile the phase the example actually describes.** The draft's macro-concatenation example
+  gives both an input and its expansion. Joining them into one syntax test redefined an array.
+  Check the expansion as preprocessing tokens, compile independent alternative code blocks
+  separately, and keep one result for the whole draft example.
+
+- **Draft expectations can drift from the compiler's coverage.** An expected-failure row can
+  hide a newly passing case from the dashboard, and an unexpected failure can leave the published
+  pass count unchanged. Join every draft test to a result from the same CI revision and target,
+  and count `PASS` and `XPASS` from the report. Display the measured revision beside the score.
+
+- **An example can name the diagnostic line in another comment.** In [basic.scope.class]/1,
+  `error at #1` appears on the line that instantiates a template, and `#1` labels the declaration
+  that must be diagnosed. All three compilers reported the declaration line, while the generated
+  test expected the instantiation line.
+  - Do: resolve the numbered target before comparing oracle locations, and emit a relative
+    marker so added headers and test metadata do not move the expectation.
+  - Learned on #1804.
 
 - **A container of a new element type first needs `new` and `delete` of that type.** On #329,
   `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase
