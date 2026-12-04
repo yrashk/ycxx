@@ -29,6 +29,15 @@ reason = "Declare the ordinary error-reporting function used by the example."
 prepend = "void error(const char*);\n"
 errors = [28]
 
+["temp.dep.candidate-2"]
+fingerprint = "72b89b83eac0ac41"
+reason = 'Build Std before M, whose dependent call finds swap in the instantiation context.'
+translation_units = [
+  { blocks = [1], module = 'Std' },
+  { blocks = [2], module = 'M' },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
 ["temp.mem.func-2"]
 fingerprint = "0c7daaa0e27bb602"
 reason = "Define the omitted types and check both selected subscript operators at runtime."
