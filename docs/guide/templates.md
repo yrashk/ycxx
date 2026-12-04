@@ -417,6 +417,9 @@ On macOS:
 
 - A failed dependent type requirement can end substitution before later requirements instantiate
   their types. [#1283](https://github.com/yrashk/ycxx/issues/1283)
+- When a function template's constraints are checked, an unsatisfied operand of `&&` (a satisfied
+  one of `||`) ends the check before the later operands' arguments are instantiated, as in
+  `TupleLike<T> && Fits<Seq<tuple_size_v<T>>>`. [#2156](https://github.com/yrashk/ycxx/issues/2156)
 - Non-template code outside requires-expression bodies also checks constraints on directly named
   primary namespace variable templates with explicit non-dependent type arguments.
 - Directly written namespace alias-template IDs check constraints before expansion in
