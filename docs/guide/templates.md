@@ -84,6 +84,10 @@ matches a named class-template parameter.
 
 ## Template arguments
 
+Call a generic lambda with explicit template arguments using `f.operator()<3>()` or
+`f.template operator()<3>()`. An explicit empty `<>` excludes non-template overloads.
+[#347](https://github.com/yrashk/ycxx/issues/347)
+
 ### `auto` non-type parameters
 
 Templates can declare these non-type parameters:

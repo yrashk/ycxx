@@ -1,7 +1,6 @@
 // θ step 3 (#281), spec-only: the function call operator template of a template lambda can be named
 // with explicit template arguments, including a non-type template parameter that no function
 // parameter deduces ([expr.prim.lambda.closure], [temp.arg.explicit], [temp.names]).
-// XFAIL: ycxx explicit template arguments for a member function template, #347
 struct Callable {
   int operator()(int n) const { return n - 1; }
   template<class T> int operator()(T n) const { return n + 1; }
