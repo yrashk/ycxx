@@ -8196,17 +8196,22 @@ std::optional<bool> Program::atom_satisfied(ConstId c, u32 point) {
 }
 
 std::optional<engine::Loc> Program::diagnostic_declaration(EntityId entity) {
-  if (!decls_.contains(std::to_underlying(entity))) {
-    const auto pattern = w_->entities.rec(entity).templ;
-    if (pattern != EntityId::none) entity = pattern;
-  }
-  const auto entry = decls_.find(std::to_underlying(entity));
-  if (entry == decls_.end() || entry->second.empty()) return std::nullopt;
-  const auto idx = entry->second.front().first;
-  const auto& item = items_->items[idx];
-  const auto name = w_->ins.names.spelling(w_->entities.rec(entity).name);
-  const auto token = std::ranges::find(item.names, name, &items::DeclName::name);
-  return engine::Loc{std::to_underlying(id(idx)), token == item.names.end() ? 0 : token->offset};
+  const auto declaration = [&](EntityId candidate) -> std::optional<engine::Loc> {
+    const u32 key = std::to_underlying(candidate);
+    std::optional<u32> idx;
+    if (const auto entry = decls_.find(key); entry != decls_.end() && !entry->second.empty())
+      idx = entry->second.front().first;
+    else if (const auto member = member_decl(candidate))
+      idx = index(member->item);
+    if (!idx) return std::nullopt;
+    const auto& item = items_->items[*idx];
+    const auto name = w_->ins.names.spelling(w_->entities.rec(candidate).name);
+    const auto token = std::ranges::find(item.names, name, &items::DeclName::name);
+    return engine::Loc{std::to_underlying(id(*idx)), token == item.names.end() ? 0 : token->offset};
+  };
+  if (auto location = declaration(entity)) return location;
+  const auto pattern = w_->entities.rec(entity).templ;
+  return pattern == EntityId::none ? std::nullopt : declaration(pattern);
 }
 
 std::span<const engine::DiagnosticNote> Program::constraint_failure(ConstId c) {

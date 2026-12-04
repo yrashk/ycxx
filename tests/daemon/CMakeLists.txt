@@ -73,6 +73,8 @@ endif()
 
 add_test(NAME daemon.warning_options
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/warning_options.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.member_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/member_diagnostics.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.engine_snapshot
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/engine_snapshot.py

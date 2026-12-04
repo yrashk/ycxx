@@ -177,6 +177,10 @@ follow when the compiler has that information. Terminal output highlights the se
 underlines in color. Use `-fno-color-diagnostics` or set `NO_COLOR` to turn off color, and use
 `-fdiagnostics-plain-output` for one line per diagnostic.
 
+When overload resolution fails at an ordinary call, member call, or overloaded call operator,
+candidate notes can show the declarations and why deduction, constraints, or conversions failed.
+[#2200](https://github.com/yrashk/ycxx/issues/2200)
+
 Errors during replay of a written default member initializer point to the initializer. [#806](https://github.com/yrashk/ycxx/issues/806)
 
 `ycxx cxx` reports the text of `#error` and `#warning` directives in source files and included

@@ -889,6 +889,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A rejected member candidate can have a declaration outside the ordinary declaration index.**
+  Use `Program::member_decl` when placing its note, and verify the written declaration in a
+  separate header through the editor path. Explicit-object member candidates include the
+  receiver when ranked, so their argument numbers in the report must count only the written
+  arguments. Learned on #2200.
+
 - **A dependent `sizeof(T)` in a declaration's argument had a form but no value.** On #2156,
   libycxx's `Aligned<T, alignof(T)>` (`core/ptrtag.hpp`) failed with "'template' is not supported
   yet", and once the parser kept its `VDepOp`, the concept was silently false: substitution

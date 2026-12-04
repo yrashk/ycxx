@@ -4626,6 +4626,8 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   missing their semicolon have an insertion hint at a written closing brace.
 - `daemon.diagnostics` checks text, warning controls, terminal color, editor ranges and
   cold/resident agreement.
+- Member calls and overloaded call operators underline the full call and list the rejected
+  declarations and their reasons. `daemon.member_diagnostics` checks CLI and editor output. (#2200)
 
 ## Warning controls for freestanding builds
 

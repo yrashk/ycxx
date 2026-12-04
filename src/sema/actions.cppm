@@ -5486,6 +5486,7 @@ public:
     };
     std::vector<Entry> entries;
     u32 omitted = 0;
+    bool explicit_object = false;
     static constexpr std::size_t limit = 6;
   };
 
@@ -5518,6 +5519,9 @@ public:
       diagnostic.notes.push_back({{}, diag_id(Diag::candidate_omitted), {arg(u64(report.omitted))}});
   }
 
+  bool overload_constraints_satisfied(Templates& t, const ast::DeclSema& pattern,
+                                      std::span<const TemplateArg> args, CandidateRejections& evidence);
+
   // The best viable candidate for `args` ([over.match.best]). Only the absence of a viable
   // candidate can be deferred to another initialization rule. `object_cv` is the implicit
   // object's, for non-static member functions.
@@ -5548,13 +5552,17 @@ public:
       const std::size_t fixed = fr.params.size() - (pack ? 1 : 0);
       const EntityId declared = cands[i].pattern ? cands[i].pattern->entity : cands[i].entity;
       const NameId candidate = rejections && declared != EntityId::none ? w_->entities.rec(declared).name : NameId{};
+      // The explicit object parameter participates in ranking before the written arguments.
+      const std::size_t object_parameters = rejections && rejections->explicit_object ? 1 : 0;
       const std::size_t required = cands[i].required(fixed);
       if (args.size() < required) {
-        rejected(rejections, declared, Diag::candidate_too_few, ConstId::none, candidate, u64(required), u64(args.size()));
+        rejected(rejections, declared, Diag::candidate_too_few, ConstId::none, candidate,
+                 u64(required - object_parameters), u64(args.size() - object_parameters));
         continue;
       }
       if (args.size() > fixed && !fr.variadic && !pack) {
-        rejected(rejections, declared, Diag::candidate_too_many, ConstId::none, candidate, u64(fixed), u64(args.size()));
+        rejected(rejections, declared, Diag::candidate_too_many, ConstId::none, candidate,
+                 u64(fixed - object_parameters), u64(args.size() - object_parameters));
         continue;
       }
       std::vector<Ics> seq;
@@ -5582,8 +5590,13 @@ public:
           c = ics(args[k], fr.params[k], argument_conversions);
         }
         ok = c.viable;
-        if (!ok) rejected(rejections, declared, Diag::candidate_conversion, ConstId::none, candidate, u64(k + 1),
-                          args[k].type(), fr.params[k]);
+        if (!ok) {
+          if (k < object_parameters)
+            rejected(rejections, declared, Diag::candidate_object, ConstId::none, candidate);
+          else
+            rejected(rejections, declared, Diag::candidate_conversion, ConstId::none, candidate,
+                     u64(k + 1 - object_parameters), args[k].type(), fr.params[k]);
+        }
         seq.push_back(c);
       }
       if (!ok) continue;
@@ -7918,15 +7931,7 @@ public:
         }
         // Its associated constraints are satisfied, or it is not viable ([temp.deduct.general]/5,
         // [over.match.viable]/3).
-        if (d.constraints != ConstId::none) {
-          std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(d.template_params);
-          auto nf = t.substitute_constraint(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
-          auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
-          if (sat && !*sat) {
-            rejected(&evidence, d.entity, Diag::candidate_constraints, nf.value_or(ConstId::none), candidate);
-            continue;
-          }
-        }
+        if (!overload_constraints_satisfied(t, d, *targs, evidence)) continue;
         auto st = t.specialization_type(d, *targs);
         if (!st) {
           rejected(&evidence, d.entity, Diag::candidate_substitution, ConstId::none, candidate);
