@@ -36,6 +36,9 @@ export struct UnwindCallSite {
   std::uint32_t end;          // first byte after the call
   std::uint32_t landing_pad;  // function-relative, or zero for a call without a pad
   bool cleanup_only = false;
+  // The pad leads to a try block's catch (...) handler (#2184): the action is that catch clause,
+  // and any number of such calls, direct or indirect, may share the table with cleanups.
+  bool catch_all = false;
   bool operator==(const UnwindCallSite&) const = default;
 };
 
@@ -101,9 +104,12 @@ export std::vector<std::uint8_t> terminating_lsda() {
 }
 
 // Encode one hosted handler or cleanup LSDA from the final instruction and landing-pad offsets.
-// For an int handler the last four bytes are the relocation field for its type entry.
+// For an int handler the last four bytes are the relocation field for its type entry. A
+// `terminates` frame (a noexcept function with try blocks, #2184) lists only the calls with a
+// landing pad, so the personality terminates an exception from any other ([except.spec]/5).
 export std::expected<std::vector<std::uint8_t>, std::string> exception_lsda(const MachineCode& code,
-                                                                         bool catch_int = false);
+                                                                         bool catch_int = false,
+                                                                         bool terminates = false);
 
 namespace {
 
@@ -328,7 +334,7 @@ class Emitter {
       const auto call = l2::unwinding_call(body_, b);
       if (!call) return std::unexpected("an unwinding block needs a call");
       const BlockId landing = body_.succs_of(end)[1].target;
-      unwinds_to_.emplace(raw(*call), landing);
+      unwinds_to_.emplace(raw(*call), std::pair{landing, (body_.node(end).flags & ir::bit(ir::Flag::caught)) != 0});
       landing_blocks_[raw(landing)] = true;
       out_.unwind_sites.emplace();
     }
@@ -364,10 +370,11 @@ class Emitter {
       (*out_.unwind_sites)[*protected_call_].landing_pad =
           static_cast<std::uint32_t>(block_offsets_[raw(*landing_)]);
     }
-    for (const auto [site, landing] : protected_sites_) {
+    for (const auto& [site, landing] : protected_sites_) {
       auto& row = (*out_.unwind_sites)[site];
-      row.landing_pad = static_cast<std::uint32_t>(block_offsets_[raw(landing)]);
-      row.cleanup_only = true;
+      row.landing_pad = static_cast<std::uint32_t>(block_offsets_[raw(landing.first)]);
+      row.cleanup_only = !landing.second;
+      row.catch_all = landing.second;
     }
     return std::move(out_);
   }
@@ -384,9 +391,10 @@ class Emitter {
   Amd64ArgumentPlan incoming_;
   std::optional<BlockId> landing_;
   std::optional<std::size_t> protected_call_;
-  std::map<std::uint32_t, BlockId> unwinds_to_;  // a protected call's landing pad
+  // A protected call's landing pad, and whether it leads to a catch (...) handler.
+  std::map<std::uint32_t, std::pair<BlockId, bool>> unwinds_to_;
   std::vector<bool> landing_blocks_;
-  std::vector<std::pair<std::size_t, BlockId>> protected_sites_;  // unwind site, landing pad
+  std::vector<std::pair<std::size_t, std::pair<BlockId, bool>>> protected_sites_;  // unwind site, its pad
 
   struct Branch {
     std::size_t at;
@@ -1419,11 +1427,46 @@ void uleb128(std::vector<std::uint8_t>& bytes, std::size_t value) {
   } while (value != 0);
 }
 
+// The LSDA of a function with try blocks (#2184): a row per call, whose action is the catch
+// (...) clause (type filter 1, no next action, a null type entry) when its pad leads to a handler,
+// and none when the pad only cleans up or there is no pad. A `terminates` frame lists only the
+// calls with pads.
+std::expected<std::vector<std::uint8_t>, std::string> handler_lsda(const MachineCode& code, bool terminates) {
+  std::vector<std::uint8_t> sites;
+  std::uint32_t previous_end = 0;
+  for (const UnwindCallSite& site : *code.unwind_sites) {
+    if (site.begin < previous_end || site.begin >= site.end || site.end > code.bytes.size())
+      return std::unexpected("an unwind call-site range is outside the function or out of order");
+    previous_end = site.end;
+    if (site.landing_pad == 0) {
+      if (site.catch_all || site.cleanup_only) return std::unexpected("a protected call site needs a landing pad");
+      if (terminates) continue;
+    } else if (site.landing_pad >= code.bytes.size() || (site.landing_pad >= site.begin && site.landing_pad < site.end)) {
+      return std::unexpected("invalid unwind landing pad");
+    }
+    uleb128(sites, site.begin);
+    uleb128(sites, site.end - site.begin);
+    uleb128(sites, site.landing_pad);
+    uleb128(sites, site.catch_all ? 1 : 0);
+  }
+  std::vector<std::uint8_t> tables{0x01};  // DW_EH_PE_uleb128 call-site encoding
+  uleb128(tables, sites.size());
+  tables.insert(tables.end(), sites.begin(), sites.end());
+  tables.insert(tables.end(), {1, 0});        // SLEB128 filter 1, no next action
+  tables.insert(tables.end(), {0, 0, 0, 0});  // catch (...): a null type entry
+  std::vector<std::uint8_t> lsda{0xff, 0x1b};  // omit LPStart; PC-relative signed 4-byte types
+  uleb128(lsda, tables.size());  // from the end of this offset to the end of the type table
+  lsda.insert(lsda.end(), tables.begin(), tables.end());
+  return lsda;
+}
+
 }  // namespace
 
-std::expected<std::vector<std::uint8_t>, std::string> exception_lsda(const MachineCode& code, bool catch_int) {
+std::expected<std::vector<std::uint8_t>, std::string> exception_lsda(const MachineCode& code, bool catch_int,
+                                                                     bool terminates) {
   if (!code.unwind_sites || code.bytes.empty() || !std::in_range<std::int32_t>(code.bytes.size()))
     return std::unexpected("missing or oversized hosted unwind machine code");
+  if (std::ranges::any_of(*code.unwind_sites, &UnwindCallSite::catch_all)) return handler_lsda(code, terminates);
 
   std::vector<std::uint8_t> sites;
   std::uint32_t previous_end = 0;

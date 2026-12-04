@@ -93,7 +93,9 @@ class Selector {
       if (f_.node(end).op != l2::Op::unwind_br) continue;
       const auto call = l2::unwinding_call(f_, b);
       if (!call) return std::unexpected("an unwinding block needs a call");
-      m_.unwinds.push_back({*call, f_.succs_of(end)[1].target, false});
+      // A pad leading to a try block's catch (...) handler holds that catch clause (#2184).
+      const bool caught = (f_.node(end).flags & l2::bit(ir::Flag::caught)) != 0;
+      m_.unwinds.push_back({*call, f_.succs_of(end)[1].target, caught});
     }
     if (!m_.unwinds.empty())
       if (auto valid = l2::verify(f_); !valid) return std::unexpected(valid.error());
