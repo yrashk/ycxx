@@ -142,6 +142,12 @@ On macOS, programs can use:
 - implicit move from an rvalue for ordinary namespace-scope classes without bases when their
   implicit copy is deleted. This covers scalar fields and class fields with proven nonthrowing
   initialization and destruction. [#747](https://github.com/yrashk/ycxx/issues/747)
+- implicit move constructors that move each base and member with its own move constructor,
+  or with a selected constructor template, for classes with bases, arrays, class templates and
+  local classes. An lvalue still copies. [#244](https://github.com/yrashk/ycxx/issues/244)
+- implicit copy constructors that take `C&` when a member's copy constructor takes a
+  non-const reference, so a const `C` cannot be copied.
+  [#244](https://github.com/yrashk/ycxx/issues/244)
 
 An explicit class return can select a written move constructor for an eligible named local or
 parameter. [#749](https://github.com/yrashk/ycxx/issues/749)
