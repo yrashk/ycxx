@@ -629,7 +629,8 @@ enum class EntityKind : u8 {
   template_parameter_object,  // a const object, identified by its one canonical value argument
   // A this-adjusting entry of a secondary virtual table (#1154): `scope` is the function it calls,
   // `ordinal` the bytes it subtracts from `this`.
-  this_adjusting_entry
+  this_adjusting_entry,
+  base_object_constructor  // an Itanium C2 entry of a class with virtual bases, with its class as `scope`
 };
 
 // The structure behind an entity id (§4.3): for a function `(scope, name, canonical type)`, with

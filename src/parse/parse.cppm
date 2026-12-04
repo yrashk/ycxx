@@ -1825,6 +1825,10 @@ public:
   std::optional<u64> class_size(EntityId cls);
   // Its direct bases' offsets, in declaration order (`ast::record_layout`).
   std::optional<std::vector<u64>> base_offsets(EntityId cls);
+  // Its virtual bases' offsets, in `VirtualBaseLayout::virtual_bases` order (Itanium C++ ABI §2.4).
+  std::optional<std::vector<u64>> virtual_base_offsets(EntityId cls);
+  // Its layout as sema computes it for `sizeof`.
+  std::optional<ast::RecordLayout> laid_out(EntityId cls);
   // The implicitly defined default constructor's body ([class.default.ctor]/4).
   ast::BodySema implicit_default_constructor_body(const Synthesized& s);
   // `instantiate_class(spec)` ([temp.inst]/2, §B6.2): the class record of a class template
@@ -5656,6 +5660,10 @@ private:
   // pattern ([temp.res]); each specialization's is instantiated from it when used
   // (`Program::variable_instance`, [temp.inst]/7).
   bool static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags);
+  // `template<…> static T v<args> = initializer;` in class `c`: a partial specialization of its
+  // static data member template v ([temp.spec.partial.general]/1, [temp.spec.partial.member]).
+  // A specialization of v that it matches is instantiated from it (`Program::variable_instance`).
+  bool static_member_partial(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags);
 
   // Whether the class already has a member named `n`: in this item, or an earlier member item
   // ([class.mem.general]: a member is declared once).
@@ -6048,7 +6056,9 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
       const auto& names = items_->items[m].names;
       if (i < names.size() && names[i].member_elaborated_candidate) continue;
       ast::DeclSema d = w_->ins.seqs.at(ms.decls, i);
-      if (d.entity == EntityId::none || scoped_enumerator(d)) continue;
+      // A partial specialization of a member template is no member of its own: lookup does not
+      // find it ([temp.spec.partial.general]/7), and its template's specializations use it.
+      if (d.entity == EntityId::none || scoped_enumerator(d) || (d.flags & sema::decl_flag::partial)) continue;
       // A friend declaration names a function or class that is not a member ([class.friend]/1).
       if (d.flags & sema::decl_flag::friend_) {
         if (std::ranges::find(out.friends, d.entity) == out.friends.end()) out.friends.push_back(d.entity);
@@ -6875,6 +6885,18 @@ std::optional<u64> Program::class_size(EntityId cls) {
 }
 
 std::optional<std::vector<u64>> Program::base_offsets(EntityId cls) {
+  auto layout = laid_out(cls);
+  if (!layout) return std::nullopt;
+  return std::move(layout->base_offsets);
+}
+
+std::optional<std::vector<u64>> Program::virtual_base_offsets(EntityId cls) {
+  auto layout = laid_out(cls);
+  if (!layout) return std::nullopt;
+  return std::move(layout->virtual_base_offsets);
+}
+
+std::optional<ast::RecordLayout> Program::laid_out(EntityId cls) {
   const u32 key = std::to_underlying(cls);
   const auto written = class_items_.find(key);
   const auto pattern = class_patterns_.find(key);
@@ -6886,9 +6908,7 @@ std::optional<std::vector<u64>> Program::base_offsets(EntityId cls) {
   ast::Builder b(w_->ins, &arena_);
   std::vector<engine::Diagnostic> diags;
   sema::Sema s(*w_, b, q, diags, id(item), 0);
-  const auto layout = s.class_layout(cls);
-  if (!layout) return std::nullopt;
-  return layout->base_offsets;
+  return s.class_layout(cls);
 }
 
 ast::DeclSema Program::implicit_constructor_declaration(EntityId cls, bool copy, bool nonthrowing, bool const_source) {
@@ -8547,8 +8567,10 @@ public:
     return own || !p_->enclosing_heads(k_).empty();
   }
 
-  // A destructor's body ([class.dtor]): `body`, then its non-variant members destroyed, the last first,
-  // then its direct bases, the last first (a `DestroyMember` of field `~0u`).
+  // A destructor's body ([class.dtor]/13): `body`, then its non-variant members destroyed, the last
+  // first, then its direct nonvirtual bases, the last first, then its virtual bases in the reverse
+  // of their inheritance graph order (a `DestroyMember` of field `~0u`). A base-object destructor
+  // skips the virtual ones (#1780).
   static Ex destructor_body(sema::Sema& s, EntityId cls, Ex body) {
     const sema::ClassRec& rec = s.classes().rec(cls);
     if (rec.union_) return body;
@@ -8558,11 +8580,15 @@ public:
       EntityId d = s.classes().destructor_of(f.type);
       if (d != EntityId::none) members.push_back({s.node(ast::DestroyMember{i, f.type, d}, body.end, body.end).id, 0});
     }
-    for (std::size_t i = rec.bases.size(); i-- > 0;) {
-      QualType bt = s.types().class_type(rec.bases[i].cls);
+    const auto destroy_base = [&](EntityId base) {
+      QualType bt = s.types().class_type(base);
       EntityId d = s.classes().destructor_of(bt);
       if (d != EntityId::none) members.push_back({s.node(ast::DestroyMember{~0u, bt, d}, body.end, body.end).id, 0});
-    }
+    };
+    for (std::size_t i = rec.bases.size(); i-- > 0;)
+      if (!rec.bases[i].virtual_ || !rec.vbase_layout) destroy_base(rec.bases[i].cls);
+    if (rec.vbase_layout)
+      for (std::size_t k = rec.vbase_layout->virtual_bases.size(); k-- > 0;) destroy_base(rec.vbase_layout->virtual_bases[k]);
     return s.node(ast::Destructor{sema::Sema::at(body, body.begin), s.builder().list(members)}, body.begin, body.end);
   }
 
@@ -10702,7 +10728,7 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
   // arguments bind the enclosing levels, and its member item is analysed as the class's.
   const EntityId owner = w_->entities.rec(rec.templ).scope;
   std::optional<ClassInstantiation> of_class;
-  if (auto outer = class_args_.find(std::to_underlying(owner)); outer != class_args_.end() && !partial) {
+  if (auto outer = class_args_.find(std::to_underlying(owner)); outer != class_args_.end()) {
     sema::Bindings all = outer->second;
     all.levels.resize(depth + 1);
     all.levels[depth] = args.levels[depth];

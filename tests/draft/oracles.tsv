@@ -425,8 +425,6 @@ dcl.enum-4	0b5b7f401b4f5660	clang	1	13: use of undeclared identifier 'high'
 dcl.enum-4	0b5b7f401b4f5660	gcc	1	13: 'high' was not declared in this scope; did you mean 'altitude::high'?
 dcl.fct-1	e345378560eee0e3	clang	0	
 dcl.fct-1	e345378560eee0e3	gcc	0	
-dcl.fct-10	492c7b1b22840491	clang	1	1: expected expression ;; 2: expected expression ;; 3: expected expression
-dcl.fct-10	492c7b1b22840491	gcc	1	1: expected primary-expression before ';' token ;; 2: expected primary-expression before ';' token ;; 3: expected primary-expression before ';' token ;; 15: template-id 'g1<int>' for 'void g1(const int*, const double&)' does not match any template declaration
 dcl.fct-12	616a71ffde7ca9be	clang	0	
 dcl.fct-12	616a71ffde7ca9be	gcc	0	
 dcl.fct-3	606f7e8c0acaea07	clang	1	4: redefinition of 'f'
@@ -513,8 +511,6 @@ dcl.init.general-1	830fc5ecd6f0fb3e	clang	0
 dcl.init.general-1	830fc5ecd6f0fb3e	gcc	0	
 dcl.init.general-3	cbf1823028797f3f	clang	1	12: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing]
 dcl.init.general-3	cbf1823028797f3f	gcc	1	12: narrowing conversion of '1.0e+0' from 'double' to 'int' [-Wnarrowing]
-dcl.init.list-1	e0b0db84805b9ee4	clang	1	7: expected unqualified-id ;; 8: a type specifier is required for all declarations ;; 9: expected unqualified-id ;; 11: a type specifier is required for all declarations
-dcl.init.list-1	e0b0db84805b9ee4	gcc	1	7: expected unqualified-id before 'new' ;; 8: expected constructor, destructor, or type conversion before '(' token ;; 8: expected unqualified-id before ')' token ;; 9: expected unqualified-id before 'return' ;; 11: 'x' does not name a type
 dcl.init.list-10	d1c4dc4f40406598	clang	0	
 dcl.init.list-10	d1c4dc4f40406598	gcc	0	
 dcl.init.list-11	7a97eb3ba29790ee	clang	1	4: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing] ;; 9: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing] ;; 14: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing]
@@ -581,8 +577,6 @@ dcl.pre-3	374dd7cbd2d2c0d9	clang	1	3: structured binding declaration cannot be d
 dcl.pre-3	374dd7cbd2d2c0d9	gcc	1	3: structured binding declaration cannot have constrained 'auto' type 'auto [requires ::C<<placeholder>, >]' [-Wpedantic]
 dcl.pre-4	8b80f5fe0f443285	clang	1	3: variable has incomplete type 'void'
 dcl.pre-4	8b80f5fe0f443285	gcc	1	3: variable or field 'y' declared void
-dcl.pre-5	bb070cb3b4e9d536	clang	1	1: static assertion failed due to requirement 'sizeof(int) == sizeof(void *)': wrong pointer size ;; 7: use of undeclared identifier 'use' ;; 9: static assertion failed: must be int-sized
-dcl.pre-5	bb070cb3b4e9d536	gcc	1	1: static assertion failed: wrong pointer size ;; 7: 'use' was not declared in this scope ;; 9: static assertion failed: must be int-sized
 dcl.pre-6	87917443119fe8ff	clang	1	1: 'meta' file not found
 dcl.pre-6	87917443119fe8ff	gcc	1	6: a template declaration cannot appear at block scope ;; 9: a template declaration cannot appear at block scope
 dcl.ref-1	60adecf8b0220939	clang	1	2: non-const lvalue reference to type 'int' cannot bind to a temporary of type 'int'
