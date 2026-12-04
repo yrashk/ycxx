@@ -8624,6 +8624,14 @@ public:
     bump();
     QualType rt = s_->return_type();
     Ex value;
+    const auto finish = [&]() -> Ex {
+      if (!expect(Tk::semi)) skip_to_semi();
+      // [stmt.return]/6: inspect the binding after conversion, including temporaries from promotions.
+      if (value.ok() && s_->types().is_reference(rt) &&
+          !s_->check_binding_lifetime(value, false, begin, Diag::return_reference_temporary))
+        return {NodeId::none, begin, pos()};
+      return s_->node(ast::Return{sema::Sema::at(value, begin)}, begin, pos());
+    };
     // A declared return type with a placeholder is deduced from each return ([dcl.spec.auto.general]/3).
     if (s_->deduces_return()) {
       if (is(Tk::l_brace)) {  // [dcl.type.auto.deduct]/2: not from a braced-init-list
@@ -8652,8 +8660,7 @@ public:
       if (e && s_->types().is_void(rt)) value = *e;
       else if (e && s_->types().is_reference(rt)) value = s_->bind_reference(*e, rt, e->begin);
       else if (e) value = s_->init_deduced_return(*e, rt);
-      if (!expect(Tk::semi)) skip_to_semi();
-      return s_->node(ast::Return{sema::Sema::at(value, begin)}, begin, pos());
+      return finish();
     }
     if (!is(Tk::semi)) {
       if (is(Tk::l_brace)) {
@@ -8662,8 +8669,7 @@ public:
         if (s_->types().is_void(rt)) s_->diag(begin, Diag::return_value_in_void);
         else if (s_->check_destructor_access(rt, begin, Diag::return_unusable_destructor))
           value = s_->list_init(rt, *b, sema::Construction::copy_list);
-        if (!expect(Tk::semi)) skip_to_semi();
-        return s_->node(ast::Return{sema::Sema::at(value, begin)}, begin, pos());
+        return finish();
       }
       Ex e = expression();
       if (s_->types().is_void(rt)) {
@@ -8675,8 +8681,7 @@ public:
     } else if (!s_->types().is_void(rt) && !s_->types().is_dependent(rt)) {
       s_->diag(begin, Diag::return_missing_value);
     }
-    if (!expect(Tk::semi)) skip_to_semi();
-    return s_->node(ast::Return{sema::Sema::at(value, begin)}, begin, pos());
+    return finish();
   }
 
   // A block-scope variable's node: a `LocalVar`, or for a static one a `StaticVar`, an entity of its

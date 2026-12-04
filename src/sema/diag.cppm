@@ -349,6 +349,7 @@ enum class Diag : std::uint32_t {
   bind_to_lvalue [[=message{Severity::error, "an rvalue reference to '{0:t}' cannot bind to an lvalue"}]],
   bind_to_rvalue [[=message{Severity::error, "a non-const lvalue reference to '{0:t}' cannot bind to a temporary"}]],
   reference_member_temporary [[=message{Severity::error, "a reference member cannot bind to a temporary in a constructor"}]],
+  return_reference_temporary [[=message{Severity::error, "a returned reference cannot bind to a temporary expression"}]],
   bind_drops_qualifiers [[=message{Severity::error, "binding a reference to '{1:t}' to a value of type '{0:t}' drops qualifiers"}]],
   overload_address [[=message{Severity::error, "the address of the overloaded function '{0:n}' needs a target type"}]],
   immediate_address [[=message{Severity::error, "the address of immediate function '{0:n}' is outside an immediate invocation or context"}]],
