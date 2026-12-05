@@ -313,6 +313,22 @@ def main(ycxx):
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
               'the semicolon error returns the compile error and restores the terminal')
 
+    t = Tui(ycxx, scope, env, size=(40, 180), options=('-fcheck-policy',))
+    check(t.read_until(lambda o: b'the build has ended' in o), 'the invocation rejection ends the trace')
+    t.send(b'x')
+
+    def invocation_is_visible(out):
+        frame = Tui.frame_of(out)
+        return (any('\x1b[1;31m' in row and "unsupported option '-fcheck-policy'" in row for row in frame)
+                and any('\x1b[1;32m' in row and "use '-fcheck-policies'" in row for row in frame))
+
+    check(t.read_until(invocation_is_visible, timeout=15),
+          f'error navigation shows the invocation error and help in color: {plain_lines(t.last_frame())}')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the rejected invocation returns the error and restores the terminal')
+
     (scope / 'promoted.cpp').write_text("int value = 'az';\n")
     t = Tui(ycxx, scope, env, 'promoted.cpp', size=(40, 150), options=('-Werror',))
     check(t.read_until(lambda o: b'the build has ended' in o), 'the promoted warning ends the build')
