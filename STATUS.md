@@ -5858,7 +5858,8 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   unspecified). The vptrs are not assigned. A class whose virtual layout is not supported is
   refused at the operator's first use. `tests/own/virtual-bases/assignment.run.cpp` and
   `tests/own/classes/dynamic-bases/assignment.run.cpp` cover it.
-- **Next:** #2489–#2493, and a direct nonvirtual base that is also a virtual base (#2511).
+- **Next:** #2490–#2493, a direct nonvirtual base that is also a virtual base (#2511), and the
+  empty subobjects of virtual bases in a member or base (#2542).
 
 ## Virtual base classes, step 3: diamonds and deeper hierarchies (#1780, 2026-12-05)
 
