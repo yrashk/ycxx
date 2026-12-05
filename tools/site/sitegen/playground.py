@@ -168,8 +168,8 @@ def try_page(repo, info):
     body = f'''<div class="label">Try it</div>
 <h1>ycxx in your browser</h1>
 <p class="lede">A Linux machine runs in this page: <a href="{UNKERNEL_SITE}">unkernel</a> boots an AArch64 Linux kernel compiled to
-WebAssembly, with ycxx, GCC 16, vim, emacs and tmux on it. Nothing is installed and nothing leaves your browser; the files you
-change are kept here for your next visit.</p>
+WebAssembly, with ycxx, GCC 16, vim, emacs and tmux on it. Nothing is installed and nothing leaves your browser; each load starts a
+fresh machine, and your changes last until you reload or close the page.</p>
 {notice}
 <div class="pg-zone">
 <div class="pg-stage">
