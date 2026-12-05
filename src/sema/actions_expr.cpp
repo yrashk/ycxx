@@ -2242,17 +2242,33 @@ auto Sema::member_pointer_access(Ex object, Ex pointer, bool arrow, u32 op_at) -
     diag(op_at, Diag::member_pointer_object, owner);
     return fail;
   }
+  const bool wasm_pmf = w_->target.is_wasm() && types().is_function(member.inner);
   if (!same_unqualified(owner, member.member_owner)) {
     int paths = 0;
-    if (base_path(types().class_of(owner), types().class_of(member.member_owner), paths))
-      diag(op_at, Diag::member_pointer_values);
-    else
+    if (base_path(types().class_of(owner), types().class_of(member.member_owner), paths)) {
+      if (wasm_pmf) {
+        if (!arrow && !object.glvalue()) object = materialize(object, owner, false);
+        object = to_base(object, types().class_of(member.member_owner), op_at);
+        if (!object.ok()) return fail;
+        owner = arrow ? types().pointee(object.type()) : object.type();
+      } else {
+        diag(op_at, Diag::member_pointer_values);
+        return fail;
+      }
+    } else {
       diag(op_at, Diag::member_pointer_wrong_class, member.member_owner, owner);
-    return fail;
+      return fail;
+    }
   }
   if (types().is_function(member.inner)) {
-    diag(op_at, Diag::member_pointer_values);
-    return fail;
+    if (!wasm_pmf) {
+      diag(op_at, Diag::member_pointer_values);
+      return fail;
+    }
+    if (!arrow && !object.glvalue()) object = materialize(object, owner, false);
+    ExprInfo info{member.inner, ValueCategory::prvalue, 0};
+    const auto op = arrow ? ast::OrderedOp::arrow_star : ast::OrderedOp::dot_star;
+    return node(ast::OrderedBinary{info, op, at(object, begin), at(pointer, begin)}, begin, end, info);
   }
   if (!arrow && !object.glvalue()) object = materialize(object, owner, false);
   ValueCategory cat = arrow || object.cat() == ValueCategory::lvalue ? ValueCategory::lvalue : ValueCategory::xvalue;
@@ -2434,8 +2450,20 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
     // [expr.rel], [expr.eq]: pointers converted to their composite pointer type; for the
     // equality operators also a pointer and a null pointer constant.
     bool equality = op == eq || op == ne;
-    if (equality && ((types().is_member_pointer(ta) && (same_unqualified(ta, tc) || is_null_pointer_constant(r))) ||
-                     (types().is_member_pointer(tc) && is_null_pointer_constant(l)))) {
+    if (equality && ((types().is_member_pointer(ta) &&
+                      (same_unqualified(ta, tc) || types().is(tc, Builtin::nullptr_t) || is_null_pointer_constant(r))) ||
+                     (types().is_member_pointer(tc) &&
+                      (types().is(ta, Builtin::nullptr_t) || is_null_pointer_constant(l))))) {
+      const bool wasm_pmf_eq = w_->target.is_wasm() &&
+                               ((types().is_member_pointer(ta) && types().is_function(types().rec(ta).inner)) ||
+                                (types().is_member_pointer(tc) && types().is_function(types().rec(tc).inner)));
+      if (wasm_pmf_eq) {
+        if (types().is_member_pointer(ta) && !same_unqualified(ta, tc))
+          c = null_member_pointer_conversion(c, ta);
+        else if (types().is_member_pointer(tc) && !same_unqualified(ta, tc))
+          a = null_member_pointer_conversion(a, tc);
+        return bin(k, a, c, b);
+      }
       diag(op_at, Diag::member_pointer_values);
       return {NodeId::none, begin, end};
     }

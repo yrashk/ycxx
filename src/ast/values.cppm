@@ -161,12 +161,17 @@ struct VFloat {
 
 struct VNullptr {};
 
-// A pointer to a data member ([expr.unary.op], [conv.mem]). The field uses declaration order in
-// the owning class. The absent field denotes the null member pointer value.
+// A pointer to a data or function member ([expr.unary.op], [conv.mem]). For a data member,
+// `field` uses declaration order in the owning class. For a member function, `function` names
+// the member entity, `virtual_slot` is its vtable slot when virtual (otherwise `null_field`),
+// and `adjustment` is the byte delta applied to `this`. All absent fields denote null.
 struct VMemberPtr {
   static constexpr u32 null_field = ~u32{0};
   QualType type;
   u32 field = null_field;
+  EntityId function = EntityId::none;
+  u32 virtual_slot = null_field;
+  std::int64_t adjustment = 0;
 };
 
 // A string literal object ([lex.string]): its array type and its code units, the terminating

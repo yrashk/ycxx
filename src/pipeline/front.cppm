@@ -404,6 +404,7 @@ struct UnitPart {
 template <class Declare>
 struct Runtime {
   sema::World& world;
+  TranslationUnit& tu;
   Declare& declare;
   EntityId atexit_ = EntityId::none, dso_ = EntityId::none, acquire_ = EntityId::none, release_ = EntityId::none,
            abort_ = EntityId::none;
@@ -418,6 +419,10 @@ struct Runtime {
   }
   QualType vp() { return world.types.pointer(world.types.builtin(sema::Builtin::void_)); }
   QualType int_() { return world.types.builtin(sema::Builtin::int_); }
+  // Static guard variable word type: 32-bit on ILP32 (wasm32), 64-bit on LP64.
+  QualType guard_word() {
+    return world.types.builtin(world.target.pointer_size == 4 ? sema::Builtin::int_ : sema::Builtin::long_long);
+  }
   // `int __cxa_atexit(void (*)(void*), void*, void*)` and `__dso_handle`.
   EntityId atexit() {
     if (atexit_ == EntityId::none) {
@@ -428,31 +433,86 @@ struct Runtime {
     }
     return atexit_;
   }
+  // On WebAssembly, D1 destructors return `this` (`(P) -> P`), while `__cxa_atexit` invokes its
+  // callback with signature `(P) -> ()`. Synthesize a deduplicated internal `void(void*)` wrapper.
+  EntityId atexit_wrapper(EntityId dtor, QualType object_type, ast::ItemId item = {}) {
+    if (!world.target.is_wasm() || dtor == EntityId::none) return dtor;
+    ast::Interners& ins = world.ins;
+    const QualType void_t = world.types.builtin(sema::Builtin::void_);
+    const QualType vptr = vp();
+    const QualType fn_type = world.types.function(void_t, std::span(&vptr, 1), false, ast::LangLinkage::c);
+    const std::string name = std::format("__cxx_atexit_dtor.{}", std::to_underlying(dtor));
+    sema::EntityRec wr{sema::EntityKind::function, ins.names.intern(name), fn_type,
+                       ast::LangLinkage::c, ast::Linkage::internal, {}, dtor};
+    wr.head = ast::seed("ycxx.pipeline.wasm-atexit-wrapper");
+    const EntityId wrapper = world.entities.entity(std::move(wr));
+    if (std::ranges::contains(tu.functions, wrapper, &FunctionDef::entity)) return wrapper;
+    QualType elem = object_type;
+    while (world.types.is_array(elem)) elem = world.types.rec(elem).inner;
+    const QualType obj_ptr = world.types.pointer(sema::Types::unqualified(elem));
+    ast::DeclSema d{};
+    d.kind = ast::DeclKind::function;
+    d.type = fn_type;
+    d.linkage = ast::Linkage::internal;
+    d.storage = ast::Storage::static_;
+    d.access = ast::Access::public_;
+    d.flags = sema::decl_flag::definition;
+    d.attributes = ins.intern_seq(std::span<const ast::NodeId>{});
+    d.constraint = ast::NodeId::none;
+    d.constraints = ast::ConstId::none;
+    d.contracts = ast::NodeId::none;
+    const ast::ParamSema param{EntityId::none, vptr, ins.names.intern("p"), ast::NodeId::none, 0};
+    d.params = ins.intern_seq(std::span(&param, 1));
+    d.template_params = ins.intern_seq(std::span<const ast::TemplateParamSema>{});
+    d.entity = wrapper;
+    declare(d, std::nullopt);
+    tu.entities.back().asm_label = name;
+    ast::Builder b(ins);
+    const auto prvalue = [](QualType t) { return ast::ExprInfo{t, ast::ValueCategory::prvalue, 0}; };
+    const ast::Child param_lval{b.add(ast::LocalRef{{vptr, ast::ValueCategory::lvalue, 0}, 0}, 0), 0};
+    const ast::Child param_val{b.add(ast::ImplicitConversion{prvalue(vptr), ast::ConversionKind::lvalue_to_rvalue,
+                                                             EntityId::none, param_lval}, 0), 0};
+    const ast::Child receiver{b.add(ast::ImplicitConversion{prvalue(obj_ptr), ast::ConversionKind::pointer,
+                                                            EntityId::none, param_val}, 0), 0};
+    const ast::Child call_dtor{b.add(ast::MemberCall{prvalue(void_t), dtor, receiver, b.list({})}, 0), 0};
+    const ast::Child stmt{b.add(ast::ExprStmt{call_dtor}, 0), 0};
+    const ast::Child root = b.commit(ast::Child{b.add(ast::Compound{b.list({stmt})}, 0), 0});
+    ast::LocalRec local{};
+    local.name = param.name;
+    local.type = vptr;
+    local.flags = sema::local_flag::parameter;
+    ast::BodySema body{root.id, ins.intern_seq(std::span<const ast::LocalRec>(&local, 1)),
+                       ins.intern_seq(std::span<const ast::ExpansionRec>{}),
+                       ins.intern_seq(std::span<const std::uint32_t>{})};
+    body.closures = ins.intern_seq(std::span<const ast::ClosureDef>{});
+    tu.functions.push_back({wrapper, d, body, item, 0, std::nullopt});
+    return wrapper;
+  }
   EntityId dso() {
     if (dso_ == EntityId::none) dso_ = declared("__dso_handle", world.types.builtin(sema::Builtin::char_), false);
     return dso_;
   }
-  // `int __cxa_guard_acquire(int64_t*)`, `void __cxa_guard_release(int64_t*)`.
+  // `int __cxa_guard_acquire(guard_t*)`, `void __cxa_guard_release(guard_t*)`.
   EntityId acquire() {
     if (acquire_ == EntityId::none) {
-      QualType g = world.types.pointer(world.types.builtin(sema::Builtin::long_long));
+      QualType g = world.types.pointer(guard_word());
       acquire_ = declared("__cxa_guard_acquire", world.types.function(int_(), std::span(&g, 1), false, ast::LangLinkage::c), true);
     }
     return acquire_;
   }
   EntityId release() {
     if (release_ == EntityId::none) {
-      QualType g = world.types.pointer(world.types.builtin(sema::Builtin::long_long));
+      QualType g = world.types.pointer(guard_word());
       release_ = declared("__cxa_guard_release",
                           world.types.function(world.types.builtin(sema::Builtin::void_), std::span(&g, 1), false, ast::LangLinkage::c), true);
     }
     return release_;
   }
-  // `void __cxa_guard_abort(int64_t*)`: an initializer that throws leaves the guard unset
+  // `void __cxa_guard_abort(guard_t*)`: an initializer that throws leaves the guard unset
   // (Itanium C++ ABI §3.3.3).
   EntityId abort() {
     if (abort_ == EntityId::none) {
-      QualType g = world.types.pointer(world.types.builtin(sema::Builtin::long_long));
+      QualType g = world.types.pointer(guard_word());
       abort_ = declared("__cxa_guard_abort",
                         world.types.function(world.types.builtin(sema::Builtin::void_), std::span(&g, 1), false, ast::LangLinkage::c), true);
     }
@@ -547,19 +607,23 @@ void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
     tu.variables.push_back({l.entity, l.type, s.value, std::nullopt, code});
     tu.variables.back().guarded = true;
     if (!code) continue;
-    QualType gt = world.types.builtin(sema::Builtin::long_long);
+    QualType gt = runtime.guard_word();
     sema::EntityRec gr{sema::EntityKind::variable, r.name, gt, ast::LangLinkage::cxx, ast::Linkage::none, {}, l.entity};
     gr.head = ast::seed("ycxx.pipeline.static-guard");
     EntityId g = world.entities.entity(std::move(gr));
     local(g, gt, true);
     tu.variables.push_back({g, gt, ast::ConstId::none, std::nullopt, true});
     tu.variables.back().guarded = true;
-    f.guards.push_back({l.entity, g});
-    f.guard_acquire = runtime.acquire();
-    f.guard_release = runtime.release();
+    EntityId dtor_cb = EntityId::none;
     if (s.destructor != EntityId::none) {
+      dtor_cb = runtime.atexit_wrapper(s.destructor, l.type, f.item);
       f.atexit = runtime.atexit();
       f.dso = runtime.dso();
+    }
+    f.guards.push_back({l.entity, g, dtor_cb});
+    if (world.target.threads) {
+      f.guard_acquire = runtime.acquire();
+      f.guard_release = runtime.release();
     }
   }
 }
@@ -596,7 +660,7 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
   std::set<EntityId> shared;
   for (const Variable& v : tu.variables)
     if (v.coalesced && v.dynamic) shared.insert(v.entity);
-  const QualType guard_type = types.builtin(sema::Builtin::long_long);
+  const QualType guard_type = runtime.guard_word();
   auto guard_of = [&](EntityId variable) {
     if (!shared.contains(variable)) return EntityId::none;
     const sema::EntityRec& r = world.entities.rec(variable);
@@ -624,7 +688,9 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
     std::vector<ast::Child> stmts;
     for (const Dynamic& x : dynamic.subspan(first, last - first)) {
       ast::Child init{x.init.id == ast::NodeId::none ? ast::NodeId::none : b.adopt(x.init.id), 0};
-      stmts.push_back({b.add(ast::StaticInit{x.variable, x.type, init, x.destructor, atexit, dso, guard_of(x.variable)}, 0), 0});
+      const EntityId dtor = x.destructor != EntityId::none ? runtime.atexit_wrapper(x.destructor, x.type, x.item)
+                                                           : EntityId::none;
+      stmts.push_back({b.add(ast::StaticInit{x.variable, x.type, init, dtor, atexit, dso, guard_of(x.variable)}, 0), 0});
     }
     ast::Child root = b.commit(ast::Child{b.add(ast::Compound{b.list(stmts)}, 0), 0});
     init_function_def(world, tu, fn, fn_type, root.id, dynamic[first].item);
@@ -2260,7 +2326,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       }
     }
   };
-  Runtime<decltype(declare)> runtime{world, declare};
+  Runtime<decltype(declare)> runtime{world, tu, declare};
   std::optional<ast::DeclSema> root_deallocator;
   auto coalesce_inline_function = [&](FunctionDef& f, bool in_class) {
     const auto& entity = world.entities.rec(f.entity);
@@ -3508,7 +3574,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
       declare(d, location);
     }
   }
-  Runtime<decltype(declare)> runtime{world, declare};
+  Runtime<decltype(declare)> runtime{world, tu, declare};
   emit_adjusting_entries(tu, world, dynamic_classes, declare);
   emit_dynamic_tables(tu, world, dynamic_classes, plain_rtti, std::move(peer_primary_bases), inline_declarations,
                       described_exception_classes, declare);

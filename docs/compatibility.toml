@@ -100,9 +100,9 @@ reference = "Itanium C++ ABI §1.1 and §2.4, #308"
 prior = "Used the modern trivial and standard-layout approximation on both targets."
 spec = "Use the ABI's C++03 POD rule for supported record layouts. An all-private or all-protected data layout allows reuse of base tail padding."
 gcc = "Same as spec."
-clang = "Use the C++03 rule on x86-64 Linux and the modern rule on arm64 Darwin and WebAssembly (wasm32, wasm64). The private-base probe reserves the padding on Darwin and WebAssembly."
-limits = "Covers uniform private or protected access, mixed access, default member initializers, const and reference members, arrays of records, and a base with an empty ancestor. Mixed-object tests cover first-declaration defaulting and late defaulting of scalar constructors, copy and move constructors, copy assignment, and destructors. See class-tail-padding-overlapping-member for the separate attribute case."
-evidence = ["tests/daemon/compatibility.py", "tests/own/inherit/layout.accept.cpp"]
+clang = "Use the C++03 rule on x86-64 Linux and the C++11 POD-for-layout rule on arm64 Darwin and WebAssembly (wasm32, wasm64). The private-base probe reserves the padding on Darwin and WebAssembly."
+limits = "Covers uniform private or protected access, mixed access, default member initializers, const and reference members, arrays of records, non-default user constructors with defaulted default constructors, first-member-same-as-base, ancestor-hierarchy and multiple-base NSDM rules, and a base with an empty ancestor. Mixed-object tests cover first-declaration defaulting and late defaulting of scalar constructors, copy and move constructors, copy assignment, and destructors. See class-tail-padding-overlapping-member for the separate attribute case."
+evidence = ["tests/daemon/compatibility.py", "tests/own/inherit/layout.accept.cpp", "tests/own/targets/wasm-pod-layout.accept.cpp"]
 
 [[divergence]]
 id = "class-tail-padding-ineligible-assignment"

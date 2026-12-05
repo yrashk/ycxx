@@ -402,6 +402,11 @@ void hash_into(Hasher& h, const L2Body& b) {
   h.uint(f.indirect_result);  // where the class result's address arrives (x8, or RDI and back in RAX)
   hash_append(h, f.handler_chains);
   hash_append(h, f.type_table);
+  if (f.pointer_bytes != 8) h.uint(f.pointer_bytes);
+  if (!f.function_symbols.empty()) {
+    h.uint(f.function_symbols.size());
+    for (EntityId e : f.function_symbols) h.uint(ir::raw(e));
+  }
   h.uint(f.origins.size());
   for (std::uint32_t n = 0; n < f.origins.size(); ++n) hash_append(h, f.origins.of(ir::NodeId(n)));
 }
@@ -417,6 +422,8 @@ void serialize_into(engine::Sink& out, const L2Body& b) {
   engine::serialize(out, f.indirect_result);
   engine::serialize(out, f.handler_chains);
   engine::serialize(out, f.type_table);
+  engine::serialize(out, f.pointer_bytes);
+  engine::serialize(out, f.function_symbols);
   std::vector<std::vector<ir::Origin>> origins;
   for (std::uint32_t n = 0; n < f.origins.size(); ++n) origins.emplace_back(std::from_range, f.origins.of(ir::NodeId(n)));
   engine::serialize(out, origins);
@@ -434,6 +441,9 @@ L2Body deserialize_from(engine::Source& in, std::type_identity<L2Body>) {
   f.indirect_result = engine::deserialize<decltype(f.indirect_result)>(in);
   f.handler_chains = engine::deserialize<decltype(f.handler_chains)>(in);
   f.type_table = engine::deserialize<decltype(f.type_table)>(in);
+  f.pointer_bytes = engine::deserialize<decltype(f.pointer_bytes)>(in);
+  if (f.pointer_bytes != 4 && f.pointer_bytes != 8) in.fail();
+  f.function_symbols = engine::deserialize<decltype(f.function_symbols)>(in);
   f.origins = ir::OriginMap(engine::deserialize<std::vector<std::vector<ir::Origin>>>(in));
   return b;
 }
@@ -621,6 +631,7 @@ struct ConstLayout {
   std::int64_t high = 0;           // a 128-bit integer's high half
   std::optional<EntityId> base;    // an address constant
   std::optional<ConstId> object;  // a string literal or compiler-created constant object
+  bool is_function = false;        // true when `base` names a function entity
 };
 struct [[=engine::cheap]] LayoutConstant {
   struct Key {
@@ -675,6 +686,7 @@ class QueryLayout {
   QueryLayout(engine::SyncCtx& cx, const Shapes& shapes, const ShapeIndex& index, const ast::Target& target,
               ast::Compatibility compatibility = ast::Compatibility::spec)
       : cx_(&cx), target_(&target), compatibility_(compatibility), shapes_(&shapes), index_(&index) {}
+  const ast::Target& target() const { return *target_; }
   bool overflowed() const { return overflowed_; }
   void clear_overflow() const { overflowed_ = false; }
   ir::TypeLayout type(QualType q) const;
@@ -692,7 +704,7 @@ class QueryLayout {
     if (!v.base) return {v.bits, v.high};
     if (v.object && !std::ranges::contains(objects_, *v.object, &ConstantObjectUse::object))
       objects_.push_back({*v.object, *v.base});
-    return {*v.base, v.bits};
+    return {*v.base, v.bits, v.is_function};
   }
   // An asm template is literal data, without a native string object's address.
   std::optional<ast::BreakpointInstruction> breakpoint_statement_asm(ConstId c) const {
@@ -797,6 +809,7 @@ struct UnitIndexQ {
 struct UnitFunctionFacts {
   std::vector<EntityId> constexpr_functions;        // the unit's, sorted by handle
   std::vector<VariadicFunction> variadic_functions;  // the unit's, sorted by handle
+  std::vector<EntityId> returns_this_functions;      // Wasm C1/C2/D1/D2 ctors/dtors, sorted by handle
 };
 struct UnitFunctionFactsQ {
   using Key = TuId;
@@ -813,6 +826,7 @@ struct FunctionSource {
   bool specialization = false;  // F is a function template specialization
   EntityId scope = EntityId::none;
   EntityId cleanup_resume = EntityId::none;  // the unit's, for a hosted or local cleanup only
+  bool returns_this = false;                 // Wasm C1/C2/D1/D2 or thunk to D1
 };
 struct FunctionSourceQ {
   using Key = FnKey;
@@ -1184,6 +1198,70 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
         l.sysv_x87_record = settled && classes.x87;
       }
     }
+    if (target.is_wasm()) {
+      const bool wasm_ok = l.trivial_calls && !l.copy_abi_unknown && !l.calls_abi_uncertain && !l.layout_uncertain &&
+                           !l.unusable_class_alignment && !it->layout_requires_virtual_support && !it->dynamic_root &&
+                           !it->vbase_layout;
+      if (wasm_ok) {
+        bool all_empty = true;
+        std::size_t non_empty_count = 0;
+        std::uint64_t sole_offset = 0;
+        QualType sole_type{};
+        for (const ir::SubObject& b : r->bases) {
+          const ir::TypeLayout bl = type(b.type);
+          if (!bl.wasm_empty) {
+            all_empty = false;
+            sole_offset = b.offset;
+            sole_type = b.type;
+            ++non_empty_count;
+          }
+        }
+        for (std::uint32_t fi = 0; fi < r->fields.size(); ++fi) {
+          const ir::SubObject& f = r->fields[fi];
+          const bool nua = std::ranges::binary_search(it->overlapping_fields, fi);
+          if (nua && type(f.type).wasm_empty) continue;
+          all_empty = false;
+          sole_offset = f.offset;
+          sole_type = f.type;
+          ++non_empty_count;
+        }
+        l.wasm_empty = all_empty;
+        if (!all_empty && (!it->union_ || r->fields.size() == 1) && non_empty_count == 1 && sole_offset == 0) {
+          QualType leaf = in.types.canon(sole_type);
+          bool array_ok = true;
+          while (in.types.is<ast::TArray>(leaf)) {
+            const auto arr = in.types.get<ast::TArray>(leaf);
+            const std::uint64_t bound = arr.bound == ConstId::none ? 0 : in.values.get<ast::VInt>(arr.bound).bits.lo;
+            if (bound != 1) {
+              array_ok = false;
+              break;
+            }
+            leaf = in.types.canon(arr.elem);
+          }
+          if (array_ok) {
+            const ir::TypeLayout m = type(leaf);
+            if (r->size == m.size && r->align == m.align) {
+              switch (m.kind) {
+                case boolean: l.wasm_singleton = l2::Type::i8; break;
+                case pointer: l.wasm_singleton = l2::Type::ptr; break;
+                case integer:
+                  if (auto i = l2::int_of_bits(m.size * 8); i && *i != l2::Type::i1) l.wasm_singleton = *i;
+                  break;
+                case floating:
+                  if (m.format == ast::FloatFormat::binary32) l.wasm_singleton = l2::Type::f32;
+                  else if (m.format == ast::FloatFormat::binary64) l.wasm_singleton = l2::Type::f64;
+                  else if (m.format == ast::FloatFormat::binary128) l.wasm_singleton = l2::Type::f128;
+                  break;
+                case record:
+                  if (!m.wasm_empty) l.wasm_singleton = m.wasm_singleton;
+                  break;
+                default: break;
+              }
+            }
+          }
+        }
+      }
+    }
     if (l.unusable_class_alignment) {
       l.size = 0;
       l.align = 1;
@@ -1486,22 +1564,35 @@ ConstLayout LayoutConstant::run(engine::SyncCtx&, Key key) {
       const EntityId entity = in.values.get<ast::VEntity>(a->object).entity;
       // Descriptor records are created in the target's semantic world. The same interned
       // address can be used on both targets before both worlds contain the corresponding record.
-      if (const auto* world = universe().world_for(source_target(key.target))) {
-        if (const auto* record = world->entities.find(entity); record && record->constant_object != ConstId::none)
-          return {a->offset, 0, entity, record->constant_object};
+      auto check_world = [&](const ast::Target& t) -> std::optional<ConstLayout> {
+        if (const auto* world = universe().world_for(t)) {
+          if (const auto* record = world->entities.find(entity)) {
+            const bool is_fn = record->kind == sema::EntityKind::function;
+            if (record->constant_object != ConstId::none)
+              return ConstLayout{a->offset, 0, entity, record->constant_object, is_fn};
+            if (is_fn) return ConstLayout{a->offset, 0, entity, {}, true};
+          }
+        }
+        return std::nullopt;
+      };
+      if (auto hit = check_world(source_target(key.target))) return *hit;
+      if (key.target == obj::target::wasm32) {
+        if (auto hit = check_world(ast::wasm32_wasip1)) return *hit;
+      } else if (key.target == obj::target::wasm64) {
+        if (auto hit = check_world(ast::wasm64_wasip1)) return *hit;
       }
-      return {a->offset, 0, entity, {}};
+      return {a->offset, 0, entity, {}, false};
     }
     EntityId e = in.entities.add<EntityId>(ast::mix(ast::seed("ycxx.pipeline.string"), in.values.fp(a->object)));
-    return {a->offset, 0, e, a->object};
+    return {a->offset, 0, e, a->object, false};
   }
   if (in.values.is<ast::VInt>(c)) {
     const ast::Bits128 v = in.values.get<ast::VInt>(c).bits;
-    return {std::int64_t(v.lo), std::int64_t(v.hi), {}, {}};
+    return {std::int64_t(v.lo), std::int64_t(v.hi), {}, {}, false};
   }
   if (in.values.is<ast::VFloat>(c)) {  // an x87 value's sign and exponent are its high bits
     const ast::Bits128 v = in.values.get<ast::VFloat>(c).bits;
-    return {std::int64_t(v.lo), std::int64_t(v.hi), {}, {}};
+    return {std::int64_t(v.lo), std::int64_t(v.hi), {}, {}, false};
   }
   return {};  // a null pointer, or not a constant `lower` reads: `lower` reports what it cannot use
 }
@@ -1635,17 +1726,37 @@ engine::query_task<ShapeIndex> UnitShapeIndex::run(engine::Ctx& cx, TuId tu) {
   co_return out;
 }
 
+namespace {
+bool special_returns_this(const TranslationUnit& u, const Entity& e) {
+  switch (e.special) {
+    case Special::constructor:
+    case Special::base_object_constructor:
+    case Special::destructor:
+    case Special::base_object_destructor: return true;
+    case Special::this_adjusting_entry: {
+      const auto target = std::ranges::find(u.entities, e.scope, &Entity::id);
+      return target != u.entities.end() && target->special == Special::destructor;
+    }
+    default: return false;
+  }
+}
+}  // namespace
+
 engine::query_task<UnitFunctionFacts> UnitFunctionFactsQ::run(engine::Ctx& cx, TuId tu) {
   const TranslationUnit& u = co_await cx.fetch<TuUnit>(tu);
   UnitFunctionFacts out;
-  irgen::TypeFacts types(*universe().in, unit_target(cx, tu));
+  const ast::Target& target = unit_target(cx, tu);
+  const bool cdtor_this = target.returns_this_from_cdtor();
+  irgen::TypeFacts types(*universe().in, target);
   for (const Entity& e : u.entities) {
     if (!e.is_function) continue;
     if (e.is_constexpr) out.constexpr_functions.push_back(e.id);
     if (auto n = types.parameters_before_ellipsis(e.type)) out.variadic_functions.push_back({e.id, *n});
+    if (cdtor_this && special_returns_this(u, e)) out.returns_this_functions.push_back(e.id);
   }
   std::ranges::sort(out.constexpr_functions);
   std::ranges::sort(out.variadic_functions, {}, &VariadicFunction::entity);
+  std::ranges::sort(out.returns_this_functions);
   co_return out;
 }
 
@@ -1662,6 +1773,8 @@ engine::query_task<FunctionSource> FunctionSourceQ::run(engine::Ctx& cx, FnKey k
     out.declared = true;
     out.specialization = entity.template_type.has_value();
     out.scope = entity.scope;
+    if (special_returns_this(tu, entity) && unit_target(cx, k.tu).returns_this_from_cdtor())
+      out.returns_this = true;
   }
   if (out.def.unwind == UnwindEligibility::hosted_cleanup || out.def.unwind_cleanups)
     out.cleanup_resume = tu.cleanup_resume;
@@ -1713,6 +1826,7 @@ class UnitFacts : public irgen::TypeFacts {
   ConstId string_address(ConstId c) { return universe().consts->address_of(c); }
   bool is_constexpr(EntityId e) { return std::ranges::binary_search(unit_->constexpr_functions, e); }
   bool is_main(EntityId e) { return e != EntityId::none && e == src_->def.entity && src_->is_main; }
+  bool returns_this(EntityId e) const { return std::ranges::binary_search(unit_->returns_this_functions, e); }
   std::optional<std::uint32_t> ellipsis_after(EntityId e) {
     auto it = std::ranges::lower_bound(unit_->variadic_functions, e, {}, &VariadicFunction::entity);
     if (it == unit_->variadic_functions.end() || it->entity != e) return std::nullopt;
@@ -1735,6 +1849,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   irgen::FunctionInput input{d.entity, d.decl, d.body, d.item, d.body_offset};
   input.exceptions_enabled = !config || config->exceptions_enabled;
   input.this_type = d.this_type;
+  input.returns_this = src.returns_this;
   input.destructor_table = d.destructor_table;
   input.constructor_table = d.constructor_table;
   input.secondary_vptrs = d.secondary_vptrs;
@@ -1977,17 +2092,19 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   QueryLayout layout(cx, shapes, shape_index, target,
                      source_config ? source_config->compatibility : ast::Compatibility::spec);
   ir::LowerConfig config;
+  config.pointer_bytes = target.pointer_size;
+  config.wasm_abi = target.is_wasm();
   config.atomic8 = target.gnu_atomic_width(1);
   config.atomic16 = target.gnu_atomic_width(2);
   config.atomic32 = target.gnu_atomic_width(4);
   config.atomic64 = target.gnu_atomic_width(8);
   const bool aapcs64_linux = object_target(target) == obj::target::aarch64_linux;
   config.passes_empty_argument =
-      aapcs64_linux || (!target_is_linux && source_config && source_config->compatibility == ast::Compatibility::gcc);
+      aapcs64_linux || (!target_is_linux && !config.wasm_abi && source_config && source_config->compatibility == ast::Compatibility::gcc);
   config.aapcs64_even_registers = aapcs64_linux;
   config.eight_byte_stack_slots = aapcs64_linux;
   config.aapcs64_va_list = aapcs64_linux;
-  config.binary128 = aapcs64_linux;
+  config.binary128 = aapcs64_linux || config.wasm_abi;
   if (f.body) {
     const auto checked = std::ranges::find_if(f.body->nodes, [](ir::Op op) {
       return op == ir::Op::sadd_overflow || op == ir::Op::smul_overflow;
@@ -2099,6 +2216,21 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     // Every AArch64 Linux frame has its unwind information (aarch64::FrameUnwind), so a throw
     // with nothing to destroy unwinds through it as well (#2162).
     if (def.unwind_throws && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
+  } else if (config.wasm_abi) {
+    // Gated strictly to WebAssembly so non-Wasm query traces (`stream.golden`) stay untouched.
+    const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
+    config.returns_this = src.returns_this;
+    const ast::Interners& in = *universe().in;
+    const QualType fty = src.def.body.deduced ? src.def.body.deduced_type : src.def.decl.type;
+    const QualType cf = in.types.canon(fty);
+    if (in.types.is<ast::TFunction>(cf)) {
+      const auto& tf = in.types.get<ast::TFunction>(cf);
+      config.variadic = tf.variadic;
+      const ir::TypeLayout rl = layout.type(tf.ret);
+      if ((rl.kind == ir::TypeKind::integer && rl.size == 16) ||
+          (rl.kind == ir::TypeKind::floating && rl.format == ast::FloatFormat::binary128))
+        config.wasm_indirect_scalar_return = true;
+    }
   } else if (!config.unreachable_body && std::ranges::contains(f.body->nodes, ir::Op::invoke, &ir::Node::op)) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
@@ -2119,8 +2251,15 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     co_return Lowered{std::nullopt, {}, std::move(error)};
   }
   // Both targets' general registers hold 64 bits: an `i128` becomes two of them (#1172).
+  // WebAssembly additionally splits `f128` into two `i64` words and uses prepended sret for
+  // 128-bit runtime helper returns.
+  ir::Int128Support int128_support{};
+  if (config.wasm_abi) {
+    int128_support.split_f128 = true;
+    int128_support.indirect_128_returns = true;
+  }
   std::vector<RuntimeUse> runtime;
-  auto legal = ir::legalize(std::move(*l2), ir::Int128Support{}, [&](ir::Runtime r) {
+  auto legal = ir::legalize(std::move(*l2), int128_support, [&](ir::Runtime r) {
     auto used = std::ranges::find(runtime, r, &RuntimeUse::function);
     if (used != runtime.end()) return used->entity;
     const EntityId e = universe().in->entities.add<EntityId>(
@@ -2538,8 +2677,28 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
   ir::TypeLayout l = layout.type(type);
   if (l.kind == ir::TypeKind::pointer) {
     ir::ConstValue v = layout.constant(init);
-    if (v.base) out.relocs.push_back({std::uint32_t(offset), *v.base, v.bits});
+    const bool fn_ptr = ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type));
+    if (v.base) out.relocs.push_back({std::uint32_t(offset), *v.base, v.bits, fn_ptr || v.is_function});
     else if (v.bits != 0) return std::unexpected("a pointer initialized with an integer other than zero");
+    return {};
+  }
+  if (l.kind == ir::TypeKind::member_pointer && layout.target().is_wasm() &&
+      l.size == std::uint64_t(2) * layout.target().pointer_size) {
+    if (!in.values.is<ast::VMemberPtr>(init)) return std::unexpected("a member pointer initializer is not a member pointer");
+    const auto& mp = in.values.get<ast::VMemberPtr>(init);
+    const std::uint8_t ps = layout.target().pointer_size;
+    if (mp.function != EntityId::none) {
+      std::uint64_t adj_word = 0;
+      if (mp.virtual_slot != ast::VMemberPtr::null_field) {
+        const std::uint64_t byte_off = std::uint64_t(mp.virtual_slot) * ps;
+        for (std::uint8_t i = 0; i < ps; ++i) out.bytes[offset + i] = std::uint8_t(byte_off >> (8 * i));
+        adj_word = std::uint64_t((mp.adjustment << 1) | 1);
+      } else {
+        out.relocs.push_back({offset, mp.function, 0, true});
+        adj_word = std::uint64_t(mp.adjustment << 1);
+      }
+      for (std::uint8_t i = 0; i < ps; ++i) out.bytes[offset + ps + i] = std::uint8_t(adj_word >> (8 * i));
+    }
     return {};
   }
   if (l.kind == ir::TypeKind::floating) {  // its encoding; an x87 value's sign and exponent follow its significand
@@ -2593,7 +2752,9 @@ std::expected<Bytes, std::string> initial_bytes(const ast::Interners& in, const 
   ir::TypeLayout l = layout.type(type);
   if (layout.overflowed()) return std::unexpected("an object whose size exceeds the target limit");
   if (l.unusable_class_alignment) return std::unexpected("an object whose class alignment has no usable layout");
-  if (l.contains_member_pointer) return std::unexpected("static storage containing pointers to members");
+  const bool wasm_pmf = layout.target().is_wasm() && l.kind == ir::TypeKind::member_pointer &&
+                        l.size == std::uint64_t(2) * layout.target().pointer_size;
+  if (l.contains_member_pointer && !wasm_pmf) return std::unexpected("static storage containing pointers to members");
   constexpr std::uint64_t max_static_object_bytes = std::uint64_t{1} << 28;
   if (l.size > max_static_object_bytes) return std::unexpected("a static object larger than 256 MiB");
   Bytes out;
@@ -2639,26 +2800,42 @@ obj::reloc_kind linux_relocation(x86_64::RelocKind kind) {
   std::unreachable();
 }
 
-constexpr auto rtti_pointer_size = 8;
-constexpr auto rtti_address_point = 2 * rtti_pointer_size;
+constexpr std::uint64_t rtti_pointer_size(obj::target arch) { return arch == obj::target::wasm32 ? 4 : 8; }
+constexpr std::uint8_t rtti_align_log2(obj::target arch) { return arch == obj::target::wasm32 ? 2 : 3; }
 constexpr std::string_view class_type_info = "_ZTVN10__cxxabiv117__class_type_infoE";
 constexpr std::string_view si_class_type_info = "_ZTVN10__cxxabiv120__si_class_type_infoE";
 constexpr std::string_view vmi_class_type_info = "_ZTVN10__cxxabiv121__vmi_class_type_infoE";
 
-void emit_rtti_pointer(obj::object& o, std::uint32_t index, std::uint32_t symbol, std::int64_t addend = 0) {
+void emit_rtti_word(obj::section& section, obj::target arch, std::uint64_t value) {
+  if (arch == obj::target::wasm32) section.emit32(std::uint32_t(value));
+  else section.emit64(value);
+}
+
+void emit_rtti_pointer(obj::object& o, std::uint32_t index, std::uint32_t symbol, std::int64_t addend = 0,
+                       bool function_slot = false) {
   auto& section = o.sections[index];
-  section.emit64(0);
-  section.relocate(obj::reloc_kind::abs64, symbol, addend);
+  if (o.arch == obj::target::wasm32) {
+    section.emit32(0);
+    section.relocate(function_slot ? obj::reloc_kind::wasm_table_index_i32 : obj::reloc_kind::wasm_memory_addr_i32,
+                     symbol, addend);
+  } else if (o.arch == obj::target::wasm64) {
+    section.emit64(0);
+    section.relocate(function_slot ? obj::reloc_kind::wasm_table_index_i64 : obj::reloc_kind::wasm_memory_addr_i64,
+                     symbol, addend);
+  } else {
+    section.emit64(0);
+    section.relocate(obj::reloc_kind::abs64, symbol, addend);
+  }
 }
 
 // The name keeps its own vague linkage even when the table and descriptor have a unique
 // owner (Itanium C++ ABI §5.2.4).
 std::uint32_t emit_type_info_name(obj::object& o, std::uint32_t names, const std::string& encoding, obj::binding bind) {
-  const bool elf = obj::is_elf(o.arch);
-  const std::string name = (elf ? "_ZTS" : "__ZTS") + encoding;
+  const bool macho = o.arch == obj::target::aarch64_macos;
+  const std::string name = (macho ? "__ZTS" : "_ZTS") + encoding;
   const auto symbol = o.add_symbol({.name = name, .bind = bind, .section = names, .offset = o.sections[names].size(),
                                     .weak = true, .object_size = encoding.size() + 1});
-  if (elf) o.comdat_groups.push_back({name, {names}});
+  if (!macho) o.comdat_groups.push_back({name, {names}});
   o.sections[names].emit(encoding);
   o.sections[names].bytes.push_back(0);
   return symbol;
@@ -2666,47 +2843,50 @@ std::uint32_t emit_type_info_name(obj::object& o, std::uint32_t names, const std
 
 void emit_keyless_type_info(obj::object& o, std::uint32_t pointers, std::uint32_t names,
                            std::uint32_t symbol, const std::string& encoding) {
-  const bool elf = obj::is_elf(o.arch);
-  const auto bind = elf ? obj::binding::global : obj::binding::hidden;
+  const bool macho = o.arch == obj::target::aarch64_macos;
+  const std::uint64_t ptr_size = rtti_pointer_size(o.arch);
+  const auto bind = macho ? obj::binding::hidden : obj::binding::global;
   auto& descriptor = o.symbols[symbol];
   descriptor.bind = bind;
   descriptor.section = pointers;
   descriptor.offset = o.sections[pointers].size();
   descriptor.weak = true;
-  descriptor.object_size = 2 * rtti_pointer_size;
-  if (elf) o.comdat_groups.push_back({descriptor.name, {pointers}});
+  descriptor.object_size = 2 * ptr_size;
+  if (!macho) o.comdat_groups.push_back({descriptor.name, {pointers}});
   const auto name = emit_type_info_name(o, names, encoding, bind);
-  const auto runtime_table = elf ? o.reference(class_type_info) : o.reference("_" + std::string(class_type_info));
-  emit_rtti_pointer(o, pointers, runtime_table, rtti_address_point);
-  emit_rtti_pointer(o, pointers, name, elf ? 0 : std::numeric_limits<std::int64_t>::min());
+  const auto runtime_table = macho ? o.reference("_" + std::string(class_type_info)) : o.reference(class_type_info);
+  emit_rtti_pointer(o, pointers, runtime_table, std::int64_t(2 * ptr_size));
+  emit_rtti_pointer(o, pointers, name, macho ? std::numeric_limits<std::int64_t>::min() : 0);
 }
 
 // Itanium C++ ABI §2.5.2 and §2.9.5: a primary table has zero offset-to-top, its RTTI pointer
 // and the function slots. A single-inheritance descriptor adds the base RTTI pointer to the
 // runtime address point and type name fields. `table_symbol` (already named by the code that
-// uses it) and `slots` index `o.symbols`. On ELF the vague-linkage objects are COMDAT groups. On
-// Mach-O the names carry the C prefix `_`, the data joins the object's `__DATA,__const` and
-// `__TEXT,__const`, and the vague-linkage objects are weak definitions. There the base class's
+// uses it) and `slots` index `o.symbols`. On ELF and Wasm the vague-linkage objects are COMDAT
+// groups. On Mach-O the names carry the C prefix `_`, the data joins the object's `__DATA,__const`
+// and `__TEXT,__const`, and the vague-linkage objects are weak definitions. There the base class's
 // descriptor and name, which every user emits, follow Apple's arm64 convention for non-unique
 // RTTI: private external, with bit 63 set in the descriptor's name pointer so that `type_info`
 // compares those names by content across images.
 void emit_virtual_table(obj::object& o, const VirtualTable& table, std::uint32_t table_symbol,
                         std::span<const std::uint32_t> slots, std::optional<std::uint32_t> emitted_base = std::nullopt) {
   using S = obj::standard_section;
-  const bool elf = obj::is_elf(o.arch);
-  const std::string prefix = elf ? "" : "_";
-  // ELF gives each object its own section; Mach-O keeps one section of each kind, which the
+  const bool macho = o.arch == obj::target::aarch64_macos;
+  const std::uint64_t ptr_size = rtti_pointer_size(o.arch);
+  const std::uint64_t addr_point = 2 * ptr_size;
+  const std::string prefix = macho ? "_" : "";
+  // ELF and Wasm give each object its own section; Mach-O keeps one section of each kind, which the
   // linker splits at symbols (MH_SUBSECTIONS_VIA_SYMBOLS, set for the weak definitions).
   auto section = [&](S kind) {
     const obj::section standard = obj::section::standard(kind);
-    if (!elf)
+    if (macho)
       for (std::uint32_t i = 0; i < o.sections.size(); ++i)
         if (o.sections[i].segment == standard.segment && o.sections[i].name == standard.name) return i;
     return o.add_section(standard);
   };
-  const std::uint64_t table_size = rtti_address_point + rtti_pointer_size * slots.size();
+  const std::uint64_t table_size = addr_point + ptr_size * slots.size();
   const auto pointers = section(S::data_const);
-  o.sections[pointers].align(3);
+  o.sections[pointers].align(rtti_align_log2(o.arch));
   const std::uint64_t table_offset = o.sections[pointers].size();
   // Code relocations already name this symbol by index. Define the existing entry.
   o.symbols[table_symbol].section = pointers;
@@ -2716,16 +2896,16 @@ void emit_virtual_table(obj::object& o, const VirtualTable& table, std::uint32_t
   if (table.emit_type_info) {
     typeinfo = o.add_symbol({.name = prefix + "_ZTI" + table.type_encoding, .section = pointers,
                              .offset = table_offset + table_size,
-                             .object_size = table.base_encoding ? 3 * rtti_pointer_size : 2 * rtti_pointer_size});
+                             .object_size = table.base_encoding ? 3 * ptr_size : 2 * ptr_size});
   }
-  o.sections[pointers].emit64(0);  // offset-to-top
+  emit_rtti_word(o.sections[pointers], o.arch, 0);  // offset-to-top
   if (typeinfo) emit_rtti_pointer(o, pointers, *typeinfo);
-  else o.sections[pointers].emit64(0);
-  for (std::uint32_t slot : slots) emit_rtti_pointer(o, pointers, slot);
+  else emit_rtti_word(o.sections[pointers], o.arch, 0);
+  for (std::uint32_t slot : slots) emit_rtti_pointer(o, pointers, slot, 0, true);
   if (!typeinfo) return;
   const auto name_object = emit_type_info_name(o, section(S::rodata), table.type_encoding, obj::binding::global);
   const auto runtime_type = table.base_encoding ? si_class_type_info : class_type_info;
-  emit_rtti_pointer(o, pointers, o.reference(prefix + std::string(runtime_type)), rtti_address_point);
+  emit_rtti_pointer(o, pointers, o.reference(prefix + std::string(runtime_type)), std::int64_t(addr_point));
   emit_rtti_pointer(o, pointers, name_object);
   if (const auto& base = table.base_encoding) {
     if (table.peer_base_rtti) {
@@ -2736,7 +2916,7 @@ void emit_virtual_table(obj::object& o, const VirtualTable& table, std::uint32_t
       emit_rtti_pointer(o, pointers, *emitted_base);
       return;
     }
-    const auto base_pointers = elf ? o.add_section(S::data_const) : pointers;
+    const auto base_pointers = !macho ? o.add_section(S::data_const) : pointers;
     const auto base_typeinfo = o.add_symbol({.name = prefix + "_ZTI" + *base, .section = std::nullopt});
     emit_rtti_pointer(o, pointers, base_typeinfo);
     emit_keyless_type_info(o, base_pointers, section(S::rodata), base_typeinfo, *base);
@@ -2767,20 +2947,23 @@ struct DynamicTableOut {
 // Itanium C++ ABI §2.5.2, §2.9.5 and §5.2.3–4 for the general dynamic classes (#309): the table
 // (offset-to-top zero, RTTI, slots), then a `__class_type_info` descriptor for a root or a
 // `__si_class_type_info` one naming the primary base's. A weak table and its descriptor have
-// ELF COMDAT groups of their own, keyed by their names; on Mach-O they are weak definitions, and a
-// weak descriptor and its name follow Apple's arm64 non-unique RTTI convention (hidden, bit 63
-// set in the name pointer) as `emit_keyless_type_info` does. `descriptors` maps each type
-// encoding to its descriptor's symbol, for derived classes emitted later in the same object.
+// COMDAT groups of their own on ELF and Wasm, keyed by their names; on Mach-O they are weak
+// definitions, and a weak descriptor and its name follow Apple's arm64 non-unique RTTI convention
+// (hidden, bit 63 set in the name pointer) as `emit_keyless_type_info` does. `descriptors` maps
+// each type encoding to its descriptor's symbol, for derived classes emitted later in the same object.
 void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::uint32_t typeinfo_symbol,
                              std::uint32_t shared_pointers, std::map<std::string, std::uint32_t>& descriptors);
 void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint32_t table_symbol,
                         std::span<const std::uint32_t> slots, std::map<std::string, std::uint32_t>& descriptors) {
   using S = obj::standard_section;
-  const bool elf = obj::is_elf(o.arch);
-  const std::string prefix = elf ? "" : "_";
+  const bool macho = o.arch == obj::target::aarch64_macos;
+  const std::uint64_t ptr_size = rtti_pointer_size(o.arch);
+  const std::uint64_t addr_point = 2 * ptr_size;
+  const std::uint8_t ptr_align = rtti_align_log2(o.arch);
+  const std::string prefix = macho ? "_" : "";
   auto section = [&](S kind) {
     const obj::section standard = obj::section::standard(kind);
-    if (!elf)
+    if (macho)
       for (std::uint32_t i = 0; i < o.sections.size(); ++i)
         if (o.sections[i].segment == standard.segment && o.sections[i].name == standard.name) return i;
     return o.add_section(standard);
@@ -2795,7 +2978,7 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
   if (table.rtti_only) {
     if (!table.emit_type_info) return;
     if (!o.symbols[table_symbol].defined())
-      emit_dynamic_descriptor(o, table, table_symbol, elf ? 0 : section(S::data_const), descriptors);
+      emit_dynamic_descriptor(o, table, table_symbol, !macho ? 0 : section(S::data_const), descriptors);
     descriptors.emplace(table.type_encoding, table_symbol);
     return;
   }
@@ -2805,16 +2988,16 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
   std::size_t construction_slots = 0;
   for (const ConstructionGroup& group : table.construction_groups)
     for (const ConstructionTable& t : group.tables) construction_slots += t.slots;
-  const std::uint64_t table_size = rtti_address_point * (1 + table.secondaries.size()) +
-                                  rtti_pointer_size * (slots.size() - construction_slots + offset_count);
+  const std::uint64_t table_size = addr_point * (1 + table.secondaries.size()) +
+                                  ptr_size * (slots.size() - construction_slots + offset_count);
   const auto pointers = section(S::data_const);
-  o.sections[pointers].align(3);
+  o.sections[pointers].align(ptr_align);
   auto& symbol = o.symbols[table_symbol];
   symbol.section = pointers;
   symbol.offset = o.sections[pointers].size();
   symbol.object_size = table_size;
   symbol.weak = table.weak;
-  if (elf && table.weak) o.comdat_groups.push_back({std::string(symbol.name_view()), {pointers}});
+  if (!macho && table.weak) o.comdat_groups.push_back({std::string(symbol.name_view()), {pointers}});
   std::optional<std::uint32_t> typeinfo;
   if (table.emit_type_info) typeinfo = named(prefix + "_ZTI" + table.type_encoding);
   // The primary table, then the secondary ones (§2.5.2), each with its offset-to-top and RTTI.
@@ -2822,16 +3005,17 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
   for (const auto& [offset, count] : table.secondaries) secondary_slots += count;
   std::size_t next = 0;
   const auto emit_table = [&](std::int64_t offset_to_top, std::size_t count) {
-    o.sections[pointers].emit64(std::uint64_t(offset_to_top));
+    emit_rtti_word(o.sections[pointers], o.arch, std::uint64_t(offset_to_top));
     if (typeinfo) emit_rtti_pointer(o, pointers, *typeinfo);
-    else o.sections[pointers].emit64(0);
-    for (std::size_t i = 0; i < count; ++i) emit_rtti_pointer(o, pointers, slots[next++]);
+    else emit_rtti_word(o.sections[pointers], o.arch, 0);
+    for (std::size_t i = 0; i < count; ++i) emit_rtti_pointer(o, pointers, slots[next++], 0, true);
   };
   // The primary table's vbase offsets precede its offset-to-top, the last first (§2.5.2).
   for (auto offset = table.vbase_offsets.rbegin(); offset != table.vbase_offsets.rend(); ++offset)
-    o.sections[pointers].emit64(std::uint64_t(*offset));
+    emit_rtti_word(o.sections[pointers], o.arch, std::uint64_t(*offset));
   const auto emit_vbase_offsets = [&](std::uint32_t section, std::span<const std::int64_t> offsets) {
-    for (auto offset = offsets.rbegin(); offset != offsets.rend(); ++offset) o.sections[section].emit64(std::uint64_t(*offset));
+    for (auto offset = offsets.rbegin(); offset != offsets.rend(); ++offset)
+      emit_rtti_word(o.sections[section], o.arch, std::uint64_t(*offset));
   };
   emit_table(0, slots.size() - secondary_slots - construction_slots);
   // A secondary table's vcall offsets precede its vbase offsets, each list the last first (§2.5.2).
@@ -2841,44 +3025,44 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     emit_table(table.secondaries[i].first, table.secondaries[i].second);
   }
   // A class with virtual bases: its construction groups and VTT (§2.6), weak as the table is,
-  // each ELF one in a COMDAT group of its own.
+  // each ELF/Wasm one in a COMDAT group of its own.
   std::vector<std::uint32_t> construction_symbols;
   for (std::size_t g = 0; g < table.construction_groups.size(); ++g) {
     const ConstructionGroup& group = table.construction_groups[g];
-    const auto section_index = elf && table.weak ? o.add_section(S::data_const) : pointers;
-    o.sections[section_index].align(3);
+    const auto section_index = !macho && table.weak ? o.add_section(S::data_const) : pointers;
+    o.sections[section_index].align(ptr_align);
     const std::string name = std::format("{}_ZTC{}{}_{}", prefix, table.type_encoding, group.offset, table.construction_bases[g]);
     const auto group_symbol = named(name);
     std::uint64_t size = 0;
     for (const ConstructionTable& t : group.tables)
-      size += rtti_address_point + rtti_pointer_size * (t.vcall_offsets.size() + t.vbase_offsets.size() + t.slots);
+      size += addr_point + ptr_size * (t.vcall_offsets.size() + t.vbase_offsets.size() + t.slots);
     auto& defined = o.symbols[group_symbol];
     defined.section = section_index;
     defined.offset = o.sections[section_index].size();
     defined.object_size = size;
     defined.weak = table.weak;
-    if (elf && table.weak) o.comdat_groups.push_back({name, {section_index}});
+    if (!macho && table.weak) o.comdat_groups.push_back({name, {section_index}});
     const auto base_typeinfo = named(prefix + "_ZTI" + table.construction_bases[g]);
     for (const ConstructionTable& t : group.tables) {
       emit_vbase_offsets(section_index, t.vcall_offsets);
       emit_vbase_offsets(section_index, t.vbase_offsets);
-      o.sections[section_index].emit64(std::uint64_t(t.offset_to_top));
+      emit_rtti_word(o.sections[section_index], o.arch, std::uint64_t(t.offset_to_top));
       emit_rtti_pointer(o, section_index, base_typeinfo);
-      for (std::uint32_t i = 0; i < t.slots; ++i) emit_rtti_pointer(o, section_index, slots[next++]);
+      for (std::uint32_t i = 0; i < t.slots; ++i) emit_rtti_pointer(o, section_index, slots[next++], 0, true);
     }
     construction_symbols.push_back(group_symbol);
   }
   if (!table.vtt.empty()) {
-    const auto section_index = elf && table.weak ? o.add_section(S::data_const) : pointers;
-    o.sections[section_index].align(3);
+    const auto section_index = !macho && table.weak ? o.add_section(S::data_const) : pointers;
+    o.sections[section_index].align(ptr_align);
     const std::string name = prefix + "_ZTT" + table.type_encoding;
     const auto vtt_symbol = named(name);
     auto& defined = o.symbols[vtt_symbol];
     defined.section = section_index;
     defined.offset = o.sections[section_index].size();
-    defined.object_size = rtti_pointer_size * table.vtt.size();
+    defined.object_size = ptr_size * table.vtt.size();
     defined.weak = table.weak;
-    if (elf && table.weak) o.comdat_groups.push_back({name, {section_index}});
+    if (!macho && table.weak) o.comdat_groups.push_back({name, {section_index}});
     for (const VttEntry& entry : table.vtt)
       emit_rtti_pointer(o, section_index, entry.group ? construction_symbols[*entry.group] : table_symbol,
                         std::int64_t(entry.address_point));
@@ -2892,12 +3076,14 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
 void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::uint32_t typeinfo_symbol,
                              std::uint32_t shared_pointers, std::map<std::string, std::uint32_t>& descriptors) {
   using S = obj::standard_section;
-  const bool elf = obj::is_elf(o.arch);
-  const std::string prefix = elf ? "" : "_";
+  const bool macho = o.arch == obj::target::aarch64_macos;
+  const std::uint64_t ptr_size = rtti_pointer_size(o.arch);
+  const std::uint64_t addr_point = 2 * ptr_size;
+  const std::string prefix = macho ? "_" : "";
   const std::optional<std::uint32_t> typeinfo = typeinfo_symbol;
   auto section = [&](S kind) {
     const obj::section standard = obj::section::standard(kind);
-    if (!elf)
+    if (macho)
       for (std::uint32_t i = 0; i < o.sections.size(); ++i)
         if (o.sections[i].segment == standard.segment && o.sections[i].name == standard.name) return i;
     return o.add_section(standard);
@@ -2907,22 +3093,22 @@ void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::
       if (o.symbols[i].name_view() == name) return i;
     return o.add_symbol({name, obj::binding::global, std::nullopt, 0, false});
   };
-  // A weak descriptor has its own ELF COMDAT group; a strong one follows its table.
-  const auto descriptor_section = elf && table.weak ? o.add_section(S::data_const) : shared_pointers;
-  o.sections[descriptor_section].align(3);
-  const auto bind = !elf && table.weak ? obj::binding::hidden : obj::binding::global;
+  // A weak descriptor has its own ELF/Wasm COMDAT group; a strong one follows its table.
+  const auto descriptor_section = !macho && table.weak ? o.add_section(S::data_const) : shared_pointers;
+  o.sections[descriptor_section].align(rtti_align_log2(o.arch));
+  const auto bind = macho && table.weak ? obj::binding::hidden : obj::binding::global;
   auto& descriptor = o.symbols[*typeinfo];
   descriptor.bind = bind;
   descriptor.section = descriptor_section;
   descriptor.offset = o.sections[descriptor_section].size();
   descriptor.weak = table.weak;
-  descriptor.object_size = table.vmi ? 3 * rtti_pointer_size + 2 * rtti_pointer_size * table.vmi_bases.size()
-                         : table.base_encoding ? 3 * rtti_pointer_size : 2 * rtti_pointer_size;
-  if (elf && table.weak) o.comdat_groups.push_back({prefix + "_ZTI" + table.type_encoding, {descriptor_section}});
+  descriptor.object_size = table.vmi ? (2 * ptr_size + 8) + 2 * ptr_size * table.vmi_bases.size()
+                         : table.base_encoding ? 3 * ptr_size : 2 * ptr_size;
+  if (!macho && table.weak) o.comdat_groups.push_back({prefix + "_ZTI" + table.type_encoding, {descriptor_section}});
   const auto name_object = emit_type_info_name(o, section(S::rodata), table.type_encoding, bind);
   const auto runtime_type = table.vmi ? vmi_class_type_info : table.base_encoding ? si_class_type_info : class_type_info;
-  emit_rtti_pointer(o, descriptor_section, o.reference(prefix + std::string(runtime_type)), rtti_address_point);
-  emit_rtti_pointer(o, descriptor_section, name_object, !elf && table.weak ? std::numeric_limits<std::int64_t>::min() : 0);
+  emit_rtti_pointer(o, descriptor_section, o.reference(prefix + std::string(runtime_type)), std::int64_t(addr_point));
+  emit_rtti_pointer(o, descriptor_section, name_object, macho && table.weak ? std::numeric_limits<std::int64_t>::min() : 0);
   const auto base_descriptor = [&](const std::string& base) {
     const auto found = descriptors.find(base);
     emit_rtti_pointer(o, descriptor_section, found != descriptors.end() ? found->second : named(prefix + "_ZTI" + base));
@@ -2933,7 +3119,7 @@ void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::
     o.sections[descriptor_section].emit32(std::uint32_t(table.vmi_bases.size()));
     for (const auto& [base, offset_flags] : table.vmi_bases) {
       base_descriptor(base);
-      o.sections[descriptor_section].emit64(std::uint64_t(offset_flags));
+      emit_rtti_word(o.sections[descriptor_section], o.arch, std::uint64_t(offset_flags));
     }
   } else if (const auto& base = table.base_encoding) {
     base_descriptor(*base);
@@ -3191,7 +3377,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   const obj::target arch = object_target(target);
   // x86-64 System V code and objects, and the ELF conventions both Linux targets share.
   const bool target_is_linux = arch == obj::target::x86_64_linux;
-  const bool elf = obj::is_elf(arch);
+  const bool macho = arch == obj::target::aarch64_macos;
   TuValue out;
   std::vector<BackError>& errors = out.errors;
   if (tu.front_failed) {
@@ -3428,7 +3614,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   const auto encode_symbol = [&](const Entity& entity, std::string_view name) {
     const TemplateSpec spec = spec_of(entity);
     return symbol_name(in, name, entity.type, entity.is_function, entity.lang, names, entity.scope,
-                       entity.special != Special::none, entity.template_type ? &spec : nullptr, !elf,
+                       entity.special != Special::none, entity.template_type ? &spec : nullptr, macho,
                        function_names, object_names, compatibility, target, entity.trailing_constraint,
                        entity.explicit_object);
   };
@@ -3568,6 +3754,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     }
     bool is_const = (std::to_underlying(ast::cv_of(in.canonical(v.type))) & 1) != 0;
     bool zero = b->relocs.empty() && std::ranges::all_of(b->bytes, [](std::uint8_t x) { return x == 0; });
+    for (aarch64::DataReloc& r : b->relocs)
+      if (!r.function_target)
+        if (const auto target_ent = by_id.find(ir::raw(r.target)); target_ent != by_id.end() && target_ent->second->is_function)
+          r.function_target = true;
     aarch64::DataDef d{v.entity, aarch64::DataKind::data, std::move(b->bytes), 0, layout.type(v.type).align, std::move(b->relocs)};
     // One initialized or destroyed by code is weak only under a guard, which runs that code once.
     d.weak = v.coalesced && (!v.dynamic || v.guarded);
@@ -3575,7 +3765,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       d.kind = d.relocs.empty() ? aarch64::DataKind::rodata : aarch64::DataKind::data_const;
     // A weak Mach-O definition stays out of zero-fill: Apple's linkers coalesce weak definitions
     // in content sections, as Clang emits them, but older ones not in __bss (#124).
-    else if (zero && (elf || !d.weak)) {
+    else if (zero && (!macho || !d.weak)) {
       d.kind = aarch64::DataKind::bss;
       d.size = d.bytes.size();
       d.bytes.clear();
@@ -3587,7 +3777,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   // The pointers to the initialization functions that startup calls before `main`, in order.
   for (std::size_t i = 0; i < tu.init_functions.size(); ++i) {
     auto [fn, slot] = tu.init_functions[i];
-    data.push_back({slot, aarch64::DataKind::init_func, std::vector<std::uint8_t>(8, 0), 0, 8, {{0, fn, 0}}});
+    data.push_back({slot, aarch64::DataKind::init_func, std::vector<std::uint8_t>(target.pointer_size, 0), 0,
+                    target.pointer_align, {{0, fn, 0, true}}});
     symbols.push_back({slot, std::format("l_.init_func.{}", i), obj::binding::local});
   }
 
@@ -3638,7 +3829,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     }
   }
   for (const RuntimeUse& r : runtime)
-    symbols.push_back({r.entity, std::format("{}{}", elf ? "" : "_", ir::name_of(r.function)), obj::binding::global});
+    symbols.push_back({r.entity, std::format("{}{}", macho ? "_" : "", ir::name_of(r.function)), obj::binding::global});
   use(layout.objects());
 
   // Emit the constant objects referenced by functions and variables. A descriptor's
@@ -3675,7 +3866,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     // The cstring section is reserved for strings with one-byte code units.
     auto kind = layout.size == 1 ? aarch64::DataKind::cstring : aarch64::DataKind::rodata;
     data.push_back({entity, kind, std::move(bytes), 0, layout.align, {}});
-    symbols.push_back({entity, std::format("{}.str.{}", elf ? ".L" : "l_", n++), obj::binding::local});
+    symbols.push_back({entity, std::format("{}.str.{}", macho ? "l_" : ".L", n++), obj::binding::local});
   }
 
   std::optional<VirtualTable> virtual_table;
@@ -3711,7 +3902,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
                                             table ? "virtual table's" : "RTTI object's", encoding.error())});
         continue;
       }
-      symbols.push_back({e.id, std::format("{}{}{}", elf ? "" : "_", table ? "_ZTV" : "_ZTI", *encoding),
+      symbols.push_back({e.id, std::format("{}{}{}", macho ? "_" : "", table ? "_ZTV" : "_ZTI", *encoding),
                          obj::binding::global});
       if (const auto& owned = tu.owned_virtual_table; table && owned && owned->entity == e.id) {
         std::optional<std::string> base;
@@ -3762,14 +3953,14 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         errors.push_back({e.at, std::format("the VTT's type name: {} is not supported yet", encoding.error())});
         continue;
       }
-      symbols.push_back({e.id, std::format("{}_ZTT{}", elf ? "" : "_", *encoding), obj::binding::global});
+      symbols.push_back({e.id, std::format("{}_ZTT{}", macho ? "_" : "", *encoding), obj::binding::global});
       continue;
     }
     if (e.special == Special::template_parameter_object) {
       auto name = mangled_template_parameter_object(in, e.template_args.front(), names, compatibility, target);
       if (!name) errors.push_back({e.at, std::format("the template parameter object name: {}", name.error())});
       else {
-        symbols.push_back({e.id, elf ? std::move(*name) : "_" + *name, obj::binding::global});
+        symbols.push_back({e.id, macho ? "_" + *name : std::move(*name), obj::binding::global});
         template_parameter_objects.insert(e.id);
       }
       continue;
@@ -3836,7 +4027,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
                                                   "ordinary ELF symbol named '{}'", directive.name)});
   // A static local and its guard: `_ZZ <encoding> E <name> [_<n>]` and `_ZGV` before it, the
   // function's own <encoding> taken from its symbol (Itanium C++ ABI §5.1.6, §5.1.4.6).
-  const std::string_view object_prefix = elf ? "" : "_";
+  const std::string_view object_prefix = macho ? "_" : "";
   const auto encoding_of = [&](std::string_view symbol) {
     symbol.remove_prefix(object_prefix.size());
     return symbol.starts_with("_Z") ? std::string(symbol.substr(2)) : std::format("{}{}", symbol.size(), symbol);

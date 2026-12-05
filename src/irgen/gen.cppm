@@ -78,6 +78,7 @@ struct FunctionInput {
   struct StaticGuard {
     ast::EntityId variable = ast::EntityId::none;
     ast::EntityId guard = ast::EntityId::none;
+    ast::EntityId atexit_destructor = ast::EntityId::none;
   };
   std::span<const StaticGuard> guards{};
   ast::EntityId guard_acquire = ast::EntityId::none, guard_release = ast::EntityId::none;
@@ -161,6 +162,8 @@ struct FunctionInput {
   std::span<const std::uint32_t> opaque_record_locals{};
   // Named record reference parameters in the thunk's enclosing frame, sorted by local index.
   std::span<const std::uint32_t> discardable_reference_parameters{};
+  // WebAssembly C1/C2/D1/D2 constructors, destructors, and thunks to D1 return `this`.
+  bool returns_this = false;
 };
 
 struct FunctionIr {
@@ -557,12 +560,12 @@ class Gen {
       entry.push_back(vty(vtt_type()));
     }
     ast::QualType rt = facts_.return_type(fty);
-    if (cls(rt) == TypeClass::record) {
+    if (cls(rt) == TypeClass::record || is_wasm_pmf(rt)) {
       entry.push_back(vty(facts_.pointer_to(rt)));
       result_param_ = uint32_t(entry.size() - 1);  // 1 + its index among the value parameters
     }
     for (const ast::ParamSema& p : params) {
-      if (cls(p.type) == TypeClass::record) {
+      if (cls(p.type) == TypeClass::record || is_wasm_pmf(p.type)) {
         entry.push_back(vty(facts_.pointer_to(p.type)));
         byval_params_ |= 1u << (entry.size() - 2);
       } else {
@@ -589,7 +592,7 @@ class Gen {
         slots_[i] = Place{b_.param(block_, i + first), facts_.referee(params[i].type)};
         continue;
       }
-      if (cls(params[i].type) == TypeClass::record) {
+      if (cls(params[i].type) == TypeClass::record || is_wasm_pmf(params[i].type)) {
         // The caller's object: it begins and ends its lifetime there (Itanium C++ ABI §3.1.2).
         slots_[i] = Place{b_.param(block_, i + first), params[i].type};
         continue;
@@ -674,7 +677,9 @@ class Gen {
       // Flowing off the end ([stmt.return]): `main` returns 0 ([basic.start.main]); any other
       // function that returns a value has undefined behaviour.
       ast::QualType ret = facts_.return_type(fty);
-      if (cls(ret) == TypeClass::void_) {
+      if (fn_.returns_this && this_) {
+        ret_(*this_);
+      } else if (cls(ret) == TypeClass::void_) {
         ret_({});
       } else if (facts_.is_main(fn_.entity)) {
         ValueId zero = int_constant(ret, 0);
@@ -1031,7 +1036,7 @@ class Gen {
       return;
     }
     const auto table = pure(ir::Op::global, table_type, {}, {word(table_entity)});
-    const std::uint64_t point = fn_.address_point ? fn_.address_point : 2 * ast::x86_64_linux.pointer_size;
+    const std::uint64_t point = fn_.address_point ? fn_.address_point : std::uint64_t(2) * facts_.target().pointer_size;
     const auto header_size = int_constant(facts_.ptrdiff_type(), std::int64_t(point));
     const auto address_point = pure(ir::Op::ptr_add, table_type, {table, header_size}, {word(ty(byte))});
     store({vptr, table_type}, address_point);
@@ -1073,7 +1078,7 @@ class Gen {
     if (result_param_) args.push_back(result_->ptr);
     for (std::uint32_t i = 0, n = std::uint32_t(in_.seqs.size(fn_.decl.params)); i < n; ++i)
       args.push_back(b_.param(block_, first + i));
-    const ast::QualType result = facts_.return_type(fn_.decl.type);
+    const ast::QualType result = (fn_.returns_this && fn_.this_type) ? *fn_.this_type : facts_.return_type(fn_.decl.type);
     const auto value = call_fn(fn_.adjusted_target, result, args, ImplicitObject::constructor_or_destructor, false,
                                byval_params_, result_param_);
     ret_(value);
@@ -1211,6 +1216,7 @@ class Gen {
       } else if (r.value.id != NodeId::none) {
         v = full_expression([&] { return is_lvalue(value) ? std::optional(address(value)) : rvalue_or_void(value); });
       }
+      if (fn_.returns_this && this_) v = *this_;
       ret_(v);
       selecting_initializer_ = was_selecting;
       selecting_return_ = was_selecting_return;
@@ -1704,6 +1710,18 @@ class Gen {
       member_call(e, p.ptr);
       return;
     }
+    if (is_wasm_pmf(p.type)) {
+      if (is<ast::DefaultInit>(e)) return;
+      if (is<ast::ValueInit>(e)) {
+        if (!zeroed) {
+          store_pmf(p, int_constant(pmf_ptr_word_type(), 0), int_constant(pmf_adj_word_type(), 0));
+        }
+        return;
+      }
+      auto [pv, av] = pmf_words(e);
+      store_pmf(p, pv, av);
+      return;
+    }
     if (is<ast::CtorCall>(e)) return call_constructor(p.ptr, e, zeroed);
     if (is<ast::ThreeWay>(e)) return three_way(p, e);
     if (is<ast::BitCast>(e) && cls(p.type) == TypeClass::record) {
@@ -2038,7 +2056,8 @@ class Gen {
                              (s.value == ast::ConstId::none && s.init.id != NodeId::none);
     const auto g = needs_guard ? std::ranges::find(fn_.guards, rec.entity, &FunctionInput::StaticGuard::variable)
                                : fn_.guards.end();
-    if (needs_guard && (g == fn_.guards.end() || fn_.guard_acquire == ast::EntityId::none)) {
+    const bool inline_guard = !facts_.target().threads;
+    if (needs_guard && (g == fn_.guards.end() || (!inline_guard && fn_.guard_acquire == ast::EntityId::none))) {
       // Constant evaluation has no guard or exit registration. A usable object is already
       // constant-initialized. Otherwise, passing the declaration is not constant ([expr.const]).
       if (s.usable_in_constant_expressions) return;
@@ -2056,6 +2075,32 @@ class Gen {
       enter(runtime);
     }
     if (!needs_guard) return;
+    if (inline_guard) {
+      // Single-threaded targets (WebAssembly without threads): test/set byte 0 of the guard inline
+      // with zero `__cxa_guard_*` runtime calls.
+      const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+      const Place guard_byte{pure(ir::Op::global, facts_.pointer_to(byte), {}, {word(g->guard)}), byte};
+      const ValueId fresh = pure(ir::Op::icmp, facts_.bool_type(), {load(guard_byte), int_constant(byte, 0)},
+                                 {std::to_underlying(ir::Pred::eq)});
+      ir::BlockId init_b = new_block(), join = new_block();
+      cond_br(fresh, edge(init_b), edge(join));
+      enter(init_b);
+      const Place p = static_place(rec);
+      if (s.init.id != NodeId::none && s.value == ast::ConstId::none) {
+        full_expression([&] {
+          initialize(p, child(a, s.init), false);
+          return 0;
+        });
+      }
+      if (s.destructor != ast::EntityId::none) {
+        const ast::EntityId dtor = g->atexit_destructor != ast::EntityId::none ? g->atexit_destructor : s.destructor;
+        at_exit(p, dtor, fn_.atexit, fn_.dso);
+      }
+      store(guard_byte, int_constant(byte, 1));
+      br(join);
+      enter(join);
+      return;
+    }
     ast::QualType vp = facts_.pointer_to(facts_.int_type());
     ValueId guard[] = {pure(ir::Op::global, vp, {}, {word(g->guard)})};
     ValueId first = *call_fn(fn_.guard_acquire, facts_.int_type(), guard);
@@ -2075,7 +2120,10 @@ class Gen {
         return 0;
       });
     }
-    if (s.destructor != ast::EntityId::none) at_exit(p, s.destructor, fn_.atexit, fn_.dso);
+    if (s.destructor != ast::EntityId::none) {
+      const ast::EntityId dtor = g->atexit_destructor != ast::EntityId::none ? g->atexit_destructor : s.destructor;
+      at_exit(p, dtor, fn_.atexit, fn_.dso);
+    }
     call_fn(fn_.guard_release, facts_.int_type(), guard, ImplicitObject::none, true);
     br(join);
     enter(join);
@@ -2324,7 +2372,9 @@ class Gen {
     }
     const auto expr = info(a);
     if (expr.category == ast::ValueCategory::prvalue) {
-      if (class_prvalue(expr) && has_bit_cast_result(written)) {
+      if (is_wasm_pmf(expr.type)) {
+        (void)pmf_words(a);
+      } else if (class_prvalue(expr) && has_bit_cast_result(written)) {
         materialize_value(written, written, expr.type, ast::EntityId::none, /*extended=*/0, /*select_class=*/true);
       } else {
         rvalue_or_void(a);
@@ -2978,7 +3028,8 @@ class Gen {
         const ast::Builtin same = rep.width == 8    ? ast::Builtin::unsigned_char
                                   : rep.width == 16 ? ast::Builtin::unsigned_short
                                   : rep.width == 32 ? ast::Builtin::unsigned_int
-                                                    : ast::Builtin::unsigned_long_long;
+                                  : rep.width == 64 ? ast::Builtin::unsigned_long_long
+                                                    : ast::Builtin::unsigned_int128;
         const ast::QualType bits = ast::builtin(facts_.interners(), same);
         value = arithmetic(type, bits, value);
         type = bits;
@@ -3018,7 +3069,7 @@ class Gen {
         type = byte;
       } else if (cls(from_type) == TypeClass::pointer) {
         // A pointer source is its address, which is never a constant ([bit.cast]/3).
-        const ast::QualType address = ast::builtin(facts_.interners(), ast::Builtin::unsigned_long_long);
+        const ast::QualType address = ast::builtin(facts_.interners(), facts_.target().size_type);
         value = pure(ir::Op::ptr_to_int, address, {value});
         type = address;
       }
@@ -3251,7 +3302,12 @@ class Gen {
       case ast::ConversionKind::pointer_to_integral: return pure(ir::Op::ptr_to_int, t, {rvalue(from)});
       case ast::ConversionKind::integral_to_pointer: return pure(ir::Op::int_to_ptr, t, {rvalue(from)});
       case ast::ConversionKind::reinterpret: return pure(ir::Op::ptr_reinterpret, t, {rvalue(from)}, {word(ty(t))});
-      case ast::ConversionKind::boolean: return pure(ir::Op::tobool, t, {rvalue(from)});
+      case ast::ConversionKind::boolean:
+        if (is_wasm_pmf(info(from).type)) {
+          auto [pv, av] = pmf_words(from);
+          return pmf_nonnull(pv, av);
+        }
+        return pure(ir::Op::tobool, t, {rvalue(from)});
       case ast::ConversionKind::array_to_pointer: {
         Place arr = lvalue(from);
         ast::QualType elem = facts_.element(arr.type);
@@ -3402,6 +3458,23 @@ class Gen {
   std::optional<ValueId> binary(At a) {
     auto bn = get<ast::Binary>(a);
     At l = child(a, bn.lhs), r = child(a, bn.rhs);
+    if ((bn.op == ast::BinaryOp::eq || bn.op == ast::BinaryOp::ne) &&
+        (is_wasm_pmf(info(l).type) || is_wasm_pmf(info(r).type))) {
+      auto [ap, aa] = pmf_words(l);
+      auto [bp, ba] = pmf_words(r);
+      const ast::QualType bt = bn.info.type;
+      const ValueId a_nz = pmf_nonnull(ap, aa), b_nz = pmf_nonnull(bp, ba);
+      const ValueId one = int_constant(bt, 1);
+      const ValueId a_null = pure(ir::Op::xor_, bt, {a_nz, one});
+      const ValueId b_null = pure(ir::Op::xor_, bt, {b_nz, one});
+      const ValueId both_null = pure(ir::Op::and_, bt, {a_null, b_null});
+      const ValueId ptr_eq = pure(ir::Op::icmp, bt, {ap, bp}, {std::to_underlying(ir::Pred::eq)});
+      const ValueId adj_eq = pure(ir::Op::icmp, bt, {aa, ba}, {std::to_underlying(ir::Pred::eq)});
+      const ValueId both_eq = pure(ir::Op::and_, bt, {pure(ir::Op::and_, bt, {a_nz, b_nz}),
+                                                       pure(ir::Op::and_, bt, {ptr_eq, adj_eq})});
+      const ValueId eq_res = pure(ir::Op::or_, bt, {both_null, both_eq});
+      return bn.op == ast::BinaryOp::eq ? eq_res : pure(ir::Op::xor_, bt, {eq_res, one});
+    }
     ValueId x{}, y{};
     unsequenced(std::array{l, r}, [&](std::size_t i, At o) { (i ? y : x) = rvalue(o); });
     ast::QualType t = bn.info.type, ot = info(l).type;
@@ -3608,7 +3681,9 @@ class Gen {
       bytes = int_constant(size_type, std::int64_t(in_.values.get<ast::VInt>(get<ast::Literal>(bound).value).bits.lo * element));
     } else {
       const ValueId count = rvalue(bound);
-      const ValueId most = int_constant(size_type, std::int64_t(~std::uint64_t{0} / element));
+      const std::uint32_t w = facts_.integer(size_type).width;
+      const std::uint64_t size_max = w < 64 ? (std::uint64_t{1} << w) - 1 : ~std::uint64_t{0};
+      const ValueId most = int_constant(size_type, std::int64_t(size_max / element));
       const ValueId fits = pure(ir::Op::icmp, facts_.bool_type(), {count, most}, {std::to_underlying(ir::Pred::ule)});
       const ValueId product = arith(ast::BinaryOp::mul, size_type, count, int_constant(size_type, std::int64_t(element)));
       bytes = pure(ir::Op::select, size_type, {fits, product, int_constant(size_type, -1)});
@@ -3950,6 +4025,13 @@ class Gen {
     std::optional<ast::QualType> through;
     if (c.function == ast::EntityId::none) {
       At callee = child(a, c.callee);
+      At unwrapped = strip_parens(callee);
+      if (is<ast::OrderedBinary>(unwrapped)) {
+        const auto ob = get<ast::OrderedBinary>(unwrapped);
+        if ((ob.op == ast::OrderedOp::dot_star || ob.op == ast::OrderedOp::arrow_star) &&
+            is_wasm_pmf(info(child(unwrapped, ob.rhs)).type))
+          return pmf_call(a, c, unwrapped, into);
+      }
       through = facts_.pointee(info(callee).type);
       args.push_back(rvalue(callee));
     }
@@ -3958,13 +4040,22 @@ class Gen {
     uint32_t byval = 0;
     for (ast::Child arg : ast_.children(c.args)) {
       At x = child(a, arg);
-      // An argument object of class type: sema materialized it ([expr.call]/7).
+      // An argument object of class type (or Wasm PMF): pass its address with byval set.
       if (argument_object(x)) {
         const std::size_t index = args.size() - callee_slots;
         if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
         byval |= 1u << index;
+        args.push_back(argument(x));
+      } else if ((is_wasm_pmf(info(x).type) || (facts_.target().is_wasm() && cls(info(x).type) == TypeClass::record)) &&
+                 !is_lvalue(x)) {
+        const std::size_t index = args.size() - callee_slots;
+        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
+        byval |= 1u << index;
+        Place tmp = materialize_value(x, x, info(x).type);
+        args.push_back(tmp.ptr);
+      } else {
+        args.push_back(argument(x));
       }
-      args.push_back(argument(x));
     }
     if (through) return call_pointer(*through, result_type(c.info), args, byval, into ? 1 : 0);
     if (c.builtin != ast::LibraryBuiltin::none) return library_builtin(a, c, args);
@@ -4098,8 +4189,22 @@ class Gen {
         const std::size_t index = args.size() - 1;
         if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
         byval |= 1u << index;
+        args.push_back(argument(x));
+      } else if ((is_wasm_pmf(info(x).type) || (facts_.target().is_wasm() && cls(info(x).type) == TypeClass::record)) &&
+                 !is_lvalue(x)) {
+        const std::size_t index = args.size() - 1;
+        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
+        byval |= 1u << index;
+        Place tmp = materialize_value(x, x, info(x).type);
+        args.push_back(tmp.ptr);
+      } else {
+        args.push_back(argument(x));
       }
-      args.push_back(argument(x));
+    }
+    if (!into && facts_.returns_this(selection.function)) {
+      const ast::QualType void_ptr = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
+      (void)call_pointer(facts_.pointee(c.callee), void_ptr, args, byval, 0);
+      return std::nullopt;
     }
     return call_pointer(facts_.pointee(c.callee), result_type(c.info), args, byval, into ? 2 : 0);
   }
@@ -4152,15 +4257,24 @@ class Gen {
     uint32_t byval = 0;
     for (ast::Child arg : ast_.children(c.args)) {
       At x = child(a, arg);
-      if (argument_object(x)) byval |= 1u << args.size();
-      args.push_back(argument(x));
+      if (argument_object(x)) {
+        byval |= 1u << args.size();
+        args.push_back(argument(x));
+      } else if ((is_wasm_pmf(info(x).type) || (facts_.target().is_wasm() && cls(info(x).type) == TypeClass::record)) &&
+                 !is_lvalue(x)) {
+        byval |= 1u << args.size();
+        Place tmp = materialize_value(x, x, info(x).type);
+        args.push_back(tmp.ptr);
+      } else {
+        args.push_back(argument(x));
+      }
     }
     return call_fn(c.function, result_type(c.info), args, ImplicitObject::member, false, byval, into ? 2 : 0);
   }
-  // A call whose result is a class object of its own, which a hidden argument names
+  // A call whose result is a class object (or Wasm PMF) of its own, which a hidden argument names
   // ([stmt.return]); a call returning a reference to a class is a glvalue.
   bool class_prvalue(const ast::ExprInfo& i) {
-    return i.category == ast::ValueCategory::prvalue && cls(i.type) == TypeClass::record;
+    return i.category == ast::ValueCategory::prvalue && (cls(i.type) == TypeClass::record || is_wasm_pmf(i.type));
   }
   // An argument object for a parameter of class type, which sema marks ([expr.call]/7).
   bool argument_object(At x) {
@@ -4177,6 +4291,161 @@ class Gen {
   }
   enum class ImplicitObject { none, member, constructor_or_destructor };
 
+  // WebAssembly pointer-to-member-function helpers (`{ ptr: uintptr_t, adj: ptrdiff_t }` with
+  // virtual flag in `adj & 1` and `this` byte adjustment in `adj >> 1`).
+  bool is_member_fn_ptr(ast::QualType q) const {
+    const ast::QualType c = in_.types.canon(q);
+    return in_.types.is<ast::TMemberPtr>(c) &&
+           in_.types.is<ast::TFunction>(in_.types.canon(in_.types.get<ast::TMemberPtr>(c).member));
+  }
+  bool is_wasm_pmf(ast::QualType q) const { return facts_.target().is_wasm() && is_member_fn_ptr(q); }
+  ast::QualType pmf_ptr_word_type() const { return ast::builtin(facts_.interners(), facts_.target().size_type); }
+  ast::QualType pmf_adj_word_type() const { return facts_.ptrdiff_type(); }
+
+  void store_pmf(const Place& p, ValueId ptr_val, ValueId adj_val) {
+    const ast::QualType ptr_t = pmf_ptr_word_type(), adj_t = pmf_adj_word_type();
+    const ast::QualType byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const ast::QualType bytes_t = facts_.pointer_to(byte);
+    const ast::QualType ptr_slot_t = facts_.pointer_to(ptr_t);
+    const ast::QualType adj_slot_t = facts_.pointer_to(adj_t);
+    store({pure(ir::Op::ptr_cast, ptr_slot_t, {p.ptr}, {word(ty(ptr_slot_t))}), ptr_t}, ptr_val);
+    const ValueId raw = pure(ir::Op::ptr_cast, bytes_t, {p.ptr}, {word(ty(bytes_t))});
+    const ValueId next = pure(ir::Op::ptr_add, bytes_t, {raw, int_constant(adj_t, facts_.target().pointer_size)},
+                              {word(ty(byte))});
+    store({pure(ir::Op::ptr_cast, adj_slot_t, {next}, {word(ty(adj_slot_t))}), adj_t}, adj_val);
+  }
+  std::pair<ValueId, ValueId> load_pmf(const Place& p) {
+    const ast::QualType ptr_t = pmf_ptr_word_type(), adj_t = pmf_adj_word_type();
+    const ast::QualType byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const ast::QualType bytes_t = facts_.pointer_to(byte);
+    const ast::QualType ptr_slot_t = facts_.pointer_to(ptr_t);
+    const ast::QualType adj_slot_t = facts_.pointer_to(adj_t);
+    const ValueId pv = load({pure(ir::Op::ptr_cast, ptr_slot_t, {p.ptr}, {word(ty(ptr_slot_t))}), ptr_t});
+    const ValueId raw = pure(ir::Op::ptr_cast, bytes_t, {p.ptr}, {word(ty(bytes_t))});
+    const ValueId next = pure(ir::Op::ptr_add, bytes_t, {raw, int_constant(adj_t, facts_.target().pointer_size)},
+                              {word(ty(byte))});
+    const ValueId av = load({pure(ir::Op::ptr_cast, adj_slot_t, {next}, {word(ty(adj_slot_t))}), adj_t});
+    return {pv, av};
+  }
+  ValueId pmf_nonnull(ValueId ptr_val, ValueId adj_val) {
+    const ast::QualType bt = facts_.bool_type();
+    const ast::QualType ptr_t = pmf_ptr_word_type(), adj_t = pmf_adj_word_type();
+    const ValueId p_nz = pure(ir::Op::icmp, bt, {ptr_val, int_constant(ptr_t, 0)}, {std::to_underlying(ir::Pred::ne)});
+    const ValueId v_bit = pure(ir::Op::and_, adj_t, {adj_val, int_constant(adj_t, 1)});
+    const ValueId v_nz = pure(ir::Op::icmp, bt, {v_bit, int_constant(adj_t, 0)}, {std::to_underlying(ir::Pred::ne)});
+    return pure(ir::Op::or_, bt, {p_nz, v_nz});
+  }
+  std::pair<ValueId, ValueId> pmf_words(At e) {
+    while (is<ast::Paren>(e) || is<ast::DefaultArg>(e))
+      e = child(e, is<ast::Paren>(e) ? get<ast::Paren>(e).operand : get<ast::DefaultArg>(e).arg);
+    const ast::QualType ptr_t = pmf_ptr_word_type(), adj_t = pmf_adj_word_type();
+    if (is<ast::Literal>(e)) {
+      const auto lit = get<ast::Literal>(e);
+      if (in_.values.is<ast::VMemberPtr>(lit.value)) {
+        const auto& mp = in_.values.get<ast::VMemberPtr>(lit.value);
+        if (mp.function == ast::EntityId::none) return {int_constant(ptr_t, 0), int_constant(adj_t, 0)};
+        if (mp.virtual_slot != ast::VMemberPtr::null_field) {
+          const std::int64_t byte_off = std::int64_t(mp.virtual_slot) * facts_.target().pointer_size;
+          return {int_constant(ptr_t, byte_off), int_constant(adj_t, (mp.adjustment << 1) | 1)};
+        }
+        const ast::QualType member_fn = in_.types.get<ast::TMemberPtr>(in_.types.canon(lit.info.type)).member;
+        const ValueId fn_ptr = pure(ir::Op::func_addr, facts_.pointer_to(member_fn), {}, {word(mp.function)});
+        return {pure(ir::Op::ptr_to_int, ptr_t, {fn_ptr}), int_constant(adj_t, mp.adjustment << 1)};
+      }
+    }
+    if (is<ast::ValueInit>(e) || is<ast::DefaultInit>(e))
+      return {int_constant(ptr_t, 0), int_constant(adj_t, 0)};
+    if (is<ast::ImplicitConversion>(e)) {
+      const auto c = get<ast::ImplicitConversion>(e);
+      const At from = child(e, c.operand);
+      if (c.conversion == ast::ConversionKind::null_pointer) {
+        if (is_nullptr(info(from).type)) discard(from);
+        return {int_constant(ptr_t, 0), int_constant(adj_t, 0)};
+      }
+      if (c.conversion == ast::ConversionKind::lvalue_to_rvalue) return load_pmf(lvalue(from));
+      if (c.conversion == ast::ConversionKind::qualification) return pmf_words(from);
+      if (c.conversion == ast::ConversionKind::base_to_derived) {
+        auto [pv, av] = pmf_words(from);
+        const auto dst_mp = in_.types.get<ast::TMemberPtr>(in_.types.canon(c.info.type));
+        const auto src_mp = in_.types.get<ast::TMemberPtr>(in_.types.canon(info(from).type));
+        const ast::QualType dst_ptr = facts_.pointer_to(dst_mp.cls);
+        const ast::QualType src_ptr = facts_.pointer_to(src_mp.cls);
+        const ValueId null_dst = constant(dst_ptr, facts_.null_constant(dst_ptr));
+        const std::uint64_t path[] = {1, ir::encode({ir::Step::base, std::to_underlying(c.function)})};
+        const ValueId base_addr = pure(ir::Op::ptr_member, src_ptr, {null_dst}, {word(ty(src_mp.cls)), path[0], path[1]});
+        const ValueId delta = pure(ir::Op::ptr_to_int, adj_t, {base_addr});
+        const ValueId shifted = pure(ir::Op::shl, adj_t, {delta, int_constant(adj_t, 1)});
+        const ValueId added = pure(ir::Op::add, adj_t, {av, shifted});
+        const ValueId nonnull = pmf_nonnull(pv, av);
+        return {pv, pure(ir::Op::select, adj_t, {nonnull, added, av})};
+      }
+    }
+    if (is_lvalue(e)) return load_pmf(lvalue(e));
+    Place tmp = materialize_value(e, e, info(e).type);
+    return load_pmf(tmp);
+  }
+  std::optional<ValueId> pmf_call(At a, const ast::Call& c, At access, std::optional<ValueId> into) {
+    const auto ob = get<ast::OrderedBinary>(access);
+    const At obj_expr = child(access, ob.lhs);
+    const At pmf_expr = child(access, ob.rhs);
+    const ValueId raw_obj = ob.op == ast::OrderedOp::arrow_star ? rvalue(obj_expr) : address(obj_expr);
+    auto [pmf_ptr, pmf_adj] = pmf_words(pmf_expr);
+    const auto mp = in_.types.get<ast::TMemberPtr>(in_.types.canon(info(pmf_expr).type));
+    const ast::QualType owner_ptr = facts_.pointer_to(mp.cls);
+    const auto mfn = in_.types.get<ast::TFunction>(in_.types.canon(mp.member));
+    std::vector<ast::QualType> fn_params{owner_ptr};
+    for (ast::QualType pt : in_.seqs.elements(mfn.params)) fn_params.push_back(pt);
+    const ast::QualType fn_ty = facts_.interners().intern_type(
+        ast::TFunction{mfn.ret, facts_.interners().intern_seq(std::span<const ast::QualType>(fn_params)),
+                       mfn.noexcept_, mfn.variadic, ast::Cv::none, ast::RefQual::none, mfn.linkage});
+    const ast::QualType fn_ptr_ty = facts_.pointer_to(fn_ty);
+    const ast::QualType byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const ast::QualType bytes_ty = facts_.pointer_to(byte);
+    const ast::QualType adj_t = pmf_adj_word_type();
+    const ValueId this_delta = pure(ir::Op::ashr, adj_t, {pmf_adj, int_constant(adj_t, 1)});
+    const ValueId obj_bytes = pure(ir::Op::ptr_cast, bytes_ty, {raw_obj}, {word(ty(bytes_ty))});
+    const ValueId adj_bytes = pure(ir::Op::ptr_add, bytes_ty, {obj_bytes, this_delta}, {word(ty(byte))});
+    const ValueId adj_this = pure(ir::Op::ptr_cast, owner_ptr, {adj_bytes}, {word(ty(owner_ptr))});
+    const ValueId is_virt = pure(ir::Op::icmp, facts_.bool_type(),
+                                 {pure(ir::Op::and_, adj_t, {pmf_adj, int_constant(adj_t, 1)}), int_constant(adj_t, 0)},
+                                 {std::to_underlying(ir::Pred::ne)});
+    const ir::BlockId virt_b = new_block(), nonvirt_b = new_block(), call_b = new_block({fn_ptr_ty});
+    cond_br(is_virt, edge(virt_b), edge(nonvirt_b));
+    enter(virt_b);
+    const ast::QualType vptr_ty = facts_.pointer_to(bytes_ty);
+    const ValueId vptr = load({pure(ir::Op::ptr_cast, vptr_ty, {adj_bytes}, {word(ty(vptr_ty))}), bytes_ty});
+    const ValueId vslot = pure(ir::Op::ptr_add, bytes_ty, {vptr, pmf_ptr}, {word(ty(byte))});
+    const ast::QualType fn_slot_ty = facts_.pointer_to(fn_ptr_ty);
+    const ValueId vfn = load({pure(ir::Op::ptr_cast, fn_slot_ty, {vslot}, {word(ty(fn_slot_ty))}), fn_ptr_ty});
+    br(call_b, {vfn});
+    enter(nonvirt_b);
+    const ValueId nfn = pure(ir::Op::int_to_ptr, fn_ptr_ty, {pmf_ptr});
+    br(call_b, {nfn});
+    enter(call_b);
+    std::vector<ValueId> args{b_.param(call_b, 1), adj_this};
+    if (into) args.push_back(*into);
+    uint32_t byval = 0;
+    for (ast::Child arg : ast_.children(c.args)) {
+      At x = child(a, arg);
+      if (argument_object(x)) {
+        const std::size_t index = args.size() - 1;
+        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
+        byval |= 1u << index;
+        args.push_back(argument(x));
+      } else if ((is_wasm_pmf(info(x).type) || (facts_.target().is_wasm() && cls(info(x).type) == TypeClass::record)) &&
+                 !is_lvalue(x)) {
+        const std::size_t index = args.size() - 1;
+        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
+        byval |= 1u << index;
+        Place tmp = materialize_value(x, x, info(x).type);
+        args.push_back(tmp.ptr);
+      } else {
+        args.push_back(argument(x));
+      }
+    }
+    return call_pointer(fn_ty, result_type(c.info), args, byval, into ? 2 : 0);
+  }
+
   // A call to `f`. An implicit object argument precedes the parameters. The arguments following
   // the parameters match the ellipsis ([expr.call]/12), and sema has already promoted them.
   // `byval` and `result_arg` are the call op's masks (ir/ops.cppm); a class result is written
@@ -4191,8 +4460,10 @@ class Gen {
       throw Unsupported{"a potentially throwing call in a class initializer selection"};
     std::vector<ir::Ty> results;
     if (args.size() > 32) throw Unsupported{"a call with more than 32 arguments"};
+    const bool abi_returns_this = !result_arg && facts_.returns_this(f);
     bool has_value = !void_ && !result_arg && cls(result) != TypeClass::void_;
     if (has_value) results.push_back(vty(result));
+    else if (abi_returns_this) results.push_back(vty(facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_))));
     std::size_t through_ellipsis = 0;
     std::size_t hidden = (object != ImplicitObject::none ? 1 : 0) + (result_arg ? 1 : 0);
     const auto named = facts_.ellipsis_after(f);
@@ -4380,6 +4651,12 @@ class Gen {
     auto s = get<ast::Assign>(a);
     // An array is assigned as a whole only in a defaulted or implicit assignment operator's definition.
     if (cls(s.info.type) == TypeClass::record || s.op == ast::AssignOp::trivial_class_copy) return assign_class(a);
+    if (is_wasm_pmf(s.info.type) && s.op == ast::AssignOp::assign) {
+      auto [pv, av] = pmf_words(child(a, s.rhs));
+      Place p = lvalue(child(a, s.lhs));
+      store_pmf(p, pv, av);
+      return p;
+    }
     ValueId v = rvalue(child(a, s.rhs));
     At rhs = child(a, s.rhs);
     Place p = lvalue(child(a, s.lhs));

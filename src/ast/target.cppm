@@ -114,10 +114,14 @@ struct Target {
   bool threads = true;
   // Whether math functions do not set `errno` (`__NO_MATH_ERRNO__`).
   bool no_math_errno = false;
+  // Whether pointer-to-member-function representation places the virtual flag in `adj & 1`
+  // with the `this` adjustment in `adj >> 1` (WebAssembly / ARM C++ ABI).
+  bool pmf_virtual_bit_in_adj = false;
 
   constexpr BuiltinLayout operator[](Builtin b) const { return layout[std::to_underlying(b)]; }
   constexpr bool has(Builtin b) const { return (*this)[b].size != 0; }
   constexpr bool is_wasm() const { return object_format == ObjectFormat::wasm; }
+  constexpr bool returns_this_from_cdtor() const { return is_wasm(); }
   constexpr bool supports(NativeOperation operation) const {
     return (native_operations & std::to_underlying(operation)) != 0;
   }
@@ -746,6 +750,7 @@ inline constexpr Target wasm32_unknown{
     .default_new_alignment = 16,
     .threads = false,
     .no_math_errno = true,
+    .pmf_virtual_bit_in_adj = true,
 };
 
 inline constexpr Target wasm32_wasip1{
@@ -782,6 +787,7 @@ inline constexpr Target wasm32_wasip1{
     .default_new_alignment = 16,
     .threads = false,
     .no_math_errno = true,
+    .pmf_virtual_bit_in_adj = true,
 };
 
 inline constexpr Target wasm64_unknown{
@@ -818,6 +824,7 @@ inline constexpr Target wasm64_unknown{
     .default_new_alignment = 16,
     .threads = false,
     .no_math_errno = true,
+    .pmf_virtual_bit_in_adj = true,
 };
 
 inline constexpr Target wasm64_wasip1{
@@ -854,6 +861,7 @@ inline constexpr Target wasm64_wasip1{
     .default_new_alignment = 16,
     .threads = false,
     .no_math_errno = true,
+    .pmf_virtual_bit_in_adj = true,
 };
 
 constexpr const Target* target_for_triple(std::string_view triple) {

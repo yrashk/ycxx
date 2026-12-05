@@ -9454,29 +9454,68 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     const auto first = decl ? decl_sema(*decl) : std::nullopt;
     return first && defaulted_member_definition(index(decl->item), *first);
   };
-  const bool user_provided_member = std::ranges::any_of(rec.members, [&](const sema::MemberDeclRec& member) {
+  const bool cxx11_pod = compatibility_ == ast::Compatibility::clang &&
+                         (w_->target.operating_system == ast::OperatingSystem::darwin || w_->target.is_wasm());
+  // [class.default.ctor]/1: a constructor callable with zero arguments (not a template).
+  const auto is_default_ctor = [&](const sema::MemberDeclRec& m) {
+    if (!m.is_ctor || m.is_template) return false;
+    if (types.rec(m.type).params.empty()) return true;
+    if (auto deferred = member_default_tokens_.find(m.entity); deferred != member_default_tokens_.end())
+      return !deferred->second.empty() && deferred->second.front();
+    return !m.defaults.empty() && m.defaults.front() != NodeId::none;
+  };
+  const auto counts_as_user_provided = [&](const sema::MemberDeclRec& member) {
     // An ineligible assignment does not count ([special]/6), as Clang and GCC lay classes out.
-    return (member.is_ctor || member.is_dtor || (!member.ineligible && assignment_parameter(member, ct))) &&
-           !member.is_deleted && !first_defaulted(member);
-  });
+    if (member.is_deleted || first_defaulted(member)) return false;
+    if (member.is_dtor || (!member.ineligible && assignment_parameter(member, ct))) return true;
+    if (!member.is_ctor) return false;
+    if (!cxx11_pod) return true;  // C++03: any user-declared ctor disqualifies POD
+    // C++11 [class]/6: only user-provided default, copy, or move constructors disqualify triviality.
+    return !member.ineligible && (is_default_ctor(member) || copy_move_constructor_parameter(member, ct).has_value());
+  };
+  const bool user_provided_member = std::ranges::any_of(rec.members, counts_as_user_provided);
   rec.pod = !rec.layout_requires_virtual_support && !user_provided_member &&
             std::ranges::none_of(rec.fields, &sema::FieldRec::dmi) &&
             std::ranges::all_of(rec.fields, [&](const sema::FieldRec& f) { return pod_type(f.type); });
-  if (compatibility_ == ast::Compatibility::clang &&
-      (w_->target.operating_system == ast::OperatingSystem::darwin || w_->target.is_wasm())) {
-    // Darwin and WebAssembly Clang also require a default constructor and a standard-layout field arrangement.
+  if (cxx11_pod) {
+    // Darwin and WebAssembly Clang use the C++11 POD-for-layout rule: a trivial/deleted default
+    // constructor, uniform access control, at most one class in the hierarchy with NSDMs, and
+    // the first NSDM (unwrapping arrays) not matching any direct base class.
     const bool default_constructor = !rec.user_ctors || std::ranges::any_of(rec.members, [&](const sema::MemberDeclRec& m) {
-      return m.is_ctor && !m.ineligible && types.rec(m.type).params.empty() && (m.is_deleted || first_defaulted(m));
+      return is_default_ctor(m) && !m.ineligible && (m.is_deleted || first_defaulted(m));
     });
     const bool one_access = std::ranges::adjacent_find(rec.fields, [&](const sema::FieldRec& a, const sema::FieldRec& b) {
       return rec.access_of(a.entity) != rec.access_of(b.entity);
     }) == rec.fields.end();
+    const auto has_data_members = [&](this const auto& self, EntityId c) -> bool {
+      const auto* r = classes_.find(c);
+      if (!r) return false;
+      if (!r->fields.empty()) return true;
+      return std::ranges::any_of(r->bases, [&](const sema::BaseRec& b) { return self(b.cls); });
+    };
+    std::size_t bases_with_fields = 0;
+    bool bases_ok = true;
+    for (const sema::BaseRec& b : rec.bases) {
+      const auto* base = classes_.find(b.cls);
+      if (!base) continue;
+      if (!base->pod) {
+        bases_ok = false;
+        break;
+      }
+      if (has_data_members(b.cls)) ++bases_with_fields;
+    }
+    bases_ok = bases_ok && (rec.fields.empty() ? bases_with_fields <= 1 : bases_with_fields == 0);
+    bool first_member_ok = true;
+    if (!rec.fields.empty()) {
+      const QualType first = types.innermost_array_element(rec.fields.front().type);
+      if (types.is_class(first)) {
+        const EntityId first_cls = types.class_of(first);
+        first_member_ok = std::ranges::none_of(rec.bases, [&](const sema::BaseRec& b) { return b.cls == first_cls; });
+      }
+    }
     // No operation of a volatile class member is trivial for it, even one that is deleted.
     rec.pod = rec.pod && default_constructor && one_access && std::ranges::none_of(rec.fields, volatile_field) &&
-              std::ranges::all_of(rec.bases, [&](const sema::BaseRec& b) {
-      const auto* base = classes_.find(b.cls);
-      return !base || (base->pod && (rec.fields.empty() || base->fields.empty()));
-    });
+              bases_ok && first_member_ok;
   } else {
     // The Itanium rule uses the C++03 aggregate layout. Section 2.4 finalization reserves
     // the full size of an otherwise POD record even with potentially overlapping fields.

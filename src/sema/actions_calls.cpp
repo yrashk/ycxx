@@ -2833,12 +2833,15 @@ auto Sema::va_call(lex::VaBuiltin builtin_op, Ex cursor, std::optional<Ex> sourc
     result = Types::unqualified(types().canonical(*fetch));
     if (!types().is_dependent(result) && !types().is_pointer(result)) {
       auto b = types().builtin_of(result);
-      // AAPCS64 and WebAssembly va_lists also read a binary128 long double (#1991, #2549).
+      // AAPCS64 and WebAssembly va_lists also read a binary128 long double (#1991, #2549),
+      // and WebAssembly reads 128-bit integers.
       const bool quad = b == Builtin::long_double &&
                         (w_->target.va_list == ast::VaList::aapcs64 || w_->target.va_list == ast::VaList::void_pointer);
+      const bool wasm_i128 = w_->target.va_list == ast::VaList::void_pointer &&
+                             (b == Builtin::int128 || b == Builtin::unsigned_int128);
       if (b != Builtin::int_ && b != Builtin::unsigned_int && b != Builtin::long_ &&
           b != Builtin::unsigned_long && b != Builtin::long_long && b != Builtin::unsigned_long_long &&
-          b != Builtin::double_ && !quad) {
+          b != Builtin::double_ && !quad && !wasm_i128) {
         diag(begin, Diag::va_arg_type, *fetch);
         return invalid;
       }
@@ -3520,16 +3523,20 @@ auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
     return convert_node(e, ast::ConversionKind::null_pointer, target);
   const bool member_target = types().is_member_pointer(target);
   const bool data_member_target = member_target && !types().is_function(types().rec(target).inner);
+  const bool wasm_pmf_target = w_->target.is_wasm() && member_target && !data_member_target;
   if (member_target && is_null_pointer_constant(e)) {
-    if (data_member_target) return null_member_pointer_conversion(e, target);
+    if (data_member_target || wasm_pmf_target) return null_member_pointer_conversion(e, target);
     diag(at_, Diag::member_pointer_values);
     return {NodeId::none, e.begin, e.end};
   }
   e = rvalue(e);
   if (!e.ok()) return e;
   QualType from = e.type();
-  if (data_member_target && types().is(from, Builtin::nullptr_t))
+  if ((data_member_target || wasm_pmf_target) && types().is(from, Builtin::nullptr_t))
     return null_member_pointer_conversion(e, target);
+  if (w_->target.is_wasm() && types().is(target, Builtin::bool_) && types().is_member_pointer(from) &&
+      types().is_function(types().rec(from).inner))
+    return convert_node(e, ast::ConversionKind::boolean, target);
   if ((member_target && types().is(from, Builtin::nullptr_t)) ||
       (types().is(target, Builtin::bool_) && types().is_member_pointer(from))) {
     diag(at_, Diag::member_pointer_values);
@@ -3550,7 +3557,28 @@ auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
     diag(at_, Diag::void_value);
     return {NodeId::none, e.begin, e.end};
   }
-  if (from == target || (data_member_target && same_unqualified(from, target))) return e;
+  if (from == target || ((data_member_target || wasm_pmf_target) && same_unqualified(from, target))) return e;
+  // [conv.mem]/2: base-to-derived pointer-to-member-function conversion on WebAssembly.
+  if (wasm_pmf_target && types().is_member_pointer(from)) {
+    const TypeRec fr = types().rec(from), tr = types().rec(target);
+    if (types().canonical(fr.inner) == types().canonical(tr.inner)) {
+      const EntityId derived_cls = types().class_of(tr.member_owner);
+      const EntityId base_cls = types().class_of(fr.member_owner);
+      int paths = 0;
+      auto path = base_path(derived_cls, base_cls, paths);
+      if (path && paths == 1 && !path->empty()) {
+        for (std::size_t i = path->size(); i-- > 0;) {
+          const EntityId direct_base = (*path)[i];
+          const EntityId step_derived = i == 0 ? derived_cls : (*path)[i - 1];
+          const QualType step_type = types().member_pointer(types().class_type(step_derived), tr.inner);
+          const ExprInfo info{step_type, ValueCategory::prvalue, 0};
+          e = node(ast::ImplicitConversion{info, ast::ConversionKind::base_to_derived, direct_base, at(e, e.begin)},
+                   e.begin, e.end, info);
+        }
+        return e;
+      }
+    }
+  }
   if (types().is_arithmetic(from) && types().is_arithmetic(target)) return arithmetic_conversion(e, target);
   if (types().is(target, Builtin::bool_) && (types().is_pointer(from) || types().is(from, Builtin::nullptr_t))) {
     if (types().is_pointer(from)) return convert_node(e, ast::ConversionKind::boolean, target);

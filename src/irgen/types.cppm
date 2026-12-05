@@ -19,6 +19,7 @@ class TypeFacts {
 
   ast::Interners& interners() const { return *in_; }
   const ast::Target& target() const { return *target_; }
+  bool returns_this(ast::EntityId) const { return false; }
 
   // A reference is the pointer that implements it ([dcl.ref]).
   ast::QualType canonical(ast::QualType q) const {
