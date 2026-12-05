@@ -34,6 +34,11 @@ Linux or AArch64 Linux. YCXX:
 
 Applications can compose typed C++ declarations and reflection annotations.
 
+For a checked link, compile each explicit object with `-fcheck-policies` as well.
+If verification fails, the diagnostic names the object with missing or invalid evidence,
+or identifies the requiring object and the provider whose contract differs. Use the reported
+link mode when deciding whether to rebuild the objects or use a different link invocation.
+
 The standalone C++20 package provides these for GCC and Clang builds:
 
 - runtime ownership guards
