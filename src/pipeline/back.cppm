@@ -789,6 +789,7 @@ struct FunctionSourceQ {
 struct Generated {
   std::optional<irgen::FunctionIr> ir;
   std::optional<BackError> error;
+  bool plain_immediate_template = false;  // FunctionDef::plain_immediate_template
 };
 struct FunctionGen {
   using Key = FnKey;
@@ -805,6 +806,7 @@ struct FunctionIrValue {
   bool unwinds = false;     // irgen::FunctionIr::unwinds
   bool terminates = false;  // irgen::FunctionIr::terminates
   bool throws = false;      // irgen::FunctionIr::throws
+  bool plain_immediate_template = false;  // FunctionDef::plain_immediate_template
 };
 struct FunctionIr {
   using Key = FnKey;
@@ -1762,7 +1764,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
                                         std::move(f.error().message));
     co_return Generated{std::nullopt, std::move(error)};
   }
-  co_return Generated{std::move(*f), std::nullopt};
+  co_return Generated{std::move(*f), std::nullopt, d.plain_immediate_template};
 }
 
 namespace {
@@ -1839,7 +1841,8 @@ std::string Optimized::show(const Machine& m) {
 engine::query_task<FunctionIrValue> FunctionIr::run(engine::Ctx& cx, FnKey k) {
   const Generated& g = co_await cx.fetch<FunctionGen>(k);
   if (!g.ir) co_return FunctionIrValue{std::nullopt, g.error};
-  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates, g.ir->throws};
+  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates, g.ir->throws,
+                            g.plain_immediate_template};
 }
 
 engine::query_task<ir::FunctionDebug> FunctionDebug::run(engine::Ctx& cx, FnKey k) {
@@ -1951,18 +1954,11 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   config.eight_byte_stack_slots = aapcs64_linux;
   config.aapcs64_va_list = aapcs64_linux;
   config.binary128 = aapcs64_linux;
-  if (f.body) {
-    const auto checked = std::ranges::find_if(f.body->nodes, [](ir::Op op) {
-      return op == ir::Op::sadd_overflow || op == ir::Op::smul_overflow;
-    }, &ir::Node::op);
-    if (checked != f.body->nodes.end()) {
-      const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
-      // A retained immediate caller can reference this definition. Keep its ABI and symbol
-      // while constant evaluation continues to execute the original L1.
-      if (src.def.plain_immediate_template)
-        config.unreachable_body = ir::NodeId(std::uint32_t(checked - f.body->nodes.begin()));
-    }
-  }
+  // A retained immediate caller can reference this definition, which never runs natively
+  // ([expr.const.imm]). Keep its ABI and symbol while constant evaluation continues to execute
+  // the original L1: its body can call immediate functions that have no native definition.
+  // FunctionIr carries the flag so that Lower reads no FunctionSourceQ off Linux.
+  if (f.body && !f.body->nodes.empty() && f.plain_immediate_template) config.unreachable_body = ir::NodeId(0);
   if (target_is_linux) {
     const ast::Interners& in = *universe().in;
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
@@ -2062,9 +2058,15 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     // Every AArch64 Linux frame has its unwind information (aarch64::FrameUnwind), so a throw
     // with nothing to destroy unwinds through it as well (#2162).
     if (def.unwind_throws && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
-  } else if (!config.unreachable_body && std::ranges::contains(f.body->nodes, ir::Op::invoke, &ir::Node::op)) {
+  } else if (!config.unreachable_body && std::ranges::any_of(f.body->nodes, unwinds_to_pad)) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
+    // arm64 Darwin's local cleanups' landing pads, as on Linux (#1930).
+    if (src.def.unwind_cleanups) {
+      const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
+      config.unwind_cleanups = true;
+      config.cleanup_resume = tu.cleanup_resume;
+    }
   }
   auto l2 = ir::lower(*f.body, k.fn, layout, config);
   if (layout.overflowed()) {
@@ -3883,6 +3885,16 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         unwinds[i] = aarch64::FrameUnwind::through;
     }
   }
+  // An arm64 Darwin frame irgen gave pads for every pending object lets an exception through
+  // where no pad takes it, as a certified cleanup-free one does: it gets an FDE when it makes
+  // calls (#1930). Any other frame has none, so an exception terminates there, a noexcept
+  // function's included ([except.spec]/5).
+  std::vector<bool> darwin_through(fns.size(), false);
+  if (arch == obj::target::aarch64_macos && exceptions) {
+    const auto irs = co_await cx.par_map<FunctionIr>(fns);
+    for (std::size_t i = 0; i < fns.size(); ++i)
+      darwin_through[i] = irs[i].get().unwinds && !irs[i].get().terminates;
+  }
   const auto weak_definition = [&](const FunctionDef& def) {
     if (def.coalesced || def.explicit_weak) return true;
     if (!unreachable_immediate.contains(def.entity) || def.decl.contracts != ast::NodeId::none ||
@@ -3911,7 +3923,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     for (std::size_t i = 0; i < fns.size(); ++i) {
       const auto& def = *definitions[i];
       code.push_back({.entity = fns[i].fn, .code = *ms[i].get().code,
-                      .cleanup_free_unwind = def.unwind == UnwindEligibility::cleanup_free,
+                      .cleanup_free_unwind = def.unwind == UnwindEligibility::cleanup_free ||
+                                             (darwin_through[i] && !ms[i].get().code->calls.empty()),
                       .weak = weak_definition(def), .unwind = unwinds[i],
                       .catch_int = def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value()});
     }

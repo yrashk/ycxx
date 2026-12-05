@@ -826,15 +826,18 @@ public:
            in_global_scope(parent) && items_->items[parent].template_depth == 1;
   }
   // A friend in a named member class or member class template, at any depth, of a class or class
-  // template of a namespace, with a template among them: each specialization's member class
-  // declares its own ([class.friend]/6-7, [temp.inst]/3, #2109, #340). Not in an explicit
-  // specialization of a member class.
+  // template of a namespace, with a template among them, or in a member class template defined
+  // outside its class template: each specialization's member class declares its own
+  // ([class.friend]/6-7, [temp.inst]/3, #2109, #340). Not in an explicit specialization of a
+  // member class.
   bool member_class_template_friend(u32 item) const {
     u32 p = items_->items[item].parent;
     if (p == items::none || items_->items[p].kind != ItemKind::class_def) return false;
     bool templated = false;
     for (;; p = items_->items[p].parent) {
       if (items_->items[p].specialization) return false;
+      // A member class template of a class template defined outside it, after both heads.
+      if (in_global_scope(p) && items_->items[p].template_depth == 2) return true;
       if (member_class_template(p))
         templated = true;
       else if (!named_nested_class(p) || items_->items[p].template_depth != 0)
@@ -842,7 +845,7 @@ public:
       const u32 outer = items_->items[p].parent;
       if (outer == items::none || items_->items[outer].kind != ItemKind::class_def) return false;
       if (in_global_scope(outer))
-        return items_->items[outer].template_depth == 1 ||
+        return items_->items[outer].template_depth == 1 || items_->items[outer].template_depth == 2 ||
                (templated && items_->items[outer].template_depth == 0 && !items_->items[outer].specialization);
     }
   }
@@ -1048,7 +1051,9 @@ public:
       return atoms_[key] = false;
     auto t = templates();
     for (u32 element = 0; element < size; ++element) {
-      auto operand = t.substitute_constraint(fold.operand, t.fold_element_bindings(packs, element));
+      // At the point, as an atom's mapping outside a fold is: `typename decay<Args>::type` names
+      // a member of the element's class (#2657).
+      auto operand = substitute_constraint_at(fold.operand, t.fold_element_bindings(packs, element), point);
       auto value = operand ? satisfied(*operand, point) : std::optional(false);
       if (!value) return std::nullopt;
       if (operand && satisfaction_failed(*operand)) {
@@ -1124,7 +1129,8 @@ public:
       if (const auto member_class = member_class_heads_.find(parent); member_class != member_class_heads_.end())
         return {member_class->second};
       // A member class template's members are in the scope of its class's heads too ([temp.mem]/1).
-      if (member_class_template(parent)) r = enclosing_heads(parent);
+      // Defined outside its class template, they are in the scope of that class's head too.
+      if (member_class_template(parent) || outer_heads_.contains(parent)) r = enclosing_heads(parent);
       if (w_->ins.seqs.size(ps.decls) > 0) {
         ast::DeclSema h = w_->ins.seqs.at(ps.decls, 0);
         if (h.flags & sema::decl_flag::template_) r.push_back(w_->ins.seqs.elements(h.template_params));
@@ -1437,6 +1443,8 @@ public:
   std::map<u32, DeductionGuide> deduction_guides_;  // by guide item
   std::optional<std::vector<u32>> guide_items_;      // the items the splitter cut as deduction-guides
   std::optional<QualType> substitute_type_at(QualType type, const sema::Bindings& args, u32 point);
+  // Normal form `c` with `args` substituted, its mappings' types looked up at `point`.
+  std::optional<ConstId> substitute_constraint_at(ConstId c, const sema::Bindings& args, u32 point);
   // A namespace-scope variable as the interpreter sees it at `item`: its type and, if it is usable
   // in constant expressions, its value.
   std::optional<interp::GlobalVar> global(EntityId v, u32 item, std::optional<MemberDemand> member_demand = {},
@@ -1885,6 +1893,10 @@ public:
   // The item defining member class `cls` of a class template specialization outside the class
   // template, through its primary's current instantiation ([temp.mem.class]), if one precedes `point`.
   std::optional<u32> out_of_class_member_class(EntityId cls, u32 point);
+  // The item defining member class template `templ` of a class template specialization outside
+  // the class template, through its primary's current instantiation ([temp.mem]/1), if one
+  // precedes `point`.
+  std::optional<u32> out_of_class_member_template(EntityId templ, u32 point);
   // Whether `c` is the current instantiation of a class template's primary definition ([temp.dep.type]/1).
   bool primary_current_instantiation(EntityId c) const {
     const sema::EntityRec& r = w_->entities.rec(c);
@@ -3101,6 +3113,7 @@ public:
     return r;
   }
   bool explicit_specialization(EntityId c) override { return p_->explicitly_specialized(c, item_); }
+  bool primary_current_instantiation(EntityId c) override { return p_->primary_current_instantiation(c); }
   std::span<const sema::BaseRec> defining_base_records(EntityId c) override {
     if (auto b = p_->class_bases_.find(std::to_underlying(c)); b != p_->class_bases_.end()) return b->second;
     if (auto b = p_->instantiating_bases_.find(c); b != p_->instantiating_bases_.end()) return b->second;
@@ -4262,6 +4275,7 @@ public:
   std::shared_ptr<const sema::OuterBlock> local_outer_block() override { return at_.local_outer_block(); }
   bool class_layout_uncertain(EntityId c) override { return at_.class_layout_uncertain(c); }
   bool explicit_specialization(EntityId c) override { return at_.explicit_specialization(c); }
+  bool primary_current_instantiation(EntityId c) override { return at_.primary_current_instantiation(c); }
   const sema::ClassRec& publish_class(EntityId c, sema::ClassRec r, sema::Sema& context) override {
     return p_->publish_class(c, std::move(r), item_, context);
   }
@@ -10467,7 +10481,7 @@ bool Program::instantiate_base(EntityId specialization, const ClassBasePattern& 
   }
   // A member class template's base-clause is in its class's scope too ([temp.mem]/1); a class
   // template's specialization replays its members as a nested class's are.
-  const bool member_template = member_class_template(item);
+  const bool member_template = member_class_template(item) || outer_heads_.contains(item);
   if (member_template) {
     const EntityId owner = w_->entities.rec(specialization).scope;
     if (class_patterns_.contains(std::to_underlying(owner))) q.instantiating = owner;
@@ -10606,8 +10620,10 @@ const sema::ClassRec* Program::instantiate_class(EntityId spec, u32 point) {
   }
   ensure_declared(rec.templ, point);
   auto t = class_templates_.find(std::to_underlying(rec.templ));
-  if (!partial && t == class_templates_.end()) return nullptr;
-  const u32 k = partial ? partial->item : t->second;
+  std::optional<u32> outside;
+  if (!partial && t == class_templates_.end()) outside = out_of_class_member_template(rec.templ, point);
+  if (!partial && t == class_templates_.end() && !outside) return nullptr;
+  const u32 k = partial ? partial->item : outside ? *outside : t->second;
   // Defined before the point ([temp.inst]/2): not inside its own definition, which is not complete there.
   if (point <= last_member(k)) return nullptr;
   // Not inside its own template's definition, which is not complete there ([temp.inst]/2).
@@ -10667,6 +10683,29 @@ std::optional<u32> Program::out_of_class_member_class(EntityId cls, u32 point) {
   ensure_declared(member, point);
   const auto definition = class_items_.find(std::to_underlying(member));
   if (definition == class_items_.end() || !member_class_heads_.contains(definition->second)) return std::nullopt;
+  return definition->second;
+}
+
+std::optional<u32> Program::out_of_class_member_template(EntityId templ, u32 point) {
+  const sema::EntityRec& r = w_->entities.rec(templ);
+  if (r.kind != sema::EntityKind::class_template || r.scope == EntityId::none) return std::nullopt;
+  const sema::EntityRec& o = w_->entities.rec(r.scope);
+  if (o.kind != sema::EntityKind::class_ || o.templ == EntityId::none || !class_args_.contains(std::to_underlying(r.scope)))
+    return std::nullopt;
+  // The member template of the primary template's current instantiation that it is ([temp.inst]/3).
+  const auto t = class_templates_.find(std::to_underlying(o.templ));
+  if (t == class_templates_.end() || class_patterns_.at(std::to_underlying(r.scope)) != t->second) return std::nullopt;
+  const auto current = class_entities_.find(t->second);
+  if (current == class_entities_.end()) return std::nullopt;
+  const sema::ClassRec* pattern = classes_.find(current->second);
+  if (!pattern) return std::nullopt;
+  const auto member = std::ranges::find_if(pattern->alias_templates, [&](const sema::NestedType& n) {
+    return n.name == r.name && w_->entities.rec(n.entity).kind == sema::EntityKind::class_template;
+  });
+  if (member == pattern->alias_templates.end()) return std::nullopt;
+  ensure_declared(member->entity, point);
+  const auto definition = class_templates_.find(std::to_underlying(member->entity));
+  if (definition == class_templates_.end() || !outer_heads_.contains(definition->second)) return std::nullopt;
   return definition->second;
 }
 

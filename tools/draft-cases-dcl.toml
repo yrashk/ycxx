@@ -1,5 +1,33 @@
 # Test context for examples from the pinned draft's declarations chapter.
 
+["dcl.constexpr-1"]
+fingerprint = "84e17bb46f948734"
+reason = "Give constructor checks a valid class and test the invalid class specifier on its own declaration."
+replace = [
+  {from = "constexpr struct pixel {        //! error: pixel is a type", to = "struct pixel {"},
+  {from = "  { square(x); }", to = "  { square(x); }                //! error[gcc]: square has not been defined"},
+  {from = "//! error: square not defined, so small(2)", to = "//! error[ycxx] //! error[clang]: square has not been defined"},
+  {from = "                                // not constant so constexpr not satisfied\n", to = ""},
+]
+append = "\nconstexpr struct invalid_pixel {}; //! error: a class declaration cannot be constexpr\n"
+
+["dcl.constexpr-2"]
+fingerprint = "1c83e21c62ba0809"
+reason = "Force the uninitialized read in constant evaluation and check the valid constexpr calls. GCC diagnoses the read and ycxx and Clang diagnose the required initializer."
+replace = [
+    { from = '//! error: uninitialized read of s.a', to = '//! error[gcc]: uninitialized read of s.a' },
+]
+append = '''
+
+static_assert(square(3) == 9);
+static_assert(long_max() == 2147483647L);
+static_assert(abs(-4) == 4);
+static_assert(constant_non_42(41) == 41);
+static_assert(prev(7) == 6);
+static_assert(g(2, 3) == 4);
+constexpr int forced_uninit = uninit(); //! error[ycxx] //! error[clang]: uninitialized read of s.a
+'''
+
 ["dcl.type.cv-1"]
 fingerprint = "d1fe1f7bcc59bf3a"
 reason = "Put the declarations and statements in a function scope."
@@ -138,6 +166,85 @@ replace = [
     { from = "point(1,2);  point(1);  point();", to = "void test() { point(1,2);  point(1);  point(); }" },
 ]
 
+["dcl.fct.def.coroutine-1"]
+fingerprint = "434b18b1e1432c8d"
+reason = "Supply the task and promise declarations, instantiate the accepted parameter pack, and check the C variadic coroutine at its await expression."
+xfail = "missing coroutine builtins and co_await syntax prevent reaching the variadic diagnostic (#318)"
+prepend = '''
+#include <coroutine>
+
+template<class T> struct task {
+  struct promise_type {
+    task get_return_object();
+    std::suspend_never initial_suspend() noexcept;
+    std::suspend_never final_suspend() noexcept;
+    void return_void();
+    void unhandled_exception();
+  };
+  bool await_ready() noexcept;
+  void await_suspend(std::coroutine_handle<>) noexcept;
+  T await_resume() noexcept;
+};
+
+'''
+append = "\ntemplate task<void> g2<int>(int&&);"
+replace = [{ from = '''
+task<void> g3(int a, ...) {     //! error: variable parameter list not allowed
+  int i = co_await f();''', to = '''
+task<void> g3(int a, ...) {     // error: variable parameter list not allowed
+  int i = co_await f();        //! error'''}]
+
+["dcl.fct.def.coroutine-2"]
+fingerprint = "9ee9efe8c639c46b"
+kind = "run"
+reason = "Declare the nothrow allocation overload, check the two yielded values, and observe the empty generator if frame allocation is attempted and fails."
+xfail = "missing coroutine frame builtins and co_yield syntax prevent building the generator (#318)"
+stdout = "1\n2\n"
+prepend = '''
+#include <cstdlib>
+#include <new>
+
+namespace {
+bool watch_frame_allocation;
+bool fail_frame_allocation;
+bool used_throwing_new;
+bool failed_nothrow_new;
+}
+
+void* operator new(std::size_t size) {
+  if (watch_frame_allocation) used_throwing_new = true;
+  if (void* ptr = std::malloc(size ? size : 1)) return ptr;
+  throw std::bad_alloc{};
+}
+
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+  if (watch_frame_allocation && fail_frame_allocation) {
+    failed_nothrow_new = true;
+    return nullptr;
+  }
+  return std::malloc(size ? size : 1);
+}
+
+void operator delete(void* ptr) noexcept { std::free(ptr); }
+void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
+
+'''
+replace = [{ from = '''
+  auto g = f();
+  while (g.move_next()) std::cout << g.current_value() << std::endl;''', to = '''
+  watch_frame_allocation = true;
+  auto g = f();
+  watch_frame_allocation = false;
+  while (g.move_next()) std::cout << g.current_value() << std::endl;
+
+  fail_frame_allocation = true;
+  watch_frame_allocation = true;
+  auto empty = f();
+  watch_frame_allocation = false;
+  if (used_throwing_new) return 1;
+  // An implementation may elide coroutine frame allocation.
+  if (failed_nothrow_new && empty.move_next()) return 2;'''}]
+
 ["dcl.init.aggr-6"]
 fingerprint = "25273654da321c8f"
 reason = "Supply the declaration and unqualified name of std::string."
@@ -255,6 +362,58 @@ fingerprint = "1164c8a10f4f96c6"
 reason = "Declare the omitted Bucket type used only through a pointer."
 prepend = "struct Bucket;"
 
+["dcl.attr.unused-1"]
+fingerprint = "408f47c659daa9f1"
+reason = "Check suppression with assertions enabled and disabled. Each translation includes an unmarked control that must warn."
+flags = ["-Wunused-variable", "-Wunused-label"]
+xfail = "unused variable and label warnings are unsupported #2276"
+
+[["dcl.attr.unused-1".parts]]
+prepend = '''
+#undef NDEBUG
+#include <cassert>
+'''
+append = '''
+
+[[maybe_unused]] void unmarked([[maybe_unused]] bool thing1,
+                               [[maybe_unused]] bool thing2) {
+  bool b = thing1 && thing2;
+  assert(b);
+#ifdef NDEBUG
+  goto x;
+#endif
+  x: //! warning
+}
+'''
+
+[["dcl.attr.unused-1".parts]]
+prepend = '''
+#undef NDEBUG
+#define NDEBUG
+#include <cassert>
+'''
+append = '''
+
+[[maybe_unused]] void unmarked([[maybe_unused]] bool thing1,
+                               [[maybe_unused]] bool thing2) {
+  bool b = thing1 && thing2; //! warning
+  assert(b);
+#ifdef NDEBUG
+  goto x;
+#endif
+  x:
+}
+'''
+
+["dcl.attr.annotation-1"]
+fingerprint = "88e908eff4d719f0"
+reason = "Include the reflection declarations so the draft's assertions check parameter and variable annotation identity."
+flags = ["-freflection"]
+xfail = "parameter reflection and annotation queries require #324"
+prepend = '''
+// XFAIL: clang Clang 23 lacks reflection and <meta>.
+#include <meta>
+'''
 ["dcl.init.general-2"]
 fingerprint = "7ab401cc0e59771e"
 reason = "Preserve the nested prvalues and observe one value-initialization of an immovable object."
