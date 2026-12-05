@@ -35,11 +35,13 @@ def main():
         finally:
             run([ycxx, 'ctl', 'shutdown'], scope, base)
 
-        # A long double through an ellipsis (#1909) and a class holding one (#1910) still diagnose.
+        # A long double through an ellipsis (#1909), and a class holding one (#196), still diagnose.
         cases = (
             ('extern "C" int printf(const char*, ...);\nint f(long double x) { return printf("%Lf", x); }',
              'x87 long double ellipsis arguments are unsupported'),
-            ('struct S { long double x; };\nS f(long double x) { return {x}; }', 'unsupported aggregate result layout'),
+            ('extern "C" int printf(const char*, ...);\nstruct S { long double x; };\n'
+             'int f(S s) { return printf("", s); }',
+             'only double, 32- and 64-bit integer, and pointer ellipsis arguments are supported'),
         )
         for source, error in cases:
             (scope / 'unsupported.cpp').write_text(source + '\n')

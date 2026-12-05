@@ -79,12 +79,10 @@ export constexpr bool atomic_store_order(MemOrder order) {
   return order == MemOrder::relaxed || order == MemOrder::release || order == MemOrder::seq_cst;
 }
 
-// A compare-exchange failure is a load. It cannot be stronger than the read side of success.
-export constexpr bool atomic_failure_order(MemOrder success, MemOrder failure) {
-  if (success == MemOrder::release) success = MemOrder::relaxed;
-  if (success == MemOrder::acq_rel) success = MemOrder::acquire;
-  return atomic_load_order(failure) && failure <= success;
-}
+// A compare-exchange failure is a load, so neither release nor acq_rel ([atomics.types.operations]).
+// Since P0418R2 it may be stronger than the success order, as GCC and Clang accept: the code
+// orders the operation by both (`acquires(success) || acquires(failure)` on AArch64).
+export constexpr bool atomic_failure_order(MemOrder, MemOrder failure) { return atomic_load_order(failure); }
 
 // One step of a typed access path ([basic.lval], [class.mem]): the i-th non-static data member,
 // direct base, virtual base, or array element with a constant index. Union members are fields.
@@ -114,6 +112,7 @@ export enum class Flag : std::uint8_t {
   // that receives bits of the source's padding. The interpreter applies the -fcompat rule.
   bit_cast_padding,
   in_place,  // throw_ throws the object exc.alloc made, not a staged copy
+  catch_all,  // eh.match of catch (...)
 };
 export using Flags = std::uint32_t;  // one bit per `Flag`
 export constexpr Flags bit(Flag f) { return Flags(1u << std::to_underlying(f)); }
@@ -280,6 +279,10 @@ export enum class Op : std::uint16_t {
   call [[=state({S, Vs}, {S, Vs}).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic})]],
   call_ind [[=state({S, V, Vs}, {S, Vs}).imms({u32, u32, u32}).accepts({not_constexpr, variadic})]],
   builtin [[=state({S, Vs}, {S, Vs}).imms({u32})]],  // a `BuiltinFn` handled by constant evaluation
+  // `__builtin_frame_address(n)` and `__builtin_return_address(n)`: the frame record `n` frames
+  // above this function's, or the return address it saves. The u32 is `n`.
+  frame_address [[=state({S}, {V}).imms({u32}).with({nonconstant})]],
+  return_address [[=state({S}, {V}).imms({u32}).with({nonconstant})]],
   asm_ [[=state({S, Vs}, {S, Vs}).imms({constant}).with({nonconstant})]],
 
   // Constant evaluation ([expr.const]): `true` in constant mode, `false` in runtime mode.
@@ -292,7 +295,11 @@ export enum class Op : std::uint16_t {
   useq__end [[=state({S}, {S})]],
 
   // Exceptions. An unwind destination's parameters are (!state, !exn).
-  eh__match [[=pure({X}, {V}).imms({type})]],  // does a handler of this type match ([except.handle])
+  // Whether a handler of this class type matches the exception a try block's dispatch holds
+  // ([except.handle]/3), as the personality chose the handler for this frame (#2454). With
+  // `catch_all`, catch (...): it matches every exception, a forced unwind's too, and the type is
+  // ignored. The result is a bool.
+  eh__match [[=state({S, X}, {S, V}).imms({type}).accepts({catch_all})]],
   eh__ptr [[=pure({X}, {V})]],                  // the exception object
   catch__begin [[=state({S, X}, {S, V})]],      // enter a handler; the caught object or reference
   catch__end [[=state({S, X}, {S})]],
@@ -326,6 +333,7 @@ export enum class Op : std::uint16_t {
   // The exception object; optional unwind. With `in_place`, the operand is the address exc.alloc
   // returned, whose object is constructed, and the runtime owns it from here on.
   throw_ [[=control({S, V}, {}, 0, true).imms({type}).accepts({in_place})]],
+  // `throw;` ([expr.throw]/4): the handled exception again; optional unwind, as throw_'s.
   rethrow [[=control({S}, {}, 0, true)]],
   resume [[=control({S, X}, {}, 0, true)]],               // keep unwinding
   coro__suspend [[=control({S, C}, {}, 2).imms({u32})]],  // resume, destroy; u32 is `final`
