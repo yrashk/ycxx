@@ -222,6 +222,20 @@ struct ReadEffect;
 using ReadBudget = ycxx::effects::budget<ReadEffect, 2>;
 void spend_again(ReadBudget& budget) noexcept { budget.spend(); }
 """)
+    signal_macros = root / "signal-macros.cpp"
+    signal_macros.write_text("""\
+#include <signal.h>
+
+inline int empty_set(sigset_t* set) { return sigemptyset(set); }
+inline int add_signal(sigset_t* set, int signal) { return sigaddset(set, signal); }
+
+// Exercise POSIX implementations that expose these interfaces as macros.
+#undef sigemptyset
+#undef sigaddset
+#define sigemptyset(set) (empty_set(set))
+#define sigaddset(set, signal) (add_signal(set, signal))
+#include <ycxx/ownership/runtime.hpp>
+""")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     (consumer / "CMakeLists.txt").write_text("""\
 cmake_minimum_required(VERSION 3.20)
@@ -272,6 +286,9 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
         subprocess.run([cmake, "--install", str(package_build)], check=True, timeout=30)
         relocated = mode / "relocated"
         prefix.rename(relocated)
+        if checks:
+            subprocess.run([compiler, "-std=c++20", "-DYCXX_POLICIES_HOSTED_DIAGNOSTICS=1",
+                            "-I", relocated / "include", "-fsyntax-only", signal_macros], check=True, timeout=30)
 
         consumers = (
             ("installed", (f"-DCMAKE_PREFIX_PATH={relocated}",)),

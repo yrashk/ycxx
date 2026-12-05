@@ -92,7 +92,8 @@ inline void report_guard_violation(guard_violation reason, unsigned long long ex
   // Termination must not depend on the orientation or lock of the C stderr stream.
   // Leave SIGPIPE blocked on this thread until the immediately following guard trap.
   sigset_t blocked;
-  if (::sigemptyset(&blocked) != 0 || ::sigaddset(&blocked, SIGPIPE) != 0 ||
+  // Darwin provides the signal-set operations as function-like macros.
+  if (sigemptyset(&blocked) != 0 || sigaddset(&blocked, SIGPIPE) != 0 ||
       ::pthread_sigmask(SIG_BLOCK, &blocked, nullptr) != 0) return;
   const char* cursor = message;
   while (count) {
