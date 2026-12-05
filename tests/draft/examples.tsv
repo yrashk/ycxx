@@ -118,7 +118,7 @@ expr.prim.id.unqual-2	expr.prim.id.unqual	8	source/expressions.tex:1733	reject
 expr.prim.id.qual-1	expr.prim.id.qual	2	source/expressions.tex:1920	reject	
 expr.prim.id.dtor-1	expr.prim.id.dtor	3	source/expressions.tex:2122	reject	
 expr.prim.lambda.general-1	expr.prim.lambda.general	1	source/expressions.tex:2180	accept	
-expr.prim.lambda.general-2	expr.prim.lambda.general	3	source/expressions.tex:2210	accept	
+expr.prim.lambda.general-2	expr.prim.lambda.general	3	source/expressions.tex:2210	accept	Terminate the declaration so the syntax test reaches the lambda front-attribute disambiguation.
 expr.prim.lambda.general-3	expr.prim.lambda.general	5	source/expressions.tex:2245	reject	
 expr.prim.lambda.general-4	expr.prim.lambda.general	6	source/expressions.tex:2259	accept	Place the three original declarations in block scope to check how the lambdas become generic.
 expr.prim.lambda.closure-1	expr.prim.lambda.closure	5	source/expressions.tex:2329	run	Run the two standalone calls in main and check both printer calls and the recursive factorial result.

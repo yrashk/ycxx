@@ -957,6 +957,7 @@ note = 'Closures can be called in declaration-scope static_assert conditions, no
 issues = [338]
 coverage_tests = [
   'own/lambda/sort-comparator.run.cpp',
+  'own/lambda/front-attributes.accept.cpp',
   'own/lambda/p2-capture-ref.run.cpp',
   'own/lambda/constexpr-record-copy-capture.accept.cpp',
                   'own/lambda-capture-consteval/returned-closure.run.cpp',
