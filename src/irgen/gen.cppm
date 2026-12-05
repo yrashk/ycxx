@@ -803,7 +803,7 @@ class Gen {
       const At handler_at = child(a, h);
       const auto handler = get<ast::Handler>(handler_at);
       if (handler.kind == ast::HandlerKind::catch_all) continue;
-      if (handler.kind != ast::HandlerKind::typed || cls(facts_.referee(handler.type)) != TypeClass::record)
+      if (handler.kind != ast::HandlerKind::typed || cls(handler_object_type(handler.type)) != TypeClass::record)
         unsupported(handler_at, "of a type other than a class object, class reference or catch (...)");
       // The unit names the class's `type_info` (front's `certify_handlers`).
       if (!std::ranges::binary_search(fn_.handler_classes, handler_class(handler.type)))
@@ -827,7 +827,7 @@ class Gen {
       const At handler_at = child(a, h);
       const auto handler = get<ast::Handler>(handler_at);
       caught_all = handler.kind == ast::HandlerKind::catch_all;
-      const ast::QualType object_type = caught_all ? void_type : facts_.referee(handler.type);
+      const ast::QualType object_type = caught_all ? void_type : handler_object_type(handler.type);
       const std::uint64_t type[] = {word(caught_all ? void_type : handler_class(handler.type))};
       const auto match = stateful(ir::Op::eh__match, matched, operands, type, caught_all ? ir::bit(ir::Flag::catch_all) : 0);
       if (!caught_all) {
@@ -854,8 +854,13 @@ class Gen {
     }
     enter(after);
   }
+  // The adjusted exception object keeps a reference handler's qualifiers. A value handler's
+  // top-level qualifiers apply to the parameter it constructs ([except.handle]).
+  ast::QualType handler_object_type(ast::QualType type) {
+    return facts_.is_reference(type) ? facts_.referee(type) : ty(type);
+  }
   // The type a class handler's `eh.match` names: its class, unqualified ([except.handle]/3).
-  ast::QualType handler_class(ast::QualType type) { return ast::without_cv(ty(facts_.referee(type))); }
+  ast::QualType handler_class(ast::QualType type) { return ast::without_cv(ty(handler_object_type(type))); }
   // A reference binds to the adjusted exception object `__cxa_begin_catch` returns. A class
   // parameter is initialized before that call activates the handler (Itanium EH ABI §2.5.3).
   void handle(At handler_at, const ast::Handler& handler, ValueId exception, ast::QualType object_type) {

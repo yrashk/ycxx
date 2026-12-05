@@ -7395,7 +7395,8 @@ public:
           if (kind == ast::HandlerKind::typed && s_->types().is_class(type)) {
             // [except.handle]: a class parameter is copy-initialized from the lvalue
             // designating the exception or its matching base subobject, and is itself an object.
-            const auto source_type = s_->types().lvalue_ref(sema::Types::unqualified(type));
+            const auto object_type = sema::Types::unqualified(s_->types().canonical(type));
+            const auto source_type = s_->types().lvalue_ref(object_type);
             exception_object = s_->declare_local(s_->no_name(), source_type, 0, declaration_at);
             const Ex source = s_->local_ref(exception_object, declaration_at, declaration_at);
             const Ex init = s_->convert(source, type, declaration_at);
