@@ -971,6 +971,7 @@ coverage_tests = [
   'own/default-args/member-lambda-capture.reject.cpp',
   'own/lambda/generic-parameter-forms.run.cpp',
   'own/explicit-object/lambda-call.run.cpp',
+  'own/consteval/if-consteval-template-closure/captured-lambda-reference.run.cpp',
 ]
 probe = '''
 int main() { int k = 2; int s = 0; [&] { ++s; }(); return ([k](int x) { return x + k; }(1) == 3 && s == 1) ? 0 : 1; }
@@ -2310,8 +2311,12 @@ coverage_tests = [
   'own/explicit-instantiation/across-units.run.cpp',
   'own/explicit-instantiation/functions.reject.cpp',
   'own/explicit-instantiation/storage-class.reject.cpp',
+  'own/explicit-instantiation/function-definition.run.cpp',
+  'own/explicit-instantiation/class-definition.run.cpp',
+  'own/explicit-instantiation/extern-declaration.run.cpp',
+  'own/explicit-instantiation/static-member-definition.accept.cpp',
 ]
-note = 'Explicit instantiation declarations and definitions of function template specializations and of member functions of class template specializations (#2394). Classes, variables and member templates (#315) remain.'
+note = 'Explicit instantiation declarations and definitions of function template specializations and of member functions of class template specializations (#2394). Classes, variables and member templates (#315) remain. Cases check symbol emission for explicit definitions, separate translation units with extern template, and a static member whose initializer requires a complete type.'
 probe = '''
 template<class T> struct A { T f() { return T(); } };
 template struct A<int>;
