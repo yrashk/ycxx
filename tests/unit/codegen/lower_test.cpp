@@ -7,6 +7,7 @@ import ycxx.ir.legalize;
 import ycxx.ir.lower;
 import ycxx.unit;
 import ycxx.unit.codegen;
+import ycxx.unit.tail_chain;
 
 using ycxx::unit::check;
 namespace ir = ycxx::ir;
@@ -513,6 +514,30 @@ func @1 {
 )");
 }
 
+// `tail_call_ind` (#318, coroutine symmetric transfer) ends a function that returns nothing, and
+// calls a pointer with one pointer argument.
+void test_tail_call_verification() {
+  const l2::Function chain = ycxx::unit::tail_chain();
+  auto valid = l2::verify(chain);
+  check(valid.has_value(), valid ? "verify a tail call" : valid.error());
+  const std::string text = l2::print(ir::EntityId(1), chain);
+  check(text.contains("tail_call_ind "), "print a tail call:\n" + text);
+
+  auto variant = [](l2::Type argument, std::vector<l2::Type> results) {
+    using enum l2::Type;
+    l2::Builder b;
+    const l2::Type inputs[] = {state, ptr, argument};
+    auto entry = b.begin_block(inputs);
+    const ir::ValueId jump[] = {b.param(entry, 0), b.param(entry, 1), b.param(entry, 2)};
+    b.emit(l2::Op::tail_call_ind, {}, jump);
+    return l2::verify(b.finish(std::move(results)));
+  };
+  auto mistyped = variant(l2::Type::i64, {});
+  check(!mistyped && mistyped.error().contains("both ptr"), "reject a tail call with an integer argument");
+  auto returning = variant(l2::Type::ptr, {l2::Type::i32});
+  check(!returning && returning.error().contains("returns nothing"), "reject a tail call in a function with a result");
+}
+
 }  // namespace
 
 int main() {
@@ -521,6 +546,7 @@ int main() {
   test_control();
   test_invoke_verification();
   test_unwind_br_verification();
+  test_tail_call_verification();
   test_errors();
   test_int128();
   return ycxx::unit::result("unit.lower");
