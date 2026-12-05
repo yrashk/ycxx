@@ -2644,6 +2644,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run hand checks with `YCXX_NO_DAEMON=1`, and stop your worktree's daemons
     (`pkill -f '<worktree>/build/bin/ycxx daemon'`) after rebuilding.
   - Learned on #88 step 8.
+- **Measure aligned allocation at both entry points.** An explicit call to the global
+  overload can return an aligned block and release it through the matching delete. A
+  `new` expression also needs the over-aligned class layout and automatic overload
+  selection. Test each path with the actual pointer alignment and keep their verdicts
+  visible in the feature tile. Learned on #2312.
+
 - **Eager implicit declarations can change traces for unrelated source.** Installing allocation
   functions in the shared world interned a `noexcept(true)` value before sema saw any source.
   The ordinary trace's constant IDs shifted even though its source and queries stayed the same.
