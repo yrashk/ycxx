@@ -5430,11 +5430,16 @@ def anonymous_union_namespace_modes(world):
     conflict = 'namespace A { int x; } namespace B { using A::x; static union { int y; int x; }; }\n'
     (scope / 'conflict.cpp').write_text(conflict)
     (scope / 'ambiguous.cpp').write_text(conflict + 'int main() { return B::x; }\n')
+    # [class.union.anon]/1 requires a member-declaration to define a named data member here.
+    # GCC and Clang accept a standalone unnamed bit-field as an extension ([class.bit]/2).
+    padding = 'namespace N { static union { unsigned : 3; int x; }; }\n'
+    (scope / 'padding.cpp').write_text(padding)
     for target in (LINUX, DARWIN):
         for mode in MODES:
             options = [target, '-fcompat=' + mode, '-fsyntax-only']
             cases = (('plain.cpp', mode == 'gcc'), ('static.cpp', False),
-                     ('conflict.cpp', mode != 'clang'), ('ambiguous.cpp', True))
+                     ('conflict.cpp', mode != 'clang'), ('ambiguous.cpp', True),
+                     ('padding.cpp', mode == 'spec'))
             for unit, reject in cases:
                 cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
                               for env in (world.cold, world.daemon))
