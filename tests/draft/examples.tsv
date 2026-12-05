@@ -744,7 +744,7 @@ temp.res.general-3	temp.res.general	1	source/templates.tex:4945	accept
 temp.res.general-4	temp.res.general	3	source/templates.tex:4998	reject	The hiding member causes a type error in the instantiated declaration.
 temp.res.general-5	temp.res.general	4	source/templates.tex:5075	skip	ill-formed, no diagnostic required: no verdict to test
 temp.res.general-6	temp.res.general	5	source/templates.tex:5107	reject	
-temp.res.general-7	temp.res.general	6	source/templates.tex:5218	skip	fragment: both oracles report errors an incomplete example produces (line 11: expected expression)
+temp.res.general-7	temp.res.general	6	source/templates.tex:5218	skip	ill-formed, no diagnostic required: the example illustrates optional diagnostics before template instantiation under [temp.res.general]/6.
 temp.local-1	temp.local	2	source/templates.tex:5280	accept	
 temp.local-2	temp.local	3	source/templates.tex:5300	accept	
 temp.local-3	temp.local	4	source/templates.tex:5325	reject	
