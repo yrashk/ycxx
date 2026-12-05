@@ -480,7 +480,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   read in the playground's first steps. The page opens the image itself (`openDistroDisk`, with
   unkernel's own tiers off): it fetches the boot set beside the kernel, and the warm set once the
   first terminal has its shell, in 4 MiB pieces under a bar below the machine with Pause and
-  Cancel. With the browser's data saver on, it waits for Start.
+  Cancel. With the browser's data saver on, it waits for Start. Every load starts a fresh machine:
+  the data disk lives in memory only, and the page deletes the disks earlier versions kept in
+  IndexedDB (#2462).
 - `.github/workflows/pages.yml` deploys on pushes to main that change the inputs, after each `ci`
   run on main, daily and by hand, and builds without deploying on pull requests.
 - The design (`site/assets/site.css`, Martian Mono and Instrument Sans in `site/fonts/`) is shared
@@ -497,7 +499,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   - CI runs PR, `main` and nightly tiers on Linux x86_64 and macOS arm64.
   - On macOS, the static libycxx build of `ycxx` exports only `main` and the allocation table.
     As a result, dyld does no per-launch weak-symbol binding (#1729).
-  - `ycxx --version` works. The fronts (`daemon`, `cxx`, `lsp`, `ctl`) are stubs that exit 2.
+  - `ycxx --version` works. An untagged build adds its git revision and commit date (#2455).
+    The fronts (`daemon`, `cxx`, `lsp`, `ctl`) are stubs that exit 2.
 - The bootstrap smoke test (`tests/bootstrap`) passes for modules, reflection, contracts,
   coroutines, `std::execution` and the other C++26 features ycxx relies on.
 - Query engine design accepted: [`docs/design/query-engine.md`](docs/design/query-engine.md)
@@ -7157,7 +7160,7 @@ for calls and for selection against a static function-pointer target.
   overload lookup when written and support explicit calls and typed addresses. A default-aligned
   `new` or `new[]` diagnoses ambiguity when defaults visible at the expression make a written
   overload and the usual size-only allocation function equally viable. Tagged placement
-  expressions remain in [#293](https://github.com/yrashk/ycxx/issues/293).
+  expressions such as `new (std::nothrow) int` call them (see the new-placement entry below).
 - The six usual global array allocation and deallocation declarations support explicit
   calls and typed address selection, including the aligned signatures. Written
   redeclarations share the implicit entities. The Itanium mangler emits `na` and `da`, and
@@ -7174,6 +7177,21 @@ for calls and for selection against a static function-pointer target.
   storage. Native lowering requires a supported nonthrowing initializer. Constant evaluation of
   storage reuse, placement arrays and classes, and more general lifetime and cleanup rules remain in
   [#293](https://github.com/yrashk/ycxx/issues/293).
+- A new-placement can hold any number of arguments, for a single object and for a scalar array
+  ([expr.new]): `new (std::nothrow) T`, `new (std::nothrow) T[n]` and user-declared global
+  placement functions such as `operator new(size_t, int, const Arena&)`. The size comes first,
+  then the placement arguments in order, all before the new-initializer. Such global functions
+  can be declared in any shape that [basic.stc.dynamic.allocation]/1 and
+  [basic.stc.dynamic.deallocation]/2 allow. A non-replaceable one can be inline, but a constexpr
+  one is not supported yet. A new-initializer can call functions with a non-throwing exception
+  specification. An allocation function
+  with a non-throwing exception specification may return null: the object or array is then not
+  initialized and the expression yields null ([expr.new]/20). The written-new mangling lists each
+  placement argument. `tests/own/placement-new/` links against providers built by the oracle
+  (`_ZnwmRKSt9nothrow_t`, `_ZnamRKSt9nothrow_t`). Sema records the matching placement deallocation
+  function ([expr.new]/28), but an initializer that throws does not call it yet
+  ([#1135](https://github.com/yrashk/ycxx/issues/1135)). Class-specific placement functions and
+  class-type placement arguments for arrays are diagnosed as not supported yet (#293).
 - Native lowering supports initializers proven nonthrowing from the analyzed expression tree.
   Initializers that need an exception cleanup edge and constant evaluation of allocation remain
   in #293. Namespace-scope allocation uses the existing dynamic initialization path. The issue
@@ -7603,10 +7621,34 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Not yet:
   - a `sizeof`/`alignof` default (`int N = sizeof(T)`, `sizeof(T) + 1`): still rejected where it
     is declared, since a dependent layout query in a signature is not substituted (#209);
-  - a conditional as a template argument outside a default: done for deduction guides (#1781);
-    in a function template signature, a dependent `sizeof` condition or a concept-id over a
-    `decltype` alias is still rejected (#1882);
+  - a conditional as a template argument outside a default: done for deduction guides (#1781)
+    and, with integral alternatives, in function template signatures (#209 below); a
+    concept-id over a `decltype` alias is still rejected (#1882);
   - defaults of a member class template of a class template (#340).
+
+## Conditional template arguments in signatures and dependent static member bounds (#209 slice, 2026-12-03)
+
+- A conditional in a declaration's template argument is a `VDepConditional` when its condition
+  is dependent and its alternatives have integral types, or one enumeration type
+  (`Parser::record_dependent_conditional`). The condition can be a recorded operator form or a
+  template parameter. Each alternative can be a constant, a named variable or a recorded
+  dependent form: `sp<const byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>` in
+  `<span>`'s `as_bytes`, or `sp<char, (E > 2 ? E : 2)>`. Substitution evaluates the condition and
+  then only the chosen alternative ([expr.cond]/1), so `E == 0 ? 0 : 10 / E` is valid for `E == 0`.
+  The result converts to the alternatives' common type.
+- Symbols are `X qu <condition> <then> <else> E`, as written in spec and Clang modes. GCC mode
+  follows GCC's observed rewrite. When the true alternative names a variable and the false one is
+  a compound expression, the condition is inverted and the alternatives are swapped
+  (`gcc-conditional-argument-inversion` in docs/compatibility.toml, `Mangler::gcc_swaps_alternatives`).
+- A static data member of a class template takes a value-dependent array bound
+  (`static constexpr size_t statics[sizeof...(E) + 1]`, `dynamic[rank_dynamic + 1]`), replayed in
+  each specialization as a non-static member's is. That is `<mdspan>`'s `__md_ext_tables`
+  (`core/mdspan_extents.hpp:147`).
+- Tests: `tests/own/templates/conditional-signature-operands.run.cpp`,
+  `tests/own/templates/static-member-dependent-bound.run.cpp`,
+  `tests/own/abi/conditional-signature-args.run.cpp` (linked with a Clang peer), and
+  `conditional_argument_symbols` in `tests/daemon/compatibility.py` (each mode, linked with
+  GCC and Clang objects).
 
 ## Conditional template arguments in deduction guides (#1781, 2026-11-30)
 

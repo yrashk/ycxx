@@ -5659,11 +5659,9 @@ private:
   // [class.static.data]), a variable template of class `c` ([temp.pre]/2). Its initializer is a
   // pattern ([temp.res]); each specialization's is instantiated from it when used
   // (`Program::variable_instance`, [temp.inst]/7).
-  bool static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags);
-  // `template<…> static T v<args> = initializer;` in class `c`: a partial specialization of its
-  // static data member template v ([temp.spec.partial.general]/1, [temp.spec.partial.member]).
-  // A specialization of v that it matches is instantiated from it (`Program::variable_instance`).
-  bool static_member_partial(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags);
+  // A partial specialization of one is analysed the same way, as its entity `partial`.
+  bool static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags,
+                              std::optional<EntityId> partial = std::nullopt);
 
   // Whether the class already has a member named `n`: in this item, or an earlier member item
   // ([class.mem.general]: a member is declared once).
