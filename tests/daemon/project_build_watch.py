@@ -168,8 +168,12 @@ def check_plain_watch(ycxx, scope, env):
         assert first.startswith('app is up to date (') and idle.startswith('Watching '), (first, idle)
         assert ' files | Ctrl-C to stop' in idle and '\x1b' not in first + idle, (first, idle)
         replace_source(scope, 'schema.txt', 'rejected\n')
-        diagnostic = watch.lines.get(timeout=25)
-        failure = watch.lines.get(timeout=10)
+        # The failed action's diagnostic spans several lines; the generator's stderr is a note.
+        lines = [watch.lines.get(timeout=25)]
+        while not lines[-1].startswith('Build failed · app ('):
+            lines.append(watch.lines.get(timeout=10))
+        failure = lines.pop()
+        diagnostic = '\n'.join(lines)
         assert 'schema rejected' in diagnostic, diagnostic
         assert failure.startswith('Build failed · app (') and 'previous executable available at' in failure, failure
         replace_source(scope, 'schema.txt', '17\n')
