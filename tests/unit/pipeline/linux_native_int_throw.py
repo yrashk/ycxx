@@ -106,13 +106,29 @@ def main():
             'enum': LOWER_THROW,
             'pointer': LOWER_THROW,
             'retained-handler': 'with a retained try block',
-            'rethrow': 'lower: `rethrow` is not in the α subset',
+            'rethrow': 'lower: `throw;` is not supported yet',
             'unsigned': LOWER_THROW,
         }
         for target in (LINUX, DARWIN):
             for name, reason in rejected.items():
                 source = fixtures / 'scope' / f'{name}.cpp'
                 compile('-fsyntax-only', source, target=target)
+                if name == 'active-cleanup' and target == LINUX:
+                    # Linux landing pads destroy the pending object and resume (#2162);
+                    # unit.linux_local_unwind runs such throws. PARITY: #1930 for arm64 Darwin.
+                    compile_object(source, 'scope.o', target=target)
+                    metadata = run(readelf, '--wide', '--sections', '--relocs', scope / 'scope.o').stdout
+                    assert '.gcc_except_table' in metadata and '__cxa_throw' in metadata, metadata
+                    continue
+                if name == 'rethrow' and target == LINUX:
+                    # Linux lowers `throw;` to `__cxa_rethrow` (#2184). PARITY: #1930 for arm64 Darwin.
+                    compile_object(source, 'scope.o', target=target)
+                    metadata = run(readelf, '--wide', '--relocs', scope / 'scope.o').stdout
+                    assert '__cxa_rethrow' in metadata, metadata
+                    continue
+                if name == 'retained-handler' and target == LINUX:
+                    # Linux lowers a try block with one catch (...) (#2184); typed handlers are #89.
+                    reason = 'of a type other than catch (...)'
                 compile_object(source, 'scope.o', target=target, rejection=reason)
             compile_object(fixtures / 'scope/normal-only.cpp', 'normal.o', target=target)
         compile('-fsyntax-only', fixtures / 'native/authored.cpp', target=DARWIN)
@@ -122,8 +138,11 @@ def main():
         previous_pid, previous_requests = None, 0
         initial_object = None
         try:
-            for name, rejection in (('ordinary', None), ('compatible-late', LOWER_THROW),
-                                    ('nonthrowing', LOWER_THROW), ('ordinary', None)):
+            # A throw needs no landing pad in its frame (#1931, #2162): with a later
+            # `noexcept(false)` redeclaration it leaves the frame, and in a noexcept function the
+            # frame's LSDA terminates it ([except.spec]).
+            for name, rejection in (('ordinary', None), ('compatible-late', None),
+                                    ('nonthrowing', None), ('ordinary', None)):
                 shutil.copyfile(fixtures / 'warm' / f'{name}.cpp', scope / 'edit.cpp')
                 compile('-fsyntax-only', 'edit.cpp')
                 cold_error = compile_object('edit.cpp', 'edit.o', rejection=rejection)

@@ -1,0 +1,187 @@
+["class.ctor.general-2"]
+fingerprint = "c98300f037dfab09"
+reason = "Declare the example's complex type and print function, and put the statements in a function."
+prepend = '''
+struct complex {
+  complex(double, double);
+};
+void cprint(complex);
+void print_sample() {
+'''
+append = '}'
+
+["class.conv.fct-2"]
+fingerprint = "b8492ad56342f2e0"
+reason = "Restore the implicit conversion used by the second function from the preceding example."
+prepend = 'struct X { operator int(); };'
+xfail = "cannot convert 'Z' to 'Y' in direct-initialization"
+
+["class.dtor-3"]
+fingerprint = "2f45feb8498074ba"
+skip = "Leaving the block after explicitly destroying the automatic object invokes its destructor again, with undefined behavior and no required diagnostic or runtime result."
+
+["class.static.data-1"]
+fingerprint = "b0df8cdfff42df64"
+reason = "Declare the initializer helper while preserving the unqualified static member lookup."
+prepend = '''
+class process;
+process* get_main();
+'''
+
+["class.static.data-2"]
+fingerprint = "754d4f063bde10f1"
+reason = "Observe both distinct static members and their initialization without constructing a process object."
+kind = 'run'
+source = '''
+int initializer_calls = 0;
+
+class process {
+  process() = delete;
+
+public:
+  static process* run_chain;
+  static process* running;
+};
+
+process* get_main() {
+  ++initializer_calls;
+  return nullptr;
+}
+
+process* process::running = get_main();
+process* process::run_chain = running;
+
+int main() {
+  return process::running != nullptr || process::run_chain != nullptr ||
+         &process::running == &process::run_chain || initializer_calls != 1;
+}
+'''
+
+["class.free-5"]
+fingerprint = "3c3add137fe0c1b9"
+reason = "Check access to the base deallocator through the pointer's static type. Deletion through the derived pointer is valid."
+xfail = "Class member deallocation declarations are rejected before static access can be checked (#293)."
+source = '''
+struct B {
+  virtual ~B();
+
+private:
+  void operator delete(void*);
+};
+
+struct D : B {
+  ~D() override;
+  void operator delete(void*);
+};
+
+void destroy_derived(D* pointer) {
+  delete pointer;
+}
+
+void destroy_base(B* pointer) {
+  delete pointer;  //! error
+}
+'''
+
+["class.union.general-3"]
+fingerprint = "c475067428d18f6e"
+reason = "Materialize the two non-trivial union members described in the prose and put the statements in a function."
+replace = [{from='u.m.~M();', to='''
+struct M { ~M(); };
+struct N { N(); };
+union U { M m; N n; };
+void activate(U& u) {
+  u.m.~M();
+'''}]
+append = '}'
+xfail = "'union' is not supported yet for this declaration"
+
+["class.friend-5"]
+fingerprint = "21ea052d8837934d"
+reason = "Supply the class and members named by the qualified friend declarations."
+prepend = 'struct X { char* foo(int); X(char); ~X(); };'
+xfail = 'a declaration needs a type specifier for the qualified friend constructor and destructor'
+
+["class.copy.assign-2"]
+fingerprint = "a815d392590f03b7"
+reason = "Compile the copy-only definition and the explicitly defaulted move-assignment alternative independently."
+parts = [{blocks=[1]}, {blocks=[2]}]
+
+["class.expl.init-2"]
+fingerprint = "05990c0e6cb6d58e"
+reason = "Use the class declaration from the preceding example that introduced the constructors."
+prepend = '''
+struct complex {
+  complex();
+  complex(double);
+  complex(double, double);
+};
+'''
+
+["class.base.init-3"]
+fingerprint = "96e693610477dafa"
+reason = "Check the cycle diagnostic at the final delegating initializer."
+errors = [6]
+prepend = "// XFAIL: gcc GCC 16 accepts indirect delegation cycles #1751"
+
+["class.base.init-6"]
+fingerprint = "cb0c97e39edfd30f"
+reason = "Expect the missing default constructor diagnostic at the constructor that initializes the member."
+errors = [10]
+
+["class.base.init-7"]
+fingerprint = "0966ea5299e8b231"
+reason = "Fill the default initializer placeholder with a counted side effect and check that the constructor skips it."
+kind = 'run'
+prepend = '''
+int calls;
+int side_effect() { ++calls; return 99; }
+'''
+replace = [{from='/* some integer expression with side effects */ ;', to='/* some integer expression with side effects */ side_effect();'}]
+append = '''
+int main() { A a(42); return a.i != 42 || calls != 0; }
+'''
+
+["class.cdtor-1"]
+fingerprint = "33c2776658cb7b2a"
+reason = "Compile the two independent code blocks in separate translation units so they can reuse X and Y."
+parts = [{blocks=[1]}, {blocks=[2]}]
+
+["class.cdtor-2"]
+fingerprint = "c6f829be375cb0da"
+reason = "Supply the standard stream that the example uses unqualified."
+prepend = '''
+#include <iostream>
+using std::cout;
+'''
+
+["class.copy.elision-3"]
+fingerprint = "ef79040f760a1f7b"
+reason = "Replace the condition placeholder with an ordinary bool expression while preserving the out-of-scope use of y."
+prepend = 'bool condition();'
+replace = [{from='(/*...*/)', to='(/*...*/ condition())'}]
+
+["special-2"]
+fingerprint = "c31d386a0388d76f"
+reason = "Check that a friend and a derived constructor may use a protected constructor, and that an unrelated caller is rejected."
+source = '''
+struct Base {
+  int value;
+protected:
+  Base(int n) : value(n) {}
+  friend int from_friend();
+};
+
+struct Derived : Base {
+  Derived() : Base(23) {}
+};
+
+int from_friend() {
+  Base object(19);
+  return object.value;
+}
+
+void unrelated() {
+  Base object(31); //! error
+}
+'''

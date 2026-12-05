@@ -149,11 +149,14 @@ struct Call {
 };
 
 // A single-object new-expression ([expr.new]): allocation is sequenced before initialization.
+// If the initialization throws, the usual sized `deallocation` function releases the storage
+// ([expr.new]/28); none for a placement new so far (#1135).
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
   bool placement = false;
+  EntityId deallocation = EntityId::none;
 };
 
 // Single-object delete of a complete scalar or class object ([expr.delete]): the operand is
@@ -194,6 +197,11 @@ enum class BuiltinOp : u8 {
   // GNU type-generic bit operations on the operand's own integer type, as int. `ctzg` and `clzg`
   // take a second, `int` operand when the call gives a fallback for zero.
   ctzg, clzg, popcountg, parityg, ffsg, clrsbg,
+  // GNU classification of a floating operand, as int: `fp_classify` takes the five `int` results
+  // for NaN, infinite, normal, subnormal and zero first, then the operand.
+  fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
+  // The `<math.h>` comparison macros on two operands of one floating type, as int.
+  fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered,
 };
 struct BuiltinCall {
   ExprInfo info;
@@ -643,7 +651,9 @@ struct DestroyMember {
 // (another item's tree, so its nodes take this node's position), initializes the object of
 // `variable`, of type `type`. Its `destructor`, if any, is then registered to run at exit
 // ([basic.start.term]) through `atexit` (`__cxa_atexit`) with `dso` (`__dso_handle`), the
-// image's handle (Itanium C++ ABI §3.3.5).
+// image's handle (Itanium C++ ABI §3.3.5). A variable with vague linkage, which other units may
+// initialize too, has a `guard` (`EntityId::none` otherwise): the statement does nothing once its
+// first byte is nonzero, and sets it after the initialization (Itanium C++ ABI §2.8).
 struct StaticInit {
   EntityId variable;
   QualType type;
@@ -651,6 +661,7 @@ struct StaticInit {
   EntityId destructor;
   EntityId atexit;
   EntityId dso;
+  EntityId guard = EntityId::none;
 };
 
 // A block-scope variable with static storage duration ([stmt.dcl]/3): `BodySema::locals[local]`
@@ -671,11 +682,16 @@ struct Attribute {
   ChildList args;
 };
 
-// [expr.throw]: a rethrow has no operand.
+// [expr.throw]: a rethrow has no operand. A class exception object's operand is its
+// copy-initialization ([except.throw]/3), and `destructor` the destructor it potentially invokes
+// (none when trivial). `staged` 1 marks a trivial one-field class built in a temporary and copied
+// into the runtime's storage; otherwise the object is built in place.
 struct Throw {
   ExprInfo info;
   [[=sequenced]] Child operand;
-  EntityId exception_class = EntityId::none;  // a certified class exception object
+  EntityId exception_class = EntityId::none;
+  EntityId destructor = EntityId::none;
+  u32 staged = 0;
 };
 
 // [except.pre], [except.handle]: the protected block and its ordered handlers.
