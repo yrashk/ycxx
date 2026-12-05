@@ -4148,9 +4148,15 @@ session's.*
   `-fcompat=gcc`, the trait and the call ABI read GCC's facts, which select no template
   (`ClassRec::gcc_copyability`; docs/compatibility.toml, `trivially-copyable-template-selection`).
   Moving such a class calls the template from the class's implicit move constructor (#244).
+  A class template specialization's constrained special members count by their eligibility
+  (`eligible_special_members`, [special]/6). It now runs before the facts are recorded. Each kind
+  combines its eligible declarations: nontrivial if any of them is, and ineligible if none is.
+  So `std::pair`'s constrained user-provided assignment operators make it not trivially copyable.
+  Under `-fcompat=clang`, a kind with no satisfied declaration is nontrivial, as Clang 23 has it
+  (docs/compatibility.toml, `trivially-copyable-unsatisfied-kind`, #2077).
   A selection the facts do not settle stays unknown: a copy taking a non-const
-  reference, a volatile member, constrained or overloaded special members of one kind, a union
-  variant member whose operations are not all trivial (#203), and unions needing
+  reference, a volatile member, a subobject whose class has several eligible declarations of one
+  kind, a union variant member whose operations are not all trivial (#203), and unions needing
   default-constructor selection ([class.prop], [special], #218, #2077).
 - A direct `__is_trivially_copyable(T)` produces a `bool` constant for supported concrete
   operands. It peels all array extents, including an unknown outer bound. It accepts existing
