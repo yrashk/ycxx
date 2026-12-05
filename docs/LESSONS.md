@@ -2569,3 +2569,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: include the generator and shipped headers in the census, and compare generated reports
     with direct lowering reports on the same malformed input.
   - Learned on #2547.
+
+- **A portable guard's compile-time assertion needs its own explanation.** A variant's
+  `noexcept(T(...))` checks both constructing the temporary and destroying it.
+  - Do: name the selected alternative and both obligations. Test throwing construction,
+    throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
+  - Learned on #2546.
