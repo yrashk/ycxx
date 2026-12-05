@@ -562,6 +562,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     flag decides. After changing which frames are described, link a ycxx object with the C driver.
   - Learned on #1931.
 
+- **The ELF writer's LSDA check knew only the shapes that existed.** On #2454, the first object
+  with class handlers failed to write: "invalid ELF int handler type cell relocation". The writer
+  validated a 0x9b LSDA as exactly one `_ZTIi` entry. Once that passed, the link failed with
+  "@N has no symbol name": the handler's `type_info` reached the LSDA only, and the symbol table
+  is built from `references()`, which did not list the type table. Each fix took a full build to
+  find.
+  - Do: when an LSDA, CIE or FDE gains a new shape, grep `src/obj/elf.cppm` for the checks on
+    it and `src/pipeline/back.cppm`'s `references()` for the symbols it names, before the first
+    build. Check type-table entries by position (filter k at `ttype_end - 4k`), not by name.
+  - Do: when a refusal's text or an op's operands change, grep `tests/unit` for the old text and
+    op spelling (`tests/unit/pipeline/*.py`, `ir_test.cpp`, `lower_test.cpp` pin them). Four
+    unit tests failed only at the pre-push gate.
+  - Learned on #2454.
+
 - **GNU ld reads `.rela.eh_frame` in offset order.** On #1991, GCC's link of ycxx's AArch64
   objects printed `error in frames.o(.eh_frame); no .eh_frame_hdr table will be created` for the
   objects with a `zPLR` CIE, and still linked and ran. The CIE's personality relocation had been
