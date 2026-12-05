@@ -126,6 +126,10 @@ bool is_table_index_reloc(ow::reloc_type t) noexcept {
   }
 }
 
+bool is_global_index_reloc(ow::reloc_type t) noexcept {
+  return t == ow::reloc_type::global_index_leb || t == ow::reloc_type::global_index_i32;
+}
+
 struct import_counts {
   std::vector<std::uint32_t> funcs;
   std::vector<std::uint32_t> tables;
@@ -488,8 +492,9 @@ std::expected<std::vector<std::uint8_t>, std::string> walk_const_expr(
 }
 
 // WebAssembly 3.0 instruction scanner & passive data segment index rewriter.
-// Invoked only on live functions in input objects that contain passive data segments, to discover
-// GC liveness and remap memory.init / data.drop / array.new_data / array.init_data indices.
+// Invoked on live functions in input objects that contain passive data segments or a DataCount
+// section, to discover GC liveness and validate/remap memory.init / data.drop / array.new_data /
+// array.init_data indices.
 template <typename OnDataIdx>
 std::expected<std::vector<std::uint8_t>, std::string> scan_or_rewrite_passive_data_refs(
     std::span<const std::uint8_t> expr, bool emit_remapped, OnDataIdx&& on_data_idx) {
@@ -693,10 +698,10 @@ std::expected<std::vector<std::uint8_t>, std::string> scan_or_rewrite_passive_da
         copy_verbatim(inst_start, pos);
         break;
 
-      case 0xFC: {  // saturating trunc + bulk memory + table ops
+      case 0xFC: {  // saturating trunc + bulk memory + table ops + wide arithmetic
         auto sub = ow::decode_uleb32(expr, pos);
         if (!sub) return std::unexpected(std::move(sub.error()));
-        if (*sub <= 7u) {
+        if (*sub <= 7u || (*sub >= 19u && *sub <= 22u)) {
           copy_verbatim(inst_start, pos);
         } else if (*sub == 8u) {  // memory.init <dataidx> <memidx>
           auto data_idx = ow::decode_uleb32(expr, pos);
@@ -1814,6 +1819,11 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
       }
       const std::uint32_t gid = in.sym_to_global[r.index];
       if (is_table_index_reloc(r.type)) need_indirect_table = true;
+      if (is_global_index_reloc(r.type)) {
+        const ow::symbol_kind sk =
+            (gid != none_idx) ? global_syms[gid].kind : in.mod->linking->symbols[r.index].kind;
+        if (sk == ow::symbol_kind::function) need_indirect_table = true;
+      }
       if (gid != none_idx) {
         if (auto res = mark_global(gid); !res) return res;
         if ((r.type == ow::reloc_type::function_index_leb || r.type == ow::reloc_type::function_index_i32) &&
@@ -2705,12 +2715,21 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     return it->second;
   };
 
+  auto reloc_sym_kind = [&](std::uint32_t oi, std::uint32_t si) noexcept -> ow::symbol_kind {
+    const std::uint32_t gid = inputs[oi].sym_to_global[si];
+    return (gid != none_idx) ? global_syms[gid].kind : inputs[oi].mod->linking->symbols[si].kind;
+  };
+  auto needs_table_slot = [&](std::uint32_t oi, const ow::relocation& r) noexcept -> bool {
+    if (is_table_index_reloc(r.type)) return true;
+    return is_global_index_reloc(r.type) && reloc_sym_kind(oi, r.index) == ow::symbol_kind::function;
+  };
+
   for (std::uint32_t oi = 0; oi < inputs.size(); ++oi) {
     const input_object& in = inputs[oi];
     for (std::uint32_t d = 0; d < in.mod->code.size(); ++d) {
       if (!in.func_live[d]) continue;
       for (const auto& mr : in.code_relocs[d]) {
-        if (is_table_index_reloc(mr.reloc.type)) {
+        if (needs_table_slot(oi, mr.reloc)) {
           if (auto slot = alloc_table_slot(oi, mr.reloc.index); !slot)
             return std::unexpected(std::move(slot.error()));
         }
@@ -2719,7 +2738,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     for (std::uint32_t s = 0; s < in.mod->data.size(); ++s) {
       if (!in.seg_live[s]) continue;
       for (const auto& mr : in.data_relocs[s]) {
-        if (is_table_index_reloc(mr.reloc.type)) {
+        if (needs_table_slot(oi, mr.reloc)) {
           if (auto slot = alloc_table_slot(oi, mr.reloc.index); !slot)
             return std::unexpected(std::move(slot.error()));
         }
@@ -2748,6 +2767,107 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
       elem.offset_expr = make_const_addr_expr(is_64, first_table_slot);
       elem.func_indices = indirect_funcs;
       out.elements.push_back(std::move(elem));
+    }
+  }
+
+  auto lookup_table_slot = [&](std::uint32_t oi, std::uint32_t si)
+      -> std::expected<std::optional<std::uint32_t>, std::string> {
+    if (resolve_is_weak_undef_func(oi, si)) return std::optional<std::uint32_t>{0u};
+    auto fidx = resolve_func_idx(oi, si);
+    if (!fidx) return std::unexpected(std::move(fidx.error()));
+    if (!*fidx) return std::optional<std::uint32_t>{std::nullopt};
+    if (auto it = func_to_table_slot.find(**fidx); it != func_to_table_slot.end())
+      return std::optional<std::uint32_t>{it->second};
+    return std::optional<std::uint32_t>{std::nullopt};
+  };
+
+  // Phase 9.5: Synthesize deduplicated immutable internal static GOT globals for live
+  // R_WASM_GLOBAL_INDEX_LEB / R_WASM_GLOBAL_INDEX_I32 relocations targeting data or function symbols.
+  struct got_key {
+    bool is_global = false;
+    std::uint32_t a = 0;  // gid if is_global, else oi
+    std::uint32_t b = 0;  // 0 if is_global, else si
+    auto operator<=>(const got_key&) const = default;
+  };
+  std::map<got_key, std::uint32_t> got_globals;
+
+  auto make_got_key = [&](std::uint32_t oi, std::uint32_t si) noexcept -> got_key {
+    const std::uint32_t gid = inputs[oi].sym_to_global[si];
+    if (gid != none_idx) return {true, gid, 0};
+    return {false, oi, si};
+  };
+
+  auto ensure_got_global = [&](std::uint32_t oi, std::uint32_t si, bool allow_missing)
+      -> std::expected<std::optional<std::uint32_t>, std::string> {
+    const input_object& in = inputs[oi];
+    const got_key key = make_got_key(oi, si);
+    if (auto it = got_globals.find(key); it != got_globals.end())
+      return std::optional<std::uint32_t>{it->second};
+
+    const ow::symbol_kind sk = reloc_sym_kind(oi, si);
+    if (sk == ow::symbol_kind::data) {
+      if (key.is_global && !global_syms[key.a].live) {
+        if (allow_missing) return std::optional<std::uint32_t>{std::nullopt};
+        return obj_err(*in.obj, "GOT relocation references dead data symbol");
+      }
+      auto at = resolve_data_addr_and_tls(oi, si);
+      if (!at) return std::unexpected(std::move(at.error()));
+      if (!*at) {
+        if (allow_missing) return std::optional<std::uint32_t>{std::nullopt};
+        return obj_err(*in.obj, "GOT relocation references dead or unresolved data symbol");
+      }
+      const std::uint32_t gidx = add_synth_global(false, (*at)->vaddr);
+      got_globals.emplace(key, gidx);
+      if (key.is_global && global_syms[key.a].exported_data_global_idx == none_idx) {
+        global_syms[key.a].exported_data_global_idx = gidx;
+      }
+      return std::optional<std::uint32_t>{gidx};
+    }
+    if (sk == ow::symbol_kind::function) {
+      if (key.is_global && !global_syms[key.a].live) {
+        if (allow_missing) return std::optional<std::uint32_t>{std::nullopt};
+        return obj_err(*in.obj, "GOT relocation references dead function symbol");
+      }
+      auto slot = lookup_table_slot(oi, si);
+      if (!slot) return std::unexpected(std::move(slot.error()));
+      if (!*slot) {
+        if (allow_missing) return std::optional<std::uint32_t>{std::nullopt};
+        return obj_err(*in.obj, "GOT relocation references dead or missing function table slot");
+      }
+      const std::uint32_t gidx = add_synth_global(false, **slot);
+      got_globals.emplace(key, gidx);
+      return std::optional<std::uint32_t>{gidx};
+    }
+    if (key.is_global)
+      return obj_err(*in.obj, std::format("expected global, data, or function symbol for '{}'", global_syms[key.a].name));
+    return obj_err(*in.obj, "relocation expected local global, data, or function symbol");
+  };
+
+  for (std::uint32_t oi = 0; oi < inputs.size(); ++oi) {
+    const input_object& in = inputs[oi];
+    for (std::uint32_t d = 0; d < in.mod->code.size(); ++d) {
+      if (!in.func_live[d]) continue;
+      for (const auto& mr : in.code_relocs[d]) {
+        if (is_global_index_reloc(mr.reloc.type)) {
+          const ow::symbol_kind sk = reloc_sym_kind(oi, mr.reloc.index);
+          if (sk == ow::symbol_kind::data || sk == ow::symbol_kind::function) {
+            if (auto gidx = ensure_got_global(oi, mr.reloc.index, false); !gidx)
+              return std::unexpected(std::move(gidx.error()));
+          }
+        }
+      }
+    }
+    for (std::uint32_t s = 0; s < in.mod->data.size(); ++s) {
+      if (!in.seg_live[s]) continue;
+      for (const auto& mr : in.data_relocs[s]) {
+        if (is_global_index_reloc(mr.reloc.type)) {
+          const ow::symbol_kind sk = reloc_sym_kind(oi, mr.reloc.index);
+          if (sk == ow::symbol_kind::data || sk == ow::symbol_kind::function) {
+            if (auto gidx = ensure_got_global(oi, mr.reloc.index, false); !gidx)
+              return std::unexpected(std::move(gidx.error()));
+          }
+        }
+      }
     }
   }
 
@@ -2946,15 +3066,17 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     return std::optional<std::uint32_t>{out_code_layout[out_def].body_offset};
   };
 
-  auto lookup_table_slot = [&](std::uint32_t oi, std::uint32_t si)
+  auto resolve_global_reloc_idx = [&](std::uint32_t oi, std::uint32_t si, bool allow_dead_tombstone)
       -> std::expected<std::optional<std::uint32_t>, std::string> {
-    if (resolve_is_weak_undef_func(oi, si)) return std::optional<std::uint32_t>{0u};
-    auto fidx = resolve_func_idx(oi, si);
-    if (!fidx) return std::unexpected(std::move(fidx.error()));
-    if (!*fidx) return std::optional<std::uint32_t>{std::nullopt};
-    if (auto it = func_to_table_slot.find(**fidx); it != func_to_table_slot.end())
-      return std::optional<std::uint32_t>{it->second};
-    return std::optional<std::uint32_t>{std::nullopt};
+    const ow::symbol_kind sk = reloc_sym_kind(oi, si);
+    if (sk == ow::symbol_kind::global) return resolve_global_idx(oi, si);
+    if (sk == ow::symbol_kind::data || sk == ow::symbol_kind::function)
+      return ensure_got_global(oi, si, allow_dead_tombstone);
+    const input_object& in = inputs[oi];
+    const std::uint32_t gid = in.sym_to_global[si];
+    if (gid != none_idx)
+      return obj_err(*in.obj, std::format("expected global, data, or function symbol for '{}'", global_syms[gid].name));
+    return obj_err(*in.obj, "relocation expected local global, data, or function symbol");
   };
 
   auto apply_reloc = [&](std::uint32_t oi, std::span<std::uint8_t> buf, std::uint32_t local_off,
@@ -3253,7 +3375,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         return {};
       }
       case ow::reloc_type::global_index_leb: {
-        auto gidx = resolve_global_idx(oi, r.index);
+        auto gidx = resolve_global_reloc_idx(oi, r.index, allow_dead_tombstone);
         if (!gidx) return std::unexpected(std::move(gidx.error()));
         if (!*gidx) {
           if (allow_dead_tombstone) {
@@ -3266,7 +3388,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         return {};
       }
       case ow::reloc_type::global_index_i32: {
-        auto gidx = resolve_global_idx(oi, r.index);
+        auto gidx = resolve_global_reloc_idx(oi, r.index, allow_dead_tombstone);
         if (!gidx) return std::unexpected(std::move(gidx.error()));
         if (!*gidx) {
           if (allow_dead_tombstone) {
@@ -3598,9 +3720,15 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         }
         case ow::symbol_kind::data: {
           if (!sym.is_absolute() && !in.seg_live[sym.segment]) break;
-          const std::uint64_t addr =
-              sym.is_absolute() ? std::uint64_t{sym.offset} : in.seg_vaddr[sym.segment] + sym.offset;
-          const std::uint32_t gidx = add_synth_global(false, addr);
+          const got_key key{false, oi, si};
+          std::uint32_t gidx = none_idx;
+          if (auto it = got_globals.find(key); it != got_globals.end()) {
+            gidx = it->second;
+          } else {
+            const std::uint64_t addr =
+                sym.is_absolute() ? std::uint64_t{sym.offset} : in.seg_vaddr[sym.segment] + sym.offset;
+            gidx = add_synth_global(false, addr);
+          }
           if (auto r = add_export(ename, ow::external_kind::global, gidx); !r)
             return std::unexpected(std::move(r.error()));
           break;

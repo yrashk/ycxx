@@ -458,4 +458,205 @@ if(NOT rc_gr EQUAL 0 OR NOT out_gr STREQUAL "35")
   cleanup_and_fail("Scenario 4c run_b expected '35', got '${out_gr}' (rc=${rc_gr}, err=${err_gr})")
 endif()
 
+# ============================================================================
+# Scenario 5: Multi-TU -fPIC / -fPIE & mixed ycxx .o + Clang -fPIC (wasm32 & wasm64)
+# ============================================================================
+file(WRITE "${TMP_DIR}/s5_tu1.cpp" [=[
+extern "C" {
+  extern int s5_ext_data;
+  int s5_ext_fn(int x);
+  __attribute__((weak)) extern int s5_weak_missing_data;
+  __attribute__((weak)) int s5_weak_missing_fn(int x);
+}
+
+extern "C" __attribute__((export_name("s5_run")))
+int s5_run(int x) {
+  int (*volatile fp)(int) = &s5_ext_fn;
+  int (*volatile wfp)(int) = &s5_weak_missing_fn;
+  int wd = (&s5_weak_missing_data == nullptr) ? 10 : 0;
+  int wf = (wfp == nullptr) ? 20 : 0;
+  return fp(x) + s5_ext_data + wd + wf;
+}
+]=])
+
+file(WRITE "${TMP_DIR}/s5_tu2.cpp" [=[
+extern "C" int s5_ext_data = 100;
+extern "C" int s5_ext_fn(int x) { return x * 2; }
+]=])
+
+foreach(arch IN ITEMS wasm32 wasm64)
+  set(TRIPLE "${arch}-unknown-unknown")
+  set(VAL_FLAGS "")
+  set(WT_FLAGS "")
+  set(LLD_FLAGS "")
+  if(arch STREQUAL "wasm64")
+    set(VAL_FLAGS --enable-memory64)
+    set(WT_FLAGS -W memory64=y)
+    set(LLD_FLAGS -mwasm64)
+  endif()
+
+  foreach(mode IN ITEMS fPIC fPIE)
+    run_checked("clang++ ${arch} -${mode} s5_tu1.cpp"
+      "${CLANGXX}" --target=${TRIPLE} -std=c++23 -O2 -${mode} -nostdlib -fno-exceptions -fno-rtti
+      -c "${TMP_DIR}/s5_tu1.cpp" -o "${TMP_DIR}/s5_tu1_${arch}_${mode}.o")
+    run_checked("clang++ ${arch} -${mode} s5_tu2.cpp"
+      "${CLANGXX}" --target=${TRIPLE} -std=c++23 -O2 -${mode} -nostdlib -fno-exceptions -fno-rtti
+      -c "${TMP_DIR}/s5_tu2.cpp" -o "${TMP_DIR}/s5_tu2_${arch}_${mode}.o")
+
+    run_checked("ycxx link s5 ${arch} -${mode}"
+      "${LINKER}" --link --no-entry --export=s5_run -o "${TMP_DIR}/s5_${arch}_${mode}_ycxx.wasm"
+      "${TMP_DIR}/s5_tu1_${arch}_${mode}.o" "${TMP_DIR}/s5_tu2_${arch}_${mode}.o")
+    run_checked("wasm-ld s5 ${arch} -${mode}"
+      "${WASM_LD}" ${LLD_FLAGS} --no-entry --export=s5_run -o "${TMP_DIR}/s5_${arch}_${mode}_lld.wasm"
+      "${TMP_DIR}/s5_tu1_${arch}_${mode}.o" "${TMP_DIR}/s5_tu2_${arch}_${mode}.o")
+
+    foreach(tag IN ITEMS ycxx lld)
+      run_checked("wasm-validate s5_${arch}_${mode}_${tag}"
+        "${WASM_VALIDATE}" ${VAL_FLAGS} "${TMP_DIR}/s5_${arch}_${mode}_${tag}.wasm")
+      execute_process(
+        COMMAND "${WASMTIME}" ${WT_FLAGS} --invoke s5_run "${TMP_DIR}/s5_${arch}_${mode}_${tag}.wasm" 21
+        OUTPUT_VARIABLE out_s5
+        ERROR_VARIABLE err_s5
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE rc_s5
+      )
+      if(NOT rc_s5 EQUAL 0 OR NOT out_s5 STREQUAL "172")
+        cleanup_and_fail("Scenario 5 ${arch} -${mode} ${tag} expected '172', got '${out_s5}' (rc=${rc_s5}, err=${err_s5})")
+      endif()
+    endforeach()
+  endforeach()
+endforeach()
+
+# Bidirectional mixed ycxx_bi*.o + Clang -fPIC .o via BOTH wasm-ld and ycxx on wasm32 & wasm64
+run_checked("clang++ wasm32 -fPIC clang_bi32.cpp"
+  "${CLANGXX}" --target=wasm32-unknown-unknown -std=c++23 -O2 -fPIC -nostdlib -fno-exceptions -fno-rtti
+  -c "${TMP_DIR}/clang_bi32.cpp" -o "${TMP_DIR}/clang_bi32_pic.o")
+run_checked("clang++ wasm64 -fPIC clang_bi64.cpp"
+  "${CLANGXX}" --target=wasm64-unknown-unknown -std=c++23 -O2 -fPIC -nostdlib -fno-exceptions -fno-rtti
+  -c "${TMP_DIR}/clang_bi64.cpp" -o "${TMP_DIR}/clang_bi64_pic.o")
+
+run_checked("wasm-ld bi32 -fPIC"
+  "${WASM_LD}" --no-entry "${TMP_DIR}/clang_bi32_pic.o" "${TMP_DIR}/ycxx_bi32.o" -o "${TMP_DIR}/bi32_pic_lld.wasm")
+run_checked("ycxx link bi32 -fPIC"
+  "${LINKER}" --link --no-entry "${TMP_DIR}/clang_bi32_pic.o" "${TMP_DIR}/ycxx_bi32.o" -o "${TMP_DIR}/bi32_pic_ycxx.wasm")
+run_checked("wasm-ld -mwasm64 bi64 -fPIC"
+  "${WASM_LD}" -mwasm64 --no-entry "${TMP_DIR}/clang_bi64_pic.o" "${TMP_DIR}/ycxx_bi64.o" -o "${TMP_DIR}/bi64_pic_lld.wasm")
+run_checked("ycxx link bi64 -fPIC"
+  "${LINKER}" --link --no-entry "${TMP_DIR}/clang_bi64_pic.o" "${TMP_DIR}/ycxx_bi64.o" -o "${TMP_DIR}/bi64_pic_ycxx.wasm")
+
+foreach(tag IN ITEMS lld ycxx)
+  run_checked("wasm-validate bi32_pic_${tag}" "${WASM_VALIDATE}" "${TMP_DIR}/bi32_pic_${tag}.wasm")
+  execute_process(
+    COMMAND "${WASMTIME}" --invoke bi_run32 "${TMP_DIR}/bi32_pic_${tag}.wasm"
+    OUTPUT_VARIABLE op32
+    ERROR_VARIABLE ep32
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE rp32
+  )
+  if(NOT rp32 EQUAL 0 OR NOT op32 STREQUAL "170")
+    cleanup_and_fail("bi32_pic_${tag} expected '170', got '${op32}' (rc=${rp32}, err=${ep32})")
+  endif()
+
+  run_checked("wasm-validate bi64_pic_${tag}" "${WASM_VALIDATE}" --enable-memory64 "${TMP_DIR}/bi64_pic_${tag}.wasm")
+  execute_process(
+    COMMAND "${WASMTIME}" -W memory64=y --invoke bi_run64 "${TMP_DIR}/bi64_pic_${tag}.wasm"
+    OUTPUT_VARIABLE op64
+    ERROR_VARIABLE ep64
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE rp64
+  )
+  if(NOT rp64 EQUAL 0 OR NOT op64 STREQUAL "8589934762")
+    cleanup_and_fail("bi64_pic_${tag} expected '8589934762', got '${op64}' (rc=${rp64}, err=${ep64})")
+  endif()
+endforeach()
+
+# ============================================================================
+# Scenario 6: Clang -mwide-arithmetic (0xFC 19..22) with DataCount (portable probe)
+# ============================================================================
+file(WRITE "${TMP_DIR}/s6_wide.cpp" [=[
+using u64 = unsigned long long;
+using i64 = long long;
+static u64 g_wa[512] = {1000000000000ULL, 2000000000000ULL, 3, 4};
+static u64 g_wb[512];
+
+extern "C" __attribute__((export_name("run_wide_u")))
+u64 run_wide_u(u64 a, u64 b, unsigned long n) {
+  __builtin_memcpy(g_wb, g_wa, n * sizeof(u64));
+  unsigned __int128 x = static_cast<unsigned __int128>(a) * static_cast<unsigned __int128>(b);
+  unsigned __int128 y = static_cast<unsigned __int128>(g_wb[0]) + static_cast<unsigned __int128>(g_wb[1]);
+  unsigned __int128 z = x + y;
+  return static_cast<u64>(z ^ (z >> 64));
+}
+
+extern "C" __attribute__((export_name("run_wide_s")))
+i64 run_wide_s(i64 a, i64 b) {
+  __int128 x = static_cast<__int128>(a) * static_cast<__int128>(b);
+  __int128 y = static_cast<__int128>(a) - static_cast<__int128>(b);
+  __int128 z = x - y;
+  return static_cast<i64>(z ^ (z >> 64));
+}
+]=])
+
+execute_process(
+  COMMAND "${CLANGXX}" --target=wasm32-unknown-unknown -std=c++23 -O2 -mbulk-memory -mwide-arithmetic
+          -nostdlib -fno-exceptions -fno-rtti -c "${TMP_DIR}/s6_wide.cpp" -o "${TMP_DIR}/s6_wide_bm.o"
+  OUTPUT_QUIET ERROR_QUIET
+  RESULT_VARIABLE rc_wide_cc
+)
+if(rc_wide_cc EQUAL 0)
+  run_checked("clang++ wasm32 -mno-bulk-memory -mwide-arithmetic"
+    "${CLANGXX}" --target=wasm32-unknown-unknown -std=c++23 -O2 -mno-bulk-memory -mwide-arithmetic
+    -nostdlib -fno-exceptions -fno-rtti -c "${TMP_DIR}/s6_wide.cpp" -o "${TMP_DIR}/s6_wide_nobm.o")
+
+  foreach(var IN ITEMS bm nobm)
+    run_checked("ycxx link s6 wide ${var}"
+      "${LINKER}" --link --no-entry --export=run_wide_u --export=run_wide_s
+      -o "${TMP_DIR}/s6_wide_${var}_ycxx.wasm" "${TMP_DIR}/s6_wide_${var}.o")
+    run_checked("wasm-ld s6 wide ${var}"
+      "${WASM_LD}" --no-entry --export=run_wide_u --export=run_wide_s
+      -o "${TMP_DIR}/s6_wide_${var}_lld.wasm" "${TMP_DIR}/s6_wide_${var}.o")
+  endforeach()
+
+  # Execute with wasmtime if host wasmtime supports -W wide-arithmetic=y.
+  execute_process(
+    COMMAND "${WASMTIME}" -W wide-arithmetic=y --invoke run_wide_u "${TMP_DIR}/s6_wide_bm_lld.wasm"
+            123456789012345 987654321098765 4
+    OUTPUT_VARIABLE wt_wide_probe
+    ERROR_QUIET
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE rc_wide_wt
+  )
+  if(rc_wide_wt EQUAL 0)
+    foreach(var IN ITEMS bm nobm)
+      execute_process(
+        COMMAND "${WASMTIME}" -W wide-arithmetic=y --invoke run_wide_u "${TMP_DIR}/s6_wide_${var}_ycxx.wasm"
+                123456789012345 987654321098765 4
+        OUTPUT_VARIABLE wu_y ERROR_VARIABLE eu_y OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE rcu_y
+      )
+      execute_process(
+        COMMAND "${WASMTIME}" -W wide-arithmetic=y --invoke run_wide_u "${TMP_DIR}/s6_wide_${var}_lld.wasm"
+                123456789012345 987654321098765 4
+        OUTPUT_VARIABLE wu_l ERROR_VARIABLE eu_l OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE rcu_l
+      )
+      if(NOT rcu_y EQUAL 0 OR NOT rcu_l EQUAL 0 OR NOT wu_y STREQUAL "${wu_l}")
+        cleanup_and_fail("Scenario 6 wide_u (${var}) mismatch: ycxx='${wu_y}' (rc=${rcu_y}, ${eu_y}) vs lld='${wu_l}' (rc=${rcu_l}, ${eu_l})")
+      endif()
+
+      execute_process(
+        COMMAND "${WASMTIME}" -W wide-arithmetic=y --invoke run_wide_s "${TMP_DIR}/s6_wide_${var}_ycxx.wasm"
+                -123456789012345 987654321098765
+        OUTPUT_VARIABLE ws_y ERROR_VARIABLE es_y OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE rcs_y
+      )
+      execute_process(
+        COMMAND "${WASMTIME}" -W wide-arithmetic=y --invoke run_wide_s "${TMP_DIR}/s6_wide_${var}_lld.wasm"
+                -123456789012345 987654321098765
+        OUTPUT_VARIABLE ws_l ERROR_VARIABLE es_l OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE rcs_l
+      )
+      if(NOT rcs_y EQUAL 0 OR NOT rcs_l EQUAL 0 OR NOT ws_y STREQUAL "${ws_l}")
+        cleanup_and_fail("Scenario 6 wide_s (${var}) mismatch: ycxx='${ws_y}' (rc=${rcs_y}, ${es_y}) vs lld='${ws_l}' (rc=${rcs_l}, ${es_l})")
+      endif()
+    endforeach()
+  endif()
+endif()
+
 file(REMOVE_RECURSE "${TMP_DIR}")

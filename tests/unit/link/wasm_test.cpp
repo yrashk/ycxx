@@ -2035,6 +2035,358 @@ void test_hardening_regressions() {
     auto o_fb = make_op_obj("bad_fb31.o", {0xFB, 0x1F, 0x0B});  // 0xFB 31
     check(!lw::link(std::array{o_fb}).has_value(), "unassigned GC 0xFB 31 rejected cleanly");
   }
+
+  // 15. [Iter4 BUG-I3-1] Wide-arithmetic 0xFC 19..22 in DataCount objects (active-only & passive) + 0xFC 18/23 reject.
+  {
+    // Active-only DataCount object containing all 4 wide-arithmetic opcodes (0xFC 19..22).
+    ow::module ma;
+    ma.types.push_back({{}, {}});
+    ma.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {}, ow::limits::make_32(0), {}, {}});
+    ma.functions = {0};
+    const bytes wide_body = {
+        0x42, 1, 0x42, 2, 0x42, 3, 0x42, 4, 0xFC, 19, 0x1A, 0x1A,  // i64.add128; drop; drop
+        0x42, 1, 0x42, 2, 0x42, 3, 0x42, 4, 0xFC, 20, 0x1A, 0x1A,  // i64.sub128; drop; drop
+        0x42, 5, 0x42, 6, 0xFC, 21, 0x1A, 0x1A,                    // i64.mul_wide_s; drop; drop
+        0x42, 7, 0x42, 8, 0xFC, 22, 0x1A, 0x1A,                    // i64.mul_wide_u; drop; drop
+        0x0B,
+    };
+    ma.code.push_back({{}, wide_body});
+    ma.data_count = 1;
+    ma.data.push_back({ow::data_mode::active_mem0, 0, i32_const_expr(0), {1, 2, 3, 4}});
+    ma.linking.emplace();
+    ma.linking->segments = {{".data.wa", 2, ow::segment_flags::retain}};
+    ma.linking->symbols = {{ow::symbol_kind::function, binding_global, "_start", 0, 0, 0, 0, 0}};
+    auto r_wa = link_and_decode(std::array{make_obj("wide_active.o", false, std::move(ma))});
+    check(r_wa.has_value(), "active-only DataCount object with wide-arithmetic 0xFC 19..22 links cleanly");
+    if (r_wa) {
+      check(r_wa->code.size() == 1 && r_wa->code[0].expr == wide_body,
+            "active-only wide-arithmetic 0xFC 19..22 function body preserved verbatim");
+    }
+
+    // Passive-data DataCount object (2 active coalesced to 1 + 1 passive shifted 2 -> 1) mixed with 0xFC 19..22.
+    ow::module mp;
+    mp.types.push_back({{}, {}});
+    mp.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {}, ow::limits::make_32(0), {}, {}});
+    mp.functions = {0};
+    const bytes wide_pas_body = {
+        0x42, 1, 0x42, 2, 0x42, 3, 0x42, 4, 0xFC, 19, 0x1A, 0x1A,
+        0x41, 0, 0x41, 0, 0x41, 4, 0xFC, 8, 2, 0,  // memory.init 2 0 -> must remap to 1 0
+        0x42, 1, 0x42, 2, 0x42, 3, 0x42, 4, 0xFC, 20, 0x1A, 0x1A,
+        0x42, 5, 0x42, 6, 0xFC, 21, 0x1A, 0x1A,
+        0xFC, 9, 2,  // data.drop 2 -> must remap to 1
+        0x42, 7, 0x42, 8, 0xFC, 22, 0x1A, 0x1A,
+        0x0B,
+    };
+    const bytes expected_pas_body = {
+        0x42, 1, 0x42, 2, 0x42, 3, 0x42, 4, 0xFC, 19, 0x1A, 0x1A,
+        0x41, 0, 0x41, 0, 0x41, 4, 0xFC, 8, 1, 0,  // remapped 2 -> 1
+        0x42, 1, 0x42, 2, 0x42, 3, 0x42, 4, 0xFC, 20, 0x1A, 0x1A,
+        0x42, 5, 0x42, 6, 0xFC, 21, 0x1A, 0x1A,
+        0xFC, 9, 1,  // remapped 2 -> 1
+        0x42, 7, 0x42, 8, 0xFC, 22, 0x1A, 0x1A,
+        0x0B,
+    };
+    mp.code.push_back({{}, wide_pas_body});
+    mp.data_count = 3;
+    mp.data.push_back({ow::data_mode::active_mem0, 0, i32_const_expr(0), {1, 2, 3, 4}});
+    mp.data.push_back({ow::data_mode::active_mem0, 0, i32_const_expr(4), {5, 6, 7, 8}});
+    mp.data.push_back({ow::data_mode::passive, 0, {}, {9, 10, 11, 12}});
+    mp.linking.emplace();
+    mp.linking->segments = {
+        {".rodata.r", 2, ow::segment_flags::retain},
+        {".data.d", 2, ow::segment_flags::retain},
+        {".data.p", 2, 0},
+    };
+    mp.linking->symbols = {{ow::symbol_kind::function, binding_global, "_start", 0, 0, 0, 0, 0}};
+    auto r_wp = link_and_decode(std::array{make_obj("wide_pas.o", false, std::move(mp))});
+    check(r_wp.has_value(), "passive-data DataCount object with wide-arithmetic 0xFC 19..22 links cleanly");
+    if (r_wp) {
+      check(r_wp->code.size() == 1 && r_wp->code[0].expr == expected_pas_body,
+            "passive-data scanner preserves 0xFC 19..22 and remaps memory.init/data.drop 2 -> 1");
+    }
+
+    auto make_fc_obj = [&](std::string name, std::uint32_t sub) {
+      ow::module m;
+      m.types.push_back({{}, {}});
+      m.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {}, ow::limits::make_32(0), {}, {}});
+      m.functions = {0};
+      bytes body = {0xFC};
+      ow::append_uleb32(body, sub);
+      body.push_back(0x0B);
+      m.code.push_back({{}, std::move(body)});
+      m.data_count = 0;
+      m.linking.emplace();
+      m.linking->symbols = {{ow::symbol_kind::function, binding_global, "_start", 0, 0, 0, 0, 0}};
+      return make_obj(std::move(name), false, std::move(m));
+    };
+    check(!lw::link(std::array{make_fc_obj("bad_fc18.o", 18)}).has_value(),
+          "unassigned 0xFC 18 still rejected cleanly");
+    check(!lw::link(std::array{make_fc_obj("bad_fc23.o", 23)}).has_value(),
+          "unassigned 0xFC 23 still rejected cleanly");
+  }
+
+  // 16. [Iter4 BUG-I3-2] Static GOT global synthesis for R_WASM_GLOBAL_INDEX_LEB & R_WASM_GLOBAL_INDEX_I32 (wasm32 & wasm64).
+  for (bool is_64 : {false, true}) {
+    const std::string tag = is_64 ? "wasm64" : "wasm32";
+    const ow::val_type addr_vt = is_64 ? ow::val_type::i64() : ow::val_type::i32();
+    const auto zero_addr = is_64 ? i64_const_expr(0) : i32_const_expr(0);
+
+    // Object A: defines global data g_ext, global function ext_fn, absolute data abs_d, and dead symbols dead_d/dead_f.
+    ow::module ma;
+    ma.types.push_back({{}, {ow::val_type::i32()}});
+    ma.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {},
+                          is_64 ? ow::limits::make_64(0) : ow::limits::make_32(0), {}, {}});
+    ma.functions = {0, 0};  // 0: ext_fn, 1: dead_f
+    ma.code.push_back({{}, i32_const_expr(77)});
+    ma.code.push_back({{}, i32_const_expr(99)});
+    ma.data.push_back({ow::data_mode::active_mem0, 0, zero_addr, {0x11, 0x22, 0x33, 0x44}});  // seg 0: g_ext
+    ma.data.push_back({ow::data_mode::active_mem0, 0, zero_addr, {0xAA, 0xBB, 0xCC, 0xDD}});  // seg 1: dead_d
+    ma.linking.emplace();
+    ma.linking->segments = {{".data.ext", 2, 0}, {".data.dead", 2, 0}};
+    ma.linking->symbols = {
+        {ow::symbol_kind::data, binding_global, "g_ext", 0, 0, 0, 4, 0},
+        {ow::symbol_kind::function, binding_global, "ext_fn", 0, 0, 0, 0, 0},
+        {ow::symbol_kind::data, binding_global, "dead_d", 0, 1, 0, 4, 0},
+        {ow::symbol_kind::function, binding_global, "dead_f", 1, 0, 0, 0, 0},
+        {ow::symbol_kind::data, binding_global | absolute, "abs_d", 0, 0, 0x1234, 0, 0},
+    };
+    auto oa = make_obj("got_a_" + tag + ".o", is_64, std::move(ma));
+
+    // Object B: _start references all GOT targets via R_WASM_GLOBAL_INDEX_LEB, live data segment references
+    // g_ext and ext_fn via R_WASM_GLOBAL_INDEX_I32 (verifying deduplication), and .debug_got custom section
+    // references dead_d, dead_f (must tombstone to 0 with no bogus GOT global) and live g_ext (reuses GOT global).
+    ow::module mb;
+    mb.types.push_back({{}, {}});                     // 0: ()->()
+    mb.types.push_back({{}, {ow::val_type::i32()}});  // 1: ()->i32
+    mb.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {},
+                          is_64 ? ow::limits::make_64(0) : ow::limits::make_32(0), {}, {}});
+    mb.imports.push_back({"env", "ext_fn", ow::external_kind::func, 1, {}, {}, {}, {}});   // func 0
+    mb.imports.push_back({"env", "weak_f", ow::external_kind::func, 1, {}, {}, {}, {}});   // func 1
+    mb.imports.push_back({"env", "dead_f", ow::external_kind::func, 1, {}, {}, {}, {}});   // func 2
+    mb.functions = {0, 1};                                                                  // def 0 (_start)=func 3, def 1 (loc_fn)=func 4
+
+    bytes start_body;
+    auto emit_got_get = [&](std::uint32_t& out_off) {
+      start_body.push_back(0x23);  // global.get
+      out_off = static_cast<std::uint32_t>(start_body.size());
+      ow::append_uleb32_padded5(start_body, 0);
+      start_body.push_back(0x1A);  // drop
+    };
+    std::uint32_t off_g_ext_1 = 0, off_g_ext_2 = 0, off_ext_fn = 0, off_loc_d = 0, off_loc_f = 0;
+    std::uint32_t off_weak_d = 0, off_weak_f = 0, off_heap_base = 0, off_abs_d = 0;
+    emit_got_get(off_g_ext_1);
+    emit_got_get(off_g_ext_2);  // duplicate ref to g_ext -> must deduplicate to same GOT global
+    emit_got_get(off_ext_fn);
+    emit_got_get(off_loc_d);
+    emit_got_get(off_loc_f);
+    emit_got_get(off_weak_d);
+    emit_got_get(off_weak_f);
+    emit_got_get(off_heap_base);
+    emit_got_get(off_abs_d);
+    start_body.push_back(0x0B);
+
+    mb.code.push_back({{}, std::move(start_body)});
+    mb.code.push_back({{}, i32_const_expr(55)});  // loc_fn
+
+    mb.data.push_back({ow::data_mode::active_mem0, 0, zero_addr, {0x55, 0x66, 0x77, 0x88}});              // seg 0: loc_data
+    mb.data.push_back({ow::data_mode::active_mem0, 0, zero_addr, {0, 0, 0, 0, 0, 0, 0, 0}});              // seg 1: gotrefs (retained)
+    mb.custom_sections.push_back({".debug_got", bytes(16, 0xFF), ow::section_slot::after_data, 0});
+
+    mb.linking.emplace();
+    mb.linking->segments = {
+        {".data.loc", 2, 0},
+        {".data.gotrefs", 2, ow::segment_flags::retain},
+    };
+    // Symbols:
+    //  0: _start (global func, idx=3)
+    //  1: g_ext (undef global data)
+    //  2: ext_fn (undef global func, idx=0)
+    //  3: loc_data (local data, seg=0)
+    //  4: loc_fn (local func, idx=4)
+    //  5: weak_d (weak undef data)
+    //  6: weak_f (weak undef func, idx=1)
+    //  7: __heap_base (undef synth data)
+    //  8: abs_d (undef global data -> resolves to A's absolute 0x1234)
+    //  9: dead_d (undef global data -> dead, only in .debug_got)
+    // 10: dead_f (undef global func, idx=2 -> dead, only in .debug_got)
+    // 11: gotrefs_sym (global data, seg=1)
+    mb.linking->symbols = {
+        {ow::symbol_kind::function, binding_global, "_start", 3, 0, 0, 0, 0},
+        {ow::symbol_kind::data, binding_global | undefined, "g_ext", 0, 0, 0, 0, 0},
+        {ow::symbol_kind::function, binding_global | undefined, "", 0, 0, 0, 0, 0},
+        {ow::symbol_kind::data, binding_local, "loc_data", 0, 0, 0, 4, 0},
+        {ow::symbol_kind::function, binding_local, "loc_fn", 4, 0, 0, 0, 0},
+        {ow::symbol_kind::data, binding_weak | undefined, "weak_d", 0, 0, 0, 0, 0},
+        {ow::symbol_kind::function, binding_weak | undefined, "", 1, 0, 0, 0, 0},
+        {ow::symbol_kind::data, binding_global | undefined, "__heap_base", 0, 0, 0, 0, 0},
+        {ow::symbol_kind::data, binding_global | undefined, "abs_d", 0, 0, 0, 0, 0},
+        {ow::symbol_kind::data, binding_global | undefined, "dead_d", 0, 0, 0, 0, 0},
+        {ow::symbol_kind::function, binding_global | undefined, "", 2, 0, 0, 0, 0},
+        {ow::symbol_kind::data, binding_global, "gotrefs_sym", 0, 1, 0, 8, 0},
+    };
+    const auto slb = ow::compute_section_layout(mb);
+    const auto clb = ow::compute_code_layout(mb);
+    const auto dlb = ow::compute_data_layout(mb);
+    mb.relocs.push_back({"CODE", *slb.code,
+                         {{ow::reloc_type::global_index_leb, clb[0].expr_offset + off_g_ext_1, 1, 0},
+                          {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_g_ext_2, 1, 0},
+                          {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_ext_fn, 2, 0},
+                          {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_loc_d, 3, 0},
+                          {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_loc_f, 4, 0},
+                          {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_weak_d, 5, 0},
+                          {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_weak_f, 6, 0},
+                          {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_heap_base, 7, 0},
+                          {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_abs_d, 8, 0}},
+                         ow::section_slot::after_linking});
+    mb.relocs.push_back({"DATA", *slb.data,
+                         {{ow::reloc_type::global_index_i32, dlb[1].bytes_offset + 0, 1, 0},
+                          {ow::reloc_type::global_index_i32, dlb[1].bytes_offset + 4, 2, 0}},
+                         ow::section_slot::after_linking});
+    mb.relocs.push_back({".debug_got", slb.custom_indices[0],
+                         {{ow::reloc_type::global_index_i32, 0, 9, 0},    // dead_d -> 0 tombstone
+                          {ow::reloc_type::global_index_i32, 4, 10, 0},   // dead_f -> 0 tombstone
+                          {ow::reloc_type::global_index_i32, 8, 1, 0},    // live g_ext -> existing GOT idx
+                          {ow::reloc_type::global_index_i32, 12, 11, 0}}, // live gotrefs_sym -> synthesized GOT idx
+                         ow::section_slot::after_linking});
+    auto ob = make_obj("got_b_" + tag + ".o", is_64, std::move(mb));
+
+    lw::options opts;
+    opts.exports = {"g_ext", "__heap_base", "gotrefs_sym"};
+    opts.strip_debug = false;
+    auto r = link_and_decode(std::array{oa, ob}, opts);
+    check(r.has_value(), "static GOT synthesis (" + tag + ") links cleanly");
+    if (r) {
+      check(count_imported_kind(*r, ow::external_kind::global) == 0,
+            "static GOT (" + tag + ") emits zero imported globals");
+      // 8 unique Code/Data GOT globals (g_ext, ext_fn, loc_data, loc_fn, weak_d, weak_f, __heap_base, abs_d)
+      // + 1 synthesized global for live gotrefs_sym (reused by both .debug_got and export).
+      check(r->globals.size() == 9, "static GOT (" + tag + ") deduplicates globals with zero dead-symbol leaks");
+      bool all_got_immut_addr = true;
+      for (const auto& g : r->globals) {
+        if (g.type.type != addr_vt || g.type.is_mutable) all_got_immut_addr = false;
+      }
+      check(all_got_immut_addr, "static GOT (" + tag + ") globals are immutable i32/i64 matching arch width");
+
+      // Locate _start body and decode all patched global.get indices.
+      const auto* start_exp = find_export(*r, "_start");
+      check(start_exp != nullptr && start_exp->kind == ow::external_kind::func,
+            "static GOT (" + tag + ") exports _start");
+      if (start_exp && start_exp->index < r->code.size()) {
+        const auto& expr = r->code[start_exp->index].expr;
+        auto read_got = [&](std::uint32_t off) -> std::uint32_t {
+          std::size_t p = off;
+          auto v = ow::decode_uleb32(expr, p);
+          return v ? *v : 0xFFFFFFFFu;
+        };
+        const std::uint32_t gi_g_ext_1 = read_got(off_g_ext_1);
+        const std::uint32_t gi_g_ext_2 = read_got(off_g_ext_2);
+        const std::uint32_t gi_ext_fn = read_got(off_ext_fn);
+        const std::uint32_t gi_loc_d = read_got(off_loc_d);
+        const std::uint32_t gi_loc_f = read_got(off_loc_f);
+        const std::uint32_t gi_weak_d = read_got(off_weak_d);
+        const std::uint32_t gi_weak_f = read_got(off_weak_f);
+        const std::uint32_t gi_heap_base = read_got(off_heap_base);
+        const std::uint32_t gi_abs_d = read_got(off_abs_d);
+
+        check(gi_g_ext_1 == gi_g_ext_2 && gi_g_ext_1 < r->globals.size(),
+              "static GOT (" + tag + ") deduplicates repeated R_WASM_GLOBAL_INDEX_LEB to g_ext");
+        const auto exp_g_ext_addr = exported_global_value(*r, "g_ext");
+        const auto exp_heap_base = exported_global_value(*r, "__heap_base");
+        const auto exp_gotrefs_addr = exported_global_value(*r, "gotrefs_sym");
+        const auto* gotrefs_exp = find_export(*r, "gotrefs_sym");
+        check(exp_g_ext_addr.has_value() && decode_const_global(r->globals[gi_g_ext_1]) == *exp_g_ext_addr,
+              "static GOT (" + tag + ") g_ext global initialized to exact data vaddr");
+        check(gi_loc_d < r->globals.size() && decode_const_global(r->globals[gi_loc_d]) == *exp_g_ext_addr + 4,
+              "static GOT (" + tag + ") local data global initialized to exact local data vaddr");
+        check(gi_abs_d < r->globals.size() && decode_const_global(r->globals[gi_abs_d]) == 0x1234,
+              "static GOT (" + tag + ") absolute data global initialized to 0x1234");
+        check(gi_heap_base < r->globals.size() && exp_heap_base.has_value() &&
+                  decode_const_global(r->globals[gi_heap_base]) == *exp_heap_base,
+              "static GOT (" + tag + ") synthetic __heap_base global matches exported __heap_base");
+        check(gi_weak_d < r->globals.size() && decode_const_global(r->globals[gi_weak_d]) == 0,
+              "static GOT (" + tag + ") weak-undef data global initialized to 0");
+        check(gi_weak_f < r->globals.size() && decode_const_global(r->globals[gi_weak_f]) == 0,
+              "static GOT (" + tag + ") weak-undef function global initialized to 0");
+
+        // Verify indirect table emission & function GOT slots.
+        check(r->tables.size() == 1 && r->elements.size() == 1 && r->elements[0].func_indices.size() == 2,
+              "static GOT (" + tag + ") emits __indirect_function_table with 2 live GOT functions");
+        check(gi_ext_fn < r->globals.size() && decode_const_global(r->globals[gi_ext_fn]) == 1,
+              "static GOT (" + tag + ") ext_fn global initialized to table slot 1");
+        check(gi_loc_f < r->globals.size() && decode_const_global(r->globals[gi_loc_f]) == 2,
+              "static GOT (" + tag + ") local function global initialized to table slot 2");
+
+        // Verify R_WASM_GLOBAL_INDEX_I32 in live .data.gotrefs shares the exact GOT global indices.
+        if (exp_gotrefs_addr && !r->data.empty()) {
+          std::size_t pos = 1;
+          const std::int64_t seg_base = is_64 ? *ow::decode_sleb64(r->data[0].offset_expr, pos)
+                                              : *ow::decode_sleb32(r->data[0].offset_expr, pos);
+          const auto rel = static_cast<std::size_t>(*exp_gotrefs_addr - seg_base);
+          check(rel + 8 <= r->data[0].bytes.size() &&
+                    read_le32(r->data[0].bytes, rel) == gi_g_ext_1 &&
+                    read_le32(r->data[0].bytes, rel + 4) == gi_ext_fn,
+                "static GOT (" + tag + ") R_WASM_GLOBAL_INDEX_I32 in Data deduplicates with CODE LEB GOT indices");
+        }
+
+        // Verify .debug_got custom section patched dead symbols to tombstone 0 and live symbols to GOT indices.
+        const ow::custom_section* dbg_got = nullptr;
+        for (const auto& cs : r->custom_sections) {
+          if (cs.name == ".debug_got") dbg_got = &cs;
+        }
+        check(dbg_got != nullptr && dbg_got->payload.size() == 16 && gotrefs_exp != nullptr &&
+                  read_le32(dbg_got->payload, 0) == 0 &&
+                  read_le32(dbg_got->payload, 4) == 0 &&
+                  read_le32(dbg_got->payload, 8) == gi_g_ext_1 &&
+                  read_le32(dbg_got->payload, 12) == gotrefs_exp->index,
+              "static GOT (" + tag + ") custom section patches dead data/func to tombstone 0 and live symbols to GOT idx");
+      }
+    }
+  }
+
+  // Invalid symbol kinds (table, event, section) must still be rejected for R_WASM_GLOBAL_INDEX_LEB.
+  {
+    auto make_bad_got_kind = [&](std::string name, ow::symbol_kind kind) {
+      ow::module m;
+      m.types.push_back({{}, {}});
+      m.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {}, ow::limits::make_32(0), {}, {}});
+      m.functions = {0};
+      bytes body = {0x23};
+      ow::append_uleb32_padded5(body, 0);
+      body.insert(body.end(), {0x1A, 0x0B});
+      m.code.push_back({{}, std::move(body)});
+      m.tables.push_back({ow::val_type::funcref(), ow::limits::make_32(1), std::nullopt});
+      m.tags.push_back({0, 0});
+      m.custom_sections.push_back({".note.x", {1, 2}, ow::section_slot::after_data, 0});
+      m.linking.emplace();
+      const auto sl = ow::compute_section_layout(m);
+      const auto cl = ow::compute_code_layout(m);
+      ow::symbol_info bad_sym{};
+      bad_sym.kind = kind;
+      if (kind == ow::symbol_kind::section) {
+        bad_sym.flags = binding_local;
+        bad_sym.index = sl.custom_indices[0];
+      } else {
+        bad_sym.flags = binding_global;
+        bad_sym.name = "bad_target";
+        bad_sym.index = 0;
+      }
+      m.linking->symbols = {
+          {ow::symbol_kind::function, binding_global, "_start", 0, 0, 0, 0, 0},
+          std::move(bad_sym),
+      };
+      m.relocs.push_back({"CODE", *sl.code,
+                          {{ow::reloc_type::global_index_leb, cl[0].expr_offset + 1, 1, 0}},
+                          ow::section_slot::after_linking});
+      return make_obj(std::move(name), false, std::move(m));
+    };
+
+    check(!lw::link(std::array{make_bad_got_kind("bad_got_tab.o", ow::symbol_kind::table)}).has_value(),
+          "R_WASM_GLOBAL_INDEX_LEB targeting table symbol rejected");
+    check(!lw::link(std::array{make_bad_got_kind("bad_got_evt.o", ow::symbol_kind::event)}).has_value(),
+          "R_WASM_GLOBAL_INDEX_LEB targeting event symbol rejected");
+    check(!lw::link(std::array{make_bad_got_kind("bad_got_sec.o", ow::symbol_kind::section)}).has_value(),
+          "R_WASM_GLOBAL_INDEX_LEB targeting section symbol rejected");
+  }
 }
 
 // ============================================================================
