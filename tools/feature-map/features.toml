@@ -2905,6 +2905,13 @@ ftm = '__cpp_contracts'
 detect = '\bcontract_assert\b|\)\s*(?:const\s*)?(?:noexcept\s*)?(?:pre|post)\s*\('
 status = 'missing'
 issues = [326]
+coverage_tests = [
+  'own/contracts/pre-postconditions.run.cpp',
+  'own/contracts/assertion-contextual-bool.run.cpp',
+  'own/contracts/constexpr-violation.reject.cpp',
+  'own/contracts/assertion-handler.run.cpp',
+]
+note = 'Cases cover function conditions, contextual predicates, rejection of a constant-evaluated violation, and metadata delivered to a replacement handler.'
 probe = '''
 int f(const int x) pre(x > 0) post(r : r > x) { contract_assert(x != 5); return x + 1; }
 int main() { return f(1) - 2; }
