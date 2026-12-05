@@ -3158,3 +3158,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     through an executable result. Verify the fixture with both reference compilers before
     counting outcomes from the compiler under test.
   - Learned on #2580.
+
+- **An XFAIL hides every gap behind its first one.** `template-pack-base.run.cpp` was marked
+  XFAIL for pack using-declarators (#308). Once they worked, it still failed on x86-64 only: the
+  `overloaded` class it returns by value has empty bases, an aggregate result layout #641 tracks.
+  The arm64 targets compiled it, so the feature was done and the reason was stale.
+  - Do: when a feature lands, build each test its XFAIL names for every target
+    (`--target aarch64-unknown-linux-gnu`, `arm64-apple-darwin`) before deciding it still fails,
+    and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
+  - Learned on #2587.
