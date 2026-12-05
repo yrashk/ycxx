@@ -553,8 +553,6 @@ dcl.meaning.general-3	6135a7918eaef10b	clang	1	3: use of undeclared identifier '
 dcl.meaning.general-3	6135a7918eaef10b	gcc	1	3: 'q' was not declared in this scope ;; 9: 'q' was not declared in this scope ;; 16: 'void X::r()' has not been declared within 'X'
 dcl.meaning.general-4	ccf67c0e22e8cc3a	clang	0	
 dcl.meaning.general-4	ccf67c0e22e8cc3a	gcc	0	
-dcl.mptr-1	dfc0614e8ce67417	clang	1	14: unknown type name 'obj' ;; 14: expected unqualified-id ;; 15: expected ')' ;; 15: a type specifier is required for all declarations
-dcl.mptr-1	dfc0614e8ce67417	gcc	1	14: 'obj' does not name a type ;; 15: expected ')' before '.*' token
 dcl.pre-1	3a3f5ab120084bb4	clang	0	
 dcl.pre-1	3a3f5ab120084bb4	gcc	0	
 dcl.pre-2	5edc37dca07f8a7a	clang	1	1: declaration does not declare anything [-Werror,-Wmissing-declarations] ;; 2: typedef requires a name [-Werror,-Wmissing-declarations]
@@ -707,8 +705,6 @@ expr.eq-1	7af7d1a4568d6442	clang	0
 expr.eq-1	7af7d1a4568d6442	gcc	0	
 expr.eq-2	b6a84abc640741d8	clang	0	
 expr.eq-2	b6a84abc640741d8	gcc	0	
-expr.mptr.oper-1	127ae63a3b21ae93	clang	1	1: expected ')' ;; 1: a type specifier is required for all declarations
-expr.mptr.oper-1	127ae63a3b21ae93	gcc	1	1: expected ')' before '->*' token
 expr.new-10	d8fcaa6cf9725e5e	clang	0	
 expr.new-10	d8fcaa6cf9725e5e	gcc	0	
 expr.new-2	de8ff8935a7b96c7	clang	1	1: expected unqualified-id
