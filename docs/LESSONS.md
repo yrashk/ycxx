@@ -192,6 +192,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   allocator differs from the omitted primary's allocator. Keep that distinction, and check that
   the explicit alias and deduced primary calls both compile. Learned on #2242.
 
+- **Give draft examples the scope their syntax requires.** The lambda return deduction example's
+  successful capture-default needs block scope. A reviewed harness can provide it, preserve the
+  braced-return diagnostic, and check the two intended return types. Learned on #2239.
+
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
     runs `tools/build`, which started a second build in the session's `build/` and broke the
