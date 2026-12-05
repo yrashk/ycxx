@@ -2120,9 +2120,12 @@ auto ItemAnalysis::class_definition() -> void {
     record_alignment();
     return;
   }
-  if (member_class && template_) {
-    // In its class's definition only, where the class is not a template (#340).
-    if (!nested || s_.template_scopes.size() > 1 || alignment || td) {
+  // A member class template defined in its class ([temp.mem]/1). A template-head before a qualified
+  // class-head instead belongs to the enclosing class template: `template<class T> class
+  // O<T>::I { … }` defines a member class outside it, below.
+  if (nested && template_) {
+    // Only where the class is not a template, so far (#340).
+    if (s_.template_scopes.size() > 1 || alignment || td) {
       s_.diag(at, Diag::not_supported, Tk::kw_template);
       return bad();
     }
