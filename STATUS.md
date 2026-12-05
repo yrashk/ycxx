@@ -3,6 +3,20 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Linux: `__cpp_exceptions` (#2050, 2026-12-04)
+
+- On x86-64 and AArch64 Linux, a unit with exceptions predefines `__cpp_exceptions` as `199711L`,
+  as GCC and Clang do, in every `-fcompat` mode (`pp::exceptions_macro`). libycxx's headers then
+  take their throwing paths: `<stdexcept>`'s classes, `vector::at`, the iostream sentries and
+  `__guarded_io`. `-fno-exceptions` leaves it undefined, and so does arm64 Darwin until its
+  frames have landing pads (#1930). The draft's feature-test table does not list the macro; the
+  flip rule that sets it is in DECISIONS §1.5.
+- Measured before the flip on x86-64 Linux: the 94-header matrix passes 63 syntax and 62 object
+  gates either way, and `tools/test core` gives the same results test by test. AArch64 Linux is
+  checked by CI's linux-arm64 job.
+- `tests/own/pp/predefined-exceptions-*` check the macro against Clang per target;
+  `tests/daemon/no_exceptions.py` checks it resident and cold with and without -fno-exceptions.
+
 ## Linux: try blocks with a catch (...) handler, and rethrow (#2184, 2026-12-04)
 
 - On x86-64 and AArch64 Linux, a block `try` whose one handler is `catch (...)` takes every
@@ -3127,7 +3141,12 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   does. In a template, a qualified alias-template-id such as `s::value_t<I>` names a type without
   `typename` even when the alias denotes a dependent member type; only a qualified name whose
   scope is a dependent class needs `typename` in a block ([stmt.ambig], [temp.res.general]/5,
-  #711). A class member written `N::S(x);` is still rejected (#1722).
+  #711). So does a member declaration `N::S(x);` (but a friend's, which can name another
+  class's constructor), and a parameter `N::S (&a)[3]` or `N::S(x)`: the decl-specifier reader
+  takes the qualified type when the `(` opens a grouped declarator (`Parser::decl_specifiers`,
+  `parameter_specifiers_`, #1722), and the item splitter names the member the grouped
+  declarator's id rather than a constructor of `N::S` (`items::Names::declarator`). A brace
+  initializer after the group is #2122.
 - `T (*p)(args);` with T a typedef-name declares p ([stmt.ambig]), in sema and in the splitter.
 - **`#include <stdio.h>`** (the SDK's) compiles, and `printf`, `puts`, `fputs` and `stdout` run
   (`tests/own/headers/stdio.run.cpp`). `<cstdio>` still waits for static members of class
@@ -3676,6 +3695,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   (compatibility table: `pack-index-expression-symbol`).
 - Tests: `tests/own/templates/pack-index/expression*`, `value-out-of-range.reject.cpp`,
   `tests/own/abi/pack-index-values.run.cpp` and `tests/daemon/compatibility.py`.
+- In a member alias of a class template or of a partial specialization, an index that depends
+  on another parameter (`U...[sizeof(T) - 1]`, `U...[pos_v<rm_t<T>> - 1]`, as `<functional>`'s
+  `bind` has) is `template_value`'s placeholder, and the alias is read again in each
+  specialization (#2100; `tests/own/templates/pack-index/dependent-index-member-alias.run.cpp`).
 - Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#297), dependent index
   arithmetic such as `T...[sizeof...(T) - 1]` in a type in a signature (#209; in a body, and for
   a non-type pack's element, it works), and the `DT <expression> E` encoding of `decltype(t...[I])`
@@ -4037,12 +4060,20 @@ session's.*
   [#1303](https://github.com/yrashk/ycxx/issues/1303). `__has_builtin` answers 0 while support is
   partial ([depr.meta.types], [dcl.enum], #1318).
 - `__has_unique_object_representations(T)` peels array extents, including an unknown outer
-  bound. It returns true for narrow character types, and false for modeled standard floats,
-  references, functions and cv `void`. Incomplete class and enum operands have a dedicated
+  bound. It returns true for integer types, enumerations, pointers and pointers to members, and
+  false for floating types, `std::nullptr_t`, references, functions and cv `void`. A trivially
+  copyable class is unique when its non-empty bases, members and bit-field widths are and their
+  value bits fill its size; a union when each member is and fills it (#328). Reference and empty
+  `[[no_unique_address]]` members follow Clang in spec and clang modes and GCC in gcc mode
+  (docs/compatibility.toml). Incomplete class and enum operands have a dedicated
   diagnostic. Complete types with unproved representations have an unsupported-operand
   diagnostic. Supported class-template bases and variable-template initializers replay
   dependent operands and check completeness at demand. `__has_builtin` answers 0 while
-  support is partial ([meta.unary.prop], [basic.fundamental], #1062, #218).
+  trivial copyability is partial ([meta.unary.prop], [basic.fundamental], #1062, #218).
+- `__builtin_clear_padding(p)` zeroes the non-value bits of a complete, non-const, trivially
+  copyable `*p` (padding, unused bit-field bits, empty classes, bits no union member uses, x87
+  `long double`'s tail), as GCC 16.2 and Clang 23 do, so `std::atomic` and `std::atomic_ref` of a
+  padded type compare value bits only. It is not a constant expression (#328).
 - `__is_constructible(T, Args...)`, `__is_nothrow_constructible(T, Args...)` and
   `__is_trivially_constructible(T, Args...)` check concrete operand types at the original source
   point. Their domain includes complete types, cv `void`, and arrays of unknown bound. They fold
@@ -4246,7 +4277,9 @@ global, and a rejected rvalue.
 template substitution. The evaluated subset covers initialized unsigned scalars, binary32 and binary64
 scalars (#1824), and gap-free flat records described by the target's size, byte order and
 member offsets. A record member may be an array of unsigned scalars, read and written element by
-element (#1875). The corresponding nonvolatile `int` and `unsigned int` scalar forms preserve the
+element (#1875). Signed standard integers, as scalars and members, carry their unsigned
+counterparts' bits; a `bool` source is its byte, and an object pointer source its address, which is
+never a constant expression ([bit.cast]/3, #328). The corresponding nonvolatile `int` and `unsigned int` scalar forms preserve the
 four-byte representation in constant evaluation and native code, including libycxx's
 `std::bit_cast<unsigned>(17)` (#1531); the source is evaluated once even if the result is
 discarded. Result storage is
@@ -4517,7 +4550,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   bound, its function parameters declared and argument-dependent lookup at the point of the
   check; an error there makes it unsatisfied, a non-`bool` or non-constant result and "not
   supported" are hard errors (`survives_substitution`), so a missing feature never picks another
-  overload. Results are memoized per atom (`Program::atom_satisfied`). Where the constraint is
+  overload. Results are memoized per atom (`Program::atom_satisfied`). The specializations a
+  satisfaction check instantiates are checked but not emitted, unless a native use requires them
+  too (`AtomAnalysis::run`, #2443; `tests/own/constraints/satisfaction-instances-not-emitted.run.cpp`).
+  Where the constraint is
   written, a type trait with dependent operands is left for satisfaction
   (`Sema::trait_at_satisfaction`), which judges the classes it needs complete at the point of the
   check (`AtItem::satisfying_atom`). A `bool` type-trait built-in can be a requires-clause's
@@ -4532,6 +4568,13 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   that can still be satisfied keeps its whole form for subsumption ([temp.inst]/17, #2170). Its
   other atoms' mappings are still instantiated with the class, not when the member is used
   (#2178).
+
+  A value-dependent template argument in an atom with no `VDep*` form (`bc<T() == T::value>`,
+  `bc<(!v<T>.f())>`, `bc<(sizeof(T) > 2)>`) is `template_value`'s placeholder there, as in a
+  replayed alias; the satisfaction replay reads it with its arguments bound. Such a clause has no
+  written form, so a symbol carries the vendor constraint encoding
+  (`tests/own/concepts/atom-dependent-template-arguments.run.cpp`). Not yet: in a pack expansion
+  pattern of the atom (#209).
 - **Overload resolution** drops candidates whose constraints are not satisfied
   ([over.match.viable]/3) and, between templates that are otherwise equally specialized, prefers
   the one whose constraints subsume the other's ([temp.constr.order], [temp.func.order]/6).
@@ -4956,6 +4999,10 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - The lexer reads the GNU alternate spellings `__inline`, `__inline__`, `__const`, `__const__`,
   `__volatile`, `__volatile__`, `__signed`, `__signed__`, `__asm` and `__asm__` as the keywords
   they name (`lex::keyword`). See `docs/EXTENSIONS.md`.
+- `__typeof` and `__typeof__` are one keyword, a decl-specifier: a type-id is that type, an
+  expression `decltype(e)` through the `__remove_reference_t` transform. `throw ( )`, C++17's
+  empty dynamic exception specification, becomes one `noexcept` token when the parser's tokens are
+  materialized (`pp/tu.cppm`); glibc's `<math.h>` writes both (#2117).
 - `'x' is not supported yet` names an identifier rather than printing `''`
   (`Parser::unsupported`, `Diag::not_supported_name`).
 
@@ -6407,8 +6454,19 @@ static argument tracked in #1301 and #209.
   type in `decltype(x)` and aliases its referent, including through a const hidden object.
   Reference bindings extend a temporary's lifetime, including through a comma's right operand.
   Conditional and array-subscript paths to a temporary need lifetime lowering (#157).
-  A complete `std::tuple_size<E>` with a member named `value` selects the tuple-like protocol,
-  which is diagnosed as unsupported.
+- **Tuple-like structured bindings** ([dcl.struct.bind]/4, #285): a complete `std::tuple_size<E>`
+  with a member named `value` selects the protocol, and its value must be a public integral
+  constant equal to the number of names. `Sema::tuple_binding_element` calls `e.get<i>()` when
+  member lookup finds a `get` template whose first template parameter is a constant parameter,
+  and otherwise `get<i>(e)` with argument-dependent lookup alone (a `DepName` callee carrying
+  explicit template arguments). `e` is an lvalue only for an lvalue-reference hidden variable.
+  Each name is a reference of type `Ti&` or `Ti&&` to the result, extending a temporary, and
+  `decltype(name)` is `Ti` from `std::tuple_element<i, E>::type`.
+- **Structured bindings in range-for and templates** (#285): a for-range-declaration can be a
+  structured binding, bound from `*__begin` as a copy-initialized declaration. A dependent
+  initializer gives the names a dependent type in the pattern; the instantiation binds them.
+  Class template specializations still take only the tuple-like path; their data members do
+  not bind yet.
 - **Deduced return types:** each `return` deduces and the first fixes the type for the rest of
   the body ([dcl.spec.auto.general]/11); no return deduces `void`. `BodySema` carries the deduced
   function type (`deduced`, `deduced_type`). Naming the function (`Sema::deduced_function`) asks
@@ -7066,7 +7124,7 @@ for calls and for selection against a static function-pointer target.
   overload lookup when written and support explicit calls and typed addresses. A default-aligned
   `new` or `new[]` diagnoses ambiguity when defaults visible at the expression make a written
   overload and the usual size-only allocation function equally viable. Tagged placement
-  expressions remain in [#293](https://github.com/yrashk/ycxx/issues/293).
+  expressions such as `new (std::nothrow) int` call them (see the new-placement entry below).
 - The six usual global array allocation and deallocation declarations support explicit
   calls and typed address selection, including the aligned signatures. Written
   redeclarations share the implicit entities. The Itanium mangler emits `na` and `da`, and
@@ -7083,6 +7141,21 @@ for calls and for selection against a static function-pointer target.
   storage. Native lowering requires a supported nonthrowing initializer. Constant evaluation of
   storage reuse, placement arrays and classes, and more general lifetime and cleanup rules remain in
   [#293](https://github.com/yrashk/ycxx/issues/293).
+- A new-placement can hold any number of arguments, for a single object and for a scalar array
+  ([expr.new]): `new (std::nothrow) T`, `new (std::nothrow) T[n]` and user-declared global
+  placement functions such as `operator new(size_t, int, const Arena&)`. The size comes first,
+  then the placement arguments in order, all before the new-initializer. Such global functions
+  can be declared in any shape that [basic.stc.dynamic.allocation]/1 and
+  [basic.stc.dynamic.deallocation]/2 allow. A non-replaceable one can be inline, but a constexpr
+  one is not supported yet. A new-initializer can call functions with a non-throwing exception
+  specification. An allocation function
+  with a non-throwing exception specification may return null: the object or array is then not
+  initialized and the expression yields null ([expr.new]/20). The written-new mangling lists each
+  placement argument. `tests/own/placement-new/` links against providers built by the oracle
+  (`_ZnwmRKSt9nothrow_t`, `_ZnamRKSt9nothrow_t`). Sema records the matching placement deallocation
+  function ([expr.new]/28), but an initializer that throws does not call it yet
+  ([#1135](https://github.com/yrashk/ycxx/issues/1135)). Class-specific placement functions and
+  class-type placement arguments for arrays are diagnosed as not supported yet (#293).
 - Native lowering supports initializers proven nonthrowing from the analyzed expression tree.
   Initializers that need an exception cleanup edge and constant evaluation of allocation remain
   in #293. Namespace-scope allocation uses the existing dynamic initialization path. The issue
@@ -7297,9 +7370,9 @@ bases' (tests/unit/pipeline/linux_local_unwind/class_throws.cpp). A class with a
 a polymorphic class outside the supported dynamic profiles, and an alignment above 16 bytes
 ([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A class in a
 namespace with a visibility attribute, as libycxx's are, gets its descriptor under its table's
-rules. With `-D__cpp_exceptions=199711L`, `std::vector::at` throws `std::out_of_range` from
-libycxx's runtime (tests/own/headers/vector-at-exceptions.run.cpp). The macro stays undefined
-until the header matrix is measured with it ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
+rules. On Linux `__cpp_exceptions` is defined (top of this file), so `std::vector::at` throws
+`std::out_of_range` from libycxx's runtime (tests/own/headers/vector-at-exceptions.run.cpp)
+([#2050](https://github.com/yrashk/ycxx/issues/2050)).
 
 More general exception-object construction, native class handlers and exceptional
 cleanup remain under [#89](https://github.com/yrashk/ycxx/issues/89) and
@@ -7779,7 +7852,6 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Not yet:
   - The same arguments in a function template's signature, which needs the member call's
     dependent form (#209).
-  - The concept atom `requires bc<(!value<T>.stop_possible())>::value` waits for PR #2111.
   - libycxx's `unstoppable_token` also calls a member on an object of unknown value (P2280, #2140).
 
 ## Objects of unknown value in constant expressions (#2140, 2026-12-03)

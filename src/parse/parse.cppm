@@ -5663,11 +5663,9 @@ private:
   // [class.static.data]), a variable template of class `c` ([temp.pre]/2). Its initializer is a
   // pattern ([temp.res]); each specialization's is instantiated from it when used
   // (`Program::variable_instance`, [temp.inst]/7).
-  bool static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags);
-  // `template<…> static T v<args> = initializer;` in class `c`: a partial specialization of its
-  // static data member template v ([temp.spec.partial.general]/1, [temp.spec.partial.member]).
-  // A specialization of v that it matches is instantiated from it (`Program::variable_instance`).
-  bool static_member_partial(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags);
+  // A partial specialization of one is analysed the same way, as its entity `partial`.
+  bool static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags,
+                              std::optional<EntityId> partial = std::nullopt);
 
   // Whether the class already has a member named `n`: in this item, or an earlier member item
   // ([class.mem.general]: a member is declared once).
@@ -6748,8 +6746,9 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
     if (member == members.end()) continue;
     const auto& source = items_->items[index(member->decl.item)];
     const u32 specifiers = source.names.empty() ? source.end - source.begin : source.names.front().offset;
-    if (std::ranges::contains(std::span(r_->tokens).subspan(source.begin, specifiers), lex::Tk::kw_decltype,
-                              &lex::Tok::kind))
+    const auto written = std::span(r_->tokens).subspan(source.begin, specifiers);
+    if (std::ranges::contains(written, lex::Tk::kw_decltype, &lex::Tok::kind) ||
+        std::ranges::contains(written, lex::Tk::kw___typeof, &lex::Tok::kind))
       return std::nullopt;
   }
   sema::DynamicClass out;
