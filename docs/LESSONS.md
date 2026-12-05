@@ -1821,6 +1821,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     variable.
   - Learned on #340.
 
+- **Delete a "not supported yet" gate and test before writing the feature behind it.** `<regex>`
+  failed only on `enum { … } kind = __chr;`. The issue was filed as a missing parser form. But
+  `enum_declarators` already parsed and declared the declarators of named enumerations, in a
+  namespace and in a class. A four-line gate rejected them only for unnamed ones, a guard left
+  from when unnamed enumerations were first added. Removing it was the whole fix.
+  - Do: when a diagnostic says "not supported yet", find the gate that emits it, remove it in a
+    scratch build, and run the form and its neighbours before designing anything.
+  - Learned on #2595.
+
 ## Evidence and tests
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
@@ -1835,6 +1844,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a layout fact differs between a class as a base and as a complete object, test it as
     a member, an array element, a `[[no_unique_address]]` member and a base.
   - Learned on #2542.
+
+- **When a header error does not reproduce by hand, vary the caller before the callee.**
+  `<filesystem>`'s "default arguments of templates are not supported yet" sat on
+  `path::string<C, T, A>(const A& = A())`. Six hand-written callees with the same default all
+  compiled, because each was called from an ordinary function. A line delta of the header ran for
+  over an hour. Moving the same call into a function template reproduced it at once. The header
+  makes the call from `operator<<`, a template, with dependent explicit arguments.
+  - Do: when a callee copied from a header works, rewrite the call the way the header makes it: in a
+    template definition, with dependent or explicit arguments, through an object or a qualified
+    name. Do this before starting a delta reduction.
+  - Learned on #2596.
 
 - **A broad gate can hide a wider gap than the issue that names it.** #1780 listed "the implicit
   copy assignment of classes with virtual bases" as its last step. The gate behind it,
