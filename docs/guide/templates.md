@@ -249,12 +249,15 @@ also in a class template. They cannot be explicitly specialized yet.
 
 ### Member class templates
 
-A class that is not a template can define a member class template in its body
-(`struct O { template<class U> struct M { … }; };`). It is used as `O::M<args>` anywhere, and as
-`M<args>` in the class, its members' bodies and its default member initializers. Its
-specializations are mangled as GCC and Clang do (`N1O1MIiEE`). Not yet: a member class template
-of a class template, one declared in the class and defined later or outside it, and its partial
-and explicit specializations. [#340](https://github.com/yrashk/ycxx/issues/340)
+A class or class template can define a member class template in its body
+(`template<class T> struct O { template<class U> struct M { … }; };`), also after declaring it
+there. It is used as `O<T>::M<args>` anywhere, and as `M<args>` in the class, its members'
+bodies, its default member initializers and the class's other member classes. Its members see
+both argument lists and the class's injected-class-name, and its friends work as in any class
+template, hidden friends and friend function templates included. Its specializations are
+mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). Not yet: one defined outside the
+class, and its partial and explicit specializations.
+[#340](https://github.com/yrashk/ycxx/issues/340)
 
 ### Static data members defined outside the class
 
