@@ -2846,3 +2846,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when an oracle accepts a reject line, rerun it with `-c` before recording a divergence.
     Call a function whose result depends on its call site through a volatile pointer.
   - Learned on #2097.
+
+- **tools/check-parity sees an AArch64 op only by its `case l2::Op::x:` label in `root()`.** #2097
+  dispatched two ops with an `if` in the selector, so the checker said aarch64 did not handle them,
+  and the policy step failed linux-x86_64 and linux-arm64 CI.
+  - Do: dispatch a new L2 op in `select.cppm` through a `case` label (or a pattern in
+    `aarch64.patterns`), and run `tools/check-policy` before pushing.
+  - Learned on #2097.

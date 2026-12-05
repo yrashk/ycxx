@@ -488,8 +488,11 @@ class Selector {
         d = new_vreg(f_.type(f_.result(n, r)));
         vreg_of_[raw(f_.result(n, r))] = d;
       }
-    if (nd.op == l2::Op::frame_address || nd.op == l2::Op::return_address) return frame_query(n, d);
-    munch(n, d);
+    switch (nd.op) {
+      case l2::Op::frame_address:
+      case l2::Op::return_address: frame_query(n, d); return;
+      default: munch(n, d);
+    }
   }
 
   // x29 points at the frame record: the caller's x29, then the return address (AAPCS64 §6.4.6).
