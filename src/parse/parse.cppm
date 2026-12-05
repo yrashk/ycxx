@@ -1802,13 +1802,23 @@ public:
   // The general single-inheritance layout of a polymorphic class outside the peer profiles (#309).
   std::optional<sema::VirtualBaseLayout> virtual_base_layout(const sema::ClassRec& rec);
   std::optional<sema::DynamicClass> dynamic_class(u32 item, EntityId cls, const sema::ClassRec& rec,
-                                                 std::span<const ast::MemberRec> members);
+                                                 std::span<const ast::MemberRec> members,
+                                                 std::vector<engine::Diagnostic>* diags);
+  // A class with virtual bases: its vcall entries' and table group's final overriders (#1780).
+  // False, with a diagnostic, for a function with more than one final overrider.
+  bool virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, sema::DynamicClass& out,
+                     std::vector<engine::Diagnostic>* diags);
+  // The vcall entries of a dynamic class (Itanium C++ ABI §2.5.3).
+  std::vector<sema::VcallEntry> vcall_entries(const sema::ClassRec& rec, const sema::DynamicClass& out);
+  // [class.virtual]/2: the two virtual functions have the same name, parameter-type-list,
+  // cv-qualification and ref-qualifier (a conversion function, also the same type).
+  bool same_virtual_signature(EntityId a, EntityId b) const;
   // Its implicit default and copy constructors, which install the vptr ([class.cdtor]).
   void dynamic_special_members(u32 item, EntityId cls, sema::ClassRec& rec);
   // What makes a defined polymorphic class, or one containing such objects, a dynamic one: its
   // final overriders, its table's layout and its implicit constructors.
   void complete_virtual_members(u32 item, EntityId cls, sema::ClassRec& rec, std::span<const ast::MemberRec> members,
-                                bool member_declarations_valid);
+                                bool member_declarations_valid, std::vector<engine::Diagnostic>* diags = nullptr);
   void pure_final_overriders(sema::ClassRec& rec, EntityId cls);
   void diagnose_abstract_static_self_members(const sema::ClassRec& rec, EntityId cls,
                                              std::vector<engine::Diagnostic>& diags);
@@ -6726,13 +6736,15 @@ bool Program::peer_root_destructor_producer(EntityId cls) const {
 // specializations are dynamic classes, its pattern is not (#1153). Local classes, internal
 // linkage and virtual bases (#1780) are follow-ups.
 std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls, const sema::ClassRec& rec,
-                                                        std::span<const ast::MemberRec> members) {
+                                                        std::span<const ast::MemberRec> members,
+                                                        std::vector<engine::Diagnostic>* diags) {
   const auto& head = items_->items[item];
   const auto& entity = w_->entities.rec(cls);
   // A class in an unnamed namespace is TU-local ([basic.link]): its table needs local symbols (#1155).
-  if (w_->types.is_dependent(w_->types.class_type(cls)) || rec.union_ || rec.closure || rec.unapplied_layout || entity.linkage != ast::Linkage::external || unnamed(ns_of(item)) ||
-      std::ranges::any_of(rec.bases, &sema::BaseRec::virtual_))
+  if (w_->types.is_dependent(w_->types.class_type(cls)) || rec.union_ || rec.closure || rec.unapplied_layout || entity.linkage != ast::Linkage::external || unnamed(ns_of(item)))
     return std::nullopt;
+  // A class with virtual bases needs their layout (#1780).
+  if (std::ranges::any_of(rec.bases, &sema::BaseRec::virtual_) && !rec.vbase_layout) return std::nullopt;
   for (EntityId scope = entity.scope; !is_namespace(scope); scope = w_->entities.rec(scope).scope) {
     const auto& owner = w_->entities.rec(scope);
     if (owner.kind != sema::EntityKind::class_ || owner.templ != EntityId::none) return std::nullopt;
@@ -6752,13 +6764,15 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
       return std::nullopt;
   }
   sema::DynamicClass out;
+  // Itanium §2.4 II.3: the primary base is the first nonvirtual dynamic base, a class with virtual
+  // bases included; a nearly empty virtual base is never primary here (#2492).
   for (u32 i = 0; i < rec.bases.size(); ++i) {
     const sema::ClassRec* base = classes_.find(rec.bases[i].cls);
     if (!base) return std::nullopt;
-    if (!base->polymorphic) continue;
-    if (!base->dynamic) return std::nullopt;
-    if (out.primary_base) continue;
-    out.slots = base->dynamic->slots;
+    if (!base->polymorphic && !base->vbase_layout) continue;
+    if (base->polymorphic && !base->dynamic) return std::nullopt;
+    if (out.primary_base || rec.bases[i].virtual_) continue;
+    if (base->dynamic) out.slots = base->dynamic->slots;
     out.primary_base = true;
     out.primary = i;
   }
@@ -6783,6 +6797,12 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
       }
     } else if (const auto slot = m.overridden_virtual != EntityId::none ? out.slot_of(m.overridden_virtual) : std::nullopt) {
       out.slots[*slot] = {m.entity, sema::VirtualSlotKind::function, m.is_pure};
+    } else if (const auto same = std::ranges::find_if(out.slots, [&](const sema::VirtualSlot& s) {
+                 return s.kind == sema::VirtualSlotKind::function && same_virtual_signature(s.function, m.entity);
+               });
+               rec.vbase_layout && same != out.slots.end()) {
+      // It overrides the primary base's function and also a virtual base's (#1780).
+      *same = {m.entity, sema::VirtualSlotKind::function, m.is_pure};
     } else {
       // Overriding only a secondary base's function, it has a slot of its own here (§2.5.2).
       out.slots.push_back({m.entity, sema::VirtualSlotKind::function, m.is_pure});
@@ -6805,6 +6825,11 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
       out.slots.push_back({rec.destructor, sema::VirtualSlotKind::complete_destructor, false});
       out.slots.push_back({rec.destructor, sema::VirtualSlotKind::deleting_destructor, false});
     }
+  }
+  out.vcalls = vcall_entries(rec, out);
+  if (rec.vbase_layout) {
+    if (!virtual_group(item, cls, rec, out, diags)) return std::nullopt;
+    return out;
   }
   // The final overrider here of a base's slot: this class's destructor, or its member that has the
   // slot function's name and parameter-type-list ([class.virtual]/2).
@@ -7088,12 +7113,14 @@ std::optional<sema::VirtualBaseLayout> Program::virtual_base_layout(const sema::
 }
 
 void Program::complete_virtual_members(u32 item, EntityId cls, sema::ClassRec& rec, std::span<const ast::MemberRec> members,
-                                       bool member_declarations_valid) {
+                                       bool member_declarations_valid, std::vector<engine::Diagnostic>* diags) {
   // A template's own class is no object's type: nothing lays it out or makes one ([temp.dep.type]).
   if (w_->types.is_dependent(w_->types.class_type(cls))) {
     rec.virtual_layout_unsupported = false;
     return;
   }
+  // The layout of its virtual bases first: its table group follows it (#1780).
+  rec.vbase_layout = virtual_base_layout(rec);
   if (rec.polymorphic) {
     const bool ordinary = w_->entities.rec(cls).templ == EntityId::none;
     if (ordinary) rec.peer_virtual_layout = peer_virtual_layout(item, cls, rec, members);
@@ -7101,9 +7128,8 @@ void Program::complete_virtual_members(u32 item, EntityId cls, sema::ClassRec& r
       rec.peer_automatic_primary_base = peer_automatic_primary_base(item, cls, rec, members);
     if (rec.peer_virtual_layout == sema::PeerVirtualLayout::none && rec.peer_automatic_primary_base == EntityId::none &&
         member_declarations_valid)
-      rec.dynamic = dynamic_class(item, cls, rec, members);
+      rec.dynamic = dynamic_class(item, cls, rec, members, diags);
   }
-  rec.vbase_layout = virtual_base_layout(rec);
   // A class with virtual bases is laid out by `vbase_layout`; its virtual calls, constructors
   // and tables are not supported yet (#310), and the back end refuses to emit them.
   const bool vbases = std::ranges::any_of(rec.bases, [&](const sema::BaseRec& base) {
@@ -7664,7 +7690,7 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
     pure_final_overriders(rec, *cls);
     if (can_complete) diagnose_abstract_static_self_members(rec, *cls, out.diags);
     if (can_complete) {
-      complete_virtual_members(item, *cls, rec, members, member_declarations_valid);
+      complete_virtual_members(item, *cls, rec, members, member_declarations_valid, &out.diags);
       validate_class_alignment(item, *cls, rec, out.diags);
       if (member_declarations_valid && !rec.unapplied_layout && compatibility() != ast::Compatibility::clang) {
         ast::Builder dummy(w_->ins);
@@ -11036,6 +11062,9 @@ void Program::instantiate_all(u32 first) {
     std::vector<EntityId> slots;
     for (const sema::VirtualSlot& slot : owner->dynamic->slots)
       if (!slot.pure) slots.push_back(slot.function);
+    for (const sema::GroupTable& table : owner->dynamic->group)
+      for (const sema::VirtualSlot& slot : table.slots)
+        if (!slot.pure) slots.push_back(slot.function);
     require(slots, at);
   };
   auto special_member = [&](EntityId e) {
