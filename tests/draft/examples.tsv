@@ -702,9 +702,9 @@ temp.variadic-2	temp.variadic	2	source/templates.tex:3224	accept	Put the three p
 temp.variadic-3	temp.variadic	3	source/templates.tex:3238	run	Provide bar, invoke the closure, and check zero and one captured arguments separately.
 temp.variadic-4	temp.variadic	4	source/templates.tex:3255	accept	
 temp.variadic-5	temp.variadic	6	source/templates.tex:3364	accept	
-temp.variadic-6	temp.variadic	8	source/templates.tex:3389	skip	an error annotation on a line without code
+temp.variadic-6	temp.variadic	8	source/templates.tex:3389	reject	Require the three pack diagnostics, instantiate the unexpanded-pack case, and check the valid zip and nested expansion.
 temp.variadic-7	temp.variadic	15	source/templates.tex:3537	accept	
-temp.variadic-8	temp.variadic	17	source/templates.tex:3577	accept	
+temp.variadic-8	temp.variadic	17	source/templates.tex:3577	accept	Keep the explicit empty-pack instantiation and verify that x remains a variable of the instantiated class type.
 temp.friend-1	temp.friend	1	source/templates.tex:3596	accept	
 temp.friend-2	temp.friend	3	source/templates.tex:3674	accept	
 temp.friend-3	temp.friend	4	source/templates.tex:3688	accept	
