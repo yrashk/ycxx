@@ -65,6 +65,14 @@ def unkernel_sdk(cfg, cache, out):
     return version
 
 
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
 def preview_image(cfg, cache, out):
     """unkernel's own image, for the page until the playground image exists."""
     img = cache / f'{cfg["name"]}-{cfg["sha256"][:12]}.erofs'
@@ -74,24 +82,33 @@ def preview_image(cfg, cache, out):
         img.unlink()
         raise SystemExit(f'site: {cfg["url"]} does not match its sha256')
     out.mkdir(parents=True, exist_ok=True)
-    shutil.copy(img, out / f'{cfg["name"]}.erofs')
-    return f'{cfg["name"]}.erofs'
+    name = f'{cfg["name"]}-{cfg["sha256"][:16]}.erofs'
+    shutil.copy(img, out / name)
+    return name
 
 
 def assets(repo, cache, out, image=None):
     """Put the SDK and a root image under out/try/. `image` is the playground image directory CI
     built (ycxx.erofs and image.json), or None. Returns what the page needs to know."""
     cfg = load(repo)
-    version = unkernel_sdk(cfg['unkernel'], cache, out / 'try' / 'unkernel')
+    # Each under a name that changes with its content: the SDK under its version, the image under
+    # its hash. unkernel reads the image by byte ranges through the browser's cache, which may reuse
+    # a range for a while without asking (GitHub Pages allows 10 minutes): under one name, an old
+    # image's cached ranges and a new one's fresh ranges made one broken file system (#2641).
+    sdk = f'unkernel/{cfg["unkernel"]["version"]}'
+    version = unkernel_sdk(cfg['unkernel'], cache, out / 'try' / sdk)
     # Its decoded size: Pages serves it gzipped, without a length the SDK can report progress against.
-    kernel = out / 'try' / 'unkernel' / 'unkernel.wasm'
-    info = {'unkernel': version, 'preview': image is None, 'kernel_bytes': kernel.stat().st_size if kernel.is_file() else 0}
+    kernel = out / 'try' / sdk / 'unkernel.wasm'
+    info = {'unkernel': version, 'sdk': sdk, 'preview': image is None,
+            'kernel_bytes': kernel.stat().st_size if kernel.is_file() else 0}
     if image is not None:
         dest = out / 'try' / 'image'
         dest.mkdir(parents=True, exist_ok=True)
-        shutil.copy(image / 'ycxx.erofs', dest / 'ycxx.erofs')
         meta = json.loads((image / 'image.json').read_text()) if (image / 'image.json').is_file() else {}
-        info.update(image='image/ycxx.erofs', meta=meta)
+        digest = meta.get('sha256') or _sha256(image / 'ycxx.erofs')
+        name = f'ycxx-{digest[:16]}.erofs'
+        shutil.copy(image / 'ycxx.erofs', dest / name)
+        info.update(image=f'image/{name}', meta=meta)
     else:
         info['image'] = 'image/' + preview_image(cfg['preview'], cache, out / 'try' / 'image')
     return info
@@ -173,7 +190,7 @@ change are kept here for your next visit.</p>
 {notice}
 <div class="pg-zone">
 <div class="pg-stage">
-<div id="playground" class="pg-frame" data-unkernel="unkernel/web.mjs" data-distro="{escape(info["image"])}" data-memory="1024" data-kernel-bytes="{info.get("kernel_bytes", 0)}">
+<div id="playground" class="pg-frame" data-unkernel="{escape(info["sdk"])}/web.mjs" data-distro="{escape(info["image"])}" data-memory="1024" data-kernel-bytes="{info.get("kernel_bytes", 0)}">
   <div class="pg-root"></div>
   <div id="pg-boot" class="pg-boot"><div class="pg-boot-card"><img class="pg-boot-logo" src="../assets/logo.svg" alt="">
   <div class="pg-boot-bar"></div><div class="pg-boot-msg">Starting…</div><pre class="pg-boot-log" hidden></pre>
@@ -214,7 +231,7 @@ what they promise: the output, the exit status, the error, or the policy that yc
 <ul class="prose-list">
   <li><a href="{UNKERNEL_SITE}">unkernel</a> by Pooya Parsa and contributors (<a href="{escape(cfg["unkernel"]["repository"])}">source</a>):
   Linux compiled to WebAssembly, with an AArch64 CPU emulated in the page; the playground uses its SDK {escape(info["unkernel"])} as published on npm.
-  The SDK is MIT-licensed and the kernel GPL-2.0; <a href="unkernel/LICENSE">its licences</a> and <a href="unkernel/THIRD-PARTY.md">third-party notices</a> are served beside it.
+  The SDK is MIT-licensed and the kernel GPL-2.0; <a href="{escape(info["sdk"])}/LICENSE">its licences</a> and <a href="{escape(info["sdk"])}/THIRD-PARTY.md">third-party notices</a> are served beside it.
   The playground's windows follow the example of unkernel.dev's own desktop.</li>
   <li><a href="https://github.com/coder/ghostty-web">ghostty-web</a> by Coder draws the terminals: <a href="https://ghostty.org/">Ghostty</a>'s terminal emulator compiled to WebAssembly (MIT).
   <a href="https://xtermjs.org/">xterm.js</a> (MIT) takes over where it does not start, or with <a href="?term=xterm"><code>?term=xterm</code></a>.</li>
