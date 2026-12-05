@@ -407,7 +407,8 @@ auto AtItem::members_before(u32 cls_item, u32 limit, EntityId owner, ast::NameId
                                   ? p_->class_member_sema(m, owner)
                                   : p_->item_sema(m).value;
     for (const ast::DeclSema& d : p_->world().ins.seqs.elements(ms.decls)) {
-      if (d.entity == EntityId::none || (d.flags & sema::decl_flag::friend_) ||
+      // A partial specialization is not found by name lookup ([temp.spec.partial.general]/7).
+      if (d.entity == EntityId::none || (d.flags & (sema::decl_flag::friend_ | sema::decl_flag::partial)) ||
           (d.kind == ast::DeclKind::class_ &&
            (owner == EntityId::none || p_->world().entities.rec(d.entity).scope != owner)) ||
           p_->world().entities.rec(d.entity).name != name || p_->scoped_enumerator(d))
@@ -3250,7 +3251,7 @@ auto ItemAnalysis::member_declaration() -> void {
   }
   const bool bare_explicit = ps_.is(Tk::kw_explicit) && ps_.kind(1) != Tk::l_paren;
   if (!bare_explicit && !ps_.conversion_id_ahead() &&
-      !Parser::starts_decl_specifier(ps_.kind()) && !ps_.starts_declaration()) {
+      !Parser::starts_decl_specifier(ps_.kind()) && !ps_.starts_declaration(/*statement=*/false, /*member=*/true)) {
     s_.diag(ps_.pos(), lex::is_keyword(ps_.kind()) || ps_.is(Tk::l_square) || ps_.is(Tk::coloncolon) || ps_.is(Tk::tilde)
                            ? Diag::not_supported
                            : Diag::expected_declaration,

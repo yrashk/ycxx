@@ -5660,6 +5660,10 @@ private:
   // pattern ([temp.res]); each specialization's is instantiated from it when used
   // (`Program::variable_instance`, [temp.inst]/7).
   bool static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags);
+  // `template<…> static T v<args> = initializer;` in class `c`: a partial specialization of its
+  // static data member template v ([temp.spec.partial.general]/1, [temp.spec.partial.member]).
+  // A specialization of v that it matches is instantiated from it (`Program::variable_instance`).
+  bool static_member_partial(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags);
 
   // Whether the class already has a member named `n`: in this item, or an earlier member item
   // ([class.mem.general]: a member is declared once).
@@ -6052,7 +6056,9 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
       const auto& names = items_->items[m].names;
       if (i < names.size() && names[i].member_elaborated_candidate) continue;
       ast::DeclSema d = w_->ins.seqs.at(ms.decls, i);
-      if (d.entity == EntityId::none || scoped_enumerator(d)) continue;
+      // A partial specialization of a member template is no member of its own: lookup does not
+      // find it ([temp.spec.partial.general]/7), and its template's specializations use it.
+      if (d.entity == EntityId::none || scoped_enumerator(d) || (d.flags & sema::decl_flag::partial)) continue;
       // A friend declaration names a function or class that is not a member ([class.friend]/1).
       if (d.flags & sema::decl_flag::friend_) {
         if (std::ranges::find(out.friends, d.entity) == out.friends.end()) out.friends.push_back(d.entity);
@@ -6738,8 +6744,9 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
     if (member == members.end()) continue;
     const auto& source = items_->items[index(member->decl.item)];
     const u32 specifiers = source.names.empty() ? source.end - source.begin : source.names.front().offset;
-    if (std::ranges::contains(std::span(r_->tokens).subspan(source.begin, specifiers), lex::Tk::kw_decltype,
-                              &lex::Tok::kind))
+    const auto written = std::span(r_->tokens).subspan(source.begin, specifiers);
+    if (std::ranges::contains(written, lex::Tk::kw_decltype, &lex::Tok::kind) ||
+        std::ranges::contains(written, lex::Tk::kw___typeof, &lex::Tok::kind))
       return std::nullopt;
   }
   sema::DynamicClass out;
@@ -10722,7 +10729,7 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
   // arguments bind the enclosing levels, and its member item is analysed as the class's.
   const EntityId owner = w_->entities.rec(rec.templ).scope;
   std::optional<ClassInstantiation> of_class;
-  if (auto outer = class_args_.find(std::to_underlying(owner)); outer != class_args_.end() && !partial) {
+  if (auto outer = class_args_.find(std::to_underlying(owner)); outer != class_args_.end()) {
     sema::Bindings all = outer->second;
     all.levels.resize(depth + 1);
     all.levels[depth] = args.levels[depth];

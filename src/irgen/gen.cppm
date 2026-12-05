@@ -2332,6 +2332,16 @@ class Gen {
         case ast::BuiltinOp::fp_isnan:
         case ast::BuiltinOp::fp_issignaling:
         case ast::BuiltinOp::fp_signbit: return float_class(b.op, t, child(a, args[0]));
+        case ast::BuiltinOp::fp_isinf:
+        case ast::BuiltinOp::fp_isfinite:
+        case ast::BuiltinOp::fp_isnormal:
+        case ast::BuiltinOp::fp_classify: return float_range(b.op, t, a, args);
+        case ast::BuiltinOp::fp_isgreater:
+        case ast::BuiltinOp::fp_isgreaterequal:
+        case ast::BuiltinOp::fp_isless:
+        case ast::BuiltinOp::fp_islessequal:
+        case ast::BuiltinOp::fp_islessgreater:
+        case ast::BuiltinOp::fp_isunordered: return float_compare(b.op, t, child(a, args[0]), child(a, args[1]));
         case ast::BuiltinOp::ctzg:
         case ast::BuiltinOp::clzg:
         case ast::BuiltinOp::popcountg:
@@ -2381,6 +2391,53 @@ class Gen {
           const ir::NodeId checked = emit(op, results, operands);
           store({destination, integer}, b_.result(checked), ir::bit(ir::Flag::call_body));
           return b_.result(checked, 1);
+        }
+        case ast::BuiltinOp::clear_padding: {
+          // Sema gives the padding as runs of bytes with the bits to clear: whole bytes are
+          // stored as zero, a byte shared with a bit-field keeps its value bits. The bytes are
+          // reached as by `reinterpret_cast`, so the call is not a constant expression, as in
+          // GCC and Clang; libycxx calls it only under `if !consteval`.
+          const ValueId object = rvalue(child(a, args[0]));
+          const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+          const auto bytes_type = facts_.pointer_to(byte);
+          const ValueId bytes = pure(ir::Op::ptr_reinterpret, bytes_type, {object}, {word(ty(bytes_type))});
+          const auto number = [&](std::size_t i) {
+            return in_.values.get<ast::VInt>(get<ast::Literal>(child(a, args[i])).value).bits.lo;
+          };
+          const auto address = [&](std::uint64_t offset) {
+            const ValueId at = int_constant(facts_.ptrdiff_type(), std::int64_t(offset));
+            return pure(ir::Op::ptr_add, bytes_type, {bytes, at}, {word(ty(byte))});
+          };
+          // A run of whole bytes is cleared by the widest stores of at most 8 bytes that its
+          // offset and the object's alignment allow.
+          const std::uint64_t align = number(1);
+          const auto unsigned_of = [&](std::uint64_t width) {
+            const ast::Builtin b = width == 8   ? ast::Builtin::unsigned_long_long
+                                   : width == 4 ? ast::Builtin::unsigned_int
+                                   : width == 2 ? ast::Builtin::unsigned_short
+                                                : ast::Builtin::unsigned_char;
+            return ast::builtin(facts_.interners(), b);
+          };
+          for (std::size_t i = 2; i + 2 < args.size(); i += 3) {
+            const std::uint64_t offset = number(i), count = number(i + 1), clear = number(i + 2);
+            for (std::uint64_t k = 0; k < count;) {
+              if (clear != 0xff) {
+                const Place place{address(offset + k), byte};
+                const ValueId kept = int_constant(byte, std::int64_t(~clear & 0xff));
+                store(place, pure(ir::Op::and_, byte, {load(place), kept}));
+                ++k;
+                continue;
+              }
+              std::uint64_t width = 8;
+              while (width > 1 && (width > count - k || (offset + k) % width != 0 || width > align)) width /= 2;
+              const auto type = unsigned_of(width);
+              const auto pointer_type = facts_.pointer_to(type);
+              const ValueId place = pure(ir::Op::ptr_cast, pointer_type, {address(offset + k)}, {word(ty(pointer_type))});
+              store(Place{place, type}, int_constant(type, 0));
+              k += width;
+            }
+          }
+          return std::nullopt;
         }
         case ast::BuiltinOp::trap:
         case ast::BuiltinOp::unreachable: std::unreachable();
@@ -2491,6 +2548,61 @@ class Gen {
       }
     }
     return pure(ir::Op::iconv, result, {test});
+  }
+
+  // GNU `__builtin_isinf`, `__builtin_isfinite`, `__builtin_isnormal` and `__builtin_fpclassify`,
+  // from ordinary comparisons of the operand's magnitude with infinity and with the least normal
+  // number. A NaN compares unordered, so it is neither infinite, finite nor normal. The operands of
+  // `__builtin_fpclassify` are evaluated in order, its five results before the classified value.
+  ValueId float_range(ast::BuiltinOp op, ast::QualType result, At call, auto args) {
+    std::vector<ValueId> results;
+    for (std::size_t i = 0; i + 1 < args.size(); ++i) results.push_back(rvalue(child(call, args[i])));
+    const At operand = child(call, args[args.size() - 1]);
+    const ast::QualType type = info(operand).type;
+    const ValueId x = rvalue(operand);
+    const ast::QualType b = facts_.bool_type();
+    const auto fcmp = [&](ir::Pred p, ValueId l, ValueId r) { return pure(ir::Op::fcmp, b, {l, r}, {std::to_underlying(p)}); };
+    const ValueId magnitude = pure(ir::Op::fabs, type, {x});
+    const ValueId infinity = float_constant(type, std::numeric_limits<double>::infinity());
+    const auto least_normal = [&] {
+      if (auto c = facts_.float_min_normal(type)) return constant(type, *c);
+      throw Unsupported{"an extended floating-point format"};
+    };
+    switch (op) {
+      case ast::BuiltinOp::fp_isinf: return pure(ir::Op::iconv, result, {fcmp(ir::Pred::eq, magnitude, infinity)});
+      case ast::BuiltinOp::fp_isfinite: return pure(ir::Op::iconv, result, {fcmp(ir::Pred::lt, magnitude, infinity)});
+      case ast::BuiltinOp::fp_isnormal: {
+        const ValueId below = pure(ir::Op::iconv, result, {fcmp(ir::Pred::lt, magnitude, infinity)});
+        const ValueId above = pure(ir::Op::iconv, result, {fcmp(ir::Pred::ge, magnitude, least_normal())});
+        return pure(ir::Op::and_, result, {below, above});
+      }
+      default: break;
+    }
+    // NaN, infinite, normal, subnormal, zero: each test assumes the earlier ones failed.
+    const ValueId zero = fcmp(ir::Pred::eq, magnitude, float_constant(type, 0.0));
+    ValueId r = pure(ir::Op::select, result, {zero, results[4], results[3]});
+    r = pure(ir::Op::select, result, {fcmp(ir::Pred::ge, magnitude, least_normal()), results[2], r});
+    r = pure(ir::Op::select, result, {fcmp(ir::Pred::eq, magnitude, infinity), results[1], r});
+    return pure(ir::Op::select, result, {fcmp(ir::Pred::ne, x, x), results[0], r});
+  }
+
+  // The `<math.h>` comparison macros on two operands of one floating type. Each is false for an
+  // unordered pair but for `__builtin_isunordered`.
+  ValueId float_compare(ast::BuiltinOp op, ast::QualType result, At left, At right) {
+    const ValueId l = rvalue(left);
+    const ValueId r = rvalue(right);
+    const ast::QualType b = facts_.bool_type();
+    const auto test = [&](ir::Pred p, ValueId x, ValueId y) {
+      return pure(ir::Op::iconv, result, {pure(ir::Op::fcmp, b, {x, y}, {std::to_underlying(p)})});
+    };
+    switch (op) {
+      case ast::BuiltinOp::fp_isgreater: return test(ir::Pred::gt, l, r);
+      case ast::BuiltinOp::fp_isgreaterequal: return test(ir::Pred::ge, l, r);
+      case ast::BuiltinOp::fp_isless: return test(ir::Pred::lt, l, r);
+      case ast::BuiltinOp::fp_islessequal: return test(ir::Pred::le, l, r);
+      case ast::BuiltinOp::fp_islessgreater: return pure(ir::Op::or_, result, {test(ir::Pred::lt, l, r), test(ir::Pred::gt, l, r)});
+      default: return pure(ir::Op::or_, result, {test(ir::Pred::ne, l, l), test(ir::Pred::ne, r, r)});
+    }
   }
 
   // The GNU type-generic bit operations (`__builtin_ctzg` and the rest) of an integer of up to 128
@@ -2656,6 +2768,17 @@ class Gen {
     const bool padded_result = x87(cast.info.type), padded_source = x87(from_type);
     uint32_t source_bits = 0;
     auto add_field = [&](ast::QualType type, ValueId value) {
+      // A signed integer's bits are read as its unsigned counterpart's, so that a slice of
+      // them is never widened with copies of its sign ([basic.fundamental]).
+      if (const IntRep rep = facts_.integer(type); rep.is_signed) {
+        const ast::Builtin same = rep.width == 8    ? ast::Builtin::unsigned_char
+                                  : rep.width == 16 ? ast::Builtin::unsigned_short
+                                  : rep.width == 32 ? ast::Builtin::unsigned_int
+                                                    : ast::Builtin::unsigned_long_long;
+        const ast::QualType bits = ast::builtin(facts_.interners(), same);
+        value = arithmetic(type, bits, value);
+        type = bits;
+      }
       source.push_back({type, value, facts_.integer(type).width});
       source_bits += source.back().bits;
     };
@@ -2684,6 +2807,16 @@ class Gen {
         if (!bits) throw Unsupported{"evaluating __builtin_bit_cast with this object representation"};
         value = pure(ir::Op::bit_cast, *bits, {value});
         type = *bits;
+      } else if (cls(from_type) == TypeClass::bool_) {
+        // A `bool` source is its byte, 0 or 1.
+        const ast::QualType byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+        value = arithmetic(from_type, byte, value);
+        type = byte;
+      } else if (cls(from_type) == TypeClass::pointer) {
+        // A pointer source is its address, which is never a constant ([bit.cast]/3).
+        const ast::QualType address = ast::builtin(facts_.interners(), ast::Builtin::unsigned_long_long);
+        value = pure(ir::Op::ptr_to_int, address, {value});
+        type = address;
       }
       add_field(type, value);
     }
