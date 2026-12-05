@@ -119,7 +119,7 @@ expr.prim.id.qual-1	expr.prim.id.qual	2	source/expressions.tex:1920	reject
 expr.prim.id.dtor-1	expr.prim.id.dtor	3	source/expressions.tex:2122	reject	
 expr.prim.lambda.general-1	expr.prim.lambda.general	1	source/expressions.tex:2180	accept	
 expr.prim.lambda.general-2	expr.prim.lambda.general	3	source/expressions.tex:2210	accept	
-expr.prim.lambda.general-3	expr.prim.lambda.general	5	source/expressions.tex:2245	reject	
+expr.prim.lambda.general-3	expr.prim.lambda.general	5	source/expressions.tex:2245	reject	Provide the block scope assumed by the capture-default and check both valid return types.
 expr.prim.lambda.general-4	expr.prim.lambda.general	6	source/expressions.tex:2259	accept	Place the three original declarations in block scope to check how the lambdas become generic.
 expr.prim.lambda.closure-1	expr.prim.lambda.closure	5	source/expressions.tex:2329	run	Run the two standalone calls in main and check both printer calls and the recursive factorial result.
 expr.prim.lambda.closure-2	expr.prim.lambda.closure	6	source/expressions.tex:2369	reject	
@@ -251,7 +251,7 @@ dcl.typedef-2	dcl.typedef	2	source/declarations.tex:797	reject
 dcl.typedef-3	dcl.typedef	3	source/declarations.tex:825	reject	
 dcl.typedef-4	dcl.typedef	4	source/declarations.tex:852	accept	
 dcl.typedef-5	dcl.typedef	5	source/declarations.tex:871	reject	
-dcl.constexpr-1	dcl.constexpr	1	source/declarations.tex:911	reject	
+dcl.constexpr-1	dcl.constexpr	1	source/declarations.tex:911	reject	Give constructor checks a valid class and test the invalid class specifier on its own declaration.
 dcl.constexpr-2	dcl.constexpr	3	source/declarations.tex:958	reject	Force the uninitialized read in constant evaluation and check the valid constexpr calls. GCC diagnoses the read and ycxx and Clang diagnose the required initializer.
 dcl.constexpr-3	dcl.constexpr	5	source/declarations.tex:1016	reject	
 dcl.constexpr-4	dcl.constexpr	6	source/declarations.tex:1036	reject	
@@ -751,7 +751,7 @@ temp.local-3	temp.local	4	source/templates.tex:5325	reject
 temp.local-4	temp.local	5	source/templates.tex:5341	reject	
 temp.local-5	temp.local	6	source/templates.tex:5358	reject	
 temp.local-6	temp.local	7	source/templates.tex:5383	accept	
-temp.dep.general-1	temp.dep.general	3	source/templates.tex:5475	accept	
+temp.dep.general-1	temp.dep.general	3	source/templates.tex:5475	run	Supply the dependent base, check the nested type, and run the increment through a dependent pointer.
 temp.dep.type-1	temp.dep.type	2	source/templates.tex:5551	accept	
 temp.dep.type-2	temp.dep.type	3	source/templates.tex:5595	accept	
 temp.dep.type-3	temp.dep.type	4	source/templates.tex:5624	accept	
@@ -762,9 +762,9 @@ temp.dep.expr-1	temp.dep.expr	3	source/templates.tex:5842	accept
 temp.dep.splice-1	temp.dep.splice	2	source/templates.tex:6136	accept	
 temp.dep.splice-2	temp.dep.splice	3	source/templates.tex:6155	reject	
 temp.dep.namespace-1	temp.dep.namespace	2	source/templates.tex:6182	accept	
-temp.dep.candidate-1	temp.dep.candidate	2	source/templates.tex:6348	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
-temp.dep.candidate-2	temp.dep.candidate	3	source/templates.tex:6384	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
-temp.dep.candidate-3	temp.dep.candidate	4	source/templates.tex:6409	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+temp.dep.candidate-1	temp.dep.candidate	2	source/templates.tex:6348	accept	Build both module interfaces with the draft headers and check lookup in the definition context.
+temp.dep.candidate-2	temp.dep.candidate	3	source/templates.tex:6384	accept	Build Std before M, whose dependent call finds swap in the instantiation context.
+temp.dep.candidate-3	temp.dep.candidate	4	source/templates.tex:6409	accept	Build F before its importer, which includes the operator declaration used during instantiation.
 temp.dep.candidate-4	temp.dep.candidate	5	source/templates.tex:6436	skip	8 translation unit(s) (codeblocktu): needs a multi-unit test
 temp.spec.general-1	temp.spec.general	3	source/templates.tex:6548	accept	
 temp.spec.general-2	temp.spec.general	7	source/templates.tex:6610	accept	

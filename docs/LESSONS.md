@@ -192,6 +192,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   allocator differs from the omitted primary's allocator. Keep that distinction, and check that
   the explicit alias and deduced primary calls both compile. Learned on #2242.
 
+- **Give draft examples the scope their syntax requires.** The lambda return deduction example's
+  successful capture-default needs block scope. A reviewed harness can provide it, preserve the
+  braced-return diagnostic, and check the two intended return types. Learned on #2239.
+
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
     runs `tools/build`, which started a second build in the session's `build/` and broke the
@@ -777,6 +781,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     verbatim and reduce them. #283's trigger was an inline constructor in an *intermediate*
     module, and #46's was a template specialization instantiated in the imported interface.
   - Learned on #726.
+- **Use the associated function to check a module lookup witness.** Compile the provider first,
+  then check that the importing module can instantiate the call. Remove the associated function
+  once as a control and verify that both oracles diagnose the dependent call. This confirms
+  that the ordered harness exercises lookup across the module boundary.
+  - Learned on #2378.
 - **An in-tree package and its consumers need the same `std` module provider.**
   The standalone benchmark target brought its own module flags and dependency
   into the compiler build. CMake generated a second `std` BMI for its
@@ -1634,6 +1643,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the test checks both choices.
   - Learned on #2385.
 
+- **A constructor needs a valid class to test a constant expression.** A rejected specifier
+  on the class can erase the type and leave lookup errors at its constructor and initializer.
+  Use a valid class for the constructor checks and a standalone declaration for the specifier.
+  Verify the initialized members in a translation unit that compiles successfully.
+  - Learned on #2341.
+
 - **An error in a header that nothing instantiates comes from the pattern's own analysis.**
   `<vector>` alone failed at `if constexpr (__y_bitwise())` with "the called function's body
   cannot be evaluated yet". The `consteval` and `if !consteval` on that line were not the cause:
@@ -2329,6 +2344,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give a host a feature as soon as its suite can pass with expected failures. On #646, 25
     host-qualified XFAIL rows, each naming its issue, made `run` hold on x86-64 Linux, and the
     core stage went from 35 s to 63 s on four cores.
+
+- **Keep the draft's header blocks as headers in an ordered test.** Generate a companion from
+  the pinned block and point its include sites at that file. Give unrelated examples distinct
+  companion names when the prose uses the same header name. Then check the provider and the
+  importer through the driver's ordered-unit path.
+  - Learned on #2379.
 
 - **A new target turns an OS gate into a machine gate.** On #1991, eight tests marked
   `REQUIRES: linux` were about x86-64 Linux (x87 `long double`, the host's x86-64 glibc headers).

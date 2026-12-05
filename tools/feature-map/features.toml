@@ -2674,6 +2674,7 @@ id = 'const-constexpr'
 name = '`constexpr` functions and variables (with C++14 relaxations)'
 group = 'const'
 clauses = ['dcl.constexpr', 'expr.const', 'expr.const.general', 'expr.const.core', 'expr.const.const', 'expr.const.init', 'expr.const.defns']
+coverage_tests = ['draft/dcl/dcl.constexpr-1.reject.cpp', 'own/consteval/constructor-members/defined-reference-helper.accept.cpp']
 std = 'C++11'
 ftm = '__cpp_constexpr'
 detect = '\bconstexpr\b'
