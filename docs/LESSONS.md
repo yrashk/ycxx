@@ -2668,6 +2668,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     with direct lowering reports on the same malformed input.
   - Learned on #2547.
 
+- **An inventory hit is only a starting point for regression coverage.** Reporting paths that
+  share a catalog identifier can differ in cause, source mapping, or presentation. A regression
+  can verify one surface while a different surface still needs evidence.
+  - Do: record the distinct path, ledger anchors, concrete regression, and tested commit. Check
+    each applicable surface before counting the path as verified.
+  - Learned on #2556.
+
 - **Qualified destruction combines type lookup and direct dispatch.** In [basic.lookup.qual],
   the type in `C::I::~I()` is looked up in `C`, and the terminal name in `I1::~I2()` takes
   type-only unqualified lookup.
