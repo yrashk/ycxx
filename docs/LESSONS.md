@@ -1062,6 +1062,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   trivial operations with a written `noexcept(false)` still followed older structural shortcuts.
   An independent review found four P0s there, all where the two disagreed.
   - Learned on #157.
+- **A destroying deallocation test needs both a destructor and a competing delete.**
+  A count of deallocations alone can miss a call to an ordinary deallocator or an
+  early destructor call by the delete-expression.
+  - Do: observe the live object when destroying `operator delete` begins and count each
+    destructor and deallocator separately. An explicitly global `::delete` with a private
+    member deallocator checks where class lookup stops.
+  - Learned on #2325.
+
 - **A class record keeps two sets of special-member facts: settle a selection in both.**
   `ClassRec::trivial_copyability` feeds the traits, while `move_usable`, `move_nontrivial` and
   `copy_nontrivial()` feed `trivial_for_calls`, `construct` and `implicit_move_differs`. On #2079
