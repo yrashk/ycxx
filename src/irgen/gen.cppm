@@ -1198,7 +1198,8 @@ class Gen {
       if (result_ && r.value.id != NodeId::none) {
         const At written = strip_parens(value);
         const bool selection = !F::evaluating_constants && !fn_.thunk &&
-                               is<ast::Conditional>(written) && class_prvalue(info(written));
+                               is<ast::Conditional>(written) && class_prvalue(info(written)) &&
+                               !is_wasm_pmf(info(written).type);
         const bool sequence = fn_.thunk && is<ast::OrderedBinary>(written) &&
                               get<ast::OrderedBinary>(written).op == ast::OrderedOp::comma;
         if (selection) {
@@ -1338,7 +1339,7 @@ class Gen {
     e = strip_parens(e);
     return (is<ast::Conditional>(e) ||
             (is<ast::OrderedBinary>(e) && get<ast::OrderedBinary>(e).op == ast::OrderedOp::comma)) &&
-           class_prvalue(info(e));
+           class_prvalue(info(e)) && !is_wasm_pmf(info(e).type);
   }
 
   // Follow the value of a class selection so a discarded bit cast still has
@@ -4300,11 +4301,10 @@ class Gen {
     return pure(ir::Op::or_, bt, {p_nz, v_nz});
   }
   std::pair<ValueId, ValueId> pmf_words(At e) {
-    while (is<ast::Paren>(e) || is<ast::DefaultArg>(e) || is<ast::DefaultSourceContext>(e)) {
-      if (is<ast::Paren>(e)) e = child(e, get<ast::Paren>(e).operand);
-      else if (is<ast::DefaultArg>(e)) e = child(e, get<ast::DefaultArg>(e).arg);
-      else e = child(e, get<ast::DefaultSourceContext>(e).arg);
-    }
+    if (is<ast::Paren>(e)) return pmf_words(child(e, get<ast::Paren>(e).operand));
+    if (is<ast::DefaultArg>(e)) return pinned([&] { return pmf_words(child(e, get<ast::DefaultArg>(e).arg)); });
+    if (is<ast::DefaultSourceContext>(e))
+      return with_default_source(e, [&](At arg) { return pmf_words(arg); });
     const ast::QualType ptr_t = pmf_ptr_word_type(), adj_t = pmf_adj_word_type();
     if (is<ast::OrderedBinary>(e)) {
       const auto ob = get<ast::OrderedBinary>(e);

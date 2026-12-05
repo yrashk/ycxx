@@ -981,6 +981,289 @@ int (D::*bad)(int) = &B::f;
 )");
 }
 
+void wasm_varargs_scoped_enums(const ast::Target& target) {
+  using T = l2::Type;
+  const T pi = l2::ptr_int(target.pointer_size);
+  const std::string src = R"(
+enum class E8 : signed char { a = -3 };
+enum class EU8 : unsigned char { a = 250 };
+enum class E16 : short { a = -5 };
+enum class EBool : bool { f, t };
+
+extern "C" int sink(int, ...);
+
+extern "C" int call_scoped_enum_literals() {
+  return sink(0, E8::a, EU8::a, E16::a, EBool::t, 77);
+}
+
+extern "C" int call_scoped_enum_params(E8 a, EU8 b, E16 c, EBool d) {
+  return sink(0, a, b, c, d, 77);
+}
+)";
+  auto u = lower_source(target, src);
+
+  auto verify_enum_va_fn = [&](std::string_view fn_name) {
+    auto it = u.functions.find(std::string(fn_name));
+    check(it != u.functions.end(), std::format("{}: missing {}", target.triple, fn_name));
+    if (it == u.functions.end()) return;
+    const l2::Function& vf = it->second;
+
+    bool found_20b_buf = false;
+    std::map<std::uint32_t, std::int64_t> const_pi;
+    std::map<std::uint32_t, std::int64_t> ptr_offset;
+    std::map<std::uint32_t, std::pair<l2::Op, l2::Type>> def_op;
+    struct StoredSlot {
+      std::int64_t offset;
+      l2::Type type;
+      l2::Op op;
+      l2::Type src_type;
+    };
+    std::vector<StoredSlot> stores;
+
+    for (std::uint32_t i = 0; i < vf.nodes.size(); ++i) {
+      const ir::NodeId nid{i};
+      const l2::Node& nd = vf.node(nid);
+      const auto imms = vf.imms_of(nid);
+      const auto ops = vf.operands_of(nid);
+      if (nd.nres == 1) {
+        const ir::ValueId r = vf.result(nid, 0);
+        const l2::Type src_t = ops.empty() ? l2::Type::state : vf.type(ops[0]);
+        def_op[ir::raw(r)] = {nd.op, src_t};
+        if (nd.op == l2::Op::const_ && vf.type(r) == pi) const_pi[ir::raw(r)] = std::int64_t(imms[0]);
+      }
+      if (nd.op == l2::Op::alloca && nd.nres == 1 && imms[0] == 20 && imms[1] == 4) {
+        found_20b_buf = true;
+        ptr_offset[ir::raw(vf.result(nid, 0))] = 0;
+      } else if (nd.op == l2::Op::ptradd && nd.nres == 1) {
+        if (auto base = ptr_offset.find(ir::raw(ops[0])); base != ptr_offset.end())
+          if (auto off = const_pi.find(ir::raw(ops[1])); off != const_pi.end())
+            ptr_offset[ir::raw(vf.result(nid, 0))] = base->second + off->second;
+      } else if (nd.op == l2::Op::store && ops.size() == 3) {
+        if (auto off = ptr_offset.find(ir::raw(ops[1])); off != ptr_offset.end()) {
+          auto d = def_op.find(ir::raw(ops[2]));
+          stores.push_back({off->second, vf.type(ops[2]), d != def_op.end() ? d->second.first : l2::Op::const_,
+                            d != def_op.end() ? d->second.second : l2::Type::state});
+        }
+      }
+    }
+
+    check(found_20b_buf, std::format("{}: {}: 20B/align-4 varargs buffer alloca", target.triple, fn_name));
+    check(stores.size() == 5, std::format("{}: {}: expected 5 varargs stores, got {}", target.triple, fn_name, stores.size()));
+    if (stores.size() != 5) return;
+    // Offset 0: E8 (signed char) -> sext i8 -> i32.
+    check(stores[0].offset == 0 && stores[0].type == T::i32 && stores[0].op == l2::Op::sext && stores[0].src_type == T::i8,
+          std::format("{}: {}: slot 0 (E8) is sext i8->i32 at +0", target.triple, fn_name));
+    // Offset 4: EU8 (unsigned char) -> zext i8 -> i32.
+    check(stores[1].offset == 4 && stores[1].type == T::i32 && stores[1].op == l2::Op::zext && stores[1].src_type == T::i8,
+          std::format("{}: {}: slot 1 (EU8) is zext i8->i32 at +4", target.triple, fn_name));
+    // Offset 8: E16 (short) -> sext i16 -> i32.
+    check(stores[2].offset == 8 && stores[2].type == T::i32 && stores[2].op == l2::Op::sext && stores[2].src_type == T::i16,
+          std::format("{}: {}: slot 2 (E16) is sext i16->i32 at +8", target.triple, fn_name));
+    // Offset 12: EBool (bool) -> zext i1 -> i32.
+    check(stores[3].offset == 12 && stores[3].type == T::i32 && stores[3].op == l2::Op::zext && stores[3].src_type == T::i1,
+          std::format("{}: {}: slot 3 (EBool) is zext i1->i32 at +12", target.triple, fn_name));
+    // Offset 16: trailing int (77) -> i32.
+    check(stores[4].offset == 16 && stores[4].type == T::i32,
+          std::format("{}: {}: slot 4 (int) is i32 at +16", target.triple, fn_name));
+  };
+
+  verify_enum_va_fn("call_scoped_enum_literals");
+  verify_enum_va_fn("call_scoped_enum_params");
+
+  // Defense-in-depth: synthetic L1 Op::va_arg for narrow scalar (i8/i16/i1) aligns to 4 and steps by 4.
+  constexpr ast::QualType ty_ptr_va{1};
+  constexpr ast::QualType ty_i8{2};
+  constexpr ast::QualType ty_i16{3};
+  constexpr ast::QualType ty_bool{4};
+  struct NarrowVaLayout {
+    std::uint8_t ps;
+    ir::TypeLayout type(ast::QualType t) const {
+      using enum ir::TypeKind;
+      if (t == ty_ptr_va) return {pointer, ps, ps, false, {}};
+      if (t == ty_i8) return {integer, 1, 1, true, {}};
+      if (t == ty_i16) return {integer, 2, 2, true, {}};
+      if (t == ty_bool) return {boolean, 1, 1, false, {}};
+      return {};
+    }
+    ir::SubObject step(ast::QualType, ir::PathStep) const { return {}; }
+    ir::ConstValue constant(ast::ConstId) const { return {}; }
+  };
+  ir::Builder b;
+  const ir::Ty params[] = {ir::Ty::state(), ir::Ty::of(ty_ptr_va)};
+  const ir::BlockId entry = b.add_block(params);
+  ir::ValueId st = b.param(entry, 0);
+  const ir::ValueId ap = b.param(entry, 1);
+  for (ast::QualType qt : {ty_i8, ty_i16, ty_bool}) {
+    const ir::Ty res[] = {ir::Ty::state(), ir::Ty::of(qt)};
+    const ir::ValueId ops[] = {st, ap};
+    const ir::NodeId vn = b.emit(entry, ir::Op::va_arg, 0, res, ops, {}, {});
+    st = b.result(vn, 0);
+  }
+  const ir::ValueId ret_ops[] = {st};
+  b.emit(entry, ir::Op::ret, 0, {}, ret_ops, {}, {});
+  auto built = b.finish();
+  check(built.has_value(), built ? "narrow va_arg L1 built" : built.error());
+  if (!built) return;
+  ir::LowerConfig cfg{};
+  cfg.pointer_bytes = target.pointer_size;
+  cfg.wasm_abi = true;
+  cfg.binary128 = true;
+  auto lowered = ir::lower(built->function, ast::EntityId(1), NarrowVaLayout{target.pointer_size}, cfg);
+  check(lowered.has_value(), lowered ? "narrow va_arg lowered" : lowered.error().message);
+  if (!lowered) return;
+  check(l2::verify(*lowered).has_value(), "narrow va_arg L2 verifies");
+  int step4_count = 0;
+  for (std::uint32_t i = 0; i < lowered->nodes.size(); ++i) {
+    const ir::NodeId nid{i};
+    const l2::Node& nd = lowered->node(nid);
+    if (nd.op == l2::Op::ptradd && nd.nres == 1) {
+      const ir::ValueId step_v = lowered->operands_of(nid)[1];
+      for (std::uint32_t j = 0; j < lowered->nodes.size(); ++j) {
+        const ir::NodeId jid{j};
+        const l2::Node& jnd = lowered->node(jid);
+        if (jnd.op == l2::Op::const_ && jnd.nres == 1 && lowered->result(jid, 0) == step_v &&
+            lowered->imms_of(jid)[0] == 4)
+          ++step4_count;
+      }
+    }
+  }
+  check(step4_count == 3, std::format("{}: narrow va_arg emits 3 ptradd+4 steps, got {}", target.triple, step4_count));
+}
+
+void wasm_pmf_selection_and_default_source(const ast::Target& target) {
+  // Part A: Full L1->L2 lowering for non-value trap arms, comma, nested ternary, aggregate init,
+  // return statement, and DefaultArg/DefaultSourceContext (__builtin_LINE()) through pmf_words
+  // under base_to_derived conversion.
+  {
+    const std::string src = R"(
+struct Base1 { int a = 1; };
+struct Base2 {
+  int b = 2;
+  virtual int g(int x) { return b + x; }
+  int h(int x) { return b * x; }
+};
+struct Derived : Base1, Base2 {
+  int c = 3;
+};
+using Base2Pmf = int (Base2::*)(int);
+using DerivedPmf = int (Derived::*)(int);
+struct PmfHolder { Base2Pmf fn; };
+
+extern "C" int record_line(int line);
+
+Base2Pmf ret_trap_arm(bool cond) {
+  return cond ? &Base2::g : (__builtin_trap(), &Base2::h);
+}
+
+int local_agg_nested_comma_pmf(Derived& d, bool c1, bool c2) {
+  Base2Pmf p1 = c1 ? &Base2::g : (c2 ? &Base2::h : (__builtin_trap(), &Base2::g));
+  PmfHolder h = { c1 ? &Base2::g : (__builtin_trap(), &Base2::h) };
+  Base2Pmf p2 = (__builtin_trap(), &Base2::g);
+  return (d.*p1)(1) + (d.*h.fn)(2) + (d.*p2)(3);
+}
+
+#line 100
+int call_with_default_pmf(Derived& d, DerivedPmf p = (record_line(__builtin_LINE()), &Base2::g)) {
+  return (d.*p)(1);
+}
+
+int invoke_default_pmf(Derived& d) {
+#line 777
+  return call_with_default_pmf(d);
+}
+)";
+    auto u = lower_source(target, src);
+    check(u.functions.contains("ret_trap_arm"), std::format("{}: ret_trap_arm lowered", target.triple));
+    check(u.functions.contains("local_agg_nested_comma_pmf"),
+          std::format("{}: local_agg_nested_comma_pmf lowered", target.triple));
+    auto it = u.functions.find("invoke_default_pmf");
+    check(it != u.functions.end(), std::format("{}: invoke_default_pmf lowered", target.triple));
+    if (it != u.functions.end()) {
+      // Verify `__builtin_LINE()` inside the default PMF argument (wrapped in `base_to_derived`
+      // conversion -> `pmf_words` -> `DefaultSourceContext`) evaluates to caller line 777, not 100.
+      const l2::Function& fn = it->second;
+      bool saw_caller_line = false;
+      bool saw_decl_line = false;
+      for (std::uint32_t i = 0; i < fn.nodes.size(); ++i) {
+        const ir::NodeId nid{i};
+        const l2::Node& nd = fn.node(nid);
+        if (nd.op == l2::Op::const_ && nd.nres == 1 && fn.type(fn.result(nid, 0)) == l2::Type::i32) {
+          const std::uint64_t val = fn.imms_of(nid)[0];
+          if (val == 777) saw_caller_line = true;
+          if (val == 100) saw_decl_line = true;
+        }
+      }
+      check(saw_caller_line, std::format("{}: pmf_words preserves DefaultSourceContext caller line 777", target.triple));
+      check(!saw_decl_line, std::format("{}: pmf_words does not leak default-arg declaration line 100", target.triple));
+    }
+  }
+
+  // Part B: IRGen verification for all 5 `throw 1` Wasm PMF initializer forms (local var, return,
+  // aggregate initializer `{ ... }`, nested ternary, and comma `(throw 1, &Base2::g)`).
+  // Previously rejected by `class_selection` / `selecting_initializer_` before reaching `pmf_words`.
+  {
+    const std::string src = R"(
+struct Base2 {
+  int b = 2;
+  virtual int g(int x) { return b + x; }
+  int h(int x) { return b * x; }
+};
+using Base2Pmf = int (Base2::*)(int);
+struct PmfHolder { Base2Pmf fn; };
+
+int local_throw(Base2& b, bool cond) {
+  Base2Pmf p = cond ? &Base2::g : throw 1;
+  return (b.*p)(1);
+}
+
+Base2Pmf return_throw(bool cond) {
+  return cond ? &Base2::g : throw 1;
+}
+
+int agg_throw(Base2& b, bool cond) {
+  PmfHolder h = { cond ? &Base2::g : throw 1 };
+  return (b.*h.fn)(2);
+}
+
+int nested_throw(Base2& b, bool c1, bool c2) {
+  Base2Pmf p = c1 ? &Base2::g : (c2 ? &Base2::h : throw 1);
+  return (b.*p)(3);
+}
+
+int comma_throw(Base2& b) {
+  Base2Pmf p = (throw 1, &Base2::g);
+  return (b.*p)(4);
+}
+)";
+    pl::Session s;
+    pp::Config cfg;
+    cfg.target = &target;
+    cfg.compatibility = ast::Compatibility::clang;
+    s.set_source(tu, "pmf_throw.cpp", src, "pmf_throw.o", {}, cfg);
+    const pl::TranslationUnit& unit = s.get<pl::TuUnit>(tu);
+    check(!unit.front_failed, std::format("{}: pmf_throw frontend succeeded", target.triple));
+    int checked_fns = 0;
+    for (const pl::FunctionDef& f : unit.functions) {
+      auto e = std::ranges::find(unit.entities, f.entity, &pl::Entity::id);
+      if (e == unit.entities.end()) continue;
+      if (e->name != "local_throw" && e->name != "return_throw" && e->name != "agg_throw" &&
+          e->name != "nested_throw" && e->name != "comma_throw")
+        continue;
+      ++checked_fns;
+      const pl::FunctionIrValue& ig = s.get<pl::FunctionIr>({tu, f.entity});
+      check(!ig.error && ig.body.has_value(),
+            std::format("{}: FunctionIr {} failed: {}", target.triple, e->name, ig.error ? ig.error->message : "no body"));
+      if (ig.body) {
+        const bool has_throw = std::ranges::any_of(ig.body->nodes, [](const ir::Node& nd) {
+          return nd.op == ir::Op::throw_;
+        });
+        check(has_throw, std::format("{}: IrGen {} emitted ir::Op::throw_", target.triple, e->name));
+      }
+    }
+    check(checked_fns == 5, std::format("{}: checked all 5 throw PMF functions, got {}", target.triple, checked_fns));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -990,8 +1273,12 @@ int main() {
   l2body_hash_and_serialize();
   wasm_abi_records_and_128(ast::wasm32_unknown);
   wasm_abi_records_and_128(ast::wasm64_unknown);
+  wasm_varargs_scoped_enums(ast::wasm32_unknown);
+  wasm_varargs_scoped_enums(ast::wasm64_unknown);
   wasm_cxx_abi(ast::wasm32_unknown);
   wasm_cxx_abi(ast::wasm64_unknown);
+  wasm_pmf_selection_and_default_source(ast::wasm32_unknown);
+  wasm_pmf_selection_and_default_source(ast::wasm64_unknown);
   wasm_static_pmf_and_rtti_objects(ast::wasm32_unknown);
   wasm_static_pmf_and_rtti_objects(ast::wasm64_unknown);
   wasm_pmf_sema_negative(ast::wasm32_unknown);

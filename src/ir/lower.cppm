@@ -948,7 +948,15 @@ class Lowering {
           }
         } else {
           const TypeLayout al = layout(cxx(l1ops[i]));
-          wasm_va_args.push_back({v, b_.peek().type(v), al.size, al.align});
+          const T vt = b_.peek().type(v);
+          if (auto abi = abi_type(vt)) {
+            // Narrow scalars (e.g., scoped enums with 1B/2B underlying type) occupy a 4-byte,
+            // 4-byte-aligned i32 slot extended according to signedness (`bool` zero-extended).
+            const ValueId ext = resize(v, *abi, vt != T::i1 && al.is_signed);
+            wasm_va_args.push_back({ext, *abi, 4, 4});
+          } else {
+            wasm_va_args.push_back({v, vt, al.size, al.align});
+          }
         }
         continue;
       }
@@ -1612,8 +1620,10 @@ class Lowering {
           auto fetch = type_of(fetch_cxx);
           if (!fetch) return fail(fetch.error());
           const TypeLayout fl = layout(fetch_cxx);
+          const std::uint64_t step = abi_type(*fetch) ? 4 : fl.size;
+          const std::uint32_t align = abi_type(*fetch) ? 4 : fl.align;
           auto [after, val] =
-              detail::wasm_emit_va_arg(b_, in(n, 0), in(n, 1), *fetch, fl.size, fl.align, config_.pointer_bytes, o);
+              detail::wasm_emit_va_arg(b_, in(n, 0), in(n, 1), *fetch, step, align, config_.pointer_bytes, o);
           out(n, 0, after);
           out(n, 1, val);
           return {};
