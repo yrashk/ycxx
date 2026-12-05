@@ -827,12 +827,15 @@ public:
   }
   // A typedef-name the implementation declares where nothing else does (docs/EXTENSIONS.md):
   // `__builtin_va_list`, the type used by the target's C headers and libycxx's `va_list`, and
-  // `__int128_t` and `__uint128_t`, which the macOS SDK's `mach/arm/_structs.h` uses.
+  // `__int128_t` and `__uint128_t`, which the macOS SDK's `mach/arm/_structs.h` uses, and
+  // `_Float16`, the binary16 type ([basic.extended.fp]) the macOS SDK's `math.h` declares
+  // functions of, where the target has one.
   std::optional<QualType> builtin_type_name(NameId name) {
     const std::string_view spelling = ins().names.spelling(name);
     if (spelling == "__builtin_va_list") return w_->builtin_va_list();
     if (spelling == "__int128_t") return builtin(Builtin::int128);
     if (spelling == "__uint128_t") return builtin(Builtin::unsigned_int128);
+    if (spelling == "_Float16" && w_->target.has(Builtin::float16)) return builtin(Builtin::float16);
     return std::nullopt;
   }
   bool conflicts_with_imported_alias(std::span<const ast::DeclSema> imported, QualType type) {
