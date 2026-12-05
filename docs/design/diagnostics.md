@@ -61,6 +61,9 @@ only filters an already reported error.
 Review how each producer reaches the shared diagnostic and where it can be observed. Check the
 cause and the available source or invocation context. Record conditional notes, help, and edits
 when they apply. A driver failure can identify an object or option without a C++ source range.
+An engine query's error callback can present the same cause at another trace stage. Check the
+query that owns the error, its parent summaries, and any direct error buffers before recording
+which paths share evidence. [#2568](https://github.com/yrashk/ycxx/issues/2568)
 A `ycxx build` error can point into `build.ycxx`, or name the target and action that failed.
 Review manifest parsing, planning, and diagnostics from bundled rules. [#2468](https://github.com/yrashk/ycxx/issues/2468)
 A portable policy runtime guard can report at runtime without an editor or engine trace.
