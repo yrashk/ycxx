@@ -789,6 +789,7 @@ struct FunctionSourceQ {
 struct Generated {
   std::optional<irgen::FunctionIr> ir;
   std::optional<BackError> error;
+  bool plain_immediate_template = false;  // FunctionDef::plain_immediate_template
 };
 struct FunctionGen {
   using Key = FnKey;
@@ -805,6 +806,7 @@ struct FunctionIrValue {
   bool unwinds = false;     // irgen::FunctionIr::unwinds
   bool terminates = false;  // irgen::FunctionIr::terminates
   bool throws = false;      // irgen::FunctionIr::throws
+  bool plain_immediate_template = false;  // FunctionDef::plain_immediate_template
 };
 struct FunctionIr {
   using Key = FnKey;
@@ -1762,7 +1764,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
                                         std::move(f.error().message));
     co_return Generated{std::nullopt, std::move(error)};
   }
-  co_return Generated{std::move(*f), std::nullopt};
+  co_return Generated{std::move(*f), std::nullopt, d.plain_immediate_template};
 }
 
 namespace {
@@ -1839,7 +1841,8 @@ std::string Optimized::show(const Machine& m) {
 engine::query_task<FunctionIrValue> FunctionIr::run(engine::Ctx& cx, FnKey k) {
   const Generated& g = co_await cx.fetch<FunctionGen>(k);
   if (!g.ir) co_return FunctionIrValue{std::nullopt, g.error};
-  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates, g.ir->throws};
+  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates, g.ir->throws,
+                            g.plain_immediate_template};
 }
 
 engine::query_task<ir::FunctionDebug> FunctionDebug::run(engine::Ctx& cx, FnKey k) {
@@ -1951,13 +1954,11 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   config.eight_byte_stack_slots = aapcs64_linux;
   config.aapcs64_va_list = aapcs64_linux;
   config.binary128 = aapcs64_linux;
-  if (f.body && !f.body->nodes.empty()) {
-    const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
-    // A retained immediate caller can reference this definition, which never runs natively
-    // ([expr.const.imm]). Keep its ABI and symbol while constant evaluation continues to execute
-    // the original L1: its body can call immediate functions that have no native definition.
-    if (src.def.plain_immediate_template) config.unreachable_body = ir::NodeId(0);
-  }
+  // A retained immediate caller can reference this definition, which never runs natively
+  // ([expr.const.imm]). Keep its ABI and symbol while constant evaluation continues to execute
+  // the original L1: its body can call immediate functions that have no native definition.
+  // FunctionIr carries the flag so that Lower reads no FunctionSourceQ off Linux.
+  if (f.body && !f.body->nodes.empty() && f.plain_immediate_template) config.unreachable_body = ir::NodeId(0);
   if (target_is_linux) {
     const ast::Interners& in = *universe().in;
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
