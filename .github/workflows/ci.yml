@@ -1,8 +1,9 @@
 name: ci
 
 # The pull-request and main tiers (DECISIONS §9). Both hosts, stages in fail-fast order: policy,
-# build with the bootstrap smoke test, then the test driver's tier. A newer push to the same
-# branch or PR cancels the older run, and documentation-only changes run nothing. The last job
+# build with the bootstrap smoke test, then the test driver's tier. A newer push to a PR cancels
+# its older run. On main the running run finishes and only the newest push waits behind it, since
+# main merges more often than a run takes. Documentation-only changes run nothing. The last job
 # records the run's wall time.
 
 on:
@@ -15,7 +16,7 @@ on:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
