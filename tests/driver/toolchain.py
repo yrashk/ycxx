@@ -127,6 +127,12 @@ TARGETS = {
     'x86_64-pc-linux-gnu': 'linux-x86_64', 'x86_64-unknown-linux-gnu': 'linux-x86_64',
     'x86_64-linux-gnu': 'linux-x86_64', 'arm64-apple-darwin': 'darwin-arm64',
     'aarch64-apple-darwin': 'darwin-arm64',
+    'wasm32-unknown-unknown': 'wasm32-unknown', 'wasm32': 'wasm32-unknown',
+    'wasm32-wasip1': 'wasm32-wasip1', 'wasm32-wasi': 'wasm32-wasip1',
+    'wasm32-unknown-wasip1': 'wasm32-wasip1', 'wasm32-unknown-wasi': 'wasm32-wasip1',
+    'wasm64-unknown-unknown': 'wasm64-unknown', 'wasm64': 'wasm64-unknown',
+    'wasm64-wasip1': 'wasm64-wasip1', 'wasm64-wasi': 'wasm64-wasip1',
+    'wasm64-unknown-wasip1': 'wasm64-wasip1', 'wasm64-unknown-wasi': 'wasm64-wasip1',
 }
 
 

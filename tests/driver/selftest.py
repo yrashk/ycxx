@@ -449,6 +449,12 @@ endif()
         failures, ycxx and Clang get the target's flags, GCC is no oracle, and a program needs an
         emulator to run."""
         self.assertEqual(toolchain.target_host('aarch64-unknown-linux-gnu'), 'linux-arm64')
+        self.assertEqual(toolchain.target_host('wasm32-unknown-unknown'), 'wasm32-unknown')
+        self.assertEqual(toolchain.target_host('wasm32-wasip1'), 'wasm32-wasip1')
+        self.assertEqual(toolchain.target_host('wasm32-wasi'), 'wasm32-wasip1')
+        self.assertEqual(toolchain.target_host('wasm64-unknown-unknown'), 'wasm64-unknown')
+        self.assertEqual(toolchain.target_host('wasm64-wasip1'), 'wasm64-wasip1')
+        self.assertEqual(toolchain.target_host('wasm64-wasi'), 'wasm64-wasip1')
         self.assertEqual(toolchain.target_host(None), toolchain.HOST)
         with self.assertRaises(ValueError):
             toolchain.target_host('riscv64-linux-gnu')

@@ -41,19 +41,19 @@ struct BuiltinLayout {
   FloatFormat format = FloatFormat::none;
 };
 
-// What `__builtin_va_list` names (docs/EXTENSIONS.md): `char*` in Apple's arm64 ABI; the System
-// V x86-64 ABI's `__va_list_tag[1]`; AAPCS64's `__va_list` record (AAPCS64 appendix "Variable
-// argument lists").
-enum class VaList : u8 { char_pointer, sysv_x86_64, aapcs64 };
+// What `__builtin_va_list` names (docs/EXTENSIONS.md): `char*` in Apple's arm64 ABI; `void*` on
+// WebAssembly; the System V x86-64 ABI's `__va_list_tag[1]`; AAPCS64's `__va_list` record (AAPCS64
+// appendix "Variable argument lists").
+enum class VaList : u8 { char_pointer, void_pointer, sysv_x86_64, aapcs64 };
 
 // The rules for which classes pass indirectly (docs/compatibility.toml).
 enum class CallTriviality : u8 { itanium, apple, gcc };
 
 enum class Compatibility : u8 { spec, gcc, clang };
 
-enum class Architecture : u8 { aarch64, x86_64 };
-enum class OperatingSystem : u8 { darwin, linux_ };
-enum class ObjectFormat : u8 { macho, elf };
+enum class Architecture : u8 { aarch64, x86_64, wasm32, wasm64 };
+enum class OperatingSystem : u8 { darwin, linux_, none, wasi };
+enum class ObjectFormat : u8 { macho, elf, wasm };
 
 // Native operations the compiler implements for a target. Their source and ABI
 // preconditions are checked by each operation's own analysis.
@@ -91,7 +91,7 @@ struct Target {
   Builtin intptr_type;
   Builtin wint_type;
   Builtin sig_atomic_type;
-  std::string_view multiarch;  // the C library directory within usr/include, when there is one
+  std::string_view multiarch;  // the C library directory within usr/include (Linux) or include (WASI), when there is one
   VaList va_list;
   CallTriviality call_triviality;  // the default
   bool apple_calls;                 // whether `-fclass-call-abi=apple` is offered
@@ -102,15 +102,22 @@ struct Target {
   // Standard unsigned integers have eight-bit bytes, pure binary values and no padding.
   bool little_endian_unsigned_integers = false;
   // Whether ycxx generates code for the target. A target without it is analysed (syntax checks,
-  // preprocessing, the driver's queries) but not compiled to objects or linked (#1991).
+  // preprocessing, the driver's queries) but not compiled to objects or linked (#1991, #2549).
   bool code_generation = true;
   // Whether an unnamed bit-field's declared type raises the alignment of its record ([class.bit]),
   // as on aarch64-linux-gnu. Elsewhere only one wider than its type does (`Placed::wide_bit_width`),
   // except under -fcompat=gcc on arm64 Darwin (`unnamed_bit_field_placed`).
   bool unnamed_bit_field_alignment = false;
+  // Default alignment for `operator new` ([expr.new], `__STDCPP_DEFAULT_NEW_ALIGNMENT__`).
+  u8 default_new_alignment = 16;
+  // Whether the target supports multiple threads (`__STDCPP_THREADS__`).
+  bool threads = true;
+  // Whether math functions do not set `errno` (`__NO_MATH_ERRNO__`).
+  bool no_math_errno = false;
 
   constexpr BuiltinLayout operator[](Builtin b) const { return layout[std::to_underlying(b)]; }
   constexpr bool has(Builtin b) const { return (*this)[b].size != 0; }
+  constexpr bool is_wasm() const { return object_format == ObjectFormat::wasm; }
   constexpr bool supports(NativeOperation operation) const {
     return (native_operations & std::to_underlying(operation)) != 0;
   }
@@ -135,8 +142,8 @@ struct Target {
   }
 };
 
-// Itanium C++ ABI §2.3: a data member pointer is a ptrdiff_t; on both supported
-// LP64 targets a member function pointer is a code pointer and a ptrdiff_t adjustment.
+// Itanium C++ ABI §2.3: a data member pointer is a ptrdiff_t; on all supported targets
+// a member function pointer is a pointer-sized word and a ptrdiff_t adjustment.
 constexpr BuiltinLayout member_pointer_layout(const Target& t, bool function) {
   BuiltinLayout offset = t[t.ptrdiff_type];
   if (!function) return offset;
@@ -288,7 +295,8 @@ constexpr u8 over_width_bit_field_alignment(const Target& target, Compatibility 
   // Itanium §2.4 selects the largest integral POD allocation unit that fits the width.
   using enum Builtin;
   for (const auto type : {unsigned_char, unsigned_short, unsigned_int, unsigned_long_long, unsigned_int128}) {
-    if (type == unsigned_int128 && mode == Compatibility::clang && target.operating_system == OperatingSystem::linux_)
+    if (type == unsigned_int128 && mode == Compatibility::clang &&
+        (target.operating_system == OperatingSystem::linux_ || target.object_format == ObjectFormat::wasm))
       continue;
     const auto layout = target[type];
     if (layout.size && layout.size * 8 <= width) alignment = std::max(alignment, layout.align);
@@ -591,6 +599,29 @@ consteval std::array<BuiltinLayout, builtin_count> lp64(std::initializer_list<La
   return r;
 }
 
+// WebAssembly builtin layout for word width `word` (4 for wasm32 ILP32, 8 for wasm64 LP64).
+// `_Float16` and `__bf16` are omitted because WebAssembly does not support them.
+consteval std::array<BuiltinLayout, builtin_count> wasm(u8 word) {
+  using enum Builtin;
+  constexpr auto binary32 = FloatFormat::binary32, binary64 = FloatFormat::binary64,
+                 binary128 = FloatFormat::binary128;
+  return layouts({
+      {nullptr_t, {word, word}},
+      {bool_, {1, 1}},
+      {char_, {1, 1}}, {signed_char, {1, 1}}, {unsigned_char, {1, 1}},
+      {wchar_t_, {4, 4}}, {char8_t_, {1, 1}}, {char16_t_, {2, 2}}, {char32_t_, {4, 4}},
+      {short_, {2, 2}}, {unsigned_short, {2, 2}}, {int_, {4, 4}}, {unsigned_int, {4, 4}},
+      {long_, {word, word}}, {unsigned_long, {word, word}},
+      {long_long, {8, 8}}, {unsigned_long_long, {8, 8}},
+      {int128, {16, 16}}, {unsigned_int128, {16, 16}},
+      {float_, {4, 4, binary32}}, {double_, {8, 8, binary64}},
+      {long_double, {16, 16, binary128}},
+      {float32, {4, 4, binary32}}, {float64, {8, 8, binary64}},
+      {float128, {16, 16, binary128}},
+      {meta_info, {word, word}},
+  });
+}
+
 }  // namespace detail
 
 // arm64-apple-darwin: `char` is signed and `long double` is `double` (Apple's ARM64 ABI); no
@@ -625,6 +656,7 @@ inline constexpr Target aarch64_darwin{
                          std::to_underlying(NativeOperation::gnu_atomic64),
     .always_pic = true,
     .little_endian_unsigned_integers = true,
+    .no_math_errno = true,
 };
 
 // x86_64-linux-gnu (System V): `long double` is the x87 80-bit format in 16 bytes.
@@ -704,10 +736,166 @@ inline constexpr Target aarch64_linux{
     .unnamed_bit_field_alignment = true,
 };
 
+// WebAssembly targets (docs/design/wasm-target.md, #2548, #2549): ILP32 on wasm32, LP64
+// (Memory64) on wasm64, signed `char`/`wchar_t`/`wint_t`, binary128 `long double`, `va_list` as
+// `void*`, and `long long` for `int64_t`/`intmax_t` on both widths. Single-threaded GNU atomics
+// are always lock-free; code generation follows in later slices.
+inline constexpr Target wasm32_unknown{
+    .triple = "wasm32-unknown-unknown",
+    .architecture = Architecture::wasm32,
+    .operating_system = OperatingSystem::none,
+    .object_format = ObjectFormat::wasm,
+    .layout = detail::wasm(4),
+    .pointer_size = 4,
+    .pointer_align = 4,
+    .char_signed = true,
+    .wchar_underlying = Builtin::int_,
+    .char16_underlying = Builtin::unsigned_short,
+    .char32_underlying = Builtin::unsigned_int,
+    .size_type = Builtin::unsigned_long,
+    .ptrdiff_type = Builtin::long_,
+    .exact_width_int_types = {Builtin::signed_char, Builtin::short_, Builtin::int_, Builtin::long_long},
+    .intmax_type = Builtin::long_long,
+    .intptr_type = Builtin::long_,
+    .wint_type = Builtin::int_,
+    .sig_atomic_type = Builtin::long_,
+    .multiarch = {},
+    .va_list = VaList::void_pointer,
+    .call_triviality = CallTriviality::itanium,
+    .apple_calls = false,
+    .native_operations = std::to_underlying(NativeOperation::gnu_atomic8) |
+                         std::to_underlying(NativeOperation::gnu_atomic16) |
+                         std::to_underlying(NativeOperation::gnu_atomic32) |
+                         std::to_underlying(NativeOperation::gnu_atomic64),
+    .always_pic = false,
+    .little_endian_unsigned_integers = true,
+    .code_generation = false,
+    .unnamed_bit_field_alignment = false,
+    .default_new_alignment = 16,
+    .threads = false,
+    .no_math_errno = true,
+};
+
+inline constexpr Target wasm32_wasip1{
+    .triple = "wasm32-wasip1",
+    .architecture = Architecture::wasm32,
+    .operating_system = OperatingSystem::wasi,
+    .object_format = ObjectFormat::wasm,
+    .layout = detail::wasm(4),
+    .pointer_size = 4,
+    .pointer_align = 4,
+    .char_signed = true,
+    .wchar_underlying = Builtin::int_,
+    .char16_underlying = Builtin::unsigned_short,
+    .char32_underlying = Builtin::unsigned_int,
+    .size_type = Builtin::unsigned_long,
+    .ptrdiff_type = Builtin::long_,
+    .exact_width_int_types = {Builtin::signed_char, Builtin::short_, Builtin::int_, Builtin::long_long},
+    .intmax_type = Builtin::long_long,
+    .intptr_type = Builtin::long_,
+    .wint_type = Builtin::int_,
+    .sig_atomic_type = Builtin::long_,
+    .multiarch = "wasm32-wasip1",
+    .va_list = VaList::void_pointer,
+    .call_triviality = CallTriviality::itanium,
+    .apple_calls = false,
+    .native_operations = std::to_underlying(NativeOperation::gnu_atomic8) |
+                         std::to_underlying(NativeOperation::gnu_atomic16) |
+                         std::to_underlying(NativeOperation::gnu_atomic32) |
+                         std::to_underlying(NativeOperation::gnu_atomic64),
+    .always_pic = false,
+    .little_endian_unsigned_integers = true,
+    .code_generation = false,
+    .unnamed_bit_field_alignment = false,
+    .default_new_alignment = 16,
+    .threads = false,
+    .no_math_errno = true,
+};
+
+inline constexpr Target wasm64_unknown{
+    .triple = "wasm64-unknown-unknown",
+    .architecture = Architecture::wasm64,
+    .operating_system = OperatingSystem::none,
+    .object_format = ObjectFormat::wasm,
+    .layout = detail::wasm(8),
+    .pointer_size = 8,
+    .pointer_align = 8,
+    .char_signed = true,
+    .wchar_underlying = Builtin::int_,
+    .char16_underlying = Builtin::unsigned_short,
+    .char32_underlying = Builtin::unsigned_int,
+    .size_type = Builtin::unsigned_long,
+    .ptrdiff_type = Builtin::long_,
+    .exact_width_int_types = {Builtin::signed_char, Builtin::short_, Builtin::int_, Builtin::long_long},
+    .intmax_type = Builtin::long_long,
+    .intptr_type = Builtin::long_,
+    .wint_type = Builtin::int_,
+    .sig_atomic_type = Builtin::long_,
+    .multiarch = {},
+    .va_list = VaList::void_pointer,
+    .call_triviality = CallTriviality::itanium,
+    .apple_calls = false,
+    .native_operations = std::to_underlying(NativeOperation::gnu_atomic8) |
+                         std::to_underlying(NativeOperation::gnu_atomic16) |
+                         std::to_underlying(NativeOperation::gnu_atomic32) |
+                         std::to_underlying(NativeOperation::gnu_atomic64),
+    .always_pic = false,
+    .little_endian_unsigned_integers = true,
+    .code_generation = false,
+    .unnamed_bit_field_alignment = false,
+    .default_new_alignment = 16,
+    .threads = false,
+    .no_math_errno = true,
+};
+
+inline constexpr Target wasm64_wasip1{
+    .triple = "wasm64-wasip1",
+    .architecture = Architecture::wasm64,
+    .operating_system = OperatingSystem::wasi,
+    .object_format = ObjectFormat::wasm,
+    .layout = detail::wasm(8),
+    .pointer_size = 8,
+    .pointer_align = 8,
+    .char_signed = true,
+    .wchar_underlying = Builtin::int_,
+    .char16_underlying = Builtin::unsigned_short,
+    .char32_underlying = Builtin::unsigned_int,
+    .size_type = Builtin::unsigned_long,
+    .ptrdiff_type = Builtin::long_,
+    .exact_width_int_types = {Builtin::signed_char, Builtin::short_, Builtin::int_, Builtin::long_long},
+    .intmax_type = Builtin::long_long,
+    .intptr_type = Builtin::long_,
+    .wint_type = Builtin::int_,
+    .sig_atomic_type = Builtin::long_,
+    .multiarch = "wasm64-wasip1",
+    .va_list = VaList::void_pointer,
+    .call_triviality = CallTriviality::itanium,
+    .apple_calls = false,
+    .native_operations = std::to_underlying(NativeOperation::gnu_atomic8) |
+                         std::to_underlying(NativeOperation::gnu_atomic16) |
+                         std::to_underlying(NativeOperation::gnu_atomic32) |
+                         std::to_underlying(NativeOperation::gnu_atomic64),
+    .always_pic = false,
+    .little_endian_unsigned_integers = true,
+    .code_generation = false,
+    .unnamed_bit_field_alignment = false,
+    .default_new_alignment = 16,
+    .threads = false,
+    .no_math_errno = true,
+};
+
 constexpr const Target* target_for_triple(std::string_view triple) {
   if (triple == aarch64_darwin.triple) return &aarch64_darwin;
   if (triple == x86_64_linux.triple || triple == x86_64_linux.multiarch) return &x86_64_linux;
   if (triple == aarch64_linux.triple || triple == aarch64_linux.multiarch) return &aarch64_linux;
+  if (triple == wasm32_unknown.triple || triple == "wasm32") return &wasm32_unknown;
+  if (triple == wasm32_wasip1.triple || triple == "wasm32-wasi" || triple == "wasm32-unknown-wasip1" ||
+      triple == "wasm32-unknown-wasi")
+    return &wasm32_wasip1;
+  if (triple == wasm64_unknown.triple || triple == "wasm64") return &wasm64_unknown;
+  if (triple == wasm64_wasip1.triple || triple == "wasm64-wasi" || triple == "wasm64-unknown-wasip1" ||
+      triple == "wasm64-unknown-wasi")
+    return &wasm64_wasip1;
   return nullptr;
 }
 

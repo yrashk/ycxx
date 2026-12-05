@@ -417,9 +417,23 @@ class Session {
   sema::World world_{ins_};
   sema::World linux_world_{ins_, ast::x86_64_linux};
   sema::World aarch64_linux_world_{ins_, ast::aarch64_linux};
+  sema::World wasm32_unknown_world_{ins_, ast::wasm32_unknown};
+  sema::World wasm32_wasip1_world_{ins_, ast::wasm32_wasip1};
+  sema::World wasm64_unknown_world_{ins_, ast::wasm64_unknown};
+  sema::World wasm64_wasip1_world_{ins_, ast::wasm64_wasip1};
   ValueConstants consts_{world_};
   UnitStore units_;
-  Universe universe_{&ins_, &consts_, &ast::aarch64_darwin, &world_, &units_, &linux_world_, &aarch64_linux_world_};
+  Universe universe_{&ins_,
+                     &consts_,
+                     &ast::aarch64_darwin,
+                     &world_,
+                     &units_,
+                     &linux_world_,
+                     &aarch64_linux_world_,
+                     &wasm32_unknown_world_,
+                     &wasm32_wasip1_world_,
+                     &wasm64_unknown_world_,
+                     &wasm64_wasip1_world_};
   engine::Db db_;
   engine::Pool* pool_ = nullptr;
   BuildCheckpoint checkpoint_;

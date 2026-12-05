@@ -9530,8 +9530,9 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
   rec.pod = !rec.layout_requires_virtual_support && !user_provided_member &&
             std::ranges::none_of(rec.fields, &sema::FieldRec::dmi) &&
             std::ranges::all_of(rec.fields, [&](const sema::FieldRec& f) { return pod_type(f.type); });
-  if (compatibility_ == ast::Compatibility::clang && w_->target.operating_system == ast::OperatingSystem::darwin) {
-    // Darwin Clang also requires a default constructor and a standard-layout field arrangement.
+  if (compatibility_ == ast::Compatibility::clang &&
+      (w_->target.operating_system == ast::OperatingSystem::darwin || w_->target.is_wasm())) {
+    // Darwin and WebAssembly Clang also require a default constructor and a standard-layout field arrangement.
     const bool default_constructor = !rec.user_ctors || std::ranges::any_of(rec.members, [&](const sema::MemberDeclRec& m) {
       return m.is_ctor && !m.ineligible && types.rec(m.type).params.empty() && (m.is_deleted || first_defaulted(m));
     });

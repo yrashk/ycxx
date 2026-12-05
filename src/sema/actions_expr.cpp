@@ -448,11 +448,11 @@ auto Sema::reinterpret_cast_to(Ex e, QualType to, u32 at_) -> Ex {
   unsigned pointer_bits = w_->target.pointer_size * 8;
   if (object_pointer(from) && types().is_integral(target)) {
     unsigned bits = shape(w_->target, *types().builtin_of(target)).bits;
-    if (bits == pointer_bits) return convert_node(v, ast::ConversionKind::pointer_to_integral, target);
-    if (bits < pointer_bits) return invalid(from);
+    if (bits >= pointer_bits) return convert_node(v, ast::ConversionKind::pointer_to_integral, target);
+    return invalid(from);
   }
   if (types().is_integral(from) && object_pointer(target) &&
-      shape(w_->target, *types().builtin_of(from)).bits == pointer_bits)
+      shape(w_->target, *types().builtin_of(from)).bits >= pointer_bits)
     return convert_node(v, ast::ConversionKind::integral_to_pointer, target);
   // /6, /7, /8: between object pointers, between function pointers, and (conditionally
   // supported, as on every target ycxx has) between the two.
@@ -464,7 +464,7 @@ auto Sema::reinterpret_cast_to(Ex e, QualType to, u32 at_) -> Ex {
     return convert_node(v, ast::ConversionKind::reinterpret, target);
   }
   // Valid forms not supported yet: member pointers (/10), std::nullptr_t to an integer (/4),
-  // and an enumeration or a narrower or wider integer to a pointer (/5).
+  // and an enumeration or a narrower integer to a pointer (/5).
   if (types().is_member_pointer(from) || types().is_member_pointer(target) ||
       (types().is(from, Builtin::nullptr_t) && types().is_integral(target)) ||
       ((types().is_integral(from) || types().is_enum(from)) && types().is_pointer(target)))
@@ -599,7 +599,7 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
   if (placed) {
     auto alignment = layout_of(t, true);
     // [expr.new]: this slice supplies no alignment argument for a new-extended alignment.
-    if (!alignment || *alignment > 2u * w_->target.pointer_size) {
+    if (!alignment || *alignment > w_->target.default_new_alignment) {
       diag(begin, Diag::not_supported, lex::Tk::kw_new);
       return fail;
     }
