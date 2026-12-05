@@ -2838,3 +2838,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: verify the source range and related locations at the earliest failing query in JSON
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
+
+- **A single function lookup finds is a plain `DeclRef`, and explicit template arguments on it are
+  dropped.** `explicit_template_args` records arguments only on an overload set or a `DepName`.
+  So `g<long>(n::S{})`, with one non-template `g` visible, lost `<long>` before ADL added the
+  template, and `g<long>(1)` silently called the non-template.
+  - Do: give a template-id callee its explicit arguments as an overload set (`adl_template_id`),
+    and test a template-id against each lookup result: nothing, one function, several, a template.
+  - Learned on #1766.

@@ -3776,6 +3776,14 @@ public:
   // Whether unqualified lookup of `name` finds a function template here, so that a `<` after it
   // begins a template argument list ([temp.names]/3).
   bool is_template_name(NameId name);
+  // Whether unqualified lookup of `name` finds nothing or only functions here, so that a `<`
+  // after it begins a template argument list too, for argument-dependent lookup to find the
+  // function template ([temp.names]/3, P0846R0, [basic.lookup.argdep]).
+  bool adl_template_name(NameId name);
+  // The callee `name_expr` gave such a template-id, with its explicit template arguments: a
+  // `DepName`, or the functions found as an overload set, so that the call adds the function
+  // templates argument-dependent lookup finds and drops the non-templates ([temp.arg.explicit]).
+  Ex adl_template_id(Ex callee, NameId name, std::vector<TemplateArg> args);
 
   // A template-id naming a function template ([temp.names]): the overload set of `name`, with its
   // explicitly specified template arguments ([temp.arg.explicit]).
