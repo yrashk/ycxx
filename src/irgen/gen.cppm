@@ -119,6 +119,25 @@ struct FunctionInput {
   // and the virtual bases it lists are neither constructed nor destroyed ([class.base.init]/7).
   bool vtt_parameter = false;
   std::span<const ast::EntityId> skipped_bases{};
+  // The vptrs a base-object variant installs from its VTT after the primary one (§2.6.2's
+  // secondary virtual pointers): each one's VTT entry, and where it is: `offset` bytes into the
+  // virtual base whose vbase offset is entry `vbase` of the new primary table, or into `*this`.
+  struct VttVptr {
+    std::optional<std::uint32_t> vbase{};
+    std::uint64_t offset = 0;
+    std::uint32_t vtt_index = 0;
+  };
+  std::span<const VttVptr> vtt_vptrs{};
+  // A constructor or destructor of a base with virtual bases (§2.6.1): the base-object entry it
+  // calls instead, given the sub-VTT that starts at entry `vtt_index` of this class's VTT: the
+  // VTT parameter in a base-object variant, `vtt_table` in a complete-object one.
+  struct BaseEntry {
+    ast::EntityId complete = ast::EntityId::none;
+    ast::EntityId base_object = ast::EntityId::none;
+    std::uint32_t vtt_index = 0;
+  };
+  std::span<const BaseEntry> base_entries{};
+  ast::EntityId vtt_table = ast::EntityId::none;
   // A this-adjusting entry of a secondary table (Itanium C++ ABI §2.5.2 "thunk", #1154): its body
   // calls `adjusted_target` with the same arguments, `this` moved by `this_adjustment` bytes.
   ast::EntityId adjusted_target = ast::EntityId::none;
@@ -471,6 +490,11 @@ class Gen {
       for (std::uint64_t i = facts_.bound(p.type); i-- > 0;) destroy(subobject(p, ir::Step::elem, uint32_t(i), e), destructor);
       return;
     }
+    if (const auto* e = base_entry(destructor, false)) {
+      const ValueId self[] = {p.ptr, vtt_entry(e->vtt_index)};
+      call_fn(destructor, facts_.int_type(), self, ImplicitObject::constructor_or_destructor, true);
+      return;
+    }
     ValueId self[] = {p.ptr};
     call_fn(destructor, facts_.int_type(), self, ImplicitObject::constructor_or_destructor, true);
   }
@@ -662,6 +686,12 @@ class Gen {
     return field == ~0u && !fn_.skipped_bases.empty() && std::ranges::contains(fn_.skipped_bases, facts_.class_entity(type));
   }
 
+  // The destructor a `DestroyMember` calls: a base's base-object entry if it has one.
+  ast::EntityId member_destructor(At m) {
+    const auto d = get<ast::DestroyMember>(m);
+    return d.field == ~0u ? base_destructor(d.destructor) : d.destructor;
+  }
+
   // The subobject a destructor's `DestroyMember` destroys: a member, or a base (field `~0u`).
   Place destroyed_member(At m) {
     auto d = get<ast::DestroyMember>(m);
@@ -676,7 +706,7 @@ class Gen {
     // A member's destructor that throws leaves the others to destroy in an order no landing pad
     // here expresses (`Cleaning`).
     Cleaning cleaning(*this);
-    for (At m : epilogue_) destroy(destroyed_member(m), get<ast::DestroyMember>(m).destructor);
+    for (At m : epilogue_) destroy(destroyed_member(m), member_destructor(m));
     std::vector<ValueId> ops{state_};
     if (v) ops.push_back(*v);
     emit(ir::Op::ret, {}, ops);
@@ -838,6 +868,9 @@ class Gen {
   ValueId virtual_base_address(At a, ValueId object, ast::QualType to, std::uint32_t index) {
     if constexpr (F::evaluating_constants) unsupported(a, "through a virtual base in constant evaluation");
     if (fn_.thunk) unsupported(a, "through a virtual base in constant evaluation");
+    return pure(ir::Op::ptr_cast, to, {virtual_base_bytes(object, index)}, {word(ty(to))});
+  }
+  ValueId virtual_base_bytes(ValueId object, std::uint32_t index) {
     const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
     const auto diff = facts_.ptrdiff_type();
     const auto entry_type = facts_.pointer_to(diff);
@@ -849,14 +882,38 @@ class Gen {
     const ValueId offset = load({entry, diff});
     const auto bytes_type = facts_.pointer_to(byte);
     const ValueId bytes = pure(ir::Op::ptr_cast, bytes_type, {object}, {word(ty(bytes_type))});
-    const ValueId moved = pure(ir::Op::ptr_add, bytes_type, {bytes, offset}, {word(ty(byte))});
-    return pure(ir::Op::ptr_cast, to, {moved}, {word(ty(to))});
+    return pure(ir::Op::ptr_add, bytes_type, {bytes, offset}, {word(ty(byte))});
   }
 
   // A VTT: the address of an array of vptr values (Itanium C++ ABI §2.6).
   ast::QualType vtt_type() {
     const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
     return facts_.pointer_to(facts_.pointer_to(byte));
+  }
+  // The address of entry `index` of this class's VTT: the VTT parameter's, or `vtt_table`'s.
+  ValueId vtt_entry(std::uint32_t index) {
+    const auto type = vtt_type();
+    ValueId vtt;
+    if (vtt_) {
+      vtt = *vtt_;
+    } else {
+      if (fn_.vtt_table == ast::EntityId::none) throw Unsupported{"a sub-VTT without a VTT"};
+      vtt = pure(ir::Op::global, type, {}, {word(fn_.vtt_table)});
+    }
+    if (index == 0) return vtt;
+    const auto at = int_constant(facts_.ptrdiff_type(), std::int64_t(index));
+    return pure(ir::Op::ptr_add, type, {vtt, at}, {word(ty(facts_.pointee(type)))});
+  }
+  const FunctionInput::BaseEntry* base_entry(ast::EntityId f, bool complete) const {
+    for (const FunctionInput::BaseEntry& e : fn_.base_entries)
+      if ((complete ? e.complete : e.base_object) == f) return &e;
+    return nullptr;
+  }
+  // The destructor that destroys a base subobject of type `type`: its base-object entry for a
+  // base with virtual bases (`destroy` passes the sub-VTT).
+  ast::EntityId base_destructor(ast::EntityId destructor) const {
+    const auto* e = base_entry(destructor, true);
+    return e ? e->base_object : destructor;
   }
 
   // Itanium ABI §2.5.2: offset-to-top and RTTI precede the table's address point, which the
@@ -869,6 +926,16 @@ class Gen {
     if (vtt_) {
       if (!fn_.secondary_vptrs.empty()) throw Unsupported{"secondary vptrs from a VTT"};
       store({vptr, table_type}, load({*vtt_, table_type}));
+      // The secondary vptrs, some of them in virtual bases found through the table just installed.
+      const auto bytes_type = facts_.pointer_to(byte);
+      for (const FunctionInput::VttVptr& secondary : fn_.vtt_vptrs) {
+        ValueId at = secondary.vbase ? virtual_base_bytes(*this_, *secondary.vbase)
+                                     : pure(ir::Op::ptr_cast, bytes_type, {*this_}, {word(ty(bytes_type))});
+        const auto offset = int_constant(facts_.ptrdiff_type(), std::int64_t(secondary.offset));
+        at = pure(ir::Op::ptr_add, bytes_type, {at, offset}, {word(ty(byte))});
+        const auto slot = pure(ir::Op::ptr_cast, vptr_type, {at}, {word(ty(vptr_type))});
+        store({slot, table_type}, load({vtt_entry(secondary.vtt_index), table_type}));
+      }
       return;
     }
     const auto table = pure(ir::Op::global, table_type, {}, {word(table_entity)});
@@ -946,7 +1013,13 @@ class Gen {
                                                        *facts_.field_type(facts_.class_entity(self.type), m.field)),
                                              ir::Step::field, m.variant, m.type);
       full_expression([&] {
-        initialize(p, child(a, m.init), false);
+        const At init = child(a, m.init);
+        if (m.field == ~0u && is<ast::CtorCall>(init))
+          if (const auto* e = base_entry(get<ast::CtorCall>(init).ctor, true)) {
+            call_base_constructor(p.ptr, init, *e);
+            return 0;
+          }
+        initialize(p, init, false);
         return 0;
       });
       if (fn_.constructor_cleanup != ast::EntityId::none) initialized_member_ = p;
@@ -954,7 +1027,8 @@ class Gen {
       // ([except.ctor]/3); a variant member is not ([class.dtor]/13).
       if (m.variant == ~0u) {
         Obligation subobject(*this);
-        subobject.destroy(p, destructor_of(m.type));
+        const ast::EntityId destructor = destructor_of(m.type);
+        subobject.destroy(p, m.field == ~0u ? base_destructor(destructor) : destructor);
         subobject.keep();
       }
     } else if (is<ast::DelegatingInit>(a)) {
@@ -962,14 +1036,22 @@ class Gen {
       auto d = get<ast::DelegatingInit>(a);
       full_expression([&] {
         // [class.base.init]: the target constructs the same object. Constant evaluation of
-        // delegating class objects is tracked in #25.
-        call_constructor(*this_, child(a, d.call), false, ir::bit(ir::Flag::not_constexpr));
+        // delegating class objects is tracked in #25. A base-object variant calls the target's,
+        // given its own VTT (Itanium C++ ABI §2.6.1).
+        const At call = child(a, d.call);
+        if (vtt_) {
+          const auto* e = is<ast::CtorCall>(call) ? base_entry(get<ast::CtorCall>(call).ctor, true) : nullptr;
+          if (!e) unsupported(a, "a delegating constructor of a class with virtual bases");
+          call_base_constructor(*this_, call, *e);
+          return 0;
+        }
+        call_constructor(*this_, call, false, ir::bit(ir::Flag::not_constexpr));
         return 0;
       });
       // The object is complete: if the body throws, its destructor runs ([except.ctor]/4).
       const ast::QualType self = facts_.pointee(*fn_.this_type);
       Obligation object(*this);
-      object.destroy({*this_, self}, destructor_of(self));
+      object.destroy({*this_, self}, vtt_ ? base_destructor(destructor_of(self)) : destructor_of(self));
       object.keep();
     } else if (is<ast::Destructor>(a)) {
       auto d = get<ast::Destructor>(a);
@@ -982,7 +1064,7 @@ class Gen {
       // An exception from the body destroys them too, the first destroyed last pending
       // ([class.dtor]/13, [except.ctor]/3).
       Obligation members(*this);
-      for (auto m = epilogue_.rbegin(); m != epilogue_.rend(); ++m) members.destroy(destroyed_member(*m), get<ast::DestroyMember>(*m).destructor);
+      for (auto m = epilogue_.rbegin(); m != epilogue_.rend(); ++m) members.destroy(destroyed_member(*m), member_destructor(*m));
       members.keep();
       stmt(child(a, d.body));
     } else if (is<ast::DeclStmt>(a)) {
@@ -1392,6 +1474,24 @@ class Gen {
       args.push_back(argument(x));
     }
     call_fn(c.ctor, facts_.int_type(), args, ImplicitObject::constructor_or_destructor, true, byval, 0, call_flags);
+  }
+
+  // A base subobject's constructor with virtual bases: its base-object entry, given the sub-VTT
+  // (Itanium C++ ABI §2.6.1).
+  void call_base_constructor(ValueId object, At e, const FunctionInput::BaseEntry& entry) {
+    Position here(*this, e.offset);
+    auto c = get<ast::CtorCall>(e);
+    if (facts_.ellipsis_after(c.ctor)) unsupported(e, "a variadic constructor of a base with virtual bases");
+    if (c.zero_first) zero_fill({object, info(e).type});
+    std::vector<ValueId> args{object, vtt_entry(entry.vtt_index)};
+    uint32_t byval = 0;
+    for (ast::Child arg : ast_.children(c.args)) {
+      At x = child(e, arg);
+      if (argument_object(x)) byval |= 1u << args.size();
+      args.push_back(argument(x));
+    }
+    call_fn(entry.base_object, facts_.int_type(), args, ImplicitObject::constructor_or_destructor, true, byval, 0,
+            ir::bit(ir::Flag::not_constexpr));
   }
 
   // A folded immediate invocation has a structural value. Initialize its result place
@@ -3270,7 +3370,10 @@ class Gen {
     if (is<ast::ConstantProbe>(a)) return true;
     if (is<ast::ImplicitConversion>(a) &&
         get<ast::ImplicitConversion>(a).conversion == ast::ConversionKind::user_defined) return false;
-    if (!(is<ast::Literal>(a) || is<ast::DeclRef>(a) || is<ast::LocalRef>(a) || is<ast::This>(a) ||
+    // A call of a function with a non-throwing exception specification ([except.spec]); its
+    // callee and arguments are proven below.
+    if (is<ast::Call>(a) && potentially_throwing_type(info(child(a, get<ast::Call>(a).callee)).type)) return false;
+    if (!(is<ast::Literal>(a) || is<ast::Call>(a) || is<ast::DeclRef>(a) || is<ast::LocalRef>(a) || is<ast::This>(a) ||
           is<ast::ValueInit>(a) || is<ast::DefaultInit>(a) || is<ast::Paren>(a) || is<ast::Unary>(a) ||
           is<ast::Binary>(a) || is<ast::OrderedBinary>(a) || is<ast::Assign>(a) || is<ast::Conditional>(a) ||
           is<ast::Subscript>(a) || is<ast::Member>(a) || is<ast::ImplicitConversion>(a) ||
@@ -3296,8 +3399,9 @@ class Gen {
     // initializer that may throw is refused.
     if (!fn_.thunk && cls(facts_.pointee(p)) != TypeClass::record && !nonthrowing_initializer(init))
       throw Unsupported{"cleanup for a potentially throwing new-initializer"};
-    ValueId storage = rvalue(child(a, n.allocation));
-    if (n.placement) {
+    const At allocation = child(a, n.allocation);
+    ValueId storage = rvalue(allocation);
+    if (n.reuses_storage) {
       ValueId objects[] = {storage};
       std::uint64_t types[] = {word(ty(facts_.pointee(p)))};
       stateful(ir::Op::obj__reuse, {}, objects, types);
@@ -3307,6 +3411,15 @@ class Gen {
     // initializer can then fall back to runtime without evaluating the new-initializer.
     if (fn_.thunk) return object;
     ast::QualType t = facts_.pointee(p);
+    // [expr.new]/20: an allocation function with a non-throwing exception specification reports
+    // failure by returning null; the object is then not initialized and the result is null.
+    std::optional<ir::BlockId> join;
+    if (!n.reuses_storage && !allocation_may_throw(allocation)) {
+      const ir::BlockId body = new_block();
+      join = new_block({p});
+      cond_br(pure(ir::Op::tobool, facts_.bool_type(), {object}), edge(body), edge(*join, {object}));
+      enter(body);
+    }
     // [dcl.init.general]/9: value-initialization zero-initializes a class object before any
     // constructor runs, and the allocated storage is not zero. Copy a zero object into it.
     // Zero it in place: a zero temporary would put the whole object on the stack.
@@ -3325,7 +3438,17 @@ class Gen {
     ValueId objects[] = {object};
     std::uint64_t types[] = {word(ty(t))};
     stateful(ir::Op::obj__begin, {}, objects, types);
-    return object;
+    if (!join) return object;
+    br(*join, {object});
+    enter(*join);
+    return b_.param(*join, 1);
+  }
+
+  // Whether a new-expression's allocation call, `allocation`, may throw: false for an allocation
+  // function with a non-throwing exception specification ([expr.new]/20).
+  bool allocation_may_throw(At allocation) {
+    if (!is<ast::Call>(allocation)) unsupported(allocation, "as an allocation");
+    return potentially_throwing_type(info(child(allocation, get<ast::Call>(allocation).callee)).type);
   }
 
   // The byte count a new-expression passes to its allocation function: sema's `sizeof(T)`.
@@ -3360,14 +3483,22 @@ class Gen {
 
   ValueId new_array(At a) {
     const auto n = get<ast::NewArray>(a);
-    if (n.allocation == ast::EntityId::none) throw Unsupported{"array allocation"};
+    if (n.allocation.id == ast::NodeId::none) throw Unsupported{"array allocation"};
     if (fn_.thunk) unsupported(a, "in constant evaluation");
+    // The allocation call's first argument is the element size; the others are the
+    // new-placement's, each evaluated once after the bound.
+    const At allocation = child(a, n.allocation);
+    const auto call = get<ast::Call>(allocation);
+    const auto written = ast_.children(call.args);
+    const At size_argument = strip_parens(child(allocation, written.front()));
+    if (!is<ast::Literal>(size_argument) || !in_.values.is<ast::VInt>(get<ast::Literal>(size_argument).value))
+      unsupported(allocation, "with a computed element size");
     // [expr.new]/9: the bound, then the allocation of bound × sizeof(T) bytes. A product past
     // SIZE_MAX asks for SIZE_MAX bytes, which the allocator cannot provide. Sema folded a bound
     // of literal arithmetic, and its product is within the limit it checked.
     const At bound = child(a, n.bound);
     const ast::QualType size_type = info(bound).type;
-    const std::uint64_t element = n.element_size;
+    const std::uint64_t element = in_.values.get<ast::VInt>(get<ast::Literal>(size_argument).value).bits.lo;
     ValueId bytes;
     if (is<ast::Literal>(bound) && in_.values.is<ast::VInt>(get<ast::Literal>(bound).value)) {
       bytes = int_constant(size_type, std::int64_t(in_.values.get<ast::VInt>(get<ast::Literal>(bound).value).bits.lo * element));
@@ -3378,15 +3509,26 @@ class Gen {
       const ValueId product = arith(ast::BinaryOp::mul, size_type, count, int_constant(size_type, std::int64_t(element)));
       bytes = pure(ir::Op::select, size_type, {fits, product, int_constant(size_type, -1)});
     }
-    // The usual operator new[] is potentially throwing.
-    if (unwind_cleanup_pending()) refuse_unwind_cleanup(a);
-    ast::QualType void_pointer = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
-    const ValueId storage = *call_fn(n.allocation, void_pointer, std::span(&bytes, 1));
+    std::vector<ValueId> args{bytes};
+    for (ast::Child written_argument : written.subspan(1)) {
+      const At x = child(allocation, written_argument);
+      if (argument_object(x)) unsupported(x, "as a new-placement argument of class type");
+      args.push_back(argument(x));
+    }
+    const bool may_throw = allocation_may_throw(allocation);
+    if (may_throw && unwind_cleanup_pending()) refuse_unwind_cleanup(a);
+    const ast::QualType void_pointer = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
+    const ValueId storage = *call_fn(call.function, void_pointer, args);
     // Scalar default-initialization leaves the bytes alone; value-initialization zeroes them
-    // ([dcl.init.general]/9). The allocator returned the array address.
+    // ([dcl.init.general]/9). The allocator returned the array address, or null from a
+    // non-throwing allocation function, which leaves the elements uninitialized ([expr.new]/20).
     const At init = child(a, n.element_init);
-    if (is<ast::ValueInit>(init)) zero_bytes(storage, bytes, ir::Pred::ult, size_type);
-    else if (!is<ast::DefaultInit>(init)) unsupported(a, "with this initializer");
+    if (is<ast::ValueInit>(init)) {
+      if (may_throw) zero_bytes(storage, bytes, ir::Pred::ult, size_type);
+      else if_nonnull(storage, [&] { zero_bytes(storage, bytes, ir::Pred::ult, size_type); });
+    } else if (!is<ast::DefaultInit>(init)) {
+      unsupported(a, "with this initializer");
+    }
     return pure(ir::Op::ptr_cast, n.info.type, {storage}, {word(ty(n.info.type))});
   }
 

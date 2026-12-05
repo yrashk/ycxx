@@ -2610,7 +2610,7 @@ gcc = "Write `Dt <expression> E`, and use the expression's type when it is known
 clang = "Same as spec."
 gcc_observed = "GCC 16.2.0 on arm64 Darwin: `template <auto X, class = decltype(X)> struct cw; template <class T> cw<(+T::value)> plus(T);` is `_Z4plusI1CE2cwIXpssrT_5valueEDtpssrS2_5valueEES2_`, and `template <int N> cw<N * 2 + 1> linear();` is `_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEiEv`."
 clang_observed = "Upstream Clang 23.1.5 and Apple Clang 21 on arm64 Darwin: `_Z4plusI1CE2cwIXpssrT_5valueEDTpssrS2_5valueEES2_` and `_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEDTplmlT_Li2ELi1EEEv`. The template argument itself (`X <expression> E`) is the same in both oracles."
-limits = "An unqualified member of the current instantiation (`value` inside a class template) as an operand is not represented, so `constant_wrapper::operator=` still reports it unsupported (#1775). Operands are qualified names, template parameters, literals and named variables; calls, casts, conditionals and subscripts are not (#209)."
+limits = "An unqualified member of the current instantiation (`value` inside a class template) as an operand is not represented, so `constant_wrapper::operator=` still reports it unsupported (#1775). Operands are qualified names, template parameters, literals, named variables, `sizeof(T)` and `alignof(T)`, and conditionals with integral alternatives (`gcc-conditional-argument-inversion`); casts and subscripts are not (#209)."
 probe = '''
 template <auto X, class = decltype(X)> struct cw { static constexpr auto value = X; };
 struct C { static constexpr int value = 3; };
@@ -2661,6 +2661,28 @@ struct B {
 int use() { B b; return b.c(1) + b.g(1); }
 '''
 evidence = ["tests/own/trailing-return-decltype/this-members.run.cpp", "tests/own/trailing-return-decltype/this-members.reject.cpp", "tests/own/trailing-return-decltype/this-symbols.run.cpp"]
+
+[[divergence]]
+id = "gcc-conditional-argument-inversion"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "[temp.arg.nontype]/1, [expr.cond], [temp.over.link]/5, Itanium C++ ABI §5.1.6, #209"
+prior = "A conditional template argument in a function template's signature was rejected as unsupported unless its alternatives were constants, so `<span>`'s `as_bytes` (`span<const byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>`) stopped `<span>`, `<mdspan>` and `<spanstream>`."
+spec = "Mangle the conditional as written: `qu <condition> <then> <else>`. Each specialization substitutes the condition and evaluates only the chosen alternative."
+gcc = "Where GCC was observed to rewrite the conditional, write it as GCC does. That applies to a conditional that is a whole template argument, or the false alternative of one it rewrites, when the true alternative names a variable, the false one is an operator expression, `sizeof`, `alignof`, a call or such a conditional, the condition is a comparison, `!`, `&&` or `||`, and no operand names a dependent member. GCC then inverts the condition and swaps the alternatives. A comparison inverts (`eq`/`ne`, and for non-floating operands `lt`/`ge`, `gt`/`le`), `!c` becomes `c`, and `&&` and `||` follow De Morgan's laws with `nt` on an operand that does not invert."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on x86_64 Linux: `template <class T, size_t E> sp<const char, E == dynamic_extent ? dynamic_extent : sizeof(T) * E> as_bytes(sp<T, E>);` is `_Z8as_bytesIiLm3EE2spIKcXquneT0_L_Z14dynamic_extentEmlstT_T0_L_Z14dynamic_extentEEES0_IS2_XT0_EE`. `E < 4 && !(E == 1) ? dynamic_extent : E * 2` is `quoogeT0_Li4EeqT0_Li1EmlT0_Li2EL_Z14dynamic_extentE`. Conditionals with a literal, a template parameter or `T::v` as an alternative, a dependent member in the condition, or a plain `E` as the condition are written as in Clang, and so is a conditional that is an operand of an operator (`(E == 1 ? D : sizeof(T)) + 1`) or the condition or true alternative of another. A floating `<` is not inverted, but a floating `==` is."
+clang_observed = "Upstream Clang 23.1.5 on x86_64 Linux: `_Z8as_bytesIiLm3EE2spIKcXqueqT0_L_Z14dynamic_extentEL_Z14dynamic_extentEmlstT_T0_EES0_IS2_XT0_EE` and `quaaltT0_Li4EnteqT0_Li1EL_Z14dynamic_extentEmlT0_Li2E`. Both oracles agree on `E > 2 ? E : 2` (`qugtT0_Li2ET0_Li2E`) and on every conditional whose true alternative is not a variable."
+limits = "GCC folds further than this rule models. `E == 1 ? K : E * K` becomes `E * K`, and `(E > 1) == true` as a condition becomes `E > 1` before it is inverted. Below a rewritten conditional, GCC also rewrites a false alternative whose true one is a literal (`E == 1 ? D : (E == 2 ? 5 : (E == 3 ? D : sizeof(T)))`), and converts that literal (`Lm5E`). ycxx writes those as the rule gives, so a gcc-mode symbol can differ from GCC's for them. Some conditionals are still unsupported (#209): those whose alternatives have a dependent or class type, which includes a unary operator on a parameter (`-E`) and `T::v`, and those with a non-dependent alternative other than a literal or a variable (`D + 0`)."
+probe = '''
+using size_t = decltype(sizeof 0);
+inline constexpr size_t dynamic_extent = size_t(-1);
+template <class T, size_t E> struct sp { static constexpr size_t extent = E; };
+template <class T, size_t E>
+sp<const char, E == dynamic_extent ? dynamic_extent : sizeof(T) * E> as_bytes(sp<T, E>) { return {}; }
+int use() { return int(as_bytes(sp<int, 3>{}).extent); }
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/abi/conditional-signature-args.run.cpp", "tests/own/templates/conditional-signature-operands.run.cpp"]
 
 [[divergence]]
 id = "subscript-expression-list"

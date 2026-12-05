@@ -2485,6 +2485,75 @@ int main() { return plus(C{}).value + linear<5>().value - 14; }
             subprocess.run([scope / 'dependent-operator-link'], cwd=scope, check=True, timeout=20)
 
 
+# #209: a dependent conditional template argument whose true alternative names a variable and whose
+# false one is a compound expression (`<span>`'s `as_bytes`). GCC inverts the condition and swaps
+# the alternatives; Clang and spec mode write the expression as written.
+CONDITIONAL_ARGUMENT_NAMES = '''\
+using size_t = decltype(sizeof 0);
+inline constexpr size_t dynamic_extent = size_t(-1);
+template <class T, size_t E> struct sp { static constexpr size_t extent = E; };
+template <class T, size_t E>
+sp<const char, E == dynamic_extent ? dynamic_extent : sizeof(T) * E> as_bytes(sp<T, E>)%s
+template <class T, size_t E>
+sp<T, (E < 4 && !(E == 1) ? dynamic_extent : E * 2)> pick(sp<T, E>)%s
+template <class T, size_t E>
+sp<T, (E == 1 ? dynamic_extent : (E == 2 ? dynamic_extent : sizeof(T)))> nest(sp<T, E>)%s
+template <class T, size_t E>
+sp<T, (E == 1 ? dynamic_extent : sizeof(T)) + 1> wrap(sp<T, E>)%s
+'''
+CONDITIONAL_ARGUMENT_SYMBOLS = {
+    'spec': ('_Z8as_bytesIiLm3EE2spIKcXqueqT0_L_Z14dynamic_extentEL_Z14dynamic_extentEmlstT_T0_EES0_IS2_XT0_EE',
+             '_Z4pickIiLm2EE2spIT_XquaaltT0_Li4EnteqT0_Li1EL_Z14dynamic_extentEmlT0_Li2EEES0_IS1_XT0_EE',
+             '_Z4nestIiLm3EE2spIT_XqueqT0_Li1EL_Z14dynamic_extentEqueqT0_Li2EL_Z14dynamic_extentEstS1_EES0_IS1_XT0_EE',
+             '_Z4wrapIiLm3EE2spIT_XplqueqT0_Li1EL_Z14dynamic_extentEstS1_Li1EEES0_IS1_XT0_EE'),
+    'clang': ('_Z8as_bytesIiLm3EE2spIKcXqueqT0_L_Z14dynamic_extentEL_Z14dynamic_extentEmlstT_T0_EES0_IS2_XT0_EE',
+              '_Z4pickIiLm2EE2spIT_XquaaltT0_Li4EnteqT0_Li1EL_Z14dynamic_extentEmlT0_Li2EEES0_IS1_XT0_EE',
+              '_Z4nestIiLm3EE2spIT_XqueqT0_Li1EL_Z14dynamic_extentEqueqT0_Li2EL_Z14dynamic_extentEstS1_EES0_IS1_XT0_EE',
+              '_Z4wrapIiLm3EE2spIT_XplqueqT0_Li1EL_Z14dynamic_extentEstS1_Li1EEES0_IS1_XT0_EE'),
+    'gcc': ('_Z8as_bytesIiLm3EE2spIKcXquneT0_L_Z14dynamic_extentEmlstT_T0_L_Z14dynamic_extentEEES0_IS2_XT0_EE',
+            '_Z4pickIiLm2EE2spIT_XquoogeT0_Li4EeqT0_Li1EmlT0_Li2EL_Z14dynamic_extentEEES0_IS1_XT0_EE',
+            '_Z4nestIiLm3EE2spIT_XquneT0_Li1EquneT0_Li2EstS1_L_Z14dynamic_extentEL_Z14dynamic_extentEEES0_IS1_XT0_EE',
+            # A conditional below an operator keeps its written form in GCC too.
+            '_Z4wrapIiLm3EE2spIT_XplqueqT0_Li1EL_Z14dynamic_extentEstS1_Li1EEES0_IS1_XT0_EE'),
+}
+
+
+def conditional_argument_symbols(world, gxx):
+    scope = world.scope
+    (scope / 'conditional-argument-provider.cpp').write_text(
+        CONDITIONAL_ARGUMENT_NAMES % ((' { return {}; }',) * 4) +
+        'int instantiate() { return int(as_bytes(sp<int, 3>{}).extent + pick(sp<int, 2>{}).extent + nest(sp<int, 3>{}).extent +\n'
+        '                                wrap(sp<int, 3>{}).extent); }\n')
+    (scope / 'conditional-argument-consumer.cpp').write_text(
+        CONDITIONAL_ARGUMENT_NAMES % ((';',) * 4) +
+        'int main() { return as_bytes(sp<int, 3>{}).extent == 12 && pick(sp<int, 2>{}).extent == dynamic_extent &&\n'
+        '                    nest(sp<int, 3>{}).extent == sizeof(int) &&\n'
+        '                    wrap(sp<int, 3>{}).extent == sizeof(int) + 1 ? 0 : 1; }\n')
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    for mode in MODES:
+        flags = ['-fcompat=' + mode]
+        for target in (LINUX, DARWIN):
+            command = [target, *flags, '-c', 'conditional-argument-provider.cpp', '-o', 'conditional-argument.o']
+            for env in (world.cold, world.daemon):
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                prefix = '_' if target == DARWIN else ''
+                symbols = (scope / 'conditional-argument.o').read_bytes().split(b'\0')
+                for symbol in CONDITIONAL_ARGUMENT_SYMBOLS[mode]:
+                    expected = (prefix + symbol).encode()
+                    assert expected in symbols, (mode, target, expected, [s for s in symbols if b'sp' in s])
+        peer = gxx if mode == 'gcc' else clang if mode == 'clang' else None
+        if peer:
+            subprocess.run([peer, '-std=c++26', '-c', 'conditional-argument-consumer.cpp', '-o', 'conditional-argument-consumer.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            command = [*flags, '-c', 'conditional-argument-provider.cpp', '-o', 'conditional-argument-native.o']
+            result = world.cxx(command, scope, world.daemon, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            subprocess.run([gxx, 'conditional-argument-native.o', 'conditional-argument-consumer.o', '-o', 'conditional-argument-link'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            subprocess.run([scope / 'conditional-argument-link'], cwd=scope, check=True, timeout=20)
+
+
 def trailing_decltype_symbols(world, gxx):
     # #1884: a function template's trailing `decltype` of a dependent call, member access or
     # operator. Clang and GCC write the same symbols; every mode follows them, cold and resident.
@@ -5333,6 +5402,7 @@ def general_template_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
+    conditional_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)
@@ -5370,6 +5440,7 @@ def general_mode_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
+    conditional_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)

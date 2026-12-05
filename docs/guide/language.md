@@ -259,6 +259,14 @@ supported yet (#293).
 
 Runtime placement `new` supports integral, floating-point and ordinary pointer objects with one
 placement argument and a visible written reserved allocation function.
+
+- `new (std::nothrow) T` and `new (std::nothrow) T[n]` call the nothrow allocation functions and
+  yield null, without initializing anything, when they fail.
+- A new-placement can pass several arguments to a user-declared global placement allocation
+  function, for a single object or a scalar array. Its matching placement deallocation function
+  is not yet called when the initializer throws
+  ([#1135](https://github.com/yrashk/ycxx/issues/1135)).
+
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
 
 ## Namespaces and declarations
@@ -465,8 +473,9 @@ Programs can use:
 - `decltype`;
 - calls through pointers to functions.
 
-Named `const_cast` changes cv-qualification on matching ordinary pointer types and scalar
-glvalues while retaining the original address.
+Named `const_cast` changes cv-qualification on matching ordinary pointer types and on scalar,
+class and array glvalues while retaining the original address. A class prvalue cast to `T&&`
+names its materialized temporary.
 
 Named `reinterpret_cast` converts between object and function pointers, between pointers and
 pointer-width integers, and between object glvalues of different types, in templates too.

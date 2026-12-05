@@ -31,6 +31,32 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the last failure.
   - Learned on #1990.
 
+- **Reduce a header error from the construct outward, not from its context inward.** #2396 was
+  filed as a dependent `const_cast` whose trigger was "not yet isolated". The candidates were the
+  dependent call around it and the current instantiation. A `const_cast<S&>(s)` in a plain
+  function failed the same way: class and array reference casts were simply unsupported.
+  - Do: before suspecting the template context, try the failing construct alone in a
+    non-template function. Then add the context back one layer at a time.
+  - Learned on #2396.
+
+- **A claim on a shared issue does not show unpushed work.** Two sessions held slices of #209.
+  One kept a dependent `sizeof(T)` in signatures on a branch it had not pushed yet. The other
+  needed `sizeof(T) * E` inside a conditional and wrote the same substitution code again. That
+  code was dropped once #2127 appeared.
+  - Do: before writing code that a sibling slice could own, read its claim comment for the
+    branch name and check `git ls-remote origin <branch>`. If the branch is not there, ask the
+    coordinator or the claimer before writing the shared part. Stack on their branch once it
+    is pushed.
+  - Learned on #209 (#2127).
+
+- **A PR stacked on unmerged bases can outlive them.** #2134 sat on #2127, which sat on #2111.
+  Main moved under all three until the merge driver skipped #2134 for conflicts in `src/`. By
+  then #2164 had landed what #2127 added. A cherry-pick of #2134's one commit onto main applied
+  to `src/` cleanly, and the four doc conflicts took minutes.
+  - Do: before merging main into a stale stack, run the base PR's tests on main. If they pass,
+    cherry-pick the top commit onto a fresh branch and land that instead.
+  - Learned on #209 (#2134).
+
 - **Several sessions merging into one `main` make each other's CI stale.** When three sessions
   merged in turn, each merge left the others' green runs out of date (AGENTS.md: CI must have run
   after the last merge to `main`). #2061 and #2068 each spent two or three 25-minute CI rounds
@@ -977,6 +1003,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **An expression can fail because the declarations it calls were never admitted.** On #293,
+  `new (a, 'm') int` reported "no matching function for call to 'operator new'" after the
+  parser, sema and lowering for several placement arguments were done. Item analysis admitted a
+  written global allocation function only in the usual, tagged or reserved shape. It rejected
+  `operator new(size_t, Arena&, char)` at its declaration, and the run test showed only the later
+  overload failure. In the same way, a new-initializer that called a `noexcept` function counted as
+  potentially throwing.
+  - Do: before extending a call-like expression, probe an explicit call of the functions it will
+    call, such as `::operator new(4, a, 'c')`. A rejected declaration then shows its own
+    diagnostic. Also probe the initializer forms the lowering's proofs accept.
+  - Learned on #293.
+
 - **A spelling that only one construct can have can be rewritten when the parser's tokens are
   made.** `kw_noexcept` is checked at about 30 sites: the item splitter, the declarator suffix
   lookaheads, deferred member exception specifications and replay. On #2117, `throw ( )` could
@@ -1152,6 +1190,25 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     policy checker and other pipeline code read `fn_noexcept` from the type. The first #2368 head
     failed `unit.policies_contracts` because of it.
   - Learned on #244.
+
+- **Two "depth-first" orders of virtual bases differ.** Itanium's inheritance graph order, which
+  lays out the virtual bases and orders the vbase offsets, visits a virtual base before its own
+  bases. [class.base.init]/13 constructs a virtual base only after the virtual bases it has, as
+  GCC and Clang do: in `D : B, C` with `B : virtual V` and `V : virtual A`, `A` before `V`.
+  #2409 used the layout order for both, which only direct virtual bases without virtual bases of
+  their own could not show.
+  - Do: keep the two orders apart (`VirtualBaseLayout::virtual_bases` and
+    `construction_order`), and test a virtual base that has a virtual base of its own.
+  - Learned on #1780.
+
+- **A subobject step that finds nothing is offset zero, silently.** `QueryLayout::step` found a
+  base step's subobject among the class's direct bases only, and returned an empty `SubObject`
+  for anything else. When #1780 let a diamond's complete-object constructor initialize its
+  indirect virtual base, the initializer wrote `A::a` at offset 0, where the vptr goes, and left
+  the real `A::a` zero. Nothing diagnosed it; the program only returned the wrong value.
+  - Do: when a step reaches a new kind of subobject, check that `step` knows it, and test a
+    value read back through another path (a reference to the base), not only that it links.
+  - Learned on #1780.
 
 - **A new entity kind is distinct only by what its identity mixes in.** #2409 gave each
   constructor of a class with virtual bases a base-object entry (C2), made with

@@ -29,10 +29,10 @@ add_executable(bootstrap_contract_violation contract_violation.cpp)
 target_link_libraries(bootstrap_contract_violation PRIVATE ycxxc_options)
 add_test(NAME bootstrap.contract_violation COMMAND bootstrap_contract_violation)
 set_tests_properties(bootstrap.contract_violation PROPERTIES PASS_REGULAR_EXPRESSION "^violated: x > 0\n$")
-# The ycxx binary starts, prints its version and exits.
+# The ycxx binary starts, prints its version, and the revision of an untagged build, and exits.
 add_test(NAME bootstrap.ycxx_version COMMAND ycxxc --version)
 set_tests_properties(bootstrap.ycxx_version PROPERTIES
-  PASS_REGULAR_EXPRESSION "^ycxx ${PROJECT_VERSION}\n$")
+  PASS_REGULAR_EXPRESSION "^ycxx ${PROJECT_VERSION}( \\(git [0-9a-f]+(-dirty)?, [0-9-]+\\))?\n$")
 add_test(NAME bootstrap.ycxx_unknown_front COMMAND ycxxc frobnicate)
 set_tests_properties(bootstrap.ycxx_unknown_front PROPERTIES WILL_FAIL TRUE)
 

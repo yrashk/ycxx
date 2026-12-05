@@ -447,7 +447,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   read in the playground's first steps. The page opens the image itself (`openDistroDisk`, with
   unkernel's own tiers off): it fetches the boot set beside the kernel, and the warm set once the
   first terminal has its shell, in 4 MiB pieces under a bar below the machine with Pause and
-  Cancel. With the browser's data saver on, it waits for Start.
+  Cancel. With the browser's data saver on, it waits for Start. Every load starts a fresh machine:
+  the data disk lives in memory only, and the page deletes the disks earlier versions kept in
+  IndexedDB (#2462).
 - `.github/workflows/pages.yml` deploys on pushes to main that change the inputs, after each `ci`
   run on main, daily and by hand, and builds without deploying on pull requests.
 - The design (`site/assets/site.css`, Martian Mono and Instrument Sans in `site/fonts/`) is shared
@@ -464,7 +466,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   - CI runs PR, `main` and nightly tiers on Linux x86_64 and macOS arm64.
   - On macOS, the static libycxx build of `ycxx` exports only `main` and the allocation table.
     As a result, dyld does no per-launch weak-symbol binding (#1729).
-  - `ycxx --version` works. The fronts (`daemon`, `cxx`, `lsp`, `ctl`) are stubs that exit 2.
+  - `ycxx --version` works. An untagged build adds its git revision and commit date (#2455).
+    The fronts (`daemon`, `cxx`, `lsp`, `ctl`) are stubs that exit 2.
 - The bootstrap smoke test (`tests/bootstrap`) passes for modules, reflection, contracts,
   coroutines, `std::execution` and the other C++26 features ycxx relies on.
 - Query engine design accepted: [`docs/design/query-engine.md`](docs/design/query-engine.md)
@@ -2966,12 +2969,13 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   The tests in `tests/own/casts` cover identity, qualification, overloads and direct reference
   initialization. [#199](https://github.com/yrashk/ycxx/issues/199)
 - Named `const_cast` changes cv-qualification on ordinary pointers with matching shapes,
-  including cv `void*`, and on scalar lvalues and xvalues ([expr.const.cast],
-  [#1424](https://github.com/yrashk/ycxx/issues/1424)). It keeps the original address and
+  including cv `void*`, and on scalar, class and array lvalues and xvalues ([expr.const.cast],
+  [#1424](https://github.com/yrashk/ycxx/issues/1424), [#2396](https://github.com/yrashk/ycxx/issues/2396)).
+  A class prvalue cast to `T&&` names its materialized temporary. It keeps the original address and
   gives a reference cast the requested value category. In a constant expression, an access
   still respects the qualifiers of the underlying object. A by-value class parameter object uses
   the definition's declared qualifiers ([dcl.fct]/5) and permits writes to mutable members.
-  Pointer-to-member casts and class or array reference casts are tracked in [#199](https://github.com/yrashk/ycxx/issues/199).
+  Pointer-to-member casts and array prvalue casts are tracked in [#199](https://github.com/yrashk/ycxx/issues/199).
 - Named `reinterpret_cast` converts object pointers (including cv `void*`) to pointer-width
   integral types and back, object pointers to other object pointers, function pointers to
   other function pointers and to and from object pointers, and integral, enumeration and
@@ -5739,6 +5743,45 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - Not yet: drift of retained bytes over a long daemon session, a peak per request, and small
   inexactness (#284).
 
+## Virtual base classes, step 3: diamonds and deeper hierarchies (#1780, 2026-12-05)
+
+- **Which classes.** A class with virtual bases, direct or indirect, when nothing in its
+  hierarchy is polymorphic and no class there has a virtual base that is also its direct
+  nonvirtual base (`virtual_base_tables` in `unit_of`, `src/pipeline/front.cppm`). The step 2
+  conditions on linkage and layout apply to every class with virtual bases in the hierarchy.
+- **Model** (Itanium C++ ABI §2.5.2, §2.6). `virtual_base_model` computes, from the class's
+  layout:
+  - its table group: a table for each subobject with a vptr that is not a primary base, in the
+    §2.5.2 order, each with its vbase offsets (`DynamicTable::secondary_vbase_offsets`);
+  - the VTT in its four parts (§2.6.2), with the index of each base's sub-VTT;
+  - a construction table group (`_ZTC<class><offset>_<base>`, §2.6.3) for each sub-VTT, with the
+    base's group shape, the class's vbase offsets and the base's RTTI;
+  - the secondary virtual pointers of part 3, each in `*this` or in a virtual base found through
+    the vptr just installed (`FunctionInput::vtt_vptrs`).
+  The VTT and construction groups are weak, each in its own ELF COMDAT group, and are emitted
+  only by a class whose complete-object entries pass sub-VTTs, as Clang emits them. A new entity
+  kind, `vtt`, names `_ZTT<class>`.
+- **Entries.**
+  - C1 and D1 install every table of the group (`secondary_vptrs`). They call a base's C2 or D2
+    with the address of its sub-VTT in the class's VTT (`FunctionInput::base_entries`,
+    `vtt_table`).
+  - C2 and D2 install the primary vptr and the secondary ones from their VTT parameter. They pass
+    a nonvirtual base its sub-VTT within that VTT.
+  - A delegating constructor's C2 calls its target's C2 with its own VTT. If its body throws, it
+    calls the class's D2.
+- **Order** ([class.base.init]/13). A complete object constructs its virtual bases, indirect ones
+  included, after the virtual bases each of them has (`VirtualBaseLayout::construction_order`),
+  and destroys them in the reverse order. The layout and the vbase offsets keep Itanium's
+  inheritance graph order. The implicit copy and move constructors copy every virtual base first
+  in that order, then the nonvirtual bases. A complete-object constructor or destructor finds an
+  indirect virtual base at its offset in the complete object (`ClassLayout::virtual_bases`).
+- **Tests:** `tests/own/virtual-bases/diamond.run.cpp` (a diamond, a base repeated through
+  another one, implicit members), `diamond-unwind.run.cpp` (throwing initializers and a
+  throwing delegating constructor) and `diamond-vtt.run.cpp`, in which a Clang class derives
+  from a diamond built here, and the diamond calls Clang's base-object entries. The tables, VTTs and
+  construction groups of deeper hierarchies match Clang's word for word.
+- **Next:** polymorphic virtual bases (vcall offsets, virtual thunks), then the rest of #1780.
+
 ## Virtual base classes, step 2: constructors, destructors and tables (#1780, 2026-12-04)
 
 - **Which classes.** A class whose virtual bases are all direct. Neither the class nor any of its
@@ -7136,7 +7179,7 @@ for calls and for selection against a static function-pointer target.
   overload lookup when written and support explicit calls and typed addresses. A default-aligned
   `new` or `new[]` diagnoses ambiguity when defaults visible at the expression make a written
   overload and the usual size-only allocation function equally viable. Tagged placement
-  expressions remain in [#293](https://github.com/yrashk/ycxx/issues/293).
+  expressions such as `new (std::nothrow) int` call them (see the new-placement entry below).
 - The six usual global array allocation and deallocation declarations support explicit
   calls and typed address selection, including the aligned signatures. Written
   redeclarations share the implicit entities. The Itanium mangler emits `na` and `da`, and
@@ -7153,6 +7196,21 @@ for calls and for selection against a static function-pointer target.
   storage. Native lowering requires a supported nonthrowing initializer. Constant evaluation of
   storage reuse, placement arrays and classes, and more general lifetime and cleanup rules remain in
   [#293](https://github.com/yrashk/ycxx/issues/293).
+- A new-placement can hold any number of arguments, for a single object and for a scalar array
+  ([expr.new]): `new (std::nothrow) T`, `new (std::nothrow) T[n]` and user-declared global
+  placement functions such as `operator new(size_t, int, const Arena&)`. The size comes first,
+  then the placement arguments in order, all before the new-initializer. Such global functions
+  can be declared in any shape that [basic.stc.dynamic.allocation]/1 and
+  [basic.stc.dynamic.deallocation]/2 allow. A non-replaceable one can be inline, but a constexpr
+  one is not supported yet. A new-initializer can call functions with a non-throwing exception
+  specification. An allocation function
+  with a non-throwing exception specification may return null: the object or array is then not
+  initialized and the expression yields null ([expr.new]/20). The written-new mangling lists each
+  placement argument. `tests/own/placement-new/` links against providers built by the oracle
+  (`_ZnwmRKSt9nothrow_t`, `_ZnamRKSt9nothrow_t`). Sema records the matching placement deallocation
+  function ([expr.new]/28), but an initializer that throws does not call it yet
+  ([#1135](https://github.com/yrashk/ycxx/issues/1135)). Class-specific placement functions and
+  class-type placement arguments for arrays are diagnosed as not supported yet (#293).
 - Native lowering supports initializers proven nonthrowing from the analyzed expression tree.
   Initializers that need an exception cleanup edge and constant evaluation of allocation remain
   in #293. Namespace-scope allocation uses the existing dynamic initialization path. The issue
@@ -7582,10 +7640,34 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Not yet:
   - a `sizeof`/`alignof` default (`int N = sizeof(T)`, `sizeof(T) + 1`): still rejected where it
     is declared, since a dependent layout query in a signature is not substituted (#209);
-  - a conditional as a template argument outside a default: done for deduction guides (#1781);
-    in a function template signature, a dependent `sizeof` condition or a concept-id over a
-    `decltype` alias is still rejected (#1882);
+  - a conditional as a template argument outside a default: done for deduction guides (#1781)
+    and, with integral alternatives, in function template signatures (#209 below); a
+    concept-id over a `decltype` alias is still rejected (#1882);
   - defaults of a member class template of a class template (#340).
+
+## Conditional template arguments in signatures and dependent static member bounds (#209 slice, 2026-12-03)
+
+- A conditional in a declaration's template argument is a `VDepConditional` when its condition
+  is dependent and its alternatives have integral types, or one enumeration type
+  (`Parser::record_dependent_conditional`). The condition can be a recorded operator form or a
+  template parameter. Each alternative can be a constant, a named variable or a recorded
+  dependent form: `sp<const byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>` in
+  `<span>`'s `as_bytes`, or `sp<char, (E > 2 ? E : 2)>`. Substitution evaluates the condition and
+  then only the chosen alternative ([expr.cond]/1), so `E == 0 ? 0 : 10 / E` is valid for `E == 0`.
+  The result converts to the alternatives' common type.
+- Symbols are `X qu <condition> <then> <else> E`, as written in spec and Clang modes. GCC mode
+  follows GCC's observed rewrite. When the true alternative names a variable and the false one is
+  a compound expression, the condition is inverted and the alternatives are swapped
+  (`gcc-conditional-argument-inversion` in docs/compatibility.toml, `Mangler::gcc_swaps_alternatives`).
+- A static data member of a class template takes a value-dependent array bound
+  (`static constexpr size_t statics[sizeof...(E) + 1]`, `dynamic[rank_dynamic + 1]`), replayed in
+  each specialization as a non-static member's is. That is `<mdspan>`'s `__md_ext_tables`
+  (`core/mdspan_extents.hpp:147`).
+- Tests: `tests/own/templates/conditional-signature-operands.run.cpp`,
+  `tests/own/templates/static-member-dependent-bound.run.cpp`,
+  `tests/own/abi/conditional-signature-args.run.cpp` (linked with a Clang peer), and
+  `conditional_argument_symbols` in `tests/daemon/compatibility.py` (each mode, linked with
+  GCC and Clang objects).
 
 ## Conditional template arguments in deduction guides (#1781, 2026-11-30)
 

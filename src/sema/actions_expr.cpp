@@ -359,9 +359,15 @@ auto Sema::const_cast_to(Ex e, QualType to, u32 at_) -> Ex {
       return fail;
     }
     if (!destination.rvalue_ref && e.cat() != ValueCategory::lvalue) return invalid();
-    if (!e.glvalue())
-      return types().is_class(target) || types().is_array(target) ? unsupported() : invalid();
-    if (!types().is_scalar(target) || types().is_member_pointer(target)) return unsupported();
+    if (!e.glvalue()) {
+      // /4: a class prvalue is materialized for `T&&`; the temporary is the result's object.
+      if (types().is_array(target)) return unsupported();
+      if (!types().is_class(target)) return invalid();
+      e = materialize(e, Types::unqualified(types().canonical(e.type())), false);
+      if (!e.ok()) return fail;
+    }
+    // A class or array glvalue names the same object, as a scalar one does (#2396).
+    if (types().is_member_pointer(target)) return unsupported();
     return convert_node(e, ast::ConversionKind::qualification, target, category);
   }
 
@@ -516,16 +522,57 @@ auto Sema::new_class_initializer(QualType t, const std::optional<std::vector<Ex>
   return convert(args->front(), t, open);
 }
 
-auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end, std::optional<Ex> placement) -> Ex {
+auto Sema::placement_allocation_call(std::string_view name, Ex size, std::span<const Ex> placement, u32 begin) -> Ex {
+  Ex fail{NodeId::none, begin, begin};
+  std::vector<Ex> arguments{size};
+  arguments.insert(arguments.end(), placement.begin(), placement.end());
+  const u32 end = placement.back().end;
+  Ex allocation = call(allocation_name_expr(name, begin, begin), std::move(arguments), end, end);
+  if (!allocation.ok() || dependent(allocation)) return allocation;
+  const auto selected = as<ast::Call>(allocation);
+  if (!selected || selected->function == EntityId::none ||
+      w_->entities.rec(selected->function).scope != EntityId::none) {
+    diag(begin, Diag::not_supported, lex::Tk::kw_new);
+    return fail;
+  }
+  return allocation;
+}
+
+auto Sema::matching_placement_deallocation(EntityId allocation, bool array) -> EntityId {
+  // [expr.new]/28: same number of parameters and, after parameter transformations, identical
+  // types after the first. Lookup of the deallocation function's name is global here. A usual
+  // deallocation function never matches a placement allocation function: the one case where it
+  // would, a second parameter of type size_t, is ill-formed and not diagnosed yet.
+  const TypeRec allocating = types().rec(types().canonical(w_->entities.rec(allocation).type));
+  const auto name = allocation_name(AllocationFunction::deallocate, array);
+  EntityId found = EntityId::none;
+  for (const ast::DeclSema& d : written_allocation_declarations(ins().names.intern(name))) {
+    const EntityId candidate = d.entity;
+    if (d.kind != ast::DeclKind::function || w_->matches_allocation_function(name, d.type)) continue;
+    const TypeRec releasing = types().rec(types().canonical(w_->entities.rec(candidate).type));
+    if (releasing.kind != TypeKind::function || releasing.variadic != allocating.variadic ||
+        releasing.params.size() != allocating.params.size())
+      continue;
+    bool same = true;
+    for (std::size_t i = 1; i < releasing.params.size(); ++i)
+      same = same && types().canonical(releasing.params[i]) == types().canonical(allocating.params[i]);
+    if (!same || candidate == found) continue;
+    if (found != EntityId::none) return EntityId::none;  // not unambiguous
+    found = candidate;
+  }
+  return found;
+}
+
+auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end, std::span<const Ex> placement) -> Ex {
   Ex fail{NodeId::none, begin, end};
+  const bool placed = !placement.empty();
   if (types().has_placeholder(t)) {
     diag(begin, Diag::not_supported, lex::Tk::kw_new);
     return fail;
   }
   if (types().is_dependent(t)) {
     // The instantiation analyses the new-expression's tokens again with T bound ([temp.res]).
-    std::vector<Ex> ops;
-    if (placement) ops.push_back(*placement);
+    std::vector<Ex> ops(placement.begin(), placement.end());
     if (args) ops.insert(ops.end(), args->begin(), args->end());
     if (braces)
       for (const Braced::Clause& c : braces->clauses)
@@ -549,7 +596,7 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
     diag(begin, Diag::not_supported, lex::Tk::kw_new);
     return fail;
   }
-  if (placement) {
+  if (placed) {
     auto alignment = layout_of(t, true);
     // [expr.new]: this slice supplies no alignment argument for a new-extended alignment.
     if (!alignment || *alignment > 2u * w_->target.pointer_size) {
@@ -586,42 +633,33 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
     init = types().is(t, Builtin::bool_) && types().is(value.type(), Builtin::nullptr_t)
         ? to_bool(value, value.begin) : convert(value, t, value.begin);
   }
-  if (!init.ok() || (!placement && ambiguous_allocation(begin, false))) return fail;
+  if (!init.ok() || (!placed && ambiguous_allocation(begin, false))) return fail;
   QualType pointer = types().pointer(t);
-  if (!placement && dependent(init)) return dependent_node({init}, begin, end, pointer);
+  if (!placed && dependent(init)) return dependent_node({init}, begin, end, pointer);
 
   Ex size = size_of(t, false, begin, begin);
   if (!size.ok()) return fail;
   Ex allocation;
-  if (placement) {
+  bool reuses_storage = false;
+  EntityId deallocation = EntityId::none;
+  if (placed) {
     const auto name = allocation_name(AllocationFunction::allocate);
-    Ex callee = allocation_name_expr(name, begin, begin);
-    allocation = call(callee, {size, *placement}, placement->end, placement->end);
+    allocation = placement_allocation_call(name, size, placement, begin);
     if (!allocation.ok()) return fail;
     if (dependent(allocation)) return dependent_node({allocation, init}, begin, end, pointer);
-    const auto selected = as<ast::Call>(allocation);
-    if (!selected || selected->function == EntityId::none) {
-      diag(begin, Diag::not_supported, lex::Tk::kw_new);
-      return fail;
-    }
-    const auto& f = w_->entities.rec(selected->function);
-    if (f.scope != EntityId::none || !w_->matches_reserved_placement_function(name, f.type)) {
-      diag(begin, Diag::not_supported, lex::Tk::kw_new);
-      return fail;
-    }
+    const EntityId selected = as<ast::Call>(allocation)->function;
+    reuses_storage = w_->matches_reserved_placement_function(name, w_->entities.rec(selected).type);
+    if (!reuses_storage) deallocation = matching_placement_deallocation(selected, false);
     if (dependent(init)) return dependent_node({allocation, init}, begin, end, pointer);
   } else {
     allocation = usual_allocation_call(size, begin);
-  }
-  // [expr.new]/28: the usual deallocation function matching the global allocation, which takes
-  // the size as the delete-expression's does ([basic.stc.dynamic.deallocation]).
-  EntityId deallocation = EntityId::none;
-  if (!placement) {
+    // [expr.new]/28: the usual deallocation function matching the global allocation, which takes
+    // the size as the delete-expression's does ([basic.stc.dynamic.deallocation]).
     deallocation = w_->allocation_function(AllocationFunction::deallocate_sized).entity;
     q_->use_allocation_function(deallocation);
   }
   ExprInfo info{pointer, ValueCategory::prvalue, 0};
-  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placement.has_value(), deallocation}, begin,
+  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placed, reuses_storage, deallocation}, begin,
               end, info);
 }
 
@@ -706,9 +744,10 @@ auto Sema::arithmetic_array_bound(Ex bound, bool clang_wide) -> bool {
   return true;
 }
 
-auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end) -> Ex {
+auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end, std::span<const Ex> placement) -> Ex {
   Ex fail{NodeId::none, begin, end};
   if (!bound.ok()) return fail;
+  const bool placed = !placement.empty();
   if (!types().is_object(t)) {
     diag(begin, Diag::new_requires_object, t);
     return fail;
@@ -721,7 +760,9 @@ auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const 
     // The specialization checks the allocated element type and its initialization on replay.
     Ex count = convert(bound, builtin(w_->target.size_type), bound.begin);
     if (!count.ok()) return fail;
-    return dependent_node({count}, begin, end, types().pointer(t));
+    std::vector<Ex> ops{count};
+    ops.insert(ops.end(), placement.begin(), placement.end());
+    return dependent_node(ops, begin, end, types().pointer(t));
   }
   if (!require_concrete_object(t, begin)) return fail;
   if (!scalar_allocation_type(t)) {
@@ -734,9 +775,13 @@ auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const 
   }
   const QualType size_type = builtin(w_->target.size_type);
   Ex count = convert(bound, size_type, bound.begin);
-  if (!count.ok() || ambiguous_allocation(begin, true)) return fail;
+  if (!count.ok() || (!placed && ambiguous_allocation(begin, true))) return fail;
   QualType pointer = types().pointer(t);
-  if (dependent(count)) return dependent_node({count}, begin, end, pointer);
+  if (dependent(count)) {
+    std::vector<Ex> ops{count};
+    ops.insert(ops.end(), placement.begin(), placement.end());
+    return dependent_node(ops, begin, end, pointer);
+  }
   bool layout_overflow = false;
   auto size = layout_of(t, false, &layout_overflow);
   if (!size) {
@@ -757,23 +802,35 @@ auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const 
 
   Ex init = braces ? list_init(t, *braces) : args ? value_init(t, end, end) : default_init(t, end, end);
   if (!init.ok()) return fail;
+  // The allocation call's first argument is the element size; the lowering multiplies it by the
+  // bound ([expr.new]/9). Overload resolution sees an argument of type size_t either way.
+  const Ex element_size = literal(size_type, w_->values.integer(size_type, *size), ValueCategory::prvalue, begin, begin);
+  Ex allocation{NodeId::none, begin, begin};
+  if (placed) {
+    allocation = placement_allocation_call(allocation_name(AllocationFunction::allocate, true), element_size,
+                                           placement, begin);
+    if (!allocation.ok()) return fail;
+    if (dependent(allocation)) return dependent_node({count, allocation}, begin, end, pointer);
+  }
   // A bound of literal arithmetic becomes its value; any other bound no wider than size_t is
-  // evaluated, since its conversion keeps every bit.
-  EntityId allocation = EntityId::none;
-  if (!unevaluated && !braces && *size <= std::numeric_limits<u32>::max()) {
+  // evaluated, since its conversion keeps every bit. Other bounds are not lowered yet, and an
+  // unevaluated operand keeps its allocation call for [expr.unary.noexcept].
+  bool lowered = false;
+  if (!unevaluated && !braces) {
     if (literal_arithmetic_bound && checked && arithmetic_array_bound(bound, clang_wide) &&
         ins().values.is<ast::VInt>(*checked) && ins().values.get<ast::VInt>(*checked).bits.hi == 0) {
       count = literal(size_type, w_->values.integer(size_type, ins().values.get<ast::VInt>(*checked).bits.lo),
                       ValueCategory::prvalue, bound.begin, bound.end);
-      allocation = w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity;
+      lowered = true;
     } else if (!clang_wide && bound_builtin && ast::is_integral(*bound_builtin) &&
                ast::width_of(w_->target, *bound_builtin) <= ast::width_of(w_->target, w_->target.size_type)) {
-      allocation = w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity;
+      lowered = true;
     }
-    if (allocation != EntityId::none) q_->use_allocation_function(allocation);
   }
+  if (!placed && lowered) allocation = usual_allocation_call(element_size, begin, /*array=*/true);
+  if (!lowered && !unevaluated) allocation = {NodeId::none, begin, begin};
   ExprInfo info{pointer, ValueCategory::prvalue, 0};
-  return node(ast::NewArray{info, at(count, begin), at(init, begin), allocation, u32(*size)}, begin, end, info);
+  return node(ast::NewArray{info, at(count, begin), at(allocation, begin), at(init, begin)}, begin, end, info);
 }
 
 auto Sema::size_of(QualType t, bool align, u32 begin, u32 end) -> Ex {
