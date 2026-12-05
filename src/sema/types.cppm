@@ -48,6 +48,7 @@ constexpr std::string_view spelling(Builtin b) {
       "char32_t", "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long",
       "unsigned long long", "__int128", "unsigned __int128", "float", "double", "long double"};
   static_assert(names.size() == std::to_underlying(Builtin::long_double) + 1);
+  if (b == Builtin::float16) return "_Float16";
   auto i = std::to_underlying(b);
   return i < names.size() ? names[i] : "<builtin>";
 }
@@ -628,7 +629,7 @@ enum class EntityKind : u8 {
   base_object_destructor,  // an Itanium D2 entry, with its class as `scope`
   template_parameter_object,  // a const object, identified by its one canonical value argument
   // A this-adjusting entry of a secondary virtual table (#1154): `scope` is the function it calls,
-  // `ordinal` the bytes it subtracts from `this`.
+  // `ordinal` the bytes it subtracts from `this`; a virtual one's `vcall_offset` is nonzero (#1780).
   this_adjusting_entry,
   base_object_constructor,  // an Itanium C2 entry of a class with virtual bases, with its class as `scope`
   vtt  // an Itanium VTT, with its class as `scope`
@@ -659,6 +660,9 @@ struct EntityRec {
   // A closure type's number among its context's closures of its signature (ast.md §4.3); its
   // `type` is its function call operator's declared type (docs/design/closures.md).
   u32 ordinal = 0;
+  // A virtual this-adjusting entry's vcall offset: its bytes before the address point of the
+  // table `this` points to once moved by `ordinal` (Itanium C++ ABI §3.2.3, #1780).
+  u32 vcall_offset = 0;
   // A generic closure's explicit template parameters, which its name declares (`Ty`, `Tn`).
   std::vector<ast::TemplateParamSema> closure_head{};
   // An unnamed type in a class has a lexical ordinal in that scope (Itanium ABI §5.1.5.5).
@@ -753,7 +757,7 @@ public:
         f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.constrained-partial")), r.constraints);
     }
     if (r.kind == EntityKind::template_parameter_object) f = mix_arg(f, r.args.front());
-    if (r.kind == EntityKind::this_adjusting_entry) f = ast::mix(f, u64(r.ordinal));
+    if (r.kind == EntityKind::this_adjusting_entry) f = ast::mix(ast::mix(f, u64(r.ordinal)), u64(r.vcall_offset));
     f = ast::mix(f, std::to_underlying(r.linkage));
     if (r.linkage == ast::Linkage::internal)
       f = ast::mix(ast::mix(f, ins_->items.fp(r.first.item)), std::to_underlying(r.first.ord));
@@ -928,6 +932,41 @@ struct SecondaryTable {
   std::vector<u32> depths;  // parallel to slots
 };
 
+// A base class subobject of a class with virtual bases, named within that class alone (#1780):
+// `root` is the class itself (none) or one of its virtual bases, which has one subobject; `path`
+// indexes nonvirtual direct bases from there. A class can be both a virtual and a nonvirtual base,
+// so a subobject is never named by its class.
+struct Subobject {
+  EntityId root = EntityId::none;
+  std::vector<u32> path;
+  bool operator==(const Subobject&) const = default;
+};
+
+// A vcall offset of a class's tables where the class is a virtual base (Itanium C++ ABI §2.5.3
+// category 3): one per virtual function signature of the class and its nonvirtual bases, the
+// destructor's included. `function` is the declaration of the class that allocates it, reached by
+// the nonvirtual base indices `path`.
+struct VcallEntry {
+  VirtualSlot function;  // `kind` is `complete_destructor` for the destructor's
+  std::vector<u32> path;
+};
+
+// A table of a class's table group after its primary one, for a class with virtual bases
+// (Itanium C++ ABI §2.5.2, #1780). Its slots follow its subobject's class's primary table; each
+// holds the final overrider in the class, whose subobject is `overriders[i]`. An entry reaches an
+// overrider that does not contain the table's subobject nonvirtually through a virtual thunk
+// (§3.2.3), whose vcall offset is entry `vcalls[i]` of the vcall list of the subobject's virtual
+// base's class. The table of a virtual base has its vcall offsets; `vcall_overriders[k]` is the
+// final overrider of that class's vcall entry `k`. Everything here is the class's own, so a
+// construction group for it uses the same entries with a complete class's offsets (§2.6.4).
+struct GroupTable {
+  Subobject subobject;
+  std::vector<VirtualSlot> slots;
+  std::vector<Subobject> overriders;          // parallel to slots
+  std::vector<std::optional<u32>> vcalls;     // parallel to slots
+  std::vector<Subobject> vcall_overriders;
+};
+
 struct DynamicClass {
   bool primary_base = false;  // a base supplies the vptr at offset zero
   // The primary base's index in `ClassRec::bases`: its first nonvirtual dynamic base (§2.4),
@@ -939,6 +978,15 @@ struct DynamicClass {
   // (Itanium C++ ABI §5.2.3): the unit defining it owns the table. Else every user emits it.
   EntityId key_function = EntityId::none;
   std::vector<VirtualSlot> slots;
+  // Its vcall entries, the one nearest the address point first (Itanium C++ ABI §2.5.3): the
+  // primary base's whole list, its own virtual functions in declaration order (an implicit virtual
+  // destructor last), then each other dynamic nonvirtual base's whole list, a signature once.
+  std::vector<VcallEntry> vcalls;
+  // With virtual bases (#1780): the tables of its group after the primary one, in group order
+  // (§2.5.2), and the final overriders of its own vcall entries, which a construction table of it
+  // as a virtual base carries in Clang's form (#2489).
+  std::vector<GroupTable> group;
+  std::vector<Subobject> vcall_overriders;
   std::optional<u32> slot_of(EntityId function, VirtualSlotKind kind = VirtualSlotKind::function) const {
     for (u32 i = 0; i < slots.size(); ++i)
       if (slots[i].function == function && slots[i].kind == kind) return i;
@@ -1039,8 +1087,9 @@ struct ClassRec {
     EntityId base = EntityId::none;
   };
   std::vector<UsingMember> using_members;
-  // Member alias templates ([temp.alias], [temp.mem]): `type` is the pattern, at the member's own
-  // depth; named only with arguments (`Sema::member_alias_template`), so not among `types`.
+  // Member alias and class templates ([temp.alias], [temp.mem]): `type` is the pattern, at the
+  // member's own depth; named only with arguments (`Sema::member_alias_template`), so not among
+  // `types`.
   std::vector<NestedType> alias_templates;
   std::vector<EntityId> pure_final_overriders;
   bool is_abstract() const { return !pure_final_overriders.empty(); }

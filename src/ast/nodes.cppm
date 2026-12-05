@@ -638,6 +638,9 @@ struct MemberInit {
   // A variant member of the anonymous union `field` holds ([class.union.anon]): its index in
   // that union, which this initializes, with `type` its type; ~0u for `field` itself.
   u32 variant = ~0u;
+  // With `field` ~0u: 1 for the virtual base of class `type`, 0 for the direct nonvirtual base.
+  // A class can have both (#2511).
+  u32 virtual_ = 0;
 };
 
 // A delegating constructor initializes the same complete object before its body ([class.base.init]).
@@ -655,6 +658,7 @@ struct DestroyMember {
   u32 field;
   QualType type;  // the member's declared type; an array's elements are destroyed last first
   EntityId destructor;
+  u32 virtual_ = 0;  // with `field` ~0u, as for `MemberInit`
 };
 
 // The dynamic initialization of a namespace-scope variable ([basic.start.dynamic]), a statement

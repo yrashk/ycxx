@@ -202,7 +202,8 @@ class GroupFacts {
       range(it.brace_begin, it.brace_end);
     }
     range(it.qualifier_begin, it.qualifier_end);
-    h.uint(it.template_depth).uint(std::uint8_t(it.specialization)).uint(it.unnamed_type_ordinal).uint(it.ordinal);
+    h.uint(it.template_depth).uint(std::uint8_t(it.specialization)).uint(std::uint8_t(it.explicit_instantiation));
+    h.uint(it.unnamed_type_ordinal).uint(it.ordinal);
     str(it.deduction_guide);
     h.fp(it.id).fp(it.body);
     str(it.scope);
