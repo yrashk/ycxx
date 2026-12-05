@@ -17,17 +17,18 @@ import ycxx.build.plan;
 import ycxx.build.project;
 import ycxx.lex;
 import ycxx.lsp;
+import ycxx.pipeline;
 
 export namespace ycxx::build {
 
 enum class InspectionFormat { text, json, source, html };
 
-std::expected<std::string, std::string> show_project(
+std::expected<std::string, pipeline::Message> show_project(
     const std::filesystem::path& cwd, std::string_view target, InspectionFormat format,
     const RuleToolchain& toolchain, const std::optional<std::filesystem::path>& against = std::nullopt,
     const ast::Target* selected_target = nullptr);
 
-std::expected<std::string, std::string> show_targets(
+std::expected<std::string, pipeline::Message> show_targets(
     const std::filesystem::path& cwd, InspectionFormat format);
 
 }  // namespace ycxx::build
@@ -191,6 +192,70 @@ std::optional<SourceLocation> invalid_utf8_location(std::string_view text) {
   return std::nullopt;
 }
 
+pipeline::Message inspection_error(std::string text, std::string code = "build.inspection") {
+  // A command-line operand or a path on POSIX can contain bytes that JSON cannot represent.
+  if (invalid_utf8_location(text)) {
+    std::string escaped;
+    std::string_view rest = text;
+    while (!rest.empty()) {
+      if (const auto decoded = lex::unicode::decode_utf8(rest)) {
+        escaped.append(rest.substr(0, decoded->length));
+        rest.remove_prefix(decoded->length);
+      } else {
+        std::format_to(std::back_inserter(escaped), "\\x{:02x}", static_cast<unsigned char>(rest.front()));
+        rest.remove_prefix(1);
+      }
+    }
+    text = std::move(escaped);
+  }
+  return {.offset = std::nullopt, .text = std::move(text), .where = "ycxx", .code = std::move(code)};
+}
+
+pipeline::Message manifest_diagnostic(std::string_view bytes, const ManifestError& error) {
+  auto result = inspection_error(error.message, "build.manifest.syntax");
+  if (error.assignment_field)
+    result.text += std::format(" after field {:?}", *error.assignment_field);
+  result.where = std::format("build.ycxx:{}:{}", error.location.line, error.location.column);
+  const auto offset = manifest_byte_offset(bytes, error.location);
+  if (!offset || !std::in_range<std::uint32_t>(bytes.size())) return result;
+
+  const pipeline::LineTable lines(bytes);
+  auto first = lines.line_column(static_cast<std::uint32_t>(*offset));
+  const auto start = lines.start_of(first.line);
+  const auto excerpt = bytes.substr(start, bytes.find_first_of("\r\n", start) - start);
+  const auto column = std::min<std::size_t>(first.column - 1, excerpt.size());
+  first.column = static_cast<std::uint32_t>(column + 1);
+  const auto token = lex::unicode::decode_utf8(excerpt.substr(column));
+  const auto width = static_cast<std::uint32_t>(token ? token->length : column < excerpt.size());
+  const pipeline::LineColumn end{first.line, first.column + width};
+  std::uint32_t first_utf16 = 0;
+  auto prefix = excerpt.substr(0, column);
+  while (!prefix.empty()) {
+    const auto decoded = lex::unicode::decode_utf8(prefix);
+    first_utf16 += decoded && decoded->c > 0xffff ? 2 : 1;
+    prefix.remove_prefix(decoded ? decoded->length : 1);
+  }
+  const auto end_utf16 = first_utf16 + (width ? token && token->c > 0xffff ? 2 : 1 : 0);
+  result.where = std::format("build.ycxx:{}:{}", first.line, first.column);
+  result.offset = static_cast<std::uint32_t>(*offset);
+  result.source = pipeline::DiagnosticSource{"build.ycxx", first, end, std::string(excerpt), first_utf16, end_utf16};
+
+  if (error.assignment_field && width != 0) {
+    const std::string edit = "= ";
+    auto repaired = std::string(bytes);
+    repaired.insert(*offset, edit);
+    if (parse_manifest(repaired))
+      result.insertion = pipeline::DiagnosticInsertion{"build.ycxx", first, first_utf16, edit};
+  }
+  return result;
+}
+
+pipeline::Message manifest_encoding_diagnostic(std::string_view bytes, SourceLocation location) {
+  auto result = manifest_diagnostic(bytes, {location, "invalid UTF-8 in build definition"});
+  result.code = "build.manifest.encoding";
+  return result;
+}
+
 std::expected<PlanInspection, std::string> read_snapshot(const std::filesystem::path& path) {
   const auto text = read_text(path, "build snapshot");
   if (!text) return std::unexpected(text.error());
@@ -229,19 +294,15 @@ std::string diff_text(const PlanComparison& diff) {
 
 }  // namespace
 
-std::expected<std::string, std::string> show_targets(const std::filesystem::path& cwd, InspectionFormat format) {
+std::expected<std::string, pipeline::Message> show_targets(const std::filesystem::path& cwd, InspectionFormat format) {
   if (format == InspectionFormat::source)
-    return std::unexpected("--targets requires text, JSON, or HTML output");
+    return std::unexpected(inspection_error("--targets requires text, JSON, or HTML output"));
   const auto text = read_catalog_manifest(cwd / "build.ycxx");
-  if (!text) return std::unexpected(text.error());
+  if (!text) return std::unexpected(inspection_error(text.error(), "build.inspection.manifest"));
   if (const auto location = invalid_utf8_location(*text))
-    return std::unexpected(std::format("build.ycxx:{}:{}: invalid UTF-8 in build definition",
-                                       location->line, location->column));
+    return std::unexpected(manifest_encoding_diagnostic(*text, *location));
   auto manifest = parse_manifest(*text);
-  if (!manifest) {
-    const auto& error = manifest.error();
-    return std::unexpected(std::format("build.ycxx:{}:{}: {}", error.location.line, error.location.column, error.message));
-  }
+  if (!manifest) return std::unexpected(manifest_diagnostic(*text, manifest.error()));
 
   TargetCatalog catalog;
   for (auto& target : manifest->targets)
@@ -261,26 +322,36 @@ std::expected<std::string, std::string> show_targets(const std::filesystem::path
   return out;
 }
 
-std::expected<std::string, std::string> show_project(
+std::expected<std::string, pipeline::Message> show_project(
     const std::filesystem::path& cwd, std::string_view target, InspectionFormat format,
     const RuleToolchain& toolchain, const std::optional<std::filesystem::path>& against,
     const ast::Target* selected_target) {
   if (format == InspectionFormat::source) {
-    if (against) return std::unexpected("--against requires text, JSON, or HTML output");
-    return read_text(cwd / "build.ycxx", "build definition");
+    if (against) return std::unexpected(inspection_error("--against requires text, JSON, or HTML output"));
+    auto text = read_text(cwd / "build.ycxx", "build definition");
+    if (!text) return std::unexpected(inspection_error(std::move(text.error()), "build.inspection.manifest"));
+    return std::move(*text);
   }
-  auto inspected = inspect_built_project(cwd, target, toolchain, selected_target);
-  if (!inspected) return std::unexpected(inspected.error());
+  std::optional<ManifestParseEvidence> syntax;
+  auto inspected = inspect_built_project(cwd, target, toolchain, syntax, selected_target);
+  if (!inspected) {
+    if (syntax) {
+      if (const auto location = invalid_utf8_location(syntax->definition))
+        return std::unexpected(manifest_encoding_diagnostic(syntax->definition, *location));
+      return std::unexpected(manifest_diagnostic(syntax->definition, syntax->error));
+    }
+    return std::unexpected(inspection_error(std::move(inspected.error())));
+  }
 
   if (against) {
     auto before = read_snapshot(cwd / *against);
-    if (!before) return std::unexpected(before.error());
+    if (!before) return std::unexpected(inspection_error(std::move(before.error()), "build.inspection.snapshot"));
     auto diff = compare(*before, *inspected);
-    if (!diff) return std::unexpected(diff.error());
+    if (!diff) return std::unexpected(inspection_error(std::move(diff.error()), "build.inspection.snapshot"));
     if (format == InspectionFormat::json || format == InspectionFormat::html) {
       if (before->module_graph && inspected->module_graph) {
         auto modules = compare_module_graph(*before->module_graph, *inspected->module_graph);
-        if (!modules) return std::unexpected(std::move(modules.error()));
+        if (!modules) return std::unexpected(inspection_error(std::move(modules.error()), "build.inspection.snapshot"));
         diff->module_changes = std::move(*modules);
       }
       const auto& old_dependencies = before->dependency_graph;

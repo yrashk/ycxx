@@ -896,7 +896,11 @@ int show(std::span<const std::string_view> args) {
     return ycxx::build::show_project(cwd, target, format, toolchain, against, native_target);
   }();
   if (!shown) {
-    std::println(std::cerr, "ycxx: {}", shown.error());
+    std::string diagnostic;
+    const bool json = format == InspectionFormat::json;
+    pipeline::render_diagnostic(diagnostic, shown.error(), "ycxx", true, false, !json && compile::diagnostic_terminal());
+    if (json) std::println(std::cerr, R"({{"error":{}}})", trace::json_string(diagnostic));
+    else std::cerr << diagnostic;
     return 1;
   }
   std::print("{}", *shown);
