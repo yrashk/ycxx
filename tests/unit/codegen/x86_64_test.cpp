@@ -7,7 +7,8 @@ import ycxx.ir.l2;
 import ycxx.pipeline;
 import ycxx.target.x86_64;
 import ycxx.unit;
-import ycxx.unit.x86_64_native;
+import ycxx.unit.tail_chain;
+import ycxx.unit.native;
 
 namespace ast = ycxx::ast;
 namespace ir = ycxx::ir;
@@ -362,6 +363,112 @@ void frame_probes() {
   check(!huge && huge.error().contains("a frame larger than 16 MiB is not supported"), "diagnoses a frame over 16 MiB");
 }
 
+// The LSDA of try blocks' handler chains (#2454), read back with a decoder of our own (Itanium
+// C++ ABI §2.5.3): each call-site row's action leads through records whose filters are its
+// chain's in order, and the type table is the last four bytes per entry.
+void handler_tables() {
+  x64::MachineCode code;
+  auto call = [&] {
+    const auto begin = static_cast<std::uint32_t>(code.bytes.size());
+    code.bytes.insert(code.bytes.end(), {0xe8, 0, 0, 0, 0});
+    return begin;
+  };
+  const auto a = call(), b = call(), c = call(), d = call();
+  const auto pad = static_cast<std::uint32_t>(code.bytes.size());
+  code.bytes.insert(code.bytes.end(), {0x90, 0xc3});
+  // Two classes and catch (...)'s null entry; two chains share their tail filters.
+  code.type_table = {ir::EntityId(7), ir::EntityId(9), ir::EntityId::none};
+  code.handler_chains = {{1, 2, 0}, {2, 0}, {3}};
+  code.unwind_sites = std::vector<x64::UnwindCallSite>{
+    {a, a + 5, pad, false, 1}, {b, b + 5, pad, false, 2}, {c, c + 5, pad, true, 0}, {d, d + 5, 0, false, 0}};
+  auto read = [](std::span<const std::uint8_t> bytes, std::size_t& at, bool sign) {
+    std::int64_t value = 0;
+    unsigned shift = 0;
+    std::uint8_t byte;
+    do {
+      byte = bytes[at++];
+      value |= std::int64_t(byte & 0x7f) << shift;
+      shift += 7;
+    } while (byte & 0x80);
+    if (sign && (byte & 0x40)) value |= -(std::int64_t(1) << shift);
+    return value;
+  };
+  for (const bool terminates : {false, true}) {
+    auto lsda = x64::exception_lsda(code, false, terminates);
+    check(lsda.has_value(), lsda ? "encode handler chains" : lsda.error());
+    if (!lsda) return;
+    const std::span<const std::uint8_t> bytes = *lsda;
+    std::size_t at = 2;
+    check(bytes[0] == 0xff && bytes[1] == 0x9b, "omitted LPStart and indirect PC-relative type entries");
+    const auto type_base = read(bytes, at, false);
+    check(at + type_base == bytes.size(), "the type table ends the LSDA");
+    check(bytes[at++] == 0x01, "ULEB128 call sites");
+    const auto site_bytes = read(bytes, at, false);
+    const auto actions = at + site_bytes;
+    const auto types = bytes.size() - 4 * code.type_table.size();
+    check(std::ranges::all_of(bytes.subspan(types), [](std::uint8_t x) { return x == 0; }),
+          "type entries are left for relocations");
+    std::vector<std::vector<std::int64_t>> chains;
+    std::vector<std::uint64_t> starts;
+    while (at < actions) {
+      starts.push_back(std::uint64_t(read(bytes, at, false)));
+      read(bytes, at, false);
+      const auto landing = read(bytes, at, false);
+      auto action = read(bytes, at, false);
+      std::vector<std::int64_t> chain;
+      if (landing == 0) check(action == 0, "a call without a pad has no action");
+      for (std::size_t record = actions + std::size_t(action) - 1; action != 0;) {
+        chain.push_back(read(bytes, record, true));
+        const auto next_at = record;
+        action = read(bytes, record, true);
+        record = next_at + std::size_t(action);
+        check(record <= types, "an action record lies before the type table");
+      }
+      chains.push_back(std::move(chain));
+    }
+    const std::vector<std::vector<std::int64_t>> expected{{1, 2, 0}, {2, 0}, {}, {}};
+    if (terminates) {
+      check(starts == std::vector<std::uint64_t>{a, b, c}, "a noexcept frame lists only its calls with pads");
+      check(chains == std::vector(expected.begin(), expected.end() - 1), "each row's chain, in filter order");
+    } else {
+      check(starts == std::vector<std::uint64_t>{a, b, c, d}, "a frame that lets exceptions through lists every call");
+      check(chains == expected, "each row's chain, in filter order");
+    }
+  }
+  // A filter beyond the type table, or a row naming no chain, is refused.
+  code.handler_chains = {{4}};
+  check(!x64::exception_lsda(code), "a filter names a type table entry");
+  code.handler_chains = {{1}};
+  check(!x64::exception_lsda(code), "a call site names a chain");
+}
+
+// A guaranteed tail call (#318, coroutine symmetric transfer): `tail_call_ind` releases the frame
+// with `leave` and jumps through R11, so a chain of a million calls runs in one frame's stack, and
+// from the jump on the unwind rules are the caller's, as before `ret`.
+void tail_call() {
+  auto machine = x64::compile_function(ycxx::unit::tail_chain());
+  check(machine.has_value(), machine ? "compile a tail call" : machine.error());
+  if (!machine) return;
+  constexpr std::uint8_t jump[] = {0xc9, 0x41, 0xff, 0xe3};  // leave; jmp r11
+  const auto found = std::ranges::search(machine->bytes, jump);
+  check(!found.empty(), "a tail call releases the frame, then jumps through R11");
+  if (!found.empty()) {
+    const auto at = static_cast<std::uint32_t>(found.begin() - machine->bytes.begin()) + 1;
+    check(machine->frame_rows.back() == x64::FrameRow{at, x64::FrameState::entry},
+          "the caller's unwind rules hold from the jump on");
+  }
+  std::vector<std::uint8_t> section;
+  x64::EhFrameCies cies;
+  auto fde = x64::append_eh_frame(section, cies, *machine);
+  check(fde.has_value(), fde ? "describe a tail-calling frame in .eh_frame" : fde.error());
+  Executable code(machine->bytes);
+  check(static_cast<bool>(code), "map the tail-calling function");
+  if (!code) return;
+  ycxx::unit::Link link{code.function<void(ycxx::unit::Link*)>(), 1'000'000};
+  link.next(&link);
+  check(link.count == 0, "a million tail calls deep in constant stack");
+}
+
 }  // namespace
 
 int main() {
@@ -372,5 +479,7 @@ int main() {
   rejection();
   memory_result();
   frame_probes();
+  handler_tables();
+  tail_call();
   return ycxx::unit::result("x86_64");
 }

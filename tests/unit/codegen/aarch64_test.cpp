@@ -1,5 +1,6 @@
 // The AArch64 back end (#28, the α subset): encodings against the Arm ARM, the pattern table,
-// selection, determinism, and, given `--run <dir>` on arm64 macOS, programs generated from L1,
+// selection, determinism, a tail call run natively on AArch64 Linux, and, given `--run <dir>` on
+// arm64 macOS, programs generated from L1,
 // linked by ycxx's linker and run. Given `--cc <compiler>`, a C harness compiled by that compiler
 // (a black box, DECISIONS §2.3) is linked with generated functions and checks them against C's
 // own arithmetic, calling convention included.
@@ -12,6 +13,10 @@ import ycxx.link;
 import ycxx.target.aarch64;
 import ycxx.unit;
 import ycxx.unit.codegen;
+import ycxx.unit.tail_chain;
+#if YCXX_UNIT_NATIVE_AARCH64
+import ycxx.unit.native;
+#endif
 
 using ycxx::unit::check;
 namespace ir = ycxx::ir;
@@ -72,6 +77,7 @@ void test_encodings() {
       {{Form::Bcc, true, 3, {1, 8}}, 0x54000041, "b.ne .+8"},
       {{Form::TBNZ, true, 3, {0, 0, 8}}, 0x37000040, "tbnz w0, #0, .+8"},
       {{Form::BLR, true, 3, {9}}, 0xD63F0120, "blr x9"},
+      {{Form::BR, true, 3, {17}}, 0xD61F0220, "br x17"},
       {{Form::BRK, true, 3, {1}}, 0xD4200020, "brk #1"},
       // Floating point (C7.2): `wide` is double precision, or a conversion's integer width.
       {{Form::FADD, true, 3, {0, 1, 2}}, 0x1E622820, "fadd d0, d1, d2"},
@@ -370,6 +376,34 @@ func @1 {
                                 "swplh w", "casalb w", "cash w", "#0, #7\n", "#0, #15\n"})
     check(machine.contains(want), std::format("narrow atomic code has `{}`:\n{}", want, machine));
   check(!machine.contains(".word"), "every narrow atomic instruction disassembles:\n" + machine);
+}
+
+// #1293: a compare-exchange whose failure order is stronger than its success order (P0418R2), as
+// libycxx's mutex takes a contended lock: it acquires on failure too, and releases only for success.
+void test_stronger_failure_order() {
+  auto fs = ir::parse(R"(
+func @1 {
+^0(%s0: !state, %p: T7, %q: T17, %v: T1, %w: T3):
+  %s1: !state, %a: T1, %b: T2 = atomic.cmpxchg %s0, %p, %v, %v [T1, relaxed, acquire]
+  %s2: !state, %c: T3, %d: T2 = atomic.cmpxchg %s1, %q, %w, %w [T3, release, seq_cst]
+  %s3: !state, %e: T1, %f: T2 = atomic.cmpxchg %s2, %p, %v, %v [T1, relaxed, seq_cst]
+  ret %s3, %f
+}
+)");
+  check(fs.has_value(), "the failure-order function parses: " + (fs ? std::string() : fs.error().message));
+  if (!fs) return;
+  ir::LowerConfig config;
+  config.atomic32 = config.atomic64 = true;
+  auto l = ir::lower((*fs)[0].body, (*fs)[0].name, ycxx::unit::TestLayout{}, config);
+  check(l.has_value(), "the failure-order function lowers: " + (l ? std::string() : l.error().message));
+  if (!l) return;
+  auto code = a64::compile_function(*l, {});
+  check(code.has_value(), "the failure-order function encodes: " + (code ? std::string() : code.error()));
+  if (!code) return;
+  const std::string machine = a64::disassemble(*code, [](ir::EntityId) { return std::string(); });
+  for (std::string_view want : {"casa w", "casal x"})
+    check(machine.contains(want), std::format("failure-order code has `{}`:\n{}", want, machine));
+  check(!machine.contains("cas w") && !machine.contains("casl x"), "no compare-exchange drops the failure order:\n" + machine);
 }
 
 // --- Determinism -------------------------------------------------------------------------------
@@ -934,20 +968,109 @@ void test_definitions() {
   check(repeated && repeated->entity == ir::EntityId(3), "a repeated definition is found whatever the order");
 }
 
-// A landing pad Mach-O's tables cannot describe is refused, not dropped (#1930); the ELF tables
-// describe it (#1991). The code is a frame record, a BL at 8, and a pad at 12.
+// Mach-O's LSDA has a call-site row for each cleanup's landing pad, BL or BLR, and rows without a
+// pad between them (#1930); a handler's landing pad is refused there, not dropped. The ELF tables
+// describe both (#1991). The code is a frame record, a BL at 8, a BLR at 12, and a pad at 16.
 void test_landing_pads() {
   const std::vector<std::uint8_t> code{0xFD, 0x7B, 0xBF, 0xA9, 0xFD, 0x03, 0x00, 0x91, 0x00, 0x00, 0x00, 0x94,
-                                       0xBF, 0x03, 0x00, 0x91, 0xFD, 0x7B, 0xC1, 0xA8, 0xC0, 0x03, 0x5F, 0xD6};
-  a64::CompiledFunction f{ir::EntityId(1), {code, {{8, obj::reloc_kind::branch26, 0, 0, std::nullopt}},
-                                            {ir::EntityId(2)}, {{4, a64::FrameState::saved_pair},
-                                            {8, a64::FrameState::frame_pointer}, {20, a64::FrameState::entry}},
-                                            std::nullopt, {{8, 12, false}}}};
+                                       0x00, 0x01, 0x3F, 0xD6, 0xBF, 0x03, 0x00, 0x91, 0xFD, 0x7B, 0xC1, 0xA8,
+                                       0xC0, 0x03, 0x5F, 0xD6};
+  const auto function = [&](std::vector<a64::CallSite> calls) {
+    return a64::CompiledFunction{ir::EntityId(1), {code, {{8, obj::reloc_kind::branch26, 0, 0, std::nullopt}},
+                                                   {ir::EntityId(2)}, {{4, a64::FrameState::saved_pair},
+                                                   {8, a64::FrameState::frame_pointer}, {24, a64::FrameState::entry}},
+                                                   std::nullopt, std::move(calls)}};
+  };
   const std::vector<a64::Symbol> names{{ir::EntityId(1), "f"}, {ir::EntityId(2), "g"}};
-  const auto darwin = a64::assemble("pads.o", std::span(&f, 1), {}, names);
-  check(!darwin && darwin.error().message.contains("not supported on arm64 Darwin"), "Mach-O refuses a local landing pad");
-  const auto elf = a64::assemble("pads.o", std::span(&f, 1), {}, names, obj::target::aarch64_linux);
+  const auto lsda_of = [](const obj::object& o) -> std::vector<std::uint8_t> {
+    const auto t = std::ranges::find_if(o.sections, [](const obj::section& s) { return s.name == "__gcc_except_tab"; });
+    return t == o.sections.end() ? std::vector<std::uint8_t>{} : t->bytes;
+  };
+
+  const auto one = function({{8, 16, false}, {12, std::nullopt, false}});
+  const auto single = a64::assemble("pads.o", std::span(&one, 1), {}, names);
+  check(single.has_value(), "Mach-O describes one local landing pad");
+  // LPStart and the type table omitted, ULEB128 rows (start, length, pad, action): the BL's row
+  // with its pad between rows without one, as the single hosted cleanup's table (#663).
+  if (single)
+    check(lsda_of(*single) == std::vector<std::uint8_t>{0xff, 0xff, 0x01, 12, 0, 8, 0, 0, 8, 4, 16, 0, 12, 16, 0, 0},
+          "one landing pad's LSDA has three rows");
+
+  const auto two = function({{8, 16, false}, {12, 16, false}});
+  const auto both = a64::assemble("pads.o", std::span(&two, 1), {}, names);
+  check(both.has_value() && std::ranges::any_of(both->sections, &obj::section::is_eh_frame),
+        "Mach-O describes a BL's and a BLR's landing pads");
+  if (both)
+    check(lsda_of(*both) ==
+              std::vector<std::uint8_t>{0xff, 0xff, 0x01, 16, 0, 8, 0, 0, 8, 4, 16, 0, 12, 4, 16, 0, 16, 12, 0, 0},
+          "each protected call has its own row");
+
+  const auto handler = function({{8, 16, true}});
+  const auto darwin = a64::assemble("pads.o", std::span(&handler, 1), {}, names);
+  check(!darwin && darwin.error().message.contains("not supported on arm64 Darwin"), "Mach-O refuses a handler's landing pad");
+  const auto elf = a64::assemble("pads.o", std::span(&handler, 1), {}, names, obj::target::aarch64_linux);
   check(elf && std::ranges::any_of(elf->sections, &obj::section::is_gcc_except_table), "ELF describes it in an LSDA");
+}
+
+// A guaranteed tail call (#318, coroutine symmetric transfer): `tail_call_ind` ends with the
+// epilogue and `br x17`, and from the branch on the unwind rules are the caller's, as at `ret`.
+// The chain runs a million calls deep natively on AArch64 Linux, and as a program on arm64 macOS
+// given `--run` and `--cc`: a C `main` starts it.
+void test_tail_call(const std::optional<std::filesystem::path>& dir, const std::optional<std::string>& cc) {
+  const std::uint32_t epilogue[] = {0x910003BF, 0xA8C17BFD, 0xD61F0220};  // mov sp, x29; ldp x29, x30, [sp], #16; br x17
+  const ir::EntityId step{1};
+  for (const auto* convention : {&a64::apple_arm64, &a64::aapcs64_linux}) {
+    auto code = a64::compile_function(ycxx::unit::tail_chain(), {}, *convention);
+    check(code.has_value(), code ? "compile a tail call" : code.error());
+    if (!code || code->bytes.size() < sizeof epilogue) return;
+    const auto end = code->bytes.size();
+    check(std::memcmp(code->bytes.data() + end - sizeof epilogue, epilogue, sizeof epilogue) == 0,
+          "a tail call releases the frame record, then branches through x17");
+    const a64::FrameRow last = code->frame_rows.back();
+    check(last.offset == end - 4 && last.state == a64::FrameState::entry, "the caller's unwind rules hold at the branch");
+    const std::string text = a64::disassemble(*code, [](ir::EntityId) { return std::string(); });
+    check(text.contains("br x17") && !text.contains(".word"), "the tail call disassembles:\n" + text);
+    if (convention != &a64::aapcs64_linux) continue;
+    const a64::CompiledFunction compiled{step, *code};
+    const std::vector<a64::Symbol> names{{step, "step"}};
+    auto elf = a64::assemble("tail.o", std::span(&compiled, 1), {}, names, obj::target::aarch64_linux);
+    check(elf && std::ranges::any_of(elf->sections, &obj::section::is_eh_frame), "ELF describes a tail-calling frame");
+#if YCXX_UNIT_NATIVE_AARCH64
+    ycxx::unit::Executable native(code->bytes);
+    check(static_cast<bool>(native), "map the tail-calling function");
+    if (native) {
+      ycxx::unit::Link link{native.function<void(ycxx::unit::Link*)>(), 1'000'000};
+      link.next(&link);
+      check(link.count == 0, "a million tail calls deep in constant stack");
+    }
+#endif
+  }
+  if (!dir || !cc) return;
+  std::filesystem::create_directories(*dir);
+  const auto src = *dir / "tail.c", o = *dir / "tail_main.o";
+  std::ofstream(src) << "struct Link { void (*next)(struct Link*); long count; };\n"
+                        "void step(struct Link*);\n"
+                        "int main(void) {\n"
+                        "  struct Link link = {step, 1000000};\n"
+                        "  step(&link);\n"
+                        "  return link.count == 0 ? 0 : 1;\n"
+                        "}\n";
+  if (shell(std::format("'{}' -x c -O1 -c '{}' -o '{}'", *cc, src.native(), o.native())) != 0) {
+    check(false, "the host compiler compiles tail.c");
+    return;
+  }
+  const auto bytes = slurp(o);
+  auto c_obj = obj::macho::read_object(std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()), "tail_main.o");
+  auto code = a64::compile_function(ycxx::unit::tail_chain(), {});
+  if (!c_obj || !code) {
+    check(false, "tail_main.o reads and the chain compiles");
+    return;
+  }
+  const a64::CompiledFunction compiled{step, std::move(*code)};
+  const std::vector<a64::Symbol> names{{step, "_step"}};
+  auto mine = a64::assemble("tail.o", std::span(&compiled, 1), {}, names);
+  check(mine.has_value(), mine ? "assemble the chain" : mine.error().message);
+  if (mine) run(*dir, "tail", {std::move(*c_obj), std::move(*mine)}, 0, "");
 }
 
 }  // namespace
@@ -965,9 +1088,11 @@ int main(int argc, char** argv) {
   test_selection();
   test_atomics();
   test_narrow_atomics();
+  test_stronger_failure_order();
   test_determinism();
   test_definitions();
   test_landing_pads();
+  test_tail_call(run_dir, cc);
   if (run_dir) {
     test_programs(*run_dir);
     if (cc) test_harness(*run_dir, *cc);

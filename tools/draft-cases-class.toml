@@ -16,12 +16,71 @@ reason = "Restore the implicit conversion used by the second function from the p
 prepend = 'struct X { operator int(); };'
 xfail = "cannot convert 'Z' to 'Y' in direct-initialization"
 
+["class.dtor-3"]
+fingerprint = "2f45feb8498074ba"
+skip = "Leaving the block after explicitly destroying the automatic object invokes its destructor again, with undefined behavior and no required diagnostic or runtime result."
+
 ["class.static.data-1"]
 fingerprint = "b0df8cdfff42df64"
 reason = "Declare the initializer helper while preserving the unqualified static member lookup."
 prepend = '''
 class process;
 process* get_main();
+'''
+
+["class.static.data-2"]
+fingerprint = "754d4f063bde10f1"
+reason = "Observe both distinct static members and their initialization without constructing a process object."
+kind = 'run'
+source = '''
+int initializer_calls = 0;
+
+class process {
+  process() = delete;
+
+public:
+  static process* run_chain;
+  static process* running;
+};
+
+process* get_main() {
+  ++initializer_calls;
+  return nullptr;
+}
+
+process* process::running = get_main();
+process* process::run_chain = running;
+
+int main() {
+  return process::running != nullptr || process::run_chain != nullptr ||
+         &process::running == &process::run_chain || initializer_calls != 1;
+}
+'''
+
+["class.free-5"]
+fingerprint = "3c3add137fe0c1b9"
+reason = "Check access to the base deallocator through the pointer's static type. Deletion through the derived pointer is valid."
+xfail = "Class member deallocation declarations are rejected before static access can be checked (#293)."
+source = '''
+struct B {
+  virtual ~B();
+
+private:
+  void operator delete(void*);
+};
+
+struct D : B {
+  ~D() override;
+  void operator delete(void*);
+};
+
+void destroy_derived(D* pointer) {
+  delete pointer;
+}
+
+void destroy_base(B* pointer) {
+  delete pointer;  //! error
+}
 '''
 
 ["class.union.general-3"]
@@ -101,3 +160,28 @@ fingerprint = "ef79040f760a1f7b"
 reason = "Replace the condition placeholder with an ordinary bool expression while preserving the out-of-scope use of y."
 prepend = 'bool condition();'
 replace = [{from='(/*...*/)', to='(/*...*/ condition())'}]
+
+["special-2"]
+fingerprint = "c31d386a0388d76f"
+reason = "Check that a friend and a derived constructor may use a protected constructor, and that an unrelated caller is rejected."
+source = '''
+struct Base {
+  int value;
+protected:
+  Base(int n) : value(n) {}
+  friend int from_friend();
+};
+
+struct Derived : Base {
+  Derived() : Base(23) {}
+};
+
+int from_friend() {
+  Base object(19);
+  return object.value;
+}
+
+void unrelated() {
+  Base object(31); //! error
+}
+'''

@@ -306,8 +306,6 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
 .pg-warm-btn:hover{text-decoration:underline}
 .pg-warm-btn:focus-visible{outline:2px solid var(--accent); outline-offset:1px}
 .pg-warm-btn[hidden]{display:none}
-.pg-reset{border:1px solid var(--rule); background:var(--bg); color:var(--muted); border-radius:7px; padding:5px 10px; font:500 13px/1 var(--sans); cursor:pointer}
-.pg-reset:hover{color:var(--missing); border-color:color-mix(in srgb,var(--missing) 50%,var(--rule))}
 .steps-list{list-style:none; margin:16px 0 0; padding:0; display:grid; gap:14px}
 .step{display:grid; grid-template-columns:34px 1fr; gap:12px; padding:16px; border:1px solid var(--rule); border-radius:12px; background:var(--bg)}
 .step-n{display:grid; place-items:center; width:30px; height:30px; border-radius:8px; background:var(--accent-soft); color:var(--accent); font:600 14px/1 var(--display)}

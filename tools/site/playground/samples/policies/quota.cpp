@@ -5,7 +5,7 @@
 //   g++ -std=c++26 -I/opt/ycxx/include quota.cpp -o quota && ./quota
 // Fix it: drop the third request, or raise both limits to 3.
 // The contracts are C++26 annotations ([[=...]]), which GCC skips here (#ifdef __ycxx__).
-// expect-policy-error: exceeds its usage grade of 2
+// expect-policy-error: contract allows at most 2 uses of effect 'Request' per call
 // expect-run: trap
 #include <cstdio>
 #include <ycxx/effects.hpp>
