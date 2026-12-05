@@ -4649,6 +4649,18 @@ the same IR `unreachable`, flagged `assumed_unreachable`. Native code traps as a
 constant evaluation that reaches it fails with "execution reached __builtin_unreachable()"
 ([expr.const]). IR node flags are 16 bits wide to make room for the flag.
 
+## Frame query builtins (#2097)
+
+`__builtin_return_address(n)` and `__builtin_frame_address(n)` are `void*` calls whose level
+initializes an `unsigned int` and must be a constant from 0 to 65535 in every mode (GCC accepts
+any; compatibility.toml `frame-address-level`). Sema keeps the level as a literal child. IR has
+the state ops `frame_address` and `return_address` with the level as an immediate, at L1 and
+L2. Every ycxx function keeps a frame record, so the x86-64 backend copies RBP and the AArch64
+selector copies x29, follow `n` saved frame pointers, and for the return address load the word
+after the record. The interpreter fails a constant evaluation with "a call to
+__builtin_return_address or __builtin_frame_address". There is no `-Wframe-address` warning
+yet. [#2625](https://github.com/yrashk/ycxx/issues/2625)
+
 ## Allocation builtins (#1681)
 
 `__builtin_operator_new(args)` and `__builtin_operator_delete(args)` are lowered in sema to the
