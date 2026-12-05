@@ -216,6 +216,73 @@ def class_semicolon_trace(env):
         assert status == 0 and final == {'exit_status': 0, 'diagnostics': ''}, final
 
 
+def driver_invocations(env):
+    scope = env.scope
+    (scope / 'driver.cpp').write_text('int main() { return 0; }\n')
+    target = '--target=x86_64-pc-linux-gnu'
+
+    def rejected(*args):
+        cold = env.cxx([target, *args], scope, env.cold)
+        resident = env.cxx([target, *args], scope, env.daemon)
+        assert cold == resident and cold[0] == 1 and not cold[1], (args, cold, resident)
+        return cold[2]
+
+    for flags, message in (
+        (('-MF', 'deps.d'), b"'-MF' requires '-MD'"),
+        (('-MTdecorated',), b"'-MT' requires '-MD'"),
+        (('-MFdeps.d', '-MT', 'decorated'), b"'-MF' and '-MT' require '-MD'"),
+    ):
+        report = rejected('-fsyntax-only', *flags, 'driver.cpp')
+        assert report.startswith(b'ycxx: error: ' + message + b'\n'), report
+        assert b"help: generate dependencies by compiling one source with '-c -MD'" in report, report
+    assert not (scope / 'deps.d').exists()
+    report = rejected('-E', '-MD', '-MF', 'deps.d', 'driver.cpp')
+    assert report.startswith(b"ycxx: error: '-MD' requires an object-producing '-c' invocation\n"), report
+    assert b"help: compile a source with '-c'" in report and b'remove the dependency-file options' in report, report
+    report = rejected('-fsyntax-only', 'driver.cpp', '-o')
+    assert b"argument to '-o' is missing\nhelp: supply the output file path" in report, report
+    report = rejected('-dynamiclib', 'driver.cpp')
+    assert b"'-dynamiclib' requires an arm64 Darwin link" in report, report
+    assert b"note: this invocation targets 'x86_64-pc-linux-gnu'" in report and b'help:' in report, report
+    report = rejected('--target=arm64-apple-darwin', '-dynamiclib', 'driver.cpp')
+    assert report.startswith(b"ycxx: error: '-dynamiclib' requires '-nostdlib'\n"), report
+    report = rejected('--target=arm64-apple-darwin', '-dynamiclib', '-nostdlib', '-fno-pic', 'driver.cpp')
+    assert report.startswith(b"ycxx: error: '-dynamiclib' source compilation requires '-fPIC' or '-fpic'\n"), report
+    report = rejected('--target=invalid-triple', '-fsyntax-only', 'driver.cpp')
+    assert b"unsupported target 'invalid-triple'\nhelp:" in report and b'arm64-apple-darwin' in report, report
+
+    flags = (target, '-fsyntax-only', '-fcheck-policy', 'driver.cpp')
+    headline = b"ycxx: error: unsupported option '-fcheck-policy'\n"
+    help_text = b"use '-fcheck-policies' to enable YCXX policy checks"
+    text = headline + b'help: ' + help_text + b'\n'
+    assert rejected(*flags[1:], '-also-unknown') == text
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
+    assert terminal(env, [*flags, '-fdiagnostics-color=never']) == (1, text)
+    assert terminal(env, [*flags, '-fdiagnostics-plain-output']) == (1, headline)
+    # The last token is the name requested by '-o', even on an already rejected invocation.
+    status, color_operand = terminal(env, [*flags, '-o', '-fdiagnostics-color=never'])
+    assert status == 1 and color_operand == colored, color_operand
+    (scope / 'flags.rsp').write_text('-fcheck-policy -fdiagnostics-plain-output')
+    assert rejected('-fsyntax-only', '@flags.rsp', 'driver.cpp') == headline
+
+    for mode in (env.cold, env.daemon):
+        status, stdout, stderr = env.cxx(['--trace-engine=json', *flags, '-o', '-dumpmachine'], scope, mode)
+        assert status == 1 and not stdout, (status, stdout, stderr)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [event] = [record for record in records if record.get('kind') == 'Invocation']
+        assert event['outcome'] == 'failed' and event['errors'] == text.decode() and 'span' not in event, event
+        [result] = [record for record in records if 'exit_status' in record]
+        assert result == {'exit_status': 1, 'diagnostics': text.decode()}, result
+        assert records[-1]['summary']['executed'] == 0, records[-1]
+
+    accepted = env.cxx([target, '-fsyntax-only', '-fcheck-policies', 'driver.cpp'], scope, env.cold)
+    assert accepted == (0, b'', b''), accepted
+    accepted = env.cxx([target, '-c', '-MD', '-MF', 'deps.d', '-o', 'driver.o', 'driver.cpp'], scope, env.cold)
+    assert accepted == (0, b'', b'') and (scope / 'driver.o').is_file(), accepted
+    assert 'driver.cpp' in (scope / 'deps.d').read_text()
+
+
 def instantiation_paths(env):
     header = env.scope / 'template.hpp'
     header.write_text(
@@ -463,6 +530,7 @@ def main():
         else:
             command_line(env)
             class_semicolon_trace(env)
+            driver_invocations(env)
             archive_invocation(env)
             editor_snapshot(env)
             instantiation_paths(env)
