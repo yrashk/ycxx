@@ -360,7 +360,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   as for GCC's code ([except.spec]). A frame irgen could not give pads for every pending object (a
   rethrow with objects to destroy, #2162) gets no FDE when it makes calls, as on x86-64 Linux: an exception terminates in `__cxa_throw`
   and a forced unwind ends the thread there. An empty LSDA would terminate the forced unwind too.
-  Mach-O objects refuse any landing pad but the single cleanup's (#1930).
+  Mach-O objects describe cleanups' landing pads, after BL or BLR, with an LSDA call-site row
+  each and rows without a pad between them, so an exception from another call leaves the frame.
+  They refuse a handler's landing pad, and arm64 Darwin does not generate local cleanups' pads
+  yet (#1930).
 - The ELF writer and reader check the handler profile for AArch64 as for x86-64 (return-address
   column and PREL32 aside). The hosted linker already merged `.eh_frame` and wrote `.eh_frame_hdr`
   and `PT_GNU_EH_FRAME` for AArch64. The static (`-nostdlib`) linker keeps Linux LSDAs (x86-64's
