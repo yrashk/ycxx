@@ -3690,6 +3690,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   (compatibility table: `pack-index-expression-symbol`).
 - Tests: `tests/own/templates/pack-index/expression*`, `value-out-of-range.reject.cpp`,
   `tests/own/abi/pack-index-values.run.cpp` and `tests/daemon/compatibility.py`.
+- In a member alias of a class template or of a partial specialization, an index that depends
+  on another parameter (`U...[sizeof(T) - 1]`, `U...[pos_v<rm_t<T>> - 1]`, as `<functional>`'s
+  `bind` has) is `template_value`'s placeholder, and the alias is read again in each
+  specialization (#2100; `tests/own/templates/pack-index/dependent-index-member-alias.run.cpp`).
 - Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#297), dependent index
   arithmetic such as `T...[sizeof...(T) - 1]` in a type in a signature (#209; in a body, and for
   a non-type pack's element, it works), and the `DT <expression> E` encoding of `decltype(t...[I])`
@@ -4546,6 +4550,13 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   that can still be satisfied keeps its whole form for subsumption ([temp.inst]/17, #2170). Its
   other atoms' mappings are still instantiated with the class, not when the member is used
   (#2178).
+
+  A value-dependent template argument in an atom with no `VDep*` form (`bc<T() == T::value>`,
+  `bc<(!v<T>.f())>`, `bc<(sizeof(T) > 2)>`) is `template_value`'s placeholder there, as in a
+  replayed alias; the satisfaction replay reads it with its arguments bound. Such a clause has no
+  written form, so a symbol carries the vendor constraint encoding
+  (`tests/own/concepts/atom-dependent-template-arguments.run.cpp`). Not yet: in a pack expansion
+  pattern of the atom (#209).
 - **Overload resolution** drops candidates whose constraints are not satisfied
   ([over.match.viable]/3) and, between templates that are otherwise equally specialized, prefers
   the one whose constraints subsume the other's ([temp.constr.order], [temp.func.order]/6).
@@ -7804,5 +7815,4 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Not yet:
   - The same arguments in a function template's signature, which needs the member call's
     dependent form (#209).
-  - The concept atom `requires bc<(!value<T>.stop_possible())>::value` waits for PR #2111.
   - libycxx's `unstoppable_token` also calls a member on an object of unknown value (P2280, #2140).

@@ -1291,6 +1291,7 @@ public:
     explicit ConstraintAtomScope(Sema& sema) : context(sema.in_constraint_atom_), saved(std::exchange(context, true)) {}
     ~ConstraintAtomScope() { context = saved; }
   };
+  bool in_constraint_atom() const { return in_constraint_atom_; }
   // The concept unqualified lookup finds for `name`.
   std::optional<ast::DeclSema> concept_named(NameId name) { return named_template(name, ast::DeclKind::concept_); }
   // An ordinary unqualified type-constraint on a placeholder ([basic.lookup.unqual], [temp.param]).
