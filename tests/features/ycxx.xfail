@@ -300,6 +300,10 @@ own/reflection/define-static-string.run.cpp static string materialization is not
 own/reflection/member-queries.accept.cpp reflection values and member queries are not supported (#324)
 own/templates/variable-ttp-argument.accept.cpp explicit variable template template parameters are not supported yet (#2275)
 own/templates/variable-ttp-default.accept.cpp default variable template template parameters are not supported yet (#2275)
+own/thread-local/block-initialization.run.cpp 'thread_local' is not supported yet (#292)
+own/thread-local/extern-redeclaration.run.cpp 'thread_local' is not supported yet (#292)
+own/thread-local/namespace-initialization.run.cpp 'thread_local' is not supported yet (#292)
+own/thread-local/static-member.run.cpp 'thread_local' is not supported yet (#292)
 # AArch64 Linux (linux-arm64: natively, or `tools/test --target aarch64-unknown-linux-gnu`, #1991).
 # x86-64 Linux fails most of these as well (its rows follow).
 own/runtime/ios-base-init.run.cpp@linux-arm64 its asm labels spell Mach-O names (`__ZNSt...`), and ELF's have no leading underscore (#2072, #1991)
