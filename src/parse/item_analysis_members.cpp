@@ -404,8 +404,31 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> vo
   }
   s_.current_class = c;
   q_.from = p_->namespace_path(owner);
+  // A member class template's constructor or destructor, defined outside it and its class
+  // template after both their heads, is not a template of its own ([temp.mem]/1).
+  const bool nested_class_heads = [&] {
+    if (!two_heads_ || second_head_invented_ || s_.template_scopes.size() != 2) return false;
+    const EntityId templ = s_.world().entities.rec(c).templ;
+    if (templ == EntityId::none) return false;
+    const EntityId outer = s_.world().entities.rec(templ).scope;
+    return outer != EntityId::none && s_.world().entities.rec(outer).kind == sema::EntityKind::class_ &&
+           s_.world().entities.rec(outer).templ != EntityId::none;
+  }();
+  if (nested_class_heads) member_template_ = false;
   bool ok = true;
-  auto fs = ps_.function_suffix(ok);
+  parse::Parser::Suffix fs;
+  // An abbreviated constructor template's definition ([dcl.fct]/22): its invented parameters
+  // extend its own head, or make one. After only a class template's head, a second one.
+  const bool class_template = s_.world().entities.rec(c).templ != EntityId::none;
+  const bool own_head = template_ && (!class_template || (two_heads_ && !nested_class_heads));
+  if (abbreviated_parameters(own_head, [&] { fs = ps_.function_suffix(ok); })) {
+    if (!ctor) {
+      s_.diag(name_at, Diag::auto_not_allowed);
+      return bad();
+    }
+    if (template_ && !own_head) abbreviated_second_head();
+    template_ = true;
+  }
   if (!ok) return bad();
   bool nonthrowing = ctor && constructor_exception_specifier(fs, cls, ok);
   if (!ok) return bad();
@@ -587,7 +610,7 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> vo
   // A class template's constructor or destructor defined outside it: the head is its body's; a
   // constructor template's, its own.
   if (member_template) sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
-  else if (template_) sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.front()));
+  else if (template_) sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
   p_->declared(sem, k_);
   declarators_.push_back(s_.node(ast::Declarator{u32(decls_.size()), {}, ConstId::none}, name_at, ps_.pos()));
   decls_.push_back(sem);
@@ -787,7 +810,19 @@ auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, 
                      : p_->world().ins.names.intern("~" + std::string(p_->world().ins.names.spelling(p_->world().entities.rec(c.entity).name)));
   ps_.bump();
   bool ok = true;
-  auto fs = ps_.function_suffix(ok);
+  parse::Parser::Suffix fs;
+  // A placeholder parameter makes an abbreviated constructor template ([dcl.fct]/22, [temp.mem]).
+  if (abbreviated_parameters(member_template_, [&] { fs = ps_.function_suffix(ok); })) {
+    if (!ctor) {
+      s_.diag(name_at, Diag::auto_not_allowed);
+      return bad();
+    }
+    if (p_->local_class_item(k_) != items::none) {  // [temp.mem]/2
+      s_.diag(name_at, Diag::local_class_member_template);
+      return bad();
+    }
+    member_template_ = true;
+  }
   if (!ok) return bad();
   if (ctor && (fs.cv != sema::Cv::none || ps_.is(Tk::amp) || ps_.is(Tk::ampamp))) {
     s_.diag(name_at, Diag::qualified_constructor);
@@ -1280,9 +1315,36 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   const bool no_object = spec.is_static || explicit_object;
   if (fn && !member_operator_ok(d, spec.is_static, explicit_object)) return false;
   if (!defaults_allowed(d.params, fn, d.name)) return false;
+  // `template<…> static T v<args> = …;`: a partial specialization of a static data member
+  // template ([temp.spec.partial.general]/1, [temp.spec.partial.member]). The declarator stops at
+  // `<` when the member template's name was not yet known as one. The partial is analysed as a
+  // static data member template whose entity is the partial's (`static_member_template`); its
+  // instantiation (`var_`) as the specialization it is the pattern of.
+  std::optional<EntityId> partial;
   if (!fn && member_template_ && (d.template_args || ps_.is(Tk::less))) {
-    s_.diag(d.name_at, Diag::not_supported, Tk::less);  // a partial specialization (#1594)
-    return false;
+    if (!d.template_args) {
+      d.template_args_at = ps_.pos();
+      d.template_args = ps_.template_argument_list(&d.replay_template_args_at);
+      if (!d.template_args) return false;
+    }
+    if (!var_) {
+      const auto tmpl = s_.member_variable_template(c.entity, d.name);
+      // One of a base's member template is not in the template's scope ([temp.spec.partial.general]).
+      if (!tmpl || s_.world().entities.rec(tmpl->entity).scope != c.entity) {
+        s_.diag(d.name_at, Diag::not_a_template, d.name);
+        return false;
+      }
+      const auto full = partial_arguments(*tmpl, *d.template_args, d.template_args_at);
+      if (!full) return false;
+      partial = s_.variable_specialization(tmpl->entity, *full,
+                                           partial_constraints_ == ConstId::none ? sema::Fp128{} : partial_constraints_fp_);
+      if (auto prior = p_->declaration(*partial, k_); prior && (prior->flags & sema::decl_flag::definition)) {
+        s_.diag(d.name_at, Diag::redefinition, d.name);
+        return false;
+      }
+      if (d.replay_template_args_at)
+        p_->partial_replays_.emplace(k_, Program::PartialReplay{*d.replay_template_args_at, *tmpl, s_.dependent_calls});
+    }
   }
   if (fn) {
     const auto cv = types.rec(d.type).fn_cv;
@@ -1304,7 +1366,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
                           (s_.ins().names.spelling(d.name) == "operator==" || s_.ins().names.spelling(d.name) == "operator<=>") &&
                           p_->defaulted_body(k_);
   if (comparison) {
-    if (no_object || is_virtual || member_template_ || !s_.template_scopes.empty() || inst_) {
+    if (no_object || is_virtual || member_template_) {
       s_.diag(d.name_at, Diag::not_supported, Tk::kw_default);
       return false;
     }
@@ -1366,7 +1428,10 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   if (spec.is_consteval) flags |= sema::decl_flag::consteval_;
   if (deleted) flags |= sema::decl_flag::deleted;
   if (spec.is_inline || spec.is_constexpr || spec.is_consteval || is_def) flags |= sema::decl_flag::inline_;
-  if (member_declared(d.name, fn ? std::optional(d.type) : std::nullopt, assignment || sem.is_virtual, no_object)) {
+  // A partial specialization, or its instantiation, shares its name with the primary template.
+  const bool partial_instance = partial || (!fn && var_ && d.template_args);
+  if (!partial_instance &&
+      member_declared(d.name, fn ? std::optional(d.type) : std::nullopt, assignment || sem.is_virtual, no_object)) {
     if (fn && s_.ins().names.spelling(d.name) == lex::conversion_function_name)
       s_.diag(d.name_at, Diag::conversion_redeclared, types.rec(d.type).inner);
     else
@@ -1435,7 +1500,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     if (overridden) p_->overridden_virtuals_.emplace(sem.entity, overridden->entity);
     remember_member_defaults(sem.entity, d.params);
   } else if (member_template_ && !var_) {
-    return static_member_template(spec, d, c, sem, flags);
+    return static_member_template(spec, d, c, sem, flags, partial);
   } else {
     // A static data member: a declaration, unless inline or constexpr ([class.static.data]).
     // One that is const integral or constexpr may give its value in the class, and is then
@@ -1614,6 +1679,8 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
         init = s_.list_init(d.type, *bounded, form, /*extend_reference=*/true);
       } else {
         const Parser::TemplateArgumentReplayScope replay(ps_, initializer_replay);
+        // Each specialization reads a const member's initializer again, too.
+        const Parser::ReplayedInitializerScope replayed(ps_, s_.templated() && !early);
         const auto layout_arguments = ps_.dependent_layout_arguments();
         Ex e = early ? *early : ps_.assignment_expression();
         if (!inst_)
@@ -1698,7 +1765,8 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   return true;
 }
 
-auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags) -> bool {
+auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags,
+                                          std::optional<EntityId> partial) -> bool {
   sema::Types& types = s_.types();
   if (spec.is_constexpr) d.type = types.add_cv(d.type, sema::Cv::const_);  // [dcl.constexpr]
   const bool has_init = ps_.is(Tk::equal) || ps_.is(Tk::l_brace);
@@ -1721,7 +1789,7 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
     const Parser::TemplateArgumentReplayScope replay(ps_, Replay::variable_initializer);
     const auto& owner = s_.world().entities.rec(c.entity);
     const sema::Sema::ClosureOwnerScope closures(
-        s_, sema::Sema::ClosureOwner{s_.world().entities.reserve(e),
+        s_, sema::Sema::ClosureOwner{partial ? *partial : s_.world().entities.reserve(e),
                                      owner.linkage == ast::Linkage::internal || Program::unnamed(p_->ns_of(k_))
                                          ? ast::Linkage::internal : ast::Linkage::external});
     if (ps_.is(Tk::l_brace) || !deduce_variable(d, list, early, /*pattern=*/true) || list) {
@@ -1733,16 +1801,18 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
   sem.storage = ast::Storage::static_;
   sem.type = d.type;
   flags |= sema::decl_flag::template_;
+  if (partial) flags |= sema::decl_flag::partial;
   // An initializer in the class is what each specialization is instantiated from.
   if (has_init) flags |= sema::decl_flag::definition;
   sem.flags = flags;
   sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
-  sem.constraints = associated_constraints();
+  sem.constraints = partial ? partial_constraints_ : associated_constraints();
   sem.head_constraint = head_constraint_;
   e.type = d.type;
   e.constraints = constraints_fp_;
-  sem.entity = s_.world().entities.entity(e);
-  s_.own.push_back({d.name, sem});
+  // A partial specialization is its template's, and no member of its own ([temp.spec.partial]).
+  sem.entity = partial ? *partial : s_.world().entities.entity(e);
+  if (!partial) s_.own.push_back({d.name, sem});
   p_->declared(sem, k_);
   Ex init;
   const u32 ordinal = u32(decls_.size());
@@ -1836,7 +1906,7 @@ auto ItemAnalysis::member_declared(NameId n, std::optional<QualType> function, b
     // Non-template functions with different trailing requires-clauses do not correspond
     // ([basic.scope.scope]/4).
     if (!templ) return e.constraints == member_constraints_fp();
-    return e.head == head_fp(s_.template_scopes.back()) && e.constraints == constraints_fp_;
+    return e.head == head_fp(s_.template_scopes.back()) && e.constraints == associated_constraints_fp();
   };
   // The members of an earlier anonymous union are declared in the class's scope too ([class.union.anon]/1).
   const auto in_union = [&](this const auto& self, QualType t) -> bool {
@@ -1856,12 +1926,49 @@ auto ItemAnalysis::member_declared(NameId n, std::optional<QualType> function, b
     if (m == k_) break;
     const ast::ItemSema& ms = earlier(m);
     for (const ast::DeclSema& d : p_->world().ins.seqs.elements(ms.decls))
-      if ((d.entity != EntityId::none && d.kind != ast::DeclKind::class_ && p_->world().entities.rec(d.entity).name == n &&
+      // A class name can be hidden by a member of its name; a member class template's cannot
+      // ([basic.scope.scope]/4, [temp.pre]/7).
+      if ((d.entity != EntityId::none && (d.kind != ast::DeclKind::class_ || (d.flags & sema::decl_flag::template_)) &&
+           p_->world().entities.rec(d.entity).name == n &&
            !p_->scoped_enumerator(d) && clash(d)) || injects(d))
         return true;
   }
   return false;
 }
+
+// [basic.stc.dynamic.allocation]/1, [basic.stc.dynamic.deallocation]/2: any other global allocation
+// function returns `void*` and takes `size_t` first, and any other deallocation function returns
+// `void` and takes `void*` first; a new-placement supplies the further parameters ([expr.new]).
+// Deallocation stays nonthrowing. Shapes that only the reserved or tagged rules admit stay theirs:
+// two parameters ending in `void*`, or a final `const std::nothrow_t&` without `noexcept`.
+namespace {
+bool placement_allocation_signature(sema::World& world, std::string_view name, QualType written) {
+  const bool allocating = sema::is_allocating_name(name);
+  if (!allocating && !sema::is_deallocation_name(name)) return false;
+  auto& types = world.types;
+  if (types.is_dependent(written)) return false;
+  const sema::TypeRec fn = types.rec(types.canonical(written));
+  if (fn.kind != sema::TypeKind::function || fn.linkage != LangLinkage::cxx || fn.fn_cv != sema::Cv::none ||
+      fn.fn_ref != ast::RefQual::none || fn.params.size() < 2 || (!allocating && !fn.fn_noexcept))
+    return false;
+  const QualType void_type = types.builtin(sema::Builtin::void_);
+  const QualType void_pointer = types.pointer(void_type);
+  if (fn.inner != (allocating ? void_pointer : void_type) ||
+      types.canonical(fn.params.front()) != (allocating ? types.builtin(world.target.size_type) : void_pointer))
+    return false;
+  if (fn.params.size() == 2 && !fn.variadic && types.canonical(fn.params.back()) == void_pointer) return false;
+  const sema::TypeRec last = types.rec(types.canonical(fn.params.back()));
+  if (!fn.fn_noexcept && last.kind == sema::TypeKind::reference && types.rec(last.inner).kind == sema::TypeKind::class_) {
+    const sema::EntityRec& tag = world.entities.rec(types.rec(last.inner).entity);
+    if (world.ins.names.spelling(tag.name) == "nothrow_t" && tag.scope != EntityId::none) {
+      const sema::EntityRec& ns = world.entities.rec(tag.scope);
+      if (ns.kind == sema::EntityKind::namespace_ && ns.scope == EntityId::none && world.ins.names.spelling(ns.name) == "std")
+        return false;
+    }
+  }
+  return true;
+}
+}  // namespace
 
 auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::Declarator& d, LangLinkage lang, std::string_view name) -> bool {
   auto unsupported = [&] {
@@ -1874,11 +1981,17 @@ auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::
 
   auto& world = s_.world();
   if (world.matches_reserved_placement_function(name, d.type)) return defaults_allowed(d.params, true, d.name);
-  if (spec.is_inline || spec.is_constexpr) return unsupported();
-  if (!world.matches_tagged_allocation_function(name, d.type, d.has_noexcept)) {
-    if (!world.matches_allocation_function(name, d.type)) return unsupported();
+  if (world.matches_allocation_function(name, d.type)) {
+    if (spec.is_inline || spec.is_constexpr) return unsupported();
     return defaults_allowed(d.params, true, d.name);
   }
+  // [replacement.functions]/3: a replaceable function is not inline. Other placement functions
+  // may be, but a constexpr one is not supported yet.
+  if (spec.is_constexpr || (spec.is_inline && world.replaceable_allocation_function(name, d.type)))
+    return unsupported();
+  if (!world.matches_tagged_allocation_function(name, d.type, d.has_noexcept) &&
+      !placement_allocation_signature(world, name, d.type))
+    return unsupported();
   // [over.oper.general]/5 and [basic.stc.dynamic.allocation]/1: a tagged overload can use
   // ordinary default arguments, with the sole restriction on the allocation size parameter.
   if (sema::is_allocating_name(name) && !d.params.empty()) {
@@ -2181,11 +2294,27 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     // ([temp.mem.func]), not a template of its own; the head is its body's. The qualifier names
     // the current instantiation: X's own parameters, in order, as its arguments ([temp.dep.type]).
     bool class_member = false;
+    // `template<int P> template<class E> R L<P>::mapping<E>::f()`: a member of a member class
+    // template of a class template, defined outside both; the heads are the classes', outermost
+    // first, and a third is a member template's own ([temp.mem]/1).
+    const EntityId enclosing_template = [&] {
+      if (!two_heads_ || second_head_invented_ || !d.qualified || !d.scope.type || !s_.types().is_class(*d.scope.type))
+        return EntityId::none;
+      const sema::EntityRec& c = s_.world().entities.rec(s_.types().class_of(*d.scope.type));
+      if (c.templ == EntityId::none) return EntityId::none;
+      const EntityId outer = s_.world().entities.rec(c.templ).scope;
+      if (outer == EntityId::none || s_.world().entities.rec(outer).kind != sema::EntityKind::class_ ||
+          s_.world().entities.rec(outer).templ == EntityId::none)
+        return EntityId::none;
+      return outer;
+    }();
+    if (enclosing_template != EntityId::none && s_.template_scopes.size() == 2) member_template_ = false;
     // [temp.mem]/1: two heads only before a member template of a class template.
     // A static data member template's definition (#256) is one such member template too.
-    if (two_heads_ && !(d.qualified && d.scope.type && s_.types().is_class(*d.scope.type) &&
-                        s_.world().entities.rec(s_.types().class_of(*d.scope.type)).templ != EntityId::none &&
-                        (fn || s_.member_variable_template(s_.types().class_of(*d.scope.type), d.name)))) {
+    if (two_heads_ && enclosing_template == EntityId::none &&
+        !(d.qualified && d.scope.type && s_.types().is_class(*d.scope.type) &&
+          s_.world().entities.rec(s_.types().class_of(*d.scope.type)).templ != EntityId::none &&
+          (fn || s_.member_variable_template(s_.types().class_of(*d.scope.type), d.name)))) {
       s_.diag(d.name_at, Diag::extraneous_template_head);
       return false;
     }
@@ -2196,8 +2325,14 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         // a class defined outside it ([temp.mem]).
         member_template_ = true;
       } else {
-        const std::vector<ast::TemplateParamSema>& head = s_.template_scopes.front();
+        // The class's own head: the innermost one that is not a member template's.
+        const std::size_t level = enclosing_template != EntityId::none ? 1 : 0;
+        const std::vector<ast::TemplateParamSema>& head = s_.template_scopes[level];
         bool current = c.args == s_.templates().own_args(head);
+        // Its enclosing class is the current instantiation of the outermost head ([temp.dep.type]/1).
+        if (enclosing_template != EntityId::none)
+          current = current && p_->primary_current_instantiation(enclosing_template) &&
+                    s_.world().entities.rec(enclosing_template).args == s_.templates().own_args(s_.template_scopes.front());
         // Or a partial specialization's pattern, whose members are its own ([temp.spec.partial.member]).
         if (!current && !p_->partial_pattern(s_.types().class_of(*d.scope.type), k_)) {
           s_.diag(d.qualifier_at, Diag::template_args_mismatch, c.name);
@@ -2216,12 +2351,19 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       sem.trailing_constraint = trailing_constraint_;
     }
     if (member_template_ && class_member) {
-      // A member template's definition: its own head, the innermost ([temp.mem]/1).
+      // A member template's definition: its own head, the innermost ([temp.mem]/1), and its
+      // declaration's associated constraints ([temp.over.link]/6).
       sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
       flags |= sema::decl_flag::template_;
+      if (fn) {
+        sem.constraints = associated_constraints();
+        sem.head_constraint = head_constraint_;
+        sem.trailing_constraint = trailing_constraint_;
+      }
       class_member = true;
     } else if (class_member) {
-      sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.front()));
+      // The class's head; the outer ones are the item's enclosing heads (`set_outer_heads`).
+      sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
     } else if (template_) {
       // [temp.local]/6: neither the template nor its parameters may take a parameter's name.
       if (s_.declared_template_param(d.name)) {
@@ -2876,6 +3018,16 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
 
 auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution_failed) -> std::optional<bool> {
   auto& ins = p_->world().ins;
+  // A satisfaction check is a constant evaluation that no code runs ([temp.constr.atomic]/3).
+  // The specializations it instantiates are checked, not emitted, unless a native use requires
+  // them as well (#2443).
+  struct CheckedOnly {
+    Program* p;
+    std::size_t functions = p->instance_order_.size();
+    std::size_t variables = p->var_instances_.size();
+    std::size_t members = p->member_initializers_.size();
+    ~CheckedOnly() { p->mark_type_only_instances(functions, variables, members); }
+  } checked_only{p_};
   s_.current_class = atom_.lookup_class;
   // Whether a constrained special member is eligible is decided before its class specialization
   // is published ([special]/6): a name in the atom is that specialization's member declared so
@@ -3127,6 +3279,16 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       require_complete_class(signature.inner);
       for (const QualType t : signature.params) require_complete_class(t);
     }
+    // Its first `co_await` or `co_return` makes it a coroutine ([dcl.fct.def.coroutine]/1).
+    s_.coroutine_function = sema::Sema::CoroutineFunction{
+        .flags = f->flags,
+        .main = !(f->flags & (sema::decl_flag::member | sema::decl_flag::friend_)) &&
+                (scope == EntityId::none || (p_->world().entities.rec(scope).scope == EntityId::none &&
+                                             s_.ins().names.spelling(p_->world().entities.rec(scope).name).empty())) &&
+                s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "main",
+        .variadic = signature.variadic,
+        .params = param_locals,
+        .param_types = {signature.params.begin(), signature.params.end()}};
     bool ctor = f->flags & sema::decl_flag::constructor;
     ConstructorInitializers inits;
     if (ctor && ps_.is(lex::Tk::colon)) inits = mem_initializers();
@@ -3156,6 +3318,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       ps_.dependent_decay_copy_body = false;
       if (!ps_.at_end()) s_.diag(ps_.pos(), sema::Diag::unexpected_token, ps_.kind());
       s_.check_labels();  // labels have function scope ([stmt.label]/2)
+      root = s_.finish_coroutine(root, ps_.pos());
       // No return statement deduces the placeholder as `return;` would ([dcl.type.auto.deduct]/2).
       if (root.ok() && s_.deduces_return() && !s_.return_deduced() && !s_.return_seen() && !templated_pattern())
         if (!s_.deduce_return(nullptr, ps_.pos() > 0 ? ps_.pos() - 1 : 0)) root = {};
@@ -3241,6 +3404,7 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
   for (std::size_t d : gi.g.const_depths) depths.insert(d);
   for (std::size_t d : gi.g.alias_depths) depths.insert(d);
   for (const auto& u : gi.g.usings) depths.insert(u.depth);
+  for (const auto& u : gi.g.using_enums) depths.insert(u.depth);
   const std::size_t const_count = std::min(gi.g.consts.size(), gi.g.const_values.size());
   for (std::size_t d : depths) {
     s_.push_scope();
@@ -3252,6 +3416,8 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
       }
     for (const auto& u : gi.g.usings)
       if (u.depth == d) s_.replay_block_using(u.name, u.decls, u.type_index);
+    for (const auto& u : gi.g.using_enums)
+      if (u.depth == d) s_.replay_block_using_enum(u.enumeration);
     // Innermost first in `consts`: reverse keeps declaration order at the same depth.
     for (std::size_t i = const_count; i-- > 0;)
       if ((i < gi.g.const_depths.size() ? gi.g.const_depths[i] : 0) == d) {
@@ -3372,6 +3538,13 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
         if (cls == s_.current_class) {
           type = ct;
           destination = sema::ConstructorDestination::delegation;
+        } else if (base != rec.bases.end() && !base->virtual_ && rec.vbase_layout &&
+                   std::ranges::contains(rec.vbase_layout->virtual_bases, cls)) {
+          // [class.base.init]/2: it names both a direct nonvirtual base and a virtual base (#2511).
+          s_.diag(at, Diag::ambiguous_base, *named, ct);
+          skip_mem_initializer();
+          skipped = true;
+          return true;
         } else if (base != rec.bases.end()) {
           type = s_.types().class_type(base->cls);
           field = u32(rec.fields.size() + (base - rec.bases.begin()));
@@ -3636,44 +3809,38 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     return {};
   }
   // [class.base.init]/13: the virtual bases first, in inheritance graph order, then the direct
-  // nonvirtual bases. Their native construction is #1780's.
-  if (rec.vbase_layout)
-    for (std::size_t k = 0; k < rec.vbase_layout->virtual_bases.size(); ++k) {
-      const EntityId base = rec.vbase_layout->virtual_bases[k];
-      if (std::ranges::contains(rec.bases, base, &sema::BaseRec::cls)) continue;  // a direct base, below
-      const QualType bt = s_.types().class_type(base);
-      Ex init;
-      if (auto it = inits.subobjects.find(u32(rec.fields.size() + rec.bases.size() + k)); it != inits.subobjects.end())
-        init = it->second;
-      else if (inits.dependent_bases)
-        continue;
-      else
-        init = s_.default_init(bt, 0, 0);
-      if (!init.ok()) continue;
-      Ex stmt = s_.node(ast::MemberInit{~0u, bt, {init.id, 0}}, init.begin, init.end);
-      stmts.push_back(sema::Sema::at(stmt, 0));
-    }
-  for (std::size_t i = 0; i < rec.bases.size(); ++i) {
-    const EntityId base = rec.bases[i].cls;
+  // nonvirtual bases in declaration order. A base-object constructor skips the virtual ones (#1780).
+  // `key` is the base's mem-initializer key.
+  const auto base_init = [&](EntityId base, u32 key, bool virtual_) {
     const QualType bt = s_.types().class_type(base);
     Ex init;
-    if (auto it = inits.subobjects.find(u32(rec.fields.size() + i)); it != inits.subobjects.end()) {
+    if (auto it = inits.subobjects.find(key); it != inits.subobjects.end()) {
       init = it->second;
     } else if (inits.dependent_bases) {
-      continue;
+      return;
     } else if (const auto* record = p_->classes_.find(base); record && record->polymorphic) {
       if (!record->dynamic) {
         s_.check_polymorphic_base_default_init(bt, 0);
-        continue;
+        return;
       }
       init = s_.construct(bt, {}, 0, 0, sema::Construction::default_init, sema::ConstructorDestination::polymorphic_base);
     } else {
       init = s_.default_init(bt, 0, 0);
     }
-    if (!init.ok()) continue;
-    Ex stmt = s_.node(ast::MemberInit{~0u, bt, {init.id, 0}}, init.begin, init.end);
+    if (!init.ok()) return;
+    Ex stmt = s_.node(ast::MemberInit{~0u, bt, {init.id, 0}, ~0u, u32(virtual_)}, init.begin, init.end);
     stmts.push_back(sema::Sema::at(stmt, 0));
-  }
+  };
+  if (rec.vbase_layout)
+    for (const EntityId base : rec.vbase_layout->construction_order) {
+      const auto& order = rec.vbase_layout->virtual_bases;
+      const auto k = std::size_t(std::ranges::find(order, base) - order.begin());
+      const auto direct = std::ranges::find_if(rec.bases, [&](const sema::BaseRec& b) { return b.virtual_ && b.cls == base; });
+      base_init(base, direct != rec.bases.end() ? u32(rec.fields.size() + (direct - rec.bases.begin()))
+                                                : u32(rec.fields.size() + rec.bases.size() + k), true);
+    }
+  for (std::size_t i = 0; i < rec.bases.size(); ++i)
+    if (!rec.bases[i].virtual_ || !rec.vbase_layout) base_init(rec.bases[i].cls, u32(rec.fields.size() + i), false);
   for (u32 i = 0; i < rec.fields.size(); ++i) {
     const sema::FieldRec& f = rec.fields[i];
     Ex init;

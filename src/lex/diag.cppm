@@ -86,6 +86,7 @@ enum class LexDiag : u32 {
   macro_param_expected [[=message{Severity::error, "expected a macro parameter name, '...' or ')'"}]],
   macro_param_duplicate [[=message{Severity::error, "duplicate macro parameter name"}]],
   va_outside_variadic [[=message{Severity::error, "__VA_ARGS__ and __VA_OPT__ can appear only in a variadic macro's replacement list"}]],
+  va_args_named [[=message{Severity::error, "__VA_ARGS__ cannot appear in a macro whose variable arguments are named"}]],
   va_opt_malformed [[=message{Severity::error, "__VA_OPT__ must be followed by a parenthesized replacement, not nested"}]],
   stringize_not_parameter [[=message{Severity::error, "'#' is not followed by a macro parameter"}]],
   paste_at_edge [[=message{Severity::error, "'##' cannot appear at either end of a replacement list"}]],
@@ -130,6 +131,7 @@ enum class LexDiag : u32 {
   embed_parameter_macro [[=message{Severity::error, "standard embed parameter name used as a macro in an embed operand"}]],
   embed_in_arguments [[=message{Severity::error, "#embed within macro arguments is not supported"}]],
   embed_not_found [[=message{Severity::error, "embed resource not found"}]],
+  macro_defined_here [[=message{Severity::error, "macro defined here"}]],
 };
 
 // A diagnostic as the lexer produces it, before it reaches a query's context.

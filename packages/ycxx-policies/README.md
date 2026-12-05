@@ -26,6 +26,24 @@ To vendor the source, copy this directory into your project and use
 `add_subdirectory(vendor/ycxx-policies)`. Link the same interface target. A non-CMake build can
 add this directory's `include` path to the compiler's include search path.
 
+## Explain runtime guard failures
+
+Hosted applications can link `YCXXPolicies::hosted_diagnostics` in place of
+`YCXXPolicies::policies`. The hosted target reports the reason for a guard violation to stderr
+before the guard terminates the program. With direct compiler invocation, add
+`-DYCXX_POLICIES_HOSTED_DIAGNOSTICS=1` and link the C runtime. On POSIX toolchains that need
+separate thread flags, also add `-pthread`. Use the same setting across all translation units and
+dependencies in an executable that include these headers. The default
+`YCXXPolicies::policies` target keeps the trap-only path usable in bare executables.
+
+For example, calling `spend()` twice on a `budget<Send, 1>` reports the limit and what to change.
+
+```text
+ycxx policies: error: effect budget exhausted before the next use
+note: this budget allows at most 1 use
+help: reduce the number of calls that spend this budget, or raise the limit if the contract permits it
+```
+
 ## Compile out runtime guards
 
 Runtime guards are enabled by default. Configure an installed or vendored CMake

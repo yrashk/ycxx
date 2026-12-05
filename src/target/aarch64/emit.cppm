@@ -51,6 +51,9 @@ export struct CallSite {
   std::uint32_t call;                   // byte offset of the BL or BLR
   std::optional<std::uint32_t> landing;
   bool handler = false;                 // the landing pad holds a catch clause
+  // 1 + the index of its handler chain in `MachineCode::handler_chains`; 0 for a hosted handler's
+  // single catch clause or a cleanup (#2454).
+  std::uint32_t chain = 0;
 };
 
 export struct Emission {
@@ -312,10 +315,13 @@ class Expander {
         frame_access(in.form == Form::LDRfi, R(op(0).v), frame_address(op(1)) + std::uint64_t(op(2).v), in.access);
         return;
       case Form::RETp:
+      case Form::TAILp:
         put(Form::ADDri, true, {enc(R::sp), enc(R::fp), 0});
         put(Form::LDPpost, true, {enc(R::fp), enc(R::lr), enc(R::sp), std::int64_t(cc_.frame_record)});
         frame_row(FrameState::entry);
-        put(Form::RET, true, {});
+        // A tail call jumps to the callee in x17, which returns to this function's caller.
+        if (in.form == Form::TAILp) put(Form::BR, true, {enc(R::x17)});
+        else put(Form::RET, true, {});
         return;
       default: break;
     }
@@ -375,7 +381,7 @@ emit(const MFunction& f, obj::section& text, std::function_ref<std::uint32_t(ir:
     if (std::ranges::count(x.calls, &u, &Expander::Call::unwind) != 1)
       return std::unexpected("a protected call is not one call instruction");
   for (const auto& [at, unwind] : x.calls) {
-    CallSite site{static_cast<std::uint32_t>(at * 4), std::nullopt, unwind && unwind->handler};
+    CallSite site{static_cast<std::uint32_t>(at * 4), std::nullopt, unwind && unwind->handler, unwind ? unwind->chain : 0};
     if (unwind) {
       const auto label = raw(unwind->landing);
       if (label >= x.label_at.size() || x.label_at[label] >= x.code.size())
