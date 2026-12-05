@@ -81,6 +81,16 @@ irgen emits one unsplit L1 function per coroutine, and `lower` splits it into:
 After the `await_suspend` call of a suspend point, nothing reads or writes the frame
 ([expr.await]/5: the coroutine may already be resumed or destroyed), and the ramp never touches
 the frame after it starts the body. `lower` checks these invariants and never repairs them.
+A save window is the nodes from `coro.save` to the end of its block, in the order the L1
+builder schedules them by dataflow. A pure value that does not depend on the window's state may
+come before `coro.save`; it then reaches the frame before the suspension, which is allowed. A
+value the window computes from its state (the `await_suspend` call's result, say) is not used
+after the suspend point.
+
+The frame: the resume and destroy functions' addresses, the promise at the offset the ABI fixes,
+the suspend index (`i32`), then the objects and the values that live across a suspension, the
+largest alignment first. The resume and destroy functions start with a balanced tree of index
+comparisons; every block of theirs takes the state first, as the back ends require.
 
 Symmetric transfer is a guaranteed tail call on every target at every optimization level.
 

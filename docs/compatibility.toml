@@ -3175,7 +3175,7 @@ struct T { struct promise_type { Count c; T get_return_object(); std::suspend_ne
   std::suspend_never final_suspend() noexcept; void return_void(); void unhandled_exception(); }; };
 T f(int n) { co_return; }  // error: c has no default constructor; GCC and Clang initialize it from n
 '''
-evidence = ["tests/own/coroutines/aggregate-promise.reject.cpp"]
+evidence = ["tests/own/coroutines/aggregate-promise.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "coroutine-await-static-init"
@@ -3202,6 +3202,19 @@ clang = "Same as spec."
 gcc_observed = "GCC 16.2 rejects a potentially-throwing await_ready, await_suspend, await_resume or awaiter destructor, but accepts a final_suspend() that is not noexcept. It reports the first such coroutine of a file only, at the member's declaration."
 clang_observed = "Clang 23.1.6 rejects all five."
 evidence = ["tests/own/coroutines/final-awaiter.reject.cpp", "tests/own/coroutines/final-suspend-call.reject.cpp"]
+
+[[divergence]]
+id = "coroutine-symmetric-transfer-tail-call"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.await]/5.1, #318"
+prior = "Coroutines were not supported."
+spec = "When await_suspend returns a coroutine_handle, its coroutine is resumed by a guaranteed tail call at every optimization level, so a chain of symmetric transfers runs in constant stack. The draft does not require it but intends unbounded chains to work."
+gcc = "Same as spec, a shared policy."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 makes the transfer a tail call from -O2 only: a chain of a million transfers overflows an 8 MiB stack at -O0 and -O1 and runs at -O2."
+clang_observed = "Clang 23 runs the million-link chain at -O0 and -O2."
+evidence = ["tests/own/coroutines/transfer-chain.run.cpp", "tests/own/coroutines/interop.run.cpp"]
 
 [[divergence]]
 id = "gnu-empty-throw-specification"
