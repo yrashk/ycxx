@@ -2570,7 +2570,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - A class defined in a block ([class.local]) is an item of its own
   ([design](docs/design/local-classes.md), decided by Fable): the splitter cuts the class-specifier
   out of the function body, consteval block or declaration (a lambda in an initializer) that holds
-  it (`Splitter::local_classes`, `Item::local_owner`), and its members are member items. The name
+  it (`Splitter::local_types`, `Item::local_owner`), and its members are member items. The name
   index puts it on a level of its own (`ns::(local k)`), so no lookup outside its block finds it.
 - The body's analysis defines it where the class-specifier is (`Parser::define_class`,
   `Program::define_local_class`): an entity local to the function or lambda
@@ -2606,8 +2606,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Tests: `tests/own/local-classes` (39 spec-only, Clang 23 and GCC 16 agree; 3 for libycxx's
   shapes and 1 from the review), `tests/own/abi/local-class-names.run.cpp` (a Clang peer), `unit.items` (the
   splitter), and the δ tests `s1-locals-scopes` and `s1-elaborated`.
-- Not yet: block-scope enumerations ([#1442](https://github.com/yrashk/ycxx/issues/1442)), a
-  member class of a local class defined later in the block
+- Not yet: a member class of a local class defined later in the block
   ([#1443](https://github.com/yrashk/ycxx/issues/1443)), local classes with virtual functions
   ([#1155](https://github.com/yrashk/ycxx/issues/1155)), and the discriminators where Clang and
   GCC disagree ([#1448](https://github.com/yrashk/ycxx/issues/1448)).
@@ -2643,6 +2642,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 
 ## Classes, δ step 4a: enumerations (#86, 2026-11-18)
 
+- Unnamed enums in ordinary function bodies use the same enum analysis as namespace definitions.
+  The initializer sees the surrounding block and earlier enumerators. The completed enumerators
+  are visible through the end of the block. Distinct definitions keep distinct type identities.
+  Named and scoped local enums and local enums in templated functions remain in
+  [#1442](https://github.com/yrashk/ycxx/issues/1442).
 - `TEnum{entity}` in `types`; sema's enumeration table (`Classes::enum_rec`: scoped or not, the
   underlying type, fixed or chosen to hold the values, the enumerators and their values).
 - Unscoped and scoped enumerations (`enum class`, `enum struct`), fixed underlying types,
