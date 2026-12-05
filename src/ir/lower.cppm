@@ -114,6 +114,11 @@ export struct CatchAllRuntime {
   // `void __cxa_rethrow()` (Itanium C++ ABI §2.5.4), for `throw;` in a function with landing
   // pads (`LowerConfig::unwind_cleanups`); none for a hosted handler.
   EntityId rethrow = EntityId::none;
+  // The `type_info` of each class a handler of reference-to-class type names, keyed by the
+  // unqualified class type (Itanium C++ ABI §2.9.5); a class missing here cannot be caught yet.
+  std::map<QualType, EntityId> class_type_info{};
+  // `void std::terminate() noexcept`, which a noexcept frame's terminate pad calls ([except.spec]/5).
+  EntityId terminate = EntityId::none;
 };
 
 // Target and function facts `lower` reads.
@@ -228,6 +233,19 @@ export template <layout_source L>
 std::expected<l2::Function, LowerError> lower(const Function& f, EntityId name, const L& layout,
                                               const LowerConfig& config = {});
 
+// A coroutine's unsplit body (it has a `coro.start`) lowers to three functions sharing one frame
+// (docs/design/coroutines.md): the ramp, which is the coroutine's own entity, and the resume and
+// destroy functions, `void(void*)` of the frame, which the frame's first two words address. The
+// entities of those two are `pieces`.
+export bool is_coroutine(const Function& f);
+export struct CoroutinePieces {
+  l2::Function ramp, resume, destroy;
+};
+export template <layout_source L>
+std::expected<CoroutinePieces, LowerError> lower_coroutine(const Function& f, EntityId name,
+                                                           std::array<EntityId, 2> pieces, const L& layout,
+                                                           const LowerConfig& config = {});
+
 }  // namespace ycxx::ir
 
 namespace ycxx::ir {
@@ -280,14 +298,64 @@ class Amd64ArgumentOrder {
   std::uint32_t stack_end_ = 0;  // the stack words `stack_` covers
 };
 
+bool is_coroutine(const Function& f) {
+  return std::ranges::contains(f.nodes, Op::coro__start, &Node::op);
+}
+
+// Which of a coroutine's three functions a lowering makes.
+enum class Piece : std::uint8_t { ramp, resume, destroy };
+
+// How a coroutine's unsplit body splits, and its frame (docs/design/coroutines.md, D3–D5): computed
+// once, so the three functions agree on it by construction.
+//   - The ramp is what the entry reaches without entering the body at `coro.start`; the body is
+//     what `coro.start`'s first successor reaches. They share no block.
+//   - Resume starts at the body or at a suspend point's resume successor, destroy at a suspend
+//     point's destroy successor, each by the index `coro.save` stored. Each is what its starts
+//     reach by ordinary edges: a suspend point returns, or tail-calls, instead of branching.
+//   - The frame holds the resume and destroy functions' addresses, the promise at the offset the
+//     ABI fixes, the suspend index, then, largest alignment first: each `alloc` of the body
+//     outside a save window, each of the ramp the body uses, and a slot for each value a block
+//     other than its own uses. A body block reloads such a value at its start; one defined in the
+//     body is stored where it is defined, one defined in the ramp just before `coro.start`.
+struct CoroutinePlan {
+  struct Target {
+    std::uint32_t index;
+    BlockId block;  // L1
+  };
+  std::array<EntityId, 2> pieces{EntityId::none, EntityId::none};
+  NodeId start{}, begin{};
+  ValueId memory{}, promise{};
+  std::vector<std::uint8_t> ramp, body;            // per L1 block
+  std::vector<std::int64_t> object;                // per L1 node: a frame object's offset, or -1
+  std::vector<std::int64_t> slot;                  // per L1 value: its slot's offset, or -1
+  std::vector<l2::Type> slot_type;                 // per L1 value with a slot
+  std::vector<std::uint8_t> store_at_definition;   // per L1 value: a body value with a slot
+  std::vector<ValueId> at_start;                   // ramp values stored before `coro.start`
+  std::vector<std::vector<ValueId>> reload;        // per L1 block: values reloaded at its start
+  std::vector<Target> resume_targets, destroy_targets;  // by index
+  std::uint64_t index_offset = 0, size = 0;
+};
+
 template <layout_source L>
 class Lowering {
  public:
   Lowering(const Function& f, EntityId name, const L& layout, const LowerConfig& config)
       : f_(f), name_(name), layout_(layout), config_(config), map_(f.values.size(), ValueId(none)) {}
 
+  void set_piece(Piece piece, const CoroutinePlan& plan) {
+    piece_ = piece;
+    plan_ = &plan;
+  }
+
   std::expected<l2::Function, LowerError> run() {
     reachable();
+    for (BlockId b : f_.block_ids())
+      if (block_map_[raw(b)] != none)
+        for (NodeId n : f_.nodes_of(b))
+          if (f_.node(n).op == Op::eh__match && !(f_.node(n).flags & bit(Flag::catch_all))) selector_slot_ = ValueId(none);
+    if (plan_ && piece_ != Piece::ramp) {
+      if (auto e = dispatch(); !e) return std::unexpected(e.error());
+    }
     for (BlockId b : f_.block_ids()) {
       if (block_map_[raw(b)] == none) continue;
       if (auto e = block(b); !e) return std::unexpected(e.error());
@@ -296,6 +364,8 @@ class Lowering {
     emit_landing_pads();
     l2::Function out = b_.finish(results_.value_or(std::vector<l2::Type>{}));
     out.indirect_result = indirect_result_;
+    out.handler_chains = std::move(handler_chains_);
+    out.type_table = std::move(type_table_);
     return out;
   }
 
@@ -349,6 +419,14 @@ class Lowering {
     BlockId normal;  // the L1 normal destination; none for a throw
   };
   std::vector<Landing> landings_;
+  // The handler chains and type table of the function's unwinding calls (`l2::Function`), and
+  // each L1 unwind destination's chain: its `unwind_br` action.
+  std::vector<std::vector<std::int32_t>> handler_chains_;
+  std::vector<EntityId> type_table_;
+  std::map<std::uint32_t, std::uint32_t> chain_of_;
+  // The frame's `i32` selector slot, which each landing stores and each class handler's `eh.match`
+  // reads (#2454): present once lowering of the entry block made it, `none` before.
+  std::optional<ValueId> selector_slot_;
   std::uint32_t landing_base_ = 0;
   std::uint32_t landing_blocks_ = 0;  // the L2 blocks `landings_` takes
   std::optional<std::vector<T>> results_;
@@ -358,8 +436,15 @@ class Lowering {
   std::uint32_t indirect_result_ = 0;
   ClassPieces result_pieces_;
   std::uint32_t frame_objects_ = 0;  // the ABI's own frame objects, numbered apart from L1's allocs
+  // A coroutine's piece: its plan, the frame parameter of resume and destroy, and the L1 state
+  // a frame slot's store follows.
+  Piece piece_ = Piece::ramp;
+  const CoroutinePlan* plan_ = nullptr;
+  ValueId frame_ = ValueId(none);
+  ValueId state_ = ValueId(none);
 
-  // Blocks reachable from the entry, `consteval_br` taking only its runtime edge.
+  // Blocks reachable from the entry, `consteval_br` taking only its runtime edge. A coroutine's
+  // piece takes its own blocks (`CoroutinePlan`), after the blocks that dispatch on the index.
   void reachable() {
     block_map_.assign(f_.blocks.size(), none);
     if (config_.unreachable_body) {
@@ -367,15 +452,27 @@ class Lowering {
       return;
     }
     std::vector<std::uint8_t> seen(f_.blocks.size());
-    std::vector<std::uint32_t> work{0};
-    seen[0] = 1;
+    std::vector<std::uint32_t> work;
+    std::uint32_t next = 0;
+    if (!plan_ || piece_ == Piece::ramp) {
+      work.push_back(0);
+    } else {
+      const auto& targets = piece_ == Piece::resume ? plan_->resume_targets : plan_->destroy_targets;
+      for (const auto& t : targets) work.push_back(raw(t.block));
+      next = targets.size() > 1 ? std::uint32_t(targets.size()) - 1 : 1;  // `dispatch`'s blocks
+    }
+    for (std::uint32_t b : work) seen[b] = 1;
     while (!work.empty()) {
       std::uint32_t b = work.back();
       work.pop_back();
       NodeId t = f_.terminator(BlockId(b));
       auto succs = f_.succs_of(t);
+      const Op op = f_.node(t).op;
+      // A suspend point returns or tail-calls; `coro.start` calls the body.
+      if (plan_ && (op == Op::coro__suspend || op == Op::coro__transfer)) continue;
       for (std::uint32_t i = 0; i < succs.size(); ++i) {
-        if (f_.node(t).op == Op::consteval_br && i == 0) continue;
+        if (op == Op::consteval_br && i == 0) continue;
+        if (op == Op::coro__start && i == 0) continue;
         std::uint32_t s = raw(succs[i].target);
         if (!seen[s]) {
           seen[s] = 1;
@@ -383,7 +480,6 @@ class Lowering {
         }
       }
     }
-    std::uint32_t next = 0;
     for (std::uint32_t b = 0; b < f_.blocks.size(); ++b)
       if (seen[b]) block_map_[b] = next++;
     landing_base_ = next;
@@ -703,12 +799,220 @@ class Lowering {
       }
       map_[raw(*f_.params_of(b).begin())] = state;
     }
+    if (entry && selector_slot_) selector_slot_ = emit1(Op2::alloca, T::ptr, {}, {4, 4, 0x80000000u + frame_objects_++});
+    const bool piece = plan_ && piece_ != Piece::ramp;
+    if (piece) {
+      state_ = ValueId(none);
+      for (ValueId p : f_.params_of(b))
+        if (f_.value(p).type.kind == TyKind::state) state_ = p;
+      if (auto e = reload(b); !e) return e;
+      for (ValueId p : f_.params_of(b))
+        if (auto e = spill(p); !e) return e;
+    }
     for (NodeId n : f_.nodes_of(b)) {
       at_ = n;
       if (auto e = node(n); !e) return e;
+      if (!piece) continue;
+      for (ValueId r : f_.results_of(n))
+        if (f_.value(r).type.kind == TyKind::state) state_ = r;
+      for (ValueId r : f_.results_of(n))
+        if (auto e = spill(r); !e) return e;
     }
     return {};
   }
+
+  // --- Coroutines (`CoroutinePlan`) -----------------------------------------------------------
+
+ public:
+  std::expected<CoroutinePlan, LowerError> plan(std::array<EntityId, 2> pieces);
+
+ private:
+  // The frame's address: the resume or destroy function's parameter, or in the ramp, the memory
+  // `coro.begin` binds.
+  std::expected<ValueId, LowerError> frame() {
+    if (piece_ != Piece::ramp) return frame_;
+    const ValueId memory = map_[raw(plan_->memory)];
+    if (memory == ValueId(none)) return fail("a frame object before the frame's memory is allocated");
+    return memory;
+  }
+  ValueId store_at(ValueId state, ValueId base, std::uint64_t off, ValueId v) {
+    if (b_.peek().type(v) == T::i1) v = emit1(Op2::zext, T::i8, {v});
+    auto o = origin();
+    const T result[] = {T::state};
+    const ValueId operands[] = {state, add_offset(base, off), v};
+    const std::uint64_t alias[] = {0};
+    return b_.peek().result(b_.emit(Op2::store, result, operands, alias, 0, {}, o));
+  }
+  ValueId load_at(ValueId state, ValueId base, std::uint64_t off, T t) {
+    ValueId v = emit1(Op2::load, memory_type(t), {state, add_offset(base, off)}, {0});
+    return t == T::i1 ? emit1(Op2::trunc, T::i1, {v}) : v;
+  }
+  // A value the frame holds whose definition is not in this block: a frame object's address, the
+  // frame's own, its size, or a slot's contents.
+  std::expected<void, LowerError> reload(BlockId b) {
+    for (ValueId v : plan_->reload[raw(b)]) {
+      const Value& value = f_.value(v);
+      if (!value.param) {
+        const NodeId def{value.def};
+        const Op op = f_.node(def).op;
+        if (op == Op::alloc && plan_->object[raw(def)] >= 0) {
+          map_[raw(v)] = add_offset(frame_, std::uint64_t(plan_->object[raw(def)]));
+          continue;
+        }
+        if (op == Op::coro__frame) {
+          map_[raw(v)] = frame_;
+          continue;
+        }
+        if (op == Op::coro__size) {
+          map_[raw(v)] = constant(T::i64, std::int64_t(plan_->size));
+          continue;
+        }
+      }
+      if (plan_->slot[raw(v)] < 0) return fail(std::format("%{} is used in a block of the body without a frame slot", raw(v)));
+      if (state_ == ValueId(none)) return fail("a block of the body without a state");
+      map_[raw(v)] = load_at(map_[raw(state_)], frame_, std::uint64_t(plan_->slot[raw(v)]), plan_->slot_type[raw(v)]);
+    }
+    return {};
+  }
+  // Stores a body value another block uses in its slot, where it is defined.
+  std::expected<void, LowerError> spill(ValueId v) {
+    if (!plan_->store_at_definition[raw(v)]) return {};
+    if (state_ == ValueId(none) || map_[raw(state_)] == ValueId(none)) return fail("a frame slot is stored without a state");
+    map_[raw(state_)] = store_at(map_[raw(state_)], frame_, std::uint64_t(plan_->slot[raw(v)]), map_[raw(v)]);
+    return {};
+  }
+  std::expected<void, LowerError> piece_return(ValueId state) {
+    if (results_ && !results_->empty()) return fail("a coroutine piece returns nothing");
+    results_ = std::vector<T>{};
+    const ValueId ops[] = {state};
+    b_.emit(Op2::ret, {}, ops, {}, 0, {}, origin());
+    return {};
+  }
+  // The entry of the resume or destroy function: `(!state, ptr frame)`, then a balanced tree of
+  // comparisons of the frame's index that branches to the block of each target.
+  std::expected<void, LowerError> dispatch() {
+    const auto& targets = piece_ == Piece::resume ? plan_->resume_targets : plan_->destroy_targets;
+    if (targets.empty()) return fail("a coroutine piece without a start");
+    const T params[] = {T::state, T::ptr};
+    const BlockId entry = b_.begin_block(params);
+    frame_ = b_.param(entry, 1);
+    const ValueId state = b_.param(entry, 0);
+    const ValueId index = load_at(state, frame_, plan_->index_offset, T::i32);
+    using Target = CoroutinePlan::Target;
+    // Every block takes the state first, as the back ends require.
+    auto edge = [&](const Target& t, ValueId s) -> l2::Builder::SuccArgs {
+      return {BlockId(block_map_[raw(t.block)]), {s}};
+    };
+    auto tree = [&](this auto& self, std::span<const Target> ts, std::uint32_t at, ValueId s) -> std::expected<void, LowerError> {
+      if (ts.size() == 1) {
+        const l2::Builder::SuccArgs to[] = {edge(ts[0], s)};
+        b_.emit(Op2::br, {}, {}, {}, 0, to, origin());
+        return {};
+      }
+      const auto left = ts.first(ts.size() / 2), right = ts.subspan(ts.size() / 2);
+      const std::uint32_t left_at = at + 1, right_at = left_at + (left.size() > 1 ? std::uint32_t(left.size()) - 1 : 0);
+      const ValueId below = emit1(Op2::icmp, T::i1, {index, constant(T::i32, right[0].index)}, {std::to_underlying(Pred::ult)});
+      const l2::Builder::SuccArgs to[] = {left.size() == 1 ? edge(left[0], s) : l2::Builder::SuccArgs{BlockId(left_at), {s}},
+                                          right.size() == 1 ? edge(right[0], s) : l2::Builder::SuccArgs{BlockId(right_at), {s}}};
+      const ValueId condition[] = {below};
+      b_.emit(Op2::cond_br, {}, condition, {}, 0, to, origin());
+      for (auto [part, part_at] : {std::pair{left, left_at}, std::pair{right, right_at}}) {
+        if (part.size() == 1) continue;
+        const T inner[] = {T::state};
+        const BlockId block = b_.begin_block(inner);
+        if (auto e = self(part, part_at, b_.param(block, 0)); !e) return e;
+      }
+      return {};
+    };
+    return tree(std::span(targets), 0, state);
+  }
+  // `alloc` of a frame object and the coroutine ops; nothing for any other node.
+  std::optional<std::expected<void, LowerError>> coroutine_node(NodeId n) {
+    const Node& nd = f_.node(n);
+    auto imms = f_.imms_of(n);
+    const std::expected<void, LowerError> done{};
+    switch (nd.op) {
+      case Op::alloc: {
+        if (plan_->object[raw(n)] < 0) return std::nullopt;
+        const auto base = frame();
+        if (!base) return std::unexpected(base.error());
+        const TypeLayout l = layout(QualType(std::uint32_t(imms[0])));
+        if (l.unusable_class_alignment) return fail(alignment_error);
+        const ValueId p = add_offset(*base, std::uint64_t(plan_->object[raw(n)]));
+        ValueId s = in(n, 0);
+        if (Init(imms[2]) != Init::indeterminate) s = zero(s, p, l, imms[0]);
+        out(n, 0, s);
+        out(n, 1, p);
+        return done;
+      }
+      case Op::coro__size:
+        out(n, 0, constant(T::i64, std::int64_t(plan_->size)));
+        return done;
+      case Op::coro__frame: {
+        const auto base = frame();
+        if (!base) return std::unexpected(base.error());
+        out(n, 0, *base);
+        return done;
+      }
+      case Op::coro__begin: {
+        if (piece_ != Piece::ramp) return fail("`coro.begin` outside the ramp");
+        const auto base = frame();
+        if (!base) return std::unexpected(base.error());
+        // The header both GCC and Clang lay out: resume, then destroy (docs/design/coroutines.md).
+        ValueId s = in(n, 0);
+        s = store_at(s, *base, 0, emit1(Op2::symbol, T::ptr, {}, {raw(plan_->pieces[0])}));
+        s = store_at(s, *base, 8, emit1(Op2::symbol, T::ptr, {}, {raw(plan_->pieces[1])}));
+        s = store_at(s, *base, plan_->index_offset, constant(T::i32, 0));
+        out(n, 0, s);
+        return done;
+      }
+      case Op::coro__save: {
+        if (piece_ == Piece::ramp) return fail("`coro.save` in the ramp");
+        ValueId s = store_at(in(n, 0), frame_, plan_->index_offset, constant(T::i32, std::int64_t(imms[0])));
+        // At the final suspend point the resume function's address is null: `done()`.
+        if (imms[1]) s = store_at(s, frame_, 0, constant(T::ptr, 0));
+        out(n, 0, s);
+        return done;
+      }
+      case Op::coro__start: {
+        if (piece_ != Piece::ramp) return fail("`coro.start` outside the ramp");
+        const auto base = frame();
+        if (!base) return std::unexpected(base.error());
+        ValueId s = in(n, 0);
+        for (ValueId v : plan_->at_start) {
+          if (map_[raw(v)] == ValueId(none)) return fail(std::format("%{}, which the body uses, is not defined before `coro.start`", raw(v)));
+          s = store_at(s, *base, std::uint64_t(plan_->slot[raw(v)]), map_[raw(v)]);
+        }
+        // The body runs in the resume function, from index 0, until it first suspends or ends.
+        const T result[] = {T::state};
+        const ValueId args[] = {s, *base};
+        const std::uint64_t target[] = {raw(plan_->pieces[0]), 0, 0, 0};
+        s = b_.peek().result(b_.emit(Op2::call, result, args, target, 0, {}, origin()));
+        const auto edge = f_.succs_of(n)[1];
+        const l2::Builder::SuccArgs to[] = {{BlockId(block_map_[raw(edge.target)]), {s}}};
+        b_.emit(Op2::br, {}, {}, {}, 0, to, origin());
+        return done;
+      }
+      case Op::coro__suspend:
+      case Op::coro__end:
+        if (piece_ == Piece::ramp) return fail(std::format("`{}` in the ramp", info(nd.op).name));
+        return piece_return(in(n, 0));
+      case Op::coro__transfer: {
+        if (piece_ == Piece::ramp) return fail("`coro.transfer` in the ramp");
+        // Resume the other coroutine in this one's place: its resume function, tail-called.
+        const ValueId address = in(n, 1);
+        const ValueId resume = emit1(Op2::load, T::ptr, {in(n, 0), address}, {0});
+        const ValueId ops[] = {in(n, 0), resume, address};
+        b_.emit(Op2::tail_call_ind, {}, ops, {}, 0, {}, origin());
+        if (results_ && !results_->empty()) return fail("a coroutine piece returns nothing");
+        results_ = std::vector<T>{};
+        return done;
+      }
+      default: return std::nullopt;
+    }
+  }
+
+ private:
 
   ValueId in(NodeId n, std::size_t i) const { return map_[raw(f_.operands_of(n)[i])]; }
   void out(NodeId n, std::size_t i, ValueId v) { map_[f_.node(n).res0 + i] = v; }
@@ -897,16 +1201,88 @@ class Lowering {
   std::expected<void, LowerError> unwind_call(NodeId n) {
     const auto edges = f_.succs_of(n);
     if (edges.size() != 2 || edges[0].nargs || edges[1].nargs) return fail("unsupported invoke successor");
+    const auto action = handler_chain(edges[1].target);
+    if (!action) return std::unexpected(action.error());
     if (auto lowered = call(n); !lowered) return lowered;
     const BlockId landing{landing_base_ + landing_blocks_++};
     landings_.push_back({landing, edges[1].target, n, edges[0].target});
     const l2::Builder::SuccArgs paths[] = {{BlockId(block_map_[raw(edges[0].target)]), {map_[raw(l1_result(n))]}},
                                            {landing, {}}};
-    b_.emit(Op2::unwind_br, {}, {}, {}, caught(n), paths, origin());
+    const std::uint64_t imms[] = {*action};
+    b_.emit(Op2::unwind_br, {}, {}, imms, 0, paths, origin());
     return {};
   }
-  // Whether an invoke's, throw's or rethrow's pad leads to a handler (`ir::Flag::caught`).
-  Flags caught(NodeId n) const { return f_.node(n).flags & bit(Flag::caught); }
+
+  // The handler chain an exception that lands for L1 unwind destination `target` meets (#2454):
+  // the filters of the try blocks' dispatches on its way (`eh.match`), the nearest first
+  // ([except.throw]/2), ending at catch (...) or else, when the way does other work (a pad's
+  // destructor or catch.end, a noexcept frame's terminate pad), with a cleanup, so that the
+  // personality lands for it even when no handler matches. The result is `unwind_br`'s action.
+  // The selector slot holds one landing's selector, so the way to the last dispatch cannot land
+  // again: no call on it may unwind (Fable design check, invariant I1).
+  std::expected<std::uint32_t, LowerError> handler_chain(BlockId target) {
+    if (auto known = chain_of_.find(raw(target)); known != chain_of_.end()) return known->second;
+    std::vector<std::int32_t> chain;
+    bool all = false, work = false;
+    std::vector<std::uint8_t> seen(f_.blocks.size());
+    std::vector<BlockId> way{target};
+    while (!way.empty() && !all) {
+      const BlockId b = way.back();
+      way.pop_back();
+      if (seen[raw(b)]) continue;
+      seen[raw(b)] = 1;
+      for (NodeId n : f_.nodes_of(b)) {
+        const Node& nd = f_.node(n);
+        if (nd.op == Op::eh__match) {
+          const auto filter = handler_filter(n);
+          if (!filter) return std::unexpected(filter.error());
+          chain.push_back(*filter);
+          if (nd.flags & bit(Flag::catch_all)) {
+            all = true;
+            break;
+          }
+          // Its block branches on it; only the no-match edge goes on.
+          const NodeId end = f_.terminator(b);
+          if (f_.node(end).op != Op::cond_br || f_.operands_of(end)[0] != l1_result(n, 1))
+            return fail("a handler's match must decide its dispatch's branch");
+          way.push_back(f_.succs_of(end)[1].target);
+          break;
+        }
+        if ((nd.op == Op::invoke || nd.op == Op::invoke_ind || nd.op == Op::throw_ || nd.op == Op::rethrow) && nd.nsucc)
+          return fail("an unwinding call between a landing pad and its try block's dispatch");
+        if (nd.op == Op::br || nd.op == Op::cond_br) {
+          const auto succs = f_.succs_of(n);
+          for (std::size_t i = succs.size(); i-- > 0;) way.push_back(succs[i].target);
+        } else if (nd.op != Op::resume) {
+          work = true;
+        }
+      }
+    }
+    if (!all && work) chain.push_back(0);
+    std::uint32_t action = 0;
+    if (!chain.empty() && chain != std::vector<std::int32_t>{0}) {
+      auto found = std::ranges::find(handler_chains_, chain);
+      if (found == handler_chains_.end()) found = handler_chains_.insert(handler_chains_.end(), std::move(chain));
+      action = std::uint32_t(found - handler_chains_.begin()) + 1;
+    }
+    chain_of_.emplace(raw(target), action);
+    return action;
+  }
+  // The type filter of an `eh.match`: its class's `type_info`, or catch (...)'s null entry, as the
+  // 1-based index of its entry in the function's type table (Itanium C++ ABI §2.5.3).
+  std::expected<std::int32_t, LowerError> handler_filter(NodeId n) {
+    EntityId type_info = EntityId::none;
+    if (!(f_.node(n).flags & bit(Flag::catch_all))) {
+      if (!config_.catch_all) return fail("a handler without the handler runtime");
+      const auto& known = config_.catch_all->class_type_info;
+      const auto found = known.find(QualType(std::uint32_t(f_.imms_of(n)[0])));
+      if (found == known.end()) return fail("a handler of a class whose type information the unit cannot name");
+      type_info = found->second;
+    }
+    auto entry = std::ranges::find(type_table_, type_info);
+    if (entry == type_table_.end()) entry = type_table_.insert(type_table_.end(), type_info);
+    return std::int32_t(entry - type_table_.begin()) + 1;
+  }
 
   // A throw's `__cxa_throw` call unwinds to its landing pad like an invoke's call, when the
   // L1 throw has an unwind successor ([except.ctor]/2).
@@ -921,12 +1297,16 @@ class Lowering {
     return record;
   }
 
-  void unwind_throw(NodeId n, ValueId state) {
+  std::expected<void, LowerError> unwind_throw(NodeId n, ValueId state) {
+    const auto action = handler_chain(f_.succs_of(n)[0].target);
+    if (!action) return std::unexpected(action.error());
     const BlockId landing{landing_base_ + landing_blocks_};
     landing_blocks_ += 2;
     landings_.push_back({landing, f_.succs_of(n)[0].target, n, BlockId(none)});
     const l2::Builder::SuccArgs paths[] = {{BlockId(raw(landing) + 1), {state}}, {landing, {}}};
-    b_.emit(Op2::unwind_br, {}, {}, {}, caught(n), paths, origin());
+    const std::uint64_t imms[] = {*action};
+    b_.emit(Op2::unwind_br, {}, {}, imms, 0, paths, origin());
+    return {};
   }
 
   void emit_landing_pads() {
@@ -935,7 +1315,11 @@ class Lowering {
       const T params[] = {T::state, T::ptr, T::i64};
       const auto block = b_.begin_block(params);
       contract_assert(block == landing);
-      const l2::Builder::SuccArgs to[] = {{BlockId(block_map_[raw(target)]), {b_.param(block, 0), b_.param(block, 1)}}};
+      // The personality's switch value is an `int` (Itanium C++ ABI §2.5.3): keep its low bits.
+      ValueId state = b_.param(block, 0);
+      if (selector_slot_)
+        state = emit1(Op2::store, T::state, {state, *selector_slot_, emit1(Op2::trunc, T::i32, {b_.param(block, 2)})}, {0});
+      const l2::Builder::SuccArgs to[] = {{BlockId(block_map_[raw(target)]), {state, b_.param(block, 1)}}};
       b_.emit(Op2::br, {}, {}, {}, 0, to, origin());
       if (normal == BlockId(none)) {
         const T state[] = {T::state};
@@ -947,6 +1331,8 @@ class Lowering {
   }
 
   std::expected<void, LowerError> node(NodeId n) {
+    if (plan_)
+      if (auto handled = coroutine_node(n)) return *handled;
     const Node& nd = f_.node(n);
     auto imms = f_.imms_of(n);
     auto result_type = [&]() { return type_of(cxx(l1_result(n))); };
@@ -1489,6 +1875,21 @@ class Lowering {
         b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
         return {};
       }
+      case Op::eh__match: {
+        // The personality's selector for this frame names the matching handler's filter. catch
+        // (...) matches unconditionally: a forced unwind lands at it with selector 0 (#2454).
+        out(n, 0, in(n, 0));
+        if (nd.flags & bit(Flag::catch_all)) {
+          out(n, 1, constant(T::i1, 1));
+          return {};
+        }
+        const auto filter = handler_filter(n);
+        if (!filter) return std::unexpected(filter.error());
+        if (!selector_slot_ || raw(*selector_slot_) == none) return fail("a handler's match without the selector slot");
+        const ValueId selector = emit1(Op2::load, T::i32, {in(n, 0), *selector_slot_}, {0});
+        out(n, 1, emit1(Op2::icmp, T::i1, {selector, constant(T::i32, *filter)}, {std::to_underlying(Pred::eq)}));
+        return {};
+      }
       case Op::catch__begin:
       case Op::catch__end: {
         // A try block's handler in a function with landing pads (#2184) enters and ends its catch
@@ -1612,7 +2013,7 @@ class Lowering {
         const ValueId throw_args[] = {state, payload, type_info, destroy};
         const std::uint64_t throw_call[] = {raw(abi.throw_), 0, 0, 0};
         const NodeId thrown = b_.emit(Op2::call, state_result, throw_args, throw_call, 0, {}, o);
-        if (nd.nsucc) unwind_throw(n, b_.peek().result(thrown));
+        if (nd.nsucc) return unwind_throw(n, b_.peek().result(thrown));
         else b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
         return {};
       }
@@ -1628,12 +2029,18 @@ class Lowering {
         const std::uint64_t call[] = {raw(config_.catch_all->rethrow), 0, 0, 0};
         const auto o = origin();
         const NodeId thrown = b_.emit(Op2::call, state_result, args, call, 0, {}, o);
-        if (nd.nsucc) unwind_throw(n, b_.peek().result(thrown));
+        if (nd.nsucc) return unwind_throw(n, b_.peek().result(thrown));
         else b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
         return {};
       }
       case Op::compiler_memory_barrier:
         out(n, 0, emit1(Op2::compiler_memory_barrier, T::state, {in(n, 0)}));
+        return {};
+      case Op::frame_address:
+        out(n, 0, emit1(Op2::frame_address, T::ptr, {in(n, 0)}, {imms[0]}));
+        return {};
+      case Op::return_address:
+        out(n, 0, emit1(Op2::return_address, T::ptr, {in(n, 0)}, {imms[0]}));
         return {};
       case Op::asm_: {
         const ConstId text{std::uint32_t(imms[0])};
@@ -1872,6 +2279,297 @@ template <layout_source L>
 std::expected<l2::Function, LowerError> lower(const Function& f, EntityId name, const L& layout,
                                               const LowerConfig& config) {
   return Lowering<L>(f, name, layout, config).run();
+}
+
+template <layout_source L>
+std::expected<CoroutinePlan, LowerError> Lowering<L>::plan(std::array<EntityId, 2> pieces) {
+  CoroutinePlan p;
+  p.pieces = pieces;
+  const std::size_t nblocks = f_.blocks.size(), nvalues = f_.values.size(), nnodes = f_.nodes.size();
+  std::optional<NodeId> start, begin;
+  for (std::uint32_t i = 0; i < nnodes; ++i) {
+    at_ = NodeId(i);
+    const Op op = f_.nodes[i].op;
+    if (op == Op::coro__start) {
+      if (start) return fail("a coroutine starts once");
+      start = at_;
+    }
+    if (op == Op::coro__begin) {
+      if (begin) return fail("a coroutine's frame is bound once");
+      begin = at_;
+    }
+  }
+  at_ = NodeId(0);
+  if (!start || !begin) return fail("a coroutine needs `coro.begin` and `coro.start`");
+  p.start = *start;
+  p.begin = *begin;
+  p.memory = f_.operands_of(*begin)[1];
+  p.promise = f_.operands_of(*begin)[2];
+  auto block_of = [&](ValueId v) {
+    const Value& value = f_.value(v);
+    return value.param ? value.def : f_.node(NodeId(value.def)).block;
+  };
+  auto def_op = [&](ValueId v) -> std::optional<Op> {
+    const Value& value = f_.value(v);
+    if (value.param) return std::nullopt;
+    return f_.node(NodeId(value.def)).op;
+  };
+  auto succ_targets = [&](NodeId t) {
+    std::vector<std::uint32_t> out;
+    for (const Succ& s : f_.succs_of(t)) out.push_back(raw(s.target));
+    return out;
+  };
+
+  // The regions.
+  auto walk = [&](std::uint32_t root, bool ramp) {
+    std::vector<std::uint8_t> seen(nblocks);
+    std::vector<std::uint32_t> work{root};
+    seen[root] = 1;
+    while (!work.empty()) {
+      const std::uint32_t b = work.back();
+      work.pop_back();
+      const NodeId t = f_.terminator(BlockId(b));
+      const auto targets = succ_targets(t);
+      for (std::uint32_t i = 0; i < targets.size(); ++i) {
+        if (ramp && t == p.start && i == 0) continue;
+        if (f_.node(t).op == Op::consteval_br && i == 0) continue;
+        if (!seen[targets[i]]) {
+          seen[targets[i]] = 1;
+          work.push_back(targets[i]);
+        }
+      }
+    }
+    return seen;
+  };
+  at_ = p.start;
+  p.ramp = walk(0, true);
+  p.body = walk(raw(f_.succs_of(p.start)[0].target), false);
+  for (std::uint32_t b = 0; b < nblocks; ++b)
+    if (p.ramp[b] && p.body[b]) return fail(std::format("block {} is in both the ramp and the body", b));
+  if (!p.ramp[f_.node(p.start).block] || !p.ramp[f_.node(p.begin).block])
+    return fail("`coro.begin` and `coro.start` belong to the ramp");
+  for (const Succ& s : f_.succs_of(p.start))
+    if (s.nargs) return fail("`coro.start`'s successors take no arguments");
+
+  // The suspend points, and the index each starts the resume and destroy functions at.
+  p.resume_targets.push_back({0, f_.succs_of(p.start)[0].target});
+  std::vector<std::uint32_t> saved;
+  for (std::uint32_t i = 0; i < nnodes; ++i) {
+    const Node& nd = f_.nodes[i];
+    at_ = NodeId(i);
+    if (nd.op == Op::coro__save) saved.push_back(std::uint32_t(f_.imms_of(at_)[0]));
+    if (nd.op != Op::coro__suspend && nd.op != Op::coro__transfer) continue;
+    if (!p.body[nd.block]) return fail("a suspend point outside the body");
+    const std::uint32_t index = std::uint32_t(f_.imms_of(at_)[0]);
+    if (index == 0 || std::ranges::contains(p.destroy_targets, index, &CoroutinePlan::Target::index))
+      return fail("each suspend point has its own index, from 1");
+    for (const Succ& s : f_.succs_of(at_))
+      if (s.nargs) return fail("a suspend point's successors take no arguments");
+    p.resume_targets.push_back({index, f_.succs_of(at_)[0].target});
+    p.destroy_targets.push_back({index, f_.succs_of(at_)[1].target});
+  }
+  for (std::uint32_t index : saved)
+    if (!std::ranges::contains(p.destroy_targets, index, &CoroutinePlan::Target::index))
+      return fail("`coro.save` names no suspend point");
+  std::ranges::sort(p.resume_targets, {}, &CoroutinePlan::Target::index);
+  std::ranges::sort(p.destroy_targets, {}, &CoroutinePlan::Target::index);
+
+  // Uses by block, and the save windows: from `coro.save` to the end of its block.
+  std::vector<std::vector<ValueId>> uses(nblocks);
+  std::vector<std::uint8_t> used_in_body(nvalues), in_window(nnodes), after_call(nnodes);
+  for (std::uint32_t b = 0; b < nblocks; ++b) {
+    if (!p.ramp[b] && !p.body[b]) continue;
+    bool window = false, called = false;
+    auto use = [&](ValueId v) {
+      if (!std::ranges::contains(uses[b], v)) uses[b].push_back(v);
+      if (p.body[b]) used_in_body[raw(v)] = 1;
+    };
+    for (NodeId n : f_.nodes_of(BlockId(b))) {
+      if (window) {
+        in_window[raw(n)] = 1;
+        after_call[raw(n)] = called;
+      }
+      const Op op = f_.node(n).op;
+      if (op == Op::coro__save) window = true;
+      if (window && (op == Op::call || op == Op::call_ind)) called = true;
+      for (ValueId v : f_.operands_of(n)) use(v);
+      for (const Succ& s : f_.succs_of(n))
+        for (ValueId v : f_.args_of(s)) use(v);
+    }
+  }
+
+  // Frame objects: the promise, the ramp's the body uses, and the body's outside a window.
+  p.object.assign(nnodes, -1);
+  struct Item {
+    std::uint64_t size, align, order;
+    bool object;
+    std::uint32_t id;
+  };
+  std::vector<Item> items;
+  const auto promise_def = def_op(p.promise);
+  if (promise_def != Op::alloc || f_.value(p.promise).index != 1)
+    return fail("the promise is an `alloc`");
+  const NodeId promise_node{f_.value(p.promise).def};
+  for (std::uint32_t i = 0; i < nnodes; ++i) {
+    const Node& nd = f_.nodes[i];
+    if (nd.op != Op::alloc || NodeId(i) == promise_node) continue;
+    const ValueId address = l1_result(NodeId(i), 1);
+    const bool frame = p.body[nd.block] ? !in_window[i] : p.ramp[nd.block] && used_in_body[raw(address)];
+    if (!frame) continue;
+    at_ = NodeId(i);
+    const auto imms = f_.imms_of(at_);
+    if (Storage(imms[1]) != Storage::automatic && Storage(imms[1]) != Storage::temporary)
+      return fail(std::format("{} storage is not in the α subset", ir::name_of(Storage(imms[1]))));
+    const TypeLayout l = layout(QualType(std::uint32_t(imms[0])));
+    items.push_back({std::max<std::uint64_t>(l.size, 1), l.align, i, true, i});
+  }
+  auto frame_object = [&](ValueId v) {
+    const auto op = def_op(v);
+    if (op == Op::coro__frame || op == Op::coro__size) return true;
+    if (op != Op::alloc || f_.value(v).index != 1) return false;
+    const NodeId n{f_.value(v).def};
+    return n == promise_node ||
+           std::ranges::any_of(items, [&](const Item& item) { return item.object && item.id == raw(n); });
+  };
+
+  // Frame-derived addresses, for the save windows' rules (D5).
+  std::vector<std::uint8_t> derived(nvalues);
+  derived[raw(p.memory)] = 1;
+  for (std::uint32_t v = 0; v < nvalues; ++v)
+    if (frame_object(ValueId(v))) derived[v] = 1;
+  for (bool changed = true; changed;) {
+    changed = false;
+    auto mark = [&](ValueId v) {
+      if (!derived[raw(v)]) derived[raw(v)] = changed = true;
+    };
+    for (std::uint32_t i = 0; i < nnodes; ++i) {
+      const Node& nd = f_.nodes[i];
+      const auto ops = f_.operands_of(NodeId(i));
+      switch (nd.op) {
+        case Op::ptr_member: case Op::ptr_derived: case Op::ptr_add: case Op::ptr_cast: case Op::ptr_reinterpret:
+          if (derived[raw(ops[0])]) mark(l1_result(NodeId(i)));
+          break;
+        default: break;
+      }
+      for (const Succ& s : f_.succs_of(NodeId(i))) {
+        const auto args = f_.args_of(s);
+        const auto params = f_.params_of(s.target);
+        const std::size_t implicit = params.size() - args.size();
+        for (std::size_t k = 0; k < args.size(); ++k)
+          if (derived[raw(args[k])]) mark(ValueId(raw(*params.begin()) + std::uint32_t(implicit + k)));
+      }
+    }
+  }
+  // Reads and writes of memory, by the operand that addresses it.
+  auto access = [&](NodeId n, bool& reads, bool& writes) {
+    const auto ops = f_.operands_of(n);
+    reads = writes = false;
+    switch (f_.node(n).op) {
+      case Op::load: case Op::bit_field_load: case Op::atomic__load: reads = derived[raw(ops[1])]; break;
+      case Op::store: case Op::bit_field_store: case Op::atomic__store: writes = derived[raw(ops[1])]; break;
+      case Op::atomic__rmw: case Op::atomic__cmpxchg: reads = writes = derived[raw(ops[1])]; break;
+      case Op::copy:
+        writes = derived[raw(ops[1])];
+        reads = derived[raw(ops[2])];
+        break;
+      default: break;
+    }
+  };
+  for (std::uint32_t i = 0; i < nnodes; ++i) {
+    if (!in_window[i]) continue;
+    at_ = NodeId(i);
+    bool reads, writes;
+    access(at_, reads, writes);
+    if (writes) return fail("the frame is written after `coro.save`, which suspends the coroutine");
+    if (reads && after_call[i]) return fail("the frame is read after the `await_suspend` call, when the coroutine may be gone");
+    for (ValueId r : f_.results_of(at_))
+      for (std::uint32_t b = 0; b < nblocks; ++b)
+        if (b != f_.nodes[i].block && std::ranges::contains(uses[b], r))
+          return fail("a value defined after `coro.save` is used after the suspend point");
+  }
+  // After `coro.start` the ramp does not touch the frame, which may be gone.
+  {
+    std::vector<std::uint8_t> after = walk(raw(f_.succs_of(p.start)[1].target), true);
+    for (std::uint32_t b = 0; b < nblocks; ++b) {
+      if (!after[b]) continue;
+      if (!p.ramp[b]) return fail("the ramp's continuation reaches the body");
+      for (NodeId n : f_.nodes_of(BlockId(b))) {
+        at_ = n;
+        bool reads, writes;
+        access(n, reads, writes);
+        if (reads || writes) return fail("the ramp touches the frame after `coro.start`");
+      }
+    }
+  }
+
+  // Slots for the values a block other than their own uses in the body.
+  p.slot.assign(nvalues, -1);
+  p.slot_type.assign(nvalues, T::i64);
+  p.store_at_definition.assign(nvalues, 0);
+  p.reload.assign(nblocks, {});
+  std::vector<std::uint8_t> needs(nvalues);
+  for (std::uint32_t b = 0; b < nblocks; ++b) {
+    if (!p.body[b]) continue;
+    for (ValueId v : uses[b]) {
+      if (block_of(v) == b) continue;
+      if (f_.value(v).type.kind != TyKind::cxx) return fail(std::format("block {} uses another block's state", b));
+      p.reload[b].push_back(v);
+      if (!frame_object(v)) needs[raw(v)] = 1;
+    }
+  }
+  for (std::uint32_t v = 0; v < nvalues; ++v) {
+    if (!needs[v]) continue;
+    const std::uint32_t b = block_of(ValueId(v));
+    if (!p.ramp[b] && !p.body[b]) return fail(std::format("%{} is defined in no block of the coroutine", v));
+    auto t = type_of(cxx(ValueId(v)));
+    if (!t) return fail(t.error());
+    p.slot_type[v] = *t;
+    const std::uint64_t size = l2::bytes(memory_type(*t));
+    items.push_back({size, std::uint32_t(size), nnodes + v, false, v});
+    if (p.body[b]) p.store_at_definition[v] = 1;
+    else p.at_start.push_back(ValueId(v));
+  }
+
+  // The layout: the header, the promise at the offset the ABI fixes, the index, then the rest,
+  // largest alignment first, then in order of definition.
+  const TypeLayout promise = layout(QualType(std::uint32_t(f_.imms_of(promise_node)[0])));
+  if (promise.unusable_class_alignment) return fail(alignment_error);
+  const auto round = [](std::uint64_t x, std::uint64_t a) { return (x + a - 1) / a * a; };
+  const std::uint64_t header = 2 * 8;  // two code pointers on both 64-bit targets
+  const std::uint64_t promise_offset = round(header, promise.align);
+  p.object[raw(promise_node)] = std::int64_t(promise_offset);
+  p.index_offset = round(promise_offset + promise.size, 4);
+  std::uint64_t end = p.index_offset + 4, align = std::max<std::uint64_t>(8, promise.align);
+  std::ranges::stable_sort(items, [](const Item& a, const Item& b) {
+    return a.align != b.align ? a.align > b.align : a.order < b.order;
+  });
+  for (const Item& item : items) {
+    end = round(end, item.align);
+    if (item.object) p.object[item.id] = std::int64_t(end);
+    else p.slot[item.id] = std::int64_t(end);
+    end += item.size;
+    align = std::max(align, item.align);
+  }
+  p.size = round(end, align);
+  return p;
+}
+
+template <layout_source L>
+std::expected<CoroutinePieces, LowerError> lower_coroutine(const Function& f, EntityId name,
+                                                           std::array<EntityId, 2> pieces, const L& layout,
+                                                           const LowerConfig& config) {
+  auto plan = Lowering<L>(f, name, layout, config).plan(pieces);
+  if (!plan) return std::unexpected(plan.error());
+  CoroutinePieces out;
+  for (auto [piece, result] : {std::pair{Piece::ramp, &out.ramp}, std::pair{Piece::resume, &out.resume},
+                               std::pair{Piece::destroy, &out.destroy}}) {
+    Lowering<L> lowering(f, name, layout, config);
+    lowering.set_piece(piece, *plan);
+    auto l = lowering.run();
+    if (!l) return std::unexpected(l.error());
+    *result = std::move(*l);
+  }
+  return out;
 }
 
 }  // namespace ycxx::ir

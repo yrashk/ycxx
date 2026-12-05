@@ -31,8 +31,15 @@ Linux or AArch64 Linux. YCXX:
 - ends shared borrows after their last reachable use
 - verifies declared effect bounds and usage grades across direct calls in checked sources and
   explicit objects
+- shows the earlier use of a consumed resource and explains effect budgets as a limit per call,
+  with the contract and contributing calls when their locations are available
 
 Applications can compose typed C++ declarations and reflection annotations.
+
+For a checked link, compile each explicit object with `-fcheck-policies` as well.
+If verification fails, the diagnostic names the object with missing or invalid evidence,
+or identifies the requiring object and the provider whose contract differs. Use the reported
+link mode when deciding whether to rebuild the objects or use a different link invocation.
 
 The standalone C++20 package provides these for GCC and Clang builds:
 

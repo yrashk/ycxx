@@ -10,6 +10,28 @@ parts = [
 fingerprint = "f426cf13c1753565"
 skip = 'Ill-formed, no diagnostic required: the two definitions of the implicit D constructor violate the ODR across ordinary translation units.'
 
+['basic.link-1']
+fingerprint = '80026f09323c1070'
+reason = 'Call the functions and read the nested extern variable to verify which declarations refer to the same entity.'
+kind = 'run'
+prepend = 'int observed;'
+replace = [
+    { from = 'static void f();', to = 'static void f() { observed = observed * 10 + 1; }' },
+    { from = 'extern "C" void h();', to = 'extern "C" void h() { observed = observed * 10 + 3; }' },
+    { from = 'static int i = 0;', to = 'static int i = 4;' },
+    { from = 'int i;                        // #2: i has no linkage', to = "f();\n  g();\n  h();\n  int i = 9;                    // #2: i has no linkage" },
+    { from = 'extern int i;               // #3: internal linkage', to = "extern int i;               // #3: internal linkage\n    f();\n    observed = observed * 10 + i;" },
+]
+append = '''
+void g() { observed = observed * 10 + 2; }
+
+int main() {
+  q();
+  return observed == 12314 ? 0 : 1;
+}
+'''
+xfail = 'Block-scope extern declarations are unsupported (#2376).'
+
 ['basic.scope.pdecl-1']
 fingerprint = "70590a34a8d44545"
 reason = 'Place the compound statement in a function for syntax checking. The draft describes undefined behavior, so the test does not execute it.'
@@ -63,6 +85,31 @@ translation_units = [
 ]
 xfail = 'Named module compilation is unsupported (#319).'
 
+['basic.lookup.argdep-2']
+fingerprint = "5ebb60d40c0d7854"
+reason = 'Supply Q’s omitted primary interface. Check positive ADL, two importer diagnostics, and the instantiation diagnostic in N.'
+# With external linkage for g, GCC accepts the instantiation and Clang still rejects it.
+# Removing only the call to g lets both peers accept the instantiation.
+translation_units = [
+    { blocks = [1], module = 'M' },
+    { blocks = [2], module = 'N', errors = [7] },
+    { fixture = 'basic.lookup.argdep-2.interface.cpp', module = 'Q' },
+    { fixture = 'basic.lookup.argdep-2.adl.cpp' },
+    { blocks = [3], errors = [8, 10], diagnostics_from = [2] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+['basic.lookup.argdep-2'.files]
+'basic.lookup.argdep-2.interface.cpp' = '''export module Q;
+'''
+'basic.lookup.argdep-2.adl.cpp' = '''module Q;
+import N;
+void check_adl() {
+  auto x = make();
+  f(x);
+}
+'''
+
 ['basic.lookup.qual.general-2']
 fingerprint = "a6b5d5f9967c1206"
 reason = 'Provide the declarations for the member-qualified expression shown in the draft.'
@@ -75,10 +122,85 @@ int example() { return
 append = '; }'
 xfail = 'A qualified base member call following a dot is unsupported.'
 
+['basic.link-2']
+fingerprint = "d05bdb1e59852986"
+reason = 'Check the invalid module interface, then build its valid subset to verify the re-export and both conflicts in importers.'
+translation_units = [
+    { blocks = [1], header = 'decls.h' },
+    { blocks = [2], replace = [{ from = '#include "decls.h"', to = '#include "basic.link-2.decls.h"' }] },
+    { fixture = 'basic.link-2.interface.cpp', module = 'M' },
+    { fixture = 'basic.link-2.reexport.cpp' },
+    { blocks = [3] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+['basic.link-2'.files]
+'basic.link-2.interface.cpp' = '''module;
+#include "basic.link-2.decls.h"
+export module M;
+export using ::f;
+export int h();
+export int k();
+'''
+'basic.link-2.reexport.cpp' = '''import M;
+int use() { return f(); }
+int f();
+'''
+
+['basic.link-4']
+fingerprint = "34c79b3864f7a524"
+skip = 'Needs TU-local exposure across a module interface and implementation (#319) and reflection (#324). Clang lacks <meta> and accepts the non-reflection violations. GCC accepts the annotated decltype, lambda-initializer, and reflection exposures.'
+
 ['namespace.qual-1']
 fingerprint = "46b1174dd0507c29"
 reason = 'The draft puts each ill-formed verdict in the continuation of the relevant trailing comment.'
 errors = [40, 43]
+
+['intro.execution-4']
+fingerprint = "40e93ff31fcff42a"
+reason = 'Record the tagged placement allocation, construction, and implicit conversion in order. An aligned byte-array member supplies storage for the object.'
+kind = 'run'
+source = '''
+int calls = 0;
+
+struct Observation {
+  int value;
+
+  explicit Observation(int input) : value(input) {
+    calls = calls * 10 + 2;
+  }
+
+  operator int() const {
+    calls = calls * 10 + 3;
+    return value;
+  }
+};
+
+struct Placement {
+  void* storage;
+};
+
+struct Storage {
+  alignas(Observation) unsigned char bytes[sizeof(Observation)];
+};
+
+void* operator new(decltype(sizeof(0)), const Placement& placement) noexcept {
+  calls = calls * 10 + 1;
+  return placement.storage;
+}
+
+int main() {
+  Storage storage;
+  Placement placement{storage.bytes};
+  Observation* object = new (placement) Observation(42);
+  int value = *object;
+  return calls == 123 && value == 42 ? 0 : 1;
+}
+'''
+
+['intro.progress-1']
+fingerprint = "cf14f5da03da4b9d"
+skip = 'The draft attributes abstract execution steps to blocking I/O while waiting, without a portable check count or time bound.'
 
 ['intro.object-1']
 fingerprint = "f4da679c21c79241"

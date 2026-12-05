@@ -13,9 +13,24 @@ targets from C++ source groups and declared external generators. The executable 
 - Use `--trace-engine=interactive` or `--trace-engine=json` to inspect the tool steps and native
   compiler queries.
 - Use `ycxx build app --watch` to rebuild after workspace edits.
+- An unknown field in `build.ycxx` points at the field name and suggests a replacement when
+  there is one clear match among that target's fields.
+
+Stdout contains the executable path. Stderr shows the result and elapsed time, including
+whether the target was already up to date or outputs were restored from memory.
+A terminal shows a single live status line for slower builds. Set `NO_COLOR=1` for
+uncolored text. Watch mode shows each rebuild result and a count of watched files.
 
 The bundled C++ rule package builds from source. A workspace can replace its C++ rules with
 `use plugin("tools/custom/rules") as cpp`.
+
+### Preview the next build
+
+Run `ycxx build app --dry-run` to see which known generators would run, which results the
+resident daemon can reuse, and which steps depend on a tool result or a native input check.
+The preview reads current inputs and cached results without running tools, compiling code,
+or publishing outputs. A cold workspace with an unresolved rule shows the first rule result
+the build needs. Pass `--target` to preview another target configuration.
 
 ## List the targets
 
@@ -27,6 +42,8 @@ build. Add `--format=html` for a catalog with links to their declarations in the
 `ycxx show app` describes the resolved plan and how each input was selected. Its JSON snapshots
 can be compared with the checkout and rendered as a standalone HTML report.
 
+- Use `ycxx show app --tree` for the target's dependency tree in the terminal. Shared
+  dependencies are expanded once. The tree marks plans that need more rule results.
 - Use `ycxx show app --format=html` to follow resolved library and named artifact dependencies
   back to their declarations.
 - Add `--against before.json` to compare dependency counts with a saved JSON plan.

@@ -1,12 +1,12 @@
-// #2050: with __cpp_exceptions defined, vector::at throws std::out_of_range from libycxx's
-// runtime ([sequence.reqmts]). Until ycxx's handlers catch class objects (#2184), the abort from
-// std::terminate observes it: it runs once the exception finds no handler ([except.terminate]).
+// #2050: with __cpp_exceptions defined, as it is on Linux, vector::at throws std::out_of_range
+// from libycxx's runtime ([sequence.reqmts]). Until ycxx's handlers catch class objects by type
+// (#89), the abort from std::terminate observes it: it runs once the exception finds no handler
+// ([except.terminate]).
 // EXIT: 42
 // REQUIRES: linux
 // PARITY: #1930
-// ycxx does not define the macro yet; GCC and Clang do, and Clang refuses to redefine it.
 #ifndef __cpp_exceptions
-#define __cpp_exceptions 199711L
+#error the headers would take their no-exceptions paths
 #endif
 #include <csignal>
 #include <cstdlib>

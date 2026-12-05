@@ -58,7 +58,8 @@ export int run(std::span<const std::string_view> argv)
   if (args[0] == "--internal-probe-shared") return build::run_shared_probe(args.subspan(1));
   if (args[0] == "--internal-probe-executable") return build::run_executable_probe(args.subspan(1));
   if (args[0] == "--version") {
-    std::println("ycxx {}", version);
+    if (revision.empty()) std::println("ycxx {}", version);
+    else std::println("ycxx {} ({})", version, revision);
     return 0;
   }
   if (args[0] == "--help") {

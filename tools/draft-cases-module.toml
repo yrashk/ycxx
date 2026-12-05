@@ -9,11 +9,93 @@ translation_units = [
 ]
 xfail = 'Named module compilation is unsupported (#319).'
 
+['module.import-1']
+fingerprint = '18e6fe39596a0ddd'
+skip = 'Pinned Clang rejects re-export of the compiled implementation partition at export import :Part. Pinned GCC accepts it. Both accept the interface-partition control.'
+
+['module.import-2']
+fingerprint = '580cd95c7570da12'
+reason = 'Compile a primary interface for M before checking the explicit self-import in its implementation unit.'
+files = { 'module.import-2.interface.cpp' = "export module M;\n" }
+translation_units = [
+    { fixture = 'module.import-2.interface.cpp', module = 'M' },
+    { blocks = [1] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+['module.import-3']
+fingerprint = 'ab1c185c53d5a8fa'
+skip = 'Pinned dependency scans show M1 imports M2, M2 imports M3, and M3 imports M1. Testing the required cycle diagnostic needs a module dependency graph. An ordered compile stops at a missing provider (#319).'
+
 ['module.reach-3']
 fingerprint = "168e959968a9caec"
 reason = 'Compile A before checking the importer. The exported alias works and its underlying name is hidden.'
 translation_units = [
     { blocks = [1], module = 'A' },
     { blocks = [2] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+['module.interface-1']
+fingerprint = "61b3a7c9ecb3052e"
+reason = 'Check the export in the textual header and all three invalid exports within the interface unit.'
+translation_units = [
+    { blocks = [1], header = 'a.h', errors = [1] },
+    { blocks = [2], module = 'M', replace = [
+        { from = '#include "a.h"', to = '#include "module.interface-1.a.h"' },
+    ], errors = [5, 7, 9] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+['module.interface-2']
+fingerprint = "fa590d9669d66e99"
+reason = 'Build the header unit and X before checking which imported declarations can be re-exported from M.'
+translation_units = [
+    { blocks = [1], header = 'b.h' },
+    { blocks = [2], header_unit = 'c.h' },
+    { blocks = [3], module = 'X' },
+    { blocks = [4], module = 'M', replace = [
+        { from = '#include "b.h"', to = '#include "module.interface-2.b.h"' },
+        { from = 'import "c.h";', to = 'import "module.interface-2.c.h";' },
+    ] },
+]
+xfail = 'Named module and header-unit compilation are unsupported (#319).'
+
+['module.interface-5']
+fingerprint = "d4ac06a850903e38"
+skip = "The comment beside export void f(S) says OK. [basic.link] forbids exposing the unnamed-namespace type S. GCC rejects M at that declaration. Clang accepts M and reaches the intended incomplete-type diagnostic in the importer (#78)."
+
+['module.unit-2']
+fingerprint = "e8cac2581b74e6d7"
+reason = 'Build B:Y before B. Check that B:X1 rejects the name without an import, while B:X2 with an explicit import and the implementation unit with an implicit import both accept it.'
+translation_units = [
+    { blocks = [1], module = 'B:Y' },
+    { blocks = [2], module = 'B' },
+    { blocks = [3], module = 'B:X1' },
+    { blocks = [4], module = 'B:X2' },
+    { blocks = [5] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+['module.global.frag-2']
+fingerprint = "484f7e7e59c73edc"
+skip = 'GCC diagnoses g and h in their template bodies when the importer instantiates them. Clang accepts the importer. The original foo.h block needs a generated header companion (#2379).'
+
+['module.context-1']
+fingerprint = "2bc2a5b3d3355a8e"
+skip = 'The ordered harness cannot prepare defn.h and decl.h as header units (#76, #320). Both pinned oracles accept f(0) after preparing them. Only Clang rejects the unspecified g(0) call.'
+
+['module.reach-2']
+fingerprint = "dba28ed556406685"
+reason = 'Check the incomplete B in M:C and the complete B in M. The final importer checks the exported type and function without depending on the unspecified reachability of M:B. GCC accepts B b3 and f() in the original importer. Clang rejects B b3 there and accepts f() in isolation.'
+translation_units = [
+    { blocks = [1], module = 'M:A' },
+    { blocks = [2], module = 'M:B' },
+    { blocks = [3], module = 'M:C' },
+    { blocks = [4], module = 'M' },
+    { blocks = [5], replace = [
+        { from = 'B b3;                           //! error: no reachable definition of struct B', to = 'B* b3;' },
+        { from = 'void g() { f(); }               //! error: no reachable definition of struct B', to = 'void (*g)(B) = &f;' },
+    ] },
 ]
 xfail = 'Named module compilation is unsupported (#319).'

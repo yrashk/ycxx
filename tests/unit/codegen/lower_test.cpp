@@ -7,6 +7,7 @@ import ycxx.ir.legalize;
 import ycxx.ir.lower;
 import ycxx.unit;
 import ycxx.unit.codegen;
+import ycxx.unit.tail_chain;
 
 using ycxx::unit::check;
 namespace ir = ycxx::ir;
@@ -325,7 +326,8 @@ l2::Function unwind_graph(UnwindGraph variant) {
   if (variant == UnwindGraph::landing_arguments) landing_args = {state_after, b.value(Op::const_, ptr, {}, {0}),
                                                                  b.value(Op::const_, i64, {}, {0})};
   const Edge exits[] = {{normal_block, {state_after, doubled}}, {landing_block, landing_args}};
-  b.emit(Op::unwind_br, {}, {}, {}, 0, exits);
+  const std::uint64_t chain[] = {0};  // no handler chain: a cleanup
+  b.emit(Op::unwind_br, {}, {}, chain, 0, exits);
 
   const l2::Type normal_types[] = {state, i32};
   auto normal = b.begin_block(normal_types);
@@ -512,6 +514,203 @@ func @1 {
 )");
 }
 
+// `tail_call_ind` (#318, coroutine symmetric transfer) ends a function that returns nothing, and
+// calls a pointer with one pointer argument.
+void test_tail_call_verification() {
+  const l2::Function chain = ycxx::unit::tail_chain();
+  auto valid = l2::verify(chain);
+  check(valid.has_value(), valid ? "verify a tail call" : valid.error());
+  const std::string text = l2::print(ir::EntityId(1), chain);
+  check(text.contains("tail_call_ind "), "print a tail call:\n" + text);
+
+  auto variant = [](l2::Type argument, std::vector<l2::Type> results) {
+    using enum l2::Type;
+    l2::Builder b;
+    const l2::Type inputs[] = {state, ptr, argument};
+    auto entry = b.begin_block(inputs);
+    const ir::ValueId jump[] = {b.param(entry, 0), b.param(entry, 1), b.param(entry, 2)};
+    b.emit(l2::Op::tail_call_ind, {}, jump);
+    return l2::verify(b.finish(std::move(results)));
+  };
+  auto mistyped = variant(l2::Type::i64, {});
+  check(!mistyped && mistyped.error().contains("both ptr"), "reject a tail call with an integer argument");
+  auto returning = variant(l2::Type::ptr, {l2::Type::i32});
+  check(!returning && returning.error().contains("returns nothing"), "reject a tail call in a function with a result");
+}
+
+
+// A coroutine's one L1 body splits into its ramp and its resume and destroy functions, @90 and
+// @91 here (#318, docs/design/coroutines.md): the frame's header, its promise at 16, the suspend
+// index after it, the values that live across a suspension in slots, and a dispatch on the index.
+std::expected<std::string, std::string> lower_coroutine_text(std::string_view text) {
+  auto fs = ir::parse(text);
+  if (!fs) return std::unexpected(std::format("line {}: {}", fs.error().line, fs.error().message));
+  const auto& f = fs->front();
+  if (auto v = ir::verify(f.body); !v) return std::unexpected("L1: " + v.error());
+  if (!ir::is_coroutine(f.body)) return std::unexpected("not a coroutine");
+  auto l = ir::lower_coroutine(f.body, f.name, {ir::EntityId(90), ir::EntityId(91)}, ycxx::unit::TestLayout{});
+  if (!l) return std::unexpected(std::format("node {}: {}", ir::raw(l.error().node), l.error().message));
+  std::string out;
+  for (auto [name, piece] : {std::pair{f.name, &l->ramp}, std::pair{ir::EntityId(90), &l->resume},
+                             std::pair{ir::EntityId(91), &l->destroy}}) {
+    if (auto v = l2::verify(*piece); !v) return std::unexpected(std::format("L2 @{}: {}", ir::raw(name), v.error()));
+    out += l2::print(name, *piece);
+  }
+  return out;
+}
+
+// int counter(int a): the promise (an int) starts at a; each resumption adds one and suspends, and
+// the second suspension is the final one. @21 allocates and @22 frees the frame.
+constexpr std::string_view counter_l1 = R"(
+func @4 {
+^0(%s: !state, %a: T1):
+  %n: T14 = coro.size
+  %s1: !state, %m: T6 = call %s, %n [@21, 0, 0, 0]
+  %s2: !state, %p: T7 = alloc %s1 [T1, automatic, indeterminate]
+  %s3: !state = coro.begin %s2, %m, %p
+  %s4: !state = store %s3, %p, %a [T1, /]
+  %one: T1 = const [#1]
+  coro.start %s4 ^body, ^ramp
+^ramp(%r: !state):
+  ret %r
+^body(%b: !state):
+  %b1: !state = coro.save %b [1, 0]
+  coro.suspend %b1 [1] ^resumed, ^destroyed
+^resumed(%c: !state):
+  %x: T1 = load %c, %p [T1, /]
+  %y: T1 = add nsw %x, %one
+  %c1: !state = store %c, %p, %y [T1, /]
+  %c2: !state = coro.save %c1 [2, 1]
+  coro.suspend %c2 [2] ^unreachable, ^destroyed
+^unreachable(%u: !state):
+  unreachable
+^destroyed(%d: !state):
+  %f: T6 = coro.frame
+  %d1: !state = call %d, %f [@22, 0, 0, 0]
+  coro.end %d1
+}
+)";
+
+void test_coroutines() {
+  // The ramp stores %one, which the body uses, before it starts the body. The resume function
+  // dispatches on the index: 0 starts the body, 1 resumes after the first suspension, and the
+  // final suspend point (2) cannot be resumed. Both destroy targets are the same block.
+  auto got = lower_coroutine_text(counter_l1);
+  check(got.has_value(), got ? "" : "counter: " + got.error());
+  constexpr std::string_view want = R"(func @4 {
+^0(%0: !state, %1: i32):
+  %2: i32 = const [1]
+  %3: i64 = const [32]
+  %4: !state, %5: ptr = call %0, %3 [@21, 0, 0, 0]
+  %6: i64 = const [16]
+  %7: ptr = ptradd %5, %6
+  %8: ptr = symbol [@90]
+  %9: !state = store %4, %5, %8 [T0]
+  %10: ptr = symbol [@91]
+  %11: i64 = const [8]
+  %12: ptr = ptradd %5, %11
+  %13: !state = store %9, %12, %10 [T0]
+  %14: i32 = const [0]
+  %15: i64 = const [20]
+  %16: ptr = ptradd %5, %15
+  %17: !state = store %13, %16, %14 [T0]
+  %18: !state = store %17, %7, %1 [T1]
+  %19: i64 = const [24]
+  %20: ptr = ptradd %5, %19
+  %21: !state = store %18, %20, %2 [T0]
+  %22: !state = call %21, %5 [@90, 0, 0, 0]
+  br ^1(%22)
+^1(%23: !state):
+  ret %23
+}
+func @90 {
+^0(%0: !state, %1: ptr):
+  %2: i64 = const [20]
+  %3: ptr = ptradd %1, %2
+  %4: i32 = load %0, %3 [T0]
+  %5: i32 = const [1]
+  %6: i1 = icmp %4, %5 [ult]
+  cond_br %6 ^2(%0), ^1(%0)
+^1(%7: !state):
+  %8: i32 = const [2]
+  %9: i1 = icmp %4, %8 [ult]
+  cond_br %9 ^3(%7), ^4(%7)
+^2(%10: !state):
+  %11: i32 = const [1]
+  %12: i64 = const [20]
+  %13: ptr = ptradd %1, %12
+  %14: !state = store %10, %13, %11 [T0]
+  ret %14
+^3(%15: !state):
+  %16: i64 = const [16]
+  %17: ptr = ptradd %1, %16
+  %18: i64 = const [24]
+  %19: ptr = ptradd %1, %18
+  %20: i32 = load %15, %19 [T0]
+  %21: i32 = load %15, %17 [T1]
+  %22: i32 = add nsw %21, %20
+  %23: !state = store %15, %17, %22 [T1]
+  %24: i32 = const [2]
+  %25: i64 = const [20]
+  %26: ptr = ptradd %1, %25
+  %27: !state = store %23, %26, %24 [T0]
+  %28: ptr = const [0]
+  %29: !state = store %27, %1, %28 [T0]
+  ret %29
+^4(%30: !state):
+  unreachable
+}
+func @91 {
+^0(%0: !state, %1: ptr):
+  %2: i64 = const [20]
+  %3: ptr = ptradd %1, %2
+  %4: i32 = load %0, %3 [T0]
+  %5: i32 = const [2]
+  %6: i1 = icmp %4, %5 [ult]
+  cond_br %6 ^1(%0), ^1(%0)
+^1(%7: !state):
+  %8: !state = call %7, %1 [@22, 0, 0, 0]
+  ret %8
+}
+)";
+  if (got) check(*got == want, std::format("counter: lowers to\n{}\nwant\n{}", *got, want));
+
+  // Each of the save window's rules (D5), and the ramp's, on a variant of the counter.
+  auto variant = [](std::string_view from, std::string_view to) {
+    std::string text(counter_l1);
+    const auto at = text.find(from);
+    check(at != std::string::npos, std::format("variant: `{}` is in the counter", from));
+    if (at != std::string::npos) text.replace(at, from.size(), to);
+    return text;
+  };
+  auto rejects = [](std::string_view what, const std::string& l1, std::string_view message) {
+    auto r = lower_coroutine_text(l1);
+    check(!r && r.error().contains(message), std::format("{}: fails with `{}`, got {}", what, message, r ? *r : r.error()));
+  };
+  rejects("a store after coro.save",
+          variant("  %c2: !state = coro.save %c1 [2, 1]\n  coro.suspend %c2",
+                  "  %c2: !state = coro.save %c1 [2, 1]\n  %c3: !state = store %c2, %p, %y [T1, /]\n  coro.suspend %c3"),
+          "the frame is written after `coro.save`");
+  rejects("a load after the await_suspend call",
+          variant("  %c2: !state = coro.save %c1 [2, 1]\n  coro.suspend %c2",
+                  "  %c2: !state = coro.save %c1 [2, 1]\n  %c3: !state, %r1: T1 = call %c2, %y [@23, 0, 0, 0]\n"
+                  "  %z: T1 = load %c3, %p [T1, /]\n  coro.suspend %c3"),
+          "the frame is read after the `await_suspend` call");
+  {
+    // A result of the window's state; a pure value the builder may schedule before `coro.save`.
+    std::string window = variant("  %b1: !state = coro.save %b [1, 0]\n  coro.suspend %b1",
+                                 "  %b1: !state = coro.save %b [1, 0]\n  %b2: !state, %k: T1 = call %b1 [@23, 0, 0, 0]\n"
+                                 "  coro.suspend %b2");
+    const std::string_view add = "add nsw %x, %one";
+    window.replace(window.find(add), add.size(), "add nsw %x, %k");
+    rejects("a value of the window used after the suspension", window,
+            "a value defined after `coro.save` is used after the suspend point");
+  }
+  rejects("the ramp after coro.start",
+          variant("^ramp(%r: !state):\n  ret %r", "^ramp(%r: !state):\n  %v: T1 = load %r, %p [T1, /]\n  ret %r"),
+          "the ramp touches the frame after `coro.start`");
+}
+
 }  // namespace
 
 int main() {
@@ -520,6 +719,8 @@ int main() {
   test_control();
   test_invoke_verification();
   test_unwind_br_verification();
+  test_tail_call_verification();
+  test_coroutines();
   test_errors();
   test_int128();
   return ycxx::unit::result("unit.lower");

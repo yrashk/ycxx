@@ -60,6 +60,9 @@ members declared later in the class.
 
 - Unqualified calls can find and rank functions in associated namespaces, including those of
   class template type arguments in ordinary calls.
+- A call with explicit template arguments, such as `get<0>(t)` or `use_facet<F>(loc)`, finds the
+  function template by argument-dependent lookup even when no template of that name is visible
+  ([#1766](https://github.com/yrashk/ycxx/issues/1766)).
 - Ordinary free binary operators use argument-dependent lookup, including associated base
   namespaces.
 - Dependent binary operators on classes, class template specializations included, also find
@@ -103,6 +106,10 @@ evaluation with a `constexpr operator->`.
 - A class with an initializer-list constructor competes for a braced argument, so
   `f({1, 2, 3})` picks `f(std::vector<int>)` over `f(Two)` when `Two` takes two `int`s. With two
   elements, both are viable and the call is ambiguous, as in GCC and Clang.
+  [#231](https://github.com/yrashk/ycxx/issues/231)
+- A class template specialization such as `std::pair`, or a class with constructor templates,
+  takes a braced argument by the constructor its list-initialization selects. So
+  `m.insert({4, Counted(40)})` works on a `std::map`.
   [#231](https://github.com/yrashk/ycxx/issues/231)
 - A function template takes a braced argument too. `count({1, 2, 3})` deduces `T` for
   `count(std::initializer_list<T>)` from the elements, and `take<int>({})` passes `{}` to a
@@ -222,8 +229,9 @@ The facts in this section apply on macOS unless they name another platform.
   `new` with each form of initialization and destroyed by `delete`, except through a virtual
   destructor.
 
-A throwing constructor does not release the storage yet; the exception terminates the program
-([#1135](https://github.com/yrashk/ycxx/issues/1135)).
+On Linux, when the initializer throws, scalar or class, the storage is released before the
+exception propagates ([#1135](https://github.com/yrashk/ycxx/issues/1135)). On arm64 Darwin the
+exception still terminates the program ([#1930](https://github.com/yrashk/ycxx/issues/1930)).
 
 ### Arrays
 
@@ -255,6 +263,14 @@ supported yet (#293).
 
 Runtime placement `new` supports integral, floating-point and ordinary pointer objects with one
 placement argument and a visible written reserved allocation function.
+
+- `new (std::nothrow) T` and `new (std::nothrow) T[n]` call the nothrow allocation functions and
+  yield null, without initializing anything, when they fail.
+- A new-placement can pass several arguments to a user-declared global placement allocation
+  function, for a single object or a scalar array. When the initializer throws, its matching
+  placement deallocation function receives the storage and the same arguments
+  ([#1135](https://github.com/yrashk/ycxx/issues/1135)).
+
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
 
 ## Namespaces and declarations
@@ -267,7 +283,8 @@ On macOS, programs can use:
   return types;
 - `using` declarations and directives;
 - named function-pointer declarations with qualified return types;
-- qualified names in grouped declarators;
+- qualified names in grouped declarators, also in parameters (`const N::B (&table)[K]`) and
+  class members (`N::S(x);`) ([#1722](https://github.com/yrashk/ycxx/issues/1722));
 - unnamed function-pointer parameters.
 
 A block-scope `using N::E;` makes `E` available as a qualifier in `E::member`.
@@ -290,6 +307,10 @@ also use the GNU alternate keyword spellings `__inline`, `__inline__`, `__const`
 `__volatile__`, `__signed__`, `__asm__` and their siblings.
 [#791](https://github.com/yrashk/ycxx/issues/791) · [#1904](https://github.com/yrashk/ycxx/issues/1904)
 
+They can use GNU `__typeof(e)` and `__typeof__(e)`, the type of `e` without a reference, and the
+empty dynamic exception specification `throw ()`, which means `noexcept`, as glibc's `<math.h>`
+does. [#2117](https://github.com/yrashk/ycxx/issues/2117)
+
 ### Attributes, qualifiers and type-trait built-ins
 
 Programs can use:
@@ -297,7 +318,10 @@ Programs can use:
 - `[[…]]` attributes;
 - the GNU attributes and `asm` labels the macOS SDK's headers use;
 - the GNU pointer qualifiers glibc uses;
-- the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …).
+- the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …);
+- the `__builtin_coro_*` built-ins of `<coroutine>`: a `std::coroutine_handle` resumes, destroys
+  and reads the promise of a coroutine that GCC or Clang compiled, and `std::noop_coroutine()`
+  works.
 
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
 for references, scalars, enumerations, and bounded arrays of destructible types. They give false
@@ -442,6 +466,21 @@ Programs can use:
   member aliases of class templates and function declarators, except a function template's
   ([#1269](https://github.com/yrashk/ycxx/issues/1269)).
 
+## Coroutines
+
+Programs can write coroutines ([#318](https://github.com/yrashk/ycxx/issues/318)) as
+non-template functions and member functions, with:
+
+- `co_await` and `co_return`;
+- `await_suspend` returning `void`, `bool` or a `coroutine_handle`, the last a guaranteed tail
+  call, so symmetric transfer runs in constant stack;
+- the global `operator new` and `operator delete` for the frame;
+- frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
+
+Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates; a
+promise's own `operator new` ([#293](https://github.com/yrashk/ycxx/issues/293)); exceptions
+inside a coroutine, which terminate for now.
+
 ## Casts and conversions
 
 The facts in this section apply on macOS.
@@ -456,8 +495,9 @@ Programs can use:
 - `decltype`;
 - calls through pointers to functions.
 
-Named `const_cast` changes cv-qualification on matching ordinary pointer types and scalar
-glvalues while retaining the original address.
+Named `const_cast` changes cv-qualification on matching ordinary pointer types and on scalar,
+class and array glvalues while retaining the original address. A class prvalue cast to `T&&`
+names its materialized temporary.
 
 Named `reinterpret_cast` converts between object and function pointers, between pointers and
 pointer-width integers, and between object glvalues of different types, in templates too.
@@ -484,6 +524,16 @@ On macOS, constant evaluation runs on ycxx's own interpreter. It supports:
 Errors explain why something is not constant. Native objects can omit eligible private static
 constexpr helpers used only by the constant-evaluated arms.
 [#1174](https://github.com/yrashk/ycxx/issues/1174)
+
+A constant expression can call a non-virtual constexpr member function on a class object it
+cannot read, as long as the call reads nothing, as P2280 allows. Such objects are namespace-scope
+objects and references that are not usable in constant expressions, such as
+`extern const T tok;`, and reference parameters.
+[#2140](https://github.com/yrashk/ycxx/issues/2140)
+
+A constant expression can create and use a local of a class with private or protected data
+members and default member initializers, such as `std::formatter`.
+[#2530](https://github.com/yrashk/ycxx/issues/2530)
 
 On macOS, these also hold:
 
@@ -602,12 +652,19 @@ executing it. [#1065](https://github.com/yrashk/ycxx/issues/1065)
 `__builtin_LINE()` reports the presumed line, including the call site of an omitted ordinary
 function argument. [#327](https://github.com/yrashk/ycxx/issues/327)
 
+`__builtin_return_address(n)` and `__builtin_frame_address(n)`, used by libycxx's
+`<stacktrace>`, read the return address or frame record `n` frames up, on arm64 macOS and on
+x86-64 and arm64 Linux. The level is a constant from 0 to 65535; GCC accepts a larger one.
+[#2097](https://github.com/yrashk/ycxx/issues/2097)
+
 ### Checked arithmetic
 
-The checked add and multiply builtins report overflow and store the converted signed `intmax_t`
-result during constant evaluation. In constant expressions and native code they also accept
-standard unsigned operands and a writable unsigned destination with widths up to 64 bits.
-[#1077](https://github.com/yrashk/ycxx/issues/1077) [#1636](https://github.com/yrashk/ycxx/issues/1636)
+The checked add, subtract and multiply builtins (`__builtin_add_overflow` and its siblings)
+take operands of any integer, character, `bool` or unscoped enumeration type and a writable
+integer destination other than `bool`, each up to 64 bits. They store the exact result
+converted to the destination's type and report whether that changed it, in constant
+expressions and native code.
+[#1077](https://github.com/yrashk/ycxx/issues/1077) [#1636](https://github.com/yrashk/ycxx/issues/1636) [#2597](https://github.com/yrashk/ycxx/issues/2597)
 
 ### Bit counting
 
@@ -644,9 +701,10 @@ members. [#1997](https://github.com/yrashk/ycxx/issues/1997)
 [#1911](https://github.com/yrashk/ycxx/issues/1911)
 [#1824](https://github.com/yrashk/ycxx/issues/1824)
 
-`__builtin_bit_cast` also converts to and from classes whose members are unsigned integers or
-arrays of them, such as `<charconv>`'s byte view of a floating value.
-[#1875](https://github.com/yrashk/ycxx/issues/1875)
+`__builtin_bit_cast` also converts to and from classes whose members are integers or arrays of
+them, such as `<charconv>`'s byte view of a floating value, and from a `bool` or an object pointer
+(the pointer only at run time). [#1875](https://github.com/yrashk/ycxx/issues/1875)
+[#328](https://github.com/yrashk/ycxx/issues/328)
 
 `__builtin_bit_cast` preserves the representation of `int` and `unsigned int` scalars, including
 through libycxx's `std::bit_cast`. [#1531](https://github.com/yrashk/ycxx/issues/1531)
@@ -690,7 +748,9 @@ including one the program replaces, at run time.
 ### Atomics
 
 The GNU `__atomic_*` built-ins libycxx's streams and locales use work on naturally aligned 1-,
-2-, 4- and 8-byte integers and enumerations. They cover:
+2-, 4- and 8-byte integers and enumerations, and on pointers. A pointer's add and subtract forms
+count bytes, as in GCC and Clang, and its AND, OR and XOR forms are refused, as in Clang
+([#2630](https://github.com/yrashk/ycxx/issues/2630)). They cover:
 
 - loads, stores and exchange;
 - compare-exchange;
@@ -704,18 +764,23 @@ predefined on every target.
 [#328](https://github.com/yrashk/ycxx/issues/328) [#1293](https://github.com/yrashk/ycxx/issues/1293)
 [#2004](https://github.com/yrashk/ycxx/issues/2004)
 
+`__has_unique_object_representations` answers for scalars and complete trivially copyable
+classes, and `__builtin_clear_padding` zeroes a trivially copyable object's padding bits, as GCC
+and Clang do. libycxx's `std::atomic` uses both to decide which types need their padding cleared.
+[#328](https://github.com/yrashk/ycxx/issues/328)
+
 ## Structured bindings
 
 Local bindings can copy or alias scalar-element arrays, including multidimensional arrays. They
-can also copy or alias ordinary non-template classes without bases and bind to their public,
-addressable data members, including array and reference members.
+can also copy or alias classes and class template specializations and bind to their public,
+addressable data members, including array and reference members. The members may come from one
+base class, as in `struct D : B {}`. Bit-fields do not bind yet.
 
 - Tuple-like types bind through `std::tuple_size`, `std::tuple_element` and `get`: a member `get`
   template first, otherwise `get<i>(e)` found by argument-dependent lookup. This covers
-  `std::pair` and `std::array`. `std::tuple` ([#329](https://github.com/yrashk/ycxx/issues/329),
-  [#340](https://github.com/yrashk/ycxx/issues/340)),
-  `std::map` and `std::unordered_map` ([#203](https://github.com/yrashk/ycxx/issues/203)) do not
-  compile yet.
+  `std::pair`, `std::array`, and the elements of `std::map` and `std::unordered_map`.
+  `std::tuple` ([#329](https://github.com/yrashk/ycxx/issues/329),
+  [#340](https://github.com/yrashk/ycxx/issues/340)) does not compile yet.
 - A range-based `for` can declare bindings: `for (auto& [key, value] : pairs)`.
 - In a template or generic lambda, an initializer of dependent type binds at instantiation.
 
