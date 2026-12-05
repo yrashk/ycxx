@@ -765,11 +765,12 @@ public:
   static bool is_type(ast::DeclKind k) {
     return k == ast::DeclKind::class_ || k == ast::DeclKind::enum_ || k == ast::DeclKind::type_alias;
   }
-  // The class that class `c` is a member of ([class.nest]), none at namespace scope.
+  // The class that class `c` is a member of ([class.nest]), none at namespace scope. A
+  // specialization of a member class template is a member of its template's class ([temp.mem]).
   EntityId enclosing_class(EntityId c) const {
     if (c == EntityId::none) return EntityId::none;
     const EntityRec& r = w_->entities.rec(c);
-    if (r.kind != EntityKind::class_ || r.templ != EntityId::none || r.scope == EntityId::none) return EntityId::none;
+    if (r.kind != EntityKind::class_ || r.scope == EntityId::none) return EntityId::none;
     const EntityRec& s = w_->entities.rec(r.scope);
     return s.kind == EntityKind::class_ ? r.scope : EntityId::none;
   }
@@ -1514,6 +1515,7 @@ public:
   // (`unique-object-representations-members` in docs/compatibility.toml).
   std::optional<bool> unique_representation(QualType type);
   Ex builtin_clear_padding(std::span<const Ex> args, u32 begin, u32 end);
+  Ex builtin_coro_call(lex::BuiltinFunction function, std::vector<Ex> args, u32 begin, u32 end);
   bool value_bits(QualType type, u64 offset, std::vector<u8>& value);
   // An unnamed bit-field, `: 0` included, which is not a member ([class.bit]); an anonymous
   // struct or union member also has no name, but has class type.
@@ -2285,6 +2287,17 @@ public:
         return std::nullopt;
       }
       member = find_base_member(q_->defining_base_records(current_class), n, /*unqualified=*/true);
+    }
+    // Then the classes the class is nested in, innermost first ([class.nest], [basic.lookup.unqual]/2):
+    // a member class template's sibling, in the pattern and in each specialization (#340).
+    for (EntityId k = enclosing_class(current_class); !member && k != EntityId::none; k = enclosing_class(k)) {
+      if (class_rec(k)) {
+        member = find_member(k, n, /*unqualified=*/true);
+      } else if (auto m = q_->enclosing_earlier_member(k, n, /*type_only=*/false)) {
+        found = true;
+        if (is_member_type_template(*m)) return *m;
+        return std::nullopt;
+      }
     }
     found = member.has_value();
     if (!member || member->ambiguous || member->nested_type == EntityId::none || member->enumerator != EntityId::none ||
@@ -3591,6 +3604,11 @@ public:
   // expansion), in phase one. In a lambda's body the name can be an enclosing context's local, kept
   // in that context's table, or an init-capture ([expr.prim.lambda.capture]).
   bool is_function_pack_pattern(NameId name);
+  // A template parameter pack that the declared type of function parameter pack `name` of the
+  // definition being analysed expands (`T` for `T... s`, a generic lambda's invented parameter for
+  // `auto... s`); none for another name. A pattern that names `s` only where its type does not
+  // keep it, `decltype(s)...`, stands for its expansion by that pack (#2576).
+  std::optional<PackRef> function_pack_template_pack(NameId name);
   // The pack expansions this definition has (phase one), for its instantiations.
   std::vector<Expansion> expansions;
   // Whether a type or argument names a parameter pack, as a pack expansion's pattern must

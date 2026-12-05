@@ -24,6 +24,28 @@ bool Sema::is_function_pack_pattern(NameId name) {
   return types().kind(l.type) == TypeKind::pack_expansion;
 }
 
+auto Sema::function_pack_template_pack(NameId name) -> std::optional<PackRef> {
+  auto src = capture_source(name);
+  if (!src) return std::nullopt;
+  auto [ctx, key] = *src;
+  QualType type;
+  if (key & capture_bit) {
+    const u32 field = key & ~capture_bit;
+    if (ctx == 0 || field >= lambdas_[ctx - 1].fields.size()) return std::nullopt;
+    type = lambdas_[ctx - 1].fields[field].type;
+  } else {
+    type = (ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key]).type;
+  }
+  if (types().kind(type) != TypeKind::pack_expansion) return std::nullopt;
+  std::vector<std::pair<u16, u16>> refs;
+  templates().params_in(types().rec(type).inner, refs, false);
+  for (auto [d, i] : refs)
+    for (const auto& scope : template_scopes)
+      for (const ast::TemplateParamSema& p : scope)
+        if (p.depth == d && p.index == i && p.pack) return PackRef{d, i, {}};
+  return std::nullopt;
+}
+
 auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<u32> type_at, bool search_locals, std::optional<EntityId>* qualifier_namespace) -> std::optional<QualType> {
   // Innermost block first: a block-scope typedef-name, block using-declaration, or a local that hides the type.
   for (std::size_t d = search_locals ? scopes_.size() : 0; d-- > 0;) {
@@ -694,6 +716,21 @@ auto Sema::canonical_clang_class_argument(TemplateArg arg) -> TemplateArg {
 }
 
 auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at, bool directly_named, bool* alias_constraint_failed, bool replay_partial_alias, bool record_spelling) -> std::optional<QualType> {
+  // `cpv<Vs...>` for `template <class F, class... Vs>`: a pack expansion for a parameter that is
+  // not a pack. The specialization keeps the arguments as written until substitution matches
+  // them to the parameters ([temp.arg.general]/4, [temp.variadic]/5, #2577).
+  if (tmpl.kind == ast::DeclKind::class_) {
+    const auto params = ins().seqs.elements(tmpl.template_params);
+    Templates t = templates();
+    const auto written = t.flatten(args);
+    if (t.misplaced_expansion(params, written)) {
+      if (!t.expansion_prefix_fits(params, written)) {
+        diag(at, Diag::template_args_mismatch, w_->entities.rec(tmpl.entity).name);
+        return std::nullopt;
+      }
+      return types().class_type(class_specialization(tmpl.entity, written));
+    }
+  }
   auto full = template_arguments(tmpl, args, at);
   if (!full) return std::nullopt;
   if (tmpl.kind == ast::DeclKind::type_alias) {
@@ -3737,7 +3774,7 @@ auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
                                   BinOp::shl,     BinOp::shr,         BinOp::lt,      BinOp::gt,      BinOp::le,
                                   BinOp::ge,      BinOp::eq,          BinOp::ne,      BinOp::spaceship, BinOp::bit_and,
                                   BinOp::bit_xor, BinOp::bit_or,      BinOp::logical_and, BinOp::logical_or,
-                                  BinOp::arrow_star};
+                                  BinOp::arrow_star, BinOp::comma};
   static_assert(std::size(binary_ops) == std::size_t(D::op_assign) - std::size_t(D::op_mul));
   return binary(binary_ops[std::size_t(op.op) - std::size_t(D::op_mul)], xs[0], xs[1], at);
 }

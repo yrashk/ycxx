@@ -48,8 +48,9 @@ On macOS:
   packs preceded by an ordinary template parameter.
   [#890](https://github.com/yrashk/ycxx/issues/890)
 - Pack expansions can have packs that appear only inside `decltype`, as in
-  `tuple<decltype(get<I>(u))...>`, in function bodies, generic lambdas and member aliases of
-  class templates. [#1819](https://github.com/yrashk/ycxx/issues/1819)
+  `tuple<decltype(get<I>(u))...>` and `common_type_t<decltype(s)...>` for a function parameter
+  pack `s`, in function bodies, generic lambdas and member aliases of class templates.
+  [#1819](https://github.com/yrashk/ycxx/issues/1819) [#2576](https://github.com/yrashk/ycxx/issues/2576)
 - Namespace variable template initializers can recurse with a dependent integral argument such
   as `extent<T, I - 1>`. [#1091](https://github.com/yrashk/ycxx/issues/1091)
 - Fixed braced initializer lists can use this replay while inferring a scalar array's bound.
@@ -75,6 +76,10 @@ at namespace scope, including `explicit` and constrained ones. A guide's result 
 value-dependent conditional argument, such as
 `-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
 [#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
+
+A class template's argument list can expand a pack into parameters that are not packs, as in
+`cpv(Vs&&...) -> cpv<all_t<Vs>...>` for `template <class F, class... Vs> struct cpv`; the
+arguments are matched once the pack is known. [#2577](https://github.com/yrashk/ycxx/issues/2577)
 
 ### Deduction through a base
 
@@ -249,12 +254,15 @@ also in a class template. They cannot be explicitly specialized yet.
 
 ### Member class templates
 
-A class that is not a template can define a member class template in its body
-(`struct O { template<class U> struct M { … }; };`). It is used as `O::M<args>` anywhere, and as
-`M<args>` in the class, its members' bodies and its default member initializers. Its
-specializations are mangled as GCC and Clang do (`N1O1MIiEE`). Not yet: a member class template
-of a class template, one declared in the class and defined later or outside it, and its partial
-and explicit specializations. [#340](https://github.com/yrashk/ycxx/issues/340)
+A class or class template can define a member class template in its body
+(`template<class T> struct O { template<class U> struct M { … }; };`), also after declaring it
+there. It is used as `O<T>::M<args>` anywhere, and as `M<args>` in the class, its members'
+bodies, its default member initializers and the class's other member classes. Its members see
+both argument lists and the class's injected-class-name, and its friends work as in any class
+template, hidden friends and friend function templates included. Its specializations are
+mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). Not yet: one defined outside the
+class, and its partial and explicit specializations.
+[#340](https://github.com/yrashk/ycxx/issues/340)
 
 ### Static data members defined outside the class
 

@@ -29,3 +29,21 @@ struct FunctionAfter {
   template <class U> struct M { U u; };
   void M(); //! error
 };
+
+// The same rules for a member class template of a class template.
+template <class T>
+class PrivateOf {
+  template <class U> struct M { U u; };
+};
+PrivateOf<int>::M<int> hidden_of; //! error
+
+template <class T>
+struct SameOf {
+  template <class U> struct SameOf { U u; }; //! error
+};
+
+template <class T>
+struct DataAfterOf {
+  template <class U> struct M { U u; };
+  int M; //! error
+};

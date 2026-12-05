@@ -1430,14 +1430,19 @@ ir::SubObject QueryLayout::step(QualType q, ir::PathStep s) const {
   }
   if (s.step == ir::Step::field)
     if (auto r = class_layout(c); r && s.index < r->fields.size()) return r->fields[s.index];
-  // A direct base's subobject, by the base class's entity (direct bases are distinct), or an
-  // indirect virtual base's.
-  if (s.step == ir::Step::base)
+  // A direct base's subobject, by the base class's entity (direct bases are distinct), or else an
+  // indirect virtual base's. `vbase` names the virtual base alone, at its offset in the complete
+  // object, when the class is also a direct nonvirtual base (#2511).
+  const auto entity = [&](const ir::SubObject& b) {
+    return std::to_underlying(in.types.get<ast::TClass>(in.types.canon(b.type)).entity);
+  };
+  if (s.step == ir::Step::base || s.step == ir::Step::vbase)
     if (auto r = class_layout(c)) {
-      for (const ir::SubObject& b : r->bases)
-        if (std::to_underlying(in.types.get<ast::TClass>(in.types.canon(b.type)).entity) == s.index) return b;
+      if (s.step == ir::Step::base)
+        for (const ir::SubObject& b : r->bases)
+          if (entity(b) == s.index) return b;
       for (const ir::SubObject& b : r->virtual_bases)
-        if (std::to_underlying(in.types.get<ast::TClass>(in.types.canon(b.type)).entity) == s.index) return b;
+        if (entity(b) == s.index) return b;
     }
   return {};
 }

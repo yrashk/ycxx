@@ -349,6 +349,16 @@ private:
     std::vector<std::optional<ConstId>> filtered_values;
     std::vector<u32> opaque_record_locals;
     std::vector<u32> discardable_reference_parameters;
+    // An object of unknown value is imported only for a local the expression names, a lambda's
+    // capture included ([expr.const]). A class template's member function can have parameters of
+    // the current instantiation, which has no object to import while the template is defined
+    // ([temp.dep.type]); `if constexpr (true)` there names none of them (#2564).
+    std::vector<bool> named(locals.size());
+    [&](this const auto& self, const ast::Red& node) -> void {
+      if (node.is<ast::LocalRef>())
+        if (const u32 local = node.get<ast::LocalRef>().local; local < named.size()) named[local] = true;
+      node.for_each_child(self);
+    }(ast::Red(in.ast, root.id, e.begin));
     for (std::size_t i = 0; i < locals.size(); ++i) {
       auto& l = locals[i];
       const bool parameter = (l.flags & local_flag::parameter) &&
@@ -363,7 +373,7 @@ private:
           const bool named_receiver = receiver == i && l.entity == EntityId::none && l.name != s_->no_name() &&
                                       !(l.flags & ast::local_flag::structured_binding) &&
                                       s_->as<ast::LocalVar>({l.decl}).has_value();
-          if ((parameter || named_receiver) &&
+          if ((parameter || named_receiver) && named[i] &&
               (importable_local_record(l.type, std::nullopt) ||
                (virtual_receiver && receiver == i && opaque_dynamic_record(l.type))))
             opaque_record_locals.push_back(static_cast<u32>(i));
@@ -373,7 +383,7 @@ private:
         discardable_reference_parameters.push_back(static_cast<u32>(i));
         // The reference binds an unspecified object whose dynamic type is constexpr-unknown
         // ([expr.const]): its address and non-virtual member functions can be used, not its value.
-        if (evaluation_record_layout(s_->types().referee(l.type)))
+        if (named[i] && evaluation_record_layout(s_->types().referee(l.type)))
           opaque_record_locals.push_back(static_cast<u32>(i));
       }
       l.decl = NodeId::none;  // drafts of the enclosing frame
