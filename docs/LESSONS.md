@@ -1114,6 +1114,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     unit tests (`ctest -R darwin`), which check Mach-O bytes on any host.
   - Learned on #1930.
 
+- **`tools/test --cxx gcc` tests the test, not ycxx.** `--cxx` names the compiler under test. On
+  #1135 and #2542, oracle runs with `--cxx gcc` and `--cxx clang` passed, and read as ycxx
+  passing. ycxx had not compiled the new tests at all: one used a block-scope `alignas` and
+  `catch (int)`, which ycxx does not support yet. A `PEER:` file was also refused, since peers
+  build with `-fno-exceptions` and cannot throw; a thrower from another compiler belongs in
+  `unit.linux_local_unwind`'s scenarios.
+  - Do: before pushing, run each new test three ways: `tools/test <path>` (ycxx), then
+    `--cxx gcc --require-oracles` and `--cxx clang --require-oracles`. Check the report's row for
+    the new test in each run.
+  - Learned on #1135.
+
 ## Data the front end needs
 
 - **When a gate of many conditions refuses, find out which one before relaxing any.** The
@@ -1123,7 +1134,7 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   loop: `Sema::is_aggregate` ignores access, so the class counted as an aggregate, and aggregates
   with non-public fields were refused.
   - Do: print the failing condition (`YCXX_NO_DAEMON=1` so the print reaches the terminal) before
-    editing a compound gate. Remember that `is_aggregate` does not look at access (#2531).
+    editing a compound gate. (`is_aggregate` looks at access since #2531.)
   - Learned on #2530.
 
 - **Test a pack feature with zero, one and several elements: one element can hide a nested
@@ -1746,7 +1757,30 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the out-parameter.
   - Learned on #285.
 
+- **A predicate named after a standard term implements the whole definition, or callers patch
+  around it.** `Sema::is_aggregate` ignored access, so the evaluator, parenthesized aggregate
+  initialization and `implicit_lifetime` each added their own public-field check, and ycxx
+  accepted `N n{1}` for a class with a private member (#2531). The fix in the predicate was three
+  lines. Its one real cost was the path a non-aggregate without constructors takes in
+  `list_init`.
+  - Do: when a caller adds a condition to a standard-named predicate, fix the predicate instead
+    and check what its callers do with the corrected answer.
+  - Learned on #2531.
+
 ## Evidence and tests
+
+- **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
+  bug was silent: a class with virtual bases dropped its virtual bases' empty subobjects as a
+  member, so a later `[[no_unique_address]] E` shared an address and nothing failed. The fix
+  needed two views of one class, as a base and as a complete object. One probe printing sizes
+  and offsets under GCC, Clang and ycxx in each mode found 11 of 19 classes wrong in minutes.
+  The test then became one macro that measures every class, expanded in the test and in its
+  Clang or GCC peer, so each value is checked against whichever oracle runs it.
+  - Do: for a layout change, measure the same classes in the test and its peer and compare them
+    all, instead of writing down offsets for one target.
+  - Do: when a layout fact differs between a class as a base and as a complete object, test it as
+    a member, an array element, a `[[no_unique_address]]` member and a base.
+  - Learned on #2542.
 
 - **A broad gate can hide a wider gap than the issue that names it.** #1780 listed "the implicit
   copy assignment of classes with virtual bases" as its last step. The gate behind it,
