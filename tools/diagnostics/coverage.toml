@@ -78,3 +78,47 @@ surfaces = ["terminal"]
 [[route]]
 name = "pp.macro_arity.fixed_missing_argument"
 anchors = ["src/pp/unit.cppm:721:31 catalog-use"]
+
+[[route]]
+name = "policy.effect_budget.excess"
+anchors = ["src/pipeline/policies.cppm:2022:14 policy-finding"]
+
+[[route.verification]]
+commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', output).decode() == report, (output, report)'''
+surfaces = ["terminal", "json"]
+
+[[route.verification]]
+commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert 'at most 1 use' in diagnostic['message'] and 'up to 2 times' in diagnostic['message'], diagnostic'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''policy budget shows the error, contract and help in color'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.effect_budget.unbounded"
+anchors = ["src/pipeline/policies.cppm:2022:14 policy-finding"]
+
+[[route.verification]]
+commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', output).decode() == report, (output, report)'''
+surfaces = ["terminal", "json"]
+
+[[route.verification]]
+commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert 'cannot establish a finite usage bound' in unbounded['message'], unbounded'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''policy budget shows the error, contract and help in color'''
+surfaces = ["interactive"]
