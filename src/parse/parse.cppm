@@ -2575,6 +2575,8 @@ private:
     bool deleted;
     QualType type;
     DeclId decl;
+    // A class template specialization's own declaration; `decl` names its pattern's item.
+    std::optional<ast::DeclSema> instance = std::nullopt;
   };
   std::map<EntityId, DefaultedComparison> defaulted_comparisons_;
   void complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec);
@@ -2845,6 +2847,10 @@ public:
     return invalid_decl();
   }
   std::optional<ast::DeclSema> written_member(EntityId f) override {
+    // A class template specialization's defaulted comparison: its own declaration, completed.
+    if (const auto found = p_->defaulted_comparisons_.find(f);
+        found != p_->defaulted_comparisons_.end() && found->second.instance)
+      return p_->completed_declaration(*found->second.instance);
     if (const auto decl = p_->member_decl(f)) return p_->decl_sema(*decl);
     // A defaulted comparison declared as a friend: its implicit exception specification.
     if (const auto found = p_->defaulted_comparisons_.find(f); found != p_->defaulted_comparisons_.end())
@@ -3204,7 +3210,12 @@ public:
   // In a re-analysed operand: the offsets of calls that were dependent where it appears,
   // which argument-dependent lookup at the point of use completes ([temp.dep.candidate]).
   std::vector<u32> instantiation_calls;
-  bool dependent_call(sema::u32 offset) override { return std::ranges::contains(instantiation_calls, offset); }
+  // A specialization's implicitly defined member, which has no pattern expression: each of its
+  // calls also looks at the point of instantiation ([temp.dep.candidate]).
+  bool instantiation_calls_all = false;
+  bool dependent_call(sema::u32 offset) override {
+    return instantiation_calls_all || std::ranges::contains(instantiation_calls, offset);
+  }
 
 private:
   std::optional<NodeId> replay_member_default(sema::Sema& caller, const ast::DefaultArg& value, EntityId function,
@@ -5021,7 +5032,12 @@ private:
   }
   // A class template's definition ([temp.class]): the template's entity, (scope, name, head), and
   // as its type the current instantiation `X<T…>` ([temp.dep.type]), whose class its members are.
-  ast::DeclSema class_template_decl(NameId name, bool definition = true);
+  // A member class template's scope is its class `owner` ([temp.mem]/1).
+  ast::DeclSema class_template_decl(NameId name, bool definition = true, EntityId owner = EntityId::none);
+  // A member class template's definition in its class ([temp.mem]/1): declared as the class's
+  // member, its members analysed as the current instantiation's.
+  void member_class_template_definition(Tk key, NameId name, u32 name_at, EntityId owner, bool is_final,
+                                        std::vector<sema::BaseRec>& bases, std::function_ref<bool()> read_bases);
 
   ast::DeclSema class_decl(EntityId e, bool definition) {
     ast::DeclSema sem{};
@@ -6000,7 +6016,7 @@ std::optional<ast::DeclSema> Program::friend_decl(const ast::MemberRec& f) {
     if (const auto cell = class_member_cells_.find(std::pair(b->second.item, std::to_underlying(b->second.spec)));
         cell != class_member_cells_.end())
       for (const ast::DeclSema& d : w_->ins.seqs.elements(cell->second.value.decls))
-        if (d.entity == f.entity && (d.flags & sema::decl_flag::friend_)) return d;
+        if (d.entity == f.entity && (d.flags & sema::decl_flag::friend_)) return completed_declaration(d);
     return std::nullopt;
   }
   return decl_sema(f.decl);
@@ -6014,7 +6030,7 @@ std::optional<ast::DeclSema> Program::class_friend(EntityId f) {
   auto cell = class_member_cells_.find(std::pair(m->second.item, std::to_underlying(m->second.spec)));
   if (cell == class_member_cells_.end()) return std::nullopt;
   for (const ast::DeclSema& d : w_->ins.seqs.elements(cell->second.value.decls))
-    if (d.entity == f && (d.flags & sema::decl_flag::friend_)) return d;
+    if (d.entity == f && (d.flags & sema::decl_flag::friend_)) return completed_declaration(d);
   return std::nullopt;
 }
 
@@ -6114,7 +6130,8 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
         fields.push_back({w_->entities.rec(d.entity).name, d.type, d.entity, inits.contains(i) ? inits[i] : ConstId::none,
                         dmis_.contains(std::to_underlying(d.entity)), d.bit_width, d.is_mutable, member_has_overlap(w_->ins, d),
                         d.field_alignment, d.written_field_alignment, d.wide_bit_width});
-      } else if (d.kind == ast::DeclKind::type_alias && (d.flags & sema::decl_flag::template_))
+      } else if ((d.kind == ast::DeclKind::type_alias || d.kind == ast::DeclKind::class_) &&
+                 (d.flags & sema::decl_flag::template_))
         out.alias_templates.push_back({w_->entities.rec(d.entity).name, d.type, d.entity});
       else if (d.kind == ast::DeclKind::enum_ || d.kind == ast::DeclKind::type_alias)
         nested.push_back({w_->entities.rec(d.entity).name, d.type, d.entity});
@@ -7063,7 +7080,9 @@ void Program::dynamic_special_members(u32 item, EntityId cls, sema::ClassRec& re
   if (rec.copy_ctor == EntityId::none && !rec.copy_deleted && rec.defaulted_copy != sema::CopyState::unsupported &&
       std::ranges::none_of(rec.members, [&](const sema::MemberDeclRec& m) {
         if (m.is_ctor && copy_move_constructor_parameter(m, ct)) return true;
-        const auto assignment = assignment_parameter(m, ct);
+        // [class.copy.ctor]/6: a user-declared move assignment, not the implicit one.
+        const bool implicit = m.copy_assignment != sema::CopyAssignment::none && !m.explicit_defaulted_assignment;
+        const auto assignment = implicit ? std::nullopt : assignment_parameter(m, ct);
         return assignment && types.rec(*assignment).rvalue_ref;
       }))
   {
@@ -8880,7 +8899,8 @@ Program::Classified Program::classify_special_member(u32 item, EntityId cls, con
     return conversion && conversion->conversion == ast::ConversionKind::lvalue_to_rvalue ? trivial : nontrivial;
   };
 
-  auto state = rec.polymorphic ? nontrivial : trivial;
+  // [class.copy.ctor]/11, [class.copy.assign]/9: never trivial with a virtual function or base.
+  auto state = rec.polymorphic || std::ranges::any_of(rec.bases, &sema::BaseRec::virtual_) ? nontrivial : trivial;
   for (const sema::BaseRec& base : rec.bases) state = std::max(state, inspect(types.class_type(base.cls), true, false));
   const auto initialized = [](const sema::FieldRec& f) { return f.dmi || f.init != ConstId::none; };
   if (rec.union_) {
@@ -9745,9 +9765,9 @@ void Program::declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& re
                          : memberwise ? CopyAssignment::memberwise : CopyAssignment::unsupported;
   // [class.copy.assign]/9, /10, /12: otherwise overload resolution selects each base's and
   // member's assignment, an array's element by element; a failed one deletes the operator, and
-  // it is trivial when each selected one is (a member's defaulted operator among them).
-  if ((state == CopyAssignment::unsupported || state == CopyAssignment::memberwise) && !rec.closure &&
-      !rec.layout_requires_virtual_support) {
+  // it is trivial when each selected one is (a member's defaulted operator among them). A class
+  // with virtual functions or bases is classified too; its layout is checked at the first use.
+  if ((state == CopyAssignment::unsupported || state == CopyAssignment::memberwise) && !rec.closure) {
     const auto found = classify_special_member(item, cls, rec, EntityId::none, SpecialMember::copy_assignment,
                                                const_parameter, point);
     calls = found.calls && !rec.union_;
@@ -9794,7 +9814,7 @@ void Program::declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& re
   // [class.copy.assign]/4: the implicit move assignment `C& operator=(C&&)`. It is declared here
   // only where it can differ from the copy, which an rvalue otherwise selects to the same effect.
   // Defined as deleted, it is no candidate ([over.match.funcs.general]/8).
-  if (!implicit_move || rec.closure || rec.layout_requires_virtual_support || state == CopyAssignment::const_member ||
+  if (!implicit_move || rec.closure || state == CopyAssignment::const_member ||
       (state == CopyAssignment::trivial && !move_differs))
     return;
   const auto moved = classify_special_member(item, cls, rec, EntityId::none, SpecialMember::move_assignment, false, point);
@@ -9817,9 +9837,11 @@ sema::CopyAssignment Program::require_copy_assignment(EntityId f) {
   if (it == copy_assignments_.end() || it->second.checking) return CopyAssignment::unsupported;
   auto& copy = it->second;
   if (copy.body || (copy.state != CopyAssignment::trivial && copy.state != CopyAssignment::memberwise)) return copy.state;
-  copy.checking = true;
   const Synthesized& s = copy.definition;
   const EntityId cls = w_->entities.rec(f).scope;
+  // A class whose virtual layout ycxx cannot give (#309, #310) has no subobjects to assign.
+  if (classes_.rec(cls).virtual_layout_unsupported) return copy.state = CopyAssignment::unsupported;
+  copy.checking = true;
   ast::Builder b(w_->ins, &arena_);
   std::vector<engine::Diagnostic> diags;
   const auto q = synthesis_questions(cls, s.item);
@@ -10073,13 +10095,20 @@ void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec) 
     const std::string_view name = w_->ins.names.spelling(w_->entities.rec(f).name);
     if (!defaulted_body(item) || (name != "operator==" && name != "operator<=>")) return;
     const bool three_way = name == "operator<=>";
-    const ast::ItemSema& is = item_sema(item).value;
+    // A class template specialization's members are its own analysis of the pattern's items.
+    const auto cell = class_member_cells_.find(std::pair(item, std::to_underlying(cls)));
+    const ast::ItemSema& is = cell != class_member_cells_.end() ? cell->second.value : item_sema(item).value;
     if (ast::number_of(decl.ord) >= w_->ins.seqs.size(is.decls)) return;
     const ast::DeclSema d = w_->ins.seqs.at(is.decls, ast::number_of(decl.ord));
     if (d.kind != ast::DeclKind::function || d.entity != f) return;
     ast::Builder b(w_->ins, &arena_);
     std::vector<engine::Diagnostic> diags;
     AtItem q(*this, item, true);
+    // A specialization's subobject comparisons are looked up at its point of instantiation.
+    if (const auto p = class_points_.find(std::to_underlying(cls)); p != class_points_.end()) {
+      q.at_point = p->second;
+      q.instantiation_calls_all = true;
+    }
     q.completing_class = cls;
     q.own_class_complete = true;
     sema::Sema sm(*w_, b, q, diags, id(item), 0);
@@ -10139,10 +10168,11 @@ void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec) 
       }
     }
     sm.pop_scope();
-    defaulted_comparisons_.insert_or_assign(f, DefaultedComparison{deleted, type, decl});
+    defaulted_comparisons_.insert_or_assign(
+        f, DefaultedComparison{deleted, type, decl, cell != class_member_cells_.end() ? std::optional(d) : std::nullopt});
     if (member) {
       member->is_deleted = deleted;
-      if (three_way) member->type = type;  // the deduced return type, for calls
+      member->type = type;  // the deduced return type and implicit noexcept, for calls
     }
   };
   for (sema::MemberDeclRec& m : rec.members)
@@ -10681,7 +10711,11 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
     }
   }
   built.defined = true;
-  return &classes_.publish(spec, std::move(built), [&](sema::ClassRec& fresh) { validate_dynamic_constructors(fresh); });
+  return &classes_.publish(spec, std::move(built), [&](sema::ClassRec& fresh) {
+    // Its defaulted comparisons, as a non-template class's once complete ([class.compare.default]).
+    complete_defaulted_comparisons(spec, fresh);
+    validate_dynamic_constructors(fresh);
+  });
 }
 
 // The item that defines, outside its class, the member of a class template specialization that
