@@ -953,6 +953,19 @@ probe = 'struct A { template <class T> struct M; }; template <int N> struct A::M
 evidence = ["tests/own/templates/member-class-template-outside.reject.cpp"]
 
 [[divergence]]
+id = "member-class-template-default-repeated"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.param]/12, #340"
+prior = "Reject every member class template definition outside its class as unsupported syntax."
+spec = "Reject a definition outside the class that gives a default template argument the declaration in the class already gives."
+gcc = "Same as spec, under the shared policy: the definition violates a diagnosable rule."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts `struct B { template<class T = int> struct M; }; template<class T = int> struct B::M {};` without a diagnostic, also with -pedantic-errors and a later `B::M<>`."
+probe = 'struct B { template <class T = int> struct M; }; template <class T = int> struct B::M {};'
+evidence = ["tests/own/templates/member-class-template-outside.reject.cpp"]
+
+[[divergence]]
 id = "alignof-expression-extension"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

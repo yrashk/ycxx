@@ -19,7 +19,8 @@ P::M<int> hidden; //! error
 struct B {
   template <class T = int> struct M;
 };
-template <class T = int> struct B::M {}; //! error
+// GCC 16.2 accepts the repeated default (compatibility: member-class-template-default-repeated).
+template <class T = int> struct B::M {}; //! error[ycxx]  //! error[clang]
 
 namespace other {
 template <class T> struct ::A::M {}; //! error
