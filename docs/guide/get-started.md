@@ -138,6 +138,11 @@ described in [Static executables with `-nostdlib`](#static-executables-with--nos
 ordinary destruction and eligible plain unwind frames.
 [#980](https://github.com/yrashk/ycxx/issues/980)
 
+With exceptions on, ycxx defines `__cpp_exceptions` as `199711L` on Linux, as GCC and Clang do,
+so the C++ library's headers throw their exceptions. `-fno-exceptions` leaves it undefined. On
+arm64 macOS it stays undefined for now, and the headers take their no-exceptions paths
+([#2050](https://github.com/yrashk/ycxx/issues/2050), [#1930](https://github.com/yrashk/ycxx/issues/1930)).
+
 ### `-fno-rtti`
 
 `-fno-rtti` disables `typeid` and RTTI-dependent casts. Owned Itanium vtables keep virtual dispatch
