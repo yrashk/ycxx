@@ -1,12 +1,15 @@
 // ycxx.org/try/ (#1990): boots the playground's Linux in the page with unkernel and gives each
 // terminal window of wm.js a pty in it. The page's #playground element carries the settings:
-//   data-unkernel  the SDK's browser entry (web.mjs, with unkernel.wasm beside it)
-//   data-distro    the root image (an erofs image unkernel reads lazily by range requests)
+//   data-unkernel  the SDK's browser entry (web.mjs, with unkernel.wasm beside it), under its version
+//   data-distro    the root image (an erofs image unkernel reads lazily by range requests), named by
+//                  its hash: a new image never shares the browser's cached ranges of an old one (#2641)
 //   data-memory    guest memory in MiB (default 1024)
 //   data-kernel-bytes  unkernel.wasm's size, for the download's progress (Pages serves it gzipped)
 // Copy buttons ([data-copy]) copy a command; run buttons ([data-run]) type it into the focused terminal.
 
-import { WindowManager } from './wm.js';
+// wm.js with this module's own version (?v=, which covers both files), so a browser never pairs one
+// version of the two with the other from its cache (#2641).
+const { WindowManager } = await import(`./wm.js${new URL(import.meta.url).search}`);
 
 const root = document.getElementById('playground');
 const overlay = document.getElementById('pg-boot');
@@ -31,7 +34,7 @@ const consoleLines = [];
 let consolePartial = '';
 const MILESTONES = [
   [/Run \/init as init process/, 'Starting init…', 0.9],
-  [/EXT4-fs \(\w+\): mounted/, 'Mounting your saved files…', 0.92],
+  [/EXT4-fs \(\w+\): mounted/, 'Mounting the disk…', 0.92],
   [/erofs .*mounted/, 'Mounting the image…', 0.94],
   [/^Welcome to /, 'Starting a shell…', 0.97],
 ];
@@ -136,8 +139,9 @@ async function boot() {
   say('Downloading the kernel and the image…', 'boot');
   const options = (distro) => ({
     distro,
-    // The visitor's changes, kept in this browser's storage between visits.
-    disks: [{ kind: 'data', template: 'bundled' }],
+    // The visitor's changes, in memory only: every load starts from the template, and a saved
+    // disk is never read (#2462).
+    disks: [{ kind: 'data', template: 'bundled', mode: 'snapshot', snapshotLimit: -1 }],
     memoryMiB: Number(root.dataset.memory) || 1024,
     onProgress: (p) => {
       if (p.stage === 'download' && p.what === 'kernel') {
@@ -394,20 +398,13 @@ wm.start(1);
   update();
 })();
 
-// Reset: forget the saved disk (unkernel keeps it in IndexedDB databases named kwdisk:…) and the
-// window layout, then start again.
-document.getElementById('pg-reset')?.addEventListener('click', async () => {
-  if (!confirm('Discard every file you changed in the playground and start a fresh machine?')) return;
+// The disks earlier versions of the page kept in this browser (IndexedDB databases named kwdisk:…),
+// which nothing reads now (#2462).
+(async () => {
   try {
-    const vmNow = await Promise.race([vm, new Promise((r) => setTimeout(() => r(null), 100))]);
-    vmNow?.stop?.();
-  } catch { /* not running */ }
-  try {
-    for (const db of (await indexedDB.databases?.()) || []) if (db.name && db.name.startsWith('kwdisk')) indexedDB.deleteDatabase(db.name);
+    for (const db of (await indexedDB.databases?.()) || []) if (db.name?.startsWith('kwdisk')) indexedDB.deleteDatabase(db.name);
   } catch { /* storage unavailable */ }
-  try { localStorage.removeItem('ycxx-playground-layout'); } catch { /* storage unavailable */ }
-  location.reload();
-});
+})();
 
 // Copy and run buttons beside the guide's commands.
 document.addEventListener('click', async (e) => {
