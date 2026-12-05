@@ -768,11 +768,12 @@ public:
   static bool is_type(ast::DeclKind k) {
     return k == ast::DeclKind::class_ || k == ast::DeclKind::enum_ || k == ast::DeclKind::type_alias;
   }
-  // The class that class `c` is a member of ([class.nest]), none at namespace scope.
+  // The class that class `c` is a member of ([class.nest]), none at namespace scope. A
+  // specialization of a member class template is a member of its template's class ([temp.mem]).
   EntityId enclosing_class(EntityId c) const {
     if (c == EntityId::none) return EntityId::none;
     const EntityRec& r = w_->entities.rec(c);
-    if (r.kind != EntityKind::class_ || r.templ != EntityId::none || r.scope == EntityId::none) return EntityId::none;
+    if (r.kind != EntityKind::class_ || r.scope == EntityId::none) return EntityId::none;
     const EntityRec& s = w_->entities.rec(r.scope);
     return s.kind == EntityKind::class_ ? r.scope : EntityId::none;
   }
@@ -2288,6 +2289,17 @@ public:
         return std::nullopt;
       }
       member = find_base_member(q_->defining_base_records(current_class), n, /*unqualified=*/true);
+    }
+    // Then the classes the class is nested in, innermost first ([class.nest], [basic.lookup.unqual]/2):
+    // a member class template's sibling, in the pattern and in each specialization (#340).
+    for (EntityId k = enclosing_class(current_class); !member && k != EntityId::none; k = enclosing_class(k)) {
+      if (class_rec(k)) {
+        member = find_member(k, n, /*unqualified=*/true);
+      } else if (auto m = q_->enclosing_earlier_member(k, n, /*type_only=*/false)) {
+        found = true;
+        if (is_member_type_template(*m)) return *m;
+        return std::nullopt;
+      }
     }
     found = member.has_value();
     if (!member || member->ambiguous || member->nested_type == EntityId::none || member->enumerator != EntityId::none ||
@@ -5490,7 +5502,7 @@ public:
       if (member.ineligible || !trailing_constraints_satisfied(member.constraints)) continue;
       bool viable = true;
       for (std::size_t i = 0; i < std::min(args.size(), fn.params.size()) && viable; ++i)
-        viable = ics(args[i], fn.params[i]).viable;
+        viable = ics(args[i], fn.params[i], form != Construction::copy).viable;  // [over.best.ics]/4
       if (viable) return Ics{true, Ics::user_defined};
     }
     return Ics{};
