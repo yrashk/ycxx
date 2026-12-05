@@ -3014,9 +3014,16 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   Supported dependent binary operator expressions on ordinary non-template class operands retain
   definition-time ordinary lookup and add eligible associated nonmember candidates at instantiation.
   [#357](https://github.com/yrashk/ycxx/issues/357)
+- An unqualified name before `<` is a template-name when lookup finds nothing or only functions
+  ([temp.names]/3, P0846R0). Sema's `adl_template_name` mirrors `is_template_name`'s walk and
+  answers no where it is unsure, so `<` stays an operator. The call's callee is a `DepName` or an
+  overload set carrying the explicit arguments (`adl_template_id`), so `h<int>(n::S{})`,
+  `get<0>(t)` in a requires-expression and hidden friend templates are found by ADL. A non-template
+  found alone or with others is not a candidate.
+  [#1766](https://github.com/yrashk/ycxx/issues/1766)
 - Remaining work in #165 includes declarations of functions in blocks, exact lookup for
-  other operators, member templates as template arguments, dependent-call template argument associations,
-  overload-set arguments and complete unqualified template-id lookup.
+  other operators, member templates as template arguments, dependent-call template argument associations
+  and overload-set arguments.
 - Tests: `tests/own/argument-dependent-lookup/` and `tests/own/range-for/adl*.run.cpp`.
 
 ## `<cstdio>`, step 3: attributes, asm labels, string-initialized arrays (#133, 2026-11-18)

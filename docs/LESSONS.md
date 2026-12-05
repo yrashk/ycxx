@@ -3018,6 +3018,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
 
+- **A single function lookup finds is a plain `DeclRef`, and explicit template arguments on it are
+  dropped.** `explicit_template_args` records arguments only on an overload set or a `DepName`.
+  So `g<long>(n::S{})`, with one non-template `g` visible, lost `<long>` before ADL added the
+  template, and `g<long>(1)` silently called the non-template.
+  - Do: give a template-id callee its explicit arguments as an overload set (`adl_template_id`),
+    and test a template-id against each lookup result: nothing, one function, several, a template.
+  - Learned on #1766.
+
 - **A -fsyntax-only oracle run misses checks GCC makes only in code generation.** GCC 16 refuses
   a variable `__builtin_return_address` level only when it generates code, so the syntax-only
   reject run passed it while `g++ -c` refused it. At -O2 it also took a function returning
