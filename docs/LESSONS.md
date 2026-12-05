@@ -3009,3 +3009,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: dispatch a new L2 op in `select.cppm` through a `case` label (or a pattern in
     `aarch64.patterns`), and run `tools/check-policy` before pushing.
   - Learned on #2097.
+
+- **Two accepted declarations can still collapse into one entity.** A syntax-only
+  [temp.over.link] fragment would admit a compiler that loses a dependent return
+  expression or merges two equivalent-in-value constraints.
+  - Do: select the dependent return types through typed pointers and run both
+    bodies. Give the constrained members separate definitions and verify that
+    repeating the same written constraint diagnoses a redeclaration.
+  - Learned on #2251.

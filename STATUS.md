@@ -588,6 +588,9 @@ What is true of the code today. Work in progress and its owners are tracked in
     value in the concept-template ordering example. The latter records the discrepancy between
     the example comment and the subsumption rules (#2246). Spec mode excludes concept-dependent
     constraints from subsumption against other constrained function templates (#2247).
+  - The [temp.over.link] examples check dependent return-type identity by calling two distinct
+    specializations. Separate member definitions check that their written constraints remain
+    distinct (#2251).
   - Resource fixtures let the [cpp.embed] examples check macro expansion, offset and limit,
     byte order and null termination for both empty and nonempty input, and when a nested
     `__has_include` is rejected (#2214). The reviewed cases record expected oracle differences
