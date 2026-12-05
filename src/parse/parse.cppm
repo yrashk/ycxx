@@ -2460,7 +2460,7 @@ private:
   bool running(u32 k) const { return std::ranges::find(running_, k) != running_.end(); }
   std::set<u32> ordinary_friend_items_;  // the source item of each supported unqualified friend
   std::set<u32> templated_friend_items_;  // the item of each friend function a class template defines
-  std::set<u32> befriended_template_items_;  // the item of each friend function template a class declares only
+  std::map<u32, bool> befriended_template_items_;  // declaration-only friend template items, with whether qualified
   std::set<EntityId> unapplied_declaration_attributes_;
   bool friend_body_ready(u32 definition) const {
     if (!ordinary_friend_items_.contains(definition)) return true;
@@ -2637,6 +2637,7 @@ private:
     std::vector<u32> calls;
     std::vector<sema::Expansion> expansions;
     bool dependent_type_traits = false;
+    std::optional<bool> nonthrowing = std::nullopt;
   };
   std::map<EntityId, MemberException> member_exceptions_;
   // A namespace-scope function template's trailing return type tokens, read again for a
@@ -2868,10 +2869,7 @@ public:
     if (auto s = lookup_declaration(d)) return *s;
     return invalid_decl();
   }
-  ast::DeclSema friend_decl(const ast::MemberRec& f) override {
-    if (auto s = p_->friend_decl(f)) return *s;
-    return invalid_decl();
-  }
+  ast::DeclSema friend_decl(sema::Sema& caller, const ast::MemberRec& f, bool at_instantiation) override;
   std::optional<ast::DeclSema> written_member(EntityId f) override {
     // A class template specialization's defaulted comparison: its own declaration, completed.
     if (const auto found = p_->defaulted_comparisons_.find(f);
@@ -3573,6 +3571,26 @@ std::optional<ast::DeclSema> AtItem::template_decl(EntityId t) {
     decl->type = types.function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, true);
   }
   return decl;
+}
+
+ast::DeclSema AtItem::friend_decl(sema::Sema& caller, const ast::MemberRec& f, bool at_instantiation) {
+  const auto item = p_->befriended_template_items_.find(p_->index(f.decl.item));
+  if (item != p_->befriended_template_items_.end() && item->second) {
+    const auto& rec = p_->world().entities.rec(f.entity);
+    const EntityId scope = rec.scope;
+    const u32 lookup = at_instantiation ? default_instantiation_point.value_or(point()) : namespace_lookup_item();
+    const bool self = !at_instantiation && namespace_lookup_includes_item(rec.name);
+    const auto name = p_->world().ins.names.spelling(rec.name);
+    auto declarations = p_->declared_in(name, p_->namespace_path(scope), lookup, self, /*inhabit=*/true);
+    std::ranges::sort(declarations, {}, [&](DeclId d) { return std::pair{p_->index(d.item), ast::number_of(d.ord)}; });
+    std::vector<ast::DeclSema> matches;
+    for (DeclId d : declarations)
+      if (auto candidate = lookup_declaration(d); candidate && candidate->entity == f.entity)
+        matches.push_back(*candidate);
+    if (!matches.empty()) return caller.with_template_defaults(matches.back(), matches, scope);
+  }
+  if (auto s = p_->friend_decl(f)) return *s;
+  return invalid_decl();
 }
 
 std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast::DeclSema& alias,
@@ -4297,7 +4315,9 @@ public:
     return is_complete(c) ? p_->classes().find(c) : nullptr;
   }
   ast::DeclSema decl_sema(DeclId d) override { return at_.decl_sema(d); }
-  ast::DeclSema friend_decl(const ast::MemberRec& f) override { return at_.friend_decl(f); }
+  ast::DeclSema friend_decl(sema::Sema& caller, const ast::MemberRec& f, bool at_instantiation) override {
+    return at_.friend_decl(caller, f, at_instantiation);
+  }
   std::optional<ast::DeclSema> written_member(EntityId f) override { return at_.written_member(f); }
   std::optional<ast::DeclSema> class_friend(EntityId f) override { return at_.class_friend(f); }
   void use_allocation_function(EntityId f, bool aligned) override { at_.use_allocation_function(f, aligned); }
@@ -8221,10 +8241,11 @@ void Program::check_function_exception_pattern(EntityId entity, std::vector<ast:
   parser.seek(tokens.first);
   Parser::Suffix exception;
   bool ok = true;
+  std::optional<bool> nonthrowing;
   try {
     parser.exception_specifier(exception, ok);
     if (ok && exception.noexcept_condition && !replay.dependent(*exception.noexcept_condition))
-      parser.noexcept_value(exception.noexcept_condition, ok);
+      nonthrowing = parser.noexcept_value(exception.noexcept_condition, ok);
   } catch (const TooDeep&) {
     ok = false;
   }
@@ -8234,7 +8255,7 @@ void Program::check_function_exception_pattern(EntityId entity, std::vector<ast:
   }
   member_exception_patterns_.emplace(item, MemberExceptionPattern{
       std::move(replay.dependent_calls), std::move(replay.expansions),
-      replay.exception_type_traits == sema::Sema::ExceptionTypeTraits::dependent});
+      replay.exception_type_traits == sema::Sema::ExceptionTypeTraits::dependent, nonthrowing});
   caller.demands.insert(caller.demands.end(), replay.demands.begin(), replay.demands.end());
 }
 
