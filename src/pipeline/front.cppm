@@ -2467,7 +2467,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
             d.entity = entry;
             d.type = world.entities.rec(entry).type;
             declare(d, ast::Loc{f.item, f.body_offset});
-            members.push_back({b.add(ast::DestroyMember{destroy.field, destroy.type, entry}, 0), m.at});
+            members.push_back({b.add(ast::DestroyMember{destroy.field, destroy.type, entry, destroy.virtual_}, 0), m.at});
             changed = true;
             continue;
           }
@@ -2916,8 +2916,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   std::vector<DynamicClassEmission> dynamic_classes;
   std::set<EntityId> peer_primary_bases;
   // The classes with virtual bases whose tables, VTTs, constructors and destructors this unit
-  // emits (#1780): every polymorphic class in their hierarchies is a dynamic one, and no virtual
-  // base of a class there is also its direct nonvirtual base. Others are refused below.
+  // emits (#1780): every polymorphic class in their hierarchies is a dynamic one, and no dynamic
+  // virtual base of a class there is also its direct nonvirtual base (#2511). Others are refused
+  // below.
   std::set<EntityId> virtual_base_classes;
   std::map<EntityId, VirtualBaseModel> virtual_base_models;
   const auto virtual_base_tables = [&](EntityId c) {
@@ -2932,7 +2933,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if ((r->vbase_layout || r->dynamic) && (r->has_explicit_alignment() || internal_class(k) ||
                               names_tu_local(program, k, /*include_value_types=*/true) ||
                               (r->vbase_layout && std::ranges::any_of(r->bases, [&](const sema::BaseRec& base) {
-                                return !base.virtual_ && std::ranges::contains(r->vbase_layout->virtual_bases, base.cls);
+                                // A dynamic class that is both a direct nonvirtual base and a
+                                // virtual base needs a table per occurrence (#2511).
+                                const auto* repeated = classes.find(base.cls);
+                                return !base.virtual_ && std::ranges::contains(r->vbase_layout->virtual_bases, base.cls) &&
+                                       (!repeated || repeated->dynamic || repeated->polymorphic || repeated->vbase_layout);
                               }))))
         return false;
       return std::ranges::all_of(r->bases, [&](const sema::BaseRec& base) { return self(base.cls); });

@@ -459,8 +459,10 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
   them. A function with two final overriders is an error.
 - Their implicit copy and move assignments assign each direct base, virtual ones included, then
   each member, as GCC and Clang do: a virtual base shared by two direct bases is assigned twice.
-- A class with a virtual base that is also its direct nonvirtual base is not constructed
-  natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
+- A class can have a direct nonvirtual base that is also one of its virtual bases, as in
+  `struct D : A, B {}` with `struct B : virtual A {}`. Each `A` is constructed, copied and
+  destroyed as GCC and Clang do. When that base is polymorphic or has virtual bases of its own,
+  the class is not constructed natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
 - Not supported yet with virtual bases: a nearly empty virtual base as a primary base
   ([#2492](https://github.com/yrashk/ycxx/issues/2492)), covariant return types
   ([#2491](https://github.com/yrashk/ycxx/issues/2491)) and implicit virtual assignment

@@ -3489,6 +3489,13 @@ auto BodyAnalysis::mem_initializers() -> ConstructorInitializers {
         if (cls == s_.current_class) {
           type = ct;
           destination = sema::ConstructorDestination::delegation;
+        } else if (base != rec.bases.end() && !base->virtual_ && rec.vbase_layout &&
+                   std::ranges::contains(rec.vbase_layout->virtual_bases, cls)) {
+          // [class.base.init]/2: it names both a direct nonvirtual base and a virtual base (#2511).
+          s_.diag(at, Diag::ambiguous_base, *named, ct);
+          skip_mem_initializer();
+          skipped = true;
+          return true;
         } else if (base != rec.bases.end()) {
           type = s_.types().class_type(base->cls);
           field = u32(rec.fields.size() + (base - rec.bases.begin()));
@@ -3755,7 +3762,7 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
   // [class.base.init]/13: the virtual bases first, in inheritance graph order, then the direct
   // nonvirtual bases in declaration order. A base-object constructor skips the virtual ones (#1780).
   // `key` is the base's mem-initializer key.
-  const auto base_init = [&](EntityId base, u32 key) {
+  const auto base_init = [&](EntityId base, u32 key, bool virtual_) {
     const QualType bt = s_.types().class_type(base);
     Ex init;
     if (auto it = inits.subobjects.find(key); it != inits.subobjects.end()) {
@@ -3772,7 +3779,7 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
       init = s_.default_init(bt, 0, 0);
     }
     if (!init.ok()) return;
-    Ex stmt = s_.node(ast::MemberInit{~0u, bt, {init.id, 0}}, init.begin, init.end);
+    Ex stmt = s_.node(ast::MemberInit{~0u, bt, {init.id, 0}, ~0u, u32(virtual_)}, init.begin, init.end);
     stmts.push_back(sema::Sema::at(stmt, 0));
   };
   if (rec.vbase_layout)
@@ -3781,10 +3788,10 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
       const auto k = std::size_t(std::ranges::find(order, base) - order.begin());
       const auto direct = std::ranges::find_if(rec.bases, [&](const sema::BaseRec& b) { return b.virtual_ && b.cls == base; });
       base_init(base, direct != rec.bases.end() ? u32(rec.fields.size() + (direct - rec.bases.begin()))
-                                                : u32(rec.fields.size() + rec.bases.size() + k));
+                                                : u32(rec.fields.size() + rec.bases.size() + k), true);
     }
   for (std::size_t i = 0; i < rec.bases.size(); ++i)
-    if (!rec.bases[i].virtual_ || !rec.vbase_layout) base_init(rec.bases[i].cls, u32(rec.fields.size() + i));
+    if (!rec.bases[i].virtual_ || !rec.vbase_layout) base_init(rec.bases[i].cls, u32(rec.fields.size() + i), false);
   for (u32 i = 0; i < rec.fields.size(); ++i) {
     const sema::FieldRec& f = rec.fields[i];
     Ex init;

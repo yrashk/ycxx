@@ -1728,6 +1728,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the out-parameter.
   - Learned on #285.
 
+- **Look for an unused form before adding one.** #2511 needed IR paths to tell a class's direct
+  nonvirtual `A` from its virtual `A`. The issue suggested indexing bases by position through the
+  AST, the layout query and the interpreter. But `ir::Step::vbase` already existed, declared and
+  never produced. Giving it the meaning "the virtual base of this class" changed one lookup and
+  two irgen sites. Every other producer of `Step::base` kept its meaning.
+  - Do: before designing a new IR or AST form, grep the existing enums for a declared but unused
+    value that fits, and check that nothing consumes it yet.
+  - Learned on #2511.
+
 ## Evidence and tests
 
 - **A broad gate can hide a wider gap than the issue that names it.** #1780 listed "the implicit
