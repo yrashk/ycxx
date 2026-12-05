@@ -1860,16 +1860,20 @@ class Gen {
     Ending end{p, destructor, ir::Storage::temporary};
     if (extended == 1) scopes_.back().push_back(end);
     else if (temps_.empty()) unsupported(site, "outside a full-expression");
-    else if (branches_ > 0 && destructor != ast::EntityId::none) unsupported(site, "with a destructor, created conditionally");
+    // In a conditionally evaluated operand, the join passes on the temporary's address, null on
+    // the paths that did not create it, and the full-expression ends it only if it exists
+    // ([class.temporary]/4, #740).
     else temps_.back().push_back(end);
     return p;
   }
 
+  // A selected class prvalue initializes the temporary directly: `x = c ? T{…} : T{…}` binds the
+  // copy assignment's reference parameter to it ([expr.cond]/7, [class.temporary]/2, #740).
   Place materialize(At a, bool select_class = false) {
     const auto m = get<ast::Materialize>(a);
     const At value = child(a, m.operand);
     return materialize_value(a, value, m.info.type, m.destructor, m.extended,
-                             select_class || has_bit_cast_result(value));
+                             select_class || class_selection(value) || has_bit_cast_result(value));
   }
 
   // The object a class prvalue is copied from: a glvalue of the class converted to a prvalue
@@ -2650,6 +2654,15 @@ class Gen {
             }
           }
           return std::nullopt;
+        }
+        case ast::BuiltinOp::return_address:
+        case ast::BuiltinOp::frame_address: {
+          // Sema gave the level as an `unsigned int` literal.
+          const std::uint64_t level[] = {in_.values.get<ast::VInt>(get<ast::Literal>(child(a, args[0])).value).bits.lo};
+          const ir::Ty r[] = {vty(t)};
+          const ValueId ops[] = {state_};
+          const auto op = b.op == ast::BuiltinOp::return_address ? ir::Op::return_address : ir::Op::frame_address;
+          return b_.result(emit(op, r, ops, level));
         }
         case ast::BuiltinOp::coro_done:
         case ast::BuiltinOp::coro_resume:
