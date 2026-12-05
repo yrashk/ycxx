@@ -1616,6 +1616,11 @@ public:
   void defaulted_assignments(u32 item, EntityId cls, sema::ClassRec& rec, std::optional<u32> point);
   sema::CopyAssignment require_copy_assignment(EntityId f);
   Ex copy_assignment_body(sema::Sema& sm, EntityId cls, Ex source, bool representation_copy, bool move = false);
+  // An object `e` of class `cls` as its direct base `index`, or as its virtual base `base`. A
+  // class whose direct nonvirtual base is also a virtual base names each occurrence (#2511).
+  Ex direct_base(sema::Sema& sm, EntityId cls, Ex e, u32 index);
+  Ex virtual_base(sema::Sema& sm, EntityId cls, Ex e, EntityId base);
+  static bool repeated_base(const sema::ClassRec& rec, EntityId base);
   Ex copy_from(sema::Sema& sm, Ex src, QualType t, bool move = false);
   Ex copy_constructor_body(sema::Sema& sm, EntityId cls, Ex source, Ex body, bool move);
   Ex copy_constructor_root(sema::Sema& sm, EntityId cls, const ast::DeclSema& decl, bool move);
@@ -8704,15 +8709,16 @@ public:
       EntityId d = s.classes().destructor_of(f.type);
       if (d != EntityId::none) members.push_back({s.node(ast::DestroyMember{i, f.type, d}, body.end, body.end).id, 0});
     }
-    const auto destroy_base = [&](EntityId base) {
+    const auto destroy_base = [&](EntityId base, bool virtual_) {
       QualType bt = s.types().class_type(base);
       EntityId d = s.classes().destructor_of(bt);
-      if (d != EntityId::none) members.push_back({s.node(ast::DestroyMember{~0u, bt, d}, body.end, body.end).id, 0});
+      if (d != EntityId::none)
+        members.push_back({s.node(ast::DestroyMember{~0u, bt, d, u32(virtual_)}, body.end, body.end).id, 0});
     };
     for (std::size_t i = rec.bases.size(); i-- > 0;)
-      if (!rec.bases[i].virtual_ || !rec.vbase_layout) destroy_base(rec.bases[i].cls);
+      if (!rec.bases[i].virtual_ || !rec.vbase_layout) destroy_base(rec.bases[i].cls, false);
     if (rec.vbase_layout)
-      for (const EntityId base : rec.vbase_layout->construction_order | std::views::reverse) destroy_base(base);
+      for (const EntityId base : rec.vbase_layout->construction_order | std::views::reverse) destroy_base(base, true);
     return s.node(ast::Destructor{sema::Sema::at(body, body.begin), s.builder().list(members)}, body.begin, body.end);
   }
 
@@ -9919,6 +9925,37 @@ sema::CopyAssignment Program::require_copy_assignment(EntityId f) {
 
 // [class.copy.assign]/12: the body of a defaulted copy or move assignment from `source`, the
 // whole object's representation at once when `representation_copy`.
+// A class name that denotes both a direct nonvirtual base and a virtual base of `rec`.
+bool Program::repeated_base(const sema::ClassRec& rec, EntityId base) {
+  return rec.vbase_layout && std::ranges::contains(rec.vbase_layout->virtual_bases, base) &&
+         std::ranges::any_of(rec.bases, [&](const sema::BaseRec& b) { return !b.virtual_ && b.cls == base; });
+}
+
+Ex Program::direct_base(sema::Sema& sm, EntityId cls, Ex e, u32 index) {
+  const sema::ClassRec& rec = classes_.rec(cls);
+  const EntityId base = rec.bases[index].cls;
+  if (!e.ok() || !repeated_base(rec, base)) return sm.to_base(e, base, 0);
+  // The conversion to a direct base names the direct nonvirtual one: irgen and the interpreter
+  // look among the direct bases first.
+  const QualType bt = w_->types.add_cv(w_->types.class_type(base), sema::Types::cv(e.type()));
+  const ast::ExprInfo info{bt, e.cat(), 0};
+  return sm.node(ast::ImplicitConversion{info, ast::ConversionKind::derived_to_base, base, sema::Sema::at(e, e.begin)},
+                 e.begin, e.end, info);
+}
+
+Ex Program::virtual_base(sema::Sema& sm, EntityId cls, Ex e, EntityId base) {
+  const sema::ClassRec& rec = classes_.rec(cls);
+  if (!e.ok() || !repeated_base(rec, base)) return sm.to_base(e, base, 0);
+  // Through the first direct base that reaches it as a virtual base.
+  for (const sema::BaseRec& b : rec.bases) {
+    if (b.virtual_ && b.cls == base) return sm.to_base(e, base, 0);
+    const auto* r = classes_.find(b.cls);
+    if (r && r->vbase_layout && std::ranges::contains(r->vbase_layout->virtual_bases, base))
+      return sm.to_base(sm.to_base(e, b.cls, 0), base, 0);
+  }
+  return sm.to_base(e, base, 0);
+}
+
 Ex Program::copy_assignment_body(sema::Sema& sm, EntityId cls, Ex source, bool representation_copy, bool move) {
   const Ex self = sm.this_expr(0, 0);
   const Ex destination = sm.unary(ast::UnaryOp::deref, self, 0, 0, 0);
@@ -9967,8 +10004,8 @@ Ex Program::copy_assignment_body(sema::Sema& sm, EntityId cls, Ex source, bool r
       return true;
     };
     const auto& record = classes_.rec(cls);
-    if (!(std::ranges::all_of(record.bases, [&](const sema::BaseRec& base) {
-      return assign(sm.to_base(destination, base.cls, 0), sm.to_base(source, base.cls, 0), w_->types.class_type(base.cls));
+    if (!(std::ranges::all_of(std::views::iota(u32{0}, u32(record.bases.size())), [&](u32 i) {
+      return assign(direct_base(sm, cls, destination, i), direct_base(sm, cls, source, i), w_->types.class_type(record.bases[i].cls));
     }) && std::ranges::all_of(record.fields, [&](const sema::FieldRec& field) {
       return assign(sm.member(self, true, field.name, 0, 0, 0), sm.member(source, false, field.name, 0, 0, 0), field.type);
     }))) return {};
@@ -10279,20 +10316,22 @@ Ex Program::copy_constructor_body(sema::Sema& sm, EntityId cls, Ex source, Ex bo
   std::vector<ast::Child> stmts;
   bool failed = false;
   // [class.base.init]/13: the virtual bases first, direct or not, then the nonvirtual ones.
-  std::vector<EntityId> order;
-  if (rec.vbase_layout) order = rec.vbase_layout->construction_order;
-  for (const sema::BaseRec& base : rec.bases)
-    if (!base.virtual_ || !rec.vbase_layout) order.push_back(base.cls);
-  for (const EntityId base : order) {
+  // `index` is a direct nonvirtual base's, or none for a virtual base.
+  std::vector<std::pair<EntityId, std::optional<u32>>> order;
+  if (rec.vbase_layout)
+    for (const EntityId base : rec.vbase_layout->construction_order) order.emplace_back(base, std::nullopt);
+  for (u32 i = 0; i < rec.bases.size(); ++i)
+    if (!rec.bases[i].virtual_ || !rec.vbase_layout) order.emplace_back(rec.bases[i].cls, i);
+  for (const auto& [base, index] : order) {
     const QualType bt = w_->types.class_type(base);
-    const Ex from = sm.to_base(source, base, 0);
+    const Ex from = index ? direct_base(sm, cls, source, *index) : virtual_base(sm, cls, source, base);
     // A dynamic base, abstract or not, is copied by its own copy constructor.
     const auto* record = classes_.find(base);
     const Ex init = record && record->dynamic
                         ? sm.construct(bt, {from}, 0, 0, sema::Construction::direct, sema::ConstructorDestination::polymorphic_base)
                         : copy_from(sm, from, bt, move);
     failed |= !init.ok();
-    stmts.push_back({sm.node(ast::MemberInit{~0u, bt, {init.id, 0}}, 0, 0).id, 0});
+    stmts.push_back({sm.node(ast::MemberInit{~0u, bt, {init.id, 0}, ~0u, u32(!index)}, 0, 0).id, 0});
   }
   for (u32 i = 0; i < rec.fields.size(); ++i) {
     const sema::FieldRec& f = rec.fields[i];

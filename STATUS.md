@@ -5902,6 +5902,16 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   - `stream-like.run.cpp`: a user class derived from one side of a peer's iostream-shaped diamond;
   - `construction.run.cpp`: #1780's example;
   - `final-overrider.reject.cpp`.
+- **A direct nonvirtual base that is also a virtual base** (#2511, step 1). `MemberInit` and
+  `DestroyMember` say which occurrence a base entry names (`virtual_`). irgen addresses the
+  virtual one with `ir::Step::vbase`, which `QueryLayout::step` finds among the virtual bases
+  alone, and a base-object variant skips only it. The implicit copy and assignment convert to the
+  direct one with a one-step conversion (`Program::direct_base`), and reach the virtual one
+  through a base that inherits it (`Program::virtual_base`). A mem-initializer naming both is
+  diagnosed ([class.base.init]/2). `repeated-base.run.cpp` covers it: the order and values of
+  each `A`, the copies, and a Clang or GCC class deriving from it. `repeated-base.reject.cpp`
+  covers the diagnostic. A repeated base that is dynamic or has virtual bases is still refused
+  (#2511, step 2).
 - **Implicit assignment** (`declare_copy_assignment` and `classify_special_member` in
   `src/parse/parse.cppm`). A polymorphic class or a class with virtual bases has implicit copy
   and move assignments. They are never trivial ([class.copy.assign]/9). Each assigns the direct
