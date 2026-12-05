@@ -87,6 +87,17 @@ notes.
 A token range can fall back to a point when its spelling cannot be mapped to the input. An edit
 requires a verified spelling in a physical file.
 
+Preprocessor-only requests reuse the same lexical diagnostic details and excerpt renderer.
+Their headlines honor presumed locations from `#line`, and their excerpts use physical line
+numbers from the files that preprocessing read. Bind the request's host and capture those
+files within one session generation, since a resident compiler can receive the same relative
+file names from different working directories.
+
+The `Pp` query uses the shared diagnostic module before the translation-unit pipeline
+starts. It places hard errors while its physical source snapshots are still available
+and retains the plain rendering for cached trace events. The trace presenter supplies
+color. Warning selection and promotion are applied in the translation-unit trace.
+
 Macro arity diagnostics use the preprocessor's written invocation or extra argument. The
 definition note uses the same bindings as a successful macro expansion, so cached regions
 resolve it against the current source snapshot. For a failed written invocation, the front end
