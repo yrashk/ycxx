@@ -1304,18 +1304,36 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   const bool no_object = spec.is_static || explicit_object;
   if (fn && !member_operator_ok(d, spec.is_static, explicit_object)) return false;
   if (!defaults_allowed(d.params, fn, d.name)) return false;
-  if (!fn && member_template_ && !var_ && (d.template_args || ps_.is(Tk::less))) {
-    ast::DeclSema sem = class_decl(c.entity, false);
-    u16 flags = sema::decl_flag::member | sema::decl_flag::static_;
-    if (spec.is_constexpr) flags |= sema::decl_flag::constexpr_ | sema::decl_flag::inline_;
-    if (spec.is_inline) flags |= sema::decl_flag::inline_;
-    return static_member_partial(spec, d, c, sem, flags);
-  }
-  // The instantiation of such a partial specialization: its arguments are those bound.
-  if (!fn && member_template_ && var_ && !d.template_args && ps_.is(Tk::less)) {
-    d.template_args_at = ps_.pos();
-    d.template_args = ps_.template_argument_list(&d.replay_template_args_at);
-    if (!d.template_args) return false;
+  // `template<…> static T v<args> = …;`: a partial specialization of a static data member
+  // template ([temp.spec.partial.general]/1, [temp.spec.partial.member]). The declarator stops at
+  // `<` when the member template's name was not yet known as one. The partial is analysed as a
+  // static data member template whose entity is the partial's (`static_member_template`); its
+  // instantiation (`var_`) as the specialization it is the pattern of.
+  std::optional<EntityId> partial;
+  if (!fn && member_template_ && (d.template_args || ps_.is(Tk::less))) {
+    if (!d.template_args) {
+      d.template_args_at = ps_.pos();
+      d.template_args = ps_.template_argument_list(&d.replay_template_args_at);
+      if (!d.template_args) return false;
+    }
+    if (!var_) {
+      const auto tmpl = s_.member_variable_template(c.entity, d.name);
+      // One of a base's member template is not in the template's scope ([temp.spec.partial.general]).
+      if (!tmpl || s_.world().entities.rec(tmpl->entity).scope != c.entity) {
+        s_.diag(d.name_at, Diag::not_a_template, d.name);
+        return false;
+      }
+      const auto full = partial_arguments(*tmpl, *d.template_args, d.template_args_at);
+      if (!full) return false;
+      partial = s_.variable_specialization(tmpl->entity, *full,
+                                           partial_constraints_ == ConstId::none ? sema::Fp128{} : partial_constraints_fp_);
+      if (auto prior = p_->declaration(*partial, k_); prior && (prior->flags & sema::decl_flag::definition)) {
+        s_.diag(d.name_at, Diag::redefinition, d.name);
+        return false;
+      }
+      if (d.replay_template_args_at)
+        p_->partial_replays_.emplace(k_, Program::PartialReplay{*d.replay_template_args_at, *tmpl, s_.dependent_calls});
+    }
   }
   if (fn) {
     const auto cv = types.rec(d.type).fn_cv;
@@ -1399,8 +1417,8 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   if (spec.is_consteval) flags |= sema::decl_flag::consteval_;
   if (deleted) flags |= sema::decl_flag::deleted;
   if (spec.is_inline || spec.is_constexpr || spec.is_consteval || is_def) flags |= sema::decl_flag::inline_;
-  // A partial specialization's instantiation shares its name with the primary template.
-  const bool partial_instance = !fn && var_ && d.template_args;
+  // A partial specialization, or its instantiation, shares its name with the primary template.
+  const bool partial_instance = partial || (!fn && var_ && d.template_args);
   if (!partial_instance &&
       member_declared(d.name, fn ? std::optional(d.type) : std::nullopt, assignment || sem.is_virtual, no_object)) {
     if (fn && s_.ins().names.spelling(d.name) == lex::conversion_function_name)
@@ -1471,7 +1489,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     if (overridden) p_->overridden_virtuals_.emplace(sem.entity, overridden->entity);
     remember_member_defaults(sem.entity, d.params);
   } else if (member_template_ && !var_) {
-    return static_member_template(spec, d, c, sem, flags);
+    return static_member_template(spec, d, c, sem, flags, partial);
   } else {
     // A static data member: a declaration, unless inline or constexpr ([class.static.data]).
     // One that is const integral or constexpr may give its value in the class, and is then
@@ -1736,7 +1754,8 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   return true;
 }
 
-auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags) -> bool {
+auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags,
+                                          std::optional<EntityId> partial) -> bool {
   sema::Types& types = s_.types();
   if (spec.is_constexpr) d.type = types.add_cv(d.type, sema::Cv::const_);  // [dcl.constexpr]
   const bool has_init = ps_.is(Tk::equal) || ps_.is(Tk::l_brace);
@@ -1759,7 +1778,7 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
     const Parser::TemplateArgumentReplayScope replay(ps_, Replay::variable_initializer);
     const auto& owner = s_.world().entities.rec(c.entity);
     const sema::Sema::ClosureOwnerScope closures(
-        s_, sema::Sema::ClosureOwner{s_.world().entities.reserve(e),
+        s_, sema::Sema::ClosureOwner{partial ? *partial : s_.world().entities.reserve(e),
                                      owner.linkage == ast::Linkage::internal || Program::unnamed(p_->ns_of(k_))
                                          ? ast::Linkage::internal : ast::Linkage::external});
     if (ps_.is(Tk::l_brace) || !deduce_variable(d, list, early, /*pattern=*/true) || list) {
@@ -1771,16 +1790,18 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
   sem.storage = ast::Storage::static_;
   sem.type = d.type;
   flags |= sema::decl_flag::template_;
+  if (partial) flags |= sema::decl_flag::partial;
   // An initializer in the class is what each specialization is instantiated from.
   if (has_init) flags |= sema::decl_flag::definition;
   sem.flags = flags;
   sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
-  sem.constraints = associated_constraints();
+  sem.constraints = partial ? partial_constraints_ : associated_constraints();
   sem.head_constraint = head_constraint_;
   e.type = d.type;
   e.constraints = constraints_fp_;
-  sem.entity = s_.world().entities.entity(e);
-  s_.own.push_back({d.name, sem});
+  // A partial specialization is its template's, and no member of its own ([temp.spec.partial]).
+  sem.entity = partial ? *partial : s_.world().entities.entity(e);
+  if (!partial) s_.own.push_back({d.name, sem});
   p_->declared(sem, k_);
   Ex init;
   const u32 ordinal = u32(decls_.size());
@@ -1814,74 +1835,6 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
                                  d.begin, ps_.pos()));
   decls_.push_back(sem);
   return !has_init || init.ok();
-}
-
-auto ItemAnalysis::static_member_partial(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags) -> bool {
-  sema::Types& types = s_.types();
-  // The declarator stops at `<` when the member template's name was not yet known as one.
-  if (!d.template_args) {
-    d.template_args_at = ps_.pos();
-    d.template_args = ps_.template_argument_list(&d.replay_template_args_at);
-    if (!d.template_args) return false;
-  }
-  auto tmpl = s_.member_variable_template(c.entity, d.name);
-  if (!tmpl || s_.world().entities.rec(tmpl->entity).scope != c.entity) {
-    s_.diag(d.name_at, Diag::not_a_template, d.name);
-    return false;
-  }
-  auto full = partial_arguments(*tmpl, *d.template_args, d.template_args_at);
-  if (!full) return false;
-  if (spec.is_constexpr) d.type = types.add_cv(d.type, sema::Cv::const_);  // [dcl.constexpr]
-  const bool has_init = ps_.is(Tk::equal) || ps_.is(Tk::l_brace);
-  if (spec.is_constexpr && !has_init) {
-    s_.diag(d.name_at, Diag::constexpr_uninitialized, d.name);
-    return false;
-  }
-  sem.kind = ast::DeclKind::variable;
-  sem.storage = ast::Storage::static_;
-  sem.type = d.type;
-  sem.linkage = ast::Linkage::external;
-  sem.entity = s_.variable_specialization(tmpl->entity, *full,
-                                          partial_constraints_ == ConstId::none ? sema::Fp128{} : partial_constraints_fp_);
-  flags |= sema::decl_flag::template_ | sema::decl_flag::partial;
-  if (has_init) flags |= sema::decl_flag::definition;
-  sem.flags = flags;
-  sem.params = b_.seq(std::span<const ast::ParamSema>{});
-  sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
-  sem.constraints = partial_constraints_;
-  if (auto prior = p_->declaration(sem.entity, k_); prior && (prior->flags & sema::decl_flag::definition)) {
-    s_.diag(d.name_at, Diag::redefinition, d.name);
-    return false;
-  }
-  p_->declared(sem, k_);
-  if (d.replay_template_args_at)
-    p_->partial_replays_.emplace(k_, Program::PartialReplay{*d.replay_template_args_at, *tmpl, s_.dependent_calls});
-  // Its initializer is a pattern, checked in the class's definition; a class template
-  // specialization skips it, as it does its member templates' ([temp.inst]/3).
-  Ex init;
-  const u32 ordinal = u32(decls_.size());
-  if (inst_) {
-    if (auto extent = p_->static_initializer(k_, ordinal)) ps_.seek(extent->end);
-    else if (has_init) ps_.skip_to_semi();
-  } else if (has_init) {
-    using Replay = Parser::TemplateArgumentReplay;
-    const Parser::TemplateArgumentReplayScope replay(ps_, Replay::variable_initializer);
-    const sema::Sema::ClosureOwnerScope closures(s_, variable_closures(sem.entity, true));
-    if (ps_.is(Tk::l_brace) || ps_.kind(1) == Tk::l_brace) {
-      const auto form = ps_.accept(Tk::equal) ? sema::Construction::copy_list : sema::Construction::direct_list;
-      auto list = ps_.braced_init_list();
-      init = s_.list_init(d.type, *list, form, /*extend_reference=*/true);
-    } else {
-      ps_.bump();
-      Ex x = ps_.assignment_expression();
-      init = s_.convert(x, d.type, x.begin);
-    }
-    p_->set_static_initializer(k_, ordinal, {ps_.index(), false});
-  }
-  declarators_.push_back(s_.node(ast::Declarator{ordinal, sema::Sema::at(init, d.begin), ConstId::none},
-                                 d.begin, ps_.pos()));
-  decls_.push_back(sem);
-  return inst_ || !has_init || init.ok();
 }
 
 auto ItemAnalysis::variant_member(const parse::Declarator& d) -> bool {
@@ -1969,6 +1922,40 @@ auto ItemAnalysis::member_declared(NameId n, std::optional<QualType> function, b
   return false;
 }
 
+// [basic.stc.dynamic.allocation]/1, [basic.stc.dynamic.deallocation]/2: any other global allocation
+// function returns `void*` and takes `size_t` first, and any other deallocation function returns
+// `void` and takes `void*` first; a new-placement supplies the further parameters ([expr.new]).
+// Deallocation stays nonthrowing. Shapes that only the reserved or tagged rules admit stay theirs:
+// two parameters ending in `void*`, or a final `const std::nothrow_t&` without `noexcept`.
+namespace {
+bool placement_allocation_signature(sema::World& world, std::string_view name, QualType written) {
+  const bool allocating = sema::is_allocating_name(name);
+  if (!allocating && !sema::is_deallocation_name(name)) return false;
+  auto& types = world.types;
+  if (types.is_dependent(written)) return false;
+  const sema::TypeRec fn = types.rec(types.canonical(written));
+  if (fn.kind != sema::TypeKind::function || fn.linkage != LangLinkage::cxx || fn.fn_cv != sema::Cv::none ||
+      fn.fn_ref != ast::RefQual::none || fn.params.size() < 2 || (!allocating && !fn.fn_noexcept))
+    return false;
+  const QualType void_type = types.builtin(sema::Builtin::void_);
+  const QualType void_pointer = types.pointer(void_type);
+  if (fn.inner != (allocating ? void_pointer : void_type) ||
+      types.canonical(fn.params.front()) != (allocating ? types.builtin(world.target.size_type) : void_pointer))
+    return false;
+  if (fn.params.size() == 2 && !fn.variadic && types.canonical(fn.params.back()) == void_pointer) return false;
+  const sema::TypeRec last = types.rec(types.canonical(fn.params.back()));
+  if (!fn.fn_noexcept && last.kind == sema::TypeKind::reference && types.rec(last.inner).kind == sema::TypeKind::class_) {
+    const sema::EntityRec& tag = world.entities.rec(types.rec(last.inner).entity);
+    if (world.ins.names.spelling(tag.name) == "nothrow_t" && tag.scope != EntityId::none) {
+      const sema::EntityRec& ns = world.entities.rec(tag.scope);
+      if (ns.kind == sema::EntityKind::namespace_ && ns.scope == EntityId::none && world.ins.names.spelling(ns.name) == "std")
+        return false;
+    }
+  }
+  return true;
+}
+}  // namespace
+
 auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::Declarator& d, LangLinkage lang, std::string_view name) -> bool {
   auto unsupported = [&] {
     s_.diag(d.name_at, Diag::allocation_declaration, d.name);
@@ -1980,11 +1967,17 @@ auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::
 
   auto& world = s_.world();
   if (world.matches_reserved_placement_function(name, d.type)) return defaults_allowed(d.params, true, d.name);
-  if (spec.is_inline || spec.is_constexpr) return unsupported();
-  if (!world.matches_tagged_allocation_function(name, d.type, d.has_noexcept)) {
-    if (!world.matches_allocation_function(name, d.type)) return unsupported();
+  if (world.matches_allocation_function(name, d.type)) {
+    if (spec.is_inline || spec.is_constexpr) return unsupported();
     return defaults_allowed(d.params, true, d.name);
   }
+  // [replacement.functions]/3: a replaceable function is not inline. Other placement functions
+  // may be, but a constexpr one is not supported yet.
+  if (spec.is_constexpr || (spec.is_inline && world.replaceable_allocation_function(name, d.type)))
+    return unsupported();
+  if (!world.matches_tagged_allocation_function(name, d.type, d.has_noexcept) &&
+      !placement_allocation_signature(world, name, d.type))
+    return unsupported();
   // [over.oper.general]/5 and [basic.stc.dynamic.allocation]/1: a tagged overload can use
   // ordinary default arguments, with the sole restriction on the allocation size parameter.
   if (sema::is_allocating_name(name) && !d.params.empty()) {
@@ -2988,6 +2981,16 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
 
 auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution_failed) -> std::optional<bool> {
   auto& ins = p_->world().ins;
+  // A satisfaction check is a constant evaluation that no code runs ([temp.constr.atomic]/3).
+  // The specializations it instantiates are checked, not emitted, unless a native use requires
+  // them as well (#2443).
+  struct CheckedOnly {
+    Program* p;
+    std::size_t functions = p->instance_order_.size();
+    std::size_t variables = p->var_instances_.size();
+    std::size_t members = p->member_initializers_.size();
+    ~CheckedOnly() { p->mark_type_only_instances(functions, variables, members); }
+  } checked_only{p_};
   s_.current_class = atom_.lookup_class;
   // Whether a constrained special member is eligible is decided before its class specialization
   // is published ([special]/6): a name in the atom is that specialization's member declared so
@@ -3770,8 +3773,9 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     stmts.push_back(sema::Sema::at(stmt, 0));
   };
   if (rec.vbase_layout)
-    for (std::size_t k = 0; k < rec.vbase_layout->virtual_bases.size(); ++k) {
-      const EntityId base = rec.vbase_layout->virtual_bases[k];
+    for (const EntityId base : rec.vbase_layout->construction_order) {
+      const auto& order = rec.vbase_layout->virtual_bases;
+      const auto k = std::size_t(std::ranges::find(order, base) - order.begin());
       const auto direct = std::ranges::find_if(rec.bases, [&](const sema::BaseRec& b) { return b.virtual_ && b.cls == base; });
       base_init(base, direct != rec.bases.end() ? u32(rec.fields.size() + (direct - rec.bases.begin()))
                                                 : u32(rec.fields.size() + rec.bases.size() + k));

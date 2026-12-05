@@ -1,8 +1,11 @@
-// The version, from CMakeLists.txt's project() (configured into the build directory).
+// The version, from CMakeLists.txt's project(), and the revision of an untagged build: written into
+// the build directory by cmake/ycxx-version.cmake on every build (#2455).
 export module ycxx.version;
 
 import std;
 
 export namespace ycxx {
-inline constexpr std::string_view version = "@PROJECT_VERSION@";
+inline constexpr std::string_view version = "@VERSION@";
+// "git <revision>[-dirty], <commit date>", or empty for a tagged release or a tree without git.
+inline constexpr std::string_view revision = "@YCXX_REVISION@";
 }
