@@ -509,6 +509,10 @@ objects and references that are not usable in constant expressions, such as
 `extern const T tok;`, and reference parameters.
 [#2140](https://github.com/yrashk/ycxx/issues/2140)
 
+A constant expression can create and use a local of a class with private or protected data
+members and default member initializers, such as `std::formatter`.
+[#2530](https://github.com/yrashk/ycxx/issues/2530)
+
 On macOS, these also hold:
 
 - Class member assertions are checked when the containing class needs completion
