@@ -828,12 +828,15 @@ public:
   }
   // A typedef-name the implementation declares where nothing else does (docs/EXTENSIONS.md):
   // `__builtin_va_list`, the type used by the target's C headers and libycxx's `va_list`, and
-  // `__int128_t` and `__uint128_t`, which the macOS SDK's `mach/arm/_structs.h` uses.
+  // `__int128_t` and `__uint128_t`, which the macOS SDK's `mach/arm/_structs.h` uses, and
+  // `_Float16`, the binary16 type ([basic.extended.fp]) the macOS SDK's `math.h` declares
+  // functions of, where the target has one.
   std::optional<QualType> builtin_type_name(NameId name) {
     const std::string_view spelling = ins().names.spelling(name);
     if (spelling == "__builtin_va_list") return w_->builtin_va_list();
     if (spelling == "__int128_t") return builtin(Builtin::int128);
     if (spelling == "__uint128_t") return builtin(Builtin::unsigned_int128);
+    if (spelling == "_Float16" && w_->target.has(Builtin::float16)) return builtin(Builtin::float16);
     return std::nullopt;
   }
   bool conflicts_with_imported_alias(std::span<const ast::DeclSema> imported, QualType type) {
@@ -5620,9 +5623,39 @@ public:
     const auto arguments_of = [&](std::size_t i) {
       return operator_object && !cands[i].no_object ? all_args.subspan(1) : all_args;
     };
-    for (std::size_t i = 0; i < cands.size(); ++i) {
+    // [temp.inst]/9: a constructor candidate that could take the sole argument only by a
+    // user-defined conversion to a class not yet defined cannot be selected, or make the call
+    // ambiguous, once another candidate takes it by a standard conversion sequence, so that class
+    // is not instantiated for it. A class template specialization's defaulted copy constructor
+    // otherwise instantiates classes whose bases are that specialization, before it is complete
+    // (#2533, <valarray>: copying `valarray<size_t>` considers `valarray(const mask_array<size_t>&)`).
+    const bool sole_argument = ctor_of && all_args.size() == 1 && lists.empty() && !operator_object;
+    const auto undefined_class_target = [&](QualType param) {
+      const QualType target = Types::unqualified(types().referee(param));
+      if (!types().is_class(target) || types().is_dependent(target)) return false;
+      const QualType from = Types::unqualified(types().referee(all_args[0].type()));
+      if (types().is_class(from) && types().canonical(from) == types().canonical(target)) return false;
+      return q_->classes().find(types().class_of(target)) == nullptr;
+    };
+    std::vector<std::size_t> order(std::from_range, std::views::iota(std::size_t{0}, cands.size()));
+    std::vector<std::size_t> postponed;
+    bool standard_viable = false;
+    bool postponing = sole_argument;
+    for (std::size_t n = 0;; ++n) {
+      // The postponed candidates matter only when no candidate took the argument by a standard
+      // conversion sequence.
+      if (n == order.size()) {
+        if (!postponing || standard_viable || postponed.empty()) break;
+        postponing = false;
+        order.insert(order.end(), postponed.begin(), postponed.end());
+      }
+      const std::size_t i = order[n];
       const std::span<const Ex> args = arguments_of(i);
       TypeRec fr = types().rec(cands[i].type);
+      if (postponing && !fr.params.empty() && !types().is_dependent(fr.params[0]) && undefined_class_target(fr.params[0])) {
+        postponed.push_back(i);
+        continue;
+      }
       // A function template whose specialization deduction could not form for a list argument.
       const bool template_list = first_list && cands[i].pattern && types().is_dependent(cands[i].type);
       const bool pack = template_list && !fr.params.empty() && types().kind(fr.params.back()) == TypeKind::pack_expansion;
@@ -5700,6 +5733,7 @@ public:
       if (unknown && !(cands.size() == 1 && !template_list)) {
         if (!unsupported || unknown->begin < unsupported->begin) unsupported = unknown;
       } else {
+        if (sole_argument && seq.size() == 2 && seq[1].viable && seq[1].rank < Ics::user_defined) standard_viable = true;
         viable.push_back({i, std::move(seq)});
       }
     }

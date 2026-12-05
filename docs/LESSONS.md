@@ -7,6 +7,35 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Orchestration and sessions
 
+- **Merges by several agents race; one operator batches them into a train.** On 2026-12-04 and
+  12-05, several agents gated and merged PRs at once, and each gate tested a `main` that had moved
+  by the time it merged. One driver then held the merge lock for 50 minutes while it waited for a
+  build, which stalled every other merge. With the lock held only briefly, the 4-core machine still
+  ran one 30-minute gate per PR, and nothing merged for 30 minutes with six PRs waiting.
+  - Do: workers queue a PR once its Linux CI is green. The operator merges the queued heads in
+    order onto `main` at M, gates the result once, then, holding the merge lock for seconds, merges
+    each PR with `sha=<head>` while `main` is still M and checks that `main`'s tree equals the gated
+    tree. If `main` moved, gate again.
+  - Do: never wait for the build lock, build, test or debug while holding the merge lock.
+  - Do: add a LESSONS entry at the end of the section it belongs to, not at the end of the file.
+    Entries appended at the end conflict with each other, and the first train dropped two PRs
+    for that.
+  - Learned on #2538 and #2488.
+
+- **`tools/test --fast` does not run the draft XFAILs.** It skips the slow `draft/` expectations,
+  so a change can turn a draft XFAIL into an XPASS or a failure that only `main`'s full run shows.
+  `tools/test build draft` builds and runs no tests.
+  - Do: a merge gate, the train's included, runs `tools/test build core draft` after
+    `tools/test --fast`.
+  - Learned on #2488.
+
+- **A red `main` can hide behind its newer runs.** `ci` on `main` keeps only the running run and
+  the newest pending one, so a merge burst drops the runs between them, and the macOS job, which
+  waits for a scarce runner, often reports late or is cancelled for a given `main` commit.
+  - Do: to see whether `main` is red on macOS, also read a recent PR's `macos-arm64` job, which
+    tests the PR merged with `main`: failures it shares with other PRs are `main`'s.
+  - Learned on #2488 and #2538.
+
 - **A workflow that never starts is a red build nobody sees.** From 2026-12-03T00:56Z every
   `pull_request_target` run of `trust.yml` ended in `startup_failure`: GitHub's new default
   Actions policy for public repositories blocks that trigger. A startup failure has no jobs and
@@ -73,6 +102,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     run on the PR merged with the current `main` when that saves a CI round, and say so on the
     PR.
   - Learned on #2061 and #2068.
+
+- **A merge queued on the merge lock must check `main` again once it holds the lock.** On #2521,
+  `flock merge.lock gh api … /merge` waited 25 minutes behind other sessions' landings while
+  `main` moved twice. Had it run when the lock freed, it would have merged a head tested against
+  an old `main`. The first attempt was stopped by hand.
+  - Do: inside the lock, compare `main` with the head (`gh api repos/…/compare/<main>...<head>`
+    must be `ahead` or `identical`), and merge only then. Pass the tested head's SHA to the merge
+    call. Otherwise merge `main` in, rerun the gate and queue again.
+  - Learned on #1780 (#2521).
 
 - **Don't commit a generated file that every feature PR regenerates.** Under the first §6.9, each
   feature PR committed the feature map's `probes.tsv` and rendered table. With five slices
@@ -415,6 +453,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: as above, search open PRs for the form before landing a second mechanism. When refreshing
     the older PR, run its tests on `main` first to see which part is still missing.
   - Learned on #1657.
+
+- **Search open XFAIL reasons for the bug before reducing a header failure.** On #2453,
+  `istringstream >> int` failed because operator expressions considered only the left operand's
+  own member operators, not a base's. The same bug was already filed as #1426 nine days earlier
+  and cited by an XFAIL in `tests/own/using-member`; the reduction rediscovered it from scratch.
+  The fix (qualified lookup of `operator@` in the class, [over.match.oper]/3.1) closed both.
+  - Do: before reducing, grep the XFAIL and `Not yet:` lines for the construct
+    (`grep -rn "XFAIL.*base" tests/own`, `grep -n "Not yet" STATUS.md`), and reuse the issue.
+  - Learned on #2453.
 
 ## Working with Fable subagents
 
@@ -1037,7 +1084,38 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the functions it depends on (`gh pr list`, then its diff), and stack on that PR from the start.
   - Learned on #329.
 
+- **Reduce a header failure from its preprocessed text, with the syntax kept valid.** On #2533,
+  `<valarray>` failed with "'__valarray_indexed' is an incomplete type" at two base-specifiers.
+  Hand reductions of the class shapes did not reproduce it, and a line-level delta reduction
+  produced a broken file that still matched the message. Two cheap probes found the trigger: a
+  bisect of top-level prefixes of the preprocessed source, then replacing one statement. A gdb
+  backtrace at `Sema::require_complete` then showed the cycle, with `YCXX_NO_DAEMON=1`, because
+  the daemon otherwise runs the compile and the breakpoints never fire.
+  - Do: strip linemarkers (`grep -v '^# [0-9]'`), since ycxx rejects them in source. Bisect prefixes
+    cut at top-level `}` lines, balancing braces. Require the exact error set when delta-reducing.
+    Debug with `YCXX_NO_DAEMON=1`.
+  - Learned on #2533.
+
 ## Data the front end needs
+
+- **When a gate of many conditions refuses, find out which one before relaxing any.** The
+  constant evaluator's "does not evaluate 'alloc'" for a class with private members (#2530)
+  looked like the `!user_ctors` clause of `constant_record_layout`. Relaxing it changed nothing,
+  and a rebuild cycle was lost. A one-line debug print showed the refusal came from the field
+  loop: `Sema::is_aggregate` ignores access, so the class counted as an aggregate, and aggregates
+  with non-public fields were refused.
+  - Do: print the failing condition (`YCXX_NO_DAEMON=1` so the print reaches the terminal) before
+    editing a compound gate. Remember that `is_aggregate` does not look at access (#2531).
+  - Learned on #2530.
+
+- **Test a pack feature with zero, one and several elements: one element can hide a nested
+  pack.** `format_string<Args...>` (an alias over `type_identity_t<Args>...`) nested the function's
+  pack inside the alias's, so the class always had one pack element (#2518). Calls with one
+  argument passed, which made the zero-argument failure look like an empty-pack special case
+  and the two-argument failure look like a library bug in `std::format`'s argument count.
+  - Do: probe `sizeof...` of the resulting class for 0, 1 and 3 elements before reading the
+    failure as a special case.
+  - Learned on #2518.
 
 - **An array's cv-qualifiers live on its elements, so reading them off the array finds none.**
   `rc<const T>` did not match `const char[2]` (#2513): deduction compared the cv of A's own type,
@@ -1660,6 +1738,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: before you implement a gated case, probe the nearest case the gate also covers. When the
     probe fails too, fix the general case and test both.
   - Learned on #1780.
+
+- **A Linux XPASS does not clear a marker on macOS.** #2126 removed the XFAILs of
+  `draft/temp/temp.arg.general-1.accept.cpp` and `draft/over/over.ics.list-2.reject.cpp` because
+  they passed on Linux. Both include `<complex>`, which on macOS reaches the SDK's `math.h` and its
+  `_Float16` declarations, so main turned red on darwin-arm64 only. The local gates run on Linux
+  and could not see it.
+  - Do: when an XPASS test includes a system header, either wait for the PR's macos-arm64 job or
+    keep an `@darwin-arm64` marker with the macOS reason until that job passes.
+  - Learned on #351.
 
 - **An `extern template` test needs a definition for every specialization it uses, inline ones
   included.** The first two-unit test for #2394 left out the explicit instantiation definitions of
@@ -2573,3 +2660,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the reduction already fails there, fix the root cause, and write the test so that nothing else
     in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
   - Learned on #2443.
+
+- **A source census can miss strings that become compiler input.** The P2688R6 lowerer emits
+  directives and assertions as string literals. It can also report issues directly through
+  `ycxx rewrite`, and the installed support header has its own assertions.
+  - Do: include the generator and shipped headers in the census, and compare generated reports
+    with direct lowering reports on the same malformed input.
+  - Learned on #2547.

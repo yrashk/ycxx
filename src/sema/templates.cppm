@@ -1518,9 +1518,20 @@ public:
     std::vector<TemplateArg> out;
     std::vector<std::pair<u16, u16>> refs = own_packs(pattern);
     for (std::size_t i = 0; i < **n; ++i) {
-      auto s = substitute_arg(pattern, element(b, i, refs));
+      Bindings bi = element(b, i, refs);
+      // An element that is itself an expansion `U...`, as when an alias template's pack takes
+      // a function template's (`format_string<Args...>`): the pattern expands over U's pattern,
+      // and the result stays an expansion for U's own substitution ([temp.alias]/2,
+      // [temp.variadic]/5). Expanding it here would nest a pack (#2518).
+      bool expands = false;
+      for (auto [d, k] : refs)
+        if (auto a = bi.at(d, k); a && is_expansion(*a)) {
+          bi.levels[d][k] = pattern_of(*a);
+          expands = true;
+        }
+      auto s = substitute_arg(pattern, bi);
       if (!s) return std::nullopt;
-      out.push_back(*s);
+      out.push_back(expands ? expansion_of(*s) : *s);
     }
     return out;
   }

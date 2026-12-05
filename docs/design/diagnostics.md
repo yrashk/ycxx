@@ -27,6 +27,40 @@ and tracks gaps across producers. [#2196](https://github.com/yrashk/ycxx/issues/
 | Constant evaluation | Division by zero in a consteval function | [#2196](https://github.com/yrashk/ycxx/issues/2196) |
 | Backend and driver failures | Unsupported variadic ABI and missing primary source file | `daemon.trace` checks the cause and the backend's header location. Rich file-level output is tracked in [#2196](https://github.com/yrashk/ycxx/issues/2196). |
 
+### Full coverage baseline
+
+The rollout inventory starts from `6ae219aad99a220fcb5d0ea348035a3cc25303e3`. List its named
+diagnostics and candidate reporting sites with `tools/diagnostics/inventory 6ae219aa`. Use
+`--summary` to count each kind. The scan reads the tracked files at that revision, so source
+coordinates in the inventory remain reproducible as `main` changes.
+
+The baseline has 87 lexer and preprocessor entries and 527 parser and semantic entries,
+including 19 warning entries in total. A named entry can be emitted in more than one context.
+Review its uses and keep separate coverage for branches that need different evidence or reach
+different presentation paths. Catalog references, error results, and direct writes are search
+results. The scan also finds forwarding code, internal errors, and normal status output, and a
+report can appear under more than one kind. Producers that use a different construction or return
+an inferred value can escape the search rules. Only a reviewed path with a regression contributes
+to the coverage count.
+
+Review how each producer reaches the shared diagnostic and where it can be observed. Check the
+cause and the available source or invocation context. Record conditional notes, help, and edits
+when they apply. A driver failure can identify an object or option without a C++ source range.
+A `ycxx build` error can point into `build.ycxx`, or name the target and action that failed.
+Review manifest parsing, planning, and diagnostics from bundled rules. [#2468](https://github.com/yrashk/ycxx/issues/2468)
+A portable policy runtime guard can report at runtime without an editor or engine trace.
+
+Check any generated source an existing producer emits. The P2688R6 proposal lowerer can send
+one issue through `ycxx rewrite` or emit a directive in its compiler input. Generated static
+assertions and the installed support header can also produce reports. Track the native and
+external compiler routes and verify which location belongs to authored input. [#2547](https://github.com/yrashk/ycxx/issues/2547)
+
+Review YCXX Policies from declaration through execution. The registry reports invalid or
+conflicting declarations, the static checker reports ownership and effect violations, checked
+object compilation and linking report contract metadata and verification failures, and the
+standalone package supplies its own constraint and runtime checks. Test the contract, the
+violating operation or path, and any related location the checker can justify. [#2196](https://github.com/yrashk/ycxx/issues/2196)
+
 ## Producing and rendering diagnostics
 
 A producer records the cause where it is known. Parse and sema keep item-relative token ranges,
