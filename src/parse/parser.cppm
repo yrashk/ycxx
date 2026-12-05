@@ -3872,6 +3872,15 @@ public:
       }
       // An operator expression or a dependent qualified name keeps its `VDep*` form (#1748).
       if (auto formed = recorded_dependent_value(e)) return formed->value;
+      // An atomic constraint is identified by its tokens and parameter mapping, and is read again
+      // with its arguments bound when its satisfaction is checked ([temp.constr.atomic]/1-3):
+      // any value-dependent argument in it can wait until then. Its written form, which a
+      // symbol would carry, is then unknown.
+      if (s_->in_constraint_atom() && !s_->pattern_names_pack() && !is(Tk::ellipsis)) {
+        ++deferred_argument_checks_;
+        ++deferred_atom_arguments_;
+        return s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
+      }
       // Any other form, such as a member call `value<T>.f()`, in an initializer that each
       // specialization reads again, has its value there (#2133).
       if (replayed_initializer_ && !s_->pattern_names_pack() && !is(Tk::ellipsis)) {
@@ -4427,7 +4436,7 @@ public:
     const std::array counters{&deferred_argument_checks_, &deferred_immediate_calls_, &deferred_class_immediate_calls_,
                               &deferred_rank_checks_, &deferred_qualified_type_arguments_,
                               &deferred_alias_type_arguments_, &alias_constraint_failures_, &dependent_layout_arguments_,
-                              &formed_layout_arguments_};
+                              &deferred_atom_arguments_, &formed_layout_arguments_};
     std::array<u32, counters.size()> counts;
     std::ranges::transform(counters, counts.begin(), [](const u32* c) { return *c; });
     const std::size_t alias_checks = type_alias_checks_ ? type_alias_checks_->checks.size() : 0;
@@ -4748,11 +4757,13 @@ public:
     const sema::Sema::ConstraintAtomScope atom{*s_};
     const bool saved = std::exchange(writing_constraint_atom_, written != nullptr);
     const bool saved_folds = std::exchange(normalizing_constraint_atom_, s_->compatibility() != ast::Compatibility::gcc);
+    const u32 deferred_arguments = deferred_atom_arguments_;
     Ex e = primaries ? primary_expression() : binary_expression(3);
     if (written) {
       *written = written_atom(e);
       if (r_->tokens[begin_ + begin].kind == Tk::kw_requires &&
           !s_->ins().values.is<ast::VRequiresExpression>(*written)) *written = sema::ConstId::none;
+      if (deferred_arguments != deferred_atom_arguments_) *written = sema::ConstId::none;
     }
     writing_constraint_atom_ = saved;
     normalizing_constraint_atom_ = saved_folds;
@@ -4829,6 +4840,7 @@ public:
   bool defer_member_constraint_layout = false;
   bool normalizing_constraint_atom_ = false;
   bool writing_pack_index_ = false;
+  u32 deferred_atom_arguments_ = 0;  // value-dependent arguments an atom's satisfaction reads again
   std::map<NodeId, ConstId> written_operators_;
   std::map<NodeId, ConstId> dependent_values_;  // `recording_dependent_value`'s forms, by node
   bool templates_structural(QualType t) { return s_->templates().structural_operand(t); }

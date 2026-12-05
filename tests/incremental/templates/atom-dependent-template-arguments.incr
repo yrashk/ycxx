@@ -1,0 +1,30 @@
+// ACTION: syntax
+--- main.cpp
+template<bool B> struct bc { static constexpr bool value = B; };
+struct Tok { constexpr bool stop_possible() const { return false; } };
+template<class T> inline constexpr T unknown{};
+template<class T> concept Unstoppable = requires { requires bc<(!unknown<T>.stop_possible())>::value; };
+static_assert(Unstoppable<Tok>);
+struct Small { char c; };
+template<class T> concept Big = bc<(sizeof(T) > 2)>::value;
+static_assert(!Big<Small>);
+=== edit
+--- main.cpp
+template<bool B> struct bc { static constexpr bool value = B; };
+struct Tok { constexpr bool stop_possible() const { return true; } };
+template<class T> inline constexpr T unknown{};
+template<class T> concept Unstoppable = requires { requires bc<(!unknown<T>.stop_possible())>::value; };
+static_assert(Unstoppable<Tok>); //! error {{static assertion failed}}
+struct Small { char c[4]; };
+template<class T> concept Big = bc<(sizeof(T) > 2)>::value;
+static_assert(!Big<Small>); //! error {{static assertion failed}}
+=== edit
+--- main.cpp
+template<bool B> struct bc { static constexpr bool value = B; };
+struct Tok { constexpr bool stop_possible() const { return false; } };
+template<class T> inline constexpr T unknown{};
+template<class T> concept Unstoppable = requires { requires bc<(!unknown<T>.stop_possible())>::value; };
+static_assert(Unstoppable<Tok>);
+struct Small { char c; };
+template<class T> concept Big = bc<(sizeof(T) > 2)>::value;
+static_assert(!Big<Small>);
