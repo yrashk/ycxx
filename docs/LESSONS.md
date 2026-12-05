@@ -3033,6 +3033,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `aarch64.patterns`), and run `tools/check-policy` before pushing.
   - Learned on #2097.
 
+- **A run test of an extension's oracle answers needs every host's oracles before it merges.**
+  #2636 merged on Linux CI alone. Its level-1 frame check then failed under GCC on darwin-arm64,
+  where GCC leaves a nonzero level unspecified, and every later oracles run on macOS went red.
+  - Do: split checks that rest on behaviour an oracle documents as unspecified into their own
+    test, so one host's XFAIL does not hide the checks that hold everywhere.
+  - Learned on #2661.
+
 - **Two accepted declarations can still collapse into one entity.** A syntax-only
   [temp.over.link] fragment would admit a compiler that loses a dependent return
   expression or merges two equivalent-in-value constraints.
