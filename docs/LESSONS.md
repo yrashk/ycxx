@@ -152,6 +152,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   handlers separately because the latter also requires unwinding an interpreter call.
   - Learned on #2281.
 
+- **A lambda with a dependent parameter can read an enclosing constant member by value.**
+  An independent local value avoids GCC 16's internal error on the original combined
+  arithmetic expression and preserves the member's lvalue-to-rvalue conversion.
+  - Do: pair the value read with a reference binding to the same member. The binding
+    needs capture, so it checks the other side of the odr-use rule.
+  - Learned on #2060.
+
 - **Replay both evaluations of a closure passed through a deduced reference.** In #1620 the
   constant assertion and syntax check succeeded while the native call failed. Keep the
   `if consteval` assertion and call the same template with a volatile input in the run case.
@@ -2112,6 +2119,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the example has no valid compilation order.
   - Learned on #2372.
 
+- **Keep the first TLS probes independent of the thread library.** The compiler can link
+  some foreign ELF TLS objects while still rejecting C++ `thread_local` declarations.
+  A test that includes `<thread>` or `<pthread.h>` can fail on unrelated header syntax
+  before it reaches a TLS declaration. Start with separate namespace, block, static-member,
+  and extern cases. Check a thread-creation control before adding a per-thread runtime probe.
+  Learned on #2299.
+
 - **A native unwind scenario's caller needs unwind information too.** On #2162, a constructor's
   landing pads were right, yet its scenario terminated: the `extern "C"` function that called the
   constructor had nothing to destroy, so it had no landing pad, and x86-64 Linux writes no FDE
@@ -2520,6 +2534,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: keep the survey a loop over `tools/test core` plus a direct run, and rerun it last.
   - Do: an expected-failure list must never cover a crash (`Crashed` in tests/driver/kinds.py).
   - Learned on #41.
+
+- **Keep member-query results within the constant evaluation.** Reflection member queries return
+  a vector. Use it as a local in a consteval function, then return the result of the checks.
+  For a test of static materialization, verify that the resulting storage is readable at runtime.
+  - Learned on #2288.
+
 - **A default-constructed handle is a real handle.** `QualType{}` is type number 0, the first type
   interned (often `int`). The interpreter used it as "no pointee" for `std::nullptr_t`, and so
   skipped its `void*` cast check for every `int*`. The unit tests' world happened to intern `int`
