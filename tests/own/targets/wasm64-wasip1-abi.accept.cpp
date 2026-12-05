@@ -1,0 +1,97 @@
+// #2549, WebAssembly ABI and conventions for wasm64-wasip1: WASI macros, fundamental types, bit-fields, max_align_t, and va_list.
+// FLAGS: --target=wasm64-wasip1
+// XFAIL: gcc GCC selects its target without --target
+
+#include <stdarg.h>
+#include <stddef.h>
+
+#if !defined(__wasm) || !defined(__wasm__) || !defined(__wasm64) || !defined(__wasm64__) || \
+    !defined(__wasi__) || !defined(__wasip1__) || !defined(_LP64) || !defined(__LP64__) || \
+    !defined(_GNU_SOURCE) || !defined(__NO_MATH_ERRNO__)
+#error missing wasm64-wasip1 macro
+#endif
+#if !defined(__wasm_bulk_memory__) || !defined(__wasm_bulk_memory_opt__) || !defined(__wasm_multivalue__) || \
+    !defined(__wasm_mutable_globals__) || !defined(__wasm_nontrapping_fptoint__) || \
+    !defined(__wasm_reference_types__) || !defined(__wasm_sign_ext__)
+#error missing default WebAssembly feature macro
+#endif
+#if defined(__wasm32) || defined(__wasm32__) || defined(_ILP32) || defined(__ILP32__) || \
+    defined(__x86_64__) || defined(__aarch64__) || defined(__linux__) || defined(__APPLE__) || \
+    defined(__ELF__) || defined(__STDCPP_THREADS__) || defined(__CHAR_UNSIGNED__) || \
+    defined(__WINT_UNSIGNED__) || defined(__FLT16_MANT_DIG__)
+#error foreign or unsupported macro defined
+#endif
+#define CAT(a, b) a##b
+#define EXPAND_CAT(a, b) CAT(a, b)
+int EXPAND_CAT(__USER_LABEL_PREFIX__, label_probe) = 0;  // prefix is empty
+static_assert(sizeof(label_probe) == sizeof(int));
+
+// Fundamental types (LP64 / Memory64, signed char/wchar_t, binary128 long double).
+static_assert(char(-1) < 0);
+static_assert(sizeof(wchar_t) == 4 && wchar_t(-1) < 0);
+static_assert(sizeof(long) == 8 && alignof(long) == 8);
+static_assert(sizeof(void*) == 8 && alignof(void*) == 8);
+static_assert(sizeof(long long) == 8 && alignof(long long) == 8);
+static_assert(sizeof(long double) == 16 && alignof(long double) == 16);
+static_assert(__LDBL_MANT_DIG__ == 113 && __LDBL_MAX_EXP__ == 16384 && __LDBL_DIG__ == 33);
+static_assert(sizeof(__int128) == 16 && alignof(__int128) == 16);
+
+// Resource headers: max_align_t and va_list.
+static_assert(sizeof(max_align_t) == 32 && alignof(max_align_t) == 16);
+static_assert(__is_same(size_t, unsigned long));
+static_assert(__is_same(ptrdiff_t, long));
+static_assert(__is_same(__builtin_va_list, void*));
+static_assert(__is_same(va_list, void*));
+static_assert(sizeof(va_list) == 8 && alignof(va_list) == 8);
+
+long double read_quad(int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  long double value = va_arg(ap, long double);
+  va_end(ap);
+  return value;
+}
+
+// Type macros (note int64_t and intmax_t remain long long on wasm64).
+static_assert(__is_same(__SIZE_TYPE__, unsigned long));
+static_assert(__is_same(__PTRDIFF_TYPE__, long));
+static_assert(__is_same(__INT64_TYPE__, long long));
+static_assert(__is_same(__INTMAX_TYPE__, long long));
+static_assert(__is_same(__INTPTR_TYPE__, long));
+static_assert(__is_same(__WINT_TYPE__, int));
+static_assert(__is_same(__SIG_ATOMIC_TYPE__, long));
+static_assert(__is_same(__CHAR16_TYPE__, unsigned short));
+static_assert(__is_same(__CHAR32_TYPE__, unsigned int));
+
+// Alignment, limits, and lock-free GNU atomics.
+static_assert(__BIGGEST_ALIGNMENT__ == 16);
+static_assert(__STDCPP_DEFAULT_NEW_ALIGNMENT__ == 16UL);
+static_assert(__WCHAR_MAX__ == 2147483647 && __WCHAR_MIN__ == (-2147483647 - 1));
+static_assert(__GCC_ATOMIC_POINTER_LOCK_FREE == 2 && __atomic_always_lock_free(4, nullptr) &&
+              __atomic_always_lock_free(8, nullptr));
+
+// Plain bit-fields are signed ([conv.prom]: signed int:32 promotes to int, not unsigned int);
+// unnamed bit-fields do not raise record alignment.
+struct SignedBits {
+  int i : 32;
+  long long ll : 64;
+};
+static_assert(__is_same(decltype(+SignedBits{}.i), int));
+static_assert(__is_same(decltype(+SignedBits{}.ll), long long));
+
+struct UnnamedNonZero {
+  char a;
+  int : 5;
+  char b;
+};
+static_assert(sizeof(UnnamedNonZero) == 3 && alignof(UnnamedNonZero) == 1);
+
+// Member pointers.
+struct S {
+  int x;
+  void f();
+};
+static_assert(sizeof(int S::*) == 8 && alignof(int S::*) == 8);
+static_assert(sizeof(void (S::*)()) == 16 && alignof(void (S::*)()) == 8);
+
+int main() {}

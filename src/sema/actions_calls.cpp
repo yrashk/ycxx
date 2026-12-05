@@ -2833,9 +2833,9 @@ auto Sema::va_call(lex::VaBuiltin builtin_op, Ex cursor, std::optional<Ex> sourc
     result = Types::unqualified(types().canonical(*fetch));
     if (!types().is_dependent(result) && !types().is_pointer(result)) {
       auto b = types().builtin_of(result);
-      // AAPCS64's va_list also reads a binary128 long double, from a floating register or a
-      // 16-byte stack slot (#1991).
-      const bool quad = b == Builtin::long_double && w_->target.va_list == ast::VaList::aapcs64;
+      // AAPCS64 and WebAssembly va_lists also read a binary128 long double (#1991, #2549).
+      const bool quad = b == Builtin::long_double &&
+                        (w_->target.va_list == ast::VaList::aapcs64 || w_->target.va_list == ast::VaList::void_pointer);
       if (b != Builtin::int_ && b != Builtin::unsigned_int && b != Builtin::long_ &&
           b != Builtin::unsigned_long && b != Builtin::long_long && b != Builtin::unsigned_long_long &&
           b != Builtin::double_ && !quad) {
@@ -2847,10 +2847,9 @@ auto Sema::va_call(lex::VaBuiltin builtin_op, Ex cursor, std::optional<Ex> sourc
 
   // System V: a local va_list decays to a pointer to its single record; an adjusted parameter
   // is already a pointer. The pointee's identity and cv-qualifiers must match in either case.
-  // Apple arm64: the va_list is itself a `char*`, and each operation takes the address of the
-  // variable that holds it, so the cursor is a pointer to a `char*` either way.
+  // Apple arm64 (`char*`), WebAssembly (`void*`), and AAPCS64 (a record): each operation takes
+  // the address of the va_list variable directly.
   const QualType va_list = w_->builtin_va_list();
-  // AAPCS64: the va_list is a record the operations take by address, as Apple's `char*`.
   const bool pointer_list = w_->target.va_list != ast::VaList::sysv_x86_64;
   const QualType pointer = types().pointer(pointer_list ? va_list : types().rec(va_list).inner);
   auto normalize = [&](Ex e) {

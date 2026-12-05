@@ -7062,7 +7062,7 @@ public:
   bool supported_class_allocation(QualType t) {
     if (class_allocation_functions(types().class_of(t))) return false;
     const auto alignment = layout_of(t, true);
-    return alignment && *alignment <= 2u * w_->target.pointer_size;
+    return alignment && *alignment <= w_->target.default_new_alignment;
   }
 
   // [dcl.init.general]/8: default-initialization of a const `t` initializes it, by a

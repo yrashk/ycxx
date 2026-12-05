@@ -21,6 +21,7 @@ TARGET_OS_WATCH
 TARGET_OS_WIN32
 TARGET_OS_WINDOWS
 _GNU_SOURCE
+_ILP32
 _LP64
 __APPLE__
 __BIGGEST_ALIGNMENT__
@@ -88,6 +89,7 @@ __GCC_ATOMIC_LONG_LOCK_FREE
 __GCC_ATOMIC_POINTER_LOCK_FREE
 __GCC_ATOMIC_SHORT_LOCK_FREE
 __GCC_ATOMIC_WCHAR_T_LOCK_FREE
+__ILP32__
 __INT16_C(42)
 __INT16_C_SUFFIX__
 __INT16_FMTd__
@@ -188,6 +190,7 @@ __LONG_MAX__
 __LONG_WIDTH__
 __LP64__
 __MACH__
+__NO_MATH_ERRNO__
 __ORDER_BIG_ENDIAN__
 __ORDER_LITTLE_ENDIAN__
 __ORDER_PDP_ENDIAN__
@@ -346,5 +349,20 @@ __linux
 __linux__
 __unix
 __unix__
+__wasi__
+__wasip1__
+__wasm
+__wasm32
+__wasm32__
+__wasm64
+__wasm64__
+__wasm__
+__wasm_bulk_memory__
+__wasm_bulk_memory_opt__
+__wasm_multivalue__
+__wasm_mutable_globals__
+__wasm_nontrapping_fptoint__
+__wasm_reference_types__
+__wasm_sign_ext__
 __x86_64
 __x86_64__

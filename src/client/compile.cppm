@@ -424,7 +424,7 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     return std::unexpected("no default target for this build. Use '--target=x86_64-pc-linux-gnu' or '--target=arm64-apple-darwin'");
   if (o.query != Options::Query::none) return o;
   if (!o.pp.target->code_generation && (o.stop == Options::Stop::link || o.stop == Options::Stop::object))
-    return std::unexpected(std::format("code generation for '{}' is not implemented yet (#1991); use '-fsyntax-only' or '-E', "
+    return std::unexpected(std::format("code generation for '{}' is not implemented yet; use '-fsyntax-only' or '-E', "
                                        "or '--target=x86_64-pc-linux-gnu'", o.pp.target->triple));
   const bool linux_link = o.pp.target == &ast::x86_64_linux && o.stop == Options::Stop::link;
   const bool darwin_link = o.pp.target == &ast::aarch64_darwin && o.stop == Options::Stop::link;
@@ -486,7 +486,8 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
       return std::unexpected("Linux dynamic linking requires an absolute '--dynamic-linker' path");
     if (o.libraries.empty()) return std::unexpected("Linux dynamic linking requires an explicit shared object");
   }
-  if (o.pp.target != &ast::x86_64_linux && o.pp.target != &ast::aarch64_linux && !darwin_shared && o.nostdlib)
+  if (o.pp.target->object_format != ast::ObjectFormat::elf &&
+      o.pp.target->object_format != ast::ObjectFormat::wasm && !darwin_shared && o.nostdlib)
     return std::unexpected("unsupported option '-nostdlib'");
   if (o.pp.call_triviality == ast::CallTriviality::apple && !o.pp.target->apple_calls)
     return std::unexpected("invalid value in '-fclass-call-abi=apple'");

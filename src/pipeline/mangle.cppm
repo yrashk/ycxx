@@ -1035,7 +1035,7 @@ class Mangler {
       auto code = b ? builtin_code(*b) : std::nullopt;
       if (!code || !in_.values.is<ast::VInt>(a.value)) return std::unexpected("a template argument that is not a type or an integer");
       auto v = in_.values.get<ast::VInt>(a.value).bits;
-      bool neg = ast::is_signed(ast::aarch64_darwin, *b) && ast::is_negative(v);
+      bool neg = ast::is_signed(target_, *b) && ast::is_negative(v);
       out += std::format("L{}{}{}E", *code, neg ? "n" : "", ast::wide::decimal(neg ? ast::wide::neg(v) : v));
     }
     return out;

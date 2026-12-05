@@ -599,7 +599,7 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
   if (placed) {
     auto alignment = layout_of(t, true);
     // [expr.new]: this slice supplies no alignment argument for a new-extended alignment.
-    if (!alignment || *alignment > 2u * w_->target.pointer_size) {
+    if (!alignment || *alignment > w_->target.default_new_alignment) {
       diag(begin, Diag::not_supported, lex::Tk::kw_new);
       return fail;
     }

@@ -1972,6 +1972,7 @@ struct World {
   QualType builtin_va_list() {
     switch (target.va_list) {
     case ast::VaList::char_pointer: return types.pointer(types.builtin(Builtin::char_));
+    case ast::VaList::void_pointer: return types.pointer(types.builtin(Builtin::void_));
     case ast::VaList::sysv_x86_64: return types.array(types.class_type(sysv_va_list_tag_), 1);
     case ast::VaList::aapcs64: return types.class_type(sysv_va_list_tag_);
     }

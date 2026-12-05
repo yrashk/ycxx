@@ -480,6 +480,26 @@ constexpr const ast::Target& source_target(obj::target t) {
   return ast::aarch64_darwin;
 }
 
+// Which semantic world holds a translation unit's records (one per canonical `ast::Target`).
+enum class WorldId : std::uint8_t {
+  aarch64_darwin,
+  x86_64_linux,
+  aarch64_linux,
+  wasm32_unknown,
+  wasm32_wasip1,
+  wasm64_unknown,
+  wasm64_wasip1,
+};
+constexpr WorldId world_id(const ast::Target& target) {
+  if (target.triple == ast::x86_64_linux.triple) return WorldId::x86_64_linux;
+  if (target.triple == ast::aarch64_linux.triple) return WorldId::aarch64_linux;
+  if (target.triple == ast::wasm32_unknown.triple) return WorldId::wasm32_unknown;
+  if (target.triple == ast::wasm32_wasip1.triple) return WorldId::wasm32_wasip1;
+  if (target.triple == ast::wasm64_unknown.triple) return WorldId::wasm64_unknown;
+  if (target.triple == ast::wasm64_wasip1.triple) return WorldId::wasm64_wasip1;
+  return WorldId::aarch64_darwin;
+}
+
 // The interners, constants, default target for given units, and sema worlds for source units.
 // The owner (`Session` or `compile`) keeps them alive as long as its engine. Each worker's `Bind`
 // makes them available to the queries it runs.
@@ -491,12 +511,24 @@ struct Universe {
   UnitStore* units = nullptr;
   sema::World* linux_world = nullptr;
   sema::World* aarch64_linux_world = nullptr;
+  sema::World* wasm32_unknown_world = nullptr;
+  sema::World* wasm32_wasip1_world = nullptr;
+  sema::World* wasm64_unknown_world = nullptr;
+  sema::World* wasm64_wasip1_world = nullptr;
 
-  sema::World* world_for(const ast::Target& t) const {
-    if (t.triple == ast::x86_64_linux.triple) return linux_world;
-    if (t.triple == ast::aarch64_linux.triple) return aarch64_linux_world;
-    return world;
+  sema::World* world_for(WorldId id) const {
+    switch (id) {
+      case WorldId::aarch64_darwin: return world;
+      case WorldId::x86_64_linux: return linux_world;
+      case WorldId::aarch64_linux: return aarch64_linux_world;
+      case WorldId::wasm32_unknown: return wasm32_unknown_world;
+      case WorldId::wasm32_wasip1: return wasm32_wasip1_world;
+      case WorldId::wasm64_unknown: return wasm64_unknown_world;
+      case WorldId::wasm64_wasip1: return wasm64_wasip1_world;
+    }
+    std::unreachable();
   }
+  sema::World* world_for(const ast::Target& t) const { return world_for(world_id(t)); }
 };
 Universe& universe();
 // Binds `u` and its interners on this thread until it is bound again: a pool worker's (#137).
@@ -1487,9 +1519,15 @@ bool unwinds_to_pad(const ir::Node& node) {
 // An entity's qualified name from the bound universe's sema records, else its handle.
 std::string entity_name(EntityId e) {
   std::string out;
-  const sema::World* w = universe().world;
-  if (universe().linux_world && (!w || !w->entities.find(e))) w = universe().linux_world;
-  if (universe().aarch64_linux_world && (!w || !w->entities.find(e))) w = universe().aarch64_linux_world;
+  const sema::World* w = nullptr;
+  for (const sema::World* candidate : {universe().world, universe().linux_world, universe().aarch64_linux_world,
+                                       universe().wasm32_unknown_world, universe().wasm32_wasip1_world,
+                                       universe().wasm64_unknown_world, universe().wasm64_wasip1_world}) {
+    if (candidate && candidate->entities.find(e)) {
+      w = candidate;
+      break;
+    }
+  }
   const auto name = [&](this const auto& self, EntityId x, int depth) -> void {
     const sema::EntityRec* r = w ? w->entities.find(x) : nullptr;
     if (!r) {
