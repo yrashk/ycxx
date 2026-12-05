@@ -963,9 +963,9 @@ prior = "Reject every member class template definition outside its class as unsu
 spec = "Reject a definition outside the class whose template-head is not equivalent to the member class template's declaration in the class: it names no declared member."
 gcc = "Same as spec, under the shared policy: the definition violates a diagnosable rule."
 clang = "Same as spec."
-gcc_observed = "GCC 16.2 accepts `struct A { template<class T> struct M; }; template<int N> struct A::M {};` without a diagnostic, and rejects a later `A::M<1>` against the declared head."
+gcc_observed = "GCC 16.2 accepts `struct A { template<class T> struct M; }; template<int N> struct A::M {};` without a diagnostic, and rejects a later `A::M<1>` against the declared head. It also accepts `template<int P> struct B { template<class T> struct M; }; template<int P> template<int N> struct B<P>::M {};`."
 probe = 'struct A { template <class T> struct M; }; template <int N> struct A::M {};'
-evidence = ["tests/own/templates/member-class-template-outside.reject.cpp"]
+evidence = ["tests/own/templates/member-class-template-outside.reject.cpp", "tests/own/templates/member-class-template-of-template-outside.reject.cpp"]
 
 [[divergence]]
 id = "member-class-template-default-repeated"
@@ -2371,6 +2371,21 @@ probe = 'template <class T> using L = decltype([] {}); template <class A, class 
 evidence = ["tests/own/lambda-unevaluated/alias-template.run.cpp", "GCC 16.2 accepts the probe, Clang 23.1.5 rejects it"]
 
 [[divergence]]
+id = "gnu-atomic-pointer-bitwise"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "GNU __atomic builtins (https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html), #2630"
+prior = "Every GNU atomic on a pointer object was rejected."
+spec = "Accept load, store, exchange, compare-exchange and the add and subtract forms on a pointer object, with an integer offset counted in bytes. Reject the AND, OR and XOR forms on a pointer object and a pointer offset."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts the AND, OR and XOR forms on a pointer object and a pointer as the add offset. It does not convert a function to a pointer for the value of __atomic_exchange_n, which ycxx and Clang do."
+clang_observed = "Clang 23 rejects the AND, OR and XOR forms on a pointer object (address argument to atomic operation must be a pointer to integer) and a pointer offset."
+limits = "The gcc mode does not yet accept the bitwise forms or a pointer offset on a pointer object, and it still converts a function for the value of __atomic_exchange_n, which GCC rejects (#328)."
+probe = 'int* p; void f() { __atomic_fetch_and(&p, 1, 0); __atomic_fetch_add(&p, p, 0); }'
+evidence = ["GCC 16.2.0 and upstream Clang 23.1.6 Linux x86-64 strict C++26 syntax probes", "tests/own/builtins/gnu-atomics-pointer-bitwise.reject.cpp", "tests/own/builtins/gnu-atomics-pointer.run.cpp"]
+
+[[divergence]]
 id = "gnu-checked-overflow-result-type"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
@@ -2379,9 +2394,24 @@ prior = "Require matching signed target-intmax_t operands and result."
 spec = "Reject boolean and enumerated result pointers for these builtins, following the documented GNU operand rules."
 gcc = "Same as spec."
 clang = "Accept bool* and pointers to an enum with an unsigned char underlying type in the tested add and multiply calls."
-limits = "ycxx rejects the two tested result pointer types in every mode. The unsigned slice accepts standard unsigned integer operands and a writable standard unsigned integer result up to 64 bits."
+limits = "ycxx rejects the two tested result pointer types in every mode. It accepts integral and unscoped enumeration operands and a pointer to a writable integer result, other than bool, up to 64 bits (#2597)."
 probe = 'enum E : unsigned char { zero = 0 }; bool f(bool* b, E* e) { return __builtin_add_overflow(1u, 2u, b) || __builtin_add_overflow(1u, 2u, e) || __builtin_mul_overflow(1u, 2u, b) || __builtin_mul_overflow(1u, 2u, e); }'
 evidence = ["GCC 16.2.0 Linux x86-64 and upstream Clang 23.1.6 Linux x86-64 and arm64 Darwin strict C++26 syntax probes for both operations and both result types", "docs/EXTENSIONS.md"]
+
+[[divergence]]
+id = "gnu-checked-overflow-scoped-enum-operand"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "GNU Integer Overflow Builtins (https://gcc.gnu.org/onlinedocs/gcc/Integer-Overflow-Builtins.html), [basic.fundamental], [dcl.enum], #2597, #1640"
+prior = "Every operand other than a matching signed target-intmax_t or a standard unsigned integer was rejected."
+spec = "Reject a scoped enumeration operand: the builtins take operands of integral type, and a scoped enumeration is not one. Unscoped enumerations are accepted, as both oracles do."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts a scoped enumeration operand of __builtin_add_overflow, __builtin_sub_overflow and __builtin_mul_overflow."
+clang_observed = "Clang 23 rejects it: operand argument to overflow builtin must be an integer type."
+limits = "The gcc mode does not yet accept the scoped operand (#1640)."
+probe = 'enum class S { a }; bool f(S s, int* r) { return __builtin_sub_overflow(s, 1, r); }'
+evidence = ["GCC 16.2.0 and upstream Clang 23.1.6 Linux x86-64 strict C++26 syntax probes", "tests/own/builtins/checked-overflow-scoped-enum.reject.cpp"]
 
 [[divergence]]
 id = "gnu-atomic-lock-free-zero-size"
@@ -3156,6 +3186,65 @@ gcc_observed = "GCC 16.2 answers 1 for done, resume, destroy and promise, and 0 
 clang = "Same as spec, a shared policy: `__has_builtin` answers truthfully from ycxx's tables (DECISIONS §1.5)."
 clang_observed = "Clang 23.1.6 answers 1 for every `__builtin_coro_*` it was asked about, `__builtin_coro_noop` included. It accepts any constant alignment and rounds one that is not a power of two down to a power of two first: 24 gives 16, 40 and 48 give 32, 96 gives 64."
 evidence = ["tests/own/coroutines/builtin-arguments.reject.cpp", "tests/own/coroutines/promise-alignment.reject.cpp", "tests/own/coroutines/handle-peer.run.cpp", "tests/own/coroutines/handle-peer-wide.run.cpp", "tests/own/coroutines/promise-offsets.run.cpp"]
+
+[[divergence]]
+id = "coroutine-aggregate-promise"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "[dcl.fct.def.coroutine]/5, #318"
+prior = "Coroutines were not supported."
+spec = "The promise is constructed from the parameter copies when overload resolution finds a viable constructor; otherwise it is default-initialized. An aggregate promise is default-initialized."
+gcc = "An aggregate promise without a user-provided constructor is initialized from the parameter copies with parentheses when that is valid, otherwise default-initialized."
+clang = "Same as gcc."
+limits = "ycxx's parenthesized aggregate initialization takes only classes whose members are public arithmetic fields (#301), so in gcc and clang modes a promise with any other member is still default-initialized."
+gcc_observed = "GCC 16.2 initializes an aggregate promise's members from the coroutine's arguments: a promise with an int member read 3 after counter(3), and it accepts a promise with a reference member that the arguments initialize."
+clang_observed = "Clang 23.1.6 does the same as GCC."
+example = '''
+struct Count { Count(int); };
+struct T { struct promise_type { Count c; T get_return_object(); std::suspend_never initial_suspend() noexcept;
+  std::suspend_never final_suspend() noexcept; void return_void(); void unhandled_exception(); }; };
+T f(int n) { co_return; }  // error: c has no default constructor; GCC and Clang initialize it from n
+'''
+evidence = ["tests/own/coroutines/aggregate-promise.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "coroutine-await-static-init"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.await]/2, #318"
+prior = "Coroutines were not supported."
+spec = "An await-expression in the initializer of a static or thread-local block variable is diagnosed."
+gcc = "Same as spec, a shared policy."
+clang = "Same as spec, a shared policy."
+gcc_observed = "GCC 16.2 accepts `static int i = co_await a;` and `thread_local int i = co_await a;` in a coroutine."
+clang_observed = "Clang 23.1.6 accepts both."
+evidence = ["tests/own/coroutines/static-init.reject.cpp"]
+
+[[divergence]]
+id = "coroutine-final-suspend-call"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.fct.def.coroutine]/15, #318"
+prior = "Coroutines were not supported."
+spec = "Every part of `co_await promise.final_suspend()` is checked for being potentially-throwing: the call to final_suspend(), the awaiter's await_ready, await_suspend and await_resume, and the awaiter's destructor."
+gcc = "Same as spec, a shared policy."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 rejects a potentially-throwing await_ready, await_suspend, await_resume or awaiter destructor, but accepts a final_suspend() that is not noexcept. It reports the first such coroutine of a file only, at the member's declaration."
+clang_observed = "Clang 23.1.6 rejects all five."
+evidence = ["tests/own/coroutines/final-awaiter.reject.cpp", "tests/own/coroutines/final-suspend-call.reject.cpp"]
+
+[[divergence]]
+id = "coroutine-symmetric-transfer-tail-call"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.await]/5.1, #318"
+prior = "Coroutines were not supported."
+spec = "When await_suspend returns a coroutine_handle, its coroutine is resumed by a guaranteed tail call at every optimization level, so a chain of symmetric transfers runs in constant stack. The draft does not require it but intends unbounded chains to work."
+gcc = "Same as spec, a shared policy."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 makes the transfer a tail call from -O2 only: a chain of a million transfers overflows an 8 MiB stack at -O0 and -O1 and runs at -O2."
+clang_observed = "Clang 23 runs the million-link chain at -O0 and -O2."
+evidence = ["tests/own/coroutines/transfer-chain.run.cpp", "tests/own/coroutines/interop.run.cpp"]
 
 [[divergence]]
 id = "gnu-empty-throw-specification"
