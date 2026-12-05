@@ -2945,6 +2945,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the example's expected failure and use the reduction to verify the compiler fix.
   - Learned on #2246 and #2247.
 
+- **An independent guard makes constraint self-subsumption observable.** Equal constraints
+  give neither overload a strict ordering advantage. Compare `C` with `C && Guard`: the
+  latter can win only by matching `C`'s own atoms when the guard contributes a fresh atom.
+  Ordinary overloads can check this without relying on constrained template template parameters.
+  - Do: call with both constraints satisfied and with the guard unsatisfied. Replace a reused
+    atom with an independently declared equivalent predicate and check that the call becomes
+    ambiguous.
+  - Learned on #2484.
+
 - **Probe a standard-library program on a local merge of every queued PR it needs.** On #1786,
   the branch was stacked on #2136, and `v.push_back({1, 2.0})` stopped in `<vector>` at errors
   that #2123 had already fixed (`'~'`, `'default'`, `'friend'`). Those errors said nothing about
