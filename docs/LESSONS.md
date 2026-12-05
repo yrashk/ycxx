@@ -152,6 +152,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   handlers separately because the latter also requires unwinding an interpreter call.
   - Learned on #2281.
 
+- **A lambda with a dependent parameter can read an enclosing constant member by value.**
+  An independent local value avoids GCC 16's internal error on the original combined
+  arithmetic expression and preserves the member's lvalue-to-rvalue conversion.
+  - Do: pair the value read with a reference binding to the same member. The binding
+    needs capture, so it checks the other side of the odr-use rule.
+  - Learned on #2060.
+
 - **Replay both evaluations of a closure passed through a deduced reference.** In #1620 the
   constant assertion and syntax check succeeded while the native call failed. Keep the
   `if consteval` assertion and call the same template with a volatile input in the run case.
@@ -184,6 +191,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Preserve the primary template's defaults in an alias deduction harness.** The illustrative
   allocator differs from the omitted primary's allocator. Keep that distinction, and check that
   the explicit alias and deduced primary calls both compile. Learned on #2242.
+
+- **Give draft examples the scope their syntax requires.** The lambda return deduction example's
+  successful capture-default needs block scope. A reviewed harness can provide it, preserve the
+  braced-return diagnostic, and check the two intended return types. Learned on #2239.
 
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
@@ -770,6 +781,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     verbatim and reduce them. #283's trigger was an inline constructor in an *intermediate*
     module, and #46's was a template specialization instantiated in the imported interface.
   - Learned on #726.
+- **Use the associated function to check a module lookup witness.** Compile the provider first,
+  then check that the importing module can instantiate the call. Remove the associated function
+  once as a control and verify that both oracles diagnose the dependent call. This confirms
+  that the ordered harness exercises lookup across the module boundary.
+  - Learned on #2378.
 - **An in-tree package and its consumers need the same `std` module provider.**
   The standalone benchmark target brought its own module flags and dependency
   into the compiler build. CMake generated a second `std` BMI for its
@@ -2114,6 +2130,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the example has no valid compilation order.
   - Learned on #2372.
 
+- **Keep the first TLS probes independent of the thread library.** The compiler can link
+  some foreign ELF TLS objects while still rejecting C++ `thread_local` declarations.
+  A test that includes `<thread>` or `<pthread.h>` can fail on unrelated header syntax
+  before it reaches a TLS declaration. Start with separate namespace, block, static-member,
+  and extern cases. Check a thread-creation control before adding a per-thread runtime probe.
+  Learned on #2299.
+
 - **A native unwind scenario's caller needs unwind information too.** On #2162, a constructor's
   landing pads were right, yet its scenario terminated: the `extern "C"` function that called the
   constructor had nothing to destroy, so it had no landing pad, and x86-64 Linux writes no FDE
@@ -2322,6 +2345,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     host-qualified XFAIL rows, each naming its issue, made `run` hold on x86-64 Linux, and the
     core stage went from 35 s to 63 s on four cores.
 
+- **Keep the draft's header blocks as headers in an ordered test.** Generate a companion from
+  the pinned block and point its include sites at that file. Give unrelated examples distinct
+  companion names when the prose uses the same header name. Then check the provider and the
+  importer through the driver's ordered-unit path.
+  - Learned on #2379.
+
 - **A new target turns an OS gate into a machine gate.** On #1991, eight tests marked
   `REQUIRES: linux` were about x86-64 Linux (x87 `long double`, the host's x86-64 glibc headers).
   On linux-arm64 they failed, and two preprocessing tests were UNRESOLVED, since Clang could not
@@ -2522,6 +2551,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: keep the survey a loop over `tools/test core` plus a direct run, and rerun it last.
   - Do: an expected-failure list must never cover a crash (`Crashed` in tests/driver/kinds.py).
   - Learned on #41.
+
+- **Keep member-query results within the constant evaluation.** Reflection member queries return
+  a vector. Use it as a local in a consteval function, then return the result of the checks.
+  For a test of static materialization, verify that the resulting storage is readable at runtime.
+  - Learned on #2288.
+
 - **A default-constructed handle is a real handle.** `QualType{}` is type number 0, the first type
   interned (often `int`). The interpreter used it as "no pointee" for `std::nullptr_t`, and so
   skipped its `void*` cast check for every `int*`. The unit tests' world happened to intern `int`
