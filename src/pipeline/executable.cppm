@@ -22,6 +22,7 @@ import ycxx.obj.elf;
 export import ycxx.link;
 export import ycxx.link.elf;
 export import ycxx.link.elf.hosted;
+export import ycxx.link.wasm;
 import :back;
 import :policies;
 import :policy_objects;
@@ -568,11 +569,15 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
   const auto target = objects.empty() ? (dynamic ? obj::target::x86_64_linux : obj::target::aarch64_macos)
                                       : objects.front().arch;
   for (const auto& object : objects) {
-    if (object.arch != obj::target::aarch64_macos && !obj::is_elf(object.arch))
+    if (object.arch != obj::target::aarch64_macos && !obj::is_elf(object.arch) && !obj::is_wasm(object.arch))
       return std::unexpected(std::vector<link::error>{{std::format("{}: unsupported executable object target", object.name)}});
-    if (object.arch != target)
+    if (object.arch != target) {
+      if (obj::is_wasm(target) || obj::is_wasm(object.arch))
+        return std::unexpected(std::vector<link::error>{{
+            std::format("{}: cannot mix objects of WebAssembly and other targets or pointer widths", object.name)}});
       return std::unexpected(std::vector<link::error>{{
           std::format("{}: cannot mix objects of arm64 Mach-O, x86-64 Linux and AArch64 Linux", object.name)}});
+    }
   }
   if (obj::is_elf(target)) {
     if (!darwin_dylibs.empty())
@@ -583,6 +588,13 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
     if (auto selection = link::elf::select_comdat_groups(selected, dynamic != nullptr); !selection)
       return std::unexpected(std::vector<link::error>{{std::move(selection.error())}});
     return link_linux_executable(selected, dynamic);
+  }
+  if (obj::is_wasm(target)) {
+    if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require Linux objects"}});
+    if (!darwin_dylibs.empty())
+      return std::unexpected(std::vector<link::error>{{"Mach-O dylib inputs require an arm64 Darwin executable link"}});
+    return link::wasm::link(objects).transform_error(
+        [](std::string message) { return std::vector<link::error>{{std::move(message)}}; });
   }
   if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require Linux objects"}});
 
@@ -735,12 +747,11 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
           break;
       }
     }
-    if (obj::is_wasm(archive_link->target)) {
-      out.errors.push_back("WebAssembly archive linking is not implemented yet");
-      co_return out;
-    }
-    auto selected = obj::is_elf(archive_link->target) ? link::elf::select_archive_members(operands)
-                                                                       : link::select_archive_members(operands, archive_link->undefined);
+    auto selected = obj::is_elf(archive_link->target)
+                        ? link::elf::select_archive_members(operands)
+                        : obj::is_wasm(archive_link->target)
+                              ? link::wasm::select_archive_members(operands, archive_link->undefined)
+                              : link::select_archive_members(operands, archive_link->undefined);
     if (!selected) {
       out.errors.push_back(std::move(selected.error()));
       co_return out;

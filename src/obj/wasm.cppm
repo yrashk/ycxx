@@ -55,6 +55,27 @@ struct section_layout {
 
 section_layout compute_section_layout(const module& m);
 
+// Canonical minimal-LEB128 byte spans within the Code and Data section payloads, matching
+// write_module's exact encoding. Used by read_module (to rebase padded-LEB relocations) and
+// by ycxx.link.wasm (to map reloc.CODE / reloc.DATA offsets into body/segment buffers).
+struct code_body_span {
+  std::uint32_t body_offset = 0;  // start of body_size LEB128 in Code payload
+  std::uint32_t expr_offset = 0;  // start of code_body::expr[0] in Code payload
+  std::uint32_t expr_size = 0;
+  bool operator==(const code_body_span&) const = default;
+};
+
+struct data_segment_span {
+  std::uint32_t header_offset = 0;
+  std::uint32_t offset_expr_offset = 0;
+  std::uint32_t bytes_offset = 0;  // start of data_segment::bytes[0] in Data payload
+  std::uint32_t bytes_size = 0;
+  bool operator==(const data_segment_span&) const = default;
+};
+
+std::vector<code_body_span> compute_code_layout(const module& m);
+std::vector<data_segment_span> compute_data_layout(const module& m);
+
 // Resolves a symbol's effective name (falling back to the matching import field_name for
 // undefined function/global/event/table symbols without WASM_SYM_EXPLICIT_NAME).
 std::string_view symbol_display_name(const module& m, const symbol_info& sym) noexcept;

@@ -646,7 +646,10 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
 
 std::expected<reloc_section, std::string> parse_reloc_section(
     std::string suffix, byte_span payload, const module& m,
-    const std::vector<section_record>& sections, section_slot slot) {
+    const std::vector<section_record>& sections, section_slot slot,
+    std::optional<std::uint32_t> code_section_idx, std::optional<std::uint32_t> data_section_idx,
+    const std::vector<code_body_span>& actual_code_spans,
+    const std::vector<data_segment_span>& actual_data_spans) {
   if (!m.linking) return std::unexpected("relocation section appears before linking section");
   reader r{payload};
   auto target_idx = r.u32();
@@ -654,6 +657,35 @@ std::expected<reloc_section, std::string> parse_reloc_section(
   if (*target_idx >= sections.size())
     return std::unexpected("relocation target section index out of range");
   const std::size_t target_size = sections[*target_idx].reloc_payload_size;
+
+  std::vector<code_body_span> canonical_code;
+  bool rebase_code = false;
+  if (code_section_idx && *target_idx == *code_section_idx && !actual_code_spans.empty()) {
+    canonical_code = compute_code_layout(m);
+    if (canonical_code.size() == actual_code_spans.size()) {
+      for (std::size_t i = 0; i < canonical_code.size(); ++i) {
+        if (canonical_code[i].expr_offset != actual_code_spans[i].expr_offset) {
+          rebase_code = true;
+          break;
+        }
+      }
+    }
+  }
+
+  std::vector<data_segment_span> canonical_data;
+  bool rebase_data = false;
+  if (data_section_idx && *target_idx == *data_section_idx && !actual_data_spans.empty()) {
+    canonical_data = compute_data_layout(m);
+    if (canonical_data.size() == actual_data_spans.size()) {
+      for (std::size_t i = 0; i < canonical_data.size(); ++i) {
+        if (canonical_data[i].bytes_offset != actual_data_spans[i].bytes_offset ||
+            canonical_data[i].offset_expr_offset != actual_data_spans[i].offset_expr_offset) {
+          rebase_data = true;
+          break;
+        }
+      }
+    }
+  }
 
   auto count = r.count(3);
   if (!count) return std::unexpected(std::move(count.error()));
@@ -692,7 +724,34 @@ std::expected<reloc_section, std::string> parse_reloc_section(
       if (*index >= m.linking->symbols.size())
         return std::unexpected("relocation symbol index out of range");
     }
-    sec.entries.push_back({rtype, *offset, *index, addend});
+    std::uint32_t out_offset = *offset;
+    if (rebase_code) {
+      auto it = std::ranges::upper_bound(actual_code_spans, *offset, {}, &code_body_span::expr_offset);
+      if (it == actual_code_spans.begin())
+        return std::unexpected("relocation offset falls outside function body expression");
+      const auto bi = static_cast<std::size_t>(std::prev(it) - actual_code_spans.begin());
+      const auto& actual = actual_code_spans[bi];
+      if (std::uint64_t{*offset} + width > std::uint64_t{actual.expr_offset} + actual.expr_size)
+        return std::unexpected("relocation offset falls outside function body expression");
+      out_offset = canonical_code[bi].expr_offset + (*offset - actual.expr_offset);
+    } else if (rebase_data) {
+      auto it = std::ranges::upper_bound(actual_data_spans, *offset, {}, &data_segment_span::header_offset);
+      if (it == actual_data_spans.begin())
+        return std::unexpected("relocation offset falls outside data segment payload");
+      const auto si = static_cast<std::size_t>(std::prev(it) - actual_data_spans.begin());
+      const auto& actual = actual_data_spans[si];
+      if (*offset >= actual.bytes_offset &&
+          std::uint64_t{*offset} + width <= std::uint64_t{actual.bytes_offset} + actual.bytes_size) {
+        out_offset = canonical_data[si].bytes_offset + (*offset - actual.bytes_offset);
+      } else if (m.data[si].mode != data_mode::passive && *offset >= actual.offset_expr_offset &&
+                 std::uint64_t{*offset} + width <=
+                     std::uint64_t{actual.offset_expr_offset} + m.data[si].offset_expr.size()) {
+        out_offset = canonical_data[si].offset_expr_offset + (*offset - actual.offset_expr_offset);
+      } else {
+        return std::unexpected("relocation offset falls outside data segment payload");
+      }
+    }
+    sec.entries.push_back({rtype, out_offset, *index, addend});
   }
   if (!r.at_end()) return std::unexpected("trailing bytes in relocation section");
   return sec;
@@ -752,6 +811,10 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
   std::uint32_t target_features_parsed_idx = 0;
   std::uint32_t target_features_parsed_seq = 0;
   std::vector<section_record> sections;
+  std::optional<std::uint32_t> code_section_idx;
+  std::optional<std::uint32_t> data_section_idx;
+  std::vector<code_body_span> actual_code_spans;
+  std::vector<data_segment_span> actual_data_spans;
 
   while (!r.at_end()) {
     auto id_v = r.u8();
@@ -793,7 +856,8 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
           seen_primary_reloc = true;
           current_custom_slot = section_slot::after_relocs;
         }
-        auto rsec = parse_reloc_section(cname->substr(6), custom_payload, m, sections, rslot);
+        auto rsec = parse_reloc_section(cname->substr(6), custom_payload, m, sections, rslot, code_section_idx,
+                                        data_section_idx, actual_code_spans, actual_data_spans);
         if (!rsec) return fail(rsec.error());
         m.relocs.push_back(std::move(*rsec));
         reloc_parsed_idx.push_back(this_sec_idx);
@@ -1097,15 +1161,19 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         break;
       }
       case section_id::code: {
+        code_section_idx = static_cast<std::uint32_t>(sections.size());
         auto count = sr.count(2);
         if (!count) return fail(count.error());
         if (*count != m.functions.size())
           return fail("WebAssembly code section count disagrees with function section");
         if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.code.reserve(*count);
+        actual_code_spans.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
+          const auto body_offset = static_cast<std::uint32_t>(sr.pos);
           auto body_len = sr.u32();
           if (!body_len) return fail(body_len.error());
+          const auto body_payload_start = static_cast<std::uint32_t>(sr.pos);
           auto body_bytes = sr.take(*body_len);
           if (!body_bytes) return fail(body_bytes.error());
           reader br{*body_bytes};
@@ -1124,20 +1192,25 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
             if (!vt) return fail(vt.error());
             body.locals.push_back({*n, *vt});
           }
+          const auto expr_offset = body_payload_start + static_cast<std::uint32_t>(br.pos);
           const byte_span expr_bytes = body_bytes->subspan(br.pos);
           if (expr_bytes.empty() || expr_bytes.back() != 0x0B)
             return fail("WebAssembly function body does not end with 0x0B");
+          actual_code_spans.push_back({body_offset, expr_offset, static_cast<std::uint32_t>(expr_bytes.size())});
           body.expr.assign(expr_bytes.begin(), expr_bytes.end());
           m.code.push_back(std::move(body));
         }
         break;
       }
       case section_id::data: {
+        data_section_idx = static_cast<std::uint32_t>(sections.size());
         auto count = sr.count(2);
         if (!count) return fail(count.error());
         if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.data.reserve(*count);
+        actual_data_spans.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
+          const auto header_offset = static_cast<std::uint32_t>(sr.pos);
           auto mode_u = sr.u32();
           if (!mode_u) return fail(mode_u.error());
           if (*mode_u > 2) return fail(std::format("invalid WebAssembly data segment mode {}", *mode_u));
@@ -1148,6 +1221,7 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
             if (!mi) return fail(mi.error());
             seg.memory_index = *mi;
           }
+          const auto offset_expr_offset = static_cast<std::uint32_t>(sr.pos);
           if (seg.mode != data_mode::passive) {
             auto off = read_const_expr(sr);
             if (!off) return fail(off.error());
@@ -1155,8 +1229,11 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
           }
           auto blen = sr.u32();
           if (!blen) return fail(blen.error());
+          const auto bytes_offset = static_cast<std::uint32_t>(sr.pos);
           auto bslice = sr.take(*blen);
           if (!bslice) return fail(bslice.error());
+          actual_data_spans.push_back(
+              {header_offset, offset_expr_offset, bytes_offset, static_cast<std::uint32_t>(bslice->size())});
           seg.bytes.assign(bslice->begin(), bslice->end());
           m.data.push_back(std::move(seg));
         }

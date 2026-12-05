@@ -634,6 +634,74 @@ section_layout compute_section_layout(const module& m) {
   return layout;
 }
 
+namespace {
+
+std::uint32_t uleb32_size(std::uint32_t value) noexcept {
+  std::uint32_t n = 1;
+  while (value >= 0x80u) {
+    value >>= 7;
+    ++n;
+  }
+  return n;
+}
+
+std::uint32_t sleb64_size(std::int64_t value) noexcept {
+  std::uint32_t n = 0;
+  bool more = true;
+  while (more) {
+    const std::uint8_t byte = static_cast<std::uint8_t>(value & 0x7F);
+    value >>= 7;
+    const bool sign_bit = (byte & 0x40u) != 0;
+    if ((value == 0 && !sign_bit) || (value == -1 && sign_bit)) more = false;
+    ++n;
+  }
+  return n;
+}
+
+std::uint32_t val_type_size(const val_type& vt) noexcept {
+  if (vt.kind == val_kind::ref_null || vt.kind == val_kind::ref) return 1u + sleb64_size(vt.heap_type);
+  return 1u;
+}
+
+}  // namespace
+
+std::vector<code_body_span> compute_code_layout(const module& m) {
+  std::vector<code_body_span> spans;
+  spans.reserve(m.code.size());
+  std::uint32_t off = uleb32_size(static_cast<std::uint32_t>(m.code.size()));
+  for (const auto& body : m.code) {
+    const std::uint32_t body_offset = off;
+    std::uint32_t locals_size = uleb32_size(static_cast<std::uint32_t>(body.locals.size()));
+    for (const auto& loc : body.locals)
+      locals_size += uleb32_size(loc.count) + val_type_size(loc.type);
+    const std::uint32_t expr_size = static_cast<std::uint32_t>(body.expr.size());
+    const std::uint32_t body_len = locals_size + expr_size;
+    const std::uint32_t expr_offset = body_offset + uleb32_size(body_len) + locals_size;
+    spans.push_back({body_offset, expr_offset, expr_size});
+    off = expr_offset + expr_size;
+  }
+  return spans;
+}
+
+std::vector<data_segment_span> compute_data_layout(const module& m) {
+  std::vector<data_segment_span> spans;
+  spans.reserve(m.data.size());
+  std::uint32_t off = uleb32_size(static_cast<std::uint32_t>(m.data.size()));
+  for (const auto& seg : m.data) {
+    const std::uint32_t header_offset = off;
+    off += uleb32_size(static_cast<std::uint32_t>(seg.mode));
+    if (seg.mode == data_mode::active_mem) off += uleb32_size(seg.memory_index);
+    const std::uint32_t offset_expr_offset = off;
+    if (seg.mode != data_mode::passive) off += static_cast<std::uint32_t>(seg.offset_expr.size());
+    const std::uint32_t bytes_size = static_cast<std::uint32_t>(seg.bytes.size());
+    off += uleb32_size(bytes_size);
+    const std::uint32_t bytes_offset = off;
+    spans.push_back({header_offset, offset_expr_offset, bytes_offset, bytes_size});
+    off += bytes_size;
+  }
+  return spans;
+}
+
 std::expected<std::vector<std::uint8_t>, std::string> write_module(const module& m) {
   if (m.functions.size() != m.code.size())
     return std::unexpected("WebAssembly function section and code section counts disagree");
