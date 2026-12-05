@@ -6,10 +6,12 @@ under test, so a driver that passes everything, or fails everything, is caught. 
 the parts that need no compiler: markers, the incremental format, sharding, state and selection.
 """
 import json, os, re, runpy, shutil, subprocess, sys, tempfile, unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from . import discover, incremental, kinds, state, toolchain
+from . import discover, incremental, kinds, main as driver, state, toolchain
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -605,6 +607,40 @@ endif()
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('L2 `load`: the x86_64 back end handles it and aarch64 does not', result.stderr)
+
+    def test_report_records_rebuilt_compiler_version(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            tests = root / 'tests'
+            (tests / 'draft').mkdir(parents=True)
+            (tests / 'draft' / 'identity.accept.cpp').write_text('int value;\n')
+            (tests / 'features').mkdir()
+            (tests / 'features' / 'ycxx.txt').write_text('syntax\n')
+
+            compiler = root / 'build' / 'bin' / 'ycxx'
+            compiler.parent.mkdir(parents=True)
+            compiler.write_text('#!/bin/sh\n[ "$1" = --version ] || exit 1\n'
+                                'echo "ycxx 0.0.1 (git 111111111, 2026-12-05)"\n')
+            compiler.chmod(0o700)
+            current = 'ycxx 0.0.1 (git 222222222, 2026-12-05)'
+            replacement = root / 'replacement'
+            replacement.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then\n  echo "{current}"\nfi\n')
+            replacement.chmod(0o700)
+            build = root / 'tools' / 'build'
+            build.parent.mkdir()
+            build.write_text('#!/bin/sh\nmv replacement build/bin/ycxx\n')
+            build.chmod(0o700)
+
+            env = {'PATH': os.defpath, 'YCXX_TOOLCHAINS': str(root / 'toolchains')}
+            report_path = root / 'build' / 'test-logs' / 'report.json'
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.multiple(driver, REPO=root, TESTS=tests):
+                for stages in (('build', 'core'), ('core',)):
+                    with self.subTest(stages=stages), redirect_stdout(StringIO()) as output:
+                        status = driver.main(['--no-state', '--no-unsupported', '-j', '1', *stages, 'draft/identity'])
+                        self.assertEqual(status, 0, output.getvalue())
+                        report = json.loads(report_path.read_text())
+                        self.assertEqual(report['counts'], {'PASS': 1})
+                        self.assertEqual(report['meta']['ycxx'], f'{compiler}: {current}')
 
     def test_path_filter_skips_build_and_skip_xfail(self):
         with tempfile.TemporaryDirectory() as d:
