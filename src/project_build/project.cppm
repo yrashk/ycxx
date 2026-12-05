@@ -1967,8 +1967,10 @@ ProjectReport Coordinator::preview(
     preview += "  Remaining work depends on that result.\n";
   } else {
     const auto& plan = std::get<ProjectPlan>(*planned);
-    const auto key = fingerprint128(native(project_state_path(cwd, native_triple) / "out" / target));
+    const auto output = project_state_path(cwd, native_triple) / "out" / target;
+    const auto key = fingerprint128(native(output));
     const auto plan_id = fingerprint(plan);
+    bool linked = false;
     // Read verified cells on the daemon's strand. Requesting the queries here could compile.
     const auto stable = read_current(revision, [&] {
       const auto& db = session_.db();
@@ -1992,7 +1994,8 @@ ProjectReport Coordinator::preview(
         std::format_to(std::back_inserter(preview), "  {} generator {}\n", label, name(generator.name));
         native_inputs_pending |= generator.native_outputs && !cached;
       }
-      if (demand && !demand->image.empty()) {
+      linked = demand && !demand->image.empty();
+      if (linked) {
         preview += "  Reuse linked executable\n";
       } else if (native_inputs_pending || std::ranges::any_of(plan.link_inputs, [&](const auto& input) {
                    const auto& id = actions.keys[input.producer];
@@ -2004,7 +2007,10 @@ ProjectReport Coordinator::preview(
       }
     });
     if (!stable) return fail("inputs changed during the preview; run --dry-run again");
-    preview += "  Check installed outputs\n";
+    std::error_code ec;
+    const bool missing = linked && fs::symlink_status(output, ec).type() == fs::file_type::not_found;
+    preview += missing ? "  Restore missing executable and check other outputs\n"
+                       : "  Check installed outputs\n";
   }
   report.preview = std::move(preview);
   return report;

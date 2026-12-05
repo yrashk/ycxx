@@ -180,6 +180,9 @@ def check_edit_sequence(ycxx, scope, env):
     assert unchanged.stderr.startswith('app is up to date (') and '\x1b' not in unchanged.stderr, unchanged
 
     executable.unlink()
+    preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+    assert preview.returncode == 0 and 'Restore missing executable' in preview.stdout, preview
+    assert not executable.exists(), 'preview restored the missing output'
     restore = run_client(ycxx, scope, env, 'build', 'app')
     assert restore.returncode == 0 and restore.stdout == f'{executable}\n', restore
     assert restore.stderr.startswith('Restored outputs for app ('), restore
