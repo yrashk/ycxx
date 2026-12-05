@@ -1836,6 +1836,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     a member, an array element, a `[[no_unique_address]]` member and a base.
   - Learned on #2542.
 
+- **When a header error does not reproduce by hand, vary the caller before the callee.**
+  `<filesystem>`'s "default arguments of templates are not supported yet" sat on
+  `path::string<C, T, A>(const A& = A())`. Six hand-written callees with the same default all
+  compiled, because each was called from an ordinary function. A line delta of the header ran for
+  over an hour. Moving the same call into a function template reproduced it at once. The header
+  makes the call from `operator<<`, a template, with dependent explicit arguments.
+  - Do: when a callee copied from a header works, rewrite the call the way the header makes it: in a
+    template definition, with dependent or explicit arguments, through an object or a qualified
+    name. Do this before starting a delta reduction.
+  - Learned on #2596.
+
 - **A broad gate can hide a wider gap than the issue that names it.** #1780 listed "the implicit
   copy assignment of classes with virtual bases" as its last step. The gate behind it,
   `layout_requires_virtual_support`, also refused the implicit assignment of every polymorphic
