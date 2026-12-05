@@ -1,6 +1,7 @@
 // The promise is constructed from the coroutine's parameters only when a constructor is viable;
 // otherwise it is default-initialized ([dcl.fct.def.coroutine]/5). An aggregate promise has no
-// such constructor, so its member without a default constructor cannot be initialized here. GCC
+// such constructor, so its member without a default constructor cannot be initialized here (a
+// reference member would show the same, once default-initialization checks one: #2652). GCC
 // and Clang initialize the aggregate from the parameters with parentheses instead, which
 // -fcompat=gcc and -fcompat=clang follow (docs/compatibility.toml, coroutine-aggregate-promise;
 // #318).
