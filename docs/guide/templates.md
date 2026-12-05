@@ -355,6 +355,10 @@ A binary operator chooses among the left operand's member operators and the non-
 together, so a better non-member wins over a viable member, as in `std::cout << "hello "`.
 [#1851](https://github.com/yrashk/ycxx/issues/1851)
 
+The member operators include those a base class declares, unless the derived class hides them,
+so `in >> n` works on a `std::istringstream` and an operator inherited from a base works like an
+own member. [#2453](https://github.com/yrashk/ycxx/issues/2453)
+
 In a template, an operator on a member access or a call whose operand types are dependent, such as
 `a.value == b.value` or `x.base() != y.base()`, also finds operators declared after the template,
 including hidden friends, by argument-dependent lookup when it is instantiated. `std::pair`
