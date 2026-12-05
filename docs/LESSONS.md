@@ -132,6 +132,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Use the empty and nonempty specializations. For a move init-capture, make the move constructor
   observable so a simple copy capture fails the same test. Learned on #350.
 
+- **Verify each generic lambda form independently.** The pinned formation example groups
+  an abbreviated parameter, a written template head and an explicit object parameter.
+  Keep all three declarations together in the draft test. Use separate invocations
+  for the supported forms and the explicit-object form to identify which behavior fails.
+  - Learned on #2362.
+
 - **Render the website treemap from the same layout as the README.** A second layout flattened
   the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's
   feature data and let the browser add tooltips and filter dimming. This keeps links and labels

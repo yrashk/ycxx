@@ -962,6 +962,8 @@ coverage_tests = [
   'own/default-args/namespace-lambda-capture.reject.cpp',
   'own/default-args/member-lambda.run.cpp',
   'own/default-args/member-lambda-capture.reject.cpp',
+  'own/lambda/generic-parameter-forms.run.cpp',
+  'own/explicit-object/lambda-call.run.cpp',
 ]
 probe = '''
 int main() { int k = 2; int s = 0; [&] { ++s; }(); return ([k](int x) { return x + k; }(1) == 3 && s == 1) ? 0 : 1; }
@@ -2131,6 +2133,7 @@ coverage_tests = [
   'own/explicit-object/templates.run.cpp',
   'own/explicit-object/abbreviated.run.cpp',
   'own/explicit-object/mixed.run.cpp',
+  'own/explicit-object/lambda-call.run.cpp',
 ]
 note = 'Explicit object member functions and member function templates, by value and by reference, called with an object, through operators and through `&C::f`, with the Itanium `H` names. Lambdas, abbreviated templates and overload sets that mix them with implicit object or static members remain.'
 probe = '''
