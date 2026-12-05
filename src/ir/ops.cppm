@@ -279,6 +279,10 @@ export enum class Op : std::uint16_t {
   call [[=state({S, Vs}, {S, Vs}).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic})]],
   call_ind [[=state({S, V, Vs}, {S, Vs}).imms({u32, u32, u32}).accepts({not_constexpr, variadic})]],
   builtin [[=state({S, Vs}, {S, Vs}).imms({u32})]],  // a `BuiltinFn` handled by constant evaluation
+  // `__builtin_frame_address(n)` and `__builtin_return_address(n)`: the frame record `n` frames
+  // above this function's, or the return address it saves. The u32 is `n`.
+  frame_address [[=state({S}, {V}).imms({u32}).with({nonconstant})]],
+  return_address [[=state({S}, {V}).imms({u32}).with({nonconstant})]],
   asm_ [[=state({S, Vs}, {S, Vs}).imms({constant}).with({nonconstant})]],
 
   // Constant evaluation ([expr.const]): `true` in constant mode, `false` in runtime mode.

@@ -74,6 +74,13 @@ struct ProjectPlan {
   std::vector<HostExecutablePlan> host_executables = {};
 };
 
+struct UnknownManifestField {
+  SourceRange range;
+  std::string message;
+  std::string help;
+  std::string snapshot{};
+};
+
 struct RuleInputPlan {
   ProjectPlan producers;
   std::vector<ArtifactInputPlan> inputs;
@@ -130,7 +137,7 @@ std::expected<PlanInspection, std::string> inspect_project(
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
     std::optional<Fp128>* definition = nullptr, ProjectWatchState* watch = nullptr,
-    std::string_view native_triple = {});
+    std::string_view native_triple = {}, std::optional<UnknownManifestField>* diagnostic = nullptr);
 std::expected<RulePackageRef, std::string> capability_package(std::string_view package);
 std::expected<RulePackagePlan, std::string> plan_rule_package(
     const std::filesystem::path& cwd, const RulePackageRef& package, std::string_view sdk_header,
@@ -189,6 +196,7 @@ std::string path_text(const fs::path& path) {
 
 struct PlanningError {
   std::string message;
+  std::optional<UnknownManifestField> field{};
 };
 
 struct WatchObservations {
@@ -237,10 +245,38 @@ const Value& require_field(const TargetDecl& decl, std::string_view name) {
   fail(decl.location, std::format("target '{}' requires '{}'", decl.name, name));
 }
 
+bool one_field_edit(std::string_view a, std::string_view b) {
+  if (a.size() > b.size()) std::swap(a, b);
+  if (b.size() - a.size() > 1) return false;
+  const auto first_difference = std::ranges::mismatch(a, b).in1;
+  const auto prefix = static_cast<std::size_t>(first_difference - a.begin());
+  a.remove_prefix(prefix);
+  b.remove_prefix(prefix);
+  if (a.size() != b.size()) return a == b.substr(1);
+  if (a.empty()) return false;
+  if (a.substr(1) == b.substr(1)) return true;
+  return a.size() >= 2 && a[0] == b[1] && a[1] == b[0] && a.substr(2) == b.substr(2);
+}
+
 void check_fields(const TargetDecl& decl, std::initializer_list<std::string_view> allowed) {
-  for (const auto& [key, val] : decl.fields)
-    if (!std::ranges::contains(allowed, key))
-      fail(val.location, std::format("unknown field '{}' for {}", key, decl.kind));
+  for (const auto& [key, val] : decl.fields) {
+    if (std::ranges::contains(allowed, key)) continue;
+    auto text = std::format("unknown field '{}' for {}", key, decl.kind);
+    if (!val.field_name) fail(val.location, std::move(text));
+    std::string_view suggestion;
+    for (const auto candidate : allowed) {
+      if (field(decl, candidate) || !one_field_edit(key, candidate)) continue;
+      if (!suggestion.empty()) {
+        suggestion = {};
+        break;
+      }
+      suggestion = candidate;
+    }
+    const auto at = val.field_name->location;
+    auto help = suggestion.empty() ? std::string{} : std::format("did you mean '{}'?", suggestion);
+    throw PlanningError{std::format("build.ycxx:{}:{}: {}", at.line, at.column, text),
+                        UnknownManifestField{*val.field_name, std::move(text), std::move(help)}};
+  }
 }
 
 bool basename(std::string_view name) {
@@ -610,6 +646,7 @@ std::optional<std::string_view> observation_schema(const TargetDecl& decl) {
 
 void set_location(Value& value, SourceLocation at) {
   value.location = at;
+  value.field_name.reset();
   if (auto* list = std::get_if<List>(&value.data)) {
     for (auto& entry : *list) set_location(entry, at);
   } else if (auto* record = std::get_if<Record>(&value.data)) {
@@ -1671,7 +1708,7 @@ class Planner {
 };
 
 Manifest read_workspace_manifest(const fs::path& root, WatchObservations* watch, PlanInspection* inspection = nullptr,
-                                 std::optional<Fp128>* definition = nullptr) {
+                                 std::optional<Fp128>* definition = nullptr, std::string* snapshot = nullptr) {
   const auto path = root / "build.ycxx";
   if (watch) watch->paths.insert(path_text(path));
   (void)regular_file(path, {});
@@ -1683,6 +1720,7 @@ Manifest read_workspace_manifest(const fs::path& root, WatchObservations* watch,
   }
   auto manifest = parse_manifest(text);
   if (!manifest) fail(manifest.error().location, std::move(manifest.error().message));
+  if (snapshot) *snapshot = text;
   if (inspection) inspection->definition = std::move(text);
   return std::move(*manifest);
 }
@@ -1690,15 +1728,21 @@ Manifest read_workspace_manifest(const fs::path& root, WatchObservations* watch,
 std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::string_view target,
                                                    WatchObservations* watch, PlanInspection* inspection,
                                                    std::span<const RuleExpansion> expansions,
-                                                   std::optional<Fp128>* definition, std::string_view native_triple) {
+                                                   std::optional<Fp128>* definition, std::string_view native_triple,
+                                                   std::optional<UnknownManifestField>* diagnostic = nullptr) {
   if (definition) definition->reset();
   std::error_code ec;
   const auto root = fs::absolute(cwd, ec).lexically_normal();
   if (ec) return std::unexpected(std::format("cannot resolve workspace directory: {}", ec.message()));
+  std::string snapshot;
   try {
-    const auto manifest = read_workspace_manifest(root, watch, inspection, definition);
+    const auto manifest = read_workspace_manifest(root, watch, inspection, definition, diagnostic ? &snapshot : nullptr);
     return Planner(root, manifest, watch, inspection, expansions, native_triple).run(target);
   } catch (PlanningError& error) {
+    if (diagnostic && error.field) {
+      error.field->snapshot = std::move(snapshot);
+      *diagnostic = std::move(error.field);
+    }
     return std::unexpected(std::move(error.message));
   }
 }
@@ -1751,13 +1795,14 @@ std::expected<PlanInspection, std::string> inspect_project(
 
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const fs::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
-    std::optional<Fp128>* definition, ProjectWatchState* watch, std::string_view native_triple) {
+    std::optional<Fp128>* definition, ProjectWatchState* watch, std::string_view native_triple,
+    std::optional<UnknownManifestField>* diagnostic) {
   using PlanResult = std::variant<ProjectPlan, RuleDemand>;
   WatchObservations observed;
   auto result = [&]() -> std::expected<PlanResult, std::string> {
     try {
       auto plan = read_project(cwd, target, watch ? &observed : nullptr, nullptr, expansions, definition,
-                               native_triple);
+                               native_triple, diagnostic);
       if (!plan) return std::unexpected(std::move(plan.error()));
       return PlanResult(std::move(*plan));
     } catch (RuleDemand& demand) {
