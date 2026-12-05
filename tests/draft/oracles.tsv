@@ -379,8 +379,6 @@ dcl.attr.nodiscard-1	0a0cd8399756f90f	clang	0
 dcl.attr.nodiscard-1	0a0cd8399756f90f	gcc	0	
 dcl.attr.noreturn-1	1aa357bf7e351ec8	clang	0	
 dcl.attr.noreturn-1	1aa357bf7e351ec8	gcc	0	
-dcl.constexpr-1	90dca42f87de966f	clang	1	3: struct cannot be marked constexpr ;; 11: constexpr variable 'small' must be initialized by a constant expression ;; 18: function parameter cannot be constexpr ;; 21: constexpr variable declaration must be a definition
-dcl.constexpr-1	90dca42f87de966f	gcc	1	3: 'constexpr' cannot be used for type declarations ;; 10: 'constexpr void square(int&)' used before its definition ;; 18: a parameter cannot be declared 'constexpr' ;; 21: declaration of 'constexpr' variable 'memsz' is not a definition
 dcl.constexpr-3	c50531ff7c5c6ac5	clang	1	4: non-constexpr declaration of 'bar' follows constexpr declaration
 dcl.constexpr-3	c50531ff7c5c6ac5	gcc	1	4: redefinition of 'int bar(int, int)'
 dcl.constexpr-4	902263b2c7e039ce	clang	1	5: default initialization of an object of const type 'const pixel' without a user-provided default constructor ;; 10: constexpr variable 'ar' must be initialized by a constant expression ;; 11: constexpr variable 'sr' must be initialized by a constant expression
@@ -651,8 +649,6 @@ expr.await-1	2e5f933bdd06af08	clang	1	29: this function cannot be a coroutine: '
 expr.await-1	2e5f933bdd06af08	gcc	1	31: unable to find the promise type for this coroutine ;; 36: 'co_await' cannot be used in default arguments ;; 37: 'co_await' cannot be used outside a function
 expr.call-2	3a3d4674d93aa97d	clang	1	2: no matching function for call to 'f'
 expr.call-2	3a3d4674d93aa97d	gcc	1	2: too few arguments to function 'int f(int, T ...) [with T = {int}]'
-expr.call-4	36dabf04e05801ef	clang	1	5: use of undeclared identifier 'assert'
-expr.call-4	36dabf04e05801ef	gcc	1	5: 'assert' was not declared in this scope
 expr.call-5	8d466fb3d7d46799	clang	0	
 expr.call-5	8d466fb3d7d46799	gcc	0	
 expr.cast-1	e1775e6dfe63e6a8	clang	1	6: ambiguous conversion from derived class 'D' to base class 'A': ;; 16: cannot cast from type 'S' to pointer type 'int *'
@@ -771,8 +767,6 @@ expr.prim.lambda.general-1	9e8e1048b01edbc9	clang	0
 expr.prim.lambda.general-1	9e8e1048b01edbc9	gcc	0	
 expr.prim.lambda.general-2	97e2a37d24b50fa1	clang	1	1: expected ';' after top level declarator
 expr.prim.lambda.general-2	97e2a37d24b50fa1	gcc	1	1: expected ',' or ';' at end of input
-expr.prim.lambda.general-3	7b6f78e97490cff9	clang	1	2: cannot deduce lambda return type from initializer list ;; 4: non-local lambda expression cannot have a capture-default
-expr.prim.lambda.general-3	7b6f78e97490cff9	gcc	1	2: returning initializer list ;; 4: non-local lambda expression cannot have a capture-default
 expr.prim.req.compound-2	26202cac84f9a81e	clang	0	
 expr.prim.req.compound-2	26202cac84f9a81e	gcc	0	
 expr.prim.req.general-1	9e151e783c8c6141	clang	0	
@@ -921,8 +915,6 @@ over.match.best.general-3	c18075d9766ed7bc	clang	0
 over.match.best.general-3	c18075d9766ed7bc	gcc	0	
 over.match.best.general-4	3c924ef512af93b4	clang	0	
 over.match.best.general-4	3c924ef512af93b4	gcc	0	
-over.match.best.general-5	fe82e77813e46512	clang	1	2: cannot default 'operator<=>' because type 'std::strong_ordering' was not found; include <compare>
-over.match.best.general-5	fe82e77813e46512	gcc	0	
 over.match.best.general-6	587d48481e7af1c0	clang	0	
 over.match.best.general-6	587d48481e7af1c0	gcc	0	
 over.match.best.general-8	05ceab6322f4b8d8	clang	1	8: call to 'Fcn' is ambiguous
@@ -1115,8 +1107,6 @@ temp.deduct.type-9	a2a3e3837f2491f6	clang	0
 temp.deduct.type-9	a2a3e3837f2491f6	gcc	0	
 temp.dep.expr-1	902e421d7693a992	clang	0	
 temp.dep.expr-1	902e421d7693a992	gcc	0	
-temp.dep.general-1	aef25155eb8ac973	clang	1	1: no template named 'B' ;; 3: no template named 'B' ;; 4: no template named 'B'
-temp.dep.general-1	aef25155eb8ac973	gcc	1	1: expected template-name before '<' token [-Wtemplate-body] ;; 1: expected '{' before '<' token
 temp.dep.namespace-1	b4697e946688376a	clang	1	1: 'meta' file not found
 temp.dep.namespace-1	b4697e946688376a	gcc	1	
 temp.dep.splice-1	9762eb4ad0d82913	clang	1	3: expected a type ;; 3: expected expression ;; 3: expected ';' after alias declaration ;; 4: expected variable name or 'this' in lambda capture list ;; 12: type name requires a specifier or qualifier ;; 12: block pointer to non-function type is invalid ;; 12: expected expression

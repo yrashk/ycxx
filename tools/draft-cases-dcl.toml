@@ -1,5 +1,16 @@
 # Test context for examples from the pinned draft's declarations chapter.
 
+["dcl.constexpr-1"]
+fingerprint = "84e17bb46f948734"
+reason = "Give constructor checks a valid class and test the invalid class specifier on its own declaration."
+replace = [
+  {from = "constexpr struct pixel {        //! error: pixel is a type", to = "struct pixel {"},
+  {from = "  { square(x); }", to = "  { square(x); }                //! error[gcc]: square has not been defined"},
+  {from = "//! error: square not defined, so small(2)", to = "//! error[ycxx] //! error[clang]: square has not been defined"},
+  {from = "                                // not constant so constexpr not satisfied\n", to = ""},
+]
+append = "\nconstexpr struct invalid_pixel {}; //! error: a class declaration cannot be constexpr\n"
+
 ["dcl.constexpr-2"]
 fingerprint = "1c83e21c62ba0809"
 reason = "Force the uninitialized read in constant evaluation and check the valid constexpr calls. GCC diagnoses the read and ycxx and Clang diagnose the required initializer."

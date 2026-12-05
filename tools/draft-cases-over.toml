@@ -1,5 +1,21 @@
 # Complete the prose examples and standalone calls in the draft's overloading clause.
 
+['over.match.best.general-5']
+fingerprint = "9f60c71e26b49902"
+reason = 'Supply the comparison category and check that the written operator< wins over the rewritten candidate.'
+kind = 'run'
+prepend = '#include <compare>'
+replace = [
+    { from = 'bool b = S() < S();', to = '''bool operator<(const S&, const S&) { return true; }
+
+int main() {
+  bool b = S() < S();''' },
+]
+append = '''
+  return b ? 0 : 1;
+}
+'''
+
 ['over.match.funcs.general-1']
 fingerprint = "95aaceb5076d1dbc"
 reason = 'Distinguish the const member overload on a const lvalue from the mutable overload on a mutable lvalue.'
