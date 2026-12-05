@@ -192,6 +192,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   allocator differs from the omitted primary's allocator. Keep that distinction, and check that
   the explicit alias and deduced primary calls both compile. Learned on #2242.
 
+- **Resolve ordinary deductions before applying an array bound's type fallback.** Binding the
+  bound's type while matching one argument makes the result depend on argument order. Keep the
+  bound with its deduction candidate, then convert it to the selected type before comparing
+  values. Check both argument orders and an independently deduced conflict. Learned on #1407.
+
 - **Give draft examples the scope their syntax requires.** The lambda return deduction example's
   successful capture-default needs block scope. A reviewed harness can provide it, preserve the
   braced-return diagnostic, and check the two intended return types. Learned on #2239.
