@@ -1196,6 +1196,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`ir::Op::…` in `pipeline/` and `ir/lower.cppm`) and ask what each check stands for.
   - Learned on #2597.
 
+- **A function that leaves by a jump needs its own unwind row and a run deep enough to fail.** A
+  tail call tears the frame down before it jumps, so from the epilogue on the unwind table must
+  describe the caller's frame. A unit test of the bytes alone passes when the jump keeps the
+  frame, and a short chain of calls passes too, since the stack holds it.
+  - Do: for any exit other than `ret`, check the frame row at the instruction after the epilogue,
+    and run the code natively a million deep with a large frame, so that a frame left behind
+    overflows the stack.
+  - Learned on #318.
+
 ## Data the front end needs
 
 - **When a gate of many conditions refuses, find out which one before relaxing any.** The

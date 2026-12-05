@@ -206,6 +206,10 @@ export enum class Op : std::uint16_t {
   br [[=control({}, 1)]],
   cond_br [[=control({V}, 2)]],  // true, false
   ret [[=control({S, Vs}, 0)]],
+  // A guaranteed tail call of a `void(void*)` function: the callee's address, then its pointer
+  // argument. The frame is released and control jumps to the callee, which returns to this
+  // function's caller (coroutine symmetric transfer, [expr.await]/5; docs/design/coroutines.md).
+  tail_call_ind [[=control({S, V, V}, 0)]],
   unreachable [[=control({}, 0)]],
 
   // Variadic cursors. Start sets the cursor at its operand to the enclosing function's first
@@ -643,6 +647,10 @@ std::expected<void, std::string> verify(const Function& f) {
           unwinding.push_back({*call, f.succs_of(n)[1].target});
           break;
         }
+        case Op::tail_call_ind:
+          if (t(1) != Type::ptr || t(2) != Type::ptr) return at("a tail call takes a callee and an argument, both ptr");
+          if (!f.results.empty() || f.indirect_result) return at("a tail call ends a function that returns nothing");
+          break;
         case Op::ret: {
           if (ops.size() - 1 != f.results.size()) return at("returns the wrong number of values");
           for (std::size_t i = 1; i < ops.size(); ++i)
