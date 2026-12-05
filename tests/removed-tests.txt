@@ -9,6 +9,7 @@ tests/draft/cpp/cpp.module-3.accept.cpp #2417 The phase-four replacement checks 
 tests/draft/cpp/cpp.module-4.accept.cpp #2417 The phase-four replacement checks the emitted tokens of the attribute list beginning after a newline.
 tests/draft/cpp/cpp.module-5.accept.cpp #2417 The phase-four replacement checks the emitted tokens of the module directive and following declaration.
 tests/draft/cpp/cpp.replace.general-1.accept.cpp #78 The draft specifies four invalid redefinitions, now checked in a reject test.
+tests/draft/dcl/dcl.fct.def.coroutine-2.accept.cpp #2427 Replaced with a run test that checks the original generator output and the result of an observed frame allocation failure.
 tests/draft/expr/expr.prim.lambda.capture-13.accept.cpp #350 Replaced by expr.prim.lambda.capture-13.run.cpp, which instantiates both captures and checks the observed values.
 tests/draft/expr/expr.prim.lambda.capture-5.accept.cpp #2375 Replaced by expr.prim.lambda.capture-5.run.cpp, which checks the entered branch and both ways of discarding it.
 tests/draft/over/over.match.best.general-7.accept.cpp #2385 Replaced by over.match.best.general-7.run.cpp, which checks the deduced types and the selected constructors.
