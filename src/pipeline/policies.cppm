@@ -8,6 +8,7 @@ import ycxx.items;
 import ycxx.pp;
 import ycxx.sema;
 import :back;
+import :diagnostic;
 import :front;
 import :lines;
 import :policy_registry;
