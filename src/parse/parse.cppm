@@ -352,7 +352,7 @@ public:
     }
     for (u32 k = 0; k < items.items.size(); ++k) {
       const items::Item& it = items.items[k];
-      if (!x.in_class[k] && (it.specialization || std::ranges::any_of(it.names, [](const items::DeclName& n) {
+      if (!x.in_class[k] && (it.specialization || it.explicit_instantiation || std::ranges::any_of(it.names, [](const items::DeclName& n) {
                                return (n.flags & items::name_flag::specialization) != 0;
                              }))) {
         x.specializations.push_back(k);
@@ -932,6 +932,23 @@ public:
     class_items_.emplace(std::to_underlying(spec), item);
     class_entities_.emplace(item, spec);
     class_heads_.emplace(item, head);
+  }
+  // A function's explicit instantiation ([temp.explicit]) at `item`: a declaration
+  // (`extern template`) or a definition. The first of each kind counts.
+  void explicitly_instantiated(EntityId e, u32 item, bool definition) {
+    (definition ? instantiation_definitions_ : instantiation_declarations_).emplace(std::to_underlying(e), item);
+  }
+  // Whether function `e` is the subject of an explicit instantiation declaration before `item`
+  // and of no explicit instantiation definition there ([temp.explicit]/12: a definition follows
+  // the declaration). Unless it is inline or its return type is deduced, it is then a declared
+  // specialization, not instantiated in this unit ([temp.inst]/1).
+  bool instantiation_declared(EntityId e, u32 item) {
+    specializations_before(e, item);
+    const u32 key = std::to_underlying(e);
+    auto declaration = instantiation_declarations_.find(key);
+    if (declaration == instantiation_declarations_.end() || declaration->second >= item) return false;
+    auto definition = instantiation_definitions_.find(key);
+    return definition == instantiation_definitions_.end() || definition->second > item;
   }
   // Whether `e` is explicitly specialized before `item` ([temp.expl.spec]): then it is never
   // instantiated from its template.
@@ -2356,6 +2373,8 @@ private:
   std::set<u32> instantiating_;                  // specializations whose instantiation is running
   std::map<u32, u32> var_templates_;             // by variable template entity: its defining item
   std::map<u32, u32> explicit_specs_;            // by specialization: the item of its first explicit specialization
+  // By function: the item of its first explicit instantiation declaration, and definition.
+  std::map<u32, u32> instantiation_declarations_, instantiation_definitions_;
   std::map<u32, u32> class_points_;              // by class template specialization: its point of instantiation
   u32 spec_scan_ = 0;  // how many of the index's specializations `specializations_before` has analysed
   // How many of `Index::specializations_by_name`'s, by name, and of its unnamed ones, the
@@ -4901,6 +4920,10 @@ private:
   // and before a requires-clause if it is a template. It declares no name; class template argument
   // deduction reads it (`Program::deduction_guides`).
   void deduction_guide();
+  // An explicit instantiation ([temp.explicit]) of a function template specialization or of a
+  // member function of a class template specialization: `extern template R f<A>(A);` declares it,
+  // `template R f<A>(A);` defines it. It declares no name; `Program::instance` reads it.
+  void explicit_instantiation();
   // A lambda in a constraint's definition belongs to no declaration; its closure type there is a
   // pattern, and each satisfaction has its own (`AtomAnalysis`).
   sema::Sema::ClosureOwner constraint_owner() {
@@ -10832,6 +10855,11 @@ const Program::Instance* Program::instance(EntityId spec, u32 point) {
     for (const ast::DeclSema& d : w_->ins.seqs.elements(cell.value.decls))
       if (d.entity == spec) decl = d;
     if (!decl) return nullptr;
+    // A declared specialization through `extern template` ([temp.inst]/1): a member defined in
+    // its class is inline ([class.mfct]/1), and so instantiated still.
+    if (k != decl_item && !(decl->flags & (sema::decl_flag::inline_ | sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) &&
+        !w_->types.has_placeholder(w_->types.rec(decl->type).inner) && instantiation_declared(spec, point))
+      return nullptr;
     // Defined outside the class: its body names the definition's parameters, of the types the
     // class's instantiation gave them ([dcl.fct]/9).
     if (k != decl_item && w_->ins.seqs.size(item_sema(k).value.decls) > 0) {
@@ -10865,6 +10893,10 @@ const Program::Instance* Program::instance(EntityId spec, u32 point) {
     return &instances_.back();
   }
   ast::DeclSema tmpl = w_->ins.seqs.at(item_sema(k).value.decls, 0);
+  // A declared specialization through `extern template` ([temp.inst]/1).
+  if (!(tmpl.flags & (sema::decl_flag::inline_ | sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) &&
+      !w_->types.has_placeholder(w_->types.rec(tmpl.type).inner) && instantiation_declared(spec, point))
+    return nullptr;
   std::vector<ast::TemplateParamSema> head = w_->ins.seqs.elements(tmpl.template_params);
   const sema::u16 depth = head.empty() ? 0 : head[0].depth;
   sema::Bindings args = sema::Bindings::of(depth, rec.args);
