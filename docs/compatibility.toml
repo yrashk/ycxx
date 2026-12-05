@@ -858,7 +858,7 @@ prior = "Omit constraints from symbols, matching the Darwin Clang oracle recorde
 spec = "Use the current Itanium proposal for supported template-head and trailing Q constraints and the Tk prefix for a constrained parameter."
 gcc = "Use the current primary encoding. Qualified concept expressions use unqualified names and converted arguments. A bare boolean template-parameter constraint is omitted as in GCC 16.2."
 clang = "Use the Q and Tk encodings tested against upstream Clang 23.1.6, with qualified concept names and written arguments."
-limits = "The Itanium proposal is open. The interoperable cases are the concept names, literals, parameters, logical combinations, and written expression forms specified in this table. The vendor encoding keeps other retained clauses distinct. Builtin emission diagnostics and nested-name rules have their own entries."
+limits = "The Itanium proposal is open. The interoperable cases are the concept names, literals, parameters, logical combinations, and written expression forms specified in this table. The vendor encoding keeps other retained clauses distinct, including an atom whose value-dependent template argument has no dependent value form (`bc<T() == T::value>::value`, #209). Builtin emission diagnostics and nested-name rules have their own entries."
 evidence = ["docs/design/ast.md", "tests/own/templates/c6-overloads.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
