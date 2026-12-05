@@ -1,7 +1,6 @@
 // #1417 (the triviality checks of copy-ctor-deleted.run.cpp) [class.copy.ctor], [dcl.fct.def.delete], [over.match.viable], [special]: a
 // constrained `= delete` copy constructor makes the class non-copyable only for the
 // arguments that satisfy its constraints; the complementary `= default` one serves the rest.
-// XFAIL: ycxx type-trait built-ins do not classify class template specializations yet (#218)
 template<class T> concept Copyable = requires(const T& t) { T(t); };
 template<class T> concept Small = sizeof(T) <= 2;
 
