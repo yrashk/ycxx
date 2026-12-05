@@ -4317,6 +4317,15 @@ quieted first. The interpreter reinterprets the stored bits, and native code mov
 between register files (`FMOV` on AArch64, the stack slot through RAX on x86-64). A
 non-floating operand is diagnosed, as Clang and GCC do. libycxx's `cmath_exact.hpp` uses them.
 
+`__builtin_isinf`, `__builtin_isfinite`, `__builtin_isnormal` and `__builtin_fpclassify` (#1625)
+take the same operands (`fpclassify` after its five `int` results) and compare the magnitude
+(`fabs`) with infinity, zero and the format's least normal number (`float_min_normal`, built from
+the format's shape), so x87 and binary128 need no bit tests. `fpclassify` is a chain of `select`s.
+`__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`, `islessgreater` and
+`isunordered` convert their operands to the common type in sema, which rejects a pair with no
+floating operand as GCC and Clang do, and are one or two `fcmp`s. libycxx's `cmath_std.hpp` uses
+them for `std::isinf`, `std::fpclassify` and the comparison functions.
+
 ## C library string and memory builtins (#248, #1093, #1170)
 
 `__builtin_memchr`, `__builtin_memcmp`, `__builtin_memcpy`, `__builtin_memmove`,
@@ -4358,10 +4367,16 @@ of narrow characters
 behavior. The `memchr-*` fixtures mark the oracle disagreements, and the compatibility test
 exercises the selected modes.
 
-## GNU float inverse cosine builtin (#1615)
+## GNU `<math.h>` builtins (#1615, #1625)
 
 `__builtin_acosf(x)` uses the same implicit C library declaration with signature
-`float acosf(float)`. The argument converts to `float` once and the result is a
+`float acosf(float)`. The other `<math.h>` functions libycxx's `cmath_builtins.hpp` calls, 55 of
+them, each for `float`, `double` and `long double` (`__builtin_acosl`, `__builtin_frexpl`,
+`__builtin_lroundl`, ...), are rows of `sema::library_functions` in the same way; `CType` names
+their parameter and result types, including `int*`, `long`, `long long` and the floating
+pointers. GCC 16.2 and Clang 23 call the same C functions in native code for most of them (both
+inline some, such as `floor` and `copysign`, at `-O2`); ycxx always calls them. The `_Float128`
+carriers are not instantiated, since ycxx has no `_Float128`. `__builtin_nan`, `__builtin_nanf` and `__builtin_nanl` with an argument that is not a string literal call the rows `nan`, `nanf` and `nanl`, as both oracles do, for libycxx's `std::nan`. The argument converts to `float` once and the result is a
 `float` prvalue. Class arguments can use the existing exact non-explicit `operator float()`
 path. General conversion function resolution remains #219. Dependent calls are checked
 again at instantiation. The declaration has glibc's `noexcept` on Linux and the ordinary

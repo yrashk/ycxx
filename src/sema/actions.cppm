@@ -6007,7 +6007,7 @@ public:
     for (std::size_t i = 0; i < args.size(); ++i) {
       const QualType param = signature.params[i];
       Ex arg = args[i];
-      if (f.params[i] == CType::float_ && types().is_class(arg.type()))
+      if (floating_ctype(f.params[i]) && types().is_class(arg.type()))
         arg = exact_conversion_call(arg, param, arg.begin, /*allow_explicit=*/false).value_or(arg);
       arg = convert(arg, param, arg.begin);
       if (!arg.ok()) return {NodeId::none, begin, end};

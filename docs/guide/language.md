@@ -632,6 +632,12 @@ standard unsigned operands and a writable unsigned destination with widths up to
 or `long double` (binary64, x87 or binary128) in constant expressions, and in native code on the
 targets ycxx generates code for.
 
+`__builtin_isinf`, `__builtin_isfinite`, `__builtin_isnormal` and `__builtin_fpclassify` classify
+the same types, and `__builtin_isgreater`, `__builtin_isgreaterequal`, `__builtin_isless`,
+`__builtin_islessequal`, `__builtin_islessgreater` and `__builtin_isunordered` compare them without
+promotion beyond their common type, as libycxx's `<cmath>` uses them.
+[#1625](https://github.com/yrashk/ycxx/issues/1625)
+
 `__builtin_bit_cast` converts between the binary32 and binary64 types and the unsigned integers
 of their width, and an x87 or binary128 `long double` to and from a 16-byte class of unsigned
 members. [#1997](https://github.com/yrashk/ycxx/issues/1997)
@@ -669,8 +675,10 @@ expressions.
 [#248](https://github.com/yrashk/ycxx/issues/248) [#1093](https://github.com/yrashk/ycxx/issues/1093)
 [#1092](https://github.com/yrashk/ycxx/issues/1092) [#1170](https://github.com/yrashk/ycxx/issues/1170)
 
-`__builtin_acosf` calls the C library's float inverse cosine at run time.
-[#1615](https://github.com/yrashk/ycxx/issues/1615)
+The `<math.h>` built-ins that libycxx's `<cmath>`, `<complex>` and `<valarray>` use, such as
+`__builtin_acosf`, `__builtin_acosl`, `__builtin_sqrt`, `__builtin_frexpl` and `__builtin_lroundl`,
+call the C library's `float`, `double` and `long double` functions at run time.
+[#1615](https://github.com/yrashk/ycxx/issues/1615) [#1625](https://github.com/yrashk/ycxx/issues/1625)
 
 ### Allocation
 
