@@ -1138,6 +1138,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     error, before guessing at the shape.
   - Learned on #2564.
 
+- **Look for an unused form before adding one.** #2511 needed IR paths to tell a class's direct
+  nonvirtual `A` from its virtual `A`. The issue suggested indexing bases by position through the
+  AST, the layout query and the interpreter. But `ir::Step::vbase` already existed, declared and
+  never produced. Giving it the meaning "the virtual base of this class" changed one lookup and
+  two irgen sites. Every other producer of `Step::base` kept its meaning.
+  - Do: before designing a new IR or AST form, grep the existing enums for a declared but unused
+    value that fits, and check that nothing consumes it yet.
+  - Learned on #2511.
+
 - **Test a pack feature with zero, one and several elements: one element can hide a nested
   pack.** `format_string<Args...>` (an alias over `type_identity_t<Args>...`) nested the function's
   pack inside the alias's, so the class always had one pack element (#2518). Calls with one
@@ -1789,6 +1798,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a caller adds a condition to a standard-named predicate, fix the predicate instead
     and check what its callers do with the corrected answer.
   - Learned on #2531.
+
+- **An early return for a case that could not happen outlives the reason for it.** On #340,
+  `Sema::enclosing_class` returned none for every class specialization, because when it was
+  written no specialization was a member of a class. Member class templates of class templates
+  made that possible. The guard hid the enclosing class from their members, and the errors named
+  something else: `friend view;` "needs a type specifier", and `int g(O& o) { … }` was read as a
+  variable, so the call `x.g(*this)` reported "called object of type 'int'".
+  - Do: when a new form of entity appears (here, a specialization scoped in a class), grep the
+    predicates on its record (`templ != EntityId::none`) for early returns that assumed it could
+    not exist. When an error names a call or a type specifier, first check that the declaration
+    it rests on parsed as one: a parameter whose type did not resolve turns a function into a
+    variable.
+  - Learned on #340.
 
 ## Evidence and tests
 
