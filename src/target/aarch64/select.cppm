@@ -93,9 +93,9 @@ class Selector {
       if (f_.node(end).op != l2::Op::unwind_br) continue;
       const auto call = l2::unwinding_call(f_, b);
       if (!call) return std::unexpected("an unwinding block needs a call");
-      // A pad leading to a try block's catch (...) handler holds that catch clause (#2184).
-      const bool caught = (f_.node(end).flags & l2::bit(ir::Flag::caught)) != 0;
-      m_.unwinds.push_back({*call, f_.succs_of(end)[1].target, caught});
+      // A pad leading to a try block's handlers holds their catch clauses (#2184, #2454).
+      const auto chain = static_cast<std::uint32_t>(f_.imms_of(end)[0]);
+      m_.unwinds.push_back({*call, f_.succs_of(end)[1].target, chain != 0, chain});
     }
     if (!m_.unwinds.empty())
       if (auto valid = l2::verify(f_); !valid) return std::unexpected(valid.error());
@@ -488,7 +488,27 @@ class Selector {
         d = new_vreg(f_.type(f_.result(n, r)));
         vreg_of_[raw(f_.result(n, r))] = d;
       }
-    munch(n, d);
+    switch (nd.op) {
+      case l2::Op::frame_address:
+      case l2::Op::return_address: frame_query(n, d); return;
+      default: munch(n, d);
+    }
+  }
+
+  // x29 points at the frame record: the caller's x29, then the return address (AAPCS64 §6.4.6).
+  // Each level follows a saved x29.
+  void frame_query(NodeId n, std::uint32_t d) {
+    std::uint32_t record = new_vreg(Type::ptr);
+    emit(mov(MOp::vreg(record), MOp::preg(R::fp)));
+    for (std::uint64_t level = 0; level < f_.imms_of(n)[0]; ++level) {
+      const std::uint32_t next = new_vreg(Type::ptr);
+      emit({Form::LDRui, true, 3, 3, {MOp::vreg(next), MOp::vreg(record), MOp::imm(0)}});
+      record = next;
+    }
+    if (f_.node(n).op == l2::Op::return_address)
+      emit({Form::LDRui, true, 3, 3, {MOp::vreg(d), MOp::vreg(record), MOp::imm(8)}});
+    else
+      emit(mov(MOp::vreg(d), MOp::vreg(record)));
   }
 
   // `v` of type `t` extended to `bits`, by its signedness `s`; `v` itself when it is that wide.

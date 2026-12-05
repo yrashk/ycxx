@@ -199,8 +199,8 @@ func @3 {
 ^ok:
   ret %s1, %r
 ^lpad(%t: !state, %e: !exn, %a2: T1):
-  %m: T2 = eh.match %e [T7]
-  cond_br %m ^catch(%t, %e), ^out(%t, %e)
+  %t0: !state, %m: T2 = eh.match %t, %e [T7]
+  cond_br %m ^catch(%t0, %e), ^out(%t0, %e)
 ^catch(%t1: !state, %e1: !exn):
   %t2: !state, %obj: T8 = catch.begin %t1, %e1
   %t3: !state = catch.end %t2, %e1

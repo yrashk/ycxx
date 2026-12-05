@@ -1,3 +1,7 @@
+["cpp.pre-1"]
+fingerprint = "d4a71d0c96f1e33b"
+skip = 'Directive classification needs prepared <string> and "squee" header units and an oracle for the phase-four keyword tokens. Clang exposes processed keywords in -E output, while GCC prints the same spellings for directive and ordinary tokens (#320).'
+
 ["cpp.pre-3"]
 fingerprint = "a514603604dd5a8d"
 kind = "pp"
@@ -249,3 +253,61 @@ f(2 * (2+(3,4)-0,1)) | f(2 * (~ 5)) & f(2 * (0,1))^m(0,1);
 int i[] = { 1, 23, 4, 5, };
 char c[2][6] = { "hello", "" };
 '''
+
+["cpp.module-1"]
+fingerprint = "56c6bae4718dd8d0"
+kind = "pp"
+modules = true
+reason = "Check the rejected name extension and accepted module attribute in separate preprocessing runs."
+
+["cpp.module-1".files]
+"cpp.module-1.common.h" = "#define DOT_BAR .bar\n#define MOD_ATTR [[vendor::shiny_module]]\n"
+"cpp.module-1.rejected.h" = "#define DOT_BAR .bar //! error[gcc]\n#define MOD_ATTR [[vendor::shiny_module]]\n"
+
+[["cpp.module-1".parts]]
+blocks = [2]
+translation_unit = true
+replace = [
+  {from = '#include "common.h"', to = '#include "cpp.module-1.rejected.h"'},
+  {from = '//! error:', to = '//! error[clang] //! error[ycxx]:'},
+]
+output = "module;\nexport module foo .bar;\n"
+
+[["cpp.module-1".parts]]
+blocks = [3]
+translation_unit = true
+replace = [{from = '#include "common.h"', to = '#include "cpp.module-1.common.h"'}]
+output = "module;\nexport module M [[vendor::shiny_module]];\n"
+
+["cpp.module-2"]
+fingerprint = "43ff661bc2b701d0"
+kind = "pp"
+modules = true
+reason = "Check the required preprocessing diagnostic for a module-name dot on the next line."
+prepend = "// XFAIL: gcc GCC 16 accepts the dot following a newline in the module directive #2417\n"
+output = "export module a\n.b;\n"
+
+["cpp.module-3"]
+fingerprint = "84fd6fc73ebb0355"
+kind = "pp"
+modules = true
+reason = "Check a module directive whose attribute list starts on its first line and continues on the next."
+output = "export module M [[ attr1, attr2 ]];\n"
+
+["cpp.module-4"]
+fingerprint = "31d51064af2233b1"
+kind = "pp"
+modules = true
+reason = "Check a module directive whose attribute list starts on the line after the module name."
+output = "export module M [[ attr1, attr2 ]];\n"
+
+["cpp.module-5"]
+fingerprint = "7dc639e5ee91549e"
+kind = "pp"
+modules = true
+reason = "Check that preprocessing preserves a declaration split across lines after the module semicolon."
+output = "export module M; int n;\n"
+
+["cpp.import-1"]
+fingerprint = "1a4c87164ae5339e"
+skip = "Needs ordered builds of the header units and named module f. GCC diagnoses the conflicting imported definitions of Z in e.h, while Clang accepts the transitive import and expands Z to a (#320, #78)."
