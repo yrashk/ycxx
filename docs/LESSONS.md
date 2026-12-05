@@ -977,6 +977,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A construct in a template pattern needs only a well-formed dependent node.** `<unordered_map>`
+  stopped at `auto [__f, __l] = __range_of(k);` in a member of a class template. Function
+  templates are parsed again from their tokens for each instantiation, so binding "at
+  instantiation" needed no deferred state.
+  - Do: when a construct fails in a pattern because its operand is dependent, give the names it
+    declares `Builtin::dependent` and return a node that holds the operand. Do the real work on
+    the instantiation's parse, which sees concrete types (`bind_structured`).
+  - Do: a call that only argument-dependent lookup may find, with explicit template arguments
+    (`get<i>(e)` in [dcl.struct.bind]/4), is a `DepName` callee with `explicit_template_args`.
+    `with_adl` carries the arguments to the overload set it builds.
+  - Learned on #285.
+
 - **Add a builtin family from libycxx's carrier, not one spelling per issue.** `__builtin_acosf`
   (#1615), `__builtin_acos` (#1634) and `__builtin_acosl` (#1625) were three issues and three
   slices. Each fixed only the first error of `<cmath>`, the next spelling in the same `if

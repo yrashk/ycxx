@@ -6407,8 +6407,19 @@ static argument tracked in #1301 and #209.
   type in `decltype(x)` and aliases its referent, including through a const hidden object.
   Reference bindings extend a temporary's lifetime, including through a comma's right operand.
   Conditional and array-subscript paths to a temporary need lifetime lowering (#157).
-  A complete `std::tuple_size<E>` with a member named `value` selects the tuple-like protocol,
-  which is diagnosed as unsupported.
+- **Tuple-like structured bindings** ([dcl.struct.bind]/4, #285): a complete `std::tuple_size<E>`
+  with a member named `value` selects the protocol, and its value must be a public integral
+  constant equal to the number of names. `Sema::tuple_binding_element` calls `e.get<i>()` when
+  member lookup finds a `get` template whose first template parameter is a constant parameter,
+  and otherwise `get<i>(e)` with argument-dependent lookup alone (a `DepName` callee carrying
+  explicit template arguments). `e` is an lvalue only for an lvalue-reference hidden variable.
+  Each name is a reference of type `Ti&` or `Ti&&` to the result, extending a temporary, and
+  `decltype(name)` is `Ti` from `std::tuple_element<i, E>::type`.
+- **Structured bindings in range-for and templates** (#285): a for-range-declaration can be a
+  structured binding, bound from `*__begin` as a copy-initialized declaration. A dependent
+  initializer gives the names a dependent type in the pattern; the instantiation binds them.
+  Class template specializations still take only the tuple-like path; their data members do
+  not bind yet.
 - **Deduced return types:** each `return` deduces and the first fixes the type for the rest of
   the body ([dcl.spec.auto.general]/11); no return deduces `void`. `BodySema` carries the deduced
   function type (`deduced`, `deduced_type`). Naming the function (`Sema::deduced_function`) asks
