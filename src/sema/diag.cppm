@@ -496,6 +496,8 @@ enum class Diag : std::uint32_t {
   builtin_atomic_const [[=message{Severity::error, "this GNU atomic requires a writable object"}]],
   builtin_atomic_expected [[=message{Severity::error, "compare-exchange requires an expected pointer to unqualified '{0:t}'"}]],
   builtin_atomic_order [[=message{Severity::error, "invalid GNU atomic memory order for this operation"}]],
+  builtin_frame_level [[=message{Severity::error, "the level of '{0:n}' must be a constant expression"}]],
+  builtin_frame_level_range [[=message{Severity::error, "the level {1} of '{0:n}' is outside the valid range [0, 65535]"}]],
   builtin_atomic_failure_order [[=message{Severity::error, "invalid GNU atomic compare-exchange failure order"}]],
   builtin_atomic_lock_free [[=message{Severity::error, "this GNU lock-free query requires size 3 or a native atomic width and a constant null alignment argument"}]],
   va_start_context [[=message{Severity::error, "va_start requires an enclosing variadic function"}]],

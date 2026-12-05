@@ -60,6 +60,9 @@ members declared later in the class.
 
 - Unqualified calls can find and rank functions in associated namespaces, including those of
   class template type arguments in ordinary calls.
+- A call with explicit template arguments, such as `get<0>(t)` or `use_facet<F>(loc)`, finds the
+  function template by argument-dependent lookup even when no template of that name is visible
+  ([#1766](https://github.com/yrashk/ycxx/issues/1766)).
 - Ordinary free binary operators use argument-dependent lookup, including associated base
   namespaces.
 - Dependent binary operators on classes, class template specializations included, also find
@@ -634,6 +637,11 @@ executing it. [#1065](https://github.com/yrashk/ycxx/issues/1065)
 
 `__builtin_LINE()` reports the presumed line, including the call site of an omitted ordinary
 function argument. [#327](https://github.com/yrashk/ycxx/issues/327)
+
+`__builtin_return_address(n)` and `__builtin_frame_address(n)`, used by libycxx's
+`<stacktrace>`, read the return address or frame record `n` frames up, on arm64 macOS and on
+x86-64 and arm64 Linux. The level is a constant from 0 to 65535; GCC accepts a larger one.
+[#2097](https://github.com/yrashk/ycxx/issues/2097)
 
 ### Checked arithmetic
 
