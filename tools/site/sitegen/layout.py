@@ -5,7 +5,10 @@ shares with libycxx.org (yrashk/libycxx site/); keep the markup of the two in st
 """
 
 from dataclasses import dataclass, field
+from functools import cache
+import hashlib
 from html import escape
+from pathlib import Path
 
 SITE_URL = 'https://ycxx.org/'
 REPO_URL = 'https://github.com/yrashk/ycxx'
@@ -99,13 +102,37 @@ def toc(page, root):
     return '<ul class="toc">' + ''.join(items) + '</ul>'
 
 
+ASSETS = Path(__file__).resolve().parents[3] / 'site' / 'assets'
+
+
+@cache
+def asset_version(path):
+    """A short hash for `?v=` on site/assets/`path`, so a page and the files it names change
+    together: a browser may reuse a cached file for a while without asking (GitHub Pages allows
+    10 minutes), and a page with older or newer scripts breaks (#2641). An ES module's hash covers
+    the .js files beside it, which it imports with its own `v`."""
+    file = ASSETS / path
+    if not file.is_file():
+        return ''
+    files = [file] + (sorted(f for f in file.parent.glob('*.js') if f != file) if path.endswith('.js') else [])
+    h = hashlib.sha256()
+    for f in files:
+        h.update(f.name.encode() + b'\0' + f.read_bytes())
+    return h.hexdigest()[:12]
+
+
+def asset(root, path):
+    v = asset_version(path)
+    return f'{root}assets/{path}' + (f'?v={v}' if v else '')
+
+
 def render(page, build, root=None):
     """The whole HTML document for `page`; `build` carries the commit and date of this build.
     `root` overrides the relative prefix (404.html, served at any depth, uses "/")."""
     root = root_of(page.path) if root is None else root
-    css = ''.join(f'<link rel="stylesheet" href="{root}assets/{c}">' for c in page.css)
-    js = ''.join(f'<script src="{root}assets/{j}"></script>' for j in page.js)
-    js += ''.join(f'<script type="module" src="{root}assets/{j}"></script>' for j in page.module_js)
+    css = ''.join(f'<link rel="stylesheet" href="{asset(root, c)}">' for c in page.css)
+    js = ''.join(f'<script src="{asset(root, j)}"></script>' for j in page.js)
+    js += ''.join(f'<script type="module" src="{asset(root, j)}"></script>' for j in page.module_js)
     canonical = SITE_URL + page.path
     title = 'ycxx' if page.path == '' else f'{page.title} · ycxx'
     full_title = 'ycxx — an independent, resident C++26 compiler' if page.path == '' else title
@@ -126,8 +153,8 @@ def render(page, build, root=None):
 <link rel="canonical" href="{canonical}">
 <link rel="alternate" type="text/markdown" href="{root}{page.path}index.md" title="This page as Markdown">
 <link rel="icon" href="{root}assets/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="{root}assets/site.css">
-<link rel="stylesheet" href="{root}assets/ycxx.css">{css}
+<link rel="stylesheet" href="{asset(root, 'site.css')}">
+<link rel="stylesheet" href="{asset(root, 'ycxx.css')}">{css}
 </head>
 <body>
 <div class="mobile-bar">

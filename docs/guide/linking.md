@@ -174,10 +174,12 @@ be deduced from `auto` or `decltype(auto)`.
 [#643](https://github.com/yrashk/ycxx/issues/643)
 
 x87 `long double` does the same with x87 instructions, and its fixed-prototype arguments and
-results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). Not yet:
+results pass as GCC's do ([#645](https://github.com/yrashk/ycxx/issues/645)). So do classes
+holding one by value, such as `std::chrono::duration<long double>`
+([#1910](https://github.com/yrashk/ycxx/issues/1910)). Not yet:
 
-- a `long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909))
-- a class holding one by value ([#1910](https://github.com/yrashk/ycxx/issues/1910))
+- a `long double` through an ellipsis or `va_arg` ([#1909](https://github.com/yrashk/ycxx/issues/1909)),
+  or a class through an ellipsis ([#196](https://github.com/yrashk/ycxx/issues/196))
 
 See also:
 
@@ -209,7 +211,9 @@ the stack and return through memory.
   with Clang. GCC passes it in registers, and so does `-fcompat=gcc`: build objects that
   exchange such classes with GCC in that mode.
   [#2079](https://github.com/yrashk/ycxx/issues/2079)
-- Records holding `long double` or bit-fields are not supported yet.
+- Records with named bit-fields or alignment specifiers up to 16 pass as GCC's and Clang's do:
+  a bit-field counts as an integer over the bytes it occupies.
+  [#1933](https://github.com/yrashk/ycxx/issues/1933)
 
 [Linux integer aggregate ABI](../design/linux-integer-aggregates.md)
 
@@ -241,9 +245,9 @@ entity has one address and, for a static local, one initialization in the progra
 linker or the system's, also beside GCC's and Clang's objects. ELF data goes in COMDAT groups as
 GCC and Clang emit it. An inline variable, or a template's static data member, that is
 initialized by code is initialized once, by the first unit that runs its initializer, under a
-guard variable shared with GCC's and Clang's objects. On Linux its type cannot have a destructor
-yet ([#400](https://github.com/yrashk/ycxx/issues/400)), and an in-class `static inline` member
-of a class template still needs a constant initializer
+guard variable shared with GCC's and Clang's objects, and destroyed once at exit
+([#400](https://github.com/yrashk/ycxx/issues/400)). An in-class `static inline` member of a
+class template still needs a constant initializer
 ([#368](https://github.com/yrashk/ycxx/issues/368)).
 [#1928](https://github.com/yrashk/ycxx/issues/1928) · [#2051](https://github.com/yrashk/ycxx/issues/2051)
 
@@ -350,6 +354,21 @@ peer's handler. A hosted GCC or Clang handler can also catch by const reference 
 ycxx ELF object when the record is initialized explicitly and has one public `int` field. This
 works with either producer RTTI flag. [#1237](https://github.com/yrashk/ycxx/issues/1237)
 
+On x86-64 and AArch64 Linux, a `try` block whose only handler is `catch (...)` catches any
+exception its body throws, after destroying the objects created there. The handler can rethrow
+with `throw;`, return, break or continue, or throw an exception of its own. Try blocks can nest,
+including inside handlers, lambdas and `noexcept` functions. [#2184](https://github.com/yrashk/ycxx/issues/2184)
+
+A `try` block can also have any number of handlers that catch a class by reference, such as
+`catch (const std::exception& e)` or `catch (Error&)`, optionally followed by `catch (...)`. The
+first handler whose class is the exception's class or one of its public bases takes it, and an
+exception no handler takes goes on to the enclosing `try` block or the caller. This works with
+exceptions thrown by GCC- or Clang-compiled code and by libycxx, such as the `std::out_of_range`
+from `vector::at`. In a `noexcept` function, such an exception calls `std::terminate` with the
+exception still current. Handlers that catch a class by value, a pointer or a scalar, and
+function `try` blocks, are not supported yet. [#2454](https://github.com/yrashk/ycxx/issues/2454) ·
+[#89](https://github.com/yrashk/ycxx/issues/89)
+
 A host-linked ycxx function can use one `catch (...)` to return an integer literal when a direct
 call on its parameter to an externally defined `int(int)` function throws. It can also use one
 `catch (int value)` to return the caught integer and let exceptions of other types reach the
@@ -382,8 +401,9 @@ pending in its function as a throwing call does.
 On both Linux targets, a `throw` of a class with a constructor or destructor, or with bases,
 builds the object in the runtime's exception memory and frees that memory if the constructor
 throws. A peer's handler catches it by the class or a public base, and the runtime calls its
-destructor after the handler. Classes with a virtual base and classes aligned above 16 bytes are
-refused at the `throw`. ycxx's own handlers do not catch class objects yet
+destructor after the handler, by a virtual base too when ycxx constructs the class (see
+[Virtual base classes](classes.md#virtual-base-classes)). Other classes with a virtual base, and
+classes aligned above 16 bytes, are refused at the `throw`. ycxx's own handlers do not catch class objects yet
 ([#2184](https://github.com/yrashk/ycxx/issues/2184)).
 [#2050](https://github.com/yrashk/ycxx/issues/2050)
 

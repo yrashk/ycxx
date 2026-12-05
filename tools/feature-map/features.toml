@@ -903,7 +903,7 @@ std = 'C++23'
 ftm = '__cpp_multidimensional_subscript'
 detect = '\boperator\s*\[\s*\]\s*\([^()]*,'
 status = 'done'
-note = "A class object's `operator[]` takes the expression-list, with pack expansions, in templates, `noexcept` and `decltype` (#296). The built-in operator takes one index; `-fcompat=gcc` reads a top-level comma as a comma expression with a warning. Braced arguments of member calls are #1786; packs in constraint symbols are #1789."
+note = "A class object's `operator[]` takes the expression-list, with pack expansions, in templates, `noexcept` and `decltype` (#296). The built-in operator takes one index; `-fcompat=gcc` reads a top-level comma as a comma expression with a warning. A braced argument of a class's `operator[]` is ranked as for any member call (#1786); packs in constraint symbols are #1789."
 probe = '''
 struct M { int operator[](int i, int j) const { return i * 10 + j; } };
 int main() { M m; return m[1, 2] == 12 ? 0 : 1; }
@@ -2272,14 +2272,21 @@ group = 'temp'
 clauses = ['temp.inst', 'temp.explicit']
 std = 'C++98'
 detect = '\btemplate\s+(?:class|struct)\s+[\w:]+\s*<|\bextern\s+template\b'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/explicit-instantiation/functions.run.cpp',
+  'own/explicit-instantiation/across-units.run.cpp',
+  'own/explicit-instantiation/functions.reject.cpp',
+  'own/explicit-instantiation/storage-class.reject.cpp',
+]
+note = 'Explicit instantiation declarations and definitions of function template specializations and of member functions of class template specializations (#2394). Classes, variables and member templates (#315) remain.'
 probe = '''
 template<class T> struct A { T f() { return T(); } };
 template struct A<int>;
 extern template struct A<long>;
 int main() { A<int> a; return a.f(); }
 '''
-issues = [315]
+issues = [315, 2394]
 
 [[feature]]
 id = 'temp-res'
@@ -2989,7 +2996,7 @@ coverage_tests = [
   'own/builtins/offsetof-bit-field.reject.cpp',
   'own/builtins/builtin-clzll-constexpr.accept.cpp',
 ]
-note = '`__builtin_offsetof` and the `offsetof` macro of `<cstddef>` give the offsets of direct non-static data members of ordinary standard-layout classes. `__builtin_acosf` calls the C library float inverse cosine at run time (#1615). Compound member designators, the `<bit>` and `<limits>` built-ins such as `__builtin_popcount`, and the remaining numeric built-ins are tracked in #248.'
+note = '`__builtin_offsetof` and the `offsetof` macro of `<cstddef>` give the offsets of direct non-static data members of ordinary standard-layout classes. `__builtin_acosf` and the other `<math.h>` built-ins for `float`, `double` and `long double` call the C library at run time (#1615, #1625), and `__builtin_isinf`, `__builtin_fpclassify` and the `<math.h>` comparison built-ins classify and compare floating values (#1625). Compound member designators, the `<bit>` and `<limits>` built-ins such as `__builtin_popcount`, and the remaining numeric built-ins are tracked in #248.'
 
 [[feature]]
 id = 'lib-atomic'

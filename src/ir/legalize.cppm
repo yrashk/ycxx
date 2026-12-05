@@ -99,6 +99,8 @@ class Legalize {
       return std::unexpected(LegalizeError{std::nullopt, "an i128 result"});
     l2::Function out = b_.finish(std::move(results));
     out.indirect_result = f_.indirect_result;
+    out.handler_chains = f_.handler_chains;
+    out.type_table = f_.type_table;
     return out;
   }
 

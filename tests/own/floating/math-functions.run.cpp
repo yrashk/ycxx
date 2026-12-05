@@ -1,7 +1,7 @@
 // [c.math], [cmath.syn]: calls of <math.h> functions taking and returning double whose results are
 // exact or correctly rounded: sqrt, pow with small integer powers, floor, ceil, trunc, round, fmod,
 // fmax, fmin and ldexp.
-// XFAIL: ycxx <math.h> is libycxx's wrapper of <cmath>, which does not compile yet (#349)
+// PARITY: #349 x86-64 Linux compiles glibc's <math.h> since #1625, #1722 and #2117
 // STDOUT: 1.4142135623730951 3 1024 0.125
 // STDOUT: -3 -2 -2 -3 3
 // STDOUT: 1.5 -1.5 4 -0.5
