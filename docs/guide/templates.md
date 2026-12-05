@@ -48,8 +48,9 @@ On macOS:
   packs preceded by an ordinary template parameter.
   [#890](https://github.com/yrashk/ycxx/issues/890)
 - Pack expansions can have packs that appear only inside `decltype`, as in
-  `tuple<decltype(get<I>(u))...>`, in function bodies, generic lambdas and member aliases of
-  class templates. [#1819](https://github.com/yrashk/ycxx/issues/1819)
+  `tuple<decltype(get<I>(u))...>` and `common_type_t<decltype(s)...>` for a function parameter
+  pack `s`, in function bodies, generic lambdas and member aliases of class templates.
+  [#1819](https://github.com/yrashk/ycxx/issues/1819) [#2576](https://github.com/yrashk/ycxx/issues/2576)
 - Namespace variable template initializers can recurse with a dependent integral argument such
   as `extent<T, I - 1>`. [#1091](https://github.com/yrashk/ycxx/issues/1091)
 - Fixed braced initializer lists can use this replay while inferring a scalar array's bound.
@@ -78,6 +79,10 @@ at namespace scope, including `explicit` and constrained ones. A guide's result 
 value-dependent conditional argument, such as
 `-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
 [#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
+
+A class template's argument list can expand a pack into parameters that are not packs, as in
+`cpv(Vs&&...) -> cpv<all_t<Vs>...>` for `template <class F, class... Vs> struct cpv`; the
+arguments are matched once the pack is known. [#2577](https://github.com/yrashk/ycxx/issues/2577)
 
 ### Deduction through a base
 
