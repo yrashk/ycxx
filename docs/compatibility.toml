@@ -3051,6 +3051,20 @@ clang_observed = "Clang 23.1.5 leaves all 16 bytes unchanged through `IC(*)[2]`,
 probe = 'struct IC { int a; char c; }; void f(IC (*p)[2]) { __builtin_clear_padding(p); }'
 evidence = ["tests/own/builtins/clear-padding.run.cpp"]
 
+
+[[divergence]]
+id = "coroutine-handle-builtins"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "`__builtin_coro_*` (docs/EXTENSIONS.md), [coroutine.handle], #318"
+prior = "The builtins were not declared, so `<coroutine>` did not compile."
+spec = "`__has_builtin` is 1 for `__builtin_coro_done`, `_resume`, `_destroy` and `_promise`, which libycxx calls, and 0 for every other `__builtin_coro_*`. `__builtin_coro_promise` needs a constant alignment that is a power of two ([basic.align]/4) and diagnoses any other value, 0 included. The promise offset is twice the pointer size rounded up to a multiple of the alignment, as in both compilers for every power of two."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 answers 1 for done, resume, destroy and promise, and 0 for `__builtin_coro_noop`, `_frame`, `_size`, `_alloc` and `_begin`. It accepts any constant alignment. For one that is not a power of two it rounds with a mask: 24 and 20 give 32, 40 and 48 give 16, 96 gives 32, and 3, 5, 6, 7 and 12 give 16."
+clang = "Same as spec, a shared policy: `__has_builtin` answers truthfully from ycxx's tables (DECISIONS §1.5)."
+clang_observed = "Clang 23.1.6 answers 1 for every `__builtin_coro_*` it was asked about, `__builtin_coro_noop` included. It accepts any constant alignment and rounds one that is not a power of two down to a power of two first: 24 gives 16, 40 and 48 give 32, 96 gives 64."
+evidence = ["tests/own/coroutines/builtin-arguments.reject.cpp", "tests/own/coroutines/promise-alignment.reject.cpp", "tests/own/coroutines/handle-peer.run.cpp", "tests/own/coroutines/handle-peer-wide.run.cpp", "tests/own/coroutines/promise-offsets.run.cpp"]
+
 [[divergence]]
 id = "gnu-empty-throw-specification"
 status = "recorded"
