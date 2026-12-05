@@ -119,7 +119,6 @@ draft/dcl/dcl.pre-6.reject.cpp errors elsewhere: preprocessing directives are no
 draft/dcl/dcl.ref-3.accept.cpp '&' not supported yet
 draft/dcl/dcl.spec.auto.general-5.accept.cpp 'auto' not supported yet
 draft/dcl/dcl.spec.auto.general-7.reject.cpp errors elsewhere: 'auto' not supported yet
-draft/dcl/dcl.spec.auto.general-8.accept.cpp 'template' not supported yet
 draft/dcl/dcl.stc-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.struct.bind-1.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.struct.bind-3.accept.cpp 'struct' not supported yet
@@ -245,7 +244,6 @@ draft/temp/temp.deduct.type-11.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-13.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.deduct.type-4.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-5.accept.cpp 'template' not supported yet
-draft/temp/temp.deduct.type-6.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-8.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-9.accept.cpp 'template' not supported yet
 draft/temp/temp.dep.expr-1.accept.cpp 'struct' not supported yet
@@ -254,7 +252,6 @@ draft/temp/temp.dep.namespace-1.accept.cpp preprocessing directives are not supp
 draft/temp/temp.dep.splice-1.accept.cpp 'template' not supported yet
 draft/temp/temp.dep.splice-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.dep.type-2.accept.cpp 'template' not supported yet
-draft/temp/temp.dep.type-4.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/temp/temp.dep.type-5.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/temp/temp.dep.type-6.accept.cpp 'template' not supported yet
 draft/temp/temp.expl.spec-3.reject.cpp errors elsewhere: 'template' not supported yet
@@ -264,7 +261,6 @@ draft/temp/temp.expl.spec-8.accept.cpp 'template' not supported yet
 draft/temp/temp.expl.spec-9.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.explicit-1.accept.cpp 'template' not supported yet
 draft/temp/temp.explicit-2.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.explicit-3.accept.cpp 'template' not supported yet
 draft/temp/temp.friend-1.accept.cpp 'template' not supported yet
 draft/temp/temp.friend-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.func.order-6.accept.cpp 'template' not supported yet
@@ -297,7 +293,6 @@ draft/temp/temp.spec.partial.member-2.accept.cpp 'template' not supported yet
 draft/temp/temp.spec.partial.order-1.accept.cpp 'template' not supported yet
 draft/temp/temp.static-2.accept.cpp a non-static data member cannot be an array of unknown bound (#1773)
 draft/temp/temp.variadic-4.accept.cpp 'auto' not supported yet
-draft/temp/temp.variadic-8.accept.cpp 'template' not supported yet
 own/defaulted-comparison/template-friend.run.cpp 'default' is not supported yet (#295)
 own/three-way-comparison/defaulted-mixed.run.cpp no matching constructor: a conversion function between classes (#339)
 own/three-way-comparison/implicit-equality.run.cpp invalid operands: the '==' a defaulted '<=>' declares implicitly (#1196)

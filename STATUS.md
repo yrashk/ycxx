@@ -3398,7 +3398,9 @@ template's tokens again with the arguments bound.
   deduction from a call ([temp.deduct.call], [temp.deduct.type]: decay, forwarding references,
   the cv and qualification allowances of /4), explicit arguments converted to their parameters'
   types, default template arguments, and partial ordering ([temp.func.order],
-  [temp.deduct.partial]).
+  [temp.deduct.partial]). A parameter whose template parameters all sit in non-deduced contexts,
+  even inside a template-id such as `format_string<Args...>`, takes no part in deduction (#2509),
+  and `const T` deduces `T = char[2]` from `const char[2]`, the cv being the elements' (#2513).
 - **Overload resolution:** a template contributes the specialization deduction gives; a
   non-template beats an equally good specialization, and the more specialized template wins
   ([over.match.best]/2.4–2.5).
@@ -3409,6 +3411,13 @@ template's tokens again with the arguments bound.
   dependent calls' argument-dependent lookup, completeness and constant evaluation at the end
   (`AtInstantiation`). A specialization needed by constant evaluation is instantiated where it is
   needed ([temp.inst]/8). Diagnostics point into the template.
+- **Explicit instantiation of functions** ([temp.explicit], #2394): `extern template` and
+  `template` declarations of a function template specialization, its arguments explicit or
+  deduced from the declared type, and of a member function of a class template specialization.
+  A declaration leaves a non-inline specialization with no deduced return type to the unit with
+  the definition ([temp.inst]/1): calls reference it externally. A definition instantiates and
+  emits it. The item splitter marks such items `explicit_instantiation`; `Program` records them
+  per entity. Classes, variables and member templates are #315.
 - **Mangling:** `<template-args>` (types, integers as `L…E`), `<template-param>`s and the return
   type in a specialization's name, and function types (`F…E`); checked against Clang's symbols.
 - Dependent array bounds `T (&)[N]` and `int a[N]`, with `N` deduced from an array argument

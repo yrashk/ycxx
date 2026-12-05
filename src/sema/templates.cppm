@@ -1527,20 +1527,17 @@ public:
     TypeRec r = types().rec(t);
     switch (r.kind) {
     case TypeKind::template_param: return r.depth == depth;
-    case TypeKind::class_: {
-      std::vector<std::pair<u16, u16>> refs;
-      for (const TemplateArg& a : w_->entities.rec(r.entity).args) params_in(a, refs);
-      return std::ranges::any_of(refs, [&](auto ref) { return ref.first == depth; });
-    }
+    // A template argument that is a non-deduced context ([temp.deduct.type]/5: `typename
+    // Q<T>::n`, an expression naming T) teaches deduction nothing: `F<typename Q<T>::n>` takes
+    // part only as a conversion ([temp.deduct.call]/1, [temp.arg.explicit]/7).
+    case TypeKind::class_:
+      return std::ranges::any_of(w_->entities.rec(r.entity).args, [&](const TemplateArg& a) { return mentions(a, depth); });
     case TypeKind::pack_expansion: return mentions(r.inner, depth);
     case TypeKind::pack_index:
     case TypeKind::decltype_: return false;  // a non-deduced context ([temp.deduct.type]/5)
-    case TypeKind::dep_spec: {
-      if (r.depth == depth) return true;
-      std::vector<std::pair<u16, u16>> refs;
-      for (const TemplateArg& a : ins().seqs.elements(r.args)) params_in(a, refs);
-      return std::ranges::any_of(refs, [&](auto ref) { return ref.first == depth; });
-    }
+    case TypeKind::dep_spec:
+      return r.depth == depth ||
+             std::ranges::any_of(ins().seqs.elements(r.args), [&](const TemplateArg& a) { return mentions(a, depth); });
     case TypeKind::array:
       if (r.bound_value != ConstId::none && ins().values.is<ast::VDepParam>(r.bound_value) &&
           ins().values.get<ast::VDepParam>(r.bound_value).depth == depth)
@@ -1553,6 +1550,39 @@ public:
       return mentions(r.inner, depth) || std::ranges::any_of(r.params, [&](QualType p) { return mentions(p, depth); });
     default: return false;
     }
+  }
+  // Whether template argument `a` of a P names a parameter of depth `depth` where `deduce_arg`
+  // can learn it: a type that `mentions` it, the parameter itself as a value or template, or an
+  // expansion of one.
+  bool mentions(const TemplateArg& a, u16 depth) {
+    if (is_expansion(a)) return mentions(pattern_of(a), depth);
+    switch (a.kind) {
+    case TemplateArgKind::type: return mentions(a.type, depth);
+    case TemplateArgKind::pack:
+      return std::ranges::any_of(elements(a), [&](const TemplateArg& e) { return mentions(e, depth); });
+    case TemplateArgKind::template_:
+      return a.templ == EntityId::none && types().kind(a.type) == TypeKind::template_param &&
+             types().rec(a.type).depth == depth;
+    case TemplateArgKind::value:
+      return ins().values.is<ast::VDepParam>(a.value) && ins().values.get<ast::VDepParam>(a.value).depth == depth;
+    }
+    return false;
+  }
+
+  // A type's cv-qualifiers; an array's are its elements' ([basic.type.qualifier]/3).
+  Cv element_cv(QualType t) {
+    TypeRec r = types().rec(t);
+    return r.kind == TypeKind::array ? element_cv(r.inner) : Types::cv(types().canonical(t));
+  }
+  // `t` without the cv-qualifiers `c`, taken from an array's elements.
+  QualType remove_element_cv(QualType t, Cv c) {
+    TypeRec r = types().rec(t);
+    if (r.kind == TypeKind::array) {
+      QualType e = remove_element_cv(r.inner, c);
+      return r.bound_value == ConstId::none ? types().array_unknown(e) : types().array_dependent(e, r.bound_value);
+    }
+    QualType u = types().canonical(t);
+    return types().add_cv(Types::unqualified(u), Cv(std::to_underlying(Types::cv(u)) & ~std::to_underlying(c)));
   }
 
   // ------------------------------------------------------------ deduction ([temp.deduct.type])
@@ -1581,10 +1611,11 @@ public:
       // argument ([temp.arg.nontype]/1): here it is a non-deduced context ([temp.deduct.type]/5).
       if (pr.index < head_.size() && head_[pr.index].depth == depth && head_[pr.index].kind == TemplateArgKind::value)
         return true;
-      // `cv T` from `cv' A`: T is A without cv, or with the cv `cv'` has beyond `cv`.
-      if (!within(cp, ca) && !allow.more_cv) return false;
-      QualType v = types().add_cv(Types::unqualified(ac), Cv(std::to_underlying(ca) & ~std::to_underlying(cp)));
-      return bind(out, pr.index, {TemplateArgKind::type, types().canonical(v), ConstId::none});
+      // `cv T` from `cv' A`: T is A without cv, or with the cv `cv'` has beyond `cv`. An array's
+      // cv-qualifiers are its elements' ([basic.type.qualifier]/3): `const T` from `const char[2]`
+      // is `char[2]`.
+      if (!within(cp, element_cv(ac)) && !allow.more_cv) return false;
+      return bind(out, pr.index, {TemplateArgKind::type, types().canonical(remove_element_cv(ac, cp)), ConstId::none});
     }
     if (pr.kind == TypeKind::builtin_spec) return true;  // a built-in's result: non-deduced
     if (!(cp == ca || (allow.more_cv && within(ca, cp)))) return false;
