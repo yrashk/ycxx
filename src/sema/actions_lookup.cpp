@@ -109,8 +109,7 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
       if (!elaborated && (name == static_initializer_name_ || own_initializer_static(name))) return std::nullopt;
       if (!elaborated && q_->dependent_member_using(current_class, name)) return std::nullopt;
       if (auto m = q_->earlier_member(name, elaborated)) {
-        if (m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_))
-          return std::nullopt;  // a member alias template, not a type
+        if (is_member_type_template(*m)) return std::nullopt;  // a member alias or class template, not a type
         if (m->kind == ast::DeclKind::type_alias && !aliases) return std::nullopt;
         if (m->kind == ast::DeclKind::enum_ || m->kind == ast::DeclKind::type_alias || m->kind == ast::DeclKind::class_)
           return m->type;
@@ -430,7 +429,7 @@ auto Sema::injected_class_template(NameId name, std::optional<u32> at, bool* hid
       auto m = cls == current_class ? q_->earlier_member(name) : q_->enclosing_earlier_member(cls, name, false);
       if (m && !(m->kind == ast::DeclKind::function && c.name == name)) {
         stop = true;
-        if (hidden && !(m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_))) *hidden = true;
+        if (hidden && !is_member_type_template(*m)) *hidden = true;
         return EntityId::none;
       }
     }
@@ -3076,6 +3075,13 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
     if (!temporary.ok()) return fail;
     return bind_reference(temporary, t, b.begin, extend_reference);
   }
+  // [dcl.init.list]/3.5, /3.7: a class that is not an aggregate and declares no constructor, as
+  // one with a private data member ([dcl.init.aggr]/1): `{}` value-initializes it, else its
+  // implicit copy and move constructors take the list (#2531).
+  if (types().is_class(t) && !is_aggregate(t)) {
+    if (b.clauses.empty()) return value_init(t, b.begin, b.end);
+    return construct_from_list(t, b, form);
+  }
   if (is_aggregate(t)) {
     std::size_t next = 0;
     Ex r = aggregate(t, b, next, b.begin, b.end);
@@ -3341,7 +3347,7 @@ auto Sema::template_name_arg(std::optional<EntityId> ns, NameId name, std::optio
           auto m = cls == current_class ? q_->earlier_member(name) : q_->enclosing_earlier_member(cls, name, false);
           if (m && !(m->kind == ast::DeclKind::function && c.name == name)) {
             stop = true;
-            if (!(m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_))) hidden = true;
+            if (!is_member_type_template(*m)) hidden = true;
             return std::nullopt;
           }
         }

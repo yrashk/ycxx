@@ -2600,6 +2600,10 @@ constexpr std::string_view class_type_info = "_ZTVN10__cxxabiv117__class_type_in
 constexpr std::string_view si_class_type_info = "_ZTVN10__cxxabiv120__si_class_type_infoE";
 constexpr std::string_view vmi_class_type_info = "_ZTVN10__cxxabiv121__vmi_class_type_infoE";
 
+// A table slot that is a null word rather than a symbol: a construction table's destructor entry
+// in GCC's shape (#2489).
+constexpr std::uint32_t null_slot = ~std::uint32_t{0};
+
 void emit_rtti_pointer(obj::object& o, std::uint32_t index, std::uint32_t symbol, std::int64_t addend = 0) {
   auto& section = o.sections[index];
   section.emit64(0);
@@ -2819,7 +2823,10 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
       emit_vbase_offsets(section_index, t.vbase_offsets);
       o.sections[section_index].emit64(std::uint64_t(t.offset_to_top));
       emit_rtti_pointer(o, section_index, base_typeinfo);
-      for (std::uint32_t i = 0; i < t.slots; ++i) emit_rtti_pointer(o, section_index, slots[next++]);
+      for (std::uint32_t i = 0; i < t.slots; ++i, ++next) {
+        if (slots[next] == null_slot) o.sections[section_index].emit64(0);
+        else emit_rtti_pointer(o, section_index, slots[next]);
+      }
     }
     construction_symbols.push_back(group_symbol);
   }
@@ -3118,6 +3125,10 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
     if (symbol == symbol_of.end()) return missing(dynamic.entity);
     std::vector<std::uint32_t> slots;
     for (EntityId slot : dynamic.slots) {
+      if (slot == EntityId::none) {
+        slots.push_back(null_slot);
+        continue;
+      }
       const auto target = symbol_of.find(slot);
       if (target == symbol_of.end()) return missing(slot);
       slots.push_back(target->second);
@@ -3554,7 +3565,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   }
   for (const DynamicTable& table : tu.dynamic_tables) {
     use_entity(ir::raw(table.entity));
-    for (EntityId slot : table.slots) use_entity(ir::raw(slot));
+    for (EntityId slot : table.slots)
+      if (slot != EntityId::none) use_entity(ir::raw(slot));
   }
   for (const aarch64::DataDef& d : data) {
     use_entity(ir::raw(d.entity));
@@ -3945,6 +3957,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       if (!table) return std::expected<obj::object, aarch64::CodegenError>(std::unexpected(table.error()));
       std::vector<std::uint32_t> slots;
       for (EntityId slot : dynamic.slots) {
+        if (slot == EntityId::none) {
+          slots.push_back(null_slot);
+          continue;
+        }
         const auto s = symbol(slot);
         if (!s) return std::expected<obj::object, aarch64::CodegenError>(std::unexpected(s.error()));
         slots.push_back(*s);

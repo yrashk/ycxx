@@ -247,6 +247,15 @@ They can be partially specialized in the class (`template<class T> static conste
 also in a class template. They cannot be explicitly specialized yet.
 [#340](https://github.com/yrashk/ycxx/issues/340) [#1594](https://github.com/yrashk/ycxx/issues/1594)
 
+### Member class templates
+
+A class that is not a template can define a member class template in its body
+(`struct O { template<class U> struct M { … }; };`). It is used as `O::M<args>` anywhere, and as
+`M<args>` in the class, its members' bodies and its default member initializers. Its
+specializations are mangled as GCC and Clang do (`N1O1MIiEE`). Not yet: a member class template
+of a class template, one declared in the class and defined later or outside it, and its partial
+and explicit specializations. [#340](https://github.com/yrashk/ycxx/issues/340)
+
 ### Static data members defined outside the class
 
 A class template's static data members, and its static data member templates, can be defined
@@ -345,6 +354,10 @@ namespace-scope alias templates. [#1243](https://github.com/yrashk/ycxx/issues/1
 A binary operator chooses among the left operand's member operators and the non-member ones
 together, so a better non-member wins over a viable member, as in `std::cout << "hello "`.
 [#1851](https://github.com/yrashk/ycxx/issues/1851)
+
+The member operators include those a base class declares, unless the derived class hides them,
+so `in >> n` works on a `std::istringstream` and an operator inherited from a base works like an
+own member. [#2453](https://github.com/yrashk/ycxx/issues/2453)
 
 In a template, an operator on a member access or a call whose operand types are dependent, such as
 `a.value == b.value` or `x.base() != y.base()`, also finds operators declared after the template,

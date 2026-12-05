@@ -271,6 +271,11 @@ aggregate can use call-free default member initializers that read the initialize
 with no written default member initializer are value-initialized.
 [#301](https://github.com/yrashk/ycxx/issues/301)
 
+A class with a private or protected data member, or a private or protected base, is not an
+aggregate, as [dcl.init.aggr]/1 says, and `__is_aggregate` reports so. Without a user-declared
+constructor, `N n{}` value-initializes it, `N m{n}` copies it, and `N n{1}` is an error.
+[#2531](https://github.com/yrashk/ycxx/issues/2531)
+
 Constant aggregates with base classes, such as `inline constexpr` function objects deriving from
 their callable (libycxx's ranges algorithm objects), have their bases and members in static
 storage. [#1874](https://github.com/yrashk/ycxx/issues/1874)
@@ -462,6 +467,9 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
   calls reach the final overrider through the shared subobject, calls during construction and
   destruction use the base being built or torn down, and GCC and Clang classes can derive from
   them. A function with two final overriders is an error.
+- A class with virtual bases has GCC's and Clang's layout as a member or a base, with or without
+  [[no_unique_address]]: an empty subobject of one of its virtual bases never shares an address
+  with another of the same type ([#2542](https://github.com/yrashk/ycxx/issues/2542)).
 - Their implicit copy and move assignments assign each direct base, virtual ones included, then
   each member, as GCC and Clang do: a virtual base shared by two direct bases is assigned twice.
 - A class with a virtual base that is also its direct nonvirtual base is not constructed
@@ -469,8 +477,10 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
 - Not supported yet with virtual bases: a nearly empty virtual base as a primary base
   ([#2492](https://github.com/yrashk/ycxx/issues/2492)), covariant return types
   ([#2491](https://github.com/yrashk/ycxx/issues/2491)) and implicit virtual assignment
-  operators ([#2493](https://github.com/yrashk/ycxx/issues/2493)). In `-fcompat=gcc` mode the
-  construction tables still have Clang's shape ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
+  operators ([#2493](https://github.com/yrashk/ycxx/issues/2493)).
+- The construction tables a VTT points into have GCC's shape under `-fcompat=gcc` and Clang's
+  otherwise, so each mode's objects match the oracle's
+  ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
 
 [#310](https://github.com/yrashk/ycxx/issues/310) · [#1780](https://github.com/yrashk/ycxx/issues/1780)
 

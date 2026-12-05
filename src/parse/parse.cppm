@@ -5022,7 +5022,12 @@ private:
   }
   // A class template's definition ([temp.class]): the template's entity, (scope, name, head), and
   // as its type the current instantiation `X<T…>` ([temp.dep.type]), whose class its members are.
-  ast::DeclSema class_template_decl(NameId name, bool definition = true);
+  // A member class template's scope is its class `owner` ([temp.mem]/1).
+  ast::DeclSema class_template_decl(NameId name, bool definition = true, EntityId owner = EntityId::none);
+  // A member class template's definition in its class ([temp.mem]/1): declared as the class's
+  // member, its members analysed as the current instantiation's.
+  void member_class_template_definition(Tk key, NameId name, u32 name_at, EntityId owner, bool is_final,
+                                        std::vector<sema::BaseRec>& bases, std::function_ref<bool()> read_bases);
 
   ast::DeclSema class_decl(EntityId e, bool definition) {
     ast::DeclSema sem{};
@@ -6116,7 +6121,8 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
         fields.push_back({w_->entities.rec(d.entity).name, d.type, d.entity, inits.contains(i) ? inits[i] : ConstId::none,
                         dmis_.contains(std::to_underlying(d.entity)), d.bit_width, d.is_mutable, member_has_overlap(w_->ins, d),
                         d.field_alignment, d.written_field_alignment, d.wide_bit_width});
-      } else if (d.kind == ast::DeclKind::type_alias && (d.flags & sema::decl_flag::template_))
+      } else if ((d.kind == ast::DeclKind::type_alias || d.kind == ast::DeclKind::class_) &&
+                 (d.flags & sema::decl_flag::template_))
         out.alias_templates.push_back({w_->entities.rec(d.entity).name, d.type, d.entity});
       else if (d.kind == ast::DeclKind::enum_ || d.kind == ast::DeclKind::type_alias)
         nested.push_back({w_->entities.rec(d.entity).name, d.type, d.entity});

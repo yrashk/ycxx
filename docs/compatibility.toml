@@ -1196,12 +1196,12 @@ evidence = ["tests/own/virtual-bases/virtual-base-of-virtual-ancestor.accept.cpp
 
 [[divergence]]
 id = "virtual-base-construction-tables"
-status = "recorded"
-mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "Itanium C++ ABI §2.6.2-§2.6.4, [class.cdtor]/4, #1780, #2489"
 prior = "Classes with polymorphic virtual bases were not constructed natively."
 spec = "A construction table group (_ZTC) has Clang's shape. In a group for a virtual base of the complete class, the primary table has that base's vcall offsets. Destructor entries name D1 and D0 and their thunks. The VTT points into that shape."
-gcc = "Same as spec. GCC 16.2 omits those vcall offsets, so its VTT points 16 bytes earlier into such a group. It also writes null words for every destructor entry of a construction table. Matching it is #2489."
+gcc = "GCC 16.2's shape (#2489): that primary table has no vcall offsets, so the VTT points that many words earlier into such a group, and every destructor entry of a construction table, direct or a thunk, is a null word. `construction_shape` in src/pipeline/front.cppm selects it."
 clang = "Same as spec."
 limits = "Mixing is link-safe. Each compiler's VTT points into its own construction groups, which have no external layout dependence, and every unit that emits a class's VTT emits all its construction groups (§2.6.2: constructors use the VTT rather than assuming a construction table exists). The design check for #1780 step 3 (Fable) found the difference."
 probe = '''
@@ -1211,7 +1211,7 @@ struct V : X, virtual A { int f() override; int v; };
 struct W : virtual A, virtual V { int f() override; int w; W(); };
 int X::x() { return 0; } int A::f() { return 0; } int V::f() { return 1; } int W::f() { return 2; } W::W() {}
 '''
-evidence = ["tests/own/virtual-bases/vcall-peer.run.cpp", "tests/own/virtual-bases/polymorphic.run.cpp", "https://github.com/yrashk/ycxx/issues/2489", "GCC 16.2 and Clang 23 table dumps of _ZTC1W32_1V and _ZTT1W"]
+evidence = ["tests/daemon/compatibility.py (mixed_virtual_base_tables)", "tests/own/virtual-bases/vcall-peer.run.cpp", "tests/own/virtual-bases/polymorphic.run.cpp", "https://github.com/yrashk/ycxx/issues/2489", "GCC 16.2 and Clang 23 table dumps of _ZTC1W32_1V and _ZTT1W"]
 
 [[divergence]]
 id = "vcall-offset-order"
@@ -3155,3 +3155,18 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1.6 reports that an explicit instantiation cannot have a storage class."
 probe = 'template <class C> int get(C c) { return int(c); } extern template static int get<char>(char);'
 evidence = ["tests/own/explicit-instantiation/storage-class.reject.cpp"]
+
+[[divergence]]
+id = "float16-type-name"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[basic.extended.fp], [conv.rank], [over.ics.rank], Itanium C++ ABI §5.1.5.2, #351"
+prior = "_Float16 was an undeclared identifier, so the macOS SDK's math.h failed with 'a declaration needs a type specifier'."
+spec = "An extension in every mode (docs/EXTENSIONS.md): _Float16 names the binary16 extended floating-point type on a target that has one. Exact-match overloads on it resolve, a call with a _Float16 argument to float and double overloads is rejected, and symbols spell the type DF16_."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -std=c++26 on x86-64 Linux (and GCC 13.3 with -std=c++23) accepts _Float16 declarations and an exact-match overload, finds f(float) and f(double) ambiguous for a _Float16 argument, gives float for _Float16 + float and _Float16 for _Float16 + _Float16, and mangles g(_Float16) as _Z1gDF16_."
+clang = "Same as spec."
+clang_observed = "Clang 18.1.3 with -std=c++2c on x86-64 Linux gives the same answers and the same symbols."
+limits = "ycxx has no _Float16 values, conversions or arithmetic yet, so it rejects the probe for want of a viable candidate where GCC and Clang report an ambiguity, and it diagnoses _Float16 + float, which both give type float. f16 literals, std::float16_t and __STDCPP_FLOAT16_T__ are missing too (#351)."
+probe = 'int f(float); int f(double); int g(_Float16* p) { return f(*p); }'
+evidence = ["tests/own/floating/float16-declarations.accept.cpp", "tests/own/floating/float16-overload-conversions.reject.cpp", "tests/own/floating/float16-symbols.run.cpp"]
