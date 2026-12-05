@@ -1750,6 +1750,12 @@ class Lowering {
       case Op::compiler_memory_barrier:
         out(n, 0, emit1(Op2::compiler_memory_barrier, T::state, {in(n, 0)}));
         return {};
+      case Op::frame_address:
+        out(n, 0, emit1(Op2::frame_address, T::ptr, {in(n, 0)}, {imms[0]}));
+        return {};
+      case Op::return_address:
+        out(n, 0, emit1(Op2::return_address, T::ptr, {in(n, 0)}, {imms[0]}));
+        return {};
       case Op::asm_: {
         const ConstId text{std::uint32_t(imms[0])};
         if constexpr (requires { layout_.breakpoint_statement_asm(text); }) {

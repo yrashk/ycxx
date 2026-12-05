@@ -336,6 +336,19 @@ def _is_known_xfail(test, cut, host):
     return bool(kinds.xfail_reason(test, cut.name, host) or cut.xfail.get(test.id))
 
 
+def _report_compiler(ui, meta, compiler, cut):
+    label = compiler.name + (' (under test)' if compiler is cut else '')
+    if compiler.available:
+        meta[compiler.name] = f'{compiler.exe}: {compiler.version}'
+        detail = meta[compiler.name]
+        if compiler.name == 'ycxx':
+            detail += '; features: ' + (' '.join(sorted(compiler.features)) or 'none yet')
+        ui.info(label, detail)
+    else:
+        meta[compiler.name] = f'not found ({compiler.why_missing})'
+        ui.warn(label, f'not found: {compiler.why_missing}')
+
+
 class _PrivateDaemon:
     """Private ephemeral ycxx daemon for a single tools/test --daemon run."""
 
@@ -511,14 +524,8 @@ def _main(argv):
             'compiler under test': args.cxx}
     if args.target:
         meta['target'] = f'{args.target} ({host})' + (f', run by {shlex.join(emulator)}' if emulator else '')
-    for c in compilers.values():
-        if c.available:
-            ui.info(c.name + (' (under test)' if c is cut else ''), f'{c.exe}: {c.version}' +
-                    (f'; features: {" ".join(sorted(c.features)) or "none yet"}' if c.name == 'ycxx' else ''))
-            meta[c.name] = f'{c.exe}: {c.version}'
-        else:
-            ui.warn(c.name + (' (under test)' if c is cut else ''), f'not found: {c.why_missing}')
-            meta[c.name] = f'not found ({c.why_missing})'
+    for compiler in compilers.values():
+        _report_compiler(ui, meta, compiler, cut)
     if args.require_oracles and not all(compilers[o].available for o in toolchain.ORACLES):
         print('tools/test: --require-oracles: an oracle is missing', file=sys.stderr)
         return EXIT_USAGE
@@ -562,15 +569,16 @@ def _main(argv):
                 elif s == 'build':
                     ui.section('build')
                     ok = build_stage(ui, logs, records, args.jobs)
-                    if ok and not cut.available:  # the build has just made it
-                        fresh = toolchain.discover(REPO, args.target, args.sysroot, emulator)[cut.name]
-                        cut.exe, cut.version, cut.why_missing = fresh.exe, fresh.version, fresh.why_missing
-                        if cut.available:
-                            ui.info(f'{cut.name} (under test)', f'{cut.exe}: {cut.version}')
-                            meta[cut.name] = f'{cut.exe}: {cut.version}'
-                        elif cut.features:
-                            ui.fail(f'{cut.name} not found after the build', cut.why_missing)
-                            ok = False
+                    # A warm build can replace ycxx while keeping the executable path.
+                    ycxx = compilers['ycxx']
+                    fresh = toolchain.discover(REPO, args.target, args.sysroot, emulator)['ycxx']
+                    identity = fresh.exe, fresh.version, fresh.why_missing
+                    if identity != (ycxx.exe, ycxx.version, ycxx.why_missing):
+                        ycxx.exe, ycxx.version, ycxx.why_missing = identity
+                        _report_compiler(ui, meta, ycxx, cut)
+                    if ok and ycxx is cut and ycxx.features and not ycxx.available:
+                        ui.fail('ycxx not found after the build', ycxx.why_missing)
+                        ok = False
                 elif s == 'affected-unit':
                     labels = state.affected_ctest_labels(changed)
                     ui.section(f'affected-unit CTests ({", ".join(labels) or "none"})')
