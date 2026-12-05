@@ -1259,10 +1259,6 @@ temp.over-3	0f10ba877097a809	clang	0
 temp.over-3	0f10ba877097a809	gcc	0	
 temp.over-4	dca66e36d5a79208	clang	0	
 temp.over-4	dca66e36d5a79208	gcc	0	
-temp.over.link-2	737c4aa7f66a4aff	clang	1	1: no template named 'A' ;; 1: no template named 'A' ;; 1: no template named 'A' ;; 2: no template named 'A' ;; 2: no template named 'A' ;; 2: no template named 'A' ;; 3: no template named 'A' ;; 3: no template named 'A' ;; 3: no template named 'A'
-temp.over.link-2	737c4aa7f66a4aff	gcc	1	1: 'A' does not name a type ;; 2: 'A' does not name a type ;; 3: 'A' does not name a type
-temp.over.link-4	e5cf5e06ea62380b	clang	0	
-temp.over.link-4	e5cf5e06ea62380b	gcc	0	
 temp.param-1	a60ea28497edcab5	clang	1	12: template parameter pack must be the last template parameter
 temp.param-1	a60ea28497edcab5	gcc	1	12: parameter pack 'T' must be at the end of the template parameter list
 temp.param-10	fa534189acd8ef71	clang	1	6: too few template arguments for template template parameter 'T'
@@ -1297,8 +1293,6 @@ temp.res.general-3	e7187d369d9b71bf	clang	0
 temp.res.general-3	e7187d369d9b71bf	gcc	0	
 temp.res.general-6	02dba3c61eb020a0	clang	1	2: missing 'typename' prior to dependent type name 'Foo::x' (aka 'int')
 temp.res.general-6	02dba3c61eb020a0	gcc	1	2: dependent-name 'T::x' is parsed as a non-type, but instantiation yields a type
-temp.res.general-7	7fd3d5eda3c8f082	clang	1	5: incompatible integer to pointer conversion assigning to 'char *' from 'int' ;; 6: incompatible integer to pointer conversion assigning to 'char *' from 'int' ;; 8: no member named 'h' in 'X<T>' ;; 11: expected expression ;; 16: overloaded 'operator++' must be a unary or binary operator (has 3 parameters) ;; 18: template type parameter pack conflicts with previous template type parameter ;; 19: redefinition of 'A'
-temp.res.general-7	7fd3d5eda3c8f082	gcc	1	8: 'h' is not a member of 'X<T>' [-Wtemplate-body] ;; 11: expected primary-expression before ';' token [-Wtemplate-body] ;; 16: 'void A<T>::operator++(int, T ...)' must have either zero or one argument [-Wtemplate-body] ;; 2: template parameter 'class T' ;; 19: redefinition of 'struct A<T>'
 temp.spec.general-1	f0651f5d522444cc	clang	0	
 temp.spec.general-1	f0651f5d522444cc	gcc	0	
 temp.spec.general-2	33cc107edaf7890e	clang	0	
