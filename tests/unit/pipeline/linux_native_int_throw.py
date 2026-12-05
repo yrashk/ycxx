@@ -128,7 +128,7 @@ def main():
                     continue
                 if name == 'retained-handler' and target == LINUX:
                     # Linux lowers a try block with one catch (...) (#2184); typed handlers are #89.
-                    reason = 'of a type other than catch (...)'
+                    reason = 'of a type other than a class reference or catch (...)'
                 compile_object(source, 'scope.o', target=target, rejection=reason)
             compile_object(fixtures / 'scope/normal-only.cpp', 'normal.o', target=target)
         compile('-fsyntax-only', fixtures / 'native/authored.cpp', target=DARWIN)

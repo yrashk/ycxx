@@ -325,7 +325,8 @@ l2::Function unwind_graph(UnwindGraph variant) {
   if (variant == UnwindGraph::landing_arguments) landing_args = {state_after, b.value(Op::const_, ptr, {}, {0}),
                                                                  b.value(Op::const_, i64, {}, {0})};
   const Edge exits[] = {{normal_block, {state_after, doubled}}, {landing_block, landing_args}};
-  b.emit(Op::unwind_br, {}, {}, {}, 0, exits);
+  const std::uint64_t chain[] = {0};  // no handler chain: a cleanup
+  b.emit(Op::unwind_br, {}, {}, chain, 0, exits);
 
   const l2::Type normal_types[] = {state, i32};
   auto normal = b.begin_block(normal_types);

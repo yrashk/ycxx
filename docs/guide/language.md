@@ -104,6 +104,10 @@ evaluation with a `constexpr operator->`.
   `f({1, 2, 3})` picks `f(std::vector<int>)` over `f(Two)` when `Two` takes two `int`s. With two
   elements, both are viable and the call is ambiguous, as in GCC and Clang.
   [#231](https://github.com/yrashk/ycxx/issues/231)
+- A class template specialization such as `std::pair`, or a class with constructor templates,
+  takes a braced argument by the constructor its list-initialization selects. So
+  `m.insert({4, Counted(40)})` works on a `std::map`.
+  [#231](https://github.com/yrashk/ycxx/issues/231)
 - A function template takes a braced argument too. `count({1, 2, 3})` deduces `T` for
   `count(std::initializer_list<T>)` from the elements, and `take<int>({})` passes `{}` to a
   `const T&`. Other parameters do not deduce from a list, as in GCC and Clang.

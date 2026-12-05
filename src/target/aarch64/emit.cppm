@@ -51,6 +51,9 @@ export struct CallSite {
   std::uint32_t call;                   // byte offset of the BL or BLR
   std::optional<std::uint32_t> landing;
   bool handler = false;                 // the landing pad holds a catch clause
+  // 1 + the index of its handler chain in `MachineCode::handler_chains`; 0 for a hosted handler's
+  // single catch clause or a cleanup (#2454).
+  std::uint32_t chain = 0;
 };
 
 export struct Emission {
@@ -375,7 +378,7 @@ emit(const MFunction& f, obj::section& text, std::function_ref<std::uint32_t(ir:
     if (std::ranges::count(x.calls, &u, &Expander::Call::unwind) != 1)
       return std::unexpected("a protected call is not one call instruction");
   for (const auto& [at, unwind] : x.calls) {
-    CallSite site{static_cast<std::uint32_t>(at * 4), std::nullopt, unwind && unwind->handler};
+    CallSite site{static_cast<std::uint32_t>(at * 4), std::nullopt, unwind && unwind->handler, unwind ? unwind->chain : 0};
     if (unwind) {
       const auto label = raw(unwind->landing);
       if (label >= x.label_at.size() || x.label_at[label] >= x.code.size())
