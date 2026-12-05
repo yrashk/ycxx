@@ -2831,6 +2831,14 @@ private:
         if (!qualifier) return std::nullopt;
         member.qualifier = types().canonical(*qualifier);
         a.value = ins().intern_value(member);
+      } else if (a.kind == TemplateArgKind::value && ins().values.is<ast::VDepConditional>(a.value)) {
+        // A conditional operand (`(E == 1 ? dynamic_extent : E) + 1`) is recorded with a
+        // dependent type; once chosen, its alternative has the conditional's own ([expr.cond]/7).
+        const QualType type = ins().values.get<ast::VDepConditional>(a.value).type;
+        auto chosen = substitute_conditional_value(a.value, b, /*evaluate=*/true);
+        if (!chosen) return std::nullopt;
+        a.value = *chosen;
+        if (!ins().values.is_dependent(*chosen)) a.type = types().canonical(type);
       } else {
         auto s = substitute_arg(a, b);
         if (!s) return std::nullopt;

@@ -31,6 +31,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the last failure.
   - Learned on #1990.
 
+- **A claim on a shared issue does not show unpushed work.** Two sessions held slices of #209.
+  One kept a dependent `sizeof(T)` in signatures on a branch it had not pushed yet. The other
+  needed `sizeof(T) * E` inside a conditional and wrote the same substitution code again. That
+  code was dropped once #2127 appeared.
+  - Do: before writing code that a sibling slice could own, read its claim comment for the
+    branch name and check `git ls-remote origin <branch>`. If the branch is not there, ask the
+    coordinator or the claimer before writing the shared part. Stack on their branch once it
+    is pushed.
+  - Learned on #209 (#2127).
+
+- **A PR stacked on unmerged bases can outlive them.** #2134 sat on #2127, which sat on #2111.
+  Main moved under all three until the merge driver skipped #2134 for conflicts in `src/`. By
+  then #2164 had landed what #2127 added. A cherry-pick of #2134's one commit onto main applied
+  to `src/` cleanly, and the four doc conflicts took minutes.
+  - Do: before merging main into a stale stack, run the base PR's tests on main. If they pass,
+    cherry-pick the top commit onto a fresh branch and land that instead.
+  - Learned on #209 (#2134).
+
 - **Several sessions merging into one `main` make each other's CI stale.** When three sessions
   merged in turn, each merge left the others' green runs out of date (AGENTS.md: CI must have run
   after the last merge to `main`). #2061 and #2068 each spent two or three 25-minute CI rounds
@@ -977,6 +995,37 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **An expression can fail because the declarations it calls were never admitted.** On #293,
+  `new (a, 'm') int` reported "no matching function for call to 'operator new'" after the
+  parser, sema and lowering for several placement arguments were done. Item analysis admitted a
+  written global allocation function only in the usual, tagged or reserved shape. It rejected
+  `operator new(size_t, Arena&, char)` at its declaration, and the run test showed only the later
+  overload failure. In the same way, a new-initializer that called a `noexcept` function counted as
+  potentially throwing.
+  - Do: before extending a call-like expression, probe an explicit call of the functions it will
+    call, such as `::operator new(4, a, 'c')`. A rejected declaration then shows its own
+    diagnostic. Also probe the initializer forms the lowering's proofs accept.
+  - Learned on #293.
+
+- **A spelling that only one construct can have can be rewritten when the parser's tokens are
+  made.** `kw_noexcept` is checked at about 30 sites: the item splitter, the declarator suffix
+  lookaheads, deferred member exception specifications and replay. On #2117, `throw ( )` could
+  only be the empty exception specification, since no expression is `()`. One rewrite in
+  `pp/tu.cppm` to a `noexcept` token covered every site, with no new parser state.
+  - Do: before adding a token kind or a parser branch for a legacy or GNU spelling, check whether
+    its exact token sequence is unambiguous. If it is, map it to the standard token at
+    materialization, as the lexer maps `__inline` to `inline`.
+  - Learned on #2117.
+
+- **`ClassRec::fields` holds unnamed bit-fields too.** A `: 5` or `: 0` is a `FieldRec` with an
+  empty name, and so is an anonymous struct or union member, which has class type. Neither is a
+  member ([class.bit]), but code that walks `fields` for value bits counts the bit-field's bits
+  unless it checks. `__has_unique_object_representations` and `__builtin_clear_padding` both did
+  at first (#328); the bug was caught only by reading where defaulted comparison skips them.
+  - Do: skip a field whose name is empty and whose type is not a class (`unnamed_bit_field` in
+    `Sema`) wherever fields stand for members or value bits.
+  - Learned on #328.
+
 - **A construct in a template pattern needs only a well-formed dependent node.** `<unordered_map>`
   stopped at `auto [__f, __l] = __range_of(k);` in a member of a class template. Function
   templates are parsed again from their tokens for each instantiation, so binding "at
@@ -1486,8 +1535,30 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the neighbouring path, and follow that.
   - Learned on #1786.
 
+- **Look for an open PR on the issue a new one was split from.** #2395 was filed from the header
+  matrix as a new issue. #1594, which it narrows, already had an open PR (#2128) doing the same
+  work. The fix was derived again, down to the same bug: the second partial was registered under
+  the first. Both PRs then raced to `main`, and #2430 had to fold its version into #2128's.
+  - Do: before you reduce an issue, search the open PRs on the same construct
+    (`gh api -X GET search/issues -f q='repo:yrashk/ycxx is:pr is:open <construct>'`) and the
+    issue it was split from.
+  - Do: give a new declaration form the path its kind already has, with a flag, rather than a copy
+    of it. #2128's `static_member_partial` copied `static_member_template` and lost its deduced
+    type (`static constexpr auto v<T*> = 2.5;`). `static_member_template` with the partial's
+    entity keeps it.
+  - Learned on #2395.
+
 ## Evidence and tests
 
+- **When two builds of one commit disagree on a reduction, suspect undefined behavior first.** On
+  #2100 a pack index `U...[sizeof(T) - 1]` crashed one build of main, while the same member
+  alias shape was accepted by another build and `U...[pos_v<T> - 1]` in a partial specialization
+  was rejected. `Sema::pattern_names_pack()` read `back()` of an empty pattern stack: the garbage
+  chose between crash, acceptance and `'template' is not supported yet`, and looked like three
+  root causes.
+  - Do: when a verdict changes between builds, or between shapes that should take one path, get
+    a backtrace (`gdb -batch -ex run -ex bt --args build/bin/ycxx ...`) before reducing further,
+    and look for container accesses that assume a scope is open.
 - **`tests/own` peers are compiled without exceptions.** The harness compiles a `PEER:` source
   with `-fno-exceptions`, so a peer cannot `try` or `catch`. On #1780, a peer that caught a
   thrown class by its virtual base came back UNRESOLVED.
@@ -1524,6 +1595,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `tests/own/headers` test that pulls in C library headers, wait for the PR's linux-arm64 CI
     job too, or gate the test on the target it was checked on with a `PARITY:` issue.
   - Learned on #2390.
+
+- **Test an unwinding construct with the throw in the same function, not only in a callee.**
+  #2184's tests threw only from called functions, so every try block had an `invoke`.
+  `pipeline::back` enabled pad lowering only for an `invoke` or `resume`. A `throw` directly in a
+  try block (libycxx's `std::make_exception_ptr`) was then refused, and the #2050 header matrix
+  did not show it (#2442).
+  - Do: for each new unwind edge, test a direct `throw`, a direct `throw;` and a call, each with
+    nothing else in the function to unwind.
+  - Learned on #2442.
 
 - **Not every `__cpp_*` macro is in the draft's feature-test table.** #2050 was asked to give
   `__cpp_exceptions` "the value the pinned draft gives", but the pinned draft's
@@ -2343,3 +2423,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Check a new `VDepOp` with a value assertion that a dropped operand would change, and with the
     oracles' symbols.
   - Learned on #2392.
+
+- **A header regression can be an old bug that a new path reaches.** On #2443, `<inplace_vector>`
+  started failing `-c` with an unwind-cleanup error, and the suspects were recent exception and
+  special-member PRs. The header-free reduction failed the same way on every binary still on disk,
+  including one from before the range. The cause was older: specializations that only a
+  satisfaction check instantiated were emitted without the definitions they call. The header had
+  passed only because other code required those definitions too.
+  - Do: before bisecting a header regression, run its reduction on the oldest binary at hand. When
+    the reduction already fails there, fix the root cause, and write the test so that nothing else
+    in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
+  - Learned on #2443.

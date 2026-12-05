@@ -1291,6 +1291,7 @@ public:
     explicit ConstraintAtomScope(Sema& sema) : context(sema.in_constraint_atom_), saved(std::exchange(context, true)) {}
     ~ConstraintAtomScope() { context = saved; }
   };
+  bool in_constraint_atom() const { return in_constraint_atom_; }
   // The concept unqualified lookup finds for `name`.
   std::optional<ast::DeclSema> concept_named(NameId name) { return named_template(name, ast::DeclKind::concept_); }
   // An ordinary unqualified type-constraint on a placeholder ([basic.lookup.unqual], [temp.param]).
@@ -1504,6 +1505,18 @@ public:
   // Array operands query the innermost element, even when an extent is unknown
   // ([meta.unary.prop]). Completeness is checked before looking for representation facts.
   Ex unique_object_representations_expr(QualType operand, u32 begin, u32 end);
+  // Whether a complete type's objects with equal values have equal object representations
+  // ([meta.unary.prop]); none when a class's facts are unknown. The answers are GCC 16's and
+  // Clang 23's, which differ for reference members and empty `[[no_unique_address]]` members
+  // (`unique-object-representations-members` in docs/compatibility.toml).
+  std::optional<bool> unique_representation(QualType type);
+  Ex builtin_clear_padding(std::span<const Ex> args, u32 begin, u32 end);
+  bool value_bits(QualType type, u64 offset, std::vector<u8>& value);
+  // An unnamed bit-field, `: 0` included, which is not a member ([class.bit]); an anonymous
+  // struct or union member also has no name, but has class type.
+  bool unnamed_bit_field(const FieldRec& field) {
+    return ins().names.spelling(field.name).empty() && !types().is_class(field.type);
+  }
 
   // In this domain every destructible type has trivial, nonthrowing destruction ([meta.unary.prop]).
   Ex destructibility_expr(ast::DepOp op, NameId name, QualType operand, u32 begin, u32 end);
@@ -7117,7 +7130,15 @@ public:
 
   // [expr.new]: initialize the object after the call to the global allocation function.
   Ex new_object(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end,
-                std::optional<Ex> placement);
+                std::span<const Ex> placement);
+
+  // [expr.new]: the call of the allocation function `name` selected by overload resolution for the
+  // size and the new-placement's arguments, or a failure. Only a global function qualifies.
+  Ex placement_allocation_call(std::string_view name, Ex size, std::span<const Ex> placement, u32 begin);
+
+  // [expr.new]/28: the placement deallocation function whose parameters after the first are those
+  // of `allocation`'s, when lookup finds exactly one; none otherwise.
+  EntityId matching_placement_deallocation(EntityId allocation, bool array);
 
   // [expr.delete]: cv-qualifiers are ignored when passing the address to the global deallocator.
   Ex delete_object(Ex e, u32 begin, u32 end);
@@ -7160,7 +7181,7 @@ public:
   bool arithmetic_array_bound(Ex bound, bool clang_wide);
 
   Ex new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const std::optional<std::vector<Ex>>& args,
-               const Braced* braces, u32 begin, u32 end);
+               const Braced* braces, u32 begin, u32 end, std::span<const Ex> placement = {});
 
   Ex delete_array(Ex operand, u32 begin, u32 end) {
     Ex fail{NodeId::none, begin, end};
@@ -7223,9 +7244,10 @@ public:
     return layout_of(type, false);
   }
 
-  // Verify that each ordinary unsigned field contributes exactly its storage bits. The
-  // lowering can then derive the layout from the field widths in declaration order.
-  bool bit_cast_representation(QualType type, u64 size);
+  // Verify that each ordinary integer field contributes exactly its storage bits. The
+  // lowering can then derive the layout from the field widths in declaration order. A source
+  // may also be a `bool` or an object pointer.
+  bool bit_cast_representation(QualType type, u64 size, bool source = false);
   bool bit_cast_int_pair(QualType to, QualType from, u64 size);
 
   Ex bit_cast(QualType destination, Ex source, u32 begin, u32 end, u32 type_at);
