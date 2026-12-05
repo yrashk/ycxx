@@ -27,6 +27,12 @@ struct Join<LongConstant<Value>, Type> { using result = Witness<Type, Value>; };
 static_assert(same<Join<LongConstant<-19>, long>::result, Witness<long, -19>>);
 static_assert(same<Join<LongConstant<-19>, int>::result, void>);
 
+template<class Hint, class Constant> struct JoinReversed { using result = void; };
+template<class Type, Type Value>
+struct JoinReversed<Type, LongConstant<Value>> { using result = Witness<Type, Value>; };
+static_assert(same<JoinReversed<long, LongConstant<-19>>::result, Witness<long, -19>>);
+static_assert(same<JoinReversed<int, LongConstant<-19>>::result, void>);
+
 using Size = decltype(sizeof 0);
 template<class> struct ArrayBound;
 template<class Element, class Type, Type Count>
