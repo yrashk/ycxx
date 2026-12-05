@@ -19,7 +19,29 @@ struct SourceRange {
 struct ManifestError {
   SourceLocation location;
   std::string message;
+  std::optional<std::string> assignment_field = std::nullopt;
 };
+
+struct ManifestParseEvidence {
+  ManifestError error;
+  std::string definition;
+};
+
+// A manifest location counts LF line breaks and byte columns. Map to the original bytes before
+// passing it to a renderer that also recognizes lone CR line breaks.
+std::optional<std::size_t> manifest_byte_offset(std::string_view bytes, SourceLocation at) {
+  if (at.line == 0 || at.column == 0) return std::nullopt;
+  std::size_t start = 0;
+  for (std::size_t line = 1; line < at.line; ++line) {
+    const auto lf = bytes.find('\n', start);
+    if (lf == std::string_view::npos) return std::nullopt;
+    start = lf + 1;
+  }
+  const auto lf = bytes.find('\n', start);
+  const auto end = lf == std::string_view::npos ? bytes.size() : lf;
+  if (at.column - 1 > end - start) return std::nullopt;
+  return start + at.column - 1;
+}
 
 struct Glob {
   std::string pattern;
@@ -262,7 +284,7 @@ class Parser {
       std::string key = peek() == '"' ? string() : identifier();
       const auto end = pos_;
       if (!fields.insert(key).second) fail(at, std::format("duplicate field '{}'", key));
-      expect('=');
+      if (!consume('=')) throw ManifestError{location(), "expected '='", std::move(key)};
       auto entry = value(depth + 1);
       entry.field_name = SourceRange{at, first, end};
       result.emplace_back(std::move(key), std::move(entry));

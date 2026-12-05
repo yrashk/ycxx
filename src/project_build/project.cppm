@@ -7,6 +7,7 @@ import ycxx.execution;
 import ycxx.ast;
 import ycxx.build.action;
 import ycxx.build.inspection_model;
+import ycxx.build.manifest;
 import ycxx.build.module_providers;
 import ycxx.build.plan;
 import ycxx.build.publication;
@@ -36,7 +37,7 @@ struct ProjectReport {
 
 std::expected<PlanInspection, std::string> inspect_built_project(
     const std::filesystem::path& cwd, std::string_view target, const RuleToolchain& toolchain,
-    const ast::Target* selected_target = nullptr);
+    std::optional<ManifestParseEvidence>& syntax, const ast::Target* selected_target = nullptr);
 
 class Coordinator {
  public:
@@ -1831,7 +1832,8 @@ ProjectWatchState watch_rules(const fs::path& cwd, std::string_view target, cons
 }  // namespace
 
 std::expected<PlanInspection, std::string> inspect_built_project(
-    const fs::path& cwd, std::string_view target, const RuleToolchain& toolchain, const ast::Target* selected_target) {
+    const fs::path& cwd, std::string_view target, const RuleToolchain& toolchain,
+    std::optional<ManifestParseEvidence>& syntax, const ast::Target* selected_target) {
   const auto native_triple = explicit_triple(selected_target);
   auto snapshot = read_rule_snapshot(cwd, target, native_triple);
   std::vector<RuleExpansion> current;
@@ -1846,7 +1848,7 @@ std::expected<PlanInspection, std::string> inspect_built_project(
     }
   }
   ProjectPlan plan;
-  auto inspection = inspect_project(cwd, target, current, native_triple, plan);
+  auto inspection = inspect_project(cwd, target, current, native_triple, plan, syntax);
   const auto* native_target = selected_target ? selected_target : pp::native_target;
   if (inspection && native_target) {
     inspection->facts.push_back({"native-target", std::string(target), "triple", std::string(native_target->triple),

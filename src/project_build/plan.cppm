@@ -133,7 +133,7 @@ ProjectWatchState watch_project(const std::filesystem::path& cwd, std::string_vi
                                 std::span<const RuleExpansion> expansions, std::string_view native_triple = {});
 std::expected<PlanInspection, std::string> inspect_project(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, ProjectPlan& resolved);
+    std::string_view native_triple, ProjectPlan& resolved, std::optional<ManifestParseEvidence>& syntax);
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
     std::optional<Fp128>* definition = nullptr, ProjectWatchState* watch = nullptr,
@@ -1708,7 +1708,8 @@ class Planner {
 };
 
 Manifest read_workspace_manifest(const fs::path& root, WatchObservations* watch, PlanInspection* inspection = nullptr,
-                                 std::optional<Fp128>* definition = nullptr, std::string* snapshot = nullptr) {
+                                 std::optional<Fp128>* definition = nullptr, std::string* snapshot = nullptr,
+                                 std::optional<ManifestParseEvidence>* syntax = nullptr) {
   const auto path = root / "build.ycxx";
   if (watch) watch->paths.insert(path_text(path));
   (void)regular_file(path, {});
@@ -1719,7 +1720,10 @@ Manifest read_workspace_manifest(const fs::path& root, WatchObservations* watch,
     if (definition) *definition = stamp;
   }
   auto manifest = parse_manifest(text);
-  if (!manifest) fail(manifest.error().location, std::move(manifest.error().message));
+  if (!manifest) {
+    if (syntax) syntax->emplace(ManifestParseEvidence{manifest.error(), text});
+    fail(manifest.error().location, std::move(manifest.error().message));
+  }
   if (snapshot) *snapshot = text;
   if (inspection) inspection->definition = std::move(text);
   return std::move(*manifest);
@@ -1729,14 +1733,16 @@ std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::s
                                                    WatchObservations* watch, PlanInspection* inspection,
                                                    std::span<const RuleExpansion> expansions,
                                                    std::optional<Fp128>* definition, std::string_view native_triple,
-                                                   std::optional<UnknownManifestField>* diagnostic = nullptr) {
+                                                   std::optional<UnknownManifestField>* diagnostic = nullptr,
+                                                   std::optional<ManifestParseEvidence>* syntax = nullptr) {
   if (definition) definition->reset();
   std::error_code ec;
   const auto root = fs::absolute(cwd, ec).lexically_normal();
   if (ec) return std::unexpected(std::format("cannot resolve workspace directory: {}", ec.message()));
   std::string snapshot;
   try {
-    const auto manifest = read_workspace_manifest(root, watch, inspection, definition, diagnostic ? &snapshot : nullptr);
+    const auto manifest =
+        read_workspace_manifest(root, watch, inspection, definition, diagnostic ? &snapshot : nullptr, syntax);
     return Planner(root, manifest, watch, inspection, expansions, native_triple).run(target);
   } catch (PlanningError& error) {
     if (diagnostic && error.field) {
@@ -1767,13 +1773,14 @@ ProjectWatchState watch_project(const fs::path& cwd, std::string_view target,
 
 std::expected<PlanInspection, std::string> inspect_project(
     const fs::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, ProjectPlan& resolved) {
+    std::string_view native_triple, ProjectPlan& resolved, std::optional<ManifestParseEvidence>& syntax) {
   PlanInspection inspection{.target = std::string(target), .definition = {}, .facts = {},
                             .dependency_graph = DependencyGraphInspection{
                                 .value_edges = std::vector<PlanValueDependencyEdge>{}}};
   auto& graph = *inspection.dependency_graph;
   try {
-    auto plan = read_project(cwd, target, nullptr, &inspection, expansions, nullptr, native_triple);
+    auto plan = read_project(cwd, target, nullptr, &inspection, expansions, nullptr, native_triple, nullptr,
+                             &syntax);
     if (!plan) return std::unexpected(std::move(plan.error()));
     resolved = std::move(*plan);
   } catch (const RuleDemand&) {
