@@ -1,6 +1,5 @@
 // [c.math], [cmath.syn]: <cmath>'s functions for float, double and long double, through libycxx
 // and the C library (#1625, #1722, #2117). Each result is exact or correctly rounded.
-// XFAIL: ycxx@darwin-arm64 the SDK's <math.h> under libycxx's <cmath> does not compile yet (#349)
 // PARITY: #349 x86-64 Linux compiles glibc's <math.h> since #1625, #1722 and #2117
 #include <cmath>
 
