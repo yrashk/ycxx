@@ -3142,12 +3142,18 @@ auto Sema::aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, 
         !check_destructor_access(type, begin)) return fail;
   }
   const auto omitted = [&](const Element& element, u32 at) {
-    // [dcl.init.aggr]: copy-list-initialize an omitted union element and the
-    // first variant of an empty union list in the absence of a default member initializer.
-    if (element.init == ConstId::none && element.default_member == EntityId::none &&
-        (union_ || (is_union(element.type) && is_aggregate(element.type))))
+    if (element.init != ConstId::none || element.default_member != EntityId::none)
+      return element_default(element, true, replay, at, at);
+    // [dcl.init.aggr]: an omitted element with no default member initializer is
+    // copy-initialized from {}, except that an uninitialized reference is ill-formed.
+    if (types().is_reference(element.type)) {
+      diag(at, Diag::reference_uninitialized);
+      return Ex{NodeId::none, at, at};
+    }
+    if (union_ || types().is_class(types().innermost_array_element(element.type)))
       return list_init(element.type, Braced{at, at, {}}, Construction::copy_list);
-    return element_default(element, true, replay, at, at);
+    // An empty list value-initializes scalar elements. Keep arrays of them compact.
+    return value_init(element.type, at, at);
   };
   bool elided = begin != b.begin || end != b.end;
   for (std::size_t i = 0; i < elems.size(); ++i) {
