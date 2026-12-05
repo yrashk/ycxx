@@ -2671,6 +2671,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     objects to find out which convention each one uses, and ask for a decision (#230 chose the
     oracles by default, with `-fclass-call-abi=apple` for Apple Clang).
   - Learned on #116.
+- **Link a draft example that leaves a name undefined in a discarded statement.** Keep the
+  discarded operand undefined and call the function from a linked program. When the same
+  example has recursive pack expansion, make each call observable so the test checks the
+  pack's order and termination.
+  - Learned on #2377.
 - **A recovery loop that may consume nothing hangs only on real headers.** The requires-expression
   loop skipped to `;` after a failed requirement; at a `}` that consumed nothing, so 17 draft
   tests that include libycxx timed out while every small test passed. The next symptom, a 2×

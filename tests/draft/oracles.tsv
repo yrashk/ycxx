@@ -981,8 +981,6 @@ stmt.expand-2	7e5ce252c28c2f9b	clang	1	5: constexpr variable '__range1' must be 
 stmt.expand-2	7e5ce252c28c2f9b	gcc	1	5: 'arr' is not a constant expression ;; 10: non-constant condition for static assertion ;; 10: 'consteval int f()' called in a constant expression
 stmt.expand-3	c791105583f2f98d	clang	0	
 stmt.expand-3	c791105583f2f98d	gcc	0	
-stmt.if-2	713c0747b0e1a2d6	clang	0	
-stmt.if-2	713c0747b0e1a2d6	gcc	0	
 stmt.if-3	44c4e598e1a25945	clang	1	4: expected { after else
 stmt.if-3	44c4e598e1a25945	gcc	1	4: 'if consteval' requires compound statement
 stmt.ranged-2	e06e0aa632d67606	clang	0	

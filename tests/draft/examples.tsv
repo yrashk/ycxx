@@ -216,7 +216,7 @@ expr.const.reflect-1	expr.const.reflect	4	source/expressions.tex:9671	skip	The r
 expr.const.reflect-2	expr.const.reflect	5	source/expressions.tex:9790	accept	
 expr.const.defns-1	expr.const.defns	1	source/expressions.tex:9843	reject	
 stmt.if-1	stmt.if	2	source/statements.tex:338	accept	Put the constexpr if in a function so the array size can be tested as a condition.
-stmt.if-2	stmt.if	2	source/statements.tex:347	accept	
+stmt.if-2	stmt.if	2	source/statements.tex:347	run	Run the pack recursion in order and link the function whose discarded branch names an undefined variable.
 stmt.if-3	stmt.if	4	source/statements.tex:400	reject	
 stmt.iter.general-1	stmt.iter.general	2	source/statements.tex:560	run	Supply the loop counter and check both forms leave it at the same value without leaking the local declaration.
 stmt.while-1	stmt.while	2	source/statements.tex:629	run	Put the loop in a function and count construction and destruction on both condition evaluations.
