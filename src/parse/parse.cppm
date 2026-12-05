@@ -632,6 +632,7 @@ public:
   // `block` are the namespaces block-scope using-directives at the point nominate.
   // A friend class-template declaration stops at the starting namespace ([dcl.type.elab]).
   enum class LookupNames { all, types, qualifiers, using_declaration, immediate_call };
+  enum class HideTags { none, functions, ordinary };
 
   void filter_lookup(std::vector<DeclId>& declarations, LookupNames filter) {
     if (filter == LookupNames::all || filter == LookupNames::using_declaration ||
@@ -658,8 +659,9 @@ public:
     }
     for (const std::string& t : block) add(from, t);
     auto declarations = [&](const std::string& path) {
+      const auto hiding = filter == LookupNames::immediate_call ? HideTags::functions : HideTags::none;
       return declared_in(name, path, item, self, /*inhabit=*/false, /*bound_functions=*/false,
-                         /*hide_function_tags=*/filter == LookupNames::immediate_call);
+                         hiding);
     };
     for (std::string level = from;; level = parent_of(level)) {
       std::vector<DeclId> r = declarations(level);
@@ -762,7 +764,8 @@ public:
   // Qualified lookup in namespace `ns` ([namespace.qual]/2): its own declarations, or, when it has
   // none, those of the namespaces its using-directives nominate.
   std::vector<DeclId> qualified_decls(std::string_view name, const std::string& ns, u32 item, bool self,
-                                     LookupNames filter = LookupNames::all, bool direct_only = false);
+                                     LookupNames filter = LookupNames::all, bool direct_only = false,
+                                     bool expression_lookup = false);
   // What the using-declarations that inhabit namespace `path` before `item` introduce under
   // `name`; an inline or unnamed member namespace's are not among them ([basic.scope.scope]/4).
   std::vector<DeclId> used_in(std::string_view name, const std::string& path, u32 item) {
@@ -852,7 +855,7 @@ public:
   // The ADL search uses `bound_functions` to check where direct declarations bind their names.
   std::vector<DeclId> declared_in(std::string_view name, const std::string& path, u32 item, bool self,
                                   bool inhabit = false, bool bound_functions = false,
-                                  bool hide_function_tags = false);
+                                  HideTags hide_tags = HideTags::none);
   // [basic.lookup.argdep]/4: search the innermost non-inline namespace and its inline namespace
   // set. In each namespace search only its own declarations, including using-declarator targets
   // fixed at their locus ([basic.lookup.general], [namespace.udecl]).
@@ -2831,13 +2834,14 @@ public:
     return std::nullopt;
   }
   std::vector<ast::DeclSema> namespace_members(EntityId ns, ast::NameId name, bool type_only = false,
-                                               bool direct_only = false, bool immediate_call = false) override {
+                                               bool direct_only = false, bool immediate_call = false,
+                                               bool expression_lookup = false) override {
     std::vector<ast::DeclSema> r;
     auto filter = type_only ? Program::LookupNames::types : Program::LookupNames::all;
     if (immediate_call) filter = Program::LookupNames::immediate_call;
     for (DeclId d : p_->qualified_decls(p_->world().ins.names.spelling(name), p_->namespace_path(ns),
                                        namespace_lookup_item(), namespace_lookup_includes_item(name),
-                                       filter, direct_only))
+                                       filter, direct_only, expression_lookup))
       if (auto s = lookup_declaration(d); s && s->entity != EntityId::none) r.push_back(*s);
     return r;
   }
@@ -4277,8 +4281,9 @@ public:
     return at_.namespace_named(name, directives);
   }
   std::vector<ast::DeclSema> namespace_members(EntityId ns, ast::NameId name, bool type_only = false,
-                                               bool direct_only = false, bool immediate_call = false) override {
-    return at_.namespace_members(ns, name, type_only, direct_only, immediate_call);
+                                               bool direct_only = false, bool immediate_call = false,
+                                               bool expression_lookup = false) override {
+    return at_.namespace_members(ns, name, type_only, direct_only, immediate_call, expression_lookup);
   }
   std::vector<ast::DeclSema> adl_functions(EntityId ns, ast::NameId name, bool at_instantiation) override {
     return at_instantiation ? p_->adl_functions(ns, name, p_->end(), false) : at_.adl_functions(ns, name, false);
