@@ -1665,6 +1665,21 @@ limits = "A gcc-mode rule needs the copied erroneous value to stay unreadable in
 evidence = ["tests/own/consteval/record-subobjects/copy-erroneous.reject.cpp"]
 
 [[divergence]]
+id = "static-assert-unevaluated-message"
+status = "recorded"
+mode_status = { spec = "pending", gcc = "pending", clang = "pending" }
+reference = "[dcl.pre], P2741, #323, #2326"
+prior = "The parser requires an unevaluated string literal for the second argument."
+spec = "A successful static assertion requires the message interface, while the message operand is unevaluated."
+gcc = "Pending support for user-generated messages and the unevaluated success path."
+clang = "Pending support for user-generated messages and Clang's diagnostic on the non-constant operand."
+gcc_observed = "GCC 16.2 accepts a successful assertion with a non-constexpr message function and non-constexpr size and data members."
+clang_observed = "Clang 23.1.6 diagnoses the non-constant message even when the assertion is true, under -Winvalid-static-assert-message."
+limits = "Both peers render the range selected by data and size on the failing assertion. This observation concerns the successful assertion only."
+evidence = ["tests/own/static-assert-messages/unevaluated-message.accept.cpp",
+            "tests/own/static-assert-messages/character-range.reject.cpp"]
+
+[[divergence]]
 id = "later-element-read"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
@@ -3227,9 +3242,9 @@ reference = "GNU __builtin_return_address and __builtin_frame_address, docs/EXTE
 prior = "Both names were undeclared identifiers, so <stacktrace> failed at stacktrace.hpp's __builtin_return_address(0)."
 spec = "An extension in every mode: the level initializes an unsigned int parameter, a floating or unscoped enumeration constant included, and must then be a constant expression from 0 to 65535. A larger one, -1 converted included, is refused, as each level is a load in the code. Level 0 is the calling function's frame record or the return address it saves, and level n follows n saved frame pointers. Neither call is a constant expression."
 gcc = "Same as spec."
-gcc_observed = "GCC 16.2 on x86-64 Linux accepts any unsigned int level, -1 and 65536 included, refuses a non-constant level ('invalid argument') only when it generates code, not with -fsyntax-only, and warns for a nonzero level with -Wframe-address (in -Wall). It converts a floating level, and at -O2 it takes a function returning __builtin_return_address(0) for a const function and merges two direct calls of it."
+gcc_observed = "GCC 16.2 on x86-64 Linux accepts any unsigned int level, -1 and 65536 included, refuses a non-constant level ('invalid argument') only when it generates code, not with -fsyntax-only, and warns for a nonzero level with -Wframe-address (in -Wall). On darwin-arm64 (Homebrew GCC 16.2) a callee's level 1 differs from its caller's level 0 (#2661). It converts a floating level, and at -O2 it takes a function returning __builtin_return_address(0) for a const function and merges two direct calls of it."
 clang = "Same as spec."
 clang_observed = "Clang 23 on x86-64 Linux refuses a level outside [0, 65535] and a non-constant one, converts a floating level, and warns for a nonzero level by default. GCC 16.2 and Clang 23 agree at -O0, -O2 and -O2 -fomit-frame-pointer that level 0's frame record holds the caller's frame address and the return address, and that a callee's level 1 is its caller's level 0."
 limits = "GCC mode refuses a level above 65535, which GCC accepts, and refuses a variable level in a syntax-only check, which GCC refuses only when it generates code. ycxx gives no -Wframe-address warning yet (#2625)."
 probe = 'void* f() { return __builtin_return_address(65536); }'
-evidence = ["tests/own/builtins/frame-address.run.cpp", "tests/own/builtins/frame-address-level.reject.cpp", "tests/own/builtins/frame-address-range.reject.cpp", "tests/own/builtins/frame-address-variable.reject.cpp", "tests/own/builtins/frame-address-convert.accept.cpp"]
+evidence = ["tests/own/builtins/frame-address.run.cpp", "tests/own/builtins/frame-address-level-one.run.cpp", "tests/own/builtins/frame-address-level.reject.cpp", "tests/own/builtins/frame-address-range.reject.cpp", "tests/own/builtins/frame-address-variable.reject.cpp", "tests/own/builtins/frame-address-convert.accept.cpp"]

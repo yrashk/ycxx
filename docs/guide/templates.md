@@ -510,6 +510,8 @@ On macOS:
 - A class template's non-template member with such a requires-clause, `int f() requires
   FromPair<U>`, no longer instantiates the later operands' arguments when its class is
   instantiated and an earlier `&&` operand is not satisfied. [#2170](https://github.com/yrashk/ycxx/issues/2170)
+- A fold of concept-ids over a pack can name member types of its elements, as in
+  `requires(constructible_from<decay_t<Args>, Args> && ...)`. [#2657](https://github.com/yrashk/ycxx/issues/2657)
 - Non-template code outside requires-expression bodies also checks constraints on directly named
   primary namespace variable templates with explicit non-dependent type arguments.
 - Directly written namespace alias-template IDs check constraints before expansion in

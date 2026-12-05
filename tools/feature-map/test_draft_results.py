@@ -41,8 +41,9 @@ class DraftResults(unittest.TestCase):
 
     def test_complete_shards_use_observed_verdicts(self):
         codes = ('PASS', 'XPASS', 'FAIL', 'XFAIL', 'UNSUPPORTED')
-        a = self.report('a.json', zip(self.tests[:2], codes[:2]))
-        b = self.report('b.json', zip(self.tests[2:], codes[2:]))
+        version = f'/build/bin/ycxx: ycxx 0.0.1 (git {self.revision[:11]}, 2026-12-05)'
+        a = self.report('a.json', zip(self.tests[:2], codes[:2]), ycxx=version)
+        b = self.report('b.json', zip(self.tests[2:], codes[2:]), ycxx=version)
         path = self.repo / 'snapshot.json'
         path.write_text(json.dumps(self.collect(a, b)))
         counts, meta = draft_results.load(self.repo, path, self.host)
@@ -125,6 +126,20 @@ class DraftResults(unittest.TestCase):
         for code in ('TIMEOUT', 'UNRESOLVED'):
             with self.subTest(code=code), self.assertRaisesRegex(ValueError, 'no conformance verdict'):
                 self.collect(self.report('no-verdict.json', [*outcomes[:-1], (self.tests[-1], code)]))
+
+    def test_build_revision_must_match_in_each_shard(self):
+        first = self.report('first.json', [(self.tests[0], 'PASS')])
+        outcomes = [(test, 'PASS') for test in self.tests[1:]]
+        for revision, problem in (('2' * 9, 'compiler revision .* does not match'),
+                                  (self.revision[:9] + '-dirty', 'compiler was built from a dirty checkout')):
+            version = f'/build/bin/ycxx: ycxx 0.0.1 (git {revision}, 2026-12-05)'
+            with self.subTest(revision=revision), self.assertRaisesRegex(ValueError, problem):
+                self.collect(first, self.report('last.json', outcomes, ycxx=version))
+
+    def test_a_release_build_can_omit_its_revision(self):
+        outcomes = {test: 'PASS' for test in self.tests}
+        report = self.report('release.json', outcomes.items(), ycxx='/bin/ycxx: ycxx 0.0.1')
+        self.assertEqual(self.collect(report)['results'], outcomes)
 
 
 if __name__ == '__main__':

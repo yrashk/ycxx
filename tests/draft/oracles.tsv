@@ -925,8 +925,6 @@ over.match.best.general-5	fe82e77813e46512	clang	1	2: cannot default 'operator<=
 over.match.best.general-5	fe82e77813e46512	gcc	0	
 over.match.best.general-6	587d48481e7af1c0	clang	0	
 over.match.best.general-6	587d48481e7af1c0	gcc	0	
-over.match.best.general-7	b341caeb28e01a80	clang	0	
-over.match.best.general-7	b341caeb28e01a80	gcc	0	
 over.match.best.general-8	05ceab6322f4b8d8	clang	1	8: call to 'Fcn' is ambiguous
 over.match.best.general-8	05ceab6322f4b8d8	gcc	1	8: call of overloaded 'Fcn(int*, short int&)' is ambiguous
 over.match.class.deduct-1	1fa5d55a048be40b	clang	1	10: no viable constructor or deduction guide for deduction of template arguments of 'C' ;; 11: no viable constructor or deduction guide for deduction of template arguments of 'D' ;; 13: no viable constructor or deduction guide for deduction of template arguments of 'C' ;; 19: no viable constructor or deduction guide for deduction of template arguments of 'E' ;; 26: expected ';' after struct ;; 28: no viable constructor or deduction guide for deduction of template arguments of 'G' ;; 45: no viable constructor or deduction guide for deduction of template arguments of 'J'
@@ -1133,8 +1131,6 @@ temp.dep.type-3	04ad465b7e3e2390	clang	0
 temp.dep.type-3	04ad465b7e3e2390	gcc	0	
 temp.dep.type-4	268ba5c423a2cace	clang	1	8: missing 'typename' prior to dependent type name 'decltype(t.A::f())::B'
 temp.dep.type-4	268ba5c423a2cace	gcc	1	8: need 'typename' before 'decltype (t.A::f())::B' because 'decltype (t.A::f())' is a dependent scope [-Wtemplate-body]
-temp.dep.type-5	194d6208a6dfbbf8	clang	1	11: member 'm' found in multiple base classes of different types
-temp.dep.type-5	194d6208a6dfbbf8	gcc	1	11: request for member 'm' is ambiguous
 temp.dep.type-6	893f9ead91bdfce3	clang	0	
 temp.dep.type-6	893f9ead91bdfce3	gcc	0	
 temp.expl.spec-1	3c1b0ee1b57bbc81	clang	0	
@@ -1255,10 +1251,6 @@ temp.over-3	0f10ba877097a809	clang	0
 temp.over-3	0f10ba877097a809	gcc	0	
 temp.over-4	dca66e36d5a79208	clang	0	
 temp.over-4	dca66e36d5a79208	gcc	0	
-temp.over.link-2	737c4aa7f66a4aff	clang	1	1: no template named 'A' ;; 1: no template named 'A' ;; 1: no template named 'A' ;; 2: no template named 'A' ;; 2: no template named 'A' ;; 2: no template named 'A' ;; 3: no template named 'A' ;; 3: no template named 'A' ;; 3: no template named 'A'
-temp.over.link-2	737c4aa7f66a4aff	gcc	1	1: 'A' does not name a type ;; 2: 'A' does not name a type ;; 3: 'A' does not name a type
-temp.over.link-4	e5cf5e06ea62380b	clang	0	
-temp.over.link-4	e5cf5e06ea62380b	gcc	0	
 temp.param-1	a60ea28497edcab5	clang	1	12: template parameter pack must be the last template parameter
 temp.param-1	a60ea28497edcab5	gcc	1	12: parameter pack 'T' must be at the end of the template parameter list
 temp.param-10	fa534189acd8ef71	clang	1	6: too few template arguments for template template parameter 'T'
@@ -1293,8 +1285,6 @@ temp.res.general-3	e7187d369d9b71bf	clang	0
 temp.res.general-3	e7187d369d9b71bf	gcc	0	
 temp.res.general-6	02dba3c61eb020a0	clang	1	2: missing 'typename' prior to dependent type name 'Foo::x' (aka 'int')
 temp.res.general-6	02dba3c61eb020a0	gcc	1	2: dependent-name 'T::x' is parsed as a non-type, but instantiation yields a type
-temp.res.general-7	7fd3d5eda3c8f082	clang	1	5: incompatible integer to pointer conversion assigning to 'char *' from 'int' ;; 6: incompatible integer to pointer conversion assigning to 'char *' from 'int' ;; 8: no member named 'h' in 'X<T>' ;; 11: expected expression ;; 16: overloaded 'operator++' must be a unary or binary operator (has 3 parameters) ;; 18: template type parameter pack conflicts with previous template type parameter ;; 19: redefinition of 'A'
-temp.res.general-7	7fd3d5eda3c8f082	gcc	1	8: 'h' is not a member of 'X<T>' [-Wtemplate-body] ;; 11: expected primary-expression before ';' token [-Wtemplate-body] ;; 16: 'void A<T>::operator++(int, T ...)' must have either zero or one argument [-Wtemplate-body] ;; 2: template parameter 'class T' ;; 19: redefinition of 'struct A<T>'
 temp.spec.general-1	f0651f5d522444cc	clang	0	
 temp.spec.general-1	f0651f5d522444cc	gcc	0	
 temp.spec.general-2	33cc107edaf7890e	clang	0	
@@ -1335,5 +1325,3 @@ temp.variadic-5	e0b4c812adf999a9	clang	0
 temp.variadic-5	e0b4c812adf999a9	gcc	0	
 temp.variadic-7	c36fbb4173949682	clang	0	
 temp.variadic-7	c36fbb4173949682	gcc	0	
-temp.variadic-8	36203ca95a69c066	clang	0	
-temp.variadic-8	36203ca95a69c066	gcc	0	
