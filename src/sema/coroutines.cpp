@@ -359,7 +359,7 @@ auto Sema::finish_coroutine(Ex body, u32 end) -> Ex {
         const Ex rvalue_ref = convert_node(local_ref(stored, at_, at_), ast::ConversionKind::qualification, kept,
                                            ValueCategory::xvalue);
         conversion = types().is_reference(result) ? bind_reference(rvalue_ref, result, at_)
-                                                  : init_explicit_return(rvalue_ref, result);
+                                                  : init_return(rvalue_ref, result);
         if (!conversion.ok()) gro = {};
       } else {
         gro = {};
