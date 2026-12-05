@@ -12,7 +12,7 @@ filed against the subclause (`cwg-issues.tsv`): an open one is often the cause, 
 can mean the example or the compiler predates the resolution. Triage notes go in the issue
 that fixes the test or the compiler, not here.
 
-172 tests; both oracles disagree on 77.
+171 tests; both oracles disagree on 77.
 
 | test | draft | Clang 23 | GCC 16 | CWG issues on the subclause |
 |---|---|---|---|---|
@@ -99,7 +99,6 @@ that fixes the test or the compiler, not here.
 | [dcl.init.list-9](dcl/dcl.init.list-9.reject.cpp) | reject | no error at line 17 — 10: non-const lvalue reference to type 'S' cannot bind to an initializer list temporary; 12: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing] | agrees | open: [1565](https://wg21.link/cwg1565), [1864](https://wg21.link/cwg1864), [1984](https://wg21.link/cwg1984), [1996](https://wg21.link/cwg1996), [2168](https://wg21.link/cwg2168), [2742](https://wg21.link/cwg2742) (+8); 32 resolved |
 | [dcl.init.list-14](dcl/dcl.init.list-14.reject.cpp) | reject | agrees | accepts | open: [1565](https://wg21.link/cwg1565), [1864](https://wg21.link/cwg1864), [1984](https://wg21.link/cwg1984), [1996](https://wg21.link/cwg1996), [2168](https://wg21.link/cwg2168), [2742](https://wg21.link/cwg2742) (+8); 32 resolved |
 | [dcl.fct.def.general-2](dcl/dcl.fct.def.general-2.reject.cpp) | reject | accepts | agrees | open: [1962](https://wg21.link/cwg1962), [2362](https://wg21.link/cwg2362), [2993](https://wg21.link/cwg2993); 4 resolved |
-| [dcl.fct.def.coroutine-2](dcl/dcl.fct.def.coroutine-2.accept.cpp) | accept | rejects: error at unannotated line 31 — 31: std::nothrow was not found; include &lt;new&gt; before defining a coroutine which uses get_return_object_on_allocation_failure() | agrees | open: [2562](https://wg21.link/cwg2562), [2563](https://wg21.link/cwg2563), [2934](https://wg21.link/cwg2934), [2935](https://wg21.link/cwg2935), [3040](https://wg21.link/cwg3040); 6 resolved |
 | [enum.udecl-1](dcl/enum.udecl-1.accept.cpp) | accept | agrees | rejects: error at unannotated line 4 — 4: 'E' is not a type | 2 resolved |
 | [basic.namespace.general-1](dcl/basic.namespace.general-1.accept.cpp) | accept | agrees | rejects: error at unannotated line 1 — 1: 'module' does not name a type |  |
 | [namespace.udecl-5](dcl/namespace.udecl-5.reject.cpp) | reject | no error at line 11 — 10: redeclaration of using declaration | agrees | open: [109](https://wg21.link/cwg109), [169](https://wg21.link/cwg169), [813](https://wg21.link/cwg813), [1960](https://wg21.link/cwg1960), [3028](https://wg21.link/cwg3028), [3037](https://wg21.link/cwg3037); 15 resolved |
