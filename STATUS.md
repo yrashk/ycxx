@@ -177,9 +177,11 @@ What is true of the code today. Work in progress and its owners are tracked in
   against the peer compiler's thrower, catcher and deallocation function, and against its own
   build of the scenarios. Freestanding static links of code with a guarded static build with
   `-fno-exceptions`, since its pad needs `_Unwind_Resume`.
-- Still without pads: a destructor that may throw while other objects end (#2162). A placement
-  new's deallocation waits for
-  #1135. libycxx's personality aborts a forced unwind through a cleanup (yrashk/libycxx#174).
+- A new-expression whose initializer throws, scalar or class, releases its storage in the pad:
+  the usual `operator delete(void*, size_t)` with the size, or the matching placement function
+  with the storage and the values the allocation function received (`Gen::new_object`, #1135).
+- Still without pads: a destructor that may throw while other objects end (#2162). libycxx's
+  personality aborts a forced unwind through a cleanup (yrashk/libycxx#174).
 
 ## Linux: namespace-scope destruction and guard functions (#400, #655, 2026-12-03)
 
@@ -360,7 +362,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   as for GCC's code ([except.spec]). A frame irgen could not give pads for every pending object (a
   rethrow with objects to destroy, #2162) gets no FDE when it makes calls, as on x86-64 Linux: an exception terminates in `__cxa_throw`
   and a forced unwind ends the thread there. An empty LSDA would terminate the forced unwind too.
-  Mach-O objects refuse any landing pad but the single cleanup's (#1930).
+  Mach-O objects describe cleanups' landing pads, after BL or BLR, with an LSDA call-site row
+  each and rows without a pad between them, so an exception from another call leaves the frame.
+  They refuse a handler's landing pad, and arm64 Darwin does not generate local cleanups' pads
+  yet (#1930).
 - The ELF writer and reader check the handler profile for AArch64 as for x86-64 (return-address
   column and PREL32 aside). The hosted linker already merged `.eh_frame` and wrote `.eh_frame_hdr`
   and `PT_GNU_EH_FRAME` for AArch64. The static (`-nostdlib`) linker keeps Linux LSDAs (x86-64's
@@ -2052,8 +2057,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   ([#25](https://github.com/yrashk/ycxx/issues/25)). [#102](https://github.com/yrashk/ycxx/issues/102)
 - A class with private or protected data members and no user-declared constructor, such as
   `std::formatter`, is laid out the same way, its implicit constructor running its default member
-  initializers ([class.default.ctor]/4). `Sema::is_aggregate` still counts it as an aggregate
-  whatever its members' access (#2531). [#2530](https://github.com/yrashk/ycxx/issues/2530)
+  initializers ([class.default.ctor]/4). [#2530](https://github.com/yrashk/ycxx/issues/2530)
+- `Sema::is_aggregate` excludes a class with a private or protected direct data member or base
+  ([dcl.init.aggr]/1). `Sema::list_init` value-initializes such a class without user-declared
+  constructors from `{}` and copies it from one element; other lists are errors.
+  [#2531](https://github.com/yrashk/ycxx/issues/2531)
 - `static_assert(e)` and `static_assert(e, "message")` at namespace and block scope (the
   `StaticAssert` node); `if consteval` and `if !consteval` (`IfConsteval`, lowered to
   `consteval_br`). Class member assertions check the class prefix and available bases.
@@ -3351,9 +3359,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   - A failure the trial cannot classify leaves the list unranked (`'{' is not supported yet`), for
     example an explicit constructor template in copy-list-initialization. GCC selects it and
     rejects the call; Clang finds no viable function.
-  - A constructor template whose parameter needs a user-defined conversion is not viable in
-    list-initialization (#2474), so `pick({1, 2})` against `Box(T, A)` and `Other(int, int)`
-    picks `Other` where GCC and Clang report ambiguity.
+  - List-initialization's constructor arguments, an ordinary constructor's or a constructor
+    template's, convert by user-defined conversions as direct-initialization's do
+    ([over.match.list], [over.best.ics]/4), so `Box b{1, 2}` with `Box(T, A)` and `A(int)` works,
+    and `pick({1, 2})` against `Box(T, A)` and `Other(int, int)` is ambiguous, as in GCC and
+    Clang (#2474, `tests/own/braced-overloads/constructor-argument-conversions*`).
 - Deducing an array bound and element from a list, nested lists in a constructor's list and array
   cases remain under #231.
 - Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
@@ -5063,6 +5073,9 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   cold/resident agreement.
 - Unreadable primary inputs share a file-level diagnostic across compilation and the build trace.
   `daemon.trace` checks multiple failed paths alongside an error in a readable input. (#2220)
+- Policy ownership reports label the previous consume, transfer or borrow separately. Effect
+  budget reports state the limit per call, the computed bound when finite, and point to the
+  contract and contributing calls. (#2196)
 
 ## Warning controls for freestanding builds
 
@@ -5284,6 +5297,8 @@ Fable decided the representation (ast.md §6.7); the Opus session wrote the code
 
 ## Resident project builds (#1251, #1255)
 
+- Unknown fields in the workspace manifest use the shared diagnostic range and help in the
+  build CLI and trace. A unique nearby unused field can be suggested. (#2468)
 `ycxx build <target>` reads `build.ycxx` in the workspace and publishes a successful
 native executable under `.ycxx/out`. The first rules are `cpp.executable`,
 `cpp.library` (a source-backed object group), and `generate` (a declared host
@@ -5886,8 +5901,7 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   unspecified). The vptrs are not assigned. A class whose virtual layout is not supported is
   refused at the operator's first use. `tests/own/virtual-bases/assignment.run.cpp` and
   `tests/own/classes/dynamic-bases/assignment.run.cpp` cover it.
-- **Next:** #2490–#2493, a direct nonvirtual base that is also a virtual base (#2511), and the
-  empty subobjects of virtual bases in a member or base (#2542).
+- **Next:** #2490–#2493 and a direct nonvirtual base that is also a virtual base (#2511).
 
 ## Virtual base classes, step 3: diamonds and deeper hierarchies (#1780, 2026-12-05)
 
@@ -5921,6 +5935,14 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   inheritance graph order. The implicit copy and move constructors copy every virtual base first
   in that order, then the nonvirtual bases. A complete-object constructor or destructor finds an
   indirect virtual base at its offset in the complete object (`ClassLayout::virtual_bases`).
+- **Empty subobjects** (#2542, `record_layout` in `src/ast/target.cppm`). As a base, a class with
+  virtual bases brings only its nonvirtual empty subobjects, since the most derived class places
+  its virtual bases. As a complete object, a member or an array element, it also brings its
+  virtual bases' (`Placed::virtual_empties`), and a [[no_unique_address]] member of it keeps its
+  virtual bases' data clear (`Placed::complete_dsize`), so a later member of the same empty type
+  moves past them (Itanium §2.4). `tests/own/virtual-bases/empty-subobject-layout.run.cpp`
+  compares 26 classes with the peer's: members, bases, nested, empty and non-empty virtual bases,
+  a union member and an array. GCC and Clang agree on each.
 - **Tests:** `tests/own/virtual-bases/diamond.run.cpp` (a diamond, a base repeated through
   another one, implicit members), `diamond-unwind.run.cpp` (throwing initializers and a
   throwing delegating constructor) and `diamond-vtt.run.cpp`, in which a Clang class derives
@@ -6610,7 +6632,7 @@ static argument tracked in #1301 and #209.
   `iterator_adaptors.hpp` conversion templates no longer fail.
 - **Direct-initialization** (#1724 item 4): a constructor's arguments accept user-defined
   conversions, conversion functions included (`Sema::constructor_argument_conversions_`,
-  [over.match.ctor], [over.best.ics]/4). Where `constructor_ics` cannot tell whether a
+  [over.match.ctor], [over.best.ics]/4); so do list-initialization's (#2474). Where `constructor_ics` cannot tell whether a
   converting constructor applies (a class template specialization, constructor templates),
   `Sema::converting_constructor_ics` and `convert` initialize the target by trial and otherwise
   call the conversion function, so `basic_string_view<C, T>(str)` and string `==` work
@@ -7351,18 +7373,21 @@ for calls and for selection against a static function-pointer target.
   then the placement arguments in order, all before the new-initializer. Such global functions
   can be declared in any shape that [basic.stc.dynamic.allocation]/1 and
   [basic.stc.dynamic.deallocation]/2 allow. A non-replaceable one can be inline, but a constexpr
-  one is not supported yet. A new-initializer can call functions with a non-throwing exception
-  specification. An allocation function
+  one is not supported yet. An allocation function
   with a non-throwing exception specification may return null: the object or array is then not
   initialized and the expression yields null ([expr.new]/20). The written-new mangling lists each
   placement argument. `tests/own/placement-new/` links against providers built by the oracle
   (`_ZnwmRKSt9nothrow_t`, `_ZnamRKSt9nothrow_t`). Sema records the matching placement deallocation
-  function ([expr.new]/28), but an initializer that throws does not call it yet
-  ([#1135](https://github.com/yrashk/ycxx/issues/1135)). Class-specific placement functions and
-  class-type placement arguments for arrays are diagnosed as not supported yet (#293).
-- Native lowering supports initializers proven nonthrowing from the analyzed expression tree.
-  Initializers that need an exception cleanup edge and constant evaluation of allocation remain
-  in #293. Namespace-scope allocation uses the existing dynamic initialization path. The issue
+  function ([expr.new]/28). On Linux, an initializer that throws calls it with the storage and
+  the placement argument values the allocation function received, each evaluated once; storage
+  reuse releases nothing (#1135, `tests/own/placement-new/release.run.cpp`, and `placed` in
+  `unit.linux_local_unwind`). Such a release with a class-type placement argument is not
+  supported yet (#2558). Class-specific placement functions and class-type placement arguments
+  for arrays are diagnosed as not supported yet (#293).
+- A scalar new-initializer may throw: a frame with landing pads releases the storage first, and
+  elsewhere, as on arm64 Darwin until #1930, the frame has no unwind information and the
+  exception terminates the program there (#1135). Constant evaluation of allocation remains in
+  #293. Namespace-scope allocation uses the existing dynamic initialization path. The issue
   also tracks class arrays, enumeration, placement and over-aligned allocation,
   and other allocation-function declarations.
 - Spec-only tests in `tests/own/scalar-allocation/` cover types, initialization, floating-point
@@ -7378,9 +7403,9 @@ for calls and for selection against a static function-pointer target.
   from a visible written reserved `operator new(size_t, void*)`. `delete` evaluates
   its operand once and, when non-null, runs the destructor (none when trivial) and passes the
   address and `sizeof(T)` to `operator delete(void*, size_t)`. Deleting an incomplete class is
-  ill-formed in C++26 and diagnosed. A constructor that throws does not yet release the storage
-  ([expr.new]/28): the frame gets no unwind information, so the exception terminates the program
-  ([#1135](https://github.com/yrashk/ycxx/issues/1135)). Polymorphic deletion through a virtual
+  ill-formed in C++26 and diagnosed. On Linux, a constructor that throws releases the storage
+  first ([expr.new]/28, #1135). On arm64 Darwin the frame gets no unwind information yet, so the
+  exception terminates the program ([#1930](https://github.com/yrashk/ycxx/issues/1930)). Polymorphic deletion through a virtual
   destructor ([#931](https://github.com/yrashk/ycxx/issues/931)), class-specific allocation
   functions, over-aligned classes, class arrays and a braced argument inside parentheses are
   diagnosed as not supported yet (#293).
@@ -7639,8 +7664,8 @@ the body. A non-generic lambda body uses its own evaluation context.
 ## Comparisons: `<=>`, defaulted `==` and `<=>`, rewritten candidates (#295)
 
 - A defaulted `operator==` ([class.compare.default], [class.eq]) may be a const member taking
-  `const C&`, or a hidden friend taking two `const C&` or two `C`, of a non-template class. It
-  returns `bool` and is implicitly constexpr. Other signatures are diagnosed.
+  `const C&`, or a hidden friend taking two `const C&` or two `C`, of a class or a class
+  template. It returns `bool` and is implicitly constexpr. Other signatures are diagnosed.
 - When its class completes, `Program::complete_defaulted_comparisons` runs first, before default
   arguments and member initializers are bound. It builds the comparison in a trial `Sema`
   (`defaulted_equality`), comparing the bases, then the data members, then each array element,
@@ -7650,6 +7675,13 @@ the body. A non-generic lambda body uses its own evaluation context.
   it. Without a written noexcept-specifier, the exception specification is the noexcept of that
   expression ([except.spec]). `completed_declaration` publishes both results, and so does the
   friend's `written_member`. `BodyAnalysis` builds the same expression as the body.
+- A class template specialization completes its defaulted comparisons when `replay_class`
+  publishes it, from its own analysis of each member item (`class_member_cells_`), so it can be
+  deleted or noexcept where another specialization is not. The subobject comparisons are looked
+  up at its point of instantiation: `AtItem::instantiation_calls_all` makes every call in them
+  dependent, so argument-dependent lookup finds functions declared after the template
+  ([temp.dep.candidate]). `DefaultedComparison::instance` keeps the specialization's declaration
+  for `written_member`, and `friend_decl` and `class_friend` return it completed (#295).
 - `x != y` with no viable `operator!=`, and `x == y` with no viable `operator==`, try
   `operator==` for `x == y`, then reversed as `y == x`, and negate the result for `!=`
   (`Sema::rewritten_equality`, [over.match.oper]/3.4). This runs only when an operand has class
@@ -7707,11 +7739,12 @@ the body. A non-generic lambda body uses its own evaluation context.
   `==` and `<` ([#1197](https://github.com/yrashk/ycxx/issues/1197)); conversions between
   comparison categories, which need conversion functions between classes, so a defaulted `<=>`
   over mixed categories fails ([#339](https://github.com/yrashk/ycxx/issues/339)); defaulted
-  secondary operators, defaulted comparisons in class templates, out-of-class defaulting and
+  secondary operators, out-of-class defaulting and
   joint ranking of rewritten candidates ([#295](https://github.com/yrashk/ycxx/issues/295)).
   Classes with bases, class members and array members compare in constant evaluation (#1140).
-- Tests: `tests/own/three-way-comparison/`. Most use `inputs/compare.hpp`, a stand-in for
-  `<compare>`, because libycxx's `<compare>` stops at `<type_traits>` gaps (#776).
+- Tests: `tests/own/three-way-comparison/` and `tests/own/defaulted-comparison/` (`template-*`
+  for class templates). Most use `inputs/compare.hpp`, a stand-in for `<compare>`, because
+  libycxx's `<compare>` stops at `<type_traits>` gaps (#776).
 
 ## Static data members of class templates defined outside the class (#256, 2026-11-29)
 
