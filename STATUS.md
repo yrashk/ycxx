@@ -4832,6 +4832,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   and disjunctions. In spec mode, subsumption compares compatible concept folds with
   the same operator ([temp.constr.fold], #234). The GCC ordering and substitution
   differences are recorded in the compatibility ledger.
+- A fold-expanded constraint's element is substituted where satisfaction is checked
+  (`Program::substitute_constraint_at`), so a concept-id whose mapping names a member type of the
+  element (`(same<typename decay<Args>::type, Args> && ...)`) is satisfied as outside a fold
+  ([temp.constr.fold], #2657). Test: `tests/own/concepts/fold-constraint-member-type.run.cpp`.
 - Not yet: class and variable template constraints outside those cases, members, broader
   constrained packs, and constrained placeholders outside ordinary block declarations
   (#234). Open follow-ups include re-verification of satisfaction at END

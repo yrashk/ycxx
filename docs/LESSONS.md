@@ -867,6 +867,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: put per-resumption work where the suspension ends (the task that resumes the frame), not
     in the awaitable's `await_resume`.
   - Learned on #274.
+- **A missing feature can still have a measured runtime baseline.** Select positive, runnable
+  cases on the map and record their expected failures. For coroutines, check completion and
+  suspension with observable state. A header or syntax failure alone cannot verify frame behavior.
+  - Learned on #2278.
 - **macOS's `poll` does not support devices.** It flags `/dev/tty` `POLLNVAL` at once, so a TUI
   that polled the terminal and a socket fell into a blocking read and saw the socket only after
   a key.
@@ -2099,6 +2103,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     destroy until #1931 lands.
   - Learned on #2162.
 
+- **Distinguish a draft example's library prerequisite from the language it exercises.** The
+  sorting lambda in [expr.prim.lambda.general]/1 waits for `<cmath>` (#349). An arithmetic
+  magnitude comparator exercises the same lambda and `std::sort` call. Mixed-sign input whose
+  numeric and magnitude order differ checks that the algorithm uses the closure.
+  - Learned on #2391.
+
 - **A peer's optimizer can remove what an unwind test observes.** On #1932, the native
   `allocated` scenario passed with ycxx's object and with GCC's at `-O0`, and failed with GCC's at
   `-O1`: GCC removed the `new`/`delete` pair of an object that did not escape, so the counting
@@ -2190,6 +2200,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `::new (p) T(x)`, `delete new T(x)` and `new T[n]` on their own.
   - Learned on #329.
 
+- **A user-generated static assertion can fail before rendering the message.** The location
+  of an unsupported message expression differs from the assertion diagnostic. Matching only
+  an exit code counts both as the same result.
+  - Do: put the assertion and message expression on separate lines and verify the error
+    locations. Compare the rendered diagnostic before and after shifting the data pointer or
+    changing the reported length.
+  - Learned on #2326.
+
 - **A local oracle run can pass by skipping the oracle.** On #2135, two new reject tests passed
   locally and failed CI's oracle job. A container restart had removed Clang 23 (apt-installed
   `clang-23` does not survive one), and `tools/test` skips a missing compiler unless told not to.
@@ -2279,6 +2297,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     nearest existing target: on #1991 only two of 21 failures were the new back end's own.
   - Do: measure the new target from any host first: `tools/test --target TRIPLE --sysroot DIR
     --emulator 'qemu-aarch64 -L DIR'` ran the whole core stage in a minute on four cores.
+- **Check whether a fragment's diagnostic is optional before adding a harness.** The pinned
+  [temp.res.general]/6 example deliberately leaves the invalid templates uninstantiated.
+  Record the draft's reason for skipping the example so a compiler's early syntax diagnostic
+  does not become a required conformance verdict. Learned on #2405.
+
 - **Read `DT_NEEDED` before you conclude a library made no difference.** #2084's reproducer
   linked with `-lc` and still hit glibc 2.39's `_dl_fini` assertion, so the issue blamed the
   loader for every libc-free program. Ubuntu's GCC links `--as-needed` by default, and `-lc` never
@@ -2288,6 +2311,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: `readelf -d` every probe binary whose link flags are part of the experiment.
   - Do: to compare loader state black-box, break at the loader's finalizer in `gdb`
     (`break *$rdx` at the program's entry) and walk `r_debug` from `DT_DEBUG`.
+- **A closure capture and its receiver can fail for different constant-evaluation reasons.**
+  The pinned [expr.const.core]/2 example calls through namespace-scope lambda objects whose
+  values are not constant (#2140). A separate case with constexpr factories still exercises
+  copying and invoking the closures created during evaluation. Learned on #2404.
+
 - **Run the real program that a constant-evaluation issue blocks, not only its reduction.** The
   playground calculator's compile-time run (#1990) stopped at #1870 first. Once that was fixed,
   it stopped again at a trivial copy of a result whose `int values[N]` member was never
