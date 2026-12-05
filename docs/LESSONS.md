@@ -2553,6 +2553,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run checks about what work did (sums, allocations, executions) on a build that re-runs
     something, and assert the total is non-zero.
   - Learned on #274.
+- **The compiler result can precede the engine summary in JSON.** A cold compile and a daemon
+  request delivered the same missing-semicolon report in different positions in the trace stream.
+  - Do: identify the compiler result by its `exit_status` field, and check the diagnostic
+    independently in the executing and reused query events.
+  - Learned on #2593.
 - **Editor aliases can have different unsaved contents.** Before offering an edit, compare the
   target buffer with the source snapshot that supplied the range. Attach the edit to that
   document's version. Test divergent open aliases and confirm that matching buffers receive
