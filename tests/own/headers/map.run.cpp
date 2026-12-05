@@ -1,7 +1,7 @@
 // [map.overview], [map.access], [map.modifiers], [associative.reqmts]: a std::map is filled
 // with try_emplace, emplace and operator[], searched with find, count, contains and lower_bound,
 // walked in order and in reverse ([reverse.iterators]), copied, and erased by key and by iterator.
-// Its elements are destroyed with it.
+// insert takes a braced value_type ([over.ics.list]/7, #231). Its elements are destroyed with it.
 // EXIT: 0
 #include <map>
 
@@ -34,6 +34,10 @@ int main() {
     c.emplace(4, 40);
     c.try_emplace(6, 60);
     c[7];
+    const bool inserted = c.insert({8, Counted(80)}).second;
+    const bool again = c.insert({8, Counted(81)}).second;
+    if (!inserted || again || c.at(8).v != 80) return 11;
+    c.erase(8);
     if (c.count(5) != 1 || !c.contains(4) || c.contains(9) || c[6].v != 60) return 5;
     auto lb = c.lower_bound(5);
     if (lb == c.end() || lb->first != 5 || lb->second.v != 50) return 6;

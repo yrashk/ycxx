@@ -70,6 +70,9 @@ struct MacroDef {
   bool function_like = false;
   bool variadic = false;
   std::vector<u32> params;  // `Spellings` ids; `__VA_ARGS__` is not listed
+  // A GNU named variadic parameter (`rest...`, docs/EXTENSIONS.md): the spelling that stands for
+  // the variable arguments in place of `__VA_ARGS__`, not listed in `params` either.
+  std::optional<u32> va_name;
   // The replacement list: tokens with their spelling offsets in `file`. `space_before` records
   // whitespace before a token ([cpp.replace.general]/2 compares it), never for the first.
   std::vector<Tok> body;
@@ -88,7 +91,8 @@ struct MacroDef {
   // [cpp.replace.general]/2: the same parameters and replacement list, whitespace separations
   // compared by presence.
   bool same_as(const MacroDef& o) const {
-    if (dynamic != o.dynamic || function_like != o.function_like || variadic != o.variadic || params != o.params)
+    if (dynamic != o.dynamic || function_like != o.function_like || variadic != o.variadic || params != o.params ||
+        va_name != o.va_name)
       return false;
     if (body.size() != o.body.size()) return false;
     for (std::size_t i = 0; i < body.size(); ++i) {

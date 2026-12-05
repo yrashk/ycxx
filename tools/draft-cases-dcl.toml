@@ -1,5 +1,33 @@
 # Test context for examples from the pinned draft's declarations chapter.
 
+["dcl.constexpr-1"]
+fingerprint = "84e17bb46f948734"
+reason = "Give constructor checks a valid class and test the invalid class specifier on its own declaration."
+replace = [
+  {from = "constexpr struct pixel {        //! error: pixel is a type", to = "struct pixel {"},
+  {from = "  { square(x); }", to = "  { square(x); }                //! error[gcc]: square has not been defined"},
+  {from = "//! error: square not defined, so small(2)", to = "//! error[ycxx] //! error[clang]: square has not been defined"},
+  {from = "                                // not constant so constexpr not satisfied\n", to = ""},
+]
+append = "\nconstexpr struct invalid_pixel {}; //! error: a class declaration cannot be constexpr\n"
+
+["dcl.constexpr-2"]
+fingerprint = "1c83e21c62ba0809"
+reason = "Force the uninitialized read in constant evaluation and check the valid constexpr calls. GCC diagnoses the read and ycxx and Clang diagnose the required initializer."
+replace = [
+    { from = '//! error: uninitialized read of s.a', to = '//! error[gcc]: uninitialized read of s.a' },
+]
+append = '''
+
+static_assert(square(3) == 9);
+static_assert(long_max() == 2147483647L);
+static_assert(abs(-4) == 4);
+static_assert(constant_non_42(41) == 41);
+static_assert(prev(7) == 6);
+static_assert(g(2, 3) == 4);
+constexpr int forced_uninit = uninit(); //! error[ycxx] //! error[clang]: uninitialized read of s.a
+'''
+
 ["dcl.type.cv-1"]
 fingerprint = "d1fe1f7bcc59bf3a"
 reason = "Put the declarations and statements in a function scope."
@@ -62,6 +90,70 @@ fingerprint = "b10d60b064edff18"
 reason = "Include the declaration of FILE."
 prepend = "#include <stdio.h>"
 
+["dcl.pre-5"]
+fingerprint = "521cc9a9b0e77042"
+reason = "Check both static assertion locations and verify that the int instantiation discards the failing branch."
+parts = [
+  {blocks = [1], prepend = "void use(int);\n", errors = [2, 10]},
+  {blocks = [1], prepend = "void use(int);\n", errors = [], replace = [
+    {from = "static_assert(sizeof(int) == sizeof(void*), \"wrong pointer size\");\n", to = ""},
+    {from = '  f(c);             //! error on implementations where sizeof(int) > 1: must be int-sized', to = ''},
+  ]},
+]
+
+["dcl.fct-10"]
+fingerprint = "cbdae7cabb790314"
+reason = "Define the abbreviated and explicit templates in separate namespaces and exercise both forms and the specialization."
+kind = "run"
+blocks = [1, 3, 2]
+exit = 0
+replace = [
+  {from = 'template<typename T>     concept C1 = /* ... */;', to = 'template<typename T> concept C1 = __is_same(T, int) || __is_same(T, char);'},
+  {from = 'template<typename T>     concept C2 = /* ... */;', to = 'template<typename T> concept C2 = __is_same(T, const double) || __is_same(T, int);'},
+  {from = 'template<typename... Ts> concept C3 = /* ... */;', to = 'template<typename... Ts> concept C3 = (C1<Ts> && ...);'},
+  {from = 'void g1(const C1 auto*, C2 auto&);', to = '''
+namespace Abbreviated {
+int observed = 0;
+void g1(const C1 auto*, C2 auto&) { observed = 1; }'''},
+  {from = 'void g2(C1 auto&...);', to = 'void g2(C1 auto&... args) { observed = sizeof...(args); }'},
+  {from = 'void g3(C3 auto...);', to = 'void g3(C3 auto... args) { observed = sizeof...(args); }'},
+  {from = 'void g4(C3 auto);', to = 'void g4(C3 auto) { observed = 4; }'},
+  {from = 'template<> void g1<int>(const int*, const double&); // OK, specialization of g1<int, const double>', to = '''
+template<> void g1<int>(const int*, const double&) { observed = 5; } // OK, specialization of g1<int, const double>
+}
+
+namespace Explicit {
+int observed = 0;'''},
+  {from = 'template<C1 T, C2 U> void g1(const T*, U&);', to = 'template<C1 T, C2 U> void g1(const T*, U&) { observed = 1; }'},
+  {from = 'template<C1... Ts>   void g2(Ts&...);', to = 'template<C1... Ts> void g2(Ts&...) { observed = sizeof...(Ts); }'},
+  {from = 'template<C3... Ts>   void g3(Ts...);', to = 'template<C3... Ts> void g3(Ts...) { observed = sizeof...(Ts); }'},
+  {from = 'template<C3 T>       void g4(T);', to = 'template<C3 T> void g4(T) { observed = 4; }'},
+]
+append = '''
+}
+
+int main() {
+  int i = 0;
+  char c = 'c';
+  const double d = 1;
+  Abbreviated::g1(&i, d);
+  if (Abbreviated::observed != 5) return 1;
+  Abbreviated::g1(&i, i);
+  Explicit::g1(&i, i);
+  if (Abbreviated::observed != 1 || Explicit::observed != 1) return 2;
+  Abbreviated::g2(i, c);
+  Explicit::g2(i, c);
+  if (Abbreviated::observed != 2 || Explicit::observed != 2) return 3;
+  Abbreviated::g3(c, i, c);
+  Explicit::g3(c, i, c);
+  if (Abbreviated::observed != 3 || Explicit::observed != 3) return 4;
+  Abbreviated::g4(c);
+  Explicit::g4(c);
+  return Abbreviated::observed == 4 && Explicit::observed == 4 ? 0 : 5;
+}
+'''
+xfail = "#234: Constrained abbreviated function parameter packs."
+
 ["dcl.fct-11"]
 fingerprint = "0f7ff1ab8ae1751e"
 reason = "Give the placeholder concept a valid constraint expression."
@@ -73,6 +165,85 @@ reason = "Give the three calls that illustrate default arguments a function scop
 replace = [
     { from = "point(1,2);  point(1);  point();", to = "void test() { point(1,2);  point(1);  point(); }" },
 ]
+
+["dcl.fct.def.coroutine-1"]
+fingerprint = "434b18b1e1432c8d"
+reason = "Supply the task and promise declarations, instantiate the accepted parameter pack, and check the C variadic coroutine at its await expression."
+xfail = "missing coroutine builtins and co_await syntax prevent reaching the variadic diagnostic (#318)"
+prepend = '''
+#include <coroutine>
+
+template<class T> struct task {
+  struct promise_type {
+    task get_return_object();
+    std::suspend_never initial_suspend() noexcept;
+    std::suspend_never final_suspend() noexcept;
+    void return_void();
+    void unhandled_exception();
+  };
+  bool await_ready() noexcept;
+  void await_suspend(std::coroutine_handle<>) noexcept;
+  T await_resume() noexcept;
+};
+
+'''
+append = "\ntemplate task<void> g2<int>(int&&);"
+replace = [{ from = '''
+task<void> g3(int a, ...) {     //! error: variable parameter list not allowed
+  int i = co_await f();''', to = '''
+task<void> g3(int a, ...) {     // error: variable parameter list not allowed
+  int i = co_await f();        //! error'''}]
+
+["dcl.fct.def.coroutine-2"]
+fingerprint = "9ee9efe8c639c46b"
+kind = "run"
+reason = "Declare the nothrow allocation overload, check the two yielded values, and observe the empty generator if frame allocation is attempted and fails."
+xfail = "missing coroutine frame builtins and co_yield syntax prevent building the generator (#318)"
+stdout = "1\n2\n"
+prepend = '''
+#include <cstdlib>
+#include <new>
+
+namespace {
+bool watch_frame_allocation;
+bool fail_frame_allocation;
+bool used_throwing_new;
+bool failed_nothrow_new;
+}
+
+void* operator new(std::size_t size) {
+  if (watch_frame_allocation) used_throwing_new = true;
+  if (void* ptr = std::malloc(size ? size : 1)) return ptr;
+  throw std::bad_alloc{};
+}
+
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+  if (watch_frame_allocation && fail_frame_allocation) {
+    failed_nothrow_new = true;
+    return nullptr;
+  }
+  return std::malloc(size ? size : 1);
+}
+
+void operator delete(void* ptr) noexcept { std::free(ptr); }
+void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
+
+'''
+replace = [{ from = '''
+  auto g = f();
+  while (g.move_next()) std::cout << g.current_value() << std::endl;''', to = '''
+  watch_frame_allocation = true;
+  auto g = f();
+  watch_frame_allocation = false;
+  while (g.move_next()) std::cout << g.current_value() << std::endl;
+
+  fail_frame_allocation = true;
+  watch_frame_allocation = true;
+  auto empty = f();
+  watch_frame_allocation = false;
+  if (used_throwing_new) return 1;
+  // An implementation may elide coroutine frame allocation.
+  if (failed_nothrow_new && empty.move_next()) return 2;'''}]
 
 ["dcl.init.aggr-6"]
 fingerprint = "25273654da321c8f"
@@ -86,6 +257,44 @@ using std::string;
 fingerprint = "14cade32cad776fc"
 reason = "Compile each equivalent initialization of y independently."
 parts = [{ blocks = [1] }, { blocks = [2] }]
+
+["dcl.init.list-1"]
+fingerprint = "c17ca639e534323a"
+reason = "Put the expression and return fragments in functions and verify the initialized values."
+kind = "run"
+exit = 0
+prepend = "#include <initializer_list>\n"
+replace = [
+  {from = 'int a = {1};', to = '''
+int list_count = 0;
+void f(std::initializer_list<std::string> values) {
+  if (values.size() == 2 && *values.begin() == "Nicholas" && *(values.begin() + 1) == "Annemarie")
+    list_count = 2;
+}
+
+std::string name() {
+  return { "Norah" };
+}
+
+int main() {
+  int a = {1};'''},
+  {from = 'std::complex<double> z{1,2};', to = '  std::complex<double> z{1,2};'},
+  {from = 'new std::vector<std::string>{"once", "upon", "a", "time"};', to = '  auto* words = new std::vector<std::string>{"once", "upon", "a", "time"};'},
+  {from = 'f( {"Nicholas","Annemarie"} );', to = '  f( {"Nicholas","Annemarie"} );'},
+  {from = 'return { "Norah" };             // return list of one element', to = ''},
+  {from = 'int* e {};', to = '  int* e {};'},
+  {from = 'x = double{1};', to = "  double x = 0;\n  x = double{1};"},
+  {from = 'std::map<std::string,int> anim =', to = '  std::map<std::string,int> anim ='},
+]
+append = '''
+  const bool words_ok = words->size() == 4 && (*words)[0] == "once" && (*words)[1] == "upon"
+    && (*words)[2] == "a" && (*words)[3] == "time";
+  delete words;
+  return a == 1 && z.real() == 1 && z.imag() == 2 && words_ok && list_count == 2
+    && name() == "Norah" && e == nullptr && x == 1
+    && anim.size() == 3 && anim["bear"] == 4 && anim["cassowary"] == 2 && anim["tiger"] == 7 ? 0 : 1;
+}
+'''
 
 ["dcl.init.list-7"]
 fingerprint = "90a651ba33411a07"
@@ -152,3 +361,75 @@ replace = [{ from = 'alignas(T) alignas(A) T buffer[N];', to = '  alignas(T) ali
 fingerprint = "1164c8a10f4f96c6"
 reason = "Declare the omitted Bucket type used only through a pointer."
 prepend = "struct Bucket;"
+
+["dcl.attr.unused-1"]
+fingerprint = "408f47c659daa9f1"
+reason = "Check suppression with assertions enabled and disabled. Each translation includes an unmarked control that must warn."
+flags = ["-Wunused-variable", "-Wunused-label"]
+xfail = "unused variable and label warnings are unsupported #2276"
+
+[["dcl.attr.unused-1".parts]]
+prepend = '''
+#undef NDEBUG
+#include <cassert>
+'''
+append = '''
+
+[[maybe_unused]] void unmarked([[maybe_unused]] bool thing1,
+                               [[maybe_unused]] bool thing2) {
+  bool b = thing1 && thing2;
+  assert(b);
+#ifdef NDEBUG
+  goto x;
+#endif
+  x: //! warning
+}
+'''
+
+[["dcl.attr.unused-1".parts]]
+prepend = '''
+#undef NDEBUG
+#define NDEBUG
+#include <cassert>
+'''
+append = '''
+
+[[maybe_unused]] void unmarked([[maybe_unused]] bool thing1,
+                               [[maybe_unused]] bool thing2) {
+  bool b = thing1 && thing2; //! warning
+  assert(b);
+#ifdef NDEBUG
+  goto x;
+#endif
+  x:
+}
+'''
+
+["dcl.attr.annotation-1"]
+fingerprint = "88e908eff4d719f0"
+reason = "Include the reflection declarations so the draft's assertions check parameter and variable annotation identity."
+flags = ["-freflection"]
+xfail = "parameter reflection and annotation queries require #324"
+prepend = '''
+// XFAIL: clang Clang 23 lacks reflection and <meta>.
+#include <meta>
+'''
+["dcl.init.general-2"]
+fingerprint = "7ab401cc0e59771e"
+reason = "Preserve the nested prvalues and observe one value-initialization of an immovable object."
+kind = 'run'
+source = '''
+int constructions = 0;
+
+struct T {
+  int value;
+  T() : value(++constructions) {}
+  T(const T&) = delete;
+  T(T&&) = delete;
+};
+
+int main() {
+  T x = T(T(T()));
+  return constructions == 1 && x.value == 1 ? 0 : 1;
+}
+'''

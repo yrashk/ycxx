@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Check a reporting ledger against the pinned diagnostic source inventory."""
+
+import argparse
+import csv
+import io
+from pathlib import Path
+import subprocess
+import sys
+import tomllib
+
+
+DIRECTORY = Path(__file__).resolve().parent
+REPOSITORY = DIRECTORY.parents[1]
+SURFACES = ("terminal", "lsp", "json", "interactive")
+
+
+def immutable_commit(commit):
+    return isinstance(commit, str) and len(commit) == 40 and all(c in "0123456789abcdef" for c in commit)
+
+
+def inventory_anchors(baseline):
+    if not immutable_commit(baseline):
+        raise ValueError("the pinned baseline needs a full commit ID")
+    result = subprocess.check_output([DIRECTORY / "inventory", baseline], cwd=REPOSITORY, text=True)
+    return {
+        f"{row['path']}:{row['line']}:{row['column']} {row['kind']}"
+        for row in csv.DictReader(io.StringIO(result), delimiter="\t")
+    }
+
+
+def checked_anchors(entry, candidates):
+    anchors = entry["anchors"]
+    if not anchors or len(set(anchors)) != len(anchors):
+        raise ValueError("a ledger entry needs distinct baseline anchors")
+    unknown = set(anchors) - candidates
+    if unknown:
+        raise ValueError("unknown baseline anchor " + min(unknown))
+    return set(anchors)
+
+
+def covered_surfaces(route, main, proofs, sources):
+    covered = set()
+    name = route["name"]
+    for entry in route.get("verification", []):
+        commit, regression, assertion, surfaces = (entry[key] for key in ("commit", "regression", "assertion", "surfaces"))
+        if not immutable_commit(commit):
+            raise ValueError(f"{name} needs a full commit ID for {regression}")
+        path = Path(regression)
+        if (not regression.strip() or path.is_absolute() or ".." in path.parts or not assertion.strip()
+                or not surfaces or not set(surfaces) <= set(SURFACES)):
+            raise ValueError(f"{name} needs a repository regression, its assertion, and valid reporting surfaces")
+        if commit not in proofs:
+            result = subprocess.run(["git", "merge-base", "--is-ancestor", commit, main],
+                                    cwd=REPOSITORY, capture_output=True)
+            proofs[commit] = result.returncode == 0
+        if not proofs[commit]:
+            raise ValueError(f"verification {commit} for {name} is absent from {main}")
+        for revision in (commit, main):
+            location = (revision, regression)
+            if location not in sources:
+                result = subprocess.run(["git", "cat-file", "blob", f"{revision}:{regression}"], cwd=REPOSITORY,
+                                        capture_output=True, text=True)
+                sources[location] = result.stdout if result.returncode == 0 else ""
+            if assertion not in sources[location]:
+                raise ValueError(f"regression assertion for {name} is absent from {regression} at {revision}")
+        covered.update(surfaces)
+    inapplicable = route.get("inapplicable", {})
+    if set(inapplicable) == set(SURFACES):
+        raise ValueError(f"{name} needs at least one applicable reporting surface")
+    for surface, reason in inapplicable.items():
+        if surface not in SURFACES or surface in covered or not reason.strip():
+            raise ValueError(f"invalid inapplicable surface {surface} for {name}")
+        covered.add(surface)
+    return covered
+
+
+def audit(ledger, main):
+    candidates = inventory_anchors(ledger["baseline"])
+    mapped = set()
+    excluded = set()
+    names = set()
+    pending = []
+    proofs = {}
+    sources = {}
+    for route in ledger.get("route", []):
+        name = route["name"]
+        if not name.strip() or name in names:
+            raise ValueError(f"duplicate or empty route name {name!r}")
+        names.add(name)
+        mapped.update(checked_anchors(route, candidates))
+        covered = covered_surfaces(route, main, proofs, sources)
+        missing = [surface for surface in SURFACES if surface not in covered]
+        if missing:
+            pending.append((name, missing))
+    for entry in ledger.get("inapplicable", []):
+        anchors = checked_anchors(entry, candidates)
+        if not entry["reason"].strip() or anchors & (mapped | excluded):
+            raise ValueError("inapplicable anchors need a reason and one classification")
+        excluded.update(anchors)
+    reviewed = set(ledger.get("reviewed", []))
+    if not reviewed <= mapped:
+        raise ValueError("a reviewed anchor needs at least one reporting path")
+    return candidates - reviewed - excluded, pending, len(candidates), len(names)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ledger", type=Path, default=DIRECTORY / "coverage.toml")
+    parser.add_argument("--main", default="origin/main", help="revision that must contain each verification")
+    parser.add_argument("--require-complete", action="store_true", help="fail when reporting coverage is still pending")
+    parser.add_argument("--list-unclassified", action="store_true", help="print all unclassified anchors")
+    args = parser.parse_args()
+    try:
+        with args.ledger.open("rb") as source:
+            ledger = tomllib.load(source)
+        revision = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{args.main}^{{commit}}"],
+                                           cwd=REPOSITORY, text=True).strip()
+        unclassified, pending, total, routes = audit(ledger, revision)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(2, f"audit could not read the ledger: {error}\n")
+
+    print(f"Pinned baseline {ledger['baseline']}")
+    print(f"Unclassified anchors: {len(unclassified)} of {total}")
+    print(f"Reporting paths with pending verification: {len(pending)} of {routes}")
+    for name, surfaces in pending:
+        print(f"  {name} ({', '.join(surfaces)})")
+    if args.list_unclassified:
+        for anchor in sorted(unclassified):
+            print(anchor)
+    return int(args.require_complete and bool(unclassified or pending))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

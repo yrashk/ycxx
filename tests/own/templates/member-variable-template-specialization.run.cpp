@@ -1,6 +1,6 @@
 // #340: partial and explicit specializations of a static data member template, in the class and
 // at namespace scope ([temp.spec.partial.general]/1, [temp.expl.spec]/2, [temp.mem]).
-// XFAIL: ycxx specializations of member variable templates are not supported yet (#1594)
+// XFAIL: ycxx explicit specializations of member variable templates are not supported yet (#1594)
 // EXIT: 0
 struct N {
   template <class T> static constexpr int v = 1;

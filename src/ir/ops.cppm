@@ -6,9 +6,9 @@
 //
 // An op's printed name is its identifier with `__` spelled `.`: `obj__begin` is `obj.begin`.
 //
-// The values L1 manipulates are typed by C++ types (canonical `QualType`s) and by three IR types:
-// `!state`, the threaded memory and I/O state (§2.2); `!exn`, an in-flight exception, received by
-// an unwind destination; and `!coro`, a coroutine handle.
+// The values L1 manipulates are typed by C++ types (canonical `QualType`s) and by two IR types:
+// `!state`, the threaded memory and I/O state (§2.2), and `!exn`, an in-flight exception, received
+// by an unwind destination.
 export module ycxx.ir:ops;
 
 import std;
@@ -25,7 +25,7 @@ export enum class NodeClass : std::uint8_t {
 
 // The kind of an operand or result. `values` stands for zero or more C++ values and may only be
 // last.
-export enum class Arg : std::uint8_t { state, value, exn, coro, values };
+export enum class Arg : std::uint8_t { state, value, exn, values };
 
 // Immediate operands, in the order an op's spec lists them.
 export enum class Imm : std::uint8_t {
@@ -112,6 +112,7 @@ export enum class Flag : std::uint8_t {
   // that receives bits of the source's padding. The interpreter applies the -fcompat rule.
   bit_cast_padding,
   in_place,  // throw_ throws the object exc.alloc made, not a staged copy
+  catch_all,  // eh.match of catch (...)
 };
 export using Flags = std::uint32_t;  // one bit per `Flag`
 export constexpr Flags bit(Flag f) { return Flags(1u << std::to_underlying(f)); }
@@ -166,7 +167,7 @@ export struct OpSpec {
 };
 
 namespace spec {
-constexpr Arg S = Arg::state, V = Arg::value, X = Arg::exn, C = Arg::coro, Vs = Arg::values;
+constexpr Arg S = Arg::state, V = Arg::value, X = Arg::exn, Vs = Arg::values;
 constexpr OpSpec make(NodeClass c, Sig in, Sig out) {
   OpSpec s;
   s.cls = c;
@@ -278,6 +279,10 @@ export enum class Op : std::uint16_t {
   call [[=state({S, Vs}, {S, Vs}).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic})]],
   call_ind [[=state({S, V, Vs}, {S, Vs}).imms({u32, u32, u32}).accepts({not_constexpr, variadic})]],
   builtin [[=state({S, Vs}, {S, Vs}).imms({u32})]],  // a `BuiltinFn` handled by constant evaluation
+  // `__builtin_frame_address(n)` and `__builtin_return_address(n)`: the frame record `n` frames
+  // above this function's, or the return address it saves. The u32 is `n`.
+  frame_address [[=state({S}, {V}).imms({u32}).with({nonconstant})]],
+  return_address [[=state({S}, {V}).imms({u32}).with({nonconstant})]],
   asm_ [[=state({S, Vs}, {S, Vs}).imms({constant}).with({nonconstant})]],
 
   // Constant evaluation ([expr.const]): `true` in constant mode, `false` in runtime mode.
@@ -290,20 +295,27 @@ export enum class Op : std::uint16_t {
   useq__end [[=state({S}, {S})]],
 
   // Exceptions. An unwind destination's parameters are (!state, !exn).
-  eh__match [[=pure({X}, {V}).imms({type})]],  // does a handler of this type match ([except.handle])
+  // Whether a handler of this class type matches the exception a try block's dispatch holds
+  // ([except.handle]/3), as the personality chose the handler for this frame (#2454). With
+  // `catch_all`, catch (...): it matches every exception, a forced unwind's too, and the type is
+  // ignored. The result is a bool.
+  eh__match [[=state({S, X}, {S, V}).imms({type}).accepts({catch_all})]],
   eh__ptr [[=pure({X}, {V})]],                  // the exception object
   catch__begin [[=state({S, X}, {S, V})]],      // enter a handler; the caught object or reference
   catch__end [[=state({S, X}, {S})]],
 
-  // Coroutines, unsplit ([dcl.fct.def.coroutine]); promise calls are ordinary calls.
-  coro__begin [[=state({S}, {S, C})]],
-  coro__promise [[=pure({C}, {V})]],
-  coro__from_promise [[=pure({V}, {C})]],
-  coro__address [[=pure({C}, {V})]],
-  coro__from_address [[=pure({V}, {C})]],
-  coro__resume [[=state({S, C}, {S})]],
-  coro__destroy [[=state({S, C}, {S})]],
-  coro__done [[=state({S, C}, {V})]],
+  // Coroutines ([dcl.fct.def.coroutine]; docs/design/coroutines.md): one unsplit function, which
+  // `lower` splits into a ramp, a resume and a destroy function sharing a frame. Promise and
+  // awaiter calls are ordinary calls; a handle is the frame's address (`void*`).
+  coro__size [[=pure({}, {V}).with({nonconstant})]],   // the frame's size, a std::size_t
+  coro__frame [[=pure({}, {V}).with({nonconstant})]],  // the frame's address, a void*
+  // Binds the memory the allocation function returned (`void*`) as the frame, and names the
+  // promise's `alloc`, which the frame holds at the offset the ABI fixes. Once, in the ramp.
+  coro__begin [[=state({S, V, V}, {S}).with({nonconstant})]],
+  // Commits suspend point `index` (1 and up), the final one when the second immediate is 1: the
+  // coroutine is suspended from here ([expr.await]/5), and the frame is not read or written
+  // after the `await_suspend` call that follows.
+  coro__save [[=state({S}, {S}).imms({u32, u32}).with({nonconstant})]],
 
   // Reflection ([meta.reflection]): a call to the std::meta function named by the entity.
   meta__call [[=pinned({Vs}, {V}).imms({entity})]],
@@ -324,9 +336,18 @@ export enum class Op : std::uint16_t {
   // The exception object; optional unwind. With `in_place`, the operand is the address exc.alloc
   // returned, whose object is constructed, and the runtime owns it from here on.
   throw_ [[=control({S, V}, {}, 0, true).imms({type}).accepts({in_place})]],
+  // `throw;` ([expr.throw]/4): the handled exception again; optional unwind, as throw_'s.
   rethrow [[=control({S}, {}, 0, true)]],
   resume [[=control({S, X}, {}, 0, true)]],               // keep unwinding
-  coro__suspend [[=control({S, C}, {}, 2).imms({u32})]],  // resume, destroy; u32 is `final`
+  // Coroutine control. Each successor receives a fresh !state, ahead of its edge's arguments.
+  // `coro.start` runs the body, the first successor, until it first suspends or ends, then
+  // continues in the ramp at the second. `coro.suspend` returns to the caller or resumer;
+  // `coro.transfer` resumes the coroutine whose frame is the operand instead, as a tail call
+  // ([expr.await]/5). The suspend point is their immediate, its successors where resuming and
+  // destroying the coroutine continue. `coro.end` returns after the frame is freed.
+  coro__start [[=control({S}, {}, 2)]],
+  coro__suspend [[=control({S}, {}, 2).imms({u32})]],
+  coro__transfer [[=control({S, V}, {}, 2).imms({u32})]],
   coro__end [[=control({S}, {}, 0)]],
 
   // Variadic cursor operations ([cstdarg.syn]). The va_arg result carries the requested type.

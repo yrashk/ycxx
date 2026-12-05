@@ -38,6 +38,12 @@ struct Tagged : Code, Text {
   explicit Tagged(int c) : Code{c}, Text{c + 1} {}
 };
 
+// A virtual base (#1780): its `__vmi_class_type_info` flags the base and gives the place of its
+// vbase offset, through which the handler finds the base.
+struct Shared : Code, virtual Text {
+  explicit Shared(int c) : Code{c}, Text{c + 2} {}
+};
+
 // A polymorphic class with its key function in the peer: ycxx's unit refers to its type_info.
 struct Remote {
   int code;
@@ -52,4 +58,5 @@ extern "C" void throw_made(int code);         // from a call's class prvalue
 extern "C" void throw_raised(int code);       // through a template that calls a lambda, as libycxx's raise does
 extern "C" void throw_failing(int code);
 extern "C" void throw_tagged(int code);
-extern "C" void throw_remote(int code);      // the constructor's argument throws an int first
+extern "C" void throw_remote(int code);
+extern "C" void throw_shared(int code);      // the constructor's argument throws an int first

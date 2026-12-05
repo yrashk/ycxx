@@ -160,3 +160,28 @@ fingerprint = "ef79040f760a1f7b"
 reason = "Replace the condition placeholder with an ordinary bool expression while preserving the out-of-scope use of y."
 prepend = 'bool condition();'
 replace = [{from='(/*...*/)', to='(/*...*/ condition())'}]
+
+["special-2"]
+fingerprint = "c31d386a0388d76f"
+reason = "Check that a friend and a derived constructor may use a protected constructor, and that an unrelated caller is rejected."
+source = '''
+struct Base {
+  int value;
+protected:
+  Base(int n) : value(n) {}
+  friend int from_friend();
+};
+
+struct Derived : Base {
+  Derived() : Base(23) {}
+};
+
+int from_friend() {
+  Base object(19);
+  return object.value;
+}
+
+void unrelated() {
+  Base object(31); //! error
+}
+'''

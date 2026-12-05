@@ -6,10 +6,12 @@ under test, so a driver that passes everything, or fails everything, is caught. 
 the parts that need no compiler: markers, the incremental format, sharding, state and selection.
 """
 import json, os, re, runpy, shutil, subprocess, sys, tempfile, unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from . import discover, incremental, kinds, state, toolchain
+from . import discover, incremental, kinds, main as driver, state, toolchain
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -117,6 +119,95 @@ class Fixtures(unittest.TestCase):
                     self.assertIn('unexpected error', check('FAIL'))
                     reject.rename(primary)
 
+    def test_draft_units_track_textual_headers_and_build_header_units(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.run.cpp'
+            header = '// DRAFT-UNIT: imported.h @header\n'
+            consumer = '// DRAFT-UNIT: consumer.cpp\n'
+            source = chapter / 'consumer.cpp'
+            (chapter / 'imported.h').write_text('inline constexpr int imported = 7;\n')
+            (chapter / 'textual.h').write_text('#error expected textual error //! error\n')
+            for name in toolchain.ORACLES:
+                compiler = self.compilers[name]
+                if not compiler.available:
+                    continue
+                ctx = kinds.Ctx(REPO, compiler, self.compilers, 'clang', self.ctx.work, self.ctx.timeout)
+
+                def check(want):
+                    test, = discover.discover(root)
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, want, output)
+                    return test
+
+                with self.subTest(compiler=name):
+                    source.write_text('import "imported.h";\nint main() { return imported; }\n')
+                    primary.write_text(header + consumer + '// EXIT: 7\n')
+                    test = check('PASS')
+                    self.assertEqual(state.affected(['tests/draft/imported.h'], [test])[0], [test])
+                    primary.write_text(consumer + header + '// EXIT: 7\n')
+                    check('FAIL')
+                    reject = primary.rename(chapter / 'example.reject.cpp')
+                    reject.write_text('// DRAFT-UNIT: textual.h @include\n' + consumer)
+                    source.write_text('#include "textual.h"\n')
+                    test = check('PASS')
+                    self.assertEqual(state.affected(['tests/draft/textual.h'], [test])[0], [test])
+                    reject.rename(primary)
+
+    def test_draft_units_locate_deferred_errors_in_the_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.reject.cpp'
+            provider = chapter / 'provider.cpp'
+            importer = chapter / 'importer.cpp'
+            units = '// DRAFT-UNIT: provider.cpp Fixture\n// DRAFT-UNIT: importer.cpp\n'
+            deferred = '// DRAFT-DIAGNOSTICS: importer.cpp provider.cpp\n'
+            source = 'export module Fixture;\nexport template<class T> void call(T t) { t.missing(); }'
+            for name in toolchain.ORACLES:
+                compiler = self.compilers[name]
+                if not compiler.available:
+                    continue
+                ctx = kinds.Ctx(REPO, compiler, self.compilers, 'clang', self.ctx.work, self.ctx.timeout)
+
+                def check(want):
+                    test, = discover.discover(root)
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, want, output)
+                    return output
+
+                with self.subTest(compiler=name):
+                    primary.write_text(units + deferred)
+                    provider.write_text(source + ' //! error\n')
+                    importer.write_text('import Fixture;\nvoid use() { call(0); }\n')
+                    output = check('PASS')
+                    self.assertIn('0 error location(s) expected, 0 error(s) reported', output)
+                    self.assertIn('1 error location(s) expected, 1 error(s) reported', output)
+
+                    provider.write_text(source + '\n//! error\n')
+                    output = check('FAIL')
+                    self.assertIn(f'expected an error at {provider}:3', output)
+                    self.assertIn(f'unexpected error at {provider}:2', output)
+
+                    provider.write_text(source + ' //! error\n')
+                    importer.write_text('import Fixture;\nint x = missing;\n')
+                    output = check('FAIL')
+                    self.assertIn(f'expected an error at {provider}:2', output)
+                    self.assertIn(f'unexpected error at {importer}:2', output)
+
+                    provider.write_text('export module Fixture;\nint x = missing; //! error\n')
+                    self.assertIn(f'provider.cpp: unexpected error at {provider}:2', check('FAIL'))
+
+                    primary.write_text(units + '// DRAFT-DIAGNOSTICS: provider.cpp importer.cpp\n')
+                    self.assertIn('an earlier DRAFT-UNIT', check('UNRESOLVED'))
+                    primary.write_text(units + deferred + deferred)
+                    self.assertIn('more than one step', check('UNRESOLVED'))
+                    primary.write_text(deferred)
+                    self.assertIn('needs an ordered reject test', check('UNRESOLVED'))
+
     def test_preprocess_expectations_use_tokens_and_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -137,6 +228,32 @@ class Fixtures(unittest.TestCase):
             check('"//! error"\n// PP-EXPECT: "//! error"\n', 'PASS')
             check('#error expected //! error\n// PP-EXPECT:\n', 'PASS')
             check('#error unexpected\n// PP-EXPECT:\n', 'FAIL')
+
+    def test_draft_preprocess_parts_check_each_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.pp.cpp'
+            first = chapter / 'example.part-1.cpp'
+            second = chapter / 'example.part-2.cpp'
+            primary.write_text(f'// DRAFT-PART: {first.name}\n// DRAFT-PART: {second.name}\n')
+            first.write_text('#error expected //! error\n// PP-EXPECT:\n')
+            second.write_text('#define TOKEN 42\nTOKEN\n// PP-EXPECT: 42\n')
+            test, = discover.discover(root)
+            self.assertEqual(state.affected([f'tests/draft/{second.name}'], [test])[0], [test])
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'PASS', output)
+            self.assertIn(first.name, output)
+            self.assertIn(second.name, output)
+            second.write_text('#define TOKEN 41\nTOKEN\n// PP-EXPECT: 42\n')
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'FAIL', output)
+            self.assertIn('-E output differs from PP-EXPECT', output)
+            second.write_text('#define TOKEN 42\nTOKEN\n')
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'UNRESOLVED', output)
+            self.assertIn(f'{second.name}: a preprocessing part needs PP-EXPECT', output)
 
 
 class Parts(unittest.TestCase):
@@ -276,6 +393,36 @@ endif()
 
         self.assertIn('#1', example_with('int a; // error at #1').skip)
         self.assertIn('#1', example_with('int a; // #1\nint b; // #1\nint c; // error at #1').skip)
+
+    def test_draft_generator_routes_deferred_errors(self):
+        extractor = runpy.run_path(str(REPO / 'tools' / 'draft-examples'))
+        example = extractor['Example']('basic.link', 'basic', 1, 1, 'fixture.tex', 1)
+        example.blocks.extend([
+            ('codeblocktu', '', ['export module Fixture;', 'export int value;']),
+            ('codeblocktu', '', ['import Fixture;']),
+        ])
+        first, second = f'{example.id}.unit-1.cpp', f'{example.id}.unit-2.cpp'
+        provider = {'blocks': [1], 'module': 'Fixture', 'errors': [2]}
+        importer = {'blocks': [2], 'diagnostics_from': [1]}
+
+        def generate(*units):
+            return extractor['case_artifacts'](example, {'translation_units': units})
+
+        kind, directives, _, files = generate(provider, importer)
+        self.assertEqual(kind, 'reject')
+        self.assertIn(f'// DRAFT-DIAGNOSTICS: {second} {first}', directives)
+        self.assertIn('export int value; //! error', files[first])
+        self.assertNotIn('//! error', files[second])
+        with self.assertRaisesRegex(ValueError, 'earlier translation unit'):
+            generate(provider, {**importer, 'diagnostics_from': [2]})
+        with self.assertRaisesRegex(ValueError, 'already assigned'):
+            generate(provider, {**importer, 'diagnostics_from': [1, 1]})
+        fixture = 'fixture.cpp'
+        units = [provider, {'blocks': [2]}, {'fixture': fixture, 'diagnostics_from': [1]}]
+        _, directives, _, _ = extractor['case_artifacts'](example, {
+            'translation_units': units, 'files': {fixture: 'import Fixture;\n'},
+        })
+        self.assertIn(f'// DRAFT-DIAGNOSTICS: {fixture} {first}', directives)
 
     def test_markers(self):
         text = 'a //! error\n//! error@+1:5\nb\nc //! error@1 //! error@-1:2\n'
@@ -569,6 +716,40 @@ endif()
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('L2 `load`: the x86_64 back end handles it and aarch64 does not', result.stderr)
 
+    def test_report_records_rebuilt_compiler_version(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            tests = root / 'tests'
+            (tests / 'draft').mkdir(parents=True)
+            (tests / 'draft' / 'identity.accept.cpp').write_text('int value;\n')
+            (tests / 'features').mkdir()
+            (tests / 'features' / 'ycxx.txt').write_text('syntax\n')
+
+            compiler = root / 'build' / 'bin' / 'ycxx'
+            compiler.parent.mkdir(parents=True)
+            compiler.write_text('#!/bin/sh\n[ "$1" = --version ] || exit 1\n'
+                                'echo "ycxx 0.0.1 (git 111111111, 2026-12-05)"\n')
+            compiler.chmod(0o700)
+            current = 'ycxx 0.0.1 (git 222222222, 2026-12-05)'
+            replacement = root / 'replacement'
+            replacement.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then\n  echo "{current}"\nfi\n')
+            replacement.chmod(0o700)
+            build = root / 'tools' / 'build'
+            build.parent.mkdir()
+            build.write_text('#!/bin/sh\nmv replacement build/bin/ycxx\n')
+            build.chmod(0o700)
+
+            env = {'PATH': os.defpath, 'YCXX_TOOLCHAINS': str(root / 'toolchains')}
+            report_path = root / 'build' / 'test-logs' / 'report.json'
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.multiple(driver, REPO=root, TESTS=tests):
+                for stages in (('build', 'core'), ('core',)):
+                    with self.subTest(stages=stages), redirect_stdout(StringIO()) as output:
+                        status = driver.main(['--no-state', '--no-unsupported', '-j', '1', *stages, 'draft/identity'])
+                        self.assertEqual(status, 0, output.getvalue())
+                        report = json.loads(report_path.read_text())
+                        self.assertEqual(report['counts'], {'PASS': 1})
+                        self.assertEqual(report['meta']['ycxx'], f'{compiler}: {current}')
+
     def test_path_filter_skips_build_and_skip_xfail(self):
         with tempfile.TemporaryDirectory() as d:
             p = subprocess.run([sys.executable, str(REPO / 'tools' / 'test'), '--list', '--cxx', 'clang',
@@ -586,6 +767,84 @@ endif()
             full_ids = [l.split('\t')[0] for l in full.stdout.splitlines() if l and not l.startswith('#')]
             skip_ids = [l.split('\t')[0] for l in skipped.stdout.splitlines() if l and not l.startswith('#')]
             self.assertLess(len(skip_ids), len(full_ids))
+
+
+class DiagnosticInventory(unittest.TestCase):
+    def test_tracks_error_routes_with_source_coordinates(self):
+        scan = runpy.run_path(str(REPO / 'tools/diagnostics/inventory'))
+        sources = dict.fromkeys(scan['CATALOGS'], '')
+        sources['src/pp/pp.cppm'] = (
+            '  static std::string errors(const Value& v) { return v.error_details; }\n'
+            '  std::format_to(std::back_inserter(result.region.error_details), "here: ");\n'
+            '  result.region.error_details += text;\n'
+            '  // static std::string errors(const Value& v);\n'
+            '  auto example = R"(static std::string errors(const Value& v);)";\n'
+        )
+        sources['src/parse/parse.cppm'] = '    std::println(err, "error: {}", text);\n'
+        sources['src/client/client.cppm'] = '    shared.notes.push_back(text);\n'
+        sources['src/client/compile.cppm'] = '  std::format_to(std::back_inserter(d.err), "error: {}", text);\n'
+        sources['src/project_build/project.cppm'] = (
+            '  return {.exit_status = 1, .err = reason};\n'
+            '  event.errors = publication.error();\n'
+            '  if (event.errors == other.errors) return;\n'
+        )
+        found = [row[:4] for row in scan['inventory'](sources)]
+        self.assertEqual(found, [
+            ('src/client/client.cppm', 1, 5, 'queued-client-note'),
+            ('src/client/compile.cppm', 1, 3, 'direct-error-buffer'),
+            ('src/parse/parse.cppm', 1, 5, 'diagnostic-stream'),
+            ('src/pp/pp.cppm', 1, 3, 'trace-error-callback'),
+            ('src/pp/pp.cppm', 2, 3, 'direct-error-buffer'),
+            ('src/pp/pp.cppm', 3, 3, 'direct-error-buffer'),
+            ('src/project_build/project.cppm', 1, 29, 'direct-error-buffer'),
+            ('src/project_build/project.cppm', 2, 3, 'trace-event-error'),
+        ])
+
+
+class DiagnosticAudit(unittest.TestCase):
+    def setUp(self):
+        self.audit_tool = runpy.run_path(str(REPO / 'tools/diagnostics/audit'))
+        self.commit = 'a' * 40
+        self.main = 'b' * 40
+        self.evidence = {'commit': self.commit, 'regression': 'tests/daemon/trace.py',
+                         'assertion': 'assert exact_range', 'surfaces': ['terminal']}
+
+    def test_rejects_moving_baseline(self):
+        with self.assertRaisesRegex(ValueError, 'full commit ID'):
+            self.audit_tool['inventory_anchors']('origin/main')
+
+    def test_reporting_path_needs_an_applicable_surface(self):
+        route = {'name': 'example', 'inapplicable': dict.fromkeys(self.audit_tool['SURFACES'], 'reason')}
+        with self.assertRaisesRegex(ValueError, 'at least one applicable reporting surface'):
+            self.audit_tool['covered_surfaces'](route, self.main, {}, {})
+
+    def test_regression_assertion_must_exist_on_main(self):
+        with mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, stdout='unrelated code')):
+            route = {'name': 'example', 'verification': [self.evidence]}
+            proof_source = {(self.commit, self.evidence['regression']): self.evidence['assertion']}
+            with self.assertRaisesRegex(ValueError, f'assertion.*absent.*{self.main}'):
+                self.audit_tool['covered_surfaces'](route, self.main, {}, proof_source)
+
+    def test_verification_reads_a_regression_file(self):
+        route = {'name': 'example', 'verification': [{**self.evidence, 'regression': 'tests/daemon'}]}
+        tree = subprocess.CompletedProcess([], 1, stdout='')
+        with mock.patch('subprocess.run', return_value=tree) as command:
+            with self.assertRaisesRegex(ValueError, 'assertion.*absent'):
+                self.audit_tool['covered_surfaces'](route, self.main, {self.commit: True}, {})
+        self.assertEqual(command.call_args.args[0], ['git', 'cat-file', 'blob', f'{self.commit}:tests/daemon'])
+
+    def test_mapping_a_branch_does_not_review_its_anchor(self):
+        audit = self.audit_tool['audit']
+        one_anchor = {'src/pp/unit.cppm:1:1 catalog-use'}
+        route = {'name': 'example', 'anchors': sorted(one_anchor), 'verification': [self.evidence],
+                 'inapplicable': dict.fromkeys(('lsp', 'json', 'interactive'), 'no channel')}
+        ledger = {'baseline': self.commit, 'route': [route]}
+        snapshot = subprocess.CompletedProcess([], 0, stdout=self.evidence['assertion'])
+        with (mock.patch.dict(audit.__globals__, {'inventory_anchors': lambda _: one_anchor}),
+              mock.patch('subprocess.run', return_value=snapshot)):
+            self.assertEqual(audit(ledger, self.main), (one_anchor, [], 1, 1))
+            ledger['reviewed'] = sorted(one_anchor)
+            self.assertEqual(audit(ledger, self.main), (set(), [], 1, 1))
 
 
 if __name__ == '__main__':
