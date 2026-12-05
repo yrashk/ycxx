@@ -207,6 +207,15 @@ An explicitly specialized class can name a flat structural argument directly, as
 `template<> struct Pick<Key{1}>`. A later use with an equivalent named constant selects the same
 specialization. [#1248](https://github.com/yrashk/ycxx/issues/1248)
 
+## Explicit instantiation
+
+Programs can explicitly instantiate a function template specialization or a member function of a
+class template specialization, as in `extern template int get<char>(char);`,
+`template long twice(long);` or `template int Box<int>::size();`. An `extern template`
+declaration leaves a non-inline function to the unit that defines its instantiation. Classes,
+variables and member templates cannot be explicitly instantiated yet.
+[#2394](https://github.com/yrashk/ycxx/issues/2394) [#315](https://github.com/yrashk/ycxx/issues/315)
+
 ## Members of class templates
 
 ### Member alias templates and static data member templates
