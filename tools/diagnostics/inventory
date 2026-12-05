@@ -31,19 +31,28 @@ SITES = {
     "policy-finding": r"\b(?:OwnershipFinding|EffectFinding)\s*\{",
     "policy-declaration": r"\breport\s*\(",
     "policy-analysis-event": r"\bunsupported\s*\(|\.problem\s*=|\bco_return\s+Value\s*\{\s*\{\s*\{",
-    "policy-runtime": r"\bownership_violation\s*\(\s*\)\s*;|\bstatic_assert\s*\(",
+    "policy-runtime": r"\bownership_violation\s*\(",
+    "policy-package-constraint": r"\brequires\b|\bconcept\s+\w+\s*=|\bstatic_assert\s*\(|=\s*delete\b",
     "policy-object-metadata": r"\breturn\s+(?:std::format\s*\(|;)|\berrors\.push_back\s*\(",
     "build-manifest": r"\bfail\s*\(",
     "build-rule": r"\b(?:fail|diagnose)\s*\(",
+    "proposal-report": r"\b(?:fail|error)\s*\(|\bdiags_\.push_back\s*\(",
+    "proposal-support-assertion": r"\bstatic_assert\s*\(",
+    "proposal-support-finding": r"\br\.ok\s*=\s*false\b",
 }
 SITE_PATTERNS = {name: re.compile(pattern) for name, pattern in SITES.items()}
+GENERATED_DIAGNOSTIC = re.compile(r"#error\s|static_assert\s*\(")
 SITE_SCOPES = {
     "policy-declaration": ("src/pipeline/policy_registry.cppm",),
     "policy-analysis-event": ("src/pipeline/policies.cppm",),
     "policy-object-metadata": ("src/pipeline/policy_objects.cppm",),
     "policy-runtime": ("packages/ycxx-policies/include/",),
+    "policy-package-constraint": ("packages/ycxx-policies/include/",),
     "build-manifest": ("src/project_build/manifest.cppm", "src/project_build/plan.cppm"),
     "build-rule": ("resources/rules/",),
+    "proposal-report": ("src/proposals/",),
+    "proposal-support-assertion": ("resources/common/include/ycxx/proposals/",),
+    "proposal-support-finding": ("resources/common/include/ycxx/proposals/",),
 }
 
 
@@ -54,7 +63,7 @@ def blank(match):
 
 def read_sources(revision):
     archive = subprocess.check_output(
-        ["git", "archive", revision, "src", "packages/ycxx-policies/include", "resources/rules"], cwd=ROOT
+        ["git", "archive", revision, "src", "packages/ycxx-policies/include", "resources"], cwd=ROOT
     )
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         return {
@@ -86,6 +95,11 @@ def inventory(sources):
             if in_scope(kind, path):
                 start = max(0, code.find("embed_policy_contracts(")) if kind == "policy-object-metadata" else 0
                 matches.extend((match.start(), kind, "") for match in pattern.finditer(code, start))
+        if path.startswith("src/proposals/"):
+            for literal in LITERAL_OR_COMMENT.finditer(sources[path]):
+                if literal["comment"] is None:
+                    matches.extend((literal.start() + match.start(), "proposal-generated", "")
+                                   for match in GENERATED_DIAGNOSTIC.finditer(literal[0]))
 
         lines = sources[path].split("\n")
         for pos, kind, symbol in sorted(matches):

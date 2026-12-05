@@ -50,6 +50,11 @@ A `ycxx build` error can point into `build.ycxx`, or name the target and action 
 Review manifest parsing, planning, and diagnostics from bundled rules. [#2468](https://github.com/yrashk/ycxx/issues/2468)
 A portable policy runtime guard can report at runtime without an editor or engine trace.
 
+Check any generated source an existing producer emits. The P2688R6 proposal lowerer can send
+one issue through `ycxx rewrite` or emit a directive in its compiler input. Generated static
+assertions and the installed support header can also produce reports. Track the native and
+external compiler routes and verify which location belongs to authored input. [#2547](https://github.com/yrashk/ycxx/issues/2547)
+
 Review YCXX Policies from declaration through execution. The registry reports invalid or
 conflicting declarations, the static checker reports ownership and effect violations, checked
 object compilation and linking report contract metadata and verification failures, and the
