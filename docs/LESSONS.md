@@ -1125,6 +1125,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the new test in each run.
   - Learned on #1135.
 
+- **A Darwin-only change still moves Linux CI's trace golden.** #2572 changed only arm64 Darwin's
+  lowering and frames, so I ran the Darwin and AArch64 tests and skipped `unit.trace`. Linux CI
+  failed it: the session's default target is arm64 Darwin, so the golden unit is a Darwin unit,
+  and its query tree gained `UnitNonthrowingFunctions` and the `FunctionIr` reads that decide its
+  FDEs. That cost a push and a restarted macOS run. In the next slice, a Mach-O object that
+  compiled and passed every object-level check still failed in ycxx's own link, which accepts
+  cleanup LSDAs only (#72). Linking one gated test locally showed it before CI did.
+  - Do: for a change to a target's pipeline, also run `ctest -R unit.trace` and, when it
+    changed deliberately, regenerate `tests/unit/trace/stream.golden` with `--update`. Before
+    lifting a `REQUIRES:` gate, link the test for that target with ycxx on Linux, not just `-c`.
+  - Learned on #1930.
+
 ## Data the front end needs
 
 - **When a gate of many conditions refuses, find out which one before relaxing any.** The
