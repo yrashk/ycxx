@@ -10,7 +10,9 @@ tests/draft/cpp/cpp.module-4.accept.cpp #2417 The phase-four replacement checks 
 tests/draft/cpp/cpp.module-5.accept.cpp #2417 The phase-four replacement checks the emitted tokens of the module directive and following declaration.
 tests/draft/cpp/cpp.replace.general-1.accept.cpp #78 The draft specifies four invalid redefinitions, now checked in a reject test.
 tests/draft/expr/expr.prim.lambda.capture-13.accept.cpp #350 Replaced by expr.prim.lambda.capture-13.run.cpp, which instantiates both captures and checks the observed values.
+tests/draft/expr/expr.prim.lambda.capture-5.accept.cpp #2375 Replaced by expr.prim.lambda.capture-5.run.cpp, which checks the entered branch and both ways of discarding it.
 tests/draft/stmt/stmt.ambig-3.accept.cpp #6 The pinned draft says no diagnostic is required; the example stays in the inventory without an accept verdict.
+tests/draft/stmt/stmt.if-2.accept.cpp #2377 Replaced by stmt.if-2.run.cpp, which checks pack recursion at runtime and links without a definition for the discarded operand.
 tests/own/builtins/trivially-copyable-complete-class-with-class-member.reject.cpp #1934 The reject encoded the missing facts for class-type members; the trait is now computed, so it became trivially-copyable-complete-class-with-class-member.accept.cpp.
 tests/own/builtins/trivially-copyable-replay-complete-unproved-member-base.reject.cpp #1934 The reject encoded the missing facts for a class-type base; the replayed trait is now computed, so it became trivially-copyable-replay-complete-member-base.accept.cpp.
 tests/own/builtins/trivially-copyable-replay-complete-unproved-member-variable.reject.cpp #1934 The reject encoded the missing facts for a class-type member; the replayed trait is now computed, so it became trivially-copyable-replay-complete-member-variable.accept.cpp.
