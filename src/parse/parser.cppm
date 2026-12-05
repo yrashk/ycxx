@@ -5663,6 +5663,14 @@ public:
   // A concept-id read as an evaluated template argument keeps a `VDepConcept` value while its
   // arguments are dependent ([temp.arg.nontype], [temp.dep.constexpr]/2).
   bool preserve_concept_value() const { return in_template_value_argument_ && !s_->unevaluated; }
+  // A class template member's declaration, read again for each specialization, where nothing else
+  // gives the argument a value: a concept-id over a `decltype` type keeps its value (#2653).
+  bool non_structural_concept_value() const {
+    return preserve_concept_value() && !body && !s_->template_scopes.empty() &&
+           s_->current_class != EntityId::none && !class_template_base &&
+           !in_type_requirement_ && !namespace_alias_type && !replayed_member_alias_type &&
+           !replayed_member_array_bound_ && !replayed_initializer_ && !s_->in_constraint_atom();
+  }
 
   // A conditional in a non-type template parameter's default whose condition is value-dependent
   // keeps a `VDepConditional` value, chosen when the default is used ([temp.param]/16, [expr.cond]).
@@ -6759,7 +6767,9 @@ public:
             if (s_->has_error_since(diags)) return {NodeId::none, begin, pos()};
             // A value-dependent concept-id ([temp.dep.constexpr]/2) keeps its value as the
             // argument, substituted when the template-id's own arguments are.
-            if (auto c = s_->concept_named(n)) return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value());
+            if (auto c = s_->concept_named(n))
+              return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value(),
+                                         non_structural_concept_value());
             if (is(Tk::l_paren) && kind(1) == Tk::r_paren) {
               Ex callee = s_->name_expr(n, begin, pos(), true);
               if (!callee.ok()) return callee;
@@ -7294,7 +7304,8 @@ public:
             const bool global = r_->tokens[begin_ + begin].kind == Tk::coloncolon;
             return written_concept_expression(*c, *args, begin, true, global);
           }
-          return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value());
+          return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value(),
+                                     non_structural_concept_value());
         }
       }
       // `N::v<args>`: a variable template of the namespace ([temp.names]/3).

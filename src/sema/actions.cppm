@@ -1373,13 +1373,15 @@ public:
 
   // A concept-id as an expression ([temp.names]/8): whether it is satisfied, a `bool` prvalue;
   // value-dependent while its arguments are.
+  // `non_structural`: keep the value even when substitution cannot rebuild an argument (a
+  // `decltype` type), as a variable template-id's is, for a declaration read again (#2653).
   Ex concept_id_expr(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 begin, u32 end,
-                     bool preserve_value = false) {
+                     bool preserve_value = false, bool non_structural = false) {
     QualType b = builtin(Builtin::bool_);
     if (std::ranges::any_of(args, [&](const TemplateArg& a) { return dependent(a); })) {
-      if (!preserve_value || !std::ranges::all_of(args, [&](const TemplateArg& a) {
+      if (!preserve_value || (!non_structural && !std::ranges::all_of(args, [&](const TemplateArg& a) {
             return templates().structural_operand(a);
-          })) return dependent_node({}, begin, end, b);
+          }))) return dependent_node({}, begin, end, b);
       if (!template_arguments(c, args, begin)) return {NodeId::none, begin, end};
       auto value = ins().intern_value(ast::VDepConcept{c.entity, ins().intern_seq(args)});
       return literal(b, value, ValueCategory::prvalue, begin, end);

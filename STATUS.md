@@ -4047,9 +4047,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   variable template-id whose arguments substitution cannot rebuild (`!is_ref_v<Inner>` with
   `Inner` a `decltype` type) is kept as the bare template-id is, in a class template's member
   declarations, which its specializations read again (#2646). Test:
-  `tests/own/templates/negated-decltype-variable.run.cpp`. A concept-id over such a type in a
-  member's template argument, and a static member's out-of-class definition whose type names one,
-  are not supported yet (#2653, #2654).
+  `tests/own/templates/negated-decltype-variable.run.cpp`. A concept-id over such a type
+  (`reference<Inner>`, negated or not) is kept there too, as a `VDepConcept` whose arguments need
+  not be structural (`Parser::non_structural_concept_value`, #2653). Test:
+  `tests/own/templates/concept-id-decltype-member.run.cpp`. A static member's out-of-class
+  definition whose type names one is not supported yet (#2654).
 - **Explicit specializations** ([temp.expl.spec]): `template<>` declarations and definitions of
   a class (`template<> struct X<int> {…};`, or only declared, then incomplete), function
   (`template<> R f<args>(…)`, or arguments deduced from the declared type, [temp.deduct.decl],
