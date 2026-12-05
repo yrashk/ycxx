@@ -11,9 +11,10 @@ template <class I, int... E> struct X {
   static constexpr int n = sizeof...(E);
   static constexpr int sum = (0 + ... + E);
 };
+inline constexpr int dynamic = -1;
 template <class I, class S> struct D;
 template <class I, int... Ip> struct D<I, seq<Ip...>> {
-  using type = X<I, ((void)Ip, -1)...>;
+  using type = X<I, ((void)Ip, dynamic)...>;
   using kept = X<I, ((void)0, Ip * 2)...>;
 };
 static_assert(D<int, seq<0, 1, 2>>::type::n == 3 && D<int, seq<0, 1, 2>>::type::sum == -3);
