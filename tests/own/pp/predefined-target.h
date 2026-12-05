@@ -1,5 +1,5 @@
 // [cpp.predefined] and DECISIONS §1.5. Each line prints a macro's expansion, or its name
-// if undefined. Both targets exercise the same list. Identity and feature-test macros
+// if undefined. All targets exercise the same list. Identity and feature-test macros
 // are excluded, as is __FLT_EVAL_METHOD__, which some Clang versions leave undefined.
 TARGET_OS_DRIVERKIT
 TARGET_OS_EMBEDDED

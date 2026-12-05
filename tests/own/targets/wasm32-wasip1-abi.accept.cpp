@@ -31,6 +31,7 @@ static_assert(char(-1) < 0);
 static_assert(sizeof(wchar_t) == 4 && wchar_t(-1) < 0);
 static_assert(sizeof(long) == 4 && alignof(long) == 4);
 static_assert(sizeof(void*) == 4 && alignof(void*) == 4);
+static_assert(sizeof(decltype(nullptr)) == 4 && alignof(decltype(nullptr)) == 4);
 static_assert(sizeof(long long) == 8 && alignof(long long) == 8);
 static_assert(sizeof(long double) == 16 && alignof(long double) == 16);
 static_assert(__LDBL_MANT_DIG__ == 113 && __LDBL_MAX_EXP__ == 16384 && __LDBL_DIG__ == 33);
@@ -86,6 +87,13 @@ struct UnnamedNonZero {
 };
 static_assert(sizeof(UnnamedNonZero) == 3 && alignof(UnnamedNonZero) == 1);
 
+struct UnnamedZero {
+  char a;
+  int : 0;
+  char b;
+};
+static_assert(sizeof(UnnamedZero) == 5 && alignof(UnnamedZero) == 1);
+
 // Member pointers.
 struct S {
   int x;
@@ -93,5 +101,25 @@ struct S {
 };
 static_assert(sizeof(int S::*) == 4 && alignof(int S::*) == 4);
 static_assert(sizeof(void (S::*)()) == 8 && alignof(void (S::*)()) == 4);
+
+// [dcl.enum]/7 on ILP32: 33..64-bit unscoped enumerations choose long long / unsigned long long.
+enum E_u64 { a4 = 0x100000000LL };
+enum E_s64 { a5 = -1, b5 = 0x80000000u };
+enum E_s64_big { a6 = -1, b6 = 0x7fffffffffffffffLL };
+enum E_u64_max { a7 = 0xffffffffffffffffULL };
+static_assert(sizeof(E_u64) == 8 && __is_same(__underlying_type(E_u64), unsigned long long));
+static_assert(__is_same(decltype(+a4), long long));
+static_assert(sizeof(E_s64) == 8 && __is_same(__underlying_type(E_s64), long long));
+static_assert(__is_same(decltype(+a5), long long));
+static_assert(sizeof(E_s64_big) == 8 && __is_same(__underlying_type(E_s64_big), long long));
+static_assert(sizeof(E_u64_max) == 8 && __is_same(__underlying_type(E_u64_max), unsigned long long));
+static_assert(__is_same(decltype(+a7), unsigned long long));
+
+// [expr.reinterpret.cast]/4-5 on ILP32: pointers convert to/from 32-bit and wider integers.
+int ptr_to_i32(void* p) { return reinterpret_cast<int>(p); }
+long long ptr_to_i64(void* p) { return reinterpret_cast<long long>(p); }
+unsigned long long ptr_to_u64(void* p) { return reinterpret_cast<unsigned long long>(p); }
+void* i64_to_ptr(long long v) { return reinterpret_cast<void*>(v); }
+void* u64_to_ptr(unsigned long long v) { return reinterpret_cast<void*>(v); }
 
 int main() {}

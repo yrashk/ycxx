@@ -3043,9 +3043,9 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
   s_.nested_enum_members_begin.reset();
   // [dcl.enum]/7: without a fixed type, the type holds every value, and is no larger than int
   // unless a value fits neither int nor unsigned int; which one is the implementation's. As the
-  // Itanium C++ ABI compilers choose (#220): with no negative value, `unsigned int` if every
-  // value fits, else `unsigned long`; else `int` if every value fits, else `long`. An empty
-  // enumeration has the values of `unsigned int`.
+  // Itanium C++ ABI compilers choose (#220): with no negative value, the first of `unsigned int`,
+  // `unsigned long`, `unsigned long long` that holds every value; else the first of `int`, `long`,
+  // `long long`. An empty enumeration has the values of `unsigned int`.
   const bool has_dependent_value = std::ranges::any_of(values, [](const auto& value) { return !value; });
   if (!fixed && has_dependent_value) {
     er.underlying.reset();
@@ -3055,7 +3055,8 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
       return std::ranges::all_of(values, [&](const auto& v) { return holds(s_.builtin(type), *v); });
     };
     const Builtin ordinary[] = {negative ? Builtin::int_ : Builtin::unsigned_int,
-                                negative ? Builtin::long_ : Builtin::unsigned_long};
+                                negative ? Builtin::long_ : Builtin::unsigned_long,
+                                negative ? Builtin::long_long : Builtin::unsigned_long_long};
     const auto underlying = std::ranges::find_if(ordinary, all_fit);
     if (underlying != std::end(ordinary)) {
       er.underlying = s_.builtin(*underlying);

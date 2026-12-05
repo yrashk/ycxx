@@ -105,4 +105,24 @@ struct S {
 static_assert(sizeof(int S::*) == 8 && alignof(int S::*) == 8);
 static_assert(sizeof(void (S::*)()) == 16 && alignof(void (S::*)()) == 8);
 
+// [dcl.enum]/7 on LP64: 33..64-bit unscoped enumerations choose long / unsigned long.
+enum E_u64 { a4 = 0x100000000LL };
+enum E_s64 { a5 = -1, b5 = 0x80000000u };
+enum E_s64_big { a6 = -1, b6 = 0x7fffffffffffffffLL };
+enum E_u64_max { a7 = 0xffffffffffffffffULL };
+static_assert(sizeof(E_u64) == 8 && __is_same(__underlying_type(E_u64), unsigned long));
+static_assert(__is_same(decltype(+a4), long));
+static_assert(sizeof(E_s64) == 8 && __is_same(__underlying_type(E_s64), long));
+static_assert(__is_same(decltype(+a5), long));
+static_assert(sizeof(E_s64_big) == 8 && __is_same(__underlying_type(E_s64_big), long));
+static_assert(sizeof(E_u64_max) == 8 && __is_same(__underlying_type(E_u64_max), unsigned long));
+static_assert(__is_same(decltype(+a7), unsigned long));
+
+// [expr.reinterpret.cast]/4-5 on LP64: pointers convert to/from 64-bit and wider integers.
+long long ptr_to_i64(void* p) { return reinterpret_cast<long long>(p); }
+unsigned long long ptr_to_u64(void* p) { return reinterpret_cast<unsigned long long>(p); }
+__int128 ptr_to_i128(void* p) { return reinterpret_cast<__int128>(p); }
+void* i64_to_ptr(long long v) { return reinterpret_cast<void*>(v); }
+void* i128_to_ptr(__int128 v) { return reinterpret_cast<void*>(v); }
+
 int main() {}
