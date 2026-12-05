@@ -643,6 +643,13 @@ auto ItemAnalysis::declaration() -> void {
       head_requires_clause();
       member_template_ = true;
       two_heads_ = true;
+      // `template<int P> template<class E> template<class S> R L<P>::mapping<E>::f(S)`: a member
+      // template of a member class template of a class template ([temp.mem]/1).
+      if (ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less) {
+        p_->set_outer_heads(k_, {s_.template_scopes[0], s_.template_scopes[1]});
+        if (!ps_.template_head(2)) return bad();
+        head_requires_clause();
+      }
     }
     ps_.skip_attributes();
     template_ = true;
@@ -833,14 +840,21 @@ auto ItemAnalysis::declaration() -> void {
   const u32 ctor_at = constructor_start();
   if (ctor_at == 0 ? ps_.qualified_ahead() : qualified_constructor_ahead(ctor_at)) {
     u32 next = 0;
-    auto sc = ps_.nested_name(ctor_at, next);
+    // The qualifier of a constructor's or destructor's declarator-id ([class.ctor.general]/1).
+    auto sc = [&] {
+      const sema::Sema::DeclaratorQualifierScope reading{s_};
+      return ps_.nested_name(ctor_at, next);
+    }();
     if (sc && sc->type && s_.types().is_class(*sc->type)) {
       NameId cname = p_->world().entities.rec(s_.types().class_of(*sc->type)).name;
       bool ctor = ps_.kind(next) == Tk::identifier && ps_.name_of(ps_.tok(next)) == cname && ps_.kind(next + 1) == Tk::l_paren;
       bool dtor = ps_.kind(next) == Tk::tilde && ps_.kind(next + 1) == Tk::identifier &&
                   ps_.name_of(ps_.tok(next + 1)) == cname;
       if (ctor || dtor) {
-        sc = ps_.committed_nested_name(ctor_at, next);
+        sc = [&] {
+          const sema::Sema::DeclaratorQualifierScope reading{s_};
+          return ps_.committed_nested_name(ctor_at, next);
+        }();
         if (!sc) return bad();
         auto flags = constructor_flags(ctor_at, dtor);
         if (!flags) return bad();
@@ -2068,6 +2082,19 @@ auto ItemAnalysis::class_definition() -> void {
     // A member class template's head is one level inside its class's ([temp.mem]/1).
     if (!ps_.template_head(nested ? u16(p_->enclosing_heads(k_).size()) : 0)) return bad();
     head_requires_clause();
+    // `template<int P> template<class E> class L<P>::mapping { … }`: a member class template of a
+    // class template defined outside it ([temp.mem]/1, [temp.mem.class]); its members are in the
+    // scope of both heads.
+    if (!nested && ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less) {
+      p_->set_outer_heads(k_, {s_.template_scopes.front()});
+      if (!ps_.template_head(1)) return bad();
+      head_requires_clause();
+      two_heads_ = true;
+      if (ps_.is(Tk::kw_template)) {  // a class is not a member template of a member template
+        s_.diag(ps_.pos(), Diag::extraneous_template_head);
+        return bad();
+      }
+    }
     template_ = true;
   }
   u32 at = ps_.pos();
@@ -2231,7 +2258,7 @@ auto ItemAnalysis::class_definition() -> void {
   // qualified by a class template's current instantiation instead belongs to that class template:
   // `template<class T> class O<T>::I { … }` defines a member class outside it, below.
   const bool outside_template = qualified_owner != EntityId::none && template_ &&
-                                s_.world().entities.rec(qualified_owner).templ == EntityId::none;
+                                (two_heads_ || s_.world().entities.rec(qualified_owner).templ == EntityId::none);
   if ((nested || outside_template) && template_) {
     if (alignment || td) {
       s_.diag(at, Diag::not_supported, Tk::kw_template);
@@ -2354,11 +2381,15 @@ auto ItemAnalysis::member_class_qualifier(NameId& name, u32& name_at) -> EntityI
   const bool templated_owner = template_owner(owner);
   // With one template-head and a class that is not templated, the head is the member class
   // template's own: `template<class E> class L::mapping { … }` defines a member class template
-  // declared in `L` ([temp.mem]/1, [class.pre]/3).
-  const bool member_template = template_ && !templated_owner && !inst_ && !two_heads_ &&
-                               s_.template_scopes.size() == 1 && !s_.types().is_dependent(*scope->type);
+  // declared in `L` ([temp.mem]/1, [class.pre]/3). With two, the first is the class template's
+  // and the second the member template's: `template<int P> template<class E> class L<P>::mapping`.
+  const bool member_template = template_ && !inst_ &&
+                               (two_heads_ ? templated_owner && s_.template_scopes.size() == 2
+                                           : !templated_owner && s_.template_scopes.size() == 1 &&
+                                                 !s_.types().is_dependent(*scope->type));
   if (o.kind != sema::EntityKind::class_ || (o.templ != EntityId::none && !templated_owner) ||
-      (template_ && !templated_owner && !member_template) || !p_->is_namespace(p_->outermost_class_scope(owner))) {
+      (template_ && !templated_owner && !member_template) || (two_heads_ && !member_template) ||
+      !p_->is_namespace(p_->outermost_class_scope(owner))) {
     s_.diag(at, Diag::not_supported, Tk::coloncolon);  // out-of-class definitions for #1187
     return EntityId::none;
   }

@@ -319,6 +319,9 @@ public:
   // Whether class `c` is an explicit specialization, which has no template-head of its own
   // ([temp.expl.spec]).
   virtual bool explicit_specialization(EntityId) { return false; }
+  // Whether class `c` is the current instantiation of a class template's primary definition
+  // ([temp.dep.type]/1).
+  virtual bool primary_current_instantiation(EntityId) { return false; }
   // Namespaces ([basic.namespace]), the global one being `EntityId::none`: the namespace (or
   // alias) unqualified lookup finds for `name`, and qualified lookup of `name` in namespace `ns`
   // ([namespace.qual]).
@@ -2391,6 +2394,13 @@ public:
   // a friend's declaration may name the class's private types ([class.access]/6–7). `declared`
   // is the function or variable declared, none when it is not known.
   bool defer_type_access = false;
+  // The parser is reading a declarator-id's nested-name-specifier ([dcl.meaning]).
+  bool declarator_qualifier = false;
+  struct DeclaratorQualifierScope {
+    Sema& s;
+    bool saved = std::exchange(s.declarator_qualifier, true);
+    ~DeclaratorQualifierScope() { s.declarator_qualifier = saved; }
+  };
   void settle_type_access(EntityId declared) {
     defer_type_access = false;
     EntityId saved = current_function;
@@ -3388,7 +3398,10 @@ public:
     if (!s.type) return std::nullopt;
     const QualType q = *s.type;
     const bool dep = types().is_dependent(q);
-    if (types().is_class(q) && (!dep || types().class_of(q) == current_class))
+    // A qualified declarator-id names the members of the current instantiation it is qualified
+    // by: `template<int P> template<class E> int L<P>::mapping<E>::f()` ([temp.mem]/1).
+    if (types().is_class(q) && (!dep || types().class_of(q) == current_class ||
+                                (declarator_qualifier && q_->primary_current_instantiation(types().class_of(q)))))
       if (auto d = member_alias_template(types().class_of(q), name)) return d;
     // A dependent class whose pattern declares M, the current instantiation named outside its
     // class (`Y<T>::M<args>` in a member's definition, [temp.names]/3), needs no keyword.

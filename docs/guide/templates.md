@@ -271,7 +271,10 @@ template, hidden friends and friend function templates included. Its specializat
 mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). A class that is not a template can
 also declare one and define it outside, in a namespace that encloses the class
 (`struct L { template<class E> class mapping; }; template<class E> class L::mapping { … };`).
-Not yet: one of a class template defined outside it, and partial and explicit specializations.
+A class template can too, after both heads (`template<int P> template<class E> class
+L<P>::mapping { … };`), and the member template's members can be defined outside both classes
+after both heads (`template<int P> template<class E> int L<P>::mapping<E>::get() const`), or after
+three for a member template. Not yet: partial and explicit specializations.
 [#340](https://github.com/yrashk/ycxx/issues/340)
 
 ### Static data members defined outside the class
