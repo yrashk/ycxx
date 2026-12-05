@@ -1104,6 +1104,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Debug with `YCXX_NO_DAEMON=1`.
   - Learned on #2533.
 
+- **Sweep a platform's compile on Linux before its only CI run.** Turning on landing pads for
+  arm64 Darwin (#1930) changed code generation for every Darwin function with a destructible
+  local. The macOS job waited over an hour for a runner, and a failure would cost another wait.
+  Compiling all 1443 own run tests with `--target=arm64-apple-darwin -c` on Linux took minutes.
+  It showed no new refusal: each failure was a missing header or a front-end gap.
+  - Do: before pushing a target-specific change that only CI can run, compile the whole own
+    suite for that target with `-c` and group the first error lines. Also run its object-level
+    unit tests (`ctest -R darwin`), which check Mach-O bytes on any host.
+  - Learned on #1930.
+
 ## Data the front end needs
 
 - **When a gate of many conditions refuses, find out which one before relaxing any.** The

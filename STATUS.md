@@ -362,8 +362,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   and a forced unwind ends the thread there. An empty LSDA would terminate the forced unwind too.
   Mach-O objects describe cleanups' landing pads, after BL or BLR, with an LSDA call-site row
   each and rows without a pad between them, so an exception from another call leaves the frame.
-  They refuse a handler's landing pad, and arm64 Darwin does not generate local cleanups' pads
-  yet (#1930).
+  They refuse a handler's landing pad (#1930).
 - The ELF writer and reader check the handler profile for AArch64 as for x86-64 (return-address
   column and PREL32 aside). The hosted linker already merged `.eh_frame` and wrote `.eh_frame_hdr`
   and `PT_GNU_EH_FRAME` for AArch64. The static (`-nostdlib`) linker keeps Linux LSDAs (x86-64's
@@ -1565,8 +1564,12 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   refused (#2162); a rethrow with pending objects lowers since #2184. #1932 gave pads to constructor and destructor
   bodies, partly built aggregates and class arrays, a class `new` and a guarded static's
   initializer, and #2162 to throw-expressions. How frames without pads are
-  described is below (#1931); arm64 Darwin adopts the IR in
-  #1930. `unit.linux_local_unwind` checks nested scopes, temporaries, indirect and member calls,
+  described is below (#1931). arm64 Darwin has the local cleanups' pads too (#1930), without
+  throw-expressions and handlers yet: a frame irgen gave pads for every pending object gets an
+  FDE when it makes calls, as a certified cleanup-free one does, and any other frame, a noexcept
+  function's included, has none, so an exception terminates there. `unit.darwin_local_unwind`
+  runs the Linux scenarios without throw-expressions on macOS against the same peers.
+  `unit.linux_local_unwind` checks nested scopes, temporaries, indirect and member calls,
   inline functions, loops, range-for, structured bindings and class initializer selections
   (`T x = c ? f() : g();`) against the peer compiler's own build. A call still refused is
   diagnosed at the call, not at the function. [#1929](https://github.com/yrashk/ycxx/issues/1929) ·
