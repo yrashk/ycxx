@@ -225,7 +225,6 @@ errors = [10, 22, 38]
 ["temp.variadic-8"]
 fingerprint = "8300485bb881a7fe"
 reason = "Keep the explicit empty-pack instantiation and verify that x remains a variable of the instantiated class type."
-xfail = 'the explicit function-template instantiation definition is unsupported (#315)'
 replace = [{ from = 'X<T...> x(values...);', to = "X<T...> x(values...);\n  static_assert(__is_same(decltype(x), X<T...>));" }]
 ["temp.deduct.general-11"]
 fingerprint = "e40cbfa4c0379000"
