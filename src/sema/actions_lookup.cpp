@@ -2786,21 +2786,23 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
   // [class.protected]: check the class of the receiver before base adjustment.
   // A member or friend of a derived class can destroy its base through an
   // object of that derived class or one of its subclasses.
-  const auto receiver_grants_access = [&](this auto&& visit, EntityId candidate) -> bool {
-    if (candidate == owner) return false;
+  const auto receiver_grants_access = [&](this auto&& visit, EntityId candidate) -> EntityId {
+    if (candidate == owner) return EntityId::none;
     int paths = 0;
-    if (!base_path(candidate, owner, paths)) return false;
-    if (accessible(candidate, ast::Access::private_)) return true;
-    const ClassRec* candidate_record = class_rec(candidate);
-    return candidate_record && std::ranges::any_of(candidate_record->bases, [&](const BaseRec& edge) {
-      return visit(edge.cls);
-    });
+    if (!base_path(candidate, owner, paths)) return EntityId::none;
+    if (accessible(candidate, ast::Access::private_)) return candidate;
+    if (const ClassRec* candidate_record = class_rec(candidate))
+      for (const BaseRec& edge : candidate_record->bases)
+        if (const EntityId granting = visit(edge.cls); granting != EntityId::none) return granting;
+    return EntityId::none;
   };
-  const bool protected_receiver = owner != receiver &&
-      record->access_of(record->destructor_declaration()) == ast::Access::protected_ &&
-      receiver_grants_access(receiver);
-  if (!check_destructor_access(type, name_at, Diag::object_unusable_destructor, protected_receiver) ||
-      !require_supported_virtual_layout(type, name_at)) return fail;
+  const EntityId destructor = record->destructor_declaration();
+  const EntityId granting = owner != receiver && record->access_of(destructor) == ast::Access::protected_
+                                ? receiver_grants_access(receiver) : EntityId::none;
+  const bool accessible_destructor = granting == EntityId::none
+      ? check_destructor_access(type, name_at)
+      : check_access(owner, destructor, w_->entities.rec(destructor).name, name_at, granting);
+  if (!accessible_destructor || !require_supported_virtual_layout(type, name_at)) return fail;
   if (!arrow) {
     if (!object.glvalue()) object = materialize(object, type, false);
     if (!object.ok()) return fail;
