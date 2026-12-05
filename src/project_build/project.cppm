@@ -2562,6 +2562,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       if (!publication) {
         auto& failure = publication.error();
         pipeline::Message message{
+            .offset = std::nullopt,
             .text = std::format("cannot publish target '{}': {}", target, failure.cause),
             .where = "ycxx build", .code = "build.publication", .help = std::move(failure.help)};
         for (auto& note : failure.notes) message.notes.push_back({std::move(note)});
