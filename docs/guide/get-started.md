@@ -21,6 +21,13 @@ build/bin/ycxx cxx hello.cpp -o hello && ./hello
 A Release build compiles a 40,000-statement function in 0.4 s instead of Debug's 5.3 s on an
 M-series Mac ([#726](https://github.com/yrashk/ycxx/issues/726)).
 
+### Which ycxx this is
+
+`ycxx --version` names the version, and for a build of any commit other than the tagged release,
+its git revision and commit date: `ycxx 0.0.1 (git 0d09d4813, 2026-12-05)`. `-dirty` marks
+uncommitted changes to tracked files
+([#2455](https://github.com/yrashk/ycxx/issues/2455)).
+
 ## Compile and run programs on macOS
 
 `ycxx cxx a.cpp -o a` builds an executable with ycxx's own front end, IR, AArch64 code generator
@@ -138,6 +145,11 @@ described in [Static executables with `-nostdlib`](#static-executables-with--nos
 ordinary destruction and eligible plain unwind frames.
 [#980](https://github.com/yrashk/ycxx/issues/980)
 
+With exceptions on, ycxx defines `__cpp_exceptions` as `199711L` on Linux, as GCC and Clang do,
+so the C++ library's headers throw their exceptions. `-fno-exceptions` leaves it undefined. On
+arm64 macOS it stays undefined for now, and the headers take their no-exceptions paths
+([#2050](https://github.com/yrashk/ycxx/issues/2050), [#1930](https://github.com/yrashk/ycxx/issues/1930)).
+
 ### `-fno-rtti`
 
 `-fno-rtti` disables `typeid` and RTTI-dependent casts. Owned Itanium vtables keep virtual dispatch
@@ -180,6 +192,9 @@ When a primary source file can't be read, the compiler and the engine's build tr
 the input path as it was passed on the command line. [#2220](https://github.com/yrashk/ycxx/issues/2220)
 
 Errors during replay of a written default member initializer point to the initializer. [#806](https://github.com/yrashk/ycxx/issues/806)
+A failed immediate invocation underlines the call and gives the constant-evaluation cause.
+When the interpreter has the operation's location, a note points to it in the function body.
+[#2204](https://github.com/yrashk/ycxx/issues/2204)
 
 When overload resolution fails at an ordinary call, member call, or overloaded call operator,
 candidate notes can show the declarations and why deduction, constraints, or conversions failed.
@@ -187,6 +202,9 @@ candidate notes can show the declarations and why deduction, constraints, or con
 
 `ycxx cxx` reports the text of `#error` and `#warning` directives in source files and included
 headers. [#172](https://github.com/yrashk/ycxx/issues/172)
+
+A macro argument-count error names the macro and gives the expected and supplied counts.
+The compiler can also point to the macro's written definition. [#2207](https://github.com/yrashk/ycxx/issues/2207)
 
 ### Target queries
 
