@@ -272,6 +272,7 @@ enum class Diag : std::uint32_t {
   continue_outside_loop [[=message{Severity::error, "'continue' outside a loop"}]],
   return_value_in_void [[=message{Severity::error, "a void function cannot return a value"}]],
   return_missing_value [[=message{Severity::error, "a non-void function must return a value"}]],
+  return_in_constructor_handler [[=message{Severity::error, "'return' is not allowed in a constructor's function-try-block handler"}]],
   redeclared_local [[=message{Severity::error, "redefinition of '{0:n}'"}]],
   case_outside_switch [[=message{Severity::error, "'{0:k}' label not in a switch statement"}]],
   duplicate_case [[=message{Severity::error, "duplicate case value"}]],

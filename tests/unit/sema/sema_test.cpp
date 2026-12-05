@@ -527,6 +527,24 @@ void handler_kinds() {
         "catch-all handler with a stable type placeholder");
 }
 
+void constructor_function_try_block() {
+  Analysed a("struct Object { int value; Object(int); }; "
+             "Object::Object(int initial) try : value(initial) {} catch (...) { (void)initial; }");
+  const bool clean = a.diags().empty();
+  check(clean, "a constructor function-try-block retains its parameter in the handler");
+  if (!clean) return;
+  const auto root = a.body(a.its.top.at(1)).tree;
+  const auto statements = a.children(a.get<ast::Compound>(root).stmts);
+  const bool wrapped = statements.size() == 1 && a.is<ast::TryBlock>(statements.front().id);
+  check(wrapped, "a constructor function-try-block has one protected region");
+  if (!wrapped) return;
+  const auto trial = a.get<ast::TryBlock>(statements.front().id);
+  const auto protected_statements = a.children(a.get<ast::Compound>(trial.body.id).stmts);
+  check(trial.constructor_or_destructor && protected_statements.size() == 2 &&
+            a.is<ast::MemberInit>(protected_statements.front().id) && a.is<ast::Compound>(protected_statements.back().id),
+        "the member initializer precedes the compound statement inside the protected region");
+}
+
 void class_trivial_copyability() {
   using enum sema::CopyOperation;
   using Operations = std::array<sema::CopyOperation, 4>;
@@ -780,6 +798,7 @@ int main() {
   diagnostics();
   control_flow();
   handler_kinds();
+  constructor_function_try_block();
   group_reads_only_related_specializations();
   undefined_variable_template_constant_use();
   return unit::result("unit.sema");

@@ -723,6 +723,7 @@ struct Throw {
 struct TryBlock {
   Child body;
   ChildList handlers;
+  bool constructor_or_destructor = false;
 };
 
 enum class HandlerKind : u8 { typed, catch_all, invalid };

@@ -1101,6 +1101,10 @@ class Gen {
       for (ast::Child c : ast_.children(s.stmts)) stmt(child(a, c));
       pop_scope();
     } else if (is<ast::TryBlock>(a)) {
+      // The special member's subobjects must end before entry to its handler. Falling off
+      // that handler rethrows the exception after the handler's locals end ([except.handle]).
+      if (get<ast::TryBlock>(a).constructor_or_destructor)
+        unsupported(a, "for a constructor or destructor");
       if (fn_.hosted_catch) hosted_catch(a);
       else if (catching_) try_block(a);
       else unsupported(a, "with a retained try block");
