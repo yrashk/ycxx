@@ -545,6 +545,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when an LSDA, CIE or FDE gains a new shape, grep `src/obj/elf.cppm` for the checks on
     it and `src/pipeline/back.cppm`'s `references()` for the symbols it names, before the first
     build. Check type-table entries by position (filter k at `ttype_end - 4k`), not by name.
+  - Do: when a refusal's text or an op's operands change, grep `tests/unit` for the old text and
+    op spelling (`tests/unit/pipeline/*.py`, `ir_test.cpp`, `lower_test.cpp` pin them). Four
+    unit tests failed only at the pre-push gate.
   - Learned on #2454.
 
 - **GNU ld reads `.rela.eh_frame` in offset order.** On #1991, GCC's link of ycxx's AArch64
