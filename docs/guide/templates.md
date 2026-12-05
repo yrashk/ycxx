@@ -193,6 +193,9 @@ On macOS, programs can use these dependent forms in template arguments:
 - Unqualified static members of the current instantiation, as in
   `constant_wrapper<(value = R::value)>` and a data member of type
   `__subrange_size<size_type, _StoreSize>`. [#1775](https://github.com/yrashk/ycxx/issues/1775)
+- Calls of static member functions of the current instantiation in a member's declaration, as
+  `<mdspan>` writes `span<_OtherIndexType, rank()>`; each specialization's member has the
+  call's value. [#2647](https://github.com/yrashk/ycxx/issues/2647)
 - Dependent non-type template arguments from parameterless namespace `consteval` function
   templates with explicit type arguments, including fixed namespace-qualified calls. An
   unqualified call to a single ordinary external `consteval` function can also use direct

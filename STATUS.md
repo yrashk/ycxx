@@ -3796,6 +3796,12 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   a class template specialization now has an external name for the mangler (`object_names` in
   `pipeline/back.cppm`, #1775). Test: `tests/own/dependent-operators/current-instantiation-members.run.cpp`
   (with a Clang peer).
+- An unqualified call of a static member function of the current instantiation (`rank()` in
+  `<mdspan>`'s `span<T, rank()>`) is the call through `C::rank`, the `VDepMember` callee of an
+  `op_call` (`Parser::record_current_instantiation_callee`, #2647). A constexpr or consteval static
+  member function of a specialization is instantiable as soon as its declaration is replayed, so
+  later member declarations of the same class can call it in their template arguments
+  (`replay_class`). Tests: `tests/own/templates/current-instantiation-call-signature.{run,reject}.cpp`.
 - A comma expression `(a, b)` is the `VDepOp` `op_comma` ([expr.comma]), and a C-style cast
   `(T)e` is `op_construct` with one argument, which is what `T(e)` means ([expr.type.conv]/2).
   A cast to `void`, and a comma, keep their form when an operand has one, although their value
