@@ -3,6 +3,24 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Coroutine definitions: the front end (#318, slice 2, 2026-12-05)
+
+- A function becomes a coroutine at its first `co_await` or `co_return` (`Sema::begin_coroutine`,
+  `src/sema/coroutines.cpp`). Sema finds the promise type through `std::coroutine_traits`, checks
+  the rules of [dcl.fct.def.coroutine], [expr.await] and [stmt.return.coroutine], and replaces
+  the body with a `CoroutineBody` whose parts (parameter copies, promise, allocation and
+  deallocation, `get_return_object` and its conversion, initial and final awaits,
+  `unhandled_exception()`) are analysed trees. `CoAwait` and `CoReturn` hold the awaiter's and
+  the promise's calls. docs/design/coroutines.md describes the trees.
+- irgen refuses a `CoroutineBody` as unsupported, so ycxx checks coroutines but does not compile
+  them yet. Lowering is slice 4 of #318.
+- Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates
+  (slice 5); they are reported as unsupported.
+- Three oracle differences are recorded in docs/compatibility.toml: the paren-aggregate promise
+  (GCC and Clang modes only), `co_await` in a static initializer, and a `final_suspend()` that is
+  not `noexcept`.
+- `own/coroutines/` has an accept test of the trees' shapes and reject tests of each rule.
+
 ## Coroutine handle built-ins (#318, slice 1, 2026-12-05)
 
 - `__builtin_coro_done`, `__builtin_coro_resume`, `__builtin_coro_destroy` and
@@ -20,7 +38,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   yield and at the end, `from_promise`); `promise-offsets.run.cpp` checks the offsets for
   alignments 1 to 128; `noop.run.cpp` covers `noop_coroutine()`; the reject tests the
   arguments. `handle-peer-wide.run.cpp`, a promise aligned to 32, waits for #303.
-- ycxx does not compile coroutines themselves yet: the rest of #318.
+- ycxx does not compile coroutines themselves yet (slice 2 above checks them).
 
 ## Linux: `__cpp_exceptions` (#2050, 2026-12-04)
 

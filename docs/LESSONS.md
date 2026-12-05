@@ -1970,6 +1970,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     token that cannot begin one, with a test for each.
   - Learned on #2598.
 
+- **Draft the lowering's walk before the node it reads is fixed.** #318's front-end slice
+  stored a coroutine as `CoroutineBody`, with the calls irgen makes as parts. Only when the
+  lowering slice walked those parts did it turn out that flowing off the end needs
+  `promise.return_void()` as a part of its own, which sema had checked and then dropped. Every
+  branch stacked on the front end had to be rebased onto the changed node.
+  - Do: when one slice adds a node and a later slice lowers it, write a rough version of the
+    lowering's walk over every part before the node's PR opens, even if it does not compile yet.
+  - Learned on #318.
+
 ## Evidence and tests
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's

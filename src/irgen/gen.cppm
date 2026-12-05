@@ -544,6 +544,9 @@ class Gen {
   // ------------------------------------------------------------------ the function
 
   void body() {
+    // Coroutines are lowered by #318's later slice (docs/design/coroutines.md).
+    if (fn_.body.tree != ast::NodeId::none && ast_.is<ast::CoroutineBody>(fn_.body.tree))
+      throw Unsupported{"a coroutine"};
     ast::QualType fty = fn_.decl.type;
     auto params = in_.seqs.elements(fn_.decl.params);
     // The entry's value parameters: `this`, then the address of the object a class result
