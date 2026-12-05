@@ -679,7 +679,7 @@ temp.constr.normal-2	temp.constr.normal	3	source/templates.tex:2325	accept
 temp.constr.normal-3	temp.constr.normal	3	source/templates.tex:2344	accept	
 temp.constr.normal-4	temp.constr.normal	3	source/templates.tex:2363	accept	
 temp.constr.normal-5	temp.constr.normal	3	source/templates.tex:2391	reject	
-temp.constr.order-1	temp.constr.order	1	source/templates.tex:2451	skip	no code: the example is prose
+temp.constr.order-1	temp.constr.order	1	source/templates.tex:2451	accept	Check strict subsumption in both overload pairs and self-subsumption of the repeated normalized constraints.
 temp.constr.order-2	temp.constr.order	5	source/templates.tex:2502	accept	Put the illustrative calls in a function.
 temp.constr.order-3	temp.constr.order	5	source/templates.tex:2518	run	Run the illustrative call and check the return value of the overload named by the pinned example.
 temp.type-1	temp.type	3	source/templates.tex:2635	accept	Compile the three code blocks independently and assert their stated type identities.
