@@ -2341,6 +2341,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (temporary prints) never reaches your terminal.
   - Learned on #1721.
 
+- **A reflection test must see the declaration that evaluation produces.** A successful
+  `define_aggregate` call can hide wrong member order or dropped layout options unless a
+  later declaration uses the synthesized class.
+  - Do: initialize generated members positionally, check named member values and query layout
+    when the member descriptions supply alignment or bit widths. For invalid descriptions,
+    correct only the invalid input to confirm the diagnostic belongs to that constraint.
+  - Learned on #2322.
+
 - **A `PEER:` test runs under every oracle, and the peer is always Clang's.** #1778's
   `own/abi/dependent-operator-args.run.cpp` passed with ycxx and Clang. Under `tools/test --cxx gcc`
   the GCC-built test linked against the Clang-built peer, and the `decltype(X)` default (`DT` in
