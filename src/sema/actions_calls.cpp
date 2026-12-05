@@ -416,7 +416,8 @@ auto Sema::outer_block_expr(const OuterBlock& b, NameId name, u32 begin, u32 end
       diag(begin, Diag::expected_expression);
       return Ex{NodeId::none, begin, end};
     case OuterBlock::Name::Kind::using_:
-      return decls_expr(std::vector<ast::DeclSema>(n.decls), true, name, begin, end, callee, true);
+      return decls_expr(std::vector<ast::DeclSema>(n.decls), true, name, begin, end, callee,
+                        ExprLookup::unqualified_namespace);
     case OuterBlock::Name::Kind::enumerator:
       if (auto r = find_enumerator(n.ns, name, begin, end)) return *r;
       continue;
@@ -2147,7 +2148,8 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
     std::vector<ast::DeclSema> used;
     for (const BlockUsing& u : block_usings_)
       if (u.depth == d && u.name == name) used.insert(used.end(), u.decls.begin(), u.decls.end());
-    if (!used.empty()) return decls_expr(std::move(used), true, name, begin, end, callee, true);
+    if (!used.empty()) return decls_expr(std::move(used), true, name, begin, end, callee,
+                                         ExprLookup::unqualified_namespace);
     // Enumerators a `using enum` brought into this block scope ([enum.udecl]) coexist with tags.
     for (auto u = using_enums_.rbegin(); u != using_enums_.rend(); ++u)
       if (u->first == d)
@@ -2243,7 +2245,7 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
     if (immediate_default_call && ambiguous_namespace_call(found, name, begin))
       return {NodeId::none, begin, end};
   }
-  return decls_expr(std::move(found), any, name, begin, end, callee, true);
+  return decls_expr(std::move(found), any, name, begin, end, callee, ExprLookup::unqualified_namespace);
 }
 
 auto Sema::builtin_overflow_call(ast::BuiltinOp op, std::span<const Ex> args, u32 begin, u32 end) -> Ex {
@@ -2885,11 +2887,14 @@ auto Sema::va_call(lex::VaBuiltin builtin_op, Ex cursor, std::optional<Ex> sourc
   return node(ast::VariadicBuiltin{info, op, b_->list(children)}, begin, end, info);
 }
 
-auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u32 begin, u32 end, bool callee, bool unqualified) -> Ex {
+auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u32 begin, u32 end,
+                     bool callee, ExprLookup lookup, std::optional<u32> name_at) -> Ex {
   std::erase_if(found, [](const ast::DeclSema& d) { return d.kind == ast::DeclKind::namespace_; });
   // Class and enumeration names can be hidden by other declarations ([basic.lookup.general]/4).
-  auto tag = [](const ast::DeclSema& d) { return d.kind == ast::DeclKind::class_ || d.kind == ast::DeclKind::enum_; };
-  if (std::ranges::any_of(found, [&](const ast::DeclSema& d) { return !tag(d); })) std::erase_if(found, tag);
+  if (lookup != ExprLookup::qualified_namespace) {
+    auto tag = [](const ast::DeclSema& d) { return d.kind == ast::DeclKind::class_ || d.kind == ast::DeclKind::enum_; };
+    if (std::ranges::any_of(found, [&](const ast::DeclSema& d) { return !tag(d); })) std::erase_if(found, tag);
+  }
   if (found.empty()) {
     if (!any && callee) {
       ExprInfo info{builtin(Builtin::dependent), ValueCategory::lvalue, 0};
@@ -2904,7 +2909,7 @@ auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u
   std::vector<ast::DeclSema> set;
   for (auto o = found.rbegin(); o != found.rend(); ++o)
     if (!std::ranges::any_of(set, [&](const ast::DeclSema& x) { return x.entity == o->entity; })) set.push_back(*o);
-  bool adl = unqualified && std::ranges::all_of(set, [&](const ast::DeclSema& x) {
+  bool adl = lookup == ExprLookup::unqualified_namespace && std::ranges::all_of(set, [&](const ast::DeclSema& x) {
     if (x.kind != ast::DeclKind::function) return false;
     EntityId scope = w_->entities.rec(x.entity).scope;
     return scope == EntityId::none || w_->entities.rec(scope).kind == EntityKind::namespace_;
@@ -2912,7 +2917,7 @@ auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u
   bool templ = std::ranges::any_of(set, [](const ast::DeclSema& x) { return (x.flags & decl_flag::template_) != 0; });
   if (set.size() > 1 || templ) {
     if (!std::ranges::all_of(set, [](const ast::DeclSema& x) { return x.kind == ast::DeclKind::function; })) {
-      diag(begin, Diag::ambiguous_name, name);  // [basic.lookup.general]/1: two entities
+      diag(name_at.value_or(begin), Diag::ambiguous_name, name);  // [basic.lookup.general]/1: two entities
       return {NodeId::none, begin, end};
     }
     ExprInfo info{builtin(Builtin::overload_set), ValueCategory::lvalue, 0};

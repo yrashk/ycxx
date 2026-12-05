@@ -324,7 +324,8 @@ public:
   // ([namespace.qual]).
   virtual std::optional<EntityId> namespace_named(NameId name, std::span<const EntityId> directives = {}) = 0;
   virtual std::vector<ast::DeclSema> namespace_members(EntityId ns, NameId name, bool type_only = false,
-                                                      bool direct_only = false, bool immediate_call = false) = 0;
+                                                      bool direct_only = false, bool immediate_call = false,
+                                                      bool expression_lookup = false) = 0;
   // [basic.lookup.argdep]: functions in one associated namespace's inline namespace set, and
   // a class's record if complete there. Ask at the lexical point, and for a dependent call
   // also at the point of instantiation ([temp.dep.candidate]).
@@ -2589,13 +2590,15 @@ public:
       for (const OwnDecl& d : own)
         if (d.name == n && d.enum_initializer != ConstId::none)
           return literal(d.sema.type, d.enum_initializer, ValueCategory::prvalue, begin, end);
-    auto found = q_->namespace_members(*s.ns, n, /*type_only=*/false, /*direct_only=*/false, immediate_call);
+    auto found = q_->namespace_members(*s.ns, n, /*type_only=*/false, /*direct_only=*/false,
+                                       immediate_call, /*expression_lookup=*/true);
     if (immediate_call && ambiguous_namespace_call(found, n, name_at)) return {NodeId::none, begin, end};
     if (found.empty()) {
       diag(name_at, Diag::no_namespace_member, n);
       return {NodeId::none, begin, end};
     }
-    return decls_expr(std::move(found), true, n, begin, end);
+    return decls_expr(std::move(found), true, n, begin, end, /*callee=*/false,
+                      ExprLookup::qualified_namespace, name_at);
   }
   // Block-scope `using namespace N;`, `using N::x;` and `namespace A = N;` ([namespace.udir],
   // [namespace.udecl], [namespace.alias]).
@@ -6245,10 +6248,11 @@ public:
 
   // The expression naming what lookup found for `name` ([expr.prim.id]): one entity, or an
   // overload set.
-  // `unqualified`: an unqualified-id looked up at namespace scope or introduced by a block
-  // using-declaration. Calls may add ADL when every result is a namespace function.
+  // Unqualified namespace expressions may add ADL when every result is a namespace function.
+  // Qualified namespace lookup already applied tag hiding in each namespace it searched.
+  enum class ExprLookup { ordinary, unqualified_namespace, qualified_namespace };
   Ex decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u32 begin, u32 end, bool callee = false,
-                bool unqualified = false);
+                ExprLookup lookup = ExprLookup::ordinary, std::optional<u32> name_at = std::nullopt);
 
   // ------------------------------------------------------------ literals ([lex.literal])
 
