@@ -405,8 +405,9 @@ builds the object in the runtime's exception memory and frees that memory if the
 throws. A peer's handler catches it by the class or a public base, and the runtime calls its
 destructor after the handler, by a virtual base too when ycxx constructs the class (see
 [Virtual base classes](classes.md#virtual-base-classes)). Other classes with a virtual base, and
-classes aligned above 16 bytes, are refused at the `throw`. ycxx's own handlers do not catch class objects yet
-([#2184](https://github.com/yrashk/ycxx/issues/2184)).
+classes aligned above 16 bytes, are refused at the `throw`. ycxx handlers catch supported class
+objects by reference and by value. [#2454](https://github.com/yrashk/ycxx/issues/2454) ·
+[#2555](https://github.com/yrashk/ycxx/issues/2555)
 [#2050](https://github.com/yrashk/ycxx/issues/2050)
 
 A function with nothing to destroy lets an exception through, and a `noexcept` function

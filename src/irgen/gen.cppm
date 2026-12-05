@@ -870,8 +870,8 @@ class Gen {
     if (handler.parameter.id != NodeId::none) {
       const auto adjusted = stateful(ir::Op::catch__object, object, operands);
       slots_[handler.exception_object] = Place{b_.result(adjusted, 1), object_type};
-      // Any exception from the initialization terminates ([except.terminate]). The catch has
-      // not started, so this try's cleanup range excludes its recorded catch.end.
+      // Any exception from the initialization terminates before the handler becomes active
+      // ([except.terminate]). This try has no unwinding cleanups.
       tries_.push_back({terminate_pad(/*match_all=*/true), scopes_.size(), temps_.size()});
       local_var(child(handler_at, handler.parameter));
       tries_.pop_back();
@@ -3805,12 +3805,17 @@ class Gen {
   std::optional<ir::BlockId> unwind_destination(bool may_throw) {
     throws_ = throws_ || may_throw;
     if (may_throw && !tries_.empty()) {
+      const Try& t = tries_.back();
+      if (handler_init_terminate_pad_ == t.dispatch) {
+        // In particular, leave any temporary used as a constructor argument alive.
+        handled_ = true;
+        return t.dispatch;
+      }
       // Inside a try block, the objects created in it are destroyed on the way to its handler
       // ([except.ctor]/1); the ones outside wait for the handler's exit.
       if (cleaning_ || unmodeled_)
         throw Unsupported{"an exception a handler catches here would need cleanup that landing pads do not express"};
       handled_ = true;
-      const Try& t = tries_.back();
       return landing_pad(pending_cleanups(t.scopes, t.temps), t.dispatch);
     }
     if (!unwinding_ || !may_throw) return std::nullopt;
