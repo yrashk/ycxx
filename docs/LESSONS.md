@@ -2975,6 +2975,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the example's expected failure and use the reduction to verify the compiler fix.
   - Learned on #2246 and #2247.
 
+- **A rejected module interface cannot supply its own importer.** The [basic.link] example
+  checks an invalid redeclaration in the interface and two independent conflicts after import.
+  GCC and Clang diagnose the interface error before they can write a module file.
+  - Do: check the original interface first, then build a second copy with just the offending
+    declaration removed. Compile the positive import and the original invalid importer against
+    that module file, retaining each expected diagnostic location.
+  - Learned on #2472.
+
 - **An independent guard makes constraint self-subsumption observable.** Equal constraints
   give neither overload a strict ordering advantage. Compare `C` with `C && Guard`: the
   latter can win only by matching `C`'s own atoms when the guard contributes a fresh atom.
@@ -3056,6 +3064,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: dispatch a new L2 op in `select.cppm` through a `case` label (or a pattern in
     `aarch64.patterns`), and run `tools/check-policy` before pushing.
   - Learned on #2097.
+
+- **An import can fail at a line in a successfully compiled module.** GCC and Clang both accepted
+  a module containing a dependent call, then reported the error on that module's source line when
+  the importer instantiated the template. The test driver used to expect the error when compiling
+  the module itself and stopped before running the importer.
+  - Do: record the compile step and source location separately. Check that the provider builds
+    successfully and that the importer reports the exact provider location. Move a marker to the
+    wrong line or trigger an importer error to verify that the fixture rejects both substitutions.
+  - Learned on #2475.
 
 - **A run test of an extension's oracle answers needs every host's oracles before it merges.**
   #2636 merged on Linux CI alone. Its level-1 frame check then failed under GCC on darwin-arm64,

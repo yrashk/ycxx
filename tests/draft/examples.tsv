@@ -44,7 +44,7 @@ class.member.lookup-5	class.member.lookup	11	source/basic.tex:1978	reject
 basic.lookup.unqual-1	basic.lookup.unqual	5	source/basic.tex:2062	accept	
 basic.lookup.unqual-2	basic.lookup.unqual	6	source/basic.tex:2099	reject	
 basic.lookup.argdep-1	basic.lookup.argdep	1	source/basic.tex:2156	reject	
-basic.lookup.argdep-2	basic.lookup.argdep	5	source/basic.tex:2321	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+basic.lookup.argdep-2	basic.lookup.argdep	5	source/basic.tex:2321	reject	Supply Q’s omitted primary interface. Check positive ADL, two importer diagnostics, and the instantiation diagnostic in N.
 basic.lookup.argdep-3	basic.lookup.argdep	6	source/basic.tex:2367	accept	
 basic.lookup.qual.general-1	basic.lookup.qual.general	1	source/basic.tex:2407	reject	
 basic.lookup.qual.general-2	basic.lookup.qual.general	2	source/basic.tex:2469	accept	Provide the declarations for the member-qualified expression shown in the draft.
@@ -58,9 +58,9 @@ namespace.qual-4	namespace.qual	4	source/basic.tex:2756	reject
 basic.lookup.elab-1	basic.lookup.elab	3	source/basic.tex:2804	reject	
 basic.splice-1	basic.splice	3	source/basic.tex:2888	reject	
 basic.link-1	basic.link	6	source/basic.tex:3044	run	Call the functions and read the nested extern variable to verify which declarations refer to the same entity.
-basic.link-2	basic.link	10	source/basic.tex:3106	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+basic.link-2	basic.link	10	source/basic.tex:3106	reject	Check the invalid module interface, then build its valid subset to verify the re-export and both conflicts in importers.
 basic.link-3	basic.link	11	source/basic.tex:3173	reject	
-basic.link-4	basic.link	19	source/basic.tex:3330	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
+basic.link-4	basic.link	19	source/basic.tex:3330	skip	Needs TU-local exposure across a module interface and implementation (#319) and reflection (#324). Clang lacks <meta> and accepts the non-reflection violations. GCC accepts the annotated decltype, lambda-initializer, and reflection exposures.
 intro.memory-1	intro.memory	5	source/basic.tex:3444	accept	
 intro.object-1	intro.object	3	source/basic.tex:3549	accept	Provide the max overload used by the example’s two-type AlignedUnion instantiation.
 intro.object-2	intro.object	10	source/basic.tex:3680	accept	
