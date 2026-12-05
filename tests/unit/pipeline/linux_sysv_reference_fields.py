@@ -26,8 +26,9 @@ def main():
 
         for part in ('caller', 'provider'):
             compile(f'{part}.cpp', f'ycxx-{part}.o')
-        # The current ycxx feature macros select the pin's no-exceptions branch.
-        includes = ('-ffreestanding', '-nostdinc', '-isystem', libycxx / 'include')
+        # -fno-exceptions selects the pin's no-exceptions branch, as for the peer below: ycxx
+        # defines __cpp_exceptions on Linux otherwise (#2050).
+        includes = ('-ffreestanding', '-fno-exceptions', '-nostdinc', '-isystem', libycxx / 'include')
         compile('closures.cpp', 'closures.o', *includes, '-I', libycxx / 'src/freestanding/new')
         compile(libycxx / 'src/runtime/linkage/static.cpp', 'linkage.o', *includes)
 

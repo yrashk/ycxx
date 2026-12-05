@@ -427,15 +427,15 @@ dcl.attr.annotation-3	dcl.attr.annotation	3	source/declarations.tex:10491	accept
 dcl.attr.annotation-4	dcl.attr.annotation	4	source/declarations.tex:10501	reject	
 module.unit-1	module.unit	4	source/modules.tex:79	accept	Compile both partitions before the primary interface and its implementation unit.
 module.unit-2	module.unit	8	source/modules.tex:169	reject	Build B:Y before B. Check that B:X1 rejects the name without an import, while B:X2 with an explicit import and the implementation unit with an implicit import both accept it.
-module.interface-1	module.interface	4	source/modules.tex:244	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
-module.interface-2	module.interface	5	source/modules.tex:272	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
+module.interface-1	module.interface	4	source/modules.tex:244	reject	Check the export in the textual header and all three invalid exports within the interface unit.
+module.interface-2	module.interface	5	source/modules.tex:272	reject	Build the header unit and X before checking which imported declarations can be re-exported from M.
 module.interface-3	module.interface	5	source/modules.tex:305	accept	
 module.interface-4	module.interface	6	source/modules.tex:320	reject	
-module.interface-5	module.interface	7	source/modules.tex:346	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+module.interface-5	module.interface	7	source/modules.tex:346	skip	The comment beside export void f(S) says OK. [basic.link] forbids exposing the unnamed-namespace type S. GCC rejects M at that declaration. Clang accepts M and reaches the intended incomplete-type diagnostic in the importer (#78).
 module.interface-6	module.interface	8	source/modules.tex:393	reject	
-module.import-1	module.import	8	source/modules.tex:539	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
-module.import-2	module.import	9	source/modules.tex:555	skip	fragment: both oracles report errors an incomplete example produces (line 1: module 'M' not found)
-module.import-3	module.import	10	source/modules.tex:568	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+module.import-1	module.import	8	source/modules.tex:539	skip	Pinned Clang rejects re-export of the compiled implementation partition at export import :Part. Pinned GCC accepts it. Both accept the interface-partition control.
+module.import-2	module.import	9	source/modules.tex:555	reject	Compile a primary interface for M before checking the explicit self-import in its implementation unit.
+module.import-3	module.import	10	source/modules.tex:568	skip	Pinned dependency scans show M1 imports M2, M2 imports M3, and M3 imports M1. Testing the required cycle diagnostic needs a module dependency graph. An ordered compile stops at a missing provider (#319).
 module.global.frag-1	module.global.frag	4	source/modules.tex:733	accept	
 module.global.frag-2	module.global.frag	5	source/modules.tex:753	skip	GCC diagnoses g and h in their template bodies when the importer instantiates them. Clang accepts the importer. The original foo.h block needs a generated header companion (#2379).
 module.private.frag-1	module.private.frag	3	source/modules.tex:853	reject	
