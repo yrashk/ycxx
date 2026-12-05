@@ -1127,6 +1127,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     editing a compound gate. (`is_aggregate` looks at access since #2531.)
   - Learned on #2530.
 
+- **A fact that bails out on a case may be computed before the data for that case exists.**
+  `class_trivial_copyability` gave up on constrained special members, so `std::pair`'s trivial
+  copyability was "not supported yet". That blocked `<chrono>` and `<regex>` matching. The
+  eligibility it needed was already computed, by `eligible_special_members`. But the class
+  completion code called it after recording the facts. Swapping the two calls was half the fix.
+  Twelve oracle probes then found the one place where GCC 16 and Clang 23 differ: a kind none of
+  whose declarations is satisfied. That difference became a `-fcompat=clang` row before any
+  test depended on it.
+  - Do: when a computed fact refuses a case, grep for a pass that already computes what it needs,
+    and check the call order at each completion site. Before choosing the rule, probe both
+    oracles on the edge cases: all declarations unsatisfied, a deleted declaration that is more
+    constrained, and the declaration reached through a subobject.
+  - Learned on #2077.
+
 - **Reduce a header regression from a copy of the header, and require the one error alone.**
   `<expected>`'s "IR is ill-formed" (#2564) did not reproduce in hand-written look-alikes of
   `__swap_value_with_error` (union members, `construct_at`, try/catch, the lambda). A line delta

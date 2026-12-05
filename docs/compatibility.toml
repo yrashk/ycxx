@@ -1799,15 +1799,34 @@ evidence = ["STATUS.md", "tests/daemon/compatibility.py"]
 [[divergence]]
 id = "trivially-copyable-no-eligible-copy"
 status = "recorded"
-mode_status = { spec = "unverified", gcc = "pending", clang = "unverified" }
-reference = "[class.prop]/1.1, [special]/6, #1417"
-prior = "Special members with unsatisfied trailing requires-clauses were not supported."
-spec = "A class whose copy and move constructors and assignment operators are all ineligible (unsatisfied constraints) is not trivially copyable. Type-trait built-ins do not classify class template specializations yet (#218)."
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[class.prop]/1.1, [special]/6, #1417, #2077"
+prior = "Special members with unsatisfied trailing requires-clauses were not supported, and type-trait built-ins did not classify class template specializations whose special members are constrained (#218)."
+spec = "A class whose copy and move constructors and assignment operators are all ineligible (unsatisfied constraints) is not trivially copyable."
 gcc = "Same as spec."
 clang = "Same as spec."
 gcc_observed = "Reports such a class as trivially copyable."
 clang_observed = "Reports such a class as not trivially copyable, as the draft says."
 evidence = ["tests/own/member-requires/no-eligible-copy.accept.cpp"]
+
+[[divergence]]
+id = "trivially-copyable-unsatisfied-kind"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.prop]/1, [special]/6, [class.copy.ctor], [class.copy.assign], #2077, #218"
+prior = "A class whose special members were constrained or overloaded within one kind had unknown facts: __is_trivially_copyable was unsupported for it, as for std::pair."
+spec = "Only the eligible special members count. A kind of copy or move operation whose every declaration has unsatisfied constraints is still declared, so it suppresses the implicit one. But none of its declarations is eligible, and the class's other eligible operations decide. `Assign<long long>` below is trivially copyable through its implicit copy and move constructors, and so is a class with an `Assign<long long>` member."
+gcc = "Same as spec."
+clang = "Such a kind is nontrivial: `Assign<long long>` and the classes containing it are not trivially copyable."
+gcc_observed = "Same as spec (GCC 16.2)."
+clang_observed = "Same as clang (Clang 23.1.5). It holds for user-provided, defaulted and deleted declarations, for copy and move constructors and assignment operators, and through subobjects. A kind with at least one satisfied declaration follows the draft."
+limits = "The facts are recorded per kind. When a subobject's class has several eligible declarations of one kind, which one the enclosing class's implicit operation selects is not modelled, and the enclosing class's facts stay unknown."
+example = '''
+template <class T> concept small = sizeof(T) <= 4;
+template <class T> struct Assign { int x; Assign& operator=(const Assign&) requires small<T> { return *this; } };
+static_assert(__is_trivially_copyable(Assign<long long>));  // spec, gcc; false under -fcompat=clang
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/member-requires/overloaded-kind-traits.accept.cpp"]
 
 [[divergence]]
 id = "trivially-copyable-template-selection"

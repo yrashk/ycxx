@@ -4079,20 +4079,31 @@ session's.*
   `tup<decltype(I)...>`), whose type cannot keep them, is recorded like an expression's expansion
   in a function body, a generic lambda's body and a class template's member alias, with a
   `decltype(I)` placeholder that names the pack; each specialization reads the argument once per
-  element (`Parser::unrepresented_pattern`, `expanded_type_argument`, #1819). Elsewhere, such as
-  in a function template's signature, it is still "names no parameter pack". Tests:
-  `tests/own/templates/decltype-pattern-expansions.{run,reject}.cpp`.
+  element (`Parser::unrepresented_pattern`, `expanded_type_argument`, #1819). `decltype(s)...` of
+  a function parameter pack `s`, in a function template's or a generic lambda's body, is recorded
+  the same way, its placeholder naming the template parameter pack that `s`'s type expands
+  (`Sema::function_pack_template_pack`, #2576). Elsewhere, such as in a function template's
+  signature, it is still "names no parameter pack" (#1864). Tests:
+  `tests/own/templates/decltype-pattern-expansions.{run,reject}.cpp`,
+  `tests/own/templates/decltype-function-pack.run.cpp`.
 - A lambda's own template parameter packs are expanded within it, so a lambda with
   `[]<class... U>(U... xs)` can be a call's argument (`Sema::forget_packs`, #1856). Test:
   `tests/own/lambda/template-pack-argument.run.cpp`.
+- A class template-id with a pack expansion for a parameter that is not a pack, `cpv<Vs...>` for
+  `template <class F, class... Vs>` ([temp.arg.general]/4), is a specialization whose arguments
+  are kept as written, after the ones before the expansion are checked against their parameters'
+  kinds; substitution matches them to the parameters (`Templates::misplaced_expansion`,
+  `apply_template`). Deduction guides, aliases, signatures, bodies and requires-expressions take
+  it, and it mangles as `3cpvIDpT_E`, as Clang and GCC do (#2577). Tests:
+  `tests/own/templates/pack-into-leading-parameter.{run,reject}.cpp`.
 - **Mangling:** `J…E`, `Dp`, `XspT_E`; checked against Clang's symbols. A member template of a
   class template mangles its own value parameters, packs and `sizeof...` relative to its own
   level (`XT_E`, `XspT_E`, `XsZT_E`), as `pair`'s `index_sequence<_I1...>` constructor needs
   (`tests/own/abi/member-template-value-params.run.cpp`, from #2136).
 - Tests: `tests/own/templates/p4-*`; 7 more draft examples pass. `<cstdio>`: 161 → 78 errors.
 - Not yet: template template parameters (#208); value-dependent expressions as template
-  arguments, which `__int_pack_double` needs (#209); an expansion for non-pack parameters and
-  per-element notes (#210); alias templates and concepts (#88); built-in type traits
+  arguments, which `__int_pack_double` needs (#209); an expansion for an alias template's non-pack
+  parameters and per-element notes (#210); alias templates and concepts (#88); built-in type traits
   (`__is_same`, `__remove_cv`, …) that libycxx's headers use.
 
 ## Templates, ζ step 5: alias templates and member aliases (#88, 2026-11-18)
@@ -4181,9 +4192,15 @@ session's.*
   `-fcompat=gcc`, the trait and the call ABI read GCC's facts, which select no template
   (`ClassRec::gcc_copyability`; docs/compatibility.toml, `trivially-copyable-template-selection`).
   Moving such a class calls the template from the class's implicit move constructor (#244).
+  A class template specialization's constrained special members count by their eligibility
+  (`eligible_special_members`, [special]/6). It now runs before the facts are recorded. Each kind
+  combines its eligible declarations: nontrivial if any of them is, and ineligible if none is.
+  So `std::pair`'s constrained user-provided assignment operators make it not trivially copyable.
+  Under `-fcompat=clang`, a kind with no satisfied declaration is nontrivial, as Clang 23 has it
+  (docs/compatibility.toml, `trivially-copyable-unsatisfied-kind`, #2077).
   A selection the facts do not settle stays unknown: a copy taking a non-const
-  reference, a volatile member, constrained or overloaded special members of one kind, a union
-  variant member whose operations are not all trivial (#203), and unions needing
+  reference, a volatile member, a subobject whose class has several eligible declarations of one
+  kind, a union variant member whose operations are not all trivial (#203), and unions needing
   default-constructor selection ([class.prop], [special], #218, #2077).
 - A direct `__is_trivially_copyable(T)` produces a `bool` constant for supported concrete
   operands. It peels all array extents, including an unknown outer bound. It accepts existing
