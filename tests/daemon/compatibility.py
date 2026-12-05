@@ -5308,6 +5308,25 @@ struct S { union { struct N { int z; } n; int q; }; };
                 assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
 
 
+def anonymous_union_unnamed_namespace(world):
+    # [class.union.anon]/2 requires static in namespaces with external linkage.
+    scope = world.scope / 'anonymous-union-unnamed-namespace'
+    scope.mkdir(exist_ok=True)
+    source = 'namespace { %s union { int x; }; } int main() { x = 3; return x - 3; }\n'
+    (scope / 'plain.cpp').write_text(source % '')
+    (scope / 'static.cpp').write_text(source % 'static')
+    for target in (LINUX, DARWIN):
+        for mode in MODES:
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            for unit in ('plain.cpp', 'static.cpp'):
+                expected = int(unit == 'plain.cpp' and mode == 'gcc')
+                cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == expected, (target, mode, unit, cold, warm)
+                if expected:
+                    assert b"anonymous union requires 'static'" in warm[2], warm
+
+
 def parenthesized_scalar_multi_clause_pack(world):
     # [dcl.init.general]/16, [temp.variadic]/4: spec and Clang defer multi-clause scalar
     # parenthesized pack arity checks to instantiation; GCC rejects them in template definitions (#1596).
@@ -5477,6 +5496,7 @@ def general_syntax_tests(world, gxx):
     indirect_delegating_constructor_cycles(world)
     subscript_expression_lists(world)
     anonymous_union_nested_types(world)
+    anonymous_union_unnamed_namespace(world)
     parenthesized_scalar_multi_clause_pack(world)
     reference_member_temporaries(world)
     world.same_daemon('compatibility general syntax modes', pid)

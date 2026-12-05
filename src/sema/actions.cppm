@@ -3194,6 +3194,28 @@ public:
     return index;
   }
   void set_local_decl(u32 local, NodeId decl) { locals_[local].decl = decl; }
+  const ClassRec* anonymous_union_record(QualType type, u32 at_) {
+    if (!require_complete(type, at_)) return nullptr;
+    const auto* record = class_rec(types().class_of(type));
+    if (!record || !record->member_declarations_valid) return nullptr;
+    for (const FieldRec& f : record->fields) {
+      if (record->access_of(f.entity) == ast::Access::public_) continue;
+      diag(at_, Diag::anonymous_union_access, f.name);
+      return nullptr;
+    }
+    return record;
+  }
+  // [class.union.anon]/1: bind variant names in this block, with one local holding their storage.
+  u32 declare_anonymous_union(QualType type, std::span<const FieldRec> fields, bool static_, u32 at_) {
+    const u32 object = declare_local(no_name(), type, 0, at_);
+    for (const FieldRec& f : fields) {
+      if (f.name == no_name()) continue;
+      if (static_ && locals_[object].name == no_name()) locals_[object].name = f.name;
+      const u32 variant = declare_local(f.name, f.type, 0, at_);
+      locals_[variant].anonymous_union = object;
+    }
+    return object;
+  }
   // A static block-scope variable's entity ([stmt.dcl]/3): local to the function, or the lambda,
   // being defined, numbered among its statics of that name as Itanium discriminates them
   // (§5.1.6), with no linkage.
@@ -3900,7 +3922,16 @@ public:
   // table, or an init-capture of the lambda whose body it is.
   Ex source_expr(u32 ctx, u32 key, u32 begin, u32 end) {
     if (key & capture_bit) return field_expr(ctx - 1, key & ~capture_bit, begin, end);
-    const ast::LocalRec& l = ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key];
+    const auto& locals = ctx == lambdas_.size() ? locals_ : lambdas_[ctx].outer_locals;
+    const ast::LocalRec& l = locals[key];
+    if (l.anonymous_union != ~0u) {
+      const ast::LocalRec& storage = locals[l.anonymous_union];
+      const ExprInfo info{storage.type, ValueCategory::lvalue, 0};
+      const Ex object = storage.entity == EntityId::none
+          ? node(ast::LocalRef{info, l.anonymous_union}, begin, end, info)
+          : node(ast::DeclRef{info, storage.entity}, begin, end, info);
+      return member(object, false, l.name, end, begin, begin);
+    }
     u8 flags = l.flags & local_flag::value_dependent ? expr_flag::dependent : 0;
     ExprInfo info{types().referee(l.type), ValueCategory::lvalue, flags};
     return node(ast::LocalRef{info, key}, begin, end, info);

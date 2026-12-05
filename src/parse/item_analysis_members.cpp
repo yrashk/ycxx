@@ -315,7 +315,12 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
   bool linkage_conflict = false;
   for (DeclId p : p_->declared_in(p_->world().ins.names.spelling(d.name), ns, k_, false)) {
     auto ds = p_->decl_sema(p);
-    if (!ds || ds->entity == EntityId::none || (ds->kind == ast::DeclKind::function) != fn) continue;
+    if (!ds || ds->entity == EntityId::none) continue;
+    if (ds->anonymous_union_object != EntityId::none) {
+      s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+      return false;
+    }
+    if ((ds->kind == ast::DeclKind::function) != fn) continue;
     const QualType prior_type = s_.types().canonical(ds->type);
     std::optional<std::string> target;
     if (fn && ((ds->flags | sem.flags) & sema::decl_flag::lang_c)) {
@@ -2415,7 +2420,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       s_.settle_type_access(sem.entity);
     } else if (!prior.empty()) {
       const ast::DeclSema& p = prior.back();
-      if ((p.kind == ast::DeclKind::function) != fn || p.kind == ast::DeclKind::type_alias || p.kind == ast::DeclKind::enumerator) {
+      if ((p.kind == ast::DeclKind::function) != fn || p.kind == ast::DeclKind::type_alias || p.kind == ast::DeclKind::enumerator ||
+          p.anonymous_union_object != EntityId::none) {
         s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
         return false;
       }

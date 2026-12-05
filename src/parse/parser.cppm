@@ -67,6 +67,7 @@ struct DeclSpec {
   NameId class_name{};
   u32 class_at = 0;
   bool defined_class = false;  // a class-specifier: a local class ([class.local])
+  bool anonymous_union_variable = false;
   bool ok = true;
 };
 
@@ -793,6 +794,7 @@ public:
   struct LocalClass {
     std::optional<QualType> type;
     u32 end = 0;
+    bool anonymous_union_variable = false;
   };
   std::function<std::optional<LocalClass>(u32)> define_class;
 
@@ -1076,6 +1078,7 @@ public:
             }
             cls = *local->type;
             d.defined_class = true;
+            d.anonymous_union_variable = local->anonymous_union_variable;
             continue;
           }
         }
@@ -9162,6 +9165,38 @@ public:
     return scope && scope->ns && *scope->ns == entity.scope && last + 1 == spelling.size();
   }
 
+  Ex anonymous_union_statement(const DeclSpec& spec, u32 begin) {
+    const Ex fail{NodeId::none, begin, pos()};
+    if (spec.is_typedef) {
+      s_->diag(begin, Diag::expected_unqualified_id);
+      return fail;
+    }
+    if (spec.is_constexpr || spec.is_constinit || sema::Types::cv(spec.type) != sema::Cv::none) {
+      s_->diag(begin, Diag::not_supported, Tk::kw_union);
+      return fail;
+    }
+    const auto* rec = s_->anonymous_union_record(spec.type, begin);
+    if (!rec || !s_->require_valid_object_layout(spec.type, begin)) return fail;
+    if (s_->default_deleted(spec.type)) {
+      s_->diag(begin, Diag::deleted_constructor, spec.type);
+      return fail;
+    }
+    if (!s_->check_destructor_access(spec.type, begin)) return fail;
+    if (rec->fields.empty()) {
+      if (!rec->unnamed_bit_fields.empty()) return s_->node(ast::ExprStmt{}, begin, pos());
+      s_->diag(begin, Diag::anonymous_union_empty);
+      return fail;
+    }
+    const u32 object = s_->declare_anonymous_union(spec.type, rec->fields, spec.is_static, begin);
+    const sema::Sema::DefaultMemberScope defaults(*s_, s_->can_replay_default_members(spec.type));
+    const Ex init = s_->has_member_inits(spec.type) ? s_->default_init(spec.type, begin, pos()) : Ex{};
+    const EntityId destructor = s_->destructor_of(spec.type);
+    Ex variable = variable_node(spec, object, init, destructor, begin);
+    s_->set_local_decl(object, variable.id);
+    if (!spec.is_static && (init.ok() || destructor != EntityId::none)) s_->jump_barrier();
+    return variable;
+  }
+
   // A block-scope simple-declaration ([stmt.dcl], [dcl.pre]): each declarator is a local
   // variable, in scope from the end of its declarator ([basic.scope.pdecl]).
   Ex declaration_statement(bool no_prefix_attributes) {
@@ -9200,7 +9235,10 @@ public:
       return {NodeId::none, begin, pos()};
     }
     // A local class's definition may declare nothing else ([dcl.pre]/5).
-    if (spec.defined_class && spec.ok && accept(Tk::semi)) return s_->node(ast::ExprStmt{}, begin, pos());
+    if (spec.defined_class && spec.ok && accept(Tk::semi)) {
+      if (spec.anonymous_union_variable) return anonymous_union_statement(spec, begin);
+      return s_->node(ast::ExprStmt{}, begin, pos());
+    }
     if (spec.is_typedef) {
       // Block-scope typedef-names ([dcl.typedef]).
       do {

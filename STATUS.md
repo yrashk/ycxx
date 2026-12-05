@@ -3101,8 +3101,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   ([class.copy.ctor]/10, [class.copy.assign]/7). An enclosing class that does not write its own
   copy loses its implicit one with the anonymous union's, and one that writes it copies the
   active member itself. This holds in named unions too.
-- Not yet: pointers to variant members (`&S::x`), anonymous unions at namespace and block scope,
-  and anonymous structs (#1755); a default member initializer on a nontrivial variant of an
+- Block-scope and namespace-scope anonymous unions bind their variant names to members of one
+  unnamed object. In a namespace with external linkage the declaration uses `static`. GCC mode
+  requires `static` in unnamed namespaces too ([class.union.anon]/1–2, #1755).
+- Pointers to variant members (`&S::x`) and anonymous structs are tracked in #1755. A default
+  member initializer on a nontrivial variant of an
   anonymous union (#203 item 1); and changing the active member in constant evaluation (#25). `std::construct_at` on a
   variant member in constant evaluation is #321.
 - Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout),

@@ -3801,6 +3801,9 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
     ExprInfo info{types().referee(local->type), ValueCategory::lvalue, 0};
     return node(ast::DeclRef{info, local->entity}, begin, end, info);
   }
+  if (local && local->anonymous_union != ~0u &&
+      lambdas_[ctx].outer_locals[local->anonymous_union].entity != EntityId::none)
+    return source_expr(ctx, key, begin, end);
   // In an unevaluated operand naming it is no odr-use: no capture ([expr.prim.lambda.capture]/8),
   // only its type, and for `decltype` its declared type.
   if (unevaluated > 0) {
@@ -3809,6 +3812,10 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
     Ex e = node(ast::Dependent{info, b_->list(std::vector<Child>{})}, begin, end, info);
     declared_types_[std::to_underlying(e.id)] = declared;
     return e;
+  }
+  if (local && local->anonymous_union != ~0u) {
+    diag(begin, Diag::cannot_capture, name);
+    return {NodeId::none, begin, end};
   }
   // When the usual capture path is unavailable, keep the enclosing name's lvalue type
   // until a selected conversion or reference binding determines whether it odr-uses it.
@@ -4016,12 +4023,14 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
     case K::copy:
     case K::ref:
       if (!c.init.ok()) return false;
-      // A variable with static storage duration is not captured ([expr.prim.lambda.capture]/5).
-      if (!(c.source->second & capture_bit) &&
-          (c.source->first == lambdas_.size() ? locals_[c.source->second] : lambdas_[c.source->first].outer_locals[c.source->second])
-                  .entity != EntityId::none) {
-        diag(c.at, Diag::cannot_capture, c.name);
-        return false;
+      // Static variables and anonymous union members are not capturable local entities.
+      if (!(c.source->second & capture_bit)) {
+        const auto& storage = c.source->first == lambdas_.size() ? locals_ : lambdas_[c.source->first].outer_locals;
+        const auto& local = storage[c.source->second];
+        if (local.entity != EntityId::none || local.anonymous_union != ~0u) {
+          diag(c.at, Diag::cannot_capture, c.name);
+          return false;
+        }
       }
       if (!add_capture(f, c.source->first, c.source->second, c.name, c.kind == K::ref, c.init)) return false;
       break;

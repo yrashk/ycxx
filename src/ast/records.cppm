@@ -160,6 +160,7 @@ struct DeclSema {
   WrittenConstraint head_constraint{};
   WrittenConstraint trailing_constraint{};
   u8 wide_bit_width = 0;  // written width if greater than the declared type's size in bits
+  EntityId anonymous_union_object = EntityId::none;  // backing object of a namespace-scope variant binding
   constexpr bool operator==(const DeclSema&) const = default;
 };
 
@@ -221,6 +222,7 @@ struct LocalRec {
   EntityId entity;
   NodeId decl;  // the LocalVar or other declaring node
   u16 flags;
+  u32 anonymous_union = ~0u;  // for a variant, the local that holds the anonymous union object
   constexpr bool operator==(const LocalRec&) const = default;
 };
 

@@ -1799,6 +1799,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     keep the hosted build of the same source with exceptions.
   - Learned on #1932.
 
+- **Anonymous union names need the same backing object.** An unqualified block name and a
+  qualified namespace name each designate a member of the unnamed union object. Giving variant
+  names separate storage would make an ordinary assignment and read pass, while breaking their
+  required address identity.
+  - Do: compare the addresses of two differently typed variants and verify that an inner union
+    shadows the outer name while using its own storage.
+  - Learned on #1755.
+
 - **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
   offset check. Test a request above and below the element type’s natural alignment, and
   check the buffer’s size and offset as well as the enclosing type’s alignment. Verify that

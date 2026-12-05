@@ -104,6 +104,11 @@ variant with a nontrivial copy constructor or assignment deletes those of the un
 a class in the same way, so a class that needs copies writes them and copies the active member.
 [#2135](https://github.com/yrashk/ycxx/issues/2135) · [#2146](https://github.com/yrashk/ycxx/issues/2146)
 
+An anonymous union in a block introduces its member names in that block. A namespace-scope
+anonymous union likewise introduces its names in the namespace, where qualified lookup can find
+them. The names share the same storage. Write `static union` in namespaces with external linkage.
+GCC mode also requires `static` in unnamed namespaces. [#1755](https://github.com/yrashk/ycxx/issues/1755)
+
 ## Bit-fields and alignment
 
 On macOS, programs can use named `int` and `unsigned int` bit-fields of width 1 through 32 in
