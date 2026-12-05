@@ -3194,6 +3194,13 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
     if (!temporary.ok()) return fail;
     return bind_reference(temporary, t, b.begin, extend_reference);
   }
+  // [dcl.init.list]/3.5, /3.7: a class that is not an aggregate and declares no constructor, as
+  // one with a private data member ([dcl.init.aggr]/1): `{}` value-initializes it, else its
+  // implicit copy and move constructors take the list (#2531).
+  if (types().is_class(t) && !is_aggregate(t)) {
+    if (b.clauses.empty()) return value_init(t, b.begin, b.end);
+    return construct_from_list(t, b, form);
+  }
   if (is_aggregate(t)) {
     std::size_t next = 0;
     Ex r = aggregate(t, b, next, b.begin, b.end);
