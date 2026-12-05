@@ -539,7 +539,7 @@
 <text x="379.1" y="579.5" font-size="10" fill="#ffffff">keywords,</text>
 <text x="379.1" y="590.5" font-size="10" fill="#ffffff">two-phase …</text>
 </g>
-<g><title>#16 Function templates: deduction, explicit arguments, partial ordering: done, coverage 100% (draft examples 53/73), usage 5.30</title>
+<g><title>#16 Function templates: deduction, explicit arguments, partial ordering: done, coverage 100% (draft examples 54/73), usage 5.30</title>
 <rect x="475.5" y="519.5" width="91.8" height="82.1" rx="2" fill="#3987e5"/>
 <text x="478.5" y="534.5" font-size="13.0" font-weight="600" fill="#ffffff">16</text>
 <text x="478.5" y="546.5" font-size="10" fill="#ffffff">Function</text>
