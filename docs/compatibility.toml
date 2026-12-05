@@ -616,6 +616,21 @@ limits = "GCC mode follows GCC's gnu++ modes. GCC's ISO modes keep the comma for
 evidence = ["tests/own/pp/variadic-gnu-comma.pp.cpp"]
 
 [[divergence]]
+id = "cpp-exceptions-macro"
+status = "shared"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "[cpp.predefined], DECISIONS §1.5, docs/EXTENSIONS.md, #2050"
+prior = "`__cpp_exceptions` was never defined, so libycxx's headers took their no-exceptions paths on every target."
+spec = "Defined as `199711L` on x86-64 and AArch64 Linux in a unit with exceptions; undefined with -fno-exceptions and on arm64 Darwin. The pinned draft's feature-test table does not list the macro."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 13.3 defines `__cpp_exceptions` as `199711L` (and `__EXCEPTIONS` as 1) unless -fno-exceptions."
+clang_observed = "Clang 23.1.6 defines `__cpp_exceptions` as `199711L` (and `__EXCEPTIONS` as 1) unless -fno-exceptions, for x86_64-linux-gnu, aarch64-linux-gnu and arm64-apple-darwin alike."
+probe = "echo __cpp_exceptions | clang++ --target=arm64-apple-darwin -std=c++2c -E -P -x c++ -"
+limits = "arm64 Darwin leaves the macro undefined until its frames have landing pads (#1930), where both oracles define it. ycxx does not define `__EXCEPTIONS`."
+evidence = ["tests/own/pp/predefined-exceptions-linux.pp.cpp", "tests/own/pp/predefined-exceptions-aarch64-linux.pp.cpp", "tests/own/pp/predefined-exceptions-disabled.pp.cpp", "tests/own/pp/predefined-exceptions-darwin.accept.cpp", "tests/daemon/no_exceptions.py"]
+
+[[divergence]]
 id = "preprocessor-text-format"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -697,14 +712,14 @@ evidence = ["tests/daemon/warning_options.py", "tests/daemon/compatibility.py"]
 id = "constexpr-builtin-acosf"
 status = "partial"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
-reference = "[expr.const], GNU built-in library functions, #1615"
+reference = "[expr.const], GNU built-in library functions, #1615, #1625"
 prior = "The builtin spelling was undeclared."
 spec = "Call the implicit C library function at run time. An evaluated implicit call fails constant evaluation, and the dependent libycxx folding probe is false."
 gcc = "Same as spec in this slice."
 gcc_observed = "GCC 16.2 on x86-64 Linux accepts __builtin_acosf(0.5f) as a constant initializer and accepts the corresponding dependent folding probe."
 clang = "Same as spec."
 clang_observed = "Clang 23.1.6 on x86-64 Linux and arm64 Darwin rejects the constant initializer and reports false for the corresponding dependent folding probe."
-limits = "The GNU spelling is separate from the public constexpr std::acos overload, for which libycxx can select its software fallback. GCC-compatible folding remains pending."
+limits = "The GNU spelling is separate from the public constexpr std::acos overload, for which libycxx can select its software fallback. GCC-compatible folding remains pending. The other <math.h> builtins for float, double and long double (__builtin_acosl, __builtin_sqrt, __builtin_frexpl and the rest, #1625) behave the same way in every mode, and so does their Darwin exception specification. So does __builtin_nan with a payload that is not a string literal, which calls nan: GCC 16.2 folds __builtin_nan(s) for a constexpr const char* s naming a literal, and Clang 23.1.5 rejects it as a constant initializer."
 probe = 'constexpr float v = __builtin_acosf(0.5f);'
 evidence = ["https://github.com/yrashk/ycxx/issues/1615", "https://gcc.gnu.org/onlinedocs/gcc/Library-Builtins.html"]
 
@@ -843,7 +858,7 @@ prior = "Omit constraints from symbols, matching the Darwin Clang oracle recorde
 spec = "Use the current Itanium proposal for supported template-head and trailing Q constraints and the Tk prefix for a constrained parameter."
 gcc = "Use the current primary encoding. Qualified concept expressions use unqualified names and converted arguments. A bare boolean template-parameter constraint is omitted as in GCC 16.2."
 clang = "Use the Q and Tk encodings tested against upstream Clang 23.1.6, with qualified concept names and written arguments."
-limits = "The Itanium proposal is open. The interoperable cases are the concept names, literals, parameters, logical combinations, and written expression forms specified in this table. The vendor encoding keeps other retained clauses distinct. Builtin emission diagnostics and nested-name rules have their own entries."
+limits = "The Itanium proposal is open. The interoperable cases are the concept names, literals, parameters, logical combinations, and written expression forms specified in this table. The vendor encoding keeps other retained clauses distinct, including an atom whose value-dependent template argument has no dependent value form (`bc<T() == T::value>::value`, #209). Builtin emission diagnostics and nested-name rules have their own entries."
 evidence = ["docs/design/ast.md", "tests/own/templates/c6-overloads.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]

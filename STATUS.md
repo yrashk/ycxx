@@ -3,6 +3,20 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Linux: `__cpp_exceptions` (#2050, 2026-12-04)
+
+- On x86-64 and AArch64 Linux, a unit with exceptions predefines `__cpp_exceptions` as `199711L`,
+  as GCC and Clang do, in every `-fcompat` mode (`pp::exceptions_macro`). libycxx's headers then
+  take their throwing paths: `<stdexcept>`'s classes, `vector::at`, the iostream sentries and
+  `__guarded_io`. `-fno-exceptions` leaves it undefined, and so does arm64 Darwin until its
+  frames have landing pads (#1930). The draft's feature-test table does not list the macro; the
+  flip rule that sets it is in DECISIONS §1.5.
+- Measured before the flip on x86-64 Linux: the 94-header matrix passes 63 syntax and 62 object
+  gates either way, and `tools/test core` gives the same results test by test. AArch64 Linux is
+  checked by CI's linux-arm64 job.
+- `tests/own/pp/predefined-exceptions-*` check the macro against Clang per target;
+  `tests/daemon/no_exceptions.py` checks it resident and cold with and without -fno-exceptions.
+
 ## Linux: try blocks with a catch (...) handler, and rethrow (#2184, 2026-12-04)
 
 - On x86-64 and AArch64 Linux, a block `try` whose one handler is `catch (...)` takes every
@@ -3679,6 +3693,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   (compatibility table: `pack-index-expression-symbol`).
 - Tests: `tests/own/templates/pack-index/expression*`, `value-out-of-range.reject.cpp`,
   `tests/own/abi/pack-index-values.run.cpp` and `tests/daemon/compatibility.py`.
+- In a member alias of a class template or of a partial specialization, an index that depends
+  on another parameter (`U...[sizeof(T) - 1]`, `U...[pos_v<rm_t<T>> - 1]`, as `<functional>`'s
+  `bind` has) is `template_value`'s placeholder, and the alias is read again in each
+  specialization (#2100; `tests/own/templates/pack-index/dependent-index-member-alias.run.cpp`).
 - Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#297), dependent index
   arithmetic such as `T...[sizeof...(T) - 1]` in a type in a signature (#209; in a body, and for
   a non-type pack's element, it works), and the `DT <expression> E` encoding of `decltype(t...[I])`
@@ -4320,6 +4338,15 @@ quieted first. The interpreter reinterprets the stored bits, and native code mov
 between register files (`FMOV` on AArch64, the stack slot through RAX on x86-64). A
 non-floating operand is diagnosed, as Clang and GCC do. libycxx's `cmath_exact.hpp` uses them.
 
+`__builtin_isinf`, `__builtin_isfinite`, `__builtin_isnormal` and `__builtin_fpclassify` (#1625)
+take the same operands (`fpclassify` after its five `int` results) and compare the magnitude
+(`fabs`) with infinity, zero and the format's least normal number (`float_min_normal`, built from
+the format's shape), so x87 and binary128 need no bit tests. `fpclassify` is a chain of `select`s.
+`__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`, `islessgreater` and
+`isunordered` convert their operands to the common type in sema, which rejects a pair with no
+floating operand as GCC and Clang do, and are one or two `fcmp`s. libycxx's `cmath_std.hpp` uses
+them for `std::isinf`, `std::fpclassify` and the comparison functions.
+
 ## C library string and memory builtins (#248, #1093, #1170)
 
 `__builtin_memchr`, `__builtin_memcmp`, `__builtin_memcpy`, `__builtin_memmove`,
@@ -4361,10 +4388,16 @@ of narrow characters
 behavior. The `memchr-*` fixtures mark the oracle disagreements, and the compatibility test
 exercises the selected modes.
 
-## GNU float inverse cosine builtin (#1615)
+## GNU `<math.h>` builtins (#1615, #1625)
 
 `__builtin_acosf(x)` uses the same implicit C library declaration with signature
-`float acosf(float)`. The argument converts to `float` once and the result is a
+`float acosf(float)`. The other `<math.h>` functions libycxx's `cmath_builtins.hpp` calls, 55 of
+them, each for `float`, `double` and `long double` (`__builtin_acosl`, `__builtin_frexpl`,
+`__builtin_lroundl`, ...), are rows of `sema::library_functions` in the same way; `CType` names
+their parameter and result types, including `int*`, `long`, `long long` and the floating
+pointers. GCC 16.2 and Clang 23 call the same C functions in native code for most of them (both
+inline some, such as `floor` and `copysign`, at `-O2`); ycxx always calls them. The `_Float128`
+carriers are not instantiated, since ycxx has no `_Float128`. `__builtin_nan`, `__builtin_nanf` and `__builtin_nanl` with an argument that is not a string literal call the rows `nan`, `nanf` and `nanl`, as both oracles do, for libycxx's `std::nan`. The argument converts to `float` once and the result is a
 `float` prvalue. Class arguments can use the existing exact non-explicit `operator float()`
 path. General conversion function resolution remains #219. Dependent calls are checked
 again at instantiation. The declaration has glibc's `noexcept` on Linux and the ordinary
@@ -4505,7 +4538,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   bound, its function parameters declared and argument-dependent lookup at the point of the
   check; an error there makes it unsatisfied, a non-`bool` or non-constant result and "not
   supported" are hard errors (`survives_substitution`), so a missing feature never picks another
-  overload. Results are memoized per atom (`Program::atom_satisfied`). Where the constraint is
+  overload. Results are memoized per atom (`Program::atom_satisfied`). The specializations a
+  satisfaction check instantiates are checked but not emitted, unless a native use requires them
+  too (`AtomAnalysis::run`, #2443; `tests/own/constraints/satisfaction-instances-not-emitted.run.cpp`).
+  Where the constraint is
   written, a type trait with dependent operands is left for satisfaction
   (`Sema::trait_at_satisfaction`), which judges the classes it needs complete at the point of the
   check (`AtItem::satisfying_atom`). A `bool` type-trait built-in can be a requires-clause's
@@ -4520,6 +4556,13 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   that can still be satisfied keeps its whole form for subsumption ([temp.inst]/17, #2170). Its
   other atoms' mappings are still instantiated with the class, not when the member is used
   (#2178).
+
+  A value-dependent template argument in an atom with no `VDep*` form (`bc<T() == T::value>`,
+  `bc<(!v<T>.f())>`, `bc<(sizeof(T) > 2)>`) is `template_value`'s placeholder there, as in a
+  replayed alias; the satisfaction replay reads it with its arguments bound. Such a clause has no
+  written form, so a symbol carries the vendor constraint encoding
+  (`tests/own/concepts/atom-dependent-template-arguments.run.cpp`). Not yet: in a pack expansion
+  pattern of the atom (#209).
 - **Overload resolution** drops candidates whose constraints are not satisfied
   ([over.match.viable]/3) and, between templates that are otherwise equally specialized, prefers
   the one whose constraints subsume the other's ([temp.constr.order], [temp.func.order]/6).
@@ -6395,8 +6438,19 @@ static argument tracked in #1301 and #209.
   type in `decltype(x)` and aliases its referent, including through a const hidden object.
   Reference bindings extend a temporary's lifetime, including through a comma's right operand.
   Conditional and array-subscript paths to a temporary need lifetime lowering (#157).
-  A complete `std::tuple_size<E>` with a member named `value` selects the tuple-like protocol,
-  which is diagnosed as unsupported.
+- **Tuple-like structured bindings** ([dcl.struct.bind]/4, #285): a complete `std::tuple_size<E>`
+  with a member named `value` selects the protocol, and its value must be a public integral
+  constant equal to the number of names. `Sema::tuple_binding_element` calls `e.get<i>()` when
+  member lookup finds a `get` template whose first template parameter is a constant parameter,
+  and otherwise `get<i>(e)` with argument-dependent lookup alone (a `DepName` callee carrying
+  explicit template arguments). `e` is an lvalue only for an lvalue-reference hidden variable.
+  Each name is a reference of type `Ti&` or `Ti&&` to the result, extending a temporary, and
+  `decltype(name)` is `Ti` from `std::tuple_element<i, E>::type`.
+- **Structured bindings in range-for and templates** (#285): a for-range-declaration can be a
+  structured binding, bound from `*__begin` as a copy-initialized declaration. A dependent
+  initializer gives the names a dependent type in the pattern; the instantiation binds them.
+  Class template specializations still take only the tuple-like path; their data members do
+  not bind yet.
 - **Deduced return types:** each `return` deduces and the first fixes the type for the rest of
   the body ([dcl.spec.auto.general]/11); no return deduces `void`. `BodySema` carries the deduced
   function type (`deduced`, `deduced_type`). Naming the function (`Sema::deduced_function`) asks
@@ -7285,9 +7339,9 @@ bases' (tests/unit/pipeline/linux_local_unwind/class_throws.cpp). A class with a
 a polymorphic class outside the supported dynamic profiles, and an alignment above 16 bytes
 ([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A class in a
 namespace with a visibility attribute, as libycxx's are, gets its descriptor under its table's
-rules. With `-D__cpp_exceptions=199711L`, `std::vector::at` throws `std::out_of_range` from
-libycxx's runtime (tests/own/headers/vector-at-exceptions.run.cpp). The macro stays undefined
-until the header matrix is measured with it ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
+rules. On Linux `__cpp_exceptions` is defined (top of this file), so `std::vector::at` throws
+`std::out_of_range` from libycxx's runtime (tests/own/headers/vector-at-exceptions.run.cpp)
+([#2050](https://github.com/yrashk/ycxx/issues/2050)).
 
 More general exception-object construction, native class handlers and exceptional
 cleanup remain under [#89](https://github.com/yrashk/ycxx/issues/89) and
@@ -7767,5 +7821,4 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Not yet:
   - The same arguments in a function template's signature, which needs the member call's
     dependent form (#209).
-  - The concept atom `requires bc<(!value<T>.stop_possible())>::value` waits for PR #2111.
   - libycxx's `unstoppable_token` also calls a member on an object of unknown value (P2280, #2140).

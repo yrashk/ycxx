@@ -243,7 +243,6 @@ append = 'static_assert(__is_same(decltype(f<Owner>(0)), int));'
 ["temp.deduct.general-14"]
 fingerprint = "ab73e820a6a7eda7"
 reason = "Observe the fallback for the nonstructural class and the original candidate for a public aggregate and an integer."
-xfail = 'dependent value-initialization in the template argument S<T, T{}> is unsupported (#209, #317)'
 prepend = '''
 template<class T> long f(...);
 struct Public { int m; };

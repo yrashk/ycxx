@@ -1423,6 +1423,13 @@ static_assert(ir::layout_source<QueryLayout>);
 // Every function's source re-runs after any edit to the unit and scans it: quadratic in the
 // unit's functions per edit, cheap at α sizes (#121 indexes it).
 namespace {
+// Whether an IR node reaches a landing pad irgen made: an invoke, a resume, or a throw or rethrow
+// with an unwind successor (one into a try block's handler need not involve the others, #2442).
+bool unwinds_to_pad(const ir::Node& node) {
+  return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume ||
+         ((node.op == ir::Op::throw_ || node.op == ir::Op::rethrow) && node.nsucc != 0);
+}
+
 // An entity's qualified name from the bound universe's sema records, else its handle.
 std::string entity_name(EntityId e) {
   std::string out;
@@ -1962,10 +1969,9 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       config.throw_runtime = &*tu.throw_runtime;
     if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = tu.cleanup_resume;
-    // irgen emits these only for local cleanups when the function's input allowed them.
-    if (def.unwind_cleanups && std::ranges::any_of(body.nodes, [](const ir::Node& node) {
-          return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume;
-        })) {
+    // irgen emits these only for local cleanups and handlers when the function's input allowed
+    // them; a throw or rethrow straight into a handler has no invoke or resume (#2442).
+    if (def.unwind_cleanups && std::ranges::any_of(body.nodes, unwinds_to_pad)) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
     }
@@ -1984,9 +1990,7 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       config.throw_runtime = &*tu.throw_runtime;
     if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
-    if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, [](const ir::Node& node) {
-          return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume;
-        })) {
+    if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, unwinds_to_pad)) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
     }

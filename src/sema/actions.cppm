@@ -1291,6 +1291,7 @@ public:
     explicit ConstraintAtomScope(Sema& sema) : context(sema.in_constraint_atom_), saved(std::exchange(context, true)) {}
     ~ConstraintAtomScope() { context = saved; }
   };
+  bool in_constraint_atom() const { return in_constraint_atom_; }
   // The concept unqualified lookup finds for `name`.
   std::optional<ast::DeclSema> concept_named(NameId name) { return named_template(name, ast::DeclKind::concept_); }
   // An ordinary unqualified type-constraint on a placeholder ([basic.lookup.unqual], [temp.param]).
@@ -2753,10 +2754,10 @@ public:
     auto found = c ? find_member(types().class_of(t), name) : std::nullopt;
     return found && !found->ambiguous && found->member && found->member->is_template;
   }
-  // Explicit template arguments for the function templates `e` names, a member or an overload set
-  // ([temp.arg.explicit]).
+  // Explicit template arguments for the function templates `e` names, a member, an overload set,
+  // or a name only argument-dependent lookup can find ([temp.arg.explicit], [basic.lookup.argdep]).
   void explicit_template_args(const Ex& e, std::vector<TemplateArg> args) {
-    if (e.ok() && (is_bound_member(e) || types().is(e.type(), Builtin::overload_set)))
+    if (e.ok() && (is_bound_member(e) || types().is(e.type(), Builtin::overload_set) || as<ast::DepName>(e)))
       explicit_args_[std::to_underlying(e.id)] = std::move(args);
   }
   bool class_has_member_template(EntityId c, NameId name) {
@@ -6007,7 +6008,7 @@ public:
     for (std::size_t i = 0; i < args.size(); ++i) {
       const QualType param = signature.params[i];
       Ex arg = args[i];
-      if (f.params[i] == CType::float_ && types().is_class(arg.type()))
+      if (floating_ctype(f.params[i]) && types().is_class(arg.type()))
         arg = exact_conversion_call(arg, param, arg.begin, /*allow_explicit=*/false).value_or(arg);
       arg = convert(arg, param, arg.begin);
       if (!arg.ok()) return {NodeId::none, begin, end};
@@ -7345,20 +7346,33 @@ public:
   // deduced reference to the initializer. The draft gives the copy its declared cv.
   std::optional<std::pair<QualType, Ex>> array_binding(QualType declared, Ex source, u64 names, u32 at_);
 
-  // [dcl.struct.bind]/7: a complete std::tuple_size<E> with any member named value takes
-  // precedence, even if its value could not be used to obtain the size.
-  bool reject_tuple_binding(QualType type, u32 at_) {
+  // The class template `std::name`, if it has been declared.
+  std::optional<ast::DeclSema> std_class_template(std::string_view name) {
     auto std_scope = scope_member(global_scope(), ins().names.intern("std"));
-    if (!std_scope || !std_scope->ns) return false;
-    auto tmpl = namespace_type_template(*std_scope->ns, ins().names.intern("tuple_size"));
-    if (!tmpl) return false;
-    const TemplateArg arg = templates().type_arg(type);
-    auto size = class_template_id(*tmpl, std::span(&arg, 1), at_);
-    if (!size) return true;  // a diagnosed template-id error
-    if (!types().is_class(*size) || !find_member(types().class_of(*size), ins().names.intern("value"))) return false;
-    diag(at_, Diag::binding_tuple_unsupported, type);
-    return true;
+    if (!std_scope || !std_scope->ns) return std::nullopt;
+    return namespace_type_template(*std_scope->ns, ins().names.intern(name));
   }
+
+  // [dcl.struct.bind]/4: E is tuple-like when std::tuple_size<E> is a complete class with any
+  // member named `value`, which takes precedence even if it cannot give the size. Then
+  // `std::tuple_size<E>::value` is an integral constant expression: the number of names.
+  // Nullopt when E is not tuple-like; `failed` after a diagnosis.
+  struct TupleSize {
+    bool failed = false;
+    u64 size = 0;
+  };
+  std::optional<TupleSize> tuple_size_of(QualType type, u32 at_);
+
+  // [dcl.struct.bind]/4: the i-th binding of a tuple-like E. `init` is `e.get<i>()` when member
+  // lookup of `get` in E finds a function template whose first template parameter is a constant
+  // parameter, and `get<i>(e)` with argument-dependent lookup alone otherwise; `e` is an lvalue
+  // when the hidden variable is an lvalue reference and an xvalue otherwise. `element` is Ti,
+  // `std::tuple_element<i, E>::type`.
+  struct TupleElement {
+    Ex init;
+    QualType element;
+  };
+  std::optional<TupleElement> tuple_binding_element(u32 hidden, QualType object, u64 i, u32 begin, u32 end);
 
   // [class.dtor]: the destructor of the hidden object or materialized temporary is potentially
   // invoked. A reference to an existing object does not itself invoke a destructor.
@@ -7370,9 +7384,15 @@ public:
   // reached through a conditional branch or array subscript needs additional lowering (#157).
   bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> reference_member_at = {});
 
-  // [dcl.struct.bind]/1, /8: initialize one hidden object or reference and project its data
-  // members in declaration order. This slice uses only addressable public fields of a root class.
-  std::optional<std::pair<QualType, const ClassRec*>> class_binding(QualType declared, const Ex& source, u64 names, u32 at_);
+  // [dcl.struct.bind]/1, /4, /8: initialize one hidden object or reference, then bind a
+  // tuple-like E's elements (`tuple`), or project its data members in declaration order
+  // (`record`). The data-member slice uses only addressable public fields of a root class.
+  struct ClassBinding {
+    QualType type;
+    const ClassRec* record = nullptr;
+    bool tuple = false;
+  };
+  std::optional<ClassBinding> class_binding(QualType declared, const Ex& source, u64 names, u32 at_);
 
   // [dcl.type.decltype]/1: an unparenthesized id-expression or member access names its entity's
   // declared type; any other expression has its type, as `T&&` for an xvalue and `T&` for an
