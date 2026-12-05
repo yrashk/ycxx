@@ -1515,6 +1515,7 @@ public:
   // (`unique-object-representations-members` in docs/compatibility.toml).
   std::optional<bool> unique_representation(QualType type);
   Ex builtin_clear_padding(std::span<const Ex> args, u32 begin, u32 end);
+  Ex builtin_coro_call(lex::BuiltinFunction function, std::vector<Ex> args, u32 begin, u32 end);
   bool value_bits(QualType type, u64 offset, std::vector<u8>& value);
   // An unnamed bit-field, `: 0` included, which is not a member ([class.bit]); an anonymous
   // struct or union member also has no name, but has class type.

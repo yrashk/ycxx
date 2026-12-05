@@ -2666,6 +2666,10 @@ class Gen {
           }
           return std::nullopt;
         }
+        case ast::BuiltinOp::coro_done:
+        case ast::BuiltinOp::coro_resume:
+        case ast::BuiltinOp::coro_destroy:
+        case ast::BuiltinOp::coro_promise: return coroutine_builtin(b.op, t, a, args);
         case ast::BuiltinOp::trap:
         case ast::BuiltinOp::unreachable: std::unreachable();
       }
@@ -4066,6 +4070,32 @@ class Gen {
     br(join, {called});
     enter(join);
     return b_.param(join, 1);
+  }
+  // `__builtin_coro_*` (sema's `builtin_coro_call`, #318) on a frame whose header GCC, Clang or
+  // ycxx laid out: the byte at the call's offset from the operand is the promise, or the header
+  // word holding the resume or destroy function, a `void(void*)` that `coro_resume` and
+  // `coro_destroy` call with the frame. The words are reached as by `reinterpret_cast`, so none
+  // is a constant expression. The call may throw: a resumed coroutine's exception reaches its
+  // resumer ([dcl.fct.def.coroutine]/14).
+  std::optional<ValueId> coroutine_builtin(ast::BuiltinOp op, ast::QualType result, At a, auto args) {
+    const ValueId frame = rvalue(child(a, args[0]));
+    const auto offset = std::int64_t(in_.values.get<ast::VInt>(get<ast::Literal>(child(a, args[1])).value).bits.lo);
+    ast::Interners& in = facts_.interners();
+    const ast::QualType byte = ast::builtin(in, ast::Builtin::unsigned_char), bytes_type = facts_.pointer_to(byte);
+    ValueId at = pure(ir::Op::ptr_reinterpret, bytes_type, {frame}, {word(ty(bytes_type))});
+    if (offset != 0) at = pure(ir::Op::ptr_add, bytes_type, {at, int_constant(facts_.ptrdiff_type(), offset)}, {word(ty(byte))});
+    if (op == ast::BuiltinOp::coro_promise) return pure(ir::Op::ptr_reinterpret, result, {at}, {word(ty(result))});
+    const ast::QualType void_type = ast::builtin(in, ast::Builtin::void_);
+    const ast::QualType params[] = {facts_.pointer_to(void_type)};
+    const ast::QualType fn = ast::function_type(in, void_type, params);
+    const ast::QualType fn_pointer = facts_.pointer_to(fn), slot_type = facts_.pointer_to(fn_pointer);
+    const ValueId callee = load(Place{pure(ir::Op::ptr_reinterpret, slot_type, {at}, {word(ty(slot_type))}), fn_pointer});
+    if (op == ast::BuiltinOp::coro_done)
+      return pure(ir::Op::ptr_cmp, result, {callee, constant(fn_pointer, facts_.null_constant(fn_pointer))},
+                  {std::to_underlying(ir::Pred::eq)});
+    const ValueId call_args[] = {callee, frame};
+    call_pointer(fn, void_type, call_args, 0, 0);
+    return std::nullopt;
   }
   // A call through a function pointer, `args[0]`, of function type `fn`: `call_fn`'s `call_ind`.
   // `byval` and `result_arg` already exclude the callee pointer from their indices.
