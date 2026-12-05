@@ -82,6 +82,9 @@ export struct MachineCode {
   std::vector<FrameRow> frame_rows;
   std::optional<CleanupSite> cleanup;
   std::vector<CallSite> calls;  // every BL and BLR, with its landing pad
+  // The L2 function's handler chains and type table (`l2::Function`, #2454).
+  std::vector<std::vector<std::int32_t>> handler_chains{};
+  std::vector<ir::EntityId> type_table{};
 };
 
 // Assembly text of a function's code, for reading (the engine trace, #245): one line per word,
@@ -162,6 +165,8 @@ std::expected<MachineCode, std::string> compile_function(const l2::Function& bod
   out.frame_rows = std::move(e->frame_rows);
   out.cleanup = e->cleanup;
   out.calls = std::move(e->calls);
+  out.handler_chains = body.handler_chains;
+  out.type_table = body.type_table;
   return out;
 }
 
@@ -418,8 +423,65 @@ bool needs_lsda(const CompiledFunction& f) {
 // one action (type filter 1, no next) and its one type entry, the PC-relative word in the last
 // four bytes: `_ZTIi`'s cell, or zero for catch (...). The personality terminates an exception
 // from a call without a row.
+// With try blocks' handler chains (#2454), each chain is a run of action records, and the type
+// table ends the LSDA, its entries last to first: filter k's is the PC-relative word 4k bytes
+// before the end, `type_table[k - 1]`'s cell, or zero for catch (...).
+std::expected<std::vector<std::uint8_t>, std::string> chained_lsda(const CompiledFunction& f) {
+  const MachineCode& code = f.code;
+  std::vector<std::uint8_t> actions;
+  std::vector<std::size_t> chain_at;  // each chain's first record, in `actions`
+  for (const auto& chain : code.handler_chains) {
+    if (chain.empty()) return std::unexpected("an empty handler chain");
+    chain_at.push_back(actions.size());
+    for (std::size_t i = 0; i < chain.size(); ++i) {
+      if (chain[i] < 0 || std::size_t(chain[i]) > code.type_table.size())
+        return std::unexpected("a handler filter names no type table entry");
+      for (std::int64_t value = chain[i];;) {  // SLEB128
+        const auto part = static_cast<std::uint8_t>(value & 0x7f);
+        value >>= 7;
+        const bool done = (value == 0 && !(part & 0x40)) || (value == -1 && (part & 0x40));
+        actions.push_back(part | (done ? 0 : 0x80));
+        if (done) break;
+      }
+      actions.push_back(i + 1 < chain.size() ? 1 : 0);  // the next record starts after this byte
+    }
+  }
+  const auto size = code.bytes.size();
+  obj::macho::byte_writer sites;
+  std::uint32_t previous = 0;
+  for (const CallSite& c : code.calls) {
+    if (!c.landing && f.unwind != FrameUnwind::through) continue;
+    const auto word = c.call + 4 <= size ? obj::macho::load32(code.bytes, c.call) : 0;
+    if (c.call % 4 || c.call + 4 > size || c.call < previous ||
+        ((word & 0xfc000000) != 0x94000000 && (word & 0xfffffc1f) != 0xd63f0000))
+      return std::unexpected("a call site is not a BL or BLR in the function");
+    previous = c.call + 4;
+    if (c.landing && (*c.landing % 4 || *c.landing >= size || *c.landing == c.call))
+      return std::unexpected("a landing pad is outside the function");
+    if (c.chain > chain_at.size() || (c.chain && !c.landing)) return std::unexpected("a call site names no handler chain");
+    sites.uleb(c.call);
+    sites.uleb(4);
+    sites.uleb(c.landing.value_or(0));
+    sites.uleb(c.chain ? chain_at[c.chain - 1] + 1 : 0);
+  }
+  obj::macho::byte_writer tables;
+  tables.u8(0x01);
+  tables.uleb(sites.size());
+  tables.raw(sites.bytes);
+  tables.raw(actions);
+  for (std::size_t k = 0; k < code.type_table.size(); ++k) tables.u32(0);  // relocated by `assemble`
+  const bool cells = std::ranges::any_of(code.type_table, [](ir::EntityId e) { return e != ir::EntityId::none; });
+  obj::macho::byte_writer lsda;
+  lsda.u8(0xff);  // LPStart omitted
+  lsda.u8(cells ? indirect_pcrel_sdata4 : pcrel_sdata4);
+  lsda.uleb(tables.size());  // from after this field to the end of the type table
+  lsda.raw(tables.bytes);
+  return std::move(lsda.bytes);
+}
+
 std::expected<std::vector<std::uint8_t>, std::string> elf_lsda(const CompiledFunction& f) {
   const MachineCode& code = f.code;
+  if (!code.handler_chains.empty()) return chained_lsda(f);
   const auto size = code.bytes.size();
   obj::macho::byte_writer sites;
   std::size_t handlers = 0;
@@ -439,7 +501,9 @@ std::expected<std::vector<std::uint8_t>, std::string> elf_lsda(const CompiledFun
     sites.uleb(c.landing.value_or(0));
     sites.uleb(c.handler ? 1 : 0);
   }
-  if (handlers > 1) return std::unexpected("a hosted handler protects one call");
+  // A hosted int handler protects one call. The catch (...) clauses of try blocks (#2184) share
+  // the one action and its null type entry, from any number of calls.
+  if (f.catch_int && handlers > 1) return std::unexpected("a hosted handler protects one call");
   if (f.catch_int && handlers == 0) return std::unexpected("an int handler needs its protected call");
   obj::macho::byte_writer lsda;
   lsda.u8(0xff);  // LPStart omitted
@@ -620,6 +684,17 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
     personality_cell = cell("__gxx_personality_v0");
     if (std::ranges::any_of(functions, &CompiledFunction::catch_int)) int_type_cell = cell("_ZTIi");
   }
+  // A handler class's `type_info` cell, by symbol: a local cell in `.data.rel.ro`, so that the
+  // read-only type table needs no dynamic relocation (#2454).
+  std::map<ir::EntityId, std::uint32_t> type_cells;
+  auto entity_cell = [&](ir::EntityId type_info) {
+    obj::section& pointers = o.sections[sections[DataKind::data_const]];
+    pointers.align(3);
+    const auto anchor = o.define({}, obj::binding::local, sections[DataKind::data_const]);
+    pointers.emit64(0);
+    pointers.relocate(obj::reloc_kind::abs64, symbol(type_info));
+    return anchor;
+  };
   ElfCies elf_cies;
 
   for (const CompiledFunction& f : functions) {
@@ -653,6 +728,15 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
         const auto anchor = o.define({}, obj::binding::local, *tables);
         section.emit(*table);
         if (f.catch_int) section.relocate(obj::reloc_kind::prel32, *int_type_cell);
+        // Filter k's type entry, 4k bytes before the table's end: S - P to the class's cell (#2454).
+        if (!f.code.handler_chains.empty())
+          for (std::size_t k = 1; k <= f.code.type_table.size(); ++k) {
+            const ir::EntityId type_info = f.code.type_table[k - 1];
+            if (type_info == ir::EntityId::none) continue;
+            auto found = type_cells.find(type_info);
+            if (found == type_cells.end()) found = type_cells.emplace(type_info, entity_cell(type_info)).first;
+            section.relocate(obj::reloc_kind::prel32, found->second, 0, static_cast<std::uint32_t>(section.size() - 4 * k));
+          }
         unwind.relocate(obj::reloc_kind::prel32, anchor, 0, *fields->lsda);
       }
     } else if (!elf && frames && (f.cleanup_free_unwind || f.code.cleanup)) {

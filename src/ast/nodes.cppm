@@ -149,13 +149,19 @@ struct Call {
 };
 
 // A single-object new-expression ([expr.new]): allocation is sequenced before initialization.
-// If the initialization throws, the usual sized `deallocation` function releases the storage
-// ([expr.new]/28); none for a placement new so far (#1135).
+// `allocation` calls the selected allocation function with the size, then the new-placement's
+// arguments, if `placement`. A non-allocating form ([new.delete.placement]) reuses the storage it
+// is given. Any other allocation function with a non-throwing exception specification may return
+// null, and the object is then not initialized ([expr.new]/20). `deallocation` is the matching
+// deallocation function an exception from the initialization calls ([expr.new]/28), none when
+// there is none: the usual sized function without a new-placement; a placement form's is not
+// called yet (#1135).
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
   bool placement = false;
+  bool reuses_storage = false;
   EntityId deallocation = EntityId::none;
 };
 
@@ -172,15 +178,16 @@ struct DeleteObject {
 
 // One-dimensional array new ([expr.new]). The bound is converted to size_t, a literal when sema
 // folded written literal arithmetic, and the initializer describes each element. A cookie-free
-// allocation calls the usual operator new[] `allocation` (none: not supported yet) for bound ×
-// `element_size` bytes, or for SIZE_MAX bytes past that product's range, which no allocation
-// can satisfy ([expr.new]/9).
+// allocation is the call `allocation` (none: not supported yet) of the selected operator new[]:
+// its first argument is the element size, a literal, and the rest are the new-placement's. The
+// function receives bound × element size bytes instead, or SIZE_MAX bytes past that product's
+// range, which no allocation can satisfy ([expr.new]/9). A non-throwing allocation function may
+// return null, and the elements are then not initialized ([expr.new]/20).
 struct NewArray {
   ExprInfo info;
   [[=sequenced(0)]] Child bound;
-  [[=sequenced(1)]] Child element_init;
-  EntityId allocation = EntityId::none;
-  u32 element_size = 0;
+  [[=sequenced(1)]] Child allocation;
+  [[=sequenced(2)]] Child element_init;
 };
 
 // Array delete ([expr.delete]) preserves the typed pointer operand and the usual unsized deallocator.
@@ -197,6 +204,15 @@ enum class BuiltinOp : u8 {
   // GNU type-generic bit operations on the operand's own integer type, as int. `ctzg` and `clzg`
   // take a second, `int` operand when the call gives a fallback for zero.
   ctzg, clzg, popcountg, parityg, ffsg, clrsbg,
+  // GNU classification of a floating operand, as int: `fp_classify` takes the five `int` results
+  // for NaN, infinite, normal, subnormal and zero first, then the operand.
+  fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
+  // The `<math.h>` comparison macros on two operands of one floating type, as int.
+  fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered,
+  // `__builtin_clear_padding(p)`: the first operand is the pointer and the second the pointee's
+  // alignment; the rest are `size_t` literals, in threes, each a byte offset, a byte count and
+  // the mask of the bits to clear in each byte.
+  clear_padding,
 };
 struct BuiltinCall {
   ExprInfo info;

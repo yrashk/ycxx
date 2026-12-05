@@ -82,6 +82,14 @@ Fixed reference and single-pointer arguments can deduce through a unique most-de
 matches a named class-template parameter.
 [#1144](https://github.com/yrashk/ycxx/issues/1144)
 
+### Non-deduced parameters and arrays
+
+A parameter whose template parameters are all in non-deduced contexts takes no part in
+deduction, even inside a template-id, as in `std::format_string<Args...>`; its argument converts
+instead. `const T` deduces `T = char[2]` from `const char[2]`, so `std::remove_const_t` works on
+arrays. [#2509](https://github.com/yrashk/ycxx/issues/2509)
+[#2513](https://github.com/yrashk/ycxx/issues/2513)
+
 ## Template arguments
 
 ### `auto` non-type parameters
@@ -154,8 +162,21 @@ On macOS, programs can use these dependent forms in template arguments:
   such as `std::constant_wrapper`'s hidden-friend operators returning
   `constant_wrapper<(+T::value)>`. A failed substitution removes the candidate.
   [#1748](https://github.com/yrashk/ycxx/issues/1748)
+- Conditionals as template arguments in function template signatures, such as `<span>`'s
+  `span<const byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>`, and value-dependent
+  array bounds of static data members of class templates (`T a[sizeof...(E) + 1]`).
+  [#209](https://github.com/yrashk/ycxx/issues/209)
 - Calls through a dependent qualified name, as in `bool_constant<(G::min() < G::max())>`.
   [#1855](https://github.com/yrashk/ycxx/issues/1855)
+- Explicit type conversions to a dependent type, as in `bool_constant<T() == T::value>`,
+  `ic<T{1, 2} + 0>` and `ic<static_cast<int>(T())>`. [#2392](https://github.com/yrashk/ycxx/issues/2392)
+- Any value-dependent template argument inside a concept's definition, a requires-clause or a
+  nested requirement, such as `bool_constant<T() == T::value>` or
+  `bool_constant<(!v<T>.stop_possible())>`. It is evaluated when satisfaction is checked.
+  [#209](https://github.com/yrashk/ycxx/issues/209)
+- A pack index that depends on another template parameter in a member alias of a class template
+  or of a partial specialization, as in `U...[pos_v<T> - 1]`.
+  [#2100](https://github.com/yrashk/ycxx/issues/2100)
 - Unqualified static members of the current instantiation, as in
   `constant_wrapper<(value = R::value)>` and a data member of type
   `__subrange_size<size_type, _StoreSize>`. [#1775](https://github.com/yrashk/ycxx/issues/1775)
@@ -166,6 +187,10 @@ On macOS, programs can use these dependent forms in template arguments:
 - Unqualified dependent `bool` variable template-ids as `bool` template arguments, and logical
   negation of a qualified dependent `bool` variable template-id in a `bool` template argument or
   default. [#209](https://github.com/yrashk/ycxx/issues/209)
+- A non-type parameter whose type depends on earlier parameters takes a default that does not:
+  `T N = 0`, `enable_if_t<C<T>, int> = 0` and `enable_if_t<C<T>, int>* = nullptr`. The default is
+  converted to the substituted type, and a type that cannot be formed removes the candidate.
+  [#2481](https://github.com/yrashk/ycxx/issues/2481)
 - Dependent `alignof(type-id)` in integral class-template base arguments, including forwarding
   through alias templates. [#1067](https://github.com/yrashk/ycxx/issues/1067)
 - Dependent `alignof(type-id)` and `sizeof(type-id)` arguments to namespace variable templates
@@ -190,6 +215,15 @@ An explicitly specialized class can name a flat structural argument directly, as
 `template<> struct Pick<Key{1}>`. A later use with an equivalent named constant selects the same
 specialization. [#1248](https://github.com/yrashk/ycxx/issues/1248)
 
+## Explicit instantiation
+
+Programs can explicitly instantiate a function template specialization or a member function of a
+class template specialization, as in `extern template int get<char>(char);`,
+`template long twice(long);` or `template int Box<int>::size();`. An `extern template`
+declaration leaves a non-inline function to the unit that defines its instantiation. Classes,
+variables and member templates cannot be explicitly instantiated yet.
+[#2394](https://github.com/yrashk/ycxx/issues/2394) [#315](https://github.com/yrashk/ycxx/issues/315)
+
 ## Members of class templates
 
 ### Member alias templates and static data member templates
@@ -207,7 +241,8 @@ They can also declare static data member templates
 - as `C::v<args>`
 - as `object.v<args>`
 
-They cannot be partially or explicitly specialized yet.
+They can be partially specialized in the class (`template<class T> static constexpr int v<T*> = 2;`),
+also in a class template. They cannot be explicitly specialized yet.
 [#340](https://github.com/yrashk/ycxx/issues/340) [#1594](https://github.com/yrashk/ycxx/issues/1594)
 
 ### Static data members defined outside the class

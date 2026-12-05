@@ -112,6 +112,7 @@ export enum class Flag : std::uint8_t {
   // that receives bits of the source's padding. The interpreter applies the -fcompat rule.
   bit_cast_padding,
   in_place,  // throw_ throws the object exc.alloc made, not a staged copy
+  catch_all,  // eh.match of catch (...)
 };
 export using Flags = std::uint32_t;  // one bit per `Flag`
 export constexpr Flags bit(Flag f) { return Flags(1u << std::to_underlying(f)); }
@@ -290,7 +291,11 @@ export enum class Op : std::uint16_t {
   useq__end [[=state({S}, {S})]],
 
   // Exceptions. An unwind destination's parameters are (!state, !exn).
-  eh__match [[=pure({X}, {V}).imms({type})]],  // does a handler of this type match ([except.handle])
+  // Whether a handler of this class type matches the exception a try block's dispatch holds
+  // ([except.handle]/3), as the personality chose the handler for this frame (#2454). With
+  // `catch_all`, catch (...): it matches every exception, a forced unwind's too, and the type is
+  // ignored. The result is a bool.
+  eh__match [[=state({S, X}, {S, V}).imms({type}).accepts({catch_all})]],
   eh__ptr [[=pure({X}, {V})]],                  // the exception object
   catch__begin [[=state({S, X}, {S, V})]],      // enter a handler; the caught object or reference
   catch__end [[=state({S, X}, {S})]],
@@ -324,6 +329,7 @@ export enum class Op : std::uint16_t {
   // The exception object; optional unwind. With `in_place`, the operand is the address exc.alloc
   // returned, whose object is constructed, and the runtime owns it from here on.
   throw_ [[=control({S, V}, {}, 0, true).imms({type}).accepts({in_place})]],
+  // `throw;` ([expr.throw]/4): the handled exception again; optional unwind, as throw_'s.
   rethrow [[=control({S}, {}, 0, true)]],
   resume [[=control({S, X}, {}, 0, true)]],               // keep unwinding
   coro__suspend [[=control({S, C}, {}, 2).imms({u32})]],  // resume, destroy; u32 is `final`

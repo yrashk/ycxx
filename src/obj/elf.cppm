@@ -263,21 +263,14 @@ std::optional<std::uint32_t> take_uleb32(std::span<const std::uint8_t>& bytes) {
   return std::nullopt;
 }
 
-// The hosted int LSDA has one action (filter 1, next 0) and one signed PC-relative
-// type entry immediately before TTBase. Return the position of that entry.
-std::optional<std::uint32_t> int_type_entry(std::span<const std::uint8_t> tables, std::uint32_t start) {
+// The end of an LSDA's type table: after its TTBase offset field, that many bytes on (Itanium
+// C++ ABI §2.5.3). Its entries are the four-byte words before the end.
+std::optional<std::uint32_t> type_table_end(std::span<const std::uint8_t> tables, std::uint32_t start) {
   auto remaining = tables.subspan(start + 2);
   const auto type_base = take_uleb32(remaining);
   if (!type_base || *type_base > remaining.size() || *type_base < 6 || remaining.front() != 0x01)
     return std::nullopt;
-  const auto end = tables.size() - remaining.size() + *type_base;
-  auto sites_and_actions = remaining.first(*type_base - 4).subspan(1);
-  const auto site_bytes = take_uleb32(sites_and_actions);
-  if (!site_bytes || *site_bytes == 0 || *site_bytes > sites_and_actions.size()) return std::nullopt;
-  const auto actions = sites_and_actions.subspan(*site_bytes);
-  if (actions.size() != 2 || actions[0] != 1 || actions[1] != 0 || !all_zero(tables.subspan(end - 4, 4)))
-    return std::nullopt;
-  return static_cast<std::uint32_t>(end - 4);
+  return static_cast<std::uint32_t>(tables.size() - remaining.size() + *type_base);
 }
 
 // The first handler profile uses one ungrouped table and one frame section. The ordinary
@@ -319,6 +312,7 @@ std::optional<std::string_view> handler_frame_error(const object& o) {
     relocs.erase(r);
     return s.bind == binding::local && s.section && *s.section < o.sections.size() ? &s : nullptr;
   };
+  // A local cell holding a symbol's address: `target`'s, or any symbol's when it is empty.
   auto indirect_cell = [&](const symbol* s, std::string_view target) {
     if (!s) return false;
     const auto& data = o.sections[*s->section];
@@ -328,8 +322,8 @@ std::optional<std::string_view> handler_frame_error(const object& o) {
       return false;
     const auto ptr = std::ranges::find(data.relocs, s->offset, &reloc::offset);
     if (ptr == data.relocs.end() || ptr->kind != reloc_kind::abs64 || ptr->addend != 0 || ptr->minus ||
-        ptr->symbol >= o.symbols.size() || o.symbols[ptr->symbol].bind != binding::global ||
-        o.symbols[ptr->symbol].name_view() != target)
+        ptr->symbol >= o.symbols.size() ||
+        (!target.empty() && (o.symbols[ptr->symbol].bind != binding::global || o.symbols[ptr->symbol].name_view() != target)))
       return false;
     return std::ranges::none_of(data.relocs, [&](const reloc& r) {
       const std::uint64_t width = r.kind == reloc_kind::abs64 ? 8 : 4;
@@ -377,10 +371,21 @@ std::optional<std::string_view> handler_frame_error(const object& o) {
         if (!lsda || load<std::uint32_t>(record, 17) != 0 || &o.sections[*lsda->section] != &*tables ||
             lsda->offset >= tables->size() || tables->bytes[lsda->offset] != 0xff)
           return "invalid ELF handler LSDA relocation";
+        // Each relocated type entry (a handler's class or `int`, #2454) is a zero word that
+        // reaches its `type_info` through a cell; catch (...)'s stays zero.
         if (tables->size() - lsda->offset > 1 && tables->bytes[lsda->offset + 1] == 0x9b) {
-          const auto entry = int_type_entry(tables->bytes, static_cast<std::uint32_t>(lsda->offset));
-          if (!entry || !indirect_cell(local_anchor(table_relocs, *entry), "_ZTIi"))
-            return "invalid ELF int handler type cell relocation";
+          const auto end = type_table_end(tables->bytes, static_cast<std::uint32_t>(lsda->offset));
+          if (!end) return "invalid ELF handler type table";
+          bool cells = false;
+          for (auto r = table_relocs.lower_bound(static_cast<std::uint32_t>(lsda->offset));
+               r != table_relocs.end() && r->first < *end; r = table_relocs.lower_bound(static_cast<std::uint32_t>(lsda->offset))) {
+            const std::uint32_t entry = r->first;
+            if ((*end - entry) % 4 != 0 || *end - entry < 4 || !all_zero(std::span(tables->bytes).subspan(entry, 4)) ||
+                !indirect_cell(local_anchor(table_relocs, entry), {}))
+              return "invalid ELF handler type cell relocation";
+            cells = true;
+          }
+          if (!cells) return "invalid ELF handler type cell relocation";
         }
         has_handler = true;
       }
