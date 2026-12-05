@@ -43,6 +43,21 @@ report can appear under more than one kind. Producers that use a different const
 an inferred value can escape the search rules. Only a reviewed path with a regression contributes
 to the coverage count.
 
+Run `tools/diagnostics/audit` to see unclassified baseline anchors and reporting paths that need
+verification. `--list-unclassified` includes the exact anchor keys. Use `--require-complete` to
+check that all anchors have a classification and all recorded paths have verification on `main`.
+The default verification revision is `origin/main`. `--main` selects an exact checkout or commit.
+
+In `tools/diagnostics/coverage.toml`, group anchors under a stable name for each distinct path.
+An anchor can lead to several paths when its branch or presentation depends on context. Anchor
+keys include the inventory's source path, line, column, and kind. Add an anchor to `reviewed`
+after recording all its distinct paths. Give each verification a regression file, an actual
+assertion from that file, the tested commit on `main`, and the surfaces it exercised. The audit
+checks that the assertion exists at both the proof commit and the target revision. Add a reason
+under `route.inapplicable` when a surface cannot present that report. Classify an anchor with no
+user-facing path as `inapplicable` with a reason, such as a diagnostic catalog reference that
+only filters an already reported error.
+
 Review how each producer reaches the shared diagnostic and where it can be observed. Check the
 cause and the available source or invocation context. Record conditional notes, help, and edits
 when they apply. A driver failure can identify an object or option without a C++ source range.

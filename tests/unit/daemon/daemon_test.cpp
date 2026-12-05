@@ -335,7 +335,7 @@ void preprocessing_snapshots() {
   pipeline::Session session(pool);
   const auto preprocess = [&](Host& host, std::string cwd) {
     bool stopped = false;
-    return compile::run({args, std::move(cwd)}, host, session, {}, stopped);
+    return compile::run({args, std::move(cwd), {}, 0}, host, session, {}, stopped);
   };
   compile::Done other;
   // Interleave a whole request after the first configured preprocessing and before it read
