@@ -163,6 +163,11 @@ auto Program::declared_in(std::string_view name, const std::string& path, u32 it
     const items::DeclName& n = it.names[k];
     const std::string& ns = name_ns(j, k);
     if (in_class_[j] && !n.member_elaborated_candidate) continue;
+    // A typedef declarator after an unnamed class's braces is outside the class's lookup
+    // prefix, even when its name supplies the class's linkage spelling ([dcl.typedef]).
+    if (it.kind == ItemKind::class_def && it.typedef_linkage_name != items::none &&
+        it.begin + n.offset >= it.brace_end && j < item && item <= last_member(j))
+      continue;
     if (n.flags & items::name_flag::unknown) {
       if (std::ranges::find(running_, j) != running_.end()) continue;
       item_sema(j);  // resolves its targets
