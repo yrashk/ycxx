@@ -271,7 +271,6 @@ int main() {
 fingerprint = "9f8cbfdab1eaca98"
 reason = 'Instantiate the namespace-qualified access from the prose with a static anonymous union variable.'
 kind = 'run'
-xfail = "'static' is not supported yet on a namespace-scope anonymous union"
 source = '''
 namespace N { static union { int x; }; }
 int main() {
