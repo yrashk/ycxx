@@ -2133,6 +2133,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     marker so added headers and test metadata do not move the expectation.
   - Learned on #1804.
 
+- **Constant evaluation of a closure involves its provider and its captured state.**
+  The draft's nested-lambda example initially failed in the assertion header and in calls
+  through stateless non-constexpr provider objects, before the intended mutable-state read.
+  - Do: use constexpr stateless providers when isolating the captured-state check. Verify
+    that making the captured closure constexpr removes its diagnosis, and retain a native
+    case to exercise calls through runtime state.
+  - Learned on #2333.
+
 - **Track earlier constructor bodies read by a delegation-cycle check.** An out-of-class
   definition can close a cycle that crosses incremental groups. Follow the resolved constructor
   identities and read the earlier bodies through the program's existing queries. Edit an earlier
