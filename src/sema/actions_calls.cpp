@@ -97,6 +97,9 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
   f.declared_return = declared_return_;
   f.return_deduced = return_deduced_;
   f.return_seen = return_seen_;
+  f.coroutine = std::exchange(coroutine_, std::nullopt);
+  f.first_return = std::exchange(first_return_, std::nullopt);
+  f.handler_depth = std::exchange(handler_depth, 0);
   f.no_return_deduction = std::exchange(no_return_deduction, 0);
   f.loop_depth = std::exchange(loop_depth, 0);
   set_return_type(types().rec(spec_type).inner);
@@ -309,6 +312,27 @@ auto Sema::dependent_member_set(const Ex& callee) -> bool {
   const Bound& bound = bound_.at(std::to_underlying(callee.id));
   if (bound.cls == EntityId::none || !types().is_dependent(types().class_type(bound.cls))) return false;
   return std::ranges::any_of(bound.cands, [&](const MemberDeclRec* c) { return types().is_dependent(c->type); });
+}
+
+auto Sema::current_instantiation_static_callee(const Ex& callee) -> std::optional<QualType> {
+  if (!in_pattern() || !callee.ok()) return std::nullopt;
+  EntityId owner = EntityId::none;
+  if (is_bound_member(callee)) {
+    const auto bound = bound_.find(std::to_underlying(callee.id));
+    if (bound == bound_.end() || bound->second.cands.empty() ||
+        !std::ranges::all_of(bound->second.cands, &MemberDeclRec::is_static))
+      return std::nullopt;
+    owner = bound->second.cls;
+  } else if (const auto ref = as<ast::DeclRef>(callee);
+             ref && w_->entities.rec(ref->entity).kind == EntityKind::function) {
+    owner = w_->entities.rec(ref->entity).scope;
+  }
+  if (owner == EntityId::none) return std::nullopt;
+  const EntityKind kind = w_->entities.rec(owner).kind;
+  if (kind != EntityKind::class_ && kind != EntityKind::class_template) return std::nullopt;
+  const QualType cls = types().class_type(owner);
+  if (!types().is_dependent(cls)) return std::nullopt;
+  return types().canonical(cls);
 }
 
 auto Sema::outer_block_here() -> OuterBlock {
@@ -1626,9 +1650,11 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   }
   const bool paren_aggregate = form == Construction::direct_paren_aggregate;
   const auto unresolved = diag_count();
-  // Direct-initialization's constructor arguments can convert through a user-defined conversion,
-  // a class's conversion function included ([over.match.ctor], [over.best.ics]/4).
-  constructor_argument_conversions_ = form == Construction::direct || paren_aggregate;
+  // Constructor arguments can convert through a user-defined conversion, a class's conversion
+  // function included, in direct- and list-initialization ([over.match.ctor], [over.match.list],
+  // [over.best.ics]/4). Copy-initialization's converting constructors cannot (/4.4); a nested list
+  // is ranked by `list_ics`.
+  constructor_argument_conversions_ = form != Construction::copy;
   auto chosen = resolve(cands, args, begin, no_name(), std::nullopt, ut, {}, false, paren_aggregate);
   if (!chosen) {
     // The deleted implicit copy stands in for an implicit move that a volatile member's own move
@@ -2246,6 +2272,11 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
   return decls_expr(std::move(found), any, name, begin, end, callee, true);
 }
 
+// GNU `__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`: the
+// operands are of any integral type or unscoped enumeration, the result a pointer to a writable
+// integer other than `bool`. The exact result is computed in a 128-bit type, unsigned when both
+// operands are, which holds the exact sum, difference or product of two operands up to 64 bits;
+// the call stores it converted and returns whether that changed its value.
 auto Sema::builtin_overflow_call(ast::BuiltinOp op, std::span<const Ex> args, u32 begin, u32 end) -> Ex {
   const Ex invalid{NodeId::none, begin, end};
   if (!builtin_arity(3, args.size(), begin) ||
@@ -2254,37 +2285,44 @@ auto Sema::builtin_overflow_call(ast::BuiltinOp op, std::span<const Ex> args, u3
   const QualType result = builtin(Builtin::bool_);
   if (any_dependent(args)) return dependent_node(args, begin, end, result);
 
-  const auto standard_unsigned = [&](QualType type) {
+  // The integral type an operand or result object is represented as, when it is up to 64 bits.
+  const auto integral = [&](QualType type, bool enumeration) -> std::optional<Builtin> {
+    type = types().canonical(Types::unqualified(type));
+    if (enumeration && types().is_enum(type)) {
+      const EntityId e = types().enum_of(type);
+      const EnumRec* record = classes().find_enum(e);
+      const auto underlying = enum_underlying(e);
+      if (!record || record->scoped || !underlying) return std::nullopt;
+      type = *underlying;
+    }
     const auto kind = types().builtin_of(type);
-    return kind && ast::is_standard_unsigned(*kind) && ast::width_of(w_->target, *kind) <= 64;
+    if (!kind || !ast::is_integral(*kind) || ast::width_of(w_->target, *kind) > 64) return std::nullopt;
+    return kind;
   };
-  const QualType integer = builtin(w_->target.intmax_type);
-  std::array params{integer, integer, types().pointer(integer)};
-  const bool unsigned_call = standard_unsigned(args[0].type());
-  if (unsigned_call) {
-    if (!standard_unsigned(args[1].type())) {
-      diag(args[1].begin, Diag::builtin_overflow_unsigned_operand, args[1].type());
+  bool both_unsigned = true;
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto kind = integral(args[i].type(), true);
+    if (!kind) {
+      diag(args[i].begin, Diag::builtin_overflow_operand, args[i].type());
       return invalid;
     }
-    const QualType output = types().canonical(args[2].type());
-    params[2] = types().is_array(output) ? types().pointer(types().rec(output).inner) : Types::unqualified(output);
-    const auto object = types().is_pointer(params[2])
-                            ? std::optional(types().canonical(types().pointee(params[2]))) : std::nullopt;
-    if (!object || Types::is_const(*object) || !standard_unsigned(*object)) {
-      diag(args[2].begin, Diag::builtin_overflow_unsigned_result, args[2].type());
-      return invalid;
-    }
-    // Both the exact sum and the exact product of two unsigned operands up to 64 bits fit here.
-    params[0] = params[1] = builtin(Builtin::unsigned_int128);
+    both_unsigned = both_unsigned && !ast::is_signed(w_->target, *kind);
   }
+  const QualType output = types().canonical(args[2].type());
+  const QualType destination =
+      types().is_array(output) ? types().pointer(types().rec(output).inner) : Types::unqualified(output);
+  const auto object = types().is_pointer(destination)
+                          ? std::optional(types().canonical(types().pointee(destination))) : std::nullopt;
+  const auto stored = object && !Types::is_const(*object) ? integral(*object, false) : std::nullopt;
+  if (!stored || *stored == Builtin::bool_) {
+    diag(args[2].begin, Diag::builtin_overflow_result, args[2].type());
+    return invalid;
+  }
+  const QualType exact = builtin(both_unsigned ? Builtin::unsigned_int128 : Builtin::int128);
+  const std::array params{exact, exact, destination};
   std::array<Child, 3> children;
   for (std::size_t i = 0; i < params.size(); ++i) {
-    Ex arg = args[i];
-    if (!unsigned_call && !same_unqualified(arg.type(), params[i])) {
-      diag(arg.begin, Diag::builtin_overflow_operand, params[i], arg.type());
-      return invalid;
-    }
-    arg = convert(arg, params[i], arg.begin);
+    const Ex arg = convert(args[i], params[i], args[i].begin);
     if (!arg.ok()) return invalid;
     children[i] = at(arg, begin);
   }
@@ -2445,12 +2483,20 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
   if (!any_fence) {
     const QualType pointee = types().canonical(types().pointee(args[0].type()));
     const QualType element = Types::unqualified(pointee);
-    // An integer or enumeration of a width the target accesses natively, naturally aligned.
+    // An integer, enumeration or pointer of a width the target accesses natively, naturally
+    // aligned. A pointer's address arithmetic counts bytes, as `uintptr_t` would, and its
+    // bitwise operations are refused as Clang refuses them (docs/compatibility.toml).
+    const bool pointer = types().is_pointer(element);
     const bool scalar = (types().is_integral(element) && !types().is(element, Builtin::bool_)) ||
-                        (types().is_enum(element) && !deferred_enum_layout(element));
+                        (types().is_enum(element) && !deferred_enum_layout(element)) || pointer;
     const auto size = scalar ? layout_of(element, false) : std::nullopt;
     if (!size || !w_->target.gnu_atomic_width(*size) || layout_of(element, true) != size) {
       diag(args[0].begin, Diag::builtin_atomic_pointer);
+      return invalid;
+    }
+    if (pointer && operation == ast::AtomicOp::rmw && update != Rmw::xchg && update != Rmw::add &&
+        update != Rmw::sub) {
+      diag(args[0].begin, Diag::builtin_atomic_pointer_bitwise, element);
       return invalid;
     }
     if (kind != load && Types::is_const(pointee)) {
@@ -2472,7 +2518,8 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     }
     if (kind != load) {
       Ex& value = args[cas ? 2 : 1];
-      value = convert(value, element, value.begin);
+      const bool offset = pointer && operation == ast::AtomicOp::rmw && update != Rmw::xchg;
+      value = convert(value, offset ? builtin(w_->target.ptrdiff_type) : element, value.begin);
       if (!value.ok()) return invalid;
     }
   }
@@ -2540,6 +2587,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
     return builtin_addressof(args.front(), begin, end);
   }
+  if (b.function == return_address || b.function == frame_address) return builtin_frame_query(b, args, begin, end);
   if (b.function == strlen) {
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
     QualType param = types().pointer(types().add_cv(builtin(Builtin::char_), Cv::const_));
@@ -2694,6 +2742,8 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     return node(ast::BuiltinCall{info, op, b_->list(children)}, begin, end, info);
   }
   if (b.function == clear_padding) return builtin_clear_padding(args, begin, end);
+  if (b.function == coro_done || b.function == coro_resume || b.function == coro_destroy || b.function == coro_promise)
+    return builtin_coro_call(b.function, std::move(args), begin, end);
   if (b.function == constant_p) {
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
     return builtin_constant_probe(args.front(), begin, end);
@@ -2702,8 +2752,10 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     return builtin_allocation_call(b, std::move(args), begin, end, paren_at);
   if (b.function == library)
     return builtin_library_call(*library_function_named(lex::library_function_name(b)), std::move(args), begin, end);
-  if (b.function == add_overflow || b.function == mul_overflow) {
-    const auto op = b.function == add_overflow ? ast::BuiltinOp::add_overflow : ast::BuiltinOp::mul_overflow;
+  if (b.function == add_overflow || b.function == sub_overflow || b.function == mul_overflow) {
+    const auto op = b.function == add_overflow   ? ast::BuiltinOp::add_overflow
+                    : b.function == sub_overflow ? ast::BuiltinOp::sub_overflow
+                                                 : ast::BuiltinOp::mul_overflow;
     return builtin_overflow_call(op, args, begin, end);
   }
   if (b.function == nansl) {
@@ -2767,8 +2819,15 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case operator_delete:
     case constant_p:
     case add_overflow:
+    case sub_overflow:
     case mul_overflow:
     case clear_padding:
+    case return_address:
+    case frame_address:
+    case coro_done:
+    case coro_resume:
+    case coro_destroy:
+    case coro_promise:
     case nansl: std::unreachable();  // Handled before floating type selection.
     case inf:
     case huge_val:
@@ -3777,6 +3836,59 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
                           .owner = chosen.owner, .ambiguous_lookup = chosen.ambiguous_lookup};
 }
 
+// `__builtin_coro_done(p)`, `__builtin_coro_resume(p)`, `__builtin_coro_destroy(p)` and
+// `__builtin_coro_promise(p, alignment, from_promise)` (docs/EXTENSIONS.md), which libycxx's
+// `coroutine_handle` calls: they read the frame header ycxx shares with GCC and Clang
+// (`ast::coroutine_frame_header`), so a handle drives a frame whichever compiler made it. The
+// frame is any pointer, converted to `void*`; the call carries the header offset it reads, or the
+// promise's signed offset, as a `ptrdiff_t` literal. None is a constant expression.
+auto Sema::builtin_coro_call(lex::BuiltinFunction function, std::vector<Ex> args, u32 begin, u32 end) -> Ex {
+  using enum lex::BuiltinFunction;
+  const Ex invalid{NodeId::none, begin, end};
+  const QualType void_pointer = types().pointer(builtin(Builtin::void_));
+  const QualType result = function == coro_done      ? builtin(Builtin::bool_)
+                          : function == coro_promise ? void_pointer
+                                                     : builtin(Builtin::void_);
+  if (!builtin_arity(function == coro_promise ? 3 : 1, args.size(), begin) ||
+      std::ranges::any_of(args, [](const Ex& arg) { return !arg.ok(); }))
+    return invalid;
+  if (any_dependent(args)) return dependent_node(args, begin, end, result);
+  const Ex frame = convert(args.front(), void_pointer, args.front().begin);
+  if (!frame.ok()) return invalid;
+  const ast::CoroutineFrameHeader header = ast::coroutine_frame_header(w_->target);
+  std::int64_t offset = std::int64_t(function == coro_destroy ? header.destroy_offset : header.resume_offset);
+  if (function == coro_promise) {
+    const Ex alignment = convert(args[1], builtin(w_->target.size_type), args[1].begin);
+    const Ex from_promise = convert(args[2], builtin(Builtin::bool_), args[2].begin);
+    if (!alignment.ok() || !from_promise.ok()) return invalid;
+    const auto a = constant_probe_value(alignment, /*runtime_invariant=*/true);
+    const auto f = constant_probe_value(from_promise, /*runtime_invariant=*/true);
+    if (!a || !f || !ins().values.is<ast::VInt>(*a) || !ins().values.is<ast::VInt>(*f) ||
+        ast::int_bits(ins(), *a).hi != 0) {
+      diag(begin, Diag::builtin_coro_promise_constant);
+      return invalid;
+    }
+    // Every alignment is a power of two ([basic.align]/4). GCC and Clang accept other values and
+    // compute different offsets from them (docs/compatibility.toml), so ycxx rejects them.
+    const u64 align = ast::int_bits(ins(), *a).lo;
+    if (!std::has_single_bit(align)) {
+      diag(args[1].begin, Diag::builtin_coro_promise_alignment);
+      return invalid;
+    }
+    offset = std::int64_t(ast::coroutine_promise_offset(w_->target, align));
+    if (ast::int_bits(ins(), *f).lo != 0) offset = -offset;
+  }
+  const QualType difference = builtin(w_->target.ptrdiff_type);
+  const Ex at_offset = literal(difference, w_->values.integer(difference, ast::Bits128{u64(offset), offset < 0 ? ~u64{0} : 0}), ValueCategory::prvalue, begin, end);
+  const Child children[] = {at(frame, begin), at(at_offset, begin)};
+  const ast::BuiltinOp op = function == coro_done     ? ast::BuiltinOp::coro_done
+                            : function == coro_resume ? ast::BuiltinOp::coro_resume
+                            : function == coro_destroy ? ast::BuiltinOp::coro_destroy
+                                                       : ast::BuiltinOp::coro_promise;
+  const ExprInfo info{result, ValueCategory::prvalue, 0};
+  return node(ast::BuiltinCall{info, op, b_->list(children)}, begin, end, info);
+}
+
 // `__builtin_clear_padding(p)` (docs/EXTENSIONS.md): sets to zero each bit of `*p` that is not a
 // value bit of its type, as GCC 16 and Clang 23 do. The bits are known here from the layout, so
 // the call carries them as runs of bytes, each with the mask of the bits it clears.
@@ -3824,6 +3936,40 @@ auto Sema::builtin_clear_padding(std::span<const Ex> args, u32 begin, u32 end) -
   }
   const ExprInfo info{result, ValueCategory::prvalue, 0};
   return node(ast::BuiltinCall{info, ast::BuiltinOp::clear_padding, b_->list(children)}, begin, end, info);
+}
+
+// `__builtin_return_address(n)` and `__builtin_frame_address(n)` (docs/EXTENSIONS.md): a `void*`
+// read from the frame records, `n` frames above the calling function's own. The level is an
+// argument converted to `unsigned int` as for a parameter, a floating one included, and must then
+// be a constant expression, as GCC 16 and Clang 23 take it. Clang refuses a level above 65535 and
+// GCC accepts any; ycxx refuses one in every mode, as each level is a load in the code
+// (compatibility.toml `frame-address-level`). The call is not a constant expression; constant
+// evaluation reports it ([expr.const]).
+auto Sema::builtin_frame_query(const lex::BuiltinFunctionInfo& b, std::span<const Ex> args, u32 begin, u32 end) -> Ex {
+  const Ex invalid{NodeId::none, begin, end};
+  const QualType result = types().pointer(builtin(Builtin::void_));
+  const NameId name = ins().names.intern(b.name);
+  if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return invalid;
+  if (dependent(args.front())) return dependent_node({args.front()}, begin, end, result);
+  const QualType unsigned_int = builtin(Builtin::unsigned_int);
+  const Ex level = convert(args.front(), unsigned_int, args.front().begin);
+  if (!level.ok()) return invalid;
+  const auto value = constant_probe_value(level, /*runtime_invariant=*/true);
+  if (!value || !ins().values.is<ast::VInt>(*value)) {
+    diag(level.begin, Diag::builtin_frame_level, name);
+    return invalid;
+  }
+  const ast::Bits128 bits = ast::int_bits(ins(), *value);
+  if (bits.hi != 0 || bits.lo > 65535) {
+    diag(level.begin, Diag::builtin_frame_level_range, name, u64(bits.lo));
+    return invalid;
+  }
+  const Ex literal_level = literal(unsigned_int, w_->values.integer(unsigned_int, bits.lo), ValueCategory::prvalue,
+                                   level.begin, level.end);
+  const ExprInfo info{result, ValueCategory::prvalue, 0};
+  const auto op = b.function == lex::BuiltinFunction::return_address ? ast::BuiltinOp::return_address
+                                                                     : ast::BuiltinOp::frame_address;
+  return node(ast::BuiltinCall{info, op, b_->list({at(literal_level, begin)})}, begin, end, info);
 }
 
 // Marks in `value` the value bits of an object of type `type` at byte `offset`: a union's

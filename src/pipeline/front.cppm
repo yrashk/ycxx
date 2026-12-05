@@ -9,6 +9,7 @@ export module ycxx.pipeline:front;
 
 import std;
 import ycxx.ast;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.ir.lower;
 import ycxx.pp;
@@ -21,43 +22,12 @@ import :policy_registry;
 
 export namespace ycxx::pipeline {
 
-struct DiagnosticNote {
-  std::string text;
-  std::optional<DiagnosticSource> source = std::nullopt;
-  bool operator==(const DiagnosticNote&) const = default;
-};
+using diagnostics::DiagnosticInsertion;
+using diagnostics::DiagnosticNote;
+using diagnostics::Message;
+using diagnostics::describe_lexical_diagnostic;
+using diagnostics::render_diagnostic;
 
-struct DiagnosticInsertion {
-  std::string file;
-  LineColumn at;
-  std::uint32_t utf16_column;
-  std::string text;
-  bool operator==(const DiagnosticInsertion&) const = default;
-};
-
-// A placed diagnostic. The legacy position remains the first-line anchor.
-struct Message {
-  std::optional<std::uint32_t> offset;
-  bool error = true;
-  std::string text;
-  std::string where;  // file:line:column, or the tool name for file-level errors
-  // The region token it is at or before: messages are in this order, across files.
-  std::uint32_t token = 0;
-  lex::Warning warning = lex::Warning::uncontrolled;
-  std::optional<DiagnosticSource> source = std::nullopt;
-  std::vector<DiagnosticNote> notes{};
-  std::optional<DiagnosticInsertion> insertion = std::nullopt;
-  std::string code{};
-  std::string clause{};
-  std::string help{};
-
-  void append_trace_error(std::string& out, const engine::Tracer* tracer) const;
-};
-
-// Both the command line and the engine trace use this text layout. The trace stores plain text
-// so that streamed JSON and the interactive view can choose their own presentation.
-void render_diagnostic(std::string& out, const Message& m, std::string_view fallback,
-                       bool error, bool plain, bool colors);
 Message unreadable_source_diagnostic(std::string_view path);
 
 // A function body of the unit, for an editor's position requests (#170): its item, the
@@ -2467,7 +2437,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
             d.entity = entry;
             d.type = world.entities.rec(entry).type;
             declare(d, ast::Loc{f.item, f.body_offset});
-            members.push_back({b.add(ast::DestroyMember{destroy.field, destroy.type, entry}, 0), m.at});
+            members.push_back({b.add(ast::DestroyMember{destroy.field, destroy.type, entry, destroy.virtual_}, 0), m.at});
             changed = true;
             continue;
           }
@@ -2916,8 +2886,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   std::vector<DynamicClassEmission> dynamic_classes;
   std::set<EntityId> peer_primary_bases;
   // The classes with virtual bases whose tables, VTTs, constructors and destructors this unit
-  // emits (#1780): every polymorphic class in their hierarchies is a dynamic one, and no virtual
-  // base of a class there is also its direct nonvirtual base. Others are refused below.
+  // emits (#1780): every polymorphic class in their hierarchies is a dynamic one, and no dynamic
+  // virtual base of a class there is also its direct nonvirtual base (#2511). Others are refused
+  // below.
   std::set<EntityId> virtual_base_classes;
   std::map<EntityId, VirtualBaseModel> virtual_base_models;
   const auto virtual_base_tables = [&](EntityId c) {
@@ -2932,7 +2903,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if ((r->vbase_layout || r->dynamic) && (r->has_explicit_alignment() || internal_class(k) ||
                               names_tu_local(program, k, /*include_value_types=*/true) ||
                               (r->vbase_layout && std::ranges::any_of(r->bases, [&](const sema::BaseRec& base) {
-                                return !base.virtual_ && std::ranges::contains(r->vbase_layout->virtual_bases, base.cls);
+                                // A dynamic class that is both a direct nonvirtual base and a
+                                // virtual base needs a table per occurrence (#2511).
+                                const auto* repeated = classes.find(base.cls);
+                                return !base.virtual_ && std::ranges::contains(r->vbase_layout->virtual_bases, base.cls) &&
+                                       (!repeated || repeated->dynamic || repeated->polymorphic || repeated->vbase_layout);
                               }))))
         return false;
       return std::ranges::all_of(r->bases, [&](const sema::BaseRec& base) { return self(base.cls); });
@@ -3633,14 +3608,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     Message m{d.at.offset, spec.severity == lex::Severity::error, pp::render_diagnostic(region, *kind, args),
               locations.at(at), 0, spec.warning};
     m.source = locations.range(at, at, false);
-    if (*kind == lex::LexDiag::multichar) {
-      m.code = "lex.multichar";
-      m.clause = "lex.ccon";
-      m.help = "use a string literal for text, or spell out the integer value if that is what you intend";
-    } else if (*kind == lex::LexDiag::too_few_arguments || *kind == lex::LexDiag::too_many_arguments) {
-      m.code = "pp.macro_arity";
-      m.clause = "cpp.replace.general";
-    }
+    describe_lexical_diagnostic(m, *kind);
     for (const auto& note : d.notes) {
       const auto note_kind = lex::lex_diag_of(note.id);
       if (!note_kind || !note.range) continue;
