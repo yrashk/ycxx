@@ -965,6 +965,29 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A declaration that shares its template's name must stay out of name lookup.** On #1594 the
+  first in-class partial specialization of a member variable template worked. The second was
+  registered under the first, because "the earlier member named `v`" was that partial
+  specialization and not the primary template. In the same way, `key<A, B>` reported arguments
+  that did not match `key`.
+  - Do: when a new declaration kind reuses a name (partial or explicit specializations,
+    deduction guides), skip it in `members_before` and in the class's member records. Test with
+    two or more such declarations, not one.
+  - Do: rerun the header sweep on current `main` before starting from a reported first error. The
+    brief for `<unordered_map>` named `hash_table.hpp:557`, but the first error on `main` was at
+    line 596.
+  - Learned on #1594.
+
+- **A declaration's identity is only complete after `associated_constraints()`.** Its
+  `constraints_fp_` holds the requires-clauses' tokens from the start, but the head's and the
+  invented parameters' type-constraints are mixed in only by `associated_constraints()`. The
+  in-class redeclaration check and the out-of-class definition's match ran before it, so
+  `template <class T> int f(T);` and `template <Small T> int f(T);` were "redeclarations", and a
+  class template's `int f(Small auto)` defined outside it matched no member (#286).
+  - Do: compare a member template's identity with `associated_constraints_fp()`, which gives the
+    final fingerprint whether or not `associated_constraints()` has run.
+  - Learned on #286.
+
 - **Measure a header matrix, not one program, once the program works.** By the time #776 was
   re-measured, `<iostream>` hello had 0 errors on Linux. The useful measure was each standard
   header alone: 45 of 115 still failed. Ranking their first errors showed a few roots blocking
@@ -1004,6 +1027,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a check depends on an oracle's reading of "possibly parenthesized", probe the
     parenthesized form separately: GCC 16 moves `return (x);` but not `throw (x);`.
   - Learned on #2050.
+
+- **A lambda whose type the definition cannot finish is type-dependent.** In a function template,
+  `void (*f)(int) = [](int) {};` was rejected in the definition, not the instantiation. The
+  definition leaves an undeduced `void` result to its instantiations (`close_lambda` skips
+  deduction `in_pattern()`), so the pattern's closure has no invoker, yet the lambda-expression
+  was not marked dependent, and the conversion ran and failed there (#2383).
+  - Do: when a definition defers part of an entity's type to its instantiations, mark the
+    expressions of that type dependent, so the checks that need the type wait too.
+  - Do: probe a template-only failure with the template never instantiated. If it still fails,
+    the definition is checking something it should defer.
+  - Learned on #2383.
 
 - **A stand-in keyed on a broad property outlives its reason.** #569 kept every lambda that
   returns a polymorphic class out of native code, because such classes had no native layout then.
@@ -1064,6 +1098,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     policy checker and other pipeline code read `fn_noexcept` from the type. The first #2368 head
     failed `unit.policies_contracts` because of it.
   - Learned on #244.
+
+- **Code behind a refusal is untested, however old.** Sema had built the constructor bodies of
+  classes with virtual bases since #1796, but the back end refused to emit them. When #1780
+  lifted the refusal, `struct B : X, virtual A` constructed `X` before `A` and destroyed `A`
+  before `X`; [class.base.init]/13 and [class.dtor]/13 want the virtual bases first and last.
+  - Do: when you lift a refusal, read the code it kept unreachable as new code. Run probes that
+    log construction and destruction order against GCC and Clang before you trust it.
+  - Learned on #1780.
 
 - **`instantiating()` is true inside a member template of a class specialization.** On #1893,
   `Box<int>::g<int>` with a trailing `decltype(h(a))` failed in the mangler with "a parameter of
@@ -1382,18 +1424,26 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #1786.
 
 - **Look for an open PR on the issue a new one was split from.** #2395 was filed from the header
-  matrix as a new issue. #1594, which it narrows, already had an open, unmerged PR (#2128) that did
-  the same work. The fix was re-derived, down to the same bug: the second in-class partial
-  specialization was registered under the first, because member lookup found the earlier partial
-  and not the primary template.
-  - Do: before you reduce an issue, search the issues and open PRs that touch the same construct
-    (`gh api -X GET search/issues -f q='repo:yrashk/ycxx is:pr is:open <construct>'`).
-  - Do: when a declaration reuses its template's name (a partial or explicit specialization), skip
-    it in `members_before` and in the class's member records. Test with two or more such
-    declarations, not one.
+  matrix as a new issue. #1594, which it narrows, already had an open PR (#2128) doing the same
+  work. The fix was derived again, down to the same bug: the second partial was registered under
+  the first. Both PRs then raced to `main`, and #2430 had to fold its version into #2128's.
+  - Do: before you reduce an issue, search the open PRs on the same construct
+    (`gh api -X GET search/issues -f q='repo:yrashk/ycxx is:pr is:open <construct>'`) and the
+    issue it was split from.
+  - Do: give a new declaration form the path its kind already has, with a flag, rather than a copy
+    of it. #2128's `static_member_partial` copied `static_member_template` and lost its deduced
+    type (`static constexpr auto v<T*> = 2.5;`). `static_member_template` with the partial's
+    entity keeps it.
   - Learned on #2395.
 
 ## Evidence and tests
+
+- **`tests/own` peers are compiled without exceptions.** The harness compiles a `PEER:` source
+  with `-fno-exceptions`, so a peer cannot `try` or `catch`. On #1780, a peer that caught a
+  thrown class by its virtual base came back UNRESOLVED.
+  - Do: test a class that ycxx throws and a peer catches in `tests/unit/pipeline/linux_local_unwind`
+    (`class_throws*.cpp`). Its peer has exceptions, and the aarch64 Linux suite runs it too.
+  - Learned on #1780.
 
 - **Probe a calling convention by declaring a stand-in, not by reading the compiler's output.**
   For #1910 it was not obvious from the psABI alone whether a union of a `long double` and a
@@ -1408,6 +1458,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     needed, and write `0.0L` rather than `0`, since ycxx converts an `int` at run time at `-O0`.
   - Learned on #1910.
 
+- **Before relaxing an ABI fence, grep the open branches for what else it refuses.** #1933 let
+  bit-fields through the System V classifier while the unmerged #2125 added unnamed bit-fields
+  to the same refusal. Had the two edits landed on different lines, the merge would have been
+  clean and records with unnamed bit-fields would have taken Clang's class in every mode.
+  - Do: `git grep -n <field> origin/<branch> -- src` for the fields a fence tests, on every open
+    branch of the same area, and name in the PR how the merge must resolve.
+  - Learned on #1933.
+
 - **A header test on one Linux target can reach different system headers on the other.** #2381
   added `tests/own/headers/vector-at-exceptions.run.cpp`, gated on x86-64 Linux before merging.
   On arm64 Linux, `<vector>` reached `<linux/stddef.h>`, whose `__struct_group(..., MEMBERS...)`
@@ -1416,6 +1474,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `tests/own/headers` test that pulls in C library headers, wait for the PR's linux-arm64 CI
     job too, or gate the test on the target it was checked on with a `PARITY:` issue.
   - Learned on #2390.
+
+- **Relink an aborting exception test with the peer driver before debugging the code.** In
+  #2184, `pthread_exit` through a new `catch (...)` aborted in the unwinder, and the frame's LSDA
+  looked right. Linking the same ycxx object with GCC's driver against the same libycxx gave
+  GCC's answer. A plain cleanup with no `try` aborted the same way in ycxx's link, which is the
+  known forced-unwind gap (yrashk/libycxx#174), not the new code.
+  - Do: when an exception test aborts, link the ycxx object with `gcc -no-pie obj.o
+    -Wl,--start-group build/deps/libycxx/libycxx.a build/deps/libycxx/libycxx-abi.a
+    -Wl,--end-group -lgcc_s -lm`. That link keeps symbols for `gdb`. If it passes, the code
+    generation is fine and the problem is in ycxx's link or its runtime. Also reduce the test to
+    the same shape without the new feature.
+  - Learned on #2184.
 
 - **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
   whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed

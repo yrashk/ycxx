@@ -57,6 +57,20 @@ static_assert(M::rank<char> == 0 && M::rank<char**> == 2 && M::rank<const char> 
 static_assert(M::pair<int, long> == 1 && M::pair<long, long> == 2 && M::pair<char, long> == 0);
 template <class T> int read() { return M::key_arg<T> ? 1 : 0; }
 
+// A partial is a static data member template in all else: a deduced type, a lambda in its
+// initializer, and a requires-clause.
+template <class C> struct D {
+  template <class T> static constexpr auto v = T(1);
+  template <class T> static constexpr auto v<T*> = 2.5;
+  template <class T> static constexpr int f = 0;
+  template <class T> static constexpr int f<T&> = [] { return int(sizeof(C)); }();
+  template <class T> static constexpr int g = 0;
+  template <class T> requires (sizeof(T) > 4) static constexpr int g<T*> = 8;
+};
+static_assert(D<int>::v<int> == 1 && D<int>::v<int*> == 2.5 && D<int>::v<char> == 1);
+static_assert(D<long>::f<int&> == sizeof(long) && D<long>::f<int> == 0);
+static_assert(D<int>::g<long*> == 8 && D<int>::g<char*> == 0);
+
 int main() {
   if (S<int>::pick<int>() != 10 || S<int>::pick<char>() != 20 || S<long>::pick<int, int>() != 10) return 1;
   int w = S<char>::w<int&>;

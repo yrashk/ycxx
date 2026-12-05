@@ -158,6 +158,10 @@ public:
   QualType placeholder(bool decltype_auto, EntityId concept_ = EntityId::none) {
     return ins_->intern_type(ast::TAuto{u8(decltype_auto), concept_});
   }
+  // `C<args> auto`: the type-constraint's arguments after the first ([dcl.spec.auto.general]/2).
+  QualType placeholder(bool decltype_auto, EntityId concept_, ast::SeqId<ast::TemplateArg> args) {
+    return ins_->intern_type(ast::TAuto{u8(decltype_auto), concept_, args});
+  }
   // The placeholder for a deduced class type that names class template `t` ([dcl.type.class.deduct]).
   QualType deduced_class(EntityId t) { return ins_->intern_type(ast::TAuto{0, EntityId::none, {}, t}); }
   // The class template of `q`'s placeholder for a deduced class type, cv-qualified or not; none
@@ -625,7 +629,8 @@ enum class EntityKind : u8 {
   template_parameter_object,  // a const object, identified by its one canonical value argument
   // A this-adjusting entry of a secondary virtual table (#1154): `scope` is the function it calls,
   // `ordinal` the bytes it subtracts from `this`.
-  this_adjusting_entry
+  this_adjusting_entry,
+  base_object_constructor  // an Itanium C2 entry of a class with virtual bases, with its class as `scope`
 };
 
 // The structure behind an entity id (§4.3): for a function `(scope, name, canonical type)`, with
