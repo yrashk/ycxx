@@ -75,6 +75,17 @@ Message unreadable_source_diagnostic(std::string_view path) {
           .where = "ycxx", .code = "driver.unreadable_source"};
 }
 
+void describe_lexical_diagnostic(Message& m, lex::LexDiag kind) {
+  if (kind == lex::LexDiag::multichar) {
+    m.code = "lex.multichar";
+    m.clause = "lex.ccon";
+    m.help = "use a string literal for text, or spell out the integer value if that is what you intend";
+  } else if (kind == lex::LexDiag::too_few_arguments || kind == lex::LexDiag::too_many_arguments) {
+    m.code = "pp.macro_arity";
+    m.clause = "cpp.replace.general";
+  }
+}
+
 void render_diagnostic(std::string& out, const Message& m, std::string_view fallback,
                        bool error, bool plain, bool colors) {
   const auto color = [&](std::string_view style) { return colors ? style : std::string_view{}; };
