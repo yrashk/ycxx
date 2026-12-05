@@ -6948,7 +6948,11 @@ public:
     const bool own_type = named && named->kind == ast::TemplateArgKind::value && s_->types().is_integral(named->type);
     const auto mode = s_->compatibility();
     const bool saved = std::exchange(writing_pack_index_, mode != ast::Compatibility::spec && !own_type);
+    // A value-dependent index keeps its operators and qualified names as a `VDep*` value, as a
+    // template argument does: it is part of the type ([temp.dep.constexpr], [temp.over.link]/5).
+    const auto saved_value_argument = std::exchange(in_template_value_argument_, s_->unevaluated);
     Ex written = constant_expression();
+    in_template_value_argument_ = saved_value_argument;
     const ConstId captured = writing_pack_index_ ? written_atom(written) : ConstId::none;
     writing_pack_index_ = saved;
     Ex ie = s_->promote(written);
