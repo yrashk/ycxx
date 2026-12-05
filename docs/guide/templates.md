@@ -59,6 +59,9 @@ On macOS:
   members can pass any value-dependent expression as a template argument, such as the member
   call in `bc<!value<T>.stop_possible()>::value`.
   [#2133](https://github.com/yrashk/ycxx/issues/2133)
+- A pack expansion can name its pack only through an alias template that drops it, as in
+  `regular_invocable<F, repeat<T, I>...>` with `using repeat = T`, anywhere a pattern can be
+  written. [#2575](https://github.com/yrashk/ycxx/issues/2575)
 
 ## Deduction
 
@@ -260,8 +263,10 @@ there. It is used as `O<T>::M<args>` anywhere, and as `M<args>` in the class, it
 bodies, its default member initializers and the class's other member classes. Its members see
 both argument lists and the class's injected-class-name, and its friends work as in any class
 template, hidden friends and friend function templates included. Its specializations are
-mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). Not yet: one defined outside the
-class, and its partial and explicit specializations.
+mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). A class that is not a template can
+also declare one and define it outside, in a namespace that encloses the class
+(`struct L { template<class E> class mapping; }; template<class E> class L::mapping { … };`).
+Not yet: one of a class template defined outside it, and partial and explicit specializations.
 [#340](https://github.com/yrashk/ycxx/issues/340)
 
 ### Static data members defined outside the class

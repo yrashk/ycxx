@@ -2542,6 +2542,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
     return builtin_addressof(args.front(), begin, end);
   }
+  if (b.function == return_address || b.function == frame_address) return builtin_frame_query(b, args, begin, end);
   if (b.function == strlen) {
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
     QualType param = types().pointer(types().add_cv(builtin(Builtin::char_), Cv::const_));
@@ -2773,6 +2774,8 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case add_overflow:
     case mul_overflow:
     case clear_padding:
+    case return_address:
+    case frame_address:
     case coro_done:
     case coro_resume:
     case coro_destroy:
@@ -3885,6 +3888,40 @@ auto Sema::builtin_clear_padding(std::span<const Ex> args, u32 begin, u32 end) -
   }
   const ExprInfo info{result, ValueCategory::prvalue, 0};
   return node(ast::BuiltinCall{info, ast::BuiltinOp::clear_padding, b_->list(children)}, begin, end, info);
+}
+
+// `__builtin_return_address(n)` and `__builtin_frame_address(n)` (docs/EXTENSIONS.md): a `void*`
+// read from the frame records, `n` frames above the calling function's own. The level is an
+// argument converted to `unsigned int` as for a parameter, a floating one included, and must then
+// be a constant expression, as GCC 16 and Clang 23 take it. Clang refuses a level above 65535 and
+// GCC accepts any; ycxx refuses one in every mode, as each level is a load in the code
+// (compatibility.toml `frame-address-level`). The call is not a constant expression; constant
+// evaluation reports it ([expr.const]).
+auto Sema::builtin_frame_query(const lex::BuiltinFunctionInfo& b, std::span<const Ex> args, u32 begin, u32 end) -> Ex {
+  const Ex invalid{NodeId::none, begin, end};
+  const QualType result = types().pointer(builtin(Builtin::void_));
+  const NameId name = ins().names.intern(b.name);
+  if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return invalid;
+  if (dependent(args.front())) return dependent_node({args.front()}, begin, end, result);
+  const QualType unsigned_int = builtin(Builtin::unsigned_int);
+  const Ex level = convert(args.front(), unsigned_int, args.front().begin);
+  if (!level.ok()) return invalid;
+  const auto value = constant_probe_value(level, /*runtime_invariant=*/true);
+  if (!value || !ins().values.is<ast::VInt>(*value)) {
+    diag(level.begin, Diag::builtin_frame_level, name);
+    return invalid;
+  }
+  const ast::Bits128 bits = ast::int_bits(ins(), *value);
+  if (bits.hi != 0 || bits.lo > 65535) {
+    diag(level.begin, Diag::builtin_frame_level_range, name, u64(bits.lo));
+    return invalid;
+  }
+  const Ex literal_level = literal(unsigned_int, w_->values.integer(unsigned_int, bits.lo), ValueCategory::prvalue,
+                                   level.begin, level.end);
+  const ExprInfo info{result, ValueCategory::prvalue, 0};
+  const auto op = b.function == lex::BuiltinFunction::return_address ? ast::BuiltinOp::return_address
+                                                                     : ast::BuiltinOp::frame_address;
+  return node(ast::BuiltinCall{info, op, b_->list({at(literal_level, begin)})}, begin, end, info);
 }
 
 // Marks in `value` the value bits of an object of type `type` at byte `offset`: a union's

@@ -471,6 +471,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`grep -rn "XFAIL.*base" tests/own`, `grep -n "Not yet" STATUS.md`), and reuse the issue.
   - Learned on #2453.
 
+- **Wait for CI jobs by their exact names.** The merge train waited for a PR's Linux CI with a
+  loop that matched job names by prefix. `linux-x86_64 oracles` finished first, the loop reported
+  the PR green while `linux-x86_64` and `linux-arm64` were still running, and only a second look
+  at the check runs kept the PR out of a train it had not earned.
+  - Do: select check runs with `.name == "linux-x86_64"` (one test per required job), and stop
+    waiting only when every selected job has a conclusion. Print each job's conclusion with the
+    result, so a wrong selection shows.
+  - Learned on #209 (#2601), while reducing `<mdspan>` for #340.
+
 ## Working with Fable subagents
 
 - **Agree the contract between parts before splitting a design.** #1's engine part and C++ part
@@ -1862,6 +1871,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     scratch build, and run the form and its neighbours before designing anything.
   - Learned on #2595.
 
+- **A disambiguation rule that lists tokens should list the whole grammar class.**
+  `Parser::params_ahead` reads `T(x)` inside `S s(T(x))` as an initializer when `x` begins with
+  a literal, `+` or `-`, which no declarator can start with. It did not know the other expression
+  keywords, so `const month_day __v(month(static_cast<unsigned>(r.m)), …);` in `<chrono>`
+  declared a function (#2598). Each such case was added only when a header met it.
+  - Do: when a rule says "no declarator begins with X", check [dcl.decl.general] and list every
+    token that cannot begin one, with a test for each.
+  - Learned on #2598.
+
 - **A class item's order can differ from its declarators' order.** In a typedef with a class
   definition, the item precedes its members, but the typedef names are declared after the body.
   - Do: check lookup from a nested class member against an outer declaration of the same name,
@@ -1882,6 +1900,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a layout fact differs between a class as a base and as a complete object, test it as
     a member, an array element, a `[[no_unique_address]]` member and a base.
   - Learned on #2542.
+
+- **Check which node reaches the lowering before writing a branch for it.** On #740,
+  `out[g] = c ? Cap{…} : Cap{…}` failed in `class_source`. A new branch in `assign_class` for a
+  conditional right operand built cleanly and changed nothing: sema binds the trivial copy
+  assignment's reference parameter first, so the operand reaching IR was a `Materialize` of the
+  conditional, lowered by `materialize`. One rebuild cycle was lost. The fix went into
+  `materialize`, which also covers every other temporary materialized from a selection.
+  - Do: before adding a lowering case, print the node kind at the failing site, or read the sema
+    function that builds the node, and fix the most general place that sees it.
+  - Learned on #740.
 
 - **When a header error does not reproduce by hand, vary the caller before the callee.**
   `<filesystem>`'s "default arguments of templates are not supported yet" sat on
@@ -2844,3 +2872,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: verify the source range and related locations at the earliest failing query in JSON
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
+
+- **A -fsyntax-only oracle run misses checks GCC makes only in code generation.** GCC 16 refuses
+  a variable `__builtin_return_address` level only when it generates code, so the syntax-only
+  reject run passed it while `g++ -c` refused it. At -O2 it also took a function returning
+  `__builtin_return_address(0)` for a const function and merged two calls of it.
+  - Do: when an oracle accepts a reject line, rerun it with `-c` before recording a divergence.
+    Call a function whose result depends on its call site through a volatile pointer.
+  - Learned on #2097.
+
+- **tools/check-parity sees an AArch64 op only by its `case l2::Op::x:` label in `root()`.** #2097
+  dispatched two ops with an `if` in the selector, so the checker said aarch64 did not handle them,
+  and the policy step failed linux-x86_64 and linux-arm64 CI.
+  - Do: dispatch a new L2 op in `select.cppm` through a `case` label (or a pattern in
+    `aarch64.patterns`), and run `tools/check-policy` before pushing.
+  - Learned on #2097.
