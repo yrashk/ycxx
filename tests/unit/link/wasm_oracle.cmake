@@ -397,4 +397,65 @@ foreach(tag IN ITEMS lld ycxx)
   endif()
 endforeach()
 
+# ============================================================================
+# Scenario 4: Runtime verification of passive data remapping & reverse-order
+#             cross-object defined global init_expr topological sorting
+# ============================================================================
+run_checked("emit hardening oracle objects"
+  "${LINKER}" --emit-hardening-objs "${TMP_DIR}")
+
+# 4a: 2 active + 1 passive in 1 object (coalescing shifts passive index 2 -> 1)
+run_checked("ycxx link passive single"
+  "${LINKER}" --link --no-entry -o "${TMP_DIR}/pas_single.wasm" "${TMP_DIR}/pas_single.o")
+run_checked("wasm-validate passive single"
+  "${WASM_VALIDATE}" "${TMP_DIR}/pas_single.wasm")
+execute_process(
+  COMMAND "${WASMTIME}" --invoke run_single "${TMP_DIR}/pas_single.wasm"
+  OUTPUT_VARIABLE out_ps
+  ERROR_VARIABLE err_ps
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  RESULT_VARIABLE rc_ps
+)
+if(NOT rc_ps EQUAL 0 OR NOT out_ps STREQUAL "42")
+  cleanup_and_fail("Scenario 4a run_single expected '42', got '${out_ps}' (rc=${rc_ps}, err=${err_ps})")
+endif()
+
+# 4b: 2 objects each with passive data segments (remapped to distinct indices 1 & 2)
+run_checked("ycxx link passive two-obj"
+  "${LINKER}" --link --no-entry -o "${TMP_DIR}/pas_two.wasm" "${TMP_DIR}/pas_a.o" "${TMP_DIR}/pas_b.o")
+run_checked("wasm-validate passive two-obj"
+  "${WASM_VALIDATE}" "${TMP_DIR}/pas_two.wasm")
+execute_process(
+  COMMAND "${WASMTIME}" --invoke run_a "${TMP_DIR}/pas_two.wasm"
+  OUTPUT_VARIABLE out_pa
+  ERROR_VARIABLE err_pa
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  RESULT_VARIABLE rc_pa
+)
+execute_process(
+  COMMAND "${WASMTIME}" --invoke run_b "${TMP_DIR}/pas_two.wasm"
+  OUTPUT_VARIABLE out_pb
+  ERROR_VARIABLE err_pb
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  RESULT_VARIABLE rc_pb
+)
+if(NOT rc_pa EQUAL 0 OR NOT out_pa STREQUAL "11" OR NOT rc_pb EQUAL 0 OR NOT out_pb STREQUAL "22")
+  cleanup_and_fail("Scenario 4b expected run_a=11, run_b=22; got '${out_pa}'/'${out_pb}' (rc=${rc_pa}/${rc_pb})")
+endif()
+
+# 4c: Reverse-order [B, A] cross-object defined global init_expr (Wasm 3.0 defined-global global.get;
+# validated & executed by wasmtime 48, since wabt 1.0.36 wasm-validate only allows imported globals in init_expr)
+run_checked("ycxx link reverse-order globals [B, A]"
+  "${LINKER}" --link --no-entry -o "${TMP_DIR}/glob_rev.wasm" "${TMP_DIR}/glob_b.o" "${TMP_DIR}/glob_a.o")
+execute_process(
+  COMMAND "${WASMTIME}" --invoke run_b "${TMP_DIR}/glob_rev.wasm"
+  OUTPUT_VARIABLE out_gr
+  ERROR_VARIABLE err_gr
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  RESULT_VARIABLE rc_gr
+)
+if(NOT rc_gr EQUAL 0 OR NOT out_gr STREQUAL "35")
+  cleanup_and_fail("Scenario 4c run_b expected '35', got '${out_gr}' (rc=${rc_gr}, err=${err_gr})")
+endif()
+
 file(REMOVE_RECURSE "${TMP_DIR}")

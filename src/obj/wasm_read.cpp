@@ -1268,8 +1268,12 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
     }
     for (const auto& comdat : m.linking->comdats) {
       for (const auto& cs : comdat.symbols) {
-        if (cs.kind == comdat_kind::section && cs.index >= sections.size())
-          return fail("WASM_COMDAT_INFO section index out of range");
+        if (cs.kind == comdat_kind::section) {
+          if (cs.index >= sections.size())
+            return fail("WASM_COMDAT_INFO section index out of range");
+          if (sections[cs.index].id != static_cast<std::uint8_t>(section_id::custom))
+            return fail("WASM_COMDAT_INFO section index does not refer to a custom section");
+        }
       }
     }
   }

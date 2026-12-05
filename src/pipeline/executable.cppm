@@ -70,7 +70,7 @@ struct ArchiveLinkInputs {
   obj::target target;
   std::vector<LinkOperand> operands;
   std::vector<obj::archive::input> archives;
-  std::vector<std::string> undefined = {};  // names referenced from the start (Darwin only)
+  std::vector<std::string> undefined = {};  // names referenced from the start (Darwin and WebAssembly)
 };
 
 // A hosted Linux link (#390, #1991): every operand in link order. A source operand names the
