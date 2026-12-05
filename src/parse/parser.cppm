@@ -5552,6 +5552,14 @@ public:
       if (spans) spans->decomposable = false;
       return throw_expression();
     }
+    if (is(Tk::kw_co_yield)) {  // [expr.yield]: #318's later slice (docs/design/coroutines.md)
+      const u32 begin = pos();
+      unsupported(begin);
+      bump();
+      if (is(Tk::l_brace)) braced_init_list();
+      else assignment_expression();
+      return {NodeId::none, begin, pos()};
+    }
     Ex l = binary_expression(1, spans);
     if (is(Tk::question)) {
       if (spans) spans->decomposable = false;
@@ -6081,7 +6089,11 @@ public:
       if (writing_constraint_atom_) record_written_operator(result, Tk::kw_noexcept, {written_atom(operand)});
       return result;
     }
-    case Tk::kw_co_await:
+    case Tk::kw_co_await: {  // [expr.await]: co_await cast-expression
+      bump();
+      Ex operand = cast_expression();
+      return s_->co_await_expr(operand, begin, pos());
+    }
     case Tk::caretcaret: {
       unsupported(begin);
       bump();
@@ -7407,7 +7419,9 @@ public:
         }
       }
       if (!expect(Tk::r_paren)) kind = ast::HandlerKind::invalid;
+      ++s_->handler_depth;  // [expr.await]/2: no await-expression in a handler
       Ex handler_body = compound_in_scope();
+      --s_->handler_depth;
       s_->pop_scope();
       if (kind == ast::HandlerKind::invalid) type = placeholder;
       Ex handler = s_->node(ast::Handler{kind, type, local, sema::Sema::at(handler_body, at)}, at, pos());
@@ -7844,7 +7858,7 @@ public:
       return {NodeId::none, begin, pos()};
     case Tk::kw_try: return try_statement();
     case Tk::kw_asm: return asm_declaration();
-    case Tk::kw_co_return:
+    case Tk::kw_co_return: return co_return_statement();
     case Tk::kw_contract_assert:
     case Tk::kw_template:
       unsupported(begin);
@@ -8867,8 +8881,20 @@ public:
 
   // [stmt.return]: the operand copy-initializes the result; a void function may return a void
   // expression.
+  // [stmt.return.coroutine]: `co_return expr-or-braced-init-list(opt);`.
+  Ex co_return_statement() {
+    u32 begin = pos();
+    bump();
+    std::optional<Ex> operand;
+    if (is(Tk::l_brace)) operand = s_->braced_argument(braced_init_list());
+    else if (!is(Tk::semi)) operand = expression();
+    if (!expect(Tk::semi)) skip_to_semi();
+    return s_->co_return_stmt(std::move(operand), begin, pos());
+  }
+
   Ex return_statement() {
     u32 begin = pos();
+    s_->note_return(begin);
     bump();
     QualType rt = s_->return_type();
     Ex value;
@@ -8934,6 +8960,11 @@ public:
   Ex variable_node(const DeclSpec& spec, u32 local, Ex init, ast::EntityId dtor, u32 dbegin) {
     record_local_constant_initializer(local, dbegin, init, spec.is_constexpr);
     if (!spec.is_static) return s_->node(ast::LocalVar{local, sema::Sema::at(init, dbegin), dtor}, dbegin, pos());
+    // [expr.await]/2: not in the initializer of a static or thread-local block variable.
+    if (s_->last_await_at != ~0u && s_->last_await_at >= dbegin && s_->last_await_at < pos()) {
+      s_->diag(s_->last_await_at, Diag::coroutine_static_init);
+      return {NodeId::none, dbegin, pos()};
+    }
     if (s_->types().is_reference(s_->local(local).type)) {
       s_->diag(dbegin, Diag::not_supported, Tk::kw_static);  // a static reference (#367)
       return {NodeId::none, dbegin, pos()};

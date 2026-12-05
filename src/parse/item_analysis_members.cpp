@@ -3245,6 +3245,16 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       require_complete_class(signature.inner);
       for (const QualType t : signature.params) require_complete_class(t);
     }
+    // Its first `co_await` or `co_return` makes it a coroutine ([dcl.fct.def.coroutine]/1).
+    s_.coroutine_function = sema::Sema::CoroutineFunction{
+        .flags = f->flags,
+        .main = !(f->flags & (sema::decl_flag::member | sema::decl_flag::friend_)) &&
+                (scope == EntityId::none || (p_->world().entities.rec(scope).scope == EntityId::none &&
+                                             s_.ins().names.spelling(p_->world().entities.rec(scope).name).empty())) &&
+                s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "main",
+        .variadic = signature.variadic,
+        .params = param_locals,
+        .param_types = {signature.params.begin(), signature.params.end()}};
     bool ctor = f->flags & sema::decl_flag::constructor;
     ConstructorInitializers inits;
     if (ctor && ps_.is(lex::Tk::colon)) inits = mem_initializers();
@@ -3274,6 +3284,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       ps_.dependent_decay_copy_body = false;
       if (!ps_.at_end()) s_.diag(ps_.pos(), sema::Diag::unexpected_token, ps_.kind());
       s_.check_labels();  // labels have function scope ([stmt.label]/2)
+      root = s_.finish_coroutine(root, ps_.pos());
       // No return statement deduces the placeholder as `return;` would ([dcl.type.auto.deduct]/2).
       if (root.ok() && s_.deduces_return() && !s_.return_deduced() && !s_.return_seen() && !templated_pattern())
         if (!s_.deduce_return(nullptr, ps_.pos() > 0 ? ps_.pos() - 1 : 0)) root = {};

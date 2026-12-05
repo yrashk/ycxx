@@ -3857,6 +3857,14 @@ public:
     u32 key;
     u32 field;
   };
+  // The coroutine being defined, from its first keyword: its promise type and the promise's
+  // hidden local ([dcl.fct.def.coroutine]/3, /5).
+  struct CoroutineState {
+    QualType promise_type{};
+    u32 promise = 0;
+    u32 first = 0;
+    bool failed = false;
+  };
   struct LambdaFrame {
     EntityId closure = EntityId::none;
     EntityId call = EntityId::none;
@@ -3892,6 +3900,9 @@ public:
     QualType declared_return{};
     bool return_deduced = false;
     bool return_seen = false;
+    std::optional<CoroutineState> coroutine;
+    std::optional<u32> first_return;
+    u32 handler_depth = 0;
     NodeId pending_result = NodeId::none;  // the checked functional cast at the current return
     bool polymorphic_result = false;
     u32 no_return_deduction = 0;
@@ -4178,6 +4189,9 @@ public:
     declared_return_ = fr.declared_return;
     return_deduced_ = fr.return_deduced;
     return_seen_ = fr.return_seen;
+    coroutine_ = std::move(fr.coroutine);
+    first_return_ = fr.first_return;
+    handler_depth = fr.handler_depth;
     no_return_deduction = fr.no_return_deduction;
     loop_depth = fr.loop_depth;
     template_scopes = std::move(fr.outer_scopes);
@@ -4327,6 +4341,41 @@ public:
     return c && c->kind == EntityKind::class_ && !c->local_class && !c->unnamed_type_ordinal &&
            w.ins.names.spelling(c->name).empty();
   }
+
+  // ------------------------------------------------------------ coroutines ([dcl.fct.def.coroutine])
+
+  // What a function body is, for its first `co_await` or `co_return` to make it a coroutine:
+  // set by the body's analysis after it declares the parameters (docs/design/coroutines.md).
+  struct CoroutineFunction {
+    u32 flags = 0;  // the function's `decl_flag`s
+    bool main = false;
+    bool variadic = false;
+    std::vector<u32> params;  // the parameters' locals
+    std::vector<QualType> param_types;  // as the function type has them
+  };
+  std::optional<CoroutineFunction> coroutine_function;
+  std::optional<CoroutineState> coroutine_;
+  std::optional<u32> first_return_;  // the body's first `return` statement
+  u32 handler_depth = 0;             // the handlers enclosing the point being analysed ([expr.await]/2)
+  u32 last_await_at = ~0u;           // the last await-expression analysed
+  bool is_coroutine() const { return coroutine_.has_value(); }
+  // The first `co_await` or `co_return` of a function body ([dcl.fct.def.coroutine]/1): checks
+  // that the function can be a coroutine and finds its promise type. False once it has failed.
+  bool begin_coroutine(u32 at, lex::Tk keyword);
+  // `co_await operand` ([expr.await]).
+  Ex co_await_expr(Ex operand, u32 begin, u32 end);
+  // `co_return operand;` ([stmt.return.coroutine]); a braced-init-list operand is a braced argument.
+  Ex co_return_stmt(std::optional<Ex> operand, u32 begin, u32 end);
+  // A `return` statement: ill-formed in a coroutine ([stmt.return]/1).
+  void note_return(u32 at);
+  // The replacement body ([dcl.fct.def.coroutine]/5) of the coroutine whose function-body is
+  // `body`: a `CoroutineBody`, or `body` itself when the function is not a coroutine.
+  Ex finish_coroutine(Ex body, u32 end);
+  // The await-expression for the awaiter `o` ([expr.await]/3).
+  // `parts_out` receives the operand and the three calls.
+  Ex build_await(Ex o, ast::AwaitKind kind, u32 begin, u32 end, std::array<Ex, 4>* parts_out = nullptr);
+  // `promise.name(args)`.
+  Ex promise_call(std::string_view name, std::vector<Ex> args, u32 begin, u32 end);
 
   // ------------------------------------------------------------ the function being defined
 
