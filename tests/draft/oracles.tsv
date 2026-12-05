@@ -421,10 +421,6 @@ dcl.fct-8	364c63ddac2d8ddc	clang	1	3: illegal initializer (only variables can be
 dcl.fct-8	364c63ddac2d8ddc	gcc	1	3: function 'void fv()' is initialized like a variable ;; 4: expected ',' or ';' before 'void'
 dcl.fct-9	67e72b585a7d1899	clang	0	
 dcl.fct-9	67e72b585a7d1899	gcc	0	
-dcl.fct.def.coroutine-1	43d2914a7ac96d85	clang	1	2: no template named 'task' ;; 4: no template named 'task' ;; 10: no template named 'task' ;; 15: no template named 'task'
-dcl.fct.def.coroutine-1	43d2914a7ac96d85	gcc	1	2: 'task' does not name a type ;; 4: 'task' does not name a type ;; 10: 'task' does not name a type ;; 15: 'task' does not name a type
-dcl.fct.def.coroutine-2	b1491a56a1caa6bc	clang	1	31: std::nothrow was not found; include <new> before defining a coroutine which uses get_return_object_on_allocation_failure()
-dcl.fct.def.coroutine-2	b1491a56a1caa6bc	gcc	0	
 dcl.fct.def.default-1	87d131f39113205f	clang	1	2: an explicitly-defaulted default constructor cannot have default arguments ;; 3: explicitly-defaulted copy assignment operator must return 'S &'
 dcl.fct.def.default-1	87d131f39113205f	gcc	1	2: 'S::S(int)' cannot be defaulted ;; 3: defaulted declaration 'void S::operator=(const S&)' does not match the expected signature
 dcl.fct.def.default-2	a6fac1b6668a1ef8	clang	0	
@@ -775,8 +771,6 @@ expr.prim.lambda.general-1	9e8e1048b01edbc9	clang	0
 expr.prim.lambda.general-1	9e8e1048b01edbc9	gcc	0	
 expr.prim.lambda.general-2	97e2a37d24b50fa1	clang	1	1: expected ';' after top level declarator
 expr.prim.lambda.general-2	97e2a37d24b50fa1	gcc	1	1: expected ',' or ';' at end of input
-expr.prim.lambda.general-3	7b6f78e97490cff9	clang	1	2: cannot deduce lambda return type from initializer list ;; 4: non-local lambda expression cannot have a capture-default
-expr.prim.lambda.general-3	7b6f78e97490cff9	gcc	1	2: returning initializer list ;; 4: non-local lambda expression cannot have a capture-default
 expr.prim.req.compound-2	26202cac84f9a81e	clang	0	
 expr.prim.req.compound-2	26202cac84f9a81e	gcc	0	
 expr.prim.req.general-1	9e151e783c8c6141	clang	0	
