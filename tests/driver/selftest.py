@@ -175,6 +175,32 @@ class Fixtures(unittest.TestCase):
             check('#error expected //! error\n// PP-EXPECT:\n', 'PASS')
             check('#error unexpected\n// PP-EXPECT:\n', 'FAIL')
 
+    def test_draft_preprocess_parts_check_each_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.pp.cpp'
+            first = chapter / 'example.part-1.cpp'
+            second = chapter / 'example.part-2.cpp'
+            primary.write_text(f'// DRAFT-PART: {first.name}\n// DRAFT-PART: {second.name}\n')
+            first.write_text('#error expected //! error\n// PP-EXPECT:\n')
+            second.write_text('#define TOKEN 42\nTOKEN\n// PP-EXPECT: 42\n')
+            test, = discover.discover(root)
+            self.assertEqual(state.affected([f'tests/draft/{second.name}'], [test])[0], [test])
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'PASS', output)
+            self.assertIn(first.name, output)
+            self.assertIn(second.name, output)
+            second.write_text('#define TOKEN 41\nTOKEN\n// PP-EXPECT: 42\n')
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'FAIL', output)
+            self.assertIn('-E output differs from PP-EXPECT', output)
+            second.write_text('#define TOKEN 42\nTOKEN\n')
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'UNRESOLVED', output)
+            self.assertIn(f'{second.name}: a preprocessing part needs PP-EXPECT', output)
+
 
 class Parts(unittest.TestCase):
     @unittest.skipUnless(all(shutil.which(t) for t in ('cmake', 'ctest', 'ninja')), 'needs CMake and Ninja')
