@@ -753,8 +753,23 @@ struct VirtualBaseModel {
   std::vector<irgen::FunctionInput::SecondaryVptr> static_vptrs;
 };
 
+// How the construction tables (§2.6.3) are shaped, where the compilers differ (#2489,
+// docs/compatibility.toml `virtual-base-construction-tables`). Each compiler's VTT points into
+// its own `_ZTC` groups, so either shape links with the other's objects.
+struct ConstructionShape {
+  // Clang: the primary table of a group for a virtual base of the complete class (VTT part 4)
+  // has that base's vcall offsets. GCC leaves them out.
+  bool virtual_root_vcalls = true;
+  // GCC: a construction table's destructor entries, direct or thunks, are null words.
+  bool null_destructors = false;
+};
+
+constexpr ConstructionShape construction_shape(ast::Compatibility mode) {
+  return mode == ast::Compatibility::gcc ? ConstructionShape{false, true} : ConstructionShape{};
+}
+
 std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, const sema::Classes& classes, EntityId c,
-                                                   std::uint64_t word) {
+                                                   std::uint64_t word, ConstructionShape shape) {
   const auto& top = *classes.rec(c).vbase_layout;
   const auto vpositions = program.virtual_base_offsets(c);
   if (!vpositions || vpositions->size() != top.virtual_bases.size()) return std::nullopt;
@@ -822,10 +837,10 @@ std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, cons
       t.in_vtt = in_vtt;
       if (const auto& layout = classes.rec(k).vbase_layout)
         for (EntityId v : layout->vbase_offsets) t.vbase_offsets.push_back(std::int64_t(vpos(v)) - std::int64_t(pos));
-      // A virtual base's table has its vcall offsets; so has, in Clang's form, the primary table
-      // of a construction group for a virtual base (#2489).
+      // A virtual base's table has its vcall offsets; so has, in Clang's shape, the primary table
+      // of a construction group for a virtual base.
       const std::vector<sema::Subobject>* vcalls = symbolic && s.path.empty() ? &symbolic->vcall_overriders : nullptr;
-      if (root && virtual_root && d) vcalls = &d->vcall_overriders;
+      if (root && virtual_root && d && shape.virtual_root_vcalls) vcalls = &d->vcall_overriders;
       if (vcalls)
         for (const sema::Subobject& overrider : *vcalls) t.vcall_offsets.push_back(std::int64_t(at(overrider)) - std::int64_t(pos));
       if (root && d) {
@@ -844,6 +859,10 @@ std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, cons
           t.entries.push_back(e);
         }
       }
+      // A null word is a slot naming no function.
+      if (construction && shape.null_destructors)
+        for (VirtualBaseModel::Entry& e : t.entries)
+          if (e.slot.kind != sema::VirtualSlotKind::function) e = {{EntityId::none, e.slot.kind}};
       g.size += word * (t.vcall_offsets.size() + t.vbase_offsets.size());
       t.address_point = g.size + 2 * word;
       g.size += 2 * word + word * t.entries.size();
@@ -1898,6 +1917,7 @@ void emit_dynamic_tables(TranslationUnit& tu, sema::World& world, const std::vec
   }
   const auto slot_entry = [&](const sema::VirtualSlot& slot, std::int64_t adjustment, std::uint32_t vcall) {
     EntityId e = slot.function;
+    if (e == EntityId::none && !slot.pure) return e;  // a null word (`construction_shape`)
     if (slot.pure) e = sema::pure_virtual_handler(world);
     else if (slot.kind == sema::VirtualSlotKind::deleting_destructor)
       e = destructor_variant(world, slot.function, sema::EntityKind::deleting_destructor);
@@ -2997,7 +3017,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       // destructor installs it. Without one, its constructors and destructors are refused below.
       if (!virtual_base_tables(c)) continue;
       auto rtti = rtti_shape(c);
-      auto model = virtual_base_model(program, classes, c, world.target.pointer_size);
+      auto model = virtual_base_model(program, classes, c, world.target.pointer_size,
+                                      construction_shape(program.compatibility()));
       if (!rtti || !model || !plain_bases(*rtti) || hidden_value(c)) continue;
       const sema::DynamicClass* dynamic = record.dynamic ? &*record.dynamic : nullptr;
       const EntityId key_function = dynamic ? dynamic->key_function : EntityId::none;
