@@ -447,7 +447,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   read in the playground's first steps. The page opens the image itself (`openDistroDisk`, with
   unkernel's own tiers off): it fetches the boot set beside the kernel, and the warm set once the
   first terminal has its shell, in 4 MiB pieces under a bar below the machine with Pause and
-  Cancel. With the browser's data saver on, it waits for Start.
+  Cancel. With the browser's data saver on, it waits for Start. Every load starts a fresh machine:
+  the data disk lives in memory only, and the page deletes the disks earlier versions kept in
+  IndexedDB (#2462).
 - `.github/workflows/pages.yml` deploys on pushes to main that change the inputs, after each `ci`
   run on main, daily and by hand, and builds without deploying on pull requests.
 - The design (`site/assets/site.css`, Martian Mono and Instrument Sans in `site/fonts/`) is shared
@@ -464,7 +466,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   - CI runs PR, `main` and nightly tiers on Linux x86_64 and macOS arm64.
   - On macOS, the static libycxx build of `ycxx` exports only `main` and the allocation table.
     As a result, dyld does no per-launch weak-symbol binding (#1729).
-  - `ycxx --version` works. The fronts (`daemon`, `cxx`, `lsp`, `ctl`) are stubs that exit 2.
+  - `ycxx --version` works. An untagged build adds its git revision and commit date (#2455).
+    The fronts (`daemon`, `cxx`, `lsp`, `ctl`) are stubs that exit 2.
 - The bootstrap smoke test (`tests/bootstrap`) passes for modules, reflection, contracts,
   coroutines, `std::execution` and the other C++26 features ycxx relies on.
 - Query engine design accepted: [`docs/design/query-engine.md`](docs/design/query-engine.md)
