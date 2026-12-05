@@ -5486,6 +5486,7 @@ public:
   // A disengaged result is a list conversion this slice does not classify.
   std::optional<Ics> list_ics(const Braced& list, QualType parameter);
   std::optional<Ics> empty_list_ics(QualType object);
+  std::optional<Ics> list_constructor_ics(const Braced& list, QualType object);
 
   static Ics implicit_object_rank(const TypeRec& function, Cv object_cv, bool object_rvalue) {
     if (!cv_within(object_cv, function.fn_cv)) return {};
