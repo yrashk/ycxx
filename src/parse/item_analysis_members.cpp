@@ -3356,9 +3356,12 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
   for (std::size_t d : gi.g.const_depths) depths.insert(d);
   for (std::size_t d : gi.g.alias_depths) depths.insert(d);
   for (const auto& u : gi.g.usings) depths.insert(u.depth);
+  for (const auto& pack : gi.g.pack_extents) depths.insert(pack.depth);
   const std::size_t const_count = std::min(gi.g.consts.size(), gi.g.const_values.size());
   for (std::size_t d : depths) {
     s_.push_scope();
+    for (const auto& pack : gi.g.pack_extents)
+      if (pack.depth == d) s_.replay_pack_extent(pack.name, pack.count);
     for (std::size_t i = 0; i < gi.g.aliases.size(); ++i)
       if ((i < gi.g.alias_depths.size() ? gi.g.alias_depths[i] : 0) == d) {
         if (i < gi.g.alias_is_tag.size() && gi.g.alias_is_tag[i])

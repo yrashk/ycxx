@@ -78,6 +78,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Use the empty and nonempty specializations. For a move init-capture, make the move constructor
   observable so a simple copy capture fails the same test. Learned on #350.
 
+- **Replay enclosing pack extents with generic lambdas.** The lambda's call operator has no
+  slots for the enclosing function's parameter pack. Its `sizeof...` needs the bound count and
+  the pack's lexical depth. Keep the extent through nested replay so a nearer ordinary parameter
+  can still hide it. Learned on #1127.
+
 - **Render the website treemap from the same layout as the README.** A second layout flattened
   the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's
   feature data and let the browser add tooltips and filter dimming. This keeps links and labels
