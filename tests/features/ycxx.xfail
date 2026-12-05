@@ -273,7 +273,6 @@ draft/temp/temp.mem.enum-1.accept.cpp 'template' not supported yet
 draft/temp/temp.names-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/temp/temp.names-3.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/temp/temp.names-4.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.param-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.param-2.accept.cpp 'class' not supported yet
 draft/temp/temp.param-4.reject.cpp errors elsewhere: 'using' not supported yet
 draft/temp/temp.param-7.accept.cpp 'template' not supported yet

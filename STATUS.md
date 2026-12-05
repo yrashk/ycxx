@@ -2621,8 +2621,18 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   alias templates (`ClassRec::alias_templates`), which lookup treats as type templates
   (`Sema::is_member_type_template`). A specialization named in a complete-class context of the
   enclosing class is instantiated at that class's end (`Program::is_complete`).
-- Not yet: member class templates of class templates, declared before their definition or defined
-  outside the class, and their partial and explicit specializations (#340); a class head qualified
+- Member class templates of class templates, defined in the class, also after a declaration
+  there (`member_class_template_declaration`, #340). Each specialization of the class replays the
+  member template, so its template entity is scoped to that specialization, and its
+  specializations take the class's arguments as their outer levels (`instantiate_class`) and
+  mangle as `N5OuterIlE2InIcEE`. Substitution maps a pattern's member template to the
+  specialization's (`Templates::substitute`). A member template's specialization is a member of
+  its class (`Sema::enclosing_class`): its members find the enclosing class's injected-class-name
+  and, unqualified, its sibling member templates (`own_member_alias_template`). Its friends are
+  those of a member class of a class template (`member_class_template_friend`), friend function
+  templates included.
+- Not yet: member class templates defined outside the class, and their partial and explicit
+  specializations (#340); a class head qualified
   by a namespace (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
   (hiding in the class's own scope), #124 (`static inline` members are strong).
 
@@ -4812,7 +4822,7 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   One defined in a named member class of a class template, at any depth, is a templated friend as
   below: each specialization's member class declares its own (#2109). Tests:
   `tests/own/argument-dependent-lookup/member-class-template-friend*`. A member class template's
-  friends wait on member class templates (#340). As for a class template's own friends, one that
+  friends, and a friend function template in either, are handled the same way (#340). As for a class template's own friends, one that
   two specializations define is not diagnosed as a redefinition (#1148).
 - **Friends in class templates** ([temp.friend], `templated_friend` in parse.cppm, #259): an
   unqualified friend function definition in a namespace-scope class template (or partial
@@ -4979,8 +4989,7 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   Tests: `tests/own/classes/nested-class-names-enclosing-after-constructor.run.cpp`,
   `nested-class-enclosing-data-member-hides.reject.cpp`.
 - Open: a non-dependent other specialization (`A<long>` by value, `A<long>::f()`) in the class's
-  own member bodies is still reported incomplete (#1149). A member class template's injected
-  name waits for member class templates (#340). Qualified template-ids naming an inherited
+  own member bodies is still reported incomplete (#1149). Qualified template-ids naming an inherited
   injected-class-name (`D::B<long>`, `DT::template B<long>`) are tracked in #1809.
 
 ## Templates, ζ step 7: static data members of class templates (#88, 2026-11-18)
@@ -7791,8 +7800,7 @@ the body. A non-generic lambda body uses its own evaluation context.
     is declared, since a dependent layout query in a signature is not substituted (#209);
   - a conditional as a template argument outside a default: done for deduction guides (#1781)
     and, with integral alternatives, in function template signatures (#209 below); a
-    concept-id over a `decltype` alias is still rejected (#1882);
-  - defaults of a member class template of a class template (#340).
+    concept-id over a `decltype` alias is still rejected (#1882).
 
 ## Conditional template arguments in signatures and dependent static member bounds (#209 slice, 2026-12-03)
 

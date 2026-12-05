@@ -65,6 +65,23 @@ template <class T> struct Outer {
 
 int sum_all(Outer<int>::Pair<char> p) { return p.sum(); }
 
+// A variadic class: a sibling member template named in a static member function template.
+template <class... Vs> struct Zip {
+  template <bool C> struct It { int p; };
+  template <bool C> struct Se {
+    int e;
+    template <bool O> static constexpr int distance(const It<O>& x, const Se& y) { return y.e - x.p; }
+  };
+};
+
+// A default argument that uses the class's parameter, and a member template of a member template.
+template <class T> struct Deep {
+  template <class U, int N = sizeof(T)> struct M {
+    static constexpr int n = N;
+    template <class W> struct N2 { T t; U u; W w; };
+  };
+};
+
 int main() {
   View<long> v{3};
   int total = 0;
@@ -79,5 +96,9 @@ int main() {
   if (sum_all({2, '\x03'}) != 5) return 5;
   Outer<int>::Pair<long> q{1, 2, nullptr};
   if (q.owner != nullptr || q.sum() != 3) return 6;
+  if (Zip<int, long>::Se<true>::distance(Zip<int, long>::It<false>{1}, Zip<int, long>::Se<true>{4}) != 3) return 7;
+  if (Deep<int>::M<char>::n != 4) return 8;
+  Deep<int>::M<long>::N2<char> d{1, 2, 3};
+  if (d.t + d.u + d.w != 6) return 9;
   return 0;
 }
