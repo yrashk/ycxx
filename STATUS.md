@@ -17,6 +17,40 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `tests/own/pp/predefined-exceptions-*` check the macro against Clang per target;
   `tests/daemon/no_exceptions.py` checks it resident and cold with and without -fno-exceptions.
 
+## Linux: typed class handlers (#2454, 2026-12-05)
+
+- On x86-64 and AArch64 Linux, a block `try` can have any number of `catch (T&)` and
+  `catch (const T&)` handlers for complete class types `T`, optionally followed by `catch (...)`.
+  The handlers are tried in order ([except.handle]/5), a handler for a base class takes a derived
+  exception ([except.handle]/3), and the handler's reference binds to the exception object
+  itself. An exception no handler takes runs the try block's destructors and goes on to the
+  enclosing try block, or out of the function ([except.throw]/2).
+- IR: each handler is an `eh.match` (stateful, `Flag::catch_all` for `catch (...)`) and a
+  `cond_br`; catch (...) is the unconditional last branch, so a forced unwind that lands with
+  selector 0 enters it. Lowering stores the landing's selector in a frame slot (I1: no unwinding
+  call between a landing and its dispatch; lowering checks it) and compares the low 32 bits
+  against the filter. It walks each landing's L1 pad graph to build the site's handler chain,
+  innermost try first, with a cleanup action (0) at the end when the no-match path runs any code.
+  `unwind_br` carries the chain index; `l2::Function` has `handler_chains` and `type_table`.
+- LSDAs list one action record per chain element and a type table whose filter k sits at
+  `ttype_end - 4k`, through a local `.data.rel.ro` cell holding the `_ZTI` symbol (encoding
+  0x9b). The ELF writer checks each entry's relocation and cell.
+- In a noexcept function, a try block's chain ends with a cleanup, and the last no-match path
+  calls `__cxa_begin_catch` and then `std::terminate` ([except.spec]/5); calls outside try blocks
+  still have no rows (compatibility.toml `noexcept-try-terminate`).
+- `pipeline::front` certifies each handler class's `type_info` (declared or defined in the unit)
+  and declares `std::terminate` for catching functions. sema accepts reference-to-class handlers
+  only; a by-value class handler is still refused.
+- Not yet: by-value class, pointer, scalar and `std::nullptr_t` handlers and function try blocks
+  (#89); Darwin (#1930). Follow-ups: a destructor or `__cxa_end_catch` that throws during
+  unwinding must terminate (#2457); `type_info` names of internal-linkage classes (#2458); the
+  selector slot under a future L1 inliner (#2459).
+- `own/block-try-catch/class-handlers.run.cpp` covers ordering, bases, duplicate filters, nesting,
+  loops, rethrow and a destructor that catches internally; `class-handler-noexcept.run.cpp` the
+  terminate path; `own/headers/vector-at-catch.run.cpp` libycxx's `std::out_of_range` by its own
+  class and its bases; `unit_x86_64` decodes the LSDAs. GCC-compiled throwers and catchers
+  interoperate both ways, in a GCC link and in ycxx's own.
+
 ## Linux: try blocks with a catch (...) handler, and rethrow (#2184, 2026-12-04)
 
 - On x86-64 and AArch64 Linux, a block `try` whose one handler is `catch (...)` takes every
@@ -29,12 +63,11 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `throw;` lowers to `__cxa_rethrow` with an unwind successor, so it may have objects to destroy
   ([expr.throw]/4). `pipeline::front` declares `__cxa_rethrow` with the handler runtime for a
   function with a try block or a rethrow (`handles_exceptions`, `FunctionDef::catches`).
-- IR: a call, throw or rethrow whose pad leads to a handler carries `Flag::caught`, which
-  lowering passes to its `unwind_br`. The x86-64 and AArch64 LSDAs give such a call the catch
-  (...) action (filter 1, a null type entry), any number of times per frame. A noexcept function
-  with try blocks lists only its pad calls, so an exception from any other terminates
-  ([except.spec]/5).
-- Not yet: typed handlers (#89); a try block in a function where something the stacks do not
+- IR: a call, throw or rethrow whose pad leads to a handler carries `Flag::caught`. Since #2454
+  lowering ignores it and gives `unwind_br` the site's handler chain instead (section above); a
+  catch (...) chain is filter 1 with a null type entry. A noexcept function with try blocks lists
+  only its pad calls, so an exception from any other terminates ([except.spec]/5).
+- Not yet: typed class handlers came with #2454; a try block in a function where something the stacks do not
   record could throw is refused; Darwin (#1930). A forced unwind (`pthread_exit`) through a
   catch (...) runs it in a link with GCC's driver, and aborts in ycxx's own link, as through any
   cleanup there (yrashk/libycxx#174).
@@ -3401,6 +3434,13 @@ template's tokens again with the arguments bound.
   still replays its type-id, which diagnoses a zero or negative bound where it is written
   ([dcl.array]/1, [temp.dep.constexpr], [temp.alias]/2, #1191). These alias forms used to crash
   the parser. Tests: `tests/own/templates/dependent-array-bound-*`.
+- A non-type parameter whose type depends on earlier parameters (`T N = 0`,
+  `enable_if_t<C<T>, int> = 0`) keeps a concrete default in the default's own type. Completing
+  the arguments converts it to the substituted parameter type; a type that cannot be formed or
+  a narrowing conversion is a deduction failure ([temp.param]/16, [temp.deduct.general]/5).
+  Null pointer arguments are `L <pointer type> 0 E` and a `std::nullptr_t` one `LDnE`, `LDn0E` in
+  clang mode (`clang-nullptr-template-argument`). Tests:
+  `tests/own/templates/nontype-dependent-type-default.*`. [#2481](https://github.com/yrashk/ycxx/issues/2481)
 - Tests: `tests/own/templates/f1-*` (spec-only, plus ten from the review): 47 of 48 pass; the
   other calls through a function pointer (#24). 9 more draft examples pass ([temp.over], [temp.deduct.general],
   [temp.deduct.partial], [temp.arg.general], [temp.deduct.type]).
@@ -7932,3 +7972,23 @@ the body. A non-generic lambda body uses its own evaluation context.
   - The same arguments in a function template's signature, which needs the member call's
     dependent form (#209).
   - libycxx's `unstoppable_token` also calls a member on an object of unknown value (P2280, #2140).
+
+## Objects of unknown value in constant expressions (#2140, 2026-12-03)
+
+- An object or reference whose lifetime began outside a constant evaluation and that is not
+  usable in constant expressions is one object of constexpr-unknown dynamic type ([expr.const],
+  P2280). This covers namespace-scope class objects and references, static data members and
+  variable template specializations of that kind, and class reference parameters. Its address
+  and its non-virtual constexpr member functions can be used, as in libycxx's
+  `__unknown_token<T>.stop_possible()`. Reading it is diagnosed as not usable, and a virtual call
+  on it as having a constexpr-unknown dynamic type (`tests/own/consteval/unknown-objects`).
+- The interpreter builds such a global object lazily (`Machine::unknown_global_object` and
+  `unknown_global_reference`). `Evaluator::evaluate` imports class reference parameters as opaque
+  referents.
+- A namespace-scope reference bound to such a class object, as in `Box<int>& ok = i;`, now has a
+  constant initializer, its address (#367, `class-reference-binding.run.cpp`). A call through a
+  namespace-scope closure object that is not `constexpr`, as in `auto ID = [](auto a) { return a; };`
+  and `static_assert(ID(3) == 3);`, is constant too. Three draft examples no longer fail:
+  [basic.lval] example 1, [expr.prim.lambda.closure] examples 3 and 9.
+- Not yet (#2151): automatic local objects other than parameters, GCC's virtual call on an extern
+  object in gcc mode (`constexpr-unknown-object-virtual-call`), arrays of class type, `typeid`.

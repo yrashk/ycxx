@@ -180,9 +180,9 @@ def lower_proposals(test, ctx, tr, flags, timeout, work):
     return out, [*extra, *rest], (r if r.status != 0 else None)
 
 
-def draft_companion(test, name, directive):
-    if not re.fullmatch(r'[A-Za-z0-9_.-]+\.cpp', name):
-        raise Unresolved(f'{directive} must name a sibling .cpp basename: {name!r}')
+def draft_companion(test, name, directive, suffix='.cpp'):
+    if not re.fullmatch(rf'[A-Za-z0-9_.-]+{re.escape(suffix)}', name):
+        raise Unresolved(f'{directive} must name a sibling {suffix} basename: {name!r}')
     path = test.path.with_name(name)
     if kind_of(path) or not path.is_file() or path.resolve().parent != test.path.parent.resolve():
         raise Unresolved(f'{directive} must name an existing companion source: {name!r}')
@@ -249,15 +249,16 @@ def draft_units(test):
     for spec in test.directives['DRAFT-UNIT']:
         fields = spec.split()
         if not 1 <= len(fields) <= 2:
-            raise Unresolved(f'DRAFT-UNIT expects a source and an optional module name: {spec!r}')
-        path = draft_companion(test, fields[0], 'DRAFT-UNIT').resolve()
+            raise Unresolved(f'DRAFT-UNIT expects a source and an optional module name or header role: {spec!r}')
         module = fields[1] if len(fields) == 2 else None
+        header = module in ('@include', '@header')
+        path = draft_companion(test, fields[0], 'DRAFT-UNIT', '.h' if header else '.cpp').resolve()
         if path in paths:
             raise Unresolved(f'duplicate DRAFT-UNIT source: {fields[0]!r}')
-        if module and (not MODULE_NAME.fullmatch(module) or module in modules):
-            raise Unresolved(f'invalid or duplicate DRAFT-UNIT module name: {module!r}')
         paths.add(path)
-        if module:
+        if module and not header:
+            if not MODULE_NAME.fullmatch(module) or module in modules:
+                raise Unresolved(f'invalid or duplicate DRAFT-UNIT module name: {module!r}')
             modules.add(module)
         units.append((path, module))
     return units
@@ -268,13 +269,18 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
     work = work.resolve()
     units = []
     for path, module in draft_units(test):
+        if module == '@include':
+            continue
         files = with_headers(path, flags)
         units.append((path, module, expected_errors(files, compiler=ctx.cut.name),
                       expected_errors(files, 'warning')))
+    if not any(module != '@header' for _, module, _, _ in units):
+        raise Unresolved('DRAFT-UNIT needs a source translation unit')
     if any(errors for _, _, errors, _ in units) != (test.kind == 'reject'):
         raise Unresolved('DRAFT-UNIT error markers must agree with the test kind')
 
     cut = ctx.cut
+    lacks_header_units = cut.name == 'ycxx' and any(module == '@header' for _, module, _, _ in units)
     compile_flags = flags
     if any(module for _, module, _, _ in units):
         if cut.name == 'clang':
@@ -283,15 +289,39 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
             compile_flags = [*flags, '-fmodules']
     objects = []
     for path, module, expected, warnings in units:
+        is_header = module == '@header'
+        if is_header and lacks_header_units:
+            # The compiler checks the module source and import itself. It has no header-unit build option yet.
+            continue
         obj = work / (path.stem + '.o')
-        pcm = work / (module.replace(':', '-') + '.pcm') if module and cut.name == 'clang' else None
-        options = ['-x', 'c++-module', '--precompile'] if pcm else ['-c']
+        pcm = None
+        if is_header:
+            options = ['-fmodule-header=user', '-x', 'c++-header']
+            if cut.name == 'clang':
+                headers = work / 'headers'
+                headers.mkdir(exist_ok=True)
+                pcm = headers / (path.name + '.pcm')
+        elif module and cut.name == 'clang':
+            pcm = work / (module.replace(':', '-') + '.pcm')
+            options = ['-x', 'c++-module', '--precompile']
+        else:
+            options = ['-c']
         step = f'compile {path.name}'
         r = run(tr, step, cut.build(path, pcm or obj, [*compile_flags, *options]), timeout, cwd=work)
         problems = verify_diagnostics(ctx, tr, expected, warnings, r, work)
         if problems:
             raise (Crashed if crashed(r.status) else Failed)(f'{path.name}: ' + '; '.join(problems))
         if expected:
+            continue
+        if is_header:
+            if pcm:
+                artifact = pcm
+            else:
+                artifact = work / 'gcm.cache' / path.relative_to(path.anchor).with_suffix('.h.gcm')
+            if not artifact.is_file():
+                raise Unresolved(f'{step} did not produce its header unit')
+            if pcm:
+                compile_flags = [*compile_flags, f'-fmodule-file={pcm}']
             continue
         if pcm:
             if not pcm.is_file():
@@ -307,7 +337,11 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
             raise Unresolved(f'{step} did not produce the declared module {module}')
         objects.append(obj)
 
+    if lacks_header_units:
+        raise Failed('ycxx has no header-unit build option')
     if test.kind == 'run':
+        if not objects:
+            raise Unresolved('DRAFT-UNIT run needs an object to link')
         exe = work / f'{cut.name}.out'
         r = run(tr, 'link', cut.build(objects[0], exe, [*flags, *objects[1:]]), timeout, cwd=work)
         if r.status != 0:

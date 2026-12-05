@@ -6951,7 +6951,9 @@ public:
       return types().is_void(pointee) || types().is_function(pointee) || require_complete(pointee, at_);
     }
     if (!require_complete(object, at_)) return false;
-    if (!types().is_class(object)) return true;
+    // A reference handler binds to the exception object itself ([except.handle]/15–16); a class
+    // object handler copy-initializes its own object, which is not supported yet (#89).
+    if (!types().is_class(object) || types().is_reference(type)) return true;
     diag(at_, Diag::not_supported, lex::Tk::kw_catch);
     return false;
   }

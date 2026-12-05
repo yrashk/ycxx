@@ -1008,6 +1008,18 @@ class Mangler {
       }
       if (ast::is_pointer(in_, a.type) && ast::is_function(in_, ast::pointee_of(in_, a.type)))
         return function_pointer_argument(a);
+      // A null object pointer: `L <pointer type> 0 E`, as a null function pointer is. A
+      // `std::nullptr_t` argument is the `nullptr` literal, `LDnE`, which Clang writes `LDn0E`
+      // (§5.1.5.7, §5.1.6; `clang-nullptr-template-argument` in docs/compatibility.toml).
+      if (in_.values.is<ast::VNullptr>(a.value)) {
+        if (ast::is_pointer(in_, a.type)) {
+          auto t = type(a.type);
+          if (!t) return t;
+          return "L" + *t + "0E";
+        }
+        if (auto b = ast::builtin_of(in_, a.type); b && *b == ast::Builtin::nullptr_t)
+          return compatibility_ == ast::Compatibility::clang ? "LDn0E" : "LDnE";
+      }
       if (ast::is_pointer(in_, a.type) && in_.values.is<ast::VLvalue>(a.value))
         return object_pointer_argument(a, class_parameter_type && in_.same_type(a.type, *class_parameter_type));
       // A value of an enumeration type: `L <type> <value> E`, the type as any <type> is, the value

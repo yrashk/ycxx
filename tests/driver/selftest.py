@@ -117,6 +117,43 @@ class Fixtures(unittest.TestCase):
                     self.assertIn('unexpected error', check('FAIL'))
                     reject.rename(primary)
 
+    def test_draft_units_track_textual_headers_and_build_header_units(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.run.cpp'
+            header = '// DRAFT-UNIT: imported.h @header\n'
+            consumer = '// DRAFT-UNIT: consumer.cpp\n'
+            source = chapter / 'consumer.cpp'
+            (chapter / 'imported.h').write_text('inline constexpr int imported = 7;\n')
+            (chapter / 'textual.h').write_text('#error expected textual error //! error\n')
+            for name in toolchain.ORACLES:
+                compiler = self.compilers[name]
+                if not compiler.available:
+                    continue
+                ctx = kinds.Ctx(REPO, compiler, self.compilers, 'clang', self.ctx.work, self.ctx.timeout)
+
+                def check(want):
+                    test, = discover.discover(root)
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, want, output)
+                    return test
+
+                with self.subTest(compiler=name):
+                    source.write_text('import "imported.h";\nint main() { return imported; }\n')
+                    primary.write_text(header + consumer + '// EXIT: 7\n')
+                    test = check('PASS')
+                    self.assertEqual(state.affected(['tests/draft/imported.h'], [test])[0], [test])
+                    primary.write_text(consumer + header + '// EXIT: 7\n')
+                    check('FAIL')
+                    reject = primary.rename(chapter / 'example.reject.cpp')
+                    reject.write_text('// DRAFT-UNIT: textual.h @include\n' + consumer)
+                    source.write_text('#include "textual.h"\n')
+                    test = check('PASS')
+                    self.assertEqual(state.affected(['tests/draft/textual.h'], [test])[0], [test])
+                    reject.rename(primary)
+
     def test_preprocess_expectations_use_tokens_and_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
