@@ -156,6 +156,8 @@ On macOS, programs can use these dependent forms in template arguments:
   [#1748](https://github.com/yrashk/ycxx/issues/1748)
 - Calls through a dependent qualified name, as in `bool_constant<(G::min() < G::max())>`.
   [#1855](https://github.com/yrashk/ycxx/issues/1855)
+- Explicit type conversions to a dependent type, as in `bool_constant<T() == T::value>`,
+  `ic<T{1, 2} + 0>` and `ic<static_cast<int>(T())>`. [#2392](https://github.com/yrashk/ycxx/issues/2392)
 - Unqualified static members of the current instantiation, as in
   `constant_wrapper<(value = R::value)>` and a data member of type
   `__subrange_size<size_type, _StoreSize>`. [#1775](https://github.com/yrashk/ycxx/issues/1775)
@@ -207,7 +209,8 @@ They can also declare static data member templates
 - as `C::v<args>`
 - as `object.v<args>`
 
-They cannot be partially or explicitly specialized yet.
+They can be partially specialized in the class (`template<class T> static constexpr int v<T*> = 2;`),
+also in a class template. They cannot be explicitly specialized yet.
 [#340](https://github.com/yrashk/ycxx/issues/340) [#1594](https://github.com/yrashk/ycxx/issues/1594)
 
 ### Static data members defined outside the class

@@ -7699,6 +7699,13 @@ public:
   static constexpr std::string_view binary_spellings[] = {"*", "/", "%", "+", "-", "<<", ">>", "<", ">", "<=", ">=",
                                                           "==", "!=", "&", "^", "|", "&&", "||", ",", "<=>"};
 
+  // [over.match.oper]/3.3, /11: when no operator function is selected, an operand of class type
+  // can reach a built-in arithmetic, comparison, bitwise or shift operator through a conversion
+  // function ([over.built]/13, /17). The operands as the selected built-in candidate takes them;
+  // none when no built-in candidate is viable. An operand that is not `ok()` means an error was
+  // reported (an ambiguous choice). Pointer, enumeration and member pointer candidates are #2415's.
+  std::optional<std::pair<Ex, Ex>> builtin_class_operands(BinOp op, Ex l, Ex r, u32 op_at);
+
   // The built-in member pointer operators ([expr.mptr.oper]). Access checking takes place when
   // the address expression names the field ([expr.unary.op]).
   Ex member_pointer_access(Ex object, Ex pointer, bool arrow, u32 op_at);

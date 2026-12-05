@@ -68,6 +68,10 @@ members declared later in the class.
 - Unary operators, prefix increment and compound assignments can find hidden friends by
   argument-dependent lookup.
 - Nonmember operators can be called explicitly by name, including with namespace qualification.
+- A class object with a conversion function to an arithmetic type works with the built-in
+  arithmetic, comparison, bitwise and shift operators, as in `w == 0` or `c + 1`
+  ([#2392](https://github.com/yrashk/ycxx/issues/2392)). Unary, pointer and enumeration forms
+  are [#2415](https://github.com/yrashk/ycxx/issues/2415).
 
 [#219](https://github.com/yrashk/ycxx/issues/219)
 
@@ -356,8 +360,9 @@ On macOS, programs can use placeholder types:
 - deduced and trailing return types, in templates too;
 - `Concept auto` in ordinary block variables with an `= expression` initializer, with a prior
   unqualified type concept;
-- abbreviated function templates (`int f(auto x)`, `Concept auto`, `auto... xs`) at namespace
-  scope and as member functions, also of class templates, with Clang's and GCC's names.
+- abbreviated function templates (`int f(auto x)`, `Concept auto`, `Concept<int> auto`,
+  `auto... xs`) at namespace scope, as member functions and as constructors, also of class
+  templates and defined outside the class, with Clang's and GCC's names.
 
 [#286](https://github.com/yrashk/ycxx/issues/286)
 

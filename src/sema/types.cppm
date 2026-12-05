@@ -158,6 +158,10 @@ public:
   QualType placeholder(bool decltype_auto, EntityId concept_ = EntityId::none) {
     return ins_->intern_type(ast::TAuto{u8(decltype_auto), concept_});
   }
+  // `C<args> auto`: the type-constraint's arguments after the first ([dcl.spec.auto.general]/2).
+  QualType placeholder(bool decltype_auto, EntityId concept_, ast::SeqId<ast::TemplateArg> args) {
+    return ins_->intern_type(ast::TAuto{u8(decltype_auto), concept_, args});
+  }
   // The placeholder for a deduced class type that names class template `t` ([dcl.type.class.deduct]).
   QualType deduced_class(EntityId t) { return ins_->intern_type(ast::TAuto{0, EntityId::none, {}, t}); }
   // The class template of `q`'s placeholder for a deduced class type, cv-qualified or not; none
@@ -625,7 +629,8 @@ enum class EntityKind : u8 {
   template_parameter_object,  // a const object, identified by its one canonical value argument
   // A this-adjusting entry of a secondary virtual table (#1154): `scope` is the function it calls,
   // `ordinal` the bytes it subtracts from `this`.
-  this_adjusting_entry
+  this_adjusting_entry,
+  base_object_constructor  // an Itanium C2 entry of a class with virtual bases, with its class as `scope`
 };
 
 // The structure behind an entity id (§4.3): for a function `(scope, name, canonical type)`, with
@@ -709,9 +714,11 @@ public:
     // A variable's type is not part of its identity; a function's is ([basic.link]).
     // A data member is never redeclared with a different type in the same class, and two units or
     // revisions in a shared World may define distinct classes of the same name with different
-    // member types (#1730): include its canonical type so `rec(e).type` is never stale.
+    // member types (#1730): include its canonical type so `rec(e).type` is never stale. So does
+    // each constructor's base-object entry (#1780).
     if (r.kind == EntityKind::function || r.kind == EntityKind::constructor || r.kind == EntityKind::destructor ||
-        r.kind == EntityKind::function_template || r.kind == EntityKind::data_member)
+        r.kind == EntityKind::function_template || r.kind == EntityKind::data_member ||
+        r.kind == EntityKind::base_object_constructor)
       f = ast::mix(f, types_->fp(types_->canonical(r.type)));
     if (r.kind == EntityKind::variable) f = ast::mix(f, std::to_underlying(r.lang));
     // A static local's number among its function's statics of its name ([stmt.dcl]/3).
