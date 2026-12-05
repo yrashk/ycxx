@@ -16,6 +16,11 @@ class P {
 template <class T> struct P::M { T t; };
 P::M<int> hidden; //! error
 
+struct B {
+  template <class T = int> struct M;
+};
+template <class T = int> struct B::M {}; //! error
+
 namespace other {
 template <class T> struct ::A::M {}; //! error
 }

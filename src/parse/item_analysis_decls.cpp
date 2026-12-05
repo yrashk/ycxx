@@ -2450,13 +2450,34 @@ auto ItemAnalysis::member_class_template_definition(Tk key, NameId name, u32 nam
     return bad();
   }
   ast::DeclSema sem = class_template_decl(name, true, owner);
-  // Defined outside its class, it has the head and access of its declaration there.
+  // Defined outside its class, it has the head, default arguments and access of its declaration
+  // there, and is defined once ([basic.def.odr]/1).
   const bool outside = it_->qualifier_begin < it_->qualifier_end;
   if (outside) {
     const sema::ClassRec* record = p_->classes().find(owner);
     if (!record || !std::ranges::contains(record->alias_templates, sem.entity, &sema::NestedType::entity)) {
       s_.diag(name_at, Diag::no_member, name, s_.types().class_type(owner));
       return bad();
+    }
+    if (const auto prior = p_->declaration(sem.entity, k_)) {
+      if (prior->flags & sema::decl_flag::definition) {
+        s_.diag(name_at, Diag::class_redefinition, name);
+        return bad();
+      }
+      // [temp.param]/12: the declaration's default arguments are available, and none is given again.
+      std::vector<ast::TemplateParamSema> head = s_.world().ins.seqs.elements(sem.template_params);
+      const std::vector<ast::TemplateParamSema> earlier = s_.world().ins.seqs.elements(prior->template_params);
+      for (std::size_t i = 0; i < head.size() && i < earlier.size(); ++i) {
+        if (!earlier[i].has_default) continue;
+        if (head[i].has_default) {
+          s_.diag(name_at, Diag::default_redefined);
+          return bad();
+        }
+        head[i].has_default = 1;
+        head[i].default_ = earlier[i].default_;
+        head[i].rank_type_default = earlier[i].rank_type_default;
+      }
+      sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(head));
     }
   }
   // [basic.scope.scope]/4, [temp.pre]/7: no other member of its class has its name; an earlier

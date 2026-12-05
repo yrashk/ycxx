@@ -2662,8 +2662,9 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   outside it (`template<class E> class L::mapping { … }`, as `<mdspan>`'s layouts do, #340).
   `member_class_qualifier` takes the single template-head as the member template's own and finds
   the template among the class's member type templates; `member_class_template_definition`
-  defines the same entity, which must have an equivalent head and keeps the access of its
-  declaration in the class.
+  defines the same entity, which must have an equivalent head and keeps the access and default
+  template arguments of its declaration in the class; a second definition or a repeated default
+  argument is an error.
 - Not yet: member class templates of class templates defined outside the class
   (`template<class T> template<class U> struct O<T>::M`), and partial and explicit
   specializations of member class templates (#340); a class head qualified
