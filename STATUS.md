@@ -3198,8 +3198,8 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   [#2453](https://github.com/yrashk/ycxx/issues/2453), [#1426](https://github.com/yrashk/ycxx/issues/1426)
 - A conditional whose arms are glvalues of one class category that differ only in cv
   (`c ? const_pos : pos`) is a glvalue of the more qualified type ([expr.cond]/4.1, /5); it no
-  longer makes a prvalue copy. `std::istringstream`/`ostringstream` programs now pass the front
-  end and stop at link on virtual-base constructors (#1780).
+  longer makes a prvalue copy. With these, `std::istringstream` input (`in >> n >> word`) runs
+  (`tests/own/headers/sstream-input.run.cpp`).
 - Ordinary nonmember operators can be called explicitly as `operator+(a, b)`, `::operator+(a, b)`
   or `N::operator+(a, b)`. Unqualified calls use ordinary lookup and argument-dependent lookup.
   Qualified calls use namespace lookup. An unqualified member operator name can also use the
