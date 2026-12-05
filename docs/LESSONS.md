@@ -416,6 +416,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the older PR, run its tests on `main` first to see which part is still missing.
   - Learned on #1657.
 
+- **Search open XFAIL reasons for the bug before reducing a header failure.** On #2453,
+  `istringstream >> int` failed because operator expressions considered only the left operand's
+  own member operators, not a base's. The same bug was already filed as #1426 nine days earlier
+  and cited by an XFAIL in `tests/own/using-member`; the reduction rediscovered it from scratch.
+  The fix (qualified lookup of `operator@` in the class, [over.match.oper]/3.1) closed both.
+  - Do: before reducing, grep the XFAIL and `Not yet:` lines for the construct
+    (`grep -rn "XFAIL.*base" tests/own`, `grep -n "Not yet" STATUS.md`), and reuse the issue.
+  - Learned on #2453.
+
 ## Working with Fable subagents
 
 - **Agree the contract between parts before splitting a design.** #1's engine part and C++ part
@@ -2553,12 +2562,3 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the reduction already fails there, fix the root cause, and write the test so that nothing else
     in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
   - Learned on #2443.
-
-- **Search open XFAIL reasons for the bug before reducing a header failure.** On #2453,
-  `istringstream >> int` failed because operator expressions considered only the left operand's
-  own member operators, not a base's. The same bug was already filed as #1426 nine days earlier
-  and cited by an XFAIL in `tests/own/using-member`; the reduction rediscovered it from scratch.
-  The fix (qualified lookup of `operator@` in the class, [over.match.oper]/3.1) closed both.
-  - Do: before reducing, grep the XFAIL and `Not yet:` lines for the construct
-    (`grep -rn "XFAIL.*base" tests/own`, `grep -n "Not yet" STATUS.md`), and reuse the issue.
-  - Learned on #2453.
