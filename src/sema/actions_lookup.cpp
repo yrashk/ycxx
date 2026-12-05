@@ -707,6 +707,12 @@ auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const Template
     const auto diagnosed = diagnosed_constant_calls;
     const auto use = replaying_type_default ? AliasSubstitution::type_default : AliasSubstitution::ordinary;
     auto t = substitute_alias(tmpl, *full, bindings, at, use, replay_partial_alias);
+    // An argument naming a pack outside every expansion that the alias's type drops (`repeat<T, I>`
+    // of `using repeat = T`): the alias-id is still a pattern that names the pack
+    // ([temp.alias]/2, [temp.variadic]/5). It keeps its identity, a deferred alias, so the
+    // expansion enclosing it expands over the pack (#2575).
+    if (t && drops_unexpanded_pack(*full, *t))
+      t = types().deferred_alias(tmpl.entity, *full, *t, use == AliasSubstitution::type_default);
     // A producer body or the nesting limit may have been diagnosed in another cell
     // ([temp.inst]/16). Keep that diagnostic as the cause of the failed alias.
     if (!t && !has_error_since(before) && diagnosed == diagnosed_constant_calls && !q_->instantiation_gave_up())

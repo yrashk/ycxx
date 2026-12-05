@@ -4255,8 +4255,11 @@ public:
         }
       } while (accept(Tk::comma));
     }
-    if (ok)
-      if (auto xs = s_->expand_bound(args, expand_empty)) args = *xs;
+    if (ok) {
+      bool failed = false;
+      if (auto xs = s_->expand_bound(args, expand_empty, &failed, begin)) args = *xs;
+      else if (failed) ok = false;
+    }
     --angle_;
     // [temp.names]/4: `>>` closes this list and the enclosing one.
     if (is(Tk::greatergreater) && !half_) half_ = true;

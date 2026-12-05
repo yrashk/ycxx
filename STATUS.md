@@ -3431,7 +3431,10 @@ template's tokens again with the arguments bound.
   and `const T` deduces `T = char[2]` from `const char[2]`, the cv being the elements' (#2513).
   An alias template whose pack takes a function template's pack expands over that pack's
   elements, so `format_string<Args...>` has one argument per element, none for an empty pack
-  (#2518).
+  (#2518). An alias-id whose arguments name a pack that the alias's type drops, `repeat<T, I>` of
+  `using repeat = T`, keeps its identity as a deferred alias, so `count<repeat<T, I>...>` expands
+  over `I` in initializers, member aliases, concept-ids and bodies alike
+  (`Sema::drops_unexpanded_pack`, #2575; `tests/own/templates/alias-dropped-pack.{run,reject}.cpp`).
 - **Overload resolution:** a template contributes the specialization deduction gives; a
   non-template beats an equally good specialization, and the more specialized template wins
   ([over.match.best]/2.4–2.5).
