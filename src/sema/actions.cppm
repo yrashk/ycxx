@@ -2740,8 +2740,16 @@ public:
     });
   }
 
-  // [class.dtor]: use the class selected by the receiver and its destructor name.
-  Ex explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at);
+  struct DestructorQualifier {
+    NameId name;
+    u32 at;
+  };
+  std::optional<QualType> qualified_destructor_type(QualType object, bool global,
+                                                    std::span<const DestructorQualifier> qualifiers,
+                                                    NameId name, u32 name_at);
+  // [class.dtor]: select the class destructor or the scalar pseudo-destructor.
+  Ex explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at,
+                      bool global, std::span<const DestructorQualifier> qualifiers);
 
   // [over.ref]: the operand of the built-in `->` that `object->` goes through, after calling
   // `operator->` for as long as the object has class type. `object` unchanged otherwise.
