@@ -2008,7 +2008,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   activates the exception and decrements the uncaught count. A base-class handler supplies a
   mandatory copy witness even when an exact-class handler could elide the copy.
   - Do: check the uncaught count in the copy and in the body separately. Check the order of
-    body-local, parameter, and exception-object destruction after the handler exits.
+    body-local, parameter, and exception-object destruction after the handler exits. Keep the
+    scalar-handler rejection checks in sync when the diagnostic names the supported forms.
   - Learned on #2555.
 
 - **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
