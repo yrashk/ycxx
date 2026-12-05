@@ -476,6 +476,19 @@ struct Runtime {
     types.emplace(type, d.entity);
     if (keyless) tu.keyless_type_info.insert(d.entity);
   }
+  // The `type_info` a handler of class `cls` matches against, the class's table's or `plain_rtti`'s
+  // (Itanium C++ ABI §2.9.5).
+  void class_handler(TranslationUnit& tu, EntityId cls, ast::Loc at) {
+    auto& types = tu.catch_runtime->class_type_info;
+    const QualType type = world.types.class_type(cls);
+    if (types.contains(type)) return;
+    ast::DeclSema d{};
+    d.kind = ast::DeclKind::variable;
+    d.entity = sema::type_info_entity(world, cls);
+    d.type = world.entities.rec(d.entity).type;
+    declare(d, at);
+    types.emplace(type, d.entity);
+  }
   // `void __cxa_rethrow()` (Itanium C++ ABI §2.5.4).
   EntityId rethrow() {
     const QualType v = world.types.builtin(sema::Builtin::void_);
@@ -1387,6 +1400,31 @@ bool certify_throws(ast::Interners& ins, TranslationUnit& tu, const FunctionDef&
   };
   collect(ast::Red(ins.ast, f.body.tree, f.body_offset));
   return throws;
+}
+
+// The class a handler of reference-to-class type names, or none ([except.handle]/3).
+EntityId handler_class(const sema::Types& types, const ast::Handler& handler) {
+  if (handler.kind != ast::HandlerKind::typed || !types.is_reference(handler.type)) return EntityId::none;
+  const QualType object = types.referee(handler.type);
+  return types.is_class(object) ? types.class_of(object) : EntityId::none;
+}
+
+// Certify the `type_info` of each class a function's handlers name, as `certify_throws` does for
+// the classes it throws: a described class's descriptor is the one its table or `plain_rtti`
+// names. A handler whose class is not certified has no type-table entry, and irgen refuses it.
+template <class R>
+void certify_handlers(sema::World& world, TranslationUnit& tu, const FunctionDef& f, R& runtime,
+                      const std::set<EntityId>& uncertain_layouts,
+                      const std::set<EntityId>& described_exception_classes) {
+  auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
+    if (node.is<ast::Handler>()) {
+      const EntityId cls = handler_class(world.types, node.get<ast::Handler>());
+      if (cls != EntityId::none && described_exception_classes.contains(cls) && !uncertain_layouts.contains(cls))
+        runtime.class_handler(tu, cls, ast::Loc{f.item, node.offset()});
+    }
+    node.for_each_child(visit);
+  };
+  collect(ast::Red(world.ins.ast, f.body.tree, f.body_offset));
 }
 
 // Whether a body has a try block or a rethrow ([except.pre], [expr.throw]/4).
@@ -2685,28 +2723,32 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
                                key ? std::optional(ast::Loc{key->item, 0}) : std::nullopt, dynamic.slots,
                                group->secondaries, std::move(*rtti)});
   }
-  // The class records are gone by `finish_unit`, which certifies throws: note here which classes
-  // thrown in place have type information the unit can name, and their descriptors' shapes. A
-  // dynamic class's comes with its table; a polymorphic class outside those, or one with a virtual
-  // base, has none yet (#1780).
+  // The class records are gone by `finish_unit`, which certifies throws and handlers: note here
+  // which classes thrown in place, or named by a handler, have type information the unit can name,
+  // and their descriptors' shapes. A dynamic class's comes with its table; a polymorphic class
+  // outside those, or one with a virtual base, has none yet (#1780).
   if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple)
     for (const FunctionDef& f : tu.functions) {
       if (f.body.tree == ast::NodeId::none) continue;
+      auto describe = [&](EntityId cls) {
+        if (part.described_exception_classes.contains(cls)) return;
+        const auto& record = classes.rec(cls);
+        if (record.dynamic || virtual_base_classes.contains(cls)) {
+          part.described_exception_classes.insert(cls);
+        } else if (!record.polymorphic && !record.vbase_layout) {
+          if (auto shape = rtti_shape(cls); shape && plain_bases(*shape)) {
+            if (plain_seen.insert(cls).second) plain_rtti.push_back(std::move(*shape));
+            part.described_exception_classes.insert(cls);
+          }
+        }
+      };
       auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
         if (node.is<ast::Throw>()) {
           const auto thrown = node.get<ast::Throw>();
-          const EntityId cls = thrown.exception_class;
-          if (cls != EntityId::none && !thrown.staged && !part.described_exception_classes.contains(cls)) {
-            const auto& record = classes.rec(cls);
-            if (record.dynamic || virtual_base_classes.contains(cls)) {
-              part.described_exception_classes.insert(cls);
-            } else if (!record.polymorphic && !record.vbase_layout) {
-              if (auto shape = rtti_shape(cls); shape && plain_bases(*shape)) {
-                if (plain_seen.insert(cls).second) plain_rtti.push_back(std::move(*shape));
-                part.described_exception_classes.insert(cls);
-              }
-            }
-          }
+          if (thrown.exception_class != EntityId::none && !thrown.staged) describe(thrown.exception_class);
+        } else if (node.is<ast::Handler>()) {
+          if (const EntityId cls = handler_class(world.types, node.get<ast::Handler>()); cls != EntityId::none)
+            describe(cls);
         }
         node.for_each_child(visit);
       };
@@ -3094,6 +3136,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
         f.catches = true;
         if (!tu.catch_runtime) tu.catch_runtime = runtime.catch_runtime();
         if (tu.catch_runtime->rethrow == EntityId::none) tu.catch_runtime->rethrow = runtime.rethrow();
+        certify_handlers(world, tu, f, runtime, uncertain_layouts, described_exception_classes);
       }
     }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,

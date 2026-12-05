@@ -114,6 +114,9 @@ export struct CatchAllRuntime {
   // `void __cxa_rethrow()` (Itanium C++ ABI §2.5.4), for `throw;` in a function with landing
   // pads (`LowerConfig::unwind_cleanups`); none for a hosted handler.
   EntityId rethrow = EntityId::none;
+  // The `type_info` of each class a handler of reference-to-class type names, keyed by the
+  // unqualified class type (Itanium C++ ABI §2.9.5); a class missing here cannot be caught yet.
+  std::map<QualType, EntityId> class_type_info{};
 };
 
 // Target and function facts `lower` reads.
