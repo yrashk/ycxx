@@ -104,5 +104,6 @@ required it. Synthetic references can still demand an instance and do not invent
 When collecting diagnostics for a body, use a representative source-backed path through the
 worklist. Keep the first four sites nearest the error and the outermost written call if more
 sites exist. This context belongs to the requesting group, even when it reused the body. Group
-diagnostic merging keys a report by the base diagnostic and specialization identity. If only one
-group found a path, keep it. If several did, use the first source-ordered path.
+diagnostic merging keys a report by the base diagnostic and specialization identity. A path that
+starts at a direct written call takes priority over a fallback naming only written ancestors.
+When several paths have the same priority, use the first in source order.
