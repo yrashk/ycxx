@@ -1631,6 +1631,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`Sema::is_member_type_template`). Probe the new kind in every place a name can appear: in the
     class, in a member body, in a default member initializer, qualified and as a base.
   - Learned on #340.
+- **A template-head before a class-head can belong to the enclosing class.** #2535 sent every
+  templated member class head (`member_class && template_`) to the new member class template path.
+  That also caught `template<class C, class T> class basic_ostream<C, T>::sentry { … }`, where the
+  head is the class template's, and every program that includes `<ostream>` failed. Only the new
+  tests had been run before the push. The 1,200 tests in `own/templates` and `own/classes` take 20
+  seconds and fail on it at once (`nested-record/`).
+  - Do: key a new declaration path on where the declaration is (`nested`), not on flags that other
+    forms share. Before pushing a parser change, run the whole test directories of the areas it
+    touches, not only the new tests.
+  - Learned on #340 (#2535).
 
 - **Never pass an out-parameter and its value in one call.** On #285,
   `check_base_path(object, owner, base_path(entity, owner, paths), paths, at_)` reported every
