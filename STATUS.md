@@ -3827,6 +3827,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   limited (`-ftemplate-depth`). Member functions, in the class or defined outside it
   (`template<class T> R X<T>::f() {…}`, constructors and destructors too), are instantiated only
   when an emitted body names them ([temp.inst]/4), found by walking the bodies' trees.
+  Overload resolution of a constructor call with one argument postpones a candidate whose
+  parameter is a class not yet defined. If another candidate takes the argument by a standard
+  conversion sequence, the postponed class is never instantiated ([temp.inst]/9). Without this,
+  `<valarray>` failed: copying a member while its class was being instantiated instantiated
+  classes derived from that class (#2533).
 - **Deduction and substitution** through specializations: `const Box<T>&` from `Box<int>`,
   `Arr<N>` deducing `N` ([temp.deduct.type]/8); `substitute` rebuilds `X<T>` as `X<int>`.
 - **Mangling:** specializations as `<template-name> <template-args>` with both as substitution
