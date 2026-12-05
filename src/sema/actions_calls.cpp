@@ -2696,6 +2696,8 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     return node(ast::BuiltinCall{info, op, b_->list(children)}, begin, end, info);
   }
   if (b.function == clear_padding) return builtin_clear_padding(args, begin, end);
+  if (b.function == coro_done || b.function == coro_resume || b.function == coro_destroy || b.function == coro_promise)
+    return builtin_coro_call(b.function, std::move(args), begin, end);
   if (b.function == constant_p) {
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
     return builtin_constant_probe(args.front(), begin, end);
@@ -2771,6 +2773,10 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case add_overflow:
     case mul_overflow:
     case clear_padding:
+    case coro_done:
+    case coro_resume:
+    case coro_destroy:
+    case coro_promise:
     case nansl: std::unreachable();  // Handled before floating type selection.
     case inf:
     case huge_val:
@@ -3777,6 +3783,59 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
   Viable& chosen = viable[*best];
   return ConversionChoice{.member = chosen.member, .args = std::move(chosen.args), .ambiguous = false,
                           .owner = chosen.owner, .ambiguous_lookup = chosen.ambiguous_lookup};
+}
+
+// `__builtin_coro_done(p)`, `__builtin_coro_resume(p)`, `__builtin_coro_destroy(p)` and
+// `__builtin_coro_promise(p, alignment, from_promise)` (docs/EXTENSIONS.md), which libycxx's
+// `coroutine_handle` calls: they read the frame header ycxx shares with GCC and Clang
+// (`ast::coroutine_frame_header`), so a handle drives a frame whichever compiler made it. The
+// frame is any pointer, converted to `void*`; the call carries the header offset it reads, or the
+// promise's signed offset, as a `ptrdiff_t` literal. None is a constant expression.
+auto Sema::builtin_coro_call(lex::BuiltinFunction function, std::vector<Ex> args, u32 begin, u32 end) -> Ex {
+  using enum lex::BuiltinFunction;
+  const Ex invalid{NodeId::none, begin, end};
+  const QualType void_pointer = types().pointer(builtin(Builtin::void_));
+  const QualType result = function == coro_done      ? builtin(Builtin::bool_)
+                          : function == coro_promise ? void_pointer
+                                                     : builtin(Builtin::void_);
+  if (!builtin_arity(function == coro_promise ? 3 : 1, args.size(), begin) ||
+      std::ranges::any_of(args, [](const Ex& arg) { return !arg.ok(); }))
+    return invalid;
+  if (any_dependent(args)) return dependent_node(args, begin, end, result);
+  const Ex frame = convert(args.front(), void_pointer, args.front().begin);
+  if (!frame.ok()) return invalid;
+  const ast::CoroutineFrameHeader header = ast::coroutine_frame_header(w_->target);
+  std::int64_t offset = std::int64_t(function == coro_destroy ? header.destroy_offset : header.resume_offset);
+  if (function == coro_promise) {
+    const Ex alignment = convert(args[1], builtin(w_->target.size_type), args[1].begin);
+    const Ex from_promise = convert(args[2], builtin(Builtin::bool_), args[2].begin);
+    if (!alignment.ok() || !from_promise.ok()) return invalid;
+    const auto a = constant_probe_value(alignment, /*runtime_invariant=*/true);
+    const auto f = constant_probe_value(from_promise, /*runtime_invariant=*/true);
+    if (!a || !f || !ins().values.is<ast::VInt>(*a) || !ins().values.is<ast::VInt>(*f) ||
+        ast::int_bits(ins(), *a).hi != 0) {
+      diag(begin, Diag::builtin_coro_promise_constant);
+      return invalid;
+    }
+    // Every alignment is a power of two ([basic.align]/4). GCC and Clang accept other values and
+    // compute different offsets from them (docs/compatibility.toml), so ycxx rejects them.
+    const u64 align = ast::int_bits(ins(), *a).lo;
+    if (!std::has_single_bit(align)) {
+      diag(args[1].begin, Diag::builtin_coro_promise_alignment);
+      return invalid;
+    }
+    offset = std::int64_t(ast::coroutine_promise_offset(w_->target, align));
+    if (ast::int_bits(ins(), *f).lo != 0) offset = -offset;
+  }
+  const QualType difference = builtin(w_->target.ptrdiff_type);
+  const Ex at_offset = literal(difference, w_->values.integer(difference, ast::Bits128{u64(offset), offset < 0 ? ~u64{0} : 0}), ValueCategory::prvalue, begin, end);
+  const Child children[] = {at(frame, begin), at(at_offset, begin)};
+  const ast::BuiltinOp op = function == coro_done     ? ast::BuiltinOp::coro_done
+                            : function == coro_resume ? ast::BuiltinOp::coro_resume
+                            : function == coro_destroy ? ast::BuiltinOp::coro_destroy
+                                                       : ast::BuiltinOp::coro_promise;
+  const ExprInfo info{result, ValueCategory::prvalue, 0};
+  return node(ast::BuiltinCall{info, op, b_->list(children)}, begin, end, info);
 }
 
 // `__builtin_clear_padding(p)` (docs/EXTENSIONS.md): sets to zero each bit of `*p` that is not a

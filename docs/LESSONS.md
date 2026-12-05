@@ -1127,6 +1127,31 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     editing a compound gate. (`is_aggregate` looks at access since #2531.)
   - Learned on #2530.
 
+- **A fact that bails out on a case may be computed before the data for that case exists.**
+  `class_trivial_copyability` gave up on constrained special members, so `std::pair`'s trivial
+  copyability was "not supported yet". That blocked `<chrono>` and `<regex>` matching. The
+  eligibility it needed was already computed, by `eligible_special_members`. But the class
+  completion code called it after recording the facts. Swapping the two calls was half the fix.
+  Twelve oracle probes then found the one place where GCC 16 and Clang 23 differ: a kind none of
+  whose declarations is satisfied. That difference became a `-fcompat=clang` row before any
+  test depended on it.
+  - Do: when a computed fact refuses a case, grep for a pass that already computes what it needs,
+    and check the call order at each completion site. Before choosing the rule, probe both
+    oracles on the edge cases: all declarations unsatisfied, a deleted declaration that is more
+    constrained, and the declaration reached through a subobject.
+  - Learned on #2077.
+
+- **Reduce a header regression from a copy of the header, and require the one error alone.**
+  `<expected>`'s "IR is ill-formed" (#2564) did not reproduce in hand-written look-alikes of
+  `__swap_value_with_error` (union members, `construct_at`, try/catch, the lambda). A line delta
+  over a local copy of `core/expected.hpp` (`-fsyntax-only`, keep a removal only while the
+  ill-formed error is the only error) plus a few manual cuts got to seven lines: `if constexpr
+  (true)` in a member of a class template with a parameter `X& rhs`. That pointed straight at
+  #2140's import of every class reference parameter, which needed no build-by-build bisect.
+  - Do: delta-reduce from the real header in the scratchpad, with an oracle that rejects any other
+    error, before guessing at the shape.
+  - Learned on #2564.
+
 - **Look for an unused form before adding one.** #2511 needed IR paths to tell a class's direct
   nonvirtual `A` from its virtual `A`. The issue suggested indexing bases by position through the
   AST, the layout query and the interpreter. But `ir::Step::vbase` already existed, declared and
@@ -1144,6 +1169,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: probe `sizeof...` of the resulting class for 0, 1 and 3 elements before reading the
     failure as a special case.
   - Learned on #2518.
+
+- **A pack expansion's pattern can depend on its pack while no subexpression's value does.**
+  `<mdspan>`'s `extents<I, ((void)Ip, dynamic_extent)...>` names `Ip` only under a cast to `void`,
+  so neither the cast nor the comma was value-dependent, and the parser recorded no form for
+  either. A five-line probe that varied one operand at a time (`(Ip, 1)` passed, `((void)Ip, 1)`
+  and `(Ip, -1)` failed) separated the three causes before any code was read.
+  - Do: record an operator's dependent form whenever one of its operands has a form, not only
+    when its own value is dependent, and probe each operand shape of a failing argument alone.
+  - Learned on #209.
 
 - **An array's cv-qualifiers live on its elements, so reading them off the array finds none.**
   `rc<const T>` did not match `const char[2]` (#2513): deduction compared the cv of A's own type,
@@ -1801,6 +1835,33 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     variable.
   - Learned on #340.
 
+- **A peer coroutine's promise can be initialized from the coroutine's arguments.** The
+  coroutine-handle peer test read garbage promise values (3, then 41) under Clang. GCC 16.2 and
+  Clang 23 both initialize an aggregate promise from the coroutine's arguments with parentheses,
+  where [dcl.fct.def.coroutine] looks for a viable constructor. A promise with no user-provided
+  constructor took the `limit` argument as its first member.
+  - Do: give promise types in peer files a user-provided default constructor unless the test is
+    about promise construction. Record the aggregate case in `docs/compatibility.toml` with the
+    front-end slice.
+  - Learned on #318.
+
+- **An oracle accepting a value does not show what it computes from it.** A probe showed GCC and
+  Clang both accept `__builtin_coro_promise(p, 3, false)`, and #318 first allowed any alignment
+  with offsets rounded up to a multiple of it. A run test of the offsets showed that both give 16
+  for 3, not 18, and that they disagree with each other from 20 upwards.
+  - Do: when relaxing a check because the oracles accept an input, print what each computes from
+    a range of such inputs before choosing the behaviour.
+  - Learned on #318.
+
+- **Delete a "not supported yet" gate and test before writing the feature behind it.** `<regex>`
+  failed only on `enum { … } kind = __chr;`. The issue was filed as a missing parser form. But
+  `enum_declarators` already parsed and declared the declarators of named enumerations, in a
+  namespace and in a class. A four-line gate rejected them only for unnamed ones, a guard left
+  from when unnamed enumerations were first added. Removing it was the whole fix.
+  - Do: when a diagnostic says "not supported yet", find the gate that emits it, remove it in a
+    scratch build, and run the form and its neighbours before designing anything.
+  - Learned on #2595.
+
 - **A constant expression inside a type reads like a template argument, or its dependence is
   lost.** `Ts...[J::value]` worked in requires-clauses and member aliases but failed in return
   types, default template arguments and noexcept-specifiers, which is where libycxx's `variant`
@@ -1829,6 +1890,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a layout fact differs between a class as a base and as a complete object, test it as
     a member, an array element, a `[[no_unique_address]]` member and a base.
   - Learned on #2542.
+
+- **When a header error does not reproduce by hand, vary the caller before the callee.**
+  `<filesystem>`'s "default arguments of templates are not supported yet" sat on
+  `path::string<C, T, A>(const A& = A())`. Six hand-written callees with the same default all
+  compiled, because each was called from an ordinary function. A line delta of the header ran for
+  over an hour. Moving the same call into a function template reproduced it at once. The header
+  makes the call from `operator<<`, a template, with dependent explicit arguments.
+  - Do: when a callee copied from a header works, rewrite the call the way the header makes it: in a
+    template definition, with dependent or explicit arguments, through an object or a qualified
+    name. Do this before starting a delta reduction.
+  - Learned on #2596.
 
 - **A broad gate can hide a wider gap than the issue that names it.** #1780 listed "the implicit
   copy assignment of classes with virtual bases" as its last step. The gate behind it,
@@ -2774,3 +2846,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: record the distinct path, ledger anchors, concrete regression, and tested commit. Check
     each applicable surface before counting the path as verified.
   - Learned on #2556.
+
+- **Check the trace node that owns the diagnostic.** The translation-unit trace had a complete
+  macro error while the preprocessing node only had a headline.
+  - Do: verify the source range and related locations at the earliest failing query in JSON
+    and the terminal trace. Capture source evidence before caching the query value.
+  - Learned on #2568.
