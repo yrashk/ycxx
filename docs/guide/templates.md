@@ -82,6 +82,14 @@ Fixed reference and single-pointer arguments can deduce through a unique most-de
 matches a named class-template parameter.
 [#1144](https://github.com/yrashk/ycxx/issues/1144)
 
+### Non-deduced parameters and arrays
+
+A parameter whose template parameters are all in non-deduced contexts takes no part in
+deduction, even inside a template-id, as in `std::format_string<Args...>`; its argument converts
+instead. `const T` deduces `T = char[2]` from `const char[2]`, so `std::remove_const_t` works on
+arrays. [#2509](https://github.com/yrashk/ycxx/issues/2509)
+[#2513](https://github.com/yrashk/ycxx/issues/2513)
+
 ## Template arguments
 
 ### `auto` non-type parameters
