@@ -97,6 +97,9 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
   f.declared_return = declared_return_;
   f.return_deduced = return_deduced_;
   f.return_seen = return_seen_;
+  f.coroutine = std::exchange(coroutine_, std::nullopt);
+  f.first_return = std::exchange(first_return_, std::nullopt);
+  f.handler_depth = std::exchange(handler_depth, 0);
   f.no_return_deduction = std::exchange(no_return_deduction, 0);
   f.loop_depth = std::exchange(loop_depth, 0);
   set_return_type(types().rec(spec_type).inner);
@@ -2248,6 +2251,11 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
   return decls_expr(std::move(found), any, name, begin, end, callee, true);
 }
 
+// GNU `__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`: the
+// operands are of any integral type or unscoped enumeration, the result a pointer to a writable
+// integer other than `bool`. The exact result is computed in a 128-bit type, unsigned when both
+// operands are, which holds the exact sum, difference or product of two operands up to 64 bits;
+// the call stores it converted and returns whether that changed its value.
 auto Sema::builtin_overflow_call(ast::BuiltinOp op, std::span<const Ex> args, u32 begin, u32 end) -> Ex {
   const Ex invalid{NodeId::none, begin, end};
   if (!builtin_arity(3, args.size(), begin) ||
@@ -2256,37 +2264,44 @@ auto Sema::builtin_overflow_call(ast::BuiltinOp op, std::span<const Ex> args, u3
   const QualType result = builtin(Builtin::bool_);
   if (any_dependent(args)) return dependent_node(args, begin, end, result);
 
-  const auto standard_unsigned = [&](QualType type) {
+  // The integral type an operand or result object is represented as, when it is up to 64 bits.
+  const auto integral = [&](QualType type, bool enumeration) -> std::optional<Builtin> {
+    type = types().canonical(Types::unqualified(type));
+    if (enumeration && types().is_enum(type)) {
+      const EntityId e = types().enum_of(type);
+      const EnumRec* record = classes().find_enum(e);
+      const auto underlying = enum_underlying(e);
+      if (!record || record->scoped || !underlying) return std::nullopt;
+      type = *underlying;
+    }
     const auto kind = types().builtin_of(type);
-    return kind && ast::is_standard_unsigned(*kind) && ast::width_of(w_->target, *kind) <= 64;
+    if (!kind || !ast::is_integral(*kind) || ast::width_of(w_->target, *kind) > 64) return std::nullopt;
+    return kind;
   };
-  const QualType integer = builtin(w_->target.intmax_type);
-  std::array params{integer, integer, types().pointer(integer)};
-  const bool unsigned_call = standard_unsigned(args[0].type());
-  if (unsigned_call) {
-    if (!standard_unsigned(args[1].type())) {
-      diag(args[1].begin, Diag::builtin_overflow_unsigned_operand, args[1].type());
+  bool both_unsigned = true;
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto kind = integral(args[i].type(), true);
+    if (!kind) {
+      diag(args[i].begin, Diag::builtin_overflow_operand, args[i].type());
       return invalid;
     }
-    const QualType output = types().canonical(args[2].type());
-    params[2] = types().is_array(output) ? types().pointer(types().rec(output).inner) : Types::unqualified(output);
-    const auto object = types().is_pointer(params[2])
-                            ? std::optional(types().canonical(types().pointee(params[2]))) : std::nullopt;
-    if (!object || Types::is_const(*object) || !standard_unsigned(*object)) {
-      diag(args[2].begin, Diag::builtin_overflow_unsigned_result, args[2].type());
-      return invalid;
-    }
-    // Both the exact sum and the exact product of two unsigned operands up to 64 bits fit here.
-    params[0] = params[1] = builtin(Builtin::unsigned_int128);
+    both_unsigned = both_unsigned && !ast::is_signed(w_->target, *kind);
   }
+  const QualType output = types().canonical(args[2].type());
+  const QualType destination =
+      types().is_array(output) ? types().pointer(types().rec(output).inner) : Types::unqualified(output);
+  const auto object = types().is_pointer(destination)
+                          ? std::optional(types().canonical(types().pointee(destination))) : std::nullopt;
+  const auto stored = object && !Types::is_const(*object) ? integral(*object, false) : std::nullopt;
+  if (!stored || *stored == Builtin::bool_) {
+    diag(args[2].begin, Diag::builtin_overflow_result, args[2].type());
+    return invalid;
+  }
+  const QualType exact = builtin(both_unsigned ? Builtin::unsigned_int128 : Builtin::int128);
+  const std::array params{exact, exact, destination};
   std::array<Child, 3> children;
   for (std::size_t i = 0; i < params.size(); ++i) {
-    Ex arg = args[i];
-    if (!unsigned_call && !same_unqualified(arg.type(), params[i])) {
-      diag(arg.begin, Diag::builtin_overflow_operand, params[i], arg.type());
-      return invalid;
-    }
-    arg = convert(arg, params[i], arg.begin);
+    const Ex arg = convert(args[i], params[i], args[i].begin);
     if (!arg.ok()) return invalid;
     children[i] = at(arg, begin);
   }
@@ -2716,8 +2731,10 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     return builtin_allocation_call(b, std::move(args), begin, end, paren_at);
   if (b.function == library)
     return builtin_library_call(*library_function_named(lex::library_function_name(b)), std::move(args), begin, end);
-  if (b.function == add_overflow || b.function == mul_overflow) {
-    const auto op = b.function == add_overflow ? ast::BuiltinOp::add_overflow : ast::BuiltinOp::mul_overflow;
+  if (b.function == add_overflow || b.function == sub_overflow || b.function == mul_overflow) {
+    const auto op = b.function == add_overflow   ? ast::BuiltinOp::add_overflow
+                    : b.function == sub_overflow ? ast::BuiltinOp::sub_overflow
+                                                 : ast::BuiltinOp::mul_overflow;
     return builtin_overflow_call(op, args, begin, end);
   }
   if (b.function == nansl) {
@@ -2781,6 +2798,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case operator_delete:
     case constant_p:
     case add_overflow:
+    case sub_overflow:
     case mul_overflow:
     case clear_padding:
     case return_address:

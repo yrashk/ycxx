@@ -1,0 +1,103 @@
+# Coroutines
+
+C++20 coroutines in ycxx (#318): [dcl.fct.def.coroutine], [expr.await], [expr.yield],
+[stmt.return.coroutine], [support.coroutine]. The decisions come from a design review of
+black-box probes of GCC 16.2 and Clang 23, and are recorded on #318 with the slice plan.
+
+## Frame ABI
+
+GCC and Clang lay out the same header on every target, and ycxx follows it so that
+`std::coroutine_handle` works across compilers:
+- word 0 holds the resume function and word 1 the destroy function, both `void(void*)` called
+  with the frame;
+- `done()` is true when word 0 is null; the final suspend point stores null there;
+- the promise sits at `round_up(2 * sizeof(void*), alignof(promise))`
+  (`ast::coroutine_frame_header`, `ast::coroutine_promise_offset`).
+
+Everything after the promise is private to the compiler that laid the frame out. Neither
+compiler realigns a frame for an over-aligned promise or local (#2606).
+
+## Built-ins
+
+`__builtin_coro_done`, `_resume`, `_destroy` and `_promise` (docs/EXTENSIONS.md) read the
+header. Sema records the header offset as a literal operand. irgen expands them with ordinary
+pointer arithmetic, a load, a compare and an indirect call or invoke. None of them is a constant
+expression.
+
+## Front end
+
+A function becomes a coroutine at its first `co_await`, `co_yield` or `co_return`
+(`Sema::begin_coroutine`). That point:
+- rejects what cannot be a coroutine: a C ellipsis, `constexpr` or `consteval`, a deduced
+  return type, a constructor or destructor, `main`;
+- diagnoses an earlier `return`;
+- finds the promise type through `std::coroutine_traits<R, P...>`, with the object parameter
+  first for an implicit object member function;
+- declares the promise's hidden local.
+
+At the end of the body, `Sema::finish_coroutine` builds the body root, a `CoroutineBody` whose
+parts are ordinary analysed trees, so irgen does no lookup:
+
+| Part | Content |
+| --- | --- |
+| copies | one `LocalVar` per non-reference parameter, initialized from an xvalue of the original (`CoroParam`) |
+| promise | the promise's `LocalVar`: from the copies when a constructor is viable, else default-initialized |
+| allocation | the promise's `operator new` with the original parameters, then with the size alone, else the global one (`CoroFrameSize`) |
+| deallocation | the promise's or the global `operator delete`, the sized form when both usual forms exist (`CoroFramePtr`) |
+| get_return_object | the call, or a hidden `LocalVar` that keeps its result when its type differs from the return type |
+| conversion | that kept result converted, as an rvalue, to the return type, or none |
+| initial, final | the initial and final await expressions |
+| body | the function-body as written |
+| unhandled | `promise.unhandled_exception()` |
+| return_void | `promise.return_void()` for flowing off the end, when `return_void` is declared |
+
+A `LocalRef` to a non-reference parameter inside a `CoroutineBody` means the parameter's copy.
+
+`CoAwait` holds `o` (materialized when it is a prvalue), `await_ready()` as `bool`,
+`await_suspend(h)` and `await_resume()`, all on a hidden reference local bound to the awaiter.
+`h` is `std::coroutine_handle<P>::from_address` of the frame (`CoroFramePtr`), as GCC and Clang
+make it: `from_promise` is not `noexcept`, so calling it would make every final await
+potentially-throwing. When `await_suspend` returns a
+`coroutine_handle<Z>`, `.address()` is applied to it, so lowering resumes by address.
+`co_yield e` will be a `CoAwait` of `promise.yield_value(e)`. `CoReturn` holds the
+`return_value` or `return_void` call, after a `void` operand if there is one.
+
+Checked here:
+- the suspension context of [expr.await]/2: not in a handler, an unevaluated operand, or a
+  static or thread-local variable's initializer;
+- `return_value` and `return_void` are not both declared;
+- `await_suspend`'s type is `void`, `bool` or a `coroutine_handle`;
+- no part of `co_await promise.final_suspend()` is potentially-throwing, the awaiter's
+  destructor included.
+
+## Lowering
+
+irgen emits one unsplit L1 function per coroutine, and `lower` splits it into:
+- the ramp, which allocates the frame, runs the prologue up to `get_return_object()` and then
+  calls the resume function;
+- the resume and destroy functions: clones of the body's control flow, pruned to what is
+  reachable from their entries, which dispatch on the suspend index.
+
+After the `await_suspend` call of a suspend point, nothing reads or writes the frame
+([expr.await]/5: the coroutine may already be resumed or destroyed), and the ramp never touches
+the frame after it starts the body. `lower` checks these invariants and never repairs them.
+
+Symmetric transfer is a guaranteed tail call on every target at every optimization level.
+
+## Exceptions
+
+The replacement body's handler uses irgen's try-block path. When `unhandled_exception()`
+rethrows, the frame stays suspended at its final suspend point in every mode: the draft's and
+GCC's behaviour. Clang instead frees the frame during the ramp's first run (#2607). Exceptions in
+coroutine bodies wait for #2608 and, on arm64 Darwin, for #1930.
+
+## Slices
+
+1. Built-ins.
+2. Front end, core: non-template functions and members, `co_await` without `await_transform`,
+   `co_return`. Code generation refuses a `CoroutineBody`.
+3. L2 `tail_call_ind`.
+4. Lowering, on all three targets, without exceptions.
+5. Front end, breadth: `co_yield`, `await_transform`, `operator co_await`, lambdas, templates.
+6. Exceptions on Linux.
+7. The engine's own patterns, `__cpp_impl_coroutine`.

@@ -690,6 +690,13 @@ thread_local int t = 3;
 int main() { return t == 3 ? 0 : 1; }
 '''
 issues = [292, 73]
+coverage_tests = [
+  'own/thread-local/namespace-initialization.run.cpp',
+  'own/thread-local/block-initialization.run.cpp',
+  'own/thread-local/static-member.run.cpp',
+  'own/thread-local/extern-redeclaration.run.cpp',
+]
+note = 'Source declarations are rejected before thread storage is lowered. Cases cover namespace and block initialization, static data members, and extern redeclarations.'
 
 [[feature]]
 id = 'basic-new-delete'
@@ -957,6 +964,8 @@ note = 'Closures can be called in declaration-scope static_assert conditions, no
 issues = [338]
 coverage_tests = [
   'own/lambda/sort-comparator.run.cpp',
+  'own/lambda/dependent-parameter-record-value.run.cpp',
+  'own/lambda/dependent-parameter-record-reference.reject.cpp',
   'own/lambda/p2-capture-ref.run.cpp',
   'own/lambda/constexpr-record-copy-capture.accept.cpp',
                   'own/lambda-capture-consteval/returned-closure.run.cpp',
@@ -2665,6 +2674,7 @@ id = 'const-constexpr'
 name = '`constexpr` functions and variables (with C++14 relaxations)'
 group = 'const'
 clauses = ['dcl.constexpr', 'expr.const', 'expr.const.general', 'expr.const.core', 'expr.const.const', 'expr.const.init', 'expr.const.defns']
+coverage_tests = ['draft/dcl/dcl.constexpr-1.reject.cpp', 'own/consteval/constructor-members/defined-reference-helper.accept.cpp']
 std = 'C++11'
 ftm = '__cpp_constexpr'
 detect = '\bconstexpr\b'
@@ -2892,10 +2902,16 @@ issues = [324, 80]
 id = 'reflect-meta'
 name = '`std::meta` queries and `define_static_array`/`string`'
 group = 'reflect'
-clauses = ['meta.reflection']
+clauses = ['meta.reflection', 'meta.define.static']
 std = 'C++26'
 detect = '\bstd::meta::|\bmeta::\w+(?:_of)?\s*\(|\bdefine_static_(?:array|string|object)\b'
 status = 'missing'
+coverage_tests = [
+  'own/reflection/member-queries.accept.cpp',
+  'own/reflection/define-static-array.run.cpp',
+  'own/reflection/define-static-string.run.cpp',
+]
+note = 'Member queries require compiler support for reflection values. Static array and string materialization require support for promoting compile-time storage to static storage.'
 probe = '''
 #include <meta>
 struct S { int a, b; };

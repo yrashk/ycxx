@@ -1,7 +1,26 @@
+['expr.call-4']
+fingerprint = "767c5b4db98f0ce8"
+reason = 'Run the chained string replacements and check the original assertion as the exit status.'
+kind = 'run'
+replace = [
+    { from = 'void f() {', to = 'int main() {' },
+    { from = 'assert(s == "I have heard it works only if you believe in it");', to = 'return s == "I have heard it works only if you believe in it" ? 0 : 1;' },
+]
+
 ['conv.lval-2']
 fingerprint = "3d2b2a9a0c60d587"
 reason = 'Include the declaration of memcpy. Check syntax only because the draft illustrates undefined behavior.'
 prepend = "#include <string.h>\n"
+
+['expr.prim.lambda.general-3']
+fingerprint = '8a741b709fa1242c'
+reason = 'Provide the block scope assumed by the capture-default and check both valid return types.'
+prepend = 'void example() {'
+append = '''
+  int (*by_value)(int) = x1;
+  int& by_reference = x3();
+}
+'''
 
 ['expr.prim.lambda.closure-1']
 fingerprint = "0184370066491455"
