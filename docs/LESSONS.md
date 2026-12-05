@@ -1127,6 +1127,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     editing a compound gate. (`is_aggregate` looks at access since #2531.)
   - Learned on #2530.
 
+- **Look for an unused form before adding one.** #2511 needed IR paths to tell a class's direct
+  nonvirtual `A` from its virtual `A`. The issue suggested indexing bases by position through the
+  AST, the layout query and the interpreter. But `ir::Step::vbase` already existed, declared and
+  never produced. Giving it the meaning "the virtual base of this class" changed one lookup and
+  two irgen sites. Every other producer of `Step::base` kept its meaning.
+  - Do: before designing a new IR or AST form, grep the existing enums for a declared but unused
+    value that fits, and check that nothing consumes it yet.
+  - Learned on #2511.
+
 - **Test a pack feature with zero, one and several elements: one element can hide a nested
   pack.** `format_string<Args...>` (an alias over `type_identity_t<Args>...`) nested the function's
   pack inside the alias's, so the class always had one pack element (#2518). Calls with one
@@ -1756,15 +1765,6 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a caller adds a condition to a standard-named predicate, fix the predicate instead
     and check what its callers do with the corrected answer.
   - Learned on #2531.
-
-- **Look for an unused form before adding one.** #2511 needed IR paths to tell a class's direct
-  nonvirtual `A` from its virtual `A`. The issue suggested indexing bases by position through the
-  AST, the layout query and the interpreter. But `ir::Step::vbase` already existed, declared and
-  never produced. Giving it the meaning "the virtual base of this class" changed one lookup and
-  two irgen sites. Every other producer of `Step::base` kept its meaning.
-  - Do: before designing a new IR or AST form, grep the existing enums for a declared but unused
-    value that fits, and check that nothing consumes it yet.
-  - Learned on #2511.
 
 ## Evidence and tests
 
