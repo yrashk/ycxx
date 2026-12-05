@@ -55,12 +55,12 @@ with tempfile.TemporaryDirectory() as directory:
     """
     for name, bound, body, error in (
         ("twice", "Two", "send(n); return send(n);", None),
-        ("too_many", "One", "send(n); return send(n);", "exceeds its usage grade of 1"),
-        ("nested_calls", "One", "return send(send(n));", "exceeds its usage grade of 1"),
+        ("too_many", "One", "send(n); return send(n);", "contract allows at most 1 use of effect"),
+        ("nested_calls", "One", "return send(send(n));", "contract allows at most 1 use of effect"),
         ("conditional", "One", "return n ? send(n) : send(0);", None),
         ("if_join", "One", "int r; if (n) r = send(n); else r = send(0); return r;", None),
         ("early_return", "One", "if (n) return send(n); return send(0);", None),
-        ("condition_spends", "One", "if (send(n)) return send(0); return 0;", "exceeds its usage grade of 1"),
+        ("condition_spends", "One", "if (send(n)) return send(0); return 0;", "contract allows at most 1 use of effect"),
         ("effect_free_loop", "One", "while (n > 0) --n; return send(n);", None),
         ("loop_initializer", "One", "for (int i = send(n); i > 0; --i) {} return 0;", None),
         ("counted_loop", "Two", "for (unsigned i = 0; i < 2u; ++i) send(i); return n;", None),
@@ -73,13 +73,13 @@ with tempfile.TemporaryDirectory() as directory:
         ("counted_converted_descending", "Two",
          "for (unsigned i = -1; i > 4294967293u; --i) send(n); return n;", None),
         ("counted_offset_overuse", "Two", "for (int i = 7; i < 10; ++i) send(i); return n;",
-         "exceeds its usage grade of 2"),
+         "contract allows at most 2 uses of effect"),
         ("counted_wrong_direction", "Two", "for (unsigned i = 0; i < 2u; --i) send(i); return n;",
-         "unbounded usage"),
+         "cannot establish a finite usage bound"),
         ("counted_wrapping_step", "Two", "for (unsigned i = 0; i < 4294967295u; i += 2u) send(n); return n;",
-         "unbounded usage"),
+         "cannot establish a finite usage bound"),
         ("counted_unproven_init", "Two", "for (unsigned i = n; i < 2u; ++i) send(i); return n;",
-         "unbounded usage"),
+         "cannot establish a finite usage bound"),
         ("counted_nested", "Four", "for (unsigned i = 0u; i < 2u; ++i) "
          "for (unsigned j = 0u; j < 2u; ++j) send(i + j); return n;", None),
         ("counted_zero", "One", "for (unsigned i = 0u; i < 0u; i++) send(n); return send(n);", None),
@@ -87,28 +87,28 @@ with tempfile.TemporaryDirectory() as directory:
         ("counted_return", "Two", "for (unsigned i = 0u; i < 2u; ++i) { if (n) return send(n); send(n); } return n;",
          None),
         ("counted_return_prefix", "Two", "for (unsigned i = 0u; i < 2u; ++i) "
-         "{ if (n--) { send(n); return send(n); } send(n); } return n;", "exceeds its usage grade of 2"),
+         "{ if (n--) { send(n); return send(n); } send(n); } return n;", "contract allows at most 2 uses of effect"),
         ("counted_break", "One", "for (unsigned i = 0u; i < 8u; ++i) { send(n); break; } return n;", None),
         ("counted_overuse", "One", "for (unsigned i = 0u; i < 2u; ++i) send(n); return n;",
-         "exceeds its usage grade of 1"),
+         "contract allows at most 1 use of effect"),
         ("counted_counter_mutation", "Two", "for (unsigned i = 0; i < 2u; ++i) { --i; send(n); } return n;",
-         "unbounded usage"),
+         "cannot establish a finite usage bound"),
         ("counted_counter_alias", "Two", "for (unsigned i = 0; i < 2u; ++i) "
-         "{ unsigned& alias = i; --alias; send(n); } return n;", "unbounded usage"),
+         "{ unsigned& alias = i; --alias; send(n); } return n;", "cannot establish a finite usage bound"),
         ("single_iteration", "One", "do { n = send(n); } while (false); return n;", None),
         ("skipped_loop", "One", "while (false) send(n); return send(0);", None),
         ("loop_condition_spends", "One", "while (send(n)) break; return 0;", None),
         ("break_spends", "One", "while (n-- > 0) { if (!n) { send(n); break; } } return 0;", None),
         ("break_then_spend", "One", "while (n-- > 0) { if (!n) { send(n); break; } } return send(0);",
-         "exceeds its usage grade of 1"),
+         "contract allows at most 1 use of effect"),
         ("loop_return", "One", "while (n > 0) return send(n); return send(0);", None),
         ("skipped_increment", "One", "for (; n; send(n)) return send(n); return send(0);", None),
-        ("effectful_continue", "One", "for (; n; send(n)) continue; return 0;", "unbounded usage"),
-        ("nested_break", "One", "while (n-- > 0) { do { send(n); break; } while (n); } return 0;", "unbounded usage"),
-        ("effectful_loop", "Two", "while (n-- > 0) send(n); return 0;", "unbounded usage"),
+        ("effectful_continue", "One", "for (; n; send(n)) continue; return 0;", "cannot establish a finite usage bound"),
+        ("nested_break", "One", "while (n-- > 0) { do { send(n); break; } while (n); } return 0;", "cannot establish a finite usage bound"),
+        ("effectful_loop", "Two", "while (n-- > 0) send(n); return 0;", "cannot establish a finite usage bound"),
         ("switch", "One", "switch (n) { case 0: return send(n); } return 0;", "without goto or switch"),
         ("recursive", "One", "if (n > 0) return run(n - 1); return send(n);", None),
-        ("recursive_spend", "One", "if (n > 0) { send(n); return run(n - 1); } return 0;", "exceeds its usage grade of 1"),
+        ("recursive_spend", "One", "if (n > 0) { send(n); return run(n - 1); } return 0;", "contract allows at most 1 use of effect"),
     ):
         syntax(write(f"{name}.cpp", declaration.replace("BOUND", bound).replace("BODY", body)), error=error)
 
@@ -116,12 +116,40 @@ with tempfile.TemporaryDirectory() as directory:
     for checked in ("--target=arm64-apple-darwin", "--target=x86_64-linux-gnu", "--target=aarch64-unknown-linux-gnu"):
         invoke([*base, "--no-daemon", checked, "-fsyntax-only", root / "twice.cpp"])
         invoke([*base, "--no-daemon", checked, "-fsyntax-only", root / "too_many.cpp"],
-               "exceeds its usage grade of 1")
+               "contract allows at most 1 use of effect")
+
+    budget = write("budget_evidence.cpp", """\
+        #include "grades.hpp"
+        [[=fx::trusted_contract<One>{}]] int send(int) noexcept;
+        [[=fx::contract<One>{}]] int run(int n) noexcept {
+          send(n);
+          return send(n);
+        }
+    """)
+    message = syntax(budget, error="contract allows at most 1 use of effect 'Send' per call, "
+                                   "but a checked path may use it up to 2 times")
+    assert f"{budget}:5:10: error:" in message and "^~~~~~~" in message, message
+    assert f"{budget}:3:" in message and "note: the limit comes from this effect contract" in message, message
+    assert f"{budget}:4:3: note: this call may use the effect up to 1 time" in message, message
+    assert "help: reduce the effect uses along the path" in message, message
+
+    loop = write("budget_loop.cpp", """\
+        #include "grades.hpp"
+        [[=fx::trusted_contract<One>{}]] int send(int) noexcept;
+        [[=fx::contract<One>{}]] int run(int n) noexcept {
+          send(1);
+          while (n-- > 0) send(n);
+          return send(0);
+        }
+    """)
+    message = syntax(loop, error="cannot establish a finite usage bound")
+    assert f"{loop}:5:19: error:" in message and "5 |   while (n-- > 0) send(n);" in message, message
+    assert "help: bound the number of effect uses on each path, including calls in loops" in message, message
 
     converted_overuse = declaration.replace("BOUND", "Two").replace(
         "BODY", "for (int i = 4294967295u; i < 2; ++i) send(i); return n;")
-    message = syntax(write("counted_converted_overuse.cpp", converted_overuse), error="exceeds its usage grade of 2")
-    assert "unbounded usage" not in message, message
+    message = syntax(write("counted_converted_overuse.cpp", converted_overuse), error="contract allows at most 2 uses of effect")
+    assert "cannot establish a finite usage bound" not in message, message
 
     inherited_profile = """\
         #include "grades.hpp"
@@ -135,7 +163,7 @@ with tempfile.TemporaryDirectory() as directory:
     """
     syntax(write("inherited_profile.cpp", inherited_profile))
     syntax(write("inherited_profile_overuse.cpp", inherited_profile.replace("return send(n);", "send(n); return send(n);")),
-           error="exceeds its usage grade of 2")
+           error="contract allows at most 2 uses of effect")
     syntax(write("private_profile.cpp", inherited_profile.replace("protected:", "private:")),
            error="'Limits' is a private member of 'Defaults'")
 
@@ -146,10 +174,10 @@ with tempfile.TemporaryDirectory() as directory:
         using Maximum = fx::set<fx::at_most<Send, 18446744073709551615ULL>>;
         [[=fx::trusted_contract<Maximum>{}]] int send(int) noexcept;
         [[=fx::contract<Maximum>{}]] int run(int n) noexcept { send(n); return send(n); }
-    """), error="unbounded usage")
+    """), error="cannot establish a finite usage bound")
     syntax(write("loop_overflow.cpp", (root / "overflow.cpp").read_text().replace(
         "send(n); return send(n);", "for (unsigned i = 0u; i < 2u; ++i) send(n); return n;")),
-           error="unbounded usage")
+           error="cannot establish a finite usage bound")
     syntax(write("bad_set.cpp", declaration.replace("BOUND", "fx::set<Send, fx::at_most<Send, 1>>")
                  .replace("BODY", "return send(n);")), error="conflicting usage grades for the same effect tag")
 
@@ -183,7 +211,7 @@ with tempfile.TemporaryDirectory() as directory:
         try:
             invoke(args, env=env)
             write(rules.name, rules_source.replace("&send, One", "&send, Two"))
-            error = "exceeds its usage grade of 1"
+            error = "contract allows at most 1 use of effect"
             assert invoke(args, error, env) == syntax(rules, caller, error=error)
 
             initial_limit = "struct LoopConfig { static constexpr unsigned limit = 2u; };\n"
@@ -203,14 +231,14 @@ with tempfile.TemporaryDirectory() as directory:
             os.utime(header, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             updated = header.stat()
             assert (updated.st_size, updated.st_mtime_ns) == (stamp.st_size, stamp.st_mtime_ns)
-            error = "exceeds its usage grade of 2"
+            error = "contract allows at most 2 uses of effect"
             assert invoke(counted_args, error, env) == syntax(counted, error=error)
             assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in (object_path, depfile)] == artifacts
             write(header.name, initial_limit)
             os.utime(header, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             invoke(counted_args, env=env)
             write(header.name, initial_limit.replace("static constexpr", "inline static"))
-            syntax(counted, error="unbounded usage")
+            syntax(counted, error="cannot establish a finite usage bound")
         finally:
             subprocess.run([compiler, "ctl", "shutdown"], cwd=root, env=env, capture_output=True, timeout=10)
 
@@ -382,7 +410,7 @@ with tempfile.TemporaryDirectory() as directory:
               return 0;
             }
         """)
-        error = "exceeds its usage grade of 2"
+        error = "contract allows at most 2 uses of effect"
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         trap_signals = (-signal.SIGILL, -signal.SIGTRAP) if mac_host else (-signal.SIGILL,)
         for target, can_run in targets:
