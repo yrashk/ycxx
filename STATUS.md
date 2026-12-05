@@ -1395,6 +1395,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   observation requirements and guarantees through each forwarding function. The checked link
   matches them to unique strong definitions in explicit input objects. One forwarded observation
   can also require a verified effect bound from the selected provider.
+  Checked-link diagnostics identify the requiring object and any conflicting provider,
+  distinguish missing coverage from invalid metadata or a mismatched contract, and explain
+  how to rebuild or align the inputs. The CLI and engine trace share the report. [#2479](https://github.com/yrashk/ycxx/issues/2479)
   Local arrays and aggregates track registered owners by nested field and literal-index
   paths such as `queue.groups[1].tasks[0]`. Initializing, borrowing, transferring, and
   consuming a subobject follow the same checks as individual named resources.
@@ -2732,7 +2735,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - A class defined in a block ([class.local]) is an item of its own
   ([design](docs/design/local-classes.md), decided by Fable): the splitter cuts the class-specifier
   out of the function body, consteval block or declaration (a lambda in an initializer) that holds
-  it (`Splitter::local_classes`, `Item::local_owner`), and its members are member items. The name
+  it (`Splitter::local_types`, `Item::local_owner`), and its members are member items. The name
   index puts it on a level of its own (`ns::(local k)`), so no lookup outside its block finds it.
 - The body's analysis defines it where the class-specifier is (`Parser::define_class`,
   `Program::define_local_class`): an entity local to the function or lambda
@@ -2768,8 +2771,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Tests: `tests/own/local-classes` (39 spec-only, Clang 23 and GCC 16 agree; 3 for libycxx's
   shapes and 1 from the review), `tests/own/abi/local-class-names.run.cpp` (a Clang peer), `unit.items` (the
   splitter), and the δ tests `s1-locals-scopes` and `s1-elaborated`.
-- Not yet: block-scope enumerations ([#1442](https://github.com/yrashk/ycxx/issues/1442)), a
-  member class of a local class defined later in the block
+- Not yet: a member class of a local class defined later in the block
   ([#1443](https://github.com/yrashk/ycxx/issues/1443)), local classes with virtual functions
   ([#1155](https://github.com/yrashk/ycxx/issues/1155)), and the discriminators where Clang and
   GCC disagree ([#1448](https://github.com/yrashk/ycxx/issues/1448)).
@@ -2805,6 +2807,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 
 ## Classes, δ step 4a: enumerations (#86, 2026-11-18)
 
+- Unnamed enums in ordinary function bodies use the same enum analysis as namespace definitions.
+  The initializer sees the surrounding block and earlier enumerators. The completed enumerators
+  are visible through the end of the block. Distinct definitions keep distinct type identities.
+  Named and scoped local enums and local enums in templated functions remain in
+  [#1442](https://github.com/yrashk/ycxx/issues/1442).
 - `TEnum{entity}` in `types`; sema's enumeration table (`Classes::enum_rec`: scoped or not, the
   underlying type, fixed or chosen to hold the values, the enumerators and their values).
 - Unscoped and scoped enumerations (`enum class`, `enum struct`), fixed underlying types,
@@ -3928,10 +3935,15 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   on another parameter (`U...[sizeof(T) - 1]`, `U...[pos_v<rm_t<T>> - 1]`, as `<functional>`'s
   `bind` has) is `template_value`'s placeholder, and the alias is read again in each
   specialization (#2100; `tests/own/templates/pack-index/dependent-index-member-alias.run.cpp`).
-- Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#297), dependent index
-  arithmetic such as `T...[sizeof...(T) - 1]` in a type in a signature (#209; in a body, and for
-  a non-type pack's element, it works), and the `DT <expression> E` encoding of `decltype(t...[I])`
-  in a signature, which is mangled as the type it names (#1802).
+- An index that is another value-dependent expression (`Ts...[J::value]`, `Ts...[idx<J>]`,
+  `T...[sizeof...(T) - 1]`) is kept as a `VDep*` value, as a template argument's is, so it works in
+  a return type, a default template argument and a noexcept-specifier (libycxx's `variant`). Its
+  symbol writes the expression (`srT_5value`, `3idxIT_E`, `misZT_Li1E`), as GCC and Clang do
+  (#297; `tests/own/templates/pack-index/dependent-index-signature.run.cpp`,
+  `tests/own/abi/pack-index-signatures.run.cpp`).
+- Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#2618), and the
+  `DT <expression> E` encoding of `decltype(t...[I])` in a signature, which is mangled as the type
+  it names (#1802).
 
 ## Functional conversions with pack expansions (#915)
 
@@ -7164,10 +7176,14 @@ values, end to end; results match Clang's bit for bit.
   (`Evaluator::closure_callee` for the part being analysed, `Program::closure_ir` otherwise),
   and closure members are constexpr. The interpreter evaluates closure objects (#338); captures by
   reference wait on it (#262).
-- Tests: `tests/own/lambda/p3-*` (33 spec-only + 6 own, one an ABI test against Clang objects):
-  all but 6 pass; those are XFAIL (default arguments #300,
-  dependent `decltype` #199, a generic lambda's conversion #339, explicit
-  template arguments #347).
+- Explicit template arguments work on named call operators, including
+  `f.operator()<3>()` and `f.template operator()<3>()` (#347). An explicit empty list
+  selects only template candidates.
+- Generic lambda calls can use a default such as `T::member` or `sizeof(T)` for an
+  omitted non-type template argument (#2438).
+- The `tests/own/lambda/p3-*` tests cover these calls and include an ABI test against Clang
+  objects. Expected failures include default arguments (#300), dependent `decltype` (#199)
+  and generic lambda conversions (#339).
 - **Packs:** `auto... xs` invents a template parameter pack and `[]<class... Ts>(Ts... xs)`
   declares one; a specialization's parameters are the pack's elements (`open_generic`), and the
   body's expansions are those its definition recorded (`GenericClosure::expansions`, kept in the

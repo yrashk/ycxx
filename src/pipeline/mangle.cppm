@@ -410,6 +410,12 @@ class Mangler {
           auto code = b ? builtin_code(*b) : std::nullopt;
           if (!code) return std::unexpected("a pack index of a type other than a fundamental integer");
           index = std::format("L{}{}E", *code, in_.values.get<ast::VInt>(x.index).bits.lo);
+        } else if (in_.values.is_dependent(x.index) && !in_.values.is<ast::VDepParam>(x.index)) {
+          // Any other value-dependent index, such as `J::value` or `idx<J>`, is its expression
+          // (`srT_5value`, `3idxIT_E`), as Clang and GCC write it.
+          auto e = expression(x.index);
+          if (!e) return e;
+          index = *e;
         } else {
           return std::unexpected("a pack index that is not a constant or a template parameter");
         }
