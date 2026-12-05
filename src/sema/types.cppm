@@ -690,6 +690,8 @@ struct EntityRec {
   u16 lambda_constraint_depth = 0;
   Fp128 lambda_signature{};
   bool static_closure = false;
+
+  bool has_class_tag(NameId expected) const { return !typedef_class_name && name == expected; }
 };
 
 class Entities {

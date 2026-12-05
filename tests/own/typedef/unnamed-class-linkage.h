@@ -13,3 +13,18 @@ typedef struct {
 int read(RecordPointer record);
 int read_value(const AnotherName::Payload& payload);
 }
+
+namespace linkage_lookup {
+constexpr int Bound = 3;
+
+namespace member_lookup {
+typedef struct {
+  struct Alias;
+  struct Alias { int value; } inner;
+} Alias;
+
+typedef struct {
+  struct Nested { int values[Bound]; } nested;
+} Bound;
+}
+}

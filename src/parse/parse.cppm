@@ -2043,10 +2043,12 @@ public:
   }
   // [dcl.typedef]: an unnamed class's linkage-name restrictions apply recursively to its
   // member classes, but do not extend to a class local to a member function body.
-  bool typedef_linkage_class(u32 item) const {
-    for (; item != items::none && items_->items[item].kind == ItemKind::class_def;
-         item = items_->items[item].parent)
-      if (items_->items[item].typedef_linkage_name != items::none) return true;
+  bool typedef_linkage_class(u32 item, bool only_member_classes = true) const {
+    for (; item != items::none; item = items_->items[item].parent) {
+      const auto& source = items_->items[item];
+      if (source.kind != ItemKind::class_def && only_member_classes) return false;
+      if (source.kind == ItemKind::class_def && source.typedef_linkage_name != items::none) return true;
+    }
     return false;
   }
   // What analysis reached, without analysing more (#170): an item's semantics and its body, if
@@ -3108,7 +3110,8 @@ public:
     auto found = members_before(it.parent, item_, owner, name, type_only, functions);
     // The member class whose base-clause is instantiated is declared by its class-head-name
     // ([basic.scope.pdecl]/7): `struct I : B<I>` names the specialization's own member.
-    if (!found && defining_member_class != EntityId::none && p_->world().entities.rec(defining_member_class).name == name)
+    if (!found && defining_member_class != EntityId::none &&
+        p_->world().entities.rec(defining_member_class).has_class_tag(name))
       if (const auto cell = p_->class_member_cells_.find(std::pair(item_, std::to_underlying(owner)));
           cell != p_->class_member_cells_.end())
         for (const ast::DeclSema& d : p_->world().ins.seqs.elements(cell->second.value.decls))
@@ -4408,7 +4411,7 @@ public:
         s_(p.world(), b_, q_, out_.diags, p.id(item), 0),
         ps_(p.region(), it_->begin, it_->begin + it_->decl_length(), s_), inst_(std::move(inst)) {
     ps_.set_questions(q_);
-    ps_.in_typedef_linkage_class = p.typedef_linkage_class(it_->parent);
+    ps_.in_typedef_linkage_class = p.typedef_linkage_class(it_->parent, /*only_member_classes=*/false);
     s_.declaration_part = true;
     if (inst_) {
       q_.at_point = inst_->point;
@@ -5148,7 +5151,7 @@ private:
       s_.diag(name_at, Diag::redeclared_local, name);
       return bad();
     }
-    if (name == s_.world().entities.rec(owner).name) {  // [class.mem.general]: not the class's name
+    if (s_.world().entities.rec(owner).has_class_tag(name)) {  // [class.mem.general]
       s_.diag(name_at, Diag::member_named_as_class, name);
       return bad();
     }
@@ -8577,6 +8580,7 @@ public:
         ps_(p.region(), it_->begin + begin(), generic_ && generic_->g.part ? it_->end : it_->body_end, s_), inst_(std::move(inst)) {
     ps_.set_questions(*q_);
     ps_.body = true;
+    ps_.in_typedef_linkage_class = p.typedef_linkage_class(it_->parent, /*only_member_classes=*/false);
     at_ = inst_ ? &static_cast<AtInstantiation&>(*q_).pattern_context() : &static_cast<AtItem&>(*q_);
     // A class-specifier in the body: a local class ([class.local]).
     ps_.define_class = [this](u32 index) {

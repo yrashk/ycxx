@@ -327,7 +327,11 @@ private:
         name = direct(at + 1, close - 1);
         at = close;
       }
-      while (at < end && kind(at) == Tk::l_square && kind(at + 1) == Tk::l_square) at = match(at);
+      while (at < end) {
+        if (kind(at) == Tk::l_square && kind(at + 1) == Tk::l_square) at = match(at);
+        else if (is_name(at, "__attribute__") && kind(at + 1) == Tk::l_paren) at = match(at + 1);
+        else break;
+      }
       return at == end ? name : none;
     };
     for (u32 at = begin;;) {

@@ -2267,6 +2267,14 @@ auto ItemAnalysis::class_definition() -> void {
     }
     if (!template_ && clashes_with_using(name, name_at, ast::DeclKind::class_, s_.types().class_type(entity_of())))
       return bad();
+  } else if (has_linkage_name) {
+    const auto type = s_.types().class_type(entity_of());
+    for (DeclId previous : q_.visible_decls(name))
+      if (const auto d = p_->decl_sema(previous); d && d->kind == ast::DeclKind::type_alias && same_scope(*d) &&
+          s_.types().canonical(d->type) == type) {
+        s_.diag(name_at, Diag::class_redefinition, name);
+        return bad();
+      }
   }
   ast::DeclSema sem = template_ ? class_template_decl(name) : class_decl(entity_of(), true);
   if (!has_tag) sem.linkage = s_.world().entities.rec(sem.entity).linkage;
@@ -2379,7 +2387,7 @@ auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, Ent
     s_.diag(name_at, Diag::redeclared_local, name);
     return bad();
   }
-  if (owner != EntityId::none && name == s_.world().entities.rec(owner).name) {  // [class.mem.general]
+  if (owner != EntityId::none && s_.world().entities.rec(owner).has_class_tag(name)) {  // [class.mem.general]
     s_.diag(name_at, Diag::member_named_as_class, name);
     return bad();
   }
@@ -2443,7 +2451,7 @@ auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, Ent
 auto ItemAnalysis::member_class_template_definition(Tk key, NameId name, u32 name_at, EntityId owner, bool is_final,
                                                     std::vector<sema::BaseRec>& bases,
                                                     std::function_ref<bool()> read_bases) -> void {
-  if (name == s_.world().entities.rec(owner).name) {  // [class.mem.general]
+  if (s_.world().entities.rec(owner).has_class_tag(name)) {  // [class.mem.general]
     s_.diag(name_at, Diag::member_named_as_class, name);
     return bad();
   }
