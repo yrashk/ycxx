@@ -3,6 +3,7 @@
 // and with closure types as bases ([namespace.udecl]/1, /3, [temp.variadic], [over.match.call]).
 // (#1150, #2587)
 // XFAIL: ycxx@linux-x86_64 a class with empty bases returned by value (#641)
+// PARITY: #641 ycxx's x86-64 result classification lacks classes with empty bases; arm64 runs it
 struct I { int operator()(int) const { return 1; } };
 struct C { int operator()(char) const { return 2; } };
 struct P { int operator()(const char*) const { return 3; } };
