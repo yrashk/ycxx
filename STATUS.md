@@ -3831,6 +3831,14 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   a function template's signature is mangled as `T_`, not `DtT_E` (#1406), and an alias template
   passes `I<'a'>` on as a `char` where its pattern's parameter is `int` (#1405).
 
+## Deduction of dependent constant template parameter types (#1407)
+
+- In a pattern with `template<class T, T N>`, deduction through a class template argument
+  also deduces `T` from the argument's type ([temp.deduct.type]/13). For array bounds,
+  `std::size_t` supplies `T` only if no other part of deduction supplies it (/2, /14).
+  The bound is converted to the selected type before it is compared with another deduction
+  of `N`. Function calls and class partial specializations share these rules.
+
 ## Pack-index-specifiers (#297)
 
 - `T...[I]` ([dcl.type.pack.index]) names the element of a template type parameter pack, with

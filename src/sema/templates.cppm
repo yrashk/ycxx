@@ -1625,9 +1625,46 @@ public:
 
   // ------------------------------------------------------------ deduction ([temp.deduct.type])
 
+private:
+  struct Deductions {
+    struct ArrayBound {
+      u16 type_index;
+      TemplateArg argument;
+    };
+    std::vector<std::optional<TemplateArg>> arguments;
+    // An array bound supplies its parameter's declared type only as a fallback. Keep both
+    // deductions together until ordinary deductions are combined ([temp.deduct.type]/2).
+    std::map<u16, ArrayBound> array_bounds;
+
+    explicit Deductions(std::size_t size) : arguments(size) {}
+    explicit Deductions(std::vector<std::optional<TemplateArg>> values) : arguments(std::move(values)) {}
+  };
+
+  bool merge_array_bounds(Deductions& out, std::span<const ast::TemplateParamSema> params) {
+    for (const auto& [index, bound] : out.array_bounds) {
+      auto& type = out.arguments[bound.type_index];
+      if (!type) type = type_arg(bound.argument.type);
+      const auto target = substitute(params[index].type, bindings(params[index].depth, out.arguments));
+      if (!target || (!types().is_dependent(*target) && !types().is_integral(*target))) return false;
+      const auto value = converted_value(bound.argument, *target);
+      if (!value || !bind(out.arguments, index, *value)) return false;
+    }
+    return true;
+  }
+
+public:
+  // Placeholder type deduction compares one invented type parameter, with no template-head.
+  bool deduce(QualType p, QualType a, u16 depth, std::vector<std::optional<TemplateArg>>& out, Allowance allow = {}) {
+    Deductions result(std::move(out));
+    const bool matched = deduce(p, a, depth, result, allow);
+    out = std::move(result.arguments);
+    return matched;
+  }
+
+private:
   // Deduces the parameters of depth `depth` in `p` from `a` ([temp.deduct.type]), into `out`.
   // Other template parameters (the unique types of partial ordering) are types like any other.
-  bool deduce(QualType p, QualType a, u16 depth, std::vector<std::optional<TemplateArg>>& out, Allowance allow = {}) {
+  bool deduce(QualType p, QualType a, u16 depth, Deductions& out, Allowance allow = {}) {
     QualType pc = types().canonical(p), ac = types().canonical(a);
     Cv cp = Types::cv(pc), ca = Types::cv(ac);
     TypeRec pr = types().rec(pc);
@@ -1653,7 +1690,7 @@ public:
       // cv-qualifiers are its elements' ([basic.type.qualifier]/3): `const T` from `const char[2]`
       // is `char[2]`.
       if (!within(cp, element_cv(ac)) && !allow.more_cv) return false;
-      return bind(out, pr.index, {TemplateArgKind::type, types().canonical(remove_element_cv(ac, cp)), ConstId::none});
+      return bind(out.arguments, pr.index, {TemplateArgKind::type, types().canonical(remove_element_cv(ac, cp)), ConstId::none});
     }
     if (pr.kind == TypeKind::builtin_spec) return true;  // a built-in's result: non-deduced
     if (!(cp == ca || (allow.more_cv && within(ca, cp)))) return false;
@@ -1664,7 +1701,7 @@ public:
     if (pr.kind == TypeKind::dep_spec && pr.depth == depth && ar.kind == TypeKind::class_) {
       const EntityRec& spec = w_->entities.rec(ar.entity);
       if (spec.templ == EntityId::none) return false;
-      if (!bind(out, pr.index, {TemplateArgKind::template_, QualType{}, ConstId::none, {}, spec.templ})) return false;
+      if (!bind(out.arguments, pr.index, {TemplateArgKind::template_, QualType{}, ConstId::none, {}, spec.templ})) return false;
       std::vector<TemplateArg> pargs = ins().seqs.elements(pr.args);
       // `TT<Ts...>`: the expansion takes the specialization's arguments as they are.
       if (std::ranges::any_of(flatten(pargs), [&](const TemplateArg& x) { return is_expansion(x); }))
@@ -1677,7 +1714,7 @@ public:
     }
     // From another `TT'<args>` (a unique one, in partial ordering): TT is TT'.
     if (pr.kind == TypeKind::dep_spec && pr.depth == depth && ar.kind == TypeKind::dep_spec) {
-      if (!bind(out, pr.index, {TemplateArgKind::template_, types().template_param(ar.depth, ar.index, ar.pack), ConstId::none}))
+      if (!bind(out.arguments, pr.index, {TemplateArgKind::template_, types().template_param(ar.depth, ar.index, ar.pack), ConstId::none}))
         return false;
       return deduce_args(ins().seqs.elements(pr.args), ins().seqs.elements(ar.args), depth, out);
     }
@@ -1733,14 +1770,7 @@ public:
             size = types().builtin(Builtin::int_);
             bound = ast::int_value(ins(), w_->target, size, bits);
           }
-          // Keep the array-bound type deduction as a fallback until all
-          // compared parameters have supplied their ordinary deductions.
-          if (array_bound_types_ && !head_.empty() && head_.front().depth == depth && p.index < head_.size()) {
-            TypeRec bound_type = types().rec(types().canonical(head_[p.index].type));
-            if (bound_type.kind == TypeKind::template_param && bound_type.depth == depth)
-              array_bound_types_->insert(bound_type.index);
-          }
-          if (!bind(out, p.index, {TemplateArgKind::value, size, bound})) return false;
+          if (!deduce_array_bound(out, depth, p.index, value_arg(size, bound))) return false;
           return deduce(pr.inner, ar.inner, depth, out, {.more_cv = allow.more_cv});
         }
       }
@@ -1774,6 +1804,22 @@ public:
     return false;
   }
 
+  // Fixed and placeholder parameter types still use the existing value deduction. A dependent
+  // type parameter shared with another deduced context is filled after all P/A pairs are matched.
+  bool deduce_array_bound(Deductions& out, u16 depth, u16 index, TemplateArg bound) {
+    if (index < head_.size() && head_[index].depth == depth && !head_[index].pack &&
+        head_[index].placeholder == ast::Placeholder::none) {
+      const TypeRec type = types().rec(types().canonical(head_[index].type));
+      if (type.kind == TypeKind::template_param && type.depth == depth && !type.pack &&
+          type.index < head_.size() && head_[type.index].kind == TemplateArgKind::type) {
+        const auto [it, inserted] = out.array_bounds.try_emplace(index, Deductions::ArrayBound{type.index, bound});
+        return inserted || it->second.argument == bound;
+      }
+    }
+    return bind(out.arguments, index, bound);
+  }
+
+public:
   // The specialization of class template `templ` for `args` ([temp.spec.general]): its entity is
   // the template and the canonical arguments (§B1.5).
   EntityId specialize_class(EntityId templ, std::span<const TemplateArg> args, Fp128 constraints = {}) {
@@ -1785,9 +1831,10 @@ public:
     return w_->entities.entity(std::move(r));
   }
 
+private:
   // `TT<args…>` from a specialization of the same class template ([temp.deduct.type]/8): each
   // argument from the corresponding one, a type by `deduce`, a value parameter by binding.
-  bool deduce_specialization(EntityId p, EntityId a, u16 depth, std::vector<std::optional<TemplateArg>>& out) {
+  bool deduce_specialization(EntityId p, EntityId a, u16 depth, Deductions& out) {
     const EntityRec& pr = w_->entities.rec(p);
     const EntityRec& ar = w_->entities.rec(a);
     if (pr.templ == EntityId::none || pr.templ != ar.templ) return false;
@@ -1796,14 +1843,14 @@ public:
   // Template argument list `p` from `a`, argument by argument ([temp.deduct.type]/8): also how a
   // partial specialization matches a specialization ([temp.spec.partial.match]/2).
   bool deduce_args(std::span<const TemplateArg> p, std::span<const TemplateArg> a, u16 depth,
-                   std::vector<std::optional<TemplateArg>>& out) {
+                   Deductions& out) {
     return deduce_list(flatten(p), flatten(a), depth, out);
   }
   // A list of P arguments from a list of A arguments, packs' elements in place: pairwise, then a
   // trailing expansion of P from the remaining ones; an expansion of P that is not last makes the
   // list a non-deduced context ([temp.deduct.type]/9, /10).
   bool deduce_list(std::span<const TemplateArg> p, std::span<const TemplateArg> a, u16 depth,
-                   std::vector<std::optional<TemplateArg>>& out) {
+                   Deductions& out) {
     auto first = std::ranges::find_if(p, [&](const TemplateArg& x) { return is_expansion(x); });
     std::size_t fixed = static_cast<std::size_t>(first - p.begin());
     if (first != p.end() && fixed + 1 != p.size()) return true;
@@ -1815,7 +1862,7 @@ public:
   }
   // One argument from one ([temp.deduct.type]/8): a type by `deduce`, a non-type parameter by
   // binding, another value by equality.
-  bool deduce_arg(const TemplateArg& x, const TemplateArg& y, u16 depth, std::vector<std::optional<TemplateArg>>& out) {
+  bool deduce_arg(const TemplateArg& x, const TemplateArg& y, u16 depth, Deductions& out) {
     if (x.kind != y.kind) return false;
     if (x.kind == TemplateArgKind::type) return deduce(x.type, y.type, depth, out);
     if (x.kind == TemplateArgKind::pack) return deduce_list(elements(x), elements(y), depth, out);
@@ -1825,7 +1872,7 @@ public:
       if (is_expansion(x) && is_expansion(y)) return deduce_arg(pattern_of(x), pattern_of(y), depth, out);
       if (x.templ == EntityId::none && types().kind(x.type) == TypeKind::template_param) {
         TypeRec r = types().rec(x.type);
-        if (r.depth == depth) return bind(out, r.index, y);
+        if (r.depth == depth) return bind(out.arguments, r.index, y);
       }
       if (x.templ != EntityId::none || y.templ != EntityId::none) return x.templ == y.templ;
       return types().canonical(x.type) == types().canonical(y.type);
@@ -1838,9 +1885,16 @@ public:
         if (head_[index].pack && head_[index].placeholder == ast::Placeholder::none) return false;
         auto value = head_[index].placeholder != ast::Placeholder::none ? placeholder_value(y)
                                                                         : converted_value(y, head_[index].type);
-        return value && bind(out, index, *value);
+        return value && bind(out.arguments, index, *value);
       }
-      return bind(out, index, y);
+      // The enclosing template may have converted the written argument to its own
+      // parameter's type. Deduce from that value's type using our parameter's declaration.
+      if (index < head_.size() && head_[index].depth == depth && head_[index].placeholder == ast::Placeholder::none) {
+        const QualType declared = Types::unqualified(types().canonical(head_[index].type));
+        if (mentions(declared, depth) && !deduce(declared, Types::unqualified(types().canonical(y.type)), depth, out))
+          return false;
+      }
+      return bind(out.arguments, index, y);
     }
     if (is_expansion(x) && is_expansion(y)) return deduce_arg(pattern_of(x), pattern_of(y), depth, out);
     // An expression naming parameters is a non-deduced context ([temp.deduct.type]). The
@@ -1854,43 +1908,45 @@ public:
   // ([temp.deduct.type]/9). A pack whose leading elements were specified explicitly is extended
   // past them: as many leading arguments are theirs ([temp.arg.explicit]/9).
   bool deduce_expansion(const TemplateArg& pattern, std::span<const TemplateArg> a, u16 depth,
-                        std::vector<std::optional<TemplateArg>>& out, Allowance allow = {}) {
+                        Deductions& out, Allowance allow = {}) {
     std::vector<u16> packs;
     for (auto [d, i] : own_packs(pattern))
-      if (d == depth && i < out.size() && is_pack_ref(pattern, depth, i) && !std::ranges::contains(packs, i)) packs.push_back(i);
+      if (d == depth && i < out.arguments.size() && is_pack_ref(pattern, depth, i) && !std::ranges::contains(packs, i))
+        packs.push_back(i);
     std::map<u16, std::vector<TemplateArg>> elems;
     std::size_t skip = 0;
     for (u16 k : packs)
-      if (explicit_packs_.contains(k) && out[k] && out[k]->kind == TemplateArgKind::pack) {
-        elems[k] = elements(*out[k]);
+      if (explicit_packs_.contains(k) && out.arguments[k] && out.arguments[k]->kind == TemplateArgKind::pack) {
+        elems[k] = elements(*out.arguments[k]);
         skip = std::max(skip, elems[k].size());
       }
     for (std::size_t j = skip; j < a.size(); ++j) {
-      std::vector<std::optional<TemplateArg>> tmp = out;
-      for (u16 k : packs) tmp[k] = std::nullopt;
+      Deductions tmp = out;
+      for (u16 k : packs) tmp.arguments[k] = std::nullopt;
       bool ok = is_expansion(a[j]) ? deduce_arg(pattern, pattern_of(a[j]), depth, tmp)
                                    : (pattern.kind == TemplateArgKind::type && a[j].kind == TemplateArgKind::type
                                           ? deduce(pattern.type, a[j].type, depth, tmp, allow)
                                           : deduce_arg(pattern, a[j], depth, tmp));
       if (!ok) return false;
-      for (std::size_t k = 0; k < out.size(); ++k) {
+      out.array_bounds = std::move(tmp.array_bounds);
+      for (std::size_t k = 0; k < out.arguments.size(); ++k) {
         if (std::ranges::contains(packs, k)) continue;
-        if (tmp[k] && !out[k]) out[k] = tmp[k];
+        if (tmp.arguments[k] && !out.arguments[k]) out.arguments[k] = tmp.arguments[k];
       }
       for (u16 k : packs) {
         // A pattern that deduces no element of a pack is a non-deduced context for it
         // ([temp.deduct.type]/5): another list deduces it, or nothing does.
-        if (!tmp[k]) {
+        if (!tmp.arguments[k]) {
           if (j == skip && !explicit_packs_.contains(k)) return true;
           return false;
         }
-        elems[k].push_back(is_expansion(a[j]) ? expansion_of(*tmp[k]) : *tmp[k]);
+        elems[k].push_back(is_expansion(a[j]) ? expansion_of(*tmp.arguments[k]) : *tmp.arguments[k]);
       }
     }
     for (u16 k : packs) {
       TemplateArg p = pack(elems[k]);
-      if (out[k] && *out[k] != p && !explicit_packs_.contains(k)) return false;
-      out[k] = p;
+      if (out.arguments[k] && *out.arguments[k] != p && !explicit_packs_.contains(k)) return false;
+      out.arguments[k] = p;
       explicit_packs_.erase(k);  // extended once; another list must agree with it
     }
     return true;
@@ -1937,6 +1993,7 @@ public:
     }
   }
 
+public:
   // ------------------------------------------------------------ calls ([temp.deduct.call])
 
   // The template arguments of the function template `tmpl` for a call with `args`, after the
@@ -1950,8 +2007,8 @@ public:
     if (params.empty()) return std::nullopt;
     Deducing deducing(this, params);
     u16 depth = params[0].depth;
-    std::vector<std::optional<TemplateArg>> out(params.size());
-    if (!explicit_into(params, explicit_args, out)) return std::nullopt;
+    Deductions out(params.size());
+    if (!explicit_into(params, explicit_args, out.arguments)) return std::nullopt;
     TypeRec f = types().rec(tmpl.type);
     // A trailing function parameter pack takes the remaining arguments ([temp.deduct.call]/1); one
     // that is not trailing is not supported yet.
@@ -1970,7 +2027,7 @@ public:
     if (args.size() < least || (args.size() > n && !trailing && !f.variadic)) return std::nullopt;
     // The explicitly specified arguments are substituted first ([temp.deduct.general]/2); packs
     // stay open, to be extended by deduction ([temp.arg.explicit]/9).
-    Bindings given = bindings(depth, out);
+    Bindings given = bindings(depth, out.arguments);
     for (auto& a : given.levels[depth])
       if (a && a->kind == TemplateArgKind::pack) a = std::nullopt;
     auto valid_return = [&] {
@@ -2021,7 +2078,7 @@ public:
       // The elements given explicitly take the first remaining arguments.
       std::size_t skip = 0;
       for (auto [d, k] : own_packs(type_arg(*p0)))
-        if (d == depth && explicit_packs_.contains(k)) skip = std::max<std::size_t>(skip, ins().seqs.size(out[k]->elems));
+        if (d == depth && explicit_packs_.contains(k)) skip = std::max<std::size_t>(skip, ins().seqs.size(out.arguments[k]->elems));
       std::vector<TemplateArg> as;
       QualType p = *p0;
       Allowance allow;
@@ -2043,7 +2100,7 @@ public:
     if (params.empty()) return std::nullopt;
     Deducing deducing(this, params);
     const u16 depth = params[0].depth;
-    std::vector<std::optional<TemplateArg>> out(params.size());
+    Deductions out(params.size());
     // P is the conversion function template's return type (/1); a reference P deduces from the
     // type it refers to (/4).
     QualType p = types().rec(tmpl.type).inner;
@@ -2071,7 +2128,9 @@ public:
   // the rest from defaults ([temp.deduct.general]).
   std::optional<std::vector<TemplateArg>> finish_deduction(const ast::DeclSema& tmpl,
                                                            std::span<const ast::TemplateParamSema> params,
-                                                           std::vector<std::optional<TemplateArg>> out) {
+                                                           Deductions deduced) {
+    if (!merge_array_bounds(deduced, params)) return std::nullopt;
+    auto& out = deduced.arguments;
     const u16 depth = params[0].depth;
     // A value deduced from an array bound converts to its parameter's type
     // ([temp.deduct.type]/20).
@@ -2141,7 +2200,7 @@ public:
   // [temp.deduct.call]/4.3, /5: a fixed class reference or pointer parameter can deduce
   // from a base when its adjusted argument type does not match directly.
   bool deduce_fixed_call_argument(QualType param, const ArgShape& arg, u16 depth,
-                                  std::vector<std::optional<TemplateArg>>& out) {
+                                  Deductions& out) {
     const auto [p, a, allow] = call_pair(param, arg, depth);
     const bool pointer = allow.qualification && types().is_pointer(a);
     const QualType pattern = pointer ? types().pointee(p) : p;
@@ -2166,8 +2225,8 @@ public:
     // Each P/A pair deduces independently ([temp.deduct.type]/2). A match must agree with
     // other arguments, but a disagreement cannot make a different base match.
     auto matches = [&](QualType candidate) {
-      std::vector<std::optional<TemplateArg>> trial(out.size());
-      return deduce(p, candidate, depth, trial, allow);
+      Deductions trial(out.arguments.size());
+      return deduce(p, candidate, depth, trial, allow) && merge_array_bounds(trial, head_);
     };
     if (matches(a)) return deduce(p, a, depth, out, allow);
 
@@ -2210,7 +2269,7 @@ public:
   // [temp.deduct.call]/6: try each non-template overload independently. Deduction from other
   // parameters cannot disambiguate these trials, but it must agree with a unique result.
   bool deduce_overload_argument(QualType param, const ArgShape& arg, u16 depth,
-                                std::vector<std::optional<TemplateArg>>& out) {
+                                Deductions& out) {
     QualType base = types().referee(param);
     if (types().is_pointer(base)) base = types().pointee(base);
     if (!types().is_function(base)) return true;
@@ -2218,8 +2277,8 @@ public:
     const auto saved = explicit_packs_;
     for (QualType t : arg.overloads) {
       CallPair pair = call_pair(param, {t, arg.lvalue}, depth);
-      std::vector<std::optional<TemplateArg>> trial(out.size());
-      const bool matched = deduce(pair.p, pair.a, depth, trial, pair.allow);
+      Deductions trial(out.arguments.size());
+      const bool matched = deduce(pair.p, pair.a, depth, trial, pair.allow) && merge_array_bounds(trial, head_);
       explicit_packs_ = saved;
       if (!matched) continue;
       if (chosen && types().canonical(chosen->a) != types().canonical(pair.a)) return true;
@@ -2606,11 +2665,11 @@ public:
     if (params.empty()) return std::nullopt;
     Deducing deducing(this, params);
     u16 depth = params[0].depth;
-    std::vector<std::optional<TemplateArg>> out(params.size());
-    if (!explicit_into(params, explicit_args, out)) return std::nullopt;
+    Deductions out(params.size());
+    if (!explicit_into(params, explicit_args, out.arguments)) return std::nullopt;
     // [temp.deduct.funcaddr]: without a target there are no types to compare. Explicit
     // and default arguments must provide all arguments that the specialization needs.
-    if (!target) return complete(tmpl, params, std::move(out));
+    if (!target) return complete(tmpl, params, std::move(out.arguments));
     const QualType type = *target;
     QualType pattern = tmpl.type;
     TypeRec f = types().rec(pattern);
@@ -2620,8 +2679,8 @@ public:
       signature.ret = types().rec(type).inner;
       pattern = ins().intern_type(signature);
     }
-    if (!deduce(pattern, type, depth, out)) return std::nullopt;
-    auto full = complete(tmpl, params, std::move(out));
+    if (!deduce(pattern, type, depth, out) || !merge_array_bounds(out, params)) return std::nullopt;
+    auto full = complete(tmpl, params, std::move(out.arguments));
     if (!full || deduced_result) return full;
     auto t = specialization_type(tmpl, *full);
     if (!t || types().canonical(*t) != types().canonical(type)) return std::nullopt;
@@ -2650,10 +2709,11 @@ public:
     if (params.empty()) return std::nullopt;
     Deducing deducing(this, params, true);
     u16 depth = params[0].depth;
-    std::vector<std::optional<TemplateArg>> out(params.size());
-    if (!deduce_args(pattern, args, depth, out) || std::ranges::any_of(out, [](const auto& a) { return !a; })) return std::nullopt;
+    Deductions out(params.size());
+    if (!deduce_args(pattern, args, depth, out) || !merge_array_bounds(out, params) ||
+        std::ranges::any_of(out.arguments, [](const auto& a) { return !a; })) return std::nullopt;
     std::vector<TemplateArg> r;
-    for (const auto& a : out) r.push_back(*a);
+    for (const auto& a : out.arguments) r.push_back(*a);
     return r;
   }
   // Whether partial specialization 1 (`p1`, `a1`, constraints `c1`) is more specialized than 2
@@ -2687,8 +2747,9 @@ public:
     if (params.empty()) return false;
     Deducing deducing(this, params, true);
     auto unique = substitute_args(args, unique_bindings(params));
-    std::vector<std::optional<TemplateArg>> out(params.size());
-    return unique && deduce_args(args, *unique, params[0].depth, out) && std::ranges::all_of(out, [](const auto& a) { return a.has_value(); });
+    Deductions out(params.size());
+    return unique && deduce_args(args, *unique, params[0].depth, out) && merge_array_bounds(out, params) &&
+           std::ranges::all_of(out.arguments, [](const auto& a) { return a.has_value(); });
   }
   bool at_least_as_specialized(std::span<const ast::TemplateParamSema> p1, std::span<const TemplateArg> a1,
                                std::span<const ast::TemplateParamSema> p2, std::span<const TemplateArg> a2) {
@@ -2711,9 +2772,9 @@ public:
       std::vector<ast::TemplateParamSema> pp = ins().seqs.elements(p.template_params);
       if (ap.empty() || pp.empty()) return false;
       auto transformed = substitute(a.type, unique_bindings(ap));
-      std::vector<std::optional<TemplateArg>> out(pp.size());
+      Deductions out(pp.size());
       Deducing deducing(this, pp);
-      return transformed && deduce(p.type, *transformed, pp[0].depth, out);
+      return transformed && deduce(p.type, *transformed, pp[0].depth, out) && merge_array_bounds(out, pp);
     };
     return {at_least(f1, f2), at_least(f2, f1)};
   }
@@ -2730,9 +2791,10 @@ public:
       std::vector<ast::TemplateParamSema> pp = ins().seqs.elements(p.template_params);
       if (ap.empty() || pp.empty()) return false;
       auto transformed = substitute(types().rec(a.type).inner, unique_bindings(ap));
-      std::vector<std::optional<TemplateArg>> out(pp.size());
+      Deductions out(pp.size());
       Deducing deducing(this, pp);
-      return transformed && deduce(result(types().rec(p.type).inner), result(*transformed), pp[0].depth, out);
+      return transformed && deduce(result(types().rec(p.type).inner), result(*transformed), pp[0].depth, out) &&
+             merge_array_bounds(out, pp);
     };
     return {at_least(f1, f2), at_least(f2, f1)};
   }
@@ -2760,13 +2822,12 @@ public:
       if (i < n) return At{t.params[i], false};
       return std::nullopt;
     };
-    std::vector<std::optional<TemplateArg>> out12(p2.size()), out21(p1.size());
-    std::set<u16> bound_types12, bound_types21;
+    Deductions out12(p2.size()), out21(p1.size());
     // From position `i` on, where one of them has a function parameter pack: P's pack's pattern
     // deduced from every remaining A at once; an A from a pack deduces no P that is not one
     // ([temp.deduct.partial]/8).
     auto rest = [&](const TypeRec& ta, const Bindings& ba, const TypeRec& tp, std::span<const ast::TemplateParamSema> pp,
-                    std::vector<std::optional<TemplateArg>>& out, std::set<u16>& bound_types, std::size_t i) {
+                    Deductions& out, std::size_t i) {
       auto xp = param_at(tp, i);
       if (!xp || !xp->pack) return false;
       std::vector<TemplateArg> as;
@@ -2778,7 +2839,7 @@ public:
         as.push_back(y->pack ? type_arg(types().pack_expansion(strip(*a))) : type_arg(strip(*a)));
         if (y->pack) break;
       }
-      Deducing deducing(this, pp, false, &bound_types);
+      Deducing deducing(this, pp);
       return deduce_expansion(type_arg(strip(xp->type)), as, pp[0].depth, out);
     };
     bool all12 = true, all21 = true;
@@ -2786,8 +2847,8 @@ public:
       auto x1 = param_at(t1, i), x2 = param_at(t2, i);
       if (!x1 || !x2) break;
       if (x1->pack || x2->pack) {
-        all12 = all12 && rest(t1, b1, t2, p2, out12, bound_types12, i);
-        all21 = all21 && rest(t2, b2, t1, p1, out21, bound_types21, i);
+        all12 = all12 && rest(t1, b1, t2, p2, out12, i);
+        all21 = all21 && rest(t2, b2, t1, p1, out21, i);
         break;
       }
       auto a1 = substitute(x1->type, b1);
@@ -2795,12 +2856,12 @@ public:
       // [temp.deduct.partial]/8: an A from a function parameter pack deduces no P that is not one.
       auto compare = [&](const At& p, const std::optional<QualType>& a,
                          std::span<const ast::TemplateParamSema> params,
-                         std::vector<std::optional<TemplateArg>>& out, std::set<u16>& bound_types) {
-        Deducing deducing(this, params, false, &bound_types);
+                         Deductions& out) {
+        Deducing deducing(this, params);
         return a && deduce(strip(p.type), strip(*a), params.front().depth, out);
       };
-      bool s12 = compare(*x2, a1, p2, out12, bound_types12);
-      bool s21 = compare(*x1, a2, p1, out21, bound_types21);
+      bool s12 = compare(*x2, a1, p2, out12);
+      bool s21 = compare(*x1, a2, p1, out21);
       // /9: when both types were references and deduction succeeds both ways, an lvalue
       // reference beats an rvalue one, then the more cv-qualified referred-to type wins.
       if (s12 && s21 && types().is_reference(x1->type) && types().is_reference(x2->type)) {
@@ -2821,21 +2882,17 @@ public:
     // [temp.deduct.partial]/12 permits an undeduced template parameter only
     // when it is absent from the types compared for this call.
     auto used_parameters_deduced = [&](const TypeRec& pattern, u16 depth,
-                                       const std::vector<std::optional<TemplateArg>>& deduced,
-                                       const std::set<u16>& bound_types) {
+                                       const std::vector<std::optional<TemplateArg>>& deduced) {
       std::vector<std::pair<u16, u16>> used;
       for (std::size_t i = 0; i < std::min(nargs, pattern.params.size()); ++i)
         params_in(pattern.params[i], used);
       return std::ranges::all_of(used, [&](auto ref) {
         auto [parameter_depth, index] = ref;
-        // [temp.deduct.type]/2 uses an array bound to deduce a type only
-        // when the type was not deduced elsewhere.
-        return parameter_depth != depth ||
-               (index < deduced.size() && (deduced[index].has_value() || bound_types.contains(index)));
+        return parameter_depth != depth || (index < deduced.size() && deduced[index].has_value());
       });
     };
-    all12 = all12 && used_parameters_deduced(t2, p2[0].depth, out12, bound_types12);
-    all21 = all21 && used_parameters_deduced(t1, p1[0].depth, out21, bound_types21);
+    all12 = all12 && merge_array_bounds(out12, p2) && used_parameters_deduced(t2, p2[0].depth, out12.arguments);
+    all21 = all21 && merge_array_bounds(out21, p1) && used_parameters_deduced(t1, p1[0].depth, out21.arguments);
     // [temp.deduct.partial]/11: a trailing function parameter pack breaks a tie only if
     // the other template has no trailing pack and no declared parameter at that position.
     // A parameter with an omitted default argument still occupies its declared position.
@@ -3295,19 +3352,15 @@ private:
   std::vector<ast::TemplateParamSema> head_;
   std::set<u16> explicit_packs_;
   bool partial_deduction_ = false;
-  std::set<u16>* array_bound_types_ = nullptr;
   // Sets `head_` (and clears the explicit packs) for one deduction.
   struct Deducing {
     Templates* t;
     std::vector<ast::TemplateParamSema> saved;
     std::set<u16> saved_explicit;
     bool saved_partial;
-    std::set<u16>* saved_bound_types;
-    Deducing(Templates* t, std::span<const ast::TemplateParamSema> head, bool partial = false,
-             std::set<u16>* bound_types = nullptr)
+    Deducing(Templates* t, std::span<const ast::TemplateParamSema> head, bool partial = false)
         : t(t), saved(std::move(t->head_)), saved_explicit(std::move(t->explicit_packs_)),
-          saved_partial(std::exchange(t->partial_deduction_, partial)),
-          saved_bound_types(std::exchange(t->array_bound_types_, bound_types)) {
+          saved_partial(std::exchange(t->partial_deduction_, partial)) {
       t->head_.assign(head.begin(), head.end());
       t->explicit_packs_.clear();
     }
@@ -3315,7 +3368,6 @@ private:
       t->head_ = std::move(saved);
       t->explicit_packs_ = std::move(saved_explicit);
       t->partial_deduction_ = saved_partial;
-      t->array_bound_types_ = saved_bound_types;
     }
   };
 };
