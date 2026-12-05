@@ -154,6 +154,58 @@ class Fixtures(unittest.TestCase):
                     self.assertEqual(state.affected(['tests/draft/textual.h'], [test])[0], [test])
                     reject.rename(primary)
 
+    def test_draft_units_locate_deferred_errors_in_the_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.reject.cpp'
+            provider = chapter / 'provider.cpp'
+            importer = chapter / 'importer.cpp'
+            units = '// DRAFT-UNIT: provider.cpp Fixture\n// DRAFT-UNIT: importer.cpp\n'
+            deferred = '// DRAFT-DIAGNOSTICS: importer.cpp provider.cpp\n'
+            source = 'export module Fixture;\nexport template<class T> void call(T t) { t.missing(); }'
+            for name in toolchain.ORACLES:
+                compiler = self.compilers[name]
+                if not compiler.available:
+                    continue
+                ctx = kinds.Ctx(REPO, compiler, self.compilers, 'clang', self.ctx.work, self.ctx.timeout)
+
+                def check(want):
+                    test, = discover.discover(root)
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, want, output)
+                    return output
+
+                with self.subTest(compiler=name):
+                    primary.write_text(units + deferred)
+                    provider.write_text(source + ' //! error\n')
+                    importer.write_text('import Fixture;\nvoid use() { call(0); }\n')
+                    output = check('PASS')
+                    self.assertIn('0 error location(s) expected, 0 error(s) reported', output)
+                    self.assertIn('1 error location(s) expected, 1 error(s) reported', output)
+
+                    provider.write_text(source + '\n//! error\n')
+                    output = check('FAIL')
+                    self.assertIn(f'expected an error at {provider}:3', output)
+                    self.assertIn(f'unexpected error at {provider}:2', output)
+
+                    provider.write_text(source + ' //! error\n')
+                    importer.write_text('import Fixture;\nint x = missing;\n')
+                    output = check('FAIL')
+                    self.assertIn(f'expected an error at {provider}:2', output)
+                    self.assertIn(f'unexpected error at {importer}:2', output)
+
+                    provider.write_text('export module Fixture;\nint x = missing; //! error\n')
+                    self.assertIn(f'provider.cpp: unexpected error at {provider}:2', check('FAIL'))
+
+                    primary.write_text(units + '// DRAFT-DIAGNOSTICS: provider.cpp importer.cpp\n')
+                    self.assertIn('an earlier DRAFT-UNIT', check('UNRESOLVED'))
+                    primary.write_text(units + deferred + deferred)
+                    self.assertIn('more than one step', check('UNRESOLVED'))
+                    primary.write_text(deferred)
+                    self.assertIn('needs an ordered reject test', check('UNRESOLVED'))
+
     def test_preprocess_expectations_use_tokens_and_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -313,6 +365,36 @@ endif()
 
         self.assertIn('#1', example_with('int a; // error at #1').skip)
         self.assertIn('#1', example_with('int a; // #1\nint b; // #1\nint c; // error at #1').skip)
+
+    def test_draft_generator_routes_deferred_errors(self):
+        extractor = runpy.run_path(str(REPO / 'tools' / 'draft-examples'))
+        example = extractor['Example']('basic.link', 'basic', 1, 1, 'fixture.tex', 1)
+        example.blocks.extend([
+            ('codeblocktu', '', ['export module Fixture;', 'export int value;']),
+            ('codeblocktu', '', ['import Fixture;']),
+        ])
+        first, second = f'{example.id}.unit-1.cpp', f'{example.id}.unit-2.cpp'
+        provider = {'blocks': [1], 'module': 'Fixture', 'errors': [2]}
+        importer = {'blocks': [2], 'diagnostics_from': [1]}
+
+        def generate(*units):
+            return extractor['case_artifacts'](example, {'translation_units': units})
+
+        kind, directives, _, files = generate(provider, importer)
+        self.assertEqual(kind, 'reject')
+        self.assertIn(f'// DRAFT-DIAGNOSTICS: {second} {first}', directives)
+        self.assertIn('export int value; //! error', files[first])
+        self.assertNotIn('//! error', files[second])
+        with self.assertRaisesRegex(ValueError, 'earlier translation unit'):
+            generate(provider, {**importer, 'diagnostics_from': [2]})
+        with self.assertRaisesRegex(ValueError, 'already assigned'):
+            generate(provider, {**importer, 'diagnostics_from': [1, 1]})
+        fixture = 'fixture.cpp'
+        units = [provider, {'blocks': [2]}, {'fixture': fixture, 'diagnostics_from': [1]}]
+        _, directives, _, _ = extractor['case_artifacts'](example, {
+            'translation_units': units, 'files': {fixture: 'import Fixture;\n'},
+        })
+        self.assertIn(f'// DRAFT-DIAGNOSTICS: {fixture} {first}', directives)
 
     def test_markers(self):
         text = 'a //! error\n//! error@+1:5\nb\nc //! error@1 //! error@-1:2\n'

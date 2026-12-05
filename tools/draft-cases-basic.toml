@@ -63,6 +63,31 @@ translation_units = [
 ]
 xfail = 'Named module compilation is unsupported (#319).'
 
+['basic.lookup.argdep-2']
+fingerprint = "5ebb60d40c0d7854"
+reason = 'Supply Q’s omitted primary interface. Check positive ADL, two importer diagnostics, and the instantiation diagnostic in N.'
+# With external linkage for g, GCC accepts the instantiation and Clang still rejects it.
+# Removing only the call to g lets both peers accept the instantiation.
+translation_units = [
+    { blocks = [1], module = 'M' },
+    { blocks = [2], module = 'N', errors = [7] },
+    { fixture = 'basic.lookup.argdep-2.interface.cpp', module = 'Q' },
+    { fixture = 'basic.lookup.argdep-2.adl.cpp' },
+    { blocks = [3], errors = [8, 10], diagnostics_from = [2] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+['basic.lookup.argdep-2'.files]
+'basic.lookup.argdep-2.interface.cpp' = '''export module Q;
+'''
+'basic.lookup.argdep-2.adl.cpp' = '''module Q;
+import N;
+void check_adl() {
+  auto x = make();
+  f(x);
+}
+'''
+
 ['basic.lookup.qual.general-2']
 fingerprint = "a6b5d5f9967c1206"
 reason = 'Provide the declarations for the member-qualified expression shown in the draft.'
@@ -74,6 +99,35 @@ int example() { return
 '''
 append = '; }'
 xfail = 'A qualified base member call following a dot is unsupported.'
+
+['basic.link-2']
+fingerprint = "d05bdb1e59852986"
+reason = 'Check the invalid module interface, then build its valid subset to verify the re-export and both conflicts in importers.'
+translation_units = [
+    { blocks = [1], header = 'decls.h' },
+    { blocks = [2], replace = [{ from = '#include "decls.h"', to = '#include "basic.link-2.decls.h"' }] },
+    { fixture = 'basic.link-2.interface.cpp', module = 'M' },
+    { fixture = 'basic.link-2.reexport.cpp' },
+    { blocks = [3] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+['basic.link-2'.files]
+'basic.link-2.interface.cpp' = '''module;
+#include "basic.link-2.decls.h"
+export module M;
+export using ::f;
+export int h();
+export int k();
+'''
+'basic.link-2.reexport.cpp' = '''import M;
+int use() { return f(); }
+int f();
+'''
+
+['basic.link-4']
+fingerprint = "34c79b3864f7a524"
+skip = 'Needs TU-local exposure across a module interface and implementation (#319) and reflection (#324). Clang lacks <meta> and accepts the non-reflection violations. GCC accepts the annotated decltype, lambda-initializer, and reflection exposures.'
 
 ['namespace.qual-1']
 fingerprint = "46b1174dd0507c29"
