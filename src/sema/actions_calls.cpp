@@ -1901,14 +1901,11 @@ auto Sema::operand_throwing(Ex operand, bool result_destroyed) -> Throwing {
     }
     if (node.is<ast::AssignmentCall>()) return function_throwing(node.get<ast::AssignmentCall>().function);
     if (node.is<ast::CtorCall>()) return function_throwing(node.get<ast::CtorCall>().ctor);
-    // [except.spec], [expr.new]: array allocation calls the usual global operator new[], which
-    // syntax-only analysis selects without naming it. The visitor still checks the operands.
-    if (node.is<ast::NewArray>()) {
-      const EntityId allocation = node.get<ast::NewArray>().allocation;
-      return function_throwing(allocation != EntityId::none
-                                   ? allocation
-                                   : w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity);
-    }
+    // [except.spec], [expr.new]: array allocation calls its operator new[], a child call the
+    // visitor checks with the operands, or the usual global one where syntax-only analysis
+    // selects it without naming it.
+    if (node.is<ast::NewArray>() && node.get<ast::NewArray>().allocation.id == NodeId::none)
+      return function_throwing(w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity);
     if (node.is<ast::DeleteObject>()) {
       // [expr.unary.noexcept]: the destructor is potentially invoked, then the deallocation.
       const auto d = node.get<ast::DeleteObject>();

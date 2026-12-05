@@ -977,6 +977,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **An expression can fail because the declarations it calls were never admitted.** On #293,
+  `new (a, 'm') int` reported "no matching function for call to 'operator new'" after the
+  parser, sema and lowering for several placement arguments were done. Item analysis admitted a
+  written global allocation function only in the usual, tagged or reserved shape. It rejected
+  `operator new(size_t, Arena&, char)` at its declaration, and the run test showed only the later
+  overload failure. In the same way, a new-initializer that called a `noexcept` function counted as
+  potentially throwing.
+  - Do: before extending a call-like expression, probe an explicit call of the functions it will
+    call, such as `::operator new(4, a, 'c')`. A rejected declaration then shows its own
+    diagnostic. Also probe the initializer forms the lowering's proofs accept.
+  - Learned on #293.
+
 - **A spelling that only one construct can have can be rewritten when the parser's tokens are
   made.** `kw_noexcept` is checked at about 30 sites: the item splitter, the declarator suffix
   lookaheads, deferred member exception specifications and replay. On #2117, `throw ( )` could
