@@ -489,6 +489,11 @@ struct Runtime {
     declare(d, at);
     types.emplace(type, d.entity);
   }
+  // `void std::terminate() noexcept` ([except.terminate]), by its mangled name.
+  EntityId terminate() {
+    const QualType v = world.types.builtin(sema::Builtin::void_);
+    return declared("_ZSt9terminatev", world.types.function(v, {}, false, ast::LangLinkage::c), true);
+  }
   // `void __cxa_rethrow()` (Itanium C++ ABI §2.5.4).
   EntityId rethrow() {
     const QualType v = world.types.builtin(sema::Builtin::void_);
@@ -1413,18 +1418,23 @@ EntityId handler_class(const sema::Types& types, const ast::Handler& handler) {
 // the classes it throws: a described class's descriptor is the one its table or `plain_rtti`
 // names. A handler whose class is not certified has no type-table entry, and irgen refuses it.
 template <class R>
-void certify_handlers(sema::World& world, TranslationUnit& tu, const FunctionDef& f, R& runtime,
+void certify_handlers(sema::World& world, TranslationUnit& tu, FunctionDef& f, R& runtime,
                       const std::set<EntityId>& uncertain_layouts,
                       const std::set<EntityId>& described_exception_classes) {
   auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
     if (node.is<ast::Handler>()) {
       const EntityId cls = handler_class(world.types, node.get<ast::Handler>());
-      if (cls != EntityId::none && described_exception_classes.contains(cls) && !uncertain_layouts.contains(cls))
+      if (cls != EntityId::none && described_exception_classes.contains(cls) && !uncertain_layouts.contains(cls)) {
         runtime.class_handler(tu, cls, ast::Loc{f.item, node.offset()});
+        f.handler_classes.push_back(world.types.class_type(cls));
+      }
     }
     node.for_each_child(visit);
   };
   collect(ast::Red(world.ins.ast, f.body.tree, f.body_offset));
+  std::ranges::sort(f.handler_classes);
+  const auto [first, last] = std::ranges::unique(f.handler_classes);
+  f.handler_classes.erase(first, last);
 }
 
 // Whether a body has a try block or a rethrow ([except.pre], [expr.throw]/4).
@@ -3136,6 +3146,8 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
         f.catches = true;
         if (!tu.catch_runtime) tu.catch_runtime = runtime.catch_runtime();
         if (tu.catch_runtime->rethrow == EntityId::none) tu.catch_runtime->rethrow = runtime.rethrow();
+        if (tu.catch_runtime->terminate == EntityId::none) tu.catch_runtime->terminate = runtime.terminate();
+        f.terminate = tu.catch_runtime->terminate;
         certify_handlers(world, tu, f, runtime, uncertain_layouts, described_exception_classes);
       }
     }
