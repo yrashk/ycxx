@@ -21,6 +21,13 @@ build/bin/ycxx cxx hello.cpp -o hello && ./hello
 A Release build compiles a 40,000-statement function in 0.4 s instead of Debug's 5.3 s on an
 M-series Mac ([#726](https://github.com/yrashk/ycxx/issues/726)).
 
+### Which ycxx this is
+
+`ycxx --version` names the version, and for a build of any commit other than the tagged release,
+its git revision and commit date: `ycxx 0.0.1 (git 0d09d4813, 2026-12-05)`. `-dirty` marks
+uncommitted changes to tracked files
+([#2455](https://github.com/yrashk/ycxx/issues/2455)).
+
 ## Compile and run programs on macOS
 
 `ycxx cxx a.cpp -o a` builds an executable with ycxx's own front end, IR, AArch64 code generator
