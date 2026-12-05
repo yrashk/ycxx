@@ -235,7 +235,6 @@ draft/temp/temp.deduct.type-5.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-8.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-9.accept.cpp 'template' not supported yet
 draft/temp/temp.dep.expr-1.accept.cpp 'struct' not supported yet
-draft/temp/temp.dep.general-1.accept.cpp 'template' not supported yet
 draft/temp/temp.dep.namespace-1.accept.cpp preprocessing directives are not supported yet
 draft/temp/temp.dep.splice-1.accept.cpp 'template' not supported yet
 draft/temp/temp.dep.splice-2.reject.cpp errors elsewhere: 'template' not supported yet

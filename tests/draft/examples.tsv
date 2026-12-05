@@ -751,7 +751,7 @@ temp.local-3	temp.local	4	source/templates.tex:5325	reject
 temp.local-4	temp.local	5	source/templates.tex:5341	reject	
 temp.local-5	temp.local	6	source/templates.tex:5358	reject	
 temp.local-6	temp.local	7	source/templates.tex:5383	accept	
-temp.dep.general-1	temp.dep.general	3	source/templates.tex:5475	accept	
+temp.dep.general-1	temp.dep.general	3	source/templates.tex:5475	run	Supply the dependent base, check the nested type, and run the increment through a dependent pointer.
 temp.dep.type-1	temp.dep.type	2	source/templates.tex:5551	accept	
 temp.dep.type-2	temp.dep.type	3	source/templates.tex:5595	accept	
 temp.dep.type-3	temp.dep.type	4	source/templates.tex:5624	accept	

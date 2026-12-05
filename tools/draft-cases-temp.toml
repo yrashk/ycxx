@@ -30,6 +30,29 @@ template int C<B>::g();         // OK, transformation to class member access syn
 int ambiguous(C<B>& value) { return value.f(); }'''},
 ]
 
+["temp.dep.general-1"]
+fingerprint = "49b737fbd163d450"
+reason = "Supply the dependent base, check the nested type, and run the increment through a dependent pointer."
+kind = 'run'
+prepend = '''
+template<class> struct B {
+  static constexpr int i = 2;
+  int j;
+};
+'''
+append = '''
+
+struct HasA { using A = int; };
+static_assert(__is_same(decltype(X<HasA>::pa), int*));
+
+int main() {
+  X<HasA> x{};
+  B<HasA> b{3};
+  x.f(&b);
+  return b.j == 4 ? 0 : 1;
+}
+'''
+
 ["temp.spec.general-3"]
 fingerprint = "3d997c4f27d4475c"
 reason = "Instantiation makes the static data member's declaration ill-formed."
