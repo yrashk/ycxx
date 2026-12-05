@@ -2629,8 +2629,18 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   alias templates (`ClassRec::alias_templates`), which lookup treats as type templates
   (`Sema::is_member_type_template`). A specialization named in a complete-class context of the
   enclosing class is instantiated at that class's end (`Program::is_complete`).
-- Not yet: member class templates of class templates, declared before their definition or defined
-  outside the class, and their partial and explicit specializations (#340); a class head qualified
+- Member class templates of class templates, defined in the class, also after a declaration
+  there (`member_class_template_declaration`, #340). Each specialization of the class replays the
+  member template, so its template entity is scoped to that specialization, and its
+  specializations take the class's arguments as their outer levels (`instantiate_class`) and
+  mangle as `N5OuterIlE2InIcEE`. Substitution maps a pattern's member template to the
+  specialization's (`Templates::substitute`). A member template's specialization is a member of
+  its class (`Sema::enclosing_class`): its members find the enclosing class's injected-class-name
+  and, unqualified, its sibling member templates (`own_member_alias_template`). Its friends are
+  those of a member class of a class template (`member_class_template_friend`), friend function
+  templates included.
+- Not yet: member class templates defined outside the class, and their partial and explicit
+  specializations (#340); a class head qualified
   by a namespace (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
   (hiding in the class's own scope), #124 (`static inline` members are strong).
 
@@ -2803,6 +2813,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   fixed-base ranges or infers the underlying type. The class specialization, first
   enumerator and completed underlying type determine its identity ([temp.inst], [dcl.enum]).
   [#894](https://github.com/yrashk/ycxx/issues/894)
+- An unnamed unscoped enumeration can be followed by init-declarators at namespace scope and in a
+  class (`enum { a, b } kind = a;`). The variables and members have the enumeration's type. A
+  block-scope unnamed enumeration is still rejected (#1442, #2448).
+  [#2595](https://github.com/yrashk/ycxx/issues/2595)
 - Named unscoped member enum definitions in class templates defer value-dependent initializers
   and their implicit successors. Specialization replay evaluates each list, including earlier
   enumerator references, fixed-base range checks, and underlying-type inference. Size and
@@ -3359,9 +3373,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   - A failure the trial cannot classify leaves the list unranked (`'{' is not supported yet`), for
     example an explicit constructor template in copy-list-initialization. GCC selects it and
     rejects the call; Clang finds no viable function.
-  - A constructor template whose parameter needs a user-defined conversion is not viable in
-    list-initialization (#2474), so `pick({1, 2})` against `Box(T, A)` and `Other(int, int)`
-    picks `Other` where GCC and Clang report ambiguity.
+  - List-initialization's constructor arguments, an ordinary constructor's or a constructor
+    template's, convert by user-defined conversions as direct-initialization's do
+    ([over.match.list], [over.best.ics]/4), so `Box b{1, 2}` with `Box(T, A)` and `A(int)` works,
+    and `pick({1, 2})` against `Box(T, A)` and `Other(int, int)` is ambiguous, as in GCC and
+    Clang (#2474, `tests/own/braced-overloads/constructor-argument-conversions*`).
 - Deducing an array bound and element from a list, nested lists in a constructor's list and array
   cases remain under #231.
 - Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
@@ -3714,7 +3730,15 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   a class template specialization now has an external name for the mangler (`object_names` in
   `pipeline/back.cppm`, #1775). Test: `tests/own/dependent-operators/current-instantiation-members.run.cpp`
   (with a Clang peer).
-- Not yet: other calls, casts, conditionals and subscripts as operands (#209); the explicit-object pseudo-mutators,
+- A comma expression `(a, b)` is the `VDepOp` `op_comma` ([expr.comma]), and a C-style cast
+  `(T)e` is `op_construct` with one argument, which is what `T(e)` means ([expr.type.conv]/2).
+  A cast to `void`, and a comma, keep their form when an operand has one, although their value
+  does not depend on it (`((void)Ip, N)...` depends on the pack `Ip`).
+  `<mdspan>`'s `dextents` writes `extents<I, ((void)Ip, dynamic_extent)...>`. Their symbols are
+  `cm <expression> <expression>` and `cv <type> <expression>`, as Clang and GCC write them (#209).
+  Test: `tests/own/dependent-operators/comma-and-casts.run.cpp` (with a Clang peer).
+- Not yet: a negative literal such as `-1` as an operand, where Clang and GCC write different
+  symbols (#2600); other calls, other casts, conditionals and subscripts as operands (#209); the explicit-object pseudo-mutators,
   which need explicit object parameters ([#312](https://github.com/yrashk/ycxx/issues/312)).
 
 ## Enumeration-typed template parameters (#774)
@@ -4820,7 +4844,7 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   One defined in a named member class of a class template, at any depth, is a templated friend as
   below: each specialization's member class declares its own (#2109). Tests:
   `tests/own/argument-dependent-lookup/member-class-template-friend*`. A member class template's
-  friends wait on member class templates (#340). As for a class template's own friends, one that
+  friends, and a friend function template in either, are handled the same way (#340). As for a class template's own friends, one that
   two specializations define is not diagnosed as a redefinition (#1148).
 - **Friends in class templates** ([temp.friend], `templated_friend` in parse.cppm, #259): an
   unqualified friend function definition in a namespace-scope class template (or partial
@@ -4987,8 +5011,7 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   Tests: `tests/own/classes/nested-class-names-enclosing-after-constructor.run.cpp`,
   `nested-class-enclosing-data-member-hides.reject.cpp`.
 - Open: a non-dependent other specialization (`A<long>` by value, `A<long>::f()`) in the class's
-  own member bodies is still reported incomplete (#1149). A member class template's injected
-  name waits for member class templates (#340). Qualified template-ids naming an inherited
+  own member bodies is still reported incomplete (#1149). Qualified template-ids naming an inherited
   injected-class-name (`D::B<long>`, `DT::template B<long>`) are tracked in #1809.
 
 ## Templates, ζ step 7: static data members of class templates (#88, 2026-11-18)
@@ -5891,6 +5914,16 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   - `stream-like.run.cpp`: a user class derived from one side of a peer's iostream-shaped diamond;
   - `construction.run.cpp`: #1780's example;
   - `final-overrider.reject.cpp`.
+- **A direct nonvirtual base that is also a virtual base** (#2511, step 1). `MemberInit` and
+  `DestroyMember` say which occurrence a base entry names (`virtual_`). irgen addresses the
+  virtual one with `ir::Step::vbase`, which `QueryLayout::step` finds among the virtual bases
+  alone, and a base-object variant skips only it. The implicit copy and assignment convert to the
+  direct one with a one-step conversion (`Program::direct_base`), and reach the virtual one
+  through a base that inherits it (`Program::virtual_base`). A mem-initializer naming both is
+  diagnosed ([class.base.init]/2). `repeated-base.run.cpp` covers it: the order and values of
+  each `A`, the copies, and a Clang or GCC class deriving from it. `repeated-base.reject.cpp`
+  covers the diagnostic. A repeated base that is dynamic or has virtual bases is still refused
+  (#2511, step 2).
 - **Implicit assignment** (`declare_copy_assignment` and `classify_special_member` in
   `src/parse/parse.cppm`). A polymorphic class or a class with virtual bases has implicit copy
   and move assignments. They are never trivial ([class.copy.assign]/9). Each assigns the direct
@@ -6630,7 +6663,7 @@ static argument tracked in #1301 and #209.
   `iterator_adaptors.hpp` conversion templates no longer fail.
 - **Direct-initialization** (#1724 item 4): a constructor's arguments accept user-defined
   conversions, conversion functions included (`Sema::constructor_argument_conversions_`,
-  [over.match.ctor], [over.best.ics]/4). Where `constructor_ics` cannot tell whether a
+  [over.match.ctor], [over.best.ics]/4); so do list-initialization's (#2474). Where `constructor_ics` cannot tell whether a
   converting constructor applies (a class template specialization, constructor templates),
   `Sema::converting_constructor_ics` and `convert` initialize the target by trial and otherwise
   call the conversion function, so `basic_string_view<C, T>(str)` and string `==` work
@@ -7052,6 +7085,9 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   completed by argument-dependent lookup at the point of instantiation. Member function templates
   replay in `replay_function_default` with the class's arguments at the enclosing levels. In a
   template's definition, a call that selects a dependent default is value-dependent (`call`).
+  So is one whose explicit template arguments are dependent, as in `p.string<C>()` on an ordinary
+  class's object. `replay_function_default` leaves it to the calling template's instantiation
+  (#2596).
   A specialization does not replay a default its definition failed to analyse. Nested
   replays count toward the instantiation limit ([temp.inst]/16). Nested classes' complete-class
   contexts (defaults, exception specifications, default member initializers) see all enclosing
@@ -7662,8 +7698,8 @@ the body. A non-generic lambda body uses its own evaluation context.
 ## Comparisons: `<=>`, defaulted `==` and `<=>`, rewritten candidates (#295)
 
 - A defaulted `operator==` ([class.compare.default], [class.eq]) may be a const member taking
-  `const C&`, or a hidden friend taking two `const C&` or two `C`, of a non-template class. It
-  returns `bool` and is implicitly constexpr. Other signatures are diagnosed.
+  `const C&`, or a hidden friend taking two `const C&` or two `C`, of a class or a class
+  template. It returns `bool` and is implicitly constexpr. Other signatures are diagnosed.
 - When its class completes, `Program::complete_defaulted_comparisons` runs first, before default
   arguments and member initializers are bound. It builds the comparison in a trial `Sema`
   (`defaulted_equality`), comparing the bases, then the data members, then each array element,
@@ -7673,6 +7709,13 @@ the body. A non-generic lambda body uses its own evaluation context.
   it. Without a written noexcept-specifier, the exception specification is the noexcept of that
   expression ([except.spec]). `completed_declaration` publishes both results, and so does the
   friend's `written_member`. `BodyAnalysis` builds the same expression as the body.
+- A class template specialization completes its defaulted comparisons when `replay_class`
+  publishes it, from its own analysis of each member item (`class_member_cells_`), so it can be
+  deleted or noexcept where another specialization is not. The subobject comparisons are looked
+  up at its point of instantiation: `AtItem::instantiation_calls_all` makes every call in them
+  dependent, so argument-dependent lookup finds functions declared after the template
+  ([temp.dep.candidate]). `DefaultedComparison::instance` keeps the specialization's declaration
+  for `written_member`, and `friend_decl` and `class_friend` return it completed (#295).
 - `x != y` with no viable `operator!=`, and `x == y` with no viable `operator==`, try
   `operator==` for `x == y`, then reversed as `y == x`, and negate the result for `!=`
   (`Sema::rewritten_equality`, [over.match.oper]/3.4). This runs only when an operand has class
@@ -7730,11 +7773,12 @@ the body. A non-generic lambda body uses its own evaluation context.
   `==` and `<` ([#1197](https://github.com/yrashk/ycxx/issues/1197)); conversions between
   comparison categories, which need conversion functions between classes, so a defaulted `<=>`
   over mixed categories fails ([#339](https://github.com/yrashk/ycxx/issues/339)); defaulted
-  secondary operators, defaulted comparisons in class templates, out-of-class defaulting and
+  secondary operators, out-of-class defaulting and
   joint ranking of rewritten candidates ([#295](https://github.com/yrashk/ycxx/issues/295)).
   Classes with bases, class members and array members compare in constant evaluation (#1140).
-- Tests: `tests/own/three-way-comparison/`. Most use `inputs/compare.hpp`, a stand-in for
-  `<compare>`, because libycxx's `<compare>` stops at `<type_traits>` gaps (#776).
+- Tests: `tests/own/three-way-comparison/` and `tests/own/defaulted-comparison/` (`template-*`
+  for class templates). Most use `inputs/compare.hpp`, a stand-in for `<compare>`, because
+  libycxx's `<compare>` stops at `<type_traits>` gaps (#776).
 
 ## Static data members of class templates defined outside the class (#256, 2026-11-29)
 
@@ -7814,8 +7858,7 @@ the body. A non-generic lambda body uses its own evaluation context.
     is declared, since a dependent layout query in a signature is not substituted (#209);
   - a conditional as a template argument outside a default: done for deduction guides (#1781)
     and, with integral alternatives, in function template signatures (#209 below); a
-    concept-id over a `decltype` alias is still rejected (#1882);
-  - defaults of a member class template of a class template (#340).
+    concept-id over a `decltype` alias is still rejected (#1882).
 
 ## Conditional template arguments in signatures and dependent static member bounds (#209 slice, 2026-12-03)
 
@@ -8115,8 +8158,11 @@ the body. A non-generic lambda body uses its own evaluation context.
   `__unknown_token<T>.stop_possible()`. Reading it is diagnosed as not usable, and a virtual call
   on it as having a constexpr-unknown dynamic type (`tests/own/consteval/unknown-objects`).
 - The interpreter builds such a global object lazily (`Machine::unknown_global_object` and
-  `unknown_global_reference`). `Evaluator::evaluate` imports class reference parameters as opaque
-  referents.
+  `unknown_global_reference`). `Evaluator::evaluate` imports class parameters and class reference
+  parameters as opaque referents when the expression names them. In a class template's
+  definition, a parameter of the current instantiation has no object to import, so a condition
+  that names none of them, such as libycxx's `if constexpr (__cfg::exceptions)` beside an
+  `expected& __rhs`, no longer fails with "the IR is ill-formed here" (#2564).
 - A namespace-scope reference bound to such a class object, as in `Box<int>& ok = i;`, now has a
   constant initializer, its address (#367, `class-reference-binding.run.cpp`). A call through a
   namespace-scope closure object that is not `constexpr`, as in `auto ID = [](auto a) { return a; };`
