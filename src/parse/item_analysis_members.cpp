@@ -2941,6 +2941,16 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
 
 auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution_failed) -> std::optional<bool> {
   auto& ins = p_->world().ins;
+  // A satisfaction check is a constant evaluation that no code runs ([temp.constr.atomic]/3).
+  // The specializations it instantiates are checked, not emitted, unless a native use requires
+  // them as well (#2443).
+  struct CheckedOnly {
+    Program* p;
+    std::size_t functions = p->instance_order_.size();
+    std::size_t variables = p->var_instances_.size();
+    std::size_t members = p->member_initializers_.size();
+    ~CheckedOnly() { p->mark_type_only_instances(functions, variables, members); }
+  } checked_only{p_};
   s_.current_class = atom_.lookup_class;
   // Whether a constrained special member is eligible is decided before its class specialization
   // is published ([special]/6): a name in the atom is that specialization's member declared so

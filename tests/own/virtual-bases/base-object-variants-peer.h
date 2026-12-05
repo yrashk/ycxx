@@ -14,15 +14,20 @@ struct X {
 struct B : X, virtual A {
   int b;
   B();
+  B(int k);
+  B(const B& other);
   ~B();
 };
 // The peer's: a class that derives from `B` calls `B`'s base-object entries.
 struct D : B {
   int d;
   D();
+  D(int k);
   ~D();
 };
 D* make_d();
+D* make_d(int k);
+D* copy_d(const D& d);
 void destroy_d(D* d);
 B* make_b_in_peer();
 int peer_reads(B& b);
