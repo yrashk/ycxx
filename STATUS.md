@@ -7297,7 +7297,13 @@ for calls and for selection against a static function-pointer target.
   repeated declaration (/8) and a member or another using-declarator's declaration of the same
   name (/10) are diagnosed. `offsetof` does not reach them, as it does not reach other base
   members.
-- Not yet: inheriting constructors and pack expansions `using Fs::operator()...;` (#308); member
+- A using-declarator followed by `...` (`using Bs::f...;`, `using fun<I, Ts>::f..., B::g...;`) is a
+  pack expansion ([namespace.udecl]/1, [temp.variadic]/5). The class template's pattern records
+  it, and each specialization reads the declarator once per element with that element's frame, so
+  each is checked and introduced as a single using-declarator is; an empty pack declares nothing.
+  `...` after a declarator that names no pack, and a pack named without `...`, are diagnosed
+  (#2587; `tests/own/using-member/pack-expansion.*`).
+- Not yet: inheriting constructors (#308); member
   templates named by a using-declarator, an enumerator of a non-base enumeration
   (`using button::up;`), and elaborated type specifiers naming a member type a using-declarator
   introduced (`struct D::X`) (#1425). Conversions do not consider a class with bases

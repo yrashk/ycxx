@@ -439,6 +439,9 @@ On macOS, a class, class template or partial specialization can bring a base's m
 into its own overload set with a using-declaration, including from a dependent base
 (`template<class Fn> struct D : Fn { using Fn::operator(); };`). Its own functions with the same
 parameters hide the base's. [#1150](https://github.com/yrashk/ycxx/issues/1150)
+A using-declarator can be a pack expansion, naming the member of every base in a pack
+(`template<class... Fs> struct O : Fs... { using Fs::operator()...; };`).
+[#2587](https://github.com/yrashk/ycxx/issues/2587)
 A using-declaration also names a base's member types (`using typename base::size_type;`), data
 members, static data members and enumerators, with the using-declaration's access.
 [#1425](https://github.com/yrashk/ycxx/issues/1425)

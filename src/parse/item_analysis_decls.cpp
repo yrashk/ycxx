@@ -3284,11 +3284,49 @@ auto ItemAnalysis::member_declaration() -> void {
   if (ps_.is(Tk::kw_using) && ps_.kind(1) != Tk::kw_namespace && ps_.kind(1) != Tk::kw_enum) {
     ps_.bump();
     u32 declarator = 0;
+    const auto fail = [&] {
+      bad();
+      ps_.skip_to_semi();
+    };
     do {
-      if (!member_using_declarator(c, ce, declarator++)) {
-        bad();
-        ps_.skip_to_semi();
-        return;
+      // A using-declarator followed by `...` is a pack expansion ([namespace.udecl]/1,
+      // [temp.variadic]/5): `using Bs::f...;` declares one using-declarator for each element.
+      // The definition records its packs; a specialization reads it once for each element, with
+      // the packs bound to that element, as a mem-initializer's expansion is read.
+      const u32 begin = ps_.pos();
+      const u32 start = ps_.index();
+      if (const sema::Expansion* x = s_.expansion_at(begin)) {
+        const sema::Expansion e = *x;
+        const std::size_t before = s_.diag_count();
+        if (const auto n = s_.expansion_length(e, begin)) {
+          for (std::size_t i = 0; i < *n; ++i) {
+            ps_.seek(start);
+            s_.begin_pattern();
+            s_.push_frame(e.packs, u32(i));
+            const bool ok = member_using_declarator(c, ce, declarator);
+            s_.pop_frame();
+            s_.end_element(e.packs);
+            if (!ok) return fail();
+          }
+          ps_.seek(start + (e.end - begin));
+          if (!ps_.expect(Tk::ellipsis)) return fail();
+          ++declarator;
+          continue;
+        }
+        if (s_.diag_count() != before) return fail();  // packs of different lengths, diagnosed
+      }
+      s_.begin_pattern();
+      const bool ok = member_using_declarator(c, ce, declarator++);
+      const u32 ellipsis = ps_.pos();
+      const bool expanded = ok && ps_.is(Tk::ellipsis);
+      const auto packs = s_.end_pattern(expanded, begin, ellipsis);
+      if (!ok) return fail();
+      if (expanded) {
+        ps_.bump();
+        if (packs.empty()) {
+          s_.diag(ellipsis, Diag::expansion_without_pack);
+          return fail();
+        }
       }
     } while (ps_.accept(Tk::comma));
     if (!ps_.expect(Tk::semi)) bad();

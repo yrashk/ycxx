@@ -1,8 +1,8 @@
 // A pack expansion of using-declarators naming each dependent base's operator(), the "overloaded"
 // idiom: `template<class... Fs> struct X : Fs... { using Fs::operator()...; };`, with class types
 // and with closure types as bases ([namespace.udecl]/1, /3, [temp.variadic], [over.match.call]).
-// (#1150)
-// XFAIL: ycxx a pack of base classes and a pack expansion of using-declarators (#308)
+// (#1150, #2587)
+// XFAIL: ycxx@linux-x86_64 a class with empty bases returned by value (#641)
 struct I { int operator()(int) const { return 1; } };
 struct C { int operator()(char) const { return 2; } };
 struct P { int operator()(const char*) const { return 3; } };
