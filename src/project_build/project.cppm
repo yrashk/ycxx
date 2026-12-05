@@ -35,6 +35,7 @@ struct ProjectReport {
   std::vector<std::string> diagnostics;
   std::size_t actions_executed = 0;
   std::optional<Fp128> watch_stamp = std::nullopt;
+  std::optional<pipeline::Message> planning_diagnostic = std::nullopt;
   std::optional<pipeline::Message> action_diagnostic = std::nullopt;
 };
 
@@ -1428,7 +1429,8 @@ std::expected<void, std::string> prepare_project(
     const RunRuleAction& run, const RunRulePackage& run_package, const RunRuleWitness& run_witness,
     const BuildHostTools& build_host_tools, FindActionReceipt receipt,
     const AdmitRuleValue& admit_value, const UseRuleCompiler& use_compiler,
-    const ResolveRuleArguments& resolve_arguments, PreparedProject& prepared, bool watch, bool& superseded) {
+    const ResolveRuleArguments& resolve_arguments, PreparedProject& prepared, bool watch, bool& superseded,
+    std::optional<UnknownManifestField>& planning_diagnostic) {
   const auto native_triple = prepared.native_triple;
   std::vector<RuleDemand> deferred;
   std::optional<RuleDemand> next;
@@ -1442,7 +1444,7 @@ std::expected<void, std::string> prepare_project(
       std::optional<Fp128> definition;
       ProjectWatchState observed;
       auto attempt = plan_with_rules(cwd, target, prepared.rules.expansions, &definition,
-                                     watch ? &observed : nullptr, native_triple);
+                                     watch ? &observed : nullptr, native_triple, &planning_diagnostic);
       // All expansions in one attempt must belong to a single workspace definition.
       if (definition != prepared.manifest) {
         superseded = true;
@@ -2457,9 +2459,10 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       if (measured) planned.rules.probes.push_back(std::move(measured->snapshot));
       else if (!cancelled() && !superseded) report.diagnostics.push_back(std::move(measured.error()));
     };
+    std::optional<UnknownManifestField> planning_diagnostic;
     auto prepared = prepare_project(cwd, target, toolchain, run_rule, run_package, run_witness, build_host_tools,
                                     receipt, admit_value,
-                                    use_compiler, resolve_arguments, planned, watch, superseded);
+                                    use_compiler, resolve_arguments, planned, watch, superseded, planning_diagnostic);
     if (cancelled()) return fail("build cancelled");
     if (superseded || !current_rules(cwd, toolchain, planned)) continue;
     write_rule_snapshot(cwd, target, planned.rules, native_triple);
@@ -2470,7 +2473,36 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       std::lock_guard lock(watch_mutex_);
       watch_snapshots_.insert_or_assign(WatchKey{cwd, target, tool_path, native_triple}, std::move(snapshot));
     }
-    if (!prepared) return fail(prepared.error());
+    if (!prepared) {
+      if (!planning_diagnostic) return fail(prepared.error());
+      auto& field = *planning_diagnostic;
+      const pipeline::LineTable lines(field.snapshot);
+      const auto offset = static_cast<std::uint32_t>(field.range.first);
+      const auto first = lines.line_column(offset);
+      const auto end = lines.line_column(static_cast<std::uint32_t>(field.range.end));
+      const auto line_begin = lines.start_of(first.line);
+      const auto line_end = field.snapshot.find_first_of("\r\n", line_begin);
+      pipeline::Message message{
+          .offset = offset, .text = std::move(field.message),
+          .where = std::format("build.ycxx:{}:{}", first.line, first.column),
+          .source = pipeline::DiagnosticSource{"build.ycxx", first, end,
+                                               field.snapshot.substr(line_begin, line_end - line_begin)},
+          .code = "build.unknown_field", .help = std::move(field.help)};
+      if (tracer) {
+        engine::TraceEvent event;
+        event.id = session_.db().reserve_trace_id();
+        event.kind = "ProjectPlan";
+        event.key = target;
+        event.start = event.end = std::chrono::steady_clock::now();
+        event.outcome = engine::Outcome::executed;
+        event.span = {"build.ycxx", first.line, first.column, first.line, first.column};
+        message.append_trace_error(event.errors, tracer);
+        tracer->event(std::move(event));
+      }
+      report.status = 1;
+      report.planning_diagnostic = std::move(message);
+      return report;
+    }
     const ProjectPlan& plan = planned.plan;
     const Fp128 plan_id = fingerprint(plan);
     const bool has_generated_host_inputs = std::ranges::any_of(plan.host_executables, [](const auto& executable) {

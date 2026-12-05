@@ -10,6 +10,12 @@ struct SourceLocation {
   std::size_t column = 1;  // one-based byte column
 };
 
+struct SourceRange {
+  SourceLocation location;
+  std::size_t first;
+  std::size_t end;
+};
+
 struct ManifestError {
   SourceLocation location;
   std::string message;
@@ -58,6 +64,7 @@ struct Value {
   SourceLocation location;
   std::variant<std::string, List, Record, Glob, ArtifactRef, InputArg, OutputArg, CxxTool, ProbeRef, ValueRef,
                TargetTriple, HostTriple> data;
+  std::optional<SourceRange> field_name{};
 };
 
 struct TargetDecl {
@@ -251,10 +258,14 @@ class Parser {
     std::set<std::string> fields;
     while (!consume('}')) {
       const auto at = location();
+      const auto first = pos_;
       std::string key = peek() == '"' ? string() : identifier();
+      const auto end = pos_;
       if (!fields.insert(key).second) fail(at, std::format("duplicate field '{}'", key));
       expect('=');
-      result.emplace_back(std::move(key), value(depth + 1));
+      auto entry = value(depth + 1);
+      entry.field_name = SourceRange{at, first, end};
+      result.emplace_back(std::move(key), std::move(entry));
       consume(',');
     }
     return result;

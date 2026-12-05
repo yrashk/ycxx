@@ -247,6 +247,39 @@ def check_nested_scope(ycxx):
                 run_client(ycxx, root, env, 'ctl', 'shutdown', '--root', str(root))
 
 
+def check_manifest_field_diagnostic(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-manifest-field-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        manifest = scope / 'build.ycxx'
+        (scope / 'main.cpp').write_text('int main() { return 0; }\n')
+        text = 'cpp.executable "app" {\n    soruces = ["main.cpp"]\n}\n'
+        manifest.write_text(text)
+        env = env_for(runtime)
+        expected = ('build.ycxx:2:5: error: unknown field \'soruces\' for cpp.executable\n'
+                    '  2 |     soruces = ["main.cpp"]\n'
+                    '    |     ^~~~~~~\n'
+                    "help: did you mean 'sources'?\n")
+        try:
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 1 and result.stderr == expected, result.stderr
+            summary, events = traced_build(ycxx, scope, env, 'unknown manifest field', succeeds=False)
+            assert expected in summary['diagnostics'], summary
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert event['errors'] == expected, event
+            assert event['span'] == {'file': 'build.ycxx', 'line': 2, 'column': 5,
+                                     'end_line': 2, 'end_column': 5}, event
+
+            manifest.write_text(text.replace('}\n', '    sources = ["main.cpp"]\n}\n'))
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 1 and result.stderr == expected.removesuffix("help: did you mean 'sources'?\n"), result.stderr
+            manifest.write_text(text.replace('soruces', 'sources'))
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 0 and not result.stderr, result.stderr
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix='ycxx-project-') as workspace:
@@ -272,6 +305,7 @@ def main():
                 run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
     check_nested_scope(ycxx)
+    check_manifest_field_diagnostic(ycxx)
 
 
 if __name__ == '__main__':

@@ -33,8 +33,6 @@ basic.life-4	a5f802d56e07e8ab	clang	0
 basic.life-4	a5f802d56e07e8ab	gcc	0	
 basic.life-5	006cf4aa516c7b26	clang	0	
 basic.life-5	006cf4aa516c7b26	gcc	0	
-basic.link-1	15f77adbaa85ef19	clang	0	
-basic.link-1	15f77adbaa85ef19	gcc	0	
 basic.link-3	dc57f9aaa718d514	clang	1	1: redefinition of parameter 'x' ;; 4: functions that differ only in their return type cannot be overloaded ;; 6: redefinition of 'h' as different kind of symbol
 basic.link-3	dc57f9aaa718d514	gcc	1	1: redefinition of 'int x' ;; 4: ambiguating new declaration of 'int g()' ;; 6: 'namespace h { }' redeclared as different kind of entity
 basic.lookup.argdep-1	42ce062a27b72c27	clang	1	9: use of undeclared identifier 'f'; did you mean 'N::f'?

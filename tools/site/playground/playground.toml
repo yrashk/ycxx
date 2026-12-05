@@ -1,7 +1,7 @@
 # ycxx.org/try (#1990): the playground's pinned parts and its guide. tools/site/build reads it.
 
 [unkernel]
-# The SDK's browser build: unkernel.wasm and its loader, served from /try/unkernel/. The build
+# The SDK's browser build: unkernel.wasm and its loader, served from /try/unkernel/<version>/. The build
 # downloads the npm tarball and checks it against `integrity` (npm's dist.integrity).
 version = "0.3.0-261202-b033dc7"
 integrity = "sha512-j09cYr6iNkv9sNRKbfXKmZx1JFe2E8VY4rOPB8pMw1zOg/vAIl6Mm51CRRfqr+xyhFYkZ8x6CuEvJQmzO9kfaw=="

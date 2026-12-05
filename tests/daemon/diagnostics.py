@@ -6,6 +6,7 @@ import select
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from lsp import Editor
 from process import Env
@@ -23,6 +24,18 @@ static_assert(choose(0) == 2);
 """
 AMBIGUOUS = 'void choose(int, long);\nvoid choose(long, int);\nvoid f() { choose(0, 0); }\n'
 SYNTAX = "auto tag() { return 'az'; }\nstruct Record { int value; }\n"
+POLICIES_INCLUDE = Path(__file__).resolve().parents[2] / 'packages' / 'ycxx-policies' / 'include'
+POLICY_BUDGET = '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+struct Send;
+using One = fx::set<fx::at_most<Send, 1>>;
+[[=fx::trusted_contract<One>{}]] int send(int) noexcept;
+[[=fx::contract<One>{}]] int run(int n) noexcept {
+  send(n);
+  return send(n);
+}
+'''
 
 
 def terminal(env, args, **variables):
@@ -188,6 +201,34 @@ def editor_snapshot(env):
     assert editor.finish() == 0
 
 
+def policy_budget(env):
+    scope = env.scope.resolve()
+    unit = scope / 'budget.cpp'
+    unit.write_text(POLICY_BUDGET)
+    flags = ['-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
+    status, output = terminal(env, ['-fsyntax-only', *flags, unit.name])
+    assert status == 1 and b'\x1b[1;31merror' in output and b'up to 2 times' in output, output
+    assert b'\x1b[1;36mnote' in output and b'\x1b[1;32mhelp' in output, output
+
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name,
+        'arguments': ['c++', *flags, '-c', unit.name, '-o', 'budget.o'],
+    }]))
+    editor = Editor(env, scope)
+    editor.open(unit, POLICY_BUDGET)
+    report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                         m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                         'structured diagnostics for the effect budget')
+    [diagnostic] = report['params']['diagnostics']
+    assert diagnostic['code'] == 'policy.effect_budget', diagnostic
+    assert 'at most 1 use' in diagnostic['message'] and 'up to 2 times' in diagnostic['message'], diagnostic
+    assert diagnostic['range'] == {'start': {'line': 7, 'character': 9}, 'end': {'line': 7, 'character': 16}}, diagnostic
+    assert [note['location']['range']['start']['line'] for note in diagnostic['relatedInformation']] == [5, 6], diagnostic
+    editor.change(unit, POLICY_BUDGET.replace('  send(n);\n', ''), 2)
+    assert editor.diagnostics(unit, 2, 'effect budget after removing the extra call') == []
+    assert editor.finish() == 0
+
+
 def editor_quick_fix(env):
     scope = env.scope.resolve()
     editor = Editor(env, scope, capabilities={
@@ -285,6 +326,7 @@ def main():
             editor_snapshot(env)
             instantiation_paths(env)
             editor_quick_fix(env)
+            policy_budget(env)
     finally:
         env.close()
 
