@@ -953,9 +953,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     workaround and list it in STATUS.
   - Do: print with `std::println(std::cerr, …)` inside the failing function. lldb on macOS showed
     only the `__pthread_kill` frame for a contract abort.
-    In `src/pipeline/groups.cpp` (#1934) `std::cerr` made GCC 16.2 crash in libycxx's
-    `ostream.hpp`, and `import std` exports no `stderr`. There, write through
-    `std::fopen("/dev/stderr", "a")` and `std::fputs`.
+    In `src/pipeline/groups.cpp` (#1934) and `src/parse/item_analysis_members.cpp` (#340)
+    `std::cerr` made GCC 16.2 crash in libycxx's `ostream.hpp`, and `import std` exports no
+    `stderr`, which cost a rebuild each time. In ycxx's own module units, write through
+    `std::fopen("/dev/stderr", "a")` and `std::fputs` from the start.
   - Do: print from inside the predicate itself, with a comma expression such as
     `contract_assert((std::println("{}", (void*)this), pred))`. That showed GCC takes `this` to be
     the closure, and the repro was then three lines. The two guessed repros had failed because

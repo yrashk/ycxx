@@ -2674,9 +2674,19 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   defines the same entity, which must have an equivalent head and keeps the access and default
   template arguments of its declaration in the class; a second definition or a repeated default
   argument is an error.
-- Not yet: member class templates of class templates defined outside the class
-  (`template<class T> template<class U> struct O<T>::M`), and partial and explicit
-  specializations of member class templates (#340); a class head qualified
+- A member class template of a class template, declared in the class and defined outside it
+  after both template-heads (`template<int P> template<class E> class L<P>::mapping { … }`, as
+  `<mdspan>`'s padded layouts do, #340). `class_definition` reads the second head and records the
+  first as the item's outer head (`set_outer_heads`), which `enclosing_heads` gives its members;
+  `member_class_qualifier` takes `L<P>` as the primary's current instantiation. A specialization of
+  the class declares its member template from the declaration in the class, so
+  `Program::out_of_class_member_template` finds the definition through the primary's member
+  template, and `instantiate_class` replays it with both levels bound. Its members are defined
+  outside both classes after both heads, a member template after three; a declarator-id's
+  qualifier names the current instantiation's member template (`Sema::declarator_qualifier`).
+  Its hidden friends and friend function templates are those of a member class template.
+- Not yet: partial and explicit specializations of member class templates, and a member class
+  template of a member class template defined outside both (three heads) (#340); a class head qualified
   by a namespace (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
   (hiding in the class's own scope), #124 (`static inline` members are strong).
 
