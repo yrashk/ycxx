@@ -7,6 +7,7 @@ export module ycxx.daemon:protocol;
 import std;
 import ycxx.engine;
 import ycxx.compile;
+import ycxx.pipeline;
 import ycxx.trace;
 import :posix;
 
@@ -106,6 +107,7 @@ struct ProjectBuildDone {
   std::size_t actions_executed = 0;
   std::uint64_t started_at = 0;
   std::optional<WatchedProject> watched_project = std::nullopt;
+  std::optional<pipeline::Message> action_diagnostic = std::nullopt;
 };
 struct StatusRequest {};
 struct ShutdownRequest {};

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,11 @@ if [ "$value" = rejected ]; then
     printf 'schema rejected\n' >&2
     exit 7
 fi
+case "$value" in
+    quiet) exit 7 ;;
+    signal) kill -TERM "$$" ;;
+    missing) printf 'int wire() { return 0; }\n' > "$2"; exit 0 ;;
+esac
 printf 'int wire() { return %s; }\n' "$value" > "$2" || exit 5
 printf 'inline int header_value() { return 5; }\n' > "$3"
 '''
@@ -106,6 +112,19 @@ def check_wire_action(summary, events, outcome='executed'):
     assert action_keys(events, 'ExternalAction', outcome) == ['wire'], events
 
 
+def check_wire_failure(summary, events, status, cause, *evidence, line=1):
+    check_wire_action(summary, events, 'failed')
+    assert summary['status'] == status, summary
+    event, = [event for event in events if event.get('kind') == 'ExternalAction' and event.get('outcome') == 'failed']
+    headline = f"build.ycxx:{line}:1: error: generator 'wire' {cause}"
+    report, = [diagnostic for diagnostic in summary['diagnostics'] if diagnostic.startswith(headline)]
+    assert event['errors'] == report, (event, report)
+    assert event['span']['file'] == 'build.ycxx' and event['span']['line'] == line, event
+    assert f'  {line} | generate "wire" {{' in report and '^~~~~~~~' in report, report
+    assert 'note: tool "/bin/sh" for build target "app"' in report, report
+    assert all(text in report for text in evidence), report
+
+
 def check_program(executable, expected):
     p = subprocess.run([executable], cwd=executable.parent, capture_output=True, timeout=30)
     assert p.returncode == expected, (executable, expected, p.returncode, p.stderr)
@@ -162,11 +181,22 @@ def check_edit_sequence(ycxx, scope, env):
     check_program(executable, 31)
     incremental = executable.read_bytes()
 
-    schema.write_text('rejected\n')
-    summary, events = traced_build(ycxx, scope, env, 'failed generator', succeeds=False)
-    check_wire_action(summary, events, 'failed')
-    assert any('schema rejected' in diagnostic for diagnostic in summary['diagnostics']), summary
-    assert executable.read_bytes() == incremental, 'failed generator replaced the last successful output'
+    manifest = scope / 'build.ycxx'
+    manifest.write_text('\r\n\r' + manifest.read_text())
+    summary, _ = traced_build(ycxx, scope, env, 'generator declaration moved')
+    assert summary['actions_executed'] == 0, summary
+
+    for value, status, cause, evidence in (
+        ('rejected', 7, 'exited with status 7', ('note: tool stderr: "schema rejected"',)),
+        ('quiet', 7, 'exited with status 7', ()),
+        ('signal', 128 + signal.SIGTERM, 'was terminated by SIGTERM', ()),
+        ('missing', 1, 'did not produce required output \'header\' ("wire.h")',
+         ('help: make the tool write to "outputs/wire.h" before returning successfully',)),
+    ):
+        schema.write_text(value + '\n')
+        summary, events = traced_build(ycxx, scope, env, value, succeeds=False)
+        check_wire_failure(summary, events, status, cause, *evidence, line=3)
+        assert executable.read_bytes() == incremental, 'failed generator replaced the last successful output'
     check_program(executable, 31)
     schema.write_text('11\n')
     return executable, incremental
