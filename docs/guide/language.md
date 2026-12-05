@@ -469,8 +469,9 @@ Programs can use:
 - `decltype`;
 - calls through pointers to functions.
 
-Named `const_cast` changes cv-qualification on matching ordinary pointer types and scalar
-glvalues while retaining the original address.
+Named `const_cast` changes cv-qualification on matching ordinary pointer types and on scalar,
+class and array glvalues while retaining the original address. A class prvalue cast to `T&&`
+names its materialized temporary.
 
 Named `reinterpret_cast` converts between object and function pointers, between pointers and
 pointer-width integers, and between object glvalues of different types, in templates too.

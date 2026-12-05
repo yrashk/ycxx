@@ -31,6 +31,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the last failure.
   - Learned on #1990.
 
+- **Reduce a header error from the construct outward, not from its context inward.** #2396 was
+  filed as a dependent `const_cast` whose trigger was "not yet isolated". The candidates were the
+  dependent call around it and the current instantiation. A `const_cast<S&>(s)` in a plain
+  function failed the same way: class and array reference casts were simply unsupported.
+  - Do: before suspecting the template context, try the failing construct alone in a
+    non-template function. Then add the context back one layer at a time.
+  - Learned on #2396.
+
 - **A claim on a shared issue does not show unpushed work.** Two sessions held slices of #209.
   One kept a dependent `sizeof(T)` in signatures on a branch it had not pushed yet. The other
   needed `sizeof(T) * E` inside a conditional and wrote the same substitution code again. That
