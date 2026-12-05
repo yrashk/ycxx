@@ -356,6 +356,17 @@ auto Program::substitute_type_at(QualType type, const sema::Bindings& args, u32 
   return sema.templates().substitute(type, args);
 }
 
+auto Program::substitute_constraint_at(ConstId c, const sema::Bindings& args, u32 point) -> std::optional<ConstId> {
+  if (end() == 0) return templates().substitute_constraint(c, args);
+  const u32 item = point < end() ? point : end() - 1;
+  AtItem questions(*this, item, false);
+  questions.at_point = point;
+  std::vector<engine::Diagnostic> diagnostics;
+  ast::Builder builder(w_->ins, &arena_);
+  sema::Sema sema(*w_, builder, questions, diagnostics, id(item), 0);
+  return sema.templates().substitute_constraint(c, args);
+}
+
 auto Program::specialization_type(EntityId v, u32 point) -> std::optional<QualType> {
   if (explicitly_specialized(v, point)) {
     auto d = declaration(v, point);
