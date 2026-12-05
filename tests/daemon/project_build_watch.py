@@ -12,7 +12,7 @@ from threading import Thread
 import time
 
 from project_build import (
-    action_keys, check_cold_actions, check_program, check_wire_action, env_for, prepare, tu_outcomes,
+    action_keys, check_cold_actions, check_program, check_wire_action, check_wire_failure, env_for, prepare, tu_outcomes,
 )
 from runtime_dir import runtime_root
 
@@ -148,8 +148,7 @@ def check_watch(scope, watch):
     previous = executable.read_bytes()
     replace_source(scope, 'schema.txt', 'rejected\n')
     summary, events, _ = watch.build('generator failure', succeeds=False)
-    check_wire_action(summary, events, 'failed')
-    assert any('schema rejected' in diagnostic for diagnostic in summary['diagnostics']), summary
+    check_wire_failure(summary, events, 7, 'exited with status 7', 'note: tool stderr: "schema rejected"')
     assert executable.read_bytes() == previous, 'failed watch build replaced the previous executable'
     check_program(executable, 23)
 

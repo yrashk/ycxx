@@ -247,11 +247,18 @@ int finish_json(compile::Done& d) {
   return d.exit_status;
 }
 
+std::string project_action_text(const daemon::ProjectBuildDone& d, bool colors) {
+  std::string text;
+  if (d.action_diagnostic) pipeline::render_diagnostic(text, *d.action_diagnostic, "ycxx", true, false, colors);
+  return text;
+}
+
 int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode) {
   std::string planning;
   if (d.planning_diagnostic)
     pipeline::render_diagnostic(planning, *d.planning_diagnostic, "ycxx", true, false,
                                 mode != TraceMode::json && compile::diagnostic_terminal());
+  const auto action = project_action_text(d, mode != TraceMode::json && compile::diagnostic_terminal());
   if (mode == TraceMode::json) {
     std::string diagnostics;
     for (const std::string& message : d.diagnostics) {
@@ -262,11 +269,16 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode) {
       if (!diagnostics.empty()) diagnostics += ',';
       diagnostics += trace::json_string(planning);
     }
+    if (!action.empty()) {
+      if (!diagnostics.empty()) diagnostics += ',';
+      diagnostics += trace::json_string(action);
+    }
     std::println(std::cerr, R"({{"status":{},"output":{},"actions_executed":{},"diagnostics":[{}]}})",
                  d.status, trace::json_string(d.output), d.actions_executed, diagnostics);
   } else {
     for (const std::string& diagnostic : d.diagnostics) std::println(std::cerr, "{}", diagnostic);
     if (!planning.empty()) std::cerr << planning;
+    if (!action.empty()) std::cerr << action;
     if (d.status == 0 && !d.output.empty()) {
       std::println(std::cout, "{}", d.output);
       std::cout << std::flush;
@@ -815,6 +827,7 @@ int build(std::span<const std::string_view> args) {
         for (const std::string& diagnostic : d->diagnostics) answer.text += diagnostic + "\n";
         if (d->planning_diagnostic)
           pipeline::render_diagnostic(answer.text, *d->planning_diagnostic, "ycxx", true, false, false);
+        answer.text += project_action_text(*d, false);
         if (answer.text.empty()) answer.text = d->status == 0 ? "built, no diagnostics" : "failed";
       } else {
         if (run.output) run.output->finish();
