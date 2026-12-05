@@ -872,7 +872,9 @@ where a bug is first found.
    - Toolchains and build outputs are cached, and later ycxx's own persistent query cache too.
 5. **Don't run what cannot have changed.**
    - Path filters skip builds for changes to documentation only.
-   - A newer push to the same branch cancels the older run.
+   - A newer push to a PR cancels its older run. On `main` the running run finishes, and only the
+     newest push waits behind it: `main` merges more often than a run takes, and cancelling there
+     left no run that finished.
 6. **The test driver keeps the state CI needs:** per-test durations, the last failures per
    branch, and a stable test identity. That makes "failures first", sharding and selection of
    affected tests possible.

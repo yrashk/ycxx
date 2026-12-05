@@ -19,6 +19,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `issue_comment`, `pull_request_review`, `pull_request_review_comment`. libycxx has the same.
   - Learned on #2083.
 
+- **Cancelling superseded runs on a busy `main` means no run on `main` finishes.** On
+  2026-12-04, `main` took a merge about every ten minutes, and `ci.yml` cancelled the running run
+  on each push. No `ci` run on `main` finished after 07:00 UTC: 24 in a row were cancelled. The
+  macOS tests, the feature-map publish and the playground image all stopped, while each PR's own
+  run still looked fine.
+  - Do: cancel in progress only for pull requests (`cancel-in-progress: ${{ github.event_name ==
+    'pull_request' }}`, as `pages.yml` already did). On `main`, GitHub keeps the running run and
+    the newest pending one, and drops older pending runs.
+  - Do: when a job that runs only on `main` looks stuck, check how its recent runs ended, not only
+    the last failure.
+  - Learned on #1990.
+
 - **Several sessions merging into one `main` make each other's CI stale.** When three sessions
   merged in turn, each merge left the others' green runs out of date (AGENTS.md: CI must have run
   after the last merge to `main`). #2061 and #2068 each spent two or three 25-minute CI rounds
@@ -965,6 +977,29 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A construct in a template pattern needs only a well-formed dependent node.** `<unordered_map>`
+  stopped at `auto [__f, __l] = __range_of(k);` in a member of a class template. Function
+  templates are parsed again from their tokens for each instantiation, so binding "at
+  instantiation" needed no deferred state.
+  - Do: when a construct fails in a pattern because its operand is dependent, give the names it
+    declares `Builtin::dependent` and return a node that holds the operand. Do the real work on
+    the instantiation's parse, which sees concrete types (`bind_structured`).
+  - Do: a call that only argument-dependent lookup may find, with explicit template arguments
+    (`get<i>(e)` in [dcl.struct.bind]/4), is a `DepName` callee with `explicit_template_args`.
+    `with_adl` carries the arguments to the overload set it builds.
+  - Learned on #285.
+
+- **Add a builtin family from libycxx's carrier, not one spelling per issue.** `__builtin_acosf`
+  (#1615), `__builtin_acos` (#1634) and `__builtin_acosl` (#1625) were three issues and three
+  slices. Each fixed only the first error of `<cmath>`, the next spelling in the same `if
+  constexpr` carrier. On #1625 one generated table covered 165 `<math.h>` builtins, so the
+  header's builtin errors fell from about 130 to none. #2003 already tracked the
+  classification builtins, but it turned up only after they were written.
+  - Do: grep the header for every `__builtin_` name the string tables lack. Search the open
+    issues for each family before you start, and take them in one slice when they share a
+    lowering.
+  - Learned on #1625.
+
 - **A declaration that shares its template's name must stay out of name lookup.** On #1594 the
   first in-class partial specialization of a member variable template worked. The second was
   registered under the first, because "the earlier member named `v`" was that partial
@@ -1098,6 +1133,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     policy checker and other pipeline code read `fn_noexcept` from the type. The first #2368 head
     failed `unit.policies_contracts` because of it.
   - Learned on #244.
+
+- **A new entity kind is distinct only by what its identity mixes in.** #2409 gave each
+  constructor of a class with virtual bases a base-object entry (C2), made with
+  `destructor_variant`: kind, name, type and scope. `Entities::identity` mixes in the type
+  only for some kinds, so every constructor of a class got the same C2 entity: one `_ZN1BC2Ev`
+  and no `_ZN1BC2Ei`. A peer calling `B(int)`'s C2 failed to link.
+  - Do: when you add an `EntityKind`, check which fields `identity` mixes in for it, and test
+    two entities of the kind that differ only in the field you rely on (two constructors).
+  - Learned on #1780.
 
 - **Code behind a refusal is untested, however old.** Sema had built the constructor bodies of
   classes with virtual bases since #1796, but the back end refused to emit them. When #1780
@@ -2270,3 +2314,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     keep the PR's own tests to code that compiles on its base. Delete the throwaway branch
     afterwards.
   - Learned on #1786 (#2152).
+
+- **A recorder that runs after the call it describes can read moved-from arguments.** #2392
+  recorded `T(args…)` as a dependent value after `functional_cast(t, std::move(args), …)`, so the
+  value held no arguments. `ic<T(4) + 1>` built and ran, and substitution formed `int()`, giving 1
+  instead of 5. Only the symbol comparison against GCC and Clang (`cvT__E` against `cvT_Li4E`)
+  showed it.
+  - Do: record a dependent form before the call that consumes its operands, or copy them first.
+    Check a new `VDepOp` with a value assertion that a dropped operand would change, and with the
+    oracles' symbols.
+  - Learned on #2392.
