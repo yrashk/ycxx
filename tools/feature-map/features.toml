@@ -1038,9 +1038,10 @@ status = 'partial'
 coverage_tests = [
   'own/lambda/p3-template-lambda.run.cpp',
   'own/lambda/p3-template-explicit-args.run.cpp',
+  'own/lambda/p3-dependent-template-defaults.run.cpp',
   'own/lambda/p3-review-requires.run.cpp',
 ]
-note = 'not yet explicit template arguments or requires-clauses'
+note = 'Explicit call operators and dependent template defaults are covered. Generic lambda requires-clauses remain a gap.'
 issues = [347, 350]
 probe = '''
 int main() { auto f = []<class T>(T x) { return sizeof(T) + x; }; return f(0) == sizeof(int) ? 0 : 1; }

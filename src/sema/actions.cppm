@@ -2780,12 +2780,14 @@ public:
     }
     if (!types().is_class(t)) return false;
     const ClassRec* c = class_rec(types().class_of(t));
+    // A closure stores the call operator's template-head separately from item templates.
+    const auto is_template = [](const MemberDeclRec& m) { return m.is_template || !m.head.empty(); };
     if (c && std::ranges::any_of(std::array{std::span(c->members), std::span(c->introduced)} | std::views::join,
-                                 [&](const MemberDeclRec& m) { return m.name == name && m.is_template; }))
+                                 [&](const MemberDeclRec& m) { return m.name == name && is_template(m); }))
       return true;
     // Or one of a base ([class.member.lookup]).
     auto found = c ? find_member(types().class_of(t), name) : std::nullopt;
-    return found && !found->ambiguous && found->member && found->member->is_template;
+    return found && !found->ambiguous && found->member && is_template(*found->member);
   }
   // Explicit template arguments for the function templates `e` names, a member, an overload set,
   // or a name only argument-dependent lookup can find ([temp.arg.explicit], [basic.lookup.argdep]).
