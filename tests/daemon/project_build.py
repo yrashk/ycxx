@@ -268,7 +268,8 @@ def check_manifest_syntax_diagnostic(ycxx):
                     '    |     ^~~~~~~\n'
                     'help: keep one assignment for this field and combine the values if needed\n')
         try:
-            for args in [('build', 'app'), ('show', 'app', '--format=json'), ('show', '--targets', '--format=json')]:
+            entry_points = [('build', 'app'), ('show', 'app', '--format=json'), ('show', '--targets', '--format=json')]
+            for args in entry_points:
                 result = run_client(ycxx, scope, env, *args)
                 assert result.returncode == 1 and not result.stdout and result.stderr == expected, (args, result.stderr)
             summary, events = traced_build(ycxx, scope, env, 'duplicate manifest field', succeeds=False)
@@ -295,6 +296,24 @@ def check_manifest_syntax_diagnostic(ycxx):
                 status, cooked = terminal.wait()
                 os.close(terminal.fd)
             assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            manifest.write_bytes(b'\r \n@\n')
+            expected_point = 'build.ycxx:3:1: error: expected a name\n  3 | @\n    | ^\n'
+            for args in entry_points:
+                result = run_client(ycxx, scope, env, *args)
+                assert result.returncode == 1 and result.stderr == expected_point, (args, result.stderr)
+
+            manifest.write_text('cpp.executable "app" {\n    sources 💥\n}\n', encoding='utf-8')
+            summary, events = traced_build(ycxx, scope, env, 'unexpected scalar', succeeds=False)
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert event['span'] == {'file': 'build.ycxx', 'line': 2, 'column': 13,
+                                     'end_line': 2, 'end_column': 17}, event
+            assert "expected '='" in summary['diagnostics'][0], summary
+
+            manifest.write_bytes(b'a "p" { "\xff" = [] "\xff" = [] }\n')
+            summary, events = traced_build(ycxx, scope, env, 'invalid bytes in repeated key', succeeds=False)
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert "duplicate field '\\xff'" in event['errors'] and summary['diagnostics'] == [event['errors']], events
 
             manifest.write_text('cpp.executable "app" {\n    sources = ["main.cpp"]\n}\n')
             traced_build(ycxx, scope, env, 'manifest syntax repaired')

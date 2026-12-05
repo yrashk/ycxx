@@ -14,6 +14,7 @@ import ycxx.build.rule_protocol;
 import ycxx.ast.target;
 import ycxx.diagnostics;
 import ycxx.hash;
+import ycxx.lex;
 import ycxx.pp;
 import ycxx.proposals;
 
@@ -1715,16 +1716,42 @@ struct ManifestDiagnosticSource {
 
   diagnostics::DiagnosticSource range(SourceRange written) const {
     const auto first = lines.line_column(static_cast<std::uint32_t>(written.first));
-    const auto end = lines.line_column(static_cast<std::uint32_t>(written.end));
+    auto end_byte = written.end;
+    if (written.first < end_byte && end_byte < snapshot.size()) {
+      // The byte parser may reject an entire character after inspecting its first byte.
+      auto lead = end_byte;
+      while (lead > written.first && (static_cast<unsigned char>(snapshot[lead]) & 0xc0) == 0x80) --lead;
+      if (lead != end_byte) {
+        if (const auto character = lex::unicode::decode_utf8(snapshot.substr(lead)))
+          end_byte = std::max(end_byte, lead + character->length);
+      }
+    }
+    const auto end = lines.line_column(static_cast<std::uint32_t>(end_byte));
     const auto line_begin = lines.start_of(first.line);
     const auto line_end = snapshot.find_first_of("\r\n", line_begin);
     return {"build.ycxx", first, end, std::string(snapshot.substr(line_begin, line_end - line_begin))};
   }
 
-  diagnostics::Message message(SourceRange written, std::string text, std::string code, std::string help) const {
+  diagnostics::Message message(SourceRange written, std::string_view text, std::string code, std::string help) const {
     auto source = range(written);
     auto where = std::format("{}:{}:{}", source.file, source.first.line, source.first.column);
-    return {.offset = static_cast<std::uint32_t>(written.first), .text = std::move(text), .where = std::move(where),
+    std::string visible;
+    while (!text.empty()) {
+      const auto character = lex::unicode::decode_utf8(text);
+      if (!character) {
+        std::format_to(std::back_inserter(visible), "\\x{:02x}", static_cast<unsigned char>(text.front()));
+        text.remove_prefix(1);
+        continue;
+      }
+      const auto c = character->c;
+      if (c < 32 || (c >= 127 && c < 160) || c == 0x061c || (c >= 0x200e && c <= 0x200f) ||
+          (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
+        std::format_to(std::back_inserter(visible), "\\u{{{:x}}}", static_cast<std::uint32_t>(c));
+      else
+        visible += text.substr(0, character->length);
+      text.remove_prefix(character->length);
+    }
+    return {.offset = static_cast<std::uint32_t>(written.first), .text = std::move(visible), .where = std::move(where),
             .source = std::move(source), .code = std::move(code), .help = std::move(help)};
   }
 };
@@ -1744,7 +1771,7 @@ Manifest read_workspace_manifest(const fs::path& root, WatchObservations* watch,
   auto manifest = parse_manifest(text);
   if (!manifest) {
     if (diagnostic) *diagnostic = manifest_syntax_diagnostic(manifest.error(), text);
-    fail(manifest.error().location, std::move(manifest.error().message));
+    fail(manifest.error().range.location, std::move(manifest.error().message));
   }
   if (snapshot) *snapshot = text;
   if (inspection) inspection->definition = std::move(text);
@@ -1769,7 +1796,7 @@ std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::s
     if (diagnostic && error.field) {
       auto& field = *error.field;
       *diagnostic = ManifestDiagnosticSource{snapshot}.message(
-          field.range, std::move(field.message), "build.unknown_field", std::move(field.help));
+          field.range, field.message, "build.unknown_field", std::move(field.help));
     }
     return std::unexpected(std::move(error.message));
   }
@@ -1779,10 +1806,7 @@ std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::s
 
 diagnostics::Message manifest_syntax_diagnostic(ManifestError error, std::string_view snapshot) {
   const ManifestDiagnosticSource source{snapshot};
-  const auto point = source.lines.offset_of(static_cast<std::uint32_t>(error.location.line),
-                                            static_cast<std::uint32_t>(error.location.column));
-  auto message = source.message(error.range.value_or(SourceRange{error.location, point, point}),
-                                std::move(error.message), "build.manifest_syntax", std::move(error.help));
+  auto message = source.message(error.range, error.message, "build.manifest_syntax", std::move(error.help));
   if (error.note) message.notes.push_back({std::move(error.note->message), source.range(error.note->range)});
   return message;
 }
@@ -1884,7 +1908,7 @@ std::expected<RulePackagePlan, std::string> plan_rule_package(
     const auto lower = [&](const fs::path& directory, std::string_view target, std::string_view text,
                            std::span<const EmbeddedInput> inputs) {
       auto manifest = parse_manifest(text);
-      if (!manifest) fail(manifest.error().location, std::move(manifest.error().message));
+      if (!manifest) fail(manifest.error().range.location, std::move(manifest.error().message));
       auto result = Planner(directory, *manifest, &observed, nullptr).package(
           target, sdk_header, root, toolchain, inputs, fingerprints);
       result.observed_paths.assign(observed.paths.begin(), observed.paths.end());

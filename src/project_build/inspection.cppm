@@ -244,7 +244,8 @@ std::expected<std::string, std::string> show_targets(const std::filesystem::path
   if (!manifest) {
     const auto& error = manifest.error();
     if (diagnostic) *diagnostic = manifest_syntax_diagnostic(error, *text);
-    return std::unexpected(std::format("build.ycxx:{}:{}: {}", error.location.line, error.location.column, error.message));
+    return std::unexpected(std::format("build.ycxx:{}:{}: {}", error.range.location.line,
+                                       error.range.location.column, error.message));
   }
 
   TargetCatalog catalog;
