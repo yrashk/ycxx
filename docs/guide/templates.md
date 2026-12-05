@@ -179,6 +179,10 @@ On macOS, programs can use these dependent forms in template arguments:
 - Unqualified dependent `bool` variable template-ids as `bool` template arguments, and logical
   negation of a qualified dependent `bool` variable template-id in a `bool` template argument or
   default. [#209](https://github.com/yrashk/ycxx/issues/209)
+- A non-type parameter whose type depends on earlier parameters takes a default that does not:
+  `T N = 0`, `enable_if_t<C<T>, int> = 0` and `enable_if_t<C<T>, int>* = nullptr`. The default is
+  converted to the substituted type, and a type that cannot be formed removes the candidate.
+  [#2481](https://github.com/yrashk/ycxx/issues/2481)
 - Dependent `alignof(type-id)` in integral class-template base arguments, including forwarding
   through alias templates. [#1067](https://github.com/yrashk/ycxx/issues/1067)
 - Dependent `alignof(type-id)` and `sizeof(type-id)` arguments to namespace variable templates

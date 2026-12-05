@@ -31,6 +31,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the last failure.
   - Learned on #1990.
 
+- **A common idiom with no test can be broken from the start.** `template <class T,
+  enable_if_t<C<T>, int> = 0>` failed in every ycxx binary, and so did `template <class T, T N =
+  0>`, yet no test under `tests/` used either form. Header matrices showed the failure only as
+  `<any>`'s first error, behind a `const_cast` gap, so the defect looked like a corner case.
+  - Do: when a header error names a widely used idiom, write the idiom's three-line form first
+    and grep `tests/` for it. A missing test is the finding.
+  - Learned on #2481.
+
 - **Reduce a header error from the construct outward, not from its context inward.** #2396 was
   filed as a dependent `const_cast` whose trigger was "not yet isolated". The candidates were the
   dependent call around it and the current instantiation. A `const_cast<S&>(s)` in a plain
@@ -186,7 +194,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run the own tests with every oracle (`tools/test --cxx gcc core own`, then `--cxx clang`)
     before opening each PR. The oracle job is what blocks a merge, and one error per reject file
     keeps the two compilers in agreement.
-  - Learned on #86.
+  - Learned on #86. Hit again on #2140: GCC reports a read through a constexpr member function at
+    the read inside it, not at the `static_assert`. A direct `g++` run showed the errors but not
+    where the harness expected them. `tools/test --cxx gcc <dir>` finds that in seconds.
 - **Build on unmerged dependencies in a local integration branch, then cherry-pick.** #24 needed
   #36 and #38 while both waited for CI. A local-only branch merging both let the work build and
   test at once. When they landed, the commits, which touched only #24's files, cherry-picked onto
@@ -1419,6 +1429,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   splitter cannot tell `<` from less-than either.
   - Do: record the extent in the pattern's analysis (`Program::set_static_initializer`) and
     `seek` to it in the replay, as lazy static members do.
+- **An import keyed to "the receiver" sees only the top-level call.** On #2140, a class reference
+  parameter became an unknown object only when it was the receiver of the whole expression
+  (`direct_local_receiver`), so `r.f()` imported it and `!r.f()` failed with "cannot be evaluated
+  yet". A probe matrix with one wrapped form per case found it at once.
+  - Do: when a rule holds for every use of a name ([expr.const] for unknown references), import
+    the name, not the one position a fast path recognizes, and test the form inside an operator.
 - **A parser mode that every template-id resets cannot describe what encloses the argument.**
   On #2133, `template_argument_list` resets `template_argument_replay_` to `none`, so a template
   argument could not tell that it sat in an initializer each specialization reads again, and a
@@ -1593,6 +1609,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: test the ranking with an ambiguous pair as well as a winning one. A trial inherits the
     initialization's own gaps: #2474 turns an ambiguity into a choice.
   - Learned on #231.
+
+- **Never pass an out-parameter and its value in one call.** On #285,
+  `check_base_path(object, owner, base_path(entity, owner, paths), paths, at_)` reported every
+  base as ambiguous. GCC evaluated the by-value `paths` before the `base_path` call that sets it,
+  so the count was 0. Function arguments are indeterminately sequenced ([expr.call]/7).
+  - Do: call the function with the out-parameter in a statement of its own, then pass the result
+    and the out-parameter.
+  - Learned on #285.
 
 ## Evidence and tests
 
