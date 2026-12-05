@@ -3794,7 +3794,7 @@ public:
   // In a declaration's bool template argument or default, keep a chain of `!` over a dependent
   // bool variable template-id. Function bodies reparse the expression once its type and destination
   // are known, including when the destination is an integer parameter.
-  std::optional<sema::ConstId> negated_template_variable(Ex e) {
+  std::optional<sema::ConstId> negated_template_variable(Ex e, bool structural = true) {
     if (body || !s_->dependent(e)) return std::nullopt;
     std::size_t negations = 0;
     for (;;) {
@@ -3807,7 +3807,7 @@ public:
     if (negations == 0) return std::nullopt;
     auto literal = s_->as<ast::Literal>(e);
     if (!literal || !s_->types().is(literal->info.type, Builtin::bool_)) return std::nullopt;
-    return s_->templates().negated_variable_value(literal->value, negations);
+    return s_->templates().negated_variable_value(literal->value, negations, structural);
   }
 
   std::optional<sema::ConstId> conjunction_operand(Ex e) {
@@ -3900,6 +3900,9 @@ public:
         ++deferred_argument_checks_;
         return s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
       }
+      // `!is_ref_v<Inner>` with `Inner` a decltype-dependent type: kept as `is_ref_v<Inner>` is
+      // (#2646). A class template's member declarations are read again with its arguments.
+      if (auto negated = negated_template_variable(e, /*structural=*/false)) return *negated;
       s_->diag(e.begin, Diag::not_supported, Tk::kw_template);
       return std::nullopt;
     }

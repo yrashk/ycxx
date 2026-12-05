@@ -4012,7 +4012,13 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - **Dependent logical negation** (#209): a `bool` template argument or default can negate a
   qualified dependent `bool` variable template-id. Substitution retains the negation across
   aliases until the selected specialization has concrete arguments and supplies a usable
-  nonvolatile `bool` constant ([expr.unary.op], [expr.const], [temp.arg.nontype]).
+  nonvolatile `bool` constant ([expr.unary.op], [expr.const], [temp.arg.nontype]). A negated
+  variable template-id whose arguments substitution cannot rebuild (`!is_ref_v<Inner>` with
+  `Inner` a `decltype` type) is kept as the bare template-id is, in a class template's member
+  declarations, which its specializations read again (#2646). Test:
+  `tests/own/templates/negated-decltype-variable.run.cpp`. A concept-id over such a type in a
+  member's template argument, and a static member's out-of-class definition whose type names one,
+  are not supported yet (#2653, #2654).
 - **Explicit specializations** ([temp.expl.spec]): `template<>` declarations and definitions of
   a class (`template<> struct X<int> {…};`, or only declared, then incomplete), function
   (`template<> R f<args>(…)`, or arguments deduced from the declared type, [temp.deduct.decl],
