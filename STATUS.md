@@ -6647,6 +6647,8 @@ values, end to end; results match Clang's bit for bit.
 - Explicit template arguments work on named call operators, including
   `f.operator()<3>()` and `f.template operator()<3>()` (#347). An explicit empty list
   selects only template candidates.
+- Generic lambda calls can use a default such as `T::member` or `sizeof(T)` for an
+  omitted non-type template argument (#2438).
 - The `tests/own/lambda/p3-*` tests cover these calls and include an ABI test against Clang
   objects. Expected failures include default arguments (#300), dependent `decltype` (#199)
   and generic lambda conversions (#339).
