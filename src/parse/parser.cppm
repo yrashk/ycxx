@@ -9191,10 +9191,11 @@ public:
     const sema::Sema::DefaultMemberScope defaults(*s_, s_->can_replay_default_members(spec.type));
     const Ex init = s_->has_member_inits(spec.type) ? s_->default_init(spec.type, begin, pos()) : Ex{};
     const EntityId destructor = s_->destructor_of(spec.type);
-    Ex variable = variable_node(spec, object, init, destructor, begin);
+    const Ex variable = variable_node(spec, object, init, destructor, begin);
+    if (!variable.ok()) return variable;
     s_->set_local_decl(object, variable.id);
     if (!spec.is_static && (init.ok() || destructor != EntityId::none)) s_->jump_barrier();
-    return variable;
+    return s_->node(ast::DeclStmt{s_->builder().list({sema::Sema::at(variable, begin)})}, begin, pos());
   }
 
   // A block-scope simple-declaration ([stmt.dcl], [dcl.pre]): each declarator is a local
