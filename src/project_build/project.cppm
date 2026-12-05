@@ -399,9 +399,7 @@ std::optional<pipeline::ArchiveLinkInputs> archive_link_inputs(
     std::function_ref<LinkArtifact(const LinkInputPlan&)> artifact_at) {
   if (inputs.empty()) return std::nullopt;
   using enum pipeline::LinkOperand::Kind;
-  const auto format = target == &ast::x86_64_linux    ? obj::target::x86_64_linux
-                      : target == &ast::aarch64_linux ? obj::target::aarch64_linux
-                                                      : obj::target::aarch64_macos;
+  const auto format = target ? pipeline::object_target(*target) : obj::target::aarch64_macos;
   pipeline::ArchiveLinkInputs result{.target = format, .operands = {}, .archives = {}};
   for (std::size_t i = 0; i < units; ++i) result.operands.push_back({source, i});
 
