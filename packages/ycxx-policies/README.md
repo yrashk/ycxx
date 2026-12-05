@@ -210,8 +210,9 @@ can select the owner for a field or an array element in a checked native build.
 
 Include `<ycxx/ownership/variant.hpp>` for a local choice between two owner types.
 Construct `ownership::variant<Receipt, Permit>` with `ownership::first_t{}` and a receipt
-or with `ownership::second_t{}` and a permit. Each alternative needs a nonthrowing
-move and destruction when it is selected.
+or with `ownership::second_t{}` and a permit. The selected alternative must be constructible
+from the supplied rvalue and destructible without throwing. The constructor's assertion names
+the alternative when this obligation fails.
 
 Use `holds_first()` or `holds_second()` to identify the active alternative. The
 corresponding accessor borrows it by const reference. End the borrow before taking

@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from policies_variant_transfer import check_variant_transfer
+
 
 cmake, compiler, source = sys.argv[1:]
 with tempfile.TemporaryDirectory() as tmp:
@@ -237,6 +239,8 @@ target_link_libraries(consumer PRIVATE YCXXPolicies::policies)
         subprocess.run([cmake, "--install", str(package_build)], check=True, timeout=30)
         relocated = mode / "relocated"
         prefix.rename(relocated)
+        check_variant_transfer([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],
+                               relocated / "include", root)
 
         consumers = (
             ("installed", (f"-DCMAKE_PREFIX_PATH={relocated}",)),
