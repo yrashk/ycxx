@@ -86,9 +86,12 @@ auto Program::is_complete(EntityId c, u32 item, bool body, bool own) -> bool {
   return classes_.is_defined(c);
 }
 
-auto Program::qualified_decls(std::string_view name, const std::string& ns, u32 item, bool self, LookupNames filter, bool direct_only) -> std::vector<DeclId> {
+auto Program::qualified_decls(std::string_view name, const std::string& ns, u32 item, bool self,
+                               LookupNames filter, bool direct_only, bool expression_lookup) -> std::vector<DeclId> {
   const bool direct_first = filter == LookupNames::immediate_call || filter == LookupNames::qualifiers ||
                             filter == LookupNames::using_declaration;
+  auto hiding = filter == LookupNames::immediate_call ? HideTags::functions : HideTags::none;
+  if (expression_lookup) hiding = HideTags::ordinary;
   const u32 limit = item + (self ? 1 : 0);
   auto append_inline_children = [&](std::vector<std::string>& scopes, const std::string& scope) {
     if (auto children = inline_namespaces_.find(scope); children != inline_namespaces_.end())
@@ -97,7 +100,7 @@ auto Program::qualified_decls(std::string_view name, const std::string& ns, u32 
   };
   auto candidates = [&](const std::string& path) {
     if (!direct_first) {
-      auto declarations = declared_in(name, path, item, self);
+      auto declarations = declared_in(name, path, item, self, /*inhabit=*/false, /*bound_functions=*/false, hiding);
       filter_lookup(declarations, filter);
       return declarations;
     }
@@ -106,8 +109,7 @@ auto Program::qualified_decls(std::string_view name, const std::string& ns, u32 
     // [namespace.qual]: only direct members and the inline namespace set precede using-directives.
     for (std::size_t i = 0; i < scopes.size(); ++i) {
       const std::string scope = scopes[i];
-      auto own = declared_in(name, scope, item, self, /*inhabit=*/true, /*bound_functions=*/false,
-                             /*hide_function_tags=*/filter == LookupNames::immediate_call);
+      auto own = declared_in(name, scope, item, self, /*inhabit=*/true, /*bound_functions=*/false, hiding);
       filter_lookup(own, filter);
       declarations.insert(declarations.end(), own.begin(), own.end());
       append_inline_children(scopes, scope);
@@ -144,12 +146,13 @@ auto Program::qualified_decls(std::string_view name, const std::string& ns, u32 
   return r;
 }
 
-auto Program::declared_in(std::string_view name, const std::string& path, u32 item, bool self, bool inhabit, bool bound_functions, bool hide_function_tags) -> std::vector<DeclId> {
+auto Program::declared_in(std::string_view name, const std::string& path, u32 item, bool self,
+                           bool inhabit, bool bound_functions, HideTags hide_tags) -> std::vector<DeclId> {
   std::vector<DeclId> r;
   std::vector<std::string> binding_scopes;
   auto add = [&](DeclId declaration, const std::string& ns) {
     r.push_back(declaration);
-    if (hide_function_tags) binding_scopes.push_back(ns);
+    if (hide_tags != HideTags::none) binding_scopes.push_back(ns);
   };
   ask(inhabit ? Probe::declared_in_inhabit : Probe::declared_in, name, path);
   // The index's entries that pass the probe, without visiting the name's other declarations: a
@@ -211,20 +214,24 @@ auto Program::declared_in(std::string_view name, const std::string& path, u32 it
   for (const Directive& d : directives_)
     if (d.alias && d.item < item + (self ? 1 : 0) && d.at == path && w_->ins.names.spelling(*d.alias) == name)
       add({ids_[d.item], ast::make_decl_ord(ast::DeclClass::syntactic, 0)}, path);
-  if (!hide_function_tags) return r;
+  if (hide_tags == HideTags::none || r.size() < 2) return r;
 
-  // Inline namespace members can appear in the same lookup set without sharing a binding scope.
-  std::set<std::string_view> function_scopes;
+  // A name hides a class or enum only within its own binding scope ([basic.lookup.general]).
+  // A using-declaration binds in the namespace that introduces it ([namespace.udecl]).
+  auto hides_tag = [&](ast::DeclKind kind) {
+    return kind == ast::DeclKind::function || (hide_tags == HideTags::ordinary &&
+        (kind == ast::DeclKind::variable || kind == ast::DeclKind::data_member || kind == ast::DeclKind::enumerator));
+  };
+  std::set<std::string_view> hiding_scopes;
   for (std::size_t i = 0; i < r.size(); ++i)
-    if (auto d = decl_sema(r[i]); d && d->kind == ast::DeclKind::function)
-      function_scopes.insert(binding_scopes[i]);
-  if (function_scopes.empty()) return r;
+    if (auto d = decl_sema(r[i]); d && hides_tag(d->kind)) hiding_scopes.insert(binding_scopes[i]);
+  if (hiding_scopes.empty()) return r;
 
   std::vector<DeclId> visible;
   for (std::size_t i = 0; i < r.size(); ++i) {
     const auto d = decl_sema(r[i]);
     if (d && (d->kind == ast::DeclKind::class_ || d->kind == ast::DeclKind::enum_) &&
-        function_scopes.contains(binding_scopes[i]))
+        hiding_scopes.contains(binding_scopes[i]))
       continue;
     visible.push_back(r[i]);
   }
