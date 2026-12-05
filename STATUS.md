@@ -447,7 +447,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   read in the playground's first steps. The page opens the image itself (`openDistroDisk`, with
   unkernel's own tiers off): it fetches the boot set beside the kernel, and the warm set once the
   first terminal has its shell, in 4 MiB pieces under a bar below the machine with Pause and
-  Cancel. With the browser's data saver on, it waits for Start.
+  Cancel. With the browser's data saver on, it waits for Start. Every load starts a fresh machine:
+  the data disk lives in memory only, and the page deletes the disks earlier versions kept in
+  IndexedDB (#2462).
 - `.github/workflows/pages.yml` deploys on pushes to main that change the inputs, after each `ci`
   run on main, daily and by hand, and builds without deploying on pull requests.
 - The design (`site/assets/site.css`, Martian Mono and Instrument Sans in `site/fonts/`) is shared
@@ -2967,12 +2969,13 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   The tests in `tests/own/casts` cover identity, qualification, overloads and direct reference
   initialization. [#199](https://github.com/yrashk/ycxx/issues/199)
 - Named `const_cast` changes cv-qualification on ordinary pointers with matching shapes,
-  including cv `void*`, and on scalar lvalues and xvalues ([expr.const.cast],
-  [#1424](https://github.com/yrashk/ycxx/issues/1424)). It keeps the original address and
+  including cv `void*`, and on scalar, class and array lvalues and xvalues ([expr.const.cast],
+  [#1424](https://github.com/yrashk/ycxx/issues/1424), [#2396](https://github.com/yrashk/ycxx/issues/2396)).
+  A class prvalue cast to `T&&` names its materialized temporary. It keeps the original address and
   gives a reference cast the requested value category. In a constant expression, an access
   still respects the qualifiers of the underlying object. A by-value class parameter object uses
   the definition's declared qualifiers ([dcl.fct]/5) and permits writes to mutable members.
-  Pointer-to-member casts and class or array reference casts are tracked in [#199](https://github.com/yrashk/ycxx/issues/199).
+  Pointer-to-member casts and array prvalue casts are tracked in [#199](https://github.com/yrashk/ycxx/issues/199).
 - Named `reinterpret_cast` converts object pointers (including cv `void*`) to pointer-width
   integral types and back, object pointers to other object pointers, function pointers to
   other function pointers and to and from object pointers, and integral, enumeration and
@@ -3284,10 +3287,22 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   `count({1, 2, 3})` work. A `std::initializer_list<X>` parameter takes the worst element
   conversion to `X` ([over.ics.list]/5). A reference to a scalar takes `{}` as a temporary and
   `{e}` as `e` binds (/9, /10). `std::max({...})` reaches the comparator gap of #1893.
-- Constructor templates of a class without a viable initializer-list constructor (`f({"a", "b"})`
-  against `std::vector<int>`'s iterator pair), deducing an array bound and element from a list,
-  class-valued clauses, and array cases remain under #231. So does `m.insert({4, Counted(40)})`
-  on a `std::map`, whose `pair` the list would initialize through constructor templates.
+- A class template specialization, a class with constructor templates, or a list with
+  class-valued clauses takes a braced argument by the constructor its copy-list-initialization
+  selects, a user-defined conversion ([over.ics.list]/7, [over.match.list]/1.2). A trial
+  initialization (`Sema::list_constructor_ics`) decides, as `converting_constructor_ics` does for
+  one argument. So `m.insert({4, Counted(40)})` on a `std::map` or `std::unordered_map` picks
+  `insert(value_type&&)`, an aggregate class template specialization takes a list as well, and
+  `f({"a", "b"})` against `f(std::vector<int>)` and `f(std::string)` is ambiguous, as in GCC and
+  Clang (`tests/own/braced-overloads/constructor-templates*`).
+  - A failure the trial cannot classify leaves the list unranked (`'{' is not supported yet`), for
+    example an explicit constructor template in copy-list-initialization. GCC selects it and
+    rejects the call; Clang finds no viable function.
+  - A constructor template whose parameter needs a user-defined conversion is not viable in
+    list-initialization (#2474), so `pick({1, 2})` against `Box(T, A)` and `Other(int, int)`
+    picks `Other` where GCC and Clang report ambiguity.
+- Deducing an array bound and element from a list, nested lists in a constructor's list and array
+  cases remain under #231.
 - Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
   `p->f({...})`, `b[{1, 2}]`, `b({1, 2})`, explicit object member functions, members of class
   template specializations and member templates, and `std::vector<P>::push_back({1, 2.0})`
@@ -5727,6 +5742,45 @@ What the process allocates, attributed to the engine's cells, in the trace and t
   (the JSON memory schema, the stream's summary, `ctl status`).
 - Not yet: drift of retained bytes over a long daemon session, a peak per request, and small
   inexactness (#284).
+
+## Virtual base classes, step 3: diamonds and deeper hierarchies (#1780, 2026-12-05)
+
+- **Which classes.** A class with virtual bases, direct or indirect, when nothing in its
+  hierarchy is polymorphic and no class there has a virtual base that is also its direct
+  nonvirtual base (`virtual_base_tables` in `unit_of`, `src/pipeline/front.cppm`). The step 2
+  conditions on linkage and layout apply to every class with virtual bases in the hierarchy.
+- **Model** (Itanium C++ ABI §2.5.2, §2.6). `virtual_base_model` computes, from the class's
+  layout:
+  - its table group: a table for each subobject with a vptr that is not a primary base, in the
+    §2.5.2 order, each with its vbase offsets (`DynamicTable::secondary_vbase_offsets`);
+  - the VTT in its four parts (§2.6.2), with the index of each base's sub-VTT;
+  - a construction table group (`_ZTC<class><offset>_<base>`, §2.6.3) for each sub-VTT, with the
+    base's group shape, the class's vbase offsets and the base's RTTI;
+  - the secondary virtual pointers of part 3, each in `*this` or in a virtual base found through
+    the vptr just installed (`FunctionInput::vtt_vptrs`).
+  The VTT and construction groups are weak, each in its own ELF COMDAT group, and are emitted
+  only by a class whose complete-object entries pass sub-VTTs, as Clang emits them. A new entity
+  kind, `vtt`, names `_ZTT<class>`.
+- **Entries.**
+  - C1 and D1 install every table of the group (`secondary_vptrs`). They call a base's C2 or D2
+    with the address of its sub-VTT in the class's VTT (`FunctionInput::base_entries`,
+    `vtt_table`).
+  - C2 and D2 install the primary vptr and the secondary ones from their VTT parameter. They pass
+    a nonvirtual base its sub-VTT within that VTT.
+  - A delegating constructor's C2 calls its target's C2 with its own VTT. If its body throws, it
+    calls the class's D2.
+- **Order** ([class.base.init]/13). A complete object constructs its virtual bases, indirect ones
+  included, after the virtual bases each of them has (`VirtualBaseLayout::construction_order`),
+  and destroys them in the reverse order. The layout and the vbase offsets keep Itanium's
+  inheritance graph order. The implicit copy and move constructors copy every virtual base first
+  in that order, then the nonvirtual bases. A complete-object constructor or destructor finds an
+  indirect virtual base at its offset in the complete object (`ClassLayout::virtual_bases`).
+- **Tests:** `tests/own/virtual-bases/diamond.run.cpp` (a diamond, a base repeated through
+  another one, implicit members), `diamond-unwind.run.cpp` (throwing initializers and a
+  throwing delegating constructor) and `diamond-vtt.run.cpp`, in which a Clang class derives
+  from a diamond built here, and the diamond calls Clang's base-object entries. The tables, VTTs and
+  construction groups of deeper hierarchies match Clang's word for word.
+- **Next:** polymorphic virtual bases (vcall offsets, virtual thunks), then the rest of #1780.
 
 ## Virtual base classes, step 2: constructors, destructors and tables (#1780, 2026-12-04)
 

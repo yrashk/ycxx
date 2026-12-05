@@ -359,9 +359,15 @@ auto Sema::const_cast_to(Ex e, QualType to, u32 at_) -> Ex {
       return fail;
     }
     if (!destination.rvalue_ref && e.cat() != ValueCategory::lvalue) return invalid();
-    if (!e.glvalue())
-      return types().is_class(target) || types().is_array(target) ? unsupported() : invalid();
-    if (!types().is_scalar(target) || types().is_member_pointer(target)) return unsupported();
+    if (!e.glvalue()) {
+      // /4: a class prvalue is materialized for `T&&`; the temporary is the result's object.
+      if (types().is_array(target)) return unsupported();
+      if (!types().is_class(target)) return invalid();
+      e = materialize(e, Types::unqualified(types().canonical(e.type())), false);
+      if (!e.ok()) return fail;
+    }
+    // A class or array glvalue names the same object, as a scalar one does (#2396).
+    if (types().is_member_pointer(target)) return unsupported();
     return convert_node(e, ast::ConversionKind::qualification, target, category);
   }
 
