@@ -152,6 +152,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   handlers separately because the latter also requires unwinding an interpreter call.
   - Learned on #2281.
 
+- **A lambda with a dependent parameter can read an enclosing constant member by value.**
+  An independent local value avoids GCC 16's internal error on the original combined
+  arithmetic expression and preserves the member's lvalue-to-rvalue conversion.
+  - Do: pair the value read with a reference binding to the same member. The binding
+    needs capture, so it checks the other side of the odr-use rule.
+  - Learned on #2060.
+
 - **Replay both evaluations of a closure passed through a deduced reference.** In #1620 the
   constant assertion and syntax check succeeded while the native call failed. Keep the
   `if consteval` assertion and call the same template with a volatile input in the run case.
