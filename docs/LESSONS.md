@@ -2716,3 +2716,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: record the distinct path, ledger anchors, concrete regression, and tested commit. Check
     each applicable surface before counting the path as verified.
   - Learned on #2556.
+
+- **A direct class template use can reuse constraint evidence from satisfaction.** A zero
+  runtime budget identified the class but omitted the positive-limit check.
+  - Do: carry the decided constraint and its range into the diagnostic, show concrete bindings
+    at the written specialization, and exercise both a rejected use and a valid requires probe.
+  - Learned on #2574.
