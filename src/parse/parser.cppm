@@ -7428,7 +7428,13 @@ public:
     s_->enter_try_body();
     Ex body = compound_statement(/*barrier=*/true);
     s_->leave_try_body();
-    if (!expect(Tk::kw_catch)) return {NodeId::none, begin, pos()};
+    const auto handlers = exception_handlers(begin);
+    if (!handlers) return {NodeId::none, begin, pos()};
+    return s_->node(ast::TryBlock{sema::Sema::at(body, begin), *handlers}, begin, pos());
+  }
+
+  std::optional<ast::ChildList> exception_handlers(u32 begin, bool constructor = false) {
+    if (!expect(Tk::kw_catch)) return std::nullopt;
     std::vector<ast::Child> handlers;
     std::optional<u32> catch_all_at;
     do {
@@ -7473,13 +7479,16 @@ public:
         }
       }
       if (!expect(Tk::r_paren)) kind = ast::HandlerKind::invalid;
+      const EntityId enclosing_handler = constructor_handler_;
+      if (constructor) constructor_handler_ = s_->local_scope();
       Ex handler_body = compound_in_scope();
+      constructor_handler_ = enclosing_handler;
       s_->pop_scope();
       if (kind == ast::HandlerKind::invalid) type = placeholder;
       Ex handler = s_->node(ast::Handler{kind, type, local, sema::Sema::at(handler_body, at)}, at, pos());
       handlers.push_back(sema::Sema::at(handler, begin));
     } while (accept(Tk::kw_catch));
-    return s_->node(ast::TryBlock{sema::Sema::at(body, begin), s_->builder().list(handlers)}, begin, pos());
+    return s_->builder().list(handlers);
   }
 
   // lambda-expression ([expr.prim.lambda]): its introducer and declarator, read in the enclosing
@@ -8936,6 +8945,11 @@ public:
   Ex return_statement() {
     u32 begin = pos();
     bump();
+    if (constructor_handler_ != EntityId::none && constructor_handler_ == s_->local_scope()) {
+      s_->diag(begin, Diag::return_in_constructor_handler);
+      skip_to_semi();
+      return {NodeId::none, begin, pos()};
+    }
     QualType rt = s_->return_type();
     Ex value;
     // A declared return type with a placeholder is deduced from each return ([dcl.spec.auto.general]/3).
@@ -9784,6 +9798,7 @@ public:
   bool replayed_member_alias_type = false;  // an ordinary member alias in a class template
   bool replayed_member_array_bound_ = false;  // a member array's bound, evaluated again in each specialization
 private:
+  EntityId constructor_handler_ = EntityId::none;
   struct TypeRequirementScope {
     Parser& parser;
     bool saved = std::exchange(parser.in_type_requirement_, true);

@@ -1936,6 +1936,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     token that cannot begin one, with a test for each.
   - Learned on #2598.
 
+- **A function-try-block can protect work outside the written compound statement.** Its handlers
+  also cover a constructor's member initializers or a destructor's subobject destruction.
+  - Do: keep those operations inside the protected region, and verify that the handler sees
+    the function's parameters and obeys its separate return and rethrow rules.
+  - Learned on #2651.
+
 ## Evidence and tests
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's

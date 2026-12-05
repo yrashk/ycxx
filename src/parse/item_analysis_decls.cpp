@@ -4128,10 +4128,10 @@ auto ItemAnalysis::friend_declaration() -> void {
   // [class.compare.default]: `friend bool operator==(C, C) = default;`, and `<=>` likewise.
   const bool defaulted_comparison = definition && name_token == Tk::kw_operator &&
                                     (name == "operator==" || name == "operator<=>") && p_->defaulted_body(k_);
+  const Tk body_start = it_->has_body() ? p_->region().tokens[it_->body_begin].kind : Tk::eof;
   if (!types.is_function(d.type) ||
       (definition ? !ordinary || !d.function || !ps_.at_end() || !it_->has_body() ||
-                      (p_->region().tokens[it_->body_begin].kind != Tk::l_brace && !deleted_operator &&
-                       !defaulted_comparison)
+                      (body_start != Tk::l_brace && body_start != Tk::kw_try && !deleted_operator && !defaulted_comparison)
                   : !ps_.is(Tk::semi))) {
     s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
     return bad();
