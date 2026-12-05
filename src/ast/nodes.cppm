@@ -716,7 +716,9 @@ enum class HandlerKind : u8 { typed, catch_all, invalid };
 struct Handler {
   HandlerKind kind;
   QualType type;  // builtin void for a catch-all or invalid declaration
-  u32 local;  // no local for an abstract declaration or catch (...)
+  u32 local;  // no local for catch (...) or an unnamed reference or scalar
+  u32 exception_object;  // the adjusted exception object for a by-value class parameter, or ~0u
+  Child parameter;  // a class parameter's initialization, including for an unnamed parameter
   Child body;
 };
 

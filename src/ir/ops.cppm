@@ -297,6 +297,7 @@ export enum class Op : std::uint16_t {
   // ignored. The result is a bool.
   eh__match [[=state({S, X}, {S, V}).imms({type}).accepts({catch_all})]],
   eh__ptr [[=pure({X}, {V})]],                  // the exception object
+  catch__object [[=state({S, X}, {S, V})]],    // adjusted object address before the handler becomes active
   catch__begin [[=state({S, X}, {S, V})]],      // enter a handler; the caught object or reference
   catch__end [[=state({S, X}, {S})]],
 

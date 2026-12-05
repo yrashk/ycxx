@@ -39,9 +39,11 @@ What is true of the code today. Work in progress and its owners are tracked in
   calls `__cxa_begin_catch` and then `std::terminate` ([except.spec]/5); calls outside try blocks
   still have no rows (compatibility.toml `noexcept-try-terminate`).
 - `pipeline::front` certifies each handler class's `type_info` (declared or defined in the unit)
-  and declares `std::terminate` for catching functions. sema accepts reference-to-class handlers
-  only; a by-value class handler is still refused.
-- Not yet: by-value class, pointer, scalar and `std::nullptr_t` handlers and function try blocks
+  and declares `std::terminate` for catching functions. A class handler by value copy-initializes
+  its parameter from the exception's adjusted object address before `__cxa_begin_catch`. The
+  parameter is destroyed after the body locals and before `__cxa_end_catch`. An exception from
+  its initialization enters a terminate landing pad ([except.handle], [except.terminate], #2555).
+- Not yet: general pointer, scalar and `std::nullptr_t` handlers and function try blocks
   (#89); Darwin (#1930). Follow-ups: a destructor or `__cxa_end_catch` that throws during
   unwinding must terminate (#2457); `type_info` names of internal-linkage classes (#2458); the
   selector slot under a future L1 inliner (#2459).

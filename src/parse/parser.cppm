@@ -7368,6 +7368,8 @@ public:
       QualType type = placeholder;
       auto kind = ast::HandlerKind::invalid;
       u32 local = ~0u;
+      u32 exception_object = ~0u;
+      ast::Child parameter{};
       if (accept(Tk::ellipsis)) {
         kind = ast::HandlerKind::catch_all;
         catch_all_at = at;
@@ -7390,7 +7392,25 @@ public:
           } else if (s_->check_handler_type(type, declaration_at)) {
             kind = ast::HandlerKind::typed;
           }
-          if (d.named) {
+          if (kind == ast::HandlerKind::typed && s_->types().is_class(type)) {
+            // [except.handle]: a class parameter is copy-initialized from the lvalue
+            // designating the exception or its matching base subobject, and is itself an object.
+            const auto source_type = s_->types().lvalue_ref(sema::Types::unqualified(type));
+            exception_object = s_->declare_local(s_->no_name(), source_type, 0, declaration_at);
+            const Ex source = s_->local_ref(exception_object, declaration_at, declaration_at);
+            const Ex init = s_->convert(source, type, declaration_at);
+            if (init.ok() && s_->check_destructor_access(type, declaration_at)) {
+              local = s_->declare_local(d.named ? d.name : s_->no_name(), type, 0, d.name_at);
+              const Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(init, declaration_at), s_->destructor_of(type)},
+                                       declaration_at, pos());
+              s_->set_local_decl(local, var.id);
+              parameter = sema::Sema::at(var, at);
+              s_->set_initialized(local);
+            } else {
+              kind = ast::HandlerKind::invalid;
+            }
+          }
+          if (d.named && local == ~0u) {
             local = s_->declare_local(d.name, type, 0, d.name_at);
             s_->set_initialized(local);
           }
@@ -7400,7 +7420,8 @@ public:
       Ex handler_body = compound_in_scope();
       s_->pop_scope();
       if (kind == ast::HandlerKind::invalid) type = placeholder;
-      Ex handler = s_->node(ast::Handler{kind, type, local, sema::Sema::at(handler_body, at)}, at, pos());
+      Ex handler = s_->node(ast::Handler{kind, type, local, exception_object, parameter, sema::Sema::at(handler_body, at)},
+                            at, pos());
       handlers.push_back(sema::Sema::at(handler, begin));
     } while (accept(Tk::kw_catch));
     return s_->node(ast::TryBlock{sema::Sema::at(body, begin), s_->builder().list(handlers)}, begin, pos());
