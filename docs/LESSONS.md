@@ -1049,6 +1049,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     editing a compound gate. Remember that `is_aggregate` does not look at access (#2531).
   - Learned on #2530.
 
+- **Test a pack feature with zero, one and several elements: one element can hide a nested
+  pack.** `format_string<Args...>` (an alias over `type_identity_t<Args>...`) nested the function's
+  pack inside the alias's, so the class always had one pack element (#2518). Calls with one
+  argument passed, which made the zero-argument failure look like an empty-pack special case
+  and the two-argument failure look like a library bug in `std::format`'s argument count.
+  - Do: probe `sizeof...` of the resulting class for 0, 1 and 3 elements before reading the
+    failure as a special case.
+  - Learned on #2518.
+
 - **An array's cv-qualifiers live on its elements, so reading them off the array finds none.**
   `rc<const T>` did not match `const char[2]` (#2513): deduction compared the cv of A's own type,
   and `Interner::qualified` had put the `const` on the `char` elements ([basic.type.qualifier]/3).
@@ -1641,6 +1650,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #285.
 
 ## Evidence and tests
+
+- **A broad gate can hide a wider gap than the issue that names it.** #1780 listed "the implicit
+  copy assignment of classes with virtual bases" as its last step. The gate behind it,
+  `layout_requires_virtual_support`, also refused the implicit assignment of every polymorphic
+  class. A one-class probe without virtual bases showed this before any code was written, and the
+  fix covered both cases in one place.
+  - Do: before you implement a gated case, probe the nearest case the gate also covers. When the
+    probe fails too, fix the general case and test both.
+  - Learned on #1780.
 
 - **An `extern template` test needs a definition for every specialization it uses, inline ones
   included.** The first two-unit test for #2394 left out the explicit instantiation definitions of
