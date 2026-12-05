@@ -18,6 +18,18 @@ fingerprint = "b75fac2079cd44f6"
 reason = "The hiding member causes a type error in the instantiated declaration."
 errors = [9]
 
+["temp.dep.type-5"]
+fingerprint = "f06053398864b2eb"
+reason = "Instantiate both member functions with calls, check the unambiguous base in a constant expression, and mark the error at the ambiguous access."
+replace = [
+  {from = "// finds A::m in the template definition context\n  int g()", to = "//! error: finds both A::m and B::m\n  constexpr int g()"},
+  {from = '''template int C<B>::f();         //! error: finds both A::m and B::m
+template int C<B>::g();         // OK, transformation to class member access syntax
+                                // does not occur in the template definition context; see''', to = '''static_assert(C<B>{{3}, {7}}.g() == 3);
+
+int ambiguous(C<B>& value) { return value.f(); }'''},
+]
+
 ["temp.spec.general-3"]
 fingerprint = "3d997c4f27d4475c"
 reason = "Instantiation makes the static data member's declaration ill-formed."
