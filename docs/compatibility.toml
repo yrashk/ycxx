@@ -3021,7 +3021,7 @@ reference = "[basic.extended.fp], [conv.rank], [over.ics.rank], Itanium C++ ABI 
 prior = "_Float16 was an undeclared identifier, so the macOS SDK's math.h failed with 'a declaration needs a type specifier'."
 spec = "An extension in every mode (docs/EXTENSIONS.md): _Float16 names the binary16 extended floating-point type on a target that has one. Exact-match overloads on it resolve, a call with a _Float16 argument to float and double overloads is rejected, and symbols spell the type DF16_."
 gcc = "Same as spec."
-gcc_observed = "GCC 13.3 with -std=c++23 on x86-64 Linux accepts _Float16 declarations and an exact-match overload, finds f(float) and f(double) ambiguous for a _Float16 argument, gives float for _Float16 + float and _Float16 for _Float16 + _Float16, and mangles g(_Float16) as _Z1gDF16_."
+gcc_observed = "GCC 16.2 with -std=c++26 on x86-64 Linux (and GCC 13.3 with -std=c++23) accepts _Float16 declarations and an exact-match overload, finds f(float) and f(double) ambiguous for a _Float16 argument, gives float for _Float16 + float and _Float16 for _Float16 + _Float16, and mangles g(_Float16) as _Z1gDF16_."
 clang = "Same as spec."
 clang_observed = "Clang 18.1.3 with -std=c++2c on x86-64 Linux gives the same answers and the same symbols."
 limits = "ycxx has no _Float16 values, conversions or arithmetic yet, so it rejects the probe for want of a viable candidate where GCC and Clang report an ambiguity, and it diagnoses _Float16 + float, which both give type float. f16 literals, std::float16_t and __STDCPP_FLOAT16_T__ are missing too (#351)."
