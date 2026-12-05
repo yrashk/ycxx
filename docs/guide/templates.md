@@ -154,6 +154,10 @@ On macOS, programs can use these dependent forms in template arguments:
   such as `std::constant_wrapper`'s hidden-friend operators returning
   `constant_wrapper<(+T::value)>`. A failed substitution removes the candidate.
   [#1748](https://github.com/yrashk/ycxx/issues/1748)
+- Conditionals as template arguments in function template signatures, such as `<span>`'s
+  `span<const byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>`, and value-dependent
+  array bounds of static data members of class templates (`T a[sizeof...(E) + 1]`).
+  [#209](https://github.com/yrashk/ycxx/issues/209)
 - Calls through a dependent qualified name, as in `bool_constant<(G::min() < G::max())>`.
   [#1855](https://github.com/yrashk/ycxx/issues/1855)
 - Explicit type conversions to a dependent type, as in `bool_constant<T() == T::value>`,

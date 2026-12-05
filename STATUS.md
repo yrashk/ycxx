@@ -7585,10 +7585,34 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Not yet:
   - a `sizeof`/`alignof` default (`int N = sizeof(T)`, `sizeof(T) + 1`): still rejected where it
     is declared, since a dependent layout query in a signature is not substituted (#209);
-  - a conditional as a template argument outside a default: done for deduction guides (#1781);
-    in a function template signature, a dependent `sizeof` condition or a concept-id over a
-    `decltype` alias is still rejected (#1882);
+  - a conditional as a template argument outside a default: done for deduction guides (#1781)
+    and, with integral alternatives, in function template signatures (#209 below); a
+    concept-id over a `decltype` alias is still rejected (#1882);
   - defaults of a member class template of a class template (#340).
+
+## Conditional template arguments in signatures and dependent static member bounds (#209 slice, 2026-12-03)
+
+- A conditional in a declaration's template argument is a `VDepConditional` when its condition
+  is dependent and its alternatives have integral types, or one enumeration type
+  (`Parser::record_dependent_conditional`). The condition can be a recorded operator form or a
+  template parameter. Each alternative can be a constant, a named variable or a recorded
+  dependent form: `sp<const byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>` in
+  `<span>`'s `as_bytes`, or `sp<char, (E > 2 ? E : 2)>`. Substitution evaluates the condition and
+  then only the chosen alternative ([expr.cond]/1), so `E == 0 ? 0 : 10 / E` is valid for `E == 0`.
+  The result converts to the alternatives' common type.
+- Symbols are `X qu <condition> <then> <else> E`, as written in spec and Clang modes. GCC mode
+  follows GCC's observed rewrite. When the true alternative names a variable and the false one is
+  a compound expression, the condition is inverted and the alternatives are swapped
+  (`gcc-conditional-argument-inversion` in docs/compatibility.toml, `Mangler::gcc_swaps_alternatives`).
+- A static data member of a class template takes a value-dependent array bound
+  (`static constexpr size_t statics[sizeof...(E) + 1]`, `dynamic[rank_dynamic + 1]`), replayed in
+  each specialization as a non-static member's is. That is `<mdspan>`'s `__md_ext_tables`
+  (`core/mdspan_extents.hpp:147`).
+- Tests: `tests/own/templates/conditional-signature-operands.run.cpp`,
+  `tests/own/templates/static-member-dependent-bound.run.cpp`,
+  `tests/own/abi/conditional-signature-args.run.cpp` (linked with a Clang peer), and
+  `conditional_argument_symbols` in `tests/daemon/compatibility.py` (each mode, linked with
+  GCC and Clang objects).
 
 ## Conditional template arguments in deduction guides (#1781, 2026-11-30)
 
