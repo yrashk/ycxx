@@ -226,8 +226,9 @@ The facts in this section apply on macOS unless they name another platform.
   `new` with each form of initialization and destroyed by `delete`, except through a virtual
   destructor.
 
-A throwing constructor does not release the storage yet; the exception terminates the program
-([#1135](https://github.com/yrashk/ycxx/issues/1135)).
+On Linux, when the initializer throws, scalar or class, the storage is released before the
+exception propagates ([#1135](https://github.com/yrashk/ycxx/issues/1135)). On arm64 Darwin the
+exception still terminates the program ([#1930](https://github.com/yrashk/ycxx/issues/1930)).
 
 ### Arrays
 
@@ -263,8 +264,8 @@ placement argument and a visible written reserved allocation function.
 - `new (std::nothrow) T` and `new (std::nothrow) T[n]` call the nothrow allocation functions and
   yield null, without initializing anything, when they fail.
 - A new-placement can pass several arguments to a user-declared global placement allocation
-  function, for a single object or a scalar array. Its matching placement deallocation function
-  is not yet called when the initializer throws
+  function, for a single object or a scalar array. When the initializer throws, its matching
+  placement deallocation function receives the storage and the same arguments
   ([#1135](https://github.com/yrashk/ycxx/issues/1135)).
 
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)

@@ -447,8 +447,7 @@ class Gen {
     // `release_args` (a deallocation function, `__cxa_guard_abort`). Normal exits skip it.
     std::uint32_t obligation = 0;
     ast::EntityId release = ast::EntityId::none;
-    std::array<ValueId, 2> release_args{};
-    std::uint8_t release_arity = 0;
+    std::vector<ValueId> release_args{};
     bool free_exception = false;  // or else `exc.free` of the exception object storage at `place`
     // A handler's exception (`place.ptr`, its `!exn`): every exit from the handler, normal or by
     // an exception, ends the catch (`catch.end`, Itanium C++ ABI §2.5.4, [except.handle]/16).
@@ -3486,43 +3485,31 @@ class Gen {
     }
   }
 
-  // The scalar initialization may run after storage is acquired only when it cannot throw.
-  // Calls and temporaries need an exception analysis or an EH cleanup edge ([expr.new]).
-  bool nonthrowing_initializer(At a) {
-    if (is<ast::ConstantProbe>(a)) return true;
-    if (is<ast::ImplicitConversion>(a) &&
-        get<ast::ImplicitConversion>(a).conversion == ast::ConversionKind::user_defined) return false;
-    // A call of a function with a non-throwing exception specification ([except.spec]); its
-    // callee and arguments are proven below.
-    if (is<ast::Call>(a) && potentially_throwing_type(info(child(a, get<ast::Call>(a).callee)).type)) return false;
-    if (!(is<ast::Literal>(a) || is<ast::Call>(a) || is<ast::DeclRef>(a) || is<ast::LocalRef>(a) || is<ast::This>(a) ||
-          is<ast::ValueInit>(a) || is<ast::DefaultInit>(a) || is<ast::Paren>(a) || is<ast::Unary>(a) ||
-          is<ast::Binary>(a) || is<ast::OrderedBinary>(a) || is<ast::Assign>(a) || is<ast::Conditional>(a) ||
-          is<ast::Subscript>(a) || is<ast::Member>(a) || is<ast::ImplicitConversion>(a) ||
-          is<ast::BuiltinCall>(a) || is<ast::AtomicCall>(a) || is<ast::VariadicBuiltin>(a) ||
-          is<ast::ThreeWay>(a) || is<ast::BitCast>(a) ||
-          is<ast::SourceLine>(a) || is<ast::SourceLocation>(a) || is<ast::DefaultSourceContext>(a)))
-      return false;
-    bool proven = true;
-    ast::Red(ast_, a.id).for_each_child([&](const ast::Red& c) {
-      proven = proven && nonthrowing_initializer({c.id(), 0});
-    });
-    return proven;
-  }
-
   ValueId new_object(At a) {
     auto n = get<ast::NewObject>(a);
     At init = child(a, n.init);
     ast::QualType p = n.info.type;
-    // A class's constructor may throw, and [expr.new]/28 then calls the deallocation function:
-    // an `Obligation` while the object is initialized, in a frame with landing pads (#1932).
+    // The initialization may throw, and [expr.new]/28 then calls the deallocation function: an
+    // `Obligation` while the object is initialized, in a frame with landing pads (#1932, #1135).
     // Elsewhere the frame has no unwind information, so such an exception terminates the
-    // program there, before a caller could observe the unreleased storage (#1135). A scalar's
-    // initializer that may throw is refused.
-    if (!fn_.thunk && cls(facts_.pointee(p)) != TypeClass::record && !nonthrowing_initializer(init))
-      throw Unsupported{"cleanup for a potentially throwing new-initializer"};
+    // program there, before a caller could observe the unreleased storage.
     const At allocation = child(a, n.allocation);
-    ValueId storage = rvalue(allocation);
+    // A placement deallocation function takes the storage and the new-placement's arguments,
+    // the values the allocation call received, each evaluated once ([expr.new]/28).
+    const bool placement_release = n.placement && !n.reuses_storage && n.deallocation != ast::EntityId::none &&
+                                   !fn_.thunk && recording();
+    std::vector<ValueId> placement_args;
+    ValueId storage;
+    if (placement_release) {
+      if (!is<ast::Call>(allocation)) unsupported(allocation, "as an allocation");
+      for (ast::Child written : ast_.children(get<ast::Call>(allocation).args))
+        if (argument_object(child(allocation, written)))
+          unsupported(child(allocation, written), "as a new-placement argument of class type whose release follows");
+      Position here(*this, allocation.offset);
+      storage = *call(allocation, std::nullopt, &placement_args);
+    } else {
+      storage = rvalue(allocation);
+    }
     if (n.reuses_storage) {
       ValueId objects[] = {storage};
       std::uint64_t types[] = {word(ty(facts_.pointee(p)))};
@@ -3554,6 +3541,10 @@ class Gen {
         const At size = child(child(a, n.allocation), ast_.children(get<ast::Call>(child(a, n.allocation)).args).front());
         const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(child(a, n.allocation))))};
         allocated.release(n.deallocation, args);
+      } else if (placement_release && placement_args.size() > 1) {
+        // The allocation's first argument is the size; the deallocation's is the storage.
+        placement_args.front() = storage;
+        allocated.release(n.deallocation, placement_args);
       }
       initialize({object, t}, init, zeroed);
     }
@@ -3760,8 +3751,7 @@ class Gen {
       if (!gen.recording() || function == ast::EntityId::none) return;
       Ending e{};
       e.release = function;
-      e.release_arity = std::uint8_t(args.size());
-      std::ranges::copy(args, e.release_args.begin());
+      e.release_args.assign(args.begin(), args.end());
       record(std::move(e));
     }
     // The storage `exc.alloc` gave an exception object, while the object is initialized
@@ -3876,7 +3866,7 @@ class Gen {
   // Itanium C++ ABI §3.3.3), so it leaves the landing pad as a plain call.
   void release(const Ending& e) {
     const std::uint64_t imms[] = {word(e.release), 0, 0, 0};
-    stateful(ir::Op::call, {}, std::span(e.release_args).first(e.release_arity), imms, ir::bit(ir::Flag::not_constexpr));
+    stateful(ir::Op::call, {}, e.release_args, imms, ir::bit(ir::Flag::not_constexpr));
   }
   ir::BlockId resume_pad() {
     if (resume_pad_) return *resume_pad_;
@@ -3942,7 +3932,9 @@ class Gen {
   // A call to a named function ([expr.call]). The callee is not evaluated: naming a function has
   // no effect. Arguments are evaluated in order, which is one of the indeterminately sequenced
   // orders the clause allows.
-  std::optional<ValueId> call(At a, std::optional<ValueId> into = std::nullopt) {
+  // `evaluated`, if given, receives the argument values, without the callee or the result.
+  std::optional<ValueId> call(At a, std::optional<ValueId> into = std::nullopt,
+                              std::vector<ValueId>* evaluated = nullptr) {
     auto c = get<ast::Call>(a);
     if (a.id == fn_.cleanup_call) {
       const auto normal = b_.add_block({});
@@ -3989,6 +3981,7 @@ class Gen {
       }
       args.push_back(argument(x));
     }
+    if (evaluated) evaluated->assign(args.begin() + std::ptrdiff_t(callee_slots + (into ? 1 : 0)), args.end());
     if (through) return call_pointer(*through, result_type(c.info), args, byval, into ? 1 : 0);
     if (c.builtin != ast::LibraryBuiltin::none) return library_builtin(a, c, args);
     return call_fn(c.function, result_type(c.info), args, ImplicitObject::none, false, byval, into ? 1 : 0);
