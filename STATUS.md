@@ -3434,6 +3434,13 @@ template's tokens again with the arguments bound.
   still replays its type-id, which diagnoses a zero or negative bound where it is written
   ([dcl.array]/1, [temp.dep.constexpr], [temp.alias]/2, #1191). These alias forms used to crash
   the parser. Tests: `tests/own/templates/dependent-array-bound-*`.
+- A non-type parameter whose type depends on earlier parameters (`T N = 0`,
+  `enable_if_t<C<T>, int> = 0`) keeps a concrete default in the default's own type. Completing
+  the arguments converts it to the substituted parameter type; a type that cannot be formed or
+  a narrowing conversion is a deduction failure ([temp.param]/16, [temp.deduct.general]/5).
+  Null pointer arguments are `L <pointer type> 0 E` and a `std::nullptr_t` one `LDnE`, `LDn0E` in
+  clang mode (`clang-nullptr-template-argument`). Tests:
+  `tests/own/templates/nontype-dependent-type-default.*`. [#2481](https://github.com/yrashk/ycxx/issues/2481)
 - Tests: `tests/own/templates/f1-*` (spec-only, plus ten from the review): 47 of 48 pass; the
   other calls through a function pointer (#24). 9 more draft examples pass ([temp.over], [temp.deduct.general],
   [temp.deduct.partial], [temp.arg.general], [temp.deduct.type]).

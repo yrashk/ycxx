@@ -2554,6 +2554,61 @@ def conditional_argument_symbols(world, gxx):
             subprocess.run([scope / 'conditional-argument-link'], cwd=scope, check=True, timeout=20)
 
 
+NULL_ARGUMENT_NAMES = '''\
+template <bool B, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { using type = T; };
+template <bool B, class T = void> using enable_if_t = typename enable_if<B, T>::type;
+template <class T> inline constexpr bool integral = false;
+template <> inline constexpr bool integral<int> = true;
+template <int* P = nullptr> int fixed()%s
+template <class T, enable_if_t<integral<T>, int>* = nullptr> int sfinae(T)%s
+template <class T, decltype(nullptr) P = nullptr> int null_value(T)%s
+'''
+NULL_ARGUMENT_SYMBOLS = {
+    'spec': ('_Z5fixedILPi0EEiv', '_Z6sfinaeIiTnPN9enable_ifIX8integralIT_EEiE4typeELPi0EEiS1_',
+             '_Z10null_valueIiLDnEEiT_'),
+    'clang': ('_Z5fixedILPi0EEiv', '_Z6sfinaeIiTnPN9enable_ifIX8integralIT_EEiE4typeELPi0EEiS1_',
+              '_Z10null_valueIiLDn0EEiT_'),
+    'gcc': ('_Z5fixedILPi0EEiv', '_Z6sfinaeIiLPi0EEiT_', '_Z10null_valueIiLDnEEiT_'),
+}
+
+
+def null_argument_symbols(world, gxx):
+    # #2481: null pointer template arguments, including a defaulted `enable_if_t<C, int>* =
+    # nullptr` (`L <pointer type> 0 E`), and a `std::nullptr_t` one, `LDnE` in GCC and `LDn0E` in
+    # Clang (`clang-nullptr-template-argument` in docs/compatibility.toml). Cold and resident.
+    scope = world.scope
+    (scope / 'null-argument-provider.cpp').write_text(
+        NULL_ARGUMENT_NAMES % ((' { return 1; }',) * 3) +
+        'int instantiate() { return fixed() + sfinae(1) + null_value(1); }\n')
+    (scope / 'null-argument-consumer.cpp').write_text(
+        NULL_ARGUMENT_NAMES % ((';',) * 3) +
+        'int main() { return fixed() + sfinae(1) + null_value(1) == 3 ? 0 : 1; }\n')
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    for mode in MODES:
+        flags = ['-fcompat=' + mode]
+        for target in (LINUX, DARWIN):
+            command = [target, *flags, '-c', 'null-argument-provider.cpp', '-o', 'null-argument.o']
+            for env in (world.cold, world.daemon):
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                prefix = '_' if target == DARWIN else ''
+                symbols = (scope / 'null-argument.o').read_bytes().split(b'\0')
+                for symbol in NULL_ARGUMENT_SYMBOLS[mode]:
+                    expected = (prefix + symbol).encode()
+                    assert expected in symbols, (mode, target, expected, [s for s in symbols if b'_Z' in s])
+        peer = gxx if mode == 'gcc' else clang if mode == 'clang' else None
+        if peer:
+            subprocess.run([peer, '-std=c++26', '-c', 'null-argument-consumer.cpp', '-o', 'null-argument-consumer.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            command = [*flags, '-c', 'null-argument-provider.cpp', '-o', 'null-argument-native.o']
+            result = world.cxx(command, scope, world.daemon, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            subprocess.run([gxx, 'null-argument-native.o', 'null-argument-consumer.o', '-o', 'null-argument-link'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            subprocess.run([scope / 'null-argument-link'], cwd=scope, check=True, timeout=20)
+
+
 def trailing_decltype_symbols(world, gxx):
     # #1884: a function template's trailing `decltype` of a dependent call, member access or
     # operator. Clang and GCC write the same symbols; every mode follows them, cold and resident.
@@ -5403,6 +5458,7 @@ def general_template_tests(world, gxx):
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
     conditional_argument_symbols(world, gxx)
+    null_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)
@@ -5441,6 +5497,7 @@ def general_mode_tests(world, gxx):
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
     conditional_argument_symbols(world, gxx)
+    null_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)
