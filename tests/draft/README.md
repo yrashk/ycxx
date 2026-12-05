@@ -84,6 +84,8 @@ CI combines the macOS arm64 ycxx test reports from a single revision and checks 
 generated example has exactly one result. `PASS` and `XPASS` both count as passes. Skipped
 examples are reported separately, and unsupported generated tests remain in the denominator.
 Missing, duplicate, timed-out or unresolved results prevent a new measurement from publishing.
+When ycxx reports a compiler Git revision, CI also verifies that the compiler was built from a
+clean checkout at the report's revision.
 The dashboard shows the size of the pinned inventory, the test and skip counts by clause,
 and the measured revision. Its JSON lists every example with its test result or skip reason.
 An earlier measurement can appear when the draft suite is identical. [Draft coverage](https://ycxx.org/draft/)

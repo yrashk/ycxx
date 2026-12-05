@@ -2626,6 +2626,14 @@ public:
       if (lex::is_literal(first_operand) || first_operand == Tk::kw_true || first_operand == Tk::kw_false ||
           first_operand == Tk::kw_nullptr || first_operand == Tk::plus || first_operand == Tk::minus)
         return false;
+      // Nor can `T(static_cast<U>(e))` or `T(sizeof x)`: no declarator begins with these keywords
+      // or with `!` ([dcl.decl.general], [dcl.ambig.res], #2598).
+      if (first_operand == Tk::kw_static_cast || first_operand == Tk::kw_const_cast ||
+          first_operand == Tk::kw_reinterpret_cast || first_operand == Tk::kw_dynamic_cast ||
+          first_operand == Tk::kw_sizeof || first_operand == Tk::kw_alignof || first_operand == Tk::kw_typeid ||
+          first_operand == Tk::kw_new || first_operand == Tk::kw_noexcept || first_operand == Tk::kw_this ||
+          first_operand == Tk::exclaim)
+        return false;
 
       // An additive operator after a name cannot complete a grouped declarator.
       // Skip only parentheses opened before the name, staying inside `T(...)`.
@@ -3786,7 +3794,7 @@ public:
   // In a declaration's bool template argument or default, keep a chain of `!` over a dependent
   // bool variable template-id. Function bodies reparse the expression once its type and destination
   // are known, including when the destination is an integer parameter.
-  std::optional<sema::ConstId> negated_template_variable(Ex e) {
+  std::optional<sema::ConstId> negated_template_variable(Ex e, bool structural = true) {
     if (body || !s_->dependent(e)) return std::nullopt;
     std::size_t negations = 0;
     for (;;) {
@@ -3799,7 +3807,7 @@ public:
     if (negations == 0) return std::nullopt;
     auto literal = s_->as<ast::Literal>(e);
     if (!literal || !s_->types().is(literal->info.type, Builtin::bool_)) return std::nullopt;
-    return s_->templates().negated_variable_value(literal->value, negations);
+    return s_->templates().negated_variable_value(literal->value, negations, structural);
   }
 
   std::optional<sema::ConstId> conjunction_operand(Ex e) {
@@ -3892,6 +3900,9 @@ public:
         ++deferred_argument_checks_;
         return s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
       }
+      // `!is_ref_v<Inner>` with `Inner` a decltype-dependent type: kept as `is_ref_v<Inner>` is
+      // (#2646). A class template's member declarations are read again with its arguments.
+      if (auto negated = negated_template_variable(e, /*structural=*/false)) return *negated;
       s_->diag(e.begin, Diag::not_supported, Tk::kw_template);
       return std::nullopt;
     }
@@ -4170,6 +4181,11 @@ public:
           if (!expanded_type_argument(args)) ok = false;
           continue;
         }
+        // A value pattern a body's definition recorded (`Js * 2...`): read once per element (#2648).
+        if (!replay && body && s_->instantiating() && s_->expansion_at(arg_at)) {
+          if (!expanded_value_argument(args)) ok = false;
+          continue;
+        }
         s_->begin_pattern();
         struct EndPattern {
           sema::Sema* s;
@@ -4261,8 +4277,11 @@ public:
         }
       } while (accept(Tk::comma));
     }
-    if (ok)
-      if (auto xs = s_->expand_bound(args, expand_empty)) args = *xs;
+    if (ok) {
+      bool failed = false;
+      if (auto xs = s_->expand_bound(args, expand_empty, &failed, begin)) args = *xs;
+      else if (failed) ok = false;
+    }
     --angle_;
     // [temp.names]/4: `>>` closes this list and the enclosing one.
     if (is(Tk::greatergreater) && !half_) half_ = true;
@@ -4278,13 +4297,17 @@ public:
   // pattern is a dependent placeholder that names the first such pack, for a function parameter
   // pack a template parameter pack its type expands; the expansion is recorded, and
   // `expanded_type_argument` reads it per element.
+  // A value pattern in a body other than the bare pack (`Js * 2...`, #2648) has no value in the
+  // definition: its placeholder is the pack's own parameter, with the argument's type.
   std::optional<ast::TemplateArg> unrepresented_pattern(const ast::TemplateArg& a) {
-    if (!(body || replayed_member_alias_type) || a.kind != ast::TemplateArgKind::type) return std::nullopt;
+    const bool value = a.kind == ast::TemplateArgKind::value && body;
+    if (!value && (!(body || replayed_member_alias_type) || a.kind != ast::TemplateArgKind::type)) return std::nullopt;
     for (const sema::PackRef& r : s_->pattern_packs()) {
       const auto pack = r.fn == NameId{} ? std::optional(r) : s_->function_pack_template_pack(r.fn);
-      if (pack)
-        return s_->templates().type_arg(
-            s_->types().decltype_of_value(s_->ins().intern_value(ast::VDepParam{pack->depth, pack->index})));
+      if (!pack) continue;
+      const auto param = s_->ins().intern_value(ast::VDepParam{pack->depth, pack->index});
+      if (value) return ast::TemplateArg{ast::TemplateArgKind::value, a.type, param};
+      return s_->templates().type_arg(s_->types().decltype_of_value(param));
     }
     return std::nullopt;
   }
@@ -4321,6 +4344,32 @@ public:
     }
     i_ = begin_ + e.end;
     return expect(Tk::ellipsis);
+  }
+  // A recorded value expansion: each element's value, converted to its parameter's type when the
+  // template is known. A pack an enclosing template binds leaves the expansion dependent, as the
+  // definition's placeholder.
+  bool expanded_value_argument(std::vector<ast::TemplateArg>& args) {
+    const u32 begin = pos();
+    const sema::Expansion e = *s_->expansion_at(begin);
+    bool unexpanded = false;
+    const auto values = expandable([&] { return template_argument_expression(true); }, nullptr, &unexpanded);
+    for (Ex v : values) {
+      if (!v.ok()) return false;
+      const QualType type = s_->types().canonical(sema::Types::unqualified(s_->rvalue(v).type()));
+      if (unexpanded) {
+        std::optional<sema::PackRef> pack;
+        for (const sema::PackRef& r : e.packs)
+          if ((pack = r.fn == NameId{} ? std::optional(r) : s_->function_pack_template_pack(r.fn))) break;
+        if (!pack) return false;
+        args.push_back(s_->templates().expansion_of(
+            {ast::TemplateArgKind::value, type, s_->ins().intern_value(ast::VDepParam{pack->depth, pack->index})}));
+        continue;
+      }
+      auto value = template_value(v, type);
+      if (!value) return false;
+      args.push_back({ast::TemplateArgKind::value, type, *value});
+    }
+    return true;
   }
   static bool ends_template_argument(Tk k) {
     return k == Tk::comma || k == Tk::greater || k == Tk::greatergreater || k == Tk::ellipsis;
