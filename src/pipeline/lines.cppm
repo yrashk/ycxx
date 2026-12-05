@@ -5,6 +5,7 @@ export module ycxx.pipeline:lines;
 
 import std;
 import ycxx.ast;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.items;
 import ycxx.lex;
@@ -12,37 +13,10 @@ import ycxx.pp;
 
 export namespace ycxx::pipeline {
 
-struct LineColumn {
-  std::uint32_t line = 1;    // from 1
-  std::uint32_t column = 1;  // from 1, in bytes
-  bool operator==(const LineColumn&) const = default;
-};
-
-class LineTable {
- public:
-  // Lines end at LF, CR LF or a lone CR ([lex.phases]/1 maps both to new-lines).
-  explicit LineTable(std::string_view text) : size_(static_cast<std::uint32_t>(text.size())), starts_(pp::line_starts(text)) {}
-
-  // An offset past the end is the end of the file.
-  LineColumn line_column(std::uint32_t offset) const {
-    offset = std::min(offset, size_);
-    auto it = std::ranges::upper_bound(starts_, offset);
-    auto line = static_cast<std::uint32_t>(it - starts_.begin());
-    return {line, offset - starts_[line - 1] + 1};
-  }
-  std::uint32_t start_of(std::uint32_t line) const { return starts_[line - 1]; }
-
-  // The byte offset of a 1-based line and byte column, clamped to the text: the inverse of
-  // `line_column`.
-  std::uint32_t offset_of(std::uint32_t line, std::uint32_t column) const {
-    const auto l = std::clamp<std::size_t>(line, 1, starts_.size()) - 1;
-    return std::min(size_, starts_[l] + (column ? column - 1 : 0));
-  }
-
- private:
-  std::uint32_t size_;
-  std::vector<std::uint32_t> starts_;  // the offset each line starts at
-};
+using diagnostics::DiagnosticFile;
+using diagnostics::DiagnosticSource;
+using diagnostics::LineColumn;
+using diagnostics::LineTable;
 
 // The file and byte offset of an item location (ast.md §8.3, steps 1–3).
 std::optional<pp::TokLoc> source_site(ast::Interners& in, const pp::Region& region, const items::Items& items, ast::Loc at);
@@ -57,35 +31,6 @@ engine::SourceSpan item_span(const engine::Db& db, ast::Interners& in, pp::FileI
 struct SourcePosition {
   std::uint32_t offset;
   std::string where;  // file:line:column
-};
-
-// A half-open range in the physical source, with 1-based byte columns. `excerpt` is the first
-// line of the range from the same snapshot. Only reversible token mappings can carry edits.
-struct DiagnosticSource {
-  std::string file;
-  LineColumn first, end;
-  std::string excerpt;
-  std::uint32_t first_utf16 = 0, end_utf16 = 0;
-  bool editable = false;
-  bool operator==(const DiagnosticSource&) const = default;
-};
-
-// A source snapshot used by both the translation-unit and preprocessor-only diagnostic paths.
-class DiagnosticFile {
- public:
-  DiagnosticFile(std::string name, std::string text, bool original)
-      : name_(std::move(name)), text_(std::move(text)), lines_(text_), original_(original) {}
-
-  const std::string& name() const { return name_; }
-  LineColumn at(std::uint32_t offset) const { return lines_.line_column(offset); }
-  std::optional<DiagnosticSource> range(std::uint32_t first, std::uint32_t last, bool written);
-
- private:
-  std::string name_;
-  std::string text_;
-  LineTable lines_;
-  bool original_;
-  std::optional<std::map<std::uint32_t, std::uint32_t>> token_ends_;
 };
 
 // Renders positions against the same source inputs as preprocessing. The table for a file is
@@ -199,38 +144,6 @@ std::optional<DiagnosticSource> SourceLocations::range(pp::TokLoc first, pp::Tok
   if (!file) return std::nullopt;
   const auto end = first.file == last.file && first.offset <= last.offset ? last.offset : first.offset;
   return file->range(first.offset, end, written);
-}
-
-std::optional<DiagnosticSource> DiagnosticFile::range(std::uint32_t first, std::uint32_t last, bool written) {
-  if (!original_ || first > text_.size()) return std::nullopt;
-  if (!token_ends_) {
-    auto& ends = token_ends_.emplace();
-    lex::Tables tables;
-    std::vector<lex::LexDiagnostic> ignored;
-    const lex::Source source(text_, ignored);
-    lex::Lexer lexer(source, tables, ignored);
-    for (auto token = lexer.next(); token.tok.kind != lex::Tk::eof; token = lexer.next())
-      ends.emplace(source.physical(token.begin), source.physical(token.end - 1) + 1);
-  }
-  const auto begin = token_ends_->find(first);
-  const auto end = token_ends_->find(last);
-  const LineColumn a = at(first);
-  const LineColumn b = end == token_ends_->end() ? a : at(end->second);
-  const auto line_start = lines_.start_of(a.line);
-  const auto line_end = text_.find_first_of("\r\n", line_start);
-  const auto utf16 = [&](LineColumn at) {
-    std::string_view prefix(text_);
-    prefix = prefix.substr(lines_.start_of(at.line), at.column - 1);
-    std::uint32_t units = 0;
-    while (!prefix.empty()) {
-      const auto ch = lex::unicode::decode_utf8(prefix);
-      units += ch && ch->c > 0xffff ? 2 : 1;
-      prefix.remove_prefix(ch ? ch->length : 1);
-    }
-    return units;
-  };
-  return DiagnosticSource{name_, a, b, text_.substr(line_start, line_end - line_start), utf16(a), utf16(b),
-                          written && begin != token_ends_->end() && end != token_ends_->end()};
 }
 
 std::optional<DiagnosticSource> SourceLocations::tokens(std::size_t first, std::size_t last) {
