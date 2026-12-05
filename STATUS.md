@@ -5823,7 +5823,9 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   virtual base. The VTT's part 3 adds polymorphic virtual bases and the non-primary bases inside
   virtual bases. C2 and D2 install the other tables' vptrs from the class's own `_ZTV`
   (`static_vptrs`). The VTT and construction groups of a polymorphic class come with its table.
-  Their shape is Clang's in every mode; GCC's is #2489.
+  Their shape is Clang's, or GCC's under `-fcompat=gcc` (#2489, `construction_shape`): no
+  vcall offsets in a virtual base's primary construction table, and null words for destructor
+  entries.
 - **Thunks.** A this-adjusting entity has a vcall offset (`EntityRec::vcall_offset`). Its body
   adds the vcall offset read through the moved `this`'s vptr. Each definition of a function
   emits the thunks its own class's group names, which are all any table needs. A table also marks
