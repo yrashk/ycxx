@@ -203,12 +203,19 @@ def affected_ctest_labels(changed):
 def affected(changed, tests):
     """The hook selecting the tests a change can affect: (tests, why).
 
-    A changed test (or its .stdout) selects itself; a change to the driver or to the
+    A changed test, its .stdout or a draft companion selects that test. A change to the driver or to the
     features file selects every test; documentation selects nothing; compiler sources map
     via AREA_TESTS to the most directly relevant test suites (DECISIONS §9.2.3)."""
     if changed is None:
         return [], 'git cannot tell what changed'
     by_path = {f'tests/{t.id}': t for t in tests}
+    by_companion = {}
+    for t in tests:
+        for key in ('DRAFT-PART', 'DRAFT-UNIT'):
+            for spec in t.directives.get(key, ()):
+                if fields := spec.split(maxsplit=1):
+                    path = Path(t.id).parent / fields[0]
+                    by_companion.setdefault(f'tests/{path.as_posix()}', []).append(t)
     picked, areas, other = {}, set(), []
     for f in changed:
         if f.startswith('tests/driver/') or f in ('tools/test', 'tests/features/ycxx.txt', 'tests/features/ycxx.xfail'):
@@ -216,6 +223,9 @@ def affected(changed, tests):
         t = by_path.get(f) or by_path.get(f.removesuffix('.stdout'))
         if t:
             picked[t.id] = t
+            continue
+        if f in by_companion:
+            picked.update((t.id, t) for t in by_companion[f])
             continue
         if f.endswith('.md') or f.startswith('docs/'):
             continue

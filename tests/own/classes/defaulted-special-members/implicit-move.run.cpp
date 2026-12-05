@@ -1,6 +1,5 @@
 // #244 [class.copy.ctor]/8, 14: an implicit move constructor moves a member by its own defaulted move,
-// not by its copy. implicit-move.reject.cpp checks that ycxx says it cannot, and does not copy.
-// XFAIL: ycxx implicit moves of such classes are not synthesized yet (#244)
+// not by its copy.
 // EXIT: 0
 int copies = 0;
 struct Member {
