@@ -1105,7 +1105,7 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   loop: `Sema::is_aggregate` ignores access, so the class counted as an aggregate, and aggregates
   with non-public fields were refused.
   - Do: print the failing condition (`YCXX_NO_DAEMON=1` so the print reaches the terminal) before
-    editing a compound gate. Remember that `is_aggregate` does not look at access (#2531).
+    editing a compound gate. (`is_aggregate` looks at access since #2531.)
   - Learned on #2530.
 
 - **Test a pack feature with zero, one and several elements: one element can hide a nested
@@ -1727,6 +1727,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: call the function with the out-parameter in a statement of its own, then pass the result
     and the out-parameter.
   - Learned on #285.
+
+- **A predicate named after a standard term implements the whole definition, or callers patch
+  around it.** `Sema::is_aggregate` ignored access, so the evaluator, parenthesized aggregate
+  initialization and `implicit_lifetime` each added their own public-field check, and ycxx
+  accepted `N n{1}` for a class with a private member (#2531). The fix in the predicate was three
+  lines. Its one real cost was the path a non-aggregate without constructors takes in
+  `list_init`.
+  - Do: when a caller adds a condition to a standard-named predicate, fix the predicate instead
+    and check what its callers do with the corrected answer.
+  - Learned on #2531.
 
 ## Evidence and tests
 
