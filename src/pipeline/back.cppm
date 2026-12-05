@@ -208,6 +208,10 @@ struct FunctionDef {
   // With `unwind_cleanups`: its body has a try block or a `throw;`, and the unit declares the
   // handler runtime for them (irgen::FunctionInput::catches, #2184).
   bool catches = false;
+  // With `catches`: the class types its handlers name whose `type_info` the unit certified,
+  // unqualified and sorted, and `std::terminate` (irgen::FunctionInput, #2454).
+  std::vector<QualType> handler_classes{};
+  EntityId terminate = EntityId::none;
 };
 
 // A variable definition at namespace scope with its constant initializer, or `ConstId::none` for
@@ -396,6 +400,8 @@ void hash_into(Hasher& h, const L2Body& b) {
   hash_append(h, f.succs);
   hash_append(h, f.results);
   h.uint(f.indirect_result);  // where the class result's address arrives (x8, or RDI and back in RAX)
+  hash_append(h, f.handler_chains);
+  hash_append(h, f.type_table);
   h.uint(f.origins.size());
   for (std::uint32_t n = 0; n < f.origins.size(); ++n) hash_append(h, f.origins.of(ir::NodeId(n)));
 }
@@ -409,6 +415,8 @@ void serialize_into(engine::Sink& out, const L2Body& b) {
   engine::serialize(out, f.succs);
   engine::serialize(out, f.results);
   engine::serialize(out, f.indirect_result);
+  engine::serialize(out, f.handler_chains);
+  engine::serialize(out, f.type_table);
   std::vector<std::vector<ir::Origin>> origins;
   for (std::uint32_t n = 0; n < f.origins.size(); ++n) origins.emplace_back(std::from_range, f.origins.of(ir::NodeId(n)));
   engine::serialize(out, origins);
@@ -424,6 +432,8 @@ L2Body deserialize_from(engine::Source& in, std::type_identity<L2Body>) {
   f.succs = engine::deserialize<decltype(f.succs)>(in);
   f.results = engine::deserialize<decltype(f.results)>(in);
   f.indirect_result = engine::deserialize<decltype(f.indirect_result)>(in);
+  f.handler_chains = engine::deserialize<decltype(f.handler_chains)>(in);
+  f.type_table = engine::deserialize<decltype(f.type_table)>(in);
   f.origins = ir::OriginMap(engine::deserialize<std::vector<std::vector<ir::Origin>>>(in));
   return b;
 }
@@ -1705,6 +1715,8 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   }
   input.unwind_cleanups = input.exceptions_enabled && d.unwind_cleanups && src.cleanup_resume != EntityId::none;
   input.catches = input.unwind_cleanups && d.catches;
+  input.handler_classes = d.handler_classes;
+  input.terminate = d.terminate;
   // With exceptions, irgen also tells an x86-64 Linux frame whether its body may raise one
   // (FunctionIr::throws, #1931).
   const ast::Target& target = config ? *config->target : *universe().target;
@@ -2099,6 +2111,9 @@ std::vector<SymbolReference> references(const l2::Function& body) {
     if (op == l2::Op::symbol || op == l2::Op::call || op == l2::Op::invoke || op == l2::Op::invoke_cleanup)
       out.push_back({ir::EntityId(std::uint32_t(body.imms_of(ir::NodeId(n))[0])), op});
   }
+  // The LSDA's type table names its handlers' `type_info` objects, through cells (#2454).
+  for (ir::EntityId type_info : body.type_table)
+    if (type_info != ir::EntityId::none) out.push_back({type_info, l2::Op::unwind_br});
   return out;
 }
 
@@ -2944,6 +2959,7 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
   if (!functions.empty()) {
     const std::uint32_t text = o.add_section(obj::standard_section::text);
     std::optional<std::uint32_t> frames, exception_tables, personality_cell, int_type_cell;
+    std::map<EntityId, std::uint32_t> type_cells;  // each handler class's `type_info` cell (#2454)
     const bool has_handlers = std::ranges::any_of(functions, [](const LinuxFunction& f) {
       return f.code->unwind_sites.has_value() || f.unwind == aarch64::FrameUnwind::terminates;
     });
@@ -3005,6 +3021,25 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
           lsda_anchor = o.define({}, obj::binding::local, *exception_tables);
           tables.emit(*lsda);
           if (f.catch_int) tables.relocate(obj::reloc_kind::x86_64_pc32, *int_type_cell);
+          // Filter k's type entry, 4k bytes before the table's end: S - P to the class's cell
+          // (#2454). catch (...)'s entry stays zero.
+          if (!f.code->handler_chains.empty())
+            for (std::size_t k = 1; k <= f.code->type_table.size(); ++k) {
+              const EntityId type_info = f.code->type_table[k - 1];
+              if (type_info == EntityId::none) continue;
+              auto target = symbol_of.find(type_info);
+              if (target == symbol_of.end()) return missing(type_info);
+              auto cell = type_cells.find(type_info);
+              if (cell == type_cells.end()) {
+                auto& pointers = o.sections[*data_const];
+                pointers.align(3);
+                cell = type_cells.emplace(type_info, o.define({}, obj::binding::local, *data_const)).first;
+                pointers.emit64(0);
+                pointers.relocate(obj::reloc_kind::abs64, target->second);
+              }
+              tables.relocate(obj::reloc_kind::x86_64_pc32, cell->second, 0,
+                              static_cast<std::uint32_t>(tables.size() - 4 * k));
+            }
         }
         obj::section& frame = o.sections[*frames];
         auto fields = x86_64::append_eh_frame(frame.bytes, cies, *f.code, terminating);

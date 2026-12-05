@@ -99,6 +99,11 @@ struct FunctionInput {
   // `__cxa_rethrow`), so a try block with a catch (...) handler is generated with landing pads
   // that reach it ([except.handle], #2184), in a noexcept function too.
   bool catches = false;
+  // With `catches`: the class types whose `type_info` a handler may name, unqualified and sorted
+  // (`catch (T&)`, `catch (const T&)`), and `std::terminate`, which a noexcept frame's exception
+  // that no handler takes calls (#2454, [except.spec]/5).
+  std::span<const ast::QualType> handler_classes{};
+  ast::EntityId terminate = ast::EntityId::none;
   bool exceptions_enabled = true;  // native lowering's language mode
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
   ast::EntityId destructor_table = ast::EntityId::none;
@@ -784,17 +789,27 @@ class Gen {
   }
 
   // [except.pre], [except.handle]: an exception from the compound statement goes, through the
-  // pads of the objects created in it, to the handler's block (`Try`), which enters the handler
-  // (`catch.begin`) and ends the catch at each exit from it (`Ending::end_catch`). Only a single
-  // catch (...) is generated yet (#2184): it matches every exception, so the pads need not test
-  // the selector.
+  // pads of the objects created in it, to the try block's dispatch (`Try`). It tests the handlers
+  // in order ([except.handle]/4) with `eh.match`; the first that matches enters its handler
+  // (`catch.begin`), which ends the catch at each exit from it (`Ending::end_catch`). catch (...)
+  // matches every exception. With no handler matching, the exception goes on, through the pads of
+  // the objects between, to the enclosing try block's dispatch ([except.throw]/2), or leaves the
+  // frame: it resumes unwinding, or in a noexcept frame calls std::terminate ([except.spec]/5).
+  // A handler names a class by reference, or is catch (...) (#2454).
   void try_block(At a) {
     const auto block = get<ast::TryBlock>(a);
     const auto handlers = ast_.children(block.handlers);
-    if (handlers.size() != 1) unsupported(a, "with more than one handler");
-    const At handler_at = child(a, handlers.front());
-    const auto handler = get<ast::Handler>(handler_at);
-    if (handler.kind != ast::HandlerKind::catch_all) unsupported(handler_at, "of a type other than catch (...)");
+    for (const auto& h : handlers) {
+      const At handler_at = child(a, h);
+      const auto handler = get<ast::Handler>(handler_at);
+      if (handler.kind == ast::HandlerKind::catch_all) continue;
+      if (handler.kind != ast::HandlerKind::typed || !facts_.is_reference(handler.type) ||
+          cls(facts_.referee(handler.type)) != TypeClass::record)
+        unsupported(handler_at, "of a type other than a class reference or catch (...)");
+      // The unit names the class's `type_info` (front's `certify_handlers`).
+      if (!std::ranges::binary_search(fn_.handler_classes, handler_class(handler.type)))
+        unsupported(handler_at, "of a class whose type information the unit cannot name");
+    }
     const ir::Ty caught_params[] = {ir::Ty::state(), ir::Ty::exn()};
     const ir::BlockId dispatch = b_.add_block(caught_params);
     const ir::BlockId after = new_block();
@@ -805,19 +820,83 @@ class Gen {
 
     enter(dispatch);
     const ValueId exception = b_.param(dispatch, 1);
-    const auto void_type = ast::builtin(facts_.interners(), ast::Builtin::void_);
-    const ir::Ty object[] = {vty(facts_.pointer_to(void_type))};
     const ValueId operands[] = {exception};
-    stateful(ir::Op::catch__begin, object, operands);
+    const auto void_type = ast::builtin(facts_.interners(), ast::Builtin::void_);
+    const ir::Ty matched[] = {vty(facts_.bool_type())};
+    bool caught_all = false;
+    for (const auto& h : handlers) {
+      const At handler_at = child(a, h);
+      const auto handler = get<ast::Handler>(handler_at);
+      caught_all = handler.kind == ast::HandlerKind::catch_all;
+      const ast::QualType object_type = caught_all ? void_type : facts_.referee(handler.type);
+      const std::uint64_t type[] = {word(caught_all ? void_type : handler_class(handler.type))};
+      const auto match = stateful(ir::Op::eh__match, matched, operands, type, caught_all ? ir::bit(ir::Flag::catch_all) : 0);
+      if (!caught_all) {
+        const ir::BlockId entered = new_block(), next = new_block();
+        cond_br(b_.result(match, 1), edge(entered), edge(next));
+        enter(entered);
+        handle(handler_at, handler, exception, object_type);
+        if (live_) br(after);
+        enter(next);
+        continue;
+      }
+      // catch (...) is the last handler ([except.handle]/6).
+      handle(handler_at, handler, exception, object_type);
+      if (live_) br(after);
+      break;
+    }
+    if (!caught_all) {
+      // No handler of this try block matched.
+      ir::BlockId next;
+      if (!tries_.empty()) next = landing_pad(pending_cleanups(tries_.back().scopes, tries_.back().temps), tries_.back().dispatch);
+      else if (unwinding_) next = landing_pad(pending_cleanups(), resume_pad());
+      else next = terminate_pad();
+      br(next, {exception});
+    }
+    enter(after);
+  }
+  // The type a class handler's `eh.match` names: its class, unqualified ([except.handle]/3).
+  ast::QualType handler_class(ast::QualType type) { return ast::without_cv(ty(facts_.referee(type))); }
+  // A handler's body: it enters the catch, binds its variable to the exception object
+  // `__cxa_begin_catch` returns, adjusted to the handler's class ([except.handle]/15–16), and
+  // ends the catch at every exit.
+  void handle(At handler_at, const ast::Handler& handler, ValueId exception, ast::QualType object_type) {
+    const ir::Ty object[] = {vty(facts_.pointer_to(object_type))};
+    const ValueId operands[] = {exception};
+    const auto begin = stateful(ir::Op::catch__begin, object, operands);
     push_scope();
     Ending active{};
     active.place.ptr = exception;
     active.end_catch = true;
     scopes_.back().push_back(active);
+    if (handler.kind == ast::HandlerKind::typed && handler.local < slots_.size())
+      slots_[handler.local] = Place{b_.result(begin, 1), object_type};
     stmt(child(handler_at, handler.body));
     pop_scope();
-    if (live_) br(after);
-    enter(after);
+  }
+  // Where a noexcept frame's exception that no handler takes goes ([except.spec]/5): it enters the
+  // exception's catch, so that std::current_exception() names it ([except.handle]/7), and calls
+  // std::terminate.
+  ir::BlockId terminate_pad() {
+    if (terminate_pad_) return *terminate_pad_;
+    if (fn_.terminate == ast::EntityId::none) throw Unsupported{"a noexcept function's try block without std::terminate"};
+    const ir::Ty params[] = {ir::Ty::state(), ir::Ty::exn()};
+    terminate_pad_ = b_.add_block(params);
+    const auto saved_block = block_;
+    const auto saved_state = state_;
+    const bool saved_live = live_;
+    enter(*terminate_pad_);
+    const auto void_type = ast::builtin(facts_.interners(), ast::Builtin::void_);
+    const ir::Ty object[] = {vty(facts_.pointer_to(void_type))};
+    const ValueId exception[] = {b_.param(*terminate_pad_, 1)};
+    stateful(ir::Op::catch__begin, object, exception);
+    const std::uint64_t imms[] = {word(fn_.terminate), 0, 0, 0};
+    stateful(ir::Op::call, {}, {}, imms, ir::bit(ir::Flag::not_constexpr));
+    emit(ir::Op::unreachable, {}, {}, {}, ir::bit(ir::Flag::not_constexpr));
+    block_ = saved_block;
+    state_ = saved_state;
+    live_ = saved_live;
+    return *terminate_pad_;
   }
 
   void hosted_catch(At a) {
@@ -2390,7 +2469,7 @@ class Gen {
         ValueId ops[] = {state_};
         if (const auto pad = unwind_destination(true)) {
           const ir::SuccRef successors[] = {{*pad, {}}};
-          emit(ir::Op::rethrow, {}, ops, {}, caught(pad), successors);
+          emit(ir::Op::rethrow, {}, ops, {}, 0, successors);
         } else {
           emit(ir::Op::rethrow, {}, ops);
         }
@@ -2431,7 +2510,7 @@ class Gen {
         std::uint64_t type[] = {word(exception_type)};
         if (const auto pad = unwind_destination(true)) {
           const ir::SuccRef successors[] = {{*pad, {}}};
-          emit(ir::Op::throw_, {}, ops, type, flags | caught(pad), successors);
+          emit(ir::Op::throw_, {}, ops, type, flags, successors);
         } else {
           emit(ir::Op::throw_, {}, ops, type, flags);
         }
@@ -3707,11 +3786,6 @@ class Gen {
   // Whether exceptional obligations are recorded: the frame has landing pads, or a try block's
   // calls have them.
   bool recording() const { return unwinding_ || !tries_.empty(); }
-  // The flag of an invoke, throw or rethrow whose unwind edge is `pad`: inside a try block, the
-  // pad leads to its handler.
-  ir::Flags caught(const std::optional<ir::BlockId>& pad) const {
-    return pad && !tries_.empty() ? ir::bit(ir::Flag::caught) : 0;
-  }
 
   // Where an exception from a call that may throw goes: a landing pad that destroys the pending
   // objects, or nowhere when none is pending and the exception leaves the function.
@@ -3804,7 +3878,7 @@ class Gen {
     ops.insert(ops.end(), operands.begin(), operands.end());
     const auto normal = b_.add_block({});
     const ir::SuccRef successors[] = {{normal, {}}, {*pad, {}}};
-    const ir::NodeId n = emit(invoke, results, ops, imms, flags | caught(pad), successors);
+    const ir::NodeId n = emit(invoke, results, ops, imms, flags, successors);
     // The normal edge has no arguments and carries the invoke's own results.
     block_ = normal;
     state_ = b_.result(n, 0);
@@ -4436,6 +4510,7 @@ class Gen {
   std::uint32_t obligations_ = 0;            // the last `Obligation` entry's id
   std::map<std::vector<PadKey>, ir::BlockId> pads_;
   std::optional<ir::BlockId> resume_pad_;
+  std::optional<ir::BlockId> terminate_pad_;  // a noexcept frame's, for its try blocks (#2454)
   int pinned_ = 0;                           // depth inside trees from other items (`Position`)
   uint32_t source_line_ = 0;                 // outermost active default argument's invocation line
   ast::ConstId source_descriptor_ = ast::ConstId::none;  // its descriptor address

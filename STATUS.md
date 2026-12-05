@@ -17,6 +17,40 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `tests/own/pp/predefined-exceptions-*` check the macro against Clang per target;
   `tests/daemon/no_exceptions.py` checks it resident and cold with and without -fno-exceptions.
 
+## Linux: typed class handlers (#2454, 2026-12-05)
+
+- On x86-64 and AArch64 Linux, a block `try` can have any number of `catch (T&)` and
+  `catch (const T&)` handlers for complete class types `T`, optionally followed by `catch (...)`.
+  The handlers are tried in order ([except.handle]/5), a handler for a base class takes a derived
+  exception ([except.handle]/3), and the handler's reference binds to the exception object
+  itself. An exception no handler takes runs the try block's destructors and goes on to the
+  enclosing try block, or out of the function ([except.throw]/2).
+- IR: each handler is an `eh.match` (stateful, `Flag::catch_all` for `catch (...)`) and a
+  `cond_br`; catch (...) is the unconditional last branch, so a forced unwind that lands with
+  selector 0 enters it. Lowering stores the landing's selector in a frame slot (I1: no unwinding
+  call between a landing and its dispatch; lowering checks it) and compares the low 32 bits
+  against the filter. It walks each landing's L1 pad graph to build the site's handler chain,
+  innermost try first, with a cleanup action (0) at the end when the no-match path runs any code.
+  `unwind_br` carries the chain index; `l2::Function` has `handler_chains` and `type_table`.
+- LSDAs list one action record per chain element and a type table whose filter k sits at
+  `ttype_end - 4k`, through a local `.data.rel.ro` cell holding the `_ZTI` symbol (encoding
+  0x9b). The ELF writer checks each entry's relocation and cell.
+- In a noexcept function, a try block's chain ends with a cleanup, and the last no-match path
+  calls `__cxa_begin_catch` and then `std::terminate` ([except.spec]/5); calls outside try blocks
+  still have no rows (compatibility.toml `noexcept-try-terminate`).
+- `pipeline::front` certifies each handler class's `type_info` (declared or defined in the unit)
+  and declares `std::terminate` for catching functions. sema accepts reference-to-class handlers
+  only; a by-value class handler is still refused.
+- Not yet: by-value class, pointer, scalar and `std::nullptr_t` handlers and function try blocks
+  (#89); Darwin (#1930). Follow-ups: a destructor or `__cxa_end_catch` that throws during
+  unwinding must terminate (#2457); `type_info` names of internal-linkage classes (#2458); the
+  selector slot under a future L1 inliner (#2459).
+- `own/block-try-catch/class-handlers.run.cpp` covers ordering, bases, duplicate filters, nesting,
+  loops, rethrow and a destructor that catches internally; `class-handler-noexcept.run.cpp` the
+  terminate path; `own/headers/vector-at-catch.run.cpp` libycxx's `std::out_of_range` by its own
+  class and its bases; `unit_x86_64` decodes the LSDAs. GCC-compiled throwers and catchers
+  interoperate both ways, in a GCC link and in ycxx's own.
+
 ## Linux: try blocks with a catch (...) handler, and rethrow (#2184, 2026-12-04)
 
 - On x86-64 and AArch64 Linux, a block `try` whose one handler is `catch (...)` takes every
@@ -29,12 +63,11 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `throw;` lowers to `__cxa_rethrow` with an unwind successor, so it may have objects to destroy
   ([expr.throw]/4). `pipeline::front` declares `__cxa_rethrow` with the handler runtime for a
   function with a try block or a rethrow (`handles_exceptions`, `FunctionDef::catches`).
-- IR: a call, throw or rethrow whose pad leads to a handler carries `Flag::caught`, which
-  lowering passes to its `unwind_br`. The x86-64 and AArch64 LSDAs give such a call the catch
-  (...) action (filter 1, a null type entry), any number of times per frame. A noexcept function
-  with try blocks lists only its pad calls, so an exception from any other terminates
-  ([except.spec]/5).
-- Not yet: typed handlers (#89); a try block in a function where something the stacks do not
+- IR: a call, throw or rethrow whose pad leads to a handler carries `Flag::caught`. Since #2454
+  lowering ignores it and gives `unwind_br` the site's handler chain instead (section above); a
+  catch (...) chain is filter 1 with a null type entry. A noexcept function with try blocks lists
+  only its pad calls, so an exception from any other terminates ([except.spec]/5).
+- Not yet: typed class handlers came with #2454; a try block in a function where something the stacks do not
   record could throw is refused; Darwin (#1930). A forced unwind (`pthread_exit`) through a
   catch (...) runs it in a link with GCC's driver, and aborts in ycxx's own link, as through any
   cleanup there (yrashk/libycxx#174).
@@ -2969,12 +3002,13 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   The tests in `tests/own/casts` cover identity, qualification, overloads and direct reference
   initialization. [#199](https://github.com/yrashk/ycxx/issues/199)
 - Named `const_cast` changes cv-qualification on ordinary pointers with matching shapes,
-  including cv `void*`, and on scalar lvalues and xvalues ([expr.const.cast],
-  [#1424](https://github.com/yrashk/ycxx/issues/1424)). It keeps the original address and
+  including cv `void*`, and on scalar, class and array lvalues and xvalues ([expr.const.cast],
+  [#1424](https://github.com/yrashk/ycxx/issues/1424), [#2396](https://github.com/yrashk/ycxx/issues/2396)).
+  A class prvalue cast to `T&&` names its materialized temporary. It keeps the original address and
   gives a reference cast the requested value category. In a constant expression, an access
   still respects the qualifiers of the underlying object. A by-value class parameter object uses
   the definition's declared qualifiers ([dcl.fct]/5) and permits writes to mutable members.
-  Pointer-to-member casts and class or array reference casts are tracked in [#199](https://github.com/yrashk/ycxx/issues/199).
+  Pointer-to-member casts and array prvalue casts are tracked in [#199](https://github.com/yrashk/ycxx/issues/199).
 - Named `reinterpret_cast` converts object pointers (including cv `void*`) to pointer-width
   integral types and back, object pointers to other object pointers, function pointers to
   other function pointers and to and from object pointers, and integral, enumeration and
@@ -3286,10 +3320,22 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   `count({1, 2, 3})` work. A `std::initializer_list<X>` parameter takes the worst element
   conversion to `X` ([over.ics.list]/5). A reference to a scalar takes `{}` as a temporary and
   `{e}` as `e` binds (/9, /10). `std::max({...})` reaches the comparator gap of #1893.
-- Constructor templates of a class without a viable initializer-list constructor (`f({"a", "b"})`
-  against `std::vector<int>`'s iterator pair), deducing an array bound and element from a list,
-  class-valued clauses, and array cases remain under #231. So does `m.insert({4, Counted(40)})`
-  on a `std::map`, whose `pair` the list would initialize through constructor templates.
+- A class template specialization, a class with constructor templates, or a list with
+  class-valued clauses takes a braced argument by the constructor its copy-list-initialization
+  selects, a user-defined conversion ([over.ics.list]/7, [over.match.list]/1.2). A trial
+  initialization (`Sema::list_constructor_ics`) decides, as `converting_constructor_ics` does for
+  one argument. So `m.insert({4, Counted(40)})` on a `std::map` or `std::unordered_map` picks
+  `insert(value_type&&)`, an aggregate class template specialization takes a list as well, and
+  `f({"a", "b"})` against `f(std::vector<int>)` and `f(std::string)` is ambiguous, as in GCC and
+  Clang (`tests/own/braced-overloads/constructor-templates*`).
+  - A failure the trial cannot classify leaves the list unranked (`'{' is not supported yet`), for
+    example an explicit constructor template in copy-list-initialization. GCC selects it and
+    rejects the call; Clang finds no viable function.
+  - A constructor template whose parameter needs a user-defined conversion is not viable in
+    list-initialization (#2474), so `pick({1, 2})` against `Box(T, A)` and `Other(int, int)`
+    picks `Other` where GCC and Clang report ambiguity.
+- Deducing an array bound and element from a list, nested lists in a constructor's list and array
+  cases remain under #231.
 - Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
   `p->f({...})`, `b[{1, 2}]`, `b({1, 2})`, explicit object member functions, members of class
   template specializations and member templates, and `std::vector<P>::push_back({1, 2.0})`

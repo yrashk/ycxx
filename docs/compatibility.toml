@@ -631,6 +631,21 @@ limits = "arm64 Darwin leaves the macro undefined until its frames have landing 
 evidence = ["tests/own/pp/predefined-exceptions-linux.pp.cpp", "tests/own/pp/predefined-exceptions-aarch64-linux.pp.cpp", "tests/own/pp/predefined-exceptions-disabled.pp.cpp", "tests/own/pp/predefined-exceptions-darwin.accept.cpp", "tests/daemon/no_exceptions.py"]
 
 [[divergence]]
+id = "noexcept-try-terminate"
+status = "shared"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "[except.spec]/5, [except.terminate]/2, [except.handle]/7, #2454"
+prior = "A noexcept function's try block could have only catch (...), which takes every exception."
+spec = "In a noexcept function, an exception from a try block that none of the function's handlers takes lands, runs no destructors, enters the exception's catch (`__cxa_begin_catch`) and calls std::terminate, so a terminate handler sees it as the current exception. An exception from outside every try block terminates in the personality's search phase, as before."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 13.3 destroys the frame's objects and then calls std::terminate with no active exception (libstdc++'s handler prints 'terminate called without an active exception')."
+clang_observed = "Clang 18.1.3 calls std::terminate with the exception active (libstdc++'s handler prints 'terminate called after throwing an instance of ...')."
+probe = "int f(int) noexcept; // try { throw B{}; } catch (A&) {} inside f, called through a non-noexcept pointer"
+limits = "Whether the stack is unwound before std::terminate is implementation-defined ([except.terminate]/2), and so is what the terminate handler can observe. GCC mode keeps ycxx's shape."
+evidence = ["tests/own/block-try-catch/class-handler-noexcept.run.cpp", "tests/own/block-try-catch/noexcept-escape.run.cpp"]
+
+[[divergence]]
 id = "preprocessor-text-format"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -3050,3 +3065,18 @@ clang_observed = "Clang 23.1.5 gives the same types; plain typeof is likewise GN
 limits = "A dependent __typeof in a function signature mangles as a __remove_reference_t transform of the decltype, not as GCC does."
 probe = 'int i; int& r = i; static_assert(__is_same(__typeof(r), int));'
 evidence = ["tests/own/gnu-spellings/typeof.run.cpp"]
+
+[[divergence]]
+id = "explicit-constructor-braced-argument"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "pending", clang = "pending" }
+reference = "[over.ics.list]/7, [over.match.list]/1, [over.best.ics]/4, #231"
+prior = "A braced argument to a class template specialization or a class with constructor templates was not ranked: '{' is not supported yet."
+spec = "Rank the list by the constructor that copy-list-initialization of the parameter would select; an explicit one makes that initialization ill-formed ([over.match.list]/1). Whether such a candidate stays viable is CWG 1228 territory."
+gcc = "Reports '{' is not supported yet: the trial copy-list-initialization (Sema::list_constructor_ics) does not classify the explicit-constructor failure."
+gcc_observed = "GCC 16.2 counts the explicit constructor template as a conversion, selects f(Ex) for f({1, 2}) and rejects it: converting to 'Ex' from initializer list would use explicit constructor."
+clang = "Same as gcc."
+clang_observed = "Clang 23.1.6 treats f(Ex) as not viable for the same call and reports no matching function, f(long) taking no two-element list."
+limits = "All three reject the probe; only the reason differs."
+probe = 'struct Ex { template <class T> explicit Ex(T, T) {} }; int f(Ex); int f(long); int g() { return f({1, 2}); }'
+evidence = ["GCC 16.2 and Clang 23.1.6 probes on #231"]
