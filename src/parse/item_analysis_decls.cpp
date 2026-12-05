@@ -2896,10 +2896,6 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
       s_.diag(ps_.pos(), Diag::expected_unqualified_id);
       return bad();
     }
-    if (after_attributes < it_->end && p_->region().tokens[after_attributes].kind != Tk::semi) {
-      unsupported_token(after_attributes);
-      return bad();
-    }
   }
   std::optional<QualType> fixed;
   if (replay != EntityId::none) {
