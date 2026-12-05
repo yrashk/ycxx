@@ -540,8 +540,7 @@ auto ItemAnalysis::analyse() -> void {
       unnamed_nested_class_member();
     } else if (member && p_->named_nested_class(k_)) {
       class_definition();
-    } else if (member && it_->template_depth == 1 && !it_->specialization && !inst_ &&
-               p_->local_class_item(k_) == items::none) {
+    } else if (member && p_->member_class_template(k_)) {
           class_definition();  // a member class template ([temp.mem]/1)
     } else if (member) {
       unsupported_token(it_->declaration_begin());  // nested classes
@@ -2055,7 +2054,8 @@ auto ItemAnalysis::class_definition() -> void {
       s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_template);
       return bad();
     }
-    if (!ps_.template_head(0)) return bad();
+    // A member class template's head is one level inside its class's ([temp.mem]/1).
+    if (!ps_.template_head(nested ? u16(p_->enclosing_heads(k_).size()) : 0)) return bad();
     head_requires_clause();
     template_ = true;
   }
@@ -2219,8 +2219,7 @@ auto ItemAnalysis::class_definition() -> void {
   // class-head instead belongs to the enclosing class template: `template<class T> class
   // O<T>::I { … }` defines a member class outside it, below.
   if (nested && template_) {
-    // Only where the class is not a template, so far (#340).
-    if (s_.template_scopes.size() > 1 || alignment || td) {
+    if (alignment || td) {
       s_.diag(at, Diag::not_supported, Tk::kw_template);
       return bad();
     }
@@ -2435,18 +2434,26 @@ auto ItemAnalysis::member_class_template_definition(Tk key, NameId name, u32 nam
     s_.diag(name_at, Diag::member_named_as_class, name);
     return bad();
   }
-  // [basic.scope.scope]/4, [temp.pre]/7: no other member of its class has its name.
-  if (q_.earlier_member(name)) {
+  ast::DeclSema sem = class_template_decl(name, true, owner);
+  // [basic.scope.scope]/4, [temp.pre]/7: no other member of its class has its name; an earlier
+  // declaration of the same template may ([temp.mem]/1, `template<class U> struct M;`).
+  if (const auto prior = q_.earlier_member(name);
+      prior && !(prior->kind == ast::DeclKind::class_ && (prior->flags & sema::decl_flag::template_) &&
+                 prior->entity == sem.entity)) {
     s_.diag(name_at, Diag::conflicting_declaration, name);
     return bad();
   }
-  ast::DeclSema sem = class_template_decl(name, true, owner);
   sem.is_final = is_final;
   if (!set_member_class_access(sem, name, name_at)) return bad();
   s_.own.push_back({name, sem});
-  if (!record_class_key(sem.entity, key, name_at) || !read_bases() || !class_declared(sem, key, name_at)) return bad();
-  if (!bases.empty()) p_->set_bases(s_.types().class_of(sem.type), std::move(bases));
-  p_->current_instantiation(s_.types().class_of(sem.type), k_, sem);
+  // In a specialization of the enclosing class template, the member template's pattern is the
+  // definition's: its bases and current instantiation are the ones recorded there (#340).
+  if (!record_class_key(sem.entity, key, name_at) || (!inst_ && !read_bases()) || !class_declared(sem, key, name_at))
+    return bad();
+  if (!inst_) {
+    if (!bases.empty()) p_->set_bases(s_.types().class_of(sem.type), std::move(bases));
+    p_->current_instantiation(s_.types().class_of(sem.type), k_, sem);
+  }
   // A template declaration declares one entity: no declarators follow it ([temp.pre]/5).
   ps_.seek(it_->brace_end);
   ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
@@ -3333,6 +3340,12 @@ auto ItemAnalysis::member_declaration() -> void {
     ps_.skip_to_semi();
     return;
   }
+  const bool class_name_only = Parser::is_class_key(ps_.kind()) &&
+                               ps_.kind(ps_.past_attributes(1)) == Tk::identifier &&
+                               ps_.kind(ps_.past_attributes(1) + 1) == Tk::semi;
+  // `template<…> class-key identifier ;` declares a member class template ([temp.mem]/1).
+  if (member_template_ && class_name_only && p_->local_class_item(k_) == items::none)
+    return member_class_template_declaration(ce);
   // `class-key identifier ;` declares a member class ([class.nest], [dcl.type.elab]/3).
   if (!member_template_ && Parser::is_class_key(ps_.kind()) &&
       ps_.kind(ps_.past_attributes(1)) == Tk::identifier && ps_.kind(ps_.past_attributes(1) + 1) == Tk::semi)
@@ -3950,7 +3963,8 @@ auto ItemAnalysis::friend_declaration() -> void {
   bool friend_template = false;
   std::optional<Parser::ClauseDepthScope> clause_depth;
   if (ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less && !friend_at &&
-      (p_->namespace_class_friend(k_) || p_->namespace_class_template_friend(k_))) {
+      (p_->namespace_class_friend(k_) || p_->namespace_class_template_friend(k_) ||
+       (definition && p_->member_class_template_friend(k_)))) {
     const u32 head_at = ps_.pos();
     const u16 depth = u16(p_->enclosing_heads(k_).size());
     if (!ps_.template_head(depth)) return bad();
@@ -4076,12 +4090,10 @@ auto ItemAnalysis::friend_declaration() -> void {
     return bad();
   }
   if (defaulted_comparison) {
-    // A class template's defaulted comparison is not done yet (#295).
-    if (templated) {
-      s_.diag(d.name_at, Diag::not_supported, Tk::kw_default);
-      return bad();
-    }
-    if (!defaulted_comparison_ok(d, types.class_type(p_->class_entity(it_->parent)), false)) return bad();
+    // In a class template, the pattern's parameters are the current instantiation's, and each
+    // specialization checks its own (#295).
+    const EntityId owner = inst_ ? inst_->spec : p_->class_entity(it_->parent);
+    if (!defaulted_comparison_ok(d, types.class_type(owner), false)) return bad();
     // [dcl.fct.def.default]: implicitly constexpr; constexpr-suitable or not, a call is
     // constant only when its subobject comparisons are ([expr.const]).
     if (!spec.is_consteval) spec.is_constexpr = true;

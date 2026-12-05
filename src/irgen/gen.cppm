@@ -688,9 +688,16 @@ class Gen {
   ir::NodeId last_node() const { return ir::NodeId(uint32_t(debug_.loc.size() - 1)); }
 
   // Whether a base-object variant leaves the base subobject of `type` (field `~0u`) to the most
-  // derived class: a virtual base ([class.base.init]/7, [class.dtor]/13).
-  bool skipped_base(std::uint32_t field, ast::QualType type) {
-    return field == ~0u && !fn_.skipped_bases.empty() && std::ranges::contains(fn_.skipped_bases, facts_.class_entity(type));
+  // derived class: a virtual base ([class.base.init]/7, [class.dtor]/13). A direct nonvirtual base
+  // of the same class is its own (#2511).
+  bool skipped_base(std::uint32_t field, ast::QualType type, bool virtual_) {
+    return field == ~0u && virtual_ && !fn_.skipped_bases.empty() &&
+           std::ranges::contains(fn_.skipped_bases, facts_.class_entity(type));
+  }
+  // A base subobject of `self`: the virtual base of class `type` at its offset in the complete
+  // object, or the direct nonvirtual base.
+  Place base_subobject(Place self, ast::QualType type, bool virtual_) {
+    return subobject(self, virtual_ ? ir::Step::vbase : ir::Step::base, std::to_underlying(facts_.class_entity(type)), type);
   }
 
   // The destructor a `DestroyMember` calls: a base's base-object entry if it has one.
@@ -703,8 +710,7 @@ class Gen {
   Place destroyed_member(At m) {
     auto d = get<ast::DestroyMember>(m);
     Place self{*this_, facts_.pointee(*fn_.this_type)};
-    return d.field == ~0u ? subobject(self, ir::Step::base, std::to_underlying(facts_.class_entity(d.type)), d.type)
-                          : subobject(self, ir::Step::field, d.field, d.type);
+    return d.field == ~0u ? base_subobject(self, d.type, d.virtual_) : subobject(self, ir::Step::field, d.field, d.type);
   }
 
   void ret_(std::optional<ValueId> v) {
@@ -1107,10 +1113,10 @@ class Gen {
       // [class.base.init]: the member subobject of `*this`.
       auto m = get<ast::MemberInit>(a);
       if (!this_) unsupported(a, "outside a constructor");
-      if (skipped_base(m.field, m.type)) return;  // the most derived class constructs it ([class.base.init]/7)
+      if (skipped_base(m.field, m.type, m.virtual_)) return;  // the most derived class constructs it ([class.base.init]/7)
       // A field of `~0u` is the base class subobject of type `type`.
       Place self{*this_, facts_.pointee(*fn_.this_type)};
-      Place p = m.field == ~0u ? subobject(self, ir::Step::base, std::to_underlying(facts_.class_entity(m.type)), m.type)
+      Place p = m.field == ~0u ? base_subobject(self, m.type, m.virtual_)
               : m.variant == ~0u ? subobject(self, ir::Step::field, m.field, m.type)
                                  : subobject(subobject(self, ir::Step::field, m.field,
                                                        *facts_.field_type(facts_.class_entity(self.type), m.field)),
@@ -1162,7 +1168,7 @@ class Gen {
       if (fn_.destructor_table != ast::EntityId::none) install_vptr(fn_.destructor_table);
       for (ast::Child c : ast_.children(d.members)) {
         const auto destroy = get<ast::DestroyMember>(child(a, c));
-        if (!skipped_base(destroy.field, destroy.type)) epilogue_.push_back(child(a, c));
+        if (!skipped_base(destroy.field, destroy.type, destroy.virtual_)) epilogue_.push_back(child(a, c));
       }
       // An exception from the body destroys them too, the first destroyed last pending
       // ([class.dtor]/13, [except.ctor]/3).
