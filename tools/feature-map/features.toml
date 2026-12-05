@@ -2309,8 +2309,12 @@ coverage_tests = [
   'own/explicit-instantiation/across-units.run.cpp',
   'own/explicit-instantiation/functions.reject.cpp',
   'own/explicit-instantiation/storage-class.reject.cpp',
+  'own/explicit-instantiation/function-definition.run.cpp',
+  'own/explicit-instantiation/class-definition.run.cpp',
+  'own/explicit-instantiation/extern-declaration.run.cpp',
+  'own/explicit-instantiation/static-member-definition.accept.cpp',
 ]
-note = 'Explicit instantiation declarations and definitions of function template specializations and of member functions of class template specializations (#2394). Classes, variables and member templates (#315) remain.'
+note = 'Explicit instantiation declarations and definitions of function template specializations and of member functions of class template specializations (#2394). Classes, variables and member templates (#315) remain. Cases check symbol emission for explicit definitions, separate translation units with extern template, and a static member whose initializer requires a complete type.'
 probe = '''
 template<class T> struct A { T f() { return T(); } };
 template struct A<int>;

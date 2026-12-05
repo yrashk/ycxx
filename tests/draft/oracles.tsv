@@ -1257,10 +1257,6 @@ temp.over-3	0f10ba877097a809	clang	0
 temp.over-3	0f10ba877097a809	gcc	0	
 temp.over-4	dca66e36d5a79208	clang	0	
 temp.over-4	dca66e36d5a79208	gcc	0	
-temp.over.link-2	737c4aa7f66a4aff	clang	1	1: no template named 'A' ;; 1: no template named 'A' ;; 1: no template named 'A' ;; 2: no template named 'A' ;; 2: no template named 'A' ;; 2: no template named 'A' ;; 3: no template named 'A' ;; 3: no template named 'A' ;; 3: no template named 'A'
-temp.over.link-2	737c4aa7f66a4aff	gcc	1	1: 'A' does not name a type ;; 2: 'A' does not name a type ;; 3: 'A' does not name a type
-temp.over.link-4	e5cf5e06ea62380b	clang	0	
-temp.over.link-4	e5cf5e06ea62380b	gcc	0	
 temp.param-1	a60ea28497edcab5	clang	1	12: template parameter pack must be the last template parameter
 temp.param-1	a60ea28497edcab5	gcc	1	12: parameter pack 'T' must be at the end of the template parameter list
 temp.param-10	fa534189acd8ef71	clang	1	6: too few template arguments for template template parameter 'T'
