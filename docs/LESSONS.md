@@ -1069,6 +1069,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **When a gate of many conditions refuses, find out which one before relaxing any.** The
+  constant evaluator's "does not evaluate 'alloc'" for a class with private members (#2530)
+  looked like the `!user_ctors` clause of `constant_record_layout`. Relaxing it changed nothing,
+  and a rebuild cycle was lost. A one-line debug print showed the refusal came from the field
+  loop: `Sema::is_aggregate` ignores access, so the class counted as an aggregate, and aggregates
+  with non-public fields were refused.
+  - Do: print the failing condition (`YCXX_NO_DAEMON=1` so the print reaches the terminal) before
+    editing a compound gate. Remember that `is_aggregate` does not look at access (#2531).
+  - Learned on #2530.
+
 - **Test a pack feature with zero, one and several elements: one element can hide a nested
   pack.** `format_string<Args...>` (an alias over `type_identity_t<Args>...`) nested the function's
   pack inside the alias's, so the class always had one pack element (#2518). Calls with one

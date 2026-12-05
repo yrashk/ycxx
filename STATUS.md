@@ -2050,6 +2050,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   (`constexpr` and `consteval`) evaluate, and `T x(args)` at namespace scope is constant-initialized
   when its constructor call is constant. Class-typed fields and bases are not laid out yet
   ([#25](https://github.com/yrashk/ycxx/issues/25)). [#102](https://github.com/yrashk/ycxx/issues/102)
+- A class with private or protected data members and no user-declared constructor, such as
+  `std::formatter`, is laid out the same way, its implicit constructor running its default member
+  initializers ([class.default.ctor]/4). `Sema::is_aggregate` still counts it as an aggregate
+  whatever its members' access (#2531). [#2530](https://github.com/yrashk/ycxx/issues/2530)
 - `static_assert(e)` and `static_assert(e, "message")` at namespace and block scope (the
   `StaticAssert` node); `if consteval` and `if !consteval` (`IfConsteval`, lowered to
   `consteval_br`). Class member assertions check the class prefix and available bases.
