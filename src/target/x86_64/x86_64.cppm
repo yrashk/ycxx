@@ -1088,6 +1088,14 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
       return {};
     case Op::compiler_memory_barrier:
       return {};
+    case Op::frame_address:
+    case Op::return_address:
+      // RBP points at the frame record: the caller's RBP, then the return address (System V
+      // AMD64 ABI §3.2.2). Each level follows a saved RBP.
+      e_.move(rax, rbp);
+      for (std::uint64_t level = 0; level < imms[0]; ++level) e_.load(rax, rax, 0, 8);
+      if (op == Op::return_address) e_.load(rax, rax, 8, 8);
+      break;
     case Op::int3:
       e_.emit({0xcc});  // INT3 (Intel SDM vol. 2)
       return {};
