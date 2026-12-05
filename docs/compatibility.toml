@@ -2356,6 +2356,21 @@ probe = 'template <class T> using L = decltype([] {}); template <class A, class 
 evidence = ["tests/own/lambda-unevaluated/alias-template.run.cpp", "GCC 16.2 accepts the probe, Clang 23.1.5 rejects it"]
 
 [[divergence]]
+id = "gnu-atomic-pointer-bitwise"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "GNU __atomic builtins (https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html), #2630"
+prior = "Every GNU atomic on a pointer object was rejected."
+spec = "Accept load, store, exchange, compare-exchange and the add and subtract forms on a pointer object, with an integer offset counted in bytes. Reject the AND, OR and XOR forms on a pointer object and a pointer offset."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts the AND, OR and XOR forms on a pointer object and a pointer as the add offset. It does not convert a function to a pointer for the value of __atomic_exchange_n, which ycxx and Clang do."
+clang_observed = "Clang 23 rejects the AND, OR and XOR forms on a pointer object (address argument to atomic operation must be a pointer to integer) and a pointer offset."
+limits = "The gcc mode does not yet accept the bitwise forms or a pointer offset on a pointer object, and it still converts a function for the value of __atomic_exchange_n, which GCC rejects (#328)."
+probe = 'int* p; void f() { __atomic_fetch_and(&p, 1, 0); __atomic_fetch_add(&p, p, 0); }'
+evidence = ["GCC 16.2.0 and upstream Clang 23.1.6 Linux x86-64 strict C++26 syntax probes", "tests/own/builtins/gnu-atomics-pointer-bitwise.reject.cpp", "tests/own/builtins/gnu-atomics-pointer.run.cpp"]
+
+[[divergence]]
 id = "gnu-checked-overflow-result-type"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }

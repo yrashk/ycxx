@@ -2012,6 +2012,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     a member, an array element, a `[[no_unique_address]]` member and a base.
   - Learned on #2542.
 
+- **Run a builtin test through both oracles before ycxx reads it.** On #2630, the first
+  `gnu-atomics-pointer.run.cpp` failed three times for reasons unrelated to the feature. ycxx
+  rejected the C-style cast `(char*)p` (#199). GCC rejected a function as the value of
+  `__atomic_exchange_n`, where Clang converts it. Each failure meant another round of edits and
+  rebuilds. The GCC behaviour also had to be recorded in the compatibility row.
+  - Do: compile a new builtin test with GCC and Clang first. Keep its arithmetic to forms ycxx
+    already accepts (`sizeof` multiples instead of casts between pointer types), and name each
+    oracle split in `docs/compatibility.toml` as it is found.
+  - Learned on #2630.
+
 - **Check which node reaches the lowering before writing a branch for it.** On #740,
   `out[g] = c ? Cap{…} : Cap{…}` failed in `class_source`. A new branch in `assign_class` for a
   conditional right operand built cleanly and changed nothing: sema binds the trivial copy

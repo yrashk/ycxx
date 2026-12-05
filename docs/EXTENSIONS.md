@@ -111,9 +111,13 @@ under `__llvm__` (their portable path has a local union, which ycxx does not hav
 ### GNU atomics
 
 The [GNU atomic builtins](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html)
-work on naturally aligned integer (other than `bool`) and enumeration objects of the widths the
-target accesses natively: 1, 2, 4 and 8 bytes on Linux x86-64 (#1293), arm64 Darwin (#328) and
-arm64 Linux (#2004, checked and constant-evaluated; its code generation is #1991's).
+work on naturally aligned integer (other than `bool`), enumeration and pointer objects of the
+widths the target accesses natively: 1, 2, 4 and 8 bytes on Linux x86-64 (#1293), arm64 Darwin
+(#328) and arm64 Linux (#2004, checked and constant-evaluated; its code generation is #1991's).
+A pointer object, to an object or a function, is accessed as the integer of its width (#2630).
+Its add and subtract forms take a `ptrdiff_t` offset counted in bytes, not elements, as in GCC
+and Clang. Its AND, OR and XOR forms are refused, as Clang refuses them; GCC accepts them
+(docs/compatibility.toml).
 `__atomic_load_n`, `__atomic_store_n`, `__atomic_exchange_n`, and
 `__atomic_compare_exchange_n` are available, along with the `fetch_OP` and
 `OP_fetch` forms of add, subtract, AND, OR, and XOR, `__atomic_thread_fence` and
