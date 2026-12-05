@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="860" viewBox="0 0 1280 860" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
-<title id="t">C++26 feature map: impact-weighted coverage 76%</title>
-<desc id="d">181 features: 70 done, 85 partial, 26 missing. Each cell is a feature, numbered as in the table below; its area is how much real code uses it and its color how complete it is, from red (missing) through gray to blue (done).</desc>
+<title id="t">C++26 feature map: impact-weighted coverage 77%</title>
+<desc id="d">181 features: 70 done, 86 partial, 25 missing. Each cell is a feature, numbered as in the table below; its area is how much real code uses it and its color how complete it is, from red (missing) through gray to blue (done).</desc>
 <defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#e1e0d9"/><line x1="0" y1="0" x2="0" y2="6" stroke="#8c8a83" stroke-width="2"/></pattern></defs>
 <rect width="1280" height="860" rx="8" fill="#ffffff"/>
-<text x="16" y="30" font-size="20" font-weight="600" fill="#1f2328">Impact-weighted coverage: 76%</text>
-<text x="16" y="50" font-size="12" fill="#59636e">181 features: 70 done, 85 partial, 26 missing · unmeasured partial rows (hatched) count as ½: 76.0% to 76.2% if all 0 or all 1 · numbers are the table's #</text>
+<text x="16" y="30" font-size="20" font-weight="600" fill="#1f2328">Impact-weighted coverage: 77%</text>
+<text x="16" y="50" font-size="12" fill="#59636e">181 features: 70 done, 86 partial, 25 missing · unmeasured partial rows (hatched) count as ½: 76.7% to 76.8% if all 0 or all 1 · numbers are the table's #</text>
 <rect x="830" y="20" width="4.5" height="10" fill="#c4352f"/>
 <rect x="834" y="20" width="4.5" height="10" fill="#c74138"/>
 <rect x="838" y="20" width="4.5" height="10" fill="#ca4b41"/>
@@ -51,7 +51,7 @@
 <text x="1028" y="29" font-size="11" fill="#59636e">partial, coverage not measured</text>
 <rect x="1010.5" y="35.5" width="13" height="9" fill="none" stroke="#1f2328" stroke-dasharray="3 2"/>
 <text x="1028" y="44" font-size="11" fill="#59636e">usage not measured (median)</text>
-<text x="19.0" y="86.0" font-size="11" font-weight="600" fill="#1f2328">Declarations and initialization<tspan dx="5" font-weight="400" fill="#59636e">86%</tspan></text>
+<text x="19.0" y="86.0" font-size="11" font-weight="600" fill="#1f2328">Declarations and initialization<tspan dx="5" font-weight="400" fill="#59636e">87%</tspan></text>
 <g><title>#9 Declarations, declarators, specifiers, `typedef`, cv-qualifiers, initialization: done, coverage 100% (draft examples 11/17), core</title>
 <rect x="19.0" y="91.0" width="93.4" height="87.0" rx="2" fill="#1c5cab"/>
 <text x="22.0" y="106.0" font-size="13.0" font-weight="600" fill="#ffffff">9</text>
@@ -62,8 +62,8 @@
 <text x="22.0" y="162.0" font-size="10" fill="#ffffff">cv-qualifiers,</text>
 <text x="22.0" y="173.0" font-size="10" fill="#ffffff">initialization</text>
 </g>
-<g><title>#20 `auto` variables: partial, coverage 62% (draft examples 5/8), usage 5.40</title>
-<rect x="114.4" y="91.0" width="89.8" height="87.0" rx="2" fill="#b0bfd0"/>
+<g><title>#20 `auto` variables: partial, coverage 75% (draft examples 6/8), usage 5.40</title>
+<rect x="114.4" y="91.0" width="89.8" height="87.0" rx="2" fill="#809fc5"/>
 <text x="117.4" y="106.0" font-size="13.0" font-weight="600" fill="#0b0b0b">20</text>
 <text x="117.4" y="118.0" font-size="10" fill="#0b0b0b">auto variables</text>
 </g>
@@ -384,9 +384,9 @@
 <rect x="312.7" y="781.1" width="27.9" height="35.9" rx="2" fill="#c4352f"/>
 <text x="326.6" y="803.7" font-size="13.0" font-weight="600" text-anchor="middle" fill="#ffffff">175</text>
 </g>
-<g><title>#127 Virtual base classes: partial, coverage 67% (conformance cases 2/3), usage 0.74</title>
-<rect x="342.6" y="781.1" width="27.5" height="35.9" rx="2" fill="#a0b4cd"/>
-<text x="356.4" y="803.7" font-size="13.0" font-weight="600" text-anchor="middle" fill="#0b0b0b">127</text>
+<g><title>#127 Virtual base classes: partial, coverage 90% (conformance cases 3/3), usage 0.74</title>
+<rect x="342.6" y="781.1" width="27.5" height="35.9" rx="2" fill="#4777b6"/>
+<text x="356.4" y="803.7" font-size="13.0" font-weight="600" text-anchor="middle" fill="#ffffff">127</text>
 </g>
 <text x="376.1" y="86.0" font-size="11" font-weight="600" fill="#1f2328">Types, objects, storage and linkage<tspan dx="5" font-weight="400" fill="#59636e">76%</tspan></text>
 <g><title>#1 Argument-dependent lookup: partial, coverage 50% (draft examples 1/2), core</title>
@@ -422,8 +422,8 @@
 <text x="379.1" y="232.2" font-size="10" fill="#0b0b0b">rule, inline</text>
 <text x="379.1" y="243.2" font-size="10" fill="#0b0b0b">functions</text>
 </g>
-<g><title>#5 Scopes and name lookup (unqualified, qualified, class members): partial, coverage 64% (draft examples 14/22), core</title>
-<rect x="468.4" y="183.2" width="90.3" height="90.2" rx="2" fill="#acbccf"/>
+<g><title>#5 Scopes and name lookup (unqualified, qualified, class members): partial, coverage 68% (draft examples 15/22), core</title>
+<rect x="468.4" y="183.2" width="90.3" height="90.2" rx="2" fill="#9ab0cb"/>
 <text x="471.4" y="198.2" font-size="13.0" font-weight="600" fill="#0b0b0b">5</text>
 <text x="471.4" y="210.2" font-size="10" fill="#0b0b0b">Scopes and name</text>
 <text x="471.4" y="221.2" font-size="10" fill="#0b0b0b">lookup</text>
@@ -529,9 +529,9 @@
 <rect x="637.6" y="464.2" width="13.3" height="33.2" rx="2" fill="#c4352f"/>
 <text x="644.3" y="483.0" font-size="6.1" font-weight="600" text-anchor="middle" fill="#ffffff">168</text>
 </g>
-<text x="376.1" y="514.5" font-size="11" font-weight="600" fill="#1f2328">Templates<tspan dx="5" font-weight="400" fill="#59636e">79%</tspan></text>
-<g><title>#14 Dependent names, `typename` and `template` keywords, two-phase lookup, SFINAE: partial, coverage 40% (draft examples 8/20), core</title>
-<rect x="376.1" y="519.5" width="97.4" height="82.1" rx="2" fill="#e0c0b6"/>
+<text x="376.1" y="514.5" font-size="11" font-weight="600" fill="#1f2328">Templates<tspan dx="5" font-weight="400" fill="#59636e">81%</tspan></text>
+<g><title>#14 Dependent names, `typename` and `template` keywords, two-phase lookup, SFINAE: partial, coverage 45% (draft examples 9/20), core</title>
+<rect x="376.1" y="519.5" width="97.4" height="82.1" rx="2" fill="#e1d0c8"/>
 <text x="379.1" y="534.5" font-size="13.0" font-weight="600" fill="#0b0b0b">14</text>
 <text x="379.1" y="546.5" font-size="10" fill="#0b0b0b">Dependent names,</text>
 <text x="379.1" y="557.5" font-size="10" fill="#0b0b0b">typename and</text>
@@ -539,7 +539,7 @@
 <text x="379.1" y="579.5" font-size="10" fill="#0b0b0b">keywords,</text>
 <text x="379.1" y="590.5" font-size="10" fill="#0b0b0b">two-phase …</text>
 </g>
-<g><title>#16 Function templates: deduction, explicit arguments, partial ordering: done, coverage 100% (draft examples 49/73), usage 5.30</title>
+<g><title>#16 Function templates: deduction, explicit arguments, partial ordering: done, coverage 100% (draft examples 53/73), usage 5.30</title>
 <rect x="475.5" y="519.5" width="91.8" height="82.1" rx="2" fill="#1c5cab"/>
 <text x="478.5" y="534.5" font-size="13.0" font-weight="600" fill="#ffffff">16</text>
 <text x="478.5" y="546.5" font-size="10" fill="#ffffff">Function</text>
@@ -555,7 +555,7 @@
 <text x="572.3" y="557.5" font-size="10" fill="#ffffff">templates and</text>
 <text x="572.3" y="568.5" font-size="10" fill="#ffffff">their members</text>
 </g>
-<g><title>#52 Variadic templates, parameter packs, `sizeof...`, pack expansions in `using`: done, coverage 100% (draft examples 5/7), usage 4.37</title>
+<g><title>#52 Variadic templates, parameter packs, `sizeof...`, pack expansions in `using`: done, coverage 100% (draft examples 6/7), usage 4.37</title>
 <rect x="376.1" y="603.6" width="83.2" height="74.4" rx="2" fill="#1c5cab"/>
 <text x="379.1" y="618.6" font-size="13.0" font-weight="600" fill="#ffffff">52</text>
 <text x="379.1" y="630.6" font-size="10" fill="#ffffff">Variadic</text>
@@ -633,12 +633,12 @@
 <text x="533.0" y="796.4" font-size="10" fill="#0b0b0b">template</text>
 <text x="533.0" y="807.4" font-size="10" fill="#0b0b0b">argument …</text>
 </g>
-<g><title>#97 Explicit instantiation and `extern template`: missing, coverage 0% (draft examples 5/13), usage 1.96</title>
-<rect x="604.7" y="758.4" width="46.2" height="58.6" rx="2" fill="#c4352f"/>
-<text x="607.7" y="773.4" font-size="13.0" font-weight="600" fill="#ffffff">97</text>
-<text x="607.7" y="785.4" font-size="10" fill="#ffffff">Explic…</text>
-<text x="607.7" y="796.4" font-size="10" fill="#ffffff">instan…</text>
-<text x="607.7" y="807.4" font-size="10" fill="#ffffff">and …</text>
+<g><title>#97 Explicit instantiation and `extern template`: partial, coverage 46% (draft examples 6/13), usage 1.96</title>
+<rect x="604.7" y="758.4" width="46.2" height="58.6" rx="2" fill="#e1d4cc"/>
+<text x="607.7" y="773.4" font-size="13.0" font-weight="600" fill="#0b0b0b">97</text>
+<text x="607.7" y="785.4" font-size="10" fill="#0b0b0b">Explic…</text>
+<text x="607.7" y="796.4" font-size="10" fill="#0b0b0b">instan…</text>
+<text x="607.7" y="807.4" font-size="10" fill="#0b0b0b">and …</text>
 </g>
 <text x="656.9" y="86.0" font-size="11" font-weight="600" fill="#1f2328">Lexical conventions and literals<tspan dx="5" font-weight="400" fill="#59636e">96%</tspan></text>
 <g><title>#11 Tokens, identifiers, keywords, integer, character and string literals: done, coverage 100% (draft examples 3/3), core</title>
@@ -889,7 +889,7 @@
 <rect x="824.6" y="527.4" width="13.2" height="22.0" rx="2" fill="#c4352f"/>
 <text x="831.3" y="540.5" font-size="6.0" font-weight="600" text-anchor="middle" fill="#ffffff">180</text>
 </g>
-<text x="656.9" y="566.3" font-size="11" font-weight="600" fill="#1f2328">Expressions<tspan dx="5" font-weight="400" fill="#59636e">78%</tspan></text>
+<text x="656.9" y="566.3" font-size="11" font-weight="600" fill="#1f2328">Expressions<tspan dx="5" font-weight="400" fill="#59636e">80%</tspan></text>
 <g><title>#10 Operators, calls, member access, `sizeof`, the conditional and comma operators: done, coverage 100% (draft examples 12/23), core</title>
 <rect x="656.9" y="571.3" width="89.5" height="87.6" rx="2" fill="#1c5cab"/>
 <text x="659.9" y="586.3" font-size="13.0" font-weight="600" fill="#ffffff">10</text>
@@ -900,8 +900,8 @@
 <text x="659.9" y="642.3" font-size="10" fill="#ffffff">conditional</text>
 <text x="659.9" y="653.3" font-size="10" fill="#ffffff">and comma …</text>
 </g>
-<g><title>#17 List-initialization (braced initializers) and narrowing checks: partial, coverage 57% (draft examples 4/7), usage 5.61</title>
-<rect x="748.4" y="571.3" width="89.5" height="87.6" rx="2" fill="#c5cdd4"/>
+<g><title>#17 List-initialization (braced initializers) and narrowing checks: partial, coverage 71% (draft examples 5/7), usage 5.61</title>
+<rect x="748.4" y="571.3" width="89.5" height="87.6" rx="2" fill="#8ea8c8"/>
 <text x="751.4" y="586.3" font-size="13.0" font-weight="600" fill="#0b0b0b">17</text>
 <text x="751.4" y="598.3" font-size="10" fill="#0b0b0b">List-initiali…</text>
 <text x="751.4" y="609.3" font-size="10" fill="#0b0b0b">(braced</text>
@@ -1075,15 +1075,15 @@
 <text x="1189.1" y="456.1" font-size="13.0" font-weight="600" fill="#ffffff">143</text>
 <text x="1189.1" y="468.1" font-size="10" fill="#ffffff">std::source…</text>
 </g>
-<text x="843.9" y="492.2" font-size="11" font-weight="600" fill="#1f2328">Lambdas<tspan dx="5" font-weight="400" fill="#59636e">67%</tspan></text>
-<g><title>#31 Lambda expressions, captures and closure types: partial, coverage 10% (draft examples 0/4), usage 5.02</title>
-<rect x="843.9" y="497.2" width="72.4" height="92.4" rx="2" fill="#cf5e52"/>
-<text x="846.9" y="512.2" font-size="13.0" font-weight="600" fill="#ffffff">31</text>
-<text x="846.9" y="524.2" font-size="10" fill="#ffffff">Lambda</text>
-<text x="846.9" y="535.2" font-size="10" fill="#ffffff">expression…</text>
-<text x="846.9" y="546.2" font-size="10" fill="#ffffff">captures</text>
-<text x="846.9" y="557.2" font-size="10" fill="#ffffff">and closure</text>
-<text x="846.9" y="568.2" font-size="10" fill="#ffffff">types</text>
+<text x="843.9" y="492.2" font-size="11" font-weight="600" fill="#1f2328">Lambdas<tspan dx="5" font-weight="400" fill="#59636e">71%</tspan></text>
+<g><title>#31 Lambda expressions, captures and closure types: partial, coverage 25% (draft examples 1/4), usage 5.02</title>
+<rect x="843.9" y="497.2" width="72.4" height="92.4" rx="2" fill="#da9184"/>
+<text x="846.9" y="512.2" font-size="13.0" font-weight="600" fill="#0b0b0b">31</text>
+<text x="846.9" y="524.2" font-size="10" fill="#0b0b0b">Lambda</text>
+<text x="846.9" y="535.2" font-size="10" fill="#0b0b0b">expression…</text>
+<text x="846.9" y="546.2" font-size="10" fill="#0b0b0b">captures</text>
+<text x="846.9" y="557.2" font-size="10" fill="#0b0b0b">and closure</text>
+<text x="846.9" y="568.2" font-size="10" fill="#0b0b0b">types</text>
 </g>
 <g><title>#78 Generic lambdas (`auto` parameters): partial, coverage 90% (conformance cases 3/3), usage 3.59</title>
 <rect x="843.9" y="591.6" width="72.4" height="65.6" rx="2" fill="#4777b6"/>
@@ -1170,7 +1170,7 @@
 <text x="1017.3" y="546.2" font-size="10" fill="#0b0b0b">type-constr…</text>
 <text x="1017.3" y="557.2" font-size="10" fill="#0b0b0b">on templates</text>
 </g>
-<g><title>#103 Concepts and requires-expressions: done, coverage 100% (draft examples 15/18), usage 3.65</title>
+<g><title>#103 Concepts and requires-expressions: done, coverage 100% (draft examples 16/18), usage 3.65</title>
 <rect x="1014.3" y="570.1" width="75.6" height="62.3" rx="2" fill="#1c5cab"/>
 <text x="1017.3" y="585.1" font-size="13.0" font-weight="600" fill="#ffffff">103</text>
 <text x="1017.3" y="597.1" font-size="10" fill="#ffffff">Concepts and</text>
@@ -1254,7 +1254,7 @@
 <text x="1106.1" y="810.9" font-size="10" fill="#0b0b0b">stack …</text>
 </g>
 <text x="1180.8" y="649.4" font-size="11" font-weight="600" fill="#1f2328">Modules<tspan dx="5" font-weight="400" fill="#59636e">0%</tspan></text>
-<g><title>#125 Named modules: interface and implementation units, partitions, `export`, `import`: missing, coverage 0% (draft examples 0/12), usage 2.82</title>
+<g><title>#125 Named modules: interface and implementation units, partitions, `export`, `import`: missing, coverage 0% (draft examples 5/15), usage 2.82</title>
 <rect x="1180.8" y="654.4" width="44.8" height="70.7" rx="2" fill="#c4352f"/>
 <text x="1183.8" y="669.4" font-size="13.0" font-weight="600" fill="#ffffff">125</text>
 <text x="1183.8" y="681.4" font-size="10" fill="#ffffff">Named</text>
