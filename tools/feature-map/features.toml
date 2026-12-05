@@ -645,6 +645,7 @@ coverage_tests = [
   'own/static-locals/dtor-order.run.cpp',
   'own/static-locals/inline.run.cpp',
   'own/static-locals/mixed.run.cpp',
+  'own/static-locals/constexpr-static-address.run.cpp',
 ]
 probe = '''
 int calls = 0;
@@ -652,7 +653,7 @@ int init() { return ++calls; }
 int get() { static int v = init(); return v; }
 int main() { get(); return (get() == 1 && calls == 1) ? 0 : 1; }
 '''
-issues = [124, 372]
+issues = [124, 372, 374]
 note = "inline functions' statics are per unit; the guard is always called"
 
 [[feature]]
