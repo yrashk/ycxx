@@ -2157,6 +2157,7 @@ struct CheckEffectBody {
 };
 
 enum class EffectVerification { complete_sources, deferred_objects, unavailable };
+inline constexpr std::string_view unsupported_effect_link_code = "policy.link.unsupported_effects";
 
 struct PolicyCheckUnit {
   PolicySources sources;
@@ -2184,7 +2185,8 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   const auto& registry = co_await cx.fetch<PolicyRegistryFor>(key.sources);
   if (registry.ownership.resources.empty() && registry.effects.empty() && registry.problems.empty()) co_return Value{};
   if (key.effect_verification == EffectVerification::unavailable && !registry.effects.empty() && registry.problems.empty())
-    co_return Value{{{std::nullopt, true, "checked effect bounds currently require explicit objects or sources at link", {}}}, {}};
+    co_return Value{{{.offset = std::nullopt, .text = "this link mode cannot verify checked effect bounds",
+                      .where = "ycxx", .code = std::string(unsupported_effect_link_code)}}, {}};
   if (analysis.unit.virtual_emission_blocked && !registry.ownership.resources.empty() && registry.problems.empty())
     co_return Value{{{std::nullopt, true, "ownership analysis is unavailable for this unit's virtual declarations", {}}}, {}};
   std::vector<PolicyProblem> problems;

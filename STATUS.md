@@ -1331,6 +1331,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   observation requirements and guarantees through each forwarding function. The checked link
   matches them to unique strong definitions in explicit input objects. One forwarded observation
   can also require a verified effect bound from the selected provider.
+  Checked-link diagnostics identify the requiring object and any conflicting provider,
+  distinguish missing coverage from invalid metadata or a mismatched contract, and explain
+  how to rebuild or align the inputs. The CLI and engine trace share the report. [#2479](https://github.com/yrashk/ycxx/issues/2479)
   Local arrays and aggregates track registered owners by nested field and literal-index
   paths such as `queue.groups[1].tasks[0]`. Initializing, borrowing, transferring, and
   consuming a subobject follow the same checks as individual named resources.

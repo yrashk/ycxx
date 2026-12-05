@@ -1081,9 +1081,9 @@ with tempfile.TemporaryDirectory() as directory:
         unchecked_leaf_object = compile_object(write("unverified_leaf.cpp",
             leaf_source.replace("[[=own::operation::verified_observes]] ", "")))
 
-        def checked_link(inputs, output, daemon="--no-daemon", env=None):
+        def checked_link(inputs, output, daemon="--no-daemon", env=None, flags=()):
             command = [option for option in args if option != "--no-daemon"]
-            return subprocess.run([*command, daemon, "-fcheck-policies", *map(str, inputs), "-o", str(output)],
+            return subprocess.run([*command, daemon, "-fcheck-policies", *flags, *map(str, inputs), "-o", str(output)],
                                   cwd=root, env=env, text=True, capture_output=True, timeout=30)
 
         objects = (caller_object, observer_object, *other_objects)
@@ -1111,19 +1111,36 @@ with tempfile.TemporaryDirectory() as directory:
         forward_run = checked_link((caller_object, forwarding_object, leaf_object, *other_objects), native)
         assert forward_run.returncode == 0, forward_run.stderr
         assert subprocess.run([native], timeout=10).returncode == 0
-        for inputs, error in (
-            ((caller_object, forwarding_object, unchecked_leaf_object, *other_objects), "no matching guarantee"),
-            ((caller_object, *other_objects), "requires one strong definition"),
-            ((caller_object, covered_without_proof, *other_objects), "no matching guarantee"),
-            ((caller_object, stale_object, *other_objects), "no matching guarantee"),
-            ((unmarked_caller, observer_object, *other_objects), "missing checked policy coverage"),
-            ((incomplete, observer_object, *other_objects), "incomplete checked policy metadata"),
-            ((caller_object, observer_object, stale_object, *other_objects), "requires one strong definition"),
+        for inputs, error, explanation in (
+            ((caller_object, forwarding_object, unchecked_leaf_object, *other_objects), "no matching guarantee",
+             f"'{unchecked_leaf_object}' defines the symbol without a guarantee"),
+            ((caller_object, *other_objects), "requires one strong definition",
+             "no supplied object provides an externally visible function definition"),
+            ((caller_object, covered_without_proof, *other_objects), "no matching guarantee",
+             f"'{covered_without_proof}' defines the symbol without a guarantee"),
+            ((caller_object, stale_object, *other_objects), "no matching guarantee",
+             f"the checked signature or contract in '{stale_object}' differs from the caller's requirement"),
+            ((unmarked_caller, observer_object, *other_objects), "missing checked policy coverage",
+             "help: recompile this object from source with -fcheck-policies"),
+            ((incomplete, observer_object, *other_objects), "incomplete checked policy metadata",
+             "expected 1 contract record, found 0"),
+            ((caller_object, observer_object, stale_object, *other_objects), "requires one strong definition",
+             f"'{observer_object}' defines the symbol as strong"),
         ):
             rejected_output = root / "rejected-link"
             rejected = checked_link(inputs, rejected_output)
             assert rejected.returncode == 1 and error in rejected.stderr, (inputs, rejected.returncode, rejected.stderr)
+            assert explanation in rejected.stderr, (inputs, rejected.stderr)
             assert not rejected_output.exists()
+
+        traced = checked_link((unmarked_caller, observer_object, *other_objects), rejected_output,
+                              flags=("--trace-engine=json",))
+        trace = [json.loads(line) for line in traced.stderr.splitlines()]
+        help_text = "help: recompile this object from source with -fcheck-policies"
+        assert traced.returncode == 1 and any(help_text in event.get("diagnostics", "") for event in trace), traced.stderr
+        assert any(event.get("kind") == "Link" and event.get("error_here") and
+                   help_text in event.get("errors", "") for event in trace), traced.stderr
+        assert not rejected_output.exists()
 
         # Replacing a provider at the same path must not reuse the daemon's previous link verdict.
         snapshot = root / "provider-snapshot.o"
