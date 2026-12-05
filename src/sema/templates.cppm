@@ -178,6 +178,12 @@ public:
       // `X<T…>`: the specialization for the substituted arguments ([temp.inst]).
       auto args = substitute_args(rec.args, b);
       if (!args) return std::nullopt;
+      // Arguments with an expansion for a parameter that is not a pack are matched now (#2577).
+      if (unmatched_arguments(rec.args)) {
+        auto t2 = apply_template(rec.templ, *args);
+        if (!t2) return std::nullopt;
+        return types().add_cv(*t2, cv);
+      }
       return types().add_cv(types().class_type(specialize_class(rec.templ, *args)), cv);
     }
     case TypeKind::dep_name: {
@@ -2320,9 +2326,12 @@ public:
     auto decl = template_decl(templ);
     if (!decl) return std::nullopt;
     std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(decl->template_params);
-    std::size_t first_pack = std::ranges::find_if(ps, [](const ast::TemplateParamSema& p) { return p.pack != 0; }) - ps.begin();
-    for (std::size_t i = 0; i < args.size() && i < first_pack; ++i)
-      if (is_expansion(args[i])) return std::nullopt;  // for a non-pack parameter: not supported yet (#210)
+    if (misplaced_expansion(ps, args)) {
+      // A class template's arguments wait for the expansion (#2577); an alias's are not supported
+      // yet (#210).
+      if (decl->kind != ast::DeclKind::class_ || !expansion_prefix_fits(ps, args)) return std::nullopt;
+      return types().class_type(specialize_class(templ, args));
+    }
     std::vector<std::optional<TemplateArg>> out(ps.size());
     std::set<u16> saved = std::exchange(explicit_packs_, {});
     bool fits = explicit_into(ps, args, out);
@@ -2473,6 +2482,30 @@ public:
     if (types().is_pointer(t) && ins().values.is<ast::VNullptr>(a.value)) return TemplateArg{TemplateArgKind::value, t, a.value};
     if (types().canonical(a.type) == t) return TemplateArg{TemplateArgKind::value, t, a.value};
     return std::nullopt;
+  }
+
+  // Whether `args`, packs' elements in place, have a pack expansion for a parameter that is not
+  // a pack. [temp.arg.general]/4 allows it: the arguments match the parameters once the
+  // expansion is substituted. A class template's specialization keeps them as written meanwhile,
+  // its arguments not matched to its parameters (#2577); substitution matches them
+  // (`apply_template`). Matched arguments never have an expansion of their own: a pack
+  // parameter's is a pack.
+  bool misplaced_expansion(std::span<const ast::TemplateParamSema> params, std::span<const TemplateArg> args) {
+    for (std::size_t i = 0; i < args.size() && i < params.size() && !params[i].pack; ++i)
+      if (is_expansion(args[i])) return true;
+    return false;
+  }
+  bool unmatched_arguments(std::span<const TemplateArg> args) {
+    return std::ranges::any_of(args, [&](const TemplateArg& a) { return is_expansion(a); });
+  }
+  // The arguments before the first expansion have their parameters' kinds.
+  bool expansion_prefix_fits(std::span<const ast::TemplateParamSema> params, std::span<const TemplateArg> args) {
+    for (std::size_t i = 0; i < args.size() && !is_expansion(args[i]); ++i) {
+      if (i >= params.size()) return false;
+      if (params[i].pack) return std::ranges::all_of(args.subspan(i), [&](const TemplateArg& a) { return a.kind == params[i].kind; });
+      if (args[i].kind != params[i].kind) return false;
+    }
+    return true;
   }
 
   // Default template arguments for what deduction left ([temp.deduct.general]/5), then every
