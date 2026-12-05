@@ -178,7 +178,25 @@ public:
       // `X<T…>`: the specialization for the substituted arguments ([temp.inst]).
       auto args = substitute_args(rec.args, b);
       if (!args) return std::nullopt;
-      return types().add_cv(types().class_type(specialize_class(rec.templ, *args)), cv);
+      EntityId templ = rec.templ;
+      // A member class template of the current instantiation ([temp.dep.type]): the member of the
+      // substituted class's specialization ([temp.mem]/1).
+      if (const EntityId scope = w_->entities.rec(templ).scope;
+          scope != EntityId::none && w_->entities.rec(scope).kind == EntityKind::class_ &&
+          types().is_dependent(types().class_type(scope))) {
+        const auto owner = substitute(types().class_type(scope), b);
+        if (!owner || !types().is_class(*owner)) return std::nullopt;
+        const EntityId cls = types().class_of(*owner);
+        if (cls != scope) {
+          const NameId name = w_->entities.rec(templ).name;
+          if (types().is_dependent(*owner))
+            return types().add_cv(types().dep_template(*owner, name, ast::DepNameForm::template_id, *args), cv);
+          auto member = member_template_of(cls, name);
+          if (!member) return std::nullopt;
+          templ = *member;
+        }
+      }
+      return types().add_cv(types().class_type(specialize_class(templ, *args)), cv);
     }
     case TypeKind::dep_name: {
       // `typename Q::n`: the member type `n` of the substituted Q, which must be a complete
