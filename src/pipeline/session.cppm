@@ -17,6 +17,7 @@ import ycxx.items;
 import ycxx.pp;
 import ycxx.sema;
 import :back;
+import :diagnostic;
 import :front;
 import :policies;
 import :policy_objects;
@@ -526,10 +527,7 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
           all = false;
         }
       }
-      for (const BackError& e : v.errors) {
-        if (e.source) u.errors.push_back({e.source->offset, true, e.message, e.source->where});
-        else u.errors.push_back({std::nullopt, true, e.message, {}});
-      }
+      for (const BackError& e : v.errors) u.errors.push_back(e.diagnostic());
     }
   }
   if (k.until == Until::link && all) out.linked = co_await cx.fetch<Link>(k.program);
