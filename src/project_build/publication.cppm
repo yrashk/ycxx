@@ -28,17 +28,23 @@ std::expected<std::filesystem::path, std::string> build_directory(
     const std::filesystem::path& workspace, std::string_view name, std::string_view child = {},
     std::string_view native_triple = {});
 
+struct PublicationError {
+  std::string cause;
+  std::vector<std::string> notes = {};
+  std::string help = {};
+};
+
 class PreparedPublication {
  public:
   PreparedPublication(PreparedPublication&&) noexcept;
   ~PreparedPublication();
 
-  static std::expected<PreparedPublication, std::string> stage(
+  static std::expected<PreparedPublication, PublicationError> stage(
       const std::filesystem::path& workspace, std::string_view target,
       std::span<const RuntimeAssetOutput> assets, std::span<const std::uint8_t> image,
       std::string_view native_triple = {});
   // A successful result indicates whether a new asset generation was installed.
-  std::expected<bool, std::string> commit() &&;
+  std::expected<bool, PublicationError> commit() &&;
 
  private:
   struct State;
@@ -307,10 +313,12 @@ struct AssetStage {
   std::optional<fs::path> old_manifest;
 };
 
-std::expected<std::optional<AssetStage>, std::string> stage_assets(const fs::path& workspace,
-                                                                 std::string_view target,
-                                                                 std::span<const RuntimeAssetOutput> assets,
-                                                                 std::string_view native_triple) {
+std::expected<std::optional<AssetStage>, PublicationError> stage_assets(
+    const fs::path& workspace, std::string_view target, std::span<const RuntimeAssetOutput> assets,
+    std::string_view native_triple) {
+  const auto staging_failed = [](std::string_view detail) {
+    return PublicationError{std::format("cannot stage runtime assets: {}", detail)};
+  };
   const auto state_path = project_state_path(workspace, native_triple) / "asset-manifests" / target;
   if (assets.empty()) {
     // Ordinary builds need no asset state. An empty plan still retires a managed set.
@@ -318,16 +326,16 @@ std::expected<std::optional<AssetStage>, std::string> stage_assets(const fs::pat
     if (fs::symlink_status(state_path, ec).type() == fs::file_type::not_found) return std::nullopt;
   }
   auto parent = build_directory(workspace, "assets", {}, native_triple);
-  if (!parent) return std::unexpected(std::move(parent.error()));
+  if (!parent) return std::unexpected(staging_failed(parent.error()));
   const auto live = *parent / target;
   auto previous = read_directory(live);
-  if (!previous) return std::unexpected(std::move(previous.error()));
+  if (!previous) return std::unexpected(staging_failed(previous.error()));
   auto entries = *previous ? directory_entries(live) : std::vector<fs::path>{};
-  if (!entries) return std::unexpected(std::move(entries.error()));
+  if (!entries) return std::unexpected(staging_failed(entries.error()));
   auto manifests = build_directory(workspace, "asset-manifests", target, native_triple);
-  if (!manifests) return std::unexpected(std::move(manifests.error()));
+  if (!manifests) return std::unexpected(staging_failed(manifests.error()));
   auto ownership = find_ownership(*manifests, *entries);
-  if (!ownership) return std::unexpected(std::move(ownership.error()));
+  if (!ownership) return std::unexpected(staging_failed(ownership.error()));
   if (assets.empty() && !*ownership) return std::nullopt;
 
   Names names;
@@ -340,11 +348,11 @@ std::expected<std::optional<AssetStage>, std::string> stage_assets(const fs::pat
       })) return std::nullopt;
 
   auto candidate = temporary_directory(*parent);
-  if (!candidate) return std::unexpected(std::move(candidate.error()));
+  if (!candidate) return std::unexpected(staging_failed(candidate.error()));
   // A target can have any valid filename, including one resembling a temporary name.
   if (candidate->path == live) {
     auto alternate = temporary_directory(*parent);
-    if (!alternate) return std::unexpected(std::move(alternate.error()));
+    if (!alternate) return std::unexpected(staging_failed(alternate.error()));
     std::swap(candidate->path, alternate->path);
   }
   DirectoryObservations observed;
@@ -354,29 +362,34 @@ std::expected<std::optional<AssetStage>, std::string> stage_assets(const fs::pat
     const auto name = entry.filename().native();
     std::error_code ec;
     const auto status = fs::symlink_status(entry, ec);
-    if (ec) return std::unexpected(failed("inspect asset entry", entry, ec));
+    if (ec) return std::unexpected(staging_failed(failed("inspect asset entry", entry, ec)));
     if (claimed.contains(name) && !fs::is_directory(status)) continue;
     if (auto error = stage_unrelated(entry, candidate->path / entry.filename(), observed))
-      return std::unexpected(std::move(*error));
+      return std::unexpected(staging_failed(*error));
   }
   for (const auto& asset : assets) {
     const auto staged = candidate->path / asset.name;
     std::error_code ec;
-    if (fs::symlink_status(staged, ec).type() != fs::file_type::not_found)
-      return std::unexpected(std::format("runtime asset '{}' collides with an unrelated entry", display(live / asset.name)));
+    if (fs::symlink_status(staged, ec).type() != fs::file_type::not_found) {
+      if (ec) return std::unexpected(staging_failed(failed("inspect the staged runtime asset", live / asset.name, ec)));
+      auto error = staging_failed(std::format("runtime asset '{}' collides with an unrelated entry",
+                                              display(live / asset.name)));
+      error.help = "choose a different output name for the runtime asset, or move the existing entry and retry";
+      return std::unexpected(std::move(error));
+    }
     const auto prior = live / asset.name;
     if (claimed.contains(asset.name) &&
         matches_file(prior, fs::symlink_status(prior, ec), asset.artifact.bytes, asset.artifact.executable) &&
         ::linkat(AT_FDCWD, prior.c_str(), AT_FDCWD, staged.c_str(), 0) == 0) continue;
     if (auto error = write_output(staged, prior, asset.artifact.bytes, asset.artifact.executable))
-      return std::unexpected(std::move(*error));
+      return std::unexpected(staging_failed(*error));
   }
   auto manifest = stage_ownership(candidate->path, *manifests, names);
-  if (!manifest) return std::unexpected(std::move(manifest.error()));
+  if (!manifest) return std::unexpected(staging_failed(manifest.error()));
   std::error_code ec;
   const auto perms = *previous ? (*previous)->permissions : fs::status(*parent, ec).permissions();
   if (!ec) fs::permissions(candidate->path, perms, fs::perm_options::replace, ec);
-  if (ec) return std::unexpected(failed("set asset directory permissions for", live, ec));
+  if (ec) return std::unexpected(staging_failed(failed("set asset directory permissions for", live, ec)));
   std::optional<fs::path> old_manifest;
   if (*ownership) old_manifest = std::move((*ownership)->manifest);
   return AssetStage{std::move(*candidate), std::move(*manifest), live, *previous, std::move(observed),
@@ -426,17 +439,23 @@ struct ExecutableStage {
   fs::path temporary() const { return directory.path / "data"; }
 };
 
-std::expected<std::optional<ExecutableStage>, std::string> stage_executable(
+PublicationError executable_destination_is_directory(const fs::path& path) {
+  return {.cause = std::format("the executable destination '{}' is a directory", display(path)),
+          .help = "move the directory out of the executable destination, then run the build again"};
+}
+
+std::expected<std::optional<ExecutableStage>, PublicationError> stage_executable(
     const fs::path& directory, std::string_view target, Bytes image) {
   const auto output = directory / target;
   std::error_code ec;
   const auto existing = fs::symlink_status(output, ec);
-  if (fs::is_directory(existing)) return std::unexpected(std::format("expected a build output file at '{}'", display(output)));
+  if (fs::is_directory(existing)) return std::unexpected(executable_destination_is_directory(output));
   if (matches_file(output, existing, image, true)) return std::nullopt;
   auto staged = temporary_directory(directory);
-  if (!staged) return std::unexpected(std::move(staged.error()));
+  if (!staged) return std::unexpected(PublicationError{std::move(staged.error())});
   auto result = ExecutableStage{std::move(*staged), output, existing.type() != fs::file_type::not_found};
-  if (auto error = write_output(result.temporary(), output, image, true)) return std::unexpected(std::move(*error));
+  if (auto error = write_output(result.temporary(), output, image, true))
+    return std::unexpected(PublicationError{std::move(*error)});
   return result;
 }
 
@@ -473,43 +492,49 @@ struct PreparedPublication::State {
   std::optional<AssetStage> assets;
   std::optional<ExecutableStage> executable;
 
-  std::expected<bool, std::string> commit() {
+  std::expected<bool, PublicationError> commit() {
     if (assets) {
       auto current = read_directory(assets->live);
-      if (!current) return std::unexpected(std::move(current.error()));
+      if (!current) return std::unexpected(PublicationError{std::move(current.error())});
       if (*current != assets->previous)
-        return std::unexpected(std::format("asset directory changed during staging at '{}'", display(assets->live)));
+        return std::unexpected(PublicationError{
+            std::format("asset directory changed during staging at '{}'", display(assets->live))});
       for (const auto& [directory, stamp] : assets->observed) {
         auto current = read_directory(directory);
-        if (!current) return std::unexpected(std::move(current.error()));
+        if (!current) return std::unexpected(PublicationError{std::move(current.error())});
         if (*current != stamp)
-          return std::unexpected(std::format("asset directory changed during staging at '{}'", display(directory)));
+          return std::unexpected(PublicationError{
+              std::format("asset directory changed during staging at '{}'", display(directory))});
       }
     }
     if (executable) {
       std::error_code ec;
       if (assets) {
         if (fs::is_directory(fs::symlink_status(executable->output, ec)))
-          return std::unexpected(std::format("expected a build output file at '{}'", display(executable->output)));
+          return std::unexpected(executable_destination_is_directory(executable->output));
         ec = move_publication(executable->temporary(), executable->output, executable->existed);
       } else {
         fs::rename(executable->temporary(), executable->output, ec);
       }
-      if (ec) return std::unexpected(failed("publish", executable->output, ec));
+      if (ec) return std::unexpected(PublicationError{failed("publish the executable at", executable->output, ec)});
     }
     if (!assets) return false;
     if (auto ec = move_publication(assets->candidate.path, assets->live, assets->previous.has_value())) {
-      auto error = failed("publish runtime assets at", assets->live, ec);
+      PublicationError error{failed("publish runtime assets at", assets->live, ec)};
       if (executable) {
         auto restore = move_publication(executable->output, executable->temporary(), executable->existed);
         if (restore == std::errc::no_such_file_or_directory && executable->existed)
           restore = move_publication(executable->temporary(), executable->output, false);
         if (restore) {
-          error += "\n" + failed("restore the previous executable at", executable->output, restore);
+          const auto rollback = executable->existed ? "restore the previous executable at"
+                                                    : "withdraw the newly published executable at";
+          error.notes.push_back(failed(rollback, executable->output, restore));
           if (executable->existed) {
-            error += std::format("\nprevious executable kept at '{}'", display(executable->temporary()));
+            error.notes.push_back(std::format("check '{}' for the previous executable", display(executable->temporary())));
             executable->directory.release();
           }
+        } else if (executable->existed) {
+          error.notes.push_back(std::format("restored the previous executable at '{}'", display(executable->output)));
         }
       }
       return std::unexpected(std::move(error));
@@ -524,11 +549,11 @@ PreparedPublication::PreparedPublication(std::unique_ptr<State> state) : state_(
 PreparedPublication::PreparedPublication(PreparedPublication&&) noexcept = default;
 PreparedPublication::~PreparedPublication() = default;
 
-std::expected<PreparedPublication, std::string> PreparedPublication::stage(
+std::expected<PreparedPublication, PublicationError> PreparedPublication::stage(
     const fs::path& workspace, std::string_view target, std::span<const RuntimeAssetOutput> assets, Bytes image,
     std::string_view native_triple) {
   auto directory = build_directory(workspace, "out", {}, native_triple);
-  if (!directory) return std::unexpected(std::move(directory.error()));
+  if (!directory) return std::unexpected(PublicationError{std::move(directory.error())});
   auto generation = stage_assets(workspace, target, assets, native_triple);
   if (!generation) return std::unexpected(std::move(generation.error()));
   auto executable = stage_executable(*directory, target, image);
@@ -536,7 +561,7 @@ std::expected<PreparedPublication, std::string> PreparedPublication::stage(
   return PreparedPublication(std::make_unique<State>(std::move(*generation), std::move(*executable)));
 }
 
-std::expected<bool, std::string> PreparedPublication::commit() && {
+std::expected<bool, PublicationError> PreparedPublication::commit() && {
   auto state = std::move(state_);
   return state->commit();
 }

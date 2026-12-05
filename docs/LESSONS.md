@@ -2738,3 +2738,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: record the distinct path, ledger anchors, concrete regression, and tested commit. Check
     each applicable surface before counting the path as verified.
   - Learned on #2556.
+
+- **A project build can fail after the compiler produces an executable.** The publisher stages
+  the output and its runtime assets, then installs them or restores the previous executable.
+  - Do: keep the failing publication step and path in the shared report. Carry restoration
+    results as notes so they remain visible in the CLI, watch, and the failed trace event.
+  - Learned on #2588.

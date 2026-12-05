@@ -248,9 +248,9 @@ int finish_json(compile::Done& d) {
 }
 
 int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode) {
-  std::string planning;
-  if (d.planning_diagnostic)
-    pipeline::render_diagnostic(planning, *d.planning_diagnostic, "ycxx", true, false,
+  std::string failure;
+  if (d.failure_diagnostic)
+    pipeline::render_diagnostic(failure, *d.failure_diagnostic, "ycxx", true, false,
                                 mode != TraceMode::json && compile::diagnostic_terminal());
   if (mode == TraceMode::json) {
     std::string diagnostics;
@@ -258,15 +258,15 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode) {
       if (!diagnostics.empty()) diagnostics += ',';
       diagnostics += trace::json_string(message);
     }
-    if (!planning.empty()) {
+    if (!failure.empty()) {
       if (!diagnostics.empty()) diagnostics += ',';
-      diagnostics += trace::json_string(planning);
+      diagnostics += trace::json_string(failure);
     }
     std::println(std::cerr, R"({{"status":{},"output":{},"actions_executed":{},"diagnostics":[{}]}})",
                  d.status, trace::json_string(d.output), d.actions_executed, diagnostics);
   } else {
     for (const std::string& diagnostic : d.diagnostics) std::println(std::cerr, "{}", diagnostic);
-    if (!planning.empty()) std::cerr << planning;
+    if (!failure.empty()) std::cerr << failure;
     if (d.status == 0 && !d.output.empty()) {
       std::println(std::cout, "{}", d.output);
       std::cout << std::flush;
@@ -813,8 +813,8 @@ int build(std::span<const std::string_view> args) {
       if (run.browsing) {
         if (d->status == 0 && !d->output.empty()) answer.text = std::format("built {}\n", d->output);
         for (const std::string& diagnostic : d->diagnostics) answer.text += diagnostic + "\n";
-        if (d->planning_diagnostic)
-          pipeline::render_diagnostic(answer.text, *d->planning_diagnostic, "ycxx", true, false, false);
+        if (d->failure_diagnostic)
+          pipeline::render_diagnostic(answer.text, *d->failure_diagnostic, "ycxx", true, false, false);
         if (answer.text.empty()) answer.text = d->status == 0 ? "built, no diagnostics" : "failed";
       } else {
         if (run.output) run.output->finish();

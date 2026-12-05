@@ -157,8 +157,17 @@ def main():
         env = env_for(restarted_runtime)
         try:
             replace_source(scope, 'build.ycxx', manifest('foreign.bin'))
-            summary, _ = traced_build(ycxx, scope, env, 'reject claim on foreign file', succeeds=False)
-            assert any('foreign.bin' in diagnostic for diagnostic in summary['diagnostics']), summary
+            watch = Watch(ycxx, scope, env)
+            try:
+                summary, events, _ = watch.build('reject claim on foreign file', succeeds=False)
+            finally:
+                watch.close()
+            expected_failure = ("ycxx build: error: cannot publish target 'app': cannot stage runtime assets: "
+                                f"runtime asset '{directory / 'foreign.bin'}' collides with an unrelated entry\n"
+                                "help: choose a different output name for the runtime asset, or move the existing entry and retry\n")
+            assert summary['diagnostics'] == [expected_failure], summary
+            [event] = [event for event in events if event.get('kind') == 'ProjectPublication']
+            assert event['outcome'] == 'failed' and event['errors'] == expected_failure, event
             daemon = daemon_identity(ycxx, scope, env)
             assert daemon is not None and daemon != initial_daemon, (initial_daemon, daemon)
             assert check_assets(directory, expected, absent=old_names) == previous

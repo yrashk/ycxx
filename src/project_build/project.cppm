@@ -31,7 +31,7 @@ struct ProjectReport {
   std::vector<std::string> diagnostics;
   std::size_t actions_executed = 0;
   std::optional<Fp128> watch_stamp = std::nullopt;
-  std::optional<pipeline::Message> planning_diagnostic = std::nullopt;
+  std::optional<pipeline::Message> failure_diagnostic = std::nullopt;
 };
 
 std::expected<PlanInspection, std::string> inspect_built_project(
@@ -2381,7 +2381,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         tracer->event(std::move(event));
       }
       report.status = 1;
-      report.planning_diagnostic = std::move(message);
+      report.failure_diagnostic = std::move(message);
       return report;
     }
     const ProjectPlan& plan = planned.plan;
@@ -2549,7 +2549,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         return report;
       }
       const auto started = std::chrono::steady_clock::now();
-      std::expected<bool, std::string> publication = false;
+      std::expected<bool, PublicationError> publication = false;
       if (!publish(before, [&] {
             std::vector<RuntimeAssetOutput> assets;
             for (const auto& asset : plan.runtime_assets) {
@@ -2559,6 +2559,15 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
             auto staged = PreparedPublication::stage(cwd, target, assets, demand->image, native_triple);
             publication = staged ? std::move(*staged).commit() : std::unexpected(std::move(staged.error()));
           })) break;
+      if (!publication) {
+        auto& failure = publication.error();
+        pipeline::Message message{
+            .text = std::format("cannot publish target '{}': {}", target, failure.cause),
+            .where = "ycxx build", .code = "build.publication", .help = std::move(failure.help)};
+        for (auto& note : failure.notes) message.notes.push_back({std::move(note)});
+        report.failure_diagnostic = std::move(message);
+        report.status = 1;
+      }
       if (tracer && (!publication || *publication)) {
         engine::TraceEvent event;
         event.id = session_.db().reserve_trace_id();
@@ -2567,11 +2576,11 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         event.start = started;
         event.end = std::chrono::steady_clock::now();
         event.outcome = publication ? engine::Outcome::executed : engine::Outcome::failed;
-        if (!publication) event.errors = publication.error();
+        if (report.failure_diagnostic) report.failure_diagnostic->append_trace_error(event.errors, tracer);
         else if (tracer->values()) event.value = std::format("published {} runtime assets", plan.runtime_assets.size());
         tracer->event(std::move(event));
       }
-      if (!publication) return fail(std::move(publication.error()));
+      if (!publication) return report;
       report.output = native(output);
       return report;
     }

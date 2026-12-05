@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from runtime_dir import runtime_root
+from trace_tui import Tui, plain_lines
 
 
 GENERATOR = r'''
@@ -217,6 +218,58 @@ def check_nested_scope(ycxx):
                 run_client(ycxx, root, env, 'ctl', 'shutdown', '--root', str(root))
 
 
+def check_publication_diagnostic(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-publication-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        (scope / 'build.ycxx').write_text('cpp.executable "app" { sources = ["main.cpp"] }\n')
+        (scope / 'main.cpp').write_text('int main() { return 0; }\n')
+        destination = scope / '.ycxx' / 'out' / 'app'
+        destination.mkdir(parents=True)
+        existing_file = destination / 'keep.txt'
+        existing_file.write_text('existing data')
+        env = env_for(runtime)
+        try:
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            expected = (f"ycxx build: error: cannot publish target 'app': the executable destination '{destination}' is a directory\n"
+                        "help: move the directory out of the executable destination, then run the build again\n")
+            assert result.returncode == 1 and result.stderr == expected, result.stderr
+            summary, events = traced_build(ycxx, scope, env, 'blocked executable publication', succeeds=False)
+            assert summary['diagnostics'] == [expected], summary
+            [event] = [event for event in events if event.get('kind') == 'ProjectPublication']
+            assert event['key'] == 'app' and event['outcome'] == 'failed' and event['errors'] == expected, event
+            assert 'span' not in event, event
+
+            terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+            terminal = Tui(str(ycxx), scope, terminal_env, size=(42, 225),
+                           command=['build', 'app', '--trace-engine=interactive'])
+
+            def publication_is_visible(out):
+                pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+                details = ' '.join(line.strip() for line in plain_lines(pane))
+                return (any(line.strip() == 'ProjectPublication' for line in plain_lines(pane))
+                        and any('\x1b[1;31m' in line and "cannot publish target 'app'" in line for line in pane)
+                        and "is a directory" in details
+                        and any('\x1b[1;32m' in line and 'move the directory' in line for line in pane))
+
+            try:
+                assert terminal.read_until(lambda out: b'ycxx trace' in out, timeout=15), plain_lines(terminal.last_frame())
+                terminal.send(b'x')
+                assert terminal.read_until(publication_is_visible, timeout=15), plain_lines(terminal.last_frame())
+            finally:
+                terminal.send(b'q')
+                status, cooked = terminal.wait()
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            moved = destination.with_name('kept-directory')
+            destination.rename(moved)
+            traced_build(ycxx, scope, env, 'publish after moving the directory')
+            assert destination.is_file() and (moved / existing_file.name).read_text() == 'existing data'
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def check_manifest_field_diagnostic(ycxx):
     with tempfile.TemporaryDirectory(prefix='ycxx-manifest-field-') as workspace, \
          tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
@@ -276,6 +329,7 @@ def main():
 
     check_nested_scope(ycxx)
     check_manifest_field_diagnostic(ycxx)
+    check_publication_diagnostic(ycxx)
 
 
 if __name__ == '__main__':

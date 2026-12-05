@@ -15,6 +15,8 @@ targets from C++ source groups and declared external generators. The executable 
 - Use `ycxx build app --watch` to rebuild after workspace edits.
 - An unknown field in `build.ycxx` points at the field name and suggests a replacement when
   there is one clear match among that target's fields.
+- A publication error identifies the target and the output path that failed. If a directory
+  occupies the executable path, move it aside and run the build again.
 
 The bundled C++ rule package builds from source. A workspace can replace its C++ rules with
 `use plugin("tools/custom/rules") as cpp`.
