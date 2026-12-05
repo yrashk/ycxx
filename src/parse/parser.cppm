@@ -9130,8 +9130,16 @@ public:
       skip_to_semi();
       return {NodeId::none, begin, pos()};
     }
-    // A local class or enum definition may declare nothing else ([dcl.pre]/5).
-    if (spec.defined_local_type && accept(Tk::semi)) {
+    // A local type definition may omit its declarators if it introduces a name ([dcl.pre]/5).
+    if (spec.defined_local_type && is(Tk::semi)) {
+      if (spec.ok && s_->types().is_enum(spec.type)) {
+        const auto* enumeration = s_->enum_rec(s_->types().enum_of(spec.type));
+        if (enumeration && enumeration->enumerators.empty()) {
+          s_->diag(pos(), Diag::expected_declarator);
+          spec.ok = false;
+        }
+      }
+      bump();
       if (!spec.ok) return {NodeId::none, begin, pos()};
       return s_->node(ast::ExprStmt{}, begin, pos());
     }
