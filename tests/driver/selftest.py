@@ -389,6 +389,12 @@ endif()
             generate(provider, {**importer, 'diagnostics_from': [2]})
         with self.assertRaisesRegex(ValueError, 'already assigned'):
             generate(provider, {**importer, 'diagnostics_from': [1, 1]})
+        fixture = 'fixture.cpp'
+        units = [provider, {'blocks': [2]}, {'fixture': fixture, 'diagnostics_from': [1]}]
+        _, directives, _, _ = extractor['case_artifacts'](example, {
+            'translation_units': units, 'files': {fixture: 'import Fixture;\n'},
+        })
+        self.assertIn(f'// DRAFT-DIAGNOSTICS: {fixture} {first}', directives)
 
     def test_markers(self):
         text = 'a //! error\n//! error@+1:5\nb\nc //! error@1 //! error@-1:2\n'

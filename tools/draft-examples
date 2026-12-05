@@ -664,7 +664,7 @@ def case_artifacts(ex, case):
             role = unit.get('module')
             if 'fixture' in unit:
                 name = unit['fixture']
-                if (set(unit) - {'fixture', 'module'} or not isinstance(name, str)
+                if (set(unit) - {'fixture', 'module', 'diagnostics_from'} or not isinstance(name, str)
                         or name not in fixtures or not name.endswith('.cpp')
                         or name in ordered_fixtures):
                     raise ValueError(f'{ex.id}: invalid or duplicate ordered C++ fixture {name!r}')
