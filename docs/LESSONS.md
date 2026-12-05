@@ -1862,6 +1862,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     scratch build, and run the form and its neighbours before designing anything.
   - Learned on #2595.
 
+- **A class item's order can differ from its declarators' order.** In a typedef with a class
+  definition, the item precedes its members, but the typedef names are declared after the body.
+  - Do: check lookup from a nested class member against an outer declaration of the same name,
+    and check that each typedef name becomes visible after its declarator.
+  - Learned on #180.
+
 ## Evidence and tests
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
@@ -2838,9 +2844,3 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: verify the source range and related locations at the earliest failing query in JSON
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
-
-- **A class item's order can differ from its declarators' order.** In a typedef with a class
-  definition, the item precedes its members, but the typedef names are declared after the body.
-  - Do: check lookup from a nested class member against an outer declaration of the same name,
-    and check that each typedef name becomes visible after its declarator.
-  - Learned on #180.
