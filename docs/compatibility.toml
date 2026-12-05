@@ -1196,12 +1196,12 @@ evidence = ["tests/own/virtual-bases/virtual-base-of-virtual-ancestor.accept.cpp
 
 [[divergence]]
 id = "virtual-base-construction-tables"
-status = "recorded"
-mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "Itanium C++ ABI §2.6.2-§2.6.4, [class.cdtor]/4, #1780, #2489"
 prior = "Classes with polymorphic virtual bases were not constructed natively."
 spec = "A construction table group (_ZTC) has Clang's shape. In a group for a virtual base of the complete class, the primary table has that base's vcall offsets. Destructor entries name D1 and D0 and their thunks. The VTT points into that shape."
-gcc = "Same as spec. GCC 16.2 omits those vcall offsets, so its VTT points 16 bytes earlier into such a group. It also writes null words for every destructor entry of a construction table. Matching it is #2489."
+gcc = "GCC 16.2's shape (#2489): that primary table has no vcall offsets, so the VTT points that many words earlier into such a group, and every destructor entry of a construction table, direct or a thunk, is a null word. `construction_shape` in src/pipeline/front.cppm selects it."
 clang = "Same as spec."
 limits = "Mixing is link-safe. Each compiler's VTT points into its own construction groups, which have no external layout dependence, and every unit that emits a class's VTT emits all its construction groups (§2.6.2: constructors use the VTT rather than assuming a construction table exists). The design check for #1780 step 3 (Fable) found the difference."
 probe = '''
@@ -1211,7 +1211,7 @@ struct V : X, virtual A { int f() override; int v; };
 struct W : virtual A, virtual V { int f() override; int w; W(); };
 int X::x() { return 0; } int A::f() { return 0; } int V::f() { return 1; } int W::f() { return 2; } W::W() {}
 '''
-evidence = ["tests/own/virtual-bases/vcall-peer.run.cpp", "tests/own/virtual-bases/polymorphic.run.cpp", "https://github.com/yrashk/ycxx/issues/2489", "GCC 16.2 and Clang 23 table dumps of _ZTC1W32_1V and _ZTT1W"]
+evidence = ["tests/daemon/compatibility.py (mixed_virtual_base_tables)", "tests/own/virtual-bases/vcall-peer.run.cpp", "tests/own/virtual-bases/polymorphic.run.cpp", "https://github.com/yrashk/ycxx/issues/2489", "GCC 16.2 and Clang 23 table dumps of _ZTC1W32_1V and _ZTT1W"]
 
 [[divergence]]
 id = "vcall-offset-order"
