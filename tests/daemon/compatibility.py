@@ -5476,7 +5476,7 @@ def qualified_friend_template_adl(world):
             cold, warm = (world.cxx(args, world.scope, env, timeout=40) for env in (world.cold, world.daemon))
             assert cold == warm and warm[0] == (mode == 'clang'), (mode, target, cold, warm)
             if mode == 'clang':
-                assert b'read' in warm[2], warm
+                assert b"use of undeclared identifier 'read'" in warm[2], warm
 
 
 def general_syntax_tests(world, gxx):
