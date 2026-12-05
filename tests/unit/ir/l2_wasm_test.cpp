@@ -10,6 +10,7 @@ import ycxx.ir.lower;
 import ycxx.obj;
 import ycxx.pipeline;
 import ycxx.pp;
+import ycxx.sema;
 import ycxx.unit;
 
 namespace ast = ycxx::ast;
@@ -19,6 +20,7 @@ namespace l2 = ycxx::l2;
 namespace obj = ycxx::obj;
 namespace pl = ycxx::pipeline;
 namespace pp = ycxx::pp;
+namespace sema = ycxx::sema;
 using ycxx::unit::check;
 
 namespace {
@@ -32,6 +34,12 @@ void pointer_width_verify() {
   static_assert(l2::bytes(l2::Type::ptr, 8) == 8);
   static_assert(l2::ptr_int(4) == l2::Type::i32);
   static_assert(l2::ptr_int(8) == l2::Type::i64);
+
+  // Verify obj::reloc_width() for all 4 Wasm relocation kinds.
+  static_assert(obj::reloc_width(obj::reloc_kind::wasm_memory_addr_i32) == 4);
+  static_assert(obj::reloc_width(obj::reloc_kind::wasm_table_index_i32) == 4);
+  static_assert(obj::reloc_width(obj::reloc_kind::wasm_memory_addr_i64) == 8);
+  static_assert(obj::reloc_width(obj::reloc_kind::wasm_table_index_i64) == 8);
 
   // Valid 32-bit pointer ops.
   {
@@ -153,6 +161,127 @@ void wasm_legalize_128bit() {
     }
   }
   check(sret_calls == 2, std::format("expected 2 sret runtime calls (__addtf3, __divti3), got {}", sret_calls));
+
+  // Unreachable function with zero i128/f128 values but i128/f128 in `f.results` must not bypass legalize.
+  for (l2::Type bad_ret : {l2::Type::i128, l2::Type::f128}) {
+    l2::Builder ub;
+    ub.set_pointer_bytes(4);
+    const l2::Type up[] = {l2::Type::state};
+    (void)ub.begin_block(up);
+    ub.emit(l2::Op::unreachable, {}, {});
+    l2::Function uf = ub.finish({bad_ret});
+    auto res = ir::legalize(std::move(uf), sup, [](ir::Runtime r) {
+      return ast::EntityId(1000u + std::to_underlying(r));
+    });
+    check(!res.has_value(), "legalize rejects unreachable function with unlegalized 128-bit result");
+  }
+}
+
+void wasm_varargs_bitint_singleton_align() {
+  // Verify a `_BitInt(65..128)`-shaped singleton (`size=16, align=8, wasm_singleton=i128`) keeps
+  // 8-byte alignment in the Wasm varargs buffer (NOT forced to 16), while small-int singletons
+  // (`i8`/`i16`) promote to 4-byte, 4-byte-aligned zero-extended `i32` slots.
+  constexpr ast::QualType ty_i32{1};
+  constexpr ast::QualType ty_schar_rec{2};
+  constexpr ast::QualType ty_ptr_schar_rec{3};
+  constexpr ast::QualType ty_short_rec{4};
+  constexpr ast::QualType ty_ptr_short_rec{5};
+  constexpr ast::QualType ty_bi65_rec{6};
+  constexpr ast::QualType ty_ptr_bi65_rec{7};
+
+  struct BitIntLayout {
+    ir::TypeLayout type(ast::QualType t) const {
+      using enum ir::TypeKind;
+      if (t == ty_i32) return {integer, 4, 4, true, {}};
+      if (t == ty_schar_rec) {
+        ir::TypeLayout l{record, 1, 1, false, {}, true};
+        l.wasm_singleton = l2::Type::i8;
+        return l;
+      }
+      if (t == ty_ptr_schar_rec) return {pointer, 4, 4, false, ty_schar_rec};
+      if (t == ty_short_rec) {
+        ir::TypeLayout l{record, 2, 2, false, {}, true};
+        l.wasm_singleton = l2::Type::i16;
+        return l;
+      }
+      if (t == ty_ptr_short_rec) return {pointer, 4, 4, false, ty_short_rec};
+      if (t == ty_bi65_rec) {
+        ir::TypeLayout l{record, 16, 8, false, {}, true};
+        l.wasm_singleton = l2::Type::i128;
+        return l;
+      }
+      if (t == ty_ptr_bi65_rec) return {pointer, 4, 4, false, ty_bi65_rec};
+      return {};
+    }
+    ir::SubObject step(ast::QualType, ir::PathStep) const { return {}; }
+    ir::ConstValue constant(ast::ConstId) const { return {}; }
+  };
+
+  ir::Builder b;
+  const ir::Ty params[] = {ir::Ty::state(), ir::Ty::of(ty_i32), ir::Ty::of(ty_ptr_schar_rec),
+                           ir::Ty::of(ty_ptr_short_rec), ir::Ty::of(ty_ptr_bi65_rec)};
+  const ir::BlockId entry = b.add_block(params);
+  const ir::ValueId st0 = b.param(entry, 0);
+  const ir::ValueId n = b.param(entry, 1);
+  const ir::ValueId p_sc = b.param(entry, 2);
+  const ir::ValueId p_sh = b.param(entry, 3);
+  const ir::ValueId p_bi = b.param(entry, 4);
+  // Variadic call: 1 named arg (`n`), 3 ellipsis byval args (`p_sc`, `p_sh`, `p_bi`).
+  const ir::Ty call_res[] = {ir::Ty::state(), ir::Ty::of(ty_i32)};
+  const ir::ValueId call_ops[] = {st0, n, p_sc, p_sh, p_bi};
+  const std::uint64_t call_imms[] = {std::uint64_t(ast::EntityId(99)), 3, (1u << 1) | (1u << 2) | (1u << 3), 0};
+  const ir::NodeId cn = b.emit(entry, ir::Op::call, ir::bit(ir::Flag::variadic), call_res, call_ops, call_imms, {});
+  const ir::ValueId ret_ops[] = {b.result(cn, 0), b.result(cn, 1)};
+  b.emit(entry, ir::Op::ret, 0, {}, ret_ops, {}, {});
+  auto built = b.finish();
+  check(built.has_value(), built ? "built" : built.error());
+  if (!built) return;
+  ir::Function f = std::move(built->function);
+
+  ir::LowerConfig cfg{};
+  cfg.pointer_bytes = 4;
+  cfg.wasm_abi = true;
+  cfg.binary128 = true;
+  auto lowered = ir::lower(f, ast::EntityId(1), BitIntLayout{}, cfg);
+  check(lowered.has_value(), lowered ? "bitint varargs lowered" : lowered.error().message);
+  if (!lowered) return;
+  check(l2::verify(*lowered).has_value(), "bitint varargs L2 verifies");
+
+  // Find the varargs buffer alloca: 4 (schar->i32 at +0) + 4 (short->i32 at +4) + 16 (bi65 at +8) = 24B, align 8!
+  bool found_buf = false;
+  int zext_count = 0;
+  std::vector<std::pair<l2::Type, std::int64_t>> buf_stores;
+  ir::ValueId buf_val = ir::ValueId(ir::none);
+  std::map<std::uint32_t, std::int64_t> const_i32;
+  std::map<std::uint32_t, std::int64_t> ptr_offset;
+  for (std::uint32_t i = 0; i < lowered->nodes.size(); ++i) {
+    const ir::NodeId nid{i};
+    const l2::Node& nd = lowered->node(nid);
+    const auto imms = lowered->imms_of(nid);
+    const auto ops = lowered->operands_of(nid);
+    if (nd.op == l2::Op::const_ && nd.nres == 1) {
+      const ir::ValueId v = lowered->result(nid, 0);
+      if (lowered->type(v) == l2::Type::i32) const_i32[ir::raw(v)] = std::int64_t(imms[0]);
+    } else if (nd.op == l2::Op::alloca && nd.nres == 1 && imms[0] == 24 && imms[1] == 8) {
+      found_buf = true;
+      buf_val = lowered->result(nid, 0);
+      ptr_offset[ir::raw(buf_val)] = 0;
+    } else if (nd.op == l2::Op::zext && nd.nres == 1 && lowered->type(lowered->result(nid, 0)) == l2::Type::i32) {
+      ++zext_count;
+    } else if (nd.op == l2::Op::ptradd && nd.nres == 1) {
+      if (auto base = ptr_offset.find(ir::raw(ops[0])); base != ptr_offset.end())
+        if (auto off = const_i32.find(ir::raw(ops[1])); off != const_i32.end())
+          ptr_offset[ir::raw(lowered->result(nid, 0))] = base->second + off->second;
+    } else if (nd.op == l2::Op::store && ops.size() == 3) {
+      if (auto off = ptr_offset.find(ir::raw(ops[1])); off != ptr_offset.end())
+        buf_stores.emplace_back(lowered->type(ops[2]), off->second);
+    }
+  }
+  check(found_buf, "varargs buffer alloca is 24 bytes with 8-byte alignment (BitInt align 8 preserved)");
+  check(zext_count == 2, std::format("expected 2 zext->i32 for schar/short singletons, got {}", zext_count));
+  const std::vector<std::pair<l2::Type, std::int64_t>> expected_stores = {
+      {l2::Type::i32, 0}, {l2::Type::i32, 4}, {l2::Type::i128, 8}};
+  check(buf_stores == expected_stores, "varargs buffer stores i32@0, i32@4, i128@8");
 }
 
 void l2body_hash_and_serialize() {
@@ -192,6 +321,7 @@ struct LoweredUnit {
   std::unique_ptr<pl::Session> session = std::make_unique<pl::Session>();
   std::map<std::string, l2::Function> functions;
   std::map<std::string, pl::Entity> entities;
+  std::vector<std::pair<pl::Entity, l2::Function>> thunks;
 };
 
 LoweredUnit lower_source(const ast::Target& target, std::string source,
@@ -218,6 +348,10 @@ LoweredUnit lower_source(const ast::Target& target, std::string source,
       check(val.type != l2::Type::i128 && val.type != l2::Type::f128, "no residual i128/f128 in wasm L2");
     auto e = std::ranges::find(unit.entities, f.entity, &pl::Entity::id);
     if (e != unit.entities.end()) {
+      if (e->special == pl::Special::this_adjusting_entry) {
+        out.thunks.emplace_back(*e, l.body->f);
+        continue;
+      }
       std::string key = !e->asm_label.empty() ? e->asm_label : e->name;
       if (e->special == pl::Special::constructor) key += "::C1";
       else if (e->special == pl::Special::base_object_constructor) key += "::C2";
@@ -248,15 +382,28 @@ struct EmptyBF { int : 0; };
 struct NonEmptyWrap { Empty e; };
 struct SingleInt { int x; };
 struct SingleSChar { signed char c; };
+struct SingleShort { short s; };
 struct SingleBool { bool b; };
 struct SingleBF { int x : 5; };
 struct SingleNuaInt { [[no_unique_address]] Empty e; int x; };
+struct SingleArr { int a[1]; };
+struct Arr2 { int a[2]; };
+struct EboInt : Empty { int x; };
+struct WrapSingle { SingleInt s; };
+struct WrapDMP { int SingleInt::*p; };
+struct NonTriv {
+  int x;
+  NonTriv(int v) : x(v) {}
+  NonTriv(const NonTriv& o) : x(o.x) {}
+};
 struct SingleOverAligned { alignas(8) int x; };
 struct Single128 { __int128 x; };
 struct SingleLD { long double x; };
 struct Pair { int a; int b; };
 union U1 { int a; };
 union U2 { int a; float b; };
+union UnionWithNua { [[no_unique_address]] Empty e; int x; };
+union UnionWithEmpty { Empty e; int x; };
 
 extern "C" {
   Empty take_empty(Empty e, int k) { return e; }
@@ -266,17 +413,35 @@ extern "C" {
   NonEmptyWrap take_nonempty_wrap(NonEmptyWrap w) { return w; }
   SingleInt take_single_int(SingleInt s) { return s; }
   SingleSChar take_single_schar(SingleSChar s) { return s; }
+  SingleShort take_single_short(SingleShort s) { return s; }
   SingleBool take_single_bool(SingleBool s) { return s; }
   SingleBF take_single_bf(SingleBF s) { return s; }
   SingleNuaInt take_single_nua_int(SingleNuaInt s) { return s; }
+  SingleArr take_single_arr(SingleArr s) { return s; }
+  Arr2 take_arr2(Arr2 a) { return a; }
+  EboInt take_ebo_int(EboInt s) { return s; }
+  WrapSingle take_wrap_single(WrapSingle s) { return s; }
+  WrapDMP take_wrap_dmp(WrapDMP d) { return d; }
+  NonTriv take_non_triv(NonTriv n) { return n; }
   SingleOverAligned take_over_aligned(SingleOverAligned s) { return s; }
   Single128 take_single_128(Single128 s) { return s; }
   SingleLD take_single_ld(SingleLD s) { return s; }
   Pair take_pair(Pair p) { return p; }
   U1 take_u1(U1 u) { return u; }
   U2 take_u2(U2 u) { return u; }
+  UnionWithNua take_union_nua(UnionWithNua u) { return u; }
+  UnionWithEmpty take_union_empty(UnionWithEmpty u) { return u; }
   __int128 add128(__int128 a, __int128 b) { return a + b; }
   long double addld(long double a, long double b) { return a + b; }
+
+  // Non-void functions with no reachable Op::ret must still emit their declared Wasm result type.
+  int die_int() { while (true) {} }
+  double die_double() { while (true) {} }
+  SingleInt die_single() { while (true) {} }
+  SingleSChar die_schar() { while (true) {} }
+  Pair die_pair() { while (true) {} }
+  __int128 die_128() { while (true) {} }
+
   int sum_va(int n, ...) {
     __builtin_va_list ap;
     __builtin_va_start(ap, n);
@@ -291,13 +456,21 @@ extern "C" {
     Pair p{1, 2};
     Empty e{};
     SingleInt s{7};
-    return sum_va(4, 1, 2LL, (__int128)3, 4.0L, e, s, p);
+    SingleSChar sc{-3};
+    SingleShort sh{-5};
+    return sum_va(4, 1, 2LL, (__int128)3, 4.0L, e, s, sc, sh, p);
+  }
+  int call_va_small_singletons() {
+    SingleSChar sc{-3};
+    SingleShort sh{-5};
+    return sum_va(2, sc, sh);
   }
   int (*fn_ptr_test())(int, ...) { return &sum_va; }
 }
 )";
   auto u = lower_source(target, src);
   using T = l2::Type;
+  const T pi = l2::ptr_int(target.pointer_size);
   auto expect_sig = [&](std::string_view name, std::vector<T> params, std::vector<T> results, std::uint32_t sret = 0) {
     auto it = u.functions.find(std::string(name));
     check(it != u.functions.end(), std::format("{}: missing function {}", target.triple, name));
@@ -314,19 +487,52 @@ extern "C" {
   expect_sig("take_nonempty_wrap", {T::ptr, T::ptr}, {}, 1);
   expect_sig("take_single_int", {T::i32}, {T::i32});
   expect_sig("take_single_schar", {T::i8}, {T::i32});
+  expect_sig("take_single_short", {T::i16}, {T::i32});
   expect_sig("take_single_bool", {T::i8}, {T::i32});
   expect_sig("take_single_bf", {T::i32}, {T::i32});
   expect_sig("take_single_nua_int", {T::i32}, {T::i32});
+  expect_sig("take_single_arr", {T::i32}, {T::i32});
+  expect_sig("take_arr2", {T::ptr, T::ptr}, {}, 1);
+  expect_sig("take_ebo_int", {T::i32}, {T::i32});
+  expect_sig("take_wrap_single", {T::i32}, {T::i32});
+  expect_sig("take_wrap_dmp", {pi}, {pi});
+  expect_sig("take_non_triv", {T::ptr, T::ptr}, {}, 1);
   expect_sig("take_over_aligned", {T::ptr, T::ptr}, {}, 1);
   expect_sig("take_single_128", {T::ptr, T::i64, T::i64}, {}, 1);
   expect_sig("take_single_ld", {T::ptr, T::i64, T::i64}, {}, 1);
   expect_sig("take_pair", {T::ptr, T::ptr}, {}, 1);
   expect_sig("take_u1", {T::i32}, {T::i32});
   expect_sig("take_u2", {T::ptr, T::ptr}, {}, 1);
+  expect_sig("take_union_nua", {T::i32}, {T::i32});
+  expect_sig("take_union_empty", {T::ptr, T::ptr}, {}, 1);
   expect_sig("add128", {T::ptr, T::i64, T::i64, T::i64, T::i64}, {}, 1);
   expect_sig("addld", {T::ptr, T::i64, T::i64, T::i64, T::i64}, {}, 1);
+  expect_sig("die_int", {}, {T::i32});
+  expect_sig("die_double", {}, {T::f64});
+  expect_sig("die_single", {}, {T::i32});
+  expect_sig("die_schar", {}, {T::i32});
+  expect_sig("die_pair", {T::ptr}, {}, 1);
+  expect_sig("die_128", {T::ptr}, {}, 1);
   expect_sig("sum_va", {T::i32, T::ptr}, {T::i32});
   expect_sig("call_va", {}, {T::i32});
+  expect_sig("call_va_small_singletons", {}, {T::i32});
+
+  // Verify `call_va_small_singletons` allocates an 8-byte, 4-byte-aligned varargs buffer
+  // and stores zero-extended `i32` values at offsets 0 and 4.
+  {
+    const l2::Function& vf = u.functions.at("call_va_small_singletons");
+    bool has_8b_buf = false;
+    int zext_count = 0;
+    for (std::uint32_t i = 0; i < vf.nodes.size(); ++i) {
+      const ir::NodeId nid{i};
+      const l2::Node& nd = vf.node(nid);
+      const auto imms = vf.imms_of(nid);
+      if (nd.op == l2::Op::alloca && imms[0] == 8 && imms[1] == 4) has_8b_buf = true;
+      if (nd.op == l2::Op::zext && nd.nres == 1 && vf.type(vf.result(nid, 0)) == T::i32) ++zext_count;
+    }
+    check(has_8b_buf, std::format("{}: SingleSChar+SingleShort varargs buffer is 8B/align4", target.triple));
+    check(zext_count >= 2, std::format("{}: SingleSChar+SingleShort zero-extended to i32", target.triple));
+  }
 
   // Check function_symbols tracks func_addr (`&sum_va`).
   check(!u.functions.at("fn_ptr_test").function_symbols.empty(),
@@ -334,14 +540,19 @@ extern "C" {
 }
 
 void wasm_cxx_abi(const ast::Target& target) {
-  // 1. C1/C2/D1/D2 return `this`, D0 returns void, __cxa_atexit uses void(void*) wrapper,
-  //    single-threaded static local guard uses inline byte check (zero __cxa_guard_* calls),
-  //    and PMFs (virtual, non-virtual, multiple inheritance, null, bool, eq, by-value) lower cleanly.
+  // 1. C1/C2/D1/D2 + D1 thunks return `this`, D0 + D0 thunks return void,
+  //    __cxa_atexit uses void(void*) wrapper, single-threaded static local guard uses inline byte check,
+  //    and PMFs (virtual, non-virtual, MI, ternary, comma, ctor/operator=, local & static aggregates) lower cleanly.
   const std::string src = R"(
 struct Obj {
   int v;
   Obj(int x) : v(x) {}
   ~Obj() { v = 0; }
+};
+
+struct SubObj : virtual Obj {
+  SubObj(int x) : Obj(x) {}
+  ~SubObj() {}
 };
 
 int static_local_test(int x) {
@@ -366,31 +577,62 @@ struct Derived : Base1, Base2 {
   int c = 3;
   int f(int x) override { return a + c + x; }
   int g(int x) override { return b + c + x; }
+  ~Derived() override {}
 };
 
 using Base2Pmf = int (Base2::*)(int);
 using DerivedPmf = int (Derived::*)(int);
 
+struct Holder {
+  Base2Pmf p;
+  Holder() : p(nullptr) {}
+  Holder(Base2Pmf fn) : p(fn) {}
+  Holder& operator=(Base2Pmf fn) {
+    p = fn;
+    return *this;
+  }
+};
+
+struct PairArg { int a; int b; };
+struct VarCtor {
+  int k;
+  VarCtor(int n, ...) : k(n) {}
+};
+
 Base2Pmf g_pmf_nv = &Base2::h;
 Base2Pmf g_pmf_v = &Base2::g;
 Base2Pmf g_pmf_null = nullptr;
+static Holder g_holder_pmf = { &Base2::g };
+static Base2Pmf g_pmf_tbl[2] = { &Base2::g, &Base2::h };
 
 DerivedPmf pass_pmf(DerivedPmf p) { return p; }
 
 int test_pmf(Derived& d, Derived* dp, bool use_virt) {
-  Base2Pmf bp = use_virt ? g_pmf_v : g_pmf_nv;
+  // Prvalue ternary, comma, bound call on prvalue ternary, ctor taking PMF, operator=(PMF),
+  // variadic ctor with record arg, and local zero-init of struct/array containing PMFs.
+  Base2Pmf bp = use_virt ? &Base2::g : &Base2::h;
+  Base2Pmf bp_comma = (0, &Base2::g);
   DerivedPmf dp_conv = bp;
   DerivedPmf p2 = pass_pmf(dp_conv);
   DerivedPmf null_p = g_pmf_null;
-  bool ok = (bool)p2 && (p2 != null_p) && !(bool)null_p;
+  bool ok = (bool)p2 && (p2 != null_p) && !(bool)null_p && (bool)bp_comma;
   int r1 = (d.*p2)(10);
   int r2 = (dp->*bp)(20);
-  return ok ? (r1 + r2) : -1;
+  int r3 = (d.*(use_virt ? &Base2::g : &Base2::h))(30);
+  Holder h(&Base2::g);
+  h = &Base2::h;
+  Holder lh{};
+  Base2Pmf larr[2]{};
+  VarCtor vc(1, PairArg{1, 2});
+  int r4 = (d.*h.p)(40) + ((bool)lh.p ? 1 : 0) + ((bool)larr[0] ? 1 : 0) +
+           ((bool)g_holder_pmf.p ? 1 : 0) + ((bool)g_pmf_tbl[1] ? 1 : 0) + vc.k;
+  return ok ? (r1 + r2 + r3 + r4) : -1;
 }
 
 int main(int argc, char** argv) {
   Derived d;
-  return static_local_test(argc) + test_pmf(d, &d, argv != nullptr);
+  SubObj so(argc);
+  return static_local_test(argc) + test_pmf(d, &d, argv != nullptr) + so.v;
 }
 )";
   auto u = lower_source(target, src);
@@ -405,15 +647,56 @@ int main(int argc, char** argv) {
     return nullptr;
   };
 
-  // C1 and D1 return ptr (`this`), while deleting destructor D0 returns void.
+  // C1/C2 and D1/D2 return ptr (`this`), while deleting destructor D0 returns void.
   if (const auto* f = find_fn("Obj::C1"))
     check(f->results == std::vector<T>{T::ptr}, std::format("{}: Obj::C1 returns ptr", target.triple));
+  if (const auto* f = find_fn("SubObj::C2"))
+    check(f->results == std::vector<T>{T::ptr}, std::format("{}: SubObj::C2 returns ptr", target.triple));
   if (const auto* f = find_fn("~Obj::D1"))
     check(f->results == std::vector<T>{T::ptr}, std::format("{}: ~Obj::D1 returns ptr", target.triple));
+  if (const auto* f = find_fn("~SubObj::D2"))
+    check(f->results == std::vector<T>{T::ptr}, std::format("{}: ~SubObj::D2 returns ptr", target.triple));
   if (const auto* f = find_fn("~Base1::D1"))
     check(f->results == std::vector<T>{T::ptr}, std::format("{}: ~Base1::D1 returns ptr", target.triple));
   if (const auto* f = find_fn("~Base1::D0"))
     check(f->results.empty(), std::format("{}: ~Base1::D0 returns void", target.triple));
+
+  // Verify Derived's D1 this-adjusting thunk returns ptr while its D0 this-adjusting thunk returns void.
+  {
+    const pl::TranslationUnit& unit = u.session->get<pl::TuUnit>(tu);
+    bool found_d1_thunk = false, found_d0_thunk = false;
+    for (const auto& [ent, fn] : u.thunks) {
+      auto target_ent = std::ranges::find(unit.entities, ent.scope, &pl::Entity::id);
+      if (target_ent == unit.entities.end()) continue;
+      if (target_ent->special == pl::Special::destructor) {
+        found_d1_thunk = true;
+        check(fn.results == std::vector<T>{T::ptr}, std::format("{}: D1 thunk returns ptr", target.triple));
+      } else if (target_ent->special == pl::Special::deleting_destructor) {
+        found_d0_thunk = true;
+        check(fn.results.empty(), std::format("{}: D0 thunk returns void", target.triple));
+      }
+    }
+    check(found_d1_thunk, std::format("{}: Derived D1 this-adjusting thunk present", target.triple));
+    check(found_d0_thunk, std::format("{}: Derived D0 this-adjusting thunk present", target.triple));
+  }
+
+  // Verify static local guard variable width (`4` bytes on wasm32, `8` bytes on wasm64).
+  {
+    const pl::TranslationUnit& unit = u.session->get<pl::TuUnit>(tu);
+    bool found_guard = false;
+    for (const pl::Entity& e : unit.entities) {
+      if (!e.guard) continue;
+      found_guard = true;
+      auto b = ast::builtin_of(u.session->interners(), u.session->interners().types.canon(e.type));
+      check(b.has_value(), "guard variable has builtin integer type");
+      if (b) {
+        const std::uint64_t sz = target[*b].size;
+        check(sz == target.pointer_size,
+              std::format("{}: static local guard width is {} (expected {})", target.triple, sz, target.pointer_size));
+      }
+    }
+    check(found_guard, std::format("{}: static local guard variable present", target.triple));
+  }
 
   // Verify synthesized __cxx_atexit_dtor wrapper exists and returns void (not ptr!).
   bool found_wrapper = false;
@@ -460,15 +743,258 @@ int main(int argc, char** argv) {
   }
 }
 
+void wasm_static_pmf_and_rtti_objects(const ast::Target& target) {
+  const std::uint8_t ps = target.pointer_size;
+  const obj::reloc_kind want_table =
+      ps == 4 ? obj::reloc_kind::wasm_table_index_i32 : obj::reloc_kind::wasm_table_index_i64;
+  const obj::reloc_kind want_mem =
+      ps == 4 ? obj::reloc_kind::wasm_memory_addr_i32 : obj::reloc_kind::wasm_memory_addr_i64;
+
+  // 1. Static PMF globals, static struct containing PMF, and static array of PMFs (no function bodies
+  //    so Tu::run exercises initial_bytes / place_value end-to-end into obj::object).
+  {
+    const std::string src = R"(
+struct Base2 {
+  int b;
+  virtual int v0(int);
+  virtual int g(int);
+  int h(int);
+};
+using Base2Pmf = int (Base2::*)(int);
+struct Holder {
+  Base2Pmf p;
+};
+Base2Pmf g_pmf_nv = &Base2::h;
+Base2Pmf g_pmf_v = &Base2::g;
+Base2Pmf g_pmf_null;
+Holder g_holder_zero;
+Base2Pmf g_tbl_zero[2];
+int* g_data_ptr = nullptr;
+int g_data_val = 42;
+int* g_data_ref = &g_data_val;
+)";
+    pl::Session s;
+    pp::Config cfg;
+    cfg.target = &target;
+    cfg.compatibility = ast::Compatibility::clang;
+    s.set_source(tu, "static_pmf.cpp", src, "static_pmf.o", {}, cfg);
+    const pl::TuValue& built = s.get<pl::Tu>(pl::Tu::Key{tu});
+    check(built.errors.empty(), built.errors.empty() ? "static PMF Tu ok" : built.errors.front().detail());
+    check(built.object.has_value(), std::format("{}: static PMF object built", target.triple));
+    if (built.object) {
+      const obj::object& o = *built.object;
+      auto find_sym = [&](std::string_view name) -> const obj::symbol* {
+        for (const obj::symbol& sym : o.symbols)
+          if (sym.name_view() == name) return &sym;
+        return nullptr;
+      };
+      auto read_word = [&](const obj::section& sec, std::uint64_t off) -> std::uint64_t {
+        std::uint64_t v = 0;
+        for (std::uint8_t i = 0; i < ps; ++i) v |= std::uint64_t(sec.bytes[off + i]) << (8 * i);
+        return v;
+      };
+      auto find_reloc = [&](const obj::section& sec, std::uint64_t off) -> const obj::reloc* {
+        for (const obj::reloc& r : sec.relocs)
+          if (r.offset == off) return &r;
+        return nullptr;
+      };
+
+      // g_pmf_nv: reloc at +0 with wasm_table_index_i32/i64 (function_target == true), adj == 0.
+      const auto* sym_nv = find_sym("g_pmf_nv");
+      check(sym_nv && sym_nv->section, "g_pmf_nv defined");
+      if (sym_nv && sym_nv->section) {
+        const obj::section& sec = o.sections[*sym_nv->section];
+        const auto* rel = find_reloc(sec, sym_nv->offset);
+        check(rel && rel->kind == want_table, std::format("{}: g_pmf_nv uses wasm_table_index", target.triple));
+        check(read_word(sec, sym_nv->offset + ps) == 0, "g_pmf_nv adj == 0");
+      }
+      // g_pmf_v: slot 1 -> byte offset ps, adj == 1, NO relocation (function_target == false).
+      const auto* sym_v = find_sym("g_pmf_v");
+      check(sym_v && sym_v->section, "g_pmf_v defined");
+      if (sym_v && sym_v->section) {
+        const obj::section& sec = o.sections[*sym_v->section];
+        check(!find_reloc(sec, sym_v->offset), "g_pmf_v has no relocation");
+        check(read_word(sec, sym_v->offset) == ps, "g_pmf_v ptr == 1 * pointer_size");
+        check(read_word(sec, sym_v->offset + ps) == 1, "g_pmf_v adj == 1");
+      }
+      // g_pmf_null, g_holder_zero, g_tbl_zero: zero-filled (.bss) with no errors.
+      const auto* sym_null = find_sym("g_pmf_null");
+      check(sym_null && sym_null->section, "g_pmf_null defined");
+      if (sym_null && sym_null->section)
+        check(sym_null->object_size == std::uint64_t(2) * ps, "g_pmf_null size == 2 * pointer_size");
+      const auto* sym_hz = find_sym("g_holder_zero");
+      check(sym_hz && sym_hz->section, "g_holder_zero (struct containing PMF) defined");
+      if (sym_hz && sym_hz->section)
+        check(sym_hz->object_size == std::uint64_t(2) * ps, "g_holder_zero size == 2 * pointer_size");
+      const auto* sym_tz = find_sym("g_tbl_zero");
+      check(sym_tz && sym_tz->section, "g_tbl_zero (array of PMFs) defined");
+      if (sym_tz && sym_tz->section)
+        check(sym_tz->object_size == std::uint64_t(4) * ps, "g_tbl_zero size == 4 * pointer_size");
+      // g_data_ref: data pointer uses wasm_memory_addr_i32/i64 (NOT wasm_table_index).
+      const auto* sym_dref = find_sym("g_data_ref");
+      check(sym_dref && sym_dref->section, "g_data_ref defined");
+      if (sym_dref && sym_dref->section) {
+        const obj::section& sec = o.sections[*sym_dref->section];
+        const auto* rel = find_reloc(sec, sym_dref->offset);
+        check(rel && rel->kind == want_mem, std::format("{}: g_data_ref uses wasm_memory_addr", target.triple));
+      }
+    }
+  }
+
+  // 2. 4B/8B RTTI / __vmi_class_type_info size `(2 * ptr_size + 8) + 2 * ptr_size * n_bases`
+  //    and vtable `wasm_table_index` vs RTTI `wasm_memory_addr` relocations.
+  {
+    struct EmptyConstants : pl::Constants {
+      std::optional<StringObject> string_object(ast::ConstId) const override { return std::nullopt; }
+      std::optional<Address> address(ast::ConstId) const override { return std::nullopt; }
+      ast::ConstId address_of(ast::ConstId) override { return ast::ConstId::none; }
+    } consts;
+    ast::Interners in;
+    sema::World world{in, target};
+    pl::TranslationUnit unit;
+    unit.name = "rtti_vmi.o";
+    const ast::QualType void_t = ast::builtin(in, ast::Builtin::void_);
+    const ast::QualType fn_t = in.intern_type(ast::TFunction{
+        void_t, in.intern_seq(std::span<const ast::QualType>{}), ast::ConstId::none, false,
+        ast::Cv::none, ast::RefQual::none, ast::LangLinkage::c});
+    auto make_cls = [&](std::string_view name) {
+      return world.entities.entity({sema::EntityKind::class_, in.names.intern(name), void_t,
+                                    ast::LangLinkage::cxx, ast::Linkage::external, {}, ast::EntityId::none});
+    };
+    const ast::EntityId derived_cls = make_cls("Derived");
+    const ast::EntityId base1_cls = make_cls("Base1");
+    const ast::EntityId base2_cls = make_cls("Base2");
+    const ast::EntityId vtable_id = in.entities.add<ast::EntityId>(ast::seed("vmi vtable"));
+    const ast::EntityId slot_fn_id = in.entities.add<ast::EntityId>(ast::seed("vmi slot fn"));
+    auto add_ent = [&](ast::EntityId id, std::string name, ast::QualType type, bool is_fn = false,
+                       ast::LangLinkage lang = ast::LangLinkage::cxx, ast::EntityId scope = ast::EntityId::none,
+                       pl::Special sp = pl::Special::none) {
+      pl::Entity e{};
+      e.id = id;
+      e.name = std::move(name);
+      e.type = type;
+      e.is_function = is_fn;
+      e.lang = lang;
+      e.scope = scope;
+      e.special = sp;
+      unit.entities.push_back(std::move(e));
+    };
+    add_ent(vtable_id, "Derived", void_t, false, ast::LangLinkage::cxx, derived_cls, pl::Special::virtual_table);
+    add_ent(slot_fn_id, "vfn", fn_t, true, ast::LangLinkage::c);
+    add_ent(derived_cls, "Derived", void_t);
+    add_ent(base1_cls, "Base1", void_t);
+    add_ent(base2_cls, "Base2", void_t);
+    pl::DynamicTable dt{};
+    dt.entity = vtable_id;
+    dt.cls = derived_cls;
+    dt.slots = {slot_fn_id};
+    dt.vmi = true;
+    dt.vmi_flags = 0;
+    dt.vmi_bases = {{base1_cls, 2}, {base2_cls, 2 | (8 << 8)}};
+    unit.dynamic_tables.push_back(std::move(dt));
+
+    pl::UnitStore units;
+    pl::Universe univ{&in, &consts, &target, &world, &units, &world, &world, &world, &world, &world, &world};
+    pl::Bind bind(univ);
+    engine::Db db;
+    const obj::target arch = target.pointer_size == 4 ? obj::target::wasm32 : obj::target::wasm64;
+    db.set<pl::CostModelIn>(arch, {});
+    db.set<pl::OptCacheSnapshot>(arch, {});
+    db.set<pl::OptLevel>(arch, 0);
+    db.set<pl::TuSourceIn>(tu, {unit.name, std::nullopt, unit});
+    const pl::TuValue& rtti_val = db.get<pl::Tu>(pl::Tu::Key{tu});
+    check(rtti_val.errors.empty(), rtti_val.errors.empty() ? "VMI RTTI compiled" : rtti_val.errors.front().detail());
+    if (rtti_val.object) {
+      const obj::object& o = *rtti_val.object;
+      bool checked_vti = false, checked_vtv = false;
+      for (const obj::symbol& sym : o.symbols) {
+        if (sym.name_view() == "_ZTI7Derived") {
+          checked_vti = true;
+          const std::uint64_t expected_size = (2 * std::uint64_t(ps) + 8) + 2 * std::uint64_t(ps) * 2;
+          check(sym.object_size == expected_size,
+                std::format("{}: _ZTI7Derived size {} == {}", target.triple, sym.object_size.value_or(0), expected_size));
+          check(sym.section.has_value(), "_ZTI7Derived has section");
+          if (sym.section) {
+            const obj::section& sec = o.sections[*sym.section];
+            int mem_relocs = 0;
+            for (const obj::reloc& r : sec.relocs) {
+              if (r.offset < sym.offset || r.offset >= sym.offset + expected_size) continue;
+              check(r.kind == want_mem, std::format("{}: _ZTI7Derived uses wasm_memory_addr", target.triple));
+              ++mem_relocs;
+            }
+            check(mem_relocs == 4, std::format("{}: _ZTI7Derived has 4 RTTI relocs (vmi_vtable, name, 2 bases), got {}",
+                                               target.triple, mem_relocs));
+          }
+        } else if (sym.name_view() == "_ZTV7Derived") {
+          checked_vtv = true;
+          check(sym.object_size == 3 * std::uint64_t(ps),
+                std::format("{}: _ZTV7Derived size == 3 * pointer_size", target.triple));
+          if (sym.section) {
+            const obj::section& sec = o.sections[*sym.section];
+            bool saw_rtti_mem = false, saw_slot_table = false;
+            for (const obj::reloc& r : sec.relocs) {
+              if (r.offset == sym.offset + ps && r.kind == want_mem) saw_rtti_mem = true;
+              if (r.offset == sym.offset + 2 * ps && r.kind == want_table) saw_slot_table = true;
+            }
+            check(saw_rtti_mem, std::format("{}: vtable RTTI slot uses wasm_memory_addr", target.triple));
+            check(saw_slot_table, std::format("{}: vtable fn slot uses wasm_table_index", target.triple));
+          }
+        }
+      }
+      check(checked_vti, std::format("{}: _ZTI7Derived emitted", target.triple));
+      check(checked_vtv, std::format("{}: _ZTV7Derived emitted", target.triple));
+    }
+  }
+}
+
+void wasm_pmf_sema_negative(const ast::Target& target) {
+  auto expect_front_fail = [&](std::string_view label, std::string src) {
+    pl::Session s;
+    pp::Config cfg;
+    cfg.target = &target;
+    cfg.compatibility = ast::Compatibility::clang;
+    s.set_source(tu, "neg_pmf.cpp", std::move(src), "neg_pmf.o", {}, cfg);
+    const pl::TranslationUnit& unit = s.get<pl::TuUnit>(tu);
+    check(unit.front_failed, std::format("{}: expected front-end rejection for {}", target.triple, label));
+  };
+
+  // [conv.mem]/2: direct virtual base conversion must be rejected.
+  expect_front_fail("direct virtual base PMF conversion", R"(
+struct VB { int f(int x) { return x; } };
+struct D : virtual VB {};
+int (D::*bad)(int) = &VB::f;
+)");
+
+  // [conv.mem]/2: base of a virtual base conversion must be rejected.
+  expect_front_fail("base-of-virtual-base PMF conversion", R"(
+struct B { int f(int x) { return x; } };
+struct VB : B {};
+struct D : virtual VB {};
+int (D::*bad)(int) = &B::f;
+)");
+
+  // [conv.mem]/2: inaccessible (private) base conversion must be rejected.
+  expect_front_fail("private base PMF conversion", R"(
+struct B { int f(int x) { return x; } };
+struct D : private B {};
+int (D::*bad)(int) = &B::f;
+)");
+}
+
 }  // namespace
 
 int main() {
   pointer_width_verify();
   wasm_legalize_128bit();
+  wasm_varargs_bitint_singleton_align();
   l2body_hash_and_serialize();
   wasm_abi_records_and_128(ast::wasm32_unknown);
   wasm_abi_records_and_128(ast::wasm64_unknown);
   wasm_cxx_abi(ast::wasm32_unknown);
   wasm_cxx_abi(ast::wasm64_unknown);
+  wasm_static_pmf_and_rtti_objects(ast::wasm32_unknown);
+  wasm_static_pmf_and_rtti_objects(ast::wasm64_unknown);
+  wasm_pmf_sema_negative(ast::wasm32_unknown);
+  wasm_pmf_sema_negative(ast::wasm64_unknown);
   return ycxx::unit::result("l2_wasm");
 }

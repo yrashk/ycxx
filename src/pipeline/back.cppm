@@ -1093,8 +1093,10 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
   if (in.types.is<ast::TPointer>(c))
     return {pointer, target.pointer_size, target.pointer_align, false, in.canonical(ast::pointee_of(in, c))};
   if (in.types.is<ast::TMemberPtr>(c)) {
-    ast::BuiltinLayout l = ast::member_pointer_layout(target, ast::is_function(in, in.types.get<ast::TMemberPtr>(c).member));
-    return {.kind = member_pointer, .size = l.size, .align = l.align, .contains_member_pointer = true};
+    const bool is_fn = ast::is_function(in, in.types.get<ast::TMemberPtr>(c).member);
+    ast::BuiltinLayout l = ast::member_pointer_layout(target, is_fn);
+    return {.kind = member_pointer, .size = l.size, .align = l.align,
+            .contains_member_pointer = !(target.is_wasm() && is_fn)};
   }
   if (in.types.is<ast::TArray>(c)) {
     auto a = in.types.get<ast::TArray>(c);
@@ -1206,7 +1208,7 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
         bool all_empty = true;
         std::size_t non_empty_count = 0;
         std::uint64_t sole_offset = 0;
-        QualType sole_type{};
+        std::optional<QualType> sole_type;
         for (const ir::SubObject& b : r->bases) {
           const ir::TypeLayout bl = type(b.type);
           if (!bl.wasm_empty) {
@@ -1226,8 +1228,8 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
           ++non_empty_count;
         }
         l.wasm_empty = all_empty;
-        if (!all_empty && (!it->union_ || r->fields.size() == 1) && non_empty_count == 1 && sole_offset == 0) {
-          QualType leaf = in.types.canon(sole_type);
+        if (!all_empty && non_empty_count == 1 && sole_offset == 0 && sole_type) {
+          QualType leaf = in.types.canon(*sole_type);
           bool array_ok = true;
           while (in.types.is<ast::TArray>(leaf)) {
             const auto arr = in.types.get<ast::TArray>(leaf);
@@ -1251,6 +1253,9 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
                   if (m.format == ast::FloatFormat::binary32) l.wasm_singleton = l2::Type::f32;
                   else if (m.format == ast::FloatFormat::binary64) l.wasm_singleton = l2::Type::f64;
                   else if (m.format == ast::FloatFormat::binary128) l.wasm_singleton = l2::Type::f128;
+                  break;
+                case member_pointer:
+                  if (m.size == target.pointer_size) l.wasm_singleton = l2::ptr_int(target.pointer_size);
                   break;
                 case record:
                   if (!m.wasm_empty) l.wasm_singleton = m.wasm_singleton;
@@ -2220,6 +2225,7 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     // Gated strictly to WebAssembly so non-Wasm query traces (`stream.golden`) stay untouched.
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     config.returns_this = src.returns_this;
+    if (config.returns_this) config.wasm_direct_result = l2::Type::ptr;
     const ast::Interners& in = *universe().in;
     const QualType fty = src.def.body.deduced ? src.def.body.deduced_type : src.def.decl.type;
     const QualType cf = in.types.canon(fty);
@@ -2230,6 +2236,33 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       if ((rl.kind == ir::TypeKind::integer && rl.size == 16) ||
           (rl.kind == ir::TypeKind::floating && rl.format == ast::FloatFormat::binary128))
         config.wasm_indirect_scalar_return = true;
+      if (!config.returns_this) {
+        const auto promote = [&](l2::Type t) -> std::optional<l2::Type> {
+          if (t == l2::Type::state || t == l2::Type::i128 || t == l2::Type::f128) return std::nullopt;
+          if (l2::is_int(t) && l2::bits(t, target.pointer_size) < config.min_result_bits)
+            return l2::int_of_bits(config.min_result_bits);
+          return t;
+        };
+        switch (rl.kind) {
+          case ir::TypeKind::void_: break;
+          case ir::TypeKind::boolean: config.wasm_direct_result = promote(l2::Type::i1); break;
+          case ir::TypeKind::pointer: config.wasm_direct_result = l2::Type::ptr; break;
+          case ir::TypeKind::integer:
+            if (auto i = l2::int_of_bits(rl.size * 8)) config.wasm_direct_result = promote(*i);
+            break;
+          case ir::TypeKind::floating:
+            if (rl.format == ast::FloatFormat::binary32) config.wasm_direct_result = l2::Type::f32;
+            else if (rl.format == ast::FloatFormat::binary64) config.wasm_direct_result = l2::Type::f64;
+            break;
+          case ir::TypeKind::record:
+            if (!rl.wasm_empty) config.wasm_direct_result = promote(rl.wasm_singleton);
+            break;
+          case ir::TypeKind::member_pointer:
+            if (rl.size == target.pointer_size) config.wasm_direct_result = l2::ptr_int(target.pointer_size);
+            break;
+          default: break;
+        }
+      }
     }
   } else if (!config.unreachable_body && std::ranges::contains(f.body->nodes, ir::Op::invoke, &ir::Node::op)) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
@@ -2752,9 +2785,7 @@ std::expected<Bytes, std::string> initial_bytes(const ast::Interners& in, const 
   ir::TypeLayout l = layout.type(type);
   if (layout.overflowed()) return std::unexpected("an object whose size exceeds the target limit");
   if (l.unusable_class_alignment) return std::unexpected("an object whose class alignment has no usable layout");
-  const bool wasm_pmf = layout.target().is_wasm() && l.kind == ir::TypeKind::member_pointer &&
-                        l.size == std::uint64_t(2) * layout.target().pointer_size;
-  if (l.contains_member_pointer && !wasm_pmf) return std::unexpected("static storage containing pointers to members");
+  if (l.contains_member_pointer) return std::unexpected("static storage containing pointers to members");
   constexpr std::uint64_t max_static_object_bytes = std::uint64_t{1} << 28;
   if (l.size > max_static_object_bytes) return std::unexpected("a static object larger than 256 MiB");
   Bytes out;

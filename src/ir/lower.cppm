@@ -186,6 +186,8 @@ export struct LowerConfig {
   bool returns_this = false;
   // Whether the function returns a bare 128-bit scalar (`i128`/`f128`) via prepended sret on Wasm.
   bool wasm_indirect_scalar_return = false;
+  // Expected direct Wasm return type for non-void functions whose body has no reachable `Op::ret`.
+  std::optional<l2::Type> wasm_direct_result{};
 };
 
 export enum class Amd64ArgumentKind : std::uint8_t { integer, sse, stack };
@@ -255,7 +257,7 @@ namespace ycxx::ir {
 namespace detail {
 
 struct WasmVarArg {
-  ValueId value{};
+  ValueId value{none};
   l2::Type type = l2::Type::i32;
   std::uint64_t size = 0;
   std::uint32_t align = 1;
@@ -341,7 +343,10 @@ class Lowering {
     if (catch_edges_ && !catch_edges_->cleanup) emit_catch_dispatch();
     emit_landing_pads();
     std::vector<l2::Type> final_results = results_.value_or(std::vector<l2::Type>{});
-    if (!results_ && config_.returns_this) final_results = {T::ptr};
+    if (!results_) {
+      if (config_.wasm_direct_result) final_results = {*config_.wasm_direct_result};
+      else if (config_.returns_this) final_results = {T::ptr};
+    }
     l2::Function out = b_.finish(std::move(final_results));
     out.indirect_result = indirect_result_;
     out.handler_chains = std::move(handler_chains_);
@@ -929,10 +934,14 @@ class Lowering {
           if (omits_class_transport(object, false, false)) continue;
           if (object.kind == TypeKind::record && object.wasm_singleton != T::state) {
             const T st = object.wasm_singleton;
-            const ValueId loaded = emit1(Op2::load, st, {state, v}, {0});
-            const std::uint64_t sz = (st == T::i128 || st == T::f128) ? 16 : object.size;
-            const std::uint32_t al = (st == T::i128 || st == T::f128) ? 16 : object.align;
-            wasm_va_args.push_back({loaded, st, sz, al});
+            ValueId loaded = emit1(Op2::load, st, {state, v}, {0});
+            if (auto abi = abi_type(st)) {
+              // Small-integer singletons (i1/i8/i16) occupy a 4-byte, 4-byte-aligned zero-extended i32 slot.
+              loaded = resize(loaded, *abi, false);
+              wasm_va_args.push_back({loaded, *abi, 4, 4});
+            } else {
+              wasm_va_args.push_back({loaded, st, object.size, object.align});
+            }
           } else {
             // Indirect aggregate in Wasm varargs: caller passes pointer `P` inside the varargs buffer.
             wasm_va_args.push_back({v, T::ptr, config_.pointer_bytes, config_.pointer_bytes});
@@ -1466,9 +1475,7 @@ class Lowering {
           return fail(std::format("{} storage is not in the α subset", ir::name_of(storage)));
         TypeLayout l = layout(QualType(std::uint32_t(imms[0])));
         if (l.unusable_class_alignment) return fail(alignment_error);
-        const bool wasm_pmf = config_.wasm_abi && l.kind == TypeKind::member_pointer &&
-                              l.size == std::uint64_t(2) * config_.pointer_bytes;
-        if (Init(imms[2]) != Init::indeterminate && l.contains_member_pointer && !wasm_pmf)
+        if (Init(imms[2]) != Init::indeterminate && l.contains_member_pointer)
           return fail("zero-initializing a pointer-to-member object is not supported yet");
         ValueId p = emit1(Op2::alloca, T::ptr, {}, {l.size, l.align, raw(n)});
         ValueId s = in(n, 0);

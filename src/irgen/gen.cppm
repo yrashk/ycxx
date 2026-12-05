@@ -1578,11 +1578,8 @@ class Gen {
     if (c.zero_first && !zeroed) zero_fill({object, info(e).type});
     std::vector<ValueId> args{object};
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args)) {
-      At x = child(e, arg);
-      if (argument_object(x)) byval |= 1u << args.size();
-      args.push_back(argument(x));
-    }
+    for (ast::Child arg : ast_.children(c.args))
+      args.push_back(pass_argument(child(e, arg), args.size(), byval));
     call_fn(c.ctor, facts_.int_type(), args, ImplicitObject::constructor_or_destructor, true, byval, 0, call_flags);
   }
 
@@ -1595,11 +1592,8 @@ class Gen {
     if (c.zero_first) zero_fill({object, info(e).type});
     std::vector<ValueId> args{object, vtt_entry(entry.vtt_index)};
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args)) {
-      At x = child(e, arg);
-      if (argument_object(x)) byval |= 1u << args.size();
-      args.push_back(argument(x));
-    }
+    for (ast::Child arg : ast_.children(c.args))
+      args.push_back(pass_argument(child(e, arg), args.size(), byval));
     call_fn(entry.base_object, facts_.int_type(), args, ImplicitObject::constructor_or_destructor, true, byval, 0,
             ir::bit(ir::Flag::not_constexpr));
   }
@@ -4038,25 +4032,8 @@ class Gen {
     if (into) args.push_back(*into);
     const std::size_t callee_slots = through ? 1 : 0;
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args)) {
-      At x = child(a, arg);
-      // An argument object of class type (or Wasm PMF): pass its address with byval set.
-      if (argument_object(x)) {
-        const std::size_t index = args.size() - callee_slots;
-        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
-        byval |= 1u << index;
-        args.push_back(argument(x));
-      } else if ((is_wasm_pmf(info(x).type) || (facts_.target().is_wasm() && cls(info(x).type) == TypeClass::record)) &&
-                 !is_lvalue(x)) {
-        const std::size_t index = args.size() - callee_slots;
-        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
-        byval |= 1u << index;
-        Place tmp = materialize_value(x, x, info(x).type);
-        args.push_back(tmp.ptr);
-      } else {
-        args.push_back(argument(x));
-      }
-    }
+    for (ast::Child arg : ast_.children(c.args))
+      args.push_back(pass_argument(child(a, arg), args.size() - callee_slots, byval));
     if (through) return call_pointer(*through, result_type(c.info), args, byval, into ? 1 : 0);
     if (c.builtin != ast::LibraryBuiltin::none) return library_builtin(a, c, args);
     return call_fn(c.function, result_type(c.info), args, ImplicitObject::none, false, byval, into ? 1 : 0);
@@ -4183,24 +4160,8 @@ class Gen {
     std::vector<ValueId> args{load({slot, c.callee}), receiver};
     if (into) args.push_back(*into);
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args)) {
-      At x = child(a, arg);
-      if (argument_object(x)) {
-        const std::size_t index = args.size() - 1;
-        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
-        byval |= 1u << index;
-        args.push_back(argument(x));
-      } else if ((is_wasm_pmf(info(x).type) || (facts_.target().is_wasm() && cls(info(x).type) == TypeClass::record)) &&
-                 !is_lvalue(x)) {
-        const std::size_t index = args.size() - 1;
-        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
-        byval |= 1u << index;
-        Place tmp = materialize_value(x, x, info(x).type);
-        args.push_back(tmp.ptr);
-      } else {
-        args.push_back(argument(x));
-      }
-    }
+    for (ast::Child arg : ast_.children(c.args))
+      args.push_back(pass_argument(child(a, arg), args.size() - 1, byval));
     if (!into && facts_.returns_this(selection.function)) {
       const ast::QualType void_ptr = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
       (void)call_pointer(facts_.pointee(c.callee), void_ptr, args, byval, 0);
@@ -4243,10 +4204,10 @@ class Gen {
       auto c = get<ast::AssignmentCall>(a);
       if (class_prvalue(c.info) && !into) unsupported(a, "of class type outside an initialization");
       At rhs = child(a, c.rhs);
-      ValueId value = argument(rhs);
+      uint32_t byval = 0;
+      ValueId value = pass_argument(rhs, into ? 2 : 1, byval);
       std::vector<ValueId> args{rvalue(child(a, c.object))};
       if (into) args.push_back(*into);
-      const uint32_t byval = argument_object(rhs) ? 1u << args.size() : 0;
       args.push_back(value);
       return call_fn(c.function, result_type(c.info), args, ImplicitObject::member, false, byval, into ? 2 : 0);
     }
@@ -4255,20 +4216,8 @@ class Gen {
     std::vector<ValueId> args{rvalue(child(a, c.object))};
     if (into) args.push_back(*into);
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args)) {
-      At x = child(a, arg);
-      if (argument_object(x)) {
-        byval |= 1u << args.size();
-        args.push_back(argument(x));
-      } else if ((is_wasm_pmf(info(x).type) || (facts_.target().is_wasm() && cls(info(x).type) == TypeClass::record)) &&
-                 !is_lvalue(x)) {
-        byval |= 1u << args.size();
-        Place tmp = materialize_value(x, x, info(x).type);
-        args.push_back(tmp.ptr);
-      } else {
-        args.push_back(argument(x));
-      }
-    }
+    for (ast::Child arg : ast_.children(c.args))
+      args.push_back(pass_argument(child(a, arg), args.size(), byval));
     return call_fn(c.function, result_type(c.info), args, ImplicitObject::member, false, byval, into ? 2 : 0);
   }
   // A call whose result is a class object (or Wasm PMF) of its own, which a hidden argument names
@@ -4280,6 +4229,21 @@ class Gen {
   bool argument_object(At x) {
     x = strip_parens(x);
     return is<ast::Materialize>(x) && get<ast::Materialize>(x).extended == 2;
+  }
+  // Lower a single call argument, materializing by-value Wasm PMF / record arguments and setting `byval`.
+  ValueId pass_argument(At x, std::size_t index, uint32_t& byval) {
+    if (argument_object(x)) {
+      if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
+      byval |= 1u << index;
+      return argument(x);
+    }
+    if ((is_wasm_pmf(info(x).type) || (facts_.target().is_wasm() && cls(info(x).type) == TypeClass::record)) &&
+        !is_lvalue(x)) {
+      if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
+      byval |= 1u << index;
+      return materialize_value(x, x, info(x).type).ptr;
+    }
+    return argument(x);
   }
   At strip_parens(At a) {
     while (is<ast::Paren>(a)) a = child(a, get<ast::Paren>(a).operand);
@@ -4336,9 +4300,78 @@ class Gen {
     return pure(ir::Op::or_, bt, {p_nz, v_nz});
   }
   std::pair<ValueId, ValueId> pmf_words(At e) {
-    while (is<ast::Paren>(e) || is<ast::DefaultArg>(e))
-      e = child(e, is<ast::Paren>(e) ? get<ast::Paren>(e).operand : get<ast::DefaultArg>(e).arg);
+    while (is<ast::Paren>(e) || is<ast::DefaultArg>(e) || is<ast::DefaultSourceContext>(e)) {
+      if (is<ast::Paren>(e)) e = child(e, get<ast::Paren>(e).operand);
+      else if (is<ast::DefaultArg>(e)) e = child(e, get<ast::DefaultArg>(e).arg);
+      else e = child(e, get<ast::DefaultSourceContext>(e).arg);
+    }
     const ast::QualType ptr_t = pmf_ptr_word_type(), adj_t = pmf_adj_word_type();
+    if (is<ast::OrderedBinary>(e)) {
+      const auto ob = get<ast::OrderedBinary>(e);
+      if (ob.op == ast::OrderedOp::comma) {
+        discard(child(e, ob.lhs));
+        return pmf_words(child(e, ob.rhs));
+      }
+    }
+    if (is<ast::Conditional>(e)) {
+      const auto c = get<ast::Conditional>(e);
+      const ValueId cv = rvalue(child(e, c.condition));
+      const ir::BlockId then_b = new_block(), else_b = new_block();
+      cond_br(cv, edge(then_b), edge(else_b));
+      struct PmfArm {
+        ir::BlockId block = ir::BlockId(ir::none);
+        ValueId state = ValueId(ir::none);
+        std::optional<std::pair<ValueId, ValueId>> words;
+        std::vector<Ending> temporaries{};
+        bool reaches_join = false;
+      };
+      auto eval = [&](ir::BlockId entry, At arm_e) -> PmfArm {
+        enter(entry);
+        temps_.emplace_back();
+        std::optional<std::pair<ValueId, ValueId>> words;
+        if (cls(info(arm_e).type) == TypeClass::void_) {
+          discard(arm_e);
+          if (live_) {
+            emit(ir::Op::unreachable, {}, {});
+            live_ = false;
+          }
+        } else {
+          words = pmf_words(arm_e);
+        }
+        PmfArm arm{block_, state_, words, std::move(temps_.back()), live_};
+        temps_.pop_back();
+        if (!arm.reaches_join) arm.temporaries.clear();
+        if (!arm.temporaries.empty() && temps_.empty()) throw Unsupported{"a temporary outside a full-expression"};
+        return arm;
+      };
+      ++branches_;
+      PmfArm arms[] = {eval(then_b, child(e, c.then_)), eval(else_b, child(e, c.else_))};
+      --branches_;
+      std::vector<ir::Ty> parameters{ir::Ty::state(), vty(ptr_t), vty(adj_t)};
+      for (const auto& arm : arms)
+        for (const auto& temporary : arm.temporaries)
+          parameters.push_back(vty(facts_.pointer_to(temporary.place.type)));
+      const ir::BlockId join = b_.add_block(parameters);
+      for (const auto& arm : arms) {
+        if (!arm.reaches_join || !arm.words) continue;
+        block_ = arm.block;
+        state_ = arm.state;
+        ir::SuccRef next{join, {state_, arm.words->first, arm.words->second}};
+        for (const auto& source : arms)
+          for (const auto& temporary : source.temporaries)
+            next.args.push_back(&arm == &source ? temporary.place.ptr : zero(facts_.pointer_to(temporary.place.type)));
+        emit(ir::Op::br, {}, {}, {}, 0, std::span(&next, 1));
+      }
+      enter(join);
+      uint32_t index = 3;
+      for (auto& arm : arms)
+        for (auto& temporary : arm.temporaries) {
+          temporary.place.ptr = b_.param(join, index++);
+          temporary.conditional = true;
+          temps_.back().push_back(temporary);
+        }
+      return {b_.param(join, 1), b_.param(join, 2)};
+    }
     if (is<ast::Literal>(e)) {
       const auto lit = get<ast::Literal>(e);
       if (in_.values.is<ast::VMemberPtr>(lit.value)) {
@@ -4381,8 +4414,11 @@ class Gen {
       }
     }
     if (is_lvalue(e)) return load_pmf(lvalue(e));
-    Place tmp = materialize_value(e, e, info(e).type);
-    return load_pmf(tmp);
+    if (is<ast::Call>(e) || member_call_expression(e)) {
+      Place tmp = materialize_value(e, e, info(e).type);
+      return load_pmf(tmp);
+    }
+    unsupported(e, "as a pointer-to-member-function value");
   }
   std::optional<ValueId> pmf_call(At a, const ast::Call& c, At access, std::optional<ValueId> into) {
     const auto ob = get<ast::OrderedBinary>(access);
@@ -4425,24 +4461,8 @@ class Gen {
     std::vector<ValueId> args{b_.param(call_b, 1), adj_this};
     if (into) args.push_back(*into);
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args)) {
-      At x = child(a, arg);
-      if (argument_object(x)) {
-        const std::size_t index = args.size() - 1;
-        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
-        byval |= 1u << index;
-        args.push_back(argument(x));
-      } else if ((is_wasm_pmf(info(x).type) || (facts_.target().is_wasm() && cls(info(x).type) == TypeClass::record)) &&
-                 !is_lvalue(x)) {
-        const std::size_t index = args.size() - 1;
-        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
-        byval |= 1u << index;
-        Place tmp = materialize_value(x, x, info(x).type);
-        args.push_back(tmp.ptr);
-      } else {
-        args.push_back(argument(x));
-      }
-    }
+    for (ast::Child arg : ast_.children(c.args))
+      args.push_back(pass_argument(child(a, arg), args.size() - 1, byval));
     return call_pointer(fn_ty, result_type(c.info), args, byval, into ? 2 : 0);
   }
 

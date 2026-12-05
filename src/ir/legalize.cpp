@@ -550,7 +550,9 @@ class Legalize {
 std::expected<l2::Function, LegalizeError> legalize_impl(l2::Function f, const Int128Support& target,
                                                          EntityId (*resolve)(const void*, Runtime), const void* ctx) {
   if (!std::ranges::contains(f.values, T::i128, &l2::Value::type) &&
-      !std::ranges::contains(f.values, T::f128, &l2::Value::type))
+      !std::ranges::contains(f.values, T::f128, &l2::Value::type) &&
+      !std::ranges::contains(f.results, T::i128) &&
+      !std::ranges::contains(f.results, T::f128))
     return f;
   return Legalize(f, target, resolve, ctx).run();
 }

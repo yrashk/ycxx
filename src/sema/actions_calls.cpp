@@ -3561,12 +3561,24 @@ auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
   // [conv.mem]/2: base-to-derived pointer-to-member-function conversion on WebAssembly.
   if (wasm_pmf_target && types().is_member_pointer(from)) {
     const TypeRec fr = types().rec(from), tr = types().rec(target);
-    if (types().canonical(fr.inner) == types().canonical(tr.inner)) {
+    if (types().canonical(fr.inner) == types().canonical(tr.inner) && is_complete(tr.member_owner)) {
       const EntityId derived_cls = types().class_of(tr.member_owner);
       const EntityId base_cls = types().class_of(fr.member_owner);
       int paths = 0;
       auto path = base_path(derived_cls, base_cls, paths);
-      if (path && paths == 1 && !path->empty()) {
+      if (path) {
+        if (!check_base_path(tr.member_owner, base_cls, path, paths, at_)) return {NodeId::none, e.begin, e.end};
+        // [conv.mem]/2: B shall not be a virtual base class of D or a base of one.
+        for (EntityId step = derived_cls; EntityId next : *path) {
+          const ClassRec* r = class_rec(step);
+          if (!r) break;
+          const auto edge = std::ranges::find(r->bases, next, &BaseRec::cls);
+          if (edge != r->bases.end() && edge->virtual_) {
+            diag(at_, Diag::virtual_base_cast, Types::unqualified(fr.member_owner), Types::unqualified(tr.member_owner));
+            return {NodeId::none, e.begin, e.end};
+          }
+          step = next;
+        }
         for (std::size_t i = path->size(); i-- > 0;) {
           const EntityId direct_base = (*path)[i];
           const EntityId step_derived = i == 0 ? derived_cls : (*path)[i - 1];

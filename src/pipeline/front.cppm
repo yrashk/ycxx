@@ -435,7 +435,7 @@ struct Runtime {
   }
   // On WebAssembly, D1 destructors return `this` (`(P) -> P`), while `__cxa_atexit` invokes its
   // callback with signature `(P) -> ()`. Synthesize a deduplicated internal `void(void*)` wrapper.
-  EntityId atexit_wrapper(EntityId dtor, QualType object_type, ast::ItemId item = {}) {
+  EntityId atexit_wrapper(EntityId dtor, QualType object_type, ast::ItemId item) {
     if (!world.target.is_wasm() || dtor == EntityId::none) return dtor;
     ast::Interners& ins = world.ins;
     const QualType void_t = world.types.builtin(sema::Builtin::void_);
