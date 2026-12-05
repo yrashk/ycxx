@@ -2611,8 +2611,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Tests: `tests/own/classes/nested` (47, including three independent #1216 controls), 5 draft
   examples, and `unit.darwin_nested_classes` / `unit.linux_nested_classes` (two units sharing a
   nested class; on Linux also every run test).
-- Not yet: member class templates (#340) and a class head qualified by a namespace
-  (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
+- Member class templates of a class that is not a template, defined in the class
+  (`ItemAnalysis::member_class_template_definition`, #340). The template entity's scope is the
+  class, so its specializations are nested names; the class record lists it with the member
+  alias templates (`ClassRec::alias_templates`), which lookup treats as type templates
+  (`Sema::is_member_type_template`). A specialization named in a complete-class context of the
+  enclosing class is instantiated at that class's end (`Program::is_complete`).
+- Not yet: member class templates of class templates, declared before their definition or defined
+  outside the class, and their partial and explicit specializations (#340); a class head qualified
+  by a namespace (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
   (hiding in the class's own scope), #124 (`static inline` members are strong).
 
 ## Local classes (#117)

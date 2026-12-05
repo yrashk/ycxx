@@ -2159,13 +2159,17 @@ public:
     }
     if (c == current_class) {
       if (auto m = q_->earlier_member(n))  // any earlier member of the name hides the bases'
-        return m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_) ? std::optional(*m) : std::nullopt;
+        return is_member_type_template(*m) ? std::optional(*m) : std::nullopt;
       // [temp.dep.general]: a dependent base is not searched.
       for (const BaseRec& b : q_->defining_base_records(c))
         if (!b.dependent_in_pattern)
           if (auto r = member_alias_template(b.cls, n)) return r;
     }
     return std::nullopt;
+  }
+  // A member alias template or member class template: a template-name whose template-id is a type.
+  static bool is_member_type_template(const ast::DeclSema& d) {
+    return (d.kind == ast::DeclKind::type_alias || d.kind == ast::DeclKind::class_) && (d.flags & decl_flag::template_);
   }
   static bool is_variable_template(const ast::DeclSema& d) {
     return d.kind == ast::DeclKind::variable && (d.flags & decl_flag::template_);
@@ -2274,14 +2278,15 @@ public:
     } else {
       if (auto m = q_->earlier_member(n)) {
         found = true;
-        if (m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_)) return *m;
+        if (is_member_type_template(*m)) return *m;
         return std::nullopt;
       }
       member = find_base_member(q_->defining_base_records(current_class), n, /*unqualified=*/true);
     }
     found = member.has_value();
     if (!member || member->ambiguous || member->nested_type == EntityId::none || member->enumerator != EntityId::none ||
-        w_->entities.rec(member->nested_type).kind != EntityKind::alias_template) return std::nullopt;
+        (w_->entities.rec(member->nested_type).kind != EntityKind::alias_template &&
+         w_->entities.rec(member->nested_type).kind != EntityKind::class_template)) return std::nullopt;
     return q_->template_decl(member->nested_type);
   }
   std::optional<QualType> member_type(EntityId c, NameId n) {

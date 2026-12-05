@@ -1589,6 +1589,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: test the ranking with an ambiguous pair as well as a winning one. A trial inherits the
     initialization's own gaps: #2474 turns an ambiguity into a choice.
   - Learned on #231.
+- **A new kind of member template inherits every check written for the old one.** Member alias
+  templates were the only member templates whose template-id is a type, and six lookup sites
+  tested `kind == type_alias && template_` to mean "a member type template". A member class
+  template passed through each of them as a plain class: `M<int> x;` in the class parsed `M` as a
+  type and failed at the `<`, while `O::M<int>` and uses in member bodies already worked.
+  - Do: before routing a new entity kind through an existing path, grep the path's checks for the
+    old kind (`DeclKind::type_alias && … template_`) and name the shared idea in one predicate
+    (`Sema::is_member_type_template`). Probe the new kind in every place a name can appear: in the
+    class, in a member body, in a default member initializer, qualified and as a base.
+  - Learned on #340.
 
 ## Evidence and tests
 
