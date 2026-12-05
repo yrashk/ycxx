@@ -88,6 +88,13 @@ using Stop = std::function<bool()>;
 std::vector<std::pair<std::string, std::string>> environment_now();
 bool diagnostic_terminal();
 
+struct DiagnosticStyle {
+  bool plain;
+  bool colors;
+};
+// The compiler's display options, including their command-line operand rules.
+DiagnosticStyle diagnostic_style(std::span<const std::string> argv);
+
 // The worker pool a session runs on (daemon design §8.2), the same in-process and in the daemon:
 // `YCXX_THREADS` workers (default: the hardware's concurrency) and the chaos seed
 // `YCXX_CHAOS_SEED`, which perturbs the schedule for tests. Outputs do not depend on either
@@ -310,7 +317,7 @@ bool is_shared_object(std::string_view f) {
 }
 
 // Parses the arguments, or says why it cannot.
-std::expected<Options, std::string> parse_options(std::span<const std::string_view> args) {
+std::expected<Options, std::string> parse_options(std::span<const std::string_view> args, bool validate_invocation = true) {
   Options o;
   o.pp.target = pp::native_target;
   std::vector<std::string_view> other_inputs;
@@ -417,6 +424,7 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     else if (is_source(a)) add_operand(Kind::source, o.sources, a);
     else other_inputs.push_back(a);
   }
+  if (!validate_invocation) return o;
   if (o.pp.compatibility == ast::Compatibility::gcc && !clang_bit_field_warning.empty())
     return std::unexpected(std::format("unsupported option '{}'", clang_bit_field_warning));
   o.warnings.compatibility(o.pp.compatibility);
@@ -661,6 +669,13 @@ bool diagnostic_terminal() {
   const char* term = std::getenv("TERM");
   const char* no_color = std::getenv("NO_COLOR");
   return ::isatty(STDERR_FILENO) && (!term || std::string_view(term) != "dumb") && (!no_color || !*no_color);
+}
+
+DiagnosticStyle diagnostic_style(std::span<const std::string> argv) {
+  // Launcher checks can fail before the invocation would need any compiler input.
+  if (auto options = parse_options(views(argv), /*validate_invocation=*/false))
+    return {options->plain_diagnostics, options->color_diagnostics.value_or(diagnostic_terminal())};
+  return {.plain = true, .colors = false};
 }
 
 Threads threads() {

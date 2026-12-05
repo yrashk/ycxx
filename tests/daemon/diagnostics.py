@@ -50,6 +50,16 @@ def terminal(env, args, **variables):
 
 
 def command_line(env):
+    watch_args = ['--watch', '--no-daemon', '-fsyntax-only', 'syntax.cpp']
+    status, watch = terminal(env, watch_args)
+    assert status == 2 and b"\x1b[1;31merror\x1b[0m: '--watch' needs the daemon" in watch, watch
+    assert b"\x1b[1;32mhelp\x1b[0m: remove '--no-daemon'" in watch, watch
+    status, no_color = terminal(env, ['-fno-color-diagnostics', *watch_args])
+    assert status == 2 and b"help: remove '--no-daemon'" in no_color and b'\x1b' not in no_color, no_color
+    status, plain = terminal(env, ['-fdiagnostics-plain-output', *watch_args])
+    assert status == 2 and plain == no_color.splitlines(keepends=True)[0], plain
+    assert terminal(env, ['-o', '-fno-color-diagnostics', *watch_args]) == (2, watch)
+
     def compile_file(path, *flags, status=1):
         args = ['-ffreestanding', '-fsyntax-only', *flags, path]
         cold = env.cxx(args, env.scope, env.cold)
