@@ -156,7 +156,7 @@ def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
     iss = ''.join(f'<li>{issue_link(n, issues)}</li>' for n in f['issues']) or '<li class="muted">none</li>'
     ok, total = f['examples']
     ex = f'{ok} of {total} pass' if total else 'none in the clauses only this feature cites'
-    if not measured:
+    if fm['inventory']['state'] != 'measured':
         ex = 'measurement unavailable'
     cases = f['coverage_tests']
     case_summary = f'{sum(t["expected"] == "PASS" for t in cases)} of {len(cases)} pass'

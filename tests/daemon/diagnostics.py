@@ -24,6 +24,8 @@ static_assert(choose(0) == 2);
 """
 AMBIGUOUS = 'void choose(int, long);\nvoid choose(long, int);\nvoid f() { choose(0, 0); }\n'
 SYNTAX = "auto tag() { return 'az'; }\nstruct Record { int value; }\n"
+MISSING_CLASS_SEMICOLON = 'struct Record { int value; }\n'
+MISSING_MACRO_SEMICOLON = '#define RECORD struct Record { int value; }\nRECORD\n'
 POLICIES_INCLUDE = Path(__file__).resolve().parents[2] / 'packages' / 'ycxx-policies' / 'include'
 POLICY_BUDGET = '''\
 #include <ycxx/effects.hpp>
@@ -100,6 +102,11 @@ def command_line(env):
     (env.scope / 'fixed.cpp').write_text(SYNTAX[:-1] + ';\n')
     assert compile_file('fixed.cpp', '-Wno-multichar', status=0) == b''
 
+    (env.scope / 'macro-semicolon.cpp').write_text(MISSING_MACRO_SEMICOLON)
+    macro = compile_file('macro-semicolon.cpp')
+    assert b"macro-semicolon.cpp:2:1: error: expected ';'" in macro and b'2 | RECORD\n    | ^~~~~~' in macro, macro
+    assert b'help: insert' not in macro and b'[dcl.pre]' in macro, macro
+
     flags = ('-ffreestanding', '-fsyntax-only', 'syntax.cpp')
     status, colored = terminal(env, flags)
     assert status == 1 and b'\x1b[1;33mwarning' in colored and b'\x1b[1;31m^' in colored, colored
@@ -124,6 +131,43 @@ def command_line(env):
     details = [r['errors'] for r in records if r.get('kind') == 'TuFront' and 'errors' in r]
     assert details and 'Number<Point>' in details[0] and '^~~~~' in details[0], details
     assert '\x1b' not in details[0], details
+
+
+def class_semicolon_trace(env):
+    source = MISSING_CLASS_SEMICOLON.rstrip('\n')
+    brace = len(source)
+    examples = (
+        ('missing-semicolon.cpp', MISSING_CLASS_SEMICOLON,
+         f"missing-semicolon.cpp:1:{brace}: error: expected ';'\n"
+         f"  1 | {source}\n"
+         f"    | {' ' * (brace - 1)}^\n"
+         f"help: insert ';' at missing-semicolon.cpp:1:{brace + 1}\n"),
+        ('generated-semicolon.cpp', MISSING_MACRO_SEMICOLON,
+         "generated-semicolon.cpp:2:1: error: expected ';'\n"
+         "  2 | RECORD\n"
+         "    | ^~~~~~\n"),
+    )
+    clause = "see: C++ working draft [dcl.pre] (https://eel.is/c++draft/dcl.pre)\n"
+    for name, text, detail in examples:
+        unit = env.scope / name
+        unit.write_text(text)
+        before = detail + clause
+        args = ['--trace-engine=json', '-ffreestanding', '-fsyntax-only', name]
+        for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+            status, _, stderr = env.cxx(args, env.scope, execution)
+            records = [json.loads(line) for line in stderr.splitlines()]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and final == {'exit_status': 1, 'diagnostics': before}, final
+            [build] = [event for event in records if event.get('kind') == 'Build']
+            assert build['outcome'] == outcome and build['errors'] == before, build
+            if outcome == 'executed':
+                assert any(event.get('kind') == 'TuFront' and event.get('errors') == before for event in records), records
+
+        unit.write_text(text.rstrip('\n') + ';\n')
+        status, _, stderr = env.cxx(args, env.scope, env.daemon)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [final] = [record for record in records if 'exit_status' in record]
+        assert status == 0 and final == {'exit_status': 0, 'diagnostics': ''}, final
 
 
 def instantiation_paths(env):
@@ -198,6 +242,53 @@ def editor_snapshot(env):
     editor.change(unit, CALL + '\n', 2)
     moved = diagnostic(2)
     assert moved['relatedInformation'][-1]['location']['range']['start'] == location(2, HEADER.index('a + a')), moved
+    assert editor.finish() == 0
+
+
+def editor_multicharacter_literal(env):
+    scope = env.scope.resolve()
+    source = "auto tag() { /* 🌱 */ return 'az'; }\n"
+    cases = (
+        ('warning.cpp', [], 2),
+        ('promoted.cpp', ['-Werror'], 1),
+        ('suppressed.cpp', ['-Werror', '-Wno-multichar'], None),
+    )
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, '-c', name]}
+        for name, flags, _ in cases
+    ]))
+    editor = Editor(env, scope)
+
+    def diagnostics(unit, version):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             'multicharacter literal diagnostics')
+        assert report is not None
+        return report['params']['diagnostics']
+
+    start = len(source[:source.index("'az'")].encode('utf-16-le')) // 2
+    for name, _, severity in cases:
+        unit = scope / name
+        unit.write_text(source, encoding='utf-8')
+        editor.open(unit, source)
+        published = diagnostics(unit, 1)
+        if severity is None:
+            assert published == [], published
+            continue
+        [warning] = published
+        assert warning['code'] == 'lex.multichar' and warning['severity'] == severity, warning
+        assert warning['range'] == {
+            'start': {'line': 0, 'character': start},
+            'end': {'line': 0, 'character': start + len("'az'")},
+        }, warning
+        assert warning['codeDescription']['href'].endswith('/lex.ccon'), warning
+        assert 'multicharacter literal has an implementation-defined value' in warning['message'], warning
+        assert 'help: use a string literal for text' in warning['message'], warning
+        assert '\x1b' not in warning['message'], warning
+
+    unit = scope / 'warning.cpp'
+    editor.change(unit, source.replace("'az'", "'a'"), 2)
+    assert diagnostics(unit, 2) == []
     assert editor.finish() == 0
 
 
@@ -341,8 +432,10 @@ def editor_quick_fix(env):
     assert diagnostics(3) == []
     assert actions(moved) == []
 
-    editor.change(unit, '#define RECORD struct Record { int value; }\nRECORD\n', 4)
+    editor.change(unit, MISSING_MACRO_SEMICOLON, 4)
     [macro] = diagnostics(4)
+    assert macro['code'] == 'syntax.missing_class_semicolon' and macro['message'] == "expected ';'", macro
+    assert macro['range'] == {'start': {'line': 1, 'character': 0}, 'end': {'line': 1, 'character': 6}}, macro
     assert actions(macro) == []
 
     # The real path's unsaved text wins in the shared overlay. Its edit cannot target the
@@ -381,15 +474,17 @@ def main():
     try:
         for name, source in (('number.hpp', HEADER), ('call.cpp', CALL), ('fallback.cpp', FALLBACK),
                              ('ambiguous.cpp', AMBIGUOUS), ('syntax.cpp', SYNTAX)):
-            (env.scope / name).write_text(source)
+            (env.scope / name).write_text(source, encoding='utf-8')
         if sys.argv[2:] == ['instantiations']:
             instantiation_paths(env)
         else:
             command_line(env)
+            class_semicolon_trace(env)
             editor_snapshot(env)
             instantiation_paths(env)
             editor_quick_fix(env)
             policy_budget(env)
+            editor_multicharacter_literal(env)
             policy_budget_missing_limit(env)
     finally:
         env.close()
