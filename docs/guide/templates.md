@@ -82,6 +82,16 @@ Fixed reference and single-pointer arguments can deduce through a unique most-de
 matches a named class-template parameter.
 [#1144](https://github.com/yrashk/ycxx/issues/1144)
 
+### Non-deduced parameters and arrays
+
+A parameter whose template parameters are all in non-deduced contexts takes no part in
+deduction, even inside a template-id, as in `std::format_string<Args...>`; its argument converts
+instead. `const T` deduces `T = char[2]` from `const char[2]`, so `std::remove_const_t` works on
+arrays. An alias such as `format_string<Args...>` expands over the function's pack, including an
+empty one, so `std::println("text")` works.
+[#2509](https://github.com/yrashk/ycxx/issues/2509) [#2513](https://github.com/yrashk/ycxx/issues/2513)
+[#2518](https://github.com/yrashk/ycxx/issues/2518)
+
 ## Template arguments
 
 ### `auto` non-type parameters
@@ -207,6 +217,15 @@ An explicitly specialized class can name a flat structural argument directly, as
 `template<> struct Pick<Key{1}>`. A later use with an equivalent named constant selects the same
 specialization. [#1248](https://github.com/yrashk/ycxx/issues/1248)
 
+## Explicit instantiation
+
+Programs can explicitly instantiate a function template specialization or a member function of a
+class template specialization, as in `extern template int get<char>(char);`,
+`template long twice(long);` or `template int Box<int>::size();`. An `extern template`
+declaration leaves a non-inline function to the unit that defines its instantiation. Classes,
+variables and member templates cannot be explicitly instantiated yet.
+[#2394](https://github.com/yrashk/ycxx/issues/2394) [#315](https://github.com/yrashk/ycxx/issues/315)
+
 ## Members of class templates
 
 ### Member alias templates and static data member templates
@@ -227,6 +246,18 @@ They can also declare static data member templates
 They can be partially specialized in the class (`template<class T> static constexpr int v<T*> = 2;`),
 also in a class template. They cannot be explicitly specialized yet.
 [#340](https://github.com/yrashk/ycxx/issues/340) [#1594](https://github.com/yrashk/ycxx/issues/1594)
+
+### Member class templates
+
+A class or class template can define a member class template in its body
+(`template<class T> struct O { template<class U> struct M { … }; };`), also after declaring it
+there. It is used as `O<T>::M<args>` anywhere, and as `M<args>` in the class, its members'
+bodies, its default member initializers and the class's other member classes. Its members see
+both argument lists and the class's injected-class-name, and its friends work as in any class
+template, hidden friends and friend function templates included. Its specializations are
+mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). Not yet: one defined outside the
+class, and its partial and explicit specializations.
+[#340](https://github.com/yrashk/ycxx/issues/340)
 
 ### Static data members defined outside the class
 
@@ -326,6 +357,10 @@ namespace-scope alias templates. [#1243](https://github.com/yrashk/ycxx/issues/1
 A binary operator chooses among the left operand's member operators and the non-member ones
 together, so a better non-member wins over a viable member, as in `std::cout << "hello "`.
 [#1851](https://github.com/yrashk/ycxx/issues/1851)
+
+The member operators include those a base class declares, unless the derived class hides them,
+so `in >> n` works on a `std::istringstream` and an operator inherited from a base works like an
+own member. [#2453](https://github.com/yrashk/ycxx/issues/2453)
 
 In a template, an operator on a member access or a call whose operand types are dependent, such as
 `a.value == b.value` or `x.base() != y.base()`, also finds operators declared after the template,
