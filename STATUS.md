@@ -3401,6 +3401,9 @@ template's tokens again with the arguments bound.
   [temp.deduct.partial]). A parameter whose template parameters all sit in non-deduced contexts,
   even inside a template-id such as `format_string<Args...>`, takes no part in deduction (#2509),
   and `const T` deduces `T = char[2]` from `const char[2]`, the cv being the elements' (#2513).
+  An alias template whose pack takes a function template's pack expands over that pack's
+  elements, so `format_string<Args...>` has one argument per element, none for an empty pack
+  (#2518).
 - **Overload resolution:** a template contributes the specialization deduction gives; a
   non-template beats an equally good specialization, and the more specialized template wins
   ([over.match.best]/2.4–2.5).
