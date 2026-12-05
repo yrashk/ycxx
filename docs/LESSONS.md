@@ -2361,6 +2361,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
+- **Report the stage that failed when replacing an archive (#2527).** Capture the filesystem
+  reason before cleaning up staging files. Use the user's destination path when reporting the
+  error and name the operation that failed.
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 - **An unreadable input still has an origin.** Keep the operand as written in the per-input build
