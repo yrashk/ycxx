@@ -5476,7 +5476,7 @@ public:
       if (member.ineligible || !trailing_constraints_satisfied(member.constraints)) continue;
       bool viable = true;
       for (std::size_t i = 0; i < std::min(args.size(), fn.params.size()) && viable; ++i)
-        viable = ics(args[i], fn.params[i]).viable;
+        viable = ics(args[i], fn.params[i], form != Construction::copy).viable;  // [over.best.ics]/4
       if (viable) return Ics{true, Ics::user_defined};
     }
     return Ics{};

@@ -313,7 +313,8 @@ Calling conversion functions:
 - Conversion functions inherited from a base class, virtual bases included, are candidates too,
   so a stream tests as bool through `basic_ios`'s `explicit operator bool` (`if (os << x)`,
   `!os`; input streams still need [#1892](https://github.com/yrashk/ycxx/issues/1892)).
-- Direct-initialization (`V v(s);`, `V(s)`) converts a constructor's argument through a
+- Direct-initialization (`V v(s);`, `V(s)`) and list-initialization (`V v{s, 1};`,
+  `V v = {s, 1};`) convert a constructor's argument through a converting constructor or a
   conversion function, so `std::string_view v(str)` and `std::string`'s `==` work. A class
   template specialization target, such as `view<char>`, converts by value, by reference or as a
   non-deduced operand, through its converting constructors or the source's conversion function.
@@ -322,7 +323,7 @@ References bound directly to a conversion function's result and explicit convers
 templates are not supported yet.
 [#339](https://github.com/yrashk/ycxx/issues/339) [#1468](https://github.com/yrashk/ycxx/issues/1468)
 [#1761](https://github.com/yrashk/ycxx/issues/1761) [#340](https://github.com/yrashk/ycxx/issues/340) [#1723](https://github.com/yrashk/ycxx/issues/1723)
-[#1724](https://github.com/yrashk/ycxx/issues/1724) [#1891](https://github.com/yrashk/ycxx/issues/1891)
+[#1724](https://github.com/yrashk/ycxx/issues/1724) [#1891](https://github.com/yrashk/ycxx/issues/1891) [#2474](https://github.com/yrashk/ycxx/issues/2474)
 
 A member access can name a non-template conversion function by its conversion-function-id,
 `x.operator T()` or `p->operator T()`, including in a requires-expression with a dependent object

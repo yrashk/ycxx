@@ -1639,6 +1639,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the out-parameter.
   - Learned on #285.
 
+- **Re-run an issue's "this form works" control before scoping the fix.** #2474 said
+  list-initialization dropped only a constructor *template* whose parameter needs a user-defined
+  conversion, and that an ordinary `Box(int, A)` worked. On `main` the ordinary form failed too:
+  list-initialization allowed no user-defined conversion for any constructor argument, a
+  restriction [over.best.ics]/4 imposes only on copy-initialization and a sole nested list. The
+  one-line fix also made the draft's [dcl.init.list] example 9 pass.
+  - Do: compile the issue's control case along with the failing one before reading the code, and
+    search for the narrowest flag that names the form (`constructor_argument_conversions_`).
+  - Learned on #2474.
+
 ## Evidence and tests
 
 - **A broad gate can hide a wider gap than the issue that names it.** #1780 listed "the implicit
