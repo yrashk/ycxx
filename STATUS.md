@@ -3191,6 +3191,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Member operators get the [over.oper] checks too; `S::operator@` and `N::operator@` define outside;
   unary `*` and `&` call operator functions; a deleted or ambiguous choice is an error, not the
   built-in operator. `N::T(…)` is a cast only when no function or variable hides N::T.
+- Member candidates of an operator expression are what qualified lookup of `operator@` finds in
+  the left operand's class, bases included ([over.match.oper]/3.1, [class.member.lookup]): a
+  derived stream's `in >> a` finds basic_istream's operator>>, a derived class hides a base's
+  operator, and a lookup that finds the name in two bases or through a private base is an error.
+  [#2453](https://github.com/yrashk/ycxx/issues/2453), [#1426](https://github.com/yrashk/ycxx/issues/1426)
+- A conditional whose arms are glvalues of one class category that differ only in cv
+  (`c ? const_pos : pos`) is a glvalue of the more qualified type ([expr.cond]/4.1, /5); it no
+  longer makes a prvalue copy. `std::istringstream`/`ostringstream` programs now pass the front
+  end and stop at link on virtual-base constructors (#1780).
 - Ordinary nonmember operators can be called explicitly as `operator+(a, b)`, `::operator+(a, b)`
   or `N::operator+(a, b)`. Unqualified calls use ordinary lookup and argument-dependent lookup.
   Qualified calls use namespace lookup. An unqualified member operator name can also use the
@@ -7143,7 +7152,7 @@ for calls and for selection against a static function-pointer target.
   templates named by a using-declarator, an enumerator of a non-base enumeration
   (`using button::up;`), and elaborated type specifiers naming a member type a using-declarator
   introduced (`struct D::X`) (#1425). Conversions do not consider a class with bases
-  (#339). Operator expressions do not find a base's member operators (#1426). Access to an inherited injected-class-name is not checked (#1427).
+  (#339). Access to an inherited injected-class-name is not checked (#1427).
 
 ## Pointer-to-member types and declarators (#238)
 
