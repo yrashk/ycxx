@@ -24,7 +24,8 @@ bool Sema::is_function_pack_pattern(NameId name) {
   return types().kind(l.type) == TypeKind::pack_expansion;
 }
 
-auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<u32> type_at, bool search_locals, std::optional<EntityId>* qualifier_namespace) -> std::optional<QualType> {
+auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<u32> type_at, bool search_locals,
+                      std::optional<EntityId>* qualifier_namespace, bool destructor_name) -> std::optional<QualType> {
   // Innermost block first: a block-scope typedef-name, block using-declaration, or a local that hides the type.
   for (std::size_t d = search_locals ? scopes_.size() : 0; d-- > 0;) {
     if (!elaborated) {
@@ -54,7 +55,7 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
   // For a local class, its enclosing blocks are inside the template's scope and are checked first.
   if (!outer())
     if (const ast::TemplateParamSema* p = template_param(name)) {
-      if (elaborated || p->kind != ast::TemplateArgKind::type) return std::nullopt;
+      if ((elaborated && !destructor_name) || p->kind != ast::TemplateArgKind::type) return std::nullopt;
       if (auto a = bound_arg(*p)) return a->type;
       return p->type;
     }
@@ -158,7 +159,7 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
     if (auto t = outer_block_class_name(name, elaborated, aliases, type_at, hidden)) return t;
     if (hidden) return std::nullopt;
     if (const ast::TemplateParamSema* p = template_param(name)) {
-      if (elaborated || p->kind != ast::TemplateArgKind::type) return std::nullopt;
+      if ((elaborated && !destructor_name) || p->kind != ast::TemplateArgKind::type) return std::nullopt;
       if (auto a = bound_arg(*p)) return a->type;
       return p->type;
     }
@@ -171,10 +172,11 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
   const auto take = [&](const ast::DeclSema& s) { found = s, has_found = true; };
   for (auto p = own.rbegin(); p != own.rend() && !has_found; ++p)
     if (p->name == name) take(p->sema);
-  if (qualifier_namespace && type_at && !has_found) {
+  if ((qualifier_namespace || destructor_name) && type_at && !has_found) {
     const auto before = diag_count();
-    if (auto scope = qualifier_scope(name, *type_at, q_->qualifier_decls(name, std::nullopt, directives()))) {
-      *qualifier_namespace = scope->ns;
+    if (auto scope = qualifier_scope(name, *type_at,
+                                     q_->qualifier_decls(name, std::nullopt, directives(), /*type_only=*/destructor_name))) {
+      if (qualifier_namespace) *qualifier_namespace = scope->ns;
       return scope->type;
     }
     if (!has_error_since(before) && member_introduction && member_introduction->name == name)
@@ -2679,12 +2681,14 @@ auto Sema::qualified_destructor_type(QualType object, bool global,
     if (auto named = member_scope(*before_type, name, name_at, /*terminal=*/true))
       if (auto result = selected(named->type)) return result;
   } else {
-    if (auto result = selected(class_name(name, /*elaborated=*/true, /*aliases=*/true))) return result;
-    if (object_scope)
+    if (object_scope) {
       if (auto named = member_scope(*object_scope, name, name_at, /*terminal=*/true))
-        if (auto result = selected(named->type)) return result;
-    // In a specialization, a type template parameter may be the destructor name.
-    if (auto result = selected(class_name(name, /*elaborated=*/false, /*aliases=*/true))) return result;
+        if (auto result = selected(named->type); result && !has_error_since(before)) return result;
+      truncate_diags(before);
+    }
+    if (auto result = selected(class_name(name, /*elaborated=*/true, /*aliases=*/true, name_at,
+                                          /*search_locals=*/true, nullptr, /*destructor_name=*/true)))
+      return result;
   }
   if (!has_error_since(before)) diag(name_at, Diag::destructor_type_mismatch, name, type);
   return std::nullopt;

@@ -57,3 +57,16 @@ void ambiguous_namespace(Base* base, Other* other) {
   other->Imported::Alias::~Alias(); //! error
   base->Imported::Scope::~Alias(); //! error
 }
+
+namespace ScalarFirst { using Name = int; }
+namespace ScalarSecond { using Name = long; }
+namespace Unqualified {
+using namespace ScalarFirst;
+using namespace ScalarSecond;
+using Int = int;
+using Long = long;
+void ambiguous_terminal(int* first, long* second) {
+  first->Int::~Name(); //! error
+  second->Long::~Name(); //! error
+}
+}
