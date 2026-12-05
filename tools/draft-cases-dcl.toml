@@ -1,5 +1,22 @@
 # Test context for examples from the pinned draft's declarations chapter.
 
+["dcl.constexpr-2"]
+fingerprint = "1c83e21c62ba0809"
+reason = "Force the uninitialized read in constant evaluation and check the valid constexpr calls. GCC diagnoses the read and ycxx and Clang diagnose the required initializer."
+replace = [
+    { from = '//! error: uninitialized read of s.a', to = '//! error[gcc]: uninitialized read of s.a' },
+]
+append = '''
+
+static_assert(square(3) == 9);
+static_assert(long_max() == 2147483647L);
+static_assert(abs(-4) == 4);
+static_assert(constant_non_42(41) == 41);
+static_assert(prev(7) == 6);
+static_assert(g(2, 3) == 4);
+constexpr int forced_uninit = uninit(); //! error[ycxx] //! error[clang]: uninitialized read of s.a
+'''
+
 ["dcl.type.cv-1"]
 fingerprint = "d1fe1f7bcc59bf3a"
 reason = "Put the declarations and statements in a function scope."
