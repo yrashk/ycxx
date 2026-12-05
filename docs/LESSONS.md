@@ -1667,6 +1667,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     probe alone would not have shown.
   - Learned on #307.
 
+- **A module rejection test needs its import providers first.** In the pinned self-import
+  example, an absent primary interface causes the compiler to stop before it checks the explicit
+  import. The interface dependency cycle also needs a graph-level verdict because every ordering
+  leaves at least one provider unavailable.
+  - Do: compile the primary interface, check the exact self-import diagnostic, and verify that
+    removing the explicit import lets the implementation compile. Compare dependency scans when
+    the example has no valid compilation order.
+  - Learned on #2372.
+
 - **A native unwind scenario's caller needs unwind information too.** On #2162, a constructor's
   landing pads were right, yet its scenario terminated: the `extern "C"` function that called the
   constructor had nothing to destroy, so it had no landing pad, and x86-64 Linux writes no FDE
