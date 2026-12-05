@@ -8146,8 +8146,11 @@ the body. A non-generic lambda body uses its own evaluation context.
   `__unknown_token<T>.stop_possible()`. Reading it is diagnosed as not usable, and a virtual call
   on it as having a constexpr-unknown dynamic type (`tests/own/consteval/unknown-objects`).
 - The interpreter builds such a global object lazily (`Machine::unknown_global_object` and
-  `unknown_global_reference`). `Evaluator::evaluate` imports class reference parameters as opaque
-  referents.
+  `unknown_global_reference`). `Evaluator::evaluate` imports class parameters and class reference
+  parameters as opaque referents when the expression names them. In a class template's
+  definition, a parameter of the current instantiation has no object to import, so a condition
+  that names none of them, such as libycxx's `if constexpr (__cfg::exceptions)` beside an
+  `expected& __rhs`, no longer fails with "the IR is ill-formed here" (#2564).
 - A namespace-scope reference bound to such a class object, as in `Box<int>& ok = i;`, now has a
   constant initializer, its address (#367, `class-reference-binding.run.cpp`). A call through a
   namespace-scope closure object that is not `constexpr`, as in `auto ID = [](auto a) { return a; };`
