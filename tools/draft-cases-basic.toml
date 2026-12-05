@@ -25,11 +25,11 @@ append = '}'
 
 ['basic.scope.pdecl-3']
 fingerprint = "2883ee9ec75138d7"
-reason = 'Put the enum in a nested block and check that its initializer finds the outer x.'
+reason = 'Check the initialized enumerator and the restored outer variable in nested block scope.'
 prepend = 'void example() {'
-replace = [{ from = '{ enum { x = x }; }', to = '{ enum { x = x }; static_assert(x == 12); }' }]
-append = '}'
-xfail = 'A local unnamed enum in a block statement is unsupported.'
+replace = [{ from = '{ enum { x = x }; }', to = '{ enum { x = x }; static_assert(x == 12 && __is_enum(decltype(x))); }' }]
+append = '''static_assert(x == 12 && !__is_enum(decltype(x)));
+}'''
 
 ['basic.scope.block-1']
 fingerprint = "bf28e49bdff6509e"
