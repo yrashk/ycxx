@@ -102,10 +102,16 @@ assertion = '''assert error['range'] == {'''
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
 regression = "tests/daemon/macro_diagnostics.py"
-assertion = '''assert any(e.get('kind') == 'TuFront' and 'macro defined here' in e.get('errors', '') for e in events)'''
+assertion = '''assert any(e.get('kind') == 'TuFront' and 'macro defined here' in e.get('errors', '')'''
 surfaces = ["json"]
+
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''the Pp error origin shows the extra argument and definition in color'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "pp.macro_arity.empty_extra_argument"
