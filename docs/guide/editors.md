@@ -13,6 +13,15 @@ It works through the [daemon](./resident.md), without unsaved text ever reaching
 file is checked with the flags of its last build, or else with its line in the project's
 `compile_commands.json`.
 
+Compiler diagnostics include source ranges and related declarations or failed requirements when
+available. The language server takes those locations from the same source snapshot as the
+compiler, including unsaved buffers.
+
+Editors that support versioned code actions can apply a quick fix when the compiler has a
+verified insertion. For example, select **Insert ';'** on a class missing its final semicolon.
+The editor applies the change to the document version that produced the diagnostic.
+[#2221](https://github.com/yrashk/ycxx/issues/2221)
+
 ## Check YCXX Policies
 
 Opt in with `-fcheck-policies` in a syntax check or a build, for any target: arm64 macOS, x86-64
@@ -22,6 +31,8 @@ Linux or AArch64 Linux. YCXX:
 - ends shared borrows after their last reachable use
 - verifies declared effect bounds and usage grades across direct calls in checked sources and
   explicit objects
+- shows the earlier use of a consumed resource and explains effect budgets as a limit per call,
+  with the contract and contributing calls when their locations are available
 
 Applications can compose typed C++ declarations and reflection annotations.
 

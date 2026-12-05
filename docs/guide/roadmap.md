@@ -12,9 +12,10 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   [#411](https://github.com/yrashk/ycxx/issues/411)
 - 128-bit integers through an ellipsis ([#1247](https://github.com/yrashk/ycxx/issues/1247)),
   and enumerations with a 128-bit underlying type or initializer ([#1176](https://github.com/yrashk/ycxx/issues/1176)).
-- Lambdas in default member initializers and in member and template function default arguments
+- Lambdas in default member initializers, in default arguments involving templates, and in
+  default arguments added to out-of-class definitions
   ([#338](https://github.com/yrashk/ycxx/issues/338)),
-  tuple-like structured bindings, structured bindings to bit-fields or inherited members,
+  structured bindings to bit-fields,
   and inheriting constructors.
 - Broader native construction, virtual dispatch and table emission, constructing classes with
   virtual bases ([#1780](https://github.com/yrashk/ycxx/issues/1780)),
@@ -36,6 +37,10 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   full table is [#639](https://github.com/yrashk/ycxx/issues/639).
 
 ## In progress
+
+- Compiler diagnostics across parsing, preprocessing, templates, constant evaluation and the
+  driver. The rollout tracks representative reports and their regressions.
+  [#2196](https://github.com/yrashk/ycxx/issues/2196)
 
 - Optimizer groundwork includes the bounded linear constraint model, FlatZinc export, and
   reproducible solver builds. The [optimizer experiments](../../docs/BUILDING.md#optimizer-experiments)

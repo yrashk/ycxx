@@ -79,7 +79,8 @@ public:
 
   // The predefined macros and the command line's, as the text of `<built-in>` ([cpp.predefined]).
   std::string builtin_text() const {
-    std::string s = predefined_text(*config.target, config.freestanding, config.pic, config.compatibility);
+    std::string s = predefined_text(*config.target, config.freestanding, config.pic, config.compatibility,
+                                    config.exceptions_enabled);
     for (const auto& [name, value] : config.macros) {
       if (value) s += std::format("#define {} {}\n", name, *value);
       else s += std::format("#undef {}\n", name);
@@ -637,6 +638,8 @@ private:
   // An argument as written, its tokens unreplaced.
   struct Arg {
     std::vector<PTok> raw;
+    // The variable arguments, left out of the invocation with the comma before them.
+    bool omitted = false;
     // Its replacement, made once ([cpp.subst]/1) at its first use, whose argument expansion is
     // `tag`; later uses relocate it.
     std::optional<std::vector<PTok>> replaced;
@@ -705,14 +708,23 @@ private:
     if (named == 0 && !def.variadic && k == 1 && args[0].raw.empty()) args.clear();
     // Ill-formed or not, the invocation ends at its `)`.
     f.out.continuations.push_back({static_cast<u32>(f.out.tokens.size()), site(f, name), site(f, close)});
+    auto report_arity = [&](const PTok& at, lex::LexDiag kind) {
+      const Bound binding = bound_for(frames_.size() - 1, def.name, def);
+      // A reused region names the entry-state definition through a binding.
+      const TokLoc definition{binding.outer ? u16(bound_file | binding.binding) : binding.file, 0,
+                              binding.outer ? 0 : binding.offset};
+      const auto written_call = name.loc.expansion == 0 ? std::optional(name.loc) : std::nullopt;
+      report(f, at, kind, named, args.size());
+      f.out.diags.back().macro_arity = Diag::MacroArity{def.name, definition, written_call, def.variadic};
+    };
     if (k < named) {
-      report(f, close, lex::LexDiag::too_few_arguments);
+      report_arity(name, lex::LexDiag::too_few_arguments);
       return std::nullopt;
     }
-    if (def.variadic && k == named) args.emplace_back();  // the variable arguments omitted
+    if (def.variadic && k == named) args.emplace_back().omitted = true;
     if (args.size() > named + (def.variadic ? 1 : 0)) {
       const std::vector<PTok>& first = args[std::min(named, args.size() - 1)].raw;
-      report(f, first.empty() ? close : first.front(), lex::LexDiag::too_many_arguments);
+      report_arity(first.empty() ? close : first.front(), lex::LexDiag::too_many_arguments);
       return std::nullopt;
     }
     return args;
@@ -768,12 +780,13 @@ private:
     return TokLoc{w.file, expansion, def.offsets[i] - w.base};
   }
 
-  // The parameter a replacement-list token names: its index, `params.size()` for `__VA_ARGS__`.
+  // The parameter a replacement-list token names: its index, `params.size()` for the variable
+  // arguments (`__VA_ARGS__`, or a named variadic parameter's name).
   std::optional<std::size_t> param(const MacroDef& def, const Tok& t) const {
     if (!def.function_like || t.kind != Tk::identifier) return std::nullopt;
     for (std::size_t k = 0; k < def.params.size(); ++k)
       if (def.params[k] == t.payload) return k;
-    if (def.variadic && t.payload == va_args_) return def.params.size();
+    if (def.variadic && t.payload == (def.va_name ? *def.va_name : va_args_)) return def.params.size();
     return std::nullopt;
   }
   bool is_va_opt(const MacroDef& def, const Tok& t) const {
@@ -857,6 +870,27 @@ private:
         content.front().tok.tok.flags = u8((content.front().tok.tok.flags & ~tok_flag::whitespace) | ws);
         out.insert(out.end(), content.begin(), content.end());
         i = j;
+        continue;
+      }
+      // GNU comma elision (docs/EXTENSIONS.md): in `, ## __VA_ARGS__` the `##` pastes nothing,
+      // and the comma goes too when the variable arguments are omitted, or empty in a macro
+      // that has only them.
+      if (t.kind == Tk::comma && is_paste(i + 1) && i + 2 < end && param(def, body[i + 2]) == def.params.size()) {
+        const Arg& va = args[def.params.size()];
+        if (va.raw.empty() && (va.omitted || def.params.empty())) {
+          i += 2;
+          continue;
+        }
+        out.push_back(Item{PTok{t, body_loc(def, w, i, w.expansion), false}, false, false});
+        // The variable arguments follow the comma unreplaced, as an operand of `##` is, with the
+        // whitespace they were written with rather than the replacement list's.
+        std::vector<PTok> toks = argument(f, def, w, args, def.params.size(), i + 2, true);
+        i += 2;
+        if (toks.empty()) {
+          out.push_back(Item{PTok{Tok{Tk::eof, 0, 0}, body_loc(def, w, i, w.expansion), false}, true, false});
+          continue;
+        }
+        for (PTok& a : toks) out.push_back({a});
         continue;
       }
       if (auto p = param(def, t)) {
@@ -1934,7 +1968,15 @@ private:
             report(f, line[i], lex::LexDiag::macro_param_duplicate);
             return;
           }
-          def->params.push_back(line[i++].tok.payload);
+          // A GNU named variadic parameter, `rest...`, names the variable arguments
+          // (docs/EXTENSIONS.md).
+          if (i + 1 < line.size() && line[i + 1].tok.kind == Tk::ellipsis) {
+            def->variadic = true;
+            def->va_name = line[i].tok.payload;
+            i += 2;
+          } else {
+            def->params.push_back(line[i++].tok.payload);
+          }
         } else {
           report(f, i < line.size() ? line[i] : line.back(), lex::LexDiag::macro_param_expected);
           return;
@@ -1982,6 +2024,9 @@ private:
       // [cpp.replace.general]/5–6: __VA_ARGS__ and __VA_OPT__ only in a variadic macro.
       if (t.kind == Tk::identifier && (t.payload == va_args_ || t.payload == va_opt_) && !def.variadic)
         return std::pair{k, lex::LexDiag::va_outside_variadic};
+      // Nor __VA_ARGS__ where the variable arguments have a name (GCC and Clang warn, and keep it).
+      if (t.kind == Tk::identifier && t.payload == va_args_ && def.va_name)
+        return std::pair{k, lex::LexDiag::va_args_named};
       if (is_va_opt(def, t)) {
         // [cpp.subst]/3: `__VA_OPT__ ( pp-tokens )`, not nested.
         if (k + 1 >= b.size() || b[k + 1].kind != Tk::l_paren) return std::pair{k + 1, lex::LexDiag::va_opt_malformed};
@@ -2018,6 +2063,7 @@ private:
     Hasher h;
     h.bytes(s_->spellings.name(m.name)).uint(u8(m.function_like)).uint(u8(m.variadic));
     for (u32 p : m.params) h.bytes(s_->spellings.name(p)).uint(u8(0));
+    if (m.va_name) h.bytes(s_->spellings.name(*m.va_name)).uint(u8(1));  // unlike `rest, ...`
     h.uint(m.body.size());
     for (std::size_t i = 0; i < m.body.size(); ++i) {
       const Tok& t = m.body[i];

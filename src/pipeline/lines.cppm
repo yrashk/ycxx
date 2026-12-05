@@ -5,41 +5,18 @@ export module ycxx.pipeline:lines;
 
 import std;
 import ycxx.ast;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.items;
+import ycxx.lex;
 import ycxx.pp;
 
 export namespace ycxx::pipeline {
 
-struct LineColumn {
-  std::uint32_t line = 1;    // from 1
-  std::uint32_t column = 1;  // from 1, in bytes
-  bool operator==(const LineColumn&) const = default;
-};
-
-class LineTable {
- public:
-  // Lines end at LF, CR LF or a lone CR ([lex.phases]/1 maps both to new-lines).
-  explicit LineTable(std::string_view text) : size_(static_cast<std::uint32_t>(text.size())), starts_(pp::line_starts(text)) {}
-
-  // An offset past the end is the end of the file.
-  LineColumn line_column(std::uint32_t offset) const {
-    offset = std::min(offset, size_);
-    auto it = std::ranges::upper_bound(starts_, offset);
-    auto line = static_cast<std::uint32_t>(it - starts_.begin());
-    return {line, offset - starts_[line - 1] + 1};
-  }
-  // The byte offset of a 1-based line and byte column, clamped to the text: the inverse of
-  // `line_column`.
-  std::uint32_t offset_of(std::uint32_t line, std::uint32_t column) const {
-    const auto l = std::clamp<std::size_t>(line, 1, starts_.size()) - 1;
-    return std::min(size_, starts_[l] + (column ? column - 1 : 0));
-  }
-
- private:
-  std::uint32_t size_;
-  std::vector<std::uint32_t> starts_;  // the offset each line starts at
-};
+using diagnostics::DiagnosticFile;
+using diagnostics::DiagnosticSource;
+using diagnostics::LineColumn;
+using diagnostics::LineTable;
 
 // The file and byte offset of an item location (ast.md §8.3, steps 1–3).
 std::optional<pp::TokLoc> source_site(ast::Interners& in, const pp::Region& region, const items::Items& items, ast::Loc at);
@@ -64,6 +41,9 @@ class SourceLocations {
       : cx_(cx), source_(source), file_(file), region_(region), items_(items) {}
 
   std::string at(pp::TokLoc loc);
+  std::optional<DiagnosticSource> range(pp::TokLoc first, pp::TokLoc last, bool written);
+  std::optional<DiagnosticSource> tokens(std::size_t first, std::size_t last);
+  std::optional<DiagnosticSource> tokens(ast::Interners& in, engine::DiagnosticRange range);
   std::optional<SourcePosition> at(ast::Interners& in, ast::Loc loc) {
     if (const auto site = source_site(in, region_, items_, loc)) return SourcePosition{site->offset, at(*site)};
     return std::nullopt;
@@ -75,7 +55,8 @@ class SourceLocations {
   pp::FileId file_;
   const pp::Region& region_;
   const items::Items& items_;
-  std::map<std::uint16_t, LineTable> lines_;
+  DiagnosticFile* source_file(std::uint16_t id);
+  std::map<std::uint16_t, DiagnosticFile> files_;
 };
 
 }  // namespace ycxx::pipeline
@@ -128,30 +109,60 @@ engine::SourceSpan item_span(const engine::Db& db, ast::Interners& in, pp::FileI
   return {};
 }
 
-std::string SourceLocations::at(pp::TokLoc loc) {
-  if (loc.file >= region_.files.size()) return {};
-  const bool main = loc.file == 0;
-  const std::string& name = main ? source_.path : region_.files[loc.file];
-  auto it = lines_.find(loc.file);
-  if (it == lines_.end()) {
-    // With `-fproposal=`, offsets are into the lowered text, which keeps the original lines.
-    const auto lowered = [&](std::string_view text) {
-      return pp::lowered_text(source_.config.proposals, pp::Files::normalize(name), std::string(text));
-    };
-    if (main && source_.config.view == pp::View::disk)
-      it = lines_.try_emplace(loc.file, lowered(cx_.fetch<pp::FileText>(file_))).first;
-    else if (!main && name == "<built-in>") {
-      pp::Session& ps = pp::session_for(source_.config);
-      std::lock_guard lock(ps.mutex);
-      it = lines_.try_emplace(loc.file, ps.builtin_text()).first;
-    } else {
-      const auto& text = pp::source_content(cx_, source_, name);
-      if (!text) return {};
-      it = lines_.try_emplace(loc.file, lowered(*text)).first;
-    }
+DiagnosticFile* SourceLocations::source_file(std::uint16_t id) {
+  if (id >= region_.files.size()) return nullptr;
+  if (auto it = files_.find(id); it != files_.end()) return &it->second;
+  const bool main = id == 0;
+  const std::string& name = main ? source_.path : region_.files[id];
+  std::string text;
+  if (main && source_.config.view == pp::View::disk) {
+    text = cx_.fetch<pp::FileText>(file_);
+  } else if (!main && name == "<built-in>") {
+    pp::Session& ps = pp::session_for(source_.config);
+    std::lock_guard lock(ps.mutex);
+    text = ps.builtin_text();
+  } else {
+    const auto& input = pp::source_content(cx_, source_, name);
+    if (!input) return nullptr;
+    text = *input;
   }
-  const LineColumn lc = it->second.line_column(loc.offset);
-  return std::format("{}:{}:{}", main ? name : region_.file_names[loc.file], lc.line, lc.column);
+  const bool original = source_.config.proposals.empty();
+  if (!original && name != "<built-in>")
+    text = pp::lowered_text(source_.config.proposals, pp::Files::normalize(name), std::move(text));
+  return &files_.try_emplace(id, name, std::move(text), original && !name.starts_with('<')).first->second;
+}
+
+std::string SourceLocations::at(pp::TokLoc loc) {
+  const DiagnosticFile* input = source_file(loc.file);
+  if (!input) return {};
+  const LineColumn lc = input->at(loc.offset);
+  return std::format("{}:{}:{}", loc.file == 0 ? input->name() : region_.file_names[loc.file], lc.line, lc.column);
+}
+
+std::optional<DiagnosticSource> SourceLocations::range(pp::TokLoc first, pp::TokLoc last, bool written) {
+  DiagnosticFile* file = source_file(first.file);
+  if (!file) return std::nullopt;
+  const auto end = first.file == last.file && first.offset <= last.offset ? last.offset : first.offset;
+  return file->range(first.offset, end, written);
+}
+
+std::optional<DiagnosticSource> SourceLocations::tokens(std::size_t first, std::size_t last) {
+  if (first >= region_.locs.size() || last >= region_.locs.size() || last < first) return std::nullopt;
+  auto a = region_.site(first);
+  auto b = region_.site(last);
+  bool written = a.file == b.file && a.offset <= b.offset && region_.locs[first].expansion == 0 &&
+                 region_.locs[last].expansion == 0;
+  if (!written) b = a;
+  return range(a, b, written);
+}
+
+std::optional<DiagnosticSource> SourceLocations::tokens(ast::Interners& in, engine::DiagnosticRange range) {
+  for (const items::Item& it : items_.items) {
+    if (in.items.add<ast::ItemId>(it.id) != ast::ItemId(range.first.item)) continue;
+    const std::size_t first = std::min<std::size_t>(it.begin + range.first.offset, region_.locs.size() - 1);
+    return tokens(first, std::min(first + std::max(1u, range.tokens) - 1, region_.locs.size() - 1));
+  }
+  return std::nullopt;
 }
 
 }  // namespace ycxx::pipeline

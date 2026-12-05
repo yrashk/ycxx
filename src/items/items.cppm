@@ -129,6 +129,9 @@ struct Item {
   u32 brace_end = 0;
   u32 template_depth = 0;  // the number of template-heads
   bool specialization = false;  // `template<>`: an explicit specialization ([temp.expl.spec])
+  // `extern template declaration` or `template declaration`, with no template-head: an explicit
+  // instantiation ([temp.explicit]). It introduces no name ([temp.explicit]/5).
+  bool explicit_instantiation = false;
   // A deduction-guide ([temp.deduct.guide]): the template-name it is for. It declares no name
   // lookup finds; empty for any other item.
   std::string deduction_guide;
@@ -519,6 +522,9 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
     at(k).end = i_ = j + 2;
     return k;
   }
+  if ((kind(j) == Tk::kw_template && kind(j + 1) != Tk::less) ||
+      (kind(j) == Tk::kw_extern && kind(j + 1) == Tk::kw_template && kind(j + 2) != Tk::less))
+    at(k).explicit_instantiation = true;
   // Template heads; `template<>` begins an explicit specialization, which is no template
   // ([temp.expl.spec]/1).
   while (kind(j) == Tk::kw_template && kind(j + 1) == Tk::less) {
@@ -686,7 +692,7 @@ void Splitter::general(u32 k, u32& unnamed_types) {
     case Tk::l_paren: {
       // An integer-literal-led `auto(...)` is an expression, including inside a template-id.
       const bool decay_copy = prev == Tk::kw_auto && kind(j + 1) == Tk::int_lit;
-      if (!initializer && prev != Tk::kw_decltype && prev != Tk::kw_noexcept && prev != Tk::kw_alignas &&
+      if (!initializer && prev != Tk::kw_decltype && prev != Tk::kw___typeof && prev != Tk::kw_noexcept && prev != Tk::kw_alignas &&
           prev != Tk::kw_sizeof && prev != Tk::kw_alignof && prev != Tk::kw_explicit && prev != Tk::kw_typeid &&
           prev != Tk::kw_static_assert && prev != Tk::kw_asm && prev != Tk::kw_requires && !decay_copy &&
           !(prev == Tk::kw_operator) &&
@@ -928,7 +934,9 @@ private:
     Item& it = out_.items[k];
     if (it.template_depth > 0 && (flags & name_flag::enumerator) == 0) flags |= name_flag::template_;
     // `template<…> class-key X<args>`, `template<…> T v<args>`: a partial specialization's name.
-    if (it.specialization || (it.template_depth > 0 && kind(at + 1) == Tk::less && !n.starts_with("operator")))
+    // An explicit instantiation's names are no declarations lookup finds either.
+    if (it.specialization || it.explicit_instantiation ||
+        (it.template_depth > 0 && kind(at + 1) == Tk::less && !n.starts_with("operator")))
       flags |= name_flag::specialization;
     it.names.push_back({std::move(n), at - it.begin, static_cast<u32>(it.names.size()), flags});
   }
@@ -1238,11 +1246,11 @@ private:
       Tk t = kind(n);
       if (t == Tk::l_square && kind(n + 1) == Tk::l_square) {
         n = match(n);
-      } else if (((t == Tk::kw_decltype || t == Tk::kw_alignas || t == Tk::kw_noexcept || t == Tk::kw_explicit ||
-                   t == Tk::kw_sizeof) &&
+      } else if (((t == Tk::kw_decltype || t == Tk::kw___typeof || t == Tk::kw_alignas || t == Tk::kw_noexcept ||
+                   t == Tk::kw_explicit || t == Tk::kw_sizeof) &&
                   kind(n + 1) == Tk::l_paren) ||
                  gnu_extension(n) || (transform_trait(n) && kind(n + 1) == Tk::l_paren)) {
-        has_type = has_type || t == Tk::kw_decltype || transform_trait(n);
+        has_type = has_type || t == Tk::kw_decltype || t == Tk::kw___typeof || transform_trait(n);
         n = match(n + 1);
       } else if (t == Tk::identifier && kind(n + 1) == Tk::ellipsis && kind(n + 2) == Tk::l_square) {
         // A pack-index-specifier `T...[I]` ([dcl.type.pack.index]) spells a type, not a name.
@@ -1296,6 +1304,17 @@ private:
         // A ptr-operator after `(` starts a grouped declarator, including `T (C::*p)(…)`, unless
         // the `(` follows a declarator-id after a type: `S s(&i)` initializes `s`.
         bool ptr = kind(n + 1) == Tk::star || kind(n + 1) == Tk::amp || kind(n + 1) == Tk::ampamp || member_ptr_ahead(n + 1, to);
+        // A member declaration declares no other class's constructor, so in `N::S(x);` the
+        // qualified name is the type and the parentheses group the declarator (#1722); a
+        // friend can name another class's constructor.
+        const u32 parent = out_.items[k].parent;
+        if (cand != none && n == cand_end && !typed_name && qual_begin != none && !f.friend_ && parent != none &&
+            out_.items[parent].kind == ItemKind::class_def) {
+          cand = none;
+          qual_begin = none;
+          spelled.clear();
+          has_type = true;
+        }
         if (cand != none && n == cand_end && (!ptr || typed_name)) {
           function = true;
           break;

@@ -21,6 +21,13 @@ build/bin/ycxx cxx hello.cpp -o hello && ./hello
 A Release build compiles a 40,000-statement function in 0.4 s instead of Debug's 5.3 s on an
 M-series Mac ([#726](https://github.com/yrashk/ycxx/issues/726)).
 
+### Which ycxx this is
+
+`ycxx --version` names the version, and for a build of any commit other than the tagged release,
+its git revision and commit date: `ycxx 0.0.1 (git 0d09d4813, 2026-12-05)`. `-dirty` marks
+uncommitted changes to tracked files
+([#2455](https://github.com/yrashk/ycxx/issues/2455)).
+
 ## Compile and run programs on macOS
 
 `ycxx cxx a.cpp -o a` builds an executable with ycxx's own front end, IR, AArch64 code generator
@@ -117,8 +124,7 @@ ycxx built on arm64 Linux uses it by default
 - Not yet: `try`/`catch` beyond that subset (as on x86-64 Linux,
   [#89](https://github.com/yrashk/ycxx/issues/89)), and explicitly aligned classes passed by
   value.
-- ycxx's own test suite runs for this target, and fails only where x86-64 Linux does (some
-  cleanups around throwing calls, [#1932](https://github.com/yrashk/ycxx/issues/1932)), except
+- ycxx's own test suite runs for this target, and fails only where x86-64 Linux does, except
   that `dynamic_cast` to `void*` is x86-64 Linux's only so far.
 - The GNU `__atomic_*` built-ins and their macros are accepted as on the other targets
   ([#2004](https://github.com/yrashk/ycxx/issues/2004)). The C++ standard library's headers that
@@ -138,6 +144,11 @@ described in [Static executables with `-nostdlib`](#static-executables-with--nos
 `-fno-exceptions` diagnoses active `throw` and block `try` constructs. Native objects retain
 ordinary destruction and eligible plain unwind frames.
 [#980](https://github.com/yrashk/ycxx/issues/980)
+
+With exceptions on, ycxx defines `__cpp_exceptions` as `199711L` on Linux, as GCC and Clang do,
+so the C++ library's headers throw their exceptions. `-fno-exceptions` leaves it undefined. On
+arm64 macOS it stays undefined for now, and the headers take their no-exceptions paths
+([#2050](https://github.com/yrashk/ycxx/issues/2050), [#1930](https://github.com/yrashk/ycxx/issues/1930)).
 
 ### `-fno-rtti`
 
@@ -172,11 +183,28 @@ are accepted and select no warning. [#1014](https://github.com/yrashk/ycxx/issue
 
 ### Errors and diagnostics
 
-Errors are reported as `file:line:col: error: …`. Errors during replay of a written default member
-initializer point to the initializer. [#806](https://github.com/yrashk/ycxx/issues/806)
+Errors and warnings start with `file:line:col`. Source excerpts, related notes and fix suggestions
+follow when the compiler has that information. Terminal output highlights the severity and source
+underlines in color. Use `-fno-color-diagnostics` or set `NO_COLOR` to turn off color, and use
+`-fdiagnostics-plain-output` for one line per diagnostic.
+
+When a primary source file can't be read, the compiler and the engine's build trace both show
+the input path as it was passed on the command line. [#2220](https://github.com/yrashk/ycxx/issues/2220)
+
+Errors during replay of a written default member initializer point to the initializer. [#806](https://github.com/yrashk/ycxx/issues/806)
+A failed immediate invocation underlines the call and gives the constant-evaluation cause.
+When the interpreter has the operation's location, a note points to it in the function body.
+[#2204](https://github.com/yrashk/ycxx/issues/2204)
+
+When overload resolution fails at an ordinary call, member call, or overloaded call operator,
+candidate notes can show the declarations and why deduction, constraints, or conversions failed.
+[#2200](https://github.com/yrashk/ycxx/issues/2200)
 
 `ycxx cxx` reports the text of `#error` and `#warning` directives in source files and included
 headers. [#172](https://github.com/yrashk/ycxx/issues/172)
+
+A macro argument-count error names the macro and gives the expected and supplied counts.
+The compiler can also point to the macro's written definition. [#2207](https://github.com/yrashk/ycxx/issues/2207)
 
 ### Target queries
 

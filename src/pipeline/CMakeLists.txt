@@ -158,7 +158,7 @@ target_sources(ycxxc_pipeline PUBLIC FILE_SET CXX_MODULES
   executable.cppm
   session.cppm
   pipeline.cppm)
-target_sources(ycxxc_pipeline PRIVATE groups.cpp)
+target_sources(ycxxc_pipeline PRIVATE diagnostics.cpp groups.cpp)
 target_link_libraries(ycxxc_pipeline PUBLIC ycxxc_parse ycxxc_irgen ycxxc_aarch64 ycxxc_x86_64 ycxxc_link ycxxc_cm)
 # The programs ycxx links on x86-64 Linux need the runtime archives built (see above).
 if(_linux_runtime_archives)

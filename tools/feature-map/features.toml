@@ -903,7 +903,7 @@ std = 'C++23'
 ftm = '__cpp_multidimensional_subscript'
 detect = '\boperator\s*\[\s*\]\s*\([^()]*,'
 status = 'done'
-note = "A class object's `operator[]` takes the expression-list, with pack expansions, in templates, `noexcept` and `decltype` (#296). The built-in operator takes one index; `-fcompat=gcc` reads a top-level comma as a comma expression with a warning. Braced arguments of member calls are #1786; packs in constraint symbols are #1789."
+note = "A class object's `operator[]` takes the expression-list, with pack expansions, in templates, `noexcept` and `decltype` (#296). The built-in operator takes one index; `-fcompat=gcc` reads a top-level comma as a comma expression with a warning. A braced argument of a class's `operator[]` is ranked as for any member call (#1786); packs in constraint symbols are #1789."
 probe = '''
 struct M { int operator[](int i, int j) const { return i * 10 + j; } };
 int main() { M m; return m[1, 2] == 12 ? 0 : 1; }
@@ -943,7 +943,7 @@ std = 'C++11'
 ftm = '__cpp_lambdas'
 detect = '(?:^|[=(,{;:?!]|\breturn)\s*\[[^\[\]]*\]\s*(?:\(|\{|<|mutable\b|->|constexpr\b|noexcept\b)'
 status = 'partial'
-note = 'Closures can be called in declaration-scope static_assert conditions and non-template namespace function defaults (#2201, #2210). Constant evaluation supports explicit copy captures of supported trivial records and captureless reads of enclosing constants in non-odr-uses (#1694, #1447). Member and template defaults remain partial (#338).'
+note = 'Closures can be called in declaration-scope static_assert conditions, non-template namespace function defaults and non-template member defaults written inside ordinary classes (#2201, #2210, #2236). Constant evaluation supports explicit copy captures of supported trivial records and captureless reads of enclosing constants in non-odr-uses (#1694, #1447). Other default contexts remain partial (#338).'
 issues = [338]
 coverage_tests = [
   'own/lambda/front-attributes.accept.cpp',
@@ -953,6 +953,8 @@ coverage_tests = [
   'own/lambda-declarations/static-assert.reject.cpp',
   'own/default-args/namespace-lambda.run.cpp',
   'own/default-args/namespace-lambda-capture.reject.cpp',
+  'own/default-args/member-lambda.run.cpp',
+  'own/default-args/member-lambda-capture.reject.cpp',
 ]
 probe = '''
 int main() { int k = 2; int s = 0; [&] { ++s; }(); return ([k](int x) { return x + k; }(1) == 3 && s == 1) ? 0 : 1; }
@@ -1076,11 +1078,13 @@ ftm = '__cpp_init_captures'
 detect = '(?:^|[=(,{;:?!]|\breturn)\s*\[[^\[\]]*\.\.\.[^\[\]]*\]\s*[({<m]'
 status = 'partial'
 coverage_tests = [
+  'draft/expr/expr.prim.lambda.capture-13.run.cpp',
+  'draft/temp/temp.variadic-3.run.cpp',
   'own/lambda/p3-impl-packs.run.cpp',
   'own/lambda/p3-impl-pack-capture.reject.cpp',
   'own/feature-map/lambda-init-capture-pack.run.cpp',
 ]
-note = '`[xs...]`; not yet init-capture packs `[...ys = xs]`'
+note = 'Simple pack captures and init-capture packs by copy and reference, including empty expansions.'
 issues = [350]
 probe = '''
 template<class... T> int sum(T... t) { auto f = [...u = t] { return (0 + ... + u); }; return f(); }
@@ -2267,14 +2271,21 @@ group = 'temp'
 clauses = ['temp.inst', 'temp.explicit']
 std = 'C++98'
 detect = '\btemplate\s+(?:class|struct)\s+[\w:]+\s*<|\bextern\s+template\b'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/explicit-instantiation/functions.run.cpp',
+  'own/explicit-instantiation/across-units.run.cpp',
+  'own/explicit-instantiation/functions.reject.cpp',
+  'own/explicit-instantiation/storage-class.reject.cpp',
+]
+note = 'Explicit instantiation declarations and definitions of function template specializations and of member functions of class template specializations (#2394). Classes, variables and member templates (#315) remain.'
 probe = '''
 template<class T> struct A { T f() { return T(); } };
 template struct A<int>;
 extern template struct A<long>;
 int main() { A<int> a; return a.f(); }
 '''
-issues = [315]
+issues = [315, 2394]
 
 [[feature]]
 id = 'temp-res'
@@ -2285,6 +2296,7 @@ std = 'C++98'
 core = true
 status = 'partial'
 issues = [263, 241, 209]
+coverage_tests = ['own/temp-local/namespace-qualified-template-name.reject.cpp']
 probe = '''
 template<class T> struct H { using type = int; };
 template<class T> typename H<T>::type g(T) { return 0; }
@@ -2983,7 +2995,7 @@ coverage_tests = [
   'own/builtins/offsetof-bit-field.reject.cpp',
   'own/builtins/builtin-clzll-constexpr.accept.cpp',
 ]
-note = '`__builtin_offsetof` and the `offsetof` macro of `<cstddef>` give the offsets of direct non-static data members of ordinary standard-layout classes. `__builtin_acosf` calls the C library float inverse cosine at run time (#1615). Compound member designators, the `<bit>` and `<limits>` built-ins such as `__builtin_popcount`, and the remaining numeric built-ins are tracked in #248.'
+note = '`__builtin_offsetof` and the `offsetof` macro of `<cstddef>` give the offsets of direct non-static data members of ordinary standard-layout classes. `__builtin_acosf` and the other `<math.h>` built-ins for `float`, `double` and `long double` call the C library at run time (#1615, #1625), and `__builtin_isinf`, `__builtin_fpclassify` and the `<math.h>` comparison built-ins classify and compare floating values (#1625). Compound member designators, the `<bit>` and `<limits>` built-ins such as `__builtin_popcount`, and the remaining numeric built-ins are tracked in #248.'
 
 [[feature]]
 id = 'lib-atomic'
