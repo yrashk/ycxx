@@ -2247,7 +2247,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       }
       for (const auto& o : s_.own)
         if (o.name == d.name && o.sema.kind != ast::DeclKind::class_) prior.push_back(o.sema);
-      if (clashes_with_using(d.name, d.name_at, fn ? ast::DeclKind::function : ast::DeclKind::variable)) return false;
+      if (!spec.anonymous_union_variable &&
+          clashes_with_using(d.name, d.name_at, fn ? ast::DeclKind::function : ast::DeclKind::variable)) return false;
     }
     if (fn && !d.qualified && !operator_function_ok(d)) return false;
     if (fn) {

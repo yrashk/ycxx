@@ -1,8 +1,12 @@
 // [class.union.anon]/1-2 and [expr.prim.id.general]/3
+namespace layouts { using Bits = unsigned; }
 namespace counters {
+  using namespace layouts;
   static union { int count; long total; };
-  union { int main; int other; } static;
+  union { Bits : 3; int main; int other; } static;
 }
+
+using counters::Bits;
 
 namespace counters {
   void set_count(int value) { count = value; }

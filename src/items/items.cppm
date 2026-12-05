@@ -108,6 +108,7 @@ struct DeclName {
   u32 ordinal = 0;
   u8 flags = 0;
   bool member_elaborated_candidate = false;  // a possible namespace binding, confirmed by sema
+  bool anonymous_union_candidate = false;    // a possible variant binding, confirmed by sema
   bool operator==(const DeclName&) const = default;
 };
 
@@ -919,6 +920,7 @@ private:
         constexpr auto other = name_flag::type | name_flag::namespace_ | name_flag::friend_ | name_flag::unknown;
         if (name.name.empty() || (name.flags & other)) continue;
         add(k, name.name, member.begin + name.offset, 0);
+        out_.items[k].names.back().anonymous_union_candidate = true;
       }
     }
   }

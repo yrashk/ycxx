@@ -176,8 +176,9 @@ auto Program::declared_in(std::string_view name, const std::string& path, u32 it
     // A qualified class-head-name defines a member class ([class.pre]/3): it binds no name here.
     if (qualified && it.kind == ItemKind::class_def && n.ordinal == 0 && !it.template_depth && !it.specialization)
       continue;
-    auto d = bound_functions || qualified || n.member_elaborated_candidate ? decl_sema(id) : std::nullopt;
-    if (n.member_elaborated_candidate && (!d || d->entity == EntityId::none)) continue;
+    const bool requires_confirmation = n.member_elaborated_candidate || n.anonymous_union_candidate;
+    auto d = bound_functions || qualified || requires_confirmation ? decl_sema(id) : std::nullopt;
+    if (requires_confirmation && (!d || d->entity == EntityId::none)) continue;
     if (qualified) {
       if (auto target = qualified_c_functions_.find({j, n.ordinal});
           target != qualified_c_functions_.end() && target->second != ns)
@@ -2343,13 +2344,18 @@ auto ItemAnalysis::namespace_anonymous_union() -> void {
   const u32 name_at = indexed == it_->names.end() ? at : indexed->offset;
   for (const sema::FieldRec& field : fields) {
     if (field.name == s_.no_name()) continue;
+    const auto name = s_.ins().names.spelling(field.name);
+    const auto member = std::ranges::find_if(it_->names, [&](const auto& entry) { return entry.name == name; });
+    const u32 member_at = member == it_->names.end() ? at : member->offset;
+    // [namespace.udecl]/10 checks each introduced name. Clang diagnoses this when the
+    // conflicting name is used (docs/compatibility.toml).
+    if (s_.compatibility() != ast::Compatibility::clang &&
+        clashes_with_using(field.name, member_at, ast::DeclKind::variable, field.type)) return bad();
     for (DeclId prior : q_.visible_decls(field.name)) {
       const auto declaration = p_->decl_sema(prior);
       if (!declaration || declaration->entity == EntityId::none || !same_scope(*declaration) ||
           declaration->kind == ast::DeclKind::class_ || declaration->kind == ast::DeclKind::enum_) continue;
-      const auto name = s_.ins().names.spelling(field.name);
-      const auto member = std::ranges::find_if(it_->names, [&](const auto& entry) { return entry.name == name; });
-      s_.diag(member == it_->names.end() ? at : member->offset, Diag::conflicting_declaration, field.name);
+      s_.diag(member_at, Diag::conflicting_declaration, field.name);
       return bad();
     }
   }

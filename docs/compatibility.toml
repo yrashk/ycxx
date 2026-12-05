@@ -2667,6 +2667,20 @@ probe = 'namespace { union { int x; }; } int main() { x = 3; return x - 3; }'
 evidence = ["tests/own/unions/anonymous-unnamed-namespace.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "anonymous-union-using-conflict"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[namespace.udecl]/10 and [class.union.anon]/1, #1755"
+prior = "Reject namespace-scope anonymous unions."
+spec = "Diagnose the conflict between a using-declaration and an anonymous union's introduced name at the union declaration."
+gcc = "Same as spec."
+clang = "Accept the declarations and diagnose an ambiguous use of the name."
+gcc_observed = "GCC 16.2.0 rejects the variant that conflicts with the using-declaration."
+clang_observed = "Clang 23.1.6 accepts the variant declaration until the conflicting name is used."
+probe = 'namespace A { int x; } namespace B { using A::x; static union { int y; int x; }; }'
+evidence = ["tests/own/unions/anonymous-namespace-using-conflict.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "dependent-operator-decltype-symbol"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
